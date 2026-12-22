@@ -7348,12 +7348,14 @@ describe("envoy OMP extension", () => {
     ["registry only", "canonical succeeds"],
     ["registry only", "fails"],
     ["registry only", "canonical alongside raw"],
+    ["registry only", "saved canonical alongside raw"],
     ["registry only", "canonical after prune"],
   ] as const)(
     "a resumed Pi session removes actual short registry keys (%s, %s)",
     async (source, firstRemoval) => {
       const pruned = firstRemoval === "canonical after prune";
-      const competing = firstRemoval === "canonical alongside raw" || pruned;
+      const savedCanonical = firstRemoval === "saved canonical alongside raw";
+      const competing = firstRemoval === "canonical alongside raw" || savedCanonical || pruned;
       const sessionID = "ses_short_registry";
       const inbox = `notifications.agent.${sessionID}`;
       const short = "github.acme.widgets.pr.7";
@@ -7466,6 +7468,13 @@ describe("envoy OMP extension", () => {
         held.delete(`${short}.>`);
       }
       for (const topic of competingTopics) held.add(topic);
+      if (savedCanonical) {
+        entries.push({
+          type: "custom",
+          customType: "envoy-replay-state",
+          data: { ...newestReplayState(entries), topics: competingTopics },
+        });
+      }
       const second = await start("resumed");
       try {
         expect(await followedTopics(second.tools, resumed)).toEqual([inbox, ...competingTopics]);
@@ -24479,10 +24488,30 @@ describe("envoy OMP extension", () => {
   ) {
     const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
     const heartbeats: (() => void)[] = [];
-    const boot = async (id: string, file: string) => {
+    const boot = async (
+      id: string,
+      file: string,
+      sendMessage?: (content: string) => void | Promise<void>,
+      restoredEntries?: readonly unknown[]
+    ) => {
       const fixture = createPi();
-      await envoyExtension(fixture.pi);
-      const context = sessionWithTranscript(id, file, heartbeats);
+      await envoyExtension(
+        sendMessage === undefined
+          ? fixture.pi
+          : { ...fixture.pi, sendMessage: (message) => sendMessage(message.content) }
+      );
+      const initial = sessionWithTranscript(id, file, heartbeats);
+      const context =
+        restoredEntries === undefined
+          ? initial
+          : {
+              ...initial,
+              sessionManager: {
+                ...initial.sessionManager,
+                getBranch: () => restoredEntries,
+                getEntries: () => [...restoredEntries, ...fixture.entries],
+              },
+            };
       await fixture.handlers.get("session_start")?.({}, context);
       return { ...fixture, context };
     };
@@ -24490,6 +24519,480 @@ describe("envoy OMP extension", () => {
     const parent = await boot(parentID, parentFile);
     return { boot, heartbeats, parent, parentFile };
   }
+
+  test("parent registration does not reopen an exact topic the child removed from its wildcard", async () => {
+    const fixture = transcriptFixture();
+    const topic = "notifications.team.child";
+    const wildcard = `${topic}.>`;
+    const listenerTopics = new Set<string>();
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const route = new URL(input.toString()).pathname;
+      const body = JSON.parse(init?.body?.toString() ?? "{}");
+      if (route === "/v1/interests/subscribe") {
+        for (const subject of body.topics) listenerTopics.add(subject);
+      } else if (route === "/v1/interests/unsubscribe") {
+        for (const subject of body.topics) listenerTopics.delete(subject);
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const host = await subagentProcess(
+      "subagent-keeps-wildcard-only",
+      "ses_parent",
+      fixture.transcript
+    );
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      const call = async (target: typeof child, operation: string, topics: string[]) => {
+        const tool = target.tools.find(({ name }) => name === `envoy_${operation}`);
+        if (tool === undefined) throw new Error(`missing ${operation} tool`);
+        expect(
+          (await tool.execute("", { topics }, undefined, undefined, target.context)).isError
+        ).toBeFalsy();
+      };
+      await call(child, "subscribe", [wildcard]);
+      expect(listenerTopics.has(topic)).toBe(true);
+      await call(child, "unsubscribe", [topic]);
+      await call(host.parent, "subscribe", ["notifications.team.parent"]);
+      expect(listenerTopics.has(topic)).toBe(false);
+      expect(listenerTopics.has(wildcard)).toBe(true);
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      expect([...listenerTopics].filter((subject) => subject.startsWith(topic))).toEqual([]);
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
+  test("a restarted parent does not adopt the child's spelling of its own topic", async () => {
+    const fixture = transcriptFixture();
+    const legacy = "notifications.dispatch.issue.INFRA-12.comment.created";
+    const qualified = "notifications.dispatch.issue.INFRA.INFRA-12.comment.created";
+    const listenerTopics = new Set<string>();
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const route = new URL(input.toString()).pathname;
+      const body = JSON.parse(init?.body?.toString() ?? "{}");
+      if (route === "/v1/interests/ses_parent") {
+        return response({
+          session_id: "ses_parent",
+          machine_id: "test",
+          dir: "/tmp/envoy-omp-test",
+          topics: [...listenerTopics],
+        });
+      }
+      if (route === "/v1/interests/subscribe") {
+        for (const topic of body.topics) listenerTopics.add(topic);
+      }
+      if (
+        route === "/v1/interests/unsubscribe" &&
+        body.topics.some((topic: string) => topic === legacy || topic === qualified)
+      ) {
+        // The listener merges by spelling but removes both spellings of the same interest.
+        listenerTopics.delete(legacy);
+        listenerTopics.delete(qualified);
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const host = await subagentProcess("subagent-alias-resume", "ses_parent", fixture.transcript);
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    let resumed: typeof child | undefined;
+    try {
+      const call = async (target: typeof child, operation: string, topic: string) => {
+        const tool = target.tools.find(({ name }) => name === `envoy_${operation}`);
+        if (tool === undefined) throw new Error(`missing ${operation} tool`);
+        const result = await tool.execute(
+          "",
+          { topics: [topic] },
+          undefined,
+          undefined,
+          target.context
+        );
+        expect(result.isError).toBeFalsy();
+        return result.details;
+      };
+      await call(host.parent, "subscribe", legacy);
+      await call(child, "subscribe", qualified);
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      expect(listenerTopics.has(legacy)).toBe(true);
+      expect(listenerTopics.has(qualified)).toBe(true);
+      // A crash leaves the listener row intact. Restore the conversation in a fresh instance
+      // from the entries the original parent persisted, without sending its session shutdown.
+      resumed = await host.boot("ses_parent", host.parentFile, undefined, [...host.parent.entries]);
+      expect((await call(resumed, "unsubscribe", legacy)).removed).toContain(legacy);
+      expect(listenerTopics.has(legacy)).toBe(false);
+      expect(listenerTopics.has(qualified)).toBe(false);
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await resumed?.handlers.get("session_shutdown")?.({}, resumed.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
+  test("task subagent topics reach only their subscribers and close on unsubscribe and shutdown", async () => {
+    const fixture = transcriptFixture();
+    const removed: string[] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      if (new URL(input.toString()).pathname === "/v1/interests/unsubscribe") {
+        removed.push(...JSON.parse(init?.body?.toString() ?? "{}").topics);
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const host = await subagentProcess("subagent-topics", "ses_parent", fixture.transcript);
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      const childOnly = "notifications.team.child";
+      const shared = "notifications.team.shared";
+      const currentName = "notifications.github.acme.current.pr.42.checks";
+      const formerName = "notifications.github.acme.former.pr.42.checks";
+      const tool = async (target: typeof child, name: string, topics: string[]) => {
+        const action = target.tools.find((entry) => entry.name === `envoy_${name}`);
+        if (action === undefined) throw new Error(`tool not registered: ${name}`);
+        const result = await action.execute("", { topics }, undefined, undefined, target.context);
+        expect(result.details.registrationError).toBeUndefined();
+        expect(result.isError).toBeFalsy();
+      };
+      const publish = async (
+        subject: string,
+        label: string,
+        seq: number,
+        forParent = false,
+        identity?: { event_id: string; dedupe_key: string; source_event_id?: string }
+      ) => {
+        const relay = natsState.controls.get("notifications.envoy.deliver.ses_parent");
+        if (relay === undefined) throw new Error("parent has no relay");
+        const ack = `_INBOX.${label}.${seq}`;
+        relay.push(
+          JSON.stringify({
+            event_id: label,
+            source: "github",
+            source_event_id: label,
+            topic: subject,
+            dedupe_key: `github.${label}`,
+            issued_at: 1,
+            payload_summary: label,
+            trace_id: `trace-${label}`,
+            ...identity,
+          }),
+          ack,
+          {
+            [RelayHeader.subject]: subject,
+            [RelayHeader.streamSeq]: String(seq),
+            [RelayHeader.streamID]: TEST_STREAM_ID,
+            [RelayHeader.delivered]: "1",
+            [RelayHeader.storedAt]: new Date().toISOString(),
+          }
+        );
+        if (forParent) {
+          const delivery = await until(`${label} handed to parent`, () =>
+            host.parent.deliveries.find(({ content }) => content.includes(label))
+          );
+          const { options: _options, ...record } = delivery;
+          await host.parent.handlers.get("message_end")?.(
+            { message: { role: "custom", ...record } },
+            host.parent.context
+          );
+        }
+        await until(`${label} settled`, () =>
+          natsState.published.some(
+            ({ subject: reply, data }) => reply === ack && new TextDecoder().decode(data) === "done"
+          )
+        );
+      };
+      await tool(host.parent, "subscribe", [shared, currentName]);
+      await tool(child, "subscribe", [childOnly, `${shared}.>`, formerName]);
+      expect(natsState.controls.has(childOnly)).toBe(true);
+      await publish(childOnly, "child-only-delivery", 1);
+      await publish(shared, "shared-delivery", 2, true);
+      expect(child.messages.join("\n")).toContain("child-only-delivery");
+      expect(child.messages.join("\n")).toContain("shared-delivery");
+      expect(host.parent.messages.join("\n")).not.toContain("child-only-delivery");
+      expect(host.parent.messages.join("\n")).toContain("shared-delivery");
+
+      // A GitHub repository rename publishes copies of its event under both names.
+      // Each conversation gets just the one that matches its own subscription.
+      await publish(currentName, "renamed-repo-check", 3, true);
+      await publish(formerName, "renamed-repo-check", 4);
+      await publish(formerName, "renamed-repo-check", 5);
+      expect(
+        child.messages.filter((message) => message.includes("renamed-repo-check"))
+      ).toHaveLength(1);
+      expect(
+        host.parent.messages.filter((message) => message.includes("renamed-repo-check"))
+      ).toHaveLength(1);
+
+      for (const [index, identity] of [
+        { event_id: "valid-event-id-with-empty-key", dedupe_key: "" },
+        { event_id: "", source_event_id: "keyed", dedupe_key: "github.keyed" },
+      ].entries()) {
+        const label = `partially-invalid-identity-${index}`;
+        await publish(childOnly, label, 6 + 2 * index, false, identity);
+        await publish(childOnly, label, 7 + 2 * index, false, identity);
+        expect(child.messages.filter((message) => message.includes(label))).toHaveLength(1);
+      }
+
+      await tool(child, "unsubscribe", [`${shared}.>`]);
+      expect(removed).toContain(`${shared}.>`);
+      expect(removed).not.toContain(shared);
+      await publish(shared, "parent-only-delivery", 10, true);
+      expect(child.messages.join("\n")).not.toContain("parent-only-delivery");
+      expect(host.parent.messages.join("\n")).toContain("parent-only-delivery");
+      expect(natsState.controls.has(shared)).toBe(true);
+
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      expect(removed).toContain(childOnly);
+      await publish(childOnly, "late-child-delivery", 11);
+      expect(child.messages.join("\n")).not.toContain("late-child-delivery");
+      expect(host.parent.messages.join("\n")).not.toContain("late-child-delivery");
+    } finally {
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
+
+  test("a rejected child send never NAKs the shared relay or settles ahead of a sibling", async () => {
+    const fixture = transcriptFixture();
+    recordingRegistrations();
+    const host = await subagentProcess("subagent-fanout-failure", "ses_parent", fixture.transcript);
+    const firstWrite = Promise.withResolvers<void>();
+    const secondWrite = Promise.withResolvers<void>();
+    const firstStarted = Promise.withResolvers<void>();
+    const secondStarted = Promise.withResolvers<void>();
+    const later = Promise.withResolvers<void>();
+    const first = await host.boot(
+      "ses_first",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/First.jsonl"),
+      (content) => {
+        if (!content.includes("child write failure fixture")) return;
+        firstStarted.resolve();
+        return firstWrite.promise;
+      }
+    );
+    const second = await host.boot(
+      "ses_second",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Second.jsonl"),
+      (content) => {
+        if (content.includes("later frame fixture")) later.resolve();
+        if (!content.includes("child write failure fixture")) return;
+        secondStarted.resolve();
+        return secondWrite.promise;
+      }
+    );
+    try {
+      const topic = "notifications.team.child";
+      for (const child of [first, second]) {
+        const tool = child.tools.find((entry) => entry.name === "envoy_subscribe");
+        expect(
+          (await tool?.execute("", { topics: [topic] }, undefined, undefined, child.context))
+            ?.isError
+        ).toBeFalsy();
+      }
+      const relay = natsState.controls.get(topic);
+      if (relay === undefined) throw new Error("the child topic was not registered");
+      const replies = () =>
+        natsState.published
+          .filter(({ subject }) => subject === "_INBOX.child.failure")
+          .map(({ data }) => new TextDecoder().decode(data));
+      const failed = JSON.stringify({
+        source: "github",
+        topic,
+        event_id: "failed-child-card",
+        issued_at: 1,
+        payload_summary: "child write failure fixture",
+      });
+      relay.push(failed, "_INBOX.child.failure");
+      await Promise.all([firstStarted.promise, secondStarted.promise]);
+      firstWrite.reject(new Error("first child did not write"));
+      relay.push(
+        JSON.stringify({
+          source: "github",
+          topic,
+          event_id: "later-child-card",
+          issued_at: 1,
+          payload_summary: "later frame fixture",
+        })
+      );
+      await later.promise;
+      expect(replies()).toEqual(["received"]);
+      secondWrite.reject(new Error("second child did not write"));
+      await until("the failed child-only frame acknowledged", () => replies().includes("done"));
+      expect(replies()).not.toContain("nak");
+      expect(host.parent.messages).toEqual([]);
+    } finally {
+      firstWrite.resolve();
+      secondWrite.resolve();
+      for (const child of [first, second, host.parent]) {
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+      }
+      fixture.remove();
+    }
+  });
+
+  for (const removal of [
+    "replayed parent removal",
+    "replayed wildcard removal",
+    "parent role release",
+  ] as const) {
+    test(`a ${removal} finishes before a child registers a removed topic`, async () => {
+      const fixture = transcriptFixture();
+      const roleRelease = removal === "parent role release";
+      const role = "legion-controller";
+      const topic = roleRelease
+        ? "notifications.slack.*.C0ALERTS.message"
+        : legacyDispatchIssueSubject("LEGION-1", ">");
+      const childTopic = removal === "replayed wildcard removal" ? topic.slice(0, -2) : topic;
+      const roleTopics = process.env.ENVOY_ROLE_TOPICS;
+      if (roleRelease) process.env.ENVOY_ROLE_TOPICS = JSON.stringify({ [role]: [topic] });
+      const entered = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const order: string[] = [];
+      globalThis.fetch = standInFetch(async (input, init) => {
+        const route = new URL(input.toString()).pathname;
+        const body = JSON.parse(init?.body?.toString() ?? "{}");
+        if (route === "/v1/roles/set") {
+          return response({
+            session_id: "ses_parent",
+            machine_id: "test",
+            dir: "/tmp/envoy-omp-test",
+            topics: [`notifications.role.${body.role}`],
+          });
+        }
+        if (route === "/v1/interests/unsubscribe" && body.topics.includes(topic)) {
+          entered.resolve();
+          await release.promise;
+          order.push("parent removed");
+        }
+        if (route === "/v1/interests/subscribe" && body.topics.includes(childTopic)) {
+          order.push("registered");
+        }
+        return responseWithRegistration(input, init, {});
+      });
+      const host = await subagentProcess(
+        `subagent-shared-interest-${removal.replaceAll(" ", "-")}`,
+        "ses_parent",
+        fixture.transcript
+      );
+      const child = await host.boot(
+        "ses_child",
+        fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+      );
+      try {
+        const subscribe = (target: typeof child, one: string) =>
+          target.tools
+            .find(({ name }) => name === "envoy_subscribe")
+            ?.execute("", { topics: [one] }, undefined, undefined, target.context);
+        const roleSet = host.parent.tools.find(({ name }) => name === "envoy_role_set");
+        const moveRole = (role: string) =>
+          roleSet?.execute("", { role }, undefined, undefined, host.parent.context);
+        if (roleRelease) {
+          expect((await moveRole(role))?.details.following).toContain(topic);
+        } else {
+          await subscribe(host.parent, topic);
+        }
+        order.length = 0;
+        const moved = roleRelease ? moveRole("legion-reviewer") : undefined;
+        if (!roleRelease) {
+          natsState.controls.get("notifications.agent.ses_parent")?.push(
+            JSON.stringify({
+              source: "dispatch",
+              topic: "notifications.agent.ses_parent",
+              payload: JSON.stringify({
+                issue_key: "LEGION-1",
+                type: "subscription.removed",
+                actor: { kind: "user", id: "alice" },
+                notify: true,
+                payload: {
+                  session_id: "ses_parent",
+                  by: { kind: "user", id: "alice" },
+                  topics: [topic],
+                },
+              }),
+            })
+          );
+        }
+        await entered.promise;
+        const subscribed = subscribe(child, childTopic);
+        await settle();
+        release.resolve();
+        if (roleRelease) expect((await moved)?.isError).toBeFalsy();
+        expect((await subscribed)?.isError).toBeFalsy();
+        expect(order[0]).toBe("parent removed");
+        expect(order).toContain("registered");
+      } finally {
+        release.resolve();
+        await child.handlers.get("session_shutdown")?.({}, child.context);
+        await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+        fixture.remove();
+        if (roleTopics === undefined) delete process.env.ENVOY_ROLE_TOPICS;
+        else process.env.ENVOY_ROLE_TOPICS = roleTopics;
+      }
+    });
+  }
+
+  test("child exit finishes removing its topic before the Legion bridge subscribes", async () => {
+    const fixture = transcriptFixture();
+    const role = "legion-controller";
+    const topic = "notifications.slack.*.C0ALERTS.message";
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const order: string[] = [];
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const route = new URL(input.toString()).pathname;
+      const body = JSON.parse(init?.body?.toString() ?? "{}");
+      if (route === "/v1/roles/set") {
+        return response({
+          session_id: "ses_parent",
+          machine_id: "test",
+          dir: "/tmp/envoy-omp-test",
+          topics: [`notifications.role.${body.role}`],
+        });
+      }
+      if (route === "/v1/interests/unsubscribe" && body.topics.includes(topic)) {
+        entered.resolve();
+        await release.promise;
+        order.push("removed");
+      }
+      if (route === "/v1/interests/subscribe" && body.topics.includes(topic)) {
+        order.push("registered");
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    const host = await subagentProcess("subagent-removal-bridge", "ses_parent", fixture.transcript);
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl")
+    );
+    try {
+      await claimEnvoyRole("ses_parent", role, host.parent.context);
+      const tool = child.tools.find(({ name }) => name === "envoy_subscribe");
+      expect(
+        (await tool?.execute("", { topics: [topic] }, undefined, undefined, child.context))?.isError
+      ).toBeFalsy();
+      order.length = 0;
+      const stopping = child.handlers.get("session_shutdown")?.({}, child.context);
+      await entered.promise;
+      const subscribed = subscribeLegionNotice("ses_parent", topic, host.parent.context, role);
+      await settle();
+      release.resolve();
+      await Promise.all([subscribed, stopping]);
+      expect(order).toEqual(["removed", "registered"]);
+    } finally {
+      release.resolve();
+      await child.handlers.get("session_shutdown")?.({}, child.context);
+      await host.parent.handlers.get("session_shutdown")?.({}, host.parent.context);
+      fixture.remove();
+    }
+  });
 
   test("a task subagent's sends name the parent as their source session", async () => {
     const fixture = transcriptFixture();
@@ -25586,6 +26089,44 @@ describe("envoy OMP extension", () => {
 
     expect(registrations).toEqual(["ses_ephemeral"]);
     expect(heartbeats).toHaveLength(1);
+  });
+
+  test("a task subagent without root history subscribes through its live roster parent", async () => {
+    const parent = sessionContext("ses_roster_parent");
+    const other = sessionContext("ses_roster_other");
+    const child = sessionContext("ses_roster_child");
+    testAgentRoster().push(
+      { id: "Other", kind: "main", session: other, sessionFile: null },
+      { id: "Main", kind: "main", session: parent, sessionFile: null },
+      { id: "Scout", kind: "sub", parentId: "Main", session: child, sessionFile: null }
+    );
+    const registrations = recordingRegistrations();
+    // Load after the stand-in host installs its provider mocks.
+    const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?live-roster-parent");
+    const fixtures = [];
+    try {
+      for (const context of [other, parent, child]) {
+        const fixture = createPi();
+        fixtures.push({ fixture, context });
+        await envoyExtension(fixture.pi);
+        await fixture.handlers.get("session_start")?.({}, context);
+      }
+      const subscribe = fixtures[2]?.fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+      const topic = "notifications.team.deploys";
+      const result = await subscribe?.execute(
+        "call-1",
+        { topics: [topic] },
+        undefined,
+        undefined,
+        child
+      );
+      expect(result?.details.added).toEqual([topic]);
+      expect(registrations).toEqual(["ses_roster_other", "ses_roster_parent", "ses_roster_parent"]);
+    } finally {
+      for (const { fixture, context } of fixtures.reverse()) {
+        await fixture.handlers.get("session_shutdown")?.({}, context);
+      }
+    }
   });
 
   test("registers the session title from the host and refreshes it on heartbeat", async () => {

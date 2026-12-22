@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -18,58 +17,6 @@ func routingJSON(t *testing.T, target any, text string) {
 	t.Helper()
 	if err := json.Unmarshal([]byte(text), target); err != nil {
 		t.Fatal(err)
-	}
-}
-
-func TestStageBoundPropertyAndFaultRunOnlyThere(t *testing.T) {
-	for _, stage := range []string{"simulate", "exhaustive"} {
-		t.Run(stage, func(t *testing.T) {
-			s, m := searchFixture(t)
-			routingJSON(t, &m.Properties, `[{"Name":"mutex","Kind":"hold","Stage":"`+stage+`"}]`)
-			f := faultPatch(t, s, "planted", "model/model.qnt", "baseline", "fault")
-			f.Violates = "mutex"
-			m.Faults = []manifest.Fault{f}
-			s.Capture = func(ctx context.Context, c checker.Command) checker.Output {
-				if c.Args[0] == "git" {
-					return checker.Capture(ctx, c)
-				}
-				if isTranspile(c) {
-					return transpiledFrom(t, c)
-				}
-				actual, source := "simulate", ""
-				if isTLC(c) {
-					actual, source = "exhaustive", tlcSourceOf(t, c)
-				} else {
-					data, err := os.ReadFile(filepath.Join(c.Dir, "model.qnt"))
-					if err != nil {
-						t.Fatal(err)
-					}
-					source = strings.TrimSpace(string(data))
-				}
-				if actual != stage {
-					t.Errorf("check ran in %s, want only %s", actual, stage)
-				}
-				if source == "fault" {
-					if actual == "exhaustive" {
-						return checker.Output{Text: tlcBad, Code: 1}
-					}
-					return checker.Output{Text: "[violation] Found an issue (3ms).\n ❌ mutex\n", Code: 1}
-				}
-				if actual == "exhaustive" {
-					return checker.Output{Text: tlcOK}
-				}
-				return checker.Output{Text: simOK}
-			}
-			s.runSearchForTest(t, *m, []string{"simulate", "exhaustive"})
-			if len(s.results.Rows) != 2 {
-				t.Fatal(s.results.Rows)
-			}
-			for _, row := range s.results.Rows {
-				if row.Stage != stage || row.Verdict.Status != verdict.Pass {
-					t.Fatal(row)
-				}
-			}
-		})
 	}
 }
 

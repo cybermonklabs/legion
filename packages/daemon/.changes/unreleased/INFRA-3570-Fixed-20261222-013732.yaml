@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  A merger reports its pull request after GitHub merges it. The daemon checks the head and merge
+  commit against GitHub and records the merge even if the close delivery never arrived. The
+  controller's existing wake lists overdue merge tasks if no event has moved them. The daemon
+  starts no polling loop.
+time: 2026-12-22T01:37:32Z
+custom:
+  Issue: INFRA-3570
