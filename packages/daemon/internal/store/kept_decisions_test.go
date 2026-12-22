@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // keptRig is a store with the records a kept decision's claim and hold read: issues and their
@@ -363,6 +364,8 @@ func TestTwoComposersNeverBothNameOneKeptDecision(t *testing.T) {
 	select {
 	case pid = <-backend:
 	case <-read:
+	case <-testwait.Context(t).Done():
+		t.Fatal("the second composer neither read its backend's pid nor ended within testwait's span")
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for waiting := false; !waiting; {
@@ -383,7 +386,7 @@ func TestTwoComposersNeverBothNameOneKeptDecision(t *testing.T) {
 	if err := first.Commit(r.ctx); err != nil {
 		t.Fatalf("commit the first composer: %v", err)
 	}
-	got := <-second
+	got := testwait.Receive(t, "the second composer to end", second)
 	if got.err != nil {
 		t.Fatalf("the second composer: %v", got.err)
 	}

@@ -256,8 +256,9 @@ func TestGitCredentialAnswersFromTheOwnersDirectory(t *testing.T) {
 
 // Each operation the usage line names answers --help, exit 0, with its own usage, and reads no
 // request: git-credential reads its own arguments (passThrough), so a help request is its own.
+//
+//nolint:paralleltest // it sets the package variable gitCredentialStdin (runGitCredentialHere).
 func TestGitCredentialOperationsAnswerHelp(t *testing.T) {
-	// Not parallel: it sets the package variable gitCredentialStdin (runGitCredentialHere).
 	for _, op := range []string{"get", "store", "erase"} {
 		code, stdout, stderr := runGitCredentialHere(t, "protocol=https\nhost=github.com\n\n", op, "--help")
 		if code != 0 || stdout != "" || !usageOf(stderr, "git-credential", op) {
@@ -563,8 +564,9 @@ func answersNothingForTheFork(t *testing.T, code int, stdout, stderr, root, slug
 // moved is answered from the directory of the owner it moved to; and `legion gh auth
 // git-credential get`, which gh's own git asks, answers the same through the same function. Each
 // answer comes from one read.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGhGitCredentialHere) and leakguardCurl (useForkRead).
 func TestGitCredentialAnswersAForksParentToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGhGitCredentialHere) and leakguardCurl (useForkRead).
 	root, acme := gitCredentialBundle(t)
 	// The bundle appauth.GitHubCredential builds with the configured rename sjawhar/legion ->
 	// cybermonklabs/legion and the App installed on both owners of it (pairRoutedBundle):
@@ -633,8 +635,9 @@ func TestGitCredentialAnswersAForksParentToken(t *testing.T) {
 // of its source, the repository at the root of its fork network, where the bundle holds the
 // source owner's directory. fork-of-a-fork.http is such a fork: its parent is
 // outside-org/sample-project, itself a fork, and its source acme/sample-project.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 func TestGitCredentialAnswersAForksSourceTokenWhenItsParentIsNotServed(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	root, acme := gitCredentialBundle(t)
 	github := newFakeGitHub(t, "ghs_acme_write", printsAnswer(forkReadFixture(t, "fork-of-a-fork.http"), 0))
 	useForkRead(t, github.program, forkReadBound)
@@ -652,8 +655,9 @@ func TestGitCredentialAnswersAForksSourceTokenWhenItsParentIsNotServed(t *testin
 // answered with the parent's token, not the source's: the parent is the repository the fork was
 // made from, and so the nearer of the two. GH_CONFIG_DIR is a third owner's directory, so the
 // token the read carries is neither answer.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 func TestGitCredentialPrefersTheParentWhenBothOwnersAreServed(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	root, sjawhar := forkBundle(t, "sjawhar", "sjawhar", "outside-org", "acme")
 	github := newFakeGitHub(t, forkToken("sjawhar"), printsAnswer(forkReadFixture(t, "fork-of-a-fork.http"), 0))
 	useForkRead(t, github.program, forkReadBound)
@@ -675,10 +679,11 @@ func TestGitCredentialPrefersTheParentWhenBothOwnersAreServed(t *testing.T) {
 // reach it. The fake GitHub answers 401 to any other header, so the answer, acme's token from
 // either directory, proves which token went. curl's last argument is the repository git named at
 // https://api.github.com, and the value after its --max-time is seconds of one decimal inside the
-// read's bound (programbound.Of of forkReadBound: the product's 10 s, and in this binary what is
-// left of its deadline when the read starts, read here before the read so it is no less than the
-// read's), and no less than that bound less the time the call took, curlMargin and the tenth the
-// guard rounds down to; leakguard's own tests read the guard's other curl options (Guard.CurlGet).
+// read's bound (programbound.Of of forkReadBound: the product's 10 s, and in this binary
+// testwait.DefaultSpan or what is left of its deadline where that comes first, read here before the
+// read so it is no less than the read's), and no less than that bound less the time the call took,
+// curlMargin and the tenth the guard rounds down to; leakguard's own tests read the guard's other
+// curl options (Guard.CurlGet).
 func TestGitCredentialReadsTheForkWithGHConfigDirsToken(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	root, acme := gitCredentialBundle(t)
@@ -853,8 +858,9 @@ const forkCurlMargin = 500 * time.Millisecond
 // source's owners both lack a directory, named with the parent and the source tried; and an
 // answer for another repository than the one asked, named with both names, since no token for
 // the repository asked can be read from it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 func TestGitCredentialAnswersNothingForAnOutsideRepositoryThatIsNoServedFork(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	root, acme := gitCredentialBundle(t)
 	neither, sjawhar := forkBundle(t, "sjawhar", "sjawhar", "example-org")
 	// fork-of-a-served-repository.http with its own full_name, the first full_name of the file,
@@ -909,8 +915,9 @@ func TestGitCredentialAnswersNothingForAnOutsideRepositoryThatIsNoServedFork(t *
 // unset, is no directory of the bundle, holds a hosts.yml with no token, or a token with a line
 // break, which would put a header of its own on curl's request, the helper names which and the
 // fake GitHub never runs. No stderr holds a token.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 func TestGitCredentialAnswersNothingWhenTheForkReadFails(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	root, acme := gitCredentialBundle(t)
 	// root's one configured rename, sjawhar/legion -> cybermonklabs/legion, moves a repository of
 	// sjawhar, an owner root holds a directory for, to cybermonklabs, which it holds none for. Only
@@ -1062,8 +1069,9 @@ func TestGitCredentialAnswersNothingWhenTheForkReadFails(t *testing.T) {
 // reading git's refusal neither which fork was read nor why that directory was asked. The bundle
 // holds sjawhar's directory, which GH_CONFIG_DIR names and whose token the read carries, and
 // acme's, the parent's owner's, with an empty hosts.yml. No stderr holds a token.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 func TestGitCredentialNamesTheForksRouteWhenItsParentHoldsNoToken(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	root, sjawhar := forkBundle(t, "sjawhar", "sjawhar")
 	acme := ghconfig.Dir(root, "acme")
 	if err := os.MkdirAll(acme, 0o700); err != nil {
@@ -1111,8 +1119,9 @@ func TestGitCredentialNamesTheForksRouteWhenItsParentHoldsNoToken(t *testing.T) 
 // before curl had recorded its sleep. Each wait ends within testwait.DefaultSpan (testwait.Receive,
 // testwait.Eventually, testwait.Remaining), and each stand-in sleeps about a day, so a stop that
 // never comes fails the row by name and no sleep ends by itself before it.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (startGitCredentialGet) and leakguardCurl (useForkRead).
 func TestGitCredentialStopsAForkReadThatNeverAnswers(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (startGitCredentialGet) and leakguardCurl (useForkRead).
 	if _, err := os.ReadFile("/proc/self/cmdline"); err != nil {
 		t.Fatalf("/proc does not answer (%v): this test reads from it whether the fake GitHub's sleep is still running", err)
 	}
@@ -1210,7 +1219,7 @@ func startGitCredentialGet(t *testing.T, stdin string) (<-chan gitCredentialAnsw
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-ended
+		testwait.Receive(t, "the git-credential call to end once cancelled", ended)
 	})
 	return answered, cancel
 }
@@ -1225,8 +1234,9 @@ func startGitCredentialGet(t *testing.T, stdin string) (<-chan gitCredentialAnsw
 // error, with no read: neither the fork's parent nor its source could be routed by that file. The
 // fake GitHub answers any read with a fork of acme's repository, so a read would hand out acme's
 // token.
+//
+//nolint:paralleltest // it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 func TestGitCredentialMakesNoReadForAServedOwner(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (forkReadPane); it sets the package variables forkReadBound (useForkRead), gitCredentialStdin (runGitCredentialHere) and leakguardCurl (useForkRead).
 	root, _ := gitCredentialBundle(t)
 	// A bundle whose configured rename moved sjawhar/legion to cybermonklabs, which the bundle
 	// holds no directory for.

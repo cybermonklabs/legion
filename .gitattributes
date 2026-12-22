@@ -137,6 +137,7 @@ packages/proof-editor/copies/**   quality-class=vendored
 packages/dispatch/e2e/fonts/**   quality-class=vendored
 tools/bazelci/cmd/ci-test-results/pinned/** quality-class=vendored
 packages/envoy/infra/frontdoor-tailscale/servetest/** quality-class=image-go-module
+packages/daemon/internal/core/lean/replay/** quality-class=test-data
 **/testdata/**                   quality-class=test-data
 **/fixtures/**                   quality-class=test-data
 **/__fixtures__/**               quality-class=test-data

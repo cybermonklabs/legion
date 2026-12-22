@@ -110,6 +110,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -189,8 +190,9 @@ var roleProfileRoles = []roleProfileRole{
 }
 
 // TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive is the proof (the file's header).
+//
+//nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	r := newRoleProfileRun(t)
 	defer r.writeReport()
@@ -338,7 +340,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 	r.dsn = testDSN(t)
 	ctx := context.Background()
 	var err error
-	if r.st, err = store.Open(ctx, r.dsn); err != nil {
+	if r.st, err = testpg.OpenStore(ctx, r.dsn); err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(r.st.Close)
@@ -495,7 +497,10 @@ func (r *roleProfileRun) startListener() {
 	if err != nil {
 		t.Fatalf("start the listener %s: %v", bin, err)
 	}
-	t.Cleanup(func() { _ = cmd.Process.Signal(os.Interrupt); _ = cmd.Wait() })
+	t.Cleanup(func() {
+		_ = cmd.Process.Signal(os.Interrupt)
+		testwait.Returns(t, "the listener to exit after its interrupt", func() { _ = cmd.Wait() })
+	})
 	r.listener = "http://" + net.JoinHostPort(r.host, strconv.Itoa(port))
 	deadline := time.Now().Add(90 * time.Second)
 	for {
@@ -1035,7 +1040,8 @@ func (l *roleProfileLeg) daemonEnviron() []string {
 func (l *roleProfileLeg) tmuxRuntime(environ []string, lookup func(string) (string, bool), getenv func(string) string, log *slog.Logger) runtimeFactory {
 	r := l.run
 	return func(ctx context.Context, listener *stream.Listener, address string, _ appauth.Source, _ appauth.RoleApps,
-		_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
+		_ func(context.Context, string) (ghrepo.Repository, string, error), _ *store.Store, _ func() []ghrepo.Repository,
+		_ func() bool) (runtime.Runtime, error) {
 		reads, err := resolveLaunchers(l.cfg, lookup, getenv, true)
 		if err != nil {
 			return nil, err
@@ -1304,7 +1310,7 @@ func (l *roleProfileLeg) awaitFirst(c *roleProfileCheck, w *roleProfileClaim, ma
 	if r.tmux {
 		stop, done := make(chan struct{}), make(chan struct{})
 		go func() { defer close(done); l.keepPanes(stop) }()
-		defer func() { close(stop); <-done }()
+		defer func() { close(stop); testwait.Receive(r.t, "the pane keeper to stop", done) }()
 	}
 	for time.Now().Before(deadline) {
 		if first := w.first(); first != nil && first.seq > mark {

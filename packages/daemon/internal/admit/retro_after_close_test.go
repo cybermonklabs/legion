@@ -15,10 +15,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -41,7 +42,7 @@ func retroAdmission(now *time.Time) (*workflow.Engine, *Admission) {
 func startFirstPhase(t *testing.T, pool *pgxpool.Pool, engine *workflow.Engine, admission *Admission, key string) {
 	t.Helper()
 	stored := issue(t, pool, key)
-	if err := store.Transact(pg.InClass(context.Background(), pg.ClassFacts), countedFixturePool(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(context.Background(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = admission.OpenFact(ctx)
 		if err := engine.StartFirstPhase(ctx, tx, stored, nil); err != nil {
 			return err
@@ -270,7 +271,7 @@ func TestAChildsReadmissionPastItsTreesLingerQueuesTheClose(t *testing.T) {
 				t.Fatalf("%s after a person's done = %s, lingering %t; want it done with its tree lingering", root, closed.Phase, closed.Lingers())
 			}
 			if _, err := applyRankedFact(t, context.Background(), pool, "api", "retro-after-close:LEGION-1:1", intake.RetroReport{Issue: root,
-				Claim: roleToken(t, root, claim.RoleImplementer), Generation: 1, PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}},
+				Claim: roleToken(t, root, claim.RoleImplementer), Generation: 1, PlanRating: &record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}},
 				engine, admission); err != nil {
 				t.Fatalf("the report of the root's retro: %v", err)
 			}

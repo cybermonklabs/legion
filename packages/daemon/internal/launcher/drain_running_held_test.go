@@ -33,8 +33,9 @@ func TestTheControllerPodsDrainLeavesARunningHeldChildToFinish(t *testing.T) {
 
 // TestControllerDrainRunningHeldPIDOneHelper is TestTheControllerPodsDrainLeavesARunningHeldChildToFinish's
 // body, run as PID 1.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestControllerDrainRunningHeldPIDOneHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(pidOneHelperEnv) != "1" {
 		return
 	}
@@ -159,7 +160,7 @@ exit 5`, "sh", started, finished, released)
 			}()
 			err = held.Wait()
 			close(stop)
-			drains := <-drained
+			drains := testwait.Receive(t, "the drain loop to stop", drained)
 			guard.done(pid)
 			if held.ProcessState == nil || held.ProcessState.ExitCode() != 5 {
 				t.Fatalf("round %d: the held child reads %v (%v) after %d drains, want its own exit 5: a drain signalled a child it forked", round, held.ProcessState, err, drains)
@@ -263,8 +264,9 @@ func TestTheGuardsReapTakesAnOrphanOfAHeldChildsGroup(t *testing.T) {
 
 // TestGuardReapsAHeldGroupsOrphanPIDOneHelper is TestTheGuardsReapTakesAnOrphanOfAHeldChildsGroup's
 // body, run as PID 1, once for each of the guard's passes.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestGuardReapsAHeldGroupsOrphanPIDOneHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(pidOneHelperEnv) != "1" {
 		return
 	}

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/githubrate"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -41,13 +42,14 @@ import (
 // and failing an error for the reads it names. delay is how long each read takes, as a GitHub
 // that answers slowly; reads wait it out side by side. It answers a name for itself, as GitHub
 // answers a name it redirects nowhere, so InstalledUnder answers as InstalledOn does and is asked
-// as it is.
+// as it is. kinds is the caller kind of each read's context (githubrate.CallerOf), in order.
 type installations struct {
 	mu      sync.Mutex
 	missing map[string]bool
 	fail    error
 	failing map[string]error
 	asked   []string
+	kinds   []string
 	delay   time.Duration
 }
 
@@ -63,6 +65,7 @@ func (i *installations) InstalledOn(ctx context.Context, role appauth.AppRole, r
 	defer i.mu.Unlock()
 	key := string(role) + " " + repo.String()
 	i.asked = append(i.asked, key)
+	i.kinds = append(i.kinds, githubrate.CallerOf(ctx))
 	if i.fail != nil {
 		return false, i.fail
 	}
@@ -476,7 +479,7 @@ func newWebhookDispatch(t *testing.T, route bool, installed map[string]bool) *we
 
 // serve is the rig option that has the runtime read Dispatch from d, through the real client.
 func (d *webhookDispatch) serve(w *workflowRuntime) {
-	w.dispatch = dispatch.New(d.url, dispatch.BearerTransport("dispatch-test-token", nil))
+	w.dispatch = dispatch.New(d.url, api.DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil))
 }
 
 // install has the check answer that Dispatch's GitHub App is installed on repo.
@@ -1198,7 +1201,7 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 	w.recovering = map[string]bool{repo: true}
 	taken := maps.Clone(w.releaseWaits[repo])
 	w.recoveringMu.Unlock()
-	held := <-answered
+	held := testwait.Receive(t, "the in-flight release wait's answer", answered)
 
 	if _, told := taken[filed]; !told {
 		t.Fatalf("the pass took the waits %v, want %s, filed before the answer, among them to tell", taken, filed)

@@ -37,6 +37,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/redact"
@@ -48,6 +49,22 @@ import (
 type client struct {
 	baseURL cipheraddr.Address
 	http    *http.Client
+}
+
+var brokerUserAgent = brokerUserAgentFor(buildversion.Current())
+
+func brokerUserAgentFor(build buildversion.Build) string {
+	const product = "legion-cipher/"
+	if version, ok := strings.CutPrefix(build.Tag, "legion-envoy-v"); ok && version != "" {
+		return product + version
+	}
+	if build.Commit != "" {
+		return product + "commit-" + build.Commit
+	}
+	if build.Revision != "" && !build.Modified {
+		return product + "commit-" + build.Revision
+	}
+	return product + "devel"
 }
 
 // terminalRenewal is the closed set of renewal refusals `agent-secrets renew` stops on, exiting
@@ -86,10 +103,15 @@ const enrollmentEndedCode = "ENROLLMENT_NOT_LIVE"
 // fails as it would without it.
 func newClient(baseURL cipheraddr.Address) *client {
 	return &client{baseURL: baseURL, http: redirects.Refused(&http.Client{
-		Timeout:   leasetime.RenewClientTimeout,
+		Timeout:   clientTimeout,
 		Transport: tlstimeout.Transport(http.DefaultTransport, tlsTimeouts),
 	})}
 }
+
+// clientTimeout is newClient's whole-call timeout, leasetime.RenewClientTimeout. It is a variable
+// only so the test-only build (backoff_test_hook.go, AGENT_SECRETS_TEST_PEER_PATIENCE) can give a
+// stand-in broker in a loaded test process a longer budget; no other code sets it.
+var clientTimeout = leasetime.RenewClientTimeout
 
 // tlsTimeouts is the record agent-secrets writes to its standard error when a call of one of its
 // clients meets `net/http: TLS handshake timeout` (tlstimeout.Recorder.Record): the broker client
@@ -260,6 +282,7 @@ func (c *client) doStatus(ctx context.Context, method, url string, body []byte, 
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
+	req.Header.Set("User-Agent", brokerUserAgent)
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return 0, nil, unreachable(c.baseURL, method, named, withoutQuery(err, query))
@@ -559,11 +582,22 @@ func (c *client) GetRequest(ctx context.Context, signer Signer, id string, waitS
 	return status, raw, nil
 }
 
+// An empty session id still lets the broker use the enrollment's own session id.
+func sessionActionPayload() ([]byte, error) {
+	return json.Marshal(struct {
+		SessionID string `json:"session_id"`
+	}{requestSessionID()})
+}
+
 func (c *client) CancelRequest(ctx context.Context, signer Signer, id string) error {
 	if err := pathID("a request id", id); err != nil {
 		return err
 	}
-	_, err := c.doProof(ctx, signer, http.MethodPost, "/v1/requests/"+id+"/cancel", nil)
+	body, err := sessionActionPayload()
+	if err != nil {
+		return err
+	}
+	_, err = c.doProof(ctx, signer, http.MethodPost, "/v1/requests/"+id+"/cancel", body)
 	return withoutTypedID(err, "/v1/requests/(the request id, not printed)/cancel")
 }
 
@@ -686,7 +720,11 @@ func (c *client) RevokeGrant(ctx context.Context, signer Signer, grantID string)
 	if err := pathID("a grant id", grantID); err != nil {
 		return err
 	}
-	_, err := c.doProof(ctx, signer, http.MethodPost, "/v1/grants/"+grantID+"/revoke", nil)
+	body, err := sessionActionPayload()
+	if err != nil {
+		return err
+	}
+	_, err = c.doProof(ctx, signer, http.MethodPost, "/v1/grants/"+grantID+"/revoke", body)
 	return withoutTypedID(err, "/v1/grants/(the grant id, not printed)/revoke")
 }
 
@@ -698,6 +736,14 @@ type Grant struct {
 	RequestID string     `json:"request_id"`
 	Approver  *string    `json:"approver"`
 	ExpiresAt *time.Time `json:"expires_at"`
+	SessionID *string    `json:"session_id"`
+	Reason    string     `json:"reason"`
+}
+
+type SelfPendingRequest struct {
+	RequestID string  `json:"request_id"`
+	SessionID *string `json:"session_id"`
+	Reason    string  `json:"reason"`
 }
 
 // SelfResult is GET /v1/enrollments/self's exact response shape.
@@ -707,6 +753,8 @@ type SelfResult struct {
 	Operator       *string   `json:"operator"`
 	LeaseExpiresAt time.Time `json:"lease_expires_at"`
 	Grants         []Grant   `json:"grants"`
+	// Nil when a broker did not list pending requests. An empty array means none.
+	PendingRequests []SelfPendingRequest `json:"pending_requests"`
 	// Projects are the Dispatch projects the session named when it enrolled; none from a broker
 	// from before the field.
 	Projects []string `json:"projects"`
