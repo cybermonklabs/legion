@@ -407,6 +407,11 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
   induction i using Nat.strongRecOn with
   | _ i ih =>
     intro t ht hs hw hh
+    by_cases hOwned : HeldRepair s i
+    · obtain ⟨u, hu, hid, hRepair⟩ := hOwned
+      have he := eq_of_ids_nodup hN hu ht (hid.trans hh.2.1)
+      subst he
+      exact NextMove.ciRepair _ hRepair
     refine NextMove.held i hs hw hh (hB t ht hs hw i hh) (fun a ha => ?_) (fun a ha u hu hua => ?_)
       (fun j hj u hu hju => ?_)
     · obtain ⟨u, hu, hid, -⟩ := hI.2.2.2.2 a ha.1

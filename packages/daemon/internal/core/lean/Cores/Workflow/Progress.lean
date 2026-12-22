@@ -99,6 +99,16 @@ instance (s : State) (t : Task) (place : Int64) : Decidable (RepairCanMoveAt s t
   unfold RepairCanMoveAt
   split <;> infer_instance
 
+theorem RepairCanMoveAt.running {s : State} {t : Task} {place : Int64} (h : RepairCanMoveAt s t place) :
+    CIFix.runsAt t.ciFix place 0 = true := by
+  cases hf : t.ciFix with
+  | none => simp only [RepairCanMoveAt, hf] at h
+  | some f =>
+    have hrun : CIFix.runsAt t.ciFix place f.entry = true := by
+      exact (show _ ∧ _ from by simpa only [RepairCanMoveAt, hf] using h).1
+    simp only [hf, CIFix.runsAt, Option.any_some, beq_self_eq_true, Bool.or_true, Bool.and_true] at hrun ⊢
+    exact hrun
+
 /-- The task has no matching repair delivery or report; the only possible repair place is the recorded one. -/
 def NoRepairMove (s : State) (t : Task) : Prop :=
   match t.ciFix with
@@ -165,9 +175,16 @@ def EarlierHolds (s : State) (i j : Nat) : Prop :=
 
 instance (s : State) (i j : Nat) : Decidable (EarlierHolds s i j) := by unfold EarlierHolds; infer_instance
 
-/-- Something holds the agent the held start at index `i` waits for: an occupant of the running steps, or an earlier
-held start of the generation (Go's `agentWaitReady` is false, `Step.lean:169-174`). -/
-def Blocked (s : State) (i : Nat) : Prop := (∃ a, OccupantHolds s i a) ∨ ∃ j, EarlierHolds s i j
+/-- `agent_wait.go:301–309` checks the held place's own active repair before reading agent reservations. -/
+def HeldRepair (s : State) (i : Nat) : Prop :=
+  let w := s.agentWaiters.getD i default
+  ∃ t ∈ s.tasks, t.id = w.task ∧ RepairCanMoveAt s t w.place
+
+instance (s : State) (i : Nat) : Decidable (HeldRepair s i) := by unfold HeldRepair; infer_instance
+
+/-- A held start is blocked by a running occupant, a preceding held start, or a repair at the exact held place. -/
+def Blocked (s : State) (i : Nat) : Prop :=
+  (∃ a, OccupantHolds s i a) ∨ (∃ j, EarlierHolds s i j) ∨ HeldRepair s i
 
 /-- Every held start of a task that waits for its agent has a blocker (`Blocked`): no held start's agent is free. The
 close's `AgentAvailable` leaves this (`agentAvailable_blocked`, `ProgressHeldBlocked.lean`), and the acts after it keep it

@@ -932,36 +932,98 @@ theorem put_occupants_sorted {l : List AgentOccupant} (hl : l.Pairwise OccupantB
     (v : AgentOccupant) : (put l v compareOccupants).Pairwise OccupantBefore :=
   put_occupants_pairwise hl v
 
-/-- `rememberRunningAgent` records nothing, or puts an occupant of the task's id, not held by children. -/
+/-- `rememberRunningAgent` either changes nothing or writes the task/place key, not held by children. -/
 theorem rememberRunningAgent_cases (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
     rememberRunningAgent st t step claim = st ∨
-      ∃ v : AgentOccupant, v.task = t.id ∧ v.childrenHeld = false ∧ rememberRunningAgent st t step claim =
-        { st with s.runningAgents := put st.s.runningAgents v compareOccupants } := by
+      ∃ v : AgentOccupant, v.task = t.id ∧ v.place = t.«at» ∧ v.childrenHeld = false ∧
+        rememberRunningAgent st t step claim = { st with s.runningAgents := put st.s.runningAgents v compareOccupants } := by
   unfold rememberRunningAgent
   split
   · exact Or.inl rfl
-  · exact Or.inr ⟨_, rfl, rfl, rfl⟩
+  · exact Or.inr ⟨_, rfl, rfl, rfl, rfl⟩
 
-/-- `rememberRunningAgent` keeps the invariant where the task it records runs at its step waiting for nothing (or a
-join). -/
+/-- An existing primary of the task can only be replaced at its own place.
+`step.go:424–427,484–485` forgets the old primary on the normal entry path before remembering the new start. -/
+def PrimaryAtKey (s : State) (t : Task) : Prop :=
+  ∀ u ∈ s.tasks, u.id = t.id → ∀ b ∈ s.runningAgents, b.task = t.id →
+    CIFix.runsAt u.ciFix b.place 0 = false → b.place = t.«at»
+
+theorem taskFix_of_member {s : State} {t : Task} (hN : (s.tasks.map (·.id)).Nodup) (ht : t ∈ s.tasks) :
+    taskFix s t.id = t.ciFix := by
+  have hf := (Workflow.taskIndex_found (List.mem_map_of_mem ht)).1
+  obtain ⟨-, hu, hid⟩ := C5Frames.taskIndex_found hf
+  have hu' := C5Frames.eq_of_ids_nodup hN hu ht hid
+  unfold taskFix
+  simp only [hf, ↓reduceIte, hu']
+
+theorem forgetRunningAgent_no_primary {P : List (String × Int64)} {st : Stepping} (h : Core P st.s)
+    (t : Task) (ht : t ∈ st.s.tasks) :
+    ∀ a ∈ (forgetRunningAgent st t.id).s.runningAgents, a.task = t.id →
+      CIFix.runsAt t.ciFix a.place 0 = true := by
+  have hf := taskFix_of_member h.contract.nodup ht
+  have hg := forgetRunningAgent_gone st t.id h.contract.parts.2.1 h.occupants.1
+  have hu : ∀ a ∈ st.s.runningAgents, ∀ b ∈ st.s.runningAgents,
+      forgettableOccupant (taskFix st.s t.id) t.id a = true →
+      forgettableOccupant (taskFix st.s t.id) t.id b = true → a = b := by
+    intro a ha b hb hA hB
+    simp only [forgettableOccupant, hf, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at hA hB
+    obtain ⟨u, hu, hid, hOcc⟩ := h.occupants.2 a ha
+    have he := C5Frames.eq_of_ids_nodup h.contract.nodup hu ht (hid.trans hA.1)
+    subst he
+    rcases hOcc with ⟨-, -, hUnique⟩ | hRepair
+    · exact (hUnique b hb hB.1 hB.2).symm
+    · exact absurd hRepair.running (by rw [hA.2]; decide)
+  intro a ha htask
+  have he := hg hu a ha
+  simpa only [forgettableOccupant, hf, htask, beq_self_eq_true, Bool.true_and, Bool.not_eq_false'] using he
+
+theorem forgetRunningAgent_primaryAtKey {P : List (String × Int64)} {st : Stepping} (h : Core P st.s)
+    (t : Task) (ht : t ∈ st.s.tasks) :
+    PrimaryAtKey (forgetRunningAgent st t.id).s t := by
+  intro u hu hud b hb hbt hpr
+  have he := C5Frames.eq_of_ids_nodup h.contract.nodup hu ht hud
+  subst he
+  exact absurd (forgetRunningAgent_no_primary h t ht b hb hbt) (by rw [hpr]; decide)
+
 theorem rememberRunningAgent_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) (t : Task)
-    (step : LineStep) (claim : String)
+    (step : LineStep) (claim : String) (hkey : PrimaryAtKey st.s t)
     (ht : ∃ u ∈ st.s.tasks, u.id = t.id ∧
-      (Idle u ∧ (stepAt u u.«at»).2 = true ∨ u.state = TaskRunning ∧ u.wait = WaitJoin)) :
+      (((Idle u ∧ (stepAt u u.«at»).2 = true) ∨ u.state = TaskRunning ∧ u.wait = WaitJoin) ∧
+        CIFix.runsAt u.ciFix t.«at» 0 = false ∨ RepairCanMoveAt st.s u t.«at»)) :
     Keeps P (rememberRunningAgent st t step claim) := by
-  rcases rememberRunningAgent_cases st t step claim with he | ⟨v, hvt, hvc, he⟩
+  rcases rememberRunningAgent_cases st t step claim with he | ⟨v, hvt, hvp, _, he⟩
   · rw [he]; exact h
   · rw [he]
     refine h.step (grows_of_eq rfl rfl) fun hi => Or.inr ?_
     have hc := (invAt_iff.mp hi).1
-    refine core_running hc (by same_rfl) ⟨put_occupants_sorted hc.occupants.1 _, fun o ho => ?_⟩
-    have ho' : o ∈ put st.s.runningAgents v compareOccupants := by dsimp only at ho; exact ho
-    rcases mem_put_cases ho' with ho | ho
-    · exact hc.occupants.2 o ho
-    · rw [ho, hvt]
-      obtain ⟨u, hu, hi, hp | hp⟩ := ht
-      · exact ⟨u, hu, hi, Or.inl hp⟩
-      · exact ⟨u, hu, hi, Or.inr (Or.inl hp)⟩
+    let agents := put st.s.runningAgents v compareOccupants
+    have hs : agents.Pairwise OccupantBefore := put_occupants_sorted hc.occupants.1 v
+    have hv : v ∈ agents := mem_put_self _ _ _
+    refine core_running hc (by same_rfl) ⟨hs, fun o ho => ?_⟩
+    change o ∈ agents at ho
+    rcases mem_put_cases ho with hoOld | rfl
+    · obtain ⟨u, hu, hid, hOld⟩ := hc.occupants.2 o hoOld
+      refine ⟨u, hu, hid, ?_⟩
+      rcases hOld with ⟨hp, hnr, hUniq⟩ | hRepair
+      · refine Or.inl ⟨hp, hnr, fun b hb hbt hnrB => ?_⟩
+        change b ∈ agents at hb
+        rcases mem_put_cases hb with hbOld | rfl
+        · exact hUniq b hbOld hbt hnrB
+        · have hut : u.id = t.id := hbt.symm.trans hvt
+          have hop := hkey u hu hut o hoOld (hid.symm.trans hut) hnr
+          exact occupant_unique hs hv ho (Prod.ext (hbt.trans hid) (hvp.trans hop.symm))
+      · exact Or.inr (by cases hf : u.ciFix <;> simpa only [RepairCanMoveAt, hf] using hRepair)
+    · obtain ⟨u, hu, hut, hNew⟩ := ht
+      refine ⟨u, hu, hut.trans hvt.symm, ?_⟩
+      rcases hNew with ⟨hp, hnr⟩ | hRepair
+      · refine Or.inl ⟨hp, by rwa [hvp], fun b hb hbt hnrB => ?_⟩
+        change b ∈ agents at hb
+        rcases mem_put_cases hb with hbOld | rfl
+        · have hbp := hkey u hu hut b hbOld (hbt.trans hut) hnrB
+          exact occupant_unique hs hb hv (Prod.ext (hbt.trans (hut.trans hvt.symm)) (hbp.trans hvp.symm))
+        · rfl
+      · rw [← hvp] at hRepair
+        exact Or.inr (by cases hf : u.ciFix <;> simpa only [RepairCanMoveAt, hf] using hRepair)
 
 theorem grows_rememberRunningAgent (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
     Grows st (rememberRunningAgent st t step claim) := by
@@ -1921,6 +1983,28 @@ theorem grows_enterReady (st : Stepping) (t : Task) (step : LineStep) (claim : S
   · rw [enterReady_take st t step claim mb c reason n hT, takeMerge_eq]
     exact ((hE.trans (grows_mergerTasks _ _ _)).trans (grows_tellEnded _ n)).trans (grows_emit _ _)
 
+/-- The ordinary ready branch starts a primary only when its phase and claim occupy an agent. -/
+def PrimaryEnabled (t : Task) (step : LineStep) (claim : String) : Prop :=
+  t.id ≠ "" ∧ claim ≠ "" ∧ step.owner = false ∧ step.phase ≠ Merging
+
+private theorem rememberPrimary_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st)
+    (t : Task) (step : LineStep) (claim : String) (hkey : PrimaryAtKey st.s t) (ht : t ∈ st.s.tasks)
+    (hIdle : Idle t) (hStep : (stepAt t t.«at»).2 = true)
+    (hFree : PrimaryEnabled t step claim → CIFix.runsAt t.ciFix t.«at» 0 = false) :
+    Keeps P (rememberRunningAgent st t step claim) := by
+  by_cases hEnabled : PrimaryEnabled t step claim
+  · exact rememberRunningAgent_keeps h t step claim hkey
+      ⟨t, ht, rfl, Or.inl ⟨Or.inl ⟨hIdle, hStep⟩, hFree hEnabled⟩⟩
+  · have hEq : rememberRunningAgent st t step claim = st := by
+      unfold rememberRunningAgent
+      split
+      · rfl
+      · rename_i hGuard
+        exfalso
+        simp only [Bool.or_eq_true, beq_iff_eq, Bool.not_eq_true', not_or] at hGuard
+        exact hEnabled ⟨hGuard.1.1.1.2, hGuard.1.1.2, Bool.eq_false_iff.mpr hGuard.1.2, hGuard.2⟩
+    rwa [hEq]
+
 /-- `enterReady` from an entry (`fromAgent` false, as `enter` calls it) keeps the invariant: the entered task, idle at
 its step and exempt, is owed its start, or takes the merge into verifying, or stands at a merge into another issue's
 branch; its exemption leaves the list. Where the merge is taken, no occupant names the task. -/
@@ -1929,7 +2013,9 @@ theorem enterReady_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) {step : LineStep} (hstp : step = (stepAt t t.«at»).1)
     (hP : (t.id, t.«at») ∈ P)
     (hocc : step.phase = Merging → InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.task ≠ t.id)
-    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (claim : String) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
+    (hkey : PrimaryAtKey st.s t) (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (claim : String)
+    (hFree : PrimaryEnabled t step claim → CIFix.runsAt t.ciFix t.«at» 0 = false)
+    (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     Keeps Q (enterReady st t step claim mb c reason n false default) := by
   rcases h with hb | hI
   · exact Or.inl (hb.grows (grows_enterReady st t step claim mb c reason n))
@@ -1948,8 +2034,7 @@ theorem enterReady_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
         { (default : Owe) with
           claim := claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
           entry := nextEntryOf st.s step.role, movedBack := mb, report := c, reason := reason }
-      have hR := tellEnded_keeps (rememberRunningAgent_keeps hO t step claim
-        ⟨t, htm, rfl, Or.inl ⟨⟨hrun, hw⟩, hstep⟩⟩) n
+      have hR := tellEnded_keeps (rememberPrimary_keeps hO t step claim hkey htm ⟨hrun, hw⟩ hstep hFree) n
       split
       · exact emit_keeps hR _
       · exact hR
@@ -1997,8 +2082,9 @@ theorem enterReady_agent_keeps {P Q : List (String × Int64)} {st : Stepping} (h
     (hw : t.wait = "") (hstep : (stepAt t t.«at»).2 = true) {step : LineStep} (hstp : step = (stepAt t t.«at»).1)
     (hP : (t.id, t.«at») ∈ P)
     (hocc : step.phase = Merging → InvAt P st.s → ∀ o ∈ st.s.runningAgents, o.task ≠ t.id)
-    (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (claim : String) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
-    (failed : FailedInput) :
+    (hkey : PrimaryAtKey st.s t) (hPQ : ∀ x ∈ P, x.1 ≠ t.id → x ∈ Q) (claim : String)
+    (hFree : PrimaryEnabled t step claim → CIFix.runsAt t.ciFix t.«at» 0 = false)
+    (mb : Bool) (c : Handoff) (reason : String) (n : Notice) (failed : FailedInput) :
     Keeps Q (enterReady st t step claim mb c reason n true failed) := by
   rcases h with hb | hI
   · exact Or.inl (hb.grows (grows_enterReady_agent st t step claim mb c reason n failed))
@@ -2017,8 +2103,7 @@ theorem enterReady_agent_keeps {P Q : List (String × Int64)} {st : Stepping} (h
           claim := claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
           entry := nextEntryOf st.s step.role, movedBack := mb, report := c, reason := reason, failed := failed,
           fromAgentWait := true }
-      have hR := tellEnded_keeps (rememberRunningAgent_keeps hO t step claim
-        ⟨t, htm, rfl, Or.inl ⟨⟨hrun, hw⟩, hstep⟩⟩) n
+      have hR := tellEnded_keeps (rememberPrimary_keeps hO t step claim hkey htm ⟨hrun, hw⟩ hstep hFree) n
       split
       · exact emit_keeps hR _
       · exact hR

@@ -921,8 +921,13 @@ private theorem enterCI_written_frame (x : Stepping) (i : Nat) (task : Task) (ba
 private theorem wakeCIAttester_frame (x : Stepping) (i : Nat) (t : Task) (place : Int64) (why : String)
     (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) (ht : (x.s.tasks.getD i default).id = t.id) :
     Frame i x (wakeCIAttester x i t place why) := by
-  unfold wakeCIAttester
-  exact (enterCI_written_frame _ _ _ _ _ hi hn ht).same (same_ciTell _ _ _ _)
+  let t' := { t with «at» := place, state := TaskRunning, wait := "" }
+  let q := { x with s.tasks := putTask x.s.tasks i t' }
+  let reason := "Follow the separate failure notice for this task."
+  have hE : Frame i x (enterCI q t' false reason) :=
+    enterCI_written_frame x i t' false reason hi hn ht
+  change Frame i x (ciTell (enterCI q t' false reason) place t' why)
+  exact hE.same (same_ciTell (enterCI q t' false reason) place t' why)
 
 private theorem returnAfterCI_frame (x : Stepping) (i : Nat) (t : Task) (place : Int64) (why : String)
     (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) (ht : (x.s.tasks.getD i default).id = t.id) :
@@ -994,7 +999,7 @@ private theorem addFixChecks_frame (x : Stepping) (i : Nat) (f : CIFix) (t : Tas
       · exact hbId
       · rfl
       · rfl
-      · exact ⟨[], by simp⟩
+      · exact ⟨[], by simp [b]⟩
 
 private theorem ciAttester_frame (x : Stepping) (i : Nat) (t : Task) (head : String)
     (failed : List String) (finished : Bool) (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup)
@@ -1041,7 +1046,9 @@ private theorem same_tellCIStepFailures (x : Stepping) (t : Task) (head : String
   unfold tellCIStepFailures
   apply foldl_same
   intro q check
-  dsimp only
+  let mark := ciMark q.s t ToldCIStep head (appendInt entry 0 ++ ":" ++ check)
+  change Same q (if q.s.told.contains mark then q else
+    ciTell { q with s.told := putTold q.s.told mark } place t (ciBrief t head [check]))
   split
   · exact Same.refl _
   · exact same_ciTell _ _ _ _
@@ -1237,7 +1244,7 @@ private theorem moveOnPrimary_effects (st : Stepping) (j : Nat) (c : Handoff) (n
     · have hX := (hF2.trans ((same_forgetRunningAgent st2 T.id).whole.frame j)).trans
         ((frame_set _ j { T with state := doneState st2.s T } (by rw [forgetRunningAgent_tasks, hT2])).same
           (same_tellEnded _ n))
-      simp only [hw, ↓reduceIte]
+      try simp only [hw, ↓reduceIte]
       exact Or.inr (primaryMoveEnded hX w)
     · have hY := hF2.trans (frame_set st2 j { T with «at» := T.«at» + 1 } (by rw [hT2]))
       have hN2 : ((putTask st2.s.tasks j { T with «at» := T.«at» + 1 }).map (·.id)).Nodup := by
@@ -1253,7 +1260,7 @@ private theorem moveOnPrimary_effects (st : Stepping) (j : Nat) (c : Handoff) (n
         { T with «at» := T.«at» + 1 } false c "" n (by rw [hti]) hN2
       rw [hti] at hE
       have hX := hY.trans hE
-      simp only [hw, ↓reduceIte]
+      try simp only [hw, ↓reduceIte]
       exact Or.inr (primaryMoveEnded hX w)
   · simp only [↓reduceIte]
     split
