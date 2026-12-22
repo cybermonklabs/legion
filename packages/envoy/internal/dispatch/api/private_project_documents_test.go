@@ -144,6 +144,22 @@ func (rig *privateDocumentRig) place(t *testing.T, project string) documentPlace
 	}](t, spec).Slug, document: document.ID, documentSlug: document.Slug}
 }
 
+// documentPathOf is the row a route whose path names documents is held to: the one document it
+// names (documentRowOf), else the issue or the project whose documents it names, else none. The sight
+// gate holds each such route on that row (sightPath), or the document check does (withinSeenDocument).
+func documentPathOf(route apiRoute) projectPath {
+	switch of := documentRowOf(route); {
+	case of == projectPathArtifact:
+		return of
+	case holdsSegments(route.Pattern, "/issues/{key}/artifacts"):
+		return projectPathIssue
+	case holdsSegments(route.Pattern, "/projects/{key}/artifacts"):
+		return projectPathProject
+	default:
+		return of
+	}
+}
+
 // namesADocument reports whether route's path names documents: an {id} the prefix layer reads as
 // an artifact, anything under /artifacts/{id}, the documents of an issue or of a project, or the
 // target of a mark, which is a document where the path's {kind} is one.
@@ -208,14 +224,16 @@ var documentProbes atomic.Int64
 // document and is not classified (documentPathOf) is a fault, since no check holds it. The owner's
 // request is sent first: where it reaches the handler, the owner's, the listed person's and the
 // unlisted person's request for the public project's document must each reach it once with its own
-// value, and each read of a document by its id must find it. The unlisted person's request for the
-// private project's document must reach the handler once with the document's id, and the
-// handler's read of it must answer as for an id no document has (isArtifactNotFound), where the
-// handler reads the document by that id (readsDocumentByID); on every other route - a path that
-// names the document by its issue's or its project's key, and a test hook's live room - the
-// request must not reach the handler at all. A route whose probe no request carries to the handler
-// (an outer layer refuses it alike for every caller) is left to the answer comparisons. It answers
-// the routes it walked, each as "<method> <pattern>".
+// value, and each read of a document by its id must find it. On a route the sight gate holds on the
+// document's row (sightPath), the unlisted person's request for the private project's document must
+// not reach the handler, since the gate answers it as it answers a document nobody holds, before
+// any key is claimed or any body decoded (holdToSight). On a route the gate admits every full
+// member to (sightUntilPrivate), where the document check holds the document, that request must
+// reach the handler once with the document's id, and the handler's read of it must answer as for an
+// id no document has (isArtifactNotFound), where the handler reads the document by that id
+// (readsDocumentByID); on every other route the request must not reach the handler at all. A route
+// whose probe no request carries to the handler (an outer layer refuses it alike for every caller)
+// is left to the answer comparisons. It answers the routes it walked, each as "<method> <pattern>".
 func (rig *privateDocumentRig) documentCheckFaults(t *testing.T, routes []apiRoute, serve func(apiRoute) http.Handler) (faults, walked []string) {
 	t.Helper()
 	for _, route := range routes {
@@ -269,7 +287,7 @@ func (rig *privateDocumentRig) documentCheckFaults(t *testing.T, routes []apiRou
 			}
 		}
 		send(rig.private, unlistedPerson)
-		switch byID := readsDocumentByID(route, documentPathOf(route)); {
+		switch byID := route.Sight != sightPath && readsDocumentByID(route, documentPathOf(route)); {
 		case byID && (ran != 1 || seen != rig.private.document || read != "no document"):
 			faults = append(faults, fmt.Sprintf("%s: the unlisted person's request for the private project's document ran the handler %d times with %q, whose read by id found %q, want once, finding no document",
 				name, ran, seen, read))
