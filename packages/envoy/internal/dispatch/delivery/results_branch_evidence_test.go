@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -152,5 +153,128 @@ func TestDeliveryRefreshRetainsFailureWithoutMakingMergeCurrent(t *testing.T) {
 	stale, err := ListStalePullRequestHeads(ctx, pool, 5)
 	if err != nil || len(stale) != 1 || stale[0].Number != number {
 		t.Fatalf("the failed row is no longer offered to reconcile: %v, %v", stale, err)
+	}
+}
+
+func TestResultsHistoryWriterRetainsDefaultBranchFailureUntilProved(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const (
+		repo, by = "acme/widgets", "failed-history-repository-read"
+		sha      = "1111111111111111111111111111111111111111"
+	)
+	started := time.Now()
+	if err := RecordResultsPush(ctx, pool, repo, "main", "", sha, "", "", started); err != nil {
+		t.Fatal(err)
+	}
+	fake := newFakeGitHub(t)
+	var recovered atomic.Bool
+	fake.handle("GET /repos/acme/widgets", func(w http.ResponseWriter, _ *http.Request) {
+		if !recovered.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		mustEncode(t, w, map[string]any{"default_branch": "main", "full_name": repo})
+	})
+	writer := historyEvidenceWriter{pool: pool, client: fake.newTestClient(), readBound: 15 * time.Second}
+	if err := writer.prepareBranch(WithReadID(ctx, by), repo, "", sha); err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatalf("fill writer error = %v; want GitHub 502", err)
+	}
+	branch, state, err := ResultsDefaultBranch(ctx, pool, "Acme/Widgets")
+	var failed *EarlierReadError
+	if branch != "" || state == RepositoryReadable || !errors.As(err, &failed) ||
+		failed.Read.By != by || failed.Read.At.Before(started.Add(-time.Microsecond)) || !strings.Contains(failed.Read.Cause, "502") {
+		t.Fatalf("stored default branch = %q, %v, %v (stamp %+v); want only the writer's 502", branch, state, err, failed)
+	}
+	recovered.Store(true)
+	if err := writer.prepareBranch(WithReadID(ctx, "successful-history-repository-read"), repo, "", sha); err != nil {
+		t.Fatalf("fill writer recovery: %v", err)
+	}
+	if branch, state, err := ResultsDefaultBranch(ctx, pool, repo); branch != "main" || state != RepositoryReadable || err != nil {
+		t.Fatalf("stored default branch after recovery = %q, %v, %v; want main without a failure", branch, state, err)
+	}
+}
+
+func TestResultsReconcileRetainsBranchFailureOnlyAtTheComparedTip(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const (
+		repo   = "acme/widgets"
+		branch = "Release"
+		oldTip = "1111111111111111111111111111111111111111"
+		tip    = "2222222222222222222222222222222222222222"
+		commit = "3333333333333333333333333333333333333333"
+		by     = "failed-real-reconcile-branch-read"
+	)
+	at := time.Now().Add(-time.Minute)
+	if err := RecordResultsPush(ctx, pool, repo, branch, "", oldTip, "", "", at); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `
+		insert into branch_commits (repo, branch, sha, on_branch, compared_tip, checked_at)
+		values ($1, $2, $3, false, $4, $5)
+	`, repo, branch, commit, oldTip, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordResultsPush(ctx, pool, repo, branch, oldTip, tip, "", "", at.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var recovered atomic.Bool
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/widgets/compare/"+tip+"..."+commit, func(w http.ResponseWriter, _ *http.Request) {
+		if !recovered.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		mustEncode(t, w, map[string]any{"status": "behind"})
+	})
+	client := fake.newTestClient(githubapp.WithLimits(ratelimit.New(pool)))
+	if err := repairResultsBranchAnswers(WithReadID(ctx, by), pool, client, repo, branch); err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatalf("reconcile error = %v; want GitHub 502", err)
+	}
+	answers, failures, err := ResultsBranchEvidence(ctx, pool, "Acme/Widgets", branch, []string{commit})
+	if err != nil || answers[commit] != BranchUnknown || failures[commit].By != by {
+		t.Fatalf("failed exact-tip comparison = %v, %+v, %v; want only the writer's failure", answers[commit], failures[commit], err)
+	}
+	var savedTip string
+	var failure EarlierRead
+	err = pool.QueryRow(ctx, `
+		select compared_tip, failed_by, failed_at, failure
+		from results_branch_failures where repo = $1 and branch = $2 and sha = $3
+	`, repo, branch, commit).Scan(&savedTip, &failure.By, &failure.At, &failure.Cause)
+	if err != nil || savedTip != tip || failure.By != by || failure.At.Before(at) || !strings.Contains(failure.Cause, "502") {
+		t.Fatalf("stored branch failure = %q, %+v, %v; want the writer's 502 at %s", savedTip, failure, err, tip)
+	}
+	advanced := time.Now()
+	const nextTip = "4444444444444444444444444444444444444444"
+	if err := RecordResultsPush(ctx, pool, repo, branch, tip, nextTip, "", "", advanced); err != nil {
+		t.Fatal(err)
+	}
+	answers, failures, err = ResultsBranchEvidence(ctx, pool, repo, branch, []string{commit})
+	if err != nil || answers[commit] != BranchUnknown || failures[commit] != (EarlierRead{}) {
+		t.Fatalf("an old-tip failure explained the new tip: %v, %+v, %v", answers[commit], failures[commit], err)
+	}
+	if err := RecordResultsPush(ctx, pool, repo, branch, nextTip, commit, "", "", advanced.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	answers, failures, err = ResultsBranchEvidence(ctx, pool, repo, branch, []string{commit})
+	if err != nil || answers[commit] != BranchCarries || failures[commit] != (EarlierRead{}) {
+		t.Fatalf("a failure shadowed the pushed proof: %v, %+v, %v", answers[commit], failures[commit], err)
+	}
+	if err := RecordResultsPush(ctx, pool, repo, branch, commit, tip, "", "", advanced.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	recovered.Store(true)
+	if err := repairResultsBranchAnswers(WithReadID(ctx, "successful-real-reconcile-branch-read"), pool, client, repo, branch); err != nil {
+		t.Fatal(err)
+	}
+	answers, failures, err = ResultsBranchEvidence(ctx, pool, repo, branch, []string{commit})
+	if err != nil || answers[commit] != BranchCarries || failures[commit] != (EarlierRead{}) {
+		t.Fatalf("recovered exact-tip comparison = %v, %+v, %v; want carries without failure", answers[commit], failures[commit], err)
+	}
+	var stillStored bool
+	if err := pool.QueryRow(ctx, `select exists(select 1 from results_branch_failures where repo = $1 and branch = $2 and sha = $3)`,
+		repo, branch, commit).Scan(&stillStored); err != nil || stillStored {
+		t.Fatalf("recovered writer left its earlier diagnostic in storage: %t, %v", stillStored, err)
 	}
 }

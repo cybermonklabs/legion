@@ -1,0 +1,2 @@
+drop table results_branch_failures;
+drop table results_default_branch_failures;

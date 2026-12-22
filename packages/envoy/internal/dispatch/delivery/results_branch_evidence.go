@@ -25,13 +25,18 @@ func RecordResultsDefaultBranch(ctx context.Context, q refs.Execer, repo, branch
 		return nil
 	}
 	_, err := q.Exec(ctx, `
-		insert into results_default_branches as old (repo, branch, observed_at)
-		values (lower($1), $2, $3)
-		on conflict (repo) do update
-		set branch = case when old.observed_at = excluded.observed_at then '' else excluded.branch end,
-		    observed_at = excluded.observed_at
-		where old.observed_at < excluded.observed_at or
-			(old.observed_at = excluded.observed_at and old.branch <> excluded.branch)
+		with recorded as (
+			insert into results_default_branches as old (repo, branch, observed_at)
+			values (lower($1), $2, $3)
+			on conflict (repo) do update
+			set branch = case when old.observed_at = excluded.observed_at then '' else excluded.branch end,
+			    observed_at = excluded.observed_at
+			where old.observed_at < excluded.observed_at or
+				(old.observed_at = excluded.observed_at and old.branch <> excluded.branch)
+			returning repo, observed_at
+		)
+		delete from results_default_branch_failures f using recorded
+		where f.repo = recorded.repo and f.failed_at <= recorded.observed_at
 	`, repo, branch, at)
 	return err
 }
@@ -39,14 +44,69 @@ func RecordResultsDefaultBranch(ctx context.Context, q refs.Execer, repo, branch
 // ResultsDefaultBranch reads the observed repository object without a GitHub request.
 func ResultsDefaultBranch(ctx context.Context, q store.Queryer, repo string) (string, RepositoryRead, error) {
 	var branch string
-	err := q.QueryRow(ctx, `select branch from results_default_branches where repo = lower($1)`, repo).Scan(&branch)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && branch == "" {
-		return "", RepositoryReadFailed, errDefaultBranchNotRecorded
+	var by, cause *string
+	var at *time.Time
+	err := q.QueryRow(ctx, `
+		select coalesce(d.branch, ''), f.failed_by, f.failed_at, f.failure
+		from (select lower($1) as repo) wanted
+		left join results_default_branches d using (repo)
+		left join results_default_branch_failures f
+			on f.repo = wanted.repo and coalesce(d.branch, '') = ''
+			and (d.observed_at is null or f.failed_at > d.observed_at)
+	`, repo).Scan(&branch, &by, &at, &cause)
+	if err == nil && branch == "" {
+		return "", RepositoryReadFailed, heldError(errDefaultBranchNotRecorded, earlierReadOf(by, cause, at))
 	}
 	if err != nil {
 		return "", RepositoryReadFailed, fmt.Errorf("read the stored default branch of %s: %w", repo, err)
 	}
 	return branch, RepositoryReadable, nil
+}
+
+// PrepareResultsDefaultBranch fills a missing repository fact off the results
+// read path. A failed GitHub attempt is diagnostic evidence, not a branch name.
+func (c *Branches) PrepareResultsDefaultBranch(ctx context.Context, pool *store.Pool, client *githubapp.Client, repo string, observed time.Time) (string, error) {
+	branch, _, err := ResultsDefaultBranch(ctx, pool, repo)
+	if !errors.Is(err, errDefaultBranchNotRecorded) {
+		return branch, err
+	}
+	branch, state, err := c.DefaultBranchOf(ctx, client, repo, observed)
+	if err != nil {
+		return "", saveResultsBranchFailure(ctx, observed, err, func(ctx context.Context, read EarlierRead) error {
+			_, err := pool.Exec(ctx, `
+				insert into results_default_branch_failures as old (repo, failed_by, failed_at, failure)
+				values (lower($1), $2, $3, $4)
+				on conflict (repo) do update
+				set failed_by = excluded.failed_by, failed_at = excluded.failed_at, failure = excluded.failure
+				where old.failed_at < excluded.failed_at
+			`, repo, read.By, read.At, read.Cause)
+			return err
+		})
+	}
+	if state != RepositoryReadable || branch == "" {
+		return "", errDefaultBranchNotRecorded
+	}
+	if err := RecordResultsDefaultBranch(ctx, pool, repo, branch, observed); err != nil {
+		return "", err
+	}
+	branch, _, err = ResultsDefaultBranch(ctx, pool, repo)
+	return branch, err
+}
+
+func saveResultsBranchFailure(ctx context.Context, at time.Time, original error, save func(context.Context, EarlierRead) error) error {
+	read := EarlierRead{By: ReadIDOf(ctx), At: at, Cause: causeText(original)}
+	var earlier *EarlierReadError
+	if errors.As(original, &earlier) && !earlier.Read.At.IsZero() && earlier.Read.Cause != "" {
+		read = earlier.Read
+	}
+	// Save the cause after a GitHub timeout or client disconnect, as the
+	// commit discovery writer does. The original error still governs the writer.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
+	if err := save(ctx, read); err != nil {
+		return errors.Join(original, fmt.Errorf("store a results branch failure: %w", err))
+	}
+	return original
 }
 
 // RecordResultsPush records the new tip before any comparison reads. It carries
@@ -113,25 +173,42 @@ var ErrResultsBranchNotRecorded = errors.New("the branch comparison has not been
 // ResultsBranchAnswers returns only proved branch membership. A no is valid
 // only at the exact stored tip the comparison used.
 func ResultsBranchAnswers(ctx context.Context, q store.Queryer, repo, branch string, shas []string) (map[string]BranchAnswer, error) {
+	answers, _, err := ResultsBranchEvidence(ctx, q, repo, branch, shas)
+	return answers, err
+}
+
+// ResultsBranchEvidence reads the proof and its diagnostic fallback in the
+// same snapshot. A failure at an old tip cannot explain the current answer.
+func ResultsBranchEvidence(ctx context.Context, q store.Queryer, repo, branch string, shas []string) (map[string]BranchAnswer, map[string]EarlierRead, error) {
 	rows, err := q.Query(ctx, `
-		select distinct wanted.sha, case
-			when answers.on_branch or wanted.sha = tips.tip then true
-			when answers.compared_tip = tips.tip then answers.on_branch
-		end as on_branch
+		select distinct wanted.sha, proof.on_branch, f.failed_by, f.failed_at, f.failure
 		from unnest($3::text[]) as wanted(sha)
 		left join results_branch_tips tips on tips.repo = lower($1) and tips.branch = $2
 		left join branch_commits answers on answers.repo = lower($1) and answers.branch = $2 and answers.sha = wanted.sha
+		cross join lateral (
+			select case
+				when answers.on_branch or wanted.sha = tips.tip then true
+				when answers.compared_tip = tips.tip then answers.on_branch
+			end as on_branch
+		) proof
+		left join results_branch_failures f
+			on f.repo = lower($1) and f.branch = $2 and f.sha = wanted.sha and proof.on_branch is null
+			and (f.compared_tip = tips.tip or f.compared_tip is null
+				and (tips.observed_at is null or tips.observed_at <= f.failed_at))
 	`, repo, branch, shas)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer rows.Close()
 	answers := make(map[string]BranchAnswer, len(shas))
+	var failures map[string]EarlierRead
 	for rows.Next() {
 		var sha string
 		var carries *bool
-		if err := rows.Scan(&sha, &carries); err != nil {
-			return nil, err
+		var by, cause *string
+		var at *time.Time
+		if err := rows.Scan(&sha, &carries, &by, &at, &cause); err != nil {
+			return nil, nil, err
 		}
 		if carries != nil {
 			if *carries {
@@ -139,9 +216,14 @@ func ResultsBranchAnswers(ctx context.Context, q store.Queryer, repo, branch str
 			} else {
 				answers[sha] = BranchDoesNotCarry
 			}
+		} else if cause != nil {
+			if failures == nil {
+				failures = make(map[string]EarlierRead)
+			}
+			failures[sha] = earlierReadOf(by, cause, at)
 		}
 	}
-	return answers, rows.Err()
+	return answers, failures, rows.Err()
 }
 
 // PrepareResultsBranchAnswer is the write-side proof of membership. It never
@@ -156,15 +238,18 @@ func PrepareResultsBranchAnswer(ctx context.Context, pool *store.Pool, client *g
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
+	at := time.Now()
 	owner, name, token, err := repositoryRead(ctx, client, repo)
 	if err != nil {
-		return err
+		return recordResultsBranchFailure(ctx, pool, repo, branch, sha, nil, at, err)
 	}
 	if tip == nil {
 		observed := time.Now()
-		head, err := client.Branch(ctx, token, owner, name, branch)
+		head, err := askGitHub(ctx, func(call context.Context) (string, error) {
+			return client.Branch(call, token, owner, name, branch)
+		})
 		if err != nil {
-			return err
+			return recordResultsBranchFailure(ctx, pool, repo, branch, sha, nil, observed, err)
 		}
 		if !commitid.Valid(head) || commitid.Zero(head) {
 			return ErrResultsBranchNotRecorded
@@ -176,26 +261,51 @@ func PrepareResultsBranchAnswer(ctx context.Context, pool *store.Pool, client *g
 	}
 	carries := *tip == sha
 	if !carries {
-		carries, err = client.CommitOnBranch(ctx, token, owner, name, *tip, sha)
+		at = time.Now()
+		carries, err = askGitHub(ctx, func(call context.Context) (bool, error) {
+			return client.CommitOnBranch(call, token, owner, name, *tip, sha)
+		})
 		if err != nil {
-			return err
+			return recordResultsBranchFailure(ctx, pool, repo, branch, sha, tip, at, err)
 		}
 	}
 	tag, err := pool.Exec(ctx, `
-		insert into branch_commits as previous (repo, branch, sha, on_branch, compared_tip, checked_at)
-		select lower($1), $2, $3, $4, $5, clock_timestamp()
-		where $4::boolean or exists (
-			select 1 from results_branch_tips where repo = lower($1) and branch = $2 and tip = $5
+		with recorded as (
+			insert into branch_commits as previous (repo, branch, sha, on_branch, compared_tip, checked_at)
+			select lower($1), $2, $3, $4, $5, clock_timestamp()
+			where $4::boolean or exists (
+				select 1 from results_branch_tips where repo = lower($1) and branch = $2 and tip = $5
+			)
+			on conflict (repo, branch, sha) do update
+			set on_branch = previous.on_branch or excluded.on_branch,
+			    compared_tip = excluded.compared_tip,
+			    checked_at = excluded.checked_at
+			returning repo, branch, sha
+		), cleared as (
+			delete from results_branch_failures f using recorded
+			where (f.repo, f.branch, f.sha) = (recorded.repo, recorded.branch, recorded.sha)
+				and f.failed_at <= $6
 		)
-		on conflict (repo, branch, sha) do update
-		set on_branch = previous.on_branch or excluded.on_branch,
-		    compared_tip = excluded.compared_tip,
-		    checked_at = excluded.checked_at
-	`, repo, branch, sha, carries, *tip)
+		select 1 from recorded
+	`, repo, branch, sha, carries, *tip, at)
 	if err == nil && tag.RowsAffected() == 0 {
 		return ErrResultsBranchNotRecorded
 	}
 	return err
+}
+
+func recordResultsBranchFailure(ctx context.Context, pool *store.Pool, repo, branch, sha string, tip *string, at time.Time, original error) error {
+	return saveResultsBranchFailure(ctx, at, original, func(ctx context.Context, read EarlierRead) error {
+		_, err := pool.Exec(ctx, `
+			insert into results_branch_failures as old (repo, branch, sha, compared_tip, failed_by, failed_at, failure)
+			values (lower($1), $2, $3, $4, $5, $6, $7)
+			on conflict (repo, branch, sha) do update
+			set compared_tip = excluded.compared_tip, failed_by = excluded.failed_by,
+			    failed_at = excluded.failed_at, failure = excluded.failure
+			where old.failed_at < excluded.failed_at
+		`, repo, branch, sha, tip, read.By, read.At, read.Cause)
+		return err
+	})
 }
 
 // repairResultsBranchAnswers revisits previously known negatives made stale by

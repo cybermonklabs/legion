@@ -155,13 +155,13 @@ func (c *comparisonReader) readStoredBranches(ctx context.Context, repo, branch 
 	if len(shas) == 0 {
 		return
 	}
-	answers, err := delivery.ResultsBranchAnswers(c.server.resultsReadOn(ctx, dependencyOnBranch), c.server.deps.Store.Pool, repo, branch, shas)
+	answers, failures, err := delivery.ResultsBranchEvidence(c.server.resultsReadOn(ctx, dependencyOnBranch), c.server.deps.Store.Pool, repo, branch, shas)
 	for _, sha := range shas {
 		held := heldAnswer[delivery.BranchAnswer]{answer: answers[sha]}
 		if held.answer == delivery.BranchUnknown {
 			cause := err
 			if cause == nil {
-				cause = delivery.ErrResultsBranchNotRecorded
+				cause = earlierReadErr(delivery.ErrResultsBranchNotRecorded, failures[sha])
 			}
 			held.cause = &readCause{key: causeKey{dependency: dependencyOnBranch, repo: repo, branch: branch, commit: sha}, err: cause}
 		}
@@ -184,6 +184,7 @@ func (s *server) prepareResultBranches(ctx context.Context, issueKey, when strin
 	}
 	ctx, cancel := s.clock().WithTimeoutCause(ctx, s.gitHubDeadline(), errResultsGitHubDeadline)
 	defer cancel()
+	ctx, _ = s.resultsLog(ctx)
 	pool := s.deps.Store.Pool
 	var pulls []delivery.MergedPullRequest
 	var err error
@@ -199,18 +200,9 @@ func (s *server) prepareResultBranches(ctx context.Context, issueKey, when strin
 		return nil
 	}
 	observed := s.resultsNow()
-	branch, read, err := delivery.ResultsDefaultBranch(ctx, pool, *repo)
-	if read != delivery.RepositoryReadable {
-		branch, read, err = s.branches.DefaultBranchOf(ctx, s.deps.GitHub, *repo, observed)
-		if err != nil || read != delivery.RepositoryReadable || branch == "" {
-			if err == nil {
-				err = delivery.ErrResultsBranchNotRecorded
-			}
-			return linkedReadRefusal(*repo, sha, err)
-		}
-		if err := delivery.RecordResultsDefaultBranch(ctx, pool, *repo, branch, observed); err != nil {
-			return linkedReadRefusal(*repo, sha, err)
-		}
+	branch, err := s.branches.PrepareResultsDefaultBranch(ctx, pool, s.deps.GitHub, *repo, observed)
+	if err != nil {
+		return linkedReadRefusal(*repo, sha, err)
 	}
 	if err := delivery.PrepareResultsBranchAnswer(ctx, pool, s.deps.GitHub, *repo, branch, sha); err != nil {
 		return linkedReadRefusal(*repo, sha, err)

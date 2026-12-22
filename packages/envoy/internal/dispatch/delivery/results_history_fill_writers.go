@@ -187,32 +187,12 @@ func (w *historyEvidenceWriter) prepareBranch(ctx context.Context, repo, branch,
 	defer cancel()
 	if branch == "" {
 		var err error
-		branch, err = w.defaultBranch(ctx, repo)
+		branch, err = w.branches.PrepareResultsDefaultBranch(ctx, w.pool, w.client, repo, time.Now())
 		if err != nil {
 			return err
 		}
 	}
 	return PrepareResultsBranchAnswer(ctx, w.pool, w.client, repo, branch, sha)
-}
-
-func (w *historyEvidenceWriter) defaultBranch(ctx context.Context, repo string) (string, error) {
-	branch, _, err := ResultsDefaultBranch(ctx, w.pool, repo)
-	if !errors.Is(err, errDefaultBranchNotRecorded) {
-		return branch, err
-	}
-	now := time.Now()
-	branch, state, err := w.branches.DefaultBranchOf(ctx, w.client, repo, now)
-	if err != nil {
-		return "", err
-	}
-	if state != RepositoryReadable || branch == "" {
-		return "", errDefaultBranchNotRecorded
-	}
-	if err := RecordResultsDefaultBranch(ctx, w.pool, repo, branch, now); err != nil {
-		return "", err
-	}
-	branch, _, err = ResultsDefaultBranch(ctx, w.pool, repo)
-	return branch, err
 }
 
 // Prepare the latest merge on each applicable base. Page over distinct commits
