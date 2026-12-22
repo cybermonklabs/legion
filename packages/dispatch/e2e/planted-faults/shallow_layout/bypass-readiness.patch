@@ -1,0 +1,39 @@
+diff --git a/packages/dispatch/e2e/shallow-layout.e2e.ts b/packages/dispatch/e2e/shallow-layout.e2e.ts
+--- a/packages/dispatch/e2e/shallow-layout.e2e.ts
++++ b/packages/dispatch/e2e/shallow-layout.e2e.ts
+@@ -1092,8 +1092,8 @@ async function diagramReadiness(page: Page): Promise<unknown> {
+     await held.promise;
+     await expect(diagram, "the real SVG reply is held outside the editor").toHaveCount(0);
+     const before = await paragraph.evaluate((dom) => dom.getBoundingClientRect().top + scrollY);
+-    const result = settledBlocks(editor, DRAW_MS, stored);
+-    await nextFrames(page);
++    const result = readBlocks(editor);
++    await result;
+     release.resolve();
+     await expect(diagram).toBeVisible();
+     await nextFrames(page);
+@@ -1141,7 +1141,9 @@ async function roomReadiness(page: Page): Promise<unknown> {
+       .toBeGreaterThan(count);
+     held = await geometry();
+     expect(held, "the native room and geometry have not yet changed").toEqual(initial);
+-    startRead.resolve(settledBlocks(editor, DRAW_MS, stored));
++    const result = readBlocks(editor);
++    startRead.resolve(result);
++    await result;
+   });
+   await nextFrames(page);
+   const after = await geometry();
+@@ -1226,11 +1228,11 @@ test(READINESS_TITLE, async ({ browser }, testInfo) => {
+           const before = await native();
+           expect(before.complete, "the real image is held before its terminal event").toBe(false);
+           let released = false;
+-          const result = settledBlocks(editor, DRAW_MS, stored).then((blocks) => ({
++          const result = readBlocks(editor).then((blocks) => ({
+             blocks,
+             released,
+           }));
+-          await nextFrames(page);
++          await result;
+           released = true;
+           release.resolve();
+           await expect.poll(async () => (await native()).complete).toBe(true);

@@ -1,0 +1,23 @@
+diff --git a/packages/dispatch/e2e/shallow-layout.e2e.ts b/packages/dispatch/e2e/shallow-layout.e2e.ts
+--- a/packages/dispatch/e2e/shallow-layout.e2e.ts
++++ b/packages/dispatch/e2e/shallow-layout.e2e.ts
+@@ -635,6 +635,10 @@ async function underStyle<Value>(
+   css: string,
+   read: () => Promise<Value>
+ ): Promise<Value> {
++  // Return the premature read even after the real ask/task layout change arrives.
++  const early = css === ZERO_WIDTH_TEXT || css === TASK_LINE_TAKEN
++    ? { value: await read() }
++    : undefined;
+   const id = "shallow-layout-control-style";
+   await page.evaluate(
+     ({ css, id }) => {
+@@ -647,7 +651,7 @@ async function underStyle<Value>(
+   );
+   try {
+     await nextFrames(page);
+-    return await read();
++    return early === undefined ? await read() : early.value;
+   } finally {
+     await page.evaluate((id) => document.getElementById(id)?.remove(), id);
+   }

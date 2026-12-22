@@ -1,0 +1,27 @@
+[
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_layout_shard_1",
+    "tests": [
+      { "id": "e2e/shallow-layout.e2e.ts › corpus documents that fit their column draw where the base does, part 3 › chromium-layout ›", "assertion": "where the base draws it at" },
+      { "id": "e2e/shallow-layout.e2e.ts › corpus documents that fit their column draw where the base does, part 5 › chromium-layout ›", "assertion": "where the base draws it at" },
+      { "id": "e2e/shallow-layout.e2e.ts › corpus documents that fit their column draw where the base does, part 7 › chromium-layout ›", "assertion": "where the base draws it at" },
+      { "id": "e2e/shallow-layout.e2e.ts › corpus documents that fit their column draw where the base does, part 9 › chromium-layout ›", "assertion": "where the base draws it at" },
+      { "id": "e2e/shallow-layout.e2e.ts › corpus documents that fit their column draw where the base does, part 10 › chromium-layout ›", "assertion": "where the base draws it at" },
+      { "id": "e2e/shallow-layout.e2e.ts › corpus documents that fit their column draw where the base does, part 12 › chromium-layout ›", "assertion": "where the base draws it at" },
+      { "id": "e2e/shallow-layout.e2e.ts › the 2 px control parts a kept corpus document that draws a list or a quote from the base at each window › chromium-layout ›", "assertion": "the 2 px control moved none of its blocks" }
+    ]
+  },
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_layout_shard_2",
+    "tests": [
+      { "id": "e2e/shallow-layout.e2e.ts › corpus documents that fit their column draw where the base does, part 1 › chromium-layout ›", "assertion": "where the base draws it at" },
+      { "id": "e2e/shallow-layout.e2e.ts › corpus documents that fit their column draw where the base does, part 2 › chromium-layout ›", "assertion": "where the base draws it at" },
+      { "id": "e2e/shallow-layout.e2e.ts › corpus documents that fit their column draw where the base does, part 4 › chromium-layout ›", "assertion": "where the base draws it at" },
+      { "id": "e2e/shallow-layout.e2e.ts › corpus documents that fit their column draw where the base does, part 6 › chromium-layout ›", "assertion": "where the base draws it at" },
+      { "id": "e2e/shallow-layout.e2e.ts › corpus documents that fit their column draw where the base does, part 8 › chromium-layout ›", "assertion": "where the base draws it at" },
+      { "id": "e2e/shallow-layout.e2e.ts › corpus documents that fit their column draw where the base does, part 11 › chromium-layout ›", "assertion": "where the base draws it at" }
+    ]
+  }
+]

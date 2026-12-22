@@ -1,0 +1,12 @@
+[
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_layout_shard_2",
+    "tests": [
+      {
+        "id": "e2e/shallow-layout.e2e.ts › a fitting real base with a different source tree still exposes a 2 px head geometry change › chromium-layout ›",
+        "assertion": "Expected length: 1"
+      }
+    ]
+  }
+]

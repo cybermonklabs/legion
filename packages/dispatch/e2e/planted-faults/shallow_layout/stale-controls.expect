@@ -1,0 +1,22 @@
+[
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_layout_shard_1",
+    "tests": [
+      {
+        "id": "e2e/shallow-layout.e2e.ts › step 3 passes over text the page does not draw and reports text it draws 0 px wide › chromium-layout ›",
+        "assertion": "Expected: true"
+      }
+    ]
+  },
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_layout_shard_2",
+    "tests": [
+      {
+        "id": "e2e/shallow-layout.e2e.ts › step 3 reports a task's inline paragraph whose line a box beside it leaves short of twenty zeros in an item wide enough for them › chromium-layout ›",
+        "assertion": "\"unchecked\""
+      }
+    ]
+  }
+]

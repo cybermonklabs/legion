@@ -1413,11 +1413,87 @@ function loadingPictures(dom: Element): number {
   }).length;
 }
 
-/** The boxes of the document's blocks, once no picture is still loading and two reads a quarter of
- *  a second apart agree, so a picture or a diagram that draws late has drawn: the one wait a shallow
- *  row makes for a page after it draws a document or resizes the window. A picture whose load or
- *  failure lands after two equal reads would change the next read, so the row waits for it first. */
-export async function settledBlocks(editor: Locator, timeout: number): Promise<BlockReading> {
+// Node and mark types understood by this version of the stored-version editor. A new view or
+// mark must not inherit the fast path without checking whether it can change layout.
+const KNOWN_LAYOUT_NODES: Record<string, true> = {
+  ask: true,
+  blockquote: true,
+  bullet_list: true,
+  callout: true,
+  check: true,
+  code_block: true,
+  decision: true,
+  doc: true,
+  footnote_definition: true,
+  footnote_reference: true,
+  frontmatter: true,
+  hardbreak: true,
+  heading: true,
+  hr: true,
+  image: true,
+  list_item: true,
+  ordered_list: true,
+  paragraph: true,
+  plan_role: true,
+  plan_task: true,
+  reading: true,
+  requirement: true,
+  table: true,
+  table_cell: true,
+  table_header: true,
+  table_header_row: true,
+  table_row: true,
+  text: true,
+};
+const KNOWN_LAYOUT_MARKS: Record<string, true> = {
+  dispatchAsk: true,
+  emphasis: true,
+  inlineCode: true,
+  link: true,
+  proofComment: true,
+  proofSuggestion: true,
+  strike_through: true,
+  strong: true,
+};
+
+/** Proves from the stored inputs (not the DOM) that the native image wait covers the resources
+ * this build can still draw. A named code language can start highlighting or draw Mermaid.
+ * A Dispatch picture can start as a link, a GitHub link can gain a snippet, and an unknown
+ * node, mark or address gives us no proof. Keep the old sampling wait for all of these. */
+function hasKnownLayoutResources(node: DocumentJSON): boolean {
+  if (!Object.hasOwn(KNOWN_LAYOUT_NODES, node.type)) return false;
+  if (node.type === "code_block" && (node.attrs?.language ?? "") !== "") return false;
+  try {
+    if (node.type === "image") {
+      const src = node.attrs?.src;
+      if (typeof src !== "string") return false;
+      const { protocol } = new URL(src, "https://layout.invalid");
+      if (protocol !== "https:" && protocol !== "http:") return false;
+    }
+    for (const mark of node.marks ?? []) {
+      if (!Object.hasOwn(KNOWN_LAYOUT_MARKS, mark.type)) return false;
+      if (mark.type !== "link") continue;
+      const href = mark.attrs?.href;
+      if (
+        typeof href !== "string" ||
+        new URL(href, "https://layout.invalid").hostname === "github.com"
+      )
+        return false;
+    }
+  } catch {
+    return false;
+  }
+  return node.content?.every(hasKnownLayoutResources) ?? true;
+}
+
+/** After the caller's width, font and editor hand-off, wait for the pictures that can load now.
+ * For a known stored tree on this build, read after the native frames that apply the editor's
+ * nesting-room decorations. Without that proof, keep the existing two samples 250 ms apart. */
+export async function settledBlocks(
+  editor: Locator,
+  timeout: number,
+  stored?: DocumentJSON
+): Promise<BlockReading> {
   await expect
     .poll(() => editor.evaluate(loadingPictures), {
       intervals: [100, 250],
@@ -1425,6 +1501,15 @@ export async function settledBlocks(editor: Locator, timeout: number): Promise<B
       timeout,
     })
     .toBe(0);
+  if (stored !== undefined && hasKnownLayoutResources(stored)) {
+    const result = await settlesWithin(
+      nextFrames(editor.page()).then(() => readBlocks(editor)),
+      timeout
+    );
+    if (result.state === "finished") return result.value;
+    if (result.state === "failed") throw result.error;
+    throw new Error(`the document's blocks did not settle after the native frames in ${timeout} ms`);
+  }
   const text = await settledValue(
     "the document's blocks",
     () =>

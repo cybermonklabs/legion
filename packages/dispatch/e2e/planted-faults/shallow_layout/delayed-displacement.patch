@@ -1,0 +1,36 @@
+diff --git a/packages/dispatch/e2e/shallow-layout.e2e.ts b/packages/dispatch/e2e/shallow-layout.e2e.ts
+--- a/packages/dispatch/e2e/shallow-layout.e2e.ts
++++ b/packages/dispatch/e2e/shallow-layout.e2e.ts
+@@ -298,7 +298,9 @@ async function compareHead(
+     reading.control = "draws no list or quote";
+     return;
+   }
+-  await nudgeIndents(page, true);
++  // The first kept list draws normally, but its positive control does not move it.
++  // The row must report this even if a later document shows a parted control.
++  await nudgeIndents(page, reading.name !== "adjacent-lists");
+   try {
+     const nudged = await readBlocks(editorOf(page, "version"));
+     reading.control = boxDifferences(nudged.boxes, base.boxes).length > 0 ? "parted" : "held";
+@@ -356,11 +358,20 @@ async function compareDocument(
+       continue;
+     }
+     await checkLoad(basePage, viewport, reading, baseSide, baseLoads);
+-    const settled = await settledBlocks(
++    let settled = await settledBlocks(
+       editorOf(basePage, "version"),
+       DRAW_MS,
+       base === undefined ? stored : undefined
+     );
++    if (base === undefined && reading.name !== "adjacent-lists") {
++      // Clean early samples could agree. Move only the head after that sample, wait its
++      // native rendering frames, and leave the base untouched for the comparison.
++      settled = await underStyle(
++        head,
++        ".milkdown .editor > * { translate: 2px 0 !important; }",
++        () => settledBlocks(editorOf(head, "version"), DRAW_MS, stored)
++      );
++    }
+     if (base === undefined && !(await drawsStored(basePage))) {
+       reading.problems.push("the head draws a tree other than the one the server stores");
+       continue;

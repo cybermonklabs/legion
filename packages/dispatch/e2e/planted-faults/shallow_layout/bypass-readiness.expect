@@ -1,0 +1,24 @@
+[
+  {
+    "runner": "playwright",
+    "target": "//packages/dispatch:e2e_layout_shard_2",
+    "tests": [
+      {
+        "id": "e2e/shallow-layout.e2e.ts › shallow layout reads the stored version after its resources and frames › chromium-layout ›",
+        "assertion": "the shallow read must follow the image release"
+      },
+      {
+        "id": "e2e/shallow-layout.e2e.ts › shallow layout reads the stored version after its resources and frames › chromium-layout ›",
+        "assertion": "the shallow read must match the native paragraph after the image finishes"
+      },
+      {
+        "id": "e2e/shallow-layout.e2e.ts › shallow layout reads the stored version after its resources and frames › chromium-layout ›",
+        "assertion": "the shallow read must match the native paragraph after the Mermaid reply"
+      },
+      {
+        "id": "e2e/shallow-layout.e2e.ts › shallow layout reads the stored version after its resources and frames › chromium-layout ›",
+        "assertion": "the shallow read must match the native list item after the nesting-room frame"
+      }
+    ]
+  }
+]

@@ -23,9 +23,9 @@
  *  Each page opens the document afresh at each window, sized to that window before it loads
  *  (`drawVersion`), and records the size and the time origin of every document it loads, so a
  *  reading at a window of a document loaded at another size, or loaded for an earlier window,
- *  fails the row (`checkLoad`). After each load the row waits once for the document's blocks to
- *  hold still (`settledBlocks`). A read after a change of the page's styles, the nesting gates
- *  taken out or the control's 2 px put on, is one read after the frames that follow the change:
+ *  fails the row (`checkLoad`). After each load the row waits for pending pictures and the editor's
+ *  layout (`settledBlocks`), keeping the sample-based wait where readiness is unknown. After the
+ *  nesting gates are taken out or the control adds 2 px, one read follows the change's frames:
  *  `getBoundingClientRect` lays the page out before it answers. In the default mode the settled
  *  read is the head's, and the base's is read on the same page with the gates taken out. With
  *  another build as the base, the head's page opens the document only at the windows where the
@@ -56,8 +56,9 @@
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import { fixture, type PmdocFixture, pmdocFixtures } from "../web/src/__tests__/pmdoc-fixtures";
 
-import { nextFrames } from "./frames";
+import { nextFrames, withAnimationFramesHeld } from "./frames";
 import { measureLayout } from "./layout-measure";
+import { holdMermaidWorkers } from "./mermaid-helpers";
 import {
   attachRecord,
   awaitEditor,
@@ -355,7 +356,11 @@ async function compareDocument(
       continue;
     }
     await checkLoad(basePage, viewport, reading, baseSide, baseLoads);
-    const settled = await settledBlocks(editorOf(basePage, "version"), DRAW_MS);
+    const settled = await settledBlocks(
+      editorOf(basePage, "version"),
+      DRAW_MS,
+      base === undefined ? stored : undefined
+    );
     if (base === undefined && !(await drawsStored(basePage))) {
       reading.problems.push("the head draws a tree other than the one the server stores");
       continue;
@@ -380,7 +385,7 @@ async function compareDocument(
       continue;
     }
     await checkLoad(head, viewport, reading, "head", headLoads);
-    const headBlocks = await settledBlocks(editorOf(head, "version"), DRAW_MS);
+    const headBlocks = await settledBlocks(editorOf(head, "version"), DRAW_MS, stored);
     if (!(await drawsStored(head))) {
       reading.problems.push("the head draws a tree other than the one the server stores");
     }
@@ -667,7 +672,7 @@ test(BOXLESS_CONTROL_TITLE, async ({ browser }, testInfo) => {
   const record: Record<string, unknown> = {};
   try {
     await drawVersion(page, version.path, WINDOW);
-    await settledBlocks(editor, DRAW_MS);
+    await settledBlocks(editor, DRAW_MS, await version.stored());
     // What decides the control's scope: the ask's card folds its options, so the page draws
     // nothing of their paragraphs.
     const undrawn = await editor.evaluate((root) =>
@@ -785,7 +790,7 @@ test(TASK_CONTROL_TITLE, async ({ browser }, testInfo) => {
   const record: Record<string, unknown> = {};
   try {
     await drawVersion(page, version.path, WINDOW);
-    await settledBlocks(editor, DRAW_MS);
+    await settledBlocks(editor, DRAW_MS, await version.stored());
     const drawn = await readLevels(editor);
     record.drawn = drawn;
     expect(drawn.texts.map(({ layout, text }) => ({ layout, text }))).toEqual([
@@ -1039,5 +1044,224 @@ test(REAL_BASE_TITLE, async ({ browser }, testInfo) => {
     } finally {
       await Promise.all(pages.map(({ context }) => context.close()));
     }
+  }
+});
+
+const READINESS_TITLE = "shallow layout reads the stored version after its resources and frames";
+
+async function diagramReadiness(page: Page): Promise<unknown> {
+  const words = "The paragraph below the diagram";
+  const version = await seedView(
+    "version",
+    "```mermaid\nflowchart TD\n  A --> B --> C --> D\n```\n\n" + words,
+    "Held shallow diagram"
+  );
+  const stored = await version.stored();
+  if (stored === undefined) throw new Error("the server stored no Mermaid version");
+  await holdMermaidWorkers(page);
+  const worker = /\/assets\/mermaid-render\.worker-[^/]+\.js$/;
+  const reply = "**/e2e/shallow-mermaid-reply";
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await page.route(reply, async (route) => {
+    held.resolve();
+    await release.promise;
+    await route.fulfill({ status: 204 });
+  });
+  await page.route(worker, async (route) => {
+    const response = await route.fetch();
+    // The shipped worker still renders the SVG. Only the delivery of its completed answer waits.
+    const hold = `
+const sendShallowReply = globalThis.postMessage.bind(globalThis);
+globalThis.postMessage = (message) => {
+  if ("id" in message) {
+    void fetch("/e2e/shallow-mermaid-reply").then(() => sendShallowReply(message));
+  } else {
+    sendShallowReply(message);
+  }
+};`;
+    await route.fulfill({ response, body: `${hold}\n${await response.text()}` });
+  });
+  try {
+    await drawVersion(page, version.path, WINDOW);
+    const editor = editorOf(page, "version");
+    expect(treeSignature(await editorTree(editor))).toEqual(treeSignature(stored));
+    const paragraph = editor.getByText(words, { exact: true });
+    const diagram = editor.locator(".proof-mermaid-block svg");
+    await page.evaluate(() => window.__releaseMermaid?.());
+    await held.promise;
+    await expect(diagram, "the real SVG reply is held outside the editor").toHaveCount(0);
+    const before = await paragraph.evaluate((dom) => dom.getBoundingClientRect().top + scrollY);
+    const result = settledBlocks(editor, DRAW_MS, stored);
+    await nextFrames(page);
+    release.resolve();
+    await expect(diagram).toBeVisible();
+    await nextFrames(page);
+    const after = await paragraph.evaluate((dom) => dom.getBoundingClientRect().top + scrollY);
+    const blocks = await result;
+    expect(after, "the real diagram moves the paragraph below it").toBeGreaterThan(before);
+    expect
+      .soft(
+        blocks.boxes.find(([type]) => type === "paragraph")?.[2],
+        "the shallow read must match the native paragraph after the Mermaid reply"
+      )
+      .toBeCloseTo(after, 1);
+    return { before, after, blocks };
+  } finally {
+    release.resolve();
+    await page.unroute(reply);
+    await page.unroute(worker);
+  }
+}
+
+async function roomReadiness(page: Page): Promise<unknown> {
+  const version = await seedView("version", fixture("adjacent-lists").markdown, "Held nesting room");
+  const stored = await version.stored();
+  if (stored === undefined) throw new Error("the server stored no list version");
+  await drawVersion(page, version.path, PHONE);
+  await nextFrames(page);
+  const editor = editorOf(page, "version");
+  expect(treeSignature(await editorTree(editor))).toEqual(treeSignature(stored));
+  const first = editor.locator("li").first();
+  const geometry = () =>
+    first.evaluate((item) => ({
+      left: item.getBoundingClientRect().left + scrollX,
+      room: (item as HTMLElement).style.getPropertyValue("--proof-nesting-room"),
+    }));
+  const initial = await geometry();
+  const startRead = Promise.withResolvers<Promise<BlockReading>>();
+  let held = initial;
+  await withAnimationFramesHeld(page, async (framesHeld) => {
+    const count = await framesHeld();
+    await first.locator("p").first().evaluate((paragraph: HTMLElement) => {
+      paragraph.style.fontSize = "50px";
+    });
+    await expect
+      .poll(framesHeld, { message: "the production nesting-room measurement is queued" })
+      .toBeGreaterThan(count);
+    held = await geometry();
+    expect(held, "the native room and geometry have not yet changed").toEqual(initial);
+    startRead.resolve(settledBlocks(editor, DRAW_MS, stored));
+  });
+  await nextFrames(page);
+  const after = await geometry();
+  const blocks = await startRead.promise;
+  expect(after.room, "the actual editor frame decorates the list item").toMatch(/^[\d.]+px$/);
+  expect(after.left, "the native list item moves when its room arrives").not.toBe(held.left);
+  expect
+    .soft(
+      blocks.boxes.find(([type]) => type === "list_item")?.[1],
+      "the shallow read must match the native list item after the nesting-room frame"
+    )
+    .toBeCloseTo(after.left, 1);
+  return { initial, held, after, blocks };
+}
+
+// The one additional row reads real image, worker, and editor completions. Its rectangles do not
+// use the shallow sampler; before releasing each hold it proves something is still due to move.
+test(READINESS_TITLE, async ({ browser }, testInfo) => {
+  test.setTimeout(6 * DRAW_MS + 60_000);
+  await seedProject();
+  const version = await seedView("version", fixture("image").markdown, READINESS_TITLE);
+  const { head } = await openPages(browser, { kind: "gates-removed" });
+  const { page } = head;
+  const editor = editorOf(page, "version");
+  const image = editor.getByAltText("Fixture image", { exact: true });
+  const native = () =>
+    image.evaluate((dom: HTMLImageElement) => ({
+      complete: dom.complete,
+      width: dom.naturalWidth,
+      height: dom.getBoundingClientRect().height,
+      paragraphHeight: dom.closest("p")?.getBoundingClientRect().height,
+    }));
+  const receipts: unknown[] = [];
+  const loads = new Set<number>();
+  const url = "https://example.com/image.png";
+  try {
+    const stored = await version.stored();
+    if (stored === undefined) throw new Error("the server stored no image version");
+    for (const viewport of WINDOWS) {
+      for (const fail of [false, true]) {
+        const requested = Promise.withResolvers<void>();
+        const release = Promise.withResolvers<void>();
+        await page.route(url, async (route) => {
+          requested.resolve();
+          await release.promise;
+          if (fail) await route.abort();
+          else
+            await route.fulfill({
+              contentType: "image/svg+xml",
+              body: '<svg xmlns="http://www.w3.org/2000/svg" width="200" height="120"/>',
+            });
+        });
+        try {
+          await drawVersion(page, version.path, viewport);
+          const reading = readingOf("image", viewport);
+          await checkLoad(page, viewport, reading, "head", loads);
+          expect(reading.problems, "the image version loaded at a fresh window").toEqual([]);
+          expect(treeSignature(await editorTree(editor))).toEqual(treeSignature(stored));
+          await requested.promise;
+          if (viewport === PHONE && !fail) {
+            try {
+              const outside = await image.evaluate((dom: HTMLImageElement) => {
+                dom.loading = "lazy";
+                dom.style.transform = "translateY(200vh)";
+                return dom.getBoundingClientRect().top >= innerHeight;
+              });
+              expect(outside, "the same pending lazy image is outside the window").toBe(true);
+              await settledBlocks(editor, DRAW_MS, stored);
+              const pending = await native();
+              expect(pending.complete, "an out-of-window lazy image does not hold the read").toBe(
+                false
+              );
+              receipts.push({ viewport, outside, pending });
+            } finally {
+              const inside = await image.evaluate((dom: HTMLImageElement) => {
+                dom.style.removeProperty("transform");
+                return dom.getBoundingClientRect().top < innerHeight;
+              });
+              expect(inside, "the pending lazy image is now inside the window").toBe(true);
+            }
+          }
+          const before = await native();
+          expect(before.complete, "the real image is held before its terminal event").toBe(false);
+          let released = false;
+          const result = settledBlocks(editor, DRAW_MS, stored).then((blocks) => ({
+            blocks,
+            released,
+          }));
+          await nextFrames(page);
+          released = true;
+          release.resolve();
+          await expect.poll(async () => (await native()).complete).toBe(true);
+          await nextFrames(page);
+          const after = await native();
+          const sampled = await result;
+          receipts.push({ viewport, fail, before, after, sampled });
+          expect(after.width, "the browser reports the intended terminal image state").toBe(
+            fail ? 0 : 200
+          );
+          if (!fail) {
+            expect(after.height).toBeGreaterThan(before.height);
+            expect(after.paragraphHeight ?? 0).toBeGreaterThan(before.paragraphHeight ?? 0);
+          }
+          expect.soft(sampled.released, "the shallow read must follow the image release").toBe(true);
+          expect
+            .soft(
+              sampled.blocks.boxes.find(([type]) => type === "paragraph")?.[4],
+              "the shallow read must match the native paragraph after the image finishes"
+            )
+            .toBeCloseTo(after.paragraphHeight ?? 0, 1);
+        } finally {
+          release.resolve();
+          await page.unroute(url);
+        }
+      }
+    }
+    receipts.push(await test.step("held real Mermaid reply", () => diagramReadiness(page)));
+    receipts.push(await test.step("held native nesting-room frame", () => roomReadiness(page)));
+  } finally {
+    await attachRecord(testInfo, READINESS_TITLE, receipts);
+    await head.context.close();
   }
 });
