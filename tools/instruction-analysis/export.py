@@ -130,28 +130,31 @@ def _viewable(pairs):
     # Inspect's viewer groups the tool results that follow a message under that message, finds each
     # call's result by ID among them, and takes the first call of an ID and the first result of a
     # call. A repeated call ID gets a numbered copy, unused by any call of the sample, for each later
-    # call. A result goes under a call of its message only when exactly one call there can have given
-    # it: of the calls of its ID, the one whose tool the result names, or the only one, and only if
-    # that call has no result in the group yet. Any other result is shown after its group as text
-    # that names its call ID, so no result is placed under a call the transcript does not tie it to,
-    # and the group's other results keep their calls.
+    # call. A result goes under a call only when the transcript leaves one call that can have given
+    # it: among all calls of its ID so far, those that ran the tool the result's own record names
+    # (`toolName`), or all of them when the record names no tool. That one call must be in the
+    # group's message and have no result there yet. Any other result is shown after its group as
+    # text that names its call ID and any tool it names, so no result is placed under a call the
+    # transcript does not tie it to, and the group's other results keep their calls.
     used = {call['id'] for message, _ in pairs for call in message.get('tool_calls', [])}
     copies, tool, open_calls, answered, out, late = {}, {}, set(), set(), [], []
     for message, row in pairs:
         if message['role'] == 'tool':
             original = message['tool_call_id']
-            # A tool the result names, if any call of its ID ran that tool, narrows its calls to those,
-            # earlier ones included; an earlier one leaves no open call, and the result becomes text.
             calls = copies.get(original, [])
-            named = [i for i in calls if tool[i] == message.get('function')]
-            match = [i for i in (named or calls) if i in open_calls]
-            if len(match) == 1 and match[0] not in answered:
-                answered.add(match[0])
-                out.append(({**message, 'tool_call_id': match[0]}, row))
+            named = (row.get('raw') or {}).get('toolName')
+            possible = [i for i in calls if tool[i] == named] if named else calls
+            if len(possible) == 1 and possible[0] in open_calls and possible[0] not in answered:
+                answered.add(possible[0])
+                out.append(({**message, 'tool_call_id': possible[0]}, row))
                 continue
             marker = 'Failed result' if 'error' in message else 'Result'
-            where = (f'one of the tool calls {original} above; the transcript gives them one ID' if len(match) > 1
-                     else f'the earlier tool call {original}')
+            if named and not possible:
+                where = f'a {named} call with ID {original}; no {named} call above has that ID'
+            elif len(possible) > 1:
+                where = f'one of the tool calls {original}; the transcript gives several calls that ID'
+            else:
+                where = f'the earlier tool call {original}'
             late.append(({'role': 'assistant', 'content': f'[{marker} of {where}]\n' + message['content']}, row))
             continue
         out.extend(late)
