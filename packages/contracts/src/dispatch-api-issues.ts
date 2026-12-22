@@ -422,7 +422,7 @@ export type ChildEventPayload = z.output<typeof ChildEventPayloadSchema>;
 
 /** Ancestors of the former parent, starting with its parent. An older stored event can omit them. */
 export const ChildRemovedEventPayloadSchema = z
-  .strictObject({ child_key: z.string(), ancestors: z.array(z.string()).optional() })
+  .strictObject({ child_key: z.string(), ancestors: issueEventChangesFields.ancestors })
   .readonly();
 
 export type ChildRemovedEventPayload = z.output<typeof ChildRemovedEventPayloadSchema>;
