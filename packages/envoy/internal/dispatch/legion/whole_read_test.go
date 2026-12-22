@@ -519,6 +519,7 @@ func TestAReadOfADaemonNoSettingNamesRecordsNothing(t *testing.T) {
 }
 
 func TestAWholeReadOfAnIntakeThatLostItsHoldRecordsNothing(t *testing.T) {
+	t.Parallel()
 	ctx := t.Context()
 	daemon := newFakeDaemon(t, stateOf("planning", "planner"))
 	database, setting := configured(t, daemon.URL)

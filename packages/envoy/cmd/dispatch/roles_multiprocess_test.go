@@ -341,6 +341,7 @@ func roleConnectionCounts(t *testing.T, database *store.Store) map[string]int {
 }
 
 func TestARolesSettingWithAnUnknownWordStopsTheBoot(t *testing.T) {
+	t.Parallel()
 	dispatchSlots.reserve(t, 1)
 	database := storetest.Open(t)
 	p := startTaggedRole(t, database, "role-unknown", "web", dispatchOptions{})
@@ -351,6 +352,7 @@ func TestARolesSettingWithAnUnknownWordStopsTheBoot(t *testing.T) {
 }
 
 func TestAProcessThatReservesACallerItsRolesDoNotDeclareRefusesToStart(t *testing.T) {
+	t.Parallel()
 	dispatchSlots.reserve(t, 1)
 	for _, set := range []roles.Set{workerRole, apiRole} {
 		t.Run(set.String(), func(t *testing.T) {
@@ -411,6 +413,7 @@ func requireRoleBootRefused(t *testing.T, p *dispatchProcess, database *store.St
 // it serves when the rule holds its project, and leaves it as loaded when the rule holds none. The
 // repair takes no lease, so a process of a role that runs no leased work opens no lease connection.
 func TestEachRoleRunsTheParentStatusRepairAloneOnAFreshDatabase(t *testing.T) {
+	t.Parallel()
 	dispatchSlots.reserve(t, 1)
 	for _, setting := range []string{"api", "rooms", "worker"} {
 		for _, listed := range []bool{true, false} {
@@ -3031,7 +3034,7 @@ func (r *workerAloneRig) seedDeployFanOut() {
 		check_version, check_sha256, role, commit_sha, verdict, actor, check_subject, check_program)
 		values ($1, $1, $2, 'live', 1, 'digest', 'tester', $3, 'pass', `+workerAloneActor+`, 'production', 'worker-alone')`,
 		issue.Key, issue.Artifact, strings.Repeat("5", 40))
-	if _, created, err := delivery.RecordDeploy(r.ctx, r.db.Pool, displaymodel.Deploy{
+	if _, created, err := delivery.RecordDeploy(r.ctx, r.db.Pool, events.NewBroker(), displaymodel.Deploy{
 		Repo: "acme/fan-out", Program: "worker-alone", Commit: strings.Repeat("5", 40),
 		DeployedAt: time.Now().UTC(), Source: "route", RecordedBy: model.Actor{Kind: "user", ID: "alice"},
 	}); err != nil || !created {

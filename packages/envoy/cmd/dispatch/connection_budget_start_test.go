@@ -118,6 +118,7 @@ func TestTheConnectionBudgetRefusesAProductAboveIt(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
 func TestWorkerConnectionBudgetUsesItsConfiguredPoolSizes(t *testing.T) {
 	const shared, processes = 16, 2
 	demand := store.ConnectionsFor(roles.Set(roles.Worker), store.PoolSizes{Shared: new(shared)})
