@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -89,14 +90,18 @@ func TestImplementationTypeCompletesOnlyOnItsOwnPullRequest(t *testing.T) {
 // implementation, pushes its work, and its pass with no pull request open on the task's branch is
 // refused HANDOFF_NO_PULL_REQUEST and leaves the task at the coder's step. The coder opens the
 // task's pull request and passes again at the same commit, which moves the task to the
-// implementer. The implementer pushes on that pull request, opens none, and its completion moves the
-// task to its review on the same branch, where the coder's pull request is still the only one open.
+// implementer, whose task names the coder's pull request and tells it to push onto it and open no
+// other. Its completion moves the task to its review on the same branch, where the coder's pull
+// request is open.
 //
-// The fault it catches is a step of the type implementation before the built-in implementer
+// The faults it catches are a step of the type implementation before the built-in implementer
 // passing with no pull request (main's rule, under which the coder's first pass answers 200 and the
 // implementer opens the task's pull request; its control: api/handoff.go reading GitHub only for
 // the built-in implementer, and core/workflow's implementationCompletion answering false at
-// StepPhase).
+// StepPhase), and a later built-in implementer told nothing of its task's open pull request, whose
+// role prompt then has it open one with its first push. The walk counts no open pull requests: the
+// rig's implementer opens one only where none is open on its branch (tasksRig.implement), so the
+// count reads the rig, not the daemon.
 func TestTheFirstImplementationStepOpensTheTasksPullRequestWhateverItsRole(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false, stepOrderModel)
@@ -133,15 +138,78 @@ func TestTheFirstImplementationStepOpensTheTasksPullRequestWhateverItsRole(t *te
 	}
 	finishOrderedImplementation(r, coder, coded)
 	implementer, step := expectOrderedStep(r, "a", 2, phase.Implementing)
+	if told := pushesOntoOwnPullRequest.FindStringSubmatch(step.text); told == nil || told[1] != fmt.Sprintf("%s#%d", liveRepo, number) {
+		t.Fatalf("the implementer's task, with the coder's #%d open on %s, does not tell it to push onto that pull request and open no other: %q", number, step.branch, step.text)
+	}
 	r.implement(implementer, step)
 	_, review := expectOrderedStep(r, "a", 3, phase.Reviewing)
-	open := 0
-	for _, pull := range r.repo.PullRequests() {
-		if pull.Head == review.branch && pull.State == "open" {
-			open++
-		}
+	if got := r.openPullOf(review.branch); got != number {
+		t.Fatalf("the review of task a stands on %s with pull request #%d open, want the coder's #%d", review.branch, got, number)
 	}
-	if got := r.openPullOf(review.branch); got != number || open != 1 {
-		t.Fatalf("the review of task a stands on %s with pull request #%d open (%d open there), want the coder's #%d alone", review.branch, got, open, number)
+}
+
+// pushesOntoOwnPullRequest is what the task of a step of the type implementation says where its
+// task's own pull request is open: the line that names that pull request, then that the step
+// pushes its work onto it and opens no other.
+var pushesOntoOwnPullRequest = regexp.MustCompile(` Pull request: (\S+)\. Push your work onto it and open no other pull request\.`)
+
+// A later step of the type implementation of a stacked task works on the task's open pull request
+// and is told no base to open one against. a runs `implementer reviewer`, b needs a and runs `coder
+// implementer reviewer`, and c needs b and runs `tester`, so b's pull request is against a's
+// branch. b's coder is told to open its pull request against a's branch, which is the control that
+// the plan stacks b; it opens it there and passes. b's implementer is then told to push onto that
+// pull request and open no other, and is told no base to open a pull request against.
+//
+// The fault it catches is the base of the pull request (workflow's pullRequestBase) told to each
+// step of the type implementation, so a later step whose pull request is open is told to open one.
+func TestALaterImplementationStepOfAStackedTaskPushesOntoItsOpenPullRequest(t *testing.T) {
+	t.Parallel()
+	r := newTasksRig(t, false, stepOrderModel)
+	registerOrderedPlan(r, stepOrderCoder+r.planText(tasksPlan{order: []string{"a", "b", "c"},
+		needs: map[string][]string{"b": {"a"}, "c": {"b"}},
+		steps: map[string]string{"a": "implementer reviewer", "b": "coder implementer reviewer", "c": "tester"}}))
+	r.openGate(phase.Implementing)
+	at := func(task string, place int, p phase.Phase) (*stepClaimant, taskStep) {
+		return r.stepWhere(fmt.Sprintf("task %s step %d (%s)", task, place, p), func(s taskStep) bool {
+			return s.task == task && s.place == place && s.phase == string(p)
+		})
+	}
+	implementer, step := at("a", 1, phase.Implementing)
+	r.implement(implementer, step)
+	base := step.branch
+	reviewer, step := at("a", 2, phase.Reviewing)
+	r.review(reviewer, step)
+
+	coder, step := at("b", 1, phase.Step)
+	if told := pullBasePattern.FindStringSubmatch(step.text); told == nil || told[1] != base {
+		t.Fatalf("b's coder is told the base %v, want a's branch %s: %q", told, base, step.text)
+	}
+	dir := r.local(r.key, step.dir)
+	r.inPod(step.dir, "fetch", "--quiet", "origin")
+	if _, err := r.git.Try(dir, "git", "merge-base", "--is-ancestor", "HEAD", "origin/"+step.branch); err == nil {
+		r.inPod(step.dir, "merge", "--quiet", "--ff-only", "origin/"+step.branch)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b.txt"), []byte("the coder's work\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r.inPod(step.dir, "add", "--all")
+	r.inPod(step.dir, "commit", "--quiet", "-m", r.key+": the coder's work on b")
+	r.inPod(step.dir, "push", "--quiet", "origin", "HEAD:refs/heads/"+step.branch)
+	coded := r.inPod(step.dir, "rev-parse", "HEAD")
+	r.lasts["b"] = coded
+	r.hub(step.task, http.MethodPost, "/repos/"+liveRepo+"/pulls", map[string]string{"title": r.key + ": " + step.task,
+		"head": step.branch, "base": base, "body": "Dispatch: " + r.key}, http.StatusCreated, nil)
+	number := r.openPullOf(step.branch)
+	if number == 0 {
+		t.Fatalf("the coder opened no pull request on %s", step.branch)
+	}
+	finishOrderedImplementation(r, coder, coded)
+
+	_, step = at("b", 2, phase.Implementing)
+	if told := pullBasePattern.FindStringSubmatch(step.text); told != nil {
+		t.Fatalf("b's implementer, with #%d open against %s, is told to open a pull request against %s: %q", number, base, told[1], step.text)
+	}
+	if told := pushesOntoOwnPullRequest.FindStringSubmatch(step.text); told == nil || told[1] != fmt.Sprintf("%s#%d", liveRepo, number) {
+		t.Fatalf("b's implementer, with #%d open on %s, is not told to push onto it and open no other: %q", number, step.branch, step.text)
 	}
 }
