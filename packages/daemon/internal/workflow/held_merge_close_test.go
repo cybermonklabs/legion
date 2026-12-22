@@ -171,13 +171,13 @@ const heldDoneSetBack = " Its pull request merged, but it stays held with its ta
 // in this generation, stands the child in verifying at that merge in the same move, as a merge in
 // merging does (entryStands): the status testing, the merge snapshot of that merge, the stored
 // wait with the entry's moment and the read it waits for, one row for close-wait.md, one read of
-// its checks and one close-waits notice of the entry. Its status rows are the move's testing,
+// its checks and no notice on entry. Its status rows are the move's testing,
 // observed at the done, and then the set-back of the done, the daemon's testing re-asserted over
 // it at the done's sequence. The child holds no hold, its task is done at its merge, and the
 // set-back of the done is told on the root, whose architect wrote it.
 //
 // The fault it catches is a done set back over a child its merge moved nowhere, which leaves it
-// held, where nothing reads its checks (its control: architectsDoneSetBack without the move, under
+// held, where nothing reads its checks (its control: setBackAndJudge without the move, under
 // which the child stays held).
 func TestAnArchitectsDoneStandsAHeldMergedChildInVerifying(t *testing.T) {
 	t.Parallel()
@@ -432,11 +432,11 @@ func TestAMergeAloneLeavesAChildHeldWithItsTaskStoppedWhereItStands(t *testing.T
 // The fault it catches is a move made on the done of any session that claims the tree, each of whose
 // done the daemon sets back. The implementer holds no architect claim of the tree, so the read of the
 // writer's architect claim refuses the move before the owner is read (its control:
-// architectsDoneSetBack without its reads of the writer's architect claim and of the owner, under
+// setBackAndJudge without its reads of the writer's architect claim and of the owner, under
 // which the implementer's done stands the child in verifying). The read of the owner alone is held by
 // TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld. It also catches a set-back that tells
 // the writer the child's checks close it and to read its close-wait.md while nothing reads them (its
-// control: architectsDoneSetBack without the notice of a done that tried no move).
+// control: setBackAndJudge without the notice of a done that tried no move).
 func TestAWorkersDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)
@@ -468,10 +468,10 @@ func TestAWorkersDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 // in verifying, and points to no close-wait.md, which a held child has none of.
 //
 // The fault it catches is a move made on the done of any architect of the tree, where only the
-// owning architect's done stands the child in verifying (its control: architectsDoneSetBack without
+// owning architect's done stands the child in verifying (its control: setBackAndJudge without
 // its read of the owner, architectOwns, under which the child's own architect's done stands it in
 // verifying). It also catches a set-back that tells that architect the child's checks close it and
-// to read its close-wait.md while nothing reads them (its control: architectsDoneSetBack without the
+// to read its close-wait.md while nothing reads them (its control: setBackAndJudge without the
 // notice of a done that tried no move).
 func TestTheChildsOwnArchitectsDoneLeavesAHeldMergedChildHeld(t *testing.T) {
 	t.Parallel()
@@ -536,18 +536,21 @@ func TestAnArchitectsDoneStandsAHeldMergedChildInVerifyingBesideATaskThatStandsA
 }
 
 // The owning architect's done on a merged child held with its task stopped while another task stands
-// held at its step for a failed claim leaves the child held, where its tasks put it
-// (heldChildAfterReplan): the claim of b's agent fails, which holds b at its implementer's step, and
-// the owner stops a where it waits. #43 merges, and the done leaves a stopped at no act and b held.
-// The set-back tells the architect why the child stays held and names b.
+// held at its step leaves the child held, where its tasks put it (heldChildAfterReplan): b stands
+// held at its implementer's step in the stored plan, and the owner stops a where it waits. #43
+// merges, and the done leaves a stopped at no act and b held. The set-back tells the architect
+// why the child stays held and names b.
 //
 // The fault it catches is a move into verifying that ends only the task that merges while another
 // task is held (its control: stoppedMergeVerifies counting a held task as done).
 func TestAnArchitectsDoneLeavesAHeldMergedChildHeldWhileAnotherTaskIsHeld(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAfterReplan(t, func(rig *waitRig) {
-		step := planStandingOf(t, rig.pool, rig.engine, waitChild, waitGeneration).plan.Steps["b"][0]
-		mustTake(t, "the failure of b's agent's claim", rig.fact(failedClaimOf(t, waitChild, claim.RoleImplementer, step.Agent)))
+		seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+			records := record.NewStore()
+			return records.HoldTask(t.Context(), tx, storedTaskID(t, tx, records, waitChild, waitGeneration, "b"), "")
+		})
+		standAsRows(t, rig.pool, waitChild)
 	})
 	mergeInRun(rig)
 	architectsDone(rig)

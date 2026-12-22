@@ -112,10 +112,6 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if !takes && r.body != "" then
     return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
   let endsRetro := current && stands == Retro
-  if endsRetro && r.rating == 0 && r.mustRate then
-    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
-  if !endsRetro && r.rating != 0 then
-    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
@@ -202,7 +198,7 @@ the entry's task to the tester again (doc.go rule 8c); the faulted step refuses 
 theorem refutes : ¬ ValidReportAdvances step := by
   intro h
   have hcase : StaleEntryBehind reentered lateTester ∧
-      runsFreeAt reentered.tasks (Case.entry reentered lateTester).task (Case.entry reentered lateTester).place =
+      freeTaskAt reentered.tasks (Case.entry reentered lateTester).task (Case.entry reentered lateTester).place =
         true ∧
       owes reentered.owed lateTester.claim (Case.entry reentered lateTester) = false := by
     decide

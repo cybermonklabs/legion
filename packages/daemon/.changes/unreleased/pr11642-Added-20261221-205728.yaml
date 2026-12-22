@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  The daemon can expose GitHub quota on a separate metrics port.
+  Direct `legion gh` calls can log upstream budgets and confirmed refusals.
+  Daemon rate readings omit `core_own` when it belongs to a different reset window.
+time: 2026-12-21T20:57:28Z
+custom:
+    Issue: pr11642

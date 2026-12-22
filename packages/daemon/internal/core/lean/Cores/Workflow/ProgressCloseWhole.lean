@@ -222,10 +222,10 @@ theorem rows_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Owe
 acts inside the close keep: it writes the task only at a merge the step takes (verifying), and the rows of its own id
 alone. -/
 theorem enterAgent_keeps {y : State} {at_ : Core.Time} {ti : Nat} {T : Task} {stp : LineStep} {claim reason : String}
-    {mb : Bool} {c : Handoff} {failed : FailedInput} (hti : ti < y.tasks.length) (hyT : y.tasks.getD ti default = T)
-    (hidx : taskIndex y.tasks T.id = (ti, true)) (hrun : T.state = TaskRunning) (hnat : ¬ Attesting T)
-    (hmerge : stp.phase = Merging → merges T = true) :
-    MidKeeps y (enterReady { s := y, effects := [], «at» := at_ } T stp claim mb c reason default true failed).s := by
+    {mb : Bool} {c : Handoff} {failed : FailedInput} {fresh : Bool} (hti : ti < y.tasks.length)
+    (hyT : y.tasks.getD ti default = T) (hidx : taskIndex y.tasks T.id = (ti, true)) (hrun : T.state = TaskRunning)
+    (hnat : ¬ Attesting T) (hmerge : stp.phase = Merging → merges T = true) :
+    MidKeeps y (enterReady { s := y, effects := [], «at» := at_ } T stp claim mb c reason default true failed fresh).s := by
   subst hyT
   have hrows : ∀ (z : Stepping), z.s.tasks.length = y.tasks.length →
       (∀ j, CloseMoved (y.tasks.getD j default) (z.s.tasks.getD j default)) →
@@ -238,18 +238,18 @@ theorem enterAgent_keeps {y : State} {at_ : Core.Time} {ti : Nat} {T : Task} {st
     exact hya
   have hre : ∀ id, (y.tasks.getD ti default).id ≠ id → ∀ p r,
       rowOf (enterReady { s := y, effects := [], «at» := at_ } (y.tasks.getD ti default) stp claim mb c reason default
-        true failed).s.rows id p r = rowOf y.rows id p r :=
+        true failed fresh).s.rows id p r = rowOf y.rows id p r :=
     fun id hne p r => rowOf_enterReady_agent _ _ _ _ _ _ _ _ _ hne p r
   have hF := Fields.enterReady (Fields.refl { s := y, effects := [], «at» := at_ })
     (t := y.tasks.getD ti default) (step := stp) (claim := claim) (mb := mb) (c := c) (reason := reason)
-    (n := default) (fromAgent := true) (failed := failed)
+    (n := default) (fromAgent := true) (failed := failed) (fresh := fresh)
   rcases enterReady_agent_tasks { s := y, effects := [], «at» := at_ } (y.tasks.getD ti default) stp claim reason mb c
-      default failed with ht | ⟨hph, ht⟩
+      default failed (fresh := fresh) with ht | ⟨hph, ht⟩
   · have hl : (enterReady { s := y, effects := [], «at» := at_ } (y.tasks.getD ti default) stp claim mb c reason default
-        true failed).s.tasks.length = y.tasks.length := by
+        true failed fresh).s.tasks.length = y.tasks.length := by
       rw [ht]
     have hm : ∀ j, CloseMoved (y.tasks.getD j default) ((enterReady { s := y, effects := [], «at» := at_ }
-        (y.tasks.getD ti default) stp claim mb c reason default true failed).s.tasks.getD j default) := fun j => by
+        (y.tasks.getD ti default) stp claim mb c reason default true failed fresh).s.tasks.getD j default) := fun j => by
       rw [ht]; exact Or.inl rfl
     exact midKeeps_of_fields hF hl hm (hrows _ hl hm hre) fun j hj => by rw [ht] at hj; exact hj
   · have hi : (taskIndex y.tasks (y.tasks.getD ti default).id).1 = ti := by rw [hidx]
@@ -257,10 +257,10 @@ theorem enterAgent_keeps {y : State} {at_ : Core.Time} {ti : Nat} {T : Task} {st
       Or.inr ⟨⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩, Or.inl hrun, Or.inr (Or.inr ⟨rfl, hmerge hph⟩)⟩
     obtain ⟨h1, h2⟩ := moved_set hmv
     have hl : (enterReady { s := y, effects := [], «at» := at_ } (y.tasks.getD ti default) stp claim mb c reason default
-        true failed).s.tasks.length = y.tasks.length := by
+        true failed fresh).s.tasks.length = y.tasks.length := by
       rw [ht]; unfold putTask; rw [hi]; exact h1
     have hm : ∀ j, CloseMoved (y.tasks.getD j default) ((enterReady { s := y, effects := [], «at» := at_ }
-        (y.tasks.getD ti default) stp claim mb c reason default true failed).s.tasks.getD j default) := fun j => by
+        (y.tasks.getD ti default) stp claim mb c reason default true failed fresh).s.tasks.getD j default) := fun j => by
       rw [ht]; unfold putTask; rw [hi]; exact h2 j
     exact midKeeps_of_fields hF hl hm (hrows _ hl hm hre) fun j hj => by
       rw [ht] at hj; unfold putTask at hj; rw [hi] at hj
@@ -783,10 +783,6 @@ theorem closeProgress_step : CloseProgressKept step := by
     -- after its pass and the approval re-entry (`infra-6532/pull-moved-after-pass`). Reached by:
     -- `Workflow.Progress.Stalls.approvalNotAtHead_stalls`
     sorry
-  by_cases h7 : TesterMissingAttestationHead (closeFact step s «at» mid post)
-  · -- SHARED stall: Attestation-head scope. After-cutover PR: attestation-head scope (`infra-6532/attest-head-scope`).
-    -- Reached by: `Workflow.Progress.Stalls.attestHeadScope_stalls`
-    sorry
   by_cases h8 : MergeMissingAttestationHead (closeFact step s «at» mid post)
   · -- SHARED stall: p-after-cutover's item, decided 2026-12-18 19:41Z. After-cutover PR: merge task whose read lacks
     -- an attestation head rejoins. Reached by: `Workflow.Progress.Stalls.mergeMissingHead_stalls`,
@@ -812,7 +808,7 @@ theorem closeProgress_step : CloseProgressKept step := by
   · -- GAP: SelfCovered. Closed by: the self-cover invariant over every engine write, proved on infra-6532/progress (05e22ad4: ProgressSelfCoveredStep10.runFacts_selfCovered, with KeptAll.frame in ProgressKeptAll.lean), ported to #10082 after the cutover
     sorry
   exact close_progress reaches s «at» mid post hs hX hS hM hK
-    ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h5, h6, h7, h8, h9,
+    ⟨fun t ht h => h1 ⟨t, ht, h⟩, fun t ht h => h2 ⟨t, ht, h⟩, h3, h4, h5, h6, h8, h9,
       Classical.not_not.mp h10, h11, h12, h13⟩ hR
 
 /-- info: 'Workflow.Progress.Close.close_progress' depends on axioms: [propext, Classical.choice, Quot.sound] -/

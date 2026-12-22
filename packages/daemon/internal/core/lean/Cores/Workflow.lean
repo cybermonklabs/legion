@@ -200,6 +200,13 @@ import Cores.Workflow.OwnPullChange
 import Cores.Workflow.Faults.LateCloseCleared
 import Cores.Workflow.Faults.LateMergeCleared
 import Cores.Workflow.Faults.LateOwnMergeDropped
+import Cores.Workflow.S6Guarantees
+import Cores.Workflow.S6Cases
+import Cores.Workflow.Faults.S6OnMainMovesBack
+import Cores.Workflow.Faults.S6RetryStartsHeld
+import Cores.Workflow.Faults.S6FreshDropped
+import Cores.Workflow.Faults.S6LostWorkerSilent
+import Cores.Workflow.Faults.S6CountedTwice
 import Cores.Workflow.SignOffJoined
 import Cores.Workflow.Faults.SignOffRefused
 import Cores.Workflow.Faults.SignOffJoinedReplaces
@@ -210,6 +217,9 @@ import Cores.Workflow.Faults.FinishOwed
 import Cores.Workflow.Faults.StaleJoinUnrejoined
 import Cores.Workflow.Faults.AttestationReleasable
 import Cores.Workflow.LackingOnce
+import Cores.Workflow.Witnesses.SiblingTesters
+import Cores.Workflow.AttestHeadScope
+import Cores.Workflow.Faults.SiblingHeadsWait
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

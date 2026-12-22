@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/checknames"
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
@@ -114,7 +115,7 @@ type Check struct {
 	// a Dispatch of an earlier release drops it at its next write of the record.
 	AppID string `json:"app_id,omitempty"`
 	// MergeWindow says the listener first wrote this run with the merge window's mark
-	// (mergeWindowRun, WithMergeWindowApp). The run is named contracts.MergeWindowCheck and its
+	// (mergeWindowRun, WithMergeWindowApp). The run is named checknames.MergeWindowCheck and its
 	// App matches that setting. The snapshot (Hash) leaves a marked run out.
 	// Every later write of the same CheckRunID keeps the stored mark, including an unmarked run.
 	// A Writer never first marks a run. A window run it discovers after a lost webhook is ordinary
@@ -122,7 +123,7 @@ type Check struct {
 	// run remains ordinary even when a configured listener writes it again.
 	MergeWindow bool `json:"merge_window,omitempty"`
 	// MergeBot says the listener first wrote this run with the merge bot's mark (mergeBotRun,
-	// WithMergeBotApp): the run is named contracts.MergeBotCheck and its App matches that setting.
+	// WithMergeBotApp): the run is named checknames.MergeBotCheck and its App matches that setting.
 	// The run passes on a head only after the head's group passed, so no settlement waits on it:
 	// the snapshot (Hash) leaves it out and it re-arms nothing (applyCheckRun). The mark follows
 	// its CheckRunID as MergeWindow does, and an earlier-release writer drops it the same way.
@@ -313,24 +314,22 @@ type State struct {
 	// the check runs (write). A head that settled before it overflowed keeps its last settlement;
 	// nothing supersedes it.
 	Overflowed bool `json:"overflowed,omitempty"`
-	// Webhook says a webhook has written this record: the listener's webhook route set it
-	// (Store.Record, Store.RecordSuite), and a read of the head written into the record keeps it.
-	// Only a record with it carries its head on by itself (carries), since only then do webhooks
-	// keep it as the head's CI changes. A record without it is read again by Dispatch's pass on a
-	// wait of its own while the pull request is open at that commit, and the listener asks no read
-	// of it (cachedRecord's waiting): one Dispatch's read made, as of a fork's head, whose webhooks
-	// name no pull request and which the listener drops, and one last written by a listener or a
-	// Dispatch that does not know the field, which drops it -- every record in the bucket when this
-	// release is deployed, and one a writer of the release before writes again during the roll. The
-	// snapshot (Hash) leaves it out.
+	// Webhook says a webhook attributed to this pull request has written the record
+	// (Store.Record, Store.RecordSuite). Dispatch's reads and Store.RecordHeld leave the mark
+	// unchanged. The listener does not ask for reads of unmarked records (cachedRecord's waiting).
+	// Dispatch's pass reads them again on its own wait while the pull request is open at that
+	// commit, unless the pass's read shows
+	// that the listener's webhooks name the pull request in its own repository for every run and
+	// suite, or that GitHub answered nothing, and the rest of the stamp's conditions hold: a pass
+	// beside a listener that marks records, a whole read, no pending status, no verify stop, and a
+	// record that waits on no end (cireconcile's takeUpHead). A fork webhook that names no pull
+	// request can update an existing record without marking it (Store.RecordHeld). A writer
+	// that predates the field drops it. The snapshot (Hash) leaves it out.
 	Webhook bool `json:"webhook,omitempty"`
-	// WebhookAt is when, in Unix milliseconds on the listener's clock, a listener's webhook last
-	// wrote the record (marked): the time of its mark, which Dispatch's pass tells the listener it
-	// runs beside by (Writer.ReadMarks). A read of Dispatch's written into the record
-	// keeps it, so no read or write of Dispatch's makes a mark newer. A listener that marks records
-	// but predates the field writes the mark without it and drops it at each write;
-	// such a record's mark is as old as its last event (LastEventAt), and the next read
-	// Dispatch writes into it keeps that time here before the write moves the last event. The
+	// WebhookAt is the mark's time in Unix milliseconds on the listener's clock. Dispatch uses
+	// it to tell which listener it runs beside (Writer.ReadMarks). Dispatch reads and held
+	// writes do not advance it. An older listener can write the mark without a time; the next
+	// read or held write keeps the record's previous LastEventAt as the mark's time. The
 	// snapshot (Hash) leaves it out.
 	WebhookAt int64 `json:"webhook_at,omitempty"`
 	// Schema is recordSchema on every record this listener writes (encodeRecord). A record last
@@ -642,11 +641,11 @@ type Store struct {
 	// before it publishes the head's settlement (WithVerify, verify.go). Off, it publishes as
 	// soon as it holds the claim, as every listener before ENVOY_CI_VERIFY did.
 	verify bool
-	// mergeWindowApp is the GitHub App whose run named contracts.MergeWindowCheck the listener
+	// mergeWindowApp is the GitHub App whose run named checknames.MergeWindowCheck the listener
 	// marks as the merge window's own (WithMergeWindowApp, applyCheckRun).
 	// It is empty in every Writer and in a listener configured to mark no run.
 	mergeWindowApp string
-	// mergeBotApp is the GitHub App whose run named contracts.MergeBotCheck the listener marks as
+	// mergeBotApp is the GitHub App whose run named checknames.MergeBotCheck the listener marks as
 	// the merge bot's own (WithMergeBotApp, applyCheckRun). It is empty in every Writer and in a
 	// listener configured to mark no run.
 	mergeBotApp string
@@ -730,7 +729,7 @@ func WithVerify(on bool) Option {
 }
 
 // WithMergeWindowApp names the GitHub App that posts the merge window's own check run
-// (ENVOY_MERGE_WINDOW_APP_ID): a run named contracts.MergeWindowCheck that this App posted is
+// (ENVOY_MERGE_WINDOW_APP_ID): a run named checknames.MergeWindowCheck that this App posted is
 // written into the head's record marked (Check.MergeWindow), unless the record already holds the
 // same run, which keeps the mark it holds, and while the head's settlement waits on its verify
 // answer it takes no claim away and starts no verify request (applyCheckRun). Empty, the default,
@@ -740,7 +739,7 @@ func WithMergeWindowApp(id string) Option {
 }
 
 // WithMergeBotApp names the GitHub App that posts the merge bot's own check run
-// (ENVOY_MERGE_BOT_APP_ID): a run named contracts.MergeBotCheck that this App posted is written
+// (ENVOY_MERGE_BOT_APP_ID): a run named checknames.MergeBotCheck that this App posted is written
 // into the head's record marked (Check.MergeBot), unless the record already holds the same run,
 // which keeps the mark it holds. Such a run re-arms nothing: it takes no claim away, starts no
 // verify request and settles no settled head again (applyCheckRun). Empty, the default, counts no
@@ -1164,8 +1163,29 @@ func (r HeadRecord) WaitsOnAnEnd() bool {
 // or a value that does not decode, never an absent record.
 func (w *Writer) ReadHead(owner, repo, number, sha string) (HeadRecord, error) {
 	key := Key(owner, repo, number, sha)
+	entry, err := w.store.kv().Get(key)
+	return w.readHead(key, entry, err)
+}
+
+// ReadHeadFromLeader is ReadHead with the record read from the stream's leader within RecordWait,
+// as CarriesHead reads every record, where ReadHead's one KV Get may be answered by a copy of the
+// bucket up to one write behind the leader (bus.KeyValue.Get). A reader that decides on what a
+// write of its own just put, such as Dispatch's stamp of a head from its read (cireconcile's
+// takeUpHead), reads it here: a copy may still answer the record as it was before that write, or
+// no record, or the record without a stop that has landed since.
+func (w *Writer) ReadHeadFromLeader(owner, repo, number, sha string) (HeadRecord, error) {
+	key := Key(owner, repo, number, sha)
+	read, cancel := w.store.clock.WithTimeout(context.Background(), RecordWait)
+	defer cancel()
+	entry, err := w.store.kv().GetFromLeader(read, key)
+	return w.readHead(key, entry, err)
+}
+
+// readHead is what ReadHead and ReadHeadFromLeader answer of the record of key that their first
+// read answered (entry, err): for a stopped record, the stream identity and then the record again
+// from the leader, so the stop holds the stream it was read with.
+func (w *Writer) readHead(key string, entry nats.KeyValueEntry, err error) (HeadRecord, error) {
 	kv := w.store.kv()
-	entry, err := kv.Get(key)
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return HeadRecord{}, nil
 	}
@@ -1919,9 +1939,9 @@ func (s *Store) applyCheckRun(st *State, observation contracts.CIObservation) bo
 // identify its publisher.
 func (s *Store) ownCheckApp(name string) string {
 	switch name {
-	case contracts.MergeWindowCheck:
+	case checknames.MergeWindowCheck:
 		return s.mergeWindowApp
-	case contracts.MergeBotCheck:
+	case checknames.MergeBotCheck:
 		return s.mergeBotApp
 	default:
 		return ""
@@ -2175,17 +2195,17 @@ func concludedMayReplace(run Check, kept ConcludedRun) bool {
 }
 
 // mergeBotRun reports whether the listener may first mark observation as the merge bot's run: its
-// name is contracts.MergeBotCheck and its App matches WithMergeBotApp. The name alone proves
+// name is checknames.MergeBotCheck and its App matches WithMergeBotApp. The name alone proves
 // nothing. A Writer or a listener given no App marks no new run.
 func (s *Store) mergeBotRun(observation contracts.CIObservation) bool {
-	return s.mergeBotApp != "" && observation.CheckName == contracts.MergeBotCheck && observation.AppID == s.mergeBotApp
+	return s.mergeBotApp != "" && observation.CheckName == checknames.MergeBotCheck && observation.AppID == s.mergeBotApp
 }
 
 // mergeWindowRun reports whether the listener may first mark observation as the window's run:
-// its name is contracts.MergeWindowCheck and its App matches WithMergeWindowApp.
+// its name is checknames.MergeWindowCheck and its App matches WithMergeWindowApp.
 // The name alone proves nothing. A Writer or a listener given no App marks no new run.
 func (s *Store) mergeWindowRun(observation contracts.CIObservation) bool {
-	return s.mergeWindowApp != "" && observation.CheckName == contracts.MergeWindowCheck && observation.AppID == s.mergeWindowApp
+	return s.mergeWindowApp != "" && observation.CheckName == checknames.MergeWindowCheck && observation.AppID == s.mergeWindowApp
 }
 
 // RecordSuite folds a check_suite observation of a webhook into the per-commit state, waiting for

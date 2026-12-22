@@ -9,9 +9,6 @@ of an `Int64` print the same digits, `math.MinInt64` included; `%s` is the strin
 
 namespace Workflow
 
-def RatingLeast : Int64 := 1
-def RatingMost : Int64 := 5
-
 def StaleEntryInstruction : String := "End this turn without completing. The daemon has queued the task of the entry the phase is on to this claim, and it comes as your next prompt. That task is work of its own: do what it asks at the head it names and complete it with a report of its own, never this completion's report, commit or verdict"
 
 def staleGenerationWords (issue : String) (generation reported : Int64) : String :=
@@ -77,17 +74,31 @@ def behindClause (recordBacked : Bool) (commit head : String) (movedBack : Bool)
 def lingeringWords (tree role : String) (reported : Phase) (issue : String) : String :=
   s!"the tree {tree} is lingering after it left the workflow, so the {role}'s completion of phase {reported} of {issue} changed nothing"
 
+/-- The engine's `record.PlanStep.Role` of a step, the word a refusal names it by in "step N (word)" (`returnStep`,
+`backwardRefusal`, `backwardReturn`): the role the plan names it with. The line's role of the owner's acceptance is its
+architect (`record.PlaceRole`), and the plan names it acceptance, the one role the key owner goes with
+(`plan/validate_steps.go:79`); every other step's line role is its plan's. -/
+def stepWord (step : LineStep) : String := if step.owner then "acceptance" else step.role
+
+/-- The engine's `plan.Step.String` of a step, its word in a refusal's list of the task's steps (`plan.Words`): the
+step's word (`stepWord`), then `:` and its key where it has one, `role:key` (`plan/plan.go:58-63`), so the owner's
+acceptance is `acceptance:owner`. -/
+def stepListWord (step : LineStep) : String :=
+  if step.key == "" then stepWord step else stepWord step ++ ":" ++ step.key
+
 def returnNoPlanWords (n : Int64) (issue : String) : String :=
   s!"returnTo is {n}, and {issue} has no plan of tasks in Legion's record, so it has no step to name; send the fail again without returnTo; this report moved nothing"
 
-def returnNoStepWords (n : Int64) (task issue : String) (reported : Phase) (roles : String) : String :=
-  s!"returnTo is {n}, and task {task} of {issue} has no step that runs as {reported} now (its steps are {roles}), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing"
+/-- `steps` is each step of the task as its plan writes it (`stepListWord`), joined by spaces. -/
+def returnNoStepWords (n : Int64) (task issue : String) (reported : Phase) (steps : String) : String :=
+  s!"returnTo is {n}, and task {task} of {issue} has no step that runs as {reported} now (its steps are {steps}), so this fail names no step of the task to return to; send the fail again without returnTo; this report moved nothing"
 
 def returnPastWords (n : Int64) (task issue : String) (steps : Int64) (sent : String) : String :=
   s!"returnTo is {n}, and task {task} of {issue} has steps 1 to {steps}, so it names no step of the task whose {sent} failed; send the fail again naming an earlier step of that task, or without returnTo; this report moved nothing"
 
-def returnNotBeforeWords (n : Int64) (role task issue sent : String) : String :=
-  s!"returnTo is {n}, and step {n} ({role}) of task {task} of {issue} is not before {sent}, the step that failed; send the fail again naming an earlier step, or without returnTo; this report moved nothing"
+/-- The step `n` is named by its plan's word (`stepWord`), as is a step in `sent`. -/
+def returnNotBeforeWords (n : Int64) (word task issue sent : String) : String :=
+  s!"returnTo is {n}, and step {n} ({word}) of task {task} of {issue} is not before {sent}, the step that failed; send the fail again naming an earlier step, or without returnTo; this report moved nothing"
 
 def failedTasksUnexpectedWords : String := "this completion attests no current inputs; nothing was recorded"
 
@@ -96,15 +107,6 @@ def reportRequiredWords (role : String) (reported : Phase) (issue word : String)
 
 def reportUnexpectedWords (role : String) (reported : Phase) (issue : String) : String :=
   s!"the {role}'s completion of phase {reported} of {issue} carries a report, and only the completion of a phase that ends with a handoff record, by the role that writes it, carries one; send it again without report; nothing was recorded"
-
-def completionOfWords (reported : Phase) (issue : String) : String :=
-  s!"this completion of phase {reported} of {issue}"
-
-def ratingRequiredWords (what : String) : String :=
-  s!"{what} carries no rating of the plan, and the completion that ends the retro rates it: rate the plan the issue ran from {RatingLeast} (the plan cost the work) to {RatingMost} (the plan fit the work) in planRating, say why in planReason, and send it again; nothing was recorded"
-
-def ratingUnexpectedWords (what : String) : String :=
-  s!"{what} names planRating or planReason, and only the completion that ends the retro rates the plan; send it again without both, and nothing was recorded"
 
 def invalidReturnToWords (returnTo : Int64) : String :=
   s!"returnTo is {returnTo}, and it names a step of the task by its place, 1 for its first; nothing was recorded"

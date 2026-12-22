@@ -57,10 +57,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     let clause := behindClause (word != "") r.commit s.pullRequest.head entry.movedBack
     if clause != "" then
       if true then
-        let (step, _) := stepAt t entry.place
         st := owe st EffectOweEntry { (default : Owe) with
-          claim := r.claim, role := entry.role, task := entry.task, place := entry.place, phase := step.phase,
-          entry := entry.entry, movedBack := entry.movedBack }
+          claim := r.claim, role := entry.role, task := entry.task, place := entry.place,
+          phase := entryStepPhase s.tasks entry, entry := entry.entry, movedBack := entry.movedBack }
       return refuse st 409 "HANDOFF_STALE_ENTRY" (staleEntryWords s.issue r.role stands entry.entry r.entry clause)
   let reported := reportedPhase s r stands
   if reported == stands && !reportPlaced s t place r then
@@ -94,10 +93,6 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if !takes && r.body != "" then
     return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
   let endsRetro := current && stands == Retro
-  if endsRetro && r.rating == 0 && r.mustRate then
-    return refuse st 400 "PLAN_RATING_REQUIRED" (ratingRequiredWords (completionOfWords reported s.issue))
-  if !endsRetro && r.rating != 0 then
-    return refuse st 400 "PLAN_RATING_UNEXPECTED" (ratingUnexpectedWords (completionOfWords reported s.issue))
 
   let before := reviewRound s t row «at»
   row := { row with reviews := reviewHistory s t row r.role }
