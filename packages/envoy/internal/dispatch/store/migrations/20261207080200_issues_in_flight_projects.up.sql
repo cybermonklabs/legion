@@ -10,7 +10,8 @@
 -- Why project_key is included. The priorities read and its summary (priorityReadQuery,
 -- prioritySummaryQuery, and the walking and issues forms beside them in
 -- internal/dispatch/api/priority_queries.go) narrow the issues in flight by the projects the
--- request names, `(cardinality($2) = 0 or i.project_key = any($2))` (priorityProjectFilter). The
+-- request names, `(cardinality($2::text[]) = 0 or i.project_key = any($2::text[]))`
+-- (priorityProjectFilter). The
 -- summary's plan made for a request's own values knows whether $2 is empty, drops the filter where
 -- it is, and reads the keys from the index alone. The generic plan that a connection's prepared
 -- statement runs cannot drop it, so it tests project_key on each issue in flight, and with only key
@@ -23,9 +24,10 @@
 -- each issue in flight.
 -- TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan holds the two plans of each form to at most
 -- twice each other's shared buffers, and TestThePrioritiesReadKeepsItsPlansWithAProjectNamed holds
--- them with a project named. An index-only scan still reads the heap page of an entry whose page
--- the visibility map does not mark all-visible, so it never reads more than the bitmap heap scan it
--- replaces.
+-- them with a project named. An index-only scan reads the heap only for an entry whose page the
+-- visibility map does not mark all-visible. It can read such a page more than once, where the
+-- bitmap heap scan it replaces reads each page once, so those tests, not the kind of scan, hold
+-- the read to its bound.
 --
 -- Postgres uses a partial index only where the query's conditions imply its predicate, so the
 -- predicate is written as the reads write theirs, the statuses in model.IssueStatusesInFlight's
@@ -50,6 +52,7 @@
 -- The concurrent drop's locks and retry are owned by
 -- 20261207080201_drop_issues_in_flight.up.sql.
 -- replaces: 20261207080200_issues_in_flight_projects.up.sql sha256:d305dd5a8e41f762aab3a998d52d495fcc10cb8630482e74239132607b389bf1
+-- replaces: 20261207080200_issues_in_flight_projects.up.sql sha256:e56eee22a04f0988b460c6b99d9dc8036b7eb827133590729f2efc46a18eab18
 
 create index concurrently if not exists issues_in_flight_projects on issues (key) include (project_key)
     where closed_at is null and status in ('in_progress', 'testing', 'needs_review', 'retro');

@@ -72,19 +72,23 @@
 -- 20261203101734_priority_members_fill.up.sql.
 --
 -- Once `done` is true, the full and summary reads of `GET /api/v1/priorities` and `GET
--- /api/v2/priorities` take their members from `priority_members` (`priorityReadQuery`,
--- `prioritySummaryQuery` in `internal/dispatch/api/priority_queries.go`). Until then and at a cut
--- (`as_of`) for reads that support it, they use the walking statements.
--- `TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api` compares both
+-- /api/v2/priorities` take their members from `priority_members`: with the issue fields read from
+-- `issues` (`priorityReadIssuesQuery`, `prioritySummaryIssuesQuery`) until the fields fill of
+-- 20261206010102 is done too, then with the fields the table stores (`priorityReadQuery`,
+-- `prioritySummaryQuery`), all in `internal/dispatch/api/priority_queries.go`. Before `done` is
+-- true, and at a cut (`as_of`) for reads that support it, they use the walking statements.
+-- `TestThePrioritiesReadAnswersAsTheMergeBaseAnswers` in `internal/dispatch/api` compares the three
 -- paths byte for byte. Each process reads the record on its first live priority read, at most once
 -- a second thereafter while not done, and caches a done result for its life.
 --
 -- `graphcensus.CensusPriorityMembers` compares the table with the read's own
--- `prioritystore.AdvancesMemberWalk` in one read-only repeatable-read transaction. Its summary is
--- one line: `census: priority_members table=N walk=N table_md5=… walk_md5=… only_in_table=N
--- only_in_walk=N`. It prints up to 20 rows of each kind of difference, then `census:
--- priority_members ok` or `census: priority_members REFUSED (N difference(s))`. Tests run it; the
--- `census` subcommand does not.
+-- `prioritystore.AdvancesMemberWalk`, and, since the fields of 20261206010100, each row's stored
+-- fields with its issue's, in one read-only repeatable-read transaction. Its summary is one line:
+-- `census: priority_members table=N walk=N table_md5=… walk_md5=… only_in_table=N
+-- only_in_walk=N`. It prints up to `reportedDifferences` (graphcensus) rows of each kind of
+-- difference, then `census: priority_members fields_differing=N` and up to as many
+-- `fields_differ` rows, then `census: priority_members ok` or `census: priority_members REFUSED
+-- (N difference(s))`. Tests run it; the `census` subcommand does not.
 --
 -- A rollback to the preceding release leaves the table, functions, triggers and progress row in
 -- place. That release neither reads nor fills the table, but its writes fire the triggers to keep
@@ -93,6 +97,7 @@
 -- replaces: 20261203101732_priority_members.up.sql sha256:d6eeb60f58d415a5f99ae468f78badd16ade9fb4d47ca74f7cbdfd5455526833
 -- replaces: 20261203101732_priority_members.up.sql sha256:d4847b8f5adf9c9fdd16fc485838deeda4cdd34613f86f2f684f3fda9c7c564b
 -- replaces: 20261203101732_priority_members.up.sql sha256:86e11f1ab9bc2b5b2d3c7110b2a92da24a12eccd735c2af0f242d408cdd53762
+-- replaces: 20261203101732_priority_members.up.sql sha256:98164d62d260f95be49358089105b867c17b33b0fc039225ed5106b6ead27c21
 
 set local lock_timeout = '500ms';
 

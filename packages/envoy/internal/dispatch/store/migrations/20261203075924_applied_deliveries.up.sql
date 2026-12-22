@@ -2,7 +2,8 @@
 --
 -- Which effects of which GitHub delivery the delivery intake applied, so a delivery seen again, a
 -- NATS redelivery after a handler error or one Dispatch's redelivery sweep asked GitHub for, writes
--- no effect twice:
+-- none of those effects twice. Only the writes made through delivery.appliedOnce or claimEffect
+-- are recorded here; the merge-group cancel's record, for one, is not:
 --
 --   applied_deliveries one row per (delivery_id, effect): delivery_id is GitHub's delivery id, the
 --                      envelope's SourceEventID, and effect names one write the delivery made, such
@@ -16,6 +17,7 @@
 -- neither reads nor writes it, so a delivery it applies and this release then sees again writes
 -- its effects again, once.
 -- replaces: 20261203075924_applied_deliveries.up.sql sha256:122e566b73da957245b56bba79871bfee8ddca403dfa79912597468704b4f6fb
+-- replaces: 20261203075924_applied_deliveries.up.sql sha256:512a25fc8a5afd10248b081105a4a0118119970cabb85b45a52f40bbdd88ea66
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving:
 --

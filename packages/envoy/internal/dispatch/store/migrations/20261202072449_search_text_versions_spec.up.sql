@@ -12,7 +12,9 @@
 -- where the row's whole vector equals ts_filter(search, '{a}') || setweight(av.search, 'C') byte for
 -- byte, it stores ts_filter(search, '{a}') || strip(av.search) in its place (the key and the title
 -- with their positions, and the spec's lexemes without positions, which the GIN index still holds)
--- and marks the row 'version'; any other replaced issue version it marks 'row' and leaves whole.
+-- and marks the row 'version'; any other replaced issue version it marks 'row' and leaves whole,
+-- but one whose spec version has markdown and no vector, which it leaves whole and unmarked for a
+-- later sweep.
 -- store.TextVersions.SQL() gives a 'version' row's whole vector back as its search column,
 -- ts_filter(search, '{a}') || setweight(av.search, 'C'), the value the pass proved equal, and the
 -- stored vector as its match_search column.
@@ -25,14 +27,17 @@
 -- cannot be removed. A version's stored vector changes where its markdown is updated, which the
 -- trigger artifact_versions_search follows, or where the vector is written past that trigger.
 --
--- search_text_versions_spec holds one row for each issue version the pass examined:
+-- search_text_versions_spec holds one row for each issue version the pass decided, and none for
+-- one it left for a later sweep (its spec version has markdown and no vector):
 --
 --   id                 the issue's key, as the version's row of search_text_versions holds it.
 --   event_seq          the version's event_seq: with id, it names that row, whose kind is 'issue'.
 --   spec_vector        'version' for a row whose search holds ts_filter(whole, '{a}') ||
 --                      strip(av.search) in place of its whole vector, or 'row' for one the pass
---                      left whole: its vector does not recompose, or its version names no spec
---                      version or one with no markdown. The check below holds it to those two.
+--                      left whole: its vector does not recompose, its spec version's vector holds
+--                      no lexeme, its parts reach the pass's size guard (specVectorBoundSQL in
+--                      textversions/specvectors.go), or its version names no spec version or one
+--                      with no markdown. The check below holds the column to those two values.
 --   spec_vector_bytes  for a 'version' row, the bytes of the av.search it was compared with
 --                      (pg_column_size, which reads the TOAST pointer and no TOAST value), which
 --                      a later sweep reads again to name a row whose spec vector changed or went.
@@ -94,6 +99,7 @@
 -- The identifier is the UTC moment this file was created, as every
 -- migration past the numbered series is named.
 -- replaces: 20261202072449_search_text_versions_spec.up.sql sha256:a83925993c97b176bbf68e512fc109db5ebbe9f9ac1ebca5f9d8ce3c3a8d804f
+-- replaces: 20261202072449_search_text_versions_spec.up.sql sha256:286614618bffdf66bf1db290cfd4c03f9ebdc86d5c2f58a429d275e75db37a4d
 --
 -- The replaced text registered the same fact in server_processes.keyword_spec_vectors, integer not
 -- null default 0, whose ALTER TABLE takes ACCESS EXCLUSIVE on server_processes behind every reader

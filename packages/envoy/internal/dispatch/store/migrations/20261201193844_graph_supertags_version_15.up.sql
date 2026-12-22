@@ -4,6 +4,7 @@
 -- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:da8864cf3058a08adde549ecea629c948d7d2c719cece1140de81052260b31b4
 -- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:13192147db09c332df17cca278cc0c9d132a51eee1936fb18f87776374e6b804
 -- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:14dbd5150a79a84020d1c1cef015bfd83c3141c75b779018cabd00abcfe3b07c
+-- replaces: 20261201193844_graph_supertags_version_15.up.sql sha256:09560597a2e8c0bed98cdfbb5c634a5ae5c485e384af74a4d8341c76f8219d35
 -- 20261201193844_graph_supertags_version_15.up.sql
 --
 -- The block schema moves from version 14 to 15. `pmdoc/schema/blocks.json` declared version 15,
@@ -83,14 +84,21 @@
 -- It runs once, as the runner applies every file, in one transaction, and the triggers of
 -- 20261109051232 announce the change at its commit, so every running server installs the new
 -- version at once. It joins no second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go).
--- A second run all the same (the file applied by hand) sets the same attributes again and appends
--- one more `version` tuple of 15 to each block type and one more `creatable_since` tuple of 16 to
--- `plan_role` and to `check/ci_repo`, which read as the same values. Every row carries now(), the
--- start of the runner's transaction, so each node's newest `version` and `creatable_since` tuples
--- order after the ones 20261201081635 stamped (graphstore.AsOfOut, in graphstore/read.go, orders a
--- node's tuples by `at` first); the `source_event` sentinel 0, since the migration records no
--- event; and a writer of its own, so a reader of the store can tell its rows from the seed's and
--- from the earlier type migrations'.
+-- A second run all the same (the file applied by hand) right after the first sets the same
+-- attributes again and appends one more `version` tuple of 15 to each block type and one more
+-- `creatable_since` tuple of 16 to `plan_role` and to `check/ci_repo`, which read as the same
+-- values. Run by hand over a store that later type migrations moved on, it puts back this file's
+-- version and attributes. Every row carries now(), the start of the runner's transaction, so each
+-- node's newest `version` and `creatable_since` tuples order after the ones 20261201081635
+-- stamped (graphstore.AsOfOut, in graphstore/read.go, orders each far end's tuples by `at`, then
+-- `seq`, and a value tuple's far end is the value); the `source_event` sentinel 0, since the
+-- migration records no event; and a writer of its own, so a reader of the store can tell its rows
+-- from the seed's and from the earlier type migrations'.
+--
+-- The body's comment "(the census says why)", above the update of the attribute node
+-- `check/ci_repo`, is out of date: the pre-deploy migration census was removed. The node holds
+-- what 20261201081635 left on it because nothing but a migration writes an attribute node
+-- (requireNoRouteOrCommandWritesAType in cmd/dispatch/supertag_nodes_test.go).
 
 -- The version. Each node's attributes are replaced with a literal containing what
 -- 20261201081635 left on it, with the version at 15 in place of 14, and on

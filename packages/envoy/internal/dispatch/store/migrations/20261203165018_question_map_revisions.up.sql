@@ -10,9 +10,15 @@
 --
 -- Three kinds of key, one table each:
 --
---   - question_document_revisions (artifact_id): a document. Each write of its versions, of its
---     address (project_key, slug, ref_key, issue_key), of its ask blocks, of the asks that sit on
---     its blocks, are anchored to it or are owned by it, and of its node's visibility moves it.
+--   - question_document_revisions (artifact_id): a document. It moves on each insert or delete of
+--     its versions and each write of a version's document, number or markdown; each write of its
+--     address (project_key, slug, ref_key, issue_key) or of whether it is a primary spec, and its
+--     delete; each insert or delete of its block rows that hold a stored address, each write of
+--     such a row's document, block id or address, and each write of a copy tuple (copied_from)
+--     whose from node one of those rows holds; each insert or delete of an ask that sits on its
+--     blocks, is anchored to it or is owned by it, and each write of such an ask's block, issue,
+--     owner, anchor, state or question; and each change of the visibility of its node or of such
+--     an ask's node, or of the author of one that is reserved for its author.
 --   - question_owner_revisions (issue_key, artifact_id, exactly one of them): the owner of a
 --     source, an issue or a document no issue owns (a project document, an agent conversation's
 --     document, which own their asks and comments: asks_one_owner, comments_one_owner). The rarer
@@ -131,6 +137,7 @@
 -- Every statement of the nine trigger migrations is a set or create or replace trigger;
 -- none reads, alters or refuses a stored row.
 -- replaces: 20261203165018_question_map_revisions.up.sql sha256:c600c2bf636e95edec0df170cdbe25db8365dad8d8ae0262b908b70589d12222
+-- replaces: 20261203165018_question_map_revisions.up.sql sha256:2adf978ab70a82ee455b824a1bd809168738a5d091fbf8d446ba707c7e96f476
 -- The release before it neither reads nor writes the new tables, and the triggers and
 -- `messages_search_items_queue()` are the database's, so its writes move the revisions too.
 -- Each of the nine has a .down.sql that drops its own triggers.

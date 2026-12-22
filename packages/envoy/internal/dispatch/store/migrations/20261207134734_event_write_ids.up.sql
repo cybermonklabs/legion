@@ -24,7 +24,7 @@
 -- event_id references events(id) with on delete cascade, as project_access_changes' does
 -- (20261116085957), so a delete of events takes the rows with it, and a reset that empties events
 -- with the tables its foreign keys reach (`truncate events ... cascade`, or the closure of
--- packages/dispatch/e2e/seed.ts) empties this one too. event_id is unique, since an event carries
+-- packages/dispatch/e2e/reset.ts) empties this one too. event_id is unique, since an event carries
 -- one write_id, and its index serves the cascade. issue_key has no foreign key of its own: the
 -- event it names references the issue already.
 --
@@ -42,6 +42,7 @@
 -- write that removes the foreign key. Run it only with this release's processes stopped.
 -- replaces: 20261207134734_event_write_ids.up.sql sha256:2463475dd22fff75f3823f1c061c87633b1ee012163fb12efacd383f73d6d86c
 -- replaces: 20261207134734_event_write_ids.up.sql sha256:3e94ee47652efc3975f65185cba20861bdcf0418d040d31a79cbb62771378d22
+-- replaces: 20261207134734_event_write_ids.up.sql sha256:e924227962190efef133206c7040d331287964ff1c423bd23eb410430bfb8ea6
 
 create table event_write_ids (
     write_id uuid primary key,
