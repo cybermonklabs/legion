@@ -2006,6 +2006,33 @@ type PullRequestBranchReadDone struct {
 
 func (f PullRequestBranchReadDone) namedIssue() (string, bool) { return f.Issue, true }
 
+// StackedCarryReadDone is the daemon's read of whether a merge into an issue's default branch
+// holds the change a done issue's production check waits for (record.StackedCarryRead) ending:
+// never decoded from an event. Issue is the issue whose check waits; Branch, Base and After its
+// wait as the read was queued (the branch of Issue's pull request that holds it, the branch it is
+// on, and the time after which a merge of that branch carries it); Commit the merge commit at
+// which the change stands on Base; Repo, Number and Head the pull request that merged into the
+// default branch and its head at that merge. Status is GitHub's compare of Commit with Head (ahead,
+// behind, identical or diverged), "" where the read failed at its last attempt, and Unread why it
+// failed, "" where it was read. The workflow's handler opens the check on that merge where Status
+// is ahead or identical, and otherwise leaves the wait for a later merge of Base and tells the
+// issue's architect that this merge is not shown to hold the change (workflow's stackedCarryRead). Like
+// every fact, it applies under the one fact lock (ApplyFact, SerializeFacts).
+type StackedCarryReadDone struct {
+	Issue  string
+	Repo   string
+	Branch string
+	Base   string
+	After  time.Time
+	Commit string
+	Number int
+	Head   string
+	Status string
+	Unread string
+}
+
+func (f StackedCarryReadDone) namedIssue() (string, bool) { return f.Issue, true }
+
 // PullRequestMissing is the daemon's per-issue read of GitHub finding no open pull request on
 // Branch, the branch of Issue, whose implementer recorded its handoff at HandoffCommit while Issue
 // is in implementing with no open or merged pull request recorded: never decoded from an event.
@@ -2079,12 +2106,18 @@ type HandoffComplete struct {
 	Issue string
 	Role  claim.Role
 	Claim claim.Token
-	// Task is the task of the issue's plan the completion is of: the task of the run of the issue
-	// the claim runs (record.Store.RunOfClaim: its open run at the issue's generation, else its
-	// latest run there), else the task that merges (api's completingTask); "" for an issue with no
-	// plan rows, whose completion is of the issue itself. The workflow reads the completion on the
-	// scope of that task (workflow's completionScope).
+	// Task is the task of the issue's plan the completion is of: the task of the run whose start
+	// raised the entry the claim serves (record.Store.RunOfEntry), where that run is of another task
+	// or step than the run the claim runs, else the task of the run of the issue the claim runs
+	// (record.Store.RunOfClaim: its open run at the issue's generation, else its latest run there),
+	// else the task that merges (api's completionStanding); "" for an issue with no plan rows, whose
+	// completion is of the issue itself. The workflow reads the completion on the scope of that task
+	// (workflow's completionScope).
 	Task string
+	// Place is the step of Task whose run the completion reports, the run Task was read from; 0
+	// where that run is no step of Task or the claim runs none. The workflow core holds an ancestry
+	// read behind its step's run to that step.
+	Place int
 	// Generation is the run whose task the worker took, which the daemon reads from the claim —
 	// the delivery whose turn is running, or the run the claim is left serving once that turn
 	// ends. A child taken back to todo can leave the prior run's worker live: its completion names

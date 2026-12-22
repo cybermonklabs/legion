@@ -1,4 +1,4 @@
-// The rule each plugin's no-cross-import.test.ts runs: nothing a plugin ships imports the sibling
+// The rule pi-legion's no-cross-import.test.ts runs: nothing it ships imports the sibling
 // plugin's source. Each plugin bundles on its own, so an import of the sibling would inline a copy
 // of its module into this plugin's bundle, where it is a second instance of whatever state the
 // module holds; what both need lives in @legion/pi-shared, which both bundle on purpose.
