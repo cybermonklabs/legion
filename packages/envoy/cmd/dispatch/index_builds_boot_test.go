@@ -209,15 +209,18 @@ func TestAProcessNeitherBuildsNorReportsAnIndexNoLongerOwed(t *testing.T) {
 
 // c-index-declarations part (4): a process on a database migrated from empty by an open without the
 // index build budget, so the step built every marked build whatever the machine's load, with no
-// transaction held open, reports no index overdue: over a span of two reads of its overdue check, a
-// second apart, with DISPATCH_TEST_INDEX_BUILD_OVERDUE at a second, it writes no overdue line, and
-// index_build_declarations holds no row for the four indexes later migrations of the set drop
-// (store's TestAMigrationFromEmptyDeclaresNoIndexItsSetDrops). Each read leaves out a row whose
-// index its own set drops, so a step that declared those four fails this test on the rows, which is
-// its control.
+// transaction held open, reports no index of that set overdue, and index_build_declarations holds
+// no row for the four indexes later migrations of the set drop
+// (store's TestAMigrationFromEmptyDeclaresNoIndexItsSetDrops). The process's boot, at bound 1,
+// records the extra marked build ib_empty_k, on ib_empty_t, a table with rows, as owed, and with the
+// job off (DISPATCH_TEST_INDEX_BUILD_JOB_OFF=1) and DISPATCH_TEST_INDEX_BUILD_OVERDUE at a second,
+// each read of the overdue check, a second apart, reports it. The check writes each read's lines
+// whole before its next read begins, so the third line of ib_empty_k follows every line of two
+// whole reads, and over those the process writes no overdue line of another index; a process whose
+// check never reads fails on ib_empty_k's lines. Each read leaves out a row whose index its own set
+// drops, so a step that declared those four fails this test on the rows, which is its control.
 func TestAProcessMigratedFromEmptyReportsNoIndexItsSetDrops(t *testing.T) {
-	// Not parallel: bounded by wall time, a span of the overdue check's reads, which write nothing
-	// the test could wait for; dispatch_alone_test runs it with nothing beside it.
+	t.Parallel()
 	ctx := testwait.Context(t)
 	databaseURL := storetest.Empty(t)
 	database, err := store.Open(ctx, databaseURL)
@@ -228,14 +231,23 @@ func TestAProcessMigratedFromEmptyReportsNoIndexItsSetDrops(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the empty database through the embedded set without the budget: %v", err)
 	}
+	tableWithRows(t, database, "ib_empty_t")
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{Env: map[string]string{
+		"DISPATCH_TEST_LARGE_TABLE_BYTES":         "1",
+		"DISPATCH_TEST_MIGRATIONS":                extraMigrations(t, map[string]string{"29991231000001_ib_empty_k.up.sql": markedIndexBuild("ib_empty_k", "ib_empty_t (k)")}),
+		indexBuildJobOffSetting:                   "1",
 		"DISPATCH_TEST_INDEX_BUILD_OVERDUE":       "1s",
 		"DISPATCH_TEST_INDEX_BUILD_OVERDUE_EVERY": "1s",
 	}})
 	process.waitHealthy(t)
-	testwait.Span(t, 2500*time.Millisecond, "the overdue check writes nothing at a read that finds no index overdue, so no line or state marks its reads: the span holds two of them, a second apart")
-	if lines := process.logLines(`msg="` + indexBuildOverdueLine + `"`); len(lines) != 0 {
-		t.Errorf("a process on a database migrated from empty wrote %q; want no index overdue", lines)
+	for _, line := range awaitOverdueReads(t, process, "public.ib_empty_k", 3, " table=public.ib_empty_t ", " building=false") {
+		t.Log(line)
+	}
+	others := slices.DeleteFunc(process.logLines(`msg="`+indexBuildOverdueLine+`"`), func(line string) bool {
+		return strings.Contains(line, " index=public.ib_empty_k ")
+	})
+	if len(others) != 0 {
+		t.Errorf("a process on a database migrated from empty wrote %q; want no index overdue but ib_empty_k, which its job, off, leaves owed", others)
 	}
 	rows, err := database.Pool.Query(ctx, `select format('%s.%s of version %s', schema, index_name, version) from index_build_declarations
 		where index_name = any($1) order by index_name`, []string{"delivery_run_jobs_failed", "embeddings_window_embedded", "embeddings_window_unembedded", "issues_in_flight"})

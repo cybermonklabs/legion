@@ -628,7 +628,9 @@ func requireBacklogMoveCells(t *testing.T, read, key string, want *backlogMove, 
 // second fault of the priorities read's statement answers the same count, the same counts by
 // priority and the same rows, each with the time and the actor of its move and its `advances`
 // entries, and the listing with `?moved=true` answers the same rows with the same two cells of
-// the move.
+// the move. The drop reads `if exists`: on a database without the owable indexes
+// (storetest.WithoutOwableIndexesEnv) no events_backlog_moves stands, so both reads run without it,
+// and the first read, held to the corpus, still checks the answers.
 //
 // Before the comparison, the answer read through the index is held to the corpus, so the
 // comparison is of answers that hold the moves: each row of the second fault carries the newest
@@ -640,7 +642,7 @@ func TestTheBacklogMoveAnswersTheRowsItAnswersWithoutItsIndex(t *testing.T) {
 	corpus := seedBacklogMoveCorpus(t)
 	settleSpeedCorpus(t, corpus.database)
 	withIndex := backlogMoveAnswers(t, corpus.database, corpus.priorities, nil)
-	withoutIndex := backlogMoveAnswers(t, corpus.database, corpus.priorities, []string{dropBacklogMoveIndex})
+	withoutIndex := backlogMoveAnswers(t, corpus.database, corpus.priorities, []string{"drop index if exists " + backlogMoveIndex})
 
 	if withIndex.Count != len(corpus.backlog) || len(withIndex.Backlog) != len(corpus.backlog) {
 		t.Fatalf("the second fault counts %d rows and lists %d, want all %d of its rows of the corpus listed",
