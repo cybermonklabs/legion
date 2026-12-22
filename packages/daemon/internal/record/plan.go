@@ -670,24 +670,6 @@ func (p *StoredPlan) MergingTask() (string, bool) {
 	return task, ok
 }
 
-// MergingTasks gives the tasks with merge steps. An explicit merge marks a
-// plan with known merge intent; older plans still use the single-merge rule.
-func (p *StoredPlan) MergingTasks() []string {
-	if p == nil {
-		return nil
-	}
-	if !slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return task.Merges }) {
-		if task, ok := p.MergingTask(); ok {
-			return []string{task}
-		}
-		return nil
-	}
-	return slices.DeleteFunc(plan.MergingIn(mergeShape(p.Tasks), p.PartsOnly), func(id string) bool {
-		row, _ := p.TaskOf(id)
-		return p.NoWork(row)
-	})
-}
-
 func (p *StoredPlan) TaskMerges(task string) bool {
 	row, ok := p.TaskOf(task)
 	return ok && !p.NoWork(row) && slices.Contains(plan.MergingIn(mergeShape(p.Tasks), p.PartsOnly), task)

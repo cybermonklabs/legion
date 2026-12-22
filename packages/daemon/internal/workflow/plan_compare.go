@@ -178,7 +178,8 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 	if task.State != record.TaskRunning {
 		return false
 	}
-	w := walkOfTask(fact.Issue, stored, task, slices.Contains(stored.MergingTasks(), task.Task))
+	merging, _ := stored.MergingTask()
+	w := walkOfTask(fact.Issue, stored, task, merging)
 	_, role, lost := w.lostWork(w.Place, e.cfg.Deployment)
 	if !lost {
 		return false

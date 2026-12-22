@@ -256,8 +256,8 @@ func TestEachMergingTaskKeepsOneRetroThroughMergeRetry(t *testing.T) {
 		Issue: key, Requester: claim.RoleMerger, Task: "a", To: phase.Implementing, Reason: "GitHub refused the merge"}))
 	assertTask(t, tasksOf(t, r.pool, r.engine, key), "a", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasksOf(t, r.pool, r.engine, key), "b", record.TaskDone, merge)
-	if pending := retroStartsOf(supervisesSince(t, r.pool, key, mark)); len(pending) != 2 || pending[0].PlanTask != "a" || pending[1].PlanTask != "b" {
-		t.Fatalf("queued retro starts after a returned = %+v, want both tasks' original retros", pending)
+	if pending := retroStartsOf(supervisesSince(t, r.pool, key, mark)); len(pending) != 1 || pending[0].PlanTask != "b" {
+		t.Fatalf("queued retro starts after a returned = %+v, want only b's start kept", pending)
 	}
 
 	taskMoves(t, r.pool, r.engine, key, "a", TriggerImplementationReady, "")
@@ -301,11 +301,11 @@ func TestEachMergingTaskKeepsOneRetroThroughMergeRetry(t *testing.T) {
 		return facts
 	}
 	want := []retroFact{
-		{task: "a", agent: string(agentClaim(t, key, "implementer")), started: startA, open: true},
+		{task: "a", agent: string(agentClaim(t, key, "implementer")), started: startA, outcome: "stopped", endedBy: "return"},
 		{task: "b", agent: string(agentClaim(t, key, "implementer-2")), started: startB, open: true},
 	}
 	if got := retroFacts(generation); !slices.Equal(got, want) {
-		t.Fatalf("retro records after a's retry = %+v, want both original retros still open: %+v", got, want)
+		t.Fatalf("retro records after a's retry = %+v, want %+v: a is stopped and b is still open", got, want)
 	}
 	for i, pr := range pulls {
 		var total, own int
