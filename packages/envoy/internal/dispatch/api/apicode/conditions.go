@@ -841,8 +841,9 @@ var (
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
 	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
 	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
-	// repositories of private projects. The handler decides it from the caller it resolves, by
-	// the api package's provesServiceAlone, before it reads anything.
+	// repositories of private projects, by the api package's provesServiceAlone; and
+	// GET /api/v2/projects/{key}/exclusion-roster, by the read-only broker service configured for
+	// the project. The handler decides it from the caller it resolves, before it reads anything.
 	CallerProvesNoService = Condition{"caller proves no service"}
 	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
 	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The handler

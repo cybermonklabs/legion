@@ -1299,8 +1299,9 @@ var (
 	StepNotFound = both("STEP_NOT_FOUND", http.StatusNotFound)
 	// ServiceCallerRequired refuses a read that only a service may make to an authenticated caller
 	// whose credential its rule does not admit: GET /api/v2/covered-repositories and its /api/v1
-	// path, whose set holds the repositories of private projects. The rule is the api package's
-	// provesServiceAlone (covered_repositories.go).
+	// path, whose set holds the repositories of private projects, by the api package's
+	// provesServiceAlone (covered_repositories.go); and GET /api/v2/projects/{key}/exclusion-roster,
+	// which only the read-only broker service configured for the project reads.
 	ServiceCallerRequired = both("SERVICE_CALLER_REQUIRED", http.StatusForbidden)
 )
 
