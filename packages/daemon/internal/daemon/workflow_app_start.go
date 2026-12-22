@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -263,6 +265,7 @@ func distinctApps(oneApp bool) []appauth.AppRole {
 // login alone is read (distinctApps) and returned. A login that is empty is refused either way: an
 // empty login is no one's (byReviewApp), so no review would ever be the reviewer's own.
 func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneApp bool, waits *startWaits, log *slog.Logger) (string, error) {
+	ctx = githubrate.WithCaller(ctx, callerAppLogins)
 	const call = "GitHub App logins read"
 	logins := map[appauth.AppRole]string{}
 	err := bootprobe.RunOn(ctx, waits.bounds.clock, call, waits.bounds.retry, log, appAttempt(waits, call, func(ctx context.Context) error {
@@ -310,6 +313,7 @@ func appLoginsAtBoot(ctx context.Context, apps appauth.Logins, oneApp bool, wait
 // check never compares a pod against it (appauth.GitHubDirs), since no mint has run at boot to say
 // which of those owners a bundle leaves out. Nothing of the boot mints a token for an owner.
 func proveAppKeys(ctx context.Context, readOwners func(context.Context, appauth.AppRole) ([]string, error), installed *appauth.Installed, oneApp bool, waits *startWaits, log *slog.Logger) error {
+	ctx = githubrate.WithCaller(ctx, callerAppKeyProof)
 	const call = "GitHub App key proof"
 	read := distinctApps(oneApp)
 	owners := make(map[appauth.AppRole][]string, len(appauth.Roles))

@@ -10,6 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/issues/_test/task-progress-worker",
 	Auth:    authAny,
+	Sight:   sightDeployment,
 	Description: "Test hook: what this process's task progress worker has done since it started: {boot_done, pause (running, pausing, paused), rounds, last_round: {number, cause (boot, owed), drift_left} or null}." +
 		"\n\n" +
 		"boot_done is whether its boot round has ended, and pause is pausing while a pause is asked and its round has not " +
