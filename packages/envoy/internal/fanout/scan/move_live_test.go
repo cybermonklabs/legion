@@ -61,25 +61,53 @@ func (w *world) awaitResumed(t *testing.T, what, sid, n string, read func() (str
 	}
 }
 
+// awaitRenewal waits until partition 0's liveness key, read at its stream's leader, holds a renewal
+// stored since the call, and answers when that renewal was stored. A hold that starts then and holds
+// only the moves is released well within the liveness bucket's age of the owner's last renewal, the
+// bound within which the owner keeps its partition in place (fanouttest.RequireRenewal).
+func (w *world) awaitRenewal(t *testing.T) time.Time {
+	t.Helper()
+	since := time.Now()
+	return testwait.Until(t, "a renewal of partition 0's liveness", func() (time.Time, bool) {
+		renewed := fanouttest.LastRenewal(t, w.ops, 0)
+		return renewed, renewed.After(since)
+	})
+}
+
 // Starting from every store in the Notifications account, the containment cut's moves run while the
 // owner's connection is held: ENVOY_MAILBOXES, envoy_fanout, its liveness bucket, envoy_presence,
 // envoy_session_positions and envoy_transfers each move into their own account by snapshot and
 // restore, keeping envoy_stream_id and the sequences, and each moved stream's leader moves to a
-// replica that did not restore it. The owner takes no move for a restore: after the hold's release
-// it rebuilds no copy and writes no rebuild_complete or stream_replaced marker, writes no witness
-// record over the context's head key, names ENVOY_MAILBOXES' identity unchanged on every copy,
-// keeps its checkpoint's identities and both reader positions, and stores every eligible copy once,
-// in order; it counts the handled position written before the move once and the one written after
-// it once.
+// replica that did not restore it. The hold starts just after a renewal of the owner's liveness key
+// (awaitRenewal) and holds only the moves, so it is released within the liveness bucket's age of
+// that renewal: just before the release the key, read at its stream's leader, still holds it
+// (fanouttest.RequireRenewal). The owner's connection buffers nothing while it reconnects, as a
+// replica's storage connection, and the owner runs partition 0's authority pass before it takes its
+// first source and not again within the test, so the hold cuts no write of a pass. The owner takes
+// no move for a restore: after the hold's release it rebuilds no copy and writes no rebuild_complete
+// or stream_replaced marker, writes no witness record over the context's head key, names
+// ENVOY_MAILBOXES' identity unchanged on every copy, keeps its checkpoint's identities and both
+// reader positions, and stores every eligible copy once, in order; it counts the handled position
+// written before the move once and the one written after it once.
 func TestTheContainmentCutsMovesAreNoRestore(t *testing.T) {
 	w := startWorldOf(t, 1, fanouttest.Options{}, fanouttest.BeforeTheCut(), fanouttest.ContextHeads)
 	sid := w.sessionIn(t, "ses_moved", 0)
 	w.register(t, sid, ctxN(1), alpha)
+	cfg := w.config("replica-a")
+	// A write of a pass that the hold cuts goes unanswered, which stops the owner
+	// (store.ErrUnanswered), and only a takeover, which no arm here makes, would resume the
+	// partition. The owner runs its first pass before its run takes a source, and its next an hour
+	// later, so none runs under the hold.
+	cfg.Authority.PassEvery = time.Hour
+	// The connection buffers nothing while it reconnects, as a replica's storage connection
+	// (bus.Dial): a pull nats.go buffered during the hold would reach the server at the release as a
+	// request no reader waits on, and take the first write after it from a reader durable, which
+	// takes no acknowledgement.
 	conn, proxy := w.rig.ConnectFanout(t, 0, func(o *natsgo.Options) error {
 		o.AllowReconnect, o.MaxReconnect, o.ReconnectWait = true, -1, 10*time.Millisecond
 		return nil
-	})
-	p, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, w.config("replica-a")), 0)
+	}, natsgo.ReconnectBufSize(-1))
+	p, err := scan.Activate(testnats.Context(t), conn, w.pinnedThrough(t, proxy, cfg), 0)
 	if err != nil {
 		t.Fatalf("activate partition 0: %v", err)
 	}
@@ -103,12 +131,19 @@ func TestTheContainmentCutsMovesAreNoRestore(t *testing.T) {
 	before := w.fullCheckpoint(t, 0)
 	head := w.headRevision(t, sid, ctxN(1))
 
+	renewed := w.awaitRenewal(t)
+	cut := time.Now()
 	proxy.Cut()
 	testwait.Until(t, "the owner's connection to drop", func() (bool, bool) { return conn.IsConnected(), !conn.IsConnected() })
+	dropped := time.Now()
 	w.ops = w.rig.Move(t, w.ops, nil, 1, fanouttest.CutMoves...)
+	moved := time.Now()
+	t.Logf("the hold started %v after the owner's last renewal; under it the connection dropped in %v and the moves took %v",
+		cut.Sub(renewed), dropped.Sub(cut), moved.Sub(dropped))
 	reconnects := conn.Stats().Reconnects
 	fanouttest.RequireRenewal(t, w.ops, 0, "replica-a", p.Term())
 	proxy.Restore()
+	t.Logf("the hold was released %v after it started and %v after the owner's last renewal", time.Since(cut), time.Since(renewed))
 	testwait.Until(t, "the owner's connection to come back", func() (uint64, bool) {
 		return conn.Stats().Reconnects, conn.IsConnected() && conn.Stats().Reconnects > reconnects
 	})
