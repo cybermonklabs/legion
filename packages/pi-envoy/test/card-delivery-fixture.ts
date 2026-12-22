@@ -397,7 +397,7 @@ async function startSession(
       endStartup(
         "a model turn reached the stand-in while it still held the startup's registration: a " +
           "turn started inside the host's startup, or the host ended its startup at its " +
-          "session_start cap (EXTENSION_HANDLER_TIMEOUT_MS, 30 s, Oh My Pi runner.ts:153)"
+          "session_start cap (EXTENSION_HANDLER_TIMEOUT_MS, 30 s, Oh My Pi runner.ts:154)"
       );
       const index = turns.length;
       const answer = Promise.withResolvers<string>();
