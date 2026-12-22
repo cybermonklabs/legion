@@ -381,16 +381,10 @@ func implementationInputs(tasks []Task, t Task) []string {
 }
 
 func attestationTargets(tasks []Task, t Task, implementing bool) []string {
-	if targets := attesttarget.Direct(t.ID, implementing, t.AttestationTargets, t.Needs, func(yield func(string) bool) {
-		for i := range tasks {
-			if !yield(tasks[i].ID) {
-				return
-			}
-		}
-	}); targets != nil {
-		return targets
-	}
-	return implementationInputs(tasks, t)
+	return attesttarget.Direct(t.ID, implementing, t.AttestationTargets, t.Needs, func(id string) bool {
+		u, ok := taskOf(tasks, id)
+		return ok && implements(u)
+	})
 }
 
 func attestedInputs(s State, t Task, place int64) []string {

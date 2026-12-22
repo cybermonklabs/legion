@@ -281,17 +281,6 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		return given, nil, nil
 	}
 	given.version, given.tasks, given.steps = givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
-	if slices.ContainsFunc(given.tasks, func(task record.PlanTask) bool { return len(task.Attests) != 0 }) {
-		active, err := e.usesTaskAttestations(ctx, tx, fact, given)
-		if err != nil {
-			return givenVersion{}, nil, err
-		}
-		if active {
-			if refused := unreturnableAttestationTargets(given); len(refused) != 0 {
-				return givenVersion{}, intake.PlanRefused(refused), nil
-			}
-		}
-	}
 	earlier, err := e.store.PlanStepsOf(ctx, tx, fact.Issue)
 	if err != nil {
 		return givenVersion{}, nil, err
@@ -325,71 +314,6 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	return given, nil, nil
 }
 
-func (e *Engine) usesTaskAttestations(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, given givenVersion) (bool, error) {
-	if !given.recorded || given.stored == nil || given.stored.TaskAttestations {
-		return true, nil
-	}
-	run, err := e.store.RunRetro(ctx, tx, fact.Issue, fact.Generation)
-	if err != nil {
-		return false, err
-	}
-	if run != nil {
-		return run.TaskAttestations, nil
-	}
-	// A stored plan might still be waiting to start. A run with an entered task and no run
-	// row predates task attestations.
-	return !slices.ContainsFunc(given.stored.Tasks, func(task record.PlanTask) bool { return task.Place.Started() }), nil
-}
-
-// A failed attestation must be able to return its input to an implementation step.
-func unreturnableAttestationTargets(given givenVersion) []plan.Refusal {
-	const implementation, attesting = 1, 2
-	steps := make(map[string]uint8, len(given.tasks))
-	for _, step := range given.steps {
-		if step.Type == plan.TypeImplementation {
-			steps[step.Task] |= implementation
-		} else if record.AttestingStep(step) {
-			steps[step.Task] |= attesting
-		}
-	}
-	var refused []plan.Refusal
-	omitted := 0
-	for _, task := range given.tasks {
-		if len(task.Attests) == 0 || steps[task.Task] != attesting {
-			continue
-		}
-		for _, target := range explicitNeeds(task.Task, task.Attests, task.Needs) {
-			if steps[target]&implementation != 0 {
-				continue
-			}
-			if len(refused) == plan.MostReasons {
-				omitted++
-				continue
-			}
-			if old, ok := given.stored.TaskOf(task.Task); ok &&
-				(old.State.RunningOrHeld() || old.State == record.TaskPassed) && given.stored.Implements(target) {
-				refused = append(refused, plan.Refusal{Task: target, Reason: fmt.Sprintf(
-					"task %s would have no implementation step, but task %s still attests it. Keep an implementation step in task %s.",
-					target, task.Task, target)})
-			} else {
-				refused = append(refused, plan.Refusal{Task: task.Task, Reason: fmt.Sprintf(
-					"task %s cannot attest task %s, which has no implementation step. Remove %s from attests.",
-					task.Task, target, target)})
-			}
-		}
-	}
-	if omitted != 0 {
-		refused = append(refused, plan.Refusal{Reason: fmt.Sprintf(
-			"Legion leaves out %d more attests references to tasks with no implementation step.", omitted)})
-	}
-	return refused
-}
-
-func explicitNeeds(task string, targets, needs []string) []string {
-	// FromBlocks and the stored plan contain only resolved task IDs.
-	return attesttarget.Direct(task, false, targets, needs, slices.Values(targets))
-}
-
 // Only selections the run uses can change the work of an existing step. The original list is
 // still written to the plan so a fresh run can read it.
 func attestsForComparison(p plan.Plan, stored *record.StoredPlan) plan.Plan {
@@ -400,7 +324,7 @@ func attestsForComparison(p plan.Plan, stored *record.StoredPlan) plan.Plan {
 		}
 		var targets []string
 		if stored.TaskAttestations && !stored.Implements(task.ID) && slices.ContainsFunc(stored.Steps[task.ID], record.AttestingStep) {
-			targets = explicitNeeds(task.ID, task.Attests, task.Needs)
+			targets = attesttarget.Direct(task.ID, false, task.Attests, task.Needs, stored.Implements)
 		}
 		if targets != nil && len(targets) == len(task.Attests) {
 			continue

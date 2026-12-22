@@ -50,6 +50,28 @@ func TestExplicitAttestationTargetsKeepOnlyKnownNeedsInSelectionOrder(t *testing
 	}
 }
 
+// R24: a step attests another task only where its task lists it in attests; a need alone, or an
+// entry that names a needed task with no implementation step, attests nothing. A task's own tester
+// after its implementation still attests that task, with no list.
+func TestAnAttesterAttestsOnlyTheImplementingNeedsItsTaskLists(t *testing.T) {
+	t.Parallel()
+	s := attesting()
+	s.Tasks[2].AttestationTargets = nil
+	if got := attestedInputs(s, s.Tasks[2], 1); len(got) != 0 {
+		t.Errorf("with no attests, c's tester attests %q, want nothing", got)
+	}
+	s.Tasks = append(s.Tasks, Task{ID: "plain", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true}}})
+	s.Tasks[2].Needs = []string{"a", "b", "plain"}
+	s.Tasks[2].AttestationTargets = []string{"plain", "b"}
+	if got := attestedInputs(s, s.Tasks[2], 1); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("attested inputs = %q, want [b]: plain has no implementation step", got)
+	}
+	m := mergingTask()
+	if got := attestedInputs(m, m.Tasks[0], 2); !slices.Equal(got, []string{"m"}) {
+		t.Errorf("m's tester after its implementer attests %q, want its own task m", got)
+	}
+}
+
 // A failure's names are refused with these codes and words, which the worker reads.
 func TestTheAttestationRefusalsWords(t *testing.T) {
 	t.Parallel()
@@ -84,8 +106,8 @@ func implementing(claim string) []LineStep {
 
 // attesting is LEG-7 on a plan that attests its tasks' inputs: tasks a and b implement and passed at
 // heads a1 and b1, each head proved by a read that compared the inputs each needs now (none); task c
-// needs both, implements nothing, and runs its testing step, which attests them, on the tester's first
-// entry, its join of attempt 1 holding older heads.
+// needs both, lists both in attests, implements nothing, and runs its testing step, which attests
+// them, on the tester's first entry, its join of attempt 1 holding older heads.
 func attesting() State {
 	return State{
 		Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true,
@@ -97,7 +119,7 @@ func attesting() State {
 			{ID: "b", Line: implementing(cImplB), At: 1, State: TaskPassed, PassedHead: "b1", JoinedHead: "b1", JoinedInputs: []Input{{Key: "head:b", Head: "b1"}},
 				ReadComparedKnown: true},
 			{ID: "c", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true}}, At: 1, State: TaskRunning,
-				Needs: []string{"a", "b"}, JoinedHead: "c0", JoinedInputs: []Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}}, JoinAttempt: 1,
+				Needs: []string{"a", "b"}, AttestationTargets: []string{"a", "b"}, JoinedHead: "c0", JoinedInputs: []Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}}, JoinAttempt: 1,
 				PullState: PullRequestOpen, PullHead: "c1"},
 		},
 		Runs: []Run{
@@ -215,7 +237,7 @@ func attestSequences() []sequence {
 	reviewing := with(attesting(), func(s *State) {
 		s.PullRequest.State, s.PullRequest.Head, s.PullRequest.MergeState = PullRequestOpen, "c2", MergeStateClean
 		s.Tasks = []Task{s.Tasks[0], {ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1,
-			State: TaskRunning, Needs: []string{"a"}, JoinedHead: "c0", JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1,
+			State: TaskRunning, Needs: []string{"a"}, AttestationTargets: []string{"a"}, JoinedHead: "c0", JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1,
 			PullState: PullRequestOpen, PullHead: "c2"}}
 		s.Runs = []Run{s.Runs[0], {Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true}}
 		s.Rows = []Row{{Task: "c", Place: 1, Role: Reviewer, Decision: ReviewDecision{State: DecisionApproved, Head: "c2"}}}
@@ -244,7 +266,7 @@ func attestSequences() []sequence {
 		Tasks: []Task{
 			{ID: "a", Line: implementing(cImplA), At: 1, State: TaskRunning, Pass: 1, PassedHead: "a1", JoinedHead: "a1", JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}},
 			{ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1, State: TaskRunning, Wait: WaitAttestation,
-				Needs: []string{"a"}, JoinedHead: "c1", JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "c1"},
+				Needs: []string{"a"}, AttestationTargets: []string{"a"}, JoinedHead: "c1", JoinedInputs: []Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "c1"},
 		},
 		Runs: []Run{
 			{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 1, Given: true},

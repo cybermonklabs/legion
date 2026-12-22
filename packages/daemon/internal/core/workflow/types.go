@@ -255,10 +255,12 @@ type Task struct {
 	BranchHead      string
 	BranchHeadKnown bool // a timed deletion also gives a known, empty head
 	CIFix           *CIFix
-	// Forward holds GitHub's answer to the read of whether only merges of
-	// main lead between the two heads, or an empty From if it gave no answer.
-	Forward            Forward
-	AttestationTargets []string // nil resolves the default from Needs
+	// Forward is the loader's answer, of the task's own pull request, to whether only merges of main
+	// lead from one head to another (record.PullRequest.ForwardRead): the answer to the read a pass
+	// of the task asked (EffectReadForward), From "" where none is.
+	Forward Forward
+	// AttestationTargets is the task's attests list: nil or empty attests no other task.
+	AttestationTargets []string
 }
 
 type LineStep struct {

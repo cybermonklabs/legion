@@ -4,7 +4,7 @@ import "slices"
 
 // 20261221102151 plan-attests: `register_plan` and the current plan in state and issue records
 // report explicit `attests` task IDs next to a task's `needs`. They omit the field when the task
-// uses default attestation targets or the caller is below this entry.
+// gives no list or the caller is below this entry.
 // The request still identifies the plan document and version.
 const planAttestsContract = 20261221102151
 

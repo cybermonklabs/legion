@@ -135,8 +135,9 @@ def lastImplementation (t : Task) : Int64 := Id.run do
 
 def integrationAttestationTargets (tasks : List Task) (t : Task) : List String :=
   match t.attestationTargets with
-  | none => implementationInputs tasks t
-  | some explicit => explicit.filter (fun id => t.needs.contains id && (taskOf tasks id).2)
+  | none => []
+  | some explicit => explicit.filter (fun id =>
+      t.needs.contains id && (taskOf tasks id).2 && implements (taskOf tasks id).1)
 
 def attestationTargets (tasks : List Task) (t : Task) : List String :=
   if implements t then [t.id] else integrationAttestationTargets tasks t
