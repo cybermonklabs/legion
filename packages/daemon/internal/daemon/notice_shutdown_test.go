@@ -170,11 +170,13 @@ func newNoticeShutdownRig(t *testing.T) *noticeShutdownRig {
 	return rig
 }
 
-// issueAndRecipient records a root issue whose architect's claim the daemon released (its idle
-// pod's release keeps the claim's session), so the notice core sees a holder it can start and
-// publishes each notice to the architect's role topic with a kept copy, rather than writing it on
-// the issue as it does for a role no claim holds. The architect's session is a real Envoy session
-// registered for that role, which receives the kept copy.
+// issueAndRecipient records a root issue whose architect's claim is idle between turns, its
+// process up (workingPane, which the fake runtime's probe answers alive) and its session the
+// recipient's, so the notice core sees a running holder and publishes each notice to the
+// architect's role topic with a kept copy, rather than writing it on the issue as it does for a
+// role no claim holds. The claim is in a state every release keeps (no release, suspension or
+// relaunch is asked of it), so the proof reads the same holder on a base before the carrier. The
+// architect's session is a real Envoy session registered for that role, which receives the copy.
 func (r *noticeShutdownRig) issueAndRecipient(title string) (string, *idleRigController) {
 	r.t.Helper()
 	issue := r.create(asSession, title, map[string]any{"labels": []string{"legion"}})
@@ -189,7 +191,7 @@ func (r *noticeShutdownRig) issueAndRecipient(title string) (string, *idleRigCon
 	root.Repo, root.GitHubRepo = "acme/widgets", "acme/widgets"
 	root.Status, root.DispatchStatus, root.Rank, root.LastDispatchSeq = shown.Status, shown.Status, "V", shown.LastSeq
 	architect := supervise.Claim{Token: role, Project: r.agents.project, Tree: issue.Key, Issue: issue.Key, Role: claim.RoleArchitect,
-		Generation: 1, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Session: recipient.session,
+		Generation: 1, ServingGeneration: 1, State: supervise.StateIdle, Session: recipient.session, Locator: workingPane(role),
 		PluginContract: api.DaemonAPIVersion()}
 	seedWorkflowTree(r.t, r.cfg.PostgresDSN, r.agents.project, root, architect)
 	return issue.Key, recipient
