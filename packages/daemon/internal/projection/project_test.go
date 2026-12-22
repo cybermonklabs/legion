@@ -399,12 +399,18 @@ func TestProjectShowsOperatorSpawnedClaimsWithoutRecordIssue(t *testing.T) {
 		t.Fatalf("operator-spawned issue key = %q, want %q", view.Key, issue)
 	}
 	// No round is open over either claim, which every claim view says of itself
-	// (api.UpdateStateOf).
-	architectView := api.ClaimView{Session: "session-1", State: string(supervise.StateReady), UpdateState: api.UpdateStateNone}
+	// (api.UpdateStateOf). Each claim is served as its claim word (api.ClaimWordOf): an agent that
+	// said it is ready is running, stored ready and idle alike, and is in no turn (api.InTurn). The
+	// view keeps the state the claim is stored in beside the word, for a caller below the
+	// claim-words entry, and only api.ClaimViewOf sets that, so each view held to here is the one
+	// it builds of the stored claim, with the word and the turn named here.
+	architectView := api.ClaimViewOf(supervise.Claim{Session: "session-1", State: supervise.StateReady})
+	architectView.State, architectView.InTurn, architectView.UpdateState = string(api.ClaimRunning), new(false), api.UpdateStateNone
 	if !reflect.DeepEqual(view.Architect, &architectView) {
 		t.Fatalf("operator-spawned architect = %#v, want %#v", view.Architect, &architectView)
 	}
-	implementerView := api.ClaimView{Session: "session-2", State: string(supervise.StateIdle), UpdateState: api.UpdateStateNone}
+	implementerView := api.ClaimViewOf(supervise.Claim{Session: "session-2", State: supervise.StateIdle})
+	implementerView.State, implementerView.InTurn, implementerView.UpdateState = string(api.ClaimRunning), new(false), api.UpdateStateNone
 	if got, want := view.Workers[claim.RoleImplementer], (api.PhaseView{Claim: implementerView}); !reflect.DeepEqual(got, want) {
 		t.Fatalf("operator-spawned implementer = %#v, want %#v", got, want)
 	}
@@ -550,8 +556,14 @@ func TestProjectShowsALaunchWithNoProcessWithoutALocator(t *testing.T) {
 	if view == nil {
 		t.Fatal("the architect launching with no process is absent from the projected state")
 	}
-	if view.State != string(supervise.StateLaunching) || view.Locator != nil {
-		t.Fatalf("the architect launching with no process = %#v, want its state with no locator", view)
+	// Its state is served as its claim word (api.ClaimWordOf), starting, in no turn (api.InTurn),
+	// with the state it is stored in, launching, kept beside the word for a caller below the
+	// claim-words entry, which only api.ClaimViewOf sets: the view held to here is the one it
+	// builds of the stored claim, with the word and the turn named here, and no locator.
+	want := api.ClaimViewOf(supervise.Claim{State: supervise.StateLaunching})
+	want.State, want.InTurn, want.UpdateState = string(api.ClaimStarting), new(false), api.UpdateStateNone
+	if !reflect.DeepEqual(view, &want) {
+		t.Fatalf("the architect launching with no process = %#v, want it starting, in no turn and stored launching with no locator, %#v", view, &want)
 	}
 }
 
