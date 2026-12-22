@@ -6554,8 +6554,12 @@ func severalMergesCases() []stepCase {
 					t.Fatalf("take must leave b %s at its merge, owing entry 2: task %+v, debts %+v, effects %+v",
 						want, b, states[0].MergerOwed, effects[0])
 				}
-				if !reflect.DeepEqual(states[0], states[1]) || len(effects[1]) != 0 {
-					t.Fatalf("repeat took the merge again: effects %+v", effects[1])
+				// This invokes core Step directly, not the runner's replay cache.
+				if !reflect.DeepEqual(states[0].Tasks, states[1].Tasks) ||
+					!slices.Equal(states[0].MergerOwed, states[1].MergerOwed) ||
+					len(effects[1]) != 1 || effects[1][0].Kind != workflow.EffectRefuse ||
+					effects[1][0].Refuse.Code != "HANDOFF_NOT_CURRENT_PHASE" {
+					t.Fatalf("an old implementer report must be refused without another take: effects %+v", effects[1])
 				}
 			},
 		})
