@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type observedStepClock struct {
@@ -122,10 +123,11 @@ func TestWorkflowStepClockPrecedesStartWake(t *testing.T) {
 	engine.store = stepClockWakeStore{Store: engine.store, wake: func() { order = append(order, "wake") }}
 	bootBefore(t, pool, engine)
 	factTxOn(t, metrics.With(t.Context(), reg), pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		pg.OnCommit(ctx, func() { order = append(order, "ordinary") })
 		return stepClockPlannerHandoff(ctx, tx, engine, root.Key)
 	})
-	if !slices.Equal(order, []string{"clock", "wake"}) {
-		t.Fatalf("commit hooks = %v, want [clock wake]", order)
+	if !slices.Equal(order, []string{"clock", "ordinary", "wake"}) {
+		t.Fatalf("commit hooks = %v, want [clock ordinary wake]", order)
 	}
 }
 
@@ -138,9 +140,9 @@ func TestWorkflowStepClockDoesNotRecordRollback(t *testing.T) {
 	bootBefore(t, pool, engine)
 	fired := false
 	reg := stepClockRegistry(&observedStepClock{onEnd: func(int64, string, time.Time) { fired = true }})
-	ctx := metrics.With(pg.InClass(t.Context(), pg.ClassFacts), reg)
+	ctx := metrics.With(t.Context(), reg)
 	abort := errors.New("abort the transition")
-	err := store.Transact(ctx, testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
+	err := store.TransactScoped(ctx, testpg.ForProject(pool), "roll back a timed handoff", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = engine.OpenFact(ctx)
 		if err := stepClockPlannerHandoff(ctx, tx, engine, root.Key); err != nil {
 			return err

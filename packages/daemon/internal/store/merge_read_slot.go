@@ -24,6 +24,8 @@ import (
 type MergeReadSlot struct {
 	conn    *pgxpool.Conn
 	release func()
+	pg      *pg.Pool
+	started time.Time
 }
 
 // TakeMergeReadSlot takes the merge read's slot where no other holder has it
@@ -35,6 +37,7 @@ func (p *Pool) TakeMergeReadSlot(ctx context.Context) (*MergeReadSlot, bool, err
 		return nil, false, err
 	}
 	taken, err := pg.TryLock(ctx, conn, pg.KeyMergeRead)
+	started := p.pg.ObserveTryLock(pg.KeyMergeRead, taken, err)
 	if err != nil {
 		slot := &MergeReadSlot{conn: conn, release: release}
 		slot.close(ctx)
@@ -45,7 +48,7 @@ func (p *Pool) TakeMergeReadSlot(ctx context.Context) (*MergeReadSlot, bool, err
 		release()
 		return nil, false, nil
 	}
-	return &MergeReadSlot{conn: conn, release: release}, true, nil
+	return &MergeReadSlot{conn: conn, release: release, pg: p.pg, started: started}, true, nil
 }
 
 // Transact runs write in one transaction on the slot's connection, through the boundary's own
@@ -79,6 +82,7 @@ func (s *MergeReadSlot) Release(ctx context.Context) {
 		s.close(ctx)
 		return
 	}
+	s.pg.EndSessionHold(pg.KeyMergeRead, s.started)
 	s.conn.Release()
 	s.release()
 	s.conn = nil
@@ -89,6 +93,7 @@ func (s *MergeReadSlot) Release(ctx context.Context) {
 // it — and clears conn, so a second Release does nothing.
 func (s *MergeReadSlot) close(ctx context.Context) {
 	closeHijacked(ctx, s.conn)
+	s.pg.EndSessionHold(pg.KeyMergeRead, s.started)
 	s.release()
 	s.conn = nil
 }

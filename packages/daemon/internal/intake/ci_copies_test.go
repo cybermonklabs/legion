@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -48,7 +49,7 @@ func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 	stream := testnats.CreateStream(t, js, jetstream.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}})
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Repositories = repositories
-	if _, err := OpenConsumers(t.Context(), js, countedFixturePool(migratedPool(t)), spec); err != nil {
+	if _, err := OpenConsumers(t.Context(), js, testpg.ForProject(migratedPool(t)), spec); err != nil {
 		t.Fatalf("OpenConsumers: %v", err)
 	}
 	for _, repository := range repositories {

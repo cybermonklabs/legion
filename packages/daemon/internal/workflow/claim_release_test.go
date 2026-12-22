@@ -12,11 +12,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // Dispatch releases an issue's claim when the issue closes and at no other departure, so a park —
@@ -186,7 +186,7 @@ func applyInTx(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply func(ctx 
 	factTx(t, pool, engine, apply)
 }
 
-// factTx runs apply in a transaction of its own and commits it (store.Transact), with the commit
+// factTx runs apply in a scoped transaction (store.TransactScoped), with the commit
 // scope the engine's deferred logging needs and the settle of the runs its writes end
 // (Engine.OpenFact, Engine.SettleFact), as a fact's application gives them, and keeps what it
 // left for the next boot pass's check (factLeft). It runs no boot pass before it: a test that
@@ -198,7 +198,7 @@ func factTx(t *testing.T, pool *pgxpool.Pool, engine *Engine, apply func(ctx con
 
 func factTxOn(t *testing.T, ctx context.Context, pool *pgxpool.Pool, engine *Engine, apply func(context.Context, pgx.Tx) error) {
 	t.Helper()
-	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), testpg.Counted(pool), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = engine.OpenFact(ctx)
 		if err := apply(ctx, tx); err != nil {
 			return fmt.Errorf("leave: %w", err)
@@ -222,7 +222,7 @@ func seedOperatorTree(t *testing.T, pool *pgxpool.Pool, key string) {
 		if err != nil {
 			return err
 		}
-		_, err = record.NewStore().OpenTreeLifecycle(t.Context(), tx, project, key, treelifecycle.AuthorityOperator)
+		_, err = record.NewStore().OpenTreeLifecycle(testpg.Held(t, t.Context()), tx, project, key, treelifecycle.AuthorityOperator)
 		return err
 	})
 }

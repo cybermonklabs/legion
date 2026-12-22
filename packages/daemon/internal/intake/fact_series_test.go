@@ -12,9 +12,11 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/metrics"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -23,52 +25,86 @@ func TestApplyFactRecordsApplyLatency(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	js, stream := metricJetStream(t)
-	pool := store.NewPool(migratedPool(t))
+	raw := migratedPool(t)
+	pool := store.NewPool(raw)
 	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
 	ctx = metrics.With(ctx, reg)
 	spec := consumerSpec(&lockedBuffer{})
+	pool.UseProject(spec.Project)
+
+	// A labelled update of an existing root stays under that tree's key, not the exclusive
+	// project barrier or an unrecorded issue's key. The stored sequence is older than the event.
+	const root = "CAPTURE-3"
+	if _, err := raw.Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+		values ($1, $1, $2, 'latency fixture', 'implementing', 1, 'in_progress', 'A', 1)`, root, spec.Project); err != nil {
+		t.Fatalf("record the root: %v", err)
+	}
+	feed := newDispatchFeed()
+	spec.ReadDispatchEvent = feed.read
+	payload := feed.published(t, `{"id":15,"issue_key":"CAPTURE-3","seq":2,"notify":true,"type":"issue.updated",
+		"actor":{"kind":"user","id":"someone"},
+		"payload":{"key":"CAPTURE-3","status":"in_progress","title":"latency fixture","parent":null,"rank":"A","labels":["legion"],"resolved_repo":"sjawhar/legion"}}`)
 	spec.AckWait = 10 * time.Second
 	consumers, err := OpenConsumers(ctx, js, pool, spec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	holder, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	holder, err := raw.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, "select pg_advisory_xact_lock(hashtext('legion.apply_fact'))"); err != nil {
+	// The SQL runner takes (1208003, hashtext('tree/' || root)) via legion_take_trees.
+	if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(1208003, hashtext('tree/' || $1::text))`, root); err != nil {
 		t.Fatal(err)
 	}
+	holderPID := int32(holder.Conn().PgConn().PID())
 	running, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- consumers.Run(running) }()
+	entered := make(chan struct{})
+	noteEntered := sync.OnceFunc(func() { close(entered) })
+	go func() {
+		done <- consumers.Run(running, handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) {
+			noteEntered()
+			return Result{}, nil
+		}))
+	}()
 	defer func() {
 		stop()
 		if err := <-done; err != nil {
 			t.Errorf("consumers: %v", err)
 		}
 	}()
-	subject := "notifications.dispatch.issue.CAPTURE-3.issue.updated"
-	payload := capturedIssueUpdatedEnvelope(t)
+	subject := "notifications.dispatch.issue." + root + ".issue.updated"
 	event := publish(t, js, subject, payload)
 	for {
 		var waiting bool
-		if err := pool.QueryRow(ctx, `select exists(select 1 from pg_locks where locktype='advisory' and not granted and database=(select oid from pg_database where datname=current_database()) and objid=(hashtext('legion.apply_fact')::bigint & 4294967295)::oid)`).Scan(&waiting); err != nil {
-			t.Fatal(err)
+		if err := raw.QueryRow(ctx, `select exists (
+			select 1 from pg_locks
+			where locktype = 'advisory' and not granted
+			  and database = (select oid from pg_database where datname = current_database())
+			  and classid = 1208003::oid and objsubid = 2
+			  and objid = (hashtext('tree/' || $1::text)::bigint & 4294967295)::oid
+			  and $2::int = any(pg_blocking_pids(pid))
+		)`, root, holderPID).Scan(&waiting); err != nil {
+			t.Fatalf("read the tree-key waiter for %s: %v", root, err)
 		}
 		if waiting {
 			break
 		}
 		select {
+		case <-entered:
+			t.Fatalf("the fact reached its handler while the holder still held %s's tree key", root)
 		case <-ctx.Done():
-			t.Fatal(ctx.Err())
+			t.Fatalf("the fact never waited on %s's tree key: %v", root, ctx.Err())
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
 	timer := time.NewTimer(400 * time.Millisecond)
 	defer timer.Stop()
 	select {
+	case <-entered:
+		t.Fatalf("the fact reached its handler before %s's tree key was released", root)
 	case <-timer.C:
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())
@@ -78,6 +114,11 @@ func TestApplyFactRecordsApplyLatency(t *testing.T) {
 	}
 	consumer := dispatchConsumerName(spec.Project)
 	waitAckFloor(t, stream, consumer, event.Sequence)
+	select {
+	case <-entered:
+	default:
+		t.Fatal("the delivery was acknowledged without running the fact's handler")
+	}
 	duplicate := publish(t, js, subject, payload)
 	waitAckFloor(t, stream, consumer, duplicate.Sequence)
 	w := httptest.NewRecorder()
@@ -101,7 +142,7 @@ func TestApplyFactRecordsApplyLatency(t *testing.T) {
 }
 
 func TestApplyFactWithoutDeliveryDoesNotRecord(t *testing.T) {
-	pool := store.NewPool(migratedPool(t))
+	pool := testpg.ForProject(migratedPool(t))
 	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
 	ctx := metrics.With(context.Background(), reg)
 	for _, source := range []string{"daemon", "outbox", "supervision", "api", "boot", "periodic"} {
@@ -142,9 +183,15 @@ func (*blockingFactReader) Apply(context.Context, pgx.Tx, Fact) (Result, error) 
 func TestApplyFactReaderLeavesPoolIdle(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	pool := store.NewPool(migratedPool(t))
+	dsn := testpg.Clone(t, "legion_intake_test")
 	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
-	pool.SetLockObserver(reg.LockObserver())
+	st, err := store.Open(ctx, dsn, pg.WithLockObserver(reg.LockObserver()))
+	if err != nil {
+		t.Fatalf("open the cloned database: %v", err)
+	}
+	defer st.Close()
+	pool := st.Pool()
+	pool.UseProject(testpg.Project)
 	ctx = metrics.With(ctx, reg)
 	reader := &blockingFactReader{entered: make(chan struct{}), proceed: make(chan struct{})}
 	proceed := sync.OnceFunc(func() { close(reader.proceed) })
@@ -171,13 +218,13 @@ func TestApplyFactReaderLeavesPoolIdle(t *testing.T) {
 	scrape := httptest.NewRecorder()
 	reg.Handler().ServeHTTP(scrape, httptest.NewRequest("GET", "/metrics", nil))
 	if !strings.Contains(scrape.Body.String(), "\n"+`legion_lock_takes_total{lock="fact_turn",project="TEST"} 0`+"\n") {
-		t.Fatal("the reader ran after a fact turn was taken")
+		t.Fatal("the reader ran after the fact gate was taken")
 	}
-	turnCtx, stop := context.WithTimeout(ctx, 500*time.Millisecond)
+	gateCtx, stop := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer stop()
-	release, err := pool.FactTurn(turnCtx)
+	release, err := pool.FactGate(gateCtx, true)
 	if err != nil {
-		t.Fatalf("reader held the fact turn: %v", err)
+		t.Fatalf("reader held the fact gate: %v", err)
 	}
 	release()
 	proceed()
@@ -222,14 +269,14 @@ func TestALostCommitReplyRecordsOneApply(t *testing.T) {
 func TestFactMetricDoesNotWaitForLaterCommitHooks(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	pool := store.NewPool(migratedPool(t))
+	pool := testpg.ForProject(migratedPool(t))
 	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
 	ctx = withDelivered(metrics.With(ctx, reg), time.Now())
 	entered, proceed := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(proceed) })
 	defer release()
 	handler := handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
-		pg.OnCommit(ctx, func() {
+		OnCommitBeforeNextFact(ctx, func() {
 			close(entered)
 			<-proceed
 		})
@@ -260,5 +307,31 @@ func TestFactMetricDoesNotWaitForLaterCommitHooks(t *testing.T) {
 	release()
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDeliveredFactDoesNotCountAJoinedFact(t *testing.T) {
+	pool := testpg.ForProject(migratedPool(t))
+	reg := metrics.New("TEST", metrics.BuildInfo{}, metrics.Sets{})
+	ctx := withDelivered(metrics.With(testwait.Context(t), reg), time.Now())
+	handler := handlerFunc(func(ctx context.Context, _ pgx.Tx, _ Fact) (Result, error) {
+		return ApplyFact(ctx, pool, "daemon", "metric-joined", DispatchConsumerPosition{AckFloorStream: 1})
+	})
+	if _, err := ApplyFact(ctx, pool, "dispatch", "metric-delivered", DispatchConsumerPosition{AckFloorStream: 2}, handler); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := Applied(ctx, pool, "daemon", []string{"metric-joined"})
+	if err != nil || !applied["metric-joined"] {
+		t.Fatalf("joined fact did not commit: %v, %v", applied, err)
+	}
+	response := httptest.NewRecorder()
+	reg.Handler().ServeHTTP(response, httptest.NewRequest("GET", "/metrics", nil))
+	for _, sample := range []string{
+		`legion_facts_applied_total{project="TEST"} 1`,
+		`legion_fact_apply_seconds_count{project="TEST"} 1`,
+	} {
+		if !strings.Contains(response.Body.String(), "\n"+sample+"\n") {
+			t.Errorf("one delivery included an internal fact: missing %q", sample)
+		}
 	}
 }

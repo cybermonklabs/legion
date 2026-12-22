@@ -53,7 +53,11 @@ func owned(name, source string, bound int) Label {
 // collectors add their own families directly to the same registry.
 func Catalogue() []Family {
 	consumer := fixed("consumer", string(ConsumerDispatch), string(ConsumerGitHub), string(ConsumerWake))
-	lock := fixed("lock", "fact_turn", "tree", "barrier", "core_project", "outbox_lifecycle", "catch_up", "hook_prompts", "give_up_notice", "pause_issue", "migrate", "merge_read", "project", "leader", "claim_index_build")
+	lockValues := []string{"fact_turn", "core_project"}
+	for _, key := range pg.Keys() {
+		lockValues = append(lockValues, key.Label())
+	}
+	lock := fixed("lock", lockValues...)
 	kind := owned("kind", "outbox", 64)
 	classValues := make([]string, 0, len(pg.ClassTable))
 	for _, c := range pg.ClassTable {

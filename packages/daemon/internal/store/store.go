@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/pgdsn"
 
+	"github.com/sjawhar/legion/daemon/internal/lockobserve"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
@@ -370,6 +371,9 @@ func (s *Store) apply(ctx context.Context, migration migrations.Migration) (bool
 		unmark()
 	}()
 	ran := false
+	lockTiming := lockobserve.NewScope(s.PG().LockObserver())
+	ctx = lockobserve.WithScope(ctx, lockTiming)
+	defer lockTiming.EndFrom(0)
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if err := pg.TakeLock(ctx, tx, pg.KeyMigrate); err != nil {
 			return fmt.Errorf("lock the schema: %w", err)

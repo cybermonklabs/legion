@@ -60,12 +60,12 @@ func (take registryTake) finish(wait lockobserve.Wait, args []any, tag pgconn.Co
 }
 
 type registryIdentity struct {
-	registryTake
+	key           Key
 	first, second any
 }
 
 func (take registryTake) identity(args []any) any {
-	id := registryIdentity{registryTake: take}
+	id := registryIdentity{key: take.key}
 	if len(args) > 0 {
 		id.first = args[0]
 	}
@@ -81,6 +81,10 @@ func (take registryTake) identity(args []any) any {
 func (take registryTake) exec(ctx context.Context, tx pgx.Tx, sql string, args []any) (pgconn.CommandTag, error) {
 	if scope := scopeFor(ctx, tx); scope != nil {
 		wait := scope.Wait(take.key.Label())
+		if take.each {
+			rows, err := tx.Query(ctx, sql, args...)
+			return take.finishEach(wait, rows, err)
+		}
 		tag, err := tx.Exec(ctx, sql, args...)
 		take.finish(wait, args, tag, err)
 		return tag, err
@@ -88,10 +92,22 @@ func (take registryTake) exec(ctx context.Context, tx pgx.Tx, sql string, args [
 	return tx.Exec(ctx, sql, args...)
 }
 
+// finishEach reads the existing SELECT result. Its issue identifies the same
+// registry key as a direct take, even when the direct take came first.
+func (take registryTake) finishEach(wait lockobserve.Wait, rows pgx.Rows, err error) (pgconn.CommandTag, error) {
+	if err != nil {
+		wait.Finish(nil, lockobserve.Failed)
+		return pgconn.CommandTag{}, err
+	}
+	wrapped := lockRows{Rows: rows, wait: wait, statement: Statement{take: take}}
+	wrapped.Close()
+	return rows.CommandTag(), rows.Err()
+}
+
 // ObserveTryLock records an immediate session-lock result and returns the start of
 // its hold if it succeeded. A refusal never enters the blocking wait series.
 func (p *Pool) ObserveTryLock(key Key, took bool, err error) time.Time {
-	if p.lockObserver == nil || err != nil {
+	if p == nil || p.lockObserver == nil || err != nil {
 		return time.Time{}
 	}
 	p.lockObserver.LockWaited(key.Label(), 0, took)
@@ -128,6 +144,10 @@ func (b *lockBatchResults) nextLock() (Statement, lockobserve.Wait) {
 
 func (b *lockBatchResults) Exec() (pgconn.CommandTag, error) {
 	s, wait := b.nextLock()
+	if s.take.each {
+		rows, err := b.BatchResults.Query()
+		return s.take.finishEach(wait, rows, err)
+	}
 	tag, err := b.BatchResults.Exec()
 	if s.take.key != (Key{}) {
 		s.take.finish(wait, s.args, tag, err)
@@ -169,10 +189,18 @@ type lockRow struct {
 }
 
 func (r *lockRow) Scan(dest ...any) error {
+	var issue string
+	if r.statement.take.each {
+		dest = append(dest, &issue)
+	}
 	err := r.row.Scan(dest...)
 	switch {
 	case err == nil:
-		r.wait.Finish(r.statement.take.identity(r.statement.args), lockobserve.Taken)
+		id := r.statement.take.identity(r.statement.args)
+		if r.statement.take.each {
+			id = registryIdentity{key: r.statement.take.key, first: issue}
+		}
+		r.wait.Finish(id, lockobserve.Taken)
 	case errors.Is(err, pgx.ErrNoRows):
 		r.wait.Finish(nil, lockobserve.Ignored)
 	default:
@@ -198,6 +226,9 @@ func observeLockRows(rows pgx.Rows, err error, s Statement, wait lockobserve.Wai
 }
 
 func (r *lockRows) Close() {
+	if !r.done && r.statement.take.each {
+		r.Next()
+	}
 	r.Rows.Close()
 	if !r.done {
 		r.done = true
@@ -210,7 +241,16 @@ func (r *lockRows) Next() bool {
 	if !r.done {
 		r.done = true
 		if ok {
-			r.wait.Finish(r.statement.take.identity(r.statement.args), lockobserve.Taken)
+			id := r.statement.take.identity(r.statement.args)
+			if r.statement.take.each {
+				var issue string
+				if err := r.Rows.Scan(nil, &issue); err != nil {
+					r.wait.Finish(nil, lockobserve.Failed)
+					return false
+				}
+				id = registryIdentity{key: r.statement.take.key, first: issue}
+			}
+			r.wait.Finish(id, lockobserve.Taken)
 		} else {
 			r.statement.take.finish(r.wait, r.statement.args, r.Rows.CommandTag(), r.Rows.Err())
 		}

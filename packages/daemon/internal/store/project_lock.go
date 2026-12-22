@@ -97,6 +97,8 @@ type ProjectLock struct {
 	host          string
 	idleBound     time.Duration
 	serverVersion func(*pgx.Conn) string
+	pg            *pg.Pool
+	holdStarted   time.Time
 
 	mu sync.Mutex
 	// config is the configuration every dial of the hold copies: the pool's. A test points it at
@@ -141,6 +143,7 @@ func (s *Store) TakeProject(ctx context.Context, project string, options Project
 		idleBound:     options.IdleBound,
 		serverVersion: options.serverVersion,
 		config:        s.Pool().Config().ConnConfig.Copy(),
+		pg:            s.PG(),
 	}
 	if hold.host == "" {
 		host, err := os.Hostname()
@@ -157,6 +160,7 @@ func (s *Store) TakeProject(ctx context.Context, project string, options Project
 		return nil, err
 	}
 	hold.conn, hold.key, hold.serverPID = taken.conn, taken.key, taken.serverPID
+	hold.holdStarted = taken.started
 	if !taken.idleBound {
 		log := cmp.Or(options.Log, slog.Default())
 		log.Warn("store: the server sets no idle bound on the project's hold, so a silent holder keeps the hold until TCP ends its session",
@@ -262,11 +266,13 @@ func (h *ProjectLock) Check(ctx context.Context) (ProjectCheckOutcome, error) {
 			loss = fmt.Errorf("project %s's hold session, server session %d, no longer holds the project's key", h.project, h.serverPID)
 		}
 		_ = h.conn.Close(ctx)
+		h.endObservedHold()
 		h.conn = nil
 	}
 	taken, err := h.take(ctx)
 	if err == nil {
 		h.conn, h.key, h.serverPID = taken.conn, taken.key, taken.serverPID
+		h.holdStarted = taken.started
 		return ProjectCheckOutcome{State: ProjectCheckTakenAgain, ServerPID: taken.serverPID, Loss: loss}, nil
 	}
 	var refused *ProjectHeldError
@@ -311,6 +317,7 @@ func (h *ProjectLock) Release(ctx context.Context) error {
 	h.released = true
 	conn := h.conn
 	h.conn = nil
+	defer h.endObservedHold()
 	if conn == nil || conn.IsClosed() {
 		return nil
 	}
@@ -331,6 +338,11 @@ func (h *ProjectLock) Release(ctx context.Context) error {
 	return nil
 }
 
+func (h *ProjectLock) endObservedHold() {
+	h.pg.EndSessionHold(pg.KeyDaemon, h.holdStarted)
+	h.holdStarted = time.Time{}
+}
+
 // name is the hold's application_name: the project, the boot or `-`, the holder's pid and host,
 // with the host last because the server cuts the name at 63 bytes.
 func (h *ProjectLock) name() string {
@@ -349,6 +361,7 @@ type heldSession struct {
 	serverPID int32
 	version   string
 	idleBound bool
+	started   time.Time
 }
 
 // sessionID names one server session: its backend pid and its backend_start, as pg_stat_activity
@@ -384,11 +397,14 @@ func (h *ProjectLock) take(ctx context.Context) (heldSession, error) {
 	}
 	for range holderReads {
 		took, err := ReadOnly(ctx, conn, "take project "+h.project+"'s hold", func(ctx context.Context, tx pgx.Tx) (takeRead, error) {
-			return h.takeKey(ctx, tx, idle)
+			read, err := h.takeKey(ctx, tx, idle)
+			taken.started = read.started
+			return read, err
 		})
 		switch {
 		case err != nil:
 			_ = conn.Close(ctx)
+			h.pg.EndSessionHold(pg.KeyDaemon, taken.started)
 			return heldSession{}, err
 		case took.took:
 			taken.key, taken.serverPID = took.key, took.serverPID
@@ -467,6 +483,7 @@ type takeRead struct {
 	took      bool
 	serverPID int32
 	holder    *ProjectHolder
+	started   time.Time
 }
 
 // takeKey tries the project's key in tx. A session that takes it sets idle as its
@@ -478,10 +495,11 @@ func (h *ProjectLock) takeKey(ctx context.Context, tx pgx.Tx, idle string) (take
 		return takeRead{}, fmt.Errorf("take project %s's key: %w", h.project, err)
 	}
 	read := takeRead{key: key, took: took, serverPID: serverPID}
+	read.started = h.pg.ObserveTryLock(pg.KeyDaemon, took, err)
 	if read.took {
 		if idle != "" {
 			if _, err := tx.Exec(ctx, `select set_config('idle_session_timeout', $1, false)`, idle); err != nil {
-				return takeRead{}, fmt.Errorf("set the idle bound of project %s's hold: %w", h.project, err)
+				return read, fmt.Errorf("set the idle bound of project %s's hold: %w", h.project, err)
 			}
 		}
 		return read, nil

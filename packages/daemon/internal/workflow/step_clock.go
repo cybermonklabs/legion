@@ -16,17 +16,17 @@ func ObserveStepAgentWait(ctx context.Context, issue string, generation uint64, 
 		return
 	}
 	if clock := metrics.From(ctx).StepClock(); clock != nil {
-		pg.OnCommit(ctx, func() { clock.Waited(issue, generation, task, string(from), time.Now()) })
+		pg.OnCommitBeforeRelease(ctx, func() { clock.Waited(issue, generation, task, string(from), time.Now()) })
 	}
 }
 
-// observeStepStart is registered before enqueue so it runs before the lane's commit wake.
+// observeStepStart runs before releasing the fact gate and before waking the outbox lane.
 func observeStepStart(ctx context.Context, issue string, generation uint64, task string, completed phase.Phase, waited bool, rowID *int64) {
 	clock := metrics.From(ctx).StepClock()
 	if clock == nil {
 		return
 	}
-	pg.OnCommit(ctx, func() {
+	pg.OnCommitBeforeRelease(ctx, func() {
 		if *rowID <= 0 {
 			return
 		}
@@ -41,12 +41,12 @@ func observeStepStart(ctx context.Context, issue string, generation uint64, task
 
 func forgetWaitedStep(ctx context.Context, issue string, generation uint64, task string) {
 	if clock := metrics.From(ctx).StepClock(); clock != nil {
-		pg.OnCommit(ctx, func() { clock.Forget(issue, generation, task) })
+		pg.OnCommitBeforeRelease(ctx, func() { clock.Forget(issue, generation, task) })
 	}
 }
 
 func forgetWaitedGeneration(ctx context.Context, issue string, generation uint64) {
 	if clock := metrics.From(ctx).StepClock(); clock != nil {
-		pg.OnCommit(ctx, func() { clock.ForgetGeneration(issue, generation) })
+		pg.OnCommitBeforeRelease(ctx, func() { clock.ForgetGeneration(issue, generation) })
 	}
 }

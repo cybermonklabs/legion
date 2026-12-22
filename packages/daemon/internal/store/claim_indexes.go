@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -115,9 +116,14 @@ func (s *Store) BuildClaimIndexes(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("store: dial the claim index build's connection: %w", err)
 	}
-	defer func() { _ = conn.Close(ctx) }()
+	var started time.Time
+	defer func() {
+		_ = conn.Close(ctx)
+		s.PG().EndSessionHold(pg.KeyClaimIndexBuild, started)
+	}()
 	took, err := ReadOnly(ctx, conn, "store: take the claim index build's key", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 		took, err := pg.TryLock(ctx, tx, pg.KeyClaimIndexBuild)
+		started = s.PG().ObserveTryLock(pg.KeyClaimIndexBuild, took, err)
 		if err != nil {
 			return false, fmt.Errorf("store: take the claim index build's key: %w", err)
 		}
@@ -133,10 +139,13 @@ func (s *Store) BuildClaimIndexes(ctx context.Context) error {
 	// has ended, so a call right after this one could still find the key held. An unlock that
 	// fails leaves the key to the close: the server frees it as the session ends.
 	defer func() {
-		_, _ = ReadOnly(ctx, conn, "store: free the claim index build's key", func(ctx context.Context, tx pgx.Tx) (struct{}, error) {
-			_, err := pg.Unlock(ctx, tx, pg.KeyClaimIndexBuild)
-			return struct{}{}, err
+		unlocked, err := ReadOnly(ctx, conn, "store: free the claim index build's key", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+			return pg.Unlock(ctx, tx, pg.KeyClaimIndexBuild)
 		})
+		if err == nil && unlocked {
+			s.PG().EndSessionHold(pg.KeyClaimIndexBuild, started)
+			started = time.Time{}
+		}
 	}()
 	if _, err := ReadOnly(ctx, conn, "store: lift the claim index build's timeouts", func(ctx context.Context, tx pgx.Tx) (struct{}, error) {
 		if _, err := tx.Exec(ctx, `select set_config(name, '0', false) from pg_settings

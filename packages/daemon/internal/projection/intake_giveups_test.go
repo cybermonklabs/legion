@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -27,7 +28,7 @@ import (
 // carries the key with its two lists empty.
 func TestTheStateCountsAndListsTheProjectsOpenGiveUps(t *testing.T) {
 	ctx := context.Background()
-	st, err := store.Open(ctx, testdb.Database(t, "legion_projection_giveups"))
+	st, err := testpg.OpenStore(ctx, testdb.Database(t, "legion_projection_giveups"))
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

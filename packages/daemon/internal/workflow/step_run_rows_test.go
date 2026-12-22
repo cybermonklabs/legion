@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -186,7 +187,7 @@ func storeBeforeTheStepRuns(t *testing.T) (*store.Store, *pgxpool.Pool, int) {
 	t.Helper()
 	ctx := context.Background()
 	dsn := testdb.Database(t, "legion_workflow_step_runs_upgrade")
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the database of the release before the step runs: %v", err)
 	}
@@ -223,6 +224,17 @@ func storeBeforeTheStepRuns(t *testing.T) (*store.Store, *pgxpool.Pool, int) {
 	}
 	t.Cleanup(pool.Close)
 	return st, pool, len(all) - from
+}
+
+// legacyTreeLifecycle opens key's tree lifecycle in project LEGION as the release before the step
+// runs opened a new one, in plain SQL: one row at epoch 1 under the workflow's authority, which
+// that release's treelifecycle.Open inserted under its fact lock. This release's Open takes the
+// project barrier first, and the barrier's functions come with the tree_locks migration
+// (20261212082621), after the step runs, so a database standing at the release before has none to
+// take, as the daemon's has none until its Migrate has run.
+func legacyTreeLifecycle(t *testing.T, pool *pgxpool.Pool, key string) {
+	t.Helper()
+	execSQL(t, pool, `insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', $1, 1, 'workflow')`, key)
 }
 
 // runningAtRelease is one issue the release before left running, as these tests seed it: where its
@@ -374,7 +386,7 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 		children_wait_children, children_waited_at) values ($1, $1, 'LEGION', $1, 'awaiting_children', 1, 'in_progress', 'U', 1,
 		'sjawhar/legion', 'main', 'sjawhar/legion', 'testing', 'Test the widget.', 'a child is open', $2, $3, $2)`,
 		waitingKey, stepClock, []string{waitingChild})
-	seedTreeLifecycle(t, pool, waitingKey)
+	legacyTreeLifecycle(t, pool, waitingKey)
 	execSQL(t, pool, `insert into pull_requests (issue, repo, number, branch, head_sha, head_updated_at, failing, cancelled,
 		fix_attempts, blocked_attempts, check_runs, generation, snapshot, head_counted, planned_red, review_seen, state, checked_head,
 		required_workflows, required_workflows_head, mergeability, merge_state, base)

@@ -130,12 +130,6 @@ func TestAnIssueEventWhoseTitleHoldsNULIsAppliedOnceWithAReplacementCharacter(t 
 	}
 }
 
-// runNULConsumers runs the daemon's durable consumers on a stream of their own with the handlers
-// the daemon runs, applying facts through store.NewPool(pool), the pool every fact of the daemon
-// is written through, and reading each Dispatch fact back from the feed it answers, which a row
-// fills before it publishes its event. The consumer and the handlers log at warn and above into
-// the returned buffer, which is where a refused fact's error, and its SQLSTATE, is to be read.
-// GitHub answers that every reviewer can write to the repository.
 func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jetstream.Stream, *testlog.Buffer, *dispatchtest.Feed) {
 	t.Helper()
 	js := testnats.JetStream(t)
@@ -146,11 +140,13 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 	engine := workflow.New(records, workflow.Config{Project: nulProject, Repositories: drainRepositories{}, Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
 	admission := admit.New(records, engine, 10, nulProject, log)
 	feed := &dispatchtest.Feed{}
+	scoped := store.NewPool(pool)
+	scoped.UseProject(nulProject)
 	// The window bounds the review's store read (whether its pull request is recorded) and is not
 	// the rows' subject: a fixed one let the machine decide whether a slow read was cut and its
 	// message delivered a second time, which these rows count. It is testwait.Remaining, so a read
 	// a loaded machine makes slow is waited out.
-	consumers, err := intake.OpenConsumers(testwait.Context(t), js, store.NewPool(pool), intake.ConsumerSpec{
+	consumers, err := intake.OpenConsumers(testwait.Context(t), js, scoped, intake.ConsumerSpec{
 		Project: nulProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(nulRepo)},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log, ReadDispatchEvent: feed.Read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the NUL consumers"),

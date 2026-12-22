@@ -88,6 +88,26 @@ func (s *Scope) Wait(label string) Wait {
 	return w
 }
 
+// WaitFirst omits observation when the transaction already holds this lock.
+// It does not skip the caller's statement.
+func (s *Scope) WaitFirst(label string, id any) Wait {
+	if s == nil || s.holdsID(label, id) {
+		return Wait{}
+	}
+	return s.Wait(label)
+}
+
+func (s *Scope) holdsID(label string, id any) bool {
+	if id != nil {
+		for _, held := range s.holds {
+			if held.label == label && held.id == id {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Finish ends the wait. A comparable non-nil id identifies a re-entry into the
 // same lock. A nil id means this call has no distinct identity in its scope.
 func (w Wait) Finish(id any, outcome Outcome) time.Time {
@@ -96,13 +116,8 @@ func (w Wait) Finish(id any, outcome Outcome) time.Time {
 	}
 	now := time.Now()
 	if outcome == Taken && w.scope != nil {
-		if id != nil {
-			for _, held := range w.scope.holds {
-				if held.label == w.label && held.id == id {
-					outcome = Ignored
-					break
-				}
-			}
+		if w.scope.holdsID(w.label, id) {
+			outcome = Ignored
 		}
 		if outcome == Taken {
 			w.scope.holds = append(w.scope.holds, hold{w.label, id, now})

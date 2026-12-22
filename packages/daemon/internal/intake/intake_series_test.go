@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 func metricJetStream(t *testing.T) (jetstream.JetStream, jetstream.Stream) {
@@ -40,7 +41,7 @@ func metricJetStream(t *testing.T) (jetstream.JetStream, jetstream.Stream) {
 
 func TestIntakeMessagesCountByOutcomeAndScope(t *testing.T) {
 	js, stream := metricJetStream(t)
-	pool := store.NewPool(migratedPool(t))
+	pool := testpg.ForProject(migratedPool(t))
 	feed := newDispatchFeed()
 	spec := boundSpec(&lockedBuffer{}, 2, time.Nanosecond)
 	spec.AckWait = 10 * time.Second
@@ -225,7 +226,7 @@ func TestIntakeWaitClampsFutureStreamTime(t *testing.T) {
 
 func TestIntakeWaitMeasuresStreamAge(t *testing.T) {
 	js, stream := metricJetStream(t)
-	pool := store.NewPool(migratedPool(t))
+	pool := testpg.ForProject(migratedPool(t))
 	spec := consumerSpec(&lockedBuffer{})
 	spec.AckWait = 10 * time.Second
 	consumers, err := OpenConsumers(context.Background(), js, pool, spec)
@@ -263,7 +264,7 @@ func TestIntakeWaitMeasuresStreamAge(t *testing.T) {
 
 func TestDeliveredFactIncludesDispatchReadBack(t *testing.T) {
 	js, stream := metricJetStream(t)
-	pool := store.NewPool(migratedPool(t))
+	pool := testpg.ForProject(migratedPool(t))
 	spec := consumerSpec(&lockedBuffer{})
 	spec.AckWait = 10 * time.Second
 	spec.ReadDispatchEvent = func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
@@ -312,7 +313,7 @@ func TestIntakeLagKeepsLastValueOnUnavailable(t *testing.T) {
 	clock := clocktest.New(time.Now())
 	spec := consumerSpec(&lockedBuffer{})
 	spec.Clock = clock
-	consumers, err := OpenConsumers(context.Background(), standIn, countedFixturePool(migratedPool(t)), spec)
+	consumers, err := OpenConsumers(context.Background(), standIn, testpg.ForProject(migratedPool(t)), spec)
 	if err != nil {
 		t.Fatal(err)
 	}

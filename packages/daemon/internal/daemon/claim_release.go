@@ -339,7 +339,7 @@ func claimContendedWait(issue string) error {
 // A summary carrying no claim is passed over before anything is read, which is the whole of the
 // pass's cost: of the 1,585 issues of the live board, 1,426 carry none. What is left is read in
 // one batch of the records, because the pass runs inside the boot's serialized transaction,
-// holding the fact lock every boot fact waits on (intake.SerializeFacts), where a read per issue
+// holding the project barrier exclusive, which every boot fact waits on, where a read per issue
 // would be hundreds of round trips. Whether the issue stopped is the record's to say and never
 // the listing's, because an unslotted root and a lingering root both keep an active Dispatch
 // status (workflow.Engine.LeaveUnslotted leaves the root at the status it stood at). An issue the
