@@ -19,7 +19,7 @@ ignore_directories([
     "**/node_modules",
     # What a developer's own lake build in the airlock model's lean/ writes beside its sources, so
     # a build leaves the package's files as they were; `models run airlock` and
-    # //packages/envoy/internal/cipher/proxyrules:airlock_model build in copies.
+    # //packages/envoy/internal/cipher/proxyrules:formal_model_airlock build in copies.
     "packages/envoy/internal/cipher/proxyrules/lean/.lake",
     # What lake build writes beside the daemon cores' Lean copies (internal/core/lean, run from the
     # checkout as its README.md runs it; the Bazel targets build in copies of their own) and beside

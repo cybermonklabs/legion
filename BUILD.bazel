@@ -273,19 +273,6 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/embedqueue:__pkg__"],
 )
 
-# This package's all_files leaves out .git: in a git worktree or a jj workspace .git is a file,
-# which REPO.bazel's ignore_directories (a list of directories) does not leave out; no target
-# reads it, and a source_tree copy of //:tree cannot copy it in the sandbox. all_files() below
-# keeps it.
-filegroup(
-    name = "all_files",
-    srcs = glob(
-        ["**"],
-        exclude = [".git"],
-    ),
-    visibility = ["//visibility:public"],
-)
-
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 

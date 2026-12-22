@@ -27,8 +27,7 @@ go_test(
 )
 
 # The airlock model's comparison rows over the Lean model's binary, which AIRLOCK_MODEL names;
-# without it they skip, as proxyrules_test's run of them does. They hold the Lean sources in their
-# data, so a change to them reaches the rows.
+# without it they skip, as proxyrules_test's run of them does.
 # keep
 go_test_part(
     name = "proxyrules_airlock_test",
@@ -42,7 +41,7 @@ go_test_part(
         ]),
         "-test.v",
     ],
-    data = glob(["testdata/**"]) + [":lean_sources"],
+    data = glob(["testdata/**"]),
 )
 
 # The airlock model's 120 s fuzz of the model. go test names the fuzz cache itself; a test binary
@@ -61,45 +60,8 @@ go_test_part(
         "-test.fuzzcachedir",
         "/tmp/proxyrules-fuzzcache",
     ],
-    data = glob(["testdata/**"]) + [":lean_sources"],
+    data = glob(["testdata/**"]),
     tags = ["exclusive"],
-)
-
-# The Lean project: the sources, lakefile.toml, lean-toolchain and Axioms.lean.
-# keep
-filegroup(
-    name = "lean_sources",
-    srcs = glob(
-        ["lean/**"],
-        exclude = ["lean/lake-manifest.json"],
-    ),
-)
-
-# The airlock model's Lean build (`lake build`, then `test -x .lake/build/bin/airlock-model`, in
-# lean/) with the pinned Lean toolchain, in source_tree's writable copy of the Lean project, where
-# .lake is written. lake runs from the declared toolchain, so no elan is asked for one. The script
-# is one shell-quoted word: Bazel splits a test's args at spaces as a Bourne shell does.
-# keep
-with_tools_test(
-    name = "airlock_model",
-    timeout = "long",
-    args = [
-        "--in",
-        "packages/envoy/internal/cipher/proxyrules/lean",
-        "--",
-        "bash",
-        "-c",
-        "'lake build && test -x .lake/build/bin/airlock-model'",
-    ],
-    data = [
-        ":lean_sources",
-        "//:bazel_pins",
-    ],
-    test = "//bazel/sh:checkout.sh",
-    tools = [
-        "lean",
-        "source_tree",
-    ],
 )
 
 # Sources the model runner's Go comparison compiles, including its transitive Go imports.
