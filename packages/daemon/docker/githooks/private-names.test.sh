@@ -465,6 +465,128 @@ check_five_cold_merges() (
   landed "$public" refs/heads/topic "$tip"
 )
 
+# empty_branch <branch> <count>: switch to a new branch <branch> at HEAD with <count> empty commits.
+empty_branch() {
+  local i
+  git switch -qc "$1"
+  for ((i = 1; i <= $2; i++)); do git commit -q --allow-empty -m "Wide commit $i of $1"; done
+}
+
+# live_branch_lists <trace> <public>: how many times the hook listed the branches of <public> live,
+# read from the GIT_TRACE2_EVENT file <trace>.
+live_branch_lists() {
+  grep -F '"event":"start"' "$1" | grep -cF ",\"ls-remote\",\"$2\",\"refs/heads/*\"" || true
+}
+
+# patch_scanned <trace>: the commits whose patches gitleaks read (its `git log -p ... --no-walk`),
+# one a line and sorted, read from the GIT_TRACE2_EVENT file <trace>.
+patch_scanned() {
+  grep -F '"event":"start"' "$1" | grep -F '"log","-p",' | grep -F '"--no-walk"' |
+    grep -oE '"[0-9a-f]{40}"' | tr -d '"' | sort -u || true
+}
+
+# More than 32 new commits start the wide walk. With each tracking ref at its live tip, the live
+# branch list excludes the published side branch, so only the one new commit is scanned.
+check_wide_range_narrows() (
+  local public=$scratch/wide-$1/github.com/cybermonklabs/legion.git trace=$scratch/wide-trace-$1 tip
+  new_guarded_fixture "$scratch/wide-source-$1" "$public"
+  git remote add origin "$public"
+  git push -q --no-verify origin main > "$push_log" 2>&1 || fail 'could not seed the wide fixture'
+  empty_branch side 33
+  git push -q --no-verify origin side > "$push_log" 2>&1 || fail 'could not publish the side branch'
+  [[ $(git rev-parse refs/remotes/origin/side) == "$(git --git-dir="$public" rev-parse refs/heads/side)" ]] ||
+    fail 'the side tracking ref is not at its live tip'
+  git switch -qc topic
+  printf '%s\n' 'Wide work' > wide.txt
+  git add wide.txt
+  git commit -qm 'Add wide work'
+  tip=$(git rev-parse HEAD)
+  [[ $(git rev-list --count HEAD ^origin/main) == 34 ]] || fail 'the wide push does not send 34 commits'
+  rm -f "$trace" "$updates" "$args"
+  GIT_TRACE2_EVENT=$trace git push origin HEAD:refs/heads/topic > "$push_log" 2>&1 ||
+    fail 'the wide push with live tracking refs was refused'
+  landed "$public" refs/heads/topic "$tip"
+  [[ $(live_branch_lists "$trace" "$public") == 1 ]] || fail 'the wide push did not list the live branches once'
+  [[ $(patch_scanned "$trace") == "$tip" ]] ||
+    fail "the wide push scanned $(patch_scanned "$trace" | wc -l) commits, not its one new commit"
+)
+
+# A tracking ref left at a tip the destination rewrote away hides nothing: the wide walk excludes
+# live tips alone, so the commit with the term under the stale ref is scanned and refused.
+check_wide_range_stale_tracking() (
+  local public=$scratch/wide-stale-$1/github.com/cybermonklabs/legion.git trace=$scratch/wide-stale-trace-$1
+  local base planted rewritten log
+  new_guarded_fixture "$scratch/wide-stale-source-$1" "$public"
+  git remote add origin "$public"
+  base=$(git rev-parse HEAD)
+  git push -q --no-verify origin main > "$push_log" 2>&1 || fail 'could not seed the stale fixture'
+  git switch -qc prior
+  printf '%s\n' zebracorn-fixture > prior.txt
+  git add prior.txt
+  git commit -qm 'Add prior work'
+  planted=$(git rev-parse HEAD)
+  git push -q --no-verify origin prior > "$push_log" 2>&1 || fail 'could not publish the prior branch'
+  # The destination moves prior to a newer commit without the term; the tracking ref keeps the older tip.
+  rewritten=$(git commit-tree -p "$base" -m 'Rewrite prior' "$base^{tree}")
+  git branch rewrite "$rewritten"
+  git --git-dir="$public" fetch -q "$PWD" +refs/heads/rewrite:refs/heads/prior
+  [[ $(git rev-parse refs/remotes/origin/prior) == "$planted" ]] || fail 'the prior tracking ref moved'
+  landed "$public" refs/heads/prior "$rewritten"
+  [[ -z $(git --git-dir="$public" for-each-ref --contains "$planted") ]] ||
+    fail 'a branch of the destination still holds the planted commit'
+  empty_branch wide-stale 41
+  [[ $(git rev-list --count HEAD ^origin/main) == 42 ]] || fail 'the stale wide push does not send 42 commits'
+  rm -f "$trace" "$updates" "$args"
+  GIT_TRACE2_EVENT=$trace refused origin refs/heads/wide-stale fixture-term
+  log=$(<"$push_log")
+  [[ $log == *"$planted"* ]] || fail 'the refusal did not name the planted commit'
+  [[ $log != *'already public on'* ]] || fail 'the stale tracking ref was accepted as proof'
+  [[ $(live_branch_lists "$trace" "$public") == 1 ]] || fail 'the stale wide push did not list the live branches once'
+  [[ $'\n'$(patch_scanned "$trace")$'\n' == *$'\n'"$planted"$'\n'* ]] ||
+    fail 'the stale tracking ref kept the planted commit out of the patch scan'
+)
+
+# When the live branch list cannot be read, the wide walk keeps the whole range: the published side
+# branch is scanned again, and the new commit with the term is refused.
+check_wide_range_failed_lookup() (
+  local public=$scratch/wide-lookup-$1/github.com/cybermonklabs/legion.git trace=$scratch/wide-lookup-trace-$1
+  local bin=$scratch/wide-lookup-bin-$1 tried=$scratch/wide-lookup-tried-$1 real_timeout planted expected
+  new_guarded_fixture "$scratch/wide-lookup-source-$1" "$public"
+  git remote add origin "$public"
+  git push -q --no-verify origin main > "$push_log" 2>&1 || fail 'could not seed the lookup fixture'
+  empty_branch side 33
+  git push -q --no-verify origin side > "$push_log" 2>&1 || fail 'could not publish the side branch'
+  git switch -qc topic
+  printf '%s\n' zebracorn-fixture > topic.txt
+  git add topic.txt
+  git commit -qm 'Add topic work'
+  planted=$(git rev-parse HEAD)
+  expected=$(git rev-list HEAD ^origin/main | sort)
+  [[ $(wc -l <<< "$expected") == 34 ]] || fail 'the lookup push does not send 34 commits'
+  # The hook's live listing fails as an unreachable remote's does, while the push still reaches
+  # the destination: the hook runs `git ls-remote` under timeout, and this timeout refuses it.
+  real_timeout=$(command -v timeout) || fail 'no timeout on PATH'
+  mkdir -p "$bin"
+  cat > "$bin/timeout" <<'SH'
+#!/usr/bin/env bash
+case " $* " in
+  *" git ls-remote "*)
+    : > "$WIDE_LOOKUP_TRIED"
+    echo 'fatal: the fixture remote cannot be listed' >&2
+    exit 128 ;;
+esac
+exec "$WIDE_LOOKUP_TIMEOUT" "$@"
+SH
+  chmod +x "$bin/timeout"
+  rm -f "$trace" "$updates" "$args" "$tried"
+  PATH=$bin:$PATH WIDE_LOOKUP_TRIED=$tried WIDE_LOOKUP_TIMEOUT=$real_timeout GIT_TRACE2_EVENT=$trace \
+    refused origin refs/heads/topic fixture-term
+  [[ -e $tried ]] || fail 'the wide push never tried the live listing'
+  [[ $(<"$push_log") == *"$planted"* ]] || fail 'the refusal did not name the planted commit'
+  [[ $(patch_scanned "$trace") == "$expected" ]] ||
+    fail "a failed live listing narrowed the scan to $(patch_scanned "$trace" | wc -l) of 34 commits"
+)
+
 check_early_hook_exit() {
   local oid i log
   oid=$(git rev-parse HEAD)
@@ -586,6 +708,9 @@ exercise() {
   check_malformed_rules
   check_many_known_refs "$mode"
   check_unavailable_promisor "$mode"
+  check_wide_range_narrows "$mode"
+  check_wide_range_stale_tracking "$mode"
+  check_wide_range_failed_lookup "$mode"
   cd -- "$scratch"
   rm -rf -- "$scratch/work" "$public" "$other"
   rm -f "$updates" "$args"

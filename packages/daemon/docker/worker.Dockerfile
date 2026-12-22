@@ -916,8 +916,8 @@ RUN mkdir -p /out \
 # the history this context leaves out; it is linked in as api.contractOrder, from which the daemon
 # numbers each entry by its rank, and the build refuses without it too: an unstamped `legion`
 # numbers its entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty
-# value. The same stage builds agent-secrets in packages/envoy and legion-carry in tools, both
-# static, under the same go.work.
+# value. The same stage builds agent-secrets in packages/envoy, legion-carry in tools and gitleaks
+# at the version go.work selects for it, all static, under the same go.work.
 FROM go-source AS go
 # Declared here, after the dependency layers, so a new commit re-runs only the compile.
 ARG LEGION_REVISION
