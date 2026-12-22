@@ -309,8 +309,7 @@ var closeDoorSites = map[string]string{
 	"arriveKeeping: moveTaskKeeping(to, state)":                 "a: apply a checked close or finish a task through the shared writer",
 	"EnterVerifyingAtNoTake: putScope":                          "n: persist the core's verifying entry after standVerifyingOver",
 	"standVerifyingOver: OwnState = record.IssueVerifying":      "n: name the task whose merge the verifying issue waits on",
-	"putScopeAt: OwnState = record.IssueStateNone":              "n: leave an open next change to its judge",
-	"putScopeAt: OwnState = record.IssueVerifying":              "n: the last non-merging task finished after another task merged",
+	"putScopeAt: OwnState = record.IssueStateNone":              "n: leave a merged run or open next change to its judge",
 	`transitionReporting: leave("done")`:                        "n: the shared task writer found no merge or open change",
 	"takeHeldTaskMerge: MoveTask(record.TaskDone)":              "n: a held issue's task merged alone; the issue stays held, its close untaken",
 

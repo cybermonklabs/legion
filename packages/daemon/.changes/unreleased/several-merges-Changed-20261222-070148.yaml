@@ -6,6 +6,7 @@ body: >-
   merge reads it for its task: the merge pull request reads take the task, the merges of a run are
   every such task's taken merge, each task serves its own merge wait, and the issue's `mergeWait`
   is served only for a plan's one such task (contract entry 20261222070037 several-merges).
+  The issue does not start verification while any task still needs attestation for work not on main.
   `legion state` counts one merge wait for each task that waits. A later version of the plan that
   changes whether a task merges is no longer refused, whatever the task's standing: a task that
   passed its steps and is made to merge moves to its merge and its merger starts on its own pull

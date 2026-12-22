@@ -33,13 +33,6 @@ type TaskScope struct {
 	taskID record.TaskID
 	run    record.StepRef
 	join   phase.Phase
-	// takeBeforeLast is set by the workflow core's early take (writeTake, final false): the core
-	// chose that take as one before the issue's last, since a task of the issue is not done yet
-	// (core's lastToFinish: a passed task that still waits for its attestation keeps the issue
-	// running, R24). putScopeAt then keeps the issue where it stood rather than starting its
-	// verification on a merged run whose other tasks only passed, so the write follows the core's
-	// choice (tookAsChosen).
-	takeBeforeLast bool
 }
 
 // standing is where s's task stands: for a run with plan rows the phase and the hold its walk's
@@ -1041,33 +1034,31 @@ func (e *Engine) putScopeWithFinish(ctx context.Context, tx pgx.Tx, s *TaskScope
 }
 
 // putScopeAt is putScope's write of the issue once its standing is read (tasksStanding): at and
-// hold where its tasks and its own states put it, and stored the plan they were read from. Before
-// writing done it asks the open-change judge if a change is open, or starts verification if the
-// current generation merged. Where the phase is not the one the record's copy names, the issue
-// takes the Dispatch status of that phase where it has one and the issue shows another, and the
-// run's mark (record.Issue.TakenBack) where that phase carries a run. The copy is written by the
-// one writer (putStanding), and s holds the issue as written and the plan read. A caller that has
-// a move reason (arrive) passes it for the status write, even if the phase does not change.
+// hold where its tasks and its own states put it, and stored the plan they were read from. A
+// derived done does not end an open change or a run with a merge: the open-change judge or the
+// workflow core decides when that work is done. When the phase changes, the issue takes that
+// phase's Dispatch status if it has one and the issue shows another, and sets TakenBack if the
+// new phase carries a run. The copy is written by putStanding. A caller that has a move reason
+// (arrive) passes it for the status write, even if the phase does not change.
 // taskFinished belongs to the move that passed the task's last step, not to every write while the
 // task stands passed. The open-change judge uses it to ask for more work only on that move.
 func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at phase.Phase, hold *record.Hold, stored *record.StoredPlan, moveReason *string, taskFinished bool) (record.Issue, error) {
 	issue := s.issue
-	enterWait, judgeChange := false, false
+	judgeChange := false
 	if at == phase.Done && InWorkflow(issue) && issue.Phase != phase.Verifying {
-		if worksOpenChange(issue) {
-			issue.OwnState, issue.Running = record.IssueStateNone, nil
-			at, hold, judgeChange = issue.Phase, issue.Hold, true
+		judgeChange = worksOpenChange(issue)
+		merged := false
+		if judgeChange {
+			issue.Running = nil
 		} else {
-			merged, err := e.ownPullRequestMergedInRun(ctx, tx, issue)
-			if err != nil {
+			var err error
+			if merged, err = e.ownPullRequestMergedInRun(ctx, tx, issue); err != nil {
 				return record.Issue{}, err
 			}
-			if merged && s.takeBeforeLast {
-				at, hold = issue.Phase, issue.Hold
-			} else if merged {
-				issue.OwnState = record.IssueVerifying
-				at, enterWait = phase.Verifying, true
-			}
+		}
+		if judgeChange || merged {
+			issue.OwnState = record.IssueStateNone
+			at, hold = issue.Phase, issue.Hold
 		}
 	}
 	if at != issue.Phase || moveReason != nil || judgeChange {
@@ -1098,17 +1089,6 @@ func (e *Engine) putScopeAt(ctx context.Context, tx pgx.Tx, s *TaskScope, at pha
 		fresh, err := e.scopeAgain(ctx, tx, *s)
 		*s = fresh
 		return fresh.issue, err
-	}
-	if enterWait {
-		old, err := storedWaitOf(written)
-		if err != nil {
-			return record.Issue{}, err
-		}
-		entered, view, err := e.storeEnteredWait(ctx, tx, s, old.Ended, e.now())
-		if err != nil {
-			return record.Issue{}, err
-		}
-		return entered, e.waitEntered(ctx, tx, entered, view, nil)
 	}
 	var taskID record.TaskID
 	if stored != nil {

@@ -613,7 +613,6 @@ func (e *Engine) writeTake(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 			return err
 		}
 	}
-	s.takeBeforeLast = !final
 	_, written, err := e.arriveKeeping(ctx, tx, &s, TriggerPullRequestMerged, phase.Verifying, record.TaskPlace{Kind: record.PlaceMerge}, nil, record.PhaseRow{}, pr, "", true)
 	if err != nil {
 		return err

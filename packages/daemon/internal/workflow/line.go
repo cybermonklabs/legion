@@ -673,9 +673,8 @@ func ownStateOf(to phase.Phase) record.IssueState {
 // the move of its last task closes it: the close's on its checks (closeOnChecks) or a leave's
 // (endTasks); and it waits in verifying only where the end of a next change with no pull request
 // leaves each task done (endChange). The workflow core's take reads none of it: the core decides
-// whether the take is the issue's last (writeTake, standVerifyingOver). A done proposed for the
-// last task to finish is the write's to resolve: putScopeAt enters verifying where that generation
-// merged, or lets the open change's judge decide whether the change can end.
+// whether the take is the issue's last (writeTake, standVerifyingOver). A proposed done does not
+// make the issue final after a merge or during an open change (putScopeAt).
 func ownStateAfter(own record.IssueState, tasks []Walk) record.IssueState {
 	switch own {
 	case record.IssueDone, record.IssueVerifying:

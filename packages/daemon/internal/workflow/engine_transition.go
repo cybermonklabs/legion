@@ -327,12 +327,10 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the
 	// last unfinished task of its plan to done at its last step. A task that does not merge is done
 	// at its last step while another task waits or runs, and the issue goes on: each task whose
-	// needs that move made done starts, on the plan the move's write read (startReady). A done the
-	// write resolves otherwise leaves the issue in the workflow (putScopeAt: verifying where its
-	// generation merged, or the open change's judge). No merge moves an issue here: a move into
-	// merging onto a merge already made ends with the workflow core's take (startMove), whose writer
-	// stands the issue in verifying at its last merge (takeCarried), and only the judge of its close
-	// moves it on to done (judgeClose).
+	// needs that move made done starts, on the plan the move's write read (startReady). A derived
+	// done keeps a merged run or an open change in the workflow. The workflow core takes a merge
+	// already made when the task enters merging, and its final take starts verifying.
+	// The judge of the close (judgeClose) then decides when verification ends.
 	if written.Phase == phase.Done {
 		return e.leave(ctx, tx, written, "done", "Legion (at its last step)")
 	}

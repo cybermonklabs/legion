@@ -31,10 +31,9 @@ import (
 //     dropped it, so no task stands at its merge. b holds no implementation work, which a version
 //     may not remove (removalRefusal).
 //
-// Controls: the issue-final decision whose status reads done, the status the workflow writes itself
-// at a derived done (putScopeAt), still enters the issue into verifying once at each door. A done
-// takes the issue out of the workflow too (record.OutOfWorkflow), so these cases fail where the
-// guard reads that whole rule. The same doors with the issue's status left in the workflow verify
+// Controls: a retained done status without the issue's own done state still lets the core enter
+// verifying at the link or the boot. record.OutOfWorkflow alone would reject these cases.
+// The same doors with the issue's status left in the workflow verify
 // once in TestALinkThatClearsTheHoldOfAMergeBeforeTheLastEndsItsTaskAndNotTheIssue,
 // TestBootRecheckTakesEachTasksSelectedMerge and TestLinkOrBootClearsAnIssueWithNoMergeCandidate.
 //

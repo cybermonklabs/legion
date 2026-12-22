@@ -114,6 +114,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   When a plan has them, the engine uses the stored step type to decide which steps can attest; the owner's sign-off does not attest.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
+  After a task merges, the issue waits to enter verification until every selected task is done, cancelled, or has passed with its work already on main.
   A task that needs others joins their work before its first step starts.
   An input's pass of its own last step lets that start happen but does not make the input done.
   A need that merges by itself is the exception (`record.StoredPlan.PassedFor`, `JoinOf`): a task that attests it starts once its last step passed, also while it waits at its merge's gate, and any other task starts only after that merge, from the default branch, which holds it, never from the need's own branch, which GitHub may have deleted.

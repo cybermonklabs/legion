@@ -1167,10 +1167,9 @@ func finalMayDecide(issue record.Issue, scopes []TaskScope) bool {
 
 // movedOutOfWorkflow says whether issue's status takes it out of the workflow short of its close: a
 // status of record.OutOfWorkflow other than record.DoneStatus (backlog, icebox or triage), which a
-// person's move or the owning architect's writes. done is left out: the workflow writes it itself
-// as the status of a derived done (putScopeAt), as of an issue whose last unfinished task a version
-// cancelled after an early take, which the core's issue-final decision still moves into verifying
-// (recheckMerges); a person's done closes the issue (leave), its own state done.
+// person's move or the owning architect's writes. A retained done status by itself does not
+// mean the issue closed: the final decision still runs if there is no own done state. A
+// person's done sets that own state (leave).
 func movedOutOfWorkflow(issue record.Issue) bool {
 	return issue.Status != record.DoneStatus && record.OutOfWorkflow(issue.Status)
 }
