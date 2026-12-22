@@ -9,7 +9,23 @@ import (
 	"syscall"
 )
 
-const usage = "usage: event-jobs code-survival|git-facts"
+// usage names the jobs and the settings they read from the environment.
+const usage = `usage: event-jobs code-survival|git-facts
+
+Each job reads its settings from the environment:
+  EVENT_JOBS_CLICKHOUSE_URL       the store's HTTP or HTTPS endpoint
+  EVENT_JOBS_CLICKHOUSE_USER      the job's ClickHouse login
+  EVENT_JOBS_CLICKHOUSE_PASSWORD  that login's password
+  GITHUB_TOKEN_FILE               a file holding the GitHub token, read again before each
+                                  git fetch and at each GitHub request: the minter's
+                                  JSON object with a "token", or the token alone
+  GITHUB_TOKEN                    the GitHub token for the whole run, where GITHUB_TOKEN_FILE
+                                  is unset
+  EVENT_JOBS_WORK_DIR             a writable directory for the clones
+
+git-facts also reads:
+  EVENT_JOBS_GIT_BACKFILL_PRS     more pull requests for a repository's first run, as
+                                  owner/name#number entries separated by commas or blanks`
 
 func main() {
 	args := os.Args[1:]
