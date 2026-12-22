@@ -8,7 +8,8 @@ body: |-
   claim leaves the pull request out with `dispatch_claim_unknown_issue` and puts
   it in no other issue's gate. On a public repository the merge-window check
   writes `no public Dispatch issue` for a pull request with no Dispatch issue
-  and for one whose issue is of a private project. Only an issue's external link
-  to the pull request's URL gives it an issue of another repository.
+  and for one whose issue is of a private project, and gives both the same
+  external-link advice, so the two lines are the same. Only an issue's external
+  link to the pull request's URL gives it an issue of another repository.
 custom:
   Issue: pr12055
