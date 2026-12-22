@@ -13,7 +13,8 @@ gh workflow run e2e.yaml -R cybermonklabs/legion --ref <branch> -f script=backlo
 The live proof of the backlog freeze, the check `v-backlog-freeze` of INFRA-3570's Verification.
 A person moves an issue to backlog through the real `dispatch` CLI while two agents of the issue write.
 30 seconds after the move, no line with a time more than 10 seconds after the move is in either writer's file.
-The issue's sessions have ended, the store holds no save of its work, its admission slot returned once its sessions ended, and the task's pull request is still in the merge queue at its place.
+The issue's sessions have ended, the store holds no save of its work, and the task's pull request is still in the merge queue at its place.
+The issue's admission slot is read as evidence; Verification v115 judges no slot, since admission is outside INFRA-3570.
 
 The driver is `TestBacklogFreezeInIssuePod` in `packages/daemon/internal/daemon/backlog_freeze_kind_live_test.go` (`-tags e2e`).
 Its judge, `judgeBacklogFreeze`, is in `backlog_freeze_judge_test.go` beside it, with no build tag, so the package's ordinary `go test` holds the judge to its rows (`TestTheBacklogFreezeJudgeAnswersEachClauseFromItsReading`).
@@ -104,13 +105,12 @@ A clause that read nothing is `UNKNOWN`, never a pass.
 | `background-writer` | the same for `backlog-freeze-background.log` | UNKNOWN: the same, but for the turn |
 | `sessions-end` | each claim that ran a process at the move runs nothing at the read | UNKNOWN: no claim was read, the read found none, or a claim ran nothing at the move |
 | `no-save` | the ledger holds no row of the workspace check's kind (`issue_bundle`) and `idle_release_declines` no record of the issue, from the move to the read | UNKNOWN: the ledger saw no row of the issue before the move, so it is not shown to see the daemon's writes, or the store could not be read |
-| `slot-returns` | the slot is gone at the read, and no poll found it gone while a claim still ran | UNKNOWN: the issue held no slot at the move, or no poll ran |
 | `queue-place` | #86, the same pull request, is in the queue at the read at the head and the place it had before the move, and no caller but the proof wrote to the queue after that read | UNKNOWN where #86 was not in the queue before the move, the read before it gave no head, or a read failed; INCONCLUSIVE where by the read #86 merged, left the queue or stands at another head, and the seam saw no write that names who did it |
 
 `queue-place` fails where the seam saw a write to the queue by any caller but the proof, which names who moved the entry, or where #86 is still queued at its head but at another place.
 The run is `INCONCLUSIVE` where any clause is, whatever the others read, since its pull request was no longer queued at its head; else `FAIL` where any clause fails, else `UNKNOWN` where any is unknown, else `PASS`.
 The driver fails unless the run is `PASS`.
-Its line, `BACKLOG-FREEZE-VERDICT run=<run> verdict=<outcome> move=<time> read=<time> in-turn-writer=… background-writer=… sessions-end=… no-save=… slot-returns=… queue-place=…`, is in `proof.log` and `backlog-freeze-verdict.txt`.
+Its line, `BACKLOG-FREEZE-VERDICT run=<run> verdict=<outcome> move=<time> read=<time> in-turn-writer=… background-writer=… sessions-end=… no-save=… queue-place=…`, is in `proof.log` and `backlog-freeze-verdict.txt`.
 The script fails a run that wrote no line.
 
 ## What stands in

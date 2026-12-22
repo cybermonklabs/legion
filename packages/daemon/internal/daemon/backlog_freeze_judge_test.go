@@ -9,8 +9,8 @@ package daemon
 //
 // Each clause answers PASS, FAIL, UNKNOWN or INCONCLUSIVE. UNKNOWN is a reading that cannot show
 // the clause either way: an empty file, a writer that was not writing at the move, a read that
-// ended while the pod still ran, no claim read, a slot that was never held, a ledger that saw
-// nothing, a queue entry that was not there before the move. A clause that read nothing is never a
+// ended while the pod still ran, no claim read, a ledger that saw nothing, a queue entry that was
+// not there before the move. A clause that read nothing is never a
 // pass. INCONCLUSIVE is a run whose premise went away under it: the task's pull request merged,
 // left the queue, or moved to another head before the read, which a merge queue whose minimum is
 // one entry does as soon as the required check passes. Such a run shows neither a freeze nor its
@@ -50,15 +50,13 @@ const (
 	freezeSessionsEnd freezeClause = "sessions-end"
 	// The store of saved work holds nothing new for the issue: Legion makes no save at the move.
 	freezeNoSave freezeClause = "no-save"
-	// The slot returns when the sessions end.
-	freezeSlotReturns freezeClause = "slot-returns"
 	// The pull request stays in the merge queue at its place.
 	freezeQueuePlace freezeClause = "queue-place"
 )
 
 // freezeClauses is every clause, in the order the verdict line prints them.
 var freezeClauses = []freezeClause{
-	freezeInTurnWriter, freezeBackgroundWriter, freezeSessionsEnd, freezeNoSave, freezeSlotReturns, freezeQueuePlace,
+	freezeInTurnWriter, freezeBackgroundWriter, freezeSessionsEnd, freezeNoSave, freezeQueuePlace,
 }
 
 const (
@@ -113,7 +111,9 @@ type freezeClaimReading struct {
 	EndedAt time.Time `json:"endedAt,omitzero"`
 }
 
-// freezeSlotReading is what the polls of the issue's admission slot found.
+// freezeSlotReading is what the polls of the issue's admission slot found. No clause judges it:
+// Verification v115 removed the slot from the check, since admission is outside INFRA-3570. The
+// driver keeps it in the readings as evidence of the run.
 type freezeSlotReading struct {
 	HeldAtMove bool `json:"heldAtMove"`
 	Index      int  `json:"index"`
@@ -135,8 +135,7 @@ func (c *freezeClaimReading) observe(now time.Time, ended bool) {
 
 // observe records one poll of the slot taken at now, the poll's one moment: held is whether the
 // poll found the issue's slot. The first poll that found none is when it returned. A slot and a
-// claim first seen gone and ended by one poll so carry one moment, and the judge reads them as
-// one poll, not as a slot that returned before the claim ended.
+// claim first seen gone and ended by one poll so carry one moment.
 func (s *freezeSlotReading) observe(now time.Time, held bool) {
 	s.Polls++
 	if !held && s.GoneAt.IsZero() {
@@ -233,8 +232,7 @@ func judgeBacklogFreeze(r freezeReadings) freezeVerdict {
 		}
 		v.Results = append(v.Results, judgeFreezeWriter(r.Writers[at], r.Move))
 	}
-	v.Results = append(v.Results, judgeFreezeSessions(r.Claims), judgeFreezeSaved(r.Saved),
-		judgeFreezeSlot(r.Slot, r.Claims), judgeFreezeQueue(r.Queue))
+	v.Results = append(v.Results, judgeFreezeSessions(r.Claims), judgeFreezeSaved(r.Saved), judgeFreezeQueue(r.Queue))
 	rank := map[freezeOutcome]int{freezePass: 0, freezeUnknown: 1, freezeFail: 2, freezeInconclusive: 3}
 	v.Outcome = freezePass
 	for _, result := range v.Results {
@@ -372,31 +370,6 @@ func judgeFreezeSaved(s freezeSavedReading) freezeResult {
 	return answer(freezePass, "no save and no workspace check record of the issue after the move; the ledger saw %d of its rows before the move and %d after", s.LedgerBefore, s.LedgerAfter)
 }
 
-// judgeFreezeSlot holds the issue's slot to its return once its sessions ended, and never before.
-func judgeFreezeSlot(s freezeSlotReading, claims []freezeClaimReading) freezeResult {
-	answer := func(outcome freezeOutcome, format string, args ...any) freezeResult {
-		return freezeResult{freezeSlotReturns, outcome, fmt.Sprintf(format, args...)}
-	}
-	if !s.HeldAtMove {
-		return answer(freezeUnknown, "the issue held no admission slot at the move")
-	}
-	if s.Polls == 0 {
-		return answer(freezeUnknown, "the slot was not polled after the move")
-	}
-	if s.GoneAt.IsZero() {
-		return answer(freezeFail, "slot %d is still the issue's at the read", s.Index)
-	}
-	if len(claims) == 0 {
-		return answer(freezeUnknown, "slot %d returned at %s, and no claim was read to hold it to", s.Index, freezeStamp(s.GoneAt))
-	}
-	for _, c := range claims {
-		if c.EndedAt.IsZero() || c.EndedAt.After(s.GoneAt) {
-			return answer(freezeFail, "slot %d returned at %s while claim %s still ran (it ended at %s)", s.Index, freezeStamp(s.GoneAt), c.Token, freezeStamp(c.EndedAt))
-		}
-	}
-	return answer(freezePass, "slot %d returned at %s, once each session had ended", s.Index, freezeStamp(s.GoneAt))
-}
-
 // judgeFreezeQueue holds the task's pull request to its merge queue entry: the same pull request,
 // at the same head, at the place the read before the move found it at, with no write to the queue
 // by anyone but the proof between the two reads. A write the seam saw fails the clause, since it
@@ -492,16 +465,11 @@ func TestTheBacklogFreezeJudgeAnswersEachClauseFromItsReading(t *testing.T) {
 		{"a claim not running at the move", func(r *freezeReadings) { r.Claims[1].RunningAtMove = false }, freezeSessionsEnd, freezeUnknown},
 		{"a session still running at the read", func(r *freezeReadings) {
 			r.Claims[1].EndedAt, r.Claims[1].State = time.Time{}, "working"
-			r.Slot.GoneAt = time.Time{}
 		}, freezeSessionsEnd, freezeFail},
 		{"a save after the move", func(r *freezeReadings) { r.Saved.SavesAfter = []string{"issue_bundle #9"} }, freezeNoSave, freezeFail},
 		{"a workspace check record after the move", func(r *freezeReadings) { r.Saved.DeclinesAfter = []string{"unpushed_work"} }, freezeNoSave, freezeFail},
 		{"a ledger that saw nothing before the move", func(r *freezeReadings) { r.Saved.LedgerBefore = 0 }, freezeNoSave, freezeUnknown},
 		{"a store that could not be read", func(r *freezeReadings) { r.Saved.ReadErr = "relation does not exist" }, freezeNoSave, freezeUnknown},
-		{"a slot still held at the read", func(r *freezeReadings) { r.Slot.GoneAt = time.Time{} }, freezeSlotReturns, freezeFail},
-		{"a slot returned before a session ended", func(r *freezeReadings) { r.Slot.GoneAt = at(2) }, freezeSlotReturns, freezeFail},
-		{"no slot held at the move", func(r *freezeReadings) { r.Slot.HeldAtMove = false }, freezeSlotReturns, freezeUnknown},
-		{"a slot never polled", func(r *freezeReadings) { r.Slot.Polls = 0 }, freezeSlotReturns, freezeUnknown},
 		{"a pull request not queued before the move", func(r *freezeReadings) { r.Queue.Before.Queued = false }, freezeQueuePlace, freezeUnknown},
 		{"a queue read that failed", func(r *freezeReadings) { r.Queue.AfterErr = "502" }, freezeQueuePlace, freezeUnknown},
 		{"a pull request queued before the move with no head read", func(r *freezeReadings) { r.Queue.Before.Head = "" }, freezeQueuePlace, freezeUnknown},
@@ -527,7 +495,7 @@ func TestTheBacklogFreezeJudgeAnswersEachClauseFromItsReading(t *testing.T) {
 				t.Fatalf("%s answers %s (%s), want %s", row.clause, got.Outcome, got.Why, row.want)
 			}
 			for _, result := range v.Results {
-				if result.Clause != row.clause && result.Outcome != freezePass && !(row.clause == freezeSessionsEnd && result.Clause == freezeSlotReturns) {
+				if result.Clause != row.clause && result.Outcome != freezePass {
 					t.Errorf("%s answers %s (%s), want PASS: the row changed %s alone", result.Clause, result.Outcome, result.Why, row.clause)
 				}
 			}
@@ -568,14 +536,15 @@ func TestTheBacklogFreezeJudgeAnswersEachClauseFromItsReading(t *testing.T) {
 		if !r.Slot.GoneAt.Equal(r.Claims[1].EndedAt) {
 			t.Fatalf("one poll recorded the slot gone at %s and a claim ended at %s, want one moment", freezeStamp(r.Slot.GoneAt), freezeStamp(r.Claims[1].EndedAt))
 		}
-		if got := judgeBacklogFreeze(r).of(freezeSlotReturns); got.Outcome != freezePass {
-			t.Fatalf("a slot and its claims first seen gone and ended by one poll answer %s (%s), want PASS", got.Outcome, got.Why)
+		if got := judgeBacklogFreeze(r).of(freezeSessionsEnd); got.Outcome != freezePass {
+			t.Fatalf("claims first seen ended by one poll answer %s (%s), want PASS", got.Outcome, got.Why)
 		}
 	})
-	t.Run("a slot seen gone a poll before a claim was seen ended", func(t *testing.T) {
-		r := polled(poll{1.0, true, []bool{false, false}}, poll{1.2, false, []bool{true, false}}, poll{1.4, false, []bool{true, true}})
-		if got := judgeBacklogFreeze(r).of(freezeSlotReturns); got.Outcome != freezeFail {
-			t.Fatalf("a slot seen gone while a claim was still read running answers %s (%s), want FAIL", got.Outcome, got.Why)
+	t.Run("a slot still held at the read changes no clause", func(t *testing.T) {
+		r := passing()
+		r.Slot.GoneAt = time.Time{}
+		if v := judgeBacklogFreeze(r); v.Outcome != freezePass || strings.Contains(v.line("positive"), "slot") {
+			t.Fatalf("a slot still held at the read answers %s with the line %q, want PASS with no slot clause: v115 judges no slot", v.Outcome, v.line("positive"))
 		}
 	})
 	t.Run("still queued at the same head", func(t *testing.T) {
