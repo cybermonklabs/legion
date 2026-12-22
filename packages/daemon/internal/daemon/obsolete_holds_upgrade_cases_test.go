@@ -256,12 +256,13 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 }
 
 // A member of the held joined group that is not its lead has not reported to the join
-// (plan_tasks.join_reported), whatever its claim. This release cannot complete such a join: the
-// workflow core ends a run at a place where its task does not stand (core/workflow's runOver) and
-// withdraws the obligation owed for it, and the task stands at its lead's place, before the
-// member's. So the migration stops, naming the issue, the task and the member's place, and commits
-// nothing: the task and the issue's copy stay held, no start or obligation is written, and the
-// version stays unrecorded. It stops beneath the issue's hold for its plan's unrecorded needs too.
+// (plan_tasks.join_reported), whatever its claim, or with no run yet. This release cannot complete
+// such a join: the workflow core ends a run at a place where its task does not stand
+// (core/workflow's runOver) and withdraws the obligation owed for it, and the task stands at its
+// lead's place, before the member's. So the migration stops, naming the issue, the task, the
+// member's place, its role and the generation, and commits nothing: the task and the issue's copy
+// stay held, no start or obligation is written, and the version stays unrecorded. It stops beneath
+// the issue's hold for its plan's unrecorded needs too.
 //   - every_member_live: the tester and the reviewer each hold their runs under live claims.
 //   - tester_lead_failed_with_the_reviewer_unreported: the tester's claim failed, the reviewer is
 //     live.
@@ -274,6 +275,8 @@ func heldJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, repor
 //     entry in another tree.
 //   - reviewer_member_suspended: the daemon suspended the reviewer's claim.
 //   - reviewer_member_failed_under_plan_sinks: reviewer_member_failed beneath that hold.
+//   - held_before_its_start: the task is held while the tester's step waits for its agent, with no
+//     run of the issue's and no claim (seedHeldJoinedWait).
 //
 // TestAHeldJoinedGroupThroughMigration holds the controls, each with the reviewer's report taken:
 // /reported_member_not_live (the same suspended reviewer, a live tester) writes nothing, and
@@ -286,6 +289,8 @@ func TestAHeldJoinedGroupWithAMemberThisReleaseCannotRestartStopsTheMigration(t 
 		name             string
 		tester, reviewer joinedClaim
 		sinks            bool
+		// waiting seeds the group held before its start (seedHeldJoinedWait) in place of its runs.
+		waiting bool
 	}{
 		{name: "every_member_live", tester: working, reviewer: working},
 		{name: "tester_lead_failed_with_the_reviewer_unreported", tester: failed, reviewer: working},
@@ -298,11 +303,17 @@ func TestAHeldJoinedGroupWithAMemberThisReleaseCannotRestartStopsTheMigration(t 
 		{name: "reviewer_member_suspended", tester: working,
 			reviewer: joinedClaim{state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon}},
 		{name: "reviewer_member_failed_under_plan_sinks", tester: working, reviewer: failed, sinks: true},
+		{name: "held_before_its_start", waiting: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			refusedJoinedGroup(t, tc.tester, tc.reviewer, nil, tc.sinks,
-				fmt.Sprintf("%s: %s/%s/3", obsoleteHoldsMemberText, joinedKey, joinedTask))
+			refusedJoinedGroup(t, func(st *store.Store) {
+				if tc.waiting {
+					seedHeldJoinedWait(t, st)
+					return
+				}
+				seedHeldJoinedGroup(t, st, tc.tester, tc.reviewer, nil, tc.sinks)
+			}, tc.sinks, fmt.Sprintf("%s: %s/%s/3 (role reviewer, generation %d)", obsoleteHoldsMemberText, joinedKey, joinedTask, joinedGeneration))
 		})
 	}
 }
@@ -327,26 +338,27 @@ func TestAHeldJoinedGroupWithNoIdentifiableInterruptedMemberStopsTheMigration(t 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			refusedJoinedGroup(t, joinedClaim{state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon},
-				joinedClaim{state: supervise.StateWorking}, []int32{3}, tc.sinks,
-				fmt.Sprintf("%s: issue %s, generation %d, task %s, group 2\u20133", obsoleteHoldsJoinedText, joinedKey, joinedGeneration, joinedTask))
+			refusedJoinedGroup(t, func(st *store.Store) {
+				seedHeldJoinedGroup(t, st, joinedClaim{state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon},
+					joinedClaim{state: supervise.StateWorking}, []int32{3}, tc.sinks)
+			}, tc.sinks, fmt.Sprintf("%s: issue %s, generation %d, task %s, group 2\u20133", obsoleteHoldsJoinedText, joinedKey, joinedGeneration, joinedTask))
 		})
 	}
 }
 
-// refusedJoinedGroup seeds the held joined group with the tester's and the reviewer's claims as
-// named and the join's reports, beneath the issue's hold for its plan's unrecorded needs where sinks
-// says so, and holds the migration to stopping with an error that holds want and committing nothing.
-func refusedJoinedGroup(t *testing.T, testerClaim, reviewerClaim joinedClaim, reported []int32, sinks bool, want string) {
+// refusedJoinedGroup seeds the held joined group as seed writes it, beneath the issue's hold for its
+// plan's unrecorded needs where sinks says so, and holds the migration to stopping with an error
+// that holds want and committing nothing.
+func refusedJoinedGroup(t *testing.T, seed func(*store.Store), sinks bool, want string) {
 	t.Helper()
 	ctx := t.Context()
 	st := openHeldUpgradePredecessor(t)
 	pool := st.Pool()
-	seedHeldJoinedGroup(t, st, testerClaim, reviewerClaim, reported, sinks)
+	seed(st)
 	runs, claims := obsoleteHoldRuns(t, pool, joinedKey), obsoleteHoldClaims(t, pool, joinedKey)
 
 	if _, err := st.Migrate(ctx); err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("migrate the held joined group with tester %+v and reviewer %+v: %v; want the error %q", testerClaim, reviewerClaim, err, want)
+		t.Fatalf("migrate the held joined group: %v; want the error %q", err, want)
 	}
 	var taskState, issuePhase, hold string
 	var recorded bool
@@ -396,18 +408,10 @@ func joinedHoldReason(sinks bool) string {
 	return ""
 }
 
-// seedHeldJoinedGroup seeds the shape an earlier release left at a joined step: a plan of
-// implementer, tester and a reviewer together with the tester; the task held for a failed claim
-// at the tester's step 2 with the join's reports reported; the tester's open run at step 2 with
-// entry 3 and its task, the reviewer's open run at step 3 with entry 5 and its task; the issue's
-// copy held from testing with its hold time, for its plan's unrecorded needs where sinks says so
-// (joinedHoldReason); and each member's claim as named (joinedClaim). It reads the rows back and
-// answers the tester's and the reviewer's runs.
-func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerClaim joinedClaim, reported []int32, sinks bool) (tester, reviewer record.Run) {
+// heldJoinedPlan is the plan of the held joined group, given now: task default of implementer,
+// tester and a reviewer together with the tester (plan_steps.together), as an owner's version 1.
+func heldJoinedPlan(t *testing.T, now time.Time) (record.PlanVersion, []record.PlanTask, []record.PlanStep) {
 	t.Helper()
-	ctx, pool, records := t.Context(), st.Pool(), record.NewStore()
-	testerToken, reviewerToken := mustClaimToken(t, joinedKey, claim.RoleTester), mustClaimToken(t, joinedKey, claim.RoleReviewer)
-	now := time.Now().UTC().Truncate(time.Microsecond)
 	version := record.PlanVersion{Issue: joinedKey, Generation: joinedGeneration, Version: 1, Source: record.PlanSourceOwner,
 		ArtifactID: "joined-plan", GivenBy: mustClaimToken(t, joinedKey, claim.RoleArchitect), GivenAt: now}
 	tasks := []record.PlanTask{{Issue: joinedKey, Generation: joinedGeneration, Task: joinedTask, PlanVersion: 1,
@@ -417,6 +421,81 @@ func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerCla
 		{Issue: joinedKey, Generation: joinedGeneration, Task: joinedTask, Position: 2, Role: "tester", Type: "testing"},
 		{Issue: joinedKey, Generation: joinedGeneration, Task: joinedTask, Position: 3, Role: "reviewer", Type: "review", Together: true},
 	}
+	return version, tasks, steps
+}
+
+// seedHeldJoinedWait seeds the joined plan (heldJoinedPlan) held before its start: task default
+// held for a failed claim at the tester's step 2 while that step waits for its agent
+// (plan_tasks.step_wait 'agent'), with no held start of the core's behind the wait, no run of the
+// issue's anywhere, no claim and no report taken by the join, and the issue's copy held from
+// testing with its hold time. It reads the rows back.
+func seedHeldJoinedWait(t *testing.T, st *store.Store) {
+	t.Helper()
+	ctx, pool, records := t.Context(), st.Pool(), record.NewStore()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	version, tasks, steps := heldJoinedPlan(t, now)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: joinedKey, Project: "LEGION", Tree: joinedKey, Title: "a joined review",
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: joinedGeneration,
+			Status: "in_progress", HandedOver: true}, phase.Admitted); err != nil {
+			return err
+		}
+		if err := seedRunningPlan(ctx, tx, records, version, tasks, steps, nil, nil); err != nil {
+			return err
+		}
+		id, err := recordtest.TaskOf(ctx, tx, records, joinedKey, joinedGeneration, joinedTask)
+		if err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+			return err
+		}
+		if _, err := records.AssignTaskBranch(ctx, tx, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason='', step_wait='agent', step_wait_since=$4,
+			join_reported='{}'::integer[] where issue=$1 and generation=$2 and task=$3`, joinedKey, joinedGeneration, joinedTask, now); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update issues set phase='held', held_from='testing', hold_reason=null
+			where key=$1 and generation=$2`, joinedKey, joinedGeneration); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,$2)`, joinedKey, now)
+		return err
+	}); err != nil {
+		t.Fatalf("load the predecessor's joined group held before its start: %v", err)
+	}
+	var taskState, reason, kind, wait, issuePhase, from string
+	var position, runs, claims int
+	var effect int64
+	if err := pool.QueryRow(ctx, `select t.state, t.hold_reason, t.running_kind, t.position, t.step_wait, t.agent_wait_effect,
+		i.phase, coalesce(i.held_from, ''),
+		(select count(*) from step_starts s where s.issue=t.issue), (select count(*) from claims c where c.issue=t.issue)
+		from plan_tasks t join issues i on (i.key,i.generation)=(t.issue,t.generation)
+		where t.issue=$1 and t.task=$2`, joinedKey, joinedTask).
+		Scan(&taskState, &reason, &kind, &position, &wait, &effect, &issuePhase, &from, &runs, &claims); err != nil {
+		t.Fatalf("read the predecessor's joined group held before its start: %v", err)
+	}
+	if taskState != "held" || reason != "" || kind != "step" || position != 2 || wait != "agent" || effect != 0 ||
+		issuePhase != "held" || from != "testing" || runs != 0 || claims != 0 {
+		t.Fatalf("predecessor task %s for %q at %s %d waiting for %q (held start %d), issue %s from %s, %d runs, %d claims; want a failed-claim hold at the tester's step 2 waiting for its agent with no held start, the copy held from testing, no run and no claim",
+			taskState, reason, kind, position, wait, effect, issuePhase, from, runs, claims)
+	}
+}
+
+// seedHeldJoinedGroup seeds the shape an earlier release left at a joined step: the joined plan
+// (heldJoinedPlan); the task held for a failed claim at the tester's step 2 with the join's reports
+// reported; the tester's open run at step 2 with entry 3 and its task, the reviewer's open run at
+// step 3 with entry 5 and its task; the issue's copy held from testing with its hold time, for its
+// plan's unrecorded needs where sinks says so (joinedHoldReason); and each member's claim as named
+// (joinedClaim). It reads the rows back and answers the tester's and the reviewer's runs.
+func seedHeldJoinedGroup(t *testing.T, st *store.Store, testerClaim, reviewerClaim joinedClaim, reported []int32, sinks bool) (tester, reviewer record.Run) {
+	t.Helper()
+	ctx, pool, records := t.Context(), st.Pool(), record.NewStore()
+	testerToken, reviewerToken := mustClaimToken(t, joinedKey, claim.RoleTester), mustClaimToken(t, joinedKey, claim.RoleReviewer)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	version, tasks, steps := heldJoinedPlan(t, now)
 	if reported == nil {
 		// join_reported is not null: an empty list is a join that took no report.
 		reported = []int32{}
