@@ -285,8 +285,9 @@ func noProjects(context.Context) ([]Visibility, error) { return nil, nil }
 // FailedLine, which says the migrations did not all apply, and the run again after retry, the
 // migrations and the read with it. Controls: the first read fails and the first insert is refused,
 // so a Run that stopped at either would log no SnapshotLine and insert no row.
+//
+//nolint:paralleltest // it reads Run's lines through the process's default logger.
 func TestRunStoresTheBootSnapshotAfterTheMigrations(t *testing.T) {
-	// Not parallel: it reads Run's lines through the process's default logger.
 	var logged logtest.Recorder
 	logtest.SetDefault(t, &logged)
 	fake := &fakeClickHouse{failAt: "INSERT INTO events.project_visibility (", failures: 1}
