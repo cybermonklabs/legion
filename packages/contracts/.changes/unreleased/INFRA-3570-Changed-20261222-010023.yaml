@@ -1,0 +1,14 @@
+kind: Changed
+body: >-
+  `LegionHandoffCompleteRequest`'s description no longer names `PLAN_RATING_REQUIRED`,
+  `PLAN_RATING_UNEXPECTED` or `RETRO_COMMIT_UNEXPECTED`, which the daemon no longer answers (daemon
+  API contract entry `20261222003224_retro-rating-optional`): a completion without a rating is
+  taken, the retro's too, a rating on any other completion is taken and not recorded, and the
+  report of the retro after a close takes and ignores a commit. `PLAN_RATING_INPUT` still refuses
+  a malformed rating. The description of the record's `completionRetroReport` says when
+  `handoff_complete` sends a completion as a retro's report: with no verdict, where the record
+  says true and the completion carries a rating, the record names no `completionPhase`, or a root
+  architect sends it.
+time: 2026-12-22T01:00:23Z
+custom:
+  Issue: INFRA-3570

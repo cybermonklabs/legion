@@ -25,6 +25,7 @@ const (
 	takePause             = `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`
 	takeMigrate           = `select pg_advisory_xact_lock(1208001)`
 	takeLeader            = `select pg_advisory_xact_lock(1208002, hashtext($1::text))`
+	takeEvidenceTable     = `select pg_advisory_xact_lock(hashtext('public.legion_session_evidence'))`
 	takeEachLifecycle     = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || issue)) from outbox where id = $1 and kind = any($2::text[])`
 	takeEachCatchUp       = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || issue)) from outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'`
 	tryMergeRead          = `select pg_try_advisory_lock(hashtext('legion.merge_read'))`
@@ -72,6 +73,8 @@ func takeSQL(key Key) (string, error) {
 		return takeMigrate, nil
 	case KeyLeader:
 		return takeLeader, nil
+	case KeyEvidenceTable:
+		return takeEvidenceTable, nil
 	default:
 		return "", fmt.Errorf("pg: key %q is not a transaction lock", key.Name())
 	}

@@ -78,7 +78,7 @@ func TestIssueReleaseCommitKeepsAWriteTransaction(t *testing.T) {
 	t.Parallel()
 	sent := &sentStatements{}
 	s := statementTracedStore(t, migratedStore(t), sent)
-	_, err := s.CommitIssueRelease(context.Background(), "legion", IssueReleased{Issue: "LEGION-1", Tree: "LEGION-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1}, func(string) bool { return false })
+	_, err := s.CommitIssueRelease(context.Background(), "legion", IssueReleased{Issue: "LEGION-1", Tree: "LEGION-1", IssueGeneration: 1, TreeGeneration: 1, Row: 1}, PauseStopFence{Pod: "pod-1"}, func(string) bool { return false })
 	if err != nil {
 		t.Fatal(err)
 	}

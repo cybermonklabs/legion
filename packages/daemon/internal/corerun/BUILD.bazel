@@ -23,6 +23,7 @@ go_test(
     name = "corerun_test",
     srcs = [
         "apply_in_test.go",
+        "apply_time_test.go",
         "epoch_gate_test.go",
         "fact_gate_test.go",
         "keep_before_carry_test.go",

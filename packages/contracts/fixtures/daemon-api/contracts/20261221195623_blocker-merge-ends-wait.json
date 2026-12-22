@@ -1,0 +1,24 @@
+{
+  "answers": [
+    {
+      "answer": "state",
+      "addKeyPaths": [
+        "settings.blocker_merge_ends_wait"
+      ]
+    }
+  ],
+  "routes": [],
+  "answerRows": [
+    {
+      "id": "state",
+      "routes": [],
+      "noBody": false,
+      "typedSettings": [
+        {
+          "key": "blocker_merge_ends_wait"
+        }
+      ]
+    }
+  ],
+  "enumeratedRows": []
+}
