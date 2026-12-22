@@ -219,7 +219,7 @@ func (t Table) storeTrees(ctx context.Context, version int, sums [][]byte, modes
 }
 
 // storeTreesQuery inserts the trees $2, $3 and $4 hold at version $1, in the order of their keys,
-// keeping a row already stored. The version is bound, as readKeysQuery's is: an INSERT ... ON
+// keeping a row already stored. The version is bound, as ReadStatement's is: an INSERT ... ON
 // CONFLICT DO NOTHING locks only the partition it routes to, whether the version is bound or
 // written out.
 const storeTreesQuery = `
@@ -229,16 +229,17 @@ const storeTreesQuery = `
 	order by stored.sum, stored.mode
 	on conflict do nothing`
 
-// readKeysQuery reads the trees of the keys $2 and $3 name at version $1. The version is bound, not
-// written out: text_trees is partitioned by version (store.EnsureTextTreePartition), and a generic
-// plan of this statement, cached by a pooled connection, locks every attached partition and prunes
-// to $1's at run time. Once a retention's detach of a partition has taken its first step, the same
+// ReadStatement reads the trees of the keys $2 and $3 name at version $1. ReadKeys sends it,
+// and the Inbox splices it in over the texts of its page. The version is bound, not written out:
+// text_trees is partitioned by version (store.EnsureTextTreePartition), and a generic plan of
+// this statement, cached by a pooled connection, locks every attached partition and prunes to
+// $1's at run time. Once a retention's detach of a partition has taken its first step, the same
 // cached plan locks only the attached partitions, so no read waits on the partition being dropped
 // (TestAGenericReadLocksOnlyAttachedPartitionsOnceADetachsFirstStepCommits).
 //
 // OFFSET 0 keeps the scalar-array scan separate from the exact pair match, so PostgreSQL can use a
 // bitmap scan rather than probing the table once per requested key.
-const readKeysQuery = `
+const ReadStatement = `
 	select candidate.sum, candidate.mode, candidate.tree
 	from (
 		select sum, mode, tree
@@ -279,7 +280,7 @@ func (t Table) ReadKeys(ctx context.Context, keys []Key) (map[Key]json.RawMessag
 		sums = append(sums, key.Sum[:])
 		modes = append(modes, mode)
 	}
-	rows, err := t.pool.Query(ctx, readKeysQuery, pmdoc.DisplayTreeVersionNow(), sums, modes)
+	rows, err := t.pool.Query(ctx, ReadStatement, pmdoc.DisplayTreeVersionNow(), sums, modes)
 	if err != nil {
 		return nil, fmt.Errorf("read %d display trees: %w", len(keys), err)
 	}
