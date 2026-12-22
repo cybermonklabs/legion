@@ -550,6 +550,7 @@ var testSeams = map[string]string{
 	"bus.connectOpts.watchRead":                    "only test files of internal/bus set it",
 	"bus.window.afterConnected":                    "only test files of internal/bus set it",
 	"bus.window.pinCountRead":                      "only test files of internal/bus set it",
+	"cipherclient.Config.After":                    "only tests set it, cipherclient's and internal/cipher/helper's; New reads nil as time.After",
 	"cipherclient.SignInAuthority.now":             "only test files of internal/cipherclient set it",
 	"ciphertoken.Options.Now":                      "only tests set it; main leaves it nil, which New reads as time.Now",
 	"ciphertoken.Options.WaitArm":                  "only tests set it; main leaves it nil",

@@ -11,12 +11,46 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/plantinert"
 )
 
+// handleInertForms runs, after the route's forms, a queue of one step that refuses nothing. The
+// queue's Run calls every step any caller of Add passes, the late route's refusal among them, but
+// on this route the queue holds only the step this handler adds.
 func (s *server) handleInertForms(w http.ResponseWriter, r *http.Request) {
 	if err := checkInertForms(r.Context(), r, r.Header.Get("State")); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	var queue plantinert.Queue
+	queue.Add(func() error { return nil })
+	if err := queue.Run(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, nil)
+}
+
+func (s *server) handleInertLate(w http.ResponseWriter, r *http.Request) {
+	var queue plantinert.Queue
+	queueLateClosed(&queue, r.Header.Get("State"))
+	if err := queue.Run(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, nil)
+}
+
+func (s *server) judgeInertLate(input string) (*ruleAtCall, error) {
+	return nil, refuseLateClosed(input)
+}
+
+func queueLateClosed(queue *plantinert.Queue, state string) {
+	queue.Add(func() error { return refuseLateClosed(state) })
+}
+
+func refuseLateClosed(state string) error {
+	if state == "late" {
+		return errorf(apicode.IssueClosed, "the issue closed late")
+	}
+	return nil
 }
 
 func (s *server) judgeInertForms(input string) (*ruleAtCall, error) {

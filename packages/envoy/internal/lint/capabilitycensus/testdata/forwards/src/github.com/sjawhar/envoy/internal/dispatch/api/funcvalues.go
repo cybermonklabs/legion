@@ -78,6 +78,14 @@ func (s *server) handleOpenStep(w http.ResponseWriter, r *http.Request) {
 func (s *server) judgeOpenStep(input string) (*ruleAtCall, error) { return nil, nil }
 
 func (s *server) handleKindStep(w http.ResponseWriter, r *http.Request) {
+	if err := indexer.NewNotes(func() error { return nil }).Run(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	if err := indexer.KeyNotes(rowPool, r.Header.Get("Key")).Run(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	s.writeHandlerError(w, r, indexer.KindStep(r.Context(), r.Header.Get("Kind")))
 }
 
@@ -85,3 +93,8 @@ func (s *server) judgeKindStep(input string) (*ruleAtCall, error) { return nil, 
 
 // ringUnwalked is the one call of indexer.RingAll, and no route, layer or judge reaches it.
 func ringUnwalked() error { return indexer.RingAll(nil) }
+
+// getChime serves a GET no row of goingToolRoutesV2 binds, which no walk of the census runs.
+func (s *server) getChime(w http.ResponseWriter, r *http.Request) {
+	s.writeHandlerError(w, r, indexer.ChimeAll(nil))
+}

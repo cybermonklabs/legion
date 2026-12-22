@@ -559,8 +559,8 @@ func (c *checker) rows() ([]row, []finding) {
 	bindings, faults := c.bindings()
 	findings = append(findings, faults...)
 	for _, each := range bindings {
-		if _, held := covered[each.route]; !held {
-			covered[each.route] = each.at
+		if _, held := covered[each.Route]; !held {
+			covered[each.Route] = each.At
 		}
 	}
 	commands := map[*routes.Declaration]bool{}
@@ -615,15 +615,9 @@ func (c *checker) rows() ([]row, []finding) {
 	return rows, findings
 }
 
-// binding is one /api/v2 row of goingToolRoutesV2: the tool, the route it writes, and where.
-type binding struct {
-	tool, route string
-	at          token.Pos
-}
-
-// bindings reads goingToolRoutesV2, the going catalogue's /api/v2 rows, and the faults of a row
-// the census cannot read.
-func (c *checker) bindings() ([]binding, []finding) {
+// bindings reads goingToolRoutesV2, the going catalogue's /api/v2 rows (routes.ReadBindings), and
+// the faults of a row the census cannot read.
+func (c *checker) bindings() ([]routes.Binding, []finding) {
 	value := astread.Value(c.files, "goingToolRoutesV2")
 	if value == nil {
 		return nil, []finding{{check: checkInput, subject: goingRoutesName, message: "the census finds no goingToolRoutesV2, the going catalogue's /api/v2 rows: point it at the table a step is planned from"}}
@@ -632,58 +626,11 @@ func (c *checker) bindings() ([]binding, []finding) {
 	if !ok {
 		return nil, []finding{{at: value.Pos(), check: checkInput, subject: goingRoutesName, message: "goingToolRoutesV2 is no composite literal, so the census cannot read the routes a step can be planned for"}}
 	}
-	var bindings []binding
-	var faults []finding
-	unread := func(at token.Pos, what string) {
-		faults = append(faults, finding{at: at, check: checkInput, subject: goingRoutesName,
-			message: "the census cannot read " + what + " of goingToolRoutesV2, so it cannot tell the routes a step can be planned for: write it as a literal"})
-	}
-	for _, element := range literal.Elts {
-		pair, ok := element.(*ast.KeyValueExpr)
-		if !ok {
-			unread(element.Pos(), "an entry")
-			continue
-		}
-		tool, ok := astread.StringValue(c.pass, pair.Key)
-		if !ok {
-			unread(pair.Key.Pos(), "a tool")
-			continue
-		}
-		if ident, isNil := ast.Unparen(pair.Value).(*ast.Ident); isNil && ident.Name == "nil" {
-			continue
-		}
-		rows, ok := ast.Unparen(pair.Value).(*ast.CompositeLit)
-		if !ok {
-			unread(pair.Value.Pos(), "the rows of "+tool)
-			continue
-		}
-		for _, each := range rows.Elts {
-			fields, ok := ast.Unparen(each).(*ast.CompositeLit)
-			if !ok {
-				unread(each.Pos(), "a row of "+tool)
-				continue
-			}
-			var method, pattern string
-			var methodRead, patternRead bool
-			for _, field := range fields.Elts {
-				keyed, ok := field.(*ast.KeyValueExpr)
-				if !ok {
-					continue
-				}
-				switch key, _ := keyed.Key.(*ast.Ident); {
-				case key == nil:
-				case key.Name == "Method":
-					method, methodRead = astread.StringValue(c.pass, keyed.Value)
-				case key.Name == "Pattern":
-					pattern, patternRead = astread.StringValue(c.pass, keyed.Value)
-				}
-			}
-			if !methodRead || !patternRead {
-				unread(each.Pos(), "the method or the pattern of a row of "+tool)
-				continue
-			}
-			bindings = append(bindings, binding{tool: tool, route: method + " " + pattern, at: each.Pos()})
-		}
+	bindings, unread := routes.ReadBindings(c.pass, literal)
+	faults := make([]finding, 0, len(unread))
+	for _, each := range unread {
+		faults = append(faults, finding{at: each.At, check: checkInput, subject: goingRoutesName,
+			message: "the census cannot read " + each.What + " of goingToolRoutesV2, so it cannot tell the routes a step can be planned for: write it as a literal"})
 	}
 	return bindings, faults
 }

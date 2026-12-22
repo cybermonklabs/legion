@@ -78,3 +78,30 @@ func StrikeOne(g Gong) error {
 // OnQuiet is written here with a function that runs a read, and in package served with one that
 // runs nothing.
 var OnQuiet = func() { Index(context.Background(), nil, "quiet") }
+
+// Notes runs its note, which NewNotes and KeyNotes each write with a literal they declare.
+type Notes struct{ note func() error }
+
+func (n *Notes) Run() error { return n.note() }
+
+// NewNotes's literal calls the function its caller passes.
+func NewNotes(check func() error) *Notes {
+	n := &Notes{}
+	n.note = func() error { return check() }
+	return n
+}
+
+// KeyNotes's literal reads the key its caller passes, and calls nothing its caller hands it.
+func KeyNotes(pool *pgxpool.Pool, key string) *Notes {
+	n := &Notes{}
+	n.note = func() error {
+		Index(context.Background(), pool, key)
+		return nil
+	}
+	return n
+}
+
+// Chime chimes; ChimeAll calls it, which only the handler of a GET route calls.
+type Chime interface{ Chime() error }
+
+func ChimeAll(c Chime) error { return c.Chime() }

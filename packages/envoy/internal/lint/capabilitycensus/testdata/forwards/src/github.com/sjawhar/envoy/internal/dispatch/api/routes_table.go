@@ -367,3 +367,7 @@ var _ = declareRow(func(s *server) routeRow {
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/forwards/child-parent", Handler: s.handleChildParent, Versions: onlyV2}
 })
+
+var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodGet, Pattern: "/forwards/chime", Handler: s.getChime, Versions: onlyV2}
+})

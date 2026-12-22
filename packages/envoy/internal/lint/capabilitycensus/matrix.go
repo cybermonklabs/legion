@@ -39,7 +39,7 @@ func (c *checker) matrix(inventory map[string][]rule, reaches map[string]reach) 
 	bindings, _ := c.bindings()
 	bound := map[string][]string{}
 	for _, each := range bindings {
-		bound[each.tool] = append(bound[each.tool], each.route)
+		bound[each.Tool] = append(bound[each.Tool], each.Route)
 	}
 	for _, route := range slices.Sorted(maps.Keys(inventory)) {
 		for _, found := range inventory[route] {
