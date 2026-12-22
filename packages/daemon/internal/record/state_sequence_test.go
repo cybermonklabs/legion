@@ -109,22 +109,24 @@ func stateRowOf(t *testing.T, project string, kind OutboxKind, at time.Time) Out
 	return row
 }
 
-// stateKindSets is each list of kinds the state lane's list is compared under: the lane's own, each
-// state kind alone, and two of the three.
-var stateKindSets = [][]OutboxKind{
-	LaneKinds(LaneState),
-	{OutboxKindStateChange},
-	{OutboxKindStateAdmission},
-	{OutboxKindStateBoot},
+// stateExcepts is each list of kinds the state lane's list is compared with those kinds left out
+// under: none, which is the lane's own kinds; all but one state kind, which leaves each state kind
+// alone; and one of the three, which leaves two.
+var stateExcepts = [][]OutboxKind{
+	nil,
+	{OutboxKindStateAdmission, OutboxKindStateBoot},
+	{OutboxKindStateChange, OutboxKindStateBoot},
 	{OutboxKindStateChange, OutboxKindStateAdmission},
+	{OutboxKindStateBoot},
 }
 
 // generalDueIDs is the ids of the rows the outbox's general list of one issue's due rows
-// (dueRowsOfIssueSQL, which holds every rule of outboxClaimable) offers of project's issue and
-// kinds at at, in id order: the oracle the state lane's list is held to.
-func generalDueIDs(t *testing.T, tx pgx.Tx, project, issue string, kinds []OutboxKind, at time.Time) []int64 {
+// (dueRowsOfIssueSQL, which holds every rule of outboxClaimable) offers of project's issue on the
+// state lane, less the kinds of except, at at, in id order: the oracle the state lane's list is
+// held to.
+func generalDueIDs(t *testing.T, tx pgx.Tx, project, issue string, except []OutboxKind, at time.Time) []int64 {
 	t.Helper()
-	rows, err := tx.Query(context.Background(), string(dueRowsOfIssueSQL), outboxDueArgs(at, project, kindNames(kinds), issue)...)
+	rows, err := tx.Query(context.Background(), string(dueRowsOfIssueSQL), outboxDueArgs(at, append(append([]any{project}, laneArgs(LaneState, except)...), issue)...)...)
 	if err != nil {
 		t.Fatalf("list the due rows of %s through the general list: %v", issue, err)
 	}
@@ -139,29 +141,29 @@ func generalDueIDs(t *testing.T, tx pgx.Tx, project, issue string, kinds []Outbo
 	return ids
 }
 
-// requireTheStateListAgrees holds DueRows of project's issue at at, under each of stateKindSets,
-// to at most one row and to the rows the general list offers (generalDueIDs), naming step on a
-// failure, and answers what DueRows listed under the lane's own kinds.
+// requireTheStateListAgrees holds DueRows of project's issue's state lane at at, less each of
+// stateExcepts, to at most one row and to the rows the general list offers (generalDueIDs),
+// naming step on a failure, and answers what DueRows listed with no kind left out.
 func requireTheStateListAgrees(t *testing.T, st *store.Store, step, project, issue string, at time.Time) []OutboxRow {
 	t.Helper()
 	ctx := context.Background()
 	var head []OutboxRow
 	inTx(t, st, func(tx pgx.Tx) {
-		for _, kinds := range stateKindSets {
-			due, err := NewStore().DueRows(ctx, tx, project, issue, kinds, at)
+		for _, except := range stateExcepts {
+			due, err := NewStore().DueRows(ctx, tx, project, issue, LaneState, except, at)
 			must(t, err)
 			if len(due) > 1 {
-				t.Errorf("%s: DueRows(%s, %s, %v) = %d rows, want at most the lane's head", step, project, issue, kinds, len(due))
+				t.Errorf("%s: DueRows(%s, %s, state less %v) = %d rows, want at most the lane's head", step, project, issue, except, len(due))
 			}
 			got := make([]int64, 0, len(due))
 			for _, row := range due {
 				got = append(got, row.ID)
 			}
 			slices.Sort(got)
-			if want := generalDueIDs(t, tx, project, issue, kinds, at); !slices.Equal(got, want) {
-				t.Errorf("%s: DueRows(%s, %s, %v) = rows %v, want %v, the rows the general list offers", step, project, issue, kinds, got, want)
+			if want := generalDueIDs(t, tx, project, issue, except, at); !slices.Equal(got, want) {
+				t.Errorf("%s: DueRows(%s, %s, state less %v) = rows %v, want %v, the rows the general list offers", step, project, issue, except, got, want)
 			}
-			if slices.Equal(kinds, stateKindSets[0]) {
+			if len(except) == 0 {
 				head = due
 			}
 		}
@@ -389,7 +391,7 @@ func TestStateEventsTakeTheirSequenceInCommitOrder(t *testing.T) {
 	due := func(project string, at time.Time) (state []OutboxRow, other []OutboxKind) {
 		t.Helper()
 		inTx(t, st, func(tx pgx.Tx) {
-			rows, err := records.DueRows(ctx, tx, project, "", nil, at)
+			rows, err := records.DueRows(ctx, tx, project, "", "", nil, at)
 			must(t, err)
 			for _, row := range rows {
 				if LaneOf(row.Kind) == LaneState {

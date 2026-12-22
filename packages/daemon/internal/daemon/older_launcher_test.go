@@ -589,7 +589,7 @@ func (r *olderLauncherRig) wantForgotAtTheNextTry(from, failures int) {
 func (r *olderLauncherRig) drain() {
 	r.t.Helper()
 	for range 8 {
-		due, err := r.runner.listDue(r.ctx, "", nil, time.Now().UTC())
+		due, err := r.runner.listDue(r.ctx, "", "", nil, time.Now().UTC())
 		if err != nil {
 			r.t.Fatalf("list the due outbox rows: %v", err)
 		}

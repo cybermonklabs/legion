@@ -1,7 +1,6 @@
 package store
 
 import (
-	"context"
 	"reflect"
 	"testing"
 )
@@ -15,18 +14,14 @@ const coreRunnerVersion = 20261217084903
 // core_outage kind, no core_point kind, no core-obligation-owner notice, no
 // core-obligation-controller or core-obligation-alert controller notice, and no owedEffect,
 // obligation or obligationGeneration key of a queued start. The ways back above
-// coreRunnerVersion-1, run newest first for the project LEGION on a store that holds every
-// migration, delete each core_outage and core_point row and each of the three notices, take the
-// three keys off each queued start and keep every other row and key, the alert's message on its
-// issue among them, and leave the schema of the release before. The control is each way back
-// without its delete or its strip, under which that row or that key stays.
+// coreRunnerVersion-1, run newest first for LEGION on a store that stops before the stored lane,
+// delete each core_outage and core_point row and each of the three notices, take the three keys
+// off each queued start and keep every other row and key. The control is each way back without
+// its delete or its strip, under which that row or that key stays.
 func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	st := emptyStore(t)
-	if _, err := st.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	migrateThrough(t, st, 20261219051418-1)
 	execAll(t, st, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values
 		('core_outage', 'LEGION-208', '{"action": "join"}', 0, now(), ''),
 		('core_point', 'LEGION-208', '{"core": "workflow", "project": "LEGION", "id": 4, "due": 1, "obligation": {"kind": "step", "subject": "s", "episode": 3}, "point": "work"}', 0, now(), ''),

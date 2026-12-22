@@ -1473,6 +1473,19 @@ type daemon struct {
 	// a goroutine that answers the daemon over a worker stream reads it (stepClaimant.serve) to
 	// tell a write the test's own stop failed from one the daemon failed.
 	stopped atomic.Bool
+	// outbox is the run's outbox runner once its workflow has attached it (overrides.outboxAttached),
+	// nil before.
+	outbox atomic.Pointer[outbox]
+}
+
+// UnreadableRows is the run's count, by kind, of the outbox rows it cannot read
+// ((*outbox).UnreadableRows), nil before its outbox attaches. A live driver laid over a base tree
+// reads it through an interface of this one method, so it names no type of record.
+func (d *daemon) UnreadableRows() map[string]int {
+	if runner := d.outbox.Load(); runner != nil {
+		return runner.UnreadableRows()
+	}
+	return nil
 }
 
 // testOwedPassRest is the floor of the rest the owed admission pass keeps in a test's daemon
@@ -1562,6 +1575,13 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 		close(serving)
 		if held != nil {
 			held(hold)
+		}
+	}
+	attached := o.outboxAttached
+	o.outboxAttached = func(runner *outbox) {
+		d.outbox.Store(runner)
+		if attached != nil {
+			attached(runner)
 		}
 	}
 	go func() { d.done <- run(ctx, cfg, log, o) }()

@@ -81,14 +81,25 @@ func (r *podUpdateRig) startWaitsOnBranch(role claim.Role, branch, lastError str
 
 // startWaitsOn is the one writer of the rows of startWaits, startWaitsClaim and
 // startWaitsOnBranch: a start of role that names the claim named and carries branch. An empty
-// claim or branch writes no key (nullif, jsonb_strip_nulls), as the daemon does.
+// claim or branch writes no key (nullif, jsonb_strip_nulls), as the daemon does. A start on a
+// branch names the task of that branch, since the outbox reads a start that names a task branch
+// only with its task (validateOutboxPayload), and every statement leaves a row it cannot read
+// unchanged: an unread start records no wait.
 func (r *podUpdateRig) startWaitsOn(role claim.Role, named claim.Token, branch, lastError string, waits bool) int64 {
 	r.t.Helper()
+	task := ""
+	if branch != "" {
+		task = branch[strings.LastIndex(branch, ".")+1:]
+	}
 	var id int64
+	var payload []byte
 	if err := r.pool.QueryRow(r.ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at)
-		values ('supervise', $1, jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'claim', nullif($3::text, ''), 'branch', nullif($4::text, ''), 'generation', 1)), 0,
-		now() + interval '1 day', '', $5) returning id`, podUpdateIssue, string(role), string(named), branch, r.clock.Now()).Scan(&id); err != nil {
+		values ('supervise', $1, jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'claim', nullif($3::text, ''), 'branch', nullif($4::text, ''), 'task', nullif($6::text, ''), 'generation', 1)), 0,
+		now() + interval '1 day', '', $5) returning id, payload`, podUpdateIssue, string(role), string(named), branch, r.clock.Now(), task).Scan(&id, &payload); err != nil {
 		r.t.Fatalf("queue the start of %s (claim %q, branch %q): %v", role, named, branch, err)
+	}
+	if _, unreadable := record.DecodeOutboxPayload(record.OutboxRow{ID: id, Kind: record.OutboxKindSupervise, Issue: podUpdateIssue, Payload: payload}); unreadable != nil {
+		r.t.Fatalf("the start of %s (claim %q, branch %q) is a row the outbox cannot read: %s", role, named, branch, unreadable)
 	}
 	r.startTried(id, lastError, waits)
 	return id

@@ -347,9 +347,9 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(view pods.IdleView) (IdleReleaseMark, error) {
 		seen = view
 		return IdleReleaseMark{Generation: view.Generation, Role: claim.RoleImplementer, Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
-			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
-			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
+			{Kind: "issue_bundle", Lane: "lifecycle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
+			{Kind: "supervise", Lane: "lifecycle", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
+			{Kind: "issue_release", Lane: "lifecycle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
 		}}, nil
 	}, nil)
 	if err != nil || !marked {
@@ -397,7 +397,7 @@ func TestReleaseIdleIssueWritesItsRowsAndItsMarkTogether(t *testing.T) {
 			t.Error("the second decision was handed a view that does not report the release in progress")
 		}
 		return IdleReleaseMark{Generation: 1, Role: claim.RoleImplementer, Rows: []IdleReleaseRow{
-			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
+			{Kind: "supervise", Lane: "lifecycle", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
 		}}, nil
 	}, nil)
 	if err != nil || again {
@@ -431,8 +431,8 @@ func TestTheIdleReleaseQueuesNoRowOfAnotherProjectsIssue(t *testing.T) {
 	const theirs = "OTHERPROJECT-9"
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", theirs, func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: 1, Role: claim.RoleArchitect, Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1,"role":"architect"}`)},
-			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"OTHERPROJECT-9","role":"architect","generation":1}`), Boundary: true},
+			{Kind: "issue_bundle", Lane: "lifecycle", Payload: []byte(`{"tree":"OTHERPROJECT-9","generation":1,"treeGeneration":1,"role":"architect"}`)},
+			{Kind: "supervise", Lane: "lifecycle", Payload: []byte(`{"op":"release","tree":"OTHERPROJECT-9","role":"architect","generation":1}`), Boundary: true},
 		}}, nil
 	}, nil)
 	if !errors.Is(err, claim.ErrKeyOfAnotherProject) || marked {
@@ -460,7 +460,7 @@ func TestAReleaseThatSuspendsNoRoleMarksItsKindAndNamesNoRole(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	openRunningTree(t, st)
-	teardown := IdleReleaseRow{Kind: "issue_release",
+	teardown := IdleReleaseRow{Kind: "issue_release", Lane: "lifecycle",
 		Payload:  []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`),
 		Boundary: true}
 
@@ -1626,7 +1626,7 @@ func TestTheIdleRuleAndTheOutboxAgreeOnAStartWaitingForItsSlot(t *testing.T) {
 				t.Helper()
 				var due, waits bool
 				if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-					rows, err := record.NewStore().DueRows(ctx, tx, "LEGION", rootIssue, []record.OutboxKind{record.OutboxKindSupervise}, time.Now().Add(time.Minute))
+					rows, err := record.NewStore().DueRows(ctx, tx, "LEGION", rootIssue, record.LaneLifecycle, nil, time.Now().Add(time.Minute))
 					if err != nil {
 						return err
 					}

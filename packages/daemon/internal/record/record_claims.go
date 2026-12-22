@@ -161,12 +161,13 @@ type RoleRun struct {
 // measures from the row it runs (internal/daemon's awaitFirstMessageTurn) and the reviewer's launch
 // from this (internal/daemon's workflowRuntime.firstMessageKeepEnds), so both read the one moment.
 type QueuedSupervise struct {
-	ID       int64
-	Request  SuperviseRequest
-	Attempts int
-	Running  bool
-	Age      time.Duration
-	QueuedAt time.Time
+	ID         int64
+	Request    SuperviseRequest
+	Unreadable *Unreadable
+	Attempts   int
+	Running    bool
+	Age        time.Duration
+	QueuedAt   time.Time
 }
 
 // RoleClaim is a claim as RoleRun reads it: its state, its launch (generation), the word for what

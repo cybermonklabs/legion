@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -39,6 +40,7 @@ import (
 // whose tests import this package, so the name is written here once, and role_holders_test.go reads
 // every row this package queues back through record's decoder, which holds the two to one.
 const roleHoldersPublishKind = "role_holders_publish"
+const roleHoldersPublishLane = "board"
 
 // queueAgainLeaseSQL is record's queueAgainLeaseSQL, the lease_token an upsert writes over the row
 // it queues again: an unleased row stays unleased, and a leased one keeps its run's token with
@@ -92,7 +94,8 @@ func roleHolder(state supervise.ClaimState, by supervise.SuspendSource, session 
 // project is the caller's own project, its Dispatch key or its claim token's spelling. An issue
 // of another project is refused (claim.KeyOfProject): it writes nothing, and answers false and no
 // error, since a row keyed by it is run only by that project's daemon, whose own row of the issue
-// this upsert would make due and take the lease of.
+// this upsert would make due and take the lease of. A row of the issue this build cannot read
+// (outboxread.LockReadable) is left as it is, none is queued beside it, and false is answered.
 //
 // A claim write that changes a holder calls it in its own transaction (putClaim); the daemon's
 // boot pass and the ready route call it in transactions of their own; and a phase worker's entry
@@ -106,14 +109,23 @@ func EnqueueRoleHolders(ctx context.Context, tx pgx.Tx, project, issue string, n
 	if err != nil {
 		return false, fmt.Errorf("enqueue the role-holders publish of %s: %w", issue, err)
 	}
-	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-		values ($1, $2, $3::jsonb, 0, $4, '')
-		on conflict (issue) where kind = 'role_holders_publish'
-		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = `+queueAgainLeaseSQL,
-		roleHoldersPublishKind, issue, string(payload), nextAt); err != nil {
+	locked, err := outboxread.LockReadable(ctx, tx, `kind = $1 and issue = $2`, roleHoldersPublishKind, issue)
+	if err != nil {
 		return false, fmt.Errorf("enqueue %s for %s: %w", roleHoldersPublishKind, issue, err)
 	}
-	return true, nil
+	if len(locked.Refused) > 0 {
+		return false, nil
+	}
+	tag, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lane)
+		values ($1, $2, $3::jsonb, 0, $4, '', $5)
+		on conflict (issue) where kind = 'role_holders_publish'
+		do update set next_at = least(outbox.next_at, excluded.next_at), lease_token = `+queueAgainLeaseSQL+`
+		where `+outboxReadable,
+		roleHoldersPublishKind, issue, string(payload), nextAt, roleHoldersPublishLane)
+	if err != nil {
+		return false, fmt.Errorf("enqueue %s for %s: %w", roleHoldersPublishKind, issue, err)
+	}
+	return tag.RowsAffected() == 1, nil
 }
 
 // PublishRoleHolders turns the role-holder publication on: from this call on, each claim write

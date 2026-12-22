@@ -275,7 +275,7 @@ func (r *gatePublishRig) apply(id string, fact intake.Fact) {
 // publishes is finished and a set it never queued is a set nobody is told.
 func (r *gatePublishRig) published() []gatePublished {
 	r.t.Helper()
-	if drained, _ := r.runner.drain(r.ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {
+	if !drainOnly(r.ctx, r.runner, "", record.OutboxKindDesignGatesPublish) {
 		r.t.Fatal("the design-gates lane did not drain")
 	}
 	return r.client.taken()
@@ -421,7 +421,7 @@ func TestGateApprovalReachesDispatchHTTP(t *testing.T) {
 	r.runner.dispatch = dispatch.New(server.URL, nil)
 	r.seedRoot(root, phase.Admitted, "A")
 	r.apply("register", intake.GateRegistered{Issue: root, Step: record.DesignStepSpec, ArtifactID: spec, Version: 1, DispatchVersion: 1})
-	if drained, _ := r.runner.drain(r.ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {
+	if !drainOnly(r.ctx, r.runner, "", record.OutboxKindDesignGatesPublish) {
 		t.Fatal("registration publication did not drain")
 	}
 	want := publication{Gates: wire(record.DesignGateDocument{Step: record.DesignStepSpec, ArtifactID: spec, Holds: new(true)}),
@@ -431,7 +431,7 @@ func TestGateApprovalReachesDispatchHTTP(t *testing.T) {
 	}
 	r.apply("approve", intake.DispatchArtifact{Key: root, ArtifactID: spec, Kind: intake.DispatchArtifactApproved,
 		Version: 1, Mark: record.EventMark{Seq: 8}, Actor: dispatch.Actor{Kind: "user", ID: "alice"}})
-	if drained, _ := r.runner.drain(r.ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {
+	if !drainOnly(r.ctx, r.runner, "", record.OutboxKindDesignGatesPublish) {
 		t.Fatal("approval publication did not drain")
 	}
 	want.Open = new(true)

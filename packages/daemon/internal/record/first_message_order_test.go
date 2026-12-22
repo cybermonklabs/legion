@@ -47,7 +47,7 @@ func TestAPhaseStartWaitsForTheEarlierFirstMessageOfItsClaim(t *testing.T) {
 		var rows []OutboxRow
 		inTx(t, st, func(tx pgx.Tx) {
 			var err error
-			rows, err = records.DueRows(ctx, tx, "LEGION", issue, nil, now.Add(time.Minute))
+			rows, err = records.DueRows(ctx, tx, "LEGION", issue, "", nil, now.Add(time.Minute))
 			must(t, err)
 		})
 		ids := make(map[int64]bool, len(rows))

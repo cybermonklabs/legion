@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"testing"
 	"time"
 
@@ -60,9 +61,9 @@ func outboxClaimRequests(t *testing.T, pool *store.Pool, key string, op record.S
 		if err := row.Scan(&payload); err != nil {
 			return record.SuperviseRequest{}, err
 		}
-		data, err := record.DecodeOutboxPayload(record.OutboxRow{Issue: key, Kind: record.OutboxKindSupervise, Payload: payload})
-		if err != nil {
-			return record.SuperviseRequest{}, err
+		data, unreadable := record.DecodeOutboxPayload(record.OutboxRow{Issue: key, Kind: record.OutboxKindSupervise, Payload: payload})
+		if unreadable != nil {
+			return record.SuperviseRequest{}, fmt.Errorf("%s", unreadable)
 		}
 		return data.(record.SuperviseRequest), nil
 	})

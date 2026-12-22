@@ -1082,7 +1082,7 @@ func TestACatchUpDroppedUnderItsLeaseIsNotPublished(t *testing.T) {
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, "LEGION-1", catchUp(1), clock))
 	var leased record.OutboxRow
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		due, err := records.DueRows(ctx, tx, "LEGION", "LEGION-1", nil, clock)
+		due, err := records.DueRows(ctx, tx, "LEGION", "LEGION-1", "", nil, clock)
 		if err != nil {
 			return err
 		}

@@ -353,6 +353,9 @@ type outbox struct {
 	laneCount func(int)
 	permits   *lanePermits
 	wg        sync.WaitGroup
+	// unread is the rows this build cannot read that the lanes' latest lists hold, and those it has
+	// logged (outbox_unreadable.go).
+	unread unreadableRows
 }
 
 // outboxNotices is the Envoy listener as the outbox uses it: its publishes (notify.Publisher) and
@@ -558,8 +561,10 @@ func (r *outbox) heldTopic(topic string) (claim.Token, bool) {
 // turn comes (runRow), so a row another runner has leased since the list is skipped; and the list
 // is made once, so a row that a listed row's finish makes claimable — an issue's second status
 // write, once its first is done — runs on the next drain, as it did when the drain claimed a batch.
-// As on a board lane, a runner without a broker publisher leaves controller publications queued,
-// and a runner that leaves a lane to another (runsLane) leaves that lane's rows to it.
+// This runner leaves other runners' lanes alone (runsLane). In each lane it runs, an
+// unreadable row holds its lane at that row (readableHead). A lane absent from this list
+// has no unreadable row due now. A runner without a broker publisher leaves controller
+// publications queued (excepted).
 func (r *outbox) RunOnce(ctx context.Context) error {
 	if r.log == nil {
 		r.log = slog.Default()
@@ -567,17 +572,50 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 	if r.pool == nil || r.records == nil {
 		return errors.New("outbox requires Postgres and its record store")
 	}
-	rows, err := r.listDue(ctx, "", nil, r.now().UTC())
+	rows, err := r.listDue(ctx, "", "", r.excepted(), r.now().UTC())
 	if err != nil {
 		return fmt.Errorf("list due outbox rows: %w", err)
 	}
+	byLane := map[record.LaneKey][]record.OutboxRow{}
+	var lanes []record.LaneKey
 	for _, row := range rows {
-		if (row.Kind == record.OutboxKindProjectControllerPublish && r.putProjectController == nil) || !r.runsLane(record.LaneOf(row.Kind)) {
+		key := record.LaneKey{Issue: row.Issue, Lane: record.EffectiveLane(row)}
+		if !r.runsLane(key.Lane) {
+			continue
+		}
+		if _, listed := byLane[key]; !listed {
+			lanes = append(lanes, key)
+		}
+		byLane[key] = append(byLane[key], row)
+	}
+	for _, key := range r.unread.lanes() {
+		if _, listed := byLane[key]; !listed {
+			r.unread.remember(key, nil)
+		}
+	}
+	runs := map[int64]bool{}
+	for _, key := range lanes {
+		for _, row := range r.readableHead(key, byLane[key]) {
+			runs[row.ID] = true
+		}
+	}
+	for _, row := range rows {
+		if !runs[row.ID] {
 			continue
 		}
 		// A claim that fails is logged by runRow and its row left for the next drain, as a lane leaves
 		// it for the next wake or sweep.
 		_ = r.runRow(ctx, row)
+	}
+	return nil
+}
+
+// excepted is the kinds no lane of this runner lists. A runner without a broker publisher cannot
+// send a controller publication, and one may still be queued from before a return to
+// dispatch_token_file: it stays queued for a broker-enabled boot and keeps no lane awake meanwhile.
+func (r *outbox) excepted() []record.OutboxKind {
+	if r.putProjectController == nil {
+		return []record.OutboxKind{record.OutboxKindProjectControllerPublish}
 	}
 	return nil
 }
@@ -743,7 +781,10 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow) error {
 			return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 		}
 	}
-	step := ownerStepOfRow(row)
+	step, err := ownerStepOfRow(row)
+	if err != nil {
+		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+	}
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if step != nil {
 			err := r.finishOwnerStep(ctx, tx, row, *step)
@@ -773,9 +814,9 @@ func (r *outbox) expediteNextRoleMessage(ctx context.Context, tx pgx.Tx, row rec
 	if row.Kind != record.OutboxKindRoleMessage {
 		return nil
 	}
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+	payload, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
+		return fmt.Errorf("decode outbox row %d: %s", row.ID, unreadable)
 	}
 	message, ok := payload.(record.RoleMessage)
 	if !ok || message.Conflict != nil {
@@ -867,9 +908,9 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 			r.log.Error(messageRefusedLine, "row", row.ID, "kind", row.Kind, "issue", row.Issue, "attempts", row.Attempts, "error", kept)
 		}, false)
 	}
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+	payload, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
+		return fmt.Errorf("decode outbox row %d: %s", row.ID, unreadable)
 	}
 	// follow is what the transaction does beside the finish, handed the transaction's ctx, and told
 	// the line logged once it commits, as its hook. dropsFence is whether follow deletes a
@@ -1073,6 +1114,10 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 // counted in facts, so a plain finish with a follow counts in facts; one without counts in its
 // caller's class.
 func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow func(context.Context, pgx.Tx) error, told func(), dropsFence bool) error {
+	step, err := ownerStepOfRow(row)
+	if err != nil {
+		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
+	}
 	finish := func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
 		if follow != nil {
 			ctx = pg.InClass(ctx, pg.ClassFacts)
@@ -1088,7 +1133,7 @@ func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow fu
 				return err
 			}
 		}
-		if step := ownerStepOfRow(row); step != nil {
+		if step != nil {
 			if err := r.finishOwnerStep(ctx, tx, row, *step); err != nil {
 				return err
 			}
@@ -1521,9 +1566,9 @@ func (r *outbox) coreOutage(ctx context.Context, outage record.CoreOutage) error
 
 // run is the executor of row's kind.
 func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+	payload, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
+		return fmt.Errorf("decode outbox row %d: %s", row.ID, unreadable)
 	}
 	switch value := payload.(type) {
 	case record.StatusWrite:
@@ -4464,9 +4509,10 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 	}
 	size := stateCarried(encodedFrame) + stateCarried(first)
 	for _, row := range after {
-		decoded, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			return fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		decoded, unreadable := record.DecodeOutboxPayload(row)
+		if unreadable != nil {
+			message.More = true
+			break
 		}
 		event, _, _, err := stateEventOf(row, decoded)
 		if err != nil {
@@ -6725,7 +6771,7 @@ func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
 		if err != nil {
 			return store.IdleReleaseRow{}, fmt.Errorf("encode the resume of %s's claim %s: %w", issue, token, err)
 		}
-		return store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}, nil
+		return idleReleaseRow(row, false), nil
 	}
 }
 

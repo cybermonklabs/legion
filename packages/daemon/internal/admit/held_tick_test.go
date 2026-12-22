@@ -57,9 +57,9 @@ func tickNoticeOf(t *testing.T, pool *pgxpool.Pool, project string) (record.Cont
 	if err != nil {
 		t.Fatalf("read the controller notice of %s: %v", project, err)
 	}
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("the controller notice of %s does not pass the validator: %v", project, err)
+	payload, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
+		t.Fatalf("the controller notice of %s does not pass the validator: %v", project, unreadable)
 	}
 	notice, ok := payload.(record.ControllerNotice)
 	if !ok {

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -182,4 +183,57 @@ func TestALeaseRenewalThatFindsItsRowGoneSaysWhy(t *testing.T) {
 	want("after a tick that found the idle release's check finished", map[string]int{"lost": 1, "finished": 2, "lapsed": 1})
 	goneUnderTick(status, func(tx pgx.Tx) error { return records.DropStatusWrites(ctx, tx, status.Issue) })
 	want("after a tick that found the status write dropped", map[string]int{"lost": 1, "finished": 2, "lapsed": 1, "dropped": 1})
+}
+
+// A renewal tick whose row in hand this build cannot read still renews the lease first: it reads
+// the row only once the renewal finds it gone, to say why (renewOnce, finishesItsOwnRow). Found
+// gone, such a row is logged once at Warn with the decode's error, and the renewal goes on. No
+// claimed row is one, since the claim leases only a row that decodes; the readable copy of the
+// same close check found gone is logged as finished, as TestALeaseRenewalThatFindsItsRowGoneSaysWhy
+// holds.
+func TestALeaseRenewalOverARowThisBuildCannotReadRenewsAndSaysWhy(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	check := mustOutboxRow(t, "LEGION-209", record.IssueWorkspaceCheck{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7,
+		Role: claim.RolePlanner, CloseRoles: []claim.Role{claim.RolePlanner}}, now)
+	check.ID = enqueueReaderRow(t, pool, records, check)
+	check.LeaseToken = leaseOutboxRow(t, pool, check.ID)
+	logs, log := watchedLog()
+	runner := &outbox{pool: pool, records: records, log: log, now: time.Now}
+	inHand := criticalReaderRow(t, check)
+	if _, unreadable := record.DecodeOutboxPayload(inHand); unreadable == nil {
+		t.Fatal("UNKNOWN: the copy in hand decodes, so this test would read nothing")
+	}
+	leaseUntil := func() time.Time {
+		var at time.Time
+		if err := pool.QueryRow(ctx, `select lease_until from outbox where id = $1`, check.ID).Scan(&at); err != nil {
+			t.Fatal(err)
+		}
+		return at.UTC()
+	}
+	tickAt := now.Add(10 * time.Minute)
+	renewal := &leaseRenewal{warned: map[int64]bool{}}
+	runner.renewOnce(ctx, inHand, renewal, tickAt)
+	if got, want := leaseUntil(), tickAt.Add(outboxLease); !got.Equal(want) {
+		t.Errorf("lease after a tick over an unreadable row in hand = %s, want %s: the tick did not renew", got, want)
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		return records.FinishLeasedOutbox(ctx, tx, check.ID, check.LeaseToken)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runner.renewOnce(ctx, inHand, renewal, tickAt.Add(time.Second))
+	if got := count(logs, "this build cannot read it to say what finished it"); got != 1 {
+		t.Errorf("unreadable lines after a tick that found the row gone = %d, want 1: %s", got, logs.String())
+	}
+	if renewal.ended() {
+		t.Error("the unreadable row's line ended the renewal")
+	}
+	runner.renewOnce(ctx, check, &leaseRenewal{warned: map[int64]bool{}}, tickAt.Add(2*time.Second))
+	if got := count(logs, "outbox row finished while its run goes on"); got != 1 {
+		t.Errorf("readable control: finished lines = %d, want 1: %s", got, logs.String())
+	}
 }

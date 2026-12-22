@@ -1054,7 +1054,7 @@ func (r *pauseDaemonRig) noPrompt(sh *shim, why string) {
 func (r *pauseDaemonRig) noneDue(held []api.PauseHeldView) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		due, err := r.records.DueRows(r.ctx, tx, r.cfg.Project, "", nil, r.later())
+		due, err := r.records.DueRows(r.ctx, tx, r.cfg.Project, "", "", nil, r.later())
 		if err != nil {
 			return err
 		}
@@ -1075,7 +1075,7 @@ func (r *pauseDaemonRig) claimsRowOf(project string, id int64) {
 	r.t.Helper()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		now := r.later()
-		due, err := r.records.DueRows(r.ctx, tx, project, "", nil, now)
+		due, err := r.records.DueRows(r.ctx, tx, project, "", "", nil, now)
 		if err != nil {
 			return err
 		}

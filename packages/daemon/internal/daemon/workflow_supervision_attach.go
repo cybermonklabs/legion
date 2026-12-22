@@ -126,6 +126,7 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.outbox = w.newOutbox(supervision.plan.listener.publisher(supervision.cfg.EnvoyURL),
 		supervision.supervisor, supervision.supervisor.store, supervision.cfg.Gates.Steps(),
 		supervision.cfg.ControllerLaunch == config.ControllerLaunchDaemon)
+	w.registry.SetUnreadableRowsSource(w.outbox.UnreadableRows)
 	w.outbox.hold, w.outbox.beforeStartTask = supervision.plan.holdOutbox, supervision.plan.beforeStartTask
 	w.outbox.laneCount = supervision.plan.outboxLaneCount
 	w.outbox.beforeStatusWrite, w.outbox.failFinish = supervision.plan.beforeOutboxStatusWrite, supervision.plan.failOutboxFinish
@@ -165,6 +166,9 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	}
 	w.attachIdleRelease(supervision)
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
+	if supervision.plan.outboxAttached != nil {
+		supervision.plan.outboxAttached(w.outbox)
+	}
 }
 
 // idleRelease is the deployment's idle release, and whether the deployment releases pods at all:

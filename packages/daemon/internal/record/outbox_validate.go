@@ -654,7 +654,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !steprecord.PlaceHolds(value.Kind, value.Step) {
 			return fmt.Errorf("a step record's step %d is no place of a run of kind %q", value.Step, value.Kind)
 		}
-		if value.Result != nil && !slices.Contains([]string{steprecord.ResultPassed, steprecord.ResultFailed, steprecord.ResultStopped}, *value.Result) {
+		if value.Result != nil && !slices.Contains(stepRecordResults, *value.Result) {
 			return fmt.Errorf("a step record's result %q is no result of a run", *value.Result)
 		}
 		if value.PlanRating != nil && (value.PlanRating.Rating == 0 || value.PlanRating.Reason == "") {
@@ -845,26 +845,22 @@ func namedClaim(named claim.Token, issue string) error {
 	return nil
 }
 
+var validSuperviseOps = []SuperviseOp{"start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop"}
+
 func validSuperviseOp(op SuperviseOp) bool {
-	switch op {
-	case "start", "suspend", "release", "step_stop", "tree_close", "issue_close", "retire_task", "retire_look", "pause_stop":
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(validSuperviseOps, op)
 }
 
-// validWakeKind says whether kind is one of the pods wake kinds a resume records, the one
-// vocabulary a start's WakeKind is held to.
+// validWakeKinds is the pods wake kinds a resume records, the one vocabulary a start's WakeKind is
+// held to.
+var validWakeKinds = []string{pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic,
+	pods.WakeBackstop, pods.WakePause, pods.WakeWaitTime}
+
 func validWakeKind(kind string) bool {
-	switch kind {
-	case pods.WakeDelivery, pods.WakeChecks, pods.WakeRoleMessage, pods.WakeAgentMessage, pods.WakeFollowedTopic, pods.WakeBackstop, pods.WakePause,
-		pods.WakeWaitTime:
-		return true
-	default:
-		return false
-	}
+	return slices.Contains(validWakeKinds, kind)
 }
+
+var stepRecordResults = []string{steprecord.ResultPassed, steprecord.ResultFailed, steprecord.ResultStopped}
 
 // validAgentDecision checks that a notice of kind carries a decision's account when, and only
 // when, it is an agent-decision notice, and that the account names its decision's id.

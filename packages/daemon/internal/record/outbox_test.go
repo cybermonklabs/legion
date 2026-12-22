@@ -4,9 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"math"
+	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,10 +20,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchbody"
+	"github.com/sjawhar/envoy/testcheckout"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/stateevent"
 )
 
 type unsupportedOutboxPayload struct{}
@@ -39,9 +47,9 @@ func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
 	if string(fields["claim"]) != `"`+string(numbered)+`"` {
 		t.Fatalf("payload = %s; want the numbered token serialized as claim", row.Payload)
 	}
-	got, err := DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatal(err)
+	got, unreadable := DecodeOutboxPayload(row)
+	if unreadable != nil {
+		t.Fatal(unreadable)
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("decoded payload = %+v; want %+v", got, want)
@@ -52,9 +60,9 @@ func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
 	}
 	old := OutboxRow{Kind: OutboxKindAgentMessage, Issue: "LEGION-208",
 		Payload: json.RawMessage(`{"role":"implementer","session":"ses_implementer","text":"Thanks, that settles it."}`)}
-	decoded, err := DecodeOutboxPayload(old)
-	if err != nil {
-		t.Fatal(err)
+	decoded, unreadable := DecodeOutboxPayload(old)
+	if unreadable != nil {
+		t.Fatal(unreadable)
 	}
 	legacy, ok := decoded.(AgentMessage)
 	if !ok || legacy.Claim != "" || legacy.Role != claim.RoleImplementer || legacy.Session != "ses_implementer" || legacy.Text != "Thanks, that settles it." {
@@ -75,9 +83,9 @@ func TestAgentMessageKeepsNumberedClaimAndDefaultsLegacyRows(t *testing.T) {
 	if _, present := legacyFields["claim"]; present {
 		t.Fatalf("rewritten old payload = %s; want claim omitted", written.Payload)
 	}
-	again, err := DecodeOutboxPayload(written)
-	if err != nil || !reflect.DeepEqual(again, legacy) {
-		t.Fatalf("rewritten old payload decoded as %+v, error %v; want %+v", again, err, legacy)
+	again, unreadable := DecodeOutboxPayload(written)
+	if unreadable != nil || !reflect.DeepEqual(again, legacy) {
+		t.Fatalf("rewritten old payload decoded as %+v, verdict %v; want %+v", again, unreadable, legacy)
 	}
 	t.Run("claim of another issue", func(t *testing.T) {
 		other := want
@@ -334,7 +342,7 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 			})
 			var claimed OutboxRow
 			inTx(t, st, func(tx pgx.Tx) {
-				rows, err := records.DueRows(ctx, tx, "LEGION", "", nil, now)
+				rows, err := records.DueRows(ctx, tx, "LEGION", "", "", nil, now)
 				must(t, err)
 				if len(rows) != 1 {
 					t.Fatalf("DueRows = %#v, want one row", rows)
@@ -346,9 +354,9 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 					t.Fatalf("ClaimRow of the one due row claimed nothing")
 				}
 			})
-			got, err := DecodeOutboxPayload(claimed)
-			if err != nil {
-				t.Fatalf("DecodeOutboxPayload: %v", err)
+			got, unreadable := DecodeOutboxPayload(claimed)
+			if unreadable != nil {
+				t.Fatalf("DecodeOutboxPayload: %v", unreadable)
 			}
 			if !reflect.DeepEqual(got, payload) {
 				t.Fatalf("payload = %#v, want %#v", got, payload)
@@ -501,7 +509,7 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		rows, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", nil, now)
+		rows, err := records.DueRows(ctx, tx, "LEGION", "LEGION-208", "", nil, now)
 		must(t, err)
 		if len(rows) != 1 || rows[0].Kind != OutboxKindDispatchStatus {
 			t.Fatalf("DueRows of LEGION-208 = %#v, want the one marked row", rows)
@@ -518,23 +526,66 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 	}
 }
 
-// Every kind the outbox stores runs on exactly one lane, and LaneOf names the lane whose kinds
-// list it: a kind on neither lane would be queued and never run, one on both would run twice over.
-// The kinds and the lanes named here are this test's own, the oracle, and the kinds are read from
-// the outbox's own lanes (OutboxLanes): a lane added there with its kinds and not named here fails
-// both the count of lanes and the count of kinds.
+// Every declared kind runs on exactly one lane. Read the declarations so a new kind cannot
+// escape the test by being omitted from a second hand-written list.
 func TestEveryOutboxKindIsInExactlyOneLane(t *testing.T) {
-	records := []OutboxKind{OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord}
-	every := append(records, OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindSupervise,
-		OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindLingerClose, OutboxKindIssueSuspend, OutboxKindWorkspaceRemove, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove,
-		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRoleMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk,
-		OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindClaimRelease, OutboxKindDesignGatesPublish,
-		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindDesignChanges, OutboxKindRoleHoldersPublish,
-		OutboxKindConflictConfirm, OutboxKindMergeForward,
-		OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead,
-		OutboxKindAgentMessage, OutboxKindCloseRead, OutboxKindCloseWaitPublish, OutboxKindMergeRead, OutboxKindForwardMergeRead,
-		OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot, OutboxKindRetroBound, OutboxKindWaitDue, OutboxKindCoreOutage,
-		OutboxKindCorePoint, OutboxKindGatewayClass)
+	_, file, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("cannot locate the outbox declarations")
+	}
+	source := filepath.Join(filepath.Dir(testcheckout.Runfile(file)), "outbox.go")
+	parsed, err := parser.ParseFile(token.NewFileSet(), source, nil, 0)
+	if err != nil {
+		t.Fatalf("read outbox kind declarations: %v", err)
+	}
+	selectors := map[string]string{
+		"KindChange": stateevent.KindChange, "KindAdmission": stateevent.KindAdmission, "KindBoot": stateevent.KindBoot,
+	}
+	var every []OutboxKind
+	for _, decl := range parsed.Decls {
+		group, ok := decl.(*ast.GenDecl)
+		if !ok || group.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range group.Specs {
+			value := spec.(*ast.ValueSpec)
+			typ, typed := value.Type.(*ast.Ident)
+			for i, name := range value.Names {
+				if !strings.HasPrefix(name.Name, "OutboxKind") && (!typed || typ.Name != "OutboxKind") {
+					continue
+				}
+				if len(value.Values) != len(value.Names) {
+					t.Fatalf("%s needs an explicit value for the lane inventory", name.Name)
+				}
+				var kind string
+				switch expr := value.Values[i].(type) {
+				case *ast.BasicLit:
+					if expr.Kind != token.STRING {
+						t.Fatalf("%s is not a string literal", name.Name)
+					}
+					kind, err = strconv.Unquote(expr.Value)
+					if err != nil {
+						t.Fatalf("%s has an invalid string: %v", name.Name, err)
+					}
+				case *ast.SelectorExpr:
+					pkg, ok := expr.X.(*ast.Ident)
+					if !ok || pkg.Name != "stateevent" {
+						t.Fatalf("%s has an unknown selector", name.Name)
+					}
+					kind, ok = selectors[expr.Sel.Name]
+					if !ok {
+						t.Fatalf("%s names an unknown state event kind", name.Name)
+					}
+				default:
+					t.Fatalf("%s has an unsupported kind value", name.Name)
+				}
+				every = append(every, OutboxKind(kind))
+			}
+		}
+	}
+	if len(every) == 0 {
+		t.Fatal("no outbox kinds were found in the declarations")
+	}
 	oracle := []OutboxLane{LaneBoard, LaneClaim, LaneCorePoint, LaneDocuments, LaneGatewayClass, LaneLifecycle, LaneRecord, LaneRoleMessage, LaneState}
 	if got := OutboxLanes(); !reflect.DeepEqual(got, oracle) {
 		t.Errorf("OutboxLanes() = %v, want the lanes %v in name order", got, oracle)
@@ -1084,9 +1135,8 @@ func stateChange(project, run string, changes ...StateFieldChange) StateChange {
 
 // A wake's start carries the wake's detail beside its kind (SuperviseRequest.WakeDetail), so a
 // cancel or a release's record can render its task again. A start that an earlier daemon queued
-// carries no `wakeDetail` key, and the outbox still decodes it, with the detail empty: the
-// decoder refuses an unknown key (DisallowUnknownFields), never a missing one. Both payloads are
-// spelled as the table holds them.
+// carries no `wakeDetail` key, and the outbox still decodes it, with the detail empty: a missing
+// key is never a refusal. Both payloads are spelled as the table holds them.
 func TestAWakeStartDecodesWithItsDetailAndWithout(t *testing.T) {
 	for _, tc := range []struct {
 		name, payload string
@@ -1132,15 +1182,15 @@ func TestAPauseStopKeyedByItsProjectNamesItsClaimsIssue(t *testing.T) {
 	})
 	var due []OutboxRow
 	inTx(t, st, func(tx pgx.Tx) {
-		due, err = records.DueRows(ctx, tx, "LEGION", "", nil, now)
+		due, err = records.DueRows(ctx, tx, "LEGION", "", "", nil, now)
 		must(t, err)
 	})
 	if len(due) != 1 || due[0].Issue != "LEGION" {
 		t.Fatalf("LEGION's due rows = %+v, want the stop keyed by LEGION", due)
 	}
-	got, err := DecodeOutboxPayload(due[0])
-	if err != nil || !reflect.DeepEqual(got, stop) {
-		t.Fatalf("the stop decodes as %#v, %v; want %#v", got, err, stop)
+	got, unreadable := DecodeOutboxPayload(due[0])
+	if unreadable != nil || !reflect.DeepEqual(got, stop) {
+		t.Fatalf("the stop decodes as %#v, %v; want %#v", got, unreadable, stop)
 	}
 
 	for _, tc := range []struct {
@@ -1204,8 +1254,8 @@ func TestAMessageArtifactIsRefusedUnlessDispatchWouldFileItUnderItsName(t *testi
 				t.Fatal(err)
 			}
 			row := OutboxRow{ID: 7, Kind: OutboxKindDispatchMessage, Issue: "LEGION-208", Payload: encoded}
-			if _, err := DecodeOutboxPayload(row); err == nil || !strings.Contains(err.Error(), tc.reason) {
-				t.Fatalf("DecodeOutboxPayload error = %v, want %q", err, tc.reason)
+			if _, unreadable := DecodeOutboxPayload(row); unreadable == nil || !strings.Contains(unreadable.String(), tc.reason) {
+				t.Fatalf("DecodeOutboxPayload verdict = %v, want %q", unreadable, tc.reason)
 			}
 		})
 	}
@@ -1221,6 +1271,22 @@ func TestAMessageArtifactIsRefusedUnlessDispatchWouldFileItUnderItsName(t *testi
 }
 
 func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
+	critical := map[string]string{
+		"unknown field": "surprise",
+		"a stored status row still carrying an old mark": "personHandover",
+		"a check wake with an unknown field":             "build",
+		"a check bound with a field":                     "look",
+		"a retro bound with an unknown field":            "agent",
+		"a hook prompt with an unknown field":            "cap",
+		"an update ask with an unknown field":            "reasons",
+		"a branch read with an unknown field":            "phase",
+		"a conflict confirm with an unknown field":       "base",
+		"a merge-forward message with an unknown field":  "task",
+		"a claim release naming an issue":                "issue",
+		"a pending-basis seed with an unknown field":     "approver",
+		"a re-parent seed with an unknown field":         "told",
+		"a task copy's removal with an unknown field":    "dir",
+	}
 	for _, tc := range []struct {
 		name   string
 		row    OutboxRow
@@ -1292,9 +1358,29 @@ func TestDecodeOutboxPayloadRefusesInvalidRows(t *testing.T) {
 			Payload: json.RawMessage(`{"task":"b","branch":"legion/LEGION-208.b","dir":"/tmp"}`)}, reason: "unknown field"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := DecodeOutboxPayload(tc.row)
-			if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("row %d", tc.row.ID)) || !strings.Contains(err.Error(), tc.reason) {
-				t.Fatalf("DecodeOutboxPayload error = %v, want row %d and %q", err, tc.row.ID, tc.reason)
+			if tc.reason == "unknown field" {
+				name, ok := critical[tc.name]
+				if !ok {
+					t.Fatalf("no critical name for %q", tc.name)
+				}
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(tc.row.Payload, &fields); err != nil {
+					t.Fatal(err)
+				}
+				var err error
+				fields["crit"], err = json.Marshal([]string{name})
+				if err != nil {
+					t.Fatal(err)
+				}
+				tc.row.Payload, err = json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				tc.reason = "unknown critical name"
+			}
+			_, unreadable := DecodeOutboxPayload(tc.row)
+			if unreadable == nil || !strings.Contains(unreadable.String(), fmt.Sprintf("row %d", tc.row.ID)) || !strings.Contains(unreadable.String(), tc.reason) {
+				t.Fatalf("DecodeOutboxPayload verdict = %v, want row %d and %q", unreadable, tc.row.ID, tc.reason)
 			}
 		})
 	}
@@ -1384,7 +1470,7 @@ const droppedMergeForwardRefusal = "a phase-ended message that names a dropped m
 // or the plan defines (MergeForwardReaches).
 const droppedMergeForwardRoleRefusal = "a phase-ended message that names a dropped merge forward names the role it was asked of, the implementer, the merger or a role the deployment or the plan defines"
 
-// A phase_ended row decodes strictly (DecodeOutboxPayload) whether or not it names a merge
+// A phase_ended row decodes (DecodeOutboxPayload) whether or not it names a merge
 // forward the move into awaiting_children dropped before it landed: a row a release before this
 // one wrote, or one that dropped none, carries no `mergeForward`, and a row that dropped one
 // carries its head, its base and the role it was asked of under that name.
@@ -1495,16 +1581,12 @@ func TestAHookPromptStatesTheFactsAndLeavesTheHooksWordsAlone(t *testing.T) {
 	}
 }
 
-// The release field is gone: an issue's close deletes its Sandbox in every case, so a suspension
-// carries nothing to say which. A row the previous release queued with the field is stripped of
-// it at the upgrade (migration 0051), since the payload decodes strictly and the key would stall
-// its issue's lane; one written without it has always read as this row does, and nothing encodes
-// the key again.
+// A suspension ignores an unlisted old field but does not write it.
 func TestAnIssueSuspensionCarriesNoReleaseField(t *testing.T) {
 	row := OutboxRow{ID: 40, Kind: OutboxKindIssueSuspend, Payload: json.RawMessage(`{"tree":"LEGION-208","generation":3,"treeGeneration":7}`)}
-	got, err := DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("DecodeOutboxPayload: %v", err)
+	got, unreadable := DecodeOutboxPayload(row)
+	if unreadable != nil {
+		t.Fatalf("DecodeOutboxPayload: %v", unreadable)
 	}
 	want := IssueSuspend{Tree: "LEGION-208", Generation: 3, TreeGeneration: 7}
 	if got != want {
@@ -1518,18 +1600,19 @@ func TestAnIssueSuspensionCarriesNoReleaseField(t *testing.T) {
 		t.Fatalf("a suspension encodes %s, want no release field", encoded)
 	}
 	stale := OutboxRow{ID: 41, Kind: OutboxKindIssueSuspend, Payload: json.RawMessage(`{"tree":"LEGION-208","generation":3,"treeGeneration":7,"release":true}`)}
-	if _, err := DecodeOutboxPayload(stale); err == nil || !strings.Contains(err.Error(), `unknown field "release"`) {
-		t.Fatalf("decoding a row the previous release wrote = %v, want the strict refusal migration 0051 clears", err)
+	got, unreadable = DecodeOutboxPayload(stale)
+	if unreadable != nil || got != want {
+		t.Fatalf("decoding the row with an unlisted release field = %#v, %v; want %#v", got, unreadable, want)
 	}
 }
 
 // A start the release before this one wrote still decodes. Nothing writes SuperviseRequest's
 // Relaunch mark now — a phase worker's start is one row that carries its task
 // (workflow.StartOrOwe) — but the previous release wrote the task-less half of a pair with the
-// mark on it, and such a row can still be in the outbox when this release deploys. The outbox
-// decodes strictly (DisallowUnknownFields) and a refused payload is a row that retries for
-// ever, so the field and the validation rule that reads it are kept for one release: the row
-// decodes, and the executor acts on the mark nowhere.
+// mark on it, and such a row can still be in the outbox when this release deploys. The release
+// that dropped the mark's writer decoded strictly (DisallowUnknownFields), and there a refused
+// payload was a row that retried for ever, so the field and the validation rule that reads it are
+// kept: the row decodes, and the executor acts on the mark nowhere.
 func TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes(t *testing.T) {
 	row := OutboxRow{ID: 42, Kind: OutboxKindSupervise, Issue: "LEGION-208",
 		Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"implementer","generation":1,"phase":"implementing","relaunch":true}`)}
@@ -1548,19 +1631,19 @@ func TestAStartTheReleaseBeforeWroteWithTheRelaunchMarkStillDecodes(t *testing.T
 // carries its task. That release wrote the token it minted for the start onto the row
 // (SuperviseRequest.Assignment, which the phase entry replaced), and such a row is in the outbox
 // at the moment this release boots: the upgrade's own fill reads exactly that row's task as the
-// work of entry 1 (migrations/20261111225552_phase_entry.up.sql). The outbox decodes strictly
+// work of entry 1 (migrations/20261111225552_phase_entry.up.sql). That release decoded strictly
 // (DisallowUnknownFields) and record.Postgres.RoleRuns decodes every supervise row of the issues
-// it reads, so a refused payload is both a row that retries for ever and an admission pass that
-// fails on every fact — which is why the field is kept for one release, written by nothing and
-// read by nothing.
+// it reads, so there a refused payload was both a row that retried for ever and an admission pass
+// that failed on every fact — which is why the field is kept, written by nothing and read by
+// nothing.
 func TestAnOwedStartTheReleaseBeforeWroteWithItsAssignmentStillDecodes(t *testing.T) {
 	const task = "Test the change. Issue: LEGION-208. Phase: testing."
 	row := OutboxRow{ID: 43, Kind: OutboxKindSupervise, Issue: "LEGION-208",
 		Payload: json.RawMessage(`{"op":"start","tree":"LEGION-208","role":"tester","generation":1,"phase":"testing",` +
 			`"assignment":"A1","needsSlot":true,"task":"` + task + `"}`)}
-	got, err := DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("decoding the start the previous release owed a tester = %v, want it accepted: a refused payload retries for ever and fails the admission pass that reads it", err)
+	got, unreadable := DecodeOutboxPayload(row)
+	if unreadable != nil {
+		t.Fatalf("decoding the start the previous release owed a tester = %v, want it accepted", unreadable)
 	}
 	want := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1,
 		Phase: phase.Testing, Assignment: "A1", NeedsSlot: true, Task: task}
@@ -1600,9 +1683,9 @@ func TestATickNoticeCarriesItsOpenCapabilitiesThroughTheRow(t *testing.T) {
 			if got := strings.Contains(string(row.Payload), `"openCapabilities"`); got != tc.field {
 				t.Fatalf("payload %s carries openCapabilities: %t, want %t", row.Payload, got, tc.field)
 			}
-			got, err := DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatalf("DecodeOutboxPayload: %v", err)
+			got, unreadable := DecodeOutboxPayload(row)
+			if unreadable != nil {
+				t.Fatalf("DecodeOutboxPayload: %v", unreadable)
 			}
 			if !reflect.DeepEqual(got, tc.payload) {
 				t.Fatalf("payload = %#v, want %#v", got, tc.payload)
@@ -1625,9 +1708,9 @@ func TestAParkedDecisionKeepsItsDecisionThroughTheRow(t *testing.T) {
 		if err != nil {
 			t.Fatalf("NewOutboxRow(%#v): %v", payload, err)
 		}
-		got, err := DecodeOutboxPayload(row)
-		if err != nil || !reflect.DeepEqual(got, payload) {
-			t.Fatalf("decoded %#v, %v; want %#v", got, err, payload)
+		got, unreadable := DecodeOutboxPayload(row)
+		if unreadable != nil || !reflect.DeepEqual(got, payload) {
+			t.Fatalf("decoded %#v, %v; want %#v", got, unreadable, payload)
 		}
 	}
 }
@@ -1667,9 +1750,9 @@ func TestAReviewsMarkAndDocumentTravelOnTheNoticesOfAReview(t *testing.T) {
 			!strings.Contains(encoded, `"review":`) {
 			t.Fatalf("payload %s, want the review's mark and document in it", row.Payload)
 		}
-		got, err := DecodeOutboxPayload(row)
-		if err != nil || !reflect.DeepEqual(got, payload) {
-			t.Fatalf("decoded %#v, %v; want %#v", got, err, payload)
+		got, unreadable := DecodeOutboxPayload(row)
+		if unreadable != nil || !reflect.DeepEqual(got, payload) {
+			t.Fatalf("decoded %#v, %v; want %#v", got, unreadable, payload)
 		}
 	}
 }
@@ -1726,14 +1809,16 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 		var held []OutboxRow
 		inTx(t, st, func(tx pgx.Tx) {
 			var err error
-			held, err = records.DueRows(ctx, tx, project, "", nil, now)
+			held, err = records.DueRows(ctx, tx, project, "", "", nil, now)
 			must(t, err)
 		})
 		if len(held) != 1 || held[0].Issue != project {
 			t.Fatalf("DueRows of %s = %#v, want the one publish addressed to the project key", project, held)
 		}
-		payload, err := DecodeOutboxPayload(held[0])
-		must(t, err)
+		payload, unreadable := DecodeOutboxPayload(held[0])
+		if unreadable != nil {
+			t.Fatal(unreadable)
+		}
 		publish, ok := payload.(GatedStepsPublish)
 		if !ok {
 			t.Fatalf("the row of %s decodes as %#v, want a gated-steps publish", project, payload)
@@ -1768,7 +1853,7 @@ func TestGatedStepsPublishAtBoot(t *testing.T) {
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		rows, err := records.DueRows(ctx, tx, "INFRA", "", nil, now)
+		rows, err := records.DueRows(ctx, tx, "INFRA", "", "", nil, now)
 		must(t, err)
 		if len(rows) != 0 {
 			t.Fatalf("DueRows of INFRA = %#v, want nothing: LEGION's publish is LEGION's daemon's", rows)
@@ -2481,9 +2566,9 @@ func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
 					t.Errorf("the payload writes %s as %s (written: %t), want %s", name, got, written, want)
 				}
 			}
-			decoded, err := DecodeOutboxPayload(OutboxRow{ID: 80, Kind: OutboxKindStepRecord, Payload: row.Payload})
-			if err != nil {
-				t.Fatalf("the stored payload was refused: %v", err)
+			decoded, unreadable := DecodeOutboxPayload(OutboxRow{ID: 80, Kind: OutboxKindStepRecord, Payload: row.Payload})
+			if unreadable != nil {
+				t.Fatalf("the stored payload was refused: %v", unreadable)
 			}
 			if got, ok := decoded.(StepRecord); !ok || !reflect.DeepEqual(got, tc.record) {
 				t.Fatalf("the stored payload reads as %+v, want %+v", decoded, tc.record)
@@ -2522,8 +2607,8 @@ func TestAStepRecordPayloadHoldsItsAnswersToTheirRules(t *testing.T) {
 			}
 			payload, err := json.Marshal(tc.record)
 			must(t, err)
-			if _, err := DecodeOutboxPayload(OutboxRow{ID: 81, Kind: OutboxKindStepRecord, Payload: payload}); err == nil || !strings.Contains(err.Error(), tc.reason) {
-				t.Fatalf("DecodeOutboxPayload of the stored row = %v, want a refusal naming %q", err, tc.reason)
+			if _, unreadable := DecodeOutboxPayload(OutboxRow{ID: 81, Kind: OutboxKindStepRecord, Payload: payload}); unreadable == nil || !strings.Contains(unreadable.String(), tc.reason) {
+				t.Fatalf("DecodeOutboxPayload of the stored row = %v, want a refusal naming %q", unreadable, tc.reason)
 			}
 		})
 	}
@@ -2541,9 +2626,9 @@ func TestNoticeObligationIdentitySurvivesOutboxAndRepublish(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			row := OutboxRow{ID: 1, Issue: "LEG-1", Kind: tc.kind, Payload: json.RawMessage(tc.body)}
-			payload, err := DecodeOutboxPayload(row)
-			if err != nil {
-				t.Fatal(err)
+			payload, unreadable := DecodeOutboxPayload(row)
+			if unreadable != nil {
+				t.Fatal(unreadable)
 			}
 			var notice Notice
 			switch p := payload.(type) {
@@ -2576,19 +2661,27 @@ func TestNoticeObligationIdentitySurvivesOutboxAndRepublish(t *testing.T) {
 	}
 }
 
+// A notice's obligation names its kind, its subject and a positive episode, or the row is one this
+// build cannot read. A key the identity does not declare is read past, as every unknown key of a
+// payload is (DecodeOutboxPayload): the decoder refuses only a crit name it does not know.
 func TestNoticeRefusesIncompleteObligationIdentity(t *testing.T) {
 	t.Parallel()
 	for _, identity := range []string{
 		`{}`, `{"kind":"notice","subject":"LEG-1/task"}`, `{"kind":"notice","episode":7}`,
 		`{"subject":"LEG-1/task","episode":7}`, `{"kind":"notice","subject":"LEG-1/task","episode":0}`,
 		`{"kind":"notice","subject":"LEG-1/task","episode":-1}`,
-		`{"kind":"notice","subject":"LEG-1/task","episode":7,"unexpected":true}`,
 	} {
 		for _, kind := range []OutboxKind{OutboxKindNotice, OutboxKindControllerNotice} {
 			body := fmt.Sprintf(`{"kind":"held","reason":"escalated","obligation":%s}`, identity)
-			if _, err := DecodeOutboxPayload(OutboxRow{Issue: "LEG-1", Kind: kind, Payload: json.RawMessage(body)}); err == nil {
+			if _, unreadable := DecodeOutboxPayload(OutboxRow{Issue: "LEG-1", Kind: kind, Payload: json.RawMessage(body)}); unreadable == nil {
 				t.Errorf("%s accepted %s", kind, identity)
 			}
+		}
+	}
+	for _, kind := range []OutboxKind{OutboxKindNotice, OutboxKindControllerNotice} {
+		body := `{"kind":"held","reason":"escalated","obligation":{"kind":"notice","subject":"LEG-1/task","episode":7,"unexpected":true}}`
+		if _, unreadable := DecodeOutboxPayload(OutboxRow{Issue: "LEG-1", Kind: kind, Payload: json.RawMessage(body)}); unreadable != nil {
+			t.Errorf("%s refused a complete obligation that carries a key it does not declare: %s", kind, unreadable)
 		}
 	}
 }

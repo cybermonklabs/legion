@@ -51,6 +51,7 @@ go_library(
         "observed.go",
         "outbox.go",
         "outbox_agent_message.go",
+        "outbox_alias.go",
         "outbox_cap_prompt.go",
         "outbox_core_outage.go",
         "outbox_core_point.go",
@@ -60,11 +61,14 @@ go_library(
         "outbox_messages.go",
         "outbox_notice_kinds.go",
         "outbox_notices.go",
+        "outbox_payload_examples.go",
         "outbox_pull_requests.go",
+        "outbox_readable.go",
         "outbox_role_messages.go",
         "outbox_supervise.go",
         "outbox_task_copy_remove.go",
         "outbox_task_pull_requests_close.go",
+        "outbox_unreadable.go",
         "outbox_validate.go",
         "outbox_wait_due.go",
         "own_write_askers.go",
@@ -147,6 +151,7 @@ go_library(
         "//packages/daemon/internal/signals",
         "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store/noticelog",
+        "//packages/daemon/internal/store/outboxread",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/treelifecycle",
@@ -164,6 +169,14 @@ go_library(
 # record_copy_writers_test's, whose data is //packages/daemon:tree; record_test skips it, so a
 # change to the daemon outside this package's data reaches that part alone.
 COPY_WRITERS = ["TestEveryWriterOfTheCopyIsAReading"]
+
+# The tests that read the outbox statements of every production Go file of the daemon, store's
+# among them: record_source_walk_test's, whose data is //packages/daemon:tree; record_test skips
+# them, since its runfiles hold this package's files alone.
+SOURCE_WALK = [
+    "TestEveryInsertOfAnOutboxRowStoresItsLane",
+    "TestThisBuildWritesNoCrit",
+]
 
 go_test(
     name = "record_test",
@@ -248,15 +261,21 @@ go_test(
         "merge_forward_task_hold_test.go",
         "merge_forward_worker_test.go",
         "merge_history_test.go",
+        "merge_reads_unreadable_test.go",
         "merge_snapshot_ownership_test.go",
         "mirror_parent_test.go",
         "news_holders_test.go",
         "next_change_start_head_test.go",
+        "outbox_alias_test.go",
         "outbox_awaits_pod_test.go",
         "outbox_claim_validate_test.go",
+        "outbox_coalesce_unreadable_test.go",
         "outbox_due_plan_test.go",
+        "outbox_enumerated_test.go",
         "outbox_key_test.go",
         "outbox_kinds_test.go",
+        "outbox_lane_read_test.go",
+        "outbox_lane_test.go",
         "outbox_lifecycle_index_test.go",
         "outbox_pause_index_test.go",
         "outbox_production_profile_test.go",
@@ -264,10 +283,14 @@ go_test(
         "outbox_project_measure_test.go",
         "outbox_queued_again_test.go",
         "outbox_queued_test.go",
+        "outbox_readable_agreement_test.go",
+        "outbox_readable_test.go",
+        "outbox_readable_types_test.go",
         "outbox_step_record_test.go",
         "outbox_task_branch_test.go",
         "outbox_test.go",
         "outbox_unknown_kind_test.go",
+        "outbox_unreadable_test.go",
         "outbox_waiting_test.go",
         "owed_entry_test.go",
         "owed_lease_test.go",
@@ -281,6 +304,7 @@ go_test(
         "pass_chain_test.go",
         "pass_over_test.go",
         "pause_clause_test.go",
+        "payload_rewrite_test.go",
         "phase_row_now_order_test.go",
         "phase_row_now_statements_test.go",
         "phase_rows_test.go",
@@ -358,7 +382,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(CHECK_STATES_TESTS + COPY_WRITERS),
+        anchored(CHECK_STATES_TESTS + COPY_WRITERS + SOURCE_WALK),
     ],  # keep
     data = [
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
@@ -386,10 +410,12 @@ go_test(
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/shimwire",
         "//packages/daemon/internal/signals",
+        "//packages/daemon/internal/stateevent",
         "//packages/daemon/internal/store",
         "//packages/daemon/internal/store/migrations",
         "//packages/daemon/internal/store/storetext",
         "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/testoutbox",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/pgplan",
         "//packages/daemon/internal/testpg/testdb",
@@ -397,6 +423,8 @@ go_test(
         "//packages/daemon/internal/treelifecycle",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/lockwaittest",
+        "//packages/envoy/steprecord",
+        "//packages/envoy/testcheckout",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
@@ -438,4 +466,15 @@ go_test_part(
         "no-test-services",
         "x86_64",
     ],
+)
+
+# keep
+go_test_part(
+    name = "record_source_walk_test",
+    of = "record_test",
+    args = [
+        "-test.run",
+        anchored(SOURCE_WALK),
+    ],
+    data = ["//packages/daemon:tree"],
 )

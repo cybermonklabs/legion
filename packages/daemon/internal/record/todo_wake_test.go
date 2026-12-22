@@ -52,8 +52,10 @@ func TestTheHeldTodoWakeReadKeepsItsProjectKindAndOriginalEvent(t *testing.T) {
 	if covered || row.ID != held.ID || row.Issue != held.Issue || !row.CreatedAt.Equal(created) || !row.NextAt.Equal(TodoHeldAt) {
 		t.Fatalf("held wake = %+v, covered=%t; want original %+v uncovered", row, covered, held)
 	}
-	payload, err := DecodeOutboxPayload(row)
-	must(t, err)
+	payload, unreadable := DecodeOutboxPayload(row)
+	if unreadable != nil {
+		t.Fatal(unreadable)
+	}
 	if !reflect.DeepEqual(payload, ControllerNotice{Kind: TodoNotice}) {
 		t.Fatalf("held payload = %#v, want a normal controller todo notice", payload)
 	}

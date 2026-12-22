@@ -32,7 +32,7 @@ func TestABareProjectRowStaysInItsProjectsScope(t *testing.T) {
 	})
 	for _, project := range []string{"LEGION", "OTHR"} {
 		inTx(t, st, func(tx pgx.Tx) {
-			rows, err := s.DueRows(ctx, tx, project, "", nil, now.Add(time.Second))
+			rows, err := s.DueRows(ctx, tx, project, "", "", nil, now.Add(time.Second))
 			must(t, err)
 			if project == "LEGION" {
 				if len(rows) != 2 || rows[0].Issue != "LEGION" || rows[1].Issue != "LEGION" {
@@ -172,7 +172,7 @@ func TestOneIssueOutboxReadsStayFlatAsProjectGrows(t *testing.T) {
 			call        func(pgx.Tx) error
 		}{
 			{"DueRows/issue", false, func(tx pgx.Tx) error {
-				rows, err := s.DueRows(ctx, tx, "LEGION", "LEGION-1", nil, now)
+				rows, err := s.DueRows(ctx, tx, "LEGION", "LEGION-1", "", nil, now)
 				if err == nil && len(rows) != 2 {
 					return fmt.Errorf("due rows = %d, want two", len(rows))
 				}

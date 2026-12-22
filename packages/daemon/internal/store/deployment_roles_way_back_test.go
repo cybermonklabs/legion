@@ -528,10 +528,10 @@ func deploymentRolesWayBackProblems(t *testing.T, block string) []string {
 						"every attempt: %v", q.name, project, err))
 				}
 			}
-			decoded, err := record.DecodeOutboxPayload(row)
+			decoded, unreadable := record.DecodeOutboxPayload(row)
 			switch {
-			case err != nil:
-				problems = append(problems, fmt.Sprintf("this release's decode of %s of project %s after the way back: %v", q.name, project, err))
+			case unreadable != nil:
+				problems = append(problems, fmt.Sprintf("this release's decode of %s of project %s after the way back: %v", q.name, project, unreadable))
 			case !reflect.DeepEqual(decoded, want) && rollsBack:
 				problems = append(problems, fmt.Sprintf("%s of project %s reads %#v after the way back, want %#v: the row as it was queued, "+
 					"its role of the deployment taken out", q.name, project, decoded, want))

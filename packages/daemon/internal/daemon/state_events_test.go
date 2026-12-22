@@ -216,7 +216,7 @@ func stateKindNames() []string {
 // each time it is woken (outbox.drain).
 func (r *stateRig) drain(t *testing.T) {
 	t.Helper()
-	if drained, _ := r.runner.drain(pg.Worker(context.Background(), pg.ClassSupervise), "LEGION", stateKinds); !drained {
+	if !drainOnly(pg.Worker(context.Background(), pg.ClassSupervise), r.runner, "LEGION", stateKinds...) {
 		t.Fatalf("the state lane did not drain; log:\n%s", r.logged.String())
 	}
 }

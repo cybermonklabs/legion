@@ -301,7 +301,7 @@ func workspaceTaken(t *testing.T, handed *[]PodReplacement) func([]PodReplacemen
 		if handed != nil {
 			*handed = took
 		}
-		return &IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}, nil
+		return &IdleReleaseRow{Kind: string(row.Kind), Lane: string(record.LaneOf(row.Kind)), Payload: row.Payload}, nil
 	}
 }
 

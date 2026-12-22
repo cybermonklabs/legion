@@ -595,7 +595,7 @@ func (r *rig) outboxPoints(runner *workflowRunner, project string, now time.Time
 		var listed []record.OutboxRow
 		r.write(func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			listed, err = records.DueRows(ctx, tx, project, "", []record.OutboxKind{record.OutboxKindCorePoint}, now)
+			listed, err = records.DueRows(ctx, tx, project, "", record.LaneCorePoint, nil, now)
 			return err
 		})
 		ran := false
@@ -634,9 +634,9 @@ func (r *rig) outboxPoints(runner *workflowRunner, project string, now time.Time
 // workflowRuntime.deliverCorePoint): the point the row carries, handed to runner.
 func (r *rig) deliverPointRow(runner *workflowRunner, row record.OutboxRow) (bool, error) {
 	r.t.Helper()
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		return false, err
+	payload, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
+		return false, fmt.Errorf("%s", unreadable)
 	}
 	carried, ok := payload.(record.CorePoint)
 	if !ok {

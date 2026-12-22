@@ -147,7 +147,7 @@ func (r *lookEndsRig) apply(id string, fact intake.Fact) {
 func (r *lookEndsRig) drain() {
 	r.t.Helper()
 	for range 12 {
-		due, err := r.runner.listDue(r.ctx, "", nil, r.clock.now().UTC())
+		due, err := r.runner.listDue(r.ctx, "", "", nil, r.clock.now().UTC())
 		if err != nil {
 			r.t.Fatalf("list due outbox rows: %v", err)
 		}

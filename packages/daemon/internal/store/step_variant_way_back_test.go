@@ -195,10 +195,10 @@ func stepVariantWayBackProblems(t *testing.T, block string) []string {
 				write.StepExperiment = nil
 				want = write
 			}
-			decoded, err := record.DecodeOutboxPayload(row)
+			decoded, unreadable := record.DecodeOutboxPayload(row)
 			switch {
-			case err != nil:
-				problems = append(problems, fmt.Sprintf("this release's decode of %s of %s after the way back: %v", q.name, issue, err))
+			case unreadable != nil:
+				problems = append(problems, fmt.Sprintf("this release's decode of %s of %s after the way back: %v", q.name, issue, unreadable))
 			case !reflect.DeepEqual(decoded, want) && rollsBack:
 				problems = append(problems, fmt.Sprintf("%s of %s reads %#v after the way back, want %#v: the row as it was queued, its variant taken out", q.name, issue, decoded, want))
 			case !reflect.DeepEqual(decoded, want):

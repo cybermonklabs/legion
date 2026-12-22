@@ -122,7 +122,7 @@ func keyedResumeRow(token claim.Token, role claim.Role, run IssueRun, _ DroppedW
 	if err != nil {
 		return IdleReleaseRow{}, err
 	}
-	return IdleReleaseRow{Kind: "supervise", Payload: payload}, nil
+	return IdleReleaseRow{Kind: "supervise", Lane: "lifecycle", Payload: payload}, nil
 }
 
 // resumeNamesClaim is whether a `start` row queued for the root issue names want, the claim it
@@ -388,7 +388,7 @@ func claimNamingPauseStopRow(pause Pause, stop PauseStopClaim) (PauseRow, error)
 	if err != nil {
 		return PauseRow{}, err
 	}
-	return PauseRow{Issue: row.Issue, Kind: string(row.Kind), Payload: row.Payload}, nil
+	return PauseRow{Issue: row.Issue, Kind: string(row.Kind), Lane: string(record.LaneOf(row.Kind)), Payload: row.Payload}, nil
 }
 
 // pauseStopNamesClaim is whether a `pause_stop` row of pause the outbox holds names want, the
@@ -521,10 +521,10 @@ func releaseTwoClaimsOfTheImplementer(t *testing.T, st *Store, second claim.Toke
 	}
 	marked, err := st.ReleaseIdleIssue(ctx, "legion", rootIssue, func(pods.IdleView) (IdleReleaseMark, error) {
 		return IdleReleaseMark{Generation: 1, Role: claim.RoleImplementer, Rows: []IdleReleaseRow{
-			{Kind: "issue_bundle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
-			{Kind: "supervise", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
-			{Kind: "supervise", Payload: []byte(fmt.Sprintf(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1,"claim":%q}`, second))},
-			{Kind: "issue_release", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
+			{Kind: "issue_bundle", Lane: "lifecycle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1,"role":"implementer"}`)},
+			{Kind: "supervise", Lane: "lifecycle", Payload: []byte(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1}`), Boundary: true},
+			{Kind: "supervise", Lane: "lifecycle", Payload: []byte(fmt.Sprintf(`{"op":"release","tree":"LEGION-208","role":"implementer","generation":1,"claim":%q}`, second))},
+			{Kind: "issue_release", Lane: "lifecycle", Payload: []byte(`{"tree":"LEGION-208","generation":1,"treeGeneration":1}`)},
 		}}, nil
 	}, nil)
 	if err != nil || !marked {

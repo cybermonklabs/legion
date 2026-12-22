@@ -220,7 +220,7 @@ func pointLane(r *stepRecordsRig, now func() time.Time) {
 	w.engine = workflow.New(r.records, workflow.Config{Project: r.cfg.Project, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: now}, quietLogger(), w.workflowCore)
 	out := w.newOutbox(nil, nil, nil, nil, false)
-	if drained, _ := out.drain(r.t.Context(), r.key, record.LaneKinds(record.LaneCorePoint)); !drained {
+	if drained, _ := out.drain(r.t.Context(), record.LaneKey{Issue: r.key, Lane: record.LaneCorePoint}, nil); drained != drainEmpty {
 		r.t.Fatalf("the core-point lane of %s did not drain", r.key)
 	}
 }

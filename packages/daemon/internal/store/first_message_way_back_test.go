@@ -79,9 +79,9 @@ func TestTheFirstMessageWayBackLeavesStartsTheReleaseBeforeDecodes(t *testing.T)
 		if err := decodeWithout(row.Payload, record.SuperviseRequest{}, firstMessageAddedFields); err != nil {
 			return record.SuperviseRequest{}, err
 		}
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			return record.SuperviseRequest{}, err
+		payload, unreadable := record.DecodeOutboxPayload(row)
+		if unreadable != nil {
+			return record.SuperviseRequest{}, fmt.Errorf("%s", unreadable)
 		}
 		start, ok := payload.(record.SuperviseRequest)
 		if !ok {

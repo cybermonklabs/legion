@@ -205,9 +205,9 @@ func queuedChanges(ctx context.Context, tx pgx.Tx, by clearIssueBy, key string) 
 		if err != nil {
 			return nil, fmt.Errorf("scan a changes request the outbox holds: %w", err)
 		}
-		payload, err := DecodeOutboxPayload(row)
-		if err != nil {
-			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		payload, unreadable := DecodeOutboxPayload(row)
+		if unreadable != nil {
+			continue
 		}
 		request, ok := ChangesRequest(payload)
 		if !ok {

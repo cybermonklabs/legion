@@ -117,9 +117,9 @@ func TestAPauseAsksTheStopOfALiveClaimOfAnotherProjectsIssueUnderItsProjectsKey(
 		Scan(&row.ID, &row.Issue, &row.Payload); err != nil {
 		t.Fatalf("read the pause_stop row keyed by LEGION: %v", err)
 	}
-	payload, err := record.DecodeOutboxPayload(row)
-	if err != nil {
-		t.Fatalf("decode the stop row of %s: %v", foreign.Token, err)
+	payload, unreadable := record.DecodeOutboxPayload(row)
+	if unreadable != nil {
+		t.Fatalf("decode the stop row of %s: %v", foreign.Token, unreadable)
 	}
 	if request := payload.(record.SuperviseRequest); request.Issue != foreign.Issue || request.Role != foreign.Role || request.Pause != pause.ID {
 		t.Fatalf("the stop row keyed by LEGION = %+v, want pause %d's stop of INFRA-5's implementer", request, pause.ID)

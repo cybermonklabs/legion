@@ -571,15 +571,23 @@ func validMergeRead(issue string, value MergeRead) error {
 	return validMergeReadProgress(value.Progress)
 }
 
+// The stages, states and sources a merge read's saved progress may name, beside the empty stage and
+// state of a read that has saved none.
+var (
+	mergeReadStages           = []string{MergeReadStageLinks, MergeReadStageResults, MergeReadStageBases, MergeReadStageCandidates, MergeReadStageMetadata}
+	mergeReadStates           = []string{MergeReadStateUnread, MergeReadStateStopped}
+	mergeReadBaseSources      = []string{MergeReadSourceResults, MergeReadSourceProduction}
+	mergeReadCandidateSources = []string{MergeReadSourceLink, MergeReadSourceCleared, MergeReadSourceRetained, MergeReadSourceProduction, MergeReadSourceResults}
+)
+
 // validMergeReadProgress refuses a saved stage of a merge read that names a stage, a state or a
 // source the executor does not know, more failed attempts than a stage may count, a count below
 // zero, or a base or a candidate that names no pull request it can read.
 func validMergeReadProgress(progress MergeReadProgress) error {
-	stages := []string{"", MergeReadStageLinks, MergeReadStageResults, MergeReadStageBases, MergeReadStageCandidates, MergeReadStageMetadata}
 	switch {
-	case !slices.Contains(stages, progress.Stage):
+	case progress.Stage != "" && !slices.Contains(mergeReadStages, progress.Stage):
 		return fmt.Errorf("a merge read stands at no stage it runs: %q", progress.Stage)
-	case !slices.Contains([]string{"", MergeReadStateUnread, MergeReadStateStopped}, progress.State):
+	case progress.State != "" && !slices.Contains(mergeReadStates, progress.State):
 		return fmt.Errorf("a merge read is in no state it knows: %q", progress.State)
 	case progress.Failures < 0 || progress.Failures > MergeReadMaxFailures:
 		return fmt.Errorf("a merge read's stage counts %d failed attempts, not 0 to %d", progress.Failures, MergeReadMaxFailures)
@@ -587,14 +595,13 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 		return fmt.Errorf("a merge read counts no attempt below zero")
 	}
 	for _, base := range progress.Bases {
-		if base.Repo == "" || base.SHA == "" || !slices.Contains([]string{MergeReadSourceResults, MergeReadSourceProduction}, base.Source) {
+		if base.Repo == "" || base.SHA == "" || !slices.Contains(mergeReadBaseSources, base.Source) {
 			return fmt.Errorf("a merge read's base names its repository, its merge commit and its source, results or production. It names %q, %q and %q",
 				base.Repo, base.SHA, base.Source)
 		}
 	}
-	sources := []string{MergeReadSourceLink, MergeReadSourceCleared, MergeReadSourceRetained, MergeReadSourceProduction, MergeReadSourceResults}
 	for _, candidate := range progress.Candidates {
-		if candidate.Repo == "" || candidate.Number <= 0 || !slices.Contains(sources, candidate.Source) {
+		if candidate.Repo == "" || candidate.Number <= 0 || !slices.Contains(mergeReadCandidateSources, candidate.Source) {
 			return fmt.Errorf("a merge read's candidate names its repository, a pull request number above 0 and a source it knows. It names %q, #%d and %q",
 				candidate.Repo, candidate.Number, candidate.Source)
 		}

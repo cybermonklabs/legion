@@ -121,7 +121,7 @@ func TestFirstMessagePrecedesPhaseWorkLive(t *testing.T) {
 		return true
 	})
 	if err := store.Transact(testwait.Context(t), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		due, err := r.records.DueRows(ctx, tx, r.cfg.Project, issue, nil, time.Now().Add(time.Hour))
+		due, err := r.records.DueRows(ctx, tx, r.cfg.Project, issue, "", nil, time.Now().Add(time.Hour))
 		if err != nil {
 			return err
 		}

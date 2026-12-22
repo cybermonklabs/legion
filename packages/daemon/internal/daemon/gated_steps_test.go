@@ -244,7 +244,7 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 	client := &gatePublishDispatch{}
 	runner := &outbox{pool: pool, records: records, dispatch: client, dispatchProject: gatePublishProject,
 		now: func() time.Time { return time.Now().UTC() }, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return time.Now().UTC() }}
-	if drained, _ := runner.drain(ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {
+	if !drainOnly(ctx, runner, "", record.OutboxKindDesignGatesPublish) {
 		t.Fatal("the design-gates lane did not drain")
 	}
 	want := []gatePublished{
@@ -264,7 +264,7 @@ func TestBootQueuesEveryRecordedGatePublication(t *testing.T) {
 	if err := boot.queueRecordedGatesPublish(ctx); err != nil {
 		t.Fatalf("boot without configured steps: %v", err)
 	}
-	if drained, _ := runner.drain(ctx, "", []record.OutboxKind{record.OutboxKindDesignGatesPublish}); !drained {
+	if !drainOnly(ctx, runner, "", record.OutboxKindDesignGatesPublish) {
 		t.Fatal("the design-gates lane did not drain")
 	}
 	criteria.Holds, spec.Holds = new(false), new(false)

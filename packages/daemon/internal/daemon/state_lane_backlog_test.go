@@ -175,7 +175,7 @@ func TestTheStateLaneDrainsABacklogWhileStateIsWritten(t *testing.T) {
 	started := time.Now()
 	producerFinished := false
 	for {
-		drained, _ := r.runner.drain(pg.Worker(ctx, pg.ClassSupervise), "LEGION", stateKinds)
+		drained := drainOnly(pg.Worker(ctx, pg.ClassSupervise), r.runner, "LEGION", stateKinds...)
 		if !drained || ctx.Err() != nil {
 			t.Fatalf("the state lane did not drain (%v); log:\n%s", ctx.Err(), r.logged.String())
 		}

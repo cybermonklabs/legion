@@ -220,7 +220,7 @@ func TestADeliveryWakeWaitsForTheMarkedMergerStart(t *testing.T) {
 			// the older wake must release its lease and leave the later marked row claimable.
 			runListed := func(row record.OutboxRow) {
 				t.Helper()
-				due, err := r.runner.listDue(t.Context(), key, []record.OutboxKind{record.OutboxKindSupervise}, r.clock.Now())
+				due, err := listDueOnly(t.Context(), r.runner, key, r.clock.Now(), record.OutboxKindSupervise)
 				if err != nil {
 					t.Fatal(err)
 				}

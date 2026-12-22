@@ -126,7 +126,7 @@ func queuedStartActs(run record.RoleRun, stop int64, current phase.Phase) bool {
 // is no such start (startsWork): it finishes without acting at a claim that failed or retired, so
 // it is no relaunch of an architect's claim either.
 func startActs(queued record.QueuedSupervise, stop int64, current phase.Phase) bool {
-	return startsWork(queued.Request) && queued.Request.Phase == current && queued.ID > stop
+	return queued.ID > stop && (queued.Unreadable != nil || startsWork(queued.Request) && queued.Request.Phase == current)
 }
 
 // startsWork says whether a queued supervise row is a start that brings its role the work it names:
@@ -186,7 +186,7 @@ func OwedEntry(run record.RoleRun, root record.Issue, role claim.Role, entry int
 	}
 	stop := actingStop(run, root)
 	for _, queued := range run.Queued {
-		if queued.Request.Op == "start" && queued.Request.Role == role && queued.Request.Entry >= entry && queued.ID > stop {
+		if queued.ID > stop && (queued.Unreadable != nil || queued.Request.Op == "start" && queued.Request.Role == role && queued.Request.Entry >= entry) {
 			return false
 		}
 	}
@@ -212,7 +212,7 @@ func GivenEntry(run record.RoleRun, role claim.Role) int64 {
 // reaches no claim that does not exist, and it hands no entry's work to one that does.
 func queuedStart(run record.RoleRun) bool {
 	for _, queued := range run.Queued {
-		if startsWork(queued.Request) {
+		if queued.Unreadable != nil || startsWork(queued.Request) {
 			return true
 		}
 	}

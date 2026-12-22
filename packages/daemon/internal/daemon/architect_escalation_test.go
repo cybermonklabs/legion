@@ -128,7 +128,7 @@ func noticeGrant(t *testing.T, ctx context.Context, sup *supervisor, grants *cre
 func drainControllerNotices(t *testing.T, runner *outbox) {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := runner.listDue(ctx, "", []record.OutboxKind{record.OutboxKindControllerNotice}, time.Now().UTC())
+	rows, err := listDueOnly(ctx, runner, "", time.Now().UTC(), record.OutboxKindControllerNotice)
 	if err != nil {
 		t.Fatalf("list the due controller notices: %v", err)
 	}

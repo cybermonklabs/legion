@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 )
 
 // MergeReadSlot is the one database-wide slot of the merge read: a session advisory lock named
@@ -92,6 +93,12 @@ func (s *MergeReadSlot) close(ctx context.Context) {
 	s.conn = nil
 }
 
+// mergeReadProgressKeys is the set of fields the executor owns in MergeReadProgress.
+var mergeReadProgressKeys = []string{
+	"stage", "state", "cursor", "resolved", "bases", "candidates", "attempts", "failures",
+	"cause", "retryAt", "reserved", "uncertain", "metadataReads", "refreshes", "refreshesRead",
+}
+
 // CheckpointMergeRead writes progress, a merge read's saved progress (the record's
 // MergeReadProgress, as JSON), over the progress of the merge_read outbox row id, only while lease
 // still holds the row, and answers whether it did. It writes that one field, so who asked and what
@@ -99,10 +106,19 @@ func (s *MergeReadSlot) close(ctx context.Context) {
 // may also ask links refreshes meanwhile, which it counts in the stored progress (refreshes): the
 // stored count stands over the one progress carries, so a refresh asked during the turn stays
 // asked, while the count of refreshes the turn's links read answered (refreshesRead) is the turn's.
+// A row this build cannot read (outboxread.LockReadable) is left as it is, and answers false, as
+// a row the lease no longer holds does.
 func CheckpointMergeRead(ctx context.Context, tx pgx.Tx, id int64, lease string, progress json.RawMessage) (bool, error) {
+	const leasedMergeRead = `id = $1 and lease_token = $2 and kind = 'merge_read'`
+	locked, err := outboxread.LockReadable(ctx, tx, leasedMergeRead, id, lease)
+	if err != nil {
+		return false, fmt.Errorf("save the progress of merge read row %d: %w", id, err)
+	}
 	tag, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{progress}',
-			($3::jsonb - 'refreshes') || coalesce(jsonb_strip_nulls(jsonb_build_object('refreshes', payload->'progress'->'refreshes')), '{}'::jsonb))
-		where id = $1 and lease_token = $2 and kind = 'merge_read'`, id, lease, string(progress))
+			((case when jsonb_typeof(payload->'progress') = 'object' then payload->'progress' else '{}'::jsonb end) - $4::text[])
+			|| ($3::jsonb - 'refreshes') || coalesce(jsonb_strip_nulls(jsonb_build_object('refreshes', payload->'progress'->'refreshes')), '{}'::jsonb))
+		where `+leasedMergeRead+` and outbox.id = any($5) and `+outboxReadable,
+		id, lease, string(progress), mergeReadProgressKeys, locked.IDs)
 	if err != nil {
 		return false, fmt.Errorf("save the progress of merge read row %d: %w", id, err)
 	}

@@ -115,7 +115,7 @@ func TestTesterAWithdrawalAppliedWhileTheUploadRunsReachesTheNextVersion(t *test
 			runner := &outbox{log: quietLogger(), pool: pool, records: records, dispatch: board, dispatchProject: "LEGION", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 			drain := func() int {
 				t.Helper()
-				rows, err := runner.listDue(ctx, key, []record.OutboxKind{record.OutboxKindCloseWaitPublish}, time.Now().UTC())
+				rows, err := listDueOnly(ctx, runner, key, time.Now().UTC(), record.OutboxKindCloseWaitPublish)
 				if err != nil {
 					t.Fatalf("list the due close_wait_publish rows: %v", err)
 				}

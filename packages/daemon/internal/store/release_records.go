@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 )
 
 // PodRelease is one release of an issue pod: which roles were in it and when their claims were
@@ -430,15 +431,16 @@ func retellWakesUnderRelease(ctx context.Context, tx pgx.Tx, issue string, claim
 	if retell == nil || len(claims) == 0 {
 		return nil
 	}
-	return retellStarts(ctx, tx, issue, retell, `where outbox.issue = $1 and outbox.id > $2 and `+wakeStartRow+`
+	return retellStarts(ctx, tx, issue, retell, `outbox.issue = $1 and outbox.id > $2 and `+wakeStartRow+`
 		and `+startNamesClaimIn("$3::text[]"), issue, last, claims)
 }
 
 // retellStarts rewrites, through tx, the task of each start of issue's wakes that it reads, for
 // its three callers: a cancel (retellWakesOf), the release's record (retellWakesUnderRelease), and
 // the finish of a replacement that took a pod a pause held (FinishPodReplacement). choose is the
-// rest of the statement after `from outbox`, the joins and the where clause that choose those
-// starts, over args. The statement reads, for each start in the order of its outbox id, its outbox
+// condition over outbox that chooses those starts, over args; of those, it reads and writes only
+// the ones outboxread.LockReadable locks and reads, so a start this build cannot read keeps its
+// task. The statement reads, for each start in the order of its outbox id, its outbox
 // id, its role, its task ("" for none), the wake kind it carries (record.SuperviseRequest.WakeKind),
 // and the wake's detail
 // (record.SuperviseRequest.WakeDetail), NULL where the payload carries none. That kind and that
@@ -457,10 +459,14 @@ func retellWakesUnderRelease(ctx context.Context, tx pgx.Tx, issue string, claim
 // start: record's validateOutboxPayload refuses one when it is written and when it is read, and
 // no caller chooses one, so its task is not rendered again either.
 func retellStarts(ctx context.Context, tx pgx.Tx, issue string, retell func(kind, detail, task string) string, choose string, args ...any) error {
+	locked, err := outboxread.LockReadable(ctx, tx, choose, args...)
+	if err != nil {
+		return fmt.Errorf("read the starts of %s's wakes to tell again: %w", issue, err)
+	}
 	// startsToRetell is what the Scan below reads of each start, in the Scan's order.
 	const startsToRetell = `select outbox.id, outbox.payload->>'role', coalesce(outbox.payload->>'task', ''),
 		outbox.payload->>'wakeKind', outbox.payload->>'wakeDetail' from outbox `
-	rows, err := tx.Query(ctx, startsToRetell+choose+` order by outbox.id`, args...)
+	rows, err := tx.Query(ctx, startsToRetell+`where outbox.id = any($1) and `+outboxReadable+` order by outbox.id`, locked.IDs)
 	if err != nil {
 		return fmt.Errorf("read the starts of %s's wakes to tell again: %w", issue, err)
 	}
@@ -493,8 +499,8 @@ func retellStarts(ctx context.Context, tx pgx.Tx, issue string, retell func(kind
 		return fmt.Errorf("read the starts of %s's wakes to tell again: %w", issue, err)
 	}
 	for _, w := range writes {
-		if _, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{task}', to_jsonb($2::text)) where id = $1`,
-			w.id, w.task); err != nil {
+		if _, err := tx.Exec(ctx, `update outbox set payload = jsonb_set(payload, '{task}', to_jsonb($2::text))
+			where id = $1 and outbox.id = any($3) and `+outboxReadable, w.id, w.task, locked.IDs); err != nil {
 			return fmt.Errorf("rewrite the task of outbox row %d, the start of a wake of %s: %w", w.id, issue, err)
 		}
 	}

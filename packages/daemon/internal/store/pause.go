@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
+	"github.com/sjawhar/legion/daemon/internal/store/outboxread"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -100,6 +101,7 @@ func (e *NotPausedError) Error() string {
 type PauseRow struct {
 	Issue   string
 	Kind    string
+	Lane    string
 	Payload []byte
 }
 
@@ -210,7 +212,7 @@ func queuePauseStopRow(ctx context.Context, tx pgx.Tx, pause Pause, stop PauseSt
 	if row.Issue != stop.Issue && row.Issue != pause.Project {
 		return fmt.Errorf("the stop of %s is keyed by %q, neither its issue %s nor the project %s", stop.Claim, row.Issue, stop.Issue, pause.Project)
 	}
-	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
+	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Lane: row.Lane, Payload: row.Payload})
 	return err
 }
 
@@ -344,7 +346,8 @@ type Resumed struct {
 // of the project's issues and those keyed by the project itself, the stops of claims of another
 // project's issue, since the split_part of a project key is that key — ends the pause's open stop
 // rows `cancelled`, sets the stuck clock of the project's open resumes to the resume's moment
-// (SetProjectResumeClocksTx), and queues the controller's notice when req.Notice is given.
+// (SetProjectResumeClocksTx), and queues the controller's notice when req.Notice is given. A stop
+// row this build cannot read (outboxread.LockReadable) is left as it is.
 func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) {
 	if err := req.By.validate(); err != nil {
 		return Resumed{}, fmt.Errorf("resume %s: %w", req.Project, err)
@@ -376,9 +379,13 @@ func (s *Store) Resume(ctx context.Context, req ResumeRequest) (Resumed, error) 
 			pause.ID, req.At, string(req.By.Kind), req.By.Session)); err != nil {
 			return fmt.Errorf("end pause %d: %w", pause.ID, err)
 		}
-		deleted, err := tx.Exec(ctx, `delete from outbox where `+pauseStopRowsOfPause+`
-			and project = $2 and (lease_until is null or lease_until <= $3)`,
-			pause.ID, req.Project, req.At)
+		const stopRows = pauseStopRowsOfPause + ` and project = $2 and (lease_until is null or lease_until <= $3)`
+		locked, err := outboxread.LockReadable(ctx, tx, stopRows, pause.ID, req.Project, req.At)
+		if err != nil {
+			return fmt.Errorf("delete the stop rows of pause %d: %w", pause.ID, err)
+		}
+		deleted, err := tx.Exec(ctx, `delete from outbox where `+stopRows+` and outbox.id = any($4) and `+outboxReadable,
+			pause.ID, req.Project, req.At, locked.IDs)
 		if err != nil {
 			return fmt.Errorf("delete the stop rows of pause %d: %w", pause.ID, err)
 		}
@@ -416,7 +423,7 @@ func queuePauseNotice(ctx context.Context, tx pgx.Tx, pause Pause, notice func(P
 	if row.Issue != pause.Project {
 		return fmt.Errorf("the controller's notice of pause %d is keyed by %q, not the project %s", pause.ID, row.Issue, pause.Project)
 	}
-	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Payload: row.Payload})
+	_, err = insertOutboxRow(ctx, tx, pause.Project, row.Issue, IdleReleaseRow{Kind: row.Kind, Lane: row.Lane, Payload: row.Payload})
 	return err
 }
 

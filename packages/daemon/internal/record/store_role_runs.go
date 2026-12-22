@@ -44,12 +44,13 @@ type roleRunIdentity struct {
 // same now() (QueuedSupervise.Running), and decodes only the rows of keys' runs: a start at the
 // generation its key gives starts, every other row at the issue's own generation (RoleRunKey). A
 // row is a key's when it names the claim SuperviseClaimNamed names for the key's token: none where
-// that token is the role's own, else the token. A key it refuses fails the read. The project of
-// that rule is the project token of the issue's key (claim.ProjectToken of keyProject), which is
-// the project of every row a daemon runs (claim.KeyOfProject, dueRowsSQL), and the spelling
-// internal/store takes for a row's own claim (heldMessageForNoClaimThisPodAnswers in
-// store/idle.go, QueuedUpdateAsks in store/update_asks.go). Only matching rows are decoded, so a
-// row that does not decode fails only a read of its own run. A token read under two roles, the
+// that token is the role's own, else the token. A row of a key's run this build cannot read
+// (DecodeOutboxPayload) is a queued row the run holds as present and opaque
+// (QueuedSupervise.Unreadable), never an error. The project of that rule is the project token of
+// the issue's key (claim.ProjectToken of keyProject), which is the project of every row a daemon
+// runs (claim.KeyOfProject, dueRowsSQL), and the spelling internal/store takes for a row's own
+// claim (heldMessageForNoClaimThisPodAnswers in store/idle.go, QueuedUpdateAsks in
+// store/update_asks.go). Only matching rows are decoded. A token read under two roles, the
 // claim of an agent whose key names steps of two roles that run at one time, has one run holding
 // the queued rows of each of its keys, and a rule over one role's entry reads that role's rows of
 // it alone (workflow.OwedEntry): each key's rows are matched, where reading the token's first key
@@ -124,18 +125,18 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 		if !wanted {
 			continue
 		}
-		decoded, err := DecodeOutboxPayload(row)
-		if err != nil {
-			rows.Close()
-			return nil, err
-		}
-		request, ok := decoded.(SuperviseRequest)
-		if !ok {
-			rows.Close()
-			return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
+		decoded, unreadable := DecodeOutboxPayload(row)
+		var request SuperviseRequest
+		if unreadable == nil {
+			var ok bool
+			request, ok = decoded.(SuperviseRequest)
+			if !ok {
+				rows.Close()
+				return nil, fmt.Errorf("outbox row %d of kind %s decodes to %T", row.ID, row.Kind, decoded)
+			}
 		}
 		run := runs[token]
-		run.Queued = append(run.Queued, QueuedSupervise{ID: row.ID, Request: request, Attempts: row.Attempts,
+		run.Queued = append(run.Queued, QueuedSupervise{ID: row.ID, Request: request, Unreadable: unreadable, Attempts: row.Attempts,
 			Running: running, Age: age, QueuedAt: row.CreatedAt})
 		runs[token] = run
 	}
@@ -164,8 +165,8 @@ func (s *Postgres) RoleRuns(ctx context.Context, tx pgx.Tx, keys []RoleRunKey) (
 // the open production checks, workflow's RepairOpenChecks; and a close's read of the claims it
 // keeps, workflow's tellKeptTurns). A token the store holds no claim for is absent from the
 // answer, which is the nil claim RoleRuns reports for it. It saves admit's caller RoleRuns' first
-// statement, which selects and strictly decodes every supervise row of every issue that owes a
-// start, once per admission pass.
+// statement, which selects and decodes every supervise row of every issue that owes a start, once
+// per admission pass.
 //
 // Nothing of the ordering RoleRuns sets out is given up, and admit's caller leans on it: these
 // claims must be read after the owed rows they are judged against, so that a stop made between

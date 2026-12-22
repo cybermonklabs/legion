@@ -77,7 +77,7 @@ func TestEachNoticeTheOutboxQueuesIsLoggedOnceItsTransactionCommits(t *testing.T
 			return record.NewStore().EnqueueID(ctx, tx, row)
 		}},
 		{"insertOutboxRow", func(ctx context.Context, tx pgx.Tx, row record.OutboxRow) (int64, error) {
-			return insertOutboxRow(ctx, tx, project, row.Issue, IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload})
+			return insertOutboxRow(ctx, tx, project, row.Issue, IdleReleaseRow{Kind: string(row.Kind), Lane: string(record.LaneOf(row.Kind)), Payload: row.Payload})
 		}},
 	} {
 		t.Run(path.name, func(t *testing.T) {
@@ -168,7 +168,7 @@ func TestADeclinesNoticeIsLoggedOnlyOnceItsCancelCommits(t *testing.T) {
 		t.Fatal(err)
 	}
 	decline := IdleReleaseDecline{At: at, Role: claim.RoleArchitect, Reason: pods.DeclineUnpushedWork,
-		Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, Message: &IdleReleaseRow{Kind: string(m.Kind), Payload: m.Payload}}
+		Head: "f2f134541b30dfa5160a5d1ce5e17b76c967c661", Commits: 1, Message: &IdleReleaseRow{Kind: string(m.Kind), Lane: string(record.LaneOf(m.Kind)), Payload: m.Payload}}
 
 	refused := errors.New("the resume could not be encoded")
 	if _, err := st.DeclineIssueRelease(context.Background(), "legion", rootIssue, decline, func(claim.Token, claim.Role, IssueRun, DroppedWake) (IdleReleaseRow, error) {

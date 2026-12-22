@@ -4039,8 +4039,8 @@ func (r *keptRun) claimable() []record.OutboxRow {
 	var due []record.OutboxRow
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		due, err = r.records.DueRows(r.ctx, tx, "LEGION", "", []record.OutboxKind{record.OutboxKindSupervise, record.OutboxKindNotice},
-			time.Now().UTC())
+		lane, except := laneListing(record.OutboxKindSupervise, record.OutboxKindNotice)
+		due, err = r.records.DueRows(r.ctx, tx, "LEGION", "", lane, except, time.Now().UTC())
 		return err
 	}); err != nil {
 		r.fatalf("list the rows a lane could claim: %v", err)

@@ -46,7 +46,6 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 		held[project+"-3"] = record.PullRequest{MergeForward: &ask}
 	}
 	if err := Transact(context.Background(), store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		records := record.NewStore()
 		for at, key := range slices.Sorted(maps.Keys(held)) {
 			pr := held[key]
 			// Each issue holds a distinct pull request under the repository-and-number key.
@@ -97,7 +96,7 @@ func TestTheForwardMergeReadMigrationAddsItsIndependentColumnAndItsWayBackRemove
 			if err != nil {
 				return err
 			}
-			if err := records.Enqueue(ctx, tx, row); err != nil {
+			if err := enqueueBeforeLanes(ctx, tx, row); err != nil {
 				return err
 			}
 		}

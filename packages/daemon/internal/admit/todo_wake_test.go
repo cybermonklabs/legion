@@ -65,12 +65,15 @@ func assertNoTodoWake(t *testing.T, pool *pgxpool.Pool) {
 func assertTodoWakeDue(t *testing.T, pool *pgxpool.Pool, at time.Time, wantID int64) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
-		rows, err := record.NewStore().DueRows(context.Background(), tx, testProject, "", []record.OutboxKind{record.OutboxKindControllerNotice}, at)
+		rows, err := record.NewStore().DueRows(context.Background(), tx, testProject, "", record.LaneBoard, nil, at)
 		if err != nil {
 			t.Fatal(err)
 		}
 		var ids []int64
 		for _, row := range rows {
+			if row.Kind != record.OutboxKindControllerNotice {
+				continue
+			}
 			payload, err := record.DecodeOutboxPayload(row)
 			if err != nil {
 				t.Fatal(err)

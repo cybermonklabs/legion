@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -62,6 +63,50 @@ func TestAFirstMessageWakeStartsOnlyAKeptAssignedLiveRole(t *testing.T) {
 				t.Fatalf("start rows = %+v, want %d", starts, tc.wantStarts)
 			}
 		})
+	}
+}
+
+// A queued start this build cannot read is present: it may be the role's first-message start
+// itself, so a later kept message queues no second one behind it.
+func TestAFirstMessageWakeQueuesNoStartBehindAStartThisBuildCannotRead(t *testing.T) {
+	t.Parallel()
+	rig := newWakeRigOn(t, func(pool *pgxpool.Pool) {
+		seedTasks(t, pool, "LEGION-208", wakeIssueGeneration, planTask{
+			id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"},
+			state: record.TaskRunning, place: stepPlace(1),
+		})
+	})
+	token := wakeToken(t, claim.RoleTester)
+	rig.apply("first-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), Report: "first-message", Kept: true, At: wakeAt})
+	ctx := context.Background()
+	tag, err := rig.pool.Exec(ctx, `update outbox set payload = payload || '{"crit":["zz-unknown"]}'::jsonb
+		where kind = 'supervise' and payload->>'op' = 'start'`)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("make the first-message start unreadable: %d rows, %v", tag.RowsAffected(), err)
+	}
+	tx, err := rig.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	records := record.NewStore()
+	issue, err := records.Issue(ctx, tx, "LEGION-208")
+	if err != nil || issue == nil {
+		t.Fatalf("read LEGION-208: %v, %v", issue, err)
+	}
+	run, err := records.RoleRun(ctx, tx, token, *issue, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(run.Queued) != 1 || run.Queued[0].Unreadable == nil {
+		t.Fatalf("the tester's run = %+v, want its one queued row unreadable", run.Queued)
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	rig.apply("second-message", intake.ListenerWake{Kind: intake.ListenerWakeRole, Role: string(token), Report: "second-message", Kept: true, At: wakeAt})
+	if starts := wakeStarts(t, rig.pool); len(starts) != 1 {
+		t.Fatalf("start rows = %+v, want only the start this build cannot read", starts)
 	}
 }
 
