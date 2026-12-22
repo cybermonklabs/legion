@@ -126,7 +126,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			cancel()
 			stopIntakes()
 			stopLegionIntake()
-			os.Exit(1)
+			state.exitBoot()
 		}
 		waitIntakes = func() {
 			stopIntakes()

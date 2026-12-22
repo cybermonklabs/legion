@@ -1266,11 +1266,10 @@ Each attempt waits for a lock up to the [default migration lock timeout](/legion
 If a lock holder outlasts the migration's attempts, the run fails and names the migration and what it waited on; let the holder finish and try again.
 A failed release pass fails `migrate` or that start in the same way, and during a roll the earlier version keeps serving.
 
-The optional indexes for unread threads, dismissed threads, and the Legion facts tree walk are not required to serve.
-With the step off or unset, a server builds them after it starts serving.
-`envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout, and a step-on server's readiness waits for them.
+With the step off or unset, a server starts serving before three optional indexes are built, for unread threads, dismissed threads, and the Legion facts tree walk, and builds them after it starts serving.
+`envoy-dispatch migrate` builds them with the other migrations, each waiting for its locks with no lock timeout; a step-on server's readiness waits for them, and a step-on server builds none.
 While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
-A failed build in a serving server leaves its migration pending and does not prevent the other builds.
+A failed build in a step-off server leaves its migration pending and does not prevent the other builds.
 Do not start a release that defers these indexes while an earlier release is still building them during startup.
 Before rolling back to a release that builds them at startup, wait until all three migration versions are recorded.
 
