@@ -173,8 +173,13 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 	"PATCH /api/v2/me/marks/{kind}/{id}": {Kinds: identifierMarkEventKinds, Choose: func(path map[string]string, _ map[string]any) ([]string, error) {
 		return identifierMarkKinds(path["kind"])
 	}},
-	// Named items are each written as their kind's mark (api/v2_me.go:720-736); a filter with set
-	// narrows the Inbox's threads, which writes their dismissals and reads and appends nothing.
+	// Named items are each written as their kind's mark (api/v2_me.go:720-736). A filter with set
+	// writes the reads or the dismissals of the Inbox's threads it narrows to (:1326-1347): a read
+	// appends one user_thread_state.updated for each project whose threads' marks it moves and one
+	// user_agent_state.updated for each session whose replies it marks (markInboxReadThreads,
+	// api/inbox_read.go:566-572 and :580-582), and a dismissal appends as a dismissal mark does. The
+	// case's filter reads through 2020-01-01, before any thread's mark (inboxReadMarkThreads,
+	// :174-178), so it moves nothing and appends nothing.
 	"PATCH /api/v2/me/marks": {Kinds: identifierMarkEventKinds, Choose: func(_ map[string]string, body map[string]any) ([]string, error) {
 		items, _ := body["items"].([]any)
 		var kinds []string
@@ -220,7 +225,7 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 	"POST /api/v1/agents/{session_id}/artifacts": {Choose: identifierNoEventChosen},
 	"POST /api/v2/agents/{session_id}/artifacts": {Choose: identifierNoEventChosen},
 	// A definition records its run and appends no event (api/definitions.go holds no event write);
-	// it reaches a session only by a side question on an ask (:275-283), and a refusal-build case
+	// it reaches a session only by a side question on an ask (:274-282), and a refusal-build case
 	// defines words of a project document, no ask.
 	"POST /api/v1/definitions": {Choose: identifierNoEventChosen},
 	"POST /api/v2/definitions": {Choose: identifierNoEventChosen},
@@ -254,13 +259,20 @@ var identifierRefusalBuildChosen = map[string]identifierRefusalBuildChoice{
 // appends no event, for the reason its entry cites.
 func identifierNoEventChosen(map[string]string, map[string]any) ([]string, error) { return nil, nil }
 
-// identifierMarkEventKinds is every kind a mark write appends.
+// identifierMarkEventKinds is every kind a mark write appends as refusal-build sends it (identifierMarkKinds).
 var identifierMarkEventKinds = []string{"user_state.updated", "user_agent_state.updated"}
 
-// identifierMarkKinds is what one mark write of kind appends (planMarkWrite, api/v2_me.go:1124-1187):
-// an issue's mark user_state.updated (:1142), as an ask's snooze (planAskMark, :1271-1298;
-// api/ask_snooze.go:261); an agent's user_agent_state.updated (api/v2_me.go:1163); a document's
-// read (:1174), a thread's (:1192-1231) and a message's (:1235-1267) nothing.
+// identifierMarkKinds is what one mark write of kind appends as refusal-build sends it (planMarkWrite,
+// api/v2_me.go:1123-1185): an issue's mark user_state.updated (:1140), as an ask's snooze
+// (planAskMark, :1269-1296; api/ask_snooze.go:261); an agent's user_agent_state.updated
+// (api/v2_me.go:1161); a document's read nothing (:1172-1173). A thread's read_through appends
+// user_thread_state.updated where it moves the read mark (planThreadMark, :1190-1229; moveThreadReadIn,
+// api/replies.go:1191-1193 and :1213-1215), and a dismissal or a restore appends one
+// user_thread_state.updated for each project of the threads it moves, or one user_agent_state.updated
+// for each session of the conversations it moves (api/v2_me.go:988-995; api/inbox_dismiss.go:477-484
+// and :493-495). The case's thread and message marks are restores, dismissed false, of rows no one
+// dismissed (actRowBuildMark), which move nothing (api/inbox_dismiss.go:213-216 and :103-104), so
+// they append nothing.
 func identifierMarkKinds(kind string) ([]string, error) {
 	switch kind {
 	case "issue", "ask":
