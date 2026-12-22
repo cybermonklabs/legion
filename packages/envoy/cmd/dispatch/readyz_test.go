@@ -87,6 +87,9 @@ func requireStartingRoutes(t *testing.T, p *dispatchProcess) {
 	if body := p.call(t, http.MethodGet, "/livez", "", http.StatusNoContent); len(body) != 0 {
 		t.Fatalf("/livez body = %q, want no content", body)
 	}
+	// The starting handler serves the one registry that the boot's later parts add collectors to,
+	// so a scrape before the gate reads each collector registered so far.
+	p.call(t, http.MethodGet, "/metrics", "", http.StatusOK)
 	body := p.call(t, http.MethodGet, releaseAssetPath, "", http.StatusServiceUnavailable)
 	var refusal struct{ Code string }
 	if err := json.Unmarshal(body, &refusal); err != nil || refusal.Code != "NOT_READY" {

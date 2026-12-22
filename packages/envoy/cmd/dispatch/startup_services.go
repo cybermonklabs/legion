@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"os"
 	"time"
@@ -23,6 +24,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/redact"
 )
+
+func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
+	counter := githubrate.NewCounter()
+	counter.SetUntaggedLog(slog.New(slog.NewJSONHandler(output, nil)))
+	return counter
+}
 
 func (startup *startupState) prepareServices() {
 	boot, dataDir := startup.boot, startup.dataDir
@@ -150,7 +157,7 @@ func (startup *startupState) configureRuntime() {
 	// calls to an installation, since its /user read spends the person's own limit and its token
 	// requests and revocation the App's OAuth client's. The access line counts them
 	// (accesslog.GitHubTransport).
-	gitHubCalls := githubrate.NewCounter()
+	gitHubCalls := newDispatchGitHubCounter(os.Stderr)
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit),
 		slog.New(slog.NewJSONHandler(os.Stderr, nil)), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
@@ -213,6 +220,7 @@ func (startup *startupState) configureRuntime() {
 		startup.exitBoot()
 	}
 	built.BrokerTokens = brokerTokens
+	database.Pool.RegisterGitHubGraphQLMetrics(met)
 	registerStreamMetric(met, startup.presence)
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()
