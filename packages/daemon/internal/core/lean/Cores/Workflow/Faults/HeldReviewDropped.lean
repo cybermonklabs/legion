@@ -1,21 +1,11 @@
 import Cores.Workflow.Witnesses.HeldReview
 
 /-!
-# HeldReviewDropped: a review while the task stands held from its round decides nothing
+# HeldReviewDropped: a historical raw review consumes a review without recording its decision
 
-`reviewOn` is the copy's with the guard it had before a hold from the round's place counted as standing there: the
-line `if !roundStands t && !roundHeld t then` planted back as `if !roundStands t then`. `roundStands` is false at a hold
-(`standing` is `Held`), so a decision that arrives while the task is held from its review step is dropped, unlike the
-engine's (`TaskScope.reviewRoundStands`, `workflow/scope.go:158-161` at 3e5132c7, which counts that hold as standing
-at the round). `roundEvent` and `step` route each widened pull request event through the planted `reviewOn`.
-
-On the table's case (`Witnesses/HeldReview.lean`, the engine's `hold_test.go:754-786`) the person's request for changes
-at the hold records nothing, so the retry after the release finds no decision: the round is stuck undecided and task `a`
-stays at its review (`fires`).
-
-- `refutes`: `HeldReviewSettles` refuses the planted step; the copy meets it (`Witnesses.HeldReview.held_review_settles`).
-- `control`: a person's review submitted more than ten seconds before the run's start (`answerSkew`) decides nothing in
-  both the copy and the plant.
+The historical route consumed a fresh review before refusing to decide for a held task.
+The live core leaves the raw review untouched and waits for an authorized completion.
+The plant's write to the last seen review refutes that guarantee.
 -/
 
 namespace Workflow.Faults.HeldReviewDropped
@@ -120,13 +110,14 @@ after the release, finding no decision, leaves task `a` at its review. -/
 theorem fires :
     (rowAt (step held review).1.rows "a" 2 Reviewer).decision.state = "" ∧
       (step held review).1.tasks.map (·.state) = [TaskHeld] ∧
-      (step (released (step held review).1) retry).1.tasks.map (·.«at») = [2] := by
+      (step (released (step held review).1) Workflow.Witnesses.HeldReview.retry).1.tasks.map (·.«at») = [2] := by
   decide +kernel
 
-/-- CLOSED: `HeldReviewSettles` refuses the planted step. -/
+/-- The plant consumed the raw request, which the live step must leave untouched. -/
 theorem refutes : ¬ HeldReviewSettles step := fun h => by
-  have f := fires
-  exact absurd (h.2.symm.trans f.2.2) (by decide)
+  have mark := congrArg (fun out : State × List Effect => out.1.pullRequest.seenId) h.1
+  have consumed : (step held review).1.pullRequest.seenId = 12 := by decide +kernel
+  exact absurd (consumed.symm.trans mark) (by decide +kernel)
 
 /-- The control: a person's review submitted more than ten seconds before the run's start decides nothing at the hold,
 in the copy and in the plant alike. -/

@@ -230,16 +230,67 @@ theorem pullRound_rule (t : Core.Time) (row : Row) (d : ReviewDecision) (pr? : O
 is, 0 the issue's own and `i + 1` the one at index `i` of `Linked`. -/
 abbrev Judged := RoundOutcome × StuckCause × Nat
 
+private def ReviewAt (T : Task) (place : Int64) : Prop :=
+  let found := stepAt T place
+  let step := found.1
+  found.2 = true ∧ step.owner = false ∧ step.phase ≠ Accepting ∧
+    (step.phase = Reviewing ∨ step.type = TypeReview)
+
+private instance (T : Task) (place : Int64) : Decidable (ReviewAt T place) := by
+  unfold ReviewAt
+  infer_instance
+
+private theorem reviewAt_iff (T : Task) (place : Int64) :
+    ((stepAt T place).2 && reviewStep (stepAt T place).1) = true ↔ ReviewAt T place := by
+  rcases h : stepAt T place with ⟨step, ok⟩
+  simp [ReviewAt, h, reviewStep, Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', and_assoc]
+
+private def ActiveReview (T : Task) : Prop :=
+  if standing T = Reviewing ∨ standing T = StepPhase then ReviewAt T T.«at»
+  else if standing T = Merging then
+    match T.reruns.head? with
+    | some place => ReviewAt T place
+    | none => False
+  else False
+
+private instance (T : Task) : Decidable (ActiveReview T) := by
+  unfold ActiveReview
+  split
+  · infer_instance
+  · split
+    · split <;> infer_instance
+    · infer_instance
+
+private theorem activeReview_iff (T : Task) : (currentReviewStep T).2.2 = true ↔ ActiveReview T := by
+  have hs : (standing T == Reviewing || standing T == StepPhase) = true ↔
+      standing T = Reviewing ∨ standing T = StepPhase := by simp [Bool.or_eq_true]
+  unfold currentReviewStep ActiveReview
+  dsimp only
+  by_cases hS : standing T = Reviewing ∨ standing T = StepPhase
+  · rw [if_pos (hs.mpr hS), if_pos hS]
+    rcases he : stepAt T T.«at» with ⟨step, ok⟩
+    simpa only [he] using reviewAt_iff T T.«at»
+  · rw [if_neg (fun h => hS (hs.mp h)), if_neg hS]
+    by_cases hM : standing T = Merging
+    · have hb : (standing T == Merging) = true := by simpa using hM
+      rw [if_pos hb, if_pos hM]
+      cases he : T.reruns.head? with
+      | none => simp
+      | some place =>
+        rcases he' : stepAt T place with ⟨step, ok⟩
+        simpa only [he'] using reviewAt_iff T place
+    · have hb : ¬ ((standing T == Merging) = true) := by simpa using hM
+      simp only [hb, hM, ↓reduceIte, Bool.false_eq_true]
+
 /-- A review or its rerun stands only when it is not held for verification. -/
 def RoundStands (T : Task) : Prop :=
-  T.wait ≠ WaitVerifying ∧
-    (standing T = Reviewing ∨ standing T = Merging ∧ T.reruns.head? = some (rolePlace T Reviewer))
+  T.wait ≠ WaitVerifying ∧ ActiveReview T
 
 instance (T : Task) : Decidable (RoundStands T) := by unfold RoundStands; infer_instance
 
 theorem roundStands_iff (T : Task) : roundStands T = true ↔ RoundStands T := by
-  unfold roundStands reviewRerun RoundStands
-  simp [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq]
+  unfold roundStands RoundStands
+  simp only [Bool.and_eq_true, bne_iff_ne, activeReview_iff]
 
 /-- A decision for a rerun is not evidence until it belongs to the active rerun entry. -/
 def CurrentRerunDecision (s : State) (T : Task) (row : Row) : Prop :=
@@ -265,15 +316,18 @@ theorem linked_decision_names_launch (row : Row) (entry : Run) (pr : PullRequest
     (h : (linkedRoundDecision row entry pr).state ≠ "") :
     CompletionDecides row row.decision ∧
       (linkedRoundDecision row entry pr).entry = entry.entry ∧
-      ({ repo := pr.repo, number := pr.number, head := (linkedRoundDecision row entry pr).head } : PullRead) ∈ entry.linkedPulls := by
+      ∃ read ∈ entry.linkedPulls, read.number = pr.number ∧
+        read.head = (linkedRoundDecision row entry pr).head ∧ linkedRepoEqual read.repo pr.repo = true := by
   unfold linkedRoundDecision at h
   dsimp only at h
   split at h
   · rename_i ok
     simp only [linkedRoundDecision, ok, ↓reduceIte]
-    simp only [Bool.and_eq_true, completionDecided_iff, beq_iff_eq, List.contains_iff_mem, and_assoc] at ok
+    simp only [Bool.and_eq_true, completionDecided_iff, beq_iff_eq, and_assoc] at ok
     obtain ⟨hc, _, he, _, _, _, _, hm⟩ := ok
-    exact ⟨hc, he, hm⟩
+    obtain ⟨read, hmem, hread⟩ := List.any_eq_true.mp hm
+    simp only [Bool.and_eq_true, beq_iff_eq] at hread
+    exact ⟨hc, he, read, hmem, hread.1.2, hread.1.1, hread.2⟩
   · exact (h rfl).elim
 
 def linkedRules (t : Core.Time) (row : Row) (entry : Run) : List PullRequest → Nat → Judged → Judged
@@ -289,12 +343,31 @@ def linkedRules (t : Core.Time) (row : Row) (entry : Run) : List PullRequest →
         linkedRules t row entry rest (index + 1) (if replace then next else current)
     else linkedRules t row entry rest (index + 1) current
 
+private def ApprovesWithoutPull (s : State) (T : Task) (row : Row) : Prop :=
+  s.pullRequest.state = "" ∧ standing T = StepPhase ∧
+    row.decision.state = DecisionApproved ∧ CompletionDecides row row.decision
+
+private instance (s : State) (T : Task) (row : Row) : Decidable (ApprovesWithoutPull s T row) := by
+  unfold ApprovesWithoutPull
+  infer_instance
+
+private theorem approvesWithoutPull_iff (s : State) (T : Task) (row : Row) :
+    (s.pullRequest.state == "" && standing T == StepPhase && completionApproves row row.commit) = true ↔
+      ApprovesWithoutPull s T row := by
+  simp only [completionApproves, ApprovesWithoutPull, Bool.and_eq_true, beq_iff_eq,
+    completionDecided_iff, and_assoc]
+  exact ⟨fun ⟨hs, hp, hd, _, hc⟩ => ⟨hs, hp, hd, hc⟩,
+    fun ⟨hs, hp, hd, hc⟩ => ⟨hs, hp, hd, hc.2.1, hc⟩⟩
+
+private def ownRule (s : State) (T : Task) (row : Row) (t : Core.Time) : Judged :=
+  let r := pullRule t row row.decision
+    (if s.pullRequest.state ≠ "" ∧ taskOwnsApproval T s.pullRequest = true then some s.pullRequest else none) true
+  (if ApprovesWithoutPull s T row then .roundApproved else r.1, r.2, 0)
+
 def roundRule (s : State) (T : Task) (row : Row) (t : Core.Time) : Judged :=
   if ¬ (RoundStands T ∧ CurrentRerunDecision s T row) then (.roundOpen, .stuckNone, 0)
   else
-    let own := pullRule t row row.decision
-      (if s.pullRequest.state ≠ "" ∧ taskOwnsApproval T s.pullRequest = true then some s.pullRequest else none) true
-    let initial : Judged := (own.1, own.2, 0)
+    let initial := ownRule s T row t
     if initial.1 == .roundRejected || !worksLinks T then initial
     else linkedRules t row (entryRun s.runs T.id row.place row.role).1 s.linked 1 initial
 
@@ -312,6 +385,29 @@ theorem judged_pull (t : Core.Time) (row : Row) (d : ReviewDecision) (pr? : Opti
     judged (pullRound t row d pr? own) = ((pullRule t row d pr? own).1, (pullRule t row d pr? own).2, 0) := by
   unfold judged
   rw [← pullRound_rule, pullRound_other]
+
+private def ownRound (s : State) (T : Task) (row : Row) (t : Core.Time) : Round :=
+  let pr := if s.pullRequest.state != "" && taskOwnsApproval T s.pullRequest then some s.pullRequest else none
+  let r := pullRound t row row.decision pr true
+  if s.pullRequest.state == "" && standing T == StepPhase && completionApproves row row.commit then
+    { r with outcome := .roundApproved } else r
+
+private theorem judged_own (s : State) (T : Task) (row : Row) (t : Core.Time) :
+    judged (ownRound s T row t) = ownRule s T row t := by
+  unfold ownRound ownRule
+  dsimp only
+  have hs :
+      (s.pullRequest.state != "" && taskOwnsApproval T s.pullRequest) = true ↔
+      s.pullRequest.state ≠ "" ∧ taskOwnsApproval T s.pullRequest = true := by
+    simp only [Bool.and_eq_true, bne_iff_ne]
+  have hpr := propext hs
+  simp only [hpr]
+  by_cases h : ApprovesWithoutPull s T row
+  · rw [if_pos ((approvesWithoutPull_iff s T row).mpr h), if_pos h]
+    exact congrArg (fun r : Judged => (RoundOutcome.roundApproved, r.2))
+      (judged_pull t row row.decision _ true)
+  · rw [if_neg (fun hp => h ((approvesWithoutPull_iff s T row).mp hp)), if_neg h]
+    exact judged_pull t row row.decision _ true
 
 theorem pullRule_settled (t : Core.Time) (row : Row) (d : ReviewDecision) (pr? : Option PullRequest) (own : Bool)
     (h : (pullRule t row d pr? own).1 ≠ .roundStuck) : (pullRule t row d pr? own).2 = .stuckNone := by
@@ -360,21 +456,22 @@ theorem reviewRound_rule (s : State) (T : Task) (row : Row) (t : Core.Time) :
       have both := h.mpr hs
       simp only [Bool.and_eq_true] at both
       simp [both.1, both.2]
-    simp only [h', hs, ↓reduceIte, Bool.false_eq_true, not_true_eq_false, Id.run, pure,
-      Bool.and_eq_true, bne_iff_ne, beq_iff_eq]
-    let pr := if s.pullRequest.state ≠ "" ∧ taskOwnsApproval T s.pullRequest = true then some s.pullRequest else none
-    let own := pullRound t row row.decision pr true
-    let initial := pullRule t row row.decision pr true
-    have proj : judged own = (initial.1, initial.2, 0) := judged_pull _ _ _ _ _
+    simp only [h', hs, ↓reduceIte, Bool.false_eq_true, not_true_eq_false]
+    let own := ownRound s T row t
+    let initial := ownRule s T row t
+    have proj : judged own = initial := judged_own s T row t
     have outcome : own.outcome = initial.1 := congrArg Prod.fst proj
     change judged (if own.outcome == .roundRejected || !worksLinks T then own else _) =
-      (if initial.1 == .roundRejected || !worksLinks T then (initial.1, initial.2, 0) else _)
+      (if initial.1 == .roundRejected || !worksLinks T then initial else _)
     by_cases left : (own.outcome == .roundRejected || !worksLinks T) = true
     · have right : (initial.1 == .roundRejected || !worksLinks T) = true := outcome ▸ left
       rw [if_pos left, if_pos right]
       exact proj
     · have right : ¬ (initial.1 == .roundRejected || !worksLinks T) = true := outcome ▸ left
-      rw [if_neg left, if_neg right, judged_linked, proj]
+      rw [if_neg left, if_neg right, judged_linked]
+      let entry := (entryRun s.runs T.id row.place row.role).1
+      change linkedRules t row entry s.linked 1 (judged own) = linkedRules t row entry s.linked 1 initial
+      rw [proj]
   · have h' : (!roundStands T || !reviewRerunDecisionCurrent s T row) = true := by
       cases ha : roundStands T <;> cases hb : reviewRerunDecisionCurrent s T row <;>
         simp_all
@@ -391,6 +488,56 @@ theorem roundRule_cause (s : State) (T : Task) (row : Row) (t : Core.Time) :
 theorem roundRule_other (s : State) (T : Task) (row : Row) (t : Core.Time) :
     (roundRule s T row t).2.2 = (reviewRound s T row t).other := by
   rw [← reviewRound_rule]; rfl
+
+def InRound (pr : PullRequest) : Prop := pr.state = PullRequestOpen ∧ pr.draft = false
+
+private theorem linkedRules_member (t : Core.Time) (row : Row) (entry : Run) :
+    ∀ (prs : List PullRequest) (i : Nat) (current : Judged),
+      (linkedRules t row entry prs i current).2.2 = current.2.2 ∨
+        ∃ k, (linkedRules t row entry prs i current).2.2 = i + k ∧ InRound (prs.getD k default) := by
+  intro prs
+  induction prs with
+  | nil => exact fun _ _ => Or.inl rfl
+  | cons pr rest ih =>
+    intro i current
+    simp only [linkedRules]
+    split
+    · rename_i active
+      have hm : InRound pr := by
+        simpa only [InRound, linkedInRound, Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] using active
+      split
+      · exact Or.inr ⟨0, by simp, hm⟩
+      · rcases ih (i + 1) _ with h | ⟨k, hk, hmem⟩
+        · rw [h]
+          split
+          · exact Or.inr ⟨0, by simp, hm⟩
+          · exact Or.inl rfl
+        · exact Or.inr ⟨k + 1, by rw [hk]; omega, by simpa using hmem⟩
+    · rcases ih (i + 1) current with h | ⟨k, hk, hmem⟩
+      · exact Or.inl h
+      · exact Or.inr ⟨k + 1, by rw [hk]; omega, by simpa using hmem⟩
+
+/-- A nonzero linked result names an open, non-draft pull request in the round. -/
+theorem round_names_a_member (s : State) (T : Task) (row : Row) (t : Core.Time) (n : Nat)
+    (h : (reviewRound s T row t).other = n + 1) : InRound (s.linked.getD n default) := by
+  rw [← roundRule_other] at h
+  by_cases hs : RoundStands T ∧ CurrentRerunDecision s T row
+  · let entry := (entryRun s.runs T.id row.place row.role).1
+    let initial := ownRule s T row t
+    have ho : (if (initial.1 == .roundRejected || !worksLinks T) = true then initial
+        else linkedRules t row entry s.linked 1 initial).2.2 = n + 1 := by
+      simpa only [roundRule, if_neg (not_not_intro hs)] using h
+    by_cases hstop : (initial.1 == .roundRejected || !worksLinks T) = true
+    · rw [if_pos hstop] at ho
+      simp [initial, ownRule] at ho
+    · rw [if_neg hstop] at ho
+      rcases linkedRules_member t row entry s.linked 1 initial with hc | ⟨k, hk, hmem⟩
+      · rw [ho] at hc
+        simp [initial, ownRule] at hc
+      · have : k = n := by omega
+        subst k
+        exact hmem
+  · simp [roundRule, hs] at h
 
 theorem copy_outcome {s : State} {T : Task} {row : Row} {t : Core.Time} {o : RoundOutcome}
     (h : (roundRule s T row t).1 = o) : (reviewRound s T row t).outcome = o := by
@@ -455,8 +602,7 @@ private theorem linkedRounds_inactive (t : Core.Time) (row : Row) (entry : Run) 
 
 theorem drafts_decide_nothing : DraftsDecideNothing reviewRound := by
   intro s T row t L' h
-  let own := pullRound t row row.decision
-    (if s.pullRequest.state != "" && taskOwnsApproval T s.pullRequest then some s.pullRequest else none) true
+  let own := ownRound s T row t
   let entry := (entryRun s.runs T.id row.place row.role).1
   let blocked := !roundStands T || !reviewRerunDecisionCurrent s T row
   let stops := own.outcome == .roundRejected || !worksLinks T
@@ -466,8 +612,7 @@ theorem drafts_decide_nothing : DraftsDecideNothing reviewRound := by
 
 theorem drafts_alone_judge_nothing : DraftsAloneJudgeNothing reviewRound := by
   intro s T row t h
-  let own := pullRound t row row.decision
-    (if s.pullRequest.state != "" && taskOwnsApproval T s.pullRequest then some s.pullRequest else none) true
+  let own := ownRound s T row t
   let entry := (entryRun s.runs T.id row.place row.role).1
   let blocked := !roundStands T || !reviewRerunDecisionCurrent s T row
   let stops := own.outcome == .roundRejected || !worksLinks T
@@ -478,8 +623,7 @@ theorem drafts_alone_judge_nothing : DraftsAloneJudgeNothing reviewRound := by
 theorem round_names_only_own (s : State) (T : Task) (row : Row) (t : Core.Time)
     (inactive : ∀ pr ∈ s.linked, linkedInRound pr = false) :
     (reviewRound s T row t).other = 0 := by
-  let own := pullRound t row row.decision
-    (if s.pullRequest.state != "" && taskOwnsApproval T s.pullRequest then some s.pullRequest else none) true
+  let own := ownRound s T row t
   let entry := (entryRun s.runs T.id row.place row.role).1
   let blocked := !roundStands T || !reviewRerunDecisionCurrent s T row
   let stops := own.outcome == .roundRejected || !worksLinks T
@@ -488,7 +632,18 @@ theorem round_names_only_own (s : State) (T : Task) (row : Row) (t : Core.Time)
   simp only [ite_self]
   split
   · rfl
-  · exact pullRound_other _ _ _ _ _
+  · have h := congrArg (fun r : Judged => r.2.2) (judged_own s T row t)
+    exact h
+
+/-- A configured review can approve without an issue pull request, but not while verification holds it. -/
+example :
+    let line : List LineStep := [{ (default : LineStep) with phase := StepPhase, role := "auditor", type := TypeReview }]
+    let T : Task := { (default : Task) with id := "a", «at» := 1, state := TaskRunning, line }
+    let decision : ReviewDecision := { (default : ReviewDecision) with state := DecisionApproved, head := "h2", entry := 1 }
+    let row : Row := { (default : Row) with task := "a", role := "auditor", place := 1, completed := 100, commit := "h2", verdict := VerdictPass, decision }
+    (roundRule default T row 200).1 = .roundApproved ∧
+      (roundRule default { T with wait := WaitVerifying } row 200).1 = .roundOpen := by
+  decide +kernel
 
 /-- info: 'Workflow.RoundRules.mergeOutcomeOf_eq' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms mergeOutcomeOf_eq

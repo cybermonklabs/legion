@@ -583,6 +583,27 @@ theorem Ak.rerunAgain {st : Stepping} {ti : Nat} {why : String} {stale : List In
   ok_unfold [Workflow.rerunAgain]
   repeat' ak_step
 
+/-- Checking an absent approval does not enter legacy recovery. -/
+theorem checkMergerApproval_no (st : Stepping) (ti : Nat) (h : st.s.pullRequest.approval.yes = false) :
+    checkMergerApproval st ti = (false, st) := by
+  unfold checkMergerApproval discardUnbackedApproval
+  dsimp only
+  simp only [h, Bool.not_false, Bool.or_true, Bool.true_or, ↓reduceIte, Bool.false_eq_true]
+  split <;> rfl
+
+/-- The instruction to a merger reads approval but can only write the merger mark. -/
+theorem tellMergerApproval_approval (st : Stepping) (ti : Nat) :
+    (tellMergerApproval st ti).s.pullRequest.approval = st.s.pullRequest.approval := by
+  unfold tellMergerApproval
+  dsimp only [Id.run, pure, bind]
+  simp only [apply_ite Stepping.s, apply_ite State.pullRequest, apply_ite PullRequest.approval, emit, ite_self]
+
+theorem tellMerger_no (st : Stepping) (ti : Nat) (h : st.s.pullRequest.approval.yes = false) :
+    (tellMerger st ti).s.pullRequest.approval.yes = false := by
+  unfold tellMerger
+  rw [checkMergerApproval_no st ti h, tellMergerApproval_approval]
+  exact h
+
 theorem Ak.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Ak A st) : Ak A (afterEntry st t step) := by
   ok_unfold [Workflow.afterEntry]
   repeat' ak_step

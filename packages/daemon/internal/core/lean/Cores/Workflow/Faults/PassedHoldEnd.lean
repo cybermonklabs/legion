@@ -88,7 +88,7 @@ theorem facts :
 theorem refutes_passed_holds : ¬ PassedHolds endsPassed := by
   intro h
   obtain ⟨ho, hn, hp, -, -, -, -, -, -, -, hne⟩ := facts
-  have h1 := h passedCase 5 event.pullRequest 0 ho hn hp
+  have h1 := h passedCase 5 event.pullRequest 0 ho (by decide) (by decide) (by decide) hn (by decide) hp
   rw [show NewPullRequest 5 event.pullRequest = event from rfl, endsPassed_at] at h1
   exact hne h1
 
@@ -96,7 +96,7 @@ theorem refutes_passed_holds : ¬ PassedHolds endsPassed := by
 theorem refutes_rule : ¬ PullRequestEventRule endsPassed := by
   intro h
   obtain ⟨ho, hn, hp, -, -, -, -, -, -, -, hne⟩ := facts
-  have hs := passed_holds passedCase 5 event.pullRequest 0 ho hn hp
+  have hs := passed_holds passedCase 5 event.pullRequest 0 ho (by decide) (by decide) (by decide) hn (by decide) hp
   have h1 := h passedCase event rfl
   rw [← pull_request_event_rule passedCase event rfl, endsPassed_at] at h1
   exact hne (h1.trans hs)

@@ -698,6 +698,54 @@ theorem step_reset_reads_no (s : State) (e : Event) (h : ResetEvent s e) :
       rw [hX, hK.1]
       exact hR
 
+/-- A raw GitHub review does not write approval. -/
+theorem step_raw_review_keeps_approval (s : State) (e : Event) (hk : e.kind = EventPullRequest)
+    (hr : e.pullRequest.cause = CauseReview) :
+    (step s e).1.pullRequest.approval = s.pullRequest.approval := by
+  rw [step_raw_review s e hk hr]
+
+private theorem taken_review_commit_nonempty {s : State} {r : Report} (taken : Taken s r)
+    (decides : Case.decidesReview s r = true) : r.commit ≠ "" := by
+  have reviews : Case.reviews s r = true := (Bool.and_eq_true.mp decides).1
+  have gate := (review_gate_clear taken.2).1
+  intro missing
+  unfold Case.reviewGate reviewAdmission at gate
+  simp only [reviews, ↓reduceIte, reviewRefusal, missing, beq_self_eq_true] at gate
+  repeat' split at gate <;> cases gate
+
+/-- A forward observation can recover only an approval backed at the previously observed head. -/
+def ForwardApprovalSource (s : State) (p : PullRequestEvent) (approval : Approval) : Prop :=
+  let task := s.tasks.getD (taskIndex s.tasks p.task).1 default
+  let row := rowAt s.rows task.id (rolePlace task Reviewer) Reviewer
+  p.newWork = false ∧ s.pullRequest.head ≠ p.pullRequest.head ∧
+    completionApproves row s.pullRequest.head = true ∧
+    approval = { yes := true, head := s.pullRequest.head }
+
+/-- A new approval comes from a taken report at the owned head or a prior-head recovery. -/
+def ApprovalSource (s : State) (e : Event) (approval : Approval) : Prop :=
+  (e.kind = EventReport ∧ Taken s e.report ∧ Case.decidesReview s e.report = true ∧
+    s.pullRequest.state ≠ "" ∧ s.pullRequest.task = (Case.task s e.report).id ∧
+    e.report.verdict = VerdictPass ∧ e.report.commit ≠ "" ∧ e.report.commit = s.pullRequest.head ∧
+    approval = { yes := true, head := e.report.commit }) ∨
+  (e.kind = EventPullRequest ∧ e.pullRequest.cause ≠ CauseReview ∧
+    ForwardApprovalSource s e.pullRequest approval)
+
+private theorem completionPull_approval_source (decides : Bool) (pr : PullRequest) (task : String) (r : Report)
+    (old : pr.approval.yes = false) (new : (completionPull decides pr task r).approval.yes = true) :
+    decides = true ∧ pr.state ≠ "" ∧ pr.task = task ∧ pr.head = r.commit ∧ r.verdict = VerdictPass ∧
+      (completionPull decides pr task r).approval = { yes := true, head := r.commit } := by
+  unfold completionPull at new ⊢
+  by_cases h : (decides && pr.state != "" && pr.task == task && pr.head == r.commit) = true
+  · have hOwned : ((decides = true ∧ pr.state ≠ "") ∧ pr.task = task) ∧ pr.head = r.commit := by
+      simpa only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq] using h
+    obtain ⟨⟨⟨hd, hs⟩, ht⟩, hh⟩ := hOwned
+    by_cases hv : (r.verdict == VerdictPass) = true
+    · exact ⟨hd, hs, ht, hh, beq_iff_eq.mp hv, by simp only [h, hv, ↓reduceIte]⟩
+    · simp only [h, hv, ↓reduceIte] at new
+      contradiction
+  · simp only [h, ↓reduceIte, old] at new
+    contradiction
+
 /-- (2) R13 (v117, D7): an approval that reads no reads yes after a step only where the step's event is a review that
 approves the head of the task's pull request. With `step_reset_reads_no`: after a reset event the approval stays no until
 such a review. -/

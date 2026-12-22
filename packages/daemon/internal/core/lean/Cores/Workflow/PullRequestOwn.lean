@@ -24,21 +24,73 @@ namespace Workflow.PullRequestOwn
 
 open PullRequestRules
 
-/-- A pull request event moves or tells only for the task's own pull request: at every state `s` and every pull request
-event `e` whose pull request is not the task's own (`PullRequestRules.Own`), the step changes nothing. -/
+def linkedAfter (linked : List PullRequest) (pr : PullRequest) : List PullRequest :=
+  let (li, found) := linkedIndex linked pr.repo pr.number
+  if !found then linked
+  else
+    let old := linked.getD li default
+    let pr := { pr with decision := old.decision, seenAt := old.seenAt, seenId := old.seenId }
+    let pr := if pr.decision.state != "" && !approvalStands pr false pr.decision.head then
+      { pr with decision := takenBack pr.decision } else pr
+    linked.set li pr
+
+/-- A foreign observation can only update its linked pull request (`core/workflow/approval.go:514` onward). -/
+theorem changeOn_foreign (st : Stepping) (ti : Nat) (p : PullRequestEvent)
+    (hn : State.ownsPullRequest st.s p.pullRequest = false) :
+    changeOn st ti p = { st with s := { st.s with linked := linkedAfter st.s.linked p.pullRequest } } := by
+  unfold changeOn linkedAfter
+  simp only [hn, Bool.and_false, Bool.false_eq_true, ↓reduceIte]
+  cases linkedIndex st.s.linked p.pullRequest.repo p.pullRequest.number with
+  | mk li found => cases found <;> rfl
+
+
+/-- A foreign event cannot move the implementing gate. It can first reset the loaded own replacement.
+Named observations then run the round's expiry, verification and linked-read paths. A raw review does neither
+(`core/workflow/approval.go:692–709`). -/
 def OwnOnly (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), e.kind = EventPullRequest → ¬ Own s e.pullRequest → stepFn s e = (s, [])
+  ∀ (s : State) (e : Event), e.kind = EventPullRequest → ¬ Own s e.pullRequest →
+    let p := e.pullRequest
+    let base := replacementPrefix s e.«at» p
+    (p.cause = CauseReview → stepFn s e = (s, [])) ∧
+    (p.cause = "" → stepFn s e = (base.s, base.effects)) ∧
+    (p.cause ≠ CauseReview → p.cause ≠ "" →
+      let next := roundEvent base.s e.«at» p
+      stepFn s e = (next.1, base.effects ++ next.2))
 
-/-- The copy meets `OwnOnly`. -/
 theorem own_only : OwnOnly step := fun s e hk hn => by
-  rw [pull_request_event_rule s e hk]
-  unfold outcome
-  simp only [hn, not_false_eq_true, ↓reduceIte]
+  have hstep : step s e = pullRequestStep s e.«at» e.pullRequest := by
+    simp [step, hk, EventPullRequest, EventReport, EventDelivered]
+  have hb : s.ownsPullRequest e.pullRequest.pullRequest = false := by
+    cases he : s.ownsPullRequest e.pullRequest.pullRequest
+    · rfl
+    · exact (hn ((own_iff _ _).mpr he)).elim
+  refine ⟨fun hr => ?_, fun hg => ?_, fun hr hg => ?_⟩
+  · simp [hstep, pullRequestStep, hr]
+  · have hOwn : (replacementPrefix s e.«at» e.pullRequest).s.ownsPullRequest e.pullRequest.pullRequest = false := by
+      unfold replacementPrefix
+      split
+      · -- The explicit bound replacement can change approval, never the stored pull identity.
+        rename_i ti ht
+        unfold resetForReplacement
+        simp only [Id.run_pure, Id.run_bind]
+        repeat' split <;> simp_all only [State.ownsPullRequest]
+      · exact hb
+    rw [hstep]
+    simp only [pullRequestStep, hg, beq_self_eq_true, ↓reduceIte]
+    change ((pullRequestEvent (replacementPrefix s e.«at» e.pullRequest).s e.«at» e.pullRequest).1,
+      (replacementPrefix s e.«at» e.pullRequest).effects ++
+        (pullRequestEvent (replacementPrefix s e.«at» e.pullRequest).s e.«at» e.pullRequest).2) = _
+    unfold pullRequestEvent
+    simp [hOwn]
+  · rw [hstep]
+    simp only [pullRequestStep, show (e.pullRequest.cause == CauseReview) = false by simpa using hr,
+      show (e.pullRequest.cause == "") = false by simpa using hg, Bool.false_eq_true, ↓reduceIte]
+    rfl
 
-/-- A pull request event that changes anything, the state or the effects, is of the task's own pull request. -/
-theorem changes_only_own (s : State) (e : Event) (hk : e.kind = EventPullRequest) (hc : step s e ≠ (s, [])) :
-    Own s e.pullRequest :=
-  if h : Own s e.pullRequest then h else absurd (own_only s e hk h) hc
+theorem changes_only_own (s : State) (e : Event) (hk : e.kind = EventPullRequest)
+    (foreign : ¬ Own s e.pullRequest) (gate : e.pullRequest.cause = "") :
+    step s e = ((replacementPrefix s e.«at» e.pullRequest).s, (replacementPrefix s e.«at» e.pullRequest).effects) :=
+  (own_only s e hk foreign).2.1 gate
 
 /-! ## The table: the Go note's cases -/
 

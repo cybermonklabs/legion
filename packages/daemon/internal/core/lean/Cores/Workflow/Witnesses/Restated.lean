@@ -75,7 +75,7 @@ theorem held_pass_ends_run :
     out.2.map (·.kind) = [EffectReadInputs, EffectEndStep] := by
   decide +kernel
 
-/-! ## A late review records its run when its row names a record -/
+/-! ## A review at an attestation wait does not record a verdict -/
 
 def lateRun (task role claim : String) : Run :=
   { (default : Run) with task, place := 1, role, claim, entry := 1, given := true }
@@ -99,19 +99,17 @@ def lateState : State := { (default : State) with
 
 def lateReport : Report := { (default : Report) with
   key := "reviewer-1", claim := "v", role := Reviewer, task := "d", generation := 3, serving := 3, entry := 1,
-  commit := "h2", body := "{}", record := "rec", version := 1, session := "s" }
+  commit := "h2", verdict := VerdictFail, body := "{}", record := "rec", version := 1, session := "s" }
 
-/-- A taken late review tells its inputs and, its row naming a record, reports its run's step; with
-no record it reports nothing. -/
+/-- With or without a handoff record, a report cannot finish a review whose attestation is waiting. -/
 theorem late_review_reports_step :
-    Taken lateState lateReport ∧ Case.current lateState lateReport = true ∧
-    lateReviewReport lateState (Case.task lateState lateReport) (Case.row lateState lateReport)
-      (Case.entry lateState lateReport) lateReport = true ∧
-    (step lateState (NewReport 200 lateReport)).2.map (·.kind) =
-      [EffectLateReview, EffectReportStep, EffectReadInputs, EffectJoin] ∧
-    (step lateState (NewReport 200 { lateReport with record := "" })).2.map (·.kind) =
-      [EffectLateReview, EffectReadInputs, EffectJoin] := by
-  decide +kernel
+    let withRecord := step lateState (NewReport 200 lateReport)
+    let withoutRecord := step lateState (NewReport 200 { lateReport with record := "" })
+    withRecord.1 = { lateState with lastEffect := lateState.lastEffect + 1 } ∧
+    withRecord.2.map (fun f => (f.kind, f.refuse.code)) = [(EffectRefuse, "ATTESTATION_WAITING")] ∧
+    withoutRecord = withRecord := by
+  repeat' apply And.intro
+  all_goals decide +kernel
 
 /-! ## A report whose task gives its role no place completes that role's latest run -/
 
