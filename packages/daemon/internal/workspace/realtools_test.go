@@ -125,11 +125,10 @@ const slowCleanFilter = "sleep 300; cat"
 // is not stopped before it takes the lock, as a budget of a real second would stop it; the stop's
 // grace reads the same clock, which stands still from then on, so a git the machine is slow to
 // run the handler of is not SIGKILLed before it removes the lock, as a grace of a real second
-// would kill it. The command's own Timeout is the row's share of what is left of the test
-// binary's deadline (testwait.Remaining), a bound of real time the row never reaches. That the
-// git left on its SIGTERM, and not on a SIGKILL, is read from the git's own wait status: git's
-// lockfile handler removes its lock and raises the signal again, so a git its SIGTERM ended ends
-// signaled SIGTERM, and one a SIGKILL ended ends signaled SIGKILL.
+// would kill it. The command's own Timeout is testwait.Remaining, a bound of real time the row
+// never reaches. That the git left on its SIGTERM, and not on a SIGKILL, is read from the git's
+// own wait status: git's lockfile handler removes its lock and raises the signal again, so a git
+// its SIGTERM ended ends signaled SIGTERM, and one a SIGKILL ended ends signaled SIGKILL.
 func TestARealGitStoppedAtItsBudgetLeavesNoLock(t *testing.T) {
 	// Not parallel: it sets exitedHook, a package variable every runner's command calls.
 	git := realTool(t, "git")
