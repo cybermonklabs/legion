@@ -869,29 +869,28 @@ func joinedSchemaError(err error, start func() error) error {
 	return producedSchemaError(err)
 }
 
-// refuseBlockPointers refuses tree, the tree a write to artifactID leaves (rendered as offsets),
-// when a `block[]` pointer it introduces over prior names a block the attribute may not name: one
-// no document holds, one of a type its targets do not allow, one of an issue that is neither the
-// document's own nor above it, or one outside the document where the attribute points only inside
-// it (pmdoc.CheckBlockPointers). Each target is read as the block index would hold it once the
-// write is indexed, with the writing document's issue and that issue's ancestors
-// (refs.BlockTargets), in the write's transaction. It refuses too a tie the write introduces to
-// something of another issue than the document's own: a `shaped` value naming a block of another
-// issue, or a `from_ask` naming an ask of another issue (pmdoc.CheckIssueTies), which the editor
-// refuses as well (proof-editor's otherIssueRefusal). The refusal is pmdoc.ErrBlockPointer, which
-// no schema refusal path (joinedSchemaError) reclassifies. A browser's write (settlement) and the
-// reconciliation never come here: what a browser wrote is already stored, so it is never refused,
-// a pointer of its at a block no document holds stays unresolved, and a tie of its to another
-// issue is one the block index states nothing of (refs.DecisionFacts).
+type pointerCallerKey struct{}
+
+// WithPointerCaller carries the authenticated caller separately from the actor the document
+// records. The recorded actor must stay comparable to one loaded from storage.
+func WithPointerCaller(ctx context.Context, caller model.Actor) context.Context {
+	return context.WithValue(ctx, pointerCallerKey{}, caller)
+}
+
+// refuseBlockPointers judges newly introduced pointers and issue ties in the write's
+// transaction. For a qualified need, BlockTargets reads the target as the writer, so a refusal
+// does not distinguish an unreadable block from a missing one. Browser settlement and
+// reconciliation index already stored text instead of refusing it.
 func refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID string, tree, prior *pmdoc.Node, offsets []pmdoc.BlockOffset) error {
-	if err := pmdoc.CheckBlockPointers(tree, prior, func(targets []text.Ref) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
+	if err := pmdoc.CheckBlockPointers(tree, prior, func(pointers []pmdoc.BlockPointer) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 		// The address is resolved here, inside the check's one call, so a write that
 		// introduces no pointer reads nothing for it.
 		address, err := addressOfDocument(ctx, tx, artifactID)
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
 		}
-		return refs.BlockTargets(ctx, tx, artifactID, address, offsetBlocks(offsets), targets)
+		caller, _ := ctx.Value(pointerCallerKey{}).(model.Actor)
+		return refs.BlockTargets(ctx, tx, artifactID, address, offsetBlocks(offsets), pointers, caller)
 	}); err != nil {
 		return err
 	}
@@ -1024,33 +1023,33 @@ func ReplacementRendering(markdown string) (string, error) {
 // and leaves its room no record (ledgerSeed.owesNothing). So no resumption, room load or Shutdown
 // finds a settlement owed and warms the room for one, and WriteDocumentText answers that the
 // document owes none.
-func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (string, error) {
+func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (Stored, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
-		return "", errUnjoined
+		return Stored{}, errUnjoined
 	}
 	// Every check of the text alone runs first (seedRendering), so a text that breaks one of them
 	// and a rule below as well is refused for the text, as the markdown round trip refuses it.
 	seeded, read, err := seedRendering(markdown)
 	if err != nil {
-		return "", err
+		return Stored{}, err
 	}
 	// A new document holds no pointer, no check block and no reading before this write, so every
 	// one it seeds is checked: a pointer's target, a check's recorded result and the answer of the
 	// ask a reading stands in, which the database holds. The check blocks are found again for the
 	// recorded result, which a create pays once.
 	if err := refuseBlockPointers(ctx, tx, artifactID, seeded.tree, nil, seeded.offsets); err != nil {
-		return "", err
+		return Stored{}, err
 	}
 	if err := refuseCICheckBlocks(ctx, tx, artifactID, introducedCIChecks(checkBlockNodes(seeded.tree), nil)); err != nil {
-		return "", err
+		return Stored{}, err
 	}
 	if err := refuseReadingsWithoutAnswers(ctx, tx, artifactID, seeded.tree, nil); err != nil {
-		return "", err
+		return Stored{}, err
 	}
 	update, err := encodeDocumentTree(seeded.tree)
 	if err != nil {
-		return "", fmt.Errorf("seed live document tree: %w", err)
+		return Stored{}, fmt.Errorf("seed live document tree: %w", err)
 	}
 	owes := !isVersionedSeed(ctx) || seedOwesSettlement(seeded.tree)
 	appendCtx := ctx
@@ -1058,7 +1057,7 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 		appendCtx = withUnowedAppend(ctx)
 	}
 	if _, err := s.persistence.AppendUpdateTx(appendCtx, tx, artifactID, update, true); err != nil {
-		return "", fmt.Errorf("seed live document: %w", err)
+		return Stored{}, fmt.Errorf("seed live document: %w", err)
 	}
 	// The seeding actor is the caller's own first version author (written directly by the
 	// caller, never through writeVersionTx), so it must not join `pending` - only the
@@ -1071,9 +1070,10 @@ func (s *Service) SeedText(ctx context.Context, artifactID, markdown string, act
 	// one of it (Ledger.ReadBackOf).
 	ledgerFrom(ctx).wroteReadBack(artifactID, read)
 	// The version the caller queues of this rendering records the schema version that reads the
-	// tree it was rendered from (Ledger.SchemaVersionOf).
+	// tree it was rendered from (Ledger.SchemaVersionOf), and the stage that records the version
+	// counts that tree's task items rather than reading the rendering again (Stored).
 	ledgerFrom(ctx).wroteWholeText(artifactID, seeded.markdown, seeded.tree, false)
-	return seeded.markdown, nil
+	return Stored{Markdown: seeded.markdown, Tree: seeded.tree}, nil
 }
 
 // textRefusalError marks a refusal ReplaceText makes of its markdown alone: its parse's
@@ -1100,14 +1100,14 @@ func (e *textRefusalError) Unwrap() error { return e.error }
 // locks; a replacement that names none is taken unchecked (see below). A replacement whose live
 // state would pass the decode cap, because of the items earlier versions deleted, is stored as a
 // fresh history of the document while no room of it is open (rebuildUpload).
-func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error) {
+func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (Stored, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {
-		return "", errUnjoined
+		return Stored{}, errUnjoined
 	}
 	anchors, err := s.openAnchoredMarks(ctx, tx, artifactID)
 	if err != nil {
-		return "", err
+		return Stored{}, err
 	}
 	by := dropperOf(ctx, actor)
 	// The live document's locks, in their order (see liveWrite), are taken by the write's one read
@@ -1322,9 +1322,9 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	if err != nil && !(unchanged && errors.Is(err, websocket.ErrNoChanges)) {
 		var refused *textRefusalError
 		if errors.As(err, &refused) {
-			return "", refused.error
+			return Stored{}, refused.error
 		}
-		return "", wrapUnlessTooLarge(err, "replace live document")
+		return Stored{}, wrapUnlessTooLarge(err, "replace live document")
 	}
 	// A person's deletion of an answered ask's block in the browser that no settlement has
 	// versioned is in the tree this write read already, so the drop above does not see it, and the
@@ -1337,7 +1337,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 			err = holdRoomRemovals(ctx, tx, artifactID, roomRead, authors)
 		}
 		if err != nil {
-			return "", err
+			return Stored{}, err
 		}
 	}
 	ledger := ledgerFrom(ctx)
@@ -1347,9 +1347,11 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 	ledger.wroteReadBack(artifactID, read)
 	// The version the caller queues of this rendering records the schema version that reads the
 	// tree it was rendered from, the replacement as parsed (Ledger.SchemaVersionOf): a write the
-	// document already held stores that rendering too. A repair is recorded with it.
+	// document already held stores that rendering too. A repair is recorded with it. The stage
+	// that records the version counts that tree's task items rather than reading canonical again
+	// (Stored).
 	ledger.wroteWholeText(artifactID, canonical, written.tree, repaired)
-	return canonical, nil
+	return Stored{Markdown: canonical, Tree: written.tree}, nil
 }
 
 // anchorKinds names, for a person, each mark type an open anchor carries (openAnchoredMarks).
