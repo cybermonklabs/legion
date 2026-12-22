@@ -5,6 +5,7 @@ package replay_test
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -129,7 +130,7 @@ func (r *replay) compare(st modelState) string {
 				for _, q := range excused {
 					if !r.excused[q] {
 						r.excused[q] = true
-						r.t.Logf("%s state %d: excused resolver-era observation: context %s, model mailbox message %d, %s; the arm's mailbox holds no such message",
+						r.t.Logf("%s state %d: excused: context %s, model mailbox message %d, %s; the arm's mailbox holds no such message",
 							r.name, st.index, c, q, r.excusable(st, c)[q])
 					}
 				}
@@ -222,15 +223,16 @@ func termMarkerDiffs(msgs []mailboxMessage) []string {
 
 // excusable are the model mailbox messages of context c at st, by their model position, that the
 // comparison excuses where the arm's mailbox lacks them, each with what it is: the stream_replaced
-// marker that lateReplacedMarker stored, and the registration marker and each copy of a
-// registration whose record the source landed again after a restore lost it (relanded).
+// marker that lateReplacedMarker stored, the registration marker and each copy of a registration
+// whose record the source landed again after a restore lost it (relanded), and, on the router arm,
+// a copy a rebuild step stored again after an expiry (rebuildRepeats).
 func (r *replay) excusable(st modelState, c string) map[int]string {
-	// Both are resolver-era observations, which fan-out makes only once it adopts catch-up's
-	// resolver: the model marks a context by its head at the restore, and gives a re-landed
-	// registration the pair of the record that landed again.
+	// The first two are resolver-era observations, which fan-out makes only once it adopts
+	// catch-up's resolver: the model marks a context by its head at the restore, and gives a
+	// re-landed registration the pair of the record that landed again.
 	out := map[int]string{}
 	if q, p := lateMarker(r.trace, st.index, c); q > 0 {
-		out[q] = fmt.Sprintf("the stream_replaced marker that lateReplacedMarker stored after the registration at model record %d", p)
+		out[q] = fmt.Sprintf("a resolver-era observation, the stream_replaced marker that lateReplacedMarker stored after the registration at model record %d", p)
 	}
 	for i, it := range st.items {
 		if it.ctx != c {
@@ -239,13 +241,16 @@ func (r *replay) excusable(st modelState, c string) map[int]string {
 		switch it.kind {
 		case "register":
 			if relanded(st, it.src) {
-				out[i+1] = fmt.Sprintf("the registration marker of model record %d, the registration the source landed again for the lost record %d", it.src, st.stream[it.src-1].rev)
+				out[i+1] = fmt.Sprintf("a resolver-era observation, the registration marker of model record %d, the registration the source landed again for the lost record %d", it.src, st.stream[it.src-1].rev)
 			}
 		case "copy":
 			if p := inForce(st, c, it.src); p > 0 && relanded(st, p) {
-				out[i+1] = fmt.Sprintf("the copy of model record %d that the registration at model record %d takes, a registration the source landed again for the lost record %d", it.src, p, st.stream[p-1].rev)
+				out[i+1] = fmt.Sprintf("a resolver-era observation, the copy of model record %d that the registration at model record %d takes, a registration the source landed again for the lost record %d", it.src, p, st.stream[p-1].rev)
 			}
 		}
+	}
+	if r.kind == "router" {
+		maps.Copy(out, rebuildRepeats(r.trace, st.index, c))
 	}
 	return out
 }
@@ -301,6 +306,41 @@ func lateMarker(states []modelState, through int, c string) (q, p int) {
 		}
 	}
 	return 0, 0
+}
+
+// rebuildRepeats are, by model position, context c's copies that a rebuildStep stored by state
+// through, while a rebuild ran, again for a source whose copy an expire removed earlier in that
+// rebuild at or past its rebuildAt then, each with what it is. The router arm's owner runs a
+// rebuild whole at the step that begins it (absorbed), as production does, before any expire the
+// model puts between two of its rebuild steps, so it has no such copy to store again.
+func rebuildRepeats(states []modelState, through int, c string) map[int]string {
+	out := map[int]string{}
+	expired := map[int]int{}
+	for i := 1; i < len(states) && states[i].index <= through; i++ {
+		before, s := states[i-1], states[i]
+		if before.fanout.rebuildTo == 0 {
+			clear(expired)
+			continue
+		}
+		switch s.action {
+		case "expire":
+			k, err := s.pickInt("k")
+			if err != nil || k < 1 || k > len(before.items) {
+				continue
+			}
+			if it := before.items[k-1]; it.ctx == c && it.kind == "copy" && it.src >= before.fanout.rebuildAt {
+				expired[it.src] = s.index
+			}
+		case "rebuildStep":
+			for j := len(before.items); j < len(s.items); j++ {
+				it := s.items[j]
+				if e, ok := expired[it.src]; ok && it.ctx == c && it.kind == "copy" {
+					out[j+1] = fmt.Sprintf("the copy of model record %d that the rebuild stored again after the expire at state %d removed the one before, an expire the router arm's owner's rebuild, run whole at its start, came before", it.src, e)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // unroutedThrough reports whether each model record after from, through to, is one the router arm

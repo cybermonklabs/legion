@@ -618,6 +618,9 @@ type routerArm struct {
 	// held is routed as the last heal left it: the router routed each source at or below it before
 	// a restore of ENVOY_MAILBOXES may have taken the copies its owners confirmed.
 	held uint64
+	// window is each source the router routed to partition 0's owner, in order, those past routed
+	// aside: the sources the router's re-route sends again (reroute).
+	window []uint64
 	// turnPasses are, by model term, how many passes the routed owner's run may store at turns no
 	// writerCopy brought (turnPassLinks): one at its first turn (start), and one at the first turn
 	// after each move of its clock past its pass interval other than writerCopy's (advance).
@@ -840,13 +843,12 @@ func (a *routerArm) awaitTurn(term int) {
 // A source the router routed before a restore of ENVOY_MAILBOXES is taken again by term's owner
 // where that owner has not taken it, as after a forced restart, which resumes from the checkpoint:
 // the restore may have taken the copies the earlier owner stored, which the model's copy step
-// stores again. The router routes such a source again only when it next asks the owner, which
-// answers that it is behind (router.Router's "Owners"): at its next copy step or commit step. The
-// commit step would also commit partition 0's checkpoint through each source the router routed,
-// at or past seq, and acknowledge them, where the model's copy step moves neither, so the arm
-// takes the router's next copy step, which routes the owner's missing sources first and then the
-// next stored source. Without such a restore every earlier copy is still stored, so routing the
-// source again would store nothing, and the arm takes no step.
+// stores again. The router routes such a source again only once an owner it asks answers that it
+// is behind, at its next copy or commit step of a source that concerns the partition, which may
+// not come within the model's copy step; its commit step would also commit and acknowledge past
+// it. So the arm sends the owner the router's re-route itself (reroute). Without such a restore
+// every earlier copy is still stored, so routing the source again would store nothing, and the arm
+// takes no step.
 func (a *routerArm) copyThrough(term int, seq uint64) error {
 	for a.routed < seq {
 		if err := a.routeNext(); err != nil {
@@ -860,7 +862,50 @@ func (a *routerArm) copyThrough(term int, seq uint64) error {
 	if err != nil || at.seq >= seq {
 		return err
 	}
-	return a.routeNext()
+	return a.reroute(term, at.seq, seq)
+}
+
+// reroute routes term's owner, which has taken the sources through seen, each source of the
+// router's window past seen through seq again, in order, each naming the one before it, and sends
+// each again until the owner confirms its copy step, as router.Router.reroute does.
+func (a *routerArm) reroute(term int, seen, seq uint64) error {
+	o, err := a.owner(term)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := stepContext(a.w.t)
+	defer cancel()
+	after := seen
+	for _, s := range a.window {
+		if s <= seen || s > seq {
+			continue
+		}
+		route, err := json.Marshal(router.Route{Step: router.StepCopy, Term: a.router.Term(), StreamID: a.w.identity(bus.Stream), Seq: s, After: after})
+		if err != nil {
+			return err
+		}
+		for {
+			ask, done := context.WithTimeout(ctx, time.Second)
+			msg, err := a.watch.RequestWithContext(ask, router.RouteSubject(0), route)
+			done()
+			if o.Err() != nil {
+				return nil
+			}
+			if err != nil {
+				if ctx.Err() != nil {
+					return fmt.Errorf("term %d's owner did not confirm the route of %d again after %d: %w", term, s, after, err)
+				}
+				continue
+			}
+			var answer router.Confirmation
+			if err := json.Unmarshal(msg.Data, &answer); err != nil || answer.Status != router.StatusCopied {
+				return fmt.Errorf("term %d's owner answered the route of %d again after %d with %s, %v", term, s, after, msg.Data, err)
+			}
+			break
+		}
+		after = s
+	}
+	return nil
 }
 
 // settleThrough gives term's owner its turns until it has settled seq, a repository source the
@@ -898,12 +943,15 @@ func (a *routerArm) settleThrough(term int, seq uint64) error {
 	}
 }
 
-// routeNext has the router take its next copy step, which routes the next stored source.
+// routeNext has the router take its next copy step, which routes the next stored source, and
+// keeps it in window where the router sent partition 0's owner a route: only a source that
+// concerns no partition, as fan-out's own records, takes none.
 func (a *routerArm) routeNext() error {
 	next, err := a.w.ops.Leader(bus.Stream).NextBySubject(testnats.Context(a.w.t), bus.Stream, ">", a.routed+1)
 	if err != nil {
 		return fmt.Errorf("read the router's next source after %d: %w", a.routed, err)
 	}
+	routes := a.router.Counts().Routes
 	ctx, cancel := stepContext(a.w.t)
 	err = a.router.CopyStep(ctx)
 	cancel()
@@ -911,6 +959,9 @@ func (a *routerArm) routeNext() error {
 		return err
 	}
 	a.routed = next.Sequence
+	if a.router.Counts().Routes > routes {
+		a.window = append(a.window, next.Sequence)
+	}
 	return nil
 }
 
@@ -1004,6 +1055,7 @@ func (a *routerArm) heal() {
 		a.routed, a.committed = checkpoint, checkpoint
 	}
 	a.held = a.routed
+	a.window = slices.DeleteFunc(a.window, func(seq uint64) bool { return seq > a.routed })
 	for _, c := range a.connections() {
 		c.restore(a.w.t)
 	}
