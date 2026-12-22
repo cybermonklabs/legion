@@ -52,7 +52,6 @@ func OnePayloadOfEachKind(issue string, at time.Time) map[OutboxKind]OutboxPaylo
 		StepRecord{ID: "0b9e5c2a-7f43-5d1e-9a6b-3c4d5e6f7a8b", Task: "default", Step: 2, Kind: "step", Role: "implementer", Type: "implementation", Agent: "legion-leg-leg-1-implementer", Generation: 1},
 		PlanRecord{ID: "5d6e7f80-91a2-5b3c-8d4e-5f6a7b8c9d0e", Generation: 1, Source: "default", Tasks: []PlanRecordTask{{ID: "default", Steps: []string{"planner"}}}},
 		ClaimRelease{Session: "ses-1"}, CloseRead{Generation: 3}, CloseWaitPublish{Generation: 3},
-		AgentMessage{Role: claim.RoleImplementer, Session: "ses_implementer", Text: "Thanks, that settles it."},
 		MergeRead{Issue: issue, Generation: 3, Requester: RequesterPerson, Request: "issue.updated todo by user:a-person"},
 		ForwardMergeRead{ID: "observation", Generation: 1, Repo: "acme/widgets", Number: 42, BaseBranch: "main", From: "c0de", Head: "d00d"},
 		DesignNewsReconcile{}, PullRequestLinkRead{Repo: "acme/gadgets", Number: 7},

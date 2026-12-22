@@ -33,8 +33,7 @@ type builtSQL string
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
 // (record.MergeQueueRemoval), each merge-forward message, the ask to the task's implementation
 // agent or, in merging, the merger, and the word to the worker of the phase the issue stays in
-// (record.MergeForwardMessage), and a message that came for an agent while its claim was
-// released (record.AgentMessage). A start that waits for its pod is excepted
+// (record.MergeForwardMessage). A start that waits for its pod is excepted
 // (pods.StartWaitsForPodSQL, below). Four reads of GitHub reach no session themselves, but their
 // answers are what write a message, so each holds the pod as its message does: the read that
 // comes before a merge-queue removal's message (record.MergeQueueRead), the second read of a head
@@ -54,7 +53,7 @@ type builtSQL string
 // keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the pod for that wait only while
 // its claim is one this pod answers (idleWaitingRow).
 var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "cap_prompt", "update_ask", "merge_queue_read",
-	"merge_queue_removal", "conflict_confirm", "merge_forward", "pull_request_link_read", "pull_request_branch_read", "agent_message"}
+	"merge_queue_removal", "conflict_confirm", "merge_forward", "pull_request_link_read", "pull_request_branch_read"}
 
 // idleWaitingRow is the predicate, over the outbox with idleWaitingKinds as $2, of a row that
 // waits for a role of the pod, and so holds the pod and cancels its release at the boundary

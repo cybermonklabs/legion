@@ -315,6 +315,91 @@ func TestAnUnreadableRowHoldsItsLaneAndNoOther(t *testing.T) {
 	}
 }
 
+func TestARowOfTheDeletedAgentMessageKindIsLeftInPlace(t *testing.T) {
+	t.Parallel()
+	const issue, kind = "LEGION-1", "agent_message"
+	for _, tc := range []struct {
+		name         string
+		stored, lane record.OutboxLane
+		laterWaits   bool
+	}{
+		{"stored role-message lane holds only its due suffix", record.LaneRoleMessage, record.LaneRoleMessage, true},
+		{"a null stored lane holds no known lane", "", record.LaneKindUnknown, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			records := record.NewStore()
+			clock := microClock()
+			now := clock.Now()
+			// These merge-queue reads can finish without GitHub: their issue is not in merging.
+			earlier := plantOutboxRow(t, pool, issue, record.OutboxKindMergeQueueRead, record.LaneRoleMessage,
+				`{"number":41,"head":"c0de"}`, now.Add(-time.Second))
+			id := plantOutboxRow(t, pool, issue, kind, tc.stored,
+				`{"role":"implementer","session":"ses_implementer","text":"Thanks."}`, now)
+			later := plantOutboxRow(t, pool, issue, record.OutboxKindMergeQueueRead, record.LaneRoleMessage,
+				`{"number":42,"head":"c0de"}`, now.Add(time.Second))
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.MessagePost{Body: "the board lane still runs"}, now))
+			rowState := func(id int64) (string, bool) {
+				t.Helper()
+				var state string
+				err := pool.QueryRow(t.Context(), `select to_jsonb(o)::text from outbox o where id = $1`, id).Scan(&state)
+				if err == pgx.ErrNoRows {
+					return "", false
+				}
+				if err != nil {
+					t.Fatalf("read row %d: %v", id, err)
+				}
+				return state, true
+			}
+			before, found := rowState(id)
+			laterBefore, laterFound := rowState(later)
+			if !found || !laterFound {
+				t.Fatal("expected both planted rows in the outbox before running")
+			}
+
+			var logs syncBuffer
+			client := &postingDispatch{}
+			workflow := &workflowRuntime{}
+			runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: client,
+				now: func() time.Time { return now.Add(time.Second) }, clock: clock, log: slog.New(slog.NewJSONHandler(&logs, nil)),
+				readPullRequest: workflow.readPullRequest, applyMergeability: workflow.applyMergeability, mergeStateWait: workflow.mergeStateWait}
+			runner.hold = func(row record.OutboxRow) bool {
+				if row.ID == id {
+					t.Errorf("retired kind row %d reached the claim path", id)
+				}
+				return false
+			}
+			for range 2 {
+				if err := runner.RunOnce(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			if got := client.postsTo(issue); got != 1 {
+				t.Errorf("the separate board lane posted %d messages, want 1", got)
+			}
+			if _, ok := rowState(earlier); ok {
+				t.Errorf("the earlier role-message row %d did not finish", earlier)
+			}
+			if got, ok := rowState(id); !ok || got != before {
+				t.Errorf("retired kind row %d = %+v (present %t), want it unchanged as %+v", id, got, ok, before)
+			}
+			if got, ok := rowState(later); ok != tc.laterWaits || (ok && got != laterBefore) {
+				t.Errorf("later role-message row %d = %+v (present %t), want it left unchanged: %t", later, got, ok, tc.laterWaits)
+			}
+			lines := loggedLines(t, logs.String(), outboxUnreadableLine)
+			if len(lines) != 1 || lines[0]["row"] != float64(id) || lines[0]["kind"] != kind || lines[0]["why"] != "kind" ||
+				lines[0]["lane"] != string(tc.lane) {
+				t.Errorf("unreadable-row log = %v, want one unknown-kind warning for %s row %d on %s", lines, kind, id, tc.lane)
+			}
+			if got, want := runner.UnreadableRows(), map[string]int{kind: 1}; !maps.Equal(got, want) {
+				t.Errorf("UnreadableRows = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // RunOnce lists every lane at once, so a row this build cannot read counts while that list holds
 // it, and a lane the list no longer holds counts nothing: here the row's next_at moves an hour past
 // the clock, so the second list leaves it out.

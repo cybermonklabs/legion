@@ -34,9 +34,8 @@ const (
 	// QuestionForwarded is a question handed to the agent that runs its conversation, delivered once
 	// ForwardDelivered.
 	QuestionForwarded QuestionState = "forwarded"
-	// QuestionWoken is a question of an agent whose claim is released, given to that agent through
-	// the daemon's wake row (record.AgentMessage) in place of a reply the loop does not post:
-	// nothing is posted and the controller is told nothing, and the woken agent answers it.
+	// QuestionWoken is a question the loop gave to a released agent through its wake interface
+	// instead of posting a reply or telling the controller. The woken agent answers it.
 	QuestionWoken QuestionState = "woken"
 	// QuestionDropped is a question the loop ended with nothing posted.
 	QuestionDropped QuestionState = "dropped"
@@ -49,29 +48,27 @@ const (
 // (Kind: message, mention, ask_reply, thread_reply, envoy); whether the agent may reply that it
 // asks nothing; the hand-off as received; its state; the reply decided for it (its kind, its text,
 // why it is passed on); whether a forward reached the running agent; whether its agent is given
-// its message through the daemon's wake row (Wake); whether it holds a person's decision for that
-// row (HoldsDecision), and whether the parked-decision relay carries that decision
-// (DecisionRelayed); how many hand-offs carried it; and when it was first and last handed off and
-// last changed.
+// its message through the answer loop's wake interface (Wake); whether it holds a person's
+// decision for that wake (HoldsDecision); whether the parked-decision relay carries that
+// decision (DecisionRelayed); how many hand-offs carried it; and when it was first and last
+// handed off and last changed.
 //
 // Wake is set for a question whose claim was released when the loop received or decided it: a
 // person's decision that also asks, received for a released claim, holds the decision for the
-// wake row written once the question is posted, and a reply the loop does not post for a
-// released claim (one the controller would hear of, or one that asks nothing) is given to the
-// agent through that row in its place.
+// wake requested once the question is posted. A reply the loop does not post for a released claim
+// (one the controller would hear of, or one that asks nothing) goes to the agent through that wake.
 //
 // HoldsDecision is set where the question is recorded and never changed: its hand-off carries a
 // person's decision on the agent's ask, and the agent's claim was released then, so the loop gave
-// the decision to nobody else and holds it for the agent's wake (Wake). The wake row then carries
-// the decision (record.AgentMessage's Decision), which goes to the architect or the controller if
-// the claim fails or retires before the row wakes it.
+// the decision to nobody else and holds it for the agent's wake (Wake). The wake carries the
+// decision, which goes to the architect or controller if the claim fails or retires first.
 //
 // DecisionRelayed is set with HoldsDecision and never changed either: whether the parked-decision
 // relay carries the held decision itself, as the loop read it where it recorded the question
-// (workflow.RelaysDecision), since that relay acts when the person decides. The wake row carries
-// it with the decision (record.AgentMessageDecision.Relayed), and the row's pass of the decision
-// goes by it rather than by the tree as it stands at the pass. A question recorded before the
-// column existed reads false.
+// (workflow.RelaysDecision), since that relay acts when the person decides. The wake carries it
+// with the decision (record.AgentMessageDecision.Relayed), so passing the decision on uses the
+// original judgment rather than rereading the tree. A question recorded before the column existed
+// reads false.
 type AnswerQuestion struct {
 	ID               string
 	Project          string

@@ -1,0 +1,9 @@
+kind: Removed
+body: >-
+  The daemon no longer recognizes the unused `agent_message` outbox kind. If a stored row of
+  that kind exists, the daemon leaves it in place, logs and counts it as unreadable, and leaves
+  later rows of its stored lane waiting behind it. A row with no stored lane holds no known
+  lane. Listener wakes named `agent_message` and decisions held by the answer loop are unchanged.
+time: 2026-12-22T05:09:33Z
+custom:
+    Issue: INFRA-9295

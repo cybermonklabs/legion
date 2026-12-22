@@ -609,19 +609,6 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Step != MergeForwardAsk && value.SentLaunch != 0 {
 			return fmt.Errorf("only a merge-forward ask sent again at a launch names the launch it was sent at; a %s names %d", value.Step, value.SentLaunch)
 		}
-	case AgentMessage:
-		if !claim.IsRole(value.Role) {
-			return fmt.Errorf("a message for a released agent names the agent's role on the issue; %q is no role", value.Role)
-		}
-		if err := namedClaim(value.Claim, issue); err != nil {
-			return err
-		}
-		if value.Session == "" || value.Text == "" {
-			return fmt.Errorf("a message for a released agent names the session it was handed off for and carries the text the agent is told")
-		}
-		if value.Decision != nil && value.Decision.ID == "" {
-			return fmt.Errorf("a decision a message for a released agent carries names the decision's id")
-		}
 	// The rest of what Dispatch takes is Dispatch's to judge, and a value it refuses ends the row
 	// with a warning (the outbox's permanentRefusal). These two it would not: an empty id
 	// addresses the route's parent path, which Dispatch's router answers NOT_FOUND "no route for
