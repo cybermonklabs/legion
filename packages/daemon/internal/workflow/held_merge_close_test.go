@@ -370,6 +370,8 @@ func TestAStackedChildClosesWithOneProductionCheck(t *testing.T) {
 	})
 }
 
+// Removing an unstarted task from the plan lets the stopped child take its recorded merge
+// without restarting the task that merged. The earlier merge alone leaves the child held.
 func TestAStoppedChildTakesItsMergeWhenThePlanCancelsAnotherTask(t *testing.T) {
 	t.Parallel()
 	merging := stoppedBeforeItsFirstStep
@@ -389,6 +391,8 @@ func TestAStoppedChildTakesItsMergeWhenThePlanCancelsAnotherTask(t *testing.T) {
 	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
 }
 
+// The recorded merge leaves the child held while the other task has only passed its steps.
+// When attestation records that task as done, the child enters verifying at its own merge.
 func TestFinishingTheOtherTaskStandsAStoppedChildInVerifyingAtItsMerge(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAwaitingAttestation(t, false)

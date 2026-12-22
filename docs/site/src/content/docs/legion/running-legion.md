@@ -268,10 +268,10 @@ webhook or a separate read:
   The merge of a task's own pull request ends that task, regardless of its target branch. An issue
   waiting on that merge enters `verifying` once no other pull request of the issue holds its close.
   A child held after its merging task stopped can also enter `verifying` at its own merge once its
-  other tasks are done or cancelled. The issue then waits for its checks and for the issues beneath
-  it ([the close](/legion/legion/concepts/#the-close)), and tells the architect
-  `pr-merged` if the issue is not yet waiting on the merge, or `pr-holds-close` for each pull
-  request the issue links that is still open. A close without merging tells the architect
+  other tasks are done or cancelled. The issue then waits for its checks and the issues beneath
+  it ([the close](/legion/legion/concepts/#the-close)). The daemon sends the architect
+  `pr-merged` if the issue is not yet waiting on the merge, or `pr-holds-close` for each open
+  pull request the issue links. A close without merging tells the architect
   `pr-closed-others-open` while another pull request of the issue that holds the close is open:
   one the issue links, or the task's own. Another open pull request on the task's branch that the
   issue does not link holds nothing. The close of the last one that holds the close first reads
@@ -286,8 +286,13 @@ webhook or a separate read:
   close of such a pull request after that merge, or after the merge that carried it on, tells the
   architect nothing and reads no branch, since the work it holds merged.
   The comment is written once: after a lost answer, the retry looks for the comment's hidden key before it writes again.
-  The daemon records whether the base is another issue's branch when it records the merge, so
-  a later run of the base issue does not change that decision.
+  The daemon records whether the target is another issue's branch when it records the merge.
+  A non-default branch counts if the daemon records a pull request from it for another issue in
+  the same repository, or if it has that issue's Legion branch name (`legion/<KEY>`, a task branch,
+  or a join branch). For a merge into such a branch that is not the task's own merge, the daemon
+  sends `pr-merged-into-base`. It also sends that notice if a later merge leaves the change on
+  another issue's join branch. The change does not leave the join branch unless the join runs
+  again. That path opens no additional production check and closes no other task's pull request.
 - **A head that moved.** These reads, the merge-state ladder, the base's batch and the conflict
   confirm follow a head GitHub shows open but the record does not hold.
   They first apply the unrecorded pushes they can rebuild from GitHub's branch activity, oldest

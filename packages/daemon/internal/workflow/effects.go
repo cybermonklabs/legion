@@ -53,12 +53,9 @@ func phaseFinishedBy(ctx context.Context, store record.Store, renames ghrepo.Ren
 	return mergeFinishedBy(ctx, store, renames, tx, key, pr)
 }
 
-// phaseFinishedByRun is phaseFinishedBy for a reader of a step of the issue keyed key that has a
-// run, as a carried root's start reads where that merge went (ArchitectStartOf), the ready of a
-// worker (readyWorkerTask), a silence (PhaseWorkerOwedTurn) and the boot's and the promotion's
-// passes over the issues at work (PhaseFinished): the merge it judges is the pull request the run
-// of the merging task's place names, an ended run's too, and, where that place has no run of the
-// issue's generation, the row phaseFinishedBy reads (record.Store.MergeRunPullRequestRow).
+// phaseFinishedByRun checks whether merging has ended for the worker at the task's merge.
+// It reads the pull request named by the latest run of that place, open or ended. If there
+// is no applicable run, it reads the row selected by MergeRunPullRequestRow.
 func phaseFinishedByRun(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, key string, at phase.Phase) (*record.PullRequest, error) {
 	if at != phase.Merging {
 		return nil, nil

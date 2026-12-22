@@ -13,8 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The tree the tests of a merge that takes (ownMergeTakes) drive: the root LEGION-208 and its child
-// LEGION-209 on sjawhar/legion.
+// These tests exercise the recorded merges of root LEGION-208 and child LEGION-209.
 const (
 	omRoot  = "LEGION-208"
 	omChild = "LEGION-209"
@@ -73,8 +72,8 @@ func omAtItsMerge(t *testing.T, c omCase, steps ...string) *retroRig {
 // closeMerged takes nothing while they are owed. The tester passes, the reviewer reports, and a
 // writer approves the merged head: the issue stands in verifying with no rerun left.
 //
-// Before TakeMergeInPlace used ownMergeTakes, it refused the child's merge into its parent's
-// branch, leaving the child in merging. The root's merge to main is a control that both rules take.
+// Rejecting a recorded merge by its base leaves the child in merging after its last rerun.
+// The root's merge to main is the control.
 func TestTheLastRerunsPassTakesAMergeThatTakesInPlace(t *testing.T) {
 	t.Parallel()
 	for _, c := range omCases() {
@@ -130,11 +129,9 @@ func TestTheLastRerunsPassTakesAMergeThatTakesInPlace(t *testing.T) {
 // which then closes unmerged, and the replacement, recorded open on the issue's branch at another
 // head, merges before any event of it.
 //
-// The case is a child whose replacement #44 merges into its parent's branch, its own merge that
-// takes (ownMergeTakes). Before the fix ReplacedAtMerge read only a merge to main, so no reset bound
-// the reviewer's rerun and closeMerged took #44 at once, with no review round (review r5 of #11857 at
-// 3a928e75, M1): the child stood in verifying. The control is a root whose replacement #43 merges to
-// main, which the reset holds at its merge before and after the fix.
+// The child's replacement #44 merges into its parent's branch. If replacement detection
+// accepts only a merge to main, the child enters verifying without a new review round.
+// The root's replacement #43 merges to main and remains at merging with its rerun owed.
 func TestAReplacementMergedWhereItsMergeTakesWaitsForItsResetsReruns(t *testing.T) {
 	t.Parallel()
 	for _, c := range omCases() {

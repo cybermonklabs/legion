@@ -71,9 +71,9 @@ func rpMerger(effects []Effect) []string {
 // pull request whatever ranks first, so there is no replacement; and a state that holds #7, not the
 // replacement, changes nothing, binding included, so the rule applies again once #8's row is loaded.
 //
-// Before this rule used ownMergeTakes, it missed a replacement merged into another issue's
-// branch and took the merge with no reruns. A merged replacement gets the same reset for
-// roots and children, including when no earlier event loaded it open.
+// Restricting a replacement to merges to main would take a replacement merged into another
+// issue's branch without its reruns. The same reset applies to roots and children, even where
+// no earlier event loaded the replacement open.
 func TestAReplacementPullRequestAtTheMergeIsAResetOfItsOwn(t *testing.T) {
 	t.Parallel()
 	another := []int64{3, 4}
