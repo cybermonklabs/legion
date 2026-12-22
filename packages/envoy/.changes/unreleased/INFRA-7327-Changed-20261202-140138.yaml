@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   Personal agent tokens now expire (`expires_at` on `agent_tokens` and `agent_read_tokens`,
-  migration `20261222060347_agent_token_expiry`, which sets existing rows to 90 days after the
+  migration `20261222114300_agent_token_expiry`, which sets existing rows to 90 days after the
   migration without rewriting them). A mint may name an `expires_at` after the database's `now()`
   and at most 366 days after it (otherwise `400 AGENT_TOKEN_INPUT`), defaulting to 90 days after
   the mint; token lists carry `expires_at`, scope changes keep it, and from `expires_at` on a
