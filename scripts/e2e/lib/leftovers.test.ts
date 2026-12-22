@@ -1,7 +1,7 @@
 import { afterEach, expect } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hostGate } from "@legion/test-fixtures/host-tools";
+import { hostGate, hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { ownGroup, untilRunning } from "./own-group";
 import { procRootOf } from "./proc-root";
@@ -196,8 +196,12 @@ host.test(
       out: `refuse_leftovers: find exited 137 reading the working directories under ${root}: find ended with status 137 and printed nothing\nstatus 2\n`,
       err: "",
     });
+    const find = hostTool("find");
+    if (find === null) throw new Error("find is not on PATH");
     const unreadable = said(
-      findStub(`/usr/bin/find "$@"\necho "find: '$proc_root/1/cwd': Permission denied" >&2\nexit 1`)
+      findStub(
+        `${shellQuote(find)} "$@"\necho "find: '$proc_root/1/cwd': Permission denied" >&2\nexit 1`
+      )
     );
     expect(unreadable).toEqual({ out: "status 0\n", err: "" });
   }

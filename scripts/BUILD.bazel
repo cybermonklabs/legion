@@ -161,7 +161,9 @@ bun_test(
     script = None,
 )
 
-# Job test-arm64: checks the guides' semantic line breaks.
+# Job test-arm64: checks the guides' semantic line breaks. Its data names each guide it reads, each
+# package's ARCHITECTURE.md by its own label, so an edit to one guide selects it and an edit to
+# anything else in that package does not.
 # To run it by hand: bun test --timeout=60000 scripts/semantic-line-breaks.guides.test.ts
 bun_test(
     name = "bun_test_semantic_line_breaks_guides",
@@ -174,8 +176,20 @@ bun_test(
         ":e2e_files",
         "//:reads_scripts_guides",
         "//docs/site:reads_scripts_guides",
+        "//packages/cipher-client:ARCHITECTURE.md",
+        "//packages/claude-envoy:ARCHITECTURE.md",
+        "//packages/contracts:ARCHITECTURE.md",
+        "//packages/daemon:ARCHITECTURE.md",
+        "//packages/dispatch:ARCHITECTURE.md",
+        "//packages/envoy:ARCHITECTURE.md",
         "//packages/envoy:reads_scripts_guides",
+        "//packages/envoy-client:ARCHITECTURE.md",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",
+        "//packages/pi-envoy:ARCHITECTURE.md",
+        "//packages/pi-legion:ARCHITECTURE.md",
+        "//packages/pi-shared:ARCHITECTURE.md",
+        "//packages/proof-editor:ARCHITECTURE.md",
+        "//packages/test-fixtures:ARCHITECTURE.md",
     ],
     directory = "",
     script = None,
@@ -326,6 +340,7 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
+        "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",
         "//packages/envoy/internal/dispatch/api:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
@@ -449,12 +464,14 @@ control_inventory_test(
         ":control_live_conversation_send_order_case3_patch",
         "//packages/daemon/internal/dispatch:control_composed_workflows_drop_client_issue",
         "//packages/envoy/cmd/dispatch:control_issue_create_receiver_unknown_off",
+        "//packages/envoy/internal/cipher/identity/kubernetes:control_issue_create_receiver_pod_name",
         "//packages/envoy/internal/dispatch/api:control_issue_create_clients_edit_drops",
         "//packages/envoy/internal/dispatch/api:control_issue_create_clients_mint_authority",
         "//packages/envoy/internal/dispatch/api:control_issue_create_clients_p0",
         "//packages/envoy/internal/dispatch/api:control_issue_create_clients_read_beside",
         "//packages/envoy/internal/dispatch/api:control_issue_create_clients_read_only",
         "//packages/envoy/internal/dispatch/api:control_issue_create_receiver_no_person",
+        "//packages/envoy/internal/dispatch/api:control_issue_create_receiver_other_project",
         "//packages/envoy/internal/dispatch/api:control_issue_create_receiver_owner",
         "//packages/envoy/internal/dispatch/api:control_issue_create_receiver_v1_only",
         "//packages/envoy/internal/dispatch/pmdoc:control_composed_workflows_remove_issue",

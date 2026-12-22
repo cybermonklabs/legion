@@ -47,8 +47,6 @@ packages/envoy/deploy/
 # The envoy-infra command needs its module files and non-test Go sources, not its guides, scripts
 # or the held-port wrapper's Dockerfile. Excluding those files by name avoids wildcard
 # negations, which make BuildKit walk otherwise excluded .git and node_modules directories.
-# check-image-trigger-paths.sh refuses a new context input that release-envoy-listener.yaml's
-# push paths do not cover.
 packages/envoy/infra/*.md
 packages/envoy/infra/check-plugin-schema.sh
 packages/envoy/infra/docs/

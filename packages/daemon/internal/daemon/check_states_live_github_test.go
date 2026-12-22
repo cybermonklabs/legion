@@ -111,13 +111,17 @@ type statesRun struct {
 	startedAt, completedAt   time.Time
 }
 
-// statesPull is one pull request GitHub holds, as a read of it answers.
+// statesPull is one pull request GitHub holds, as a read of it answers: open, unless closed says
+// GitHub closed it, merged at mergedAt where merged says so.
 type statesPull struct {
 	number    int
 	head      string
 	branch    string
 	title     string
 	updatedAt time.Time
+	closed    bool
+	merged    bool
+	mergedAt  time.Time
 }
 
 // statesGitHub is the stand-in: its URL, its log, the tokens it minted and, of those, the CI
@@ -461,9 +465,9 @@ func statesRepository(full string) map[string]any {
 }
 
 // statesPullObject is pull as GitHub's REST answers a read of it: open on main at its head, from a
-// branch of the repository itself, mergeable and clean.
+// branch of the repository itself, mergeable and clean, unless pull says GitHub closed or merged it.
 func statesPullObject(pull statesPull) map[string]any {
-	return map[string]any{
+	object := map[string]any{
 		"number": pull.number, "state": "open", "title": pull.title, "body": "",
 		"html_url":   fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pull.number),
 		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
@@ -472,6 +476,15 @@ func statesPullObject(pull statesPull) map[string]any {
 		"base": map[string]any{"ref": "main", "repo": statesRepository(liveRepo)},
 		"head": map[string]any{"ref": pull.branch, "sha": pull.head, "repo": statesRepository(liveRepo)},
 	}
+	if pull.closed || pull.merged {
+		object["state"], object["closed_at"] = "closed", pull.updatedAt.UTC().Format(time.RFC3339)
+	}
+	if pull.merged {
+		object["merged"], object["merged_at"] = true, pull.mergedAt.UTC().Format(time.RFC3339)
+		object["merge_commit_sha"] = headCommit(pull.head, "merge")
+		object["merged_by"] = map[string]any{"login": "check-states-author"}
+	}
+	return object
 }
 
 // statesRunObject is run of head as a listing of check runs answers it, and as the check_run object
