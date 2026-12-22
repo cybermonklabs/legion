@@ -8861,6 +8861,76 @@
       "name": "Workflow.AttestHeadScope.gate_opens_on_own_head_read_all",
       "module": "Cores.Workflow.AttestHeadScope",
       "test": "TestLean_AttestHeadScope_gate_opens_on_own_head_read_all"
+    },
+    {
+      "name": "Workflow.HandOffEndsWait.mem_set_id",
+      "module": "Cores.Workflow.HandOffEndsWait",
+      "test": "TestLean_HandOffEndsWait_mem_set_id"
+    },
+    {
+      "name": "Workflow.HandOffEndsWait.handOff_ends_wait",
+      "module": "Cores.Workflow.HandOffEndsWait",
+      "test": "TestLean_HandOffEndsWait_handOff_ends_wait"
+    },
+    {
+      "name": "Workflow.HandOffEndsWait.handOff_backed",
+      "module": "Cores.Workflow.HandOffEndsWait",
+      "test": "TestLean_HandOffEndsWait_handOff_backed"
+    },
+    {
+      "name": "Workflow.HandOffEndsWait.stale_moves",
+      "module": "Cores.Workflow.HandOffEndsWait",
+      "test": "TestLean_HandOffEndsWait_stale_moves"
+    },
+    {
+      "name": "Workflow.HandOffEndsWait.owed_moves",
+      "module": "Cores.Workflow.HandOffEndsWait",
+      "test": "TestLean_HandOffEndsWait_owed_moves"
+    },
+    {
+      "name": "Workflow.Faults.HandOffKeepsWait.facts",
+      "module": "Cores.Workflow.Faults.HandOffKeepsWait",
+      "test": "TestLean_Faults_HandOffKeepsWait_facts"
+    },
+    {
+      "name": "Workflow.Faults.HandOffKeepsWait.stall",
+      "module": "Cores.Workflow.Faults.HandOffKeepsWait",
+      "test": "TestLean_Faults_HandOffKeepsWait_stall"
+    },
+    {
+      "name": "Workflow.Faults.HandOffKeepsWait.refutes_rule",
+      "module": "Cores.Workflow.Faults.HandOffKeepsWait",
+      "test": "TestLean_Faults_HandOffKeepsWait_refutes_rule"
+    },
+    {
+      "name": "Workflow.Faults.OwedKeepsWait.facts",
+      "module": "Cores.Workflow.Faults.OwedKeepsWait",
+      "test": "TestLean_Faults_OwedKeepsWait_facts"
+    },
+    {
+      "name": "Workflow.Faults.OwedKeepsWait.stall",
+      "module": "Cores.Workflow.Faults.OwedKeepsWait",
+      "test": "TestLean_Faults_OwedKeepsWait_stall"
+    },
+    {
+      "name": "Workflow.Faults.OwedKeepsWait.refutes_rule",
+      "module": "Cores.Workflow.Faults.OwedKeepsWait",
+      "test": "TestLean_Faults_OwedKeepsWait_refutes_rule"
+    },
+    {
+      "name": "Workflow.Witnesses.HandOffLegacy.stale_is_legacy",
+      "module": "Cores.Workflow.Witnesses.HandOffLegacy",
+      "test": "TestLean_Witnesses_HandOffLegacy_stale_is_legacy"
+    },
+    {
+      "name": "Workflow.Witnesses.HandOffLegacy.boot_then_handoff",
+      "module": "Cores.Workflow.Witnesses.HandOffLegacy",
+      "test": "TestLean_Witnesses_HandOffLegacy_boot_then_handoff"
+    },
+    {
+      "name": "Workflow.Witnesses.HandOffLegacy.handoff_then_boot",
+      "module": "Cores.Workflow.Witnesses.HandOffLegacy",
+      "test": "TestLean_Witnesses_HandOffLegacy_handoff_then_boot"
     }
   ],
   "faults": [
@@ -11442,6 +11512,26 @@
       "test": "TestLean_Faults_SiblingHeadsWait_refutes",
       "valid": "Workflow.Faults.SiblingHeadsWait.control",
       "valid_test": "TestLean_Faults_SiblingHeadsWait_control"
+    },
+    {
+      "id": "handoff-free-keeps-wait",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HandOffKeepsWait",
+      "refutes": "Workflow.HandOffEndsWait.handOff_backed",
+      "witness": "Workflow.Faults.HandOffKeepsWait.refutes",
+      "test": "TestLean_Faults_HandOffKeepsWait_refutes",
+      "valid": "Workflow.Faults.HandOffKeepsWait.keeps_differs",
+      "valid_test": "TestLean_Faults_HandOffKeepsWait_keeps_differs"
+    },
+    {
+      "id": "handoff-owed-keeps-wait",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.OwedKeepsWait",
+      "refutes": "Workflow.HandOffEndsWait.handOff_backed",
+      "witness": "Workflow.Faults.OwedKeepsWait.refutes",
+      "test": "TestLean_Faults_OwedKeepsWait_refutes",
+      "valid": "Workflow.Faults.OwedKeepsWait.owed_differs",
+      "valid_test": "TestLean_Faults_OwedKeepsWait_owed_differs"
     }
   ]
 }

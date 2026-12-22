@@ -161,8 +161,7 @@ theorem invalid_of_idle {s : State} (hN : (s.tasks.map (·.id)).Nodup) {t : Task
 the wait, the task waiting for nothing) and what the wait of a busy one keeps (`waitAgent`). Where the loop meets a
 valid held start of the task at its place in the generation, nothing changes. Otherwise the task waits for nothing:
 a task waiting for its agent keeps its held start, exempt or not (`Ledger`), which the loop would have met. So the
-free branch's owe of the start that stands carries it, and #10082's free branch, which leaves the task's wait as it
-is, owes it the start of a task waiting for nothing. -/
+free branch clears no additional wait here, since the standing task already waits for nothing. -/
 theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core.Time} {start : Owe}
     (h : InvAt P s) (hSM : StartMatches s start)
     (hfree : ∀ (ti : Nat) (step : LineStep), ti < s.tasks.length → (s.tasks.getD ti default).id = start.task →
@@ -315,7 +314,12 @@ theorem awaitAgent_keeps_of {P : List (String × Int64)} {s : State} {at_ : Core
           have h2 : (w.episode != 0 && invalidAgentWait s w == "") = true := by simp [p4, p5]
           exact ⟨(s, []), b, by simp only [h1, h2, Bool.false_eq_true, ↓reduceIte]⟩
     split
-    · split
+    · have hc : { s.tasks.getD ti default with wait := "" } = s.tasks.getD ti default := by
+        generalize s.tasks.getD ti default = t at hw ⊢
+        cases t
+        simp_all
+      simp only [clearHandoffWait, hw, bne_self_eq_false, Bool.false_eq_true, ↓reduceIte, hc]
+      split
       · -- the agent is free and an owe of the start stands: nothing changes, and the owe carries the task
         rename_i _ hany
         obtain ⟨o, ho, hm⟩ := List.any_eq_true.mp hany

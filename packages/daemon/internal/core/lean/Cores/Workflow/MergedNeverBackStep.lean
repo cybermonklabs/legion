@@ -99,6 +99,7 @@ theorem mout_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks
     MOut s (awaitAgent s t start) := by
   unfold awaitAgent
   simp only [Id.run_pure, Id.run_bind]
+  simp only [clearHandoffWait_put]
   repeat' split
   all_goals first
     | exact mout_same hN []
@@ -113,8 +114,13 @@ theorem mout_awaitAgent (s : State) (t : Core.Time) (start : Owe) (hN : (s.tasks
          dsimp only [Id.run_pure]
          first
            | exact mout_same hN []
-           | exact mout_keeps (KeepsMerged.enterReady (KeepsMerged.refl _ hN)
-               (await_facts hN (found_of_not ‹_›) (running_of_guard ‹_›)))
+           | exact mout_keeps (KeepsMerged.put (KeepsMerged.refl _ hN) rfl
+               (TaskOK.congr (TaskOK.refl _ _) rfl rfl rfl rfl rfl rfl))
+           | exact mout_keeps (KeepsMerged.enterReady
+               (KeepsMerged.put (KeepsMerged.refl _ hN) rfl
+                 (TaskOK.congr (TaskOK.refl _ _) rfl rfl rfl rfl rfl rfl))
+               (StartOK.congr (await_facts hN (found_of_not ‹_›) (running_of_guard ‹_›))
+                 rfl rfl rfl rfl rfl rfl))
            | exact mout_keeps (KeepsMerged.waitAgent
                (KeepsMerged.forgetRunningAgent (KeepsMerged.mootOwed (KeepsMerged.refl _ hN)))
                (await_facts hN (found_of_not ‹_›) (running_of_guard ‹_›)))

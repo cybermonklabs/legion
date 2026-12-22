@@ -1106,6 +1106,7 @@ theorem keptBy_awaitAgent (s : State) (t : Core.Time) (start : Owe) : KeptBy s (
     rcases forIn_none_or s.agentWaiters t (s, []) f hf with h0 | h0 <;> rw [hr] at h0 <;> cases h0 <;> rfl
   unfold awaitAgent
   dsimp only [Id.run, pure, bind]
+  simp only [clearHandoffWait_put]
   repeat' split
   all_goals first
     | exact keptBy_same rfl
@@ -1117,6 +1118,7 @@ theorem keptBy_awaitAgent (s : State) (t : Core.Time) (start : Owe) : KeptBy s (
          all_goals first | exact Or.inl rfl | exact Or.inr rfl) hr
        subst hrs
        exact keptBy_same rfl)
+    | exact keptBy_of (KeepsStarts.enterReady (KeepsStarts.refl _)) rfl
     | (refine keptBy_of (a := { s, effects := [], «at» := t }) ?_ rfl
        repeat' keeps_step)
 
