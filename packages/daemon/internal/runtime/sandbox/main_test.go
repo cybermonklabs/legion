@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // sandboxTestParallelism is how many of this package's tests run at once when the command line
@@ -38,7 +39,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	fixtureenv.MustGuard()
-	os.Exit(testpg.Main("legion_sandbox_test", m.Run))
+	os.Exit(testpg.Main("legion_sandbox_test", func() int { return testwait.Run(m) }))
 }
 
 // Every test of this package calls t.Parallel() as its first statement or says why not
