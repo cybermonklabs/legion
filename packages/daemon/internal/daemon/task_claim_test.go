@@ -94,7 +94,7 @@ func TestSubsetClaimRacesSourceStartOnOneReservation(t *testing.T) {
 	r.on(source)
 	r.giveTasksPlan(tasksPlan{
 		order: []string{"a", "b", "c", "finish"},
-		needs: map[string][]string{"c": {"a"}, "finish": {"b", "c"}},
+		needs: map[string][]string{"c": {"a"}, "finish": {"a", "b", "c"}},
 		steps: map[string]string{"a": "implementer:k", "b": "implementer:k", "c": "implementer", "finish": "tester"},
 	})
 	r.openGate(phase.Implementing)
@@ -198,11 +198,12 @@ func TestSubsetClaimFencesACopiedSourceStart(t *testing.T) {
 	})
 	t.Cleanup(releaseCopy)
 	taker, source := r.key, r.issues[1].key
-	r.givePlan("implementer")
+	r.givePlan("implementer", "tester")
 	r.openGate(phase.Implementing)
 	grant := r.workerOf(taker, claim.RoleArchitect).grant()
 	r.on(source)
-	r.giveTasksPlan(tasksPlan{order: []string{"b"}, steps: map[string]string{"b": "implementer"}})
+	r.giveTasksPlan(tasksPlan{order: []string{"b", "verify"}, needs: map[string][]string{"verify": {"b"}},
+		steps: map[string]string{"b": "implementer", "verify": "tester"}})
 	reparentSubsetRoot(r, source, taker)
 	r.openGate(phase.Implementing)
 	var original record.OutboxRow
@@ -404,11 +405,12 @@ func TestSubsetClaimRespectsCompositionAndSourceGate(t *testing.T) {
 				return base
 			})
 			taker, source := r.key, r.issues[1].key
-			r.givePlan("implementer")
+			r.givePlan("implementer", "tester")
 			r.openGate(phase.Implementing)
 			grant := r.workerOf(taker, claim.RoleArchitect).grant()
 			r.on(source)
-			r.giveTasksPlan(tasksPlan{order: []string{"b"}, steps: map[string]string{"b": "implementer"}})
+			r.giveTasksPlan(tasksPlan{order: []string{"b", "verify"}, needs: map[string][]string{"verify": {"b"}},
+				steps: map[string]string{"b": "implementer", "verify": "tester"}})
 			spec := r.specs[source]
 			if status, body := r.d.request(http.MethodPost, "/legion/v1/gates/register", map[string]any{
 				"grantId": r.worker(claim.RoleArchitect).grant(), "issue": source, "artifactId": spec, "version": 1,
