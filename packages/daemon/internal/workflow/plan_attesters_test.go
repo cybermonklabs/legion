@@ -29,7 +29,7 @@ func TestThePlanNodeAtTheGateOfAnAttestingRunNamesItsAttesters(t *testing.T) {
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskWaiting},
-		planTask{id: "b", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting})
+		planTask{id: "b", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskWaiting})
 
 	firstStep(t, pool, engine, root.Key)
 	assertAttestationRun(t, pool, root.Key, root.Generation)

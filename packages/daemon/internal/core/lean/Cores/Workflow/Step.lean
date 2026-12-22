@@ -304,7 +304,10 @@ def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (work
   else
     t := { t with «at» := t.«at» + 1 }
     st := { st with s.tasks := putTask st.s.tasks ti t }
-    st := enter st t false carried "" ended
+    if retriesListedInput st.s t (stepAt t t.«at»).1.role then
+      st := tellEnded (waitAttestation st ti) ended
+    else
+      st := enter st t false carried "" ended
   st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
 
@@ -381,36 +384,31 @@ def holdInputs (st : Stepping) : List String → Stepping
     let input := st.s.tasks.getD ii default
     holdInputs (if (!revocable input || lastImplementation input == 0) = true then st else waitVerifying st ii) ids
 
-/-- Go's `returnAttested`. A failure that holds no failed input of its run's entry and join attempt claims nothing
-(`false`, the stepping unchanged): the failure falls to `returnPlace` in `returnWork`, and the step runs again, or the
-first implementation step before it is entered (LEGION's decision of 2026-12-16 11:25Z). Else the task waits for
-attestation and each revocable failed input goes back to its last implementation step (`returnInputs`), or, while a task
-of the stepping verifies, stays where it stands (`holdInputs`, the hold Go's `returnInput` makes): the status
-change of the owner's model, which `enter` starts, with no rerun of the task at the same failing head. LEGION's
-decision of 2026-12-16 16:46Z (INFRA-3570), on the owner's comment
-dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1; a failure every failed input of which is on main
-by its own pull request never reaches here, since `attestationOf` refuses it (FAILED_INPUTS_ON_MAIN). The tasks that
-need a failed input are told its failed head only where it can go back: an input whose work is on main (`onMain`) is
-told to nobody (main's `returnable`, `workflow/attestation.go:427-436` at cybermonklabs/legion#9982's 22fa0ba1). -/
+/-- Go's `returnAttested`: return failed implementation inputs other than the task itself.
+The task waits for those inputs unless its own work failed, in which case `returnWork` returns it too. -/
 def returnAttested (st : Stepping) (ti : Nat) (carried : Handoff) : Bool × Stepping := Id.run do
   let mut st := st
   let t := st.s.tasks.getD ti default
-  if !st.s.attests || implements t || (attestedInputs st.s t t.«at»).length == 0 then
+  let (step, ok) := stepAt t t.«at»
+  if !ok then
     return (false, st)
-  let role := (stepAt t t.«at»).1.role
+  let role := step.role
   let row := rowAt st.s.rows t.id t.«at» role
   let (entry, _) := entryRun st.s.runs t.id t.«at» role
   let failed := failedInputs st.s t t.«at» entry.entry
   if failed.length == 0 then
     return (false, st)
+  let ownFailed := failed.headD "" == t.id
+  let failed := if ownFailed then failed.drop 1 else failed
   let verifies := aTaskVerifies st.s.tasks
-  st := waitAttestation st ti
+  if !ownFailed then
+    st := waitAttestation st ti
   for id in failed.filter (fun id => !onMain (taskOf st.s.tasks id).1) do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := tellInputHead st id a.sourceHead "failed" a.readHead
   st := if verifies then holdInputs st failed else returnInputs st failed { (default : FailedInput) with
     task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } carried
-  return (true, st)
+  return (!ownFailed, st)
 
 /-- Go's `returnPlace`: the place a fail of `t`'s step returns the work to: `returnTo` where the report
 names a step; else the first step before it of the type implementation (`returnTarget`); else the step
@@ -523,10 +521,10 @@ def releasedTask (t : Task) : Task :=
   if (t.wait != WaitVerifying) = true then t
   else { t with wait := if (t.state == TaskPassed) = true then "" else WaitAttestation }
 
-/-- Go's `rejoinAttester` (`attest.go`): the task at `ti`, which attests and implements nothing, goes back to its first
-attesting step to read its inputs' corrected work: a pass is counted, the task's owed tasks are withdrawn, and the
-step's start waits for the join of its needs at the next attempt. The rejoin enters that step, so it clears the step's
-round as an entry does (`clearRejoinedRound`: as `enteredRow` does, and at the reviewer's step every linked pull
+/-- Go's `rejoinAttester`: the task joins its corrected inputs and runs the attesting step again,
+at its current step if it implements or its first attesting step otherwise. The rejoin withdraws its owed tasks,
+raises the pass and join attempt, and clears the round as an entry does (`clearRejoinedRound`: as `enteredRow`
+does, and at the reviewer's step every linked pull
 request's decision), but its row keeps of the report it held the completion's time and verdict, which the settle's
 rejoin reads (`rejoinedRow`). So a decision recorded before the rejoin neither passes nor rejects the new join, and a
 person's approval waits for a report given on it (LEGION 2026-12-19 11:30:16Z). A carried join (`carried`, Go's
@@ -539,9 +537,9 @@ calls into
 def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Stepping := Id.run do
   let mut st := st
   let mut t := st.s.tasks.getD ti default
-  let place := firstAttesting t
+  let place := if implements t then t.«at» else firstAttesting t
   let (step, ok) := stepAt t place
-  if implements t || !ok then
+  if !ok then
     return st
   if aTaskVerifies st.s.tasks then
     return waitVerifying st ti
@@ -586,6 +584,10 @@ def settlePass (st : Stepping) : Stepping := Id.run do
       continue
     let (step, ok) := stepAt t t.«at»
     if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
+      continue
+    if retriesListedInput settled t step.role then
+      if (completionInputs settled t t.«at»).2 then
+        st := rejoinAttester st ti
       continue
     let row := rowAt st.s.rows t.id t.«at» step.role
     -- A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row

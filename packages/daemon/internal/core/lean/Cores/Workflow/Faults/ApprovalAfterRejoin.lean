@@ -150,6 +150,7 @@ def taskA : Task :=
 
 def taskC : Task :=
   { (default : Task) with id := "c", line := [reviewStep], «at» := 1, state := TaskRunning, needs := ["a"],
+                          attestationTargets := some ["a"],
                           wait := WaitAttestation, joinedHead := "c1", joinedInputs := [{ key := "a", head := "a1" }],
                           joinAttempt := 1, pullState := PullRequestOpen, pullHead := "c1" }
 

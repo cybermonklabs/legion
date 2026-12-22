@@ -521,10 +521,13 @@
 //     otherwise: T is the one task of an issue with no plan rows, which has no step to name, site 0,
 //     ReturnTo past T's last step, or ReturnTo not before site: refuse 409 RETURN_REFUSED; spent.
 //  14. The merge forward's fence, the inputs of T the step attests, and the late review, which the
-//     rules below read. Each reads attestedInputs(T, p), the work the step at p attests: none
-//     unless Attests and that step Attests; T itself where T implements and p is at or past T's
-//     last implementing place, since a step before it reads no implementation of T yet; else T's
-//     explicit targets, or the implementation inputs resolved through its needs if none are specified.
+//     rules below read. Each reads attestedInputs(T, p), the work the step at p attests. It
+//     attests nothing unless Attests and that step Attests. An attesting step reads T itself first
+//     if T implements and p is at or after T's last implementation step. It always reads the other
+//     known implementation tasks listed in T's attests, once and in list order. A need alone does
+//     not attest.
+//     A new plan can list another task only if it is a direct need. Stored targets can also name
+//     implementation work reached through an intermediate task.
 //     a. current, reported is planning, testing, reviewing, step or retro, PullRequest holds a
 //     merge forward, and r.Commit is not PullRequest.Head: where a merge forward of the record's
 //     stretch of work (its ask, else the newest that landed before it) replaced r.Commit, or where
@@ -657,21 +660,20 @@
 // (read_attestations), once in a step, where no read of T's own current head stands for the inputs
 // it needs now: a head is read once for those inputs. No read of a task on main is asked at its gate:
 // no read can send merged work back.
-// To return: where Attests, T implements nothing and its step attests inputs, the work goes back to
-// the inputs instead (below). Otherwise to place
-// ReturnTo; else to the first step place before T's whose step Implements; else, where no such step
-// stands before it, to T's place itself: the step runs again. A failed fix, or a failed first step,
-// with no step of the type implementation before it so runs again. A return to another place than
+// To return: a failed attestation returns each other implementation task it failed (below).
+// If it failed T's own work, or if no failed attestation is on record, T returns to ReturnTo
+// if set, else to the first implementing step before T's. If none stands before it, T's step
+// runs again. A return to another place than
 // T's own moots every task still owed to T at T's place as no longer wanted, as a move on does; a
 // return to T's own place leaves nothing, and its entry moots as any entry does. T stands at the
 // place, Pass rises by one, the place is entered moved back with the move's reason, and notice
 // (phase-finished) tells Owner as a move on does. So every fail has a place to return to, and no
 // task stops. The core counts no review round: the record's counts are the engine's.
-// To return the inputs: T waits for attestation, and for each input its evidence of the step's
-// entry failed, the tasks that need that input are told its failed head where its work is not on
-// main (tell, marked in Told under "attestation-input-told" so it is told once; merged work failed is
-// told to nobody), and an input whose steps passed (passed,
-// verifying or done) and whose own pull request did not merge to main is moved to its last
+// To return the inputs: unless its own work failed, T waits for attestation at the failed step.
+// For each other input its evidence of the step's entry and attempt failed, the tasks that need
+// that input are told its failed head where its work is not on main (tell, marked in Told under
+// "attestation-input-told" so it is told once; merged work failed is told to nobody). An input whose
+// steps passed (passed, verifying or done) and whose work is not on main is moved to its last
 // implementing place, running, its Pass raised, and that place entered moved back, with no
 // phase-finished notice and its owe_task carrying why it failed: a failed attestation is revoked on
 // the implementation task it attested, and a done input is done
@@ -681,11 +683,8 @@
 // for that verifying ("verifying"), a done or verifying one as it was, and the next change returns
 // it where it still would, as the settle's last pass holds its own returns. An input on main by
 // its own pull request stays where it is; a failure that names only such inputs is refused before
-// it is taken (14c). A failure
-// that failed no input
-// returns the inputs not at all and waits for nothing: it goes back as any failed step does (To
-// return), which enters the place ReturnTo names or runs T's own step again, since no step of a
-// task that attests its inputs implements.
+// it is taken (14c). If T returned to repair its own work, its failed attestation step waits
+// when T next reaches it, so the step can read the repaired inputs.
 // A move on and a return each end the run of the step T left; so do a pass the
 // merge's gate holds and a return of the inputs, where T did not already wait for attestation (the
 // engine's waitAttestation). end_step names the run (Task, Place, Role, row's Claim, entry's Entry,
@@ -775,7 +774,8 @@
 // task not yet started is not rejoined: its first start reads its inputs. While a task verifies, no
 // task is rejoined: a passed one, or a running one that waits for its attestation, waits for that
 // verifying ("verifying"), and an idle running one keeps its wait; the next change reads its
-// inputs. Any other task that waits
+// inputs. An implementing task waiting after a failure of a listed input rejoins at the failed
+// step once its join and attestation inputs have passed at recorded heads. Any other task that waits
 // for attestation at a step whose work stands moves on, carrying its row's report, at reviewing
 // only on an approval of its pull request's head, or of a head from which only merges of main lead
 // to it as Forward answers, and on a person's approval only where the row holds a report (a Commit
@@ -941,10 +941,10 @@
 // a head the approval read (the head itself, the head T's join took for it, or a read of this entry
 // and attempt recorded at that pair) — and each input it reads is recorded passed, attested by the
 // row's handoff record. A request for changes returns nothing where T's own pull request merged to
-// main, a linked pull request's included: no step changes T except to close it. Otherwise a task
-// that implements its own work returns as any other; a step that attests
-// nothing returns; else a request for changes returns the work only once it names what failed:
-// evidence of this entry and attempt, read at the decision's head and of the input's passed head;
+// main, a linked pull request's included: no step changes T except to close it. Otherwise a step
+// that attests nothing or only T's own work returns as any other step. A step that attests other
+// work returns it only once the request for changes identifies what failed: evidence of this
+// entry and attempt, read at the decision's head and of the input's passed head;
 // or, where the step attests one input alone and the decision's head is that input's work, that
 // input is recorded failed. Where every input it so fails is on main by its own pull request, the
 // failure is main's and nothing returns, no fail written. Else nothing returns: a completion that
@@ -959,8 +959,8 @@
 // "attestation-failure-on-main" where T's work is on main (the failure names T), or
 // where every input the rejection fails (its failed evidence where the row holds a decision, else the
 // one input it attests, the row holding a decision) is on main by its own pull request; and
-// "linked-rejection-undecided" where a linked pull request rejected the round, T implements nothing,
-// its step attests inputs, and T's own row holds no decision.
+// "linked-rejection-undecided" where a linked pull request rejected the round, T's step attests
+// another task, and T's own row holds no decision.
 //
 // The round emits no close and no moot of its own: the ones a settled round leads to are the moves'
 // (enter), each naming the episode of an owe effect the core emitted before and still holds in Owed.

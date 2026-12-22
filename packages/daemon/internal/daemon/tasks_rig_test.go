@@ -76,7 +76,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	planmodel "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -196,19 +195,20 @@ type takenPrompt struct {
 }
 
 // tasksPlan is an owner's plan of several tasks as the rig writes its plan.md (planText): each
-// task's id in the order the document lists them, the ids of the tasks each needs, and its steps
-// attribute.
+// task's id in document order, the tasks it needs, the tasks it attests, and its steps.
 type tasksPlan struct {
-	order []string
-	needs map[string][]string
-	steps map[string]string
+	order   []string
+	needs   map[string][]string
+	attests map[string][]string
+	steps   map[string]string
 }
 
 // examplePlan is the spec's example plan: a and b run `implementer
 // reviewer` with no key, c needs b, d needs a and c, c and d run `implementer:cd reviewer:r`, and
 // e, which needs d, runs `tester` alone.
 var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
-	needs: map[string][]string{"a": nil, "b": nil, "c": {"b"}, "d": {"a", "c"}, "e": {"d"}},
+	needs:   map[string][]string{"a": nil, "b": nil, "c": {"b"}, "d": {"a", "c"}, "e": {"d"}},
+	attests: map[string][]string{"e": {"d"}},
 	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",
 		"d": "implementer:cd reviewer:r", "e": "tester"}}
 
@@ -222,8 +222,7 @@ func newTasksRig(t *testing.T, conflicting bool, configure ...func(*config.Confi
 	t.Helper()
 	// planText writes named attestations. Seed those staged fields only in
 	// this fixture's Dispatch, not in the schema installed by default.
-	board := startScratchDispatchOn(t, scratchDispatchOptions{
-		env: []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}})
+	board := startScratchDispatchOn(t, scratchDispatchOptions{env: createsStagedAttests})
 	return startTasksRig(t, newLiveProofOn(t, workflowNATS(t)), board, conflicting, configure...)
 }
 
@@ -242,6 +241,11 @@ func startTasksRig(t *testing.T, proof liveProof, board *scratchDispatch, confli
 	r.keepSessionFile(r.key, architect.session)
 	return r
 }
+
+// createsStagedAttests is the setting of a scratch Dispatch that takes the plans a tasks rig writes:
+// they name attests (planText), which this Dispatch build reads and creates only from the next
+// release on, and a test process creates it when told.
+var createsStagedAttests = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
 
 // newTasksPodRig is a tasks rig before its owner's rig, which its caller gives it and boots
 // (newTasksRig, newLeftIssueRig): proof's daemon set to run under `runtime: kubernetes` over the
@@ -311,30 +315,27 @@ func (r *tasksRig) boot() {
 // session, so nothing in the pod peaks after the registration (supervise's podLoadSettle).
 const tasksRigLoadSettle = time.Millisecond
 
-// planText is the plan.md of p, each task's needs as references to the blocks of the issue's own
-// plan.md, each task's text naming the file its work writes. A step attests another task only
-// where its task lists it (R24), so a task whose steps hold no step of the type implementation
-// lists its needs in attests too, and its testers and reviewers attest the work they join.
+// planText writes the plan.md of p. Both needs and attests refer to blocks of that document.
 func (r *tasksRig) planText(p tasksPlan) string {
 	var text strings.Builder
-	roles := planmodel.BuiltinRoles()
-	for _, task := range p.order {
-		attributes := ""
-		if refs := p.needs[task]; len(refs) > 0 {
-			named := make([]string, len(refs))
-			for i, need := range refs {
-				named[i] = "dispatch://" + r.key + "/artifact/plan-md#b-" + need
-			}
-			list := strings.Join(named, " ")
-			attributes = ` needs="` + list + `"`
-			if !slices.ContainsFunc(strings.Fields(p.steps[task]), func(word string) bool {
-				role, _, _ := strings.Cut(strings.TrimPrefix(word, planmodel.JoinMark), ":")
-				return roles[role].Type == planmodel.TypeImplementation
-			}) {
-				attributes += ` attests="` + list + `"`
-			}
+	writeRefs := func(attribute string, refs []string) {
+		if len(refs) == 0 {
+			return
 		}
-		fmt.Fprintf(&text, ":::plan_task{#%s%s steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", task, attributes, p.steps[task], task, task)
+		text.WriteString(" " + attribute + `="`)
+		for i, ref := range refs {
+			if i > 0 {
+				text.WriteByte(' ')
+			}
+			text.WriteString("dispatch://" + r.key + "/artifact/plan-md#b-" + ref)
+		}
+		text.WriteByte('"')
+	}
+	for _, task := range p.order {
+		fmt.Fprintf(&text, ":::plan_task{#%s", task)
+		writeRefs("needs", p.needs[task])
+		writeRefs("attests", p.attests[task])
+		fmt.Fprintf(&text, " steps=%q}\nWrite %s.txt, the work of task %s.\n:::\n\n", p.steps[task], task, task)
 	}
 	return text.String()
 }

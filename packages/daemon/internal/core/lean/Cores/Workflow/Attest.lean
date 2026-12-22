@@ -134,22 +134,21 @@ def lastImplementation (t : Task) : Int64 := Id.run do
   return 0
 
 def integrationAttestationTargets (tasks : List Task) (t : Task) : List String :=
-  match t.attestationTargets with
-  | none => []
-  | some explicit => explicit.filter (fun id =>
-      t.needs.contains id && (taskOf tasks id).2 && implements (taskOf tasks id).1)
+  (t.attestationTargets.getD []).foldl (fun targets id =>
+    let (input, known) := taskOf tasks id
+    if id != t.id && !targets.contains id && known && implements input then targets ++ [id] else targets) []
 
 def attestationTargets (tasks : List Task) (t : Task) : List String :=
-  if implements t then [t.id] else integrationAttestationTargets tasks t
+  let listed := integrationAttestationTargets tasks t
+  if implements t then t.id :: listed else listed
 
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
   if !s.attests then []
   else
     let (step, ok) := stepAt t place
     if !ok || !step.attests then []
-    else if implements t then
-      if place < lastImplementation t then [] else [t.id]
-    else integrationAttestationTargets s.tasks t
+    else if implements t && place < lastImplementation t then integrationAttestationTargets s.tasks t
+    else attestationTargets s.tasks t
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
@@ -206,6 +205,11 @@ def failedInputs (s : State) (t : Task) (place entry : Int64) : List String := I
     if ok && a.verdict == VerdictFail && a.entry == entry && a.attempt == t.joinAttempt then
       failed := failed ++ [id]
   return failed
+
+def retriesListedInput (s : State) (t : Task) (role : String) : Bool :=
+  let (entry, _) := entryRun s.runs t.id t.«at» role
+  !(t.attestationTargets.getD []).isEmpty && implements t && !onMain t &&
+    (failedInputs s t t.«at» entry.entry).any (fun id => id != t.id)
 
 def putAttestation (evidence : List Attestation) (a : Attestation) : List Attestation :=
   let (old, ok) := evidenceOf evidence a.task a.attester a.position

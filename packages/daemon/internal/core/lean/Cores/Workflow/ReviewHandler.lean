@@ -47,8 +47,8 @@ The engine's readings on that path:
 - `attestation.go:465-471` `failureOnMain` and `:551-578` `rejectionReturnsWork`: a rejection whose failed tasks are all
   merged as their own work is not applied, and the reviewer is told once. `returnable` (`:446-459`) reads each failed
   task's own merged pull request.
-- `attestation.go:493-495`: a task that implements is failed by its own review, and a rejection of a linked pull
-  request is of other work: both are applied.
+- A rejection of a step that attests only its own work returns that work. Where an implementing step attests other
+  work, the rejection needs fail evidence that says which tasks to return.
 - `attestation.go:91-98` `passedHeadCurrent` reads `record.StoredPlan.ReadStands(task, evidence)`: the read must have
   compared the inputs the task needs now.
 - `attestation.go:431-442` `inputsDone` reads each need by `inputDone` (`:420-428`: record-done, or its steps passed
@@ -375,24 +375,30 @@ def engineTellOwnOnMain (st : Stepping) (t : Task) (row : Row) (other : Nat) : B
     message := { «to» := reviewer, role := Reviewer, body := failureOnMainWords pull head t.id [t.id] } }
   return (false, st)
 
-/-- The engine's `rejectedAttestation` (`attestation.go:480-544`). A task whose own pull request merged as the issue's
-work (`:482-492`) is failed by no rejection, whatever pull request it rejected: before any input is read, nothing is
-applied and its reviewer is told once (`engineTellOwnOnMain`), as the core's `rejectedAttestation` refuses a task on
-main (`Review.lean`), on any plan (`engineSettleReview`). The engine reads the own merge alone (`record.IssueMerged`
-of the round's own pull request, `own`, `:490`, the one `settleReview`'s guard reads), not `passedHeadOnMain`. A task
-that implements is failed by its own review, and a rejection of a linked pull request is of other work: both are
-applied (`:493-495`). A task that implements nothing fails its inputs: no attested input, applied; the inputs this entry
-and join attempt failed, applied where each failed at the decision's head and the input's passed head, and where the
-failure is not main's; else one input and a decision, a fail written where the decision's head is constructed from its
-passed head, and only where the failure is not main's. A clarification it sends (`clarifyAttestationFailure`, `:799`)
-is a prompt and a processed mark of a kind the core does not load. -/
+private def engineClarifyFailure (st : Stepping) (t : Task) (row : Row) (inputs : List String) : Stepping := Id.run do
+  let (entry, _) := entryRun st.s.runs t.id (rolePlace t Reviewer) Reviewer
+  let head := row.decision.head
+  let told : Told := { kind := "attestation-failure-clarification",
+                       key := s!"{st.s.issue}:{st.s.generation}:{t.id}:{entry.entry}:{t.joinAttempt}:{head}" }
+  if st.s.told.contains told then
+    return st
+  let body := s!"Your review of task {t.id} at head {head} requested changes. It reads implementation tasks [{String.intercalate " " inputs}]. " ++
+    "Complete the review with failed_tasks listing every failed input. Reuse the handoff record if its report is unchanged. " ++
+    "No input returned because the failure identifies no tasks."
+  let st := { st with s.told := putTold st.s.told told }
+  return engineTell st { (default : Effect) with
+    kind := EffectRoleMessage
+    message := { «to» := reviewerClaim st.s t, role := Reviewer, body := body } }
+
+/-- The engine checks the task's own merge before considering its inputs. It accepts a failure of only the task's
+own work without evidence. For other work it checks the entry, attempt and heads of the fail evidence, and keeps a
+decision that cannot yet identify the failed tasks. Only a task that implements nothing can infer a sole other input
+from the head it read. -/
 def engineRejectedAttestation (st : Stepping) (t : Task) (row : Row) (other : Nat) : Bool × Stepping := Id.run do
   if onMainByOwnPullRequest t then
     return engineTellOwnOnMain st t row other
-  if implements t then
-    return (true, st)
   let inputs := attestedInputs st.s t t.«at»
-  if inputs.length == 0 then
+  if inputs.isEmpty || inputs == [t.id] then
     return (true, st)
   let (entry, _) := entryRun st.s.runs t.id (rolePlace t Reviewer) Reviewer
   let decided := decisionHeld row.decision
@@ -404,8 +410,10 @@ def engineRejectedAttestation (st : Stepping) (t : Task) (row : Row) (other : Na
       if a.readHead != row.decision.head || a.sourceHead != input.passedHead then
         return (false, st)
     return engineRejectionReturnsWork st t row failed other
-  if inputs.length != 1 || !decided then
+  if !decided then
     return (false, st)
+  if inputs.length != 1 || implements t then
+    return (false, engineClarifyFailure st t row inputs)
   let (input, _) := taskOf st.s.tasks (inputs.headD "")
   let head := row.decision.head
   if input.passedHead == "" ||
@@ -497,19 +505,19 @@ def markHeld (st : Stepping) (ids : List String) : Stepping :=
 entry errs (`:254-256`); else it waits for its attestation (`:257-259`), each failed input's head is told
 (`tellInputHead`, the told marks the core loads), and each failed input whose record state is passed, and only such
 (`:285-288`, FactNext §5 item 3), is returned to its last implementation step, its pass counted (`recordPass`), its
-start handed off; one with no implementation step errs. While a task verifies (`aTaskVerifies`, the issue's own state
-verifying), no input returns. Each failed input that passed waits for that verifying (`markHeld`); if any input was
-held, including one already waiting, the attester also waits for the verifying instead of its attestation
-(`waitVerifying`). The rejection reaches it only where the attester's own work is not on main
-(`engineRejectedAttestation`). The core's revocable returns change the core's `returnAttested`, not the review path's;
-the children's hold of a returned input is deleted by the holds' note. -/
-def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
+start handed off; one with no implementation step errs. While a task verifies, each failed passed input waits
+instead of returning. The attester waits for that verification too unless its own work must return.
+`named` supplies the returnable failures of an implementing attester, including its own if it failed. -/
+def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) (named : Option (List String) := none) :
+    Option Stepping := do
   let t := st.s.tasks.getD ti default
   let (entry, _) := entryRun st.s.runs t.id t.«at» row.role
-  let failed := failedInputs st.s t t.«at» entry.entry
+  let (failed, ownFailed) := match named with
+    | none => (failedInputs st.s t t.«at» entry.entry, false)
+    | some ids => (ids.filter (· != t.id), ids.contains t.id)
   if failed.isEmpty then
     failure
-  let mut st := engineWait st ti
+  let mut st := if ownFailed then st else engineWait st ti
   for id in failed do
     let (a, _) := evidenceOf st.s.evidence id t.id t.«at»
     st := keepCore st (tellInputHead st id a.sourceHead "failed" a.readHead)
@@ -517,7 +525,8 @@ def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Steppin
     let held := heldInputs st failed
     if held.isEmpty then
       return st
-    return waitVerifying (markHeld st held) ti
+    let heldState := markHeld st held
+    return if ownFailed then heldState else waitVerifying heldState ti
   for id in failed do
     let (ii, _) := taskIndex st.s.tasks id
     let input := st.s.tasks.getD ii default
@@ -532,17 +541,26 @@ def engineReturnAttested (st : Stepping) (ti : Nat) (row : Row) : Option Steppin
   return st
 
 /-- `transition(TriggerReviewRejected)` (`engine_transition.go:56-129`, `:187-236`, `:268-338`) on the task at `ti`: an
-attester on an attesting plan returns its failed inputs (`:103-105`, `engineReturnAttested`); any other task returns to
-the implementation step before its review (`returnOf`, `workflow/line.go:767-783`), its pass counted. Where none comes
-before it, Go stops the task (`:109-111`, `stopUnreturned`); LEGION's decision of 2026-12-18 15:01Z (R7: the step runs
-again itself, as one return) deletes that stop on this path (`no-obsolete-hold-for-go.md` §8: `engine_transition.go:111`,
-`line.go:767-783`), so the step runs again at its own place (`returnPlace`, FactNext §5 item 4). No linger guard. -/
+attester returns the other work its review failed (`engineReturnAttested`). The task itself returns to the preceding
+implementation step only if it has no other work to attest or its own work failed. Where no implementation precedes
+its review, it runs the step again (`returnPlace`). -/
 def engineReturnWork (st : Stepping) (ti : Nat) (row : Row) : Option Stepping := do
   let t := st.s.tasks.getD ti default
-  if st.s.attests && !implements t && (attestedInputs st.s t t.«at»).length > 0 then
+  let inputs := attestedInputs st.s t t.«at»
+  if !implements t && !inputs.isEmpty then
     return (← engineReturnAttested st ti row)
+  let mut st := st
+  if inputs.any (· != t.id) then
+    let (entry, _) := entryRun st.s.runs t.id t.«at» row.role
+    let back := (failedInputs st.s t t.«at» entry.entry).filter
+      (fun id => !onMainByOwnPullRequest (taskOf st.s.tasks id).1)
+    if back.any (· != t.id) then
+      let returned ← engineReturnAttested st ti row (some back)
+      st := returned
+    if !back.contains t.id then
+      return st
   let back := { t with «at» := returnPlace t 0, pass := t.pass + 1, wait := "" }
-  let st := { st with s.tasks := putTask st.s.tasks ti back }
+  st := { st with s.tasks := putTask st.s.tasks ti back }
   return engineEnter (arrived st) ti
 
 /-- `recordReview` (`review_round.go:367-386`): an issue whose key names no claim keeps the head as the row's reviewed
@@ -757,6 +775,7 @@ then the merge. It stands at its review. -/
 def reviewer : Task :=
   { (default : Task) with
     id := "m", line := [reviewStep, mergeStep], «at» := 1, state := TaskRunning, needs := ["a"],
+    attestationTargets := some ["a"],
     joinedHead := "m1", joinedInputs := [{ key := "a", head := "a1" }], joinAttempt := 1,
     pullState := PullRequestOpen, pullHead := "m1" }
 

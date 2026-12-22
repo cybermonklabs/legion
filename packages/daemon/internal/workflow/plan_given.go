@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -66,6 +65,9 @@ func (e *Engine) planGiven(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven
 	if !given.recorded {
 		return intake.Result{}, nil
 	}
+	if err := e.tellInertAttests(ctx, tx, fact, given.stored); err != nil {
+		return intake.Result{}, err
+	}
 	if err := e.endSinksHold(ctx, tx, *given.issue, fact.Plan.Version); err != nil {
 		return intake.Result{}, err
 	}
@@ -85,6 +87,48 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 	e.logOnCommit(ctx, "workflow: an owner's plan is given again by another owner", "issue", fact.Issue, "generation", fact.Generation,
 		"version", fact.Plan.Version, "document", fact.Plan.ArtifactID, "given_by", fact.GivenBy, "giver", giversOf(held))
 	return nil
+}
+
+// tellInertAttests tells the issue's architect, in one plan-not-taken notice, each task whose
+// attests list the version adds or changes over held, the version in force, where the run started
+// without task attestations: that run keeps the completion rules it started with, so the lists
+// select nothing in it, and only a run of the issue that starts later reads them. A run that has
+// no run row yet but whose tasks already stood at an act is such a run; one that has not started is
+// not, since its first step reads the version with task attestations.
+func (e *Engine) tellInertAttests(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, held *record.StoredPlan) error {
+	if held == nil || held.TaskAttestations {
+		return nil
+	}
+	var changed []string
+	for _, task := range fact.Plan.Tasks {
+		if task.Attests == nil {
+			continue
+		}
+		if row, ok := held.TaskOf(task.ID); ok && row.Attests != nil && sameIDs(row.Attests, task.Attests) {
+			continue
+		}
+		changed = append(changed, task.ID)
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	run, err := e.store.RunRetro(ctx, tx, fact.Issue, fact.Generation)
+	if err != nil || run != nil && run.TaskAttestations {
+		return err
+	}
+	if run == nil && !slices.ContainsFunc(held.Tasks, func(task record.PlanTask) bool { return task.Place.Started() }) {
+		return nil
+	}
+	return e.notice(ctx, tx, fact.Issue, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+		"Version %d of the plan of %s names attests for %s, but its run started without task attestations: "+
+			"Legion took the version, and those lists select nothing in this run, which keeps the completion rules it started with. "+
+			"A run of %s that starts later reads them.",
+		fact.Plan.Version, fact.Issue, strings.Join(changed, ", "), fact.Issue)})
+}
+
+// sameIDs says whether a and b hold the same ids, whatever their order.
+func sameIDs(a, b []string) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(b, func(id string) bool { return !slices.Contains(a, id) })
 }
 
 // givenVersion is what versionRefusal read of a version it judged: the issue the record holds (nil
@@ -316,8 +360,22 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	return given, nil, nil
 }
 
-// Only selections the run uses can change the work of an existing step. The original list is
-// still written to the plan so a fresh run can read it.
+// attestersOf is each other task of p whose attests list, as attestsForComparison cut it, names
+// task, in p's task order.
+func attestersOf(p plan.Plan, task string) []string {
+	var attesters []string
+	for _, t := range p.Tasks {
+		if t.ID != task && slices.Contains(t.Attests, task) {
+			attesters = append(attesters, t.ID)
+		}
+	}
+	return attesters
+}
+
+// attestsForComparison is p with each task's attests list cut to the entries the run uses: those
+// that name an implementing task, where the run attests by task and the task has a step that
+// attests. An entry the run ignores changes the work of no existing step, so an edit to it alone
+// does not change a running task; the plan still stores the list as given, for a fresh run.
 func attestsForComparison(p plan.Plan, stored *record.StoredPlan) plan.Plan {
 	var tasks []plan.Task
 	for i, task := range p.Tasks {
@@ -325,8 +383,8 @@ func attestsForComparison(p plan.Plan, stored *record.StoredPlan) plan.Plan {
 			continue
 		}
 		var targets []string
-		if stored.TaskAttestations && !stored.Implements(task.ID) && slices.ContainsFunc(stored.Steps[task.ID], record.AttestingStep) {
-			targets = attesttarget.Direct(task.ID, false, task.Attests, task.Needs, stored.Implements)
+		if stored.TaskAttestations && slices.ContainsFunc(stored.Steps[task.ID], record.AttestingStep) {
+			targets = slices.DeleteFunc(slices.Clone(task.Attests), func(id string) bool { return !stored.Implements(id) })
 		}
 		if targets != nil && len(targets) == len(task.Attests) {
 			continue
@@ -483,6 +541,21 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 			continue
 		}
 		given.textOnly = append(given.textOnly, id)
+	}
+	// Who attests a task decides when it is done, which is behaviour, not text: a version that adds
+	// or removes an attester of a running, held or passed task changes that task, as R20 runs a
+	// running plan to its end as registered.
+	for _, task := range given.stored.Tasks {
+		if !task.State.RunningOrHeld() && task.State != record.TaskPassed {
+			continue
+		}
+		if slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == task.Task }) {
+			continue
+		}
+		if !slices.Equal(attestersOf(held, task.Task), attestersOf(next, task.Task)) {
+			refused = append(refused, plan.RunningTaskChanged(task.Task))
+			given.textOnly = slices.DeleteFunc(given.textOnly, func(id string) bool { return id == task.Task })
+		}
 	}
 	// The version keeps the stored steps of each task it leaves as it was and of each running task
 	// it changes in its text alone (givenRows), so each of those steps is judged at its stored type.

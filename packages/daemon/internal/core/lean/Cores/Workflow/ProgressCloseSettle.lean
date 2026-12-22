@@ -244,11 +244,11 @@ theorem attestationTarget_join {s : State} {t : Task} {id : String}
   split at h
   · exact absurd (List.mem_singleton.mp h) hne
   · cases ht : t.attestationTargets with
-    | none =>
-      exact List.mem_append_right _ (by simpa only [integrationAttestationTargets, ht] using h)
+    | none => simp [integrationAttestationTargets, ht] at h
     | some explicit =>
-      simp only [integrationAttestationTargets, ht, List.mem_filter, Bool.and_eq_true] at h
-      exact List.mem_append_left _ (List.contains_iff_mem.mp h.2.1)
+      simp only [integrationAttestationTargets, ht, List.mem_filter, Bool.and_eq_true,
+        List.contains_iff_mem] at h
+      exact List.mem_append_left _ h.2.1.1
 
 theorem phase_merging_merges {t : Task} (h : phaseAt t = Merging) : merges t = true := by
   unfold phaseAt stepAt at h
@@ -604,11 +604,11 @@ theorem implementationInputs_view (tasks : List Task) {x y : Task} (h : SameView
 
 theorem integrationAttestationTargets_view (tasks : List Task) {x y : Task} (h : SameView x y) :
     integrationAttestationTargets tasks y = integrationAttestationTargets tasks x :=
-  integrationAttestationTargets_congr rfl h.2.2.1 h.targets (implementationInputs_view tasks h)
+  integrationAttestationTargets_congr rfl h.2.2.1 h.targets (fun _ => rfl)
 
 theorem integrationAttestationTargets_agree {a b : List Task} (h : ViewsAgree a b) (t : Task) :
     integrationAttestationTargets b t = integrationAttestationTargets a t :=
-  integrationAttestationTargets_congr h.ids rfl rfl (implementationInputs_agree h t)
+  integrationAttestationTargets_congr h.ids rfl rfl (fun id => implements_of_view (h.find id).2)
 
 theorem lastImplementation_view {x y : Task} (h : SameView x y) : lastImplementation y = lastImplementation x := by
   unfold lastImplementation; rw [h.2.1]

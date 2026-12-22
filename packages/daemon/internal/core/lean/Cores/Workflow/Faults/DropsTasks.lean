@@ -34,7 +34,9 @@ def three : State :=
     issue := "L-7", tree := "L-1", generation := 3, owner := "L-1/architect",
     tasks := [{ (default : Task) with id := "a", line := [implStep], «at» := 1, state := TaskDone },
               { (default : Task) with id := "b", line := [implStep], «at» := 1, state := TaskRunning },
-              { (default : Task) with id := "t", line := [testStep], «at» := 1, state := TaskRunning, needs := ["a"] }] }
+              { (default : Task) with
+                id := "t", line := [testStep], «at» := 1, state := TaskRunning, needs := ["a"],
+                attestationTargets := some ["a"] }] }
 
 def settleEvent : Event := NewSettle 300
 

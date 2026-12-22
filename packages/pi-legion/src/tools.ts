@@ -1123,9 +1123,9 @@ export function createLegionTool(deps: {
         "Shared keys do not reuse sessions across roles. Unkeyed steps have agents of their own. " +
         "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
         "passes its own steps, from their joined work. " +
-        "A task without implementation attests only the implementation tasks it lists in `attests` from its direct needs, using the same references as `needs`; without `attests` its steps attest no task, as a need supplies and orders work and attests nothing. " +
-        "Legion ignores entries that name no task in this plan, no direct need, or a task with no implementation step. " +
-        "An implementing task attests its own work and ignores its `attests` list. The owner's acceptance attests nothing. Runs started before task attestations do not use `attests`. " +
+        "A task's testing or review steps attest the implementation tasks it lists in `attests`, using the same references as `needs`; without `attests` a task without implementation attests no task, as a need supplies and orders work and attests nothing. " +
+        "Legion refuses an `attests` reference that names no task in this plan, a task of another issue, or a task the listing task does not need. " +
+        "An implementing task attests its own work and then its listed tasks. A listed task with no implementation step adds nothing. The owner's acceptance attests nothing. Runs started before task attestations do not use `attests`. " +
         "A dependency's pass is not an attestation permitting merge. Independent tasks run at one time. Exactly one task is needed by no other task. Only that task merges the issue's work and runs its " +
         "retro. If it has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +

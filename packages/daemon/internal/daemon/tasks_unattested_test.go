@@ -59,14 +59,17 @@ var unattestedShapes = []unattestedShape{
 		steps: map[string]string{"a": "implementer", "b": "implementer tester"}}},
 	// Version 1 has c, an integration task whose tester attests a; version 2 deletes c while a works.
 	{name: "version_removes_reader", plan: tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
-		steps: map[string]string{"a": "implementer", "c": "tester"}}, removeWhileAWorks: "c"},
-	// c reads a with the owner's acceptance, a step of the type review that attests nothing
+		attests: map[string][]string{"c": {"a"}},
+		steps:   map[string]string{"a": "implementer", "c": "tester"}}, removeWhileAWorks: "c"},
+	// c lists a but reads it with the owner's acceptance, a step of the type review that attests nothing
 	// (record.AttestingStep).
 	{name: "reader_review_does_not_attest", plan: tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
-		steps: map[string]string{"a": "implementer", "c": "acceptance:owner"}}, ownerAccepts: true},
+		attests: map[string][]string{"c": {"a"}},
+		steps:   map[string]string{"a": "implementer", "c": "acceptance:owner"}}, ownerAccepts: true},
 	// The control: c is an integration task whose tester attests a.
 	{name: "control_independent_attester", plan: tasksPlan{order: []string{"a", "c"}, needs: map[string][]string{"c": {"a"}},
-		steps: map[string]string{"a": "implementer", "c": "tester"}}, control: true},
+		attests: map[string][]string{"c": {"a"}},
+		steps:   map[string]string{"a": "implementer", "c": "tester"}}, control: true},
 }
 
 func TestAnImplementationTaskReachesDoneOnlyWithAnIndependentAttestation(t *testing.T) {

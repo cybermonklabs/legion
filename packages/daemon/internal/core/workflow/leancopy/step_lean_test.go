@@ -1069,6 +1069,12 @@ func (g *stepGen) start() workflow.State {
 		if i := slices.IndexFunc(tasks, func(t workflow.Task) bool { return t.ID == "c" && len(t.Needs) > 0 }); i >= 0 {
 			c := &tasks[i]
 			switch r.IntN(4) {
+			case 0:
+				// A failure of several attested inputs must name which ones failed.
+				// With one need this arm instead exercises an omitted selection.
+				if len(c.Needs) > 1 {
+					c.AttestationTargets = slices.Clone(c.Needs)
+				}
 			case 1:
 				c.AttestationTargets = []string{}
 			case 2:
@@ -3093,7 +3099,7 @@ func caseAttesting() workflow.State {
 			{ID: "b", Line: impl("LEG-7/impl-b"), At: 1, State: workflow.TaskPassed, PassedHead: "b1", JoinedHead: "b1",
 				JoinedInputs: []workflow.Input{{Key: "head:b", Head: "b1"}}, ReadComparedKnown: true},
 			{ID: "c", Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: genClaim(workflow.Tester), Attests: true}},
-				At: 1, State: workflow.TaskRunning, Needs: []string{"a", "b"}, JoinedHead: "c0",
+				At: 1, State: workflow.TaskRunning, Needs: []string{"a", "b"}, AttestationTargets: []string{"a", "b"}, JoinedHead: "c0",
 				JoinedInputs: []workflow.Input{{Key: "a", Head: "a0"}, {Key: "b", Head: "b0"}}, JoinAttempt: 1,
 				PullState: workflow.PullRequestOpen, PullHead: "c1"},
 			{ID: "d", Line: impl("LEG-7/impl-d"), At: 1, State: workflow.TaskRunning, Needs: []string{"a"}},
@@ -3218,6 +3224,35 @@ func stepCases() []stepCase {
 	failB.FailedTasks = []string{"b"}
 	noTargetsC := caseAttesting()
 	noTargetsC.Tasks[2].AttestationTargets = []string{}
+
+	ownPlusListed := caseAttesting()
+	ownPlusListed.Tasks = ownPlusListed.Tasks[:3]
+	c := &ownPlusListed.Tasks[2]
+	c.Line = append(slices.Clone(ownPlusListed.Tasks[1].Line), c.Line...)
+	c.At, c.PassedHead, c.JoinedHead = 2, "c1", "c1"
+	c.Needs, c.AttestationTargets = []string{"a"}, []string{"a"}
+	c.JoinedInputs = []workflow.Input{{Key: "a", Head: "a1"}}
+	ownPlusListed.Runs = append(ownPlusListed.Runs[:2], caseRun("c", 2, workflow.Tester, 1))
+	passOwnPlusListed := passC
+	passOwnPlusListed.Read.Position = 2
+	passOwnPlusListed.Read.Inputs = []workflow.Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}
+	failListed := passOwnPlusListed
+	failListed.Verdict, failListed.FailedTasks, failListed.Body = workflow.VerdictFail, []string{"a"}, caseFailBody
+
+	earlyCritic := caseAttesting()
+	earlyCritic.Tasks = earlyCritic.Tasks[:3]
+	earlyCritic.PlanRoles = []string{genCritic}
+	early := &earlyCritic.Tasks[2]
+	early.Line = []workflow.LineStep{
+		{Phase: workflow.StepPhase, Role: genCritic, Claim: genClaim(genCritic), Type: workflow.TypeReview, Attests: true},
+		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+	}
+	early.Needs, early.AttestationTargets = []string{"b"}, []string{"b"}
+	early.JoinedHead, early.JoinedInputs = "c1", []workflow.Input{{Key: "b", Head: "b1"}}
+	earlyCritic.Runs = append(earlyCritic.Runs[:2], caseRun("c", 1, genCritic, 1))
+	earlyCritic.Runs[2].ReviewType = true
+	passCritic := caseReport("critic-pass", genCritic, 1, workflow.VerdictPass, "review passed", "")
+	passCritic.Task, passCritic.Commit = "c", "c1"
 
 	refusesFailedTask := func(start workflow.State, code string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
 		return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
@@ -3476,6 +3511,46 @@ func stepCases() []stepCase {
 					return f.Kind == workflow.EffectEndStep && f.Step.Task == "c" && f.Step.Result == workflow.ResultPassed
 				}) {
 					t.Fatalf("the pass answered %+v, want the end of c's passed step", effects[0])
+				}
+			},
+		},
+		{
+			name:   "early_critic_attests_listed_work",
+			start:  earlyCritic,
+			events: []workflow.Event{workflow.NewReport(200, passCritic)},
+			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+				want := []workflow.Attestation{{Task: "b", Attester: "c", Position: 1, Entry: 1, Attempt: 1,
+					SourceHead: "b1", ReadHead: "c1", Verdict: workflow.VerdictPass}}
+				if got := states[0]; !slices.Equal(got.Evidence, want) || got.Tasks[2].At != 2 {
+					t.Fatalf("critic's pass recorded %+v and moved c to %d, want %+v and place 2", got.Evidence, got.Tasks[2].At, want)
+				}
+			},
+		},
+		{
+			name:   "attest_own_and_listed_work",
+			start:  ownPlusListed,
+			events: []workflow.Event{workflow.NewReport(200, passOwnPlusListed)},
+			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+				want := []workflow.Attestation{
+					{Task: "a", Attester: "c", Position: 2, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: workflow.VerdictPass, Report: "rec-c-pass"},
+					{Task: "c", Attester: "c", Position: 2, Entry: 1, Attempt: 1, SourceHead: "c1", ReadHead: "c1", Verdict: workflow.VerdictPass, Report: "rec-c-pass"},
+				}
+				if got := states[0].Evidence; !slices.Equal(got, want) {
+					t.Fatalf("evidence = %+v, want %+v", got, want)
+				}
+			},
+		},
+		{
+			name:   "attest_listed_failure_keeps_own_work",
+			start:  ownPlusListed,
+			events: []workflow.Event{workflow.NewReport(200, failListed)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				a, c := states[0].Tasks[0], states[0].Tasks[2]
+				if a.State != workflow.TaskRunning || a.Pass != 1 || c.At != 2 || c.Wait != workflow.WaitAttestation ||
+					!slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+						return f.Kind == workflow.EffectOweTask && f.Owe.Task == "a" && f.Owe.Failed.Input == "a"
+					}) {
+					t.Fatalf("listed failure kept a %s at pass %d, c at step %d waiting for %q, with effects %+v", a.State, a.Pass, c.At, c.Wait, effects[0])
 				}
 			},
 		},
@@ -5024,7 +5099,7 @@ func lateReportOfMergedInput(completed bool) workflow.State {
 		Type: workflow.TypeReview}
 	merge := workflow.LineStep{Phase: workflow.Merging, Role: workflow.Merger, Claim: "merger"}
 	c := workflow.Task{ID: "c", Line: []workflow.LineStep{review, merge}, At: 1, State: workflow.TaskRunning,
-		Needs: []string{"a"}, Wait: workflow.WaitAttestation, JoinedHead: "c1",
+		Needs: []string{"a"}, AttestationTargets: []string{"a"}, Wait: workflow.WaitAttestation, JoinedHead: "c1",
 		JoinedInputs: []workflow.Input{{Key: "a", Head: "a1"}}, JoinAttempt: 1, PullState: workflow.PullRequestOpen, PullHead: "c1"}
 	row := workflow.Row{Task: "c", Place: 1, Role: workflow.Reviewer, Record: "rec-rev",
 		Decision: workflow.ReviewDecision{State: workflow.DecisionChangesRequested, Head: "c1", Body: "fix a"}}
@@ -5523,7 +5598,7 @@ func integrationWithD() workflow.State {
 			{ID: "d", Line: []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "LEG-7/impl-d",
 				Implements: true}}, At: 1, State: workflow.TaskRunning, Needs: []string{"a"}},
 			{ID: "t", Line: []workflow.LineStep{{Phase: workflow.Testing, Role: workflow.Tester, Claim: "LEG-7/tester", Attests: true,
-				Type: workflow.TypeTesting}}, At: 1, State: workflow.TaskRunning, Needs: []string{"a", "c"}, JoinedHead: "t0",
+				Type: workflow.TypeTesting}}, At: 1, State: workflow.TaskRunning, Needs: []string{"a", "c"}, AttestationTargets: []string{"a", "c"}, JoinedHead: "t0",
 				JoinedInputs: []workflow.Input{{Key: "a", Head: "a0"}, {Key: "c", Head: "c0"}}, JoinAttempt: 1,
 				PullState: workflow.PullRequestOpen, PullHead: "t1"}},
 		Runs: []workflow.Run{

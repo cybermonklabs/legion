@@ -40,8 +40,7 @@ func attestingRole(step PlanStep) bool {
 }
 
 // ImplementationInputs resolves needs through tasks that do not implement. Each implementation
-// task occurs once, in plan order. An implementing task's own review reads its own diff, not its
-// upstream tasks' diffs.
+// task occurs once, in plan order.
 func (p *StoredPlan) ImplementationInputs(task string) []string {
 	row, ok := p.TaskOf(task)
 	if !ok {
@@ -87,15 +86,15 @@ func (p *StoredPlan) AttestationTargets(task PlanTask) []string {
 }
 
 func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []string {
-	return attesttarget.Direct(task.Task, implementing, task.Attests, task.Needs, p.Implements)
+	return attesttarget.Direct(task.Task, implementing, task.Attests, func(id string) bool {
+		_, known := p.TaskOf(id)
+		return known && p.Implements(id)
+	})
 }
 
-// AttestedInputs is the work this step reads: its own implementation, once the task's last step
-// of the type implementation (StepOfPlace of the retro) is behind it, or the needed tasks a task
-// with no implementation lists in attests. A testing or review step before that step, such as a
-// deployment's critic before the implementer, reads no implementation of its task yet, whose passed
-// head the last implementation step records, so it attests nothing. The immutable run flag is the
-// only mode selector.
+// AttestedInputs is the work this step reads: its own implementation at or after its last
+// implementation step, followed by the other implementation tasks listed in attests.
+// The immutable run flag is the only mode selector.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
@@ -109,14 +108,11 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 
 func (p *StoredPlan) attestedImplementationWork(task string, position int) []string {
 	last, implementing := StepOfPlace(p.Steps[task], TaskPlace{Kind: PlaceRetro})
-	if implementing && position < last.Position {
-		return nil
-	}
 	row, ok := p.TaskOf(task)
 	if !ok {
 		return nil
 	}
-	return p.attestationTargets(row, implementing)
+	return p.attestationTargets(row, implementing && position >= last.Position)
 }
 
 // PlanAttesters is, for each task of p, the steps whose attested inputs hold it (AttestedInputs,
@@ -199,10 +195,8 @@ func isImplementationInputKey(key string) bool {
 		!strings.HasPrefix(key, readInputsPrefix)
 }
 
-// CompletionInputs keeps an implementing task's own work independent of later upstream
-// repairs. Its active steps read its joined inputs: the snapshot that started that work, until
-// an ancestry read of its passed head replaces them with the inputs that head was found to
-// contain. A task that only attests must instead read the latest passed implementation inputs.
+// CompletionInputs starts with the join that the implementing task worked on, or the latest join
+// inputs for a task that only attests. For each task this step attests, use its latest passed head.
 func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {

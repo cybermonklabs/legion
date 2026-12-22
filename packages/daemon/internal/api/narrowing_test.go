@@ -676,8 +676,10 @@ func TestANarrowedBodySaysSo(t *testing.T) {
 	// caller, where a band's line names the highest; the clause under `follows` is what tells an
 	// operator the two numbers of one request apart.
 	t.Run("each narrowing names its own keys", func(t *testing.T) {
-		// The assignments band shadows both child bands. The slots, waiting line, and
-		// tasks bands each shadow one child band.
+		// Below assignmentsContract, both assignment child bands find no assignment. Below
+		// slotsReadingContract, the working-holder times band finds no reading, below
+		// whyAndLineFieldsContract, the declared wait band finds no waitingOn, and below
+		// tasksContract, planAttestsContract's band finds no task.
 		const shadowed, valueStrips = 5, 3
 		if want := narrowingsExpected(narrowingState(t), supervise.PodUpdateContract-1); len(want) != len(stateNarrowings())-shadowed+valueStrips {
 			t.Fatalf("a caller below every row expects %d lines, want %d band lines after parent removals and %d value strips: %v",
