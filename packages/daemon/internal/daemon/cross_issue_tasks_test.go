@@ -20,6 +20,81 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// Drive both directions of the dependency with the same task ids in both plans.
+func TestQualifiedNeedsAcrossAParentAndChild(t *testing.T) {
+	r := newQualifiedNeedsRig(t, nil)
+	parent := r.key
+	child := releaseQualifiedNeedsChild(r, "Measure the instrument's response")
+	// Give the prerequisites and their namesakes local consumers, so each
+	// can reach the same pass milestone without merging.
+	p := qualifiedTaskBlock("a", "implementer reviewer") +
+		qualifiedTaskBlock("c", "implementer reviewer") +
+		qualifiedTaskBlock("b", "implementer reviewer", qualifiedTaskRef(parent, "a")) +
+		qualifiedTaskBlock("b-tail", "implementer reviewer", qualifiedTaskRef(parent, "b"))
+	parentDoc := giveQualifiedNeedsPlan(r, parent, p)
+	qEnding := qualifiedTaskBlock("a", "implementer reviewer") +
+		qualifiedTaskBlock("a-tail", "implementer reviewer", qualifiedTaskRef(child, "a")) +
+		qualifiedTaskBlock("e", "tester", qualifiedTaskRef(child, "b"))
+	childDoc := giveQualifiedNeedsPlan(r, child,
+		qualifiedTaskBlock("b", "implementer reviewer", qualifiedTaskRef(parent, "a"))+qEnding)
+	r.documentOf(parent, "plan.md", p+qualifiedTaskBlock("d", "implementer reviewer", qualifiedTaskRef(child, "b")))
+	registerQualifiedPlan(r, parent, parentDoc, 2)
+
+	// Register the cycle while neither side has started, so a refusal cannot be
+	// attributed to a plan edit changing a task that already has a running step.
+	r.documentOf(child, "plan.md", qualifiedTaskBlock("b", "implementer reviewer", qualifiedTaskRef(parent, "d"))+qEnding)
+	requireQualifiedPlanRefusal(r, child, childDoc, 2, "form a cycle", "task d of "+parent, "task b of "+child)
+	requireQualifiedPlanVersions(r, child, 1)
+	requireNoQualifiedTaskStart(r, parent, "d")
+	requireNoQualifiedTaskStart(r, child, "b")
+
+	r.openGate(phase.Implementing)
+	_, _ = qualifiedNeedsStep(r, parent, "c", phase.Implementing, 1)
+	a, aStep := qualifiedNeedsStep(r, parent, "a", phase.Implementing, 1)
+	otherA, otherAStep := qualifiedNeedsStep(r, child, "a", phase.Implementing, 1)
+	requireQualifiedTaskWaiting(r, parent, "d")
+	requireQualifiedTaskWaiting(r, child, "b")
+	passQualifiedNeedsTask(r, otherA, otherAStep)
+	otherAHead := r.lasts["a"]
+	requireQualifiedTaskWaiting(r, child, "b")
+	passQualifiedNeedsTask(r, a, aStep)
+
+	b, bStep := qualifiedNeedsStep(r, child, "b", phase.Implementing, 1)
+	requireQualifiedJoin(r, bStep, r.lasts["a"], otherAHead)
+	otherB, otherBStep := qualifiedNeedsStep(r, parent, "b", phase.Implementing, 1)
+	passQualifiedNeedsTask(r, otherB, otherBStep)
+	otherBHead := r.lasts["b"]
+	requireQualifiedTaskWaiting(r, parent, "d")
+	passQualifiedNeedsTask(r, b, bStep)
+
+	_, dStep := qualifiedNeedsStep(r, parent, "d", phase.Implementing, 1)
+	requireQualifiedJoin(r, dStep, r.lasts["b"], otherBHead)
+	if label := "task b of " + child; !strings.Contains(dStep.text, label) {
+		t.Errorf("task d's brief does not name %q:\n%s", label, dStep.text)
+	}
+	if state := r.taskStates()["c"]; state != record.TaskRunning {
+		t.Errorf("independent task c is %s when d starts, want running", state)
+	}
+	if issue := recordOf(t, r.st.Pool(), r.records, child); issue.Phase == phase.Verifying || issue.Phase == phase.Done {
+		t.Fatalf("child %s was already %s when d started, want work still unfinished", child, issue.Phase)
+	}
+	_, _ = qualifiedNeedsStep(r, child, "e", phase.Testing, 1)
+	if states := r.taskStates(); states["b"] != record.TaskPassed || states["e"] != record.TaskRunning {
+		t.Fatalf("child tasks after d started: %v, want b passed and e still running", states)
+	}
+}
+
+func requireQualifiedJoin(r *tasksRig, dependent taskStep, want, wrong string) {
+	r.t.Helper()
+	joined := r.repo.Head(r.t, dependent.branch)
+	if want == "" || wrong == "" || want == wrong {
+		r.t.Fatalf("task %s needs two distinct revisions for the ancestry check: want %q, wrong %q", dependent.task, want, wrong)
+	}
+	if !r.ancestor(want, joined) || r.ancestor(wrong, joined) {
+		r.t.Fatalf("task %s joined %s, want it to contain %s and not contain %s", dependent.task, joined, want, wrong)
+	}
+}
+
 func TestRegisteredParentNeedsOnlyTheSelectedChildTask(t *testing.T) {
 	for _, first := range []string{"a", "b"} {
 		t.Run(first+" passes first", func(t *testing.T) {
@@ -137,22 +212,7 @@ func TestRegisterPlanRefusesAQualifiedNeedIntoAnotherProject(t *testing.T) {
 	foreign := qualifiedTaskRef(foreignIssue.Key, "build")
 	r.documentOf(foreignIssue.Key, "plan.md", qualifiedTaskBlock("build", "implementer reviewer"))
 	childDoc := r.documentOf(child, "plan.md", qualifiedTaskBlock("b", "implementer reviewer"))
-	// Dispatch refuses the write itself. Supply the bad version at the read boundary to test the daemon's own refusal.
-	markdown := qualifiedTaskBlock("b", "implementer reviewer", foreign)
-	encoded, err := json.Marshal(map[string]any{
-		"markdown": markdown, "number": 1,
-		"blocks": []map[string]any{{
-			"id": "b", "block_id": child + "/plan-md#b@1", "type": "plan_task", "from": 0, "to": len(markdown),
-			"attributes": []map[string]string{
-				{"name": "steps", "value": "implementer reviewer"},
-				{"name": "needs", "value": foreign},
-			},
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	planted.Store(&qualifiedNeedsVersion{path: "/api/v1/artifacts/" + childDoc + "/versions/1", body: encoded})
+	planted.Store(qualifiedNeedsVersionOf(t, child, childDoc, 1, "b", foreign))
 	requireQualifiedPlanRefusal(r, child, childDoc, 1, foreign, "project OTHER.")
 	if versions := qualifiedPlanVersions(r, child); len(versions) != 0 {
 		t.Fatalf("foreign need recorded child plan versions %v, want none", versions)
@@ -161,6 +221,103 @@ func TestRegisterPlanRefusesAQualifiedNeedIntoAnotherProject(t *testing.T) {
 
 	planted.Store(nil)
 	registerQualifiedPlan(r, child, childDoc, 1)
+}
+
+func TestRegisterPlanRefusesMissingAndNonExecutableQualifiedNeeds(t *testing.T) {
+	var planted atomic.Pointer[qualifiedNeedsVersion]
+	r := newQualifiedNeedsRig(t, &planted)
+	parent := r.key
+	child := releaseQualifiedNeedsChild(r, "Prepare the inventory manifest")
+	p := qualifiedTaskBlock("a", "implementer reviewer")
+	parentDoc := giveQualifiedNeedsPlan(r, parent, p)
+	r.documentOf(parent, "plan.md", p+fmt.Sprintf(":::plan_task{#plan-note parent=%q}\nMeasure before selecting the design.\n:::\n", qualifiedTaskRef(parent, "a")))
+	registerQualifiedPlan(r, parent, parentDoc, 2)
+	childDoc := giveQualifiedNeedsPlan(r, child, qualifiedTaskBlock("b", "implementer reviewer"))
+
+	element := qualifiedTaskRef(parent, "plan-note")
+	r.documentOf(child, "plan.md", qualifiedTaskBlock("b", "implementer reviewer", element))
+	requireQualifiedPlanRefusal(r, child, childDoc, 2, element, "no task plan-note")
+	requireQualifiedPlanVersions(r, child, 1)
+	requireNoQualifiedTaskStart(r, child, "b")
+
+	// Dispatch checks target existence on write. Supply a version with a
+	// missing target at the read boundary to drive Legion's own refusal.
+	missing := qualifiedTaskRef(parent, "missing")
+	planted.Store(qualifiedNeedsVersionOf(t, child, childDoc, 2, "b", missing))
+	requireQualifiedPlanRefusal(r, child, childDoc, 2, missing, "no task missing")
+	requireQualifiedPlanVersions(r, child, 1)
+	requireNoQualifiedTaskStart(r, child, "b")
+}
+
+func TestConcurrentSelectionCannotLeaveAQualifiedNeedWithoutItsTask(t *testing.T) {
+	r := newQualifiedNeedsRig(t, nil)
+	parent := r.key
+	child := releaseQualifiedNeedsChild(r, "Prepare the inventory manifest")
+	keep := qualifiedTaskBlock("keep", "implementer reviewer")
+	parentDoc := giveQualifiedNeedsPlan(r, parent, qualifiedTaskBlock("a", "implementer reviewer")+keep)
+	need := qualifiedTaskRef(parent, "a")
+	childDoc := r.documentOf(child, "plan.md", qualifiedTaskBlock("b", "implementer reviewer", need))
+	r.documentOf(parent, "plan.md", keep)
+
+	type answer struct {
+		status int
+		body   string
+	}
+	// Release two real register_plan requests at once: either may win, but
+	// together they cannot select a plan that depends on absent work.
+	start := make(chan struct{})
+	register := func(grant, issue, document string, version int) <-chan answer {
+		out := make(chan answer, 1)
+		go func() {
+			var reply answer
+			defer func() { out <- reply }()
+			<-start
+			status, body := r.d.request(http.MethodPost, "/legion/v1/plans/register",
+				api.PlanRegisterRequest{GrantID: grant, Issue: issue, ArtifactID: document, Version: version}, false)
+			reply = answer{status, string(body)}
+		}()
+		return out
+	}
+	architect := r.worker(claim.RoleArchitect)
+	parentGrant, childGrant := architect.grant(), architect.grant()
+	parentResult := register(parentGrant, parent, parentDoc, 2)
+	childResult := register(childGrant, child, childDoc, 1)
+	close(start)
+	p, q := <-parentResult, <-childResult
+	switch {
+	case p.status == http.StatusOK:
+		assertQualifiedPlanRefusal(t, q.status, q.body, need, "no task a")
+		requireQualifiedPlanVersions(r, parent, 1, 2)
+		requireQualifiedPlanVersions(r, child)
+	case q.status == http.StatusOK:
+		assertQualifiedPlanRefusal(t, p.status, p.body, "task a of "+parent, "task b of "+child)
+		requireQualifiedPlanVersions(r, parent, 1)
+		requireQualifiedPlanVersions(r, child, 1)
+	default:
+		t.Fatalf("one registration must succeed: parent = %d %s, child = %d %s", p.status, p.body, q.status, q.body)
+	}
+	requireNoQualifiedTaskStart(r, parent, "a")
+	requireNoQualifiedTaskStart(r, child, "b")
+}
+
+func qualifiedNeedsVersionOf(t *testing.T, issue, document string, version int, task, need string) *qualifiedNeedsVersion {
+	t.Helper()
+	const steps = "implementer reviewer"
+	markdown := qualifiedTaskBlock(task, steps, need)
+	encoded, err := json.Marshal(map[string]any{
+		"markdown": markdown, "number": version,
+		"blocks": []map[string]any{{
+			"id": task, "block_id": issue + "/plan-md#" + task + "@1", "type": "plan_task", "from": 0, "to": len(markdown),
+			"attributes": []map[string]string{
+				{"name": "steps", "value": steps},
+				{"name": "needs", "value": need},
+			},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &qualifiedNeedsVersion{path: fmt.Sprintf("/api/v1/artifacts/%s/versions/%d", document, version), body: encoded}
 }
 
 type qualifiedNeedsVersion struct {
@@ -256,6 +413,11 @@ func registerQualifiedPlan(r *tasksRig, issue, artifact string, version int) {
 func requireQualifiedPlanRefusal(r *tasksRig, issue, artifact string, version int, texts ...string) {
 	r.t.Helper()
 	status, body := r.registerPlanOf(issue, artifact, version)
+	assertQualifiedPlanRefusal(r.t, status, body, texts...)
+}
+
+func assertQualifiedPlanRefusal(t *testing.T, status int, body string, texts ...string) {
+	t.Helper()
 	var refusal api.PlanRefusal
 	if status != http.StatusConflict || json.Unmarshal([]byte(body), &refusal) != nil || refusal.Code != "PLAN_REFUSED" ||
 		!slices.ContainsFunc(refusal.Reasons, func(reason api.PlanReason) bool {
@@ -266,7 +428,14 @@ func requireQualifiedPlanRefusal(r *tasksRig, issue, artifact string, version in
 			}
 			return true
 		}) {
-		r.t.Errorf("register %s's plan version %d = %d %s, want PLAN_REFUSED naming %q", issue, version, status, body, texts)
+		t.Errorf("register_plan = %d %s, want PLAN_REFUSED naming %q", status, body, texts)
+	}
+}
+
+func requireQualifiedPlanVersions(r *tasksRig, issue string, want ...int) {
+	r.t.Helper()
+	if got := qualifiedPlanVersions(r, issue); !slices.Equal(got, want) {
+		r.t.Fatalf("%s has plan versions %v, want %v", issue, got, want)
 	}
 }
 
@@ -283,8 +452,11 @@ func qualifiedPlanVersions(r *tasksRig, issue string) []int {
 func qualifiedNeedsStep(r *tasksRig, issue, task string, at phase.Phase, place int) (*stepClaimant, taskStep) {
 	r.t.Helper()
 	r.on(issue)
-	worker, step := r.stepWhere(task+"'s "+string(at)+" step", func(step taskStep) bool {
-		return step.task == task && step.phase == string(at) && step.place == place
+	worker, step := r.stepWhere(issue+"'s "+task+" "+string(at)+" step", func(step taskStep) bool {
+		// The rig's prompt queue spans issues. The same task id and step
+		// can be ready in both issues at once.
+		owner, ok := claim.BranchIssue(step.branch)
+		return ok && owner == issue && step.task == task && step.phase == string(at) && step.place == place
 	})
 	if worker.issue != issue {
 		r.t.Fatalf("task %s was given to a worker of %s, want %s", task, worker.issue, issue)
