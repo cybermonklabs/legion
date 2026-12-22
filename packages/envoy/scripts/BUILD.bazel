@@ -378,7 +378,8 @@ harness_test(
 )
 
 # Job test-arm64: forced-order.sh's refusal harness. The skip-only case runs go test -race
-# on hooktest/skiponly against a hooked NATS server. The other cases use a temporary module
+# on hooktest/skiponly against a hooked NATS server, and the -prepare cases build the hooked copy
+# for packages/envoy's workspace and run no test. The other cases use a temporary module
 # and a stand-in Go command for test output. Like the other forced-order targets, this runs
 # with declared Go and jq tools, the declared module proxy, and a copy of its declared sources.
 # keep
@@ -634,6 +635,15 @@ exports_files(
         "//tests/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
         "//tools/models/internal/runner:__pkg__",
+    ],
+)
+
+# forced-order.sh, whose -prepare mode the sleep check runs, for its target
+# (//.github/scripts:check_test_sleeps).
+exports_files(
+    ["forced-order.sh"],
+    visibility = [
+        "//.github/scripts:__pkg__",
     ],
 )
 
