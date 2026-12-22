@@ -239,6 +239,7 @@ func (s prioritiesReadServer) requireUnnamedPlansRun(t *testing.T, statement pri
 	if err := s.store.Pool.QueryRow(context.Background(), "show plan_cache_mode").Scan(&mode); err != nil || mode != s.plan.mode {
 		t.Fatalf("the connection of %s ran %s unnamed under plan_cache_mode %q (%v), want %s", s.plan.called, statement.name, mode, err, s.plan.mode)
 	}
+	t.Logf("PROBE-UNNAMED %s %s: %s", s.plan.called, statement.name, strings.Join(strings.Fields(statement.sql), " "))
 	ids := prioritiesReadQueryIDs(t, s.store, []prioritiesReadStatement{statement})
 	if calls := prioritiesReadStatementTimes(t, s.store, ids)[ids[0]].calls; calls < int64(runs) {
 		t.Fatalf("the connection of %s ran %s unnamed %d times on this database, want at least %d: the reads were not all on that connection", s.plan.called, statement.name, calls, runs)
