@@ -148,10 +148,11 @@ func (c *apiClient) cacheEvidence(ctx context.Context, repo string, a artifact) 
 	evidence := stagingCache{Identity: cacheIdentity{RunID: a.WorkflowRun.ID, HeadSHA: a.WorkflowRun.HeadSHA}}
 	read := func(r io.Reader) error {
 		invocation, err := decodeCacheInvocation(r)
-		if err == nil {
-			evidence.Invocations = []cacheInvocation{invocation}
+		if err != nil {
+			return fmt.Errorf("artifact %s: %w", a.Name, err)
 		}
-		return err
+		evidence.Invocations = []cacheInvocation{invocation}
+		return nil
 	}
 	var err error
 	if a.Name == mergebot.BazelBEPArtifact {
@@ -167,7 +168,7 @@ func (c *apiClient) cacheEvidence(ctx context.Context, repo string, a artifact) 
 		})
 	}
 	if err != nil {
-		return evidence, fmt.Errorf("artifact %s: %w", a.Name, err)
+		return evidence, err
 	}
 	return evidence, nil
 }

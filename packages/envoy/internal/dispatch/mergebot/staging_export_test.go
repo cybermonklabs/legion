@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 

@@ -91,7 +91,9 @@ func TestFlakyRecordBreaksAnEqualCutoffByArtifactID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	confirms(t, r, "//pkg:x_test", recordKey, 99, recordTime("2026-12-09T01:00:00Z"), false)
+	if len(r.ConfirmedFlaky) != 0 {
+		t.Fatalf("the higher artifact ID must win, got %+v", r.ConfirmedFlaky)
+	}
 }
 func TestFlakyRecordHighestCutoffIncompleteDeniesBesideAnOlderComplete(t *testing.T) {
 	a, b := publication(10, "2026-12-08T02:00:00Z"), publication(20, "2026-12-09T02:00:00Z")
@@ -115,7 +117,9 @@ func TestFlakyRecordAnExpiredArtifactCreatedBeforeTheCutoffDoesNotBlock(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
-	confirms(t, r, "//pkg:x_test", recordKey, 99, recordTime("2026-12-09T01:00:00Z"), true)
+	if len(r.ConfirmedFlaky) != 1 || r.ConfirmedFlaky[0].Target != "//pkg:x_test" || r.ConfirmedFlaky[0].InputKey != strings.Repeat("a", 64) {
+		t.Fatalf("the newer artifact's test and key were lost: %+v", r.ConfirmedFlaky)
+	}
 }
 func TestFlakyRecordAnUnreadableArtifactCreatedAfterTheCutoffDenies(t *testing.T) {
 	a, b := publication(10, "2026-12-09T01:00:00Z"), publication(20, "2026-12-09T02:00:00Z")
