@@ -229,7 +229,9 @@ keeps reason codes alone.
 The gate uses the bot's issue assignment in the judged repository, even when no check names branches: its read at the head and its read of the pull request's stored head both take that repository's open heads from the issue's explicit claims.
 An unread claim does not remove a possible open pull request from those heads, whether its earlier claim or the broader attribution proposed it. Only a current claim of another issue removes it. The ordinary results routes do not use the bot's issue assignment.
 A fork's claim decides the fork's own issue, rank and readiness, and an unlinked fork is no pull request of another pull request's checks.
-When a merge bot or merge window read identifies a fork, the results route, the check-state settler and the gate all treat its pull request as having no branch.
+For branch applicability, the results route, the check-state settler and the gate use the claim's record first, then the merge window's record if there is no claim record.
+If neither supplies a fact, the stored branch stays eligible.
+All three treat a pull request they know comes from a fork as having no branch.
 The routes, `?at=` included, read check runs from GitHub.
 
 Each step that read results for the window's judgements logs

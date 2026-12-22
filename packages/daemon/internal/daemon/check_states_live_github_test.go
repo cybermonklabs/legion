@@ -543,23 +543,24 @@ func (g *statesGitHub) daemonAnswer(method, path string) (int, any) {
 	return http.StatusNotFound, map[string]any{"message": "Not Found"}
 }
 
-func TestStatesGitHubOmitsMergedPullsFromTheOpenList(t *testing.T) {
-	g := startStatesGitHub(t)
+func (r *statesProof) checkStandInPullLifecycle() {
+	g := startStatesGitHub(r.t)
 	g.pull(statesPull{number: 1})
 	g.pull(statesPull{number: 2, merged: true})
 	path := "/repos/" + liveRepo + "/pulls"
 	status, body := g.daemonAnswer(http.MethodGet, path)
 	if status != http.StatusOK {
-		t.Fatalf("list pull requests: status %d, body %v", status, body)
+		r.fail("github-open-list", "list pull requests: status %d, body %v", status, body)
 	}
 	listed := body.([]any)
 	if len(listed) != 1 || listed[0].(map[string]any)["number"] != 1 {
-		t.Fatalf("open list = %v, want only #1", listed)
+		r.fail("github-open-list", "open list = %v, want only #1", listed)
 	}
 	status, body = g.daemonAnswer(http.MethodGet, path+"/2")
 	if status != http.StatusOK || body.(map[string]any)["state"] != "closed" {
-		t.Fatalf("read merged pull request: status %d, body %v, want closed #2", status, body)
+		r.fail("github-merged-pull-state", "read merged pull request: status %d, body %v, want closed #2", status, body)
 	}
+	r.note("GitHub's stand-in lists open #1 alone and reports merged #2 as closed")
 }
 
 // statesRepository is a repository as GitHub's REST answers it.
