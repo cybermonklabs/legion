@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -49,7 +50,7 @@ func TestAHandOverReachesScratchDispatchAsOneEventCarryingTheTodoAndTheLabel(t *
 	if response.StatusCode != http.StatusOK {
 		t.Fatalf("set the child mid-run = %s", response.Status)
 	}
-	daemonDispatch := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
+	daemonDispatch := dispatch.New(baseURL, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil))
 	before, err := daemonDispatch.IssueRow(context.Background(), issue)
 	if err != nil {
 		t.Fatalf("read the mid-run child: %v", err)
