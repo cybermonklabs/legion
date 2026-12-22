@@ -62,7 +62,7 @@ export function storedVector(state: string): string {
  *  closes a socket, a write or a room's update for a document's delete, removal or retirement;
  *  finds, rebuilds or replaces a document's stored history; or fails a document's room. Each is
  *  the start of the `msg` the server's text log writes for it: from
- *  packages/envoy/internal/dispatch/docs of this tree and of legion-envoy-v42.1.0, the release
+ *  packages/envoy/internal/dispatch/docs of this tree and of legion-envoy-v42.2.0, the release
  *  `--previous-release` builds for this tree's merge base, socket_admission.go,
  *  schema_admission.go, websocket.go, replica.go, settlement.go and page_update_check.go (schema
  *  and admission), block_index.go, closed_version_blocks.go, refs_forms.go,
