@@ -651,6 +651,74 @@ func TestMigrateRecordsNoParentStatusReceiptWhenAReopenFails(t *testing.T) {
 	}
 }
 
+// TestTwoMigrateRunsAtOnceRepairEachParentOnce: two migrate runs at once over the same plant reopen
+// REL-1 once, with one comment of Dispatch's system actor. Both read REL-1 closed: the test holds
+// REL-1's row, so one run's reopen waits on it under REL-1's owner lock while the other's waits on
+// that lock. Once the row is free the first reopens REL-1, and the second, under the lock, finds it
+// open and writes nothing (parentStatusRepair.call's leaves), as migrate's run beside a step-on
+// process's once-ready repair does.
+func TestTwoMigrateRunsAtOnceRepairEachParentOnce(t *testing.T) {
+	// Not parallel: two processes use one database and the shared connection budget.
+	db := storetest.Open(t)
+	env := migrateEnv(t, db.Pool.Config().ConnString())
+	// The decisions step's first phase takes the owner lock of REL-1, whose ask has no node, so a
+	// run waiting there would read REL-1 only after the other run reopened it; held, the only
+	// owner lock a run waits on is the reopen's.
+	env["DISPATCH_TEST_HOOKS"], env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1", "1"
+	listRepairProject(t, db, env)
+	migrateSQL(t, db, repairPlant)
+	ctx := testwait.Context(t)
+	hold, err := db.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = hold.Rollback(ctx) }()
+	var holder int32
+	if err := hold.QueryRow(ctx, `select pg_backend_pid() from issues where key = 'REL-1' for no key update`).Scan(&holder); err != nil {
+		t.Fatalf("hold REL-1's row: %v", err)
+	}
+	first := startReleaseCommand(t, env, "migrate")
+	second := startReleaseCommand(t, env, "migrate")
+	testwait.Eventually(t, "one run's reopen to wait on REL-1's row and the other's on its owner lock", func() bool {
+		for _, p := range []*cmdtest.Process{first, second} {
+			select {
+			case <-p.Exited:
+				t.Fatalf("%v exited while the test held REL-1's row:\n%s", p.Cmd.Args, p.Output.String())
+			default:
+			}
+		}
+		return migrateRead[bool](t, db, `
+			with row_wait as (
+				select pid from pg_stat_activity
+				where datname = current_database() and $1 = any(pg_blocking_pids(pid))
+				  and `+lockwaittest.WaitingOn("transactionid")+`
+			)
+			select exists (select from row_wait) and exists (
+				select from pg_stat_activity
+				where datname = current_database()
+				  and exists (select from row_wait w where w.pid = any(pg_blocking_pids(pg_stat_activity.pid)))
+				  and `+lockwaittest.WaitingOn("advisory")+`)`, holder)
+	})
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	releaseProcessExit(t, first, 0)
+	releaseProcessExit(t, second, 0)
+	requireReleaseIssues(t, db, map[string]string{"REL-1": "in_progress -", "REL-2": "todo REL-1"})
+	requireRepairBootComments(t, db, "REL-1")
+	var lines []string
+	for _, p := range []*cmdtest.Process{first, second} {
+		for line := range strings.Lines(p.Output.String()) {
+			if strings.Contains(line, `msg="dispatch: parent status repair finished"`) {
+				lines = append(lines, strings.TrimSpace(line[strings.Index(line, "reopened="):]))
+			}
+		}
+	}
+	if slices.Sort(lines); !slices.Equal(lines, []string{"reopened=0 failed=0", "reopened=1 failed=0"}) {
+		t.Errorf("the two runs' repairs ended %q, want one that reopened REL-1 and one that reopened nothing", lines)
+	}
+}
+
 // requireReleaseIssues fails t unless db holds each issue as "<status> <parent>", with "-" for no
 // parent, as want gives it.
 func requireReleaseIssues(t *testing.T, db *store.Store, want map[string]string) {

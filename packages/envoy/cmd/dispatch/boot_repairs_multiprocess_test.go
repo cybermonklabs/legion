@@ -3,10 +3,13 @@
 package main
 
 import (
+	"cmp"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,6 +45,16 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 				env["DISPATCH_SERVER_URL"] = multiprocessServerURL
 			}
 			job.seed(t, db)
+			if job.rule != "" {
+				// The rule lists a project the seed made, so migrate runs again with it listed: it
+				// records this build's parent status receipt, which a step-on process is ready on.
+				// The plant then leaves what the once-ready repair reopens.
+				env["DISPATCH_PARENT_STATUS_RULE_PROJECTS"] = job.rule
+				rerun := maps.Clone(env)
+				rerun["DATABASE_URL"], rerun["DISPATCH_TEST_HOOKS"] = dsn, "1"
+				releaseResult(t, rerun, 0, `parent status repair finished" reopened=0 failed=0`, "migrate")
+				migrateSQL(t, db, job.plant)
+			}
 			migrateSQL(t, db, bootRepairUpdateWitness+job.triggers)
 
 			ctx := testwait.Context(t)
@@ -73,29 +86,33 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			// Identify the process by both its lease and the write waiting on the test's row. Only a
 			// row lock's wait counts: a create index concurrently of the same process also waits
 			// behind the test's open transaction (Lock/virtualxid), and can do so while the first
-			// unit is still in flight.
-			waitForHolder := func(otherThan string) string {
+			// unit is still in flight. The write carries the process's name, or job.writer's where
+			// the job writes under another; the lease, which only the job's runner holds, then names
+			// the process.
+			holderNow := func() string {
 				t.Helper()
-				return testwait.Until(t, job.name+" holder to wait on the later unit", func() (string, bool) {
-					const leaseNamespace = int32(0x4C4F4F50) // duty.leaseNamespace
-					holder := migrateRead[string](t, db, `
-						select coalesce((select owner.application_name
-							from pg_locks l join pg_stat_activity owner using (pid)
-							where l.locktype = 'advisory' and l.granted and l.objsubid = 2
-							  and l.classid = $1::oid and l.objid = hashtext($2)::oid
-							  and owner.datname = current_database()
-							  and owner.application_name in ('repair-a', 'repair-b')
-							  and exists (select from pg_stat_activity writer
-							    where writer.datname = current_database() and writer.application_name = owner.application_name
-							      and `+lockwaittest.WaitingOn("transactionid")+`
-							      and $3 = any(pg_blocking_pids(writer.pid)))), '')`, leaseNamespace, job.name, blocker)
-					return holder, holder != "" && holder != otherThan
-				})
+				const leaseNamespace = int32(0x4C4F4F50) // duty.leaseNamespace
+				return migrateRead[string](t, db, `
+					select coalesce((select owner.application_name
+						from pg_locks l join pg_stat_activity owner using (pid)
+						where l.locktype = 'advisory' and l.granted and l.objsubid = 2
+						  and l.classid = $1::oid and l.objid = hashtext($2)::oid
+						  and owner.datname = current_database()
+						  and owner.application_name in ('repair-a', 'repair-b')
+						  and exists (select from pg_stat_activity writer
+						    where writer.datname = current_database()
+						      and writer.application_name = coalesce(nullif($4, ''), owner.application_name)
+						      and `+lockwaittest.WaitingOn("transactionid")+`
+						      and $3 = any(pg_blocking_pids(writer.pid)))), '')`,
+					leaseNamespace, job.name, blocker, job.writer)
 			}
 			writesBy := func(name string) int {
 				return migrateRead[int](t, db, `select coalesce(sum(writes), 0) from boot_repair_updates where writer = $1`, name)
 			}
-			holder := waitForHolder("")
+			holder := testwait.Until(t, job.name+" holder to wait on the later unit", func() (string, bool) {
+				holder := holderNow()
+				return holder, holder != ""
+			})
 			for name, process := range processes {
 				if name != holder {
 					testwait.Eventually(t, "the other process to miss the held lease", func() bool {
@@ -110,17 +127,31 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			if issuer != nil && !slices.Equal(issuer.RevocationRequests(), []string{"plain-a", "plain-b"}) {
 				t.Fatalf("before kill issuer revocations = %v; want both requests, but only the first clear committed", issuer.RevocationRequests())
 			}
+			// The holder's write waiting on the test's row may carry job.writer's name
+			// (holderNow); it is taken by that name and its row wait before the kill, so a later
+			// wait of the survivor's on that row, or an index build's virtualxid wait, is not taken
+			// with it.
+			stuck := migrateRead[[]int32](t, db, `select coalesce(array_agg(pid), '{}') from pg_stat_activity
+				where datname = current_database() and application_name = $2 and $1 = any(pg_blocking_pids(pid))
+				  and `+lockwaittest.WaitingOn("transactionid"), blocker, cmp.Or(job.writer, holder))
 			processes[holder].kill(t)
 			// Stand in for Postgres noticing the dead client. A backend blocked on a row
 			// lock can keep running after SIGKILL until the lock is released, and could
 			// then commit an autocommit statement on behalf of the dead process.
 			migrateSQL(t, db, `select pg_terminate_backend(pid) from pg_stat_activity
-				where datname = current_database() and application_name = $1`, holder)
+				where datname = current_database() and (application_name = $1 or pid = any($2))`, holder, stuck)
 			testwait.Eventually(t, "the killed holder's database sessions to disconnect", func() bool {
 				return migrateRead[bool](t, db, `select not exists (select from pg_stat_activity
-					where datname = current_database() and application_name = $1)`, holder)
+					where datname = current_database() and (application_name = $1 or pid = any($2)))`, holder, stuck)
 			})
-			survivor := waitForHolder(holder)
+			// The other process tries the job's lease again at most 6.4 s apart under
+			// DISPATCH_TEST_BOOT_REPAIR_RETRY, and a tenth more with jitter, so it takes the job
+			// within a minute of the kill or does not resume it at all.
+			var survivor string
+			testwait.Eventually(t, job.name+" to resume on the other process and wait on the later unit", func() bool {
+				survivor = holderNow()
+				return survivor != "" && survivor != holder
+			})
 			if err := hold.Rollback(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -137,10 +168,16 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 					t.Fatalf("issuer revocations = %v, want %v: only the revoke whose clear did not commit repeats", got, want)
 				}
 			}
+			if job.after != nil {
+				job.after(t, db, processes[survivor])
+			}
 		})
 	}
 }
 
+// bootRepairUpdateWitness counts each row's updates by the process that wrote them: the name its
+// session connected with (reset_val), which an issue write's transaction-local
+// api.IssuePatchApplicationName does not change.
 const bootRepairUpdateWitness = `
 	create table boot_repair_updates (
 		relation text, row_key text, writer text, writes integer,
@@ -148,7 +185,8 @@ const bootRepairUpdateWitness = `
 	);
 	create function record_boot_repair_update() returns trigger language plpgsql as $$
 	begin
-		insert into boot_repair_updates values (tg_table_name, to_jsonb(new)->>tg_argv[0], current_setting('application_name'), 1)
+		insert into boot_repair_updates values (tg_table_name, to_jsonb(new)->>tg_argv[0],
+			(select reset_val from pg_settings where name = 'application_name'), 1)
 		on conflict (relation, row_key) do update set writes = boot_repair_updates.writes + 1, writer = excluded.writer;
 		return new;
 	end $$;
@@ -165,6 +203,14 @@ var bootRepairTakeovers = []struct {
 	lock     string
 	done     string
 	first    int
+	// rule, where set, is DISPATCH_PARENT_STATUS_RULE_PROJECTS for migrate's second run and the
+	// processes, and plant is the SQL run after that run.
+	rule, plant string
+	// writer, where set, is the application_name the job's waiting write carries in place of
+	// its process's.
+	writer string
+	// after, where set, checks what the survivor finished.
+	after func(t *testing.T, db *store.Store, survivor *dispatchProcess)
 }{
 	{
 		name: "retire-plain-refresh-tokens", first: 1,
@@ -244,5 +290,31 @@ var bootRepairTakeovers = []struct {
 		triggers: `create trigger repair_count after update of state on asks for each row execute function record_boot_repair_update('id');`,
 		lock:     `select pg_backend_pid() from asks where issue_key = 'REL-2' for no key update`,
 		done:     `select count(*) from asks where state = 'resolved' and resolution->>'kind' = 'withdrawn' and resolution->'actor'->>'id' = 'alice'`,
+	},
+	{
+		// Two parents of REL, each closed over open work after migrate's run recorded the receipt:
+		// the holder reopens REL-1, then waits on REL-3's row, and the survivor reopens REL-3. An
+		// issue write names its transaction api.IssuePatchApplicationName under the test hooks;
+		// the processes' task progress reconcile, which also waits on REL-3's row, keeps theirs.
+		name: "parent-status-repair-once-ready", first: 1, rule: "REL", writer: api.IssuePatchApplicationName,
+		seed: func(t *testing.T, db *store.Store) {
+			migrateSQL(t, db, migrateProject+`
+				insert into issues (key, project_key, number, title, parent_key, created_by, rank) values
+				('REL-2', 'REL', 2, 'Open work under REL-1', 'REL-1', '{"kind":"session","id":"old"}', 'V'),
+				('REL-3', 'REL', 3, 'A second parent', null, '{"kind":"session","id":"old"}', 'W'),
+				('REL-4', 'REL', 4, 'Open work under REL-3', 'REL-3', '{"kind":"session","id":"old"}', 'X');`)
+		},
+		plant: `update issues set status = 'done', closed_at = now() where key in ('REL-1', 'REL-3');`,
+		triggers: `create trigger repair_count after update of status on issues for each row
+			when (old.status = 'done' and new.status <> 'done') execute function record_boot_repair_update('key');`,
+		lock: `select pg_backend_pid() from issues where key = 'REL-3' for no key update`,
+		done: `select count(*) from issues where key in ('REL-1', 'REL-3') and status <> 'done'`,
+		after: func(t *testing.T, db *store.Store, survivor *dispatchProcess) {
+			requireRepairBootComments(t, db, "REL-1", "REL-3")
+			const finished = `msg="dispatch: parent status repair finished" reopened=1 failed=0`
+			testwait.Eventually(t, "the survivor to log the end of its parent status repair", func() bool {
+				return strings.Contains(survivor.Output.String(), finished)
+			})
+		},
 	},
 }
