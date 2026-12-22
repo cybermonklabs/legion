@@ -40,6 +40,15 @@ RETRY_ROLLBACK_COMMIT=6cece6d2631cdcae657df24b08c873a9acc6e08d
 # from DISPATCH_RANK_FIRST_BUILD. The tag is lightweight and can move, so the commit is the pin;
 # rankFirstRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit.
 RANK_FIRST_COMMIT=4cf2bd80d2bb68ead8850588867fa1cc707a0461
+# ROLLBACK_FLOOR_COMMIT: the rollback floor, the release tagged legion-envoy-v35.59.0, the oldest
+# build the deployment may roll back to (docs/site/src/content/docs/dispatch/server/processes.md).
+# It registers owner lock protocol 1, and its migrations do not include asks_node. The step rows of
+# packages/envoy/cmd/dispatch/twobuild_migrate_step_test.go and forEachEarlierBuild's rows in
+# twobuild_step_test.go (tag twobuild) read it from DISPATCH_ROLLBACK_FLOOR_BUILD as the earlier
+# build that has no migrate step. The tag is lightweight and can move, so the commit is the pin;
+# rollbackFloorRelease in packages/envoy/cmd/dispatch/twobuild_step_test.go holds the same
+# commit.
+ROLLBACK_FLOOR_COMMIT=91be99d7ce574e3befc05583bf6e5f4df7208314
 # FLOOR_COMMIT: the commit of the release legion-envoy-v30.11.0, the oldest build either two-build
 # test may run as the earlier side (packages/envoy/scripts/README.md, build-dispatch-build.sh).
 # dispatch_release_source refuses to fetch a pin this commit is not an ancestor of, so a full build
