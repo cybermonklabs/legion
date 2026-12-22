@@ -989,8 +989,9 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 	var numbers []int
 	for _, head := range heads {
 		if head.Open {
-			add(head.Repo, head.HeadSHA, head.HeadRef, head.Number, false)
-			repos, numbers, branches = append(repos, head.Repo), append(numbers, head.Number), append(branches, head.HeadRef)
+			branch := head.ApplicabilityBranch()
+			add(head.Repo, head.HeadSHA, branch, head.Number, false)
+			repos, numbers, branches = append(repos, head.Repo), append(numbers, head.Number), append(branches, branch)
 		}
 	}
 	if len(repos) > 0 {
