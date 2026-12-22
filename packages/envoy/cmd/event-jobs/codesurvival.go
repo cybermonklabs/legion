@@ -41,6 +41,10 @@ type codeSurvivalJob struct {
 	gitBase string
 	git     string
 	gitEnv  []string
+	// home is gitEnv's HOME. Where github's token is read from a file, gitEnv is built again
+	// with the file's token before each repository (readToken): an installation token expires
+	// within an hour, and the file's minter rewrites it before then.
+	home    string
 	tempDir string
 	now     func() time.Time
 }
@@ -168,8 +172,7 @@ type pull struct {
 
 func runCodeSurvival(ctx context.Context) error {
 	keys := [...]string{
-		"EVENT_JOBS_CLICKHOUSE_URL", "EVENT_JOBS_CLICKHOUSE_USER", "EVENT_JOBS_CLICKHOUSE_PASSWORD",
-		"GITHUB_TOKEN", "EVENT_JOBS_WORK_DIR",
+		"EVENT_JOBS_CLICKHOUSE_URL", "EVENT_JOBS_CLICKHOUSE_USER", "EVENT_JOBS_CLICKHOUSE_PASSWORD", "EVENT_JOBS_WORK_DIR",
 	}
 	var values [len(keys)]string
 	for i, key := range keys {
@@ -178,7 +181,15 @@ func runCodeSurvival(ctx context.Context) error {
 			return fmt.Errorf("%s is required", key)
 		}
 	}
-	endpoint, user, password, token, workDir := values[0], values[1], values[2], values[3], values[4]
+	endpoint, user, password, workDir := values[0], values[1], values[2], values[3]
+	token, current, err := githubTokenSetting()
+	if err != nil {
+		return err
+	}
+	reserve, err := githubReserveSetting()
+	if err != nil {
+		return err
+	}
 	home, err := os.MkdirTemp(workDir, "code-survival-home-")
 	if err != nil {
 		return err
@@ -190,14 +201,72 @@ func runCodeSurvival(ctx context.Context) error {
 	}
 	job := codeSurvivalJob{
 		store:   store,
-		github:  newGitHubClient(envOr("GITHUB_API_URL", "https://api.github.com"), token, nil),
+		github:  newTokenGitHubClient(envOr("GITHUB_API_URL", "https://api.github.com"), token, reserve, nil),
 		gitBase: envOr("CODE_SURVIVAL_GIT_BASE", "https://github.com"),
 		git:     "git",
-		gitEnv:  gitEnvironment(home, token),
+		gitEnv:  gitEnvironment(home, current),
+		home:    home,
 		tempDir: workDir,
 		now:     time.Now,
 	}
 	return job.run(ctx)
+}
+
+// githubTokenSetting answers the GitHub token the environment gives and its value now: the file
+// GITHUB_TOKEN_FILE names where that is set, read here so that a file the job cannot read stops
+// it before it starts, and otherwise GITHUB_TOKEN's value for the whole run.
+func githubTokenSetting() (githubToken, string, error) {
+	if file := os.Getenv("GITHUB_TOKEN_FILE"); file != "" {
+		token := githubToken{file: file}
+		current, err := token.get()
+		return token, current, err
+	}
+	value := os.Getenv("GITHUB_TOKEN")
+	if value == "" {
+		return githubToken{}, "", errors.New("GITHUB_TOKEN_FILE or GITHUB_TOKEN is required")
+	}
+	return githubToken{value: value}, value, nil
+}
+
+// readTokenFile answers the GitHub token in the file name: the "token" of the JSON object the
+// token's minter writes, or, where the file holds no JSON object, its text trimmed. Its errors
+// name the file and hold nothing of what it holds.
+func readTokenFile(name string) (string, error) {
+	data, err := os.ReadFile(name)
+	if err != nil {
+		return "", fmt.Errorf("read the GitHub token file: %w", err)
+	}
+	token := string(bytes.TrimSpace(data))
+	if strings.HasPrefix(token, "{") {
+		var envelope struct {
+			Token string `json:"token"`
+		}
+		if json.Unmarshal([]byte(token), &envelope) != nil {
+			return "", fmt.Errorf("the GitHub token file %s starts with { but holds no JSON object with a token string", name)
+		}
+		token = strings.TrimSpace(envelope.Token)
+	}
+	if token == "" {
+		return "", fmt.Errorf("the GitHub token file %s holds no token", name)
+	}
+	if strings.ContainsFunc(token, func(r rune) bool { return r <= ' ' || r == 0x7f }) {
+		return "", fmt.Errorf("the GitHub token file %s holds a token with a space or a control character", name)
+	}
+	return token, nil
+}
+
+// readToken reads the GitHub client's token file, where it has one, and gives its token to each
+// git the job starts after it.
+func (j *codeSurvivalJob) readToken() error {
+	if j.github.token.file == "" {
+		return nil
+	}
+	token, err := j.github.token.get()
+	if err != nil {
+		return err
+	}
+	j.gitEnv = gitEnvironment(j.home, token)
+	return nil
 }
 
 func envOr(name, fallback string) string {
@@ -222,10 +291,11 @@ func gitEnvironment(home, token string) []string {
 	return append(env, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=http.extraHeader", "GIT_CONFIG_VALUE_0=Authorization: Basic "+credential)
 }
 
-// run measures each listed repository in turn. A repository that fails on its own, at its clone,
-// its git log or a read from GitHub or the store, leaves the next one to run, and run then fails
-// naming it. An insert the store did not confirm stops run at once: it may still commit, and the
-// run sends no insert after it, of any table or repository; the next run settles the store first.
+// run measures each listed repository in turn. A repository that fails on its own, at its token
+// file, its clone, its git log or a read from GitHub or the store, leaves the next one to run, and
+// run then fails naming it. An insert the store did not confirm stops run at once: it may still
+// commit, and the run sends no insert after it, of any table or repository; the next run settles
+// the store first.
 func (j *codeSurvivalJob) run(ctx context.Context) error {
 	if err := j.checkStore(ctx); err != nil {
 		return err
@@ -351,7 +421,12 @@ func codeRepositories(listed []listedRepository) []codeRepository {
 	return repos
 }
 
+// measureRepository reads the token file first, so the repository's clone carries the token the
+// file holds when the repository starts, not the one the run started with.
 func (j *codeSurvivalJob) measureRepository(ctx context.Context, repo codeRepository, now time.Time) error {
+	if err := j.readToken(); err != nil {
+		return err
+	}
 	dir, err := os.MkdirTemp(j.tempDir, "code-survival-")
 	if err != nil {
 		return err
@@ -681,60 +756,116 @@ func (j *codeSurvivalJob) pullFacts(ctx context.Context, repo codeRepository, ch
 	return facts, asked, err
 }
 
+// answerBatch is how many of GitHub's per-commit answers askGitHub stores in one insert, and
+// rowBatch how many rows in all, those the list gave included: a run its deadline cuts off keeps
+// every batch but the last, and the next run asks GitHub only about the rest.
+const answerBatch, rowBatch = 500, 50_000
+
 // askGitHub adds to facts the merged pull request of each of commits that merged one, and stores
-// GitHub's answer for each, "merged none" among them, so no later run asks about it again. It
-// reads GitHub's list of pull requests once for the commits at or before the time from which the
-// store holds every GitHub message of the repository, then asks GitHub about each commit the list
-// did not name: a pull request reopened during the read moves the list's later pull requests up by
-// one, so one page can skip one. It stores the answers it has before it returns an error GitHub
-// gave, so a run that fails keeps them. It answers how many commits it asked GitHub about.
+// GitHub's answer for each, "merged none" among them, so no later run asks about it again. For
+// the commits at or before the time from which the store holds every GitHub message of the
+// repository, it reads GitHub's list of pull requests twice, one whole read after the other, and
+// takes what either names; a commit neither names merged none. A pull request reopened during a
+// read moves the list's later pull requests up by one, so one page of a read can skip one, but
+// not the same one in both reads. It asks GitHub about each later commit alone. It stores the
+// answers in batches as it goes, and those it has before it returns an error GitHub gave, so a
+// run that fails or is cut off keeps them; an insert the store did not confirm stops it at once.
+// It answers how many commits it asked GitHub about.
 func (j *codeSurvivalJob) askGitHub(ctx context.Context, repo codeRepository, commits []codesurvival.Commit, facts map[string]*pull, readAt string) (int, error) {
 	coverage, err := j.store.githubCoverage(ctx, repo.names)
 	if err != nil {
 		return 0, fmt.Errorf("read how far back the store holds GitHub's messages: %w", err)
 	}
 	trusted, trust := coverage.trustedSince()
-	var oldest time.Time
-	list := false
+	var listed, alone []codesurvival.Commit
 	for _, commit := range commits {
-		if (!trust || !commit.CommittedAt.After(trusted)) && (!list || commit.CommittedAt.Before(oldest)) {
-			oldest, list = commit.CommittedAt, true
+		if !trust || !commit.CommittedAt.After(trusted) {
+			listed = append(listed, commit)
+		} else {
+			alone = append(alone, commit)
 		}
 	}
 	named := map[string]*pull{}
-	if list {
-		if named, err = j.github.mergedPulls(ctx, repo.name, oldest.Add(-listSlack)); err != nil {
-			return 0, err
+	if len(listed) > 0 {
+		oldest := listed[0].CommittedAt
+		for _, commit := range listed[1:] {
+			if commit.CommittedAt.Before(oldest) {
+				oldest = commit.CommittedAt
+			}
+		}
+		for range 2 {
+			read, err := j.github.mergedPulls(ctx, repo.name, oldest.Add(-listSlack))
+			if err != nil {
+				return 0, err
+			}
+			for sha, p := range read {
+				if named[sha] == nil {
+					named[sha] = p
+				}
+			}
 		}
 	}
+
 	var body bytes.Buffer
 	out := json.NewEncoder(&body)
-	asked := 0
-	var failed error
-	for _, commit := range commits {
-		p := named[commit.SHA]
-		if p == nil {
-			if p, failed = j.github.commitPull(ctx, repo.name, commit.SHA); failed != nil {
-				break
-			}
-			asked++
+	rows, batchAsked := 0, 0
+	flush := func() error {
+		if rows == 0 {
+			return nil
 		}
+		err := j.insert(ctx, "code_commit_pulls", body.Bytes())
+		body.Reset()
+		rows, batchAsked = 0, 0
+		return err
+	}
+	answer := func(commit codesurvival.Commit, p *pull) error {
 		row := commitPullRow{Repository: repo.name, Commit: commit.SHA, IssueKeys: []string{}, TrailerKeys: []string{}, ReadAt: readAt}
 		if p != nil {
-			if failed = j.resolveKeys(ctx, repo.name, p); failed != nil {
-				break
+			if err := j.resolveKeys(ctx, repo.name, p); err != nil {
+				return err
 			}
 			facts[commit.SHA] = p
 			row.PullRequest, row.HeadBranch, row.Login, row.IssueKeys, row.TrailerKeys = p.number, p.headBranch, p.login, p.keys, p.trailers
 		}
 		if err := out.Encode(row); err != nil {
-			return 0, err
+			return err
+		}
+		rows++
+		return nil
+	}
+	asked := 0
+	var failed error
+	for _, commit := range listed {
+		if failed = answer(commit, named[commit.SHA]); failed != nil {
+			break
+		}
+		if rows == rowBatch {
+			if err := flush(); err != nil {
+				return asked, err
+			}
 		}
 	}
-	if body.Len() > 0 {
-		if err := j.insert(ctx, "code_commit_pulls", body.Bytes()); err != nil {
-			return 0, errors.Join(failed, err)
+	for _, commit := range alone {
+		if failed != nil {
+			break
 		}
+		var p *pull
+		if p, failed = j.github.commitPull(ctx, repo.name, commit.SHA); failed != nil {
+			break
+		}
+		asked++
+		batchAsked++
+		if failed = answer(commit, p); failed != nil {
+			break
+		}
+		if batchAsked == answerBatch || rows == rowBatch {
+			if err := flush(); err != nil {
+				return asked, err
+			}
+		}
+	}
+	if err := flush(); err != nil {
+		return asked, errors.Join(failed, err)
 	}
 	return asked, failed
 }
@@ -819,16 +950,12 @@ func (j *codeSurvivalJob) replay(ctx context.Context, dir string, chain []codesu
 	if err := cmd.Start(); err != nil {
 		return nil, 0, err
 	}
-	stream := patchStream{r: bufio.NewReaderSize(stdout, 1<<16)}
+	stream := newPatchStream(stdout)
 	results, err := codesurvival.Measure(codesurvival.Input{
 		Chain: chain[lo : hi+1],
 		Track: relative,
 		Patch: func(i int) ([]codesurvival.FileDiff, error) {
-			text, err := stream.read(chain[lo+i].SHA)
-			if err != nil {
-				return nil, err
-			}
-			return codesurvival.ParseDiff(text)
+			return stream.read(chain[lo+i].SHA)
 		},
 	})
 	if err == nil && stream.next != "" {
@@ -845,25 +972,34 @@ func (j *codeSurvivalJob) replay(ctx context.Context, dir string, chain []codesu
 	return results, lo, nil
 }
 
+// patchBuffer is the size of patchStream's read buffer, the most of a patch line it hands over.
+const patchBuffer = 1 << 16
+
 // patchStream splits git log's output into commits at the lines that start \x01, which no line of
-// a patch does: each of those starts with a prefix git writes.
+// a patch does: each of those starts with a prefix git writes. It hands each line of a commit's
+// patch to a codesurvival.DiffStream as it reads it and keeps none, so it holds no more of a patch
+// than its buffer, whatever the commit's size. Of a line longer than the buffer, such as one of a
+// generated file, it hands over the first patchBuffer bytes alone, which tell what the line is,
+// and skips the rest: the line is one line of its hunk all the same.
 type patchStream struct {
 	r       *bufio.Reader
 	started bool
 	// next is the commit whose patch comes next, "" once the output has ended.
 	next string
-	text []byte
 }
 
-// read answers the patch of the next commit, which must be want. The answer holds until the next
-// read.
-func (s *patchStream) read(want string) ([]byte, error) {
+func newPatchStream(r io.Reader) *patchStream {
+	return &patchStream{r: bufio.NewReaderSize(r, patchBuffer)}
+}
+
+// read answers the files of the next commit's patch, which must be want.
+func (s *patchStream) read(want string) ([]codesurvival.FileDiff, error) {
 	if !s.started {
 		s.started = true
-		if head, err := s.scan(); err != nil {
+		if n, err := s.scan(nil); err != nil {
 			return nil, err
-		} else if len(head) > 0 {
-			return nil, fmt.Errorf("git log wrote %q before its first commit", head)
+		} else if n > 0 {
+			return nil, fmt.Errorf("git log wrote %d bytes before its first commit", n)
 		}
 	}
 	if s.next != want {
@@ -872,26 +1008,37 @@ func (s *patchStream) read(want string) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("git log wrote commit %s where the chain holds %s", s.next, want)
 	}
-	return s.scan()
+	var diff codesurvival.DiffStream
+	if _, err := s.scan(&diff); err != nil {
+		return nil, err
+	}
+	return diff.Files()
 }
 
-// scan reads up to the next commit's line, or the end, and answers what it read before it.
-func (s *patchStream) scan() ([]byte, error) {
-	s.text, s.next = s.text[:0], ""
+// scan reads up to the next commit's line, or the end, hands each line before it to diff where
+// diff is not nil, and answers how many bytes it read before it.
+func (s *patchStream) scan(diff *codesurvival.DiffStream) (int64, error) {
+	s.next = ""
+	var n int64
 	lineStart := true
 	for {
 		chunk, err := s.r.ReadSlice('\n')
 		full := errors.Is(err, bufio.ErrBufferFull)
 		if err != nil && !full && !errors.Is(err, io.EOF) {
-			return nil, err
+			return n, err
 		}
 		if lineStart && !full && len(chunk) > 0 && chunk[0] == '\x01' {
 			s.next = string(bytes.TrimSpace(chunk[1:]))
-			return s.text, nil
+			return n, nil
 		}
-		s.text = append(s.text, chunk...)
+		n += int64(len(chunk))
+		if diff != nil && lineStart && len(chunk) > 0 {
+			if err := diff.Line(bytes.TrimSuffix(chunk, []byte{'\n'})); err != nil {
+				return n, err
+			}
+		}
 		if err == io.EOF {
-			return s.text, nil
+			return n, nil
 		}
 		lineStart = !full
 	}
