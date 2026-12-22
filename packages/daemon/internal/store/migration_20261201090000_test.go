@@ -500,10 +500,9 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 	}
 	wayBackDroppedTheMark(t, store)
 	// Roll-forward re-applies 20261201090000 cleanly over the kept 'return' and 'next_change' rows
-	// (LEGION-219, LEGION-220).
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("roll forward after the way back: %v", err)
-	}
+	// (LEGION-219, LEGION-220), through the release before 20261222033750_task_retros, which moves
+	// the retro columns this reads off run_retros.
+	migrateThrough(t, store, taskRetrosVersion-1)
 	forward := rowsByFirstWord(t, store, runs)
 	for _, run := range []string{"LEGION-219/1", "LEGION-220/1"} {
 		if forward[run] != before[run] {
