@@ -89,7 +89,7 @@ go_test(
     srcs = ["owner_test.go"],
     services = ["nats_jetstream"],
     tags = [
-        "slow",
+        "exclusive",
         "x86_64",
     ],
 )

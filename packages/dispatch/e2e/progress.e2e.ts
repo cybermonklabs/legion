@@ -5,8 +5,7 @@ import { navigateInApp } from "./sends";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
-// @pr: The progress surface's only row: the spec's task list and the children count, on the issue page, the list and the board.
-test("an issue shows its spec's task list and its children counted, on its page, in the list and on the board @pr", async ({
+test("an issue shows its spec's task list and its children counted, on its page, in the list and on the board", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });

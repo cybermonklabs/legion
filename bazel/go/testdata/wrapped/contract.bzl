@@ -4,7 +4,7 @@ The real macros declare these tests. Load-time checks inspect what Bazel's selec
 consume; each public test also executes the declared pipeline. No fixture replaces a rule or runner.
 """
 
-load("//bazel/go:defs.bzl", "go_test", "go_test_part")
+load("//bazel/go:defs.bzl", "go_test", "go_test_part", "shared_deadline_refusal")
 load("//bazel/go:services.bzl", "SANDBOX_EXITS")
 load("//bazel/images:tags.bzl", "IMAGE_TAGS")
 load("//bazel/sh:defs.bzl", "DOCKER_ENV", "IMAGE_TAG", "REQUIRES_DOCKER", "docker_refusal")
@@ -490,9 +490,11 @@ def docker_contract():
 
 def shared_contract():
     """go_test_part's shared: a part runs its base's one inner Go binary under a wrapper of its own,
-    and takes the tools it names as every other part does. with-tools.sh puts each tool first on
-    PATH and sets its variables before the binary runs; with services, with-tools.sh is the service
-    owner's runner. Each base names no tools, so a tool reaches the binary only through its part."""
+    bounded by its own deadline, and takes the tools and the check it names as every other part does.
+    with-tools.sh puts each tool first on PATH and sets its variables before the binary runs; with
+    services, with-tools.sh is the service owner's runner. With a check, wrapper.sh runs the binary
+    and then the check over its log, inside the deadline. Each base names no tools and no check, so
+    a tool or a check reaches the run only through its part."""
     for base, part, services, test in [
         ("shared_pipeline_test", "shared_part_tools_test", [], "TestTools"),
         ("shared_service_pipeline_test", "shared_service_part_tools_test", ["postgres"], "TestServicesTools"),
@@ -517,6 +519,47 @@ def shared_contract():
         _require([label for label in data if label.endswith("//bazel/tools:with-tools.sh")], "%s runs %s without with-tools.sh, so the tools it names reach no run; its data: %r" % (part, test, data))
         _require([label for label in data if label.endswith(":%s_inner" % base)], "%s does not run %s_inner, the binary it shares" % (part, base))
         _require(not native.existing_rule(part + "_inner"), part + " compiles a binary of its own")
+        _require("deadline:65" in native.existing_rule(part)["tags"], "%s runs %s_inner outside a deadline of its own, got %r" % (part, base, native.existing_rule(part)["tags"]))
+        public = native.existing_rule(part)
+        if services:
+            # A part takes its base's tags, its deadline:<seconds> among them, so the tag row above
+            # holds only what it inherits: the owner's kind shows a deadline of its own, as
+            # timed_service_test runs it under deadline.sh.
+            _require(public["kind"] == "timed_service_test", "%s runs %s_inner outside a deadline of its own: it is a %s" % (part, base, public["kind"]))
+        else:
+            _require(str(public["srcs"][0]).endswith("//bazel/sh:deadline.sh") and public["args"][0] == "65", "%s runs %s_inner outside a deadline of its own, got %r" % (part, base, public["args"]))
+    go_test_part(
+        name = "shared_part_check_test",
+        of = "shared_pipeline_test",
+        args = ["-test.run", "^TestTools$$"],
+        tools = ["go"],
+        check = ":check",
+        shared = True,
+    )
+    checked = native.existing_rule("shared_part_check_test")
+    _require(not native.existing_rule("shared_part_check_test_inner"), "shared_part_check_test compiles a binary of its own")
+    _require(str(checked["srcs"][0]).endswith("//bazel/sh:deadline.sh") and checked["args"][0] == "65", "shared_part_check_test lost its own deadline, got %r" % (checked["args"],))
+    _require(checked["env"].get("LEGION_WRAPPED_TEST") == "$(rlocationpath //bazel/go:wrapper.sh)", "shared_part_check_test runs its binary without wrapper.sh, so its check never runs")
+    _require(list(checked["args"][-6:]) == [
+        "--check",
+        "$(rootpath :check)",
+        "$(rootpath :shared_pipeline_test_inner)",
+        "-test.paniconexit0",
+        "-test.run",
+        "^TestTools$$",
+    ], "shared_part_check_test does not run its check after shared_pipeline_test_inner with its own args, got %r" % (checked["args"],))
+
+    # A shared part runs under its own deadline or its base's: shared_deadline_refusal refuses one
+    # with neither, and a deadline of 0. no_deadline_test's wrapper runs tools and a check, under no
+    # deadline.
+    for what, base, deadline, refused in [
+        ("a part with no deadline of a base with none", "no_deadline_test", None, "has none: give it a deadline"),
+        ("a part with a deadline of a base with none", "no_deadline_test", 65, None),
+        ("a part with no deadline of a base with one", "shared_pipeline_test", None, None),
+        ("a part with a deadline of 0", "shared_pipeline_test", 0, "which takes a deadline"),
+    ]:
+        reason = shared_deadline_refusal(base, native.existing_rule(base), deadline)
+        _require(refused in reason if refused else reason == "", "%s: shared_deadline_refusal says %r, want %s" % (what, reason, repr(refused) if refused else "no refusal"))
 
 def inherited_tool_contract():
     """A part that names a tool whose variable its base inherits (a base that runs Oh My Pi

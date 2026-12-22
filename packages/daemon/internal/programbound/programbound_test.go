@@ -24,9 +24,9 @@ func TestOfGivesARegisteredBoundTheDeadlineUnlessATestSetIt(t *testing.T) {
 	}
 	end := time.Now().Add(10 * time.Minute)
 	SetDeadline(end)
-	most := time.Until(end) - margin
+	most := time.Until(end) - Margin
 	if got := Of(&registeredBound); got > most || got < most-time.Minute {
-		t.Fatalf("Of under a deadline 10m away = %s, want what is left of it less %s, at most %s", got, margin, most)
+		t.Fatalf("Of under a deadline 10m away = %s, want what is left of it less %s, at most %s", got, Margin, most)
 	}
 	if got := Of(&unregistered); got != 9*time.Second {
 		t.Fatalf("Of of an unregistered bound = %s, want its own 9s", got)

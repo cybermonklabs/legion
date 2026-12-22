@@ -6,13 +6,15 @@ bazel/sh/defs.bzl's harness_test and deadline_test, and bazel/bun/defs.bzl's bun
 their test in a rules_itest service_test.
 """
 
+load("//bazel/seaweedfs:collection.bzl", "FILER_COLLECTION")
+
 # The URL of a server of //bazel/postgres as CI's job services gave it: superuser postgres with
 # password ci, on the port svcinit assigned the service (`$${<label>}`), with no TLS.
 _POSTGRES_URL = "postgres://postgres:ci@127.0.0.1:$${@@%s}/postgres?sslmode=disable"
 
 # The itest_services of //bazel/nats's nats_jetstream_pool group, one server each, which
-# bazel/nats/BUILD.bazel defines from this list: as many as the daemon's test binaries run pool
-# tests at once (-test.parallel=8, packages/daemon/internal/daemon's daemon_test).
+# bazel/nats/BUILD.bazel defines from this list: at least as many as the daemon's test binaries run
+# pool tests at once (four, the -test.parallel internal/daemon's and internal/intake's TestMain set).
 NATS_JETSTREAM_POOL = ["server_jetstream_%d" % i for i in range(1, 9)]
 
 def _nats_urls(servers):
@@ -25,7 +27,7 @@ def _nats_urls(servers):
     }
 
 # The services a test may name: each one's itest_service, the variables it gives the test, the
-# names the repository's tests already read for that server (docs/testing.md, "The server
+# names the repository's tests already read for that server (docs/testing/the-server-legion_test_pg_dsn-names.md, "The server
 # `LEGION_TEST_PG_DSN` names"), and the files it adds to the test's data for them. On Linux, svcinit
 # holds each port it assigns a service that is not so_reuseport_aware until svcinit exits
 # (bazel/patches' rules_itest-hold-service-ports.patch), so the service's listener must set
@@ -61,8 +63,7 @@ SERVICES = {
     # nats-server 2.15.4 with no JetStream and no users, as CI's jobs run their NATS service for the
     # Bun suites that read LEGION_TEST_NATS_URL (bazel/nats/nats_server.sh): its client URL, and
     # its monitoring endpoint's base URL, the pair a test that reads one reads beside the other
-    # (JOB_URLS). //bazel/nats:server_test and //bazel/bun:service_test check what a test that names
-    # it sees.
+    # (JOB_URLS).
     "nats": struct(
         label = "//bazel/nats:server",
         env = {
@@ -81,8 +82,8 @@ SERVICES = {
         data = [],
     ),
     # The same pool of eight such servers (NATS_JETSTREAM_POOL), for a target whose tests hold
-    # servers at once: each test still holds one server alone, and eight run together, as
-    # daemon_test and its group parts run them (-test.parallel=8).
+    # servers at once: each test still holds one server alone, and as many run together as the
+    # target's TestMain runs tests at once (four in internal/daemon and internal/intake).
     "nats_jetstream_pool": struct(
         label = "//bazel/nats:server_jetstream_pool",
         env = _nats_urls(NATS_JETSTREAM_POOL),
@@ -90,13 +91,15 @@ SERVICES = {
     ),
     # SeaweedFS's S3 gateway, which packages/envoy/internal/tests3's Start uses when TESTS3_ENDPOINT
     # is set: its endpoint; its master's and its filer's addresses in weed's own form,
-    # <host>:<port>.<gRPC port>, which one-collection.sh takes; its log, in svcinit's socket
-    # directory (bazel/seaweedfs:server writes it there); and the weed whose shell that script runs.
+    # <host>:<port>.<gRPC port>, which one-collection.sh takes; the -filer.collection the server
+    # started with, which that script grows; its log, in svcinit's socket directory
+    # (bazel/seaweedfs:server writes it there); and the weed whose shell that script runs.
     "seaweedfs": struct(
         label = "//bazel/seaweedfs:server",
         env = {
             "TESTS3_ENDPOINT": "http://127.0.0.1:$${@@//bazel/seaweedfs:server.s3}",
             "TESTS3_FILER": "127.0.0.1:$${@@//bazel/seaweedfs:server.filer}.$${@@//bazel/seaweedfs:server.filer_grpc}",
+            "TESTS3_FILER_COLLECTION": FILER_COLLECTION,
             "TESTS3_LOG": "$${SOCKET_DIR}/seaweedfs.log",
             "TESTS3_MASTER": "127.0.0.1:$${@@//bazel/seaweedfs:server.master}.$${@@//bazel/seaweedfs:server.master_grpc}",
             "TESTS3_WEED": "$(rlocationpath //bazel/seaweedfs:weed)",

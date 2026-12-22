@@ -212,7 +212,10 @@ func (e *Engine) RefuseRecording(ctx context.Context, tx pgx.Tx, key, resolved s
 // repository has GitHub intake hear it and the runtime keep a repository cache of it from the
 // correction's commit (Config.HearRepository), as a record that first names it at its recording
 // does: without it the issue's own GitHub events on the repository it works now would reach no
-// one until the next read of the records.
+// one until the next read of the records. A record a correction brings back to a repository it
+// worked on before sets open again, and reads, each of its pull requests there whose close or
+// merge was written on the row alone while it worked elsewhere (reopenEndsWhileLeft), so the end
+// applies in full.
 //
 // The record follows Dispatch as far as Legion can take it. A repository Legion cannot work is
 // not written onto the record: the record keeps the repository it has, the issue is told once
@@ -305,6 +308,37 @@ func (e *Engine) ApplyRepositoryChange(ctx context.Context, tx pgx.Tx, issue rec
 	e.HearRepository(ctx, resolution.GitHubRepo)
 	e.logOnCommit(ctx, "workflow: an issue's repository follows the one Dispatch resolves it to", "issue", issue.Key,
 		"from", issue.Repo, "to", resolution.Repo, "at", at)
+	return e.reopenEndsWhileLeft(ctx, tx, issue.Key, resolution.GitHubRepo)
+}
+
+// reopenEndsWhileLeft is the return of issue to repo, a repository it worked on before, under
+// either name of its rename pair: each of its pull requests there that ended while the issue worked
+// elsewhere, whose end the workflow wrote on the row alone (writeLeftRow, which marks it), stands
+// open again (record.Store.ReopenPullRequestsEndedWhileLeft), and each of its open pull requests
+// there that it does not link - those and the ones that stayed open, whose pushes no fact applied
+// while they were left - is read once the transaction commits (ReadMergeStateOnCommit): each pull
+// request is the issue's own again, and the read finds its end, applying it in full and telling the
+// issue's roles what the end tells, or its head. It reads nothing, and writes nothing, for a
+// repository where the issue holds no such pull request.
+func (e *Engine) reopenEndsWhileLeft(ctx context.Context, tx pgx.Tx, issue, repo string) error {
+	names := []string{repo}
+	if partner, ok := e.cfg.RepositoryRenames.Partner(repo); ok {
+		names = append(names, partner.String())
+	}
+	for _, name := range names {
+		reopened, open, err := e.store.ReopenPullRequestsEndedWhileLeft(ctx, tx, issue, name)
+		if err != nil {
+			return err
+		}
+		if len(open) == 0 {
+			continue
+		}
+		for _, number := range open {
+			e.ReadMergeStateOnCommit(ctx, name, number)
+		}
+		e.logOnCommit(ctx, "workflow: an issue came back to a repository it worked on before; each pull request there whose end was written alone stands open again, and each open one is read",
+			"issue", issue, "repo", name, "reopened", reopened, "read", open)
+	}
 	return nil
 }
 

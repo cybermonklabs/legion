@@ -49,16 +49,14 @@ plant's answer is not the refusal, and leaves `a` no next move. -/
 def Facts (e : Event) : Prop :=
   e.pullRequest.own = true ∧ PullRequestRules.namedTask held e.pullRequest = some 0 ∧
     ¬ PullRequestRules.StandsOnMain (held.tasks.getD 0 default) ∧
-    PullRequestRules.Judged (held.tasks.getD 0 default)
-      (PullRequestRules.implementerRow held (held.tasks.getD 0 default)) ∧
+    PullRequestRules.Judged (held.tasks.getD 0 default) (stepRow held (held.tasks.getD 0 default)) ∧
     held.lingers = false ∧
     (e.pullRequest.pullRequest.state = PullRequestMerged ∨ e.pullRequest.pullRequest.state = PullRequestClosed) ∧
-    PullRequestRules.SettledAt e.pullRequest.pullRequest
-      (PullRequestRules.implementerRow held (held.tasks.getD 0 default)).commit ∧
+    PullRequestRules.SettledAt e.pullRequest.pullRequest (stepRow held (held.tasks.getD 0 default)).commit ∧
     ¬ PullRequestRules.WorkOnMain (held.tasks.getD 0 default) e.pullRequest ∧
     stepsPassed (held.tasks.getD 0 default) = false ∧
     foreverOut e ≠ PullRequestRules.refused held 300 e.pullRequest 0 (held.tasks.getD 0 default)
-      (PullRequestRules.implementerRow held (held.tasks.getD 0 default)) ∧
+      (stepRow held (held.tasks.getD 0 default)) ∧
     ¬ HasNextMove (foreverOut e).1 (held.tasks.getD 0 default).id (held.tasks.getD 0 default).«at»
 
 instance (e : Event) : Decidable (Facts e) := by unfold Facts; infer_instance
@@ -84,7 +82,7 @@ theorem refutes_rule_of {e : Event} (he : e = NewPullRequest 300 e.pullRequest) 
   have hnp : ¬ (stepsPassed (held.tasks.getD 0 default) = true) := by rw [hp]; decide
   have hs : step held (NewPullRequest 300 e.pullRequest) =
       PullRequestRules.refused held 300 e.pullRequest 0 (held.tasks.getD 0 default)
-        (PullRequestRules.implementerRow held (held.tasks.getD 0 default)) := by
+        (stepRow held (held.tasks.getD 0 default)) := by
     rw [hold_ends_rule held 300 e.pullRequest 0 ho hn hM hJ hl hm, RoundRules.ite_t hS, RoundRules.ite_f hnp,
       RoundRules.ite_f hW]
   have h1 := h held e hk
@@ -112,7 +110,7 @@ move, and the plant answers with nothing and leaves `a` none; at the merged head
 `a` to place 3. -/
 theorem controls :
     HasNextMove (step held mergeEvent).1 "a" 2 ∧ ¬ HasNextMove (mergedForever held mergeEvent).1 "a" 2 ∧
-      ((step held mergeEvent).2.getD 0 default).owe.reason = mergedWords ∧ (mergedForever held mergeEvent).2 = [] ∧
+      ((step held mergeEvent).2.getD 0 default).owe.reason = mergedIntoIssueWords ∧ (mergedForever held mergeEvent).2 = [] ∧
       HasNextMove (step held closeEvent).1 "a" 2 ∧ ¬ HasNextMove (closedForever held closeEvent).1 "a" 2 ∧
       ((step held closeEvent).2.getD 0 default).owe.reason = closedPullRequestWords "a" (closedAt "h7") ∧
       (closedForever held closeEvent).2 = [] ∧
