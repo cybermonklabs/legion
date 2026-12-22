@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -146,7 +147,7 @@ Write q.txt.
 Test and merge Q with M already on main.
 :::
 `, r.key)
-		r.giveExplicitCIFixPlan(plan, true)
+		r.giveExplicitCIFixPlan(plan, true, "e", "q")
 		r.openGate(phase.Implementing)
 		started := r.takeStarts("m", "q")
 		m, q := started["m"], started["q"]
@@ -188,7 +189,7 @@ Write o.txt, the work of task o.
 :::plan_task{#f steps="tester" merges="true" needs="dispatch://%[1]s/artifact/plan-md#b-n dispatch://%[1]s/artifact/plan-md#b-o" attests="dispatch://%[1]s/artifact/plan-md#b-n dispatch://%[1]s/artifact/plan-md#b-o"}
 Test and merge the work of N and O.
 :::
-`, r.key), false)
+`, r.key), false, "f", "n", "o")
 		r.openGate(phase.Implementing)
 		inputs := r.takeStarts("n", "o")
 		for _, input := range []string{"n", "o"} {
@@ -277,7 +278,7 @@ Write p.txt, the work of task p.
 :::plan_task{#c steps="tester" merges="true" needs="dispatch://%[1]s/artifact/plan-md#b-p" attests="dispatch://%[1]s/artifact/plan-md#b-p"}
 Test the work of P.
 :::
-`, r.key), false)
+`, r.key), false, "c", "p")
 	r.openGate(phase.Implementing)
 	p := r.passInput("p")
 	tester, step := r.takeStep("c", phase.Testing)
@@ -351,14 +352,14 @@ Write q.txt, the work of task q.
 :::plan_task{#e steps="tester" merges="true" needs="dispatch://%[1]s/artifact/plan-md#b-q" attests="dispatch://%[1]s/artifact/plan-md#b-q"}
 Test and merge the work of Q.
 :::
-`, r.key), false)
+`, r.key), false, "e", "q")
 	r.openGate(phase.Implementing)
 	return r, r.passInput("q")
 }
 
 // Register the plan through Dispatch and the daemon. Refusal of an older
 // component is not evidence for this case; never retry with implicit attests.
-func (r *ciFixEndRig) giveExplicitCIFixPlan(plan string, several bool) {
+func (r *ciFixEndRig) giveExplicitCIFixPlan(plan string, several bool, attester string, inputs ...string) {
 	r.t.Helper()
 	status, body := r.dispatchRequest(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts",
 		map[string]string{"name": "plan.md", "content": plan}, "X-Dispatch-User", "step-records")
@@ -380,6 +381,19 @@ func (r *ciFixEndRig) giveExplicitCIFixPlan(plan string, several bool) {
 			r.t.Skipf("requires several independently merging tasks: %s", body)
 		}
 		r.t.Fatalf("register the explicit CI fix plan = %d %s; want 200", status, body)
+	}
+	var stored bool
+	var value []byte
+	if err := r.st.Pool().QueryRow(r.t.Context(), `select to_jsonb(t) ? 'attests', to_jsonb(t)->'attests'
+		from plan_tasks t where issue = $1 and generation = 1 and task = $2`, r.key, attester).Scan(&stored, &value); err != nil {
+		r.t.Fatalf("read the stored attestation targets of %s: %v", attester, err)
+	}
+	if !stored {
+		r.t.Skip("requires daemon support for explicit attestation targets")
+	}
+	var got []string
+	if err := json.Unmarshal(value, &got); err != nil || !slices.Equal(got, inputs) {
+		r.t.Fatalf("the selected plan stores %s attesting %q, want %q (error: %v)", attester, got, inputs, err)
 	}
 }
 
