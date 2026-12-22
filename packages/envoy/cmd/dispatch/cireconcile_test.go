@@ -83,7 +83,7 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 	boot := bootConfig{IdentityHeader: "X-Test-Identity"}
 	identity := requestIdentityFor(boot, testSigningKey, people, nil, nil)
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: identity})
+	documents := docs.New(docs.Deps{Store: database, Dedicated: storetest.Dedicated(t, database.Pool), Events: broker, Identity: identity})
 	t.Cleanup(func() {
 		if err := documents.Shutdown(ctx); err != nil {
 			t.Errorf("shut down documents: %v", err)
