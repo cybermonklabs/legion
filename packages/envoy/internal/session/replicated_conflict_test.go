@@ -41,10 +41,9 @@ func openReplicatedRegistry(t *testing.T) (*testnats.Cluster, *SessionRegistry) 
 // nats.ErrKeyExists does not match. DeleteIf runs its read and its delete once more and deletes the
 // entry, and the gone-session reaper keeps the registration and reports no error. Before, both
 // answered the loss as a failure of the bucket.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds each race's rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
 func TestForcedOrderASessionDeleteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
-	// CompareAndSwap that refuses a second test hooking the server at once, and holds each race's
-	// rewrite at every member's store of it (testnats.Cluster.RaceKeyValue).
 	cluster, reg := openReplicatedRegistry(t)
 	hooks := testnats.Hook(t)
 	const instanceID = "4f1c2a9e8b7d6c5a4f1c2a9e8b7d6c5a"

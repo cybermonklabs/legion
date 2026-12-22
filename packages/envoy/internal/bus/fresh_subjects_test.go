@@ -437,9 +437,9 @@ func TestAPublishJudgesItsTransportOnAFreshReadOfTheSubjects(t *testing.T) {
 // had ended, and the row fails naming it. The publish waits for its answer up to the test's
 // give-up: its context is the give-up's (testwait.Context), and its bound runs on the client's
 // clock, a fake moved there.
+//
+//nolint:paralleltest // once the row has moved the reread clock, the judgement must end within the window the last check below gives it on the wall clock.
 func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
-	// Not parallel: once the row has moved the reread clock, the judgement must end within the
-	// window the last check below gives it on the wall clock.
 	const uncaptured = "notifications.nostream.inflight"
 	if StreamCaptures(uncaptured) {
 		t.Fatalf("this build compiles a subject capturing %s; the row needs a topic no stream captures", uncaptured)
@@ -498,9 +498,9 @@ func TestAPublishsTransportDoesNotWaitOnAnUnansweredSubjectsRead(t *testing.T) {
 // connection lock, as a reconnect's handshake holds it, waits for the lock before its bound
 // starts, so it lands once the lock is let go, and a publish's transport that joined it takes
 // JetStream on what it read (startRereadLocked, rereadForTransport).
+//
+//nolint:paralleltest // the read the publishes join must be answered within firstStreamSubjectsRead (2 s) on the wall clock once the row lets nats.go's connection lock go.
 func TestASubjectsReadBegunUnderTheConnectionLockLandsForThePublishThatJoinsIt(t *testing.T) {
-	// Not parallel: the read the publishes join must be answered within firstStreamSubjectsRead
-	// (2 s) on the wall clock once the row lets nats.go's connection lock go.
 	const (
 		topic      = newerTopic
 		uncaptured = "notifications.nostream.held"

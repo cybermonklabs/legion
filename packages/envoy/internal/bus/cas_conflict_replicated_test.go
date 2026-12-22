@@ -27,10 +27,9 @@ var replicatedConflict = &nats.APIError{ErrorCode: nats.JSErrCodeStreamWrongLast
 // Purge at its revision (nats.LastRevision). nats.ErrKeyExists matches 10071 alone, so it misses the
 // Delete and the Purge, which nats.go v1.55.0 names nats.ErrKeyRevisionMismatch; nats.go wraps a
 // Create's 10164 in nats.ErrKeyExists itself, and this package's Update wraps its own (Update).
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds each race's rewrite at every member's store of it (testnats.Cluster.HoldRace).
 func TestForcedOrderAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
-	// CompareAndSwap that refuses a second test hooking the server at once, and holds each race's
-	// rewrite at every member's store of it (testnats.Cluster.HoldRace).
 	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
 	hooks := testnats.Hook(t)
 	conn, js := memberJetStream(t, cluster, 0)
@@ -108,10 +107,9 @@ func TestForcedOrderAConditionalWriteThatLosesToAReplicatingWriteIsACASConflict(
 // Only the write at the marker's revision must lose the race, so the hold stands for it alone: the
 // Create goes through a proxy to member 0 that keeps that write back (testnats.Proxy.Withhold)
 // until the hold stands.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the race's rewrite at every member's store of it (testnats.Cluster.HoldRace).
 func TestForcedOrderACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASConflict(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
-	// CompareAndSwap that refuses a second test hooking the server at once, and holds the race's
-	// rewrite at every member's store of it (testnats.Cluster.HoldRace).
 	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
 	hooks := testnats.Hook(t)
 	conn, js := memberJetStream(t, cluster, 0)
@@ -191,10 +189,9 @@ func TestForcedOrderACreateOverADeleteMarkerThatLosesToAReplicatingWriteIsACASCo
 // one copy answers, and a lost cursor is a lost cursor whichever it answers. Only 10071 was
 // ErrCursorMoved, so a kept role drain that lost its cursor to another listener's write on a
 // replicated stream read the loss as a failed write.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the race's rewrite at every member's store of it (testnats.Cluster.HoldRace).
 func TestForcedOrderACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
-	// CompareAndSwap that refuses a second test hooking the server at once, and holds the race's
-	// rewrite at every member's store of it (testnats.Cluster.HoldRace).
 	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
 	hooks := testnats.Hook(t)
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3), acknowledgementsUntilTheGiveUp(t))...)
@@ -225,10 +222,9 @@ func TestForcedOrderACursorWriteThatLosesToAReplicatingWriteIsCursorMoved(t *tes
 // A takeover record write over a sequence that loses to a write of its subject still being
 // replicated, on a stream of three copies, is ErrTakeoverRecordMoved: the leader answers it 10164,
 // not the 10071 a stream of one copy answers, and a lost race is a lost race whichever it answers.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the race's rewrite at every member's store of it (testnats.Cluster.HoldRace).
 func TestForcedOrderATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
-	// CompareAndSwap that refuses a second test hooking the server at once, and holds the race's
-	// rewrite at every member's store of it (testnats.Cluster.HoldRace).
 	cluster := testnats.StartClusterOnMemoryFilesystem(t, 3)
 	hooks := testnats.Hook(t)
 	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3), acknowledgementsUntilTheGiveUp(t))...)

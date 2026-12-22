@@ -178,10 +178,9 @@ func (rig *inProcessRig) forwardAttempts(key string) []float64 {
 // the second as in process. That is the control of the delivery exception's row
 // (TestADeliveryExceptionIsNeverRefusedAsInProcessAndItsFailureIsLoggedOnce), which requires
 // the header absent on what the leader is handed.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds each row's first publish at every member's store of it (testnats.Cluster.HoldStores).
 func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThatAttemptIsStored(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
-	// CompareAndSwap that refuses a second test hooking the server at once, and holds each row's
-	// first publish at every member's store of it (testnats.Cluster.HoldStores).
 	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
 	hooks := testnats.Hook(t)
 	const target, holder = "ses_in_process_target", "ses_in_process_holder"
@@ -237,10 +236,9 @@ func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessIsAnsweredOnceThat
 //
 // The resend's first forward runs on a fake clock. The test ends its window after it sees
 // the forward sent again, which only happens once the stream has refused its first send.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier forward at every member's store of it (testnats.Cluster.HoldStores).
 func TestForcedOrderARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
-	// CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier
-	// forward at every member's store of it (testnats.Cluster.HoldStores).
 	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
 	hooks := testnats.Hook(t)
 	const holder = "ses_in_process_next_holder"
@@ -327,10 +325,9 @@ const inProcessBudget = time.Second
 // that send, then the test ends the request on its clock. A role send whose window ends while its
 // forward is still in process costs one: main charges a forward that failed with no refusal
 // (sendToRole) and answers the window's end 503 maybe_stored (windowEnded).
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds each row's earlier attempt at every member's store of it (testnats.Cluster.HoldStores).
 func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsIsAnsweredMaybeStored(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
-	// CompareAndSwap that refuses a second test hooking the server at once, and holds each row's
-	// earlier attempt at every member's store of it (testnats.Cluster.HoldStores).
 	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
 	hooks := testnats.Hook(t)
 	const target, holder = "ses_in_process_budget_target", "ses_in_process_budget_holder"
@@ -449,10 +446,9 @@ func TestForcedOrderAResendWhoseEarlierAttemptIsStillInProcessWhenItsBudgetEndsI
 // is handed off as a duplicate and never fails: a failed hand-off is the send route's and the
 // role routes' 503 and the agent subject give-up's NAK. The earlier attempt is handed off as no
 // duplicate, and the stream holds one hand-off.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier hand-off at every member's store of it (testnats.Cluster.HoldStores).
 func TestForcedOrderAHandoffResendWhoseEarlierAttemptIsStillInProcessIsAnsweredDuplicate(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
-	// CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier
-	// hand-off at every member's store of it (testnats.Cluster.HoldStores).
 	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
 	hooks := testnats.Hook(t)
 	handoff := rig.stoppedAgentHandoff(t)
@@ -526,10 +522,9 @@ func (rig *inProcessRig) stoppedAgentHandoff(t *testing.T) *legionHandoff {
 // line and its count) and NAKs the message to be tried again, rather than publishing again for as
 // long as the earlier attempt is not stored, which a stream that lost its quorum may never store.
 // Expire the actual give-up budget on the fake while the earlier attempt's store is still held.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier hand-off at every member's store of it (testnats.Cluster.HoldStores).
 func TestForcedOrderTheAgentSubjectGiveUpStopsAtItsWindowWhileItsHandoffIsStillInProcess(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook), a process-wide
-	// CompareAndSwap that refuses a second test hooking the server at once, and holds the earlier
-	// hand-off at every member's store of it (testnats.Cluster.HoldStores).
 	rig := newInProcessRig(t, testnats.StartClusterOnMemoryFilesystem(t, 3))
 	hooks := testnats.Hook(t)
 	cfg := rig.harness.config
