@@ -201,9 +201,10 @@ func TestRecordDeployAnswersARepeatWithTheStoredRow(t *testing.T) {
 // appends one deploy.written on each project that names the deploy's repository, as its default
 // (DLVY) or as one of its issues' own (ELSE), and on no other (GDGT), its payload the row as the
 // write left it, and quiet though a person wrote it. A repeat records nothing and appends nothing;
-// a production run's rerun that moves its row appends the moved row under the same id; a pass with
-// nothing new appends nothing. The control: none of these deploys is a program any issue checks
-// live, so no deploy.recorded announces any of them, and deploy.written alone holds them.
+// a production run's rerun of the same commit moves its row to the new attempt, keeps the row's
+// deploy time, and appends the row it leaves under the same id; a pass with nothing new appends
+// nothing. The control: none of these deploys is a program any issue checks live, so no
+// deploy.recorded announces any of them, and deploy.written alone holds them.
 func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -308,8 +309,10 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 		t.Fatalf("record the rerun = %d, %v, want 1", recorded, err)
 	}
 	rerun := stored(300)
-	if rerun.ID != run.ID || !rerun.DeployedAt.Equal(base.Add(4*time.Hour)) || attempt(rerun.RunAttempt) != "2" {
-		t.Fatalf("the rerun's row is %+v, want row %d moved to attempt 2 at %s", rerun, run.ID, base.Add(4*time.Hour))
+	// The rerun built the same commit, so its row keeps the first attempt's deploy time (03:00), and
+	// the deploy.written it appends carries the row as the rerun left it.
+	if rerun.ID != run.ID || !rerun.DeployedAt.Equal(run.DeployedAt) || !rerun.DeployedAt.Equal(base.Add(3*time.Hour)) || attempt(rerun.RunAttempt) != "2" {
+		t.Fatalf("the rerun's row is %+v, want row %d moved to attempt 2 with its deploy time %s kept", rerun, run.ID, base.Add(3*time.Hour))
 	}
 	appended(4, rerun)
 	if recorded, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil || recorded != 0 {
