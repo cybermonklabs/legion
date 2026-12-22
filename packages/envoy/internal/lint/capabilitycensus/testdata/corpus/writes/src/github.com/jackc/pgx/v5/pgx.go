@@ -1,9 +1,12 @@
 // Package pgx stands in for pgx: the not-found error a read answers, a row, rows, a connection
-// and a transaction, whose statement methods the census reads at their call sites.
+// and a transaction, whose statement methods the census reads at their call sites, and the data a
+// tracer is handed.
 package pgx
 
 import (
 	"context"
+	"database/sql"
+	"database/sql/driver"
 	"errors"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -11,6 +14,19 @@ import (
 
 // ErrNoRows is the error a read answers where it finds no row.
 var ErrNoRows = errors.New("no rows in result set")
+
+// A scan runs a destination's Scan where it is a sql.Scanner, and a statement an argument's Value
+// where it is a driver.Valuer, as pgx's type map does.
+var (
+	_ sql.Scanner
+	_ driver.Valuer
+)
+
+// TraceQueryStartData is what a tracer's TraceQueryStart is handed.
+type TraceQueryStartData struct {
+	SQL  string
+	Args []any
+}
 
 type Row interface{ Scan(dest ...any) error }
 

@@ -4,11 +4,16 @@ package pgx
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 )
 
 // ErrNoRows is the error a read answers where it finds no row.
 var ErrNoRows = errors.New("no rows in result set")
+
+// A scan runs a destination's Scan where it is a sql.Scanner, as pgx's type map does: a row's
+// Scan, which scans into what it is handed, is none.
+var _ sql.Scanner
 
 type Row interface{ Scan(dest ...any) error }
 

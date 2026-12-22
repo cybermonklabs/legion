@@ -1991,6 +1991,7 @@ route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	pmdoc.Unmark 
 route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	pmdoc.WriteBudget.RefusePlainText 413 REQUEST_TOO_LARGE	1
 route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	store.argumentReleaser.TraceRelease writes unread	1
 route PATCH /api/v2/issues/{key} api.server.settleIssueBeforeClose	the function literal #1 in graphstore.queueSupertagCheck 409 SUPERTAG_NOT_HELD	1
 route PATCH /api/v2/issues/{key} api.specFormMarkdown	api.specFormMarkdown 404 VERSION_NOT_FOUND	1
 route PATCH /api/v2/issues/{key} api.specFormMarkdown	caller api.specFormJudge.read	1
@@ -2161,6 +2162,7 @@ route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCove
 route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	docs.newerContent 409 DOC_NEWER_CONTENT	1
 route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+route POST /api/v2/artifacts/{id}/approval-requests api.server.approvalIssueCoverage	store.argumentReleaser.TraceRelease writes unread	1
 route POST /api/v2/artifacts/{id}/approval-requests asks.PlannedFollow.Queue	caller the function literal #1 in api.server.renewApprovalAsk	1
 route POST /api/v2/artifacts/{id}/approval-requests asks.PlannedFollow.Queue	caller the function literal #2 in api.server.openApprovalAsk	1
 route POST /api/v2/artifacts/{id}/approval-requests asks.PlannedFollow.Queue	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUTE_VALUE	1
@@ -2544,6 +2546,7 @@ route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectu
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	store.QueueLockOwner writes unread	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	store.WriteBatch.Send writes unread	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	store.argumentReleaser.TraceRelease writes unread	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	texttrees.Table.storeTrees writes text_trees	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	the function literal #1 in architecture.Importer.resolve writes architecture_sources	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importArchitectureSource	the function literal #1 in architecture.Importer.touch writes architecture_sources	1
@@ -2564,6 +2567,7 @@ route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSou
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	store.QueueLockOwner writes unread	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	store.WriteBatch.Send writes unread	1
+route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	store.argumentReleaser.TraceRelease writes unread	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	texttrees.Table.storeTrees writes text_trees	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	the function literal #1 in architecture.Importer.resolve writes architecture_sources	1
 route POST /api/v2/projects/{key}/architecture-syncs api.server.importProjectSources	the function literal #1 in architecture.Importer.touch writes architecture_sources	1
@@ -2921,6 +2925,7 @@ walk api.discardLedger	caller api.server.writeIssueAttempt	1
 walk api.discardLedger	caller api.server.writeRunRewrite	1
 walk api.discardLedger	caller api.statusChangeRun.finish	1
 walk api.displayTreeReader.storeOf	caller api.displayTreeReader.resolve	1
+walk api.displayTreeReader.storeOf	store.argumentReleaser.TraceRelease writes unread	1
 walk api.displayTreeReader.storeOf	texttrees.Table.storeTrees writes text_trees	1
 walk api.displayTreeReader.storeOf	the function literal #1 in store.ensureTextTreePartitionInTx writes unread	1
 walk api.displayTreeReader.storeOf	the function literal #1 in store.guardedDropTextTreePartition writes unread	3
@@ -2950,6 +2955,7 @@ walk api.mentionSender.serve	graphstore.CheckAttributeValue 400 INVALID_ATTRIBUT
 walk api.mentionSender.serve	graphstore.CheckVisibilityAdmitted 400 VISIBILITY_NOT_ADMITTED	1
 walk api.mentionSender.serve	store.QueueLockOwner writes unread	1
 walk api.mentionSender.serve	store.WriteBatch.Send writes unread	1
+walk api.mentionSender.serve	store.argumentReleaser.TraceRelease writes unread	1
 walk api.mentionSender.serve	store.lockOwnersAt writes unread	4
 walk api.mentionSender.serve	texttrees.Table.storeTrees writes text_trees	1
 walk api.mentionSender.serve	the function literal #1 in api.server.completeCommentDelivery writes comment_deliveries	2
@@ -3169,6 +3175,7 @@ walk api.server.readThroughPullRequests	events.Broker.QueueAppendWithLogins writ
 walk api.server.readThroughPullRequests	events.lockEventOwner writes unread	2
 walk api.server.readThroughPullRequests	store.QueueLockOwner writes unread	1
 walk api.server.readThroughPullRequests	store.WriteBatch.Send writes unread	1
+walk api.server.readThroughPullRequests	store.argumentReleaser.TraceRelease writes unread	1
 walk api.server.readThroughPullRequests	store.lockOwnersAt writes unread	3
 walk api.server.readThroughPullRequests	the function literal #1 in delivery.writeHeadAttributionAndLinkRead writes unread	1
 walk api.server.refuseChangedLogin	caller api.server.refuseChangedLoginLayer	1
@@ -3180,6 +3187,7 @@ walk api.server.storeDisplayTreesIn	caller api.server.storeBodyDisplayTrees	1
 walk api.server.storeDisplayTreesIn	caller api.server.storeDisplayTrees	1
 walk api.server.storeDisplayTreesIn	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.server.storeDisplayTreesIn	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+walk api.server.storeDisplayTreesIn	store.argumentReleaser.TraceRelease writes unread	1
 walk api.server.storeDisplayTreesIn	texttrees.Table.storeTrees writes text_trees	1
 walk api.server.storeDisplayTreesIn	the function literal #1 in store.ensureTextTreePartitionInTx writes unread	1
 walk api.server.storeDisplayTreesIn	the function literal #1 in store.guardedDropTextTreePartition writes unread	3
@@ -3187,6 +3195,7 @@ walk api.server.storeDisplayTreesIn	the function literal #1 in store.withTextTre
 walk api.server.storeEventDisplayTrees	caller api.server.publish	1
 walk api.server.storeEventDisplayTrees	pmdoc.elementCount.tooMany 413 REQUEST_TOO_LARGE	1
 walk api.server.storeEventDisplayTrees	pmdoc.parseTypedAttributeValue 400 INVALID_MARKDOWN	2
+walk api.server.storeEventDisplayTrees	store.argumentReleaser.TraceRelease writes unread	1
 walk api.server.storeEventDisplayTrees	texttrees.Table.storeTrees writes text_trees	1
 walk api.server.storeEventDisplayTrees	the function literal #1 in store.ensureTextTreePartitionInTx writes unread	1
 walk api.server.storeEventDisplayTrees	the function literal #1 in store.guardedDropTextTreePartition writes unread	3

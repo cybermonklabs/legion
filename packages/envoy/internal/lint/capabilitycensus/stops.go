@@ -176,15 +176,16 @@ type Census struct {
 	AtCut map[string]string
 	// ValueMethods are the methods of the module that the walk of the capability route's writes
 	// reaches only through a value whose type the census reads from conversions alone, and does not
-	// enter there (writes.go): where a call of the standard library runs them on a value it is
-	// handed (methodsRun), and where a call of an interface's method dispatches to them. Each is
-	// named by the census's name, with why no value the capability route's walk holds is one: where
-	// each value of its type is made and converted. A call that names one still enters it.
-	// Census.Held pins what each holds ("value <name>"): each write beneath it and each statement
-	// there whose SQL the census cannot read, as beneath a Drops stop, each call outside the module
-	// the walk does not pass there ("<function> calls <call>"), each call there of the standard
-	// library that runs the methods of a value it is handed ("<function> runs the methods <call>
-	// runs"), whose methods the walk enters where a call of its own runs them, and each call there
+	// enter there (writes.go): where a call of the standard library or of pgx, or a statement,
+	// runs them on a value it is handed (methodsRun, statementRuns, argumentRuns), and where a call
+	// of an interface's method dispatches to them. Each is named by the census's name, with why no
+	// value the capability route's walk holds is one: where each value of its type is made and
+	// converted. A call that names one still enters it. Census.Held pins what each holds ("value
+	// <name>"): each write beneath it and each statement there whose SQL the census cannot read, as
+	// beneath a Drops stop, each call outside the module the walk does not pass there ("<function>
+	// calls <call>"), each call there of the standard library or of pgx, and each statement there,
+	// that runs the methods of a value it is handed ("<function> runs the methods <call> runs"),
+	// whose methods the walk enters where a call of its own runs them, and each call there
 	// of another entry ("<function> runs <entry>"), which its own pins hold; so a change beneath one
 	// fails it until it is read again. An entry that names no method of the program, or one the
 	// walk reaches through no value, is a fault.

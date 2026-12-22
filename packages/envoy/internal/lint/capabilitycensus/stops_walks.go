@@ -355,6 +355,12 @@ var builtReads = map[SiteKey]BuiltRead{
 			"the call part in " + dispatchPath + "/refs.keptReaderCount",
 			"the call strings.ReplaceAll in " + dispatchPath + "/refs.keptAskCountStatementWith"},
 		Uncalled: []string{dispatchPath + "/refs.WithCountStatement"}},
+	{Function: "store.argumentReleaser.TraceRelease", Form: "Exec", Ordinal: 1}: {Code: "2183aad5b08b490b",
+		Reason: "pgxpool runs the pool's release tracer at each release of a connection, the check's own among them: on a connection a statement " +
+			"with large arguments marked, it sends the select overwriteArguments writes into a strings.Builder, of the cardinality of an array of " +
+			"as many int parameters as the mark counts, each NULL, from constants and strconv.Itoa of each parameter's number (large_arguments.go), " +
+			"so the text is a select whatever the count",
+		Leaves: []string{"the call sql.String in " + dispatchPath + "/store.overwriteArguments"}},
 }
 
 // The leaves builtReads' entries name, as the census words them, and the reason the two reads of

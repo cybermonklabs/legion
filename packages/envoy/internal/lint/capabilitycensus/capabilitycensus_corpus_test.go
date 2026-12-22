@@ -531,11 +531,28 @@ var corpusRows = []corpusRow{
 	{kind: "writes", form: "nc2-write-before-transaction", check: ckWrites},
 	{kind: "writes", form: "nc15-resolution-table-other-column", check: ckWrites},
 	{kind: "writes", form: "pgx-conn-execparams", check: ckWrites},
-	{kind: "writes", form: "json-marshal-module-writer", check: ckWrites},
-	{kind: "writes", form: "fmt-sprint-module-writer", check: ckWrites},
 	{kind: "writes", form: "errors-is-module-writer", check: ckWrites},
-	{kind: "writes", form: "fprintf-module-writer", check: ckWrites},
 	{kind: "writes", form: "slog-handler-module-writer", check: ckWrites},
+	// What pgx runs on what a judge hands it: a scan's module destination, through its Scan and its
+	// UnmarshalJSON, a statement's module argument, through its Value, and the pool's tracer at every
+	// statement; and a module context's Value, which context.WithCancel runs on the context it
+	// derives from.
+	{kind: "writes", form: "pgx-scan-module-scanner", check: ckWrites},
+	{kind: "writes", form: "pgx-argument-module-valuer", check: ckWrites},
+	{kind: "writes", form: "pgx-json-destination-module-unmarshaler", check: ckWrites},
+	{kind: "writes", form: "pgx-tracer-module-writer", check: ckWrites},
+	{kind: "writes", form: "module-context-value-writes", check: ckWrites},
+	// A call of the standard library that runs a module method, each in a tree where no other call
+	// runs a method of that name, so each row fails where its own entry of methodsRun goes: the
+	// writes tree's slog call runs Write, String and MarshalJSON, and a statement with arguments
+	// runs String and MarshalJSON.
+	{kind: "writes", form: "json-marshal-module-writer", check: ckWrites, tree: "writesformat"},
+	{kind: "writes", form: "fmt-sprint-module-writer", check: ckWrites, tree: "writesformat"},
+	{kind: "writes", form: "fprintf-module-writer", check: ckWrites, tree: "writesformat"},
+	{kind: "writes", form: "tee-writer-under-readall", check: ckWrites, tree: "writestee"},
+	// A call of a context's method enters the method of the module context a judge converts, as a
+	// call of a reader's Read does (implementations), in a tree where no function of context runs it.
+	{kind: "writes", form: "context-method-module-writes", check: ckWrites, tree: "writestee"},
 	{kind: "writes", form: "value-method-unpinned-write", check: ckHeld},
 	{kind: "writes", form: "value-method-called-directly", check: ckWrites},
 	{kind: "writes", form: "admitted-value-method", check: ckAdmitted},
