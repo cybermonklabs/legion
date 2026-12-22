@@ -3,10 +3,12 @@
 package servicerelay
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,11 +18,13 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	tokenclient "github.com/sjawhar/envoy/internal/cipherclient"
 )
 
 // Config describes one relay and the session or role whose requests it signs.
@@ -57,12 +61,16 @@ func start(ctx context.Context, cfg Config) (net.Addr, error) {
 	}
 	upstream := *cfg.Upstream
 	base := upstreamTransport(&upstream, cfg.Roots)
+	transport := tokenclient.NewTokenTransportWithOptions(cfg.Client, base, tokenclient.TokenTransportOptions{
+		AdditionalInactiveRefusal: gatewayInactiveRefusal,
+		MarkAcquisitionErrors:     true,
+	})
 	// Proxy diagnostics can include values from headers such as Upgrade.
 	errorLog := log.New(io.Discard, "", 0)
 	server := &http.Server{
 		BaseContext: func(net.Listener) context.Context { return ctx },
 		ErrorLog:    errorLog,
-		Handler:     newRelayProxy(upstream, cipherclient.NewTokenTransport(cfg.Client, base), errorLog),
+		Handler:     newRelayProxy(upstream, transport, errorLog),
 	}
 	stop := context.AfterFunc(ctx, func() { _ = server.Close() })
 	go func() {
@@ -99,13 +107,38 @@ func newRelayProxy(upstream url.URL, transport http.RoundTripper, errorLog *log.
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			const message = "service relay could not forward the request"
 			if r.Context().Err() != nil {
-				return
+				panic(http.ErrAbortHandler)
 			}
 			code := forwardFailureCode(err)
 			slog.WarnContext(r.Context(), message, "upstream", upstream.Host, "code", code)
 			http.Error(w, message+": "+code, http.StatusBadGateway)
 		},
 	}
+}
+
+// LiteLLM puts the hook's refusal in error.message, as a string or a detail object.
+func gatewayInactiveRefusal(body []byte) bool {
+	var gateway struct {
+		Error struct {
+			Message json.RawMessage `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &gateway) != nil {
+		return false
+	}
+	message := bytes.TrimSpace(gateway.Error.Message)
+	if len(message) == 0 {
+		return false
+	}
+	if message[0] == '{' {
+		var detail struct {
+			Code string `json:"code"`
+		}
+		return json.Unmarshal(message, &detail) == nil && detail.Code == oauthwire.TokenNotActiveCode
+	}
+	var detail string
+	return json.Unmarshal(message, &detail) == nil &&
+		(detail == oauthwire.TokenNotActiveCode || strings.HasPrefix(detail, oauthwire.TokenNotActiveCode+":"))
 }
 
 var errOutsideUpstream = errors.New("service relay refused to dial outside its upstream")
@@ -120,20 +153,31 @@ func forwardFailureCode(err error) string {
 		}
 		return "cipher_trade_refused"
 	}
+	_, acquiring := errors.AsType[*tokenclient.TokenAcquisitionError](err)
+	source := "upstream"
+	if acquiring {
+		source = "cipher"
+	}
 	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
-		return "upstream_certificate_invalid"
+		return source + "_certificate_invalid"
 	}
 	if errors.Is(err, errOutsideUpstream) {
 		return "upstream_dial_refused"
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
+		if acquiring {
+			return "cipher_trade_timed_out"
+		}
 		return "forwarding_timed_out"
 	}
 	if _, ok := errors.AsType[*net.OpError](err); ok {
-		return "upstream_unreachable"
+		return source + "_unreachable"
 	}
 	if _, ok := errors.AsType[*net.DNSError](err); ok {
-		return "upstream_unreachable"
+		return source + "_unreachable"
+	}
+	if acquiring {
+		return "cipher_trade_failed"
 	}
 	return "forwarding_failed"
 }

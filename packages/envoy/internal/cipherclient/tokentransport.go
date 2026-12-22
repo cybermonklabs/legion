@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
@@ -17,13 +16,32 @@ import (
 // one small JSON object, and whatever a longer body holds past this is handed on unread.
 const refusalReadLimit = 64 << 10
 
+// TokenTransportOptions adds service-specific behavior without changing the
+// default refusal contract used by Dispatch and the Envoy listener.
+type TokenTransportOptions struct {
+	// AdditionalInactiveRefusal checks the buffered body of a 401 that did not
+	// have the native inactive-token code. The transport still returns the body unchanged.
+	AdditionalInactiveRefusal func([]byte) bool
+
+	// MarkAcquisitionErrors distinguishes errors obtaining a token from errors
+	// sending the signed request to a service.
+	MarkAcquisitionErrors bool
+}
+
+// TokenAcquisitionError means the request never reached the service.
+type TokenAcquisitionError struct{ err error }
+
+func (e *TokenAcquisitionError) Error() string { return e.err.Error() }
+func (e *TokenAcquisitionError) Unwrap() error { return e.err }
+
 // tokenTransport presents a Client's token, beside a proof of the key it is bound to, on every
 // request it carries.
 type tokenTransport struct {
 	client *Client
 	// signed is NewDPoPTransport over the client's key, one for the transport's life, so the
 	// nonce a server sends is carried in every later proof.
-	signed http.RoundTripper
+	signed  http.RoundTripper
+	options TokenTransportOptions
 }
 
 // NewTokenTransport is a RoundTripper that presents client's token on every request it sends
@@ -45,10 +63,15 @@ type tokenTransport struct {
 // so the next request trades again. The transport does not replay the request or change
 // the refusal body.
 func NewTokenTransport(client *Client, base http.RoundTripper) http.RoundTripper {
+	return NewTokenTransportWithOptions(client, base, TokenTransportOptions{})
+}
+
+// NewTokenTransportWithOptions is NewTokenTransport with explicit service-specific options.
+func NewTokenTransportWithOptions(client *Client, base http.RoundTripper, options TokenTransportOptions) http.RoundTripper {
 	if base == nil {
 		base = http.DefaultTransport
 	}
-	return &tokenTransport{client: client, signed: NewDPoPTransport(client.Key(), base)}
+	return &tokenTransport{client: client, signed: NewDPoPTransport(client.Key(), base), options: options}
 }
 
 func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -60,13 +83,16 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			if r.Body != nil {
 				r.Body.Close()
 			}
+			if t.options.MarkAcquisitionErrors {
+				return nil, &TokenAcquisitionError{err: err}
+			}
 			return nil, err
 		}
 	}
 	presented := r.Clone(r.Context())
 	presented.Header.Set("Authorization", "DPoP "+token.AccessToken)
 	resp, err := t.signed.RoundTrip(presented)
-	if err == nil && resp.StatusCode == http.StatusUnauthorized && refusedAsNotActive(resp) {
+	if err == nil && resp.StatusCode == http.StatusUnauthorized && refusedAsNotActive(resp, t.options.AdditionalInactiveRefusal) {
 		t.client.Drop(token)
 		origin := url.URL{Scheme: presented.URL.Scheme, Host: presented.URL.Host}
 		t.client.logf(r.Context(), "a server answered that the broker's token presented to it is not live; the next request trades again",
@@ -75,10 +101,7 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// Dispatch and Envoy return a refusal code at the top level. LiteLLM puts the
-// hook's detail in error.message, as either a string or an object. Preserve the
-// response body in both cases.
-func refusedAsNotActive(resp *http.Response) bool {
+func refusedAsNotActive(resp *http.Response, additionalRefusal func([]byte) bool) bool {
 	body := resp.Body
 	read, err := io.ReadAll(io.LimitReader(body, refusalReadLimit))
 	resp.Body = struct {
@@ -86,32 +109,13 @@ func refusedAsNotActive(resp *http.Response) bool {
 		io.Closer
 	}{io.MultiReader(bytes.NewReader(read), body), body}
 	var answer struct {
-		Code  string          `json:"code"`
-		Error json.RawMessage `json:"error"`
+		Code string `json:"code"`
 	}
-	if err != nil || json.Unmarshal(read, &answer) != nil {
+	if err != nil {
 		return false
 	}
-	if answer.Code == oauthwire.TokenNotActiveCode {
+	if json.Unmarshal(read, &answer) == nil && answer.Code == oauthwire.TokenNotActiveCode {
 		return true
 	}
-	var gateway struct {
-		Message json.RawMessage `json:"message"`
-	}
-	if json.Unmarshal(answer.Error, &gateway) != nil {
-		return false
-	}
-	message := bytes.TrimSpace(gateway.Message)
-	if len(message) == 0 {
-		return false
-	}
-	if message[0] == '{' {
-		var detail struct {
-			Code string `json:"code"`
-		}
-		return json.Unmarshal(message, &detail) == nil && detail.Code == oauthwire.TokenNotActiveCode
-	}
-	var detail string
-	return json.Unmarshal(message, &detail) == nil &&
-		(detail == oauthwire.TokenNotActiveCode || strings.HasPrefix(detail, oauthwire.TokenNotActiveCode+":"))
+	return additionalRefusal != nil && additionalRefusal(read)
 }

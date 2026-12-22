@@ -262,6 +262,44 @@ func TestAnInactiveTokenIsDroppedAndTradedAgain(t *testing.T) {
 	}
 }
 
+func TestTheDefaultTokenTransportDoesNotUseGatewayRefusals(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, body string }{
+		{"nested marker alone", `{"error":{"message":"BROKER_TOKEN_NOT_ACTIVE: credential ended"}}`},
+		{"nested marker with a different native code", `{"code":"RESOURCE_DENIED","error":{"message":{"code":"BROKER_TOKEN_NOT_ACTIVE"}}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var seen atomic.Int32
+			service := newServer(t, true, func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") != "DPoP relay-test-token-1" {
+					t.Error("the default transport evicted the token for a gateway-only refusal")
+				}
+				if seen.Add(1) == 1 {
+					w.WriteHeader(http.StatusUnauthorized)
+					_, _ = io.WriteString(w, tc.body)
+					return
+				}
+				w.WriteHeader(http.StatusNoContent)
+			})
+			client := &http.Client{Transport: cipherclient.NewTokenTransport(fakeBrokerClient(t), service.Client().Transport)}
+			for _, status := range []int{http.StatusUnauthorized, http.StatusNoContent} {
+				resp, err := client.Do(newRequest(t, service.URL, nil))
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if resp.StatusCode != status || err != nil || (status == http.StatusUnauthorized && string(body) != tc.body) {
+					t.Fatalf("default transport did not return the expected response status %d and body", status)
+				}
+			}
+			if n := seen.Load(); n != 2 {
+				t.Fatalf("default transport sent %d requests, want 2", n)
+			}
+		})
+	}
+}
+
 func TestTheRelayReportsForwardingFailuresWithoutLoggingCredentials(t *testing.T) {
 	var logs logtest.Recorder
 	logtest.SetDefault(t, &logs)
@@ -299,6 +337,27 @@ func TestTheRelayReportsForwardingFailuresWithoutLoggingCredentials(t *testing.T
 			}
 		})
 	}
+	t.Run("untrusted Cipher certificate", func(t *testing.T) {
+		broker := newServer(t, true, func(w http.ResponseWriter, _ *http.Request) {
+			t.Error("the client sent a request to an untrusted Cipher server")
+			w.WriteHeader(http.StatusNoContent)
+		})
+		relay := startTestRelay(t, upstream, newCipherClient(t, broker.URL, "fixture-test-pod"), trust(upstream))
+		resp := request(t, relay, nil)
+		if resp.StatusCode != http.StatusBadGateway {
+			t.Fatalf("relay returned %d, want 502", resp.StatusCode)
+		}
+		requireForwardFailure(t, &logs, 4, upstream.Listener.Addr().String(), "cipher_certificate_invalid")
+	})
+	t.Run("unreachable Cipher", func(t *testing.T) {
+		broker := "http://" + testport.Refused(t)
+		relay := startTestRelay(t, upstream, newCipherClient(t, broker, "fixture-test-pod"), trust(upstream))
+		resp := request(t, relay, nil)
+		if body, err := io.ReadAll(resp.Body); err != nil || resp.StatusCode != http.StatusBadGateway || !strings.Contains(string(body), "cipher_unreachable") {
+			t.Fatal("an unreachable broker must return 502 with the Cipher failure code")
+		}
+		requireForwardFailure(t, &logs, 5, upstream.Listener.Addr().String(), "cipher_unreachable")
+	})
 }
 
 func requireForwardFailure(t *testing.T, logs *logtest.Recorder, count int, upstream, code string) {
@@ -327,12 +386,9 @@ func TestTheRelayDoesNotWarnAfterCallerCancellation(t *testing.T) {
 	reached := make(chan struct{})
 	release := make(chan struct{})
 	defer close(release)
-	upstream := newServer(t, true, func(_ http.ResponseWriter, r *http.Request) {
+	upstream := newServer(t, true, func(_ http.ResponseWriter, _ *http.Request) {
 		close(reached)
-		select {
-		case <-r.Context().Done():
-		case <-release:
-		}
+		<-release
 	})
 	origin := parseURL(t, upstream.URL)
 	transport := upstreamTransport(origin, trust(upstream))
@@ -342,14 +398,16 @@ func TestTheRelayDoesNotWarnAfterCallerCancellation(t *testing.T) {
 	defer cancel()
 	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/models", nil)
 	var resp httptest.ResponseRecorder
-	done := make(chan struct{})
+	done := make(chan any, 1)
 	go func() {
-		defer close(done)
+		defer func() { done <- recover() }()
 		proxy.ServeHTTP(&resp, req)
 	}()
 	testwait.Receive(t, "the request to reach the upstream", reached)
 	cancel()
-	testwait.Receive(t, "the relay to finish handling the canceled request", done)
+	if abort := testwait.Receive(t, "the relay to stop handling the canceled request", done); abort != http.ErrAbortHandler {
+		t.Fatal("the relay did not abort the HTTP response after the caller left")
+	}
 	if resp.Code != 0 {
 		t.Fatalf("canceled forwarding wrote status %d after the caller left", resp.Code)
 	}

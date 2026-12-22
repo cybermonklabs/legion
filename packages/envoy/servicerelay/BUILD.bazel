@@ -34,6 +34,7 @@ go_library(
     deps = [
         "//packages/envoy/cipherclient",
         "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipherclient",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
