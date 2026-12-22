@@ -47,10 +47,11 @@ const (
 // dropOutboxKindsMigration, so the store keeps pull_requests keyed by the issue and the branch,
 // has no issues.next_change_follows_repo and still holds outbox_kinds. It also skips this
 // release's stepRunsMigration, legacyReviewerRunsMigration, generationBoundsMigration,
-// signOffTimeMigration, noRoundCountMigration and ownerPlanSelectionMigration. The step runs
-// depend on the rekey. The generation bounds, sign-off time, round-count cleanup and owner-plan
-// backfill depend on the step runs. Also skip the tree fence and the two extensions to its scope
-// and take. The daemon's boot applies the missing migrations in version order.
+// signOffTimeMigration, noRoundCountMigration and ownerPlanSelectionMigration. The step-run fill
+// reads pull_requests.merged_as_own, which the rekey adds. The generation bounds, sign-off time,
+// round-count cleanup and owner-plan backfill depend on the step runs. The fixture also omits
+// the tree write fence and the two migrations that extend it. The daemon's boot applies the
+// omitted migrations in version order.
 // It does not stop at the rekey's version: a version is the moment its author made the migration,
 // not the order main merged them in, and main holds migrations numbered above the rekey that a
 // store of main's records and this release's writers need (20261205154717's claims.starting_since,
@@ -137,9 +138,8 @@ func (r *stepRecordsRig) seedAsMain(at phase.Phase, status, rank string, seq int
 
 // seedArchitectAsMain records, as main's daemon did, what seedArchitect records through this
 // release's writers: the issue's lifecycle under the workflow and its architect's claim a launch
-// began and never recorded. This release's writers take the tree locks of
-// 20261213092936_tree_locks, which a store of main's migrations does not hold until the boot
-// upgrades it (migrateBeforePullRequestRekey withholds it).
+// began and never recorded. This release's writers take tree locks that the fixture has not
+// installed yet (migrateBeforePullRequestRekey); the boot installs them after these seeds.
 func (r *stepRecordsRig) seedArchitectAsMain() {
 	r.t.Helper()
 	ctx := context.Background()

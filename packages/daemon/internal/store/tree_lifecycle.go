@@ -128,11 +128,10 @@ func (s *Store) ReopenTreeForRetro(ctx context.Context, project, tree string) (t
 }
 
 // AdmitClaim binds a new or reactivated claim to an open lifecycle and writes both in one short
-// transaction under the project barrier held exclusive. A retry reads its issue's current tree
-// under the project barrier. An operator-held lifetime only keeps claims bound to its epoch. The caller receives the epoch it must carry through every later launch;
-// runtime work happens after this transaction commits. The project controller's claim
-// (`controller: daemon`) belongs to no tree, so it binds no lifecycle and takes no barrier: it is
-// written at epoch zero.
+// transaction under the exclusive project barrier. A retry follows its issue's current tree
+// unless its previous epoch is still held by the operator. The caller carries the returned epoch
+// through later launches; runtime work happens after commit. The project controller belongs to
+// no tree: its claim is written at epoch zero without taking the barrier.
 func (s *Store) AdmitClaim(ctx context.Context, c supervise.Claim) (supervise.Claim, error) {
 	var err error
 	if claim.IsController(c.Role, c.Issue, c.Tree) {

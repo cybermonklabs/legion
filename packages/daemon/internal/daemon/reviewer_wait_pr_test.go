@@ -79,7 +79,6 @@ func recordReviewPullRequest(t *testing.T, pool *store.Pool) {
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{Issue: "LEGION-208", Repo: "acme/widgets", Number: 86,
 			Branch: "legion/LEGION-208", HeadSHA: reviewWaitHead, State: record.PullRequestOpen, Failing: []string{}}, record.PullRequestWritePut)
-
 	}); err != nil {
 		t.Fatalf("record LEGION-208's pull request: %v", err)
 	}
@@ -549,7 +548,6 @@ func TestAReviewerOfAnIssueWithOnlyLinkedPullRequestsFailsAsOnMain(t *testing.T)
 		}
 		return records.PutPullRequest(ctx, tx, record.PullRequest{Issue: "LEGION-208", Repo: "acme/gadgets", Number: 7,
 			Branch: "gadgets/split-reader", HeadSHA: "4444444444444444444444444444444444444444", State: record.PullRequestOpen, Failing: []string{}}, record.PullRequestWritePut)
-
 	}); err != nil {
 		t.Fatalf("link acme/gadgets#7 to LEGION-208: %v", err)
 	}
