@@ -4,10 +4,6 @@ go_library(
     name = "report",
     srcs = ["report.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/internal/report",
-    # go_tree_srcs (packages/envoy/BUILD.bazel) names every go_library of the module.
-    visibility = [
-        "//packages/envoy:__pkg__",
-        "//packages/envoy/internal/lint:__subpackages__",
-    ],
+    visibility = ["//packages/envoy/internal/lint:__subpackages__"],
     deps = ["@org_golang_x_tools//go/analysis"],
 )
