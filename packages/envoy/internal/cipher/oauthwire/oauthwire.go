@@ -280,8 +280,8 @@ type AirlockRelease struct {
 	// and each of BROKER_PROXY_RELEASE_ROOTS_FILE. The proxy signs a certificate for each host it
 	// carries a request to.
 	CACertificate string `json:"ca_certificate"`
-	// The password every proxy connection authenticates with: one of this grant's own
-	// placeholders, the first (name, slot) pair in sorted order.
+	// Use this password to authenticate to the proxy, independently of the
+	// placeholders the command presents to the service.
 	ProxyPassword string `json:"proxy_password"`
 	// Each name the airlock holds back, by the name the command knows it as.
 	Names map[string]AirlockName `json:"names"`

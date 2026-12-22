@@ -258,23 +258,63 @@ func (s *Server) DropName(name string) {
 	s.dropAccess(name)
 }
 
-// boundResult belongs to one forwarded call. The transport records the service's status
-// before a conditional response can replace it. The body reader finishes the cache result
-// before serveBound writes the call's line.
+// boundResult records the upstream status and GitHub rate headers before conditional
+// revalidation can replace the response. The body reader finishes the cache result.
 type boundResult struct {
 	upstreamStatus int
 	cache          string
+	// rate is what the service's own answer said of the rate limit the call was counted under:
+	// GitHub's x-ratelimit-resource (core, graphql, search and the rest), x-ratelimit-remaining
+	// and x-ratelimit-used. A 304 of a conditional read carries them too, at what GitHub did not
+	// charge. Zero where the answer carried none.
+	rate githubRate
+}
+
+// githubRate is one answer's x-ratelimit-resource, -remaining and -used, the two counts set only
+// where the answer carried a whole number.
+type githubRate struct {
+	resource        string
+	remaining, used int64
+	counted         bool
+}
+
+// githubRateOf reads the rate-limit headers of one of GitHub's answers.
+func githubRateOf(header http.Header) githubRate {
+	rate := githubRate{resource: header.Get("X-Ratelimit-Resource")}
+	remaining, remainingErr := strconv.ParseInt(header.Get("X-Ratelimit-Remaining"), 10, 64)
+	used, usedErr := strconv.ParseInt(header.Get("X-Ratelimit-Used"), 10, 64)
+	if remainingErr == nil && usedErr == nil {
+		rate.remaining, rate.used, rate.counted = remaining, used, true
+	}
+	return rate
+}
+
+// fields is the rate's fields of a call's line: ratelimit_resource, ratelimit_remaining and
+// ratelimit_used, each where the answer gave it.
+func (rate githubRate) fields() []any {
+	var fields []any
+	if rate.resource != "" {
+		fields = append(fields, "ratelimit_resource", rate.resource)
+	}
+	if rate.counted {
+		fields = append(fields, "ratelimit_remaining", rate.remaining, "ratelimit_used", rate.used)
+	}
+	return fields
 }
 
 type boundStatusTransport struct {
 	base   http.RoundTripper
 	result *boundResult
+	github bool
 }
 
 func (t *boundStatusTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	answer, err := t.base.RoundTrip(r)
 	if answer != nil {
 		t.result.upstreamStatus = answer.StatusCode
+		if t.github {
+			t.result.rate = githubRateOf(answer.Header)
+		}
 	}
 	return answer, err
 }
@@ -336,6 +376,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	case httpguts.HeaderValuesContainsToken(r.Header["Upgrade"], "h2c"):
 		s.refuse(w, r, info.callFor(pair{}), http.StatusForbidden, codeProtocolSwitch, "refusing an upgrade to h2c: it would carry HTTP/2 in the clear past the requests the proxy reads")
 		return
+	}
+	// The route of a call to GitHub's API (githubRoute), which every call line of the request names:
+	// its path alone until its GraphQL body, if it is one, is read below.
+	if info.host == s.gitHubAPIHost {
+		info.route = githubRoute(r.Method, r.URL.Path, githubGraphQL{})
 	}
 	// The grant behind this connection's password, read again for this request. A grant that
 	// has ended, been revoked, had its enrollment's lease lapse or had this name withheld
@@ -504,6 +549,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var account githubAccount
+	// Account binding and operation rules share the bounded parse with the call log.
 	var graphql githubGraphQL
 	operationChecked := false
 	operationRefused := func() bool {
@@ -518,6 +564,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if !graphql.attempted {
 			if body, whole := readBoundedBody(r); whole {
 				graphql = parseGitHubGraphQL(body)
+				if info.host == s.gitHubAPIHost {
+					info.route = githubRoute(r.Method, r.URL.Path, graphql)
+				}
 			}
 		}
 		if why := graphQLOperationRefusal(graphql, operation); why != "" {
@@ -538,12 +587,16 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		graphql = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
+		if graphql.attempted {
+			info.route = graphqlRoute(graphql)
+		}
 		if graphQLPath && operationRefused() {
 			return
 		}
 		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: secret}
+		// Attribute each lookup to its installation and to the caller that caused it.
 		owners := githubOwnerLookup{s: s, line: func(asked ownerAsk) {
-			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: chosen.name, slot: asked.slot, way: chosen.way}}
+			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: chosen.name, slot: asked.slot, way: chosen.way}, caller: info.caller}
 			s.log.Info(callMessage, s.ownerLookupFields(answerOf(w).ID(), c, asked)...)
 		}}
 		picked, refusal := s.bindGitHubAccount(r, info.host, graphql, app, owners)
@@ -729,6 +782,14 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Observe unchecked GraphQL as it streams, without delaying the upstream request.
+	var streamed *graphQLCapture
+	if !graphql.attempted && !graphql.read && info.host == s.gitHubAPIHost && r.Method == http.MethodPost &&
+		r.URL.Path == githubGraphQLPath && r.Body != nil && r.Body != http.NoBody {
+		streamed = &graphQLCapture{ReadCloser: r.Body}
+		r.Body = streamed
+	}
+
 	id := answerOf(w).ID()
 	// Every call the proxy carries is held to its grant for as long as it runs, as a request on
 	// this connection is held to it when it starts. A call can run for as long as its service
@@ -788,7 +849,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		transport = &mintedTransport{key: s.dpopKey, origin: "https://" + info.host, base: transport}
 	}
 	result := &boundResult{}
-	transport = &boundStatusTransport{base: transport, result: result}
+	transport = &boundStatusTransport{base: transport, result: result, github: info.host == s.gitHubAPIHost}
 	if info.host == s.gitHubAPIHost && r.Method == http.MethodGet {
 		result.cache = "none"
 		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value}
@@ -888,6 +949,11 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// as the handler aborts, marked aborted, as the broker's edge request line marks a handler
 	// that panicked.
 	logCarried := func(aborted bool) {
+		if streamed != nil {
+			if body, whole := streamed.whole(); whole {
+				info.route = graphqlRoute(parseGitHubGraphQL(body))
+			}
+		}
 		fields := append(s.callFields(id, info.callFor(chosen), r, served.status, ""), account.callFields()...)
 		if result.upstreamStatus != 0 {
 			fields = append(fields, "upstream_status", result.upstreamStatus)
@@ -895,10 +961,17 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		if result.cache != "" {
 			fields = append(fields, "cache", result.cache)
 		}
+		// A call to GitHub's API names the rate limit GitHub counted it under, beside the route
+		// callFields names, so an hour of lines is counted by what each call asked and what it cost.
+		if info.host == s.gitHubAPIHost {
+			fields = append(fields, result.rate.fields()...)
+		}
 		if aborted {
 			fields = append(fields, "aborted", true)
 		}
-		s.log.Info(callMessage, fields...)
+		// The whole list passes the cut (answer.ClipFields), the fields added after callFields'
+		// among them: ratelimit_resource is the service's own header.
+		s.log.Info(callMessage, answer.ClipFields(fields)...)
 	}
 	returned := false
 	defer func() {
@@ -1295,11 +1368,16 @@ type call struct {
 	// (requests.EndedGrant, endedOf), which the refusal of that read names, and nil for every
 	// other call and for a password no row holds.
 	ended *requests.EndedGrant
+	// caller is the caller the connection's proxy credential named (proxyCaller): the session, the
+	// machine and the invocation each line of the call names where it names one.
+	caller proxyCaller
+	// route is the route of a call to the GitHub API host (githubRoute), "" for any other host.
+	route string
 }
 
 // callFor is what a request on this connection knows of its call, once chosen is.
 func (info connInfo) callFor(chosen pair) call {
-	return call{grant: info.grant, host: info.host, chosen: chosen}
+	return call{grant: info.grant, host: info.host, chosen: chosen, caller: info.caller, route: info.route}
 }
 
 // refuse answers a call the airlock will not carry, and it is the one writer of this port's
@@ -1336,8 +1414,10 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status i
 // name the call was handled for as its secrets, once one was chosen, listed and counted by the API
 // port's rule (answer.SecretNames) - and beside them the host, the reason, the path and the
 // client's address before the caller's correlation id, and after it the issue the grant was given
-// for, the session and the runtime its enrollment names, the slot, and, for a refusal before any
-// grant, the start of the hash of the password presented (presentedPlaceholder). Never the value
+// for, the session its enrollment names or, where the proxy user names one, that user's session,
+// that user's machine and invocation, the runtime the enrollment names, the slot, and, for a
+// refusal before any grant, the start of the hash of the password presented
+// (presentedPlaceholder). Never the value
 // and never the placeholder: no field is read from a header the swap puts one in, nor from the
 // body, and the password is written as a hash alone. The method, the host, the path and the
 // correlation id (X-Correlation-Id) are the caller's own text, and a reason may quote the host
@@ -1358,8 +1438,10 @@ func (s *Server) refuse(w http.ResponseWriter, r *http.Request, c call, status i
 // both cases why the grant is not live (not_live), when that end came (ended_at) and who revoked
 // the grant (revoked_by), where someone did. The command that keeps sending a placeholder of an
 // ended grant often reaches the broker through a front door, whose address is then the client's,
-// so the grant's session is what names that command. None of it is the caller's text: each is
-// the broker's own record of the grant.
+// so the grant's session is what names that command. placeholder_grant, runtime, not_live,
+// ended_at and revoked_by are the broker's own record of the grant; session, machine and
+// invocation are the caller's claim where its proxy user names them (proxyCaller), and the
+// grant's session otherwise.
 func (s *Server) refusalFields(id string, c call, r *http.Request, status int, code, reason string) []any {
 	line := answer.RefusalLine{ID: id, Status: status, Code: code, Method: r.Method,
 		CallerClass: answer.CallerAirlock, Caller: callerOf(c.grant), Correlation: answer.CorrelationID(r)}
@@ -1379,9 +1461,14 @@ func (s *Server) refusalFields(id string, c call, r *http.Request, status int, c
 	} else if c.ended != nil {
 		session, runtime, placeholderGrant = c.ended.SessionID, c.ended.RuntimeID, c.ended.GrantID
 	}
-	if session != "" {
-		trailing = append(trailing, "session", session)
+	// A session the caller's proxy user names is the session the call was made for, which the
+	// grant's own cannot say: every session of a box spends its enrollment's grant. Where the user
+	// names none, the line names the grant's.
+	caller := c.caller
+	if caller.session == "" {
+		caller.session = session
 	}
+	trailing = append(trailing, caller.fields()...)
 	if runtime != "" {
 		trailing = append(trailing, "runtime", runtime)
 	}
@@ -1447,12 +1534,23 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 	if reason != "" {
 		fields = append(fields, "reason", reason)
 	}
+	// Who the call was made for, where its proxy user names it: the session, the machine and the
+	// one gh invocation (proxyCaller). The grant's enrollment names none of the three.
+	fields = append(fields, c.caller.fields()...)
+	// The route of a call to GitHub's API: the path with each part that names one object a
+	// placeholder, or a GraphQL call's operation and field (githubRoute). It keeps each segment no
+	// rule makes a placeholder as the caller wrote it, so it is cut as every caller's text is.
+	if c.route != "" {
+		fields = append(fields, "route", c.route)
+	}
 	return answer.ClipFields(fields)
 }
 
-// ownerLookupFields records one repository ID lookup under the bound App's installation.
+// ownerLookupFields records the caller, installation, route and rate data of an actual
+// repository ID lookup under the bound App.
 func (s *Server) ownerLookupFields(id string, c call, asked ownerAsk) []any {
 	lookup := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/repositories/" + strconv.FormatInt(asked.repositoryID, 10)}}
+	c.route = githubRoute(lookup.Method, lookup.URL.Path, githubGraphQL{})
 	fields := append(s.callFields(id, c, lookup, asked.status, asked.reason), "owner_lookup", true)
 	if asked.status != 0 {
 		fields = append(fields, "upstream_status", asked.status)
@@ -1463,7 +1561,7 @@ func (s *Server) ownerLookupFields(id string, c call, asked ownerAsk) []any {
 	if asked.installation != 0 {
 		fields = append(fields, "installation", asked.installation)
 	}
-	return fields
+	return answer.ClipFields(append(fields, asked.rate.fields()...))
 }
 
 // kindBinds is whether a kind binds host on port: port 443, a kind that exists and whose hosts
