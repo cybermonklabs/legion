@@ -33,9 +33,10 @@ const (
 	inventoryTesterShim
 	inventoryTesterAgent
 	inventoryTesterRenewer
-	inventoryTesterAdoption
+	inventoryTesterWorkspaceRead
 	inventoryTesterWarmUpNode
 	inventoryTesterWarmUpScript
+	inventoryTesterCopyBuild
 	inventoryTesterBroker
 	inventoryTesterHelper
 	inventoryTesterEval
@@ -65,10 +66,11 @@ const plannerNamespace = "pid:[4026532300]"
 // and a backend, the tester's role-init and shim, its agent once its start wrapper has exec'd it,
 // the planner's start wrapper that has not exec'd yet, the reviewer's Claude Code bridge, its
 // claude and its MCP server, each protected and none the agent, and a lookalike of that MCP server
-// under a command, neither; both forms of the CodeGraph warm-up, the secrets renewer, the working
-// copy's adoption, an Oh My Pi helper and the daemon broker, the JavaScript eval kernel, a command,
-// a command that runs the agent's executable but is no child of the shim, and an orphan the
-// role-init adopted that runs it too. The tester's start names its agent by a link, which the
+// under a command, neither; both forms of the CodeGraph warm-up, the detached build of a task's
+// working copy's index that the role-init took over, the secrets renewer, the jj of a workspace
+// read, an Oh My Pi helper and the daemon broker, the JavaScript eval kernel, a command, a command
+// that runs the agent's executable but is no child of the shim, and an orphan the role-init
+// adopted that runs it too. The tester's start names its agent by a link, which the
 // manager resolves at the start (resolveAgentExecutable), and the Claude Code start names one too,
 // the launcher's own binary that the bridge runs, which the manager takes for none.
 func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
@@ -120,9 +122,10 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 		guardProcess{pid: inventoryTesterShim, ppid: inventoryTesterInit, exe: exe, args: []string{"legion", shimArgument, "--connect", "tcp://daemon"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterAgent, ppid: inventoryTesterShim, exe: agent, args: []string{link, "--mode", "rpc"}, ns: testerNamespace, anon: 2 * guardGiB},
 		guardProcess{pid: inventoryTesterRenewer, ppid: inventoryTesterShim, exe: "/usr/local/bin/agent-secrets", args: []string{"agent-secrets", "renew"}, ns: testerNamespace},
-		guardProcess{pid: inventoryTesterAdoption, ppid: inventoryTesterShim, exe: "/usr/local/bin/jj", args: []string{"jj", "metaedit", "--update-author", "-r", `@ & description(exact:"")`, "-R", "/workspace"}, ns: testerNamespace},
+		guardProcess{pid: inventoryTesterWorkspaceRead, ppid: inventoryTesterShim, exe: "/usr/local/bin/jj", args: []string{"jj", "log", "-R", "/workspace", "-r", "@", "--no-graph", "-T", "commit_id"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterWarmUpNode, ppid: inventoryTesterShim, exe: node, args: []string{node, "--liftoff-only", "/opt/codegraph/lib/dist/bin/codegraph.js", "index"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterWarmUpScript, ppid: inventoryTesterShim, exe: "/usr/bin/dash", args: []string{"/bin/sh", "/opt/codegraph/bin/codegraph", "init", "-i"}, ns: testerNamespace},
+		guardProcess{pid: inventoryTesterCopyBuild, ppid: inventoryTesterInit, exe: exe, args: []string{exe, shimArgument, "host", "warm-codegraph-pod-run", "/workspace.d"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterBroker, ppid: inventoryTesterAgent, exe: agent, args: []string{link, "__omp_worker_daemon_broker"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterHelper, ppid: inventoryTesterBroker, exe: agent, args: []string{link, "__omp_worker_lsp_mux"}, ns: testerNamespace},
 		guardProcess{pid: inventoryTesterEval, ppid: inventoryTesterAgent, exe: agent, args: []string{link, ompEvalKernel}, ns: testerNamespace},
@@ -162,9 +165,10 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 		{inventoryTesterShim, true, false, "a shim"},
 		{inventoryTesterAgent, true, true, "the agent, once its start wrapper exec'd it"},
 		{inventoryTesterRenewer, true, false, "the secrets renewer"},
-		{inventoryTesterAdoption, true, false, "the working copy's adoption"},
+		{inventoryTesterWorkspaceRead, true, false, "the jj of a workspace read"},
 		{inventoryTesterWarmUpNode, false, false, "the CodeGraph warm-up, node on codegraph.js"},
 		{inventoryTesterWarmUpScript, false, false, "the CodeGraph warm-up, its script under its shell"},
+		{inventoryTesterCopyBuild, false, false, "a task's working copy's detached build, which the role-init took over"},
 		{inventoryTesterBroker, true, false, "the daemon broker, an Oh My Pi helper"},
 		{inventoryTesterHelper, true, false, "an Oh My Pi helper the broker started"},
 		{inventoryTesterEval, false, false, "the JavaScript eval kernel"},
@@ -389,9 +393,9 @@ func (r *guardRig) baseStay() {
 // reviewer's agent grew by the floor or more, 500 MiB, the guard ends it and its report goes on the
 // reviewer's connection with the guard-agent cause; where it grew by less, 300 MiB, the guard ends
 // none and gives the rise up. It never ends the tester's.
+//
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKills(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
 	for _, tc := range []struct {
 		name     string
 		reviewer uint64
@@ -445,9 +449,9 @@ func TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKi
 // at the mark and its report goes on the tester's connection with the guard's own cause; the kill
 // frees nothing, and once the wait has passed with the reading not fallen the guard gives the rise
 // up, though the tester's agent grew by 1 GiB since the stay's base scan, and drops no report.
+//
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestANewLauncherMeetingAnOlderDaemonEndsNoAgentAndKeepsItsOtherKills(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
 	older := defaultsAck()
 	if line, err := json.Marshal(older); err != nil || strings.Contains(string(line), "agentKills") {
 		t.Fatalf("the older daemon's acknowledgement encodes as %s (%v), want no agentKills member", line, err)
