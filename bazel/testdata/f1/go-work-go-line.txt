@@ -365,7 +365,6 @@
 # expect: //packages/envoy/internal/metrics:metrics_test
 # expect: //packages/envoy/internal/nettimeout:nettimeout_test
 # expect: //packages/envoy/internal/oauthrefusal:oauthrefusal_test
-# expect: //packages/envoy/internal/oidc/oidctest:oidctest_test
 # expect: //packages/envoy/internal/oidc:oidc_test
 # expect: //packages/envoy/internal/pglisten:pglisten_alone_test
 # expect: //packages/envoy/internal/pglisten:pglisten_test
@@ -1274,7 +1273,6 @@
 //packages/envoy/internal/oauthrefusal:oauthrefusal
 //packages/envoy/internal/oauthrefusal:oauthrefusal_test
 //packages/envoy/internal/oidc/oidctest:oidctest
-//packages/envoy/internal/oidc/oidctest:oidctest_test
 //packages/envoy/internal/oidc:oidc
 //packages/envoy/internal/oidc:oidc_test
 //packages/envoy/internal/ordertest:ordertest
