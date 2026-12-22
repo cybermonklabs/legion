@@ -469,7 +469,7 @@ func attestSequences() []sequence {
 			none, cReport(func(r *Report) { r.Read.Attempt = 0 })),
 			"a completion whose ancestry read is of another join attempt is refused unspent",
 			"an ancestry read of another attempt proves the head"),
-		named(refusedC("ATTESTATION_STALE_READ", "the ancestry read belongs to another entry, attempt or source head; nothing was recorded",
+		named(refusedC("ATTESTATION_STALE_READ", staleReadRemedy,
 			selectA, cReport(func(r *Report) { r.Read.Inputs = []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b0"}} })),
 			"an explicit attester cannot pass on a stale head of an unselected need",
 			"the ancestry read does not check the current head of an unselected join input"),
