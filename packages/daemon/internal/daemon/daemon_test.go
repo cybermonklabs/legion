@@ -30,7 +30,9 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/nats-io/nats.go/jetstream"
 
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/listenfd"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
@@ -56,6 +58,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -73,10 +76,8 @@ const testOperatorToken = "operator-bearer-for-daemon-tests"
 // itself, to a server its own test needs, gets the value it set.
 func testDSN(t *testing.T) string {
 	t.Helper()
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip(testdb.SkipMessage)
-	}
+	testdb.RequireUnderBazel(t)
+	dsn := testdb.ServerDSN(t)
 	if dsn != processDSN {
 		return dsn
 	}
@@ -128,18 +129,26 @@ func tmuxCheckEnviron(stateDir string, values map[string]string) []string {
 
 // bootEnviron gives o the environment a boot of a tmux daemon on cfg needs where the test set
 // none (tmuxBootEnviron), and answers it: every run of a tmux daemon passes its overrides through
-// here, whether a test calls run or prepare itself or boots through startDaemonLogging.
+// here, whether a test calls run or prepare itself or boots through startDaemonLogging. A daemon
+// on dispatch_token_broker whose environment names no broker of the test's own (AGENT_SECRETS_URL)
+// is given the machine identity it trades at the package's broker (sharedScratchBroker), which
+// every Dispatch of the package's tests reads its token back from.
 func bootEnviron(cfg config.Config, o overrides) overrides {
 	if o.environ == nil && cfg.Runtime.Name == "tmux" {
 		o.environ = tmuxBootEnviron(cfg.StateDir)
+	}
+	// A nil environment is the test process's own, whose AGENT_SECRETS_URL, on a dev box, names
+	// the production broker.
+	if cfg.DispatchTokenBroker && (o.environ == nil || !slices.ContainsFunc(o.environ, func(entry string) bool { return strings.HasPrefix(entry, "AGENT_SECRETS_URL=") })) {
+		o.environ = sharedScratchBroker().withDaemonIdentity(o.environment())
 	}
 	return o
 }
 
 // testConfig is a daemon of its own: its project name is unique, so the boots and claims it
 // records are its own, its port is one nothing else holds, and its state directory is its alone.
-// Every limit and timeout is the shipped default, `review_round_cap` among them: a pane's `legion`
-// tool reads GET /legion/v1/state through the daemon API contract, which takes a positive cap alone.
+// Every limit and timeout is the shipped default: a pane's `legion` tool reads
+// GET /legion/v1/state through the daemon API contract.
 func testConfig(t *testing.T) config.Config {
 	t.Helper()
 	stateDir := shortTempDir(t)
@@ -150,7 +159,7 @@ func testConfig(t *testing.T) config.Config {
 	// The API port is held from here until the daemon binds it (heldListen): a port found free
 	// and closed again is any process's to take first. The worker stream port is always 0: the
 	// listener resolves it at bind time and reports the kernel's choice, so nothing needs holding
-	// for it. zero is a value config.Load refuses (config.go:871-874, "worker_stream_port must be a
+	// for it. zero is a value config.Load refuses (config.go:2053-2055, "worker_stream_port must be a
 	// positive integer"): it is a fixture, never a configuration. The derivation from a real port
 	// is pinned by TestPrepareDerivesTheWorkerStreamAddressFromWorkerStreamPort.
 	port := holdPortOn(t, "127.0.0.1")
@@ -165,7 +174,6 @@ func testConfig(t *testing.T) config.Config {
 		StateDir:                                stateDir,
 		Runtime:                                 config.Runtime{Name: "tmux"},
 		AdmissionCap:                            4,
-		ReviewRoundCap:                          config.DefaultReviewRoundCap,
 		DaemonURL:                               "http://127.0.0.1:" + strconv.Itoa(port),
 		WorkerStreamPort:                        0,
 		WorkerBootTimeout:                       120 * time.Second,
@@ -425,7 +433,7 @@ func fakeRuntime(rt runtime.Runtime, record *built) overrides {
 func boots(t *testing.T, cfg config.Config) (int, time.Time) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -855,7 +863,7 @@ func TestAWorkflowBootStampsTheBootItRecordedWhereverItReturns(t *testing.T) {
 				// once written, as the migration that added the columns left every earlier row.
 				key := cfg.Project + "-1"
 				recordBeforeBoot(t, cfg, doneOn(key, cfg.Project, "acme/widgets", "main"))
-				st, err := store.Open(context.Background(), cfg.PostgresDSN)
+				st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
 				if err != nil {
 					t.Fatalf("open the store: %v", err)
 				}
@@ -941,6 +949,48 @@ func TestRunLogsTheLeakCheckLineAtBoot(t *testing.T) {
 			}
 			if got := strings.Count(logged.String(), leakCheckConfigured+`",`+named); got != tc.configured {
 				t.Fatalf("the boot logged the configured line naming %s %d times, want %d; log:\n%s", named, got, tc.configured, logged.String())
+			}
+		})
+	}
+}
+
+// The boot says once how the daemon names its durable consumers (legion.yaml's consumer_names), as
+// its first line, before it takes its port and so before any NATS connect: a daemon whose connect
+// the hub refuses, as it refuses every daemon while the operator's hold stands, has logged its
+// mode all the same, for the operator's check to read. The boot here fails on its port, which it
+// takes before it connects to NATS. The default is fixed.
+func TestRunLogsItsConsumerNamingModeBeforeAnyNATSConnect(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		mode consumernames.Mode
+		want string
+	}{
+		{name: "the default", want: "fixed"},
+		{name: "fixed", mode: consumernames.ModeFixed, want: "fixed"},
+		{name: "fresh", mode: consumernames.ModeFresh, want: "fresh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := testConfig(t)
+			cfg.ConsumerNames = tc.mode
+			o := fakeRuntime(fake.NewRuntime(), &built{})
+			o.listen = nil
+			var logged strings.Builder
+			if err := run(context.Background(), cfg, slog.New(slog.NewJSONHandler(&logged, nil)), bootEnviron(cfg, o)); err == nil {
+				t.Fatal("run returned no error although another listener held its port")
+			}
+			var lines []map[string]any
+			for line := range strings.Lines(logged.String()) {
+				var fields map[string]any
+				if json.Unmarshal([]byte(line), &fields) == nil && fields["msg"] == consumerNamesLine {
+					lines = append(lines, fields)
+				}
+			}
+			if len(lines) != 1 || lines[0]["level"] != "INFO" || lines[0]["consumer_names"] != tc.want {
+				t.Fatalf("the boot's naming lines = %v, want one INFO line with consumer_names %s; log:\n%s", lines, tc.want, logged.String())
+			}
+			if strings.Contains(logged.String(), "connect Envoy NATS") {
+				t.Fatalf("the boot reached its NATS connect before it failed on its port, so this row cannot show the line comes first; log:\n%s", logged.String())
 			}
 		})
 	}
@@ -1036,7 +1086,7 @@ func TestTheStateCarriesTheDaemonsSettingsAndNoSecret(t *testing.T) {
 	t.Parallel()
 	const privateKey = "-----BEGIN PRIVATE KEY-----\nfixture\n-----END PRIVATE KEY-----"
 	cfg := testConfig(t)
-	cfg.ReviewRoundCap = 5
+	cfg.AdmissionCap = 5
 	cfg.GitHubApps = config.GitHubApps{
 		Implement: config.GitHubApp{AppID: "1001", PrivateKey: privateKey, Installations: map[string]string{"sjawhar": "2001"}},
 		Review:    config.GitHubApp{AppID: "1002", PrivateKey: privateKey, Installations: map[string]string{"sjawhar": "2002"}},
@@ -1052,9 +1102,9 @@ func TestTheStateCarriesTheDaemonsSettingsAndNoSecret(t *testing.T) {
 		t.Fatalf("decode the state %s: %v", body, err)
 	}
 	settings := state.Settings
-	if settings.ReviewRoundCap != 5 || settings.WorkerBootTimeoutSeconds != 120 || settings.Runtime.Name != "tmux" {
-		t.Errorf("settings review_round_cap %d, worker_boot_timeout_seconds %d, runtime.name %q; want the configured 5, 120, tmux",
-			settings.ReviewRoundCap, settings.WorkerBootTimeoutSeconds, settings.Runtime.Name)
+	if settings.AdmissionCap != 5 || settings.WorkerBootTimeoutSeconds != 120 || settings.Runtime.Name != "tmux" {
+		t.Errorf("settings admission_cap %d, worker_boot_timeout_seconds %d, runtime.name %q; want the configured 5, 120, tmux",
+			settings.AdmissionCap, settings.WorkerBootTimeoutSeconds, settings.Runtime.Name)
 	}
 	if settings.GitHubApps == nil || settings.GitHubApps.Implement.AppID != "1001" || settings.GitHubApps.Review.AppID != "1002" {
 		t.Errorf("settings.github_apps = %+v, want both configured Apps by id", settings.GitHubApps)
@@ -1079,7 +1129,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	cfg := testConfig(t)
 	issue := cfg.Project + "-1"
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -1112,7 +1162,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	engine := workflow.New(records, workflow.Config{Project: project, Steps: config.DesignGateRootIssues.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: project, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
 	result, err := intake.ApplyFact(ctx, st.Pool(), "api", "retry:"+issue, intake.RetryOrEscalate{Issue: issue, Decision: intake.RetryDecision}, engine)
 	if err != nil || result.Refusal != nil {
 		t.Fatalf("apply the retry = %+v, %v; want it accepted", result.Refusal, err)
@@ -1303,7 +1353,7 @@ func TestTheStateNamesThePacedCatchUpWaitingOnItsOutboxRow(t *testing.T) {
 	cfg := testConfig(t)
 	issue := cfg.Project + "-6"
 	ctx := context.Background()
-	st, err := store.Open(ctx, cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -1456,13 +1506,12 @@ func startDaemonLogging(t *testing.T, cfg config.Config, o overrides, log *slog.
 // last pass rather than two seconds of the wall clock after it.
 //
 // It waits for the daemon's own signal that it serves HTTP, not for a poll of /healthz to pass
-// within a fixed time: the boot takes what the machine's load makes it take, and a bound of the
-// helper's own failed a test whose daemon was only slow. The signal is the
-// seam the boot runs once the goroutine that serves the API has begun (beforeServingLatched,
-// wrapped here around any hook the test set). The wait ends there, at the daemon's exit, which
-// fails fail naming the exit's error, or when testwait.Context ends at the test binary's
-// deadline less testwait's margin; with no deadline (-timeout 0) it has no end but those two.
-// Once the daemon serves, one GET /healthz confirms the route answers 200.
+// within a fixed time of its own: a loaded machine makes the boot slow, and a bound of the helper's
+// own fails a test whose daemon is only slow. The signal is the seam the boot runs once the
+// goroutine that serves the API has begun (beforeServingLatched, wrapped here around any hook the
+// test set). The wait ends there, at the daemon's exit, which fails fail naming the exit's error,
+// or when testwait.Context ends. Once the daemon serves, one GET /healthz confirms the route
+// answers 200.
 //
 // The daemon's own log is kept beside log, and printed when t fails, its stop included,
 // since a test's own logger is most often quietLogger. Once the daemon answers /healthz, the test
@@ -1613,26 +1662,26 @@ func (d *daemon) stop() {
 
 // replySpare is how long before the test binary's deadline a reply waited for under replyContext
 // stops being waited for: half of testwait's largest margin, 30 s. Eventually, Until, Context and
-// a wait bounded by Remaining give up testwait's margin, 30 s, before the deadline, and a poll
-// among them asks its question once more as it does, so a question that is a request must still
-// be answered then: a request that ended with the waits would fail its test as a request error
-// from inside the wait, and the wait's own failure, which names what it waited for, would never be
-// written. Receive gives up the smaller of 30 s and a quarter of -timeout before the deadline, so
-// a reply ends after every testwait wait has given up only when the test binary's -timeout is more
-// than 60 s. Ending 15 s before the deadline still leaves the failure and the cleanups time to run
-// before Go's alarm.
+// a wait bounded by Remaining give up no later than testwait's margin, 30 s, before the deadline,
+// and a poll among them asks its question once more as it does, so a question that is a request
+// must still be answered then: a request that ended with the waits would fail its test as a request
+// error from inside the wait, and the wait's own failure, which names what it waited for, would
+// never be written. Receive gives up no later than the smaller of 30 s and a quarter of -timeout
+// before the deadline, so a reply is sure to end after every testwait wait has given up only when
+// the test binary's -timeout is more than 60 s. Ending 15 s before the deadline still leaves the
+// failure and the cleanups time to run before Go's alarm.
 const replySpare = 15 * time.Second
 
 // replyContext is the context one request or read a test makes of a server it started (a daemon,
 // an Envoy listener, a scratch Dispatch, a database) waits for its reply under: until replySpare
 // before the test binary's deadline, at no span of its own, and with no end under -timeout 0. That
-// is after a poll has given up at testwait's margin, 30 s before the deadline, under any -timeout,
-// so the last question of a poll that gives up is still answered, and the poll fails with its own
-// line. How long a reply takes is no subject of the tests that send them; a reply that never comes
-// still fails the test by name before Go's alarm. It reads only t's deadline and fails nothing
-// itself, so a goroutine other than the test's may call it. The reply's body is read under it too,
-// so the caller cancels it once the body is read; a context a rig keeps for every request it sends
-// (daemon.ctx, idleRigListener.ctx) is cancelled by the test's cleanup instead.
+// is after a poll has given up, no later than testwait's margin, 30 s before the deadline, under
+// any -timeout, so the last question of a poll that gives up is still answered, and the poll fails
+// with its own line. How long a reply takes is no subject of the tests that send them; a reply
+// that never comes still fails the test by name before Go's alarm. It reads only t's deadline and
+// fails nothing itself, so a goroutine other than the test's may call it. The reply's body is read
+// under it too, so the caller cancels it once the body is read; a context a rig keeps for every
+// request it sends (daemon.ctx, idleRigListener.ctx) is cancelled by the test's cleanup instead.
 func replyContext(t *testing.T) (context.Context, context.CancelFunc) {
 	if deadline, bounded := t.Deadline(); bounded {
 		return context.WithDeadline(context.Background(), deadline.Add(-replySpare))
@@ -1723,8 +1772,7 @@ func operatorStateRequest(target string) *http.Request {
 
 // reportActivity posts the activity a worker's plugin reports at the end of each turn. It
 // returns an error if encoding or transport fails or if the daemon answers with anything but
-// 204 or the retired-claim refusal the real client accepts. Posting before agent_end lets the
-// daemon use the report without holding a task that adopts the shared working copy.
+// 204 or the retired-claim refusal the real client accepts.
 func (d *daemon) reportActivity(token claim.Token, session, secret string, background claim.BackgroundWork) error {
 	encoded, err := json.Marshal(claim.ActivityRequest{
 		ClaimToken: token,
@@ -1805,10 +1853,9 @@ func (d *daemon) state() api.State {
 	return state
 }
 
-// claims is the operator's view of every claim the daemon holds, in one read: what a caller that
-// asks about more than one of them takes, rather than listing them again per claim. One listing
-// serves the rig's release wave (idleWakeRig.awaitReleased), where a read per pod at every poll
-// would take the daemon's own Postgres away from the work they wait for.
+// claims reads the operator's inventory in one request, so the release wave needs no separate
+// database read for each claim on every poll. The inventory omits retired claims from closed trees.
+// Use claim to read those claims by token.
 func (d *daemon) claims() []api.OperatorClaim {
 	d.t.Helper()
 	status, body := d.request(http.MethodGet, "/legion/v1/operator/claims", nil, true)
@@ -2183,7 +2230,7 @@ func seedLiveTreeOn(t *testing.T, cfg config.Config, repo string) string {
 		t.Fatal(err)
 	}
 	root := cfg.Project + "-1"
-	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	st, err := testpg.OpenStore(context.Background(), cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -2293,7 +2340,7 @@ func TestABootOverARecordOnAMissingRepositoryServes(t *testing.T) {
 	if warned := warnLinesNaming(logged.String(), "leaves it unworkable for now", `"repo":"acme/gone"`, "the name and default branch of acme/gone could not be read: "); len(warned) != 1 {
 		t.Fatalf("WARN lines naming acme/gone's read error = %q, want one", warned)
 	}
-	st, err := store.Open(context.Background(), d.cfg.PostgresDSN)
+	st, err := testpg.OpenStore(context.Background(), d.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -2688,8 +2735,9 @@ func TestRunStopsWithTheErrorWhenItsIntakeEnds(t *testing.T) {
 // issues, under a fast readinessRetry, and reaches /healthz — proving the wiring itself rides out
 // the outage, not just the adapter TestReadinessAttempt (readiness_test.go) already covers in
 // isolation.
+//
+//nolint:paralleltest // it writes the package variable readinessRetry (fastReadiness).
 func TestRunWaitsThroughADispatch503BeforeServing(t *testing.T) {
-	// Not parallel: it writes the package variable readinessRetry (fastReadiness).
 	fastReadiness(t, bootprobe.Retry{Initial: time.Millisecond, Max: 4 * time.Millisecond})
 	natsURL := workflowNATS(t)
 	var requests atomic.Int64
@@ -2721,7 +2769,8 @@ func TestRunWaitsThroughADispatch503BeforeServing(t *testing.T) {
 	}
 }
 
-// workflowDispatchToken is the bearer the daemon of workflowConfig presents to Dispatch.
+// workflowDispatchToken is the bearer the panes of workflowConfig's daemon present to Dispatch
+// (dispatch_token_file): the daemon's own calls present the token it trades at the package's broker.
 const workflowDispatchToken = "dispatch-test-token"
 
 // workflowConfig is a Stage 3 configuration over natsURL and a Dispatch that lists no issues
@@ -2733,13 +2782,15 @@ func workflowConfig(t *testing.T, natsURL string) config.Config {
 
 // workflowConfigOn is workflowConfig over the Dispatch board that board starts for the
 // configuration's project, in place of workflowConfig's own: a test that passes its own board here
-// starts no second one.
+// starts no second one. The daemon is on dispatch_token_broker, as every daemon that writes
+// Dispatch is: it trades its machine identity at the package's broker (bootEnviron), and its panes
+// present workflowDispatchToken.
 func workflowConfigOn(t *testing.T, natsURL string, board func(t *testing.T, project string) string) config.Config {
 	t.Helper()
 	cfg := testConfig(t)
 	// tmuxBootEnviron keeps the real gh TestMain names once for every test (LEGION_GH_PATH):
 	// the first gh on a machine's PATH may be a script, which boot refuses (RefuseScriptGH).
-	cfg.DispatchURL = board(t, cfg.Project)
+	cfg.DispatchURL, cfg.DispatchTokenBroker = board(t, cfg.Project), true
 	cfg.DispatchTokenFile = filepath.Join(t.TempDir(), "dispatch-token")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(workflowDispatchToken+"\n"), 0o600); err != nil {
 		t.Fatalf("write Dispatch token: %v", err)
@@ -2750,9 +2801,16 @@ func workflowConfigOn(t *testing.T, natsURL string, board func(t *testing.T, pro
 }
 
 // workflowDispatch is workflowConfig's board (dispatchBoard): the calls every boot makes
-// (servedBootCall), an empty listing of issues, and the read of one issue the boot makes of each
+// (servedBootCall), an empty listing of issues, the read of one issue the boot makes of each
 // running issue for its links (readLinksAtBoot), which Dispatch answers with the issue linking
-// nothing; any other call of the daemon's fails the test.
+// nothing, and each step record the daemon writes (PUT /api/v1/issues/<key>/steps/<id>), answered
+// 200 as Dispatch answers one; any other call of the daemon's fails the test.
+//
+// A seeded worker's run keeps no launch bounds: recordtest's seeds open it with StartRun alone, so
+// it has no start totals. The daemon's relaunch of such a worker on runtime.RebuiltRoleProfile, a
+// resume at boot or the way back from a stop, then reads the launch before it as one on the legacy
+// roles, ends the run and starts its step again (workflow's splitAtProfile), and writes both step
+// records to Dispatch, which a test can end before or after.
 func workflowDispatch(t *testing.T, project string) string {
 	t.Helper()
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
@@ -2760,6 +2818,7 @@ func workflowDispatch(t *testing.T, project string) string {
 		if !ofIssue {
 			key, ofIssue = strings.CutPrefix(r.URL.Path, "/api/v1/issues/")
 		}
+		issue, id, step := strings.Cut(key, "/steps/")
 		switch {
 		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/issues":
@@ -2771,6 +2830,12 @@ func workflowDispatch(t *testing.T, project string) string {
 			w.Header().Set("Content-Type", "application/json")
 			if err := json.NewEncoder(w).Encode(map[string]any{"key": key, "external_links": []any{}}); err != nil {
 				t.Errorf("write Dispatch issue %s: %v", key, err)
+			}
+		case r.Method == http.MethodPut && step && strings.HasPrefix(r.URL.Path, "/api/v1/issues/") &&
+			issue != "" && !strings.Contains(issue, "/") && id != "" && !strings.Contains(id, "/"):
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{"id": id}); err != nil {
+				t.Errorf("answer the step record %s of %s: %v", id, issue, err)
 			}
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)
@@ -2801,7 +2866,7 @@ type workflowTokenRecorder struct {
 	failing map[string]error
 }
 
-func (r *workflowTokenRecorder) Token(_ context.Context, role appauth.AppRole, _ string, _ []string) (appauth.Lease, error) {
+func (r *workflowTokenRecorder) Token(_ context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.roles = append(r.roles, role)
@@ -2870,6 +2935,11 @@ func (r *workflowTokenRecorder) InstalledOwners(context.Context, appauth.AppRole
 // role-holder publication.
 func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, project string) bool {
 	t.Helper()
+	// The boot's whoami and controller publication of a daemon on dispatch_token_broker, which every
+	// daemon that writes Dispatch is (servesBrokerDaemon).
+	if sharedScratchBroker().servesBrokerDaemon(w, r) {
+		return true
+	}
 	if serveFixtureRank(t, w, r, project, nil) {
 		return true
 	}
@@ -2922,8 +2992,8 @@ func servedBootCall(t *testing.T, w http.ResponseWriter, r *http.Request, projec
 	return true
 }
 
-func (r *workflowTokenRecorder) ReadToken(ctx context.Context, role appauth.AppRole, _ string, _ []string) (appauth.Lease, error) {
-	lease, err := r.Token(ctx, role, "", []string{"legion"})
+func (r *workflowTokenRecorder) ReadToken(ctx context.Context, role appauth.AppRole, _ string) (appauth.Lease, error) {
+	lease, err := r.Token(ctx, role, "")
 	lease.Token += "-read"
 	return lease, err
 }

@@ -1,11 +1,12 @@
 /** @stack real mark-all is a server write, including its refusal */
 import { GROUP_PAGE } from "../web/src/features/inbox/InboxGroups";
 
-import { setLiveSessions } from "./agents";
-import { createAsk, createIssue, createProject, listMyReplies } from "./api";
+import { agentRow, setLiveSessions } from "./agents";
+import { createAsk, createIssue, createProject, getAgentStates, listMyReplies } from "./api";
 import { controlRow } from "./filters";
 import { typeFilterCount } from "./inbox-filter";
 import {
+  agentRowId,
   asSession,
   compactInboxLink,
   expectInboxCount,
@@ -24,7 +25,7 @@ import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
 /**
- * The Inbox's **Mark all read** (INFRA-450): one click over a list of six hundred and twenty
+ * The Inbox's **Mark all read**: one click over a list of six hundred and twenty-one
  * unread threads, what it takes off the counts before the server answers, what it leaves in the
  * list, and what comes back when it refuses.
  *
@@ -38,7 +39,7 @@ import { asUser } from "./users";
 
 /** How many Reply threads and how many Agent threads one click has to carry. */
 const REPLY_THREADS = 600;
-const AGENT_THREADS = 20;
+const AGENT_THREADS = 21;
 /** Two open asks waiting on the reader, so the Inbox count has something left after the click. */
 const ASKS = 2;
 
@@ -47,6 +48,7 @@ const MARK_ALL = "**/api/v1/me/inbox/read";
 
 interface Seeded {
   readonly issueKey: string;
+  readonly accepted: string;
 }
 
 async function seedMany(): Promise<Seeded> {
@@ -58,10 +60,9 @@ async function seedMany(): Promise<Seeded> {
   }
   const threads = await createIssue({ project: "CORE", title: "Replay budget" });
   await seedBulkReplyThreads({ count: REPLY_THREADS, issueKey: threads.key, prefix: "Replay" });
-  await seedBulkAgentThreads({ count: AGENT_THREADS, prefix: "Rollout" });
-  // A Send the session took as a turn of its live conversation: no Inbox row, so one press
-  // never marks its reply, which the Agents page goes on counting.
-  await seedAcceptedSend({
+  await seedBulkAgentThreads({ count: AGENT_THREADS - 1, prefix: "Rollout" });
+  // A Send taken as a turn is an Agent row whose reply Mark all read marks by id.
+  const accepted = await seedAcceptedSend({
     body: "Steer: take this as your own turn.",
     reply: "Took it, and here is the answer.",
   });
@@ -69,7 +70,8 @@ async function seedMany(): Promise<Seeded> {
   expect((await listMyReplies({ kind: ["reply", "agent"], limit: 1 })).total).toBe(
     REPLY_THREADS + AGENT_THREADS
   );
-  return { issueKey: threads.key };
+  expect((await getAgentStates())[THREAD_SESSION.session_id]?.unread_replies).toBe(AGENT_THREADS);
+  return { accepted, issueKey: threads.key };
 }
 
 /** The bar's **More** inside `within` - the page, or the drawer - where the Inbox keeps **Mark
@@ -91,8 +93,7 @@ async function pressMarkAll(page: Page, within: Locator | Page = page): Promise<
   await markAllItem(page).click();
 }
 
-// @pr: A write the server settles: one Mark all read over 620 threads, with every row kept and the counts down.
-test("one click marks six hundred and twenty threads read, leaves every row in the list, and the counts stay down @pr", async ({
+test("one click marks six hundred and twenty-one threads read, leaves every row in the list, and the counts stay down", async ({
   browser,
 }) => {
   const seeded = await seedMany();
@@ -104,13 +105,16 @@ test("one click marks six hundred and twenty threads read, leaves every row in t
     await expect(rows.first()).toBeVisible();
     const unreadMarks = page.locator("[data-inbox-row] [aria-label='Unread']");
     await expectSidebarInboxCount(page, ASKS + REPLY_THREADS + AGENT_THREADS);
-    // Six hundred and twenty-two rows stand in the one band this seed makes - no issue here
+    // Six hundred and twenty-three rows stand in the one band this seed makes - no issue here
     // carries a priority - so the band draws its first page of them, the two open asks among
     // them, and every thread row it draws is unread.
     const threadRows = page.locator('[data-inbox-row^="reply:"], [data-inbox-row^="agent:"]');
     await expect(rows).toHaveCount(GROUP_PAGE);
     await expect(threadRows).toHaveCount(GROUP_PAGE - ASKS);
     await expect(unreadMarks).toHaveCount(GROUP_PAGE - ASKS);
+    const accepted = page.locator(`[data-inbox-row="${agentRowId(seeded.accepted)}"]`);
+    await expect(accepted).toHaveCount(1);
+    await expect(accepted.locator("[aria-label='Unread']")).toHaveCount(1);
 
     // One click, with the request held open: every row is drawn as read where it stands, the
     // Type filter still counts all of them, and the reader's Inbox number is already at zero.
@@ -119,6 +123,7 @@ test("one click marks six hundred and twenty threads read, leaves every row in t
     // **More** held **Mark all read** alone in the page's wide bar, so it goes with it.
     await expect(moreOf(page)).toHaveCount(0);
     await expect(unreadMarks).toHaveCount(0);
+    await expect(accepted.locator("[aria-label='Unread']")).toHaveCount(0);
     await expect(rows).toHaveCount(GROUP_PAGE);
     expect(await typeFilterCount(page, "Comment")).toBe(REPLY_THREADS);
     expect(await typeFilterCount(page, "Agent message")).toBe(AGENT_THREADS);
@@ -129,6 +134,12 @@ test("one click marks six hundred and twenty threads read, leaves every row in t
     held.release();
     await held.settled();
     await expect.poll(async () => unreadThreadRows()).toBe(0);
+    await expect
+      .poll(async () => {
+        const state = (await getAgentStates())[THREAD_SESSION.session_id];
+        return state === undefined ? 0 : state.unread_replies;
+      })
+      .toBe(0);
     await page.reload();
     await expect(rows).toHaveCount(GROUP_PAGE);
     await expect(unreadMarks).toHaveCount(0);
@@ -143,11 +154,11 @@ test("one click marks six hundred and twenty threads read, leaves every row in t
     await expect(compactInboxLink(page)).toHaveText(`Inbox ${ASKS}`);
     await page.setViewportSize({ height: 720, width: 1280 });
 
-    // The Agents page counts the accepted Send's reply alone: the twenty Agent rows' replies
-    // are read, and that one was never an Inbox row to mark.
+    // Mark all read also cleared the accepted Send's reply from the Agents page.
     await page.goto("/agents");
     await expect(page.getByRole("heading", { name: "Agents" })).toBeVisible();
-    await expect(page.getByRole("link", { name: "New reply 1" }).first()).toBeVisible();
+    await expect(agentRow(page, THREAD_SESSION.session_id)).toHaveCount(1);
+    await expect(page.getByRole("link", { name: /^New repl/ })).toHaveCount(0);
 
     // A reply written after the list loaded comes in unread, and a second click marks it.
     await page.goto("/");

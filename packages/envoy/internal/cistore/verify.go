@@ -118,7 +118,8 @@ import (
 // request deleted gives the episode up, finds the record no longer carries its claim, and writes
 // and logs nothing (giveUp). A stopped record carries its head no more (Writer.CarriesHead), so
 // Dispatch reads the head again, and where the head is its pull request's head again, Dispatch
-// clears the stop it read (Writer.ClearVerifyStop) and the head is claimed again at once.
+// clears the stop it read (Writer.ClearVerifyStop), which ends the stop at once; the head is
+// claimed again as any other head is, once it is ready and quiet (due).
 const (
 	// verifyKeyPrefix begins every verify request's key: verifyKeyPrefix, then the head's record
 	// key. A record key always has four tokens (Key), so a request key has five, and no record of
@@ -931,9 +932,10 @@ func (z *summarizer) authorize(ctx context.Context, pub Publisher, logger *loggi
 // wait's request where the bucket still holds it and no claim can wait on it (dropWait), and logs
 // one ERROR naming the head, why, how long it waited, how many episodes of the snapshot are given
 // up in a row and when the next one asks. The head is claimed again once the backoff runs out, or
-// at once when a new observation of it changes the record; a give-up at the TTL waits for that
-// observation. A mark that did not land is tried again after authorizationRetry, with the claim
-// held.
+// once a new observation that moves its snapshot, or Dispatch's clear (Writer.ClearVerifyStop),
+// ends the stop and the head is ready and quiet again (due); a give-up at the TTL waits for such
+// an observation or clear. A mark that did not land is tried again after authorizationRetry, with
+// the claim held.
 func (z *summarizer) giveUp(ctx context.Context, logger *logging.Logger, key string, st cachedRecord, wait verifyWait, now int64, reason string) {
 	stopped, marked, err := z.store.stopVerify(key, wait.generation, wait.hash, wait.claimID, wait.claimedAt, now)
 	if err != nil {

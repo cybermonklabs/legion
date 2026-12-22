@@ -151,17 +151,16 @@ func (r *Reconcile) HasApp() bool {
 // requests - so N processes reconciling is N times those calls for one result.
 const deliveryReconcileLease = "delivery-reconcile"
 
-// Run re-imports delivery facts about every interval it ticks on (ReconcileInterval unless
-// TickEvery shortened it), and never waits longer than that interval after a pass, until ctx is
-// cancelled. The first tick is jittered so a restart does not stampede GitHub, and a server
-// without App credentials logs once and stops: no import can be signed.
+// Run repairs missing delivery facts at ReconcileInterval using duty.RunJittered. The first
+// scheduled tick is jittered within one interval even when FirstPassAtStart adds an immediate
+// pass before the loop. TickEvery can override the interval for a test. A server without App
+// credentials logs once and stops.
 //
-// Each pass runs under deliveryReconcileLease for one period of duty.LeasePeriod of that interval,
-// so one process reconciles per period however many serve the database: the two tickers are
-// jittered to phases of their own, so the second's tick lands between the first's rather than on
-// it, and finds the period reconciled. leases is required: unlike StartIntakes, which opens the
-// lease pool itself because it is the boot's error-returning constructor, Run has no error to
-// return, so it takes the pool cmd/dispatch has already opened (and exits at boot without).
+// Each pass takes deliveryReconcileLease with duty.LeasePeriod of the effective interval.
+// It refreshes only unread or old-attribution head rows (ListStalePullRequestHeads), then
+// calls the optional stale-PR closer (PullRequestCloses.ClosePass) under the same lease.
+// Neither step needs delivery settings or the deploy repository permission check. The
+// remaining deployment-timeline work needs both (runOnce).
 func (r *Reconcile) Run(ctx context.Context, leases duty.Leases) {
 	if r.atStart && r.HasApp() {
 		r.leasedPass(ctx, leases, r.clock.Now())
@@ -353,7 +352,7 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	// The production deploys this pass's runs reached, then the attribution of merged pull
 	// requests to the deploys whose commits hold their merges, within its own allowance of calls,
 	// so a deploy recorded here can be attributed in the same pass.
-	if _, err := RecordProductionDeploys(ctx, r.pool, settings); err != nil {
+	if _, err := RecordProductionDeploys(ctx, r.pool, r.events, settings); err != nil {
 		record("record production deploys", err)
 	}
 	recordRead("attribute merged pull requests to deploys", r.reconcileDeployAttribution(ctx))

@@ -24,8 +24,9 @@ import (
 const namespaceHelperEnv = "LEGION_LAUNCHER_NAMESPACE_HELPER"
 
 // This helper runs the real launcher as PID 1, without a Docker daemon or a model process.
+//
+//nolint:paralleltest // a helper child, run in a process of its own; here it returns at once.
 func TestLauncherPIDOneHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	if os.Getenv(namespaceHelperEnv) != "1" {
 		return
 	}
@@ -226,7 +227,7 @@ func TestPIDOneLauncherReapsOrphansWhileRoleStaysResident(t *testing.T) {
 	// The role waits for the orphan to be reaped rather than for a count of its own: a loop of
 	// 500 × 0.01 s read a slow machine as a launcher that never reaped (the orphan still there
 	// after 5 s), and the wait for the marker this writes is the test binary's own
-	// (published → beforeDeadline). A launcher that never reaps leaves the marker unwritten, and
+	// (published → waitBound). A launcher that never reaps leaves the marker unwritten, and
 	// that wait fails by name.
 	script := `/bin/sh -c '/usr/bin/setsid /bin/sh -c '\''/bin/sleep 0.1; printf "%s ready\n" "$$" > "$ORPHAN"; exit 0'\'' &' 
 while [ ! -s "$ORPHAN" ]; do /bin/sleep 0.01; done

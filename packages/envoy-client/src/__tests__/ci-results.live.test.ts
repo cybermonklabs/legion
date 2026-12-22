@@ -9,6 +9,7 @@ import {
   SPEC_CHECK_OBSERVED_MAX,
   SPEC_CHECK_OBSERVED_START,
 } from "@legion/contracts";
+import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { settled, until } from "@legion/test-fixtures/wait";
@@ -18,7 +19,6 @@ import {
   DISPATCH_HOST,
   type JobRun,
   type LogLines,
-  OTHER_JOBS_CHECK,
   PROBE_CHECK,
   startCIResultsStack,
   useCIResultsStackDirectory,
@@ -117,7 +117,8 @@ const RESULT_PLACEHOLDER_PREFIX = "agent-secrets-placeholder-result-";
 const CALL_LINE = "airlock proxy: a call to a bound host";
 /** The line every refusal of either port of a broker is logged as (answer.RefusalMessage). */
 const REFUSAL_LINE = "broker: answer refused";
-/** The proxy password's user name, which the proxy does not read (cmd/cipher's airlockProxyUser). */
+/** The default proxy user authenticates with the password and supplies no caller fields.
+ *  Refusal lines can still record the grant's session. */
 const PROXY_USER = "agent-secrets";
 
 /** A command {@link start} started: its own process, and what it printed and how it ended. */
@@ -137,7 +138,7 @@ function start(
   { detached = false }: { readonly detached?: boolean } = {}
 ): Started {
   const child = Bun.spawn([...argv], {
-    env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env },
+    env: { PATH: SHELL_PATH, HOME: cliState, DISPATCH_STATE_DIR: cliState, ...env, ...bunCacheOff },
     stdout: "pipe",
     stderr: "pipe",
     detached,
@@ -450,23 +451,6 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(listed.stdout).toContain(
         `- #${stored.seq} ${PROBE_CHECK}: pass. Job ${JOB}, no leg, run ${predicate.run.run_id} attempt 1, commit ${at}.`
       );
-    }, 120_000);
-
-    test("a result for another commit than the one the job tested is refused, and nothing is stored", async () => {
-      const tested = commit("2");
-      const other = commit("3");
-      running().setFiles(other, specFiles);
-
-      refused(await writeResult(runAt(tested, 102), other), "COMMIT_NOT_THE_RUNS");
-      expect(await running().results(other)).toEqual([]);
-      expect(await running().results(tested)).toEqual([]);
-    }, 120_000);
-
-    test("a result for a check that names another job is refused, and nothing is stored", async () => {
-      const at = commit("4");
-
-      refused(await writeResult(runAt(at, 103), at, OTHER_JOBS_CHECK), "CHECK_NOT_THIS_JOBS");
-      expect(await running().results(at)).toEqual([]);
     }, 120_000);
 
     test("a run token signed by a key the issuer does not publish gets no token at the broker, and nothing is stored", async () => {

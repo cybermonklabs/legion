@@ -1,7 +1,7 @@
 ---
 title: Dispatch platform
 parent: dispatch-server
-depends_on: [dispatch-lib, clock, contracts, dispatch-web, envoy-client, envoy-listener, weborigin, dispatch-auth, pgmigrate]
+depends_on: [dispatch-lib, clock, contracts, dispatch-web, envoy-client, envoy-listener, weborigin, dispatch-auth, pgmigrate, dispatch-versions]
 paths:
   - packages/envoy/internal/dispatch/accesslog
   - packages/envoy/internal/dispatch/processes
@@ -18,6 +18,7 @@ paths:
   - packages/envoy/internal/dispatch/specgraph
   - packages/envoy/internal/dispatch/specreport
   - packages/envoy/internal/dispatch/api/apicode
+  - packages/envoy/internal/dispatch/model/platform_model.go
   - packages/envoy/internal/dispatch/architecture/notes
   - packages/envoy/internal/dispatch/routefile
   - packages/envoy/internal/dispatch/tables

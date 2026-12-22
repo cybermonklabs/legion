@@ -6,7 +6,6 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
@@ -253,7 +252,7 @@ func (w *workflowRuntime) retroWakeHolds(ctx context.Context, key string) (bool,
 // key or beside its merge, on the run the claim's held task names, is still open
 // (record.RunRetro.Open), and the issue takes its task (record.RetroTaskHolds). A todo that takes
 // the issue into a new run and a next change's start (workflow's EndOpenRetro, with its cause) and
-// the merger's return out of merging (workflow's endRetroAtReturn) each end the retro as stopped
+// its task's leaving its merge (workflow's endRetroBesideMerge) each end the retro as stopped
 // and stop no claim of the issue, so a
 // retro task still waiting on the retro's agent is dropped here rather than sent; a retro its
 // report or its bound ended has nothing left to ask either. A run of which the record holds no

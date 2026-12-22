@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // interleaving is the daemon's Dispatch client with one act of a person between the status row's
@@ -62,7 +64,7 @@ func TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	seedPlanningRoot(t, pool, records, issue)
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	bootQueuesTheWrite(t, pool, issue, engine)
 
 	// A person leaves a comment while the row is between its read and its write; the status is
@@ -71,7 +73,7 @@ func TestTheBootsStatusWriteLandsOnScratchDispatchAfterAnEventOvertakesItsRead(t
 		dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
 	}}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine},
-		now: time.Now, log: quietLogger()}
+		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the boot's status write: %v", err)
 	}
@@ -120,14 +122,14 @@ func TestAStatusWriteLandsOnScratchDispatchWithNoDetailRead(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	seedPlanningRoot(t, pool, records, issue)
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	bootQueuesTheWrite(t, pool, issue, engine)
 
 	base := &http.Transport{}
 	t.Cleanup(base.CloseIdleConnections)
 	reads := &detailRefusing{issue: issue, base: base}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(baseURL, dispatch.BearerTransport(token, reads)),
-		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger()}
+		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the boot's status write: %v", err)
 	}
@@ -162,14 +164,14 @@ func TestABootStatusWriteDoesNotLandOverACloseScratchDispatchTookAfterItsRead(t 
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	seedPlanningRoot(t, pool, records, issue)
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	bootQueuesTheWrite(t, pool, issue, engine)
 
 	client := &interleaving{Client: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)), act: func() {
 		setDispatchStatus(t, baseURL, issue, "done")
 	}}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine},
-		now: time.Now, log: quietLogger()}
+		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the boot's status write: %v", err)
 	}
@@ -199,14 +201,14 @@ func TestABootStatusWriteDoesNotLandOverAPersonsMoveWithinTheWorkflow(t *testing
 	pool := isolatedOutboxPool(t)
 	records := record.NewStore()
 	seedPlanningRoot(t, pool, records, issue)
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	bootQueuesTheWrite(t, pool, issue, engine)
 
 	client := &interleaving{Client: dispatch.New(baseURL, dispatch.BearerTransport(token, nil)), act: func() {
 		setDispatchStatus(t, baseURL, issue, "needs_review")
 	}}
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client, handlers: []intake.Handler{engine},
-		now: time.Now, log: quietLogger()}
+		now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatalf("run the boot's status write: %v", err)
 	}
@@ -240,7 +242,10 @@ func seedPlanningRoot(t *testing.T, pool *store.Pool, records record.Store, key 
 		if err != nil {
 			return err
 		}
-		if _, err := records.OpenTreeLifecycle(context.Background(), tx, project, key, treelifecycle.AuthorityWorkflow); err != nil {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := records.OpenTreeLifecycle(ctx, tx, project, key, treelifecycle.AuthorityWorkflow); err != nil {
 			return err
 		}
 		return records.PutSlot(context.Background(), tx, record.Slot{Issue: key, Index: 0, AdmittedAt: time.Now()})

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 const (
@@ -44,7 +45,7 @@ func reportsAtEntry(t *testing.T, pool *pgxpool.Pool, engine *Engine, id, key st
 	if role == claim.RoleImplementer {
 		fact.HandoffRecord, fact.HandoffVersion = id, 1
 	}
-	if result := applyFacts(t, pool, engine)(id, fact); result.Refusal != nil {
+	if result := complete(t, pool, engine, id, fact); result.Refusal != nil {
 		t.Fatalf("the %s's completion %s of %s was refused: %+v", role, id, key, result.Refusal)
 	}
 }
@@ -192,7 +193,7 @@ func TestACompletionOfTheEntryBeforeAResetMovesNoStepCommit(t *testing.T) {
 			}
 
 			if tc.refused {
-				result := applyFacts(t, pool, engine)("critic-fail", intake.HandoffComplete{Generation: child.Generation, Issue: child.Key, Role: "critic",
+				result := complete(t, pool, engine, "critic-fail", intake.HandoffComplete{Generation: child.Generation, Issue: child.Key, Role: "critic",
 					Claim: wakeTokenOf(t, child.Key, "critic"), Summary: "reported", Commit: stepCommitX, Verdict: "fail", Entry: tc.entry})
 				got := issueOf(t, pool, engine, child.Key)
 				role := stepRoleOf(t, pool, engine, child.Key)
@@ -257,7 +258,7 @@ func TestAResumedReviewStepIsToldTheCommitItsStepRead(t *testing.T) {
 			engine := withDeployment(testEngine(config.DesignGateRootIssues, nil))
 			bootBefore(t, pool, engine)
 
-			if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", "supervise:ready", intake.ClaimReady{Issue: key, Role: "critic", Launch: 2},
+			if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", "supervise:ready", intake.ClaimReady{Issue: key, Role: "critic", Launch: 2},
 				engine, admissionStub{}); err != nil {
 				t.Fatalf("apply the ready: %v", err)
 			}

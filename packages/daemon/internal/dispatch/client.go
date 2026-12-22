@@ -419,7 +419,11 @@ func deref(value *string) string {
 // write a status for a caller). It returns the issue as Dispatch answers the write: as the write
 // left it, at the sequence of the last event the write made on the issue (issue.updated, or
 // issue.closed for done, and the release of a claim the close ends). Dispatch appends that event
-// for every status it is sent, the issue's own status included.
+// for every status it is sent, the issue's own status included, but one: an undo of the daemon's
+// own acceptance close that a person's later close of an ancestor supersedes, which Dispatch takes
+// and answers with the issue as it stands, writing nothing. That answer names another status than
+// the write's at the very sequence the write was fenced on, since no event was appended, and
+// returns, beside the issue, a *StatusKept.
 func (c *HTTPClient) SetStatusAt(ctx context.Context, issue Issue, status string) (Issue, error) {
 	return c.setStatus(ctx, issue, status, "")
 }
@@ -442,7 +446,11 @@ func (c *HTTPClient) setStatus(ctx context.Context, issue Issue, status, key str
 	}, &response); err != nil {
 		return Issue{}, err
 	}
-	return response.issue(), nil
+	answered := response.issue()
+	if answered.Status != "" && answered.Status != status && answered.LastSeq == issue.LastSeq {
+		return answered, &StatusKept{Asked: status, Issue: answered}
+	}
+	return answered, nil
 }
 
 // SetAcceptanceStatus makes write, the daemon's own acceptance of an issue — retro, which sign_off
@@ -521,23 +529,28 @@ func (c *HTTPClient) PutGatedSteps(ctx context.Context, project string, steps []
 	}, nil)
 }
 
-// ProjectControllerRecord is the binding and revision Dispatch retained.
-type ProjectControllerRecord struct {
-	Session   *string    `json:"session"`
-	WrittenAt *time.Time `json:"written_at"`
-	Revision  *int64     `json:"revision"`
+// ProjectControllerPublication sends the status and P0 grants at one durable revision.
+type ProjectControllerPublication struct {
+	Session       *string `json:"session"`
+	StatusSession *string `json:"status_session"`
+	Revision      int64   `json:"revision"`
 }
 
-// PutProjectController sends the daemon's current binding and its durable revision.
-// A nil session revokes the binding. Only a workflow with a broker credential calls this method.
-// Dispatch can retain a different binding or revision when it ignores a stale publication.
-func (c *HTTPClient) PutProjectController(ctx context.Context, project string, session *string, revision int64) (ProjectControllerRecord, error) {
+// ProjectControllerRecord is the binding and revision Dispatch retained.
+type ProjectControllerRecord struct {
+	Session       *string    `json:"session"`
+	StatusSession *string    `json:"status_session"`
+	WrittenAt     *time.Time `json:"written_at"`
+	Revision      *int64     `json:"revision"`
+}
+
+// PutProjectController reports the binding Dispatch retained, which can differ after a stale write.
+func (c *HTTPClient) PutProjectController(ctx context.Context, project string, publication ProjectControllerPublication) (ProjectControllerRecord, error) {
 	var stored ProjectControllerRecord
 	if err := c.request(ctx, http.MethodPut, "/api/v1/projects/"+url.PathEscape(project)+"/controller", struct {
-		Session  *string `json:"session"`
-		Revision int64   `json:"revision"`
-		Actor    actor   `json:"actor"`
-	}{Session: session, Revision: revision, Actor: c.actor(project)}, &stored); err != nil {
+		ProjectControllerPublication
+		Actor actor `json:"actor"`
+	}{publication, c.actor(project)}, &stored); err != nil {
 		return ProjectControllerRecord{}, err
 	}
 	return stored, nil
@@ -682,6 +695,12 @@ func (c *HTTPClient) PutPlan(ctx context.Context, key, id string, plan PlanWrite
 		PlanWrite: plan,
 		Actor:     c.actor(key),
 	}, nil)
+}
+
+func (c *HTTPClient) PutAttestation(ctx context.Context, issue string, key AttestationKey, write AttestationWrite) error {
+	path := fmt.Sprintf("/api/v1/issues/%s/attestations/%d/%s/%s/%d", url.PathEscape(issue), key.Generation,
+		url.PathEscape(key.Task), url.PathEscape(key.Attester), key.Place)
+	return c.request(ctx, http.MethodPut, path, attestationWrite{AttestationWrite: write, Actor: c.actor(issue)}, nil)
 }
 
 // HandOver writes issue's status for its hand-over to Legion, on the issue's sequence as the client
@@ -1340,14 +1359,80 @@ func documentNotFound(err error) error {
 	return fmt.Errorf("%w: %w", ErrDocumentNotFound, err)
 }
 
-// Handoff reads GET /api/v1/handoffs/{id}: one handoff record with its issue, phase, version and
-// author. A record Dispatch does not have is its 404 HANDOFF_NOT_FOUND (Missing).
-func (c *HTTPClient) Handoff(ctx context.Context, id string) (Handoff, error) {
-	var response handoffResponse
-	if err := c.request(ctx, http.MethodGet, "/api/v1/handoffs/"+url.PathEscape(id), nil, &response); err != nil {
+// WriteHandoff writes write's record through POST /api/v1/issues/{key}/handoffs/{phase}, with
+// the body {body, step_session}, under write.Key (IdempotencyKeyHeader), and answers the record
+// Dispatch answered with. The daemon writes the record as itself: the author is the session its
+// own broker token proves, and step_session names write.Session, the session of the step the
+// record reports, which that token cannot prove, and which Dispatch takes from the Legion daemon
+// of the issue's own project alone (403 HANDOFF_FORBIDDEN otherwise, 400 HANDOFF_INPUT for blank
+// text).
+//
+// A record is the write's own only where its author is the session the client writes as (actor)
+// and its step_session is write.Session (handoffNotOwn). A 201 whose record is not - above all one
+// that names no step_session, which a Dispatch from before the field answers after it took the
+// write and dropped the field - is a failed write, refused naming what differs, so a completion is
+// never answered with a record that names no step. Dispatch's keyed layer replays the first answer
+// for a retry of the same key and body, so a completion sent again writes no second record, and
+// refuses the same key with another body (422 KEY_REUSED), which the error carries. A 409
+// KEY_COMMITTED is a write that landed and whose answer was lost: the phase's newest record (GET
+// /api/v1/issues/{key}/handoffs/{phase}/latest) is answered where it is the write's own by the same
+// rule and its body is write's as Dispatch stores it (StoredHandoffBody), and the refusal is
+// answered otherwise. The body is
+// compared because the step's session alone does not name the record: one session works a step of
+// the same phase in each round, so a retry that arrives after the session's next round would
+// otherwise take that round's record, and the completion would name a record holding another
+// report (api's answerCompletion puts the id and the version in the fact). A refusal here leaves
+// the completion unapplied, which its next retry answers.
+func (c *HTTPClient) WriteHandoff(ctx context.Context, write HandoffWrite) (Handoff, error) {
+	path := "/api/v1/issues/" + url.PathEscape(write.Issue) + "/handoffs/" + url.PathEscape(write.Phase)
+	var written handoffResponse
+	err := c.requestKeyed(ctx, http.MethodPost, path, write.Key, handoffWriteBody{StepSession: write.Session, Body: write.Body}, &written)
+	if err == nil {
+		if differs := c.handoffNotOwn(write, written); differs != "" {
+			return Handoff{}, fmt.Errorf("Dispatch answered the %s handoff write of %s with version %d (id %s), which %s: the write failed",
+				write.Phase, write.Issue, written.Version, written.ID, differs)
+		}
+		return written.handoff(), nil
+	}
+	if VerdictOf(err) != Committed {
 		return Handoff{}, err
 	}
-	return response.handoff(), nil
+	var newest handoffResponse
+	if readErr := c.request(ctx, http.MethodGet, path+"/latest", nil, &newest); readErr != nil {
+		return Handoff{}, fmt.Errorf("%w; read the newest %s handoff of %s: %w", err, write.Phase, write.Issue, readErr)
+	}
+	if differs := c.handoffNotOwn(write, newest); differs != "" {
+		return Handoff{}, fmt.Errorf("%w; the newest %s handoff of %s, version %d, %s", err, write.Phase, write.Issue, newest.Version, differs)
+	}
+	if stored := StoredHandoffBody(write.Body); newest.Body != stored {
+		return Handoff{}, fmt.Errorf("%w; the newest %s handoff of %s, version %d, is the daemon's for %s and holds another report (%d bytes, not this write's %d)",
+			err, write.Phase, write.Issue, newest.Version, write.Session, len(newest.Body), len(stored))
+	}
+	return newest.handoff(), nil
+}
+
+// StoredHandoffBody is body as Dispatch stores a handoff body, each CR LF and each lone CR a line
+// feed: the form whose length Dispatch caps (api's reportInvalid) and whose bytes a record read
+// back holds (WriteHandoff's recovery).
+func StoredHandoffBody(body string) string {
+	return strings.ReplaceAll(strings.ReplaceAll(body, "\r\n", "\n"), "\r", "\n")
+}
+
+// handoffNotOwn is how recorded is not the record write asked for, or "" where it is: its author
+// is the session the client writes as (actor), the daemon's own, and its step_session is
+// write.Session. Any other author is refused, and so is a record that names no step_session or
+// another one.
+func (c *HTTPClient) handoffNotOwn(write HandoffWrite, recorded handoffResponse) string {
+	writer := c.actor(write.Issue)
+	switch {
+	case recorded.Author.Kind != writer.Kind || recorded.Author.ID != writer.ID:
+		return fmt.Sprintf("is %s %s's, not the daemon's own (%s %s)", recorded.Author.Kind, recorded.Author.ID, writer.Kind, writer.ID)
+	case recorded.StepSession == "":
+		return fmt.Sprintf("names no step_session, not %s: a Dispatch that stores no step_session took the write and dropped it", write.Session)
+	case recorded.StepSession != write.Session:
+		return fmt.Sprintf("names step_session %s, not %s", recorded.StepSession, write.Session)
+	}
+	return ""
 }
 
 // Whoami reads GET /api/v1/whoami: who Dispatch takes this client's credential for. The boot reads
@@ -1570,10 +1655,12 @@ func dispatchError(status int, statusText string, payload []byte) *Error {
 		if json.Unmarshal(response.Issues, &holding) != nil {
 			return refusal
 		}
-		// The rule names the parent too where it holds the rule, which holds no child: only the
-		// child entries are the children that hold the write.
+		// A close is refused for the open issues below it: each open child, and the nearest open
+		// issue below each closed child (relation descendant). A create or a move names the closed
+		// parent instead, which holds no issue below the write: only the entries below are the
+		// issues that hold the close.
 		for _, issue := range holding {
-			if issue.Relation == "child" {
+			if issue.Relation == "child" || issue.Relation == "descendant" {
 				refusal.Issues = append(refusal.Issues, ForeignChild{Key: issue.Key, Project: claim.ProjectOfKey(issue.Key), Status: issue.Status})
 			}
 		}

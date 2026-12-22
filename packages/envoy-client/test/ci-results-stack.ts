@@ -125,12 +125,12 @@ const RESULT_PRINCIPAL = `workflow-results:${REPOSITORY}/${WORKFLOW}`;
 
 /** The check of the probe spec that names the job go-checks, and the one that names lint. */
 export const PROBE_CHECK = "probe-passes";
-export const OTHER_JOBS_CHECK = "second-probe-passes";
+const OTHER_JOBS_CHECK = "second-probe-passes";
 
 /** The line each broker logs once at start, naming the thumbprint of its pod's DPoP key. */
 const DPOP_KEY_LINE = "broker: the proxy's DPoP key";
-/** The message of the line Dispatch writes for each request it served (cmd/dispatch's README,
- *  "Access log"). */
+/** The message of Dispatch's request log line (`Message` in
+ *  `packages/envoy/internal/dispatch/accesslog/accesslog.go`). */
 const ACCESS_LINE = 'msg="dispatch: request"';
 
 /** The probe spec: one statement and its two program checks, each of another job. */

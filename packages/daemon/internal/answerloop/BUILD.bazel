@@ -44,10 +44,10 @@ go_test(
     deadline = 900,  # keep
     embed = [":answerloop"],
     # The pinned Oh My Pi its real-binary tests run (testbin.OMP): the path names the bytes, and
-    # its release ships linux-x64 alone (x86_64).
+    # its release's only Linux build is linux-x64 (x86_64).
     env_inherit = ["LEGION_TEST_OMP"],  # keep
-    # .github/ci-notes/ci-job-daemon-go.md, "Why the question pipeline's packages run under the
-    # race detector".
+    # The loop's workers, one goroutine per conversation being answered, share its running,
+    # waiting and kept state under Loop.mu.
     race = "on",  # keep
     # Its tests use a Postgres server of the target's own (services) and reach no server a job runs.
     services = ["postgres"],

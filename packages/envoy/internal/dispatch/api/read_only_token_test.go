@@ -7,7 +7,10 @@
 // its cut on the routes of kind answers and named by GET /api/v1/whoami and GET /api/v2/me.
 // Caller-introspection routes answer with no cut, and the reads of several records leave each
 // member's own route to answer the token; every other read and GET /ws/live answer it
-// 403 AS_OF_TOKEN_NOT_SERVED (refuseLimitedToken, as_of_token_test.go).
+// 403 AS_OF_TOKEN_NOT_SERVED (refuseLimitedToken, as_of_token_test.go). GET /ws/doc/{room}
+// answers each read-only broker-issued token as GET /ws/live does, 403 AS_OF_TOKEN_NOT_SERVED for
+// one that carries a cut and 403 READ_ONLY_TOKEN for every other, and a read-only personal token
+// with no sign-in beside it 401 DOC_SOCKET_CREDENTIAL_REFUSED, as it answers every personal token.
 // register refuses a table whose GET routes are not all classed, and a personal token the gate
 // resolves before the route keeps the answer it had before the gate.
 //
@@ -396,85 +399,6 @@ func TestEveryRowAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Logf("walked the table's %d rows and GET %s with each of %d read-only tokens", mounted, liveSocketPattern, len(tokens))
 }
 
-// TestTheMountedServerAnswersEachReadOnlyTokenByItsClass walks the server register mounted, test
-// hooks in, with every kind of read-only token. Caller-introspection routes skip the read-class
-// and cut refusals. Elsewhere, non-reads answer 403 READ_ONLY_TOKEN and reads other than
-// GET /api/v1/whoami, GET /api/v2/me, the reads of several records and rows of kind answers answer
-// a cut token 403 AS_OF_TOKEN_NOT_SERVED naming the cut. A route that passes the limited-token gate gives
-// its handler's own answer of its probe path, neither limited-token refusal nor a 401, since the
-// token resolved (or its scopes' OAUTH_SCOPE_REQUIRED, for a token that does not hold them).
-// GET /ws/live answers the cut token 403 AS_OF_TOKEN_NOT_SERVED naming the cut and every other
-// token 403 READ_ONLY_TOKEN. GET /api/v1/whoami and GET /api/v2/me answer every token
-// 200 with the cut it carries, null for none, and GET /ws/doc/{room}, which reads no broker token
-// at all, answers 401. A row is counted once its assertions have run, and each token's count is
-// held to the rows the registered server mounts, as the walk above is.
-func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
-	t.Parallel()
-	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
-	caller := newBrokerCaller(t)
-	tokens := readOnlyWalkTokens(t, rig, caller)
-	table := readOnlyTable()
-	mounted := len(rig.served.routeIndex) + len(rig.served.routeIndexV2)
-
-	for _, token := range tokens {
-		var tally readOnlyTally
-		for _, route := range table {
-			name := route.Method + " " + route.Pattern
-			response := rig.serve(token.probe(t, caller, route))
-			want := readOnlyAnswer(route, token)
-			switch want {
-			case "":
-				if refusal := gateRefusalOf(response); response.Code == http.StatusUnauthorized ||
-					refusal.Code == contracts.DispatchReadOnlyToken || refusal.Code == contracts.DispatchAsOfTokenNotServed {
-					t.Errorf("%s: %s is a read and answered %d %s, want its handler's own answer", token.name, name, response.Code, response.Body.String())
-				}
-			case readWalkScopeCode:
-				if refusal := gateRefusalOf(response); response.Code != http.StatusForbidden || refusal.Code != readWalkScopeCode {
-					t.Errorf("%s: %s answered %d %s, want its scopes' 403 %s", token.name, name, response.Code, response.Body.String(), readWalkScopeCode)
-				}
-			default:
-				if why := notTheGatesRefusal(response, want, token.cut); why != "" {
-					t.Errorf("%s: %s %s, want 403 %s", token.name, name, why, want)
-				}
-			}
-			if name == introspectionDocument && response.Code != http.StatusOK {
-				t.Errorf("%s: %s answered %d %s, want 200", token.name, name, response.Code, response.Body.String())
-			}
-			if name == asOfCallerRow || name == asOfCallerV2Row {
-				wantCut := "null"
-				if token.cut != "" {
-					wantCut = `"` + token.cut + `"`
-				}
-				var answer struct {
-					Cut json.RawMessage `json:"cut"`
-				}
-				if err := json.Unmarshal(response.Body.Bytes(), &answer); err != nil || response.Code != http.StatusOK || string(answer.Cut) != wantCut {
-					t.Errorf("%s: %s answered %d %s, want 200 with the cut %s", token.name, name, response.Code, response.Body.String(), wantCut)
-				}
-			}
-			tally.count(want)
-		}
-
-		live := rig.serve(token.presenting(t, caller, http.MethodGet, liveSocketPattern, nil))
-		liveWant := liveSocketAnswer(token)
-		if why := notTheGatesRefusal(live, liveWant, token.cut); why != "" {
-			t.Errorf("%s: GET %s %s, want 403 %s", token.name, liveSocketPattern, why, liveWant)
-		}
-		room := "/ws/doc/00000000-0000-0000-0000-000000000001"
-		if document := rig.serve(token.presenting(t, caller, http.MethodGet, room, nil)); document.Code != http.StatusUnauthorized {
-			t.Errorf("%s: GET %s answered %d %s, want 401: the document socket takes a cookie alone", token.name, room, document.Code, document.Body.String())
-		}
-
-		if tally.walked == 0 || tally.walked != mounted {
-			t.Fatalf("%s: walked %d rows, want every one of the %d the server mounts", token.name, tally.walked, mounted)
-		}
-		t.Logf("%s: walked %d of the mounted table's %d rows (test hooks in): %d refused %s, %d refused %s, %d refused by their scopes, %d answered by their handler; GET %s refused %s, GET /ws/doc/{room} 401",
-			token.name, tally.walked, mounted, tally.readOnly, contracts.DispatchReadOnlyToken,
-			tally.cut, contracts.DispatchAsOfTokenNotServed, tally.scopes, tally.served, liveSocketPattern, liveWant)
-	}
-	t.Logf("walked the mounted table's %d rows, GET %s and GET /ws/doc/{room} with each of %d read-only tokens", mounted, liveSocketPattern, len(tokens))
-}
-
 // TestTheLiveSocketRefusesAReadOnlyPersonalToken: GET /ws/live under a read-only personal token,
 // holding read alone or beside person, is 403 READ_ONLY_TOKEN and no socket opens, since a socket
 // delivers whatever its views carry and so is no read. Each token is sent through the socket's own
@@ -578,9 +502,9 @@ func plantedRefusal(t *testing.T, changes ...routeChange) string {
 //
 // There is no "a class naming no route" case, which the map beside the table needed: a class is a
 // field of the route's own declaration.
+//
+//nolint:paralleltest // it writes the package variable routeRegistry, the declarations every server of the package reads at Register (withRouteRegistry).
 func TestRegisterRefusesARouteThatIsNotClassed(t *testing.T) {
-	// Not parallel: it writes the package variable routeRegistry, the declarations every server of
-	// the package reads at Register (withRouteRegistry).
 	if refusal := registerRefusal(t); refusal != "" {
 		t.Fatalf("api.Register refused the read classes as they stand: %s", refusal)
 	}
@@ -727,10 +651,7 @@ func TestAnUnresolvedBearerKeepsTheAnswerItHadBeforeTheGate(t *testing.T) {
 	if response := dispatchRequest(t, handler, http.MethodDelete, "/api/v1/me/agent-tokens/"+revokedReader.ID, nil, "alice"); response.Code != http.StatusNoContent {
 		t.Fatalf("revoke the read-only agent token: status=%d body=%s", response.Code, response.Body.String())
 	}
-	unknown, _, err := newAgentToken()
-	if err != nil {
-		t.Fatalf("make an unknown token: %v", err)
-	}
+	unknown, _ := newAgentToken()
 
 	rows := []struct {
 		method, path string

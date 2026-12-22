@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // detailDispatch answers IssueRow with each issue's row as Dispatch shows it: in todo, handed
@@ -127,7 +128,7 @@ func TestARetainedEventKeepsTheSessionFenceOfItsActor(t *testing.T) {
 			}); err != nil {
 				t.Fatal(err)
 			}
-			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateOff.Steps()}, quietLogger())
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 			admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 			conn := testnats.Connect(t, workflowNATS(t))
 			js, err := jetstream.New(conn)
@@ -227,7 +228,7 @@ func TestARetainedEventOfAnUnrecordedIssueReadsItsRepositoryFromDispatch(t *test
 	repos.fill(ghrepo.MustParse("acme/widgets"))
 	w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos,
 		defaultBranches: newDefaultBranches(roleTokens{}, repos, github.url, defaultBranchTTL, time.Now)}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	// AckWait is a hang guard, not the subject: it bounds the whole preparation, the store read of
 	// the issue's record (recordOf) and the Dispatch read this row counts among them, so at 1 s a
@@ -294,7 +295,7 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 	repos.fill(ghrepo.MustParse("acme/widgets"))
 	w := &workflowRuntime{pool: pool, records: records, dispatch: client, repositories: repos,
 		defaultBranches: newDefaultBranches(roleTokens{}, repos, github.url, defaultBranchTTL, time.Now)}
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: w, Steps: config.DesignGateOff.Steps()}, quietLogger(), workflowtest.Core)
 	admission := admit.New(records, engine, 1, "LEGION", quietLogger())
 	// The first apply fails, as a database error would, while the person withdraws the issue; each
 	// apply's fact is kept.
@@ -367,16 +368,16 @@ func TestAnAdmissionWhoseApplyFailedIsAppliedAsDispatchNowShowsIt(t *testing.T) 
 }
 
 // hangGuardAckWait is the AckWait of a test's intake consumers whose preparation reads the store:
-// a hang guard that only a hung read reaches. It is all that is left of the test binary's
-// deadline, and under -timeout 0, which sets none, testwait.Remaining's span no wait reaches, so
-// it is always longer than a row's own wait for the event's effect, testwait.Eventually, which
-// gives up 30 s before that deadline: a read that hangs fails the row by the row's own line,
-// naming what it waited for, while the read is still held, and never by the guard cutting the
-// read and a nak bringing the event back.
+// a hang guard that only a hung read reaches. It is longer than a row's own wait for the event's
+// effect, testwait.Eventually, which gives up at the end of its span, testwait.DefaultSpan, or 30 s
+// before the test binary's deadline when that is sooner: it is all that is left of that deadline,
+// and twice testwait.DefaultSpan under -timeout 0, which sets no deadline. So a read that hangs
+// fails the row by the row's own line, naming what it waited for, while the read is still held,
+// and never by the guard cutting the read and a nak bringing the event back.
 func hangGuardAckWait(t *testing.T) time.Duration {
 	deadline, bounded := t.Deadline()
 	if !bounded {
-		return testwait.Remaining(t)
+		return 2 * testwait.DefaultSpan
 	}
 	return time.Until(deadline)
 }

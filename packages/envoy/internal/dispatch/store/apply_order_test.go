@@ -20,11 +20,13 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/gitfs"
+	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -533,6 +535,13 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	},
 	"agent_read_tokens.scopes": {meets: "agent_read_tokens_scopes_check", literal: "'{read}'"},
 	"artifact_reviews.state":   {meets: "artifact_reviews_state_check", literal: "'approved'"},
+	"artifact_version_forms": {
+		meets: "artifact_version_forms_shape, a whole version's row, which records its schema version, and a delta row",
+		rows: []map[string]string{
+			{"text_form": "null", "delta_base": "null", "delta": "null", "text_sha256": "null", "text_length": "null", "schema_version": "1"},
+			{"text_form": "2", "delta_base": "2", "delta": "'[[0, 1]]'", "text_sha256": "sha256(''::bytea)", "text_length": "1", "schema_version": "1"},
+		},
+	},
 	"artifacts": {
 		meets: "artifacts_kind_check; artifacts_one_owner, a project's document with no session; artifacts_role_check and " +
 			"artifacts_role_is_an_issue_document, an issue's plan; the second row's project named here since the seed leaves its nullable columns null",
@@ -542,8 +551,15 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"ask_blocks": {
-		meets: "ask_blocks_check, a block at a position and a block removed",
-		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},
+		meets: "ask_blocks_check, a block at a position and a block removed; backlink_mark_ask_blocks, which refuses a row whose node id is not " +
+			"ask/<ask_id>#<block_id>, by each node id the ask the seed's key gives its row (parentKeys: the asks by id text, the first for row 1 and the second, " +
+			"where there is one, for row 2), which leaves ask_id to that key so the table comes after asks",
+		rows: []map[string]string{
+			{"removed_at": "null", "block_id": "'seed-1'",
+				"node_id": "'ask/' || (select id::text from asks order by id::text limit 1) || '#seed-1'"},
+			{"removed_at": "'2026-01-03 00:00:00+00'", "block_id": "'seed-2'",
+				"node_id": "'ask/' || coalesce((select id::text from asks order by id::text offset 1 limit 1), (select id::text from asks order by id::text limit 1)) || '#seed-2'"},
+		},
 	},
 	"ask_rewrites": {
 		meets: "ask_rewrites_state_check and ask_rewrites_finished, a finished run and one still rewriting",
@@ -591,6 +607,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 			{"artifact_id": "(select id from artifacts order by id limit 1)"},
 		},
 	},
+	"core_outage_effects.operation":        {meets: "core_outage_effects_operation_check", literal: "'join'"},
+	"dashboard_builds.owner_lock_protocol": {meets: "dashboard_builds_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
 	"definitions": {
 		meets: "definitions_one_subject, document subjects; the second row's artifact named here since the seed leaves nullable columns null",
 		rows: []map[string]string{
@@ -656,8 +674,12 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
-	"merge_bot_merges.action":        {meets: "merge_bot_merges_action_check", literal: "'merge'"},
-	"merge_bot_outcomes.kind":        {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
+	"merge_bot_merges.action":       {meets: "merge_bot_merges_action_check", literal: "'merge'"},
+	"merge_bot_merges.refused_kind": {meets: "merge_bot_merges_refused_kind_check", literal: "'github_refused'"},
+	"merge_bot_outcomes.kind":       {meets: "merge_bot_outcomes_kind_check", literal: "'landed'"},
+
+	"merge_bot_pull_request_claims.body_issue_key": {meets: "merge_bot_pull_request_claims_body_issue_key_check", literal: "'ACME-1'"},
+
 	"merge_bot_queue_actions.action": {meets: "merge_bot_queue_actions_action_check", literal: "'enqueue'"},
 	"merge_bot_run_causes.verdict":   {meets: "merge_bot_run_causes_verdict_check", literal: "'leaves'"},
 	"merge_bot_stagings.members":     {meets: "merge_bot_index_staging_prefixes, whose trigger reads the members as an array", literal: `'[{"number": 1, "head": "0123456789abcdef0123456789abcdef01234567"}]'`},
@@ -789,6 +811,7 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 	"search_text_versions.body_from":        {meets: "search_text_versions_body_from_check", literal: "'row'"},
 	"search_text_versions.kind":             {meets: "search_text_versions_kind_check", literal: "'issue'"},
 	"search_text_versions_spec.spec_vector": {meets: "search_text_versions_spec_spec_vector_check", literal: "'row'"},
+	"server_processes.owner_lock_protocol":  {meets: "server_processes_owner_lock_legacy_arrival, which refuses protocol 0 from 20261221082654_owner_lock_gate_retired", literal: "1"},
 	"spec_check_results.commit_sha":         {meets: "spec_check_results_commit_sha_check", literal: seedCommitSHA},
 	"spec_check_results.verdict":            {meets: "spec_check_results_verdict_check", literal: "'pass'"},
 	"spec_check_run_reads": {
@@ -800,7 +823,10 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		},
 	},
 	"spec_check_run_reads.head_sha": {meets: "spec_check_run_reads_head_sha_check", literal: seedCommitSHA},
-	"user_threads.kind":             {meets: "user_threads_kind_check", literal: "'comment'"},
+	"text_trees.version": {meets: "text_trees' partitions, of which only text_trees_legacy covers a version on a database no boot ensured, every version below its bound H, " +
+		"which is 1 on a database whose text_trees and text_tree_builds held no row when 20261221081300 ran", literal: "0"},
+	"text_trees_legacy.version": {meets: "text_trees_legacy_versions, version below H, and text_trees_legacy's bound as a partition", literal: "0"},
+	"user_threads.kind":         {meets: "user_threads_kind_check", literal: "'comment'"},
 	"word_questions": {
 		meets: "word_questions_source_check, word_questions_verdict_check, word_questions_event and word_questions_verdict, a done event record and a pending Define record",
 		rows: []map[string]string{
@@ -1195,8 +1221,8 @@ func seedRows(ctx context.Context, conn *pgx.Conn, table *seedTable, logf func(f
 				_, err := savepoint.Exec(ctx, statement, args...)
 				return err
 			})
-			var refusal *pgconn.PgError
-			if err != nil && landed > 0 && errors.As(err, &refusal) && (refusal.Code == "23505" || refusal.Code == "23514") &&
+			state := ReadSQLState(err)
+			if refusal := state.PgError(); landed > 0 && state.Is(pgerrcode.UniqueViolation, pgerrcode.CheckViolation) &&
 				refusal.ConstraintName != "" && refusal.SchemaName == table.schema && refusal.TableName == table.relname {
 				logf("seed: %s drops its row %d, which the constraint %s refuses once an earlier row of the table has landed: %v",
 					table.name, ordinal, refusal.ConstraintName, err)
@@ -1546,7 +1572,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			t.Errorf("the seed refuses: %v", seeded)
 		}
 		requireSeedRows(t, store, map[string]int{"seed_probe_singleton": 1})
-		requireSeedLine(t, lines, "seed: seed_probe_singleton drops its row 2,", "the constraint seed_probe_singleton_pkey", "(SQLSTATE 23505)")
+		requireSeedLine(t, lines, "seed: seed_probe_singleton drops its row 2,", "the constraint seed_probe_singleton_pkey", "(SQLSTATE "+pgerrcode.UniqueViolation+")")
 		requireSeedLine(t, lines, "seed: seed_probe_singleton is left with the one row the seed wrote into it",
 			"compared on that row alone, with no null row for its nullable columns")
 	})
@@ -1560,7 +1586,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			t.Errorf("the seed refuses: %v", seeded)
 		}
 		requireSeedRows(t, store, map[string]int{"seed_probe_check": 1})
-		requireSeedLine(t, lines, "seed: seed_probe_check drops its row 2,", "the constraint seed_probe_check_id_check", "(SQLSTATE 23514)")
+		requireSeedLine(t, lines, "seed: seed_probe_check drops its row 2,", "the constraint seed_probe_check_id_check", "(SQLSTATE "+pgerrcode.CheckViolation+")")
 		requireSeedLine(t, lines, "seed: seed_probe_check is left with the one row the seed wrote into it")
 	})
 
@@ -1596,7 +1622,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create table seed_probe_null (n integer not null default nullif(nextval('seed_probe_null_n'), 2), note text not null)",
 			},
 			rows:    map[string]int{"seed_probe_null": 0},
-			refusal: []string{`null value in column "n"`, "(SQLSTATE 23502)"},
+			refusal: []string{`null value in column "n"`, "(SQLSTATE " + pgerrcode.NotNullViolation + ")"},
 		},
 		{
 			reason: "a foreign key", table: "seed_probe_fk_child",
@@ -1606,7 +1632,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create table seed_probe_fk_child (parent_id integer not null default nextval('seed_probe_fk_child_parent_id') references seed_probe_fk_parent (id))",
 			},
 			rows:    map[string]int{"seed_probe_fk_parent": 2, "seed_probe_fk_child": 0},
-			refusal: []string{"(SQLSTATE 23503)", "the constraint is seed_probe_fk_child_parent_id_fkey"},
+			refusal: []string{"(SQLSTATE " + pgerrcode.ForeignKeyViolation + ")", "the constraint is seed_probe_fk_child_parent_id_fkey"},
 		},
 		{
 			reason: "a trigger that raises", table: "seed_probe_raise",
@@ -1623,7 +1649,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create trigger seed_probe_raise_one_row before insert on seed_probe_raise for each row execute function seed_probe_raise_one_row()",
 			},
 			rows:    map[string]int{"seed_probe_raise": 0},
-			refusal: []string{"seed_probe_raise takes one row (SQLSTATE P0001)"},
+			refusal: []string{"seed_probe_raise takes one row (SQLSTATE " + pgerrcode.RaiseException + ")"},
 		},
 		{
 			reason: "a trigger that raises a check violation", table: "seed_probe_raise_check",
@@ -1640,7 +1666,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create trigger seed_probe_raise_check_one_row before insert on seed_probe_raise_check for each row execute function seed_probe_raise_check_one_row()",
 			},
 			rows:    map[string]int{"seed_probe_raise_check": 0},
-			refusal: []string{"seed_probe_raise_check takes one row (SQLSTATE 23514)"},
+			refusal: []string{"seed_probe_raise_check takes one row (SQLSTATE " + pgerrcode.CheckViolation + ")"},
 		},
 		{
 			reason: "a trigger's insert that another table's key refuses", table: "seed_probe_other_b_source",
@@ -1656,7 +1682,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create trigger seed_probe_other_b_source_fills_a after insert on seed_probe_other_b_source for each row execute function seed_probe_other_b_source_fills_a()",
 			},
 			rows:    map[string]int{"seed_probe_other_b_source": 0, "seed_probe_other_a_target": 2},
-			refusal: []string{"(SQLSTATE 23505)", "the constraint is seed_probe_other_a_target_pkey"},
+			refusal: []string{"(SQLSTATE " + pgerrcode.UniqueViolation + ")", "the constraint is seed_probe_other_a_target_pkey"},
 		},
 		{
 			reason: "a trigger's insert that the key of a table of its name in another schema refuses", table: "seed_probe_twin",
@@ -1673,7 +1699,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 				"create trigger seed_probe_twin_fills_other after insert on seed_probe_twin for each row execute function seed_probe_twin_fills_other()",
 			},
 			rows:    map[string]int{"seed_probe_twin": 0, "seed_probe_twin_other.seed_probe_twin": 2},
-			refusal: []string{"(SQLSTATE 23505)", "the constraint is seed_probe_twin_pkey"},
+			refusal: []string{"(SQLSTATE " + pgerrcode.UniqueViolation + ")", "the constraint is seed_probe_twin_pkey"},
 		},
 	} {
 		t.Run("a second row refused by "+refused.reason+" fails the table", func(t *testing.T) {
@@ -1704,7 +1730,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			$$`,
 			"create trigger seed_probe_named_raise_one_row before insert on seed_probe_named_raise for each row execute function seed_probe_named_raise_one_row()")
 		requireSeedError(t, seeded, "seed_probe_named_raise holds no row after the seed: seed_probe_named_raise refuses the seed in its row 2: ",
-			"seed_probe_named_raise takes one row (SQLSTATE 23505)")
+			"seed_probe_named_raise takes one row (SQLSTATE "+pgerrcode.UniqueViolation+")")
 		requireSeedRows(t, store, map[string]int{"seed_probe_named_raise": 0})
 		requireNoSeedLine(t, lines, "seed_probe_named_raise drops")
 	})
@@ -1725,7 +1751,7 @@ func TestTheApplyOrderSeedWritesRowsIntoEveryTable(t *testing.T) {
 			end
 			$$`,
 			"create constraint trigger seed_probe_deferred_one_row after insert on seed_probe_deferred deferrable initially deferred for each row execute function seed_probe_deferred_one_row()")
-		requireSeedError(t, seeded, "seed_probe_deferred holds no row after the seed: seed_probe_deferred refuses the seed at its commit", "(SQLSTATE 23505)")
+		requireSeedError(t, seeded, "seed_probe_deferred holds no row after the seed: seed_probe_deferred refuses the seed at its commit", "(SQLSTATE "+pgerrcode.UniqueViolation+")")
 		requireSeedRows(t, store, map[string]int{"seed_probe_deferred": 0})
 		requireNoSeedLine(t, lines, "seed_probe_deferred drops")
 	})
@@ -1891,20 +1917,9 @@ func TestTheAddedAndMergedMigrationsAgreeInBothOrders(t *testing.T) {
 	t.Parallel()
 	// This comparison reads the fetched commits, so every git child stands in the checkout
 	// rather than Bazel's runfiles directory and writes nothing there.
-	gitRevParse := func(dir string, args ...string) string {
-		var stderr strings.Builder
-		cmd := exec.Command("git", append([]string{"rev-parse"}, args...)...)
-		cmd.Dir = dir
-		cmd.Stderr = &stderr
-		out, err := cmd.Output()
-		if err != nil {
-			t.Fatalf("git rev-parse %s: %v: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-		}
-		return strings.TrimSpace(string(out))
-	}
 	migrationsAt := func(which, revision string, historical bool) (fs.FS, string) {
-		root := gitRevParse(testcheckout.Dir(t), "--show-toplevel")
-		commit := gitRevParse(root, "--verify", revision+"^{commit}")
+		root := testbaseline.Git(t, testcheckout.Dir(t), "rev-parse", "--show-toplevel")
+		commit := testbaseline.Git(t, root, "rev-parse", "--verify", revision+"^{commit}")
 		files, err := gitfs.Read(root, commit, applyOrderPackage+"/migrations")
 		if err != nil {
 			t.Fatalf("read the %s's migrations: %v", which, err)

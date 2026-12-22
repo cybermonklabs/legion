@@ -51,7 +51,7 @@ func stepTenths(t *testing.T, seconds string) int {
 // provisionLog runs `provision` for issue on the volume inside this test process, its standard
 // output and its standard error written to one log in the order they come, as an init container's
 // log takes them, and answers its exit, that log, and the wall time from before the run started to
-// after it ended. The test binary's deadline is the wait's only bound (testwait.Receive).
+// after it ended. It waits for the run with testwait.Receive.
 func (v *issueVolume) provisionLog(t *testing.T, issue string) (code int, log string, wall time.Duration) {
 	t.Helper()
 	var output testlog.Buffer
@@ -345,7 +345,12 @@ func TestWorkspaceInitLogsEachStepItRuns(t *testing.T) {
 				t.Fatalf("the provision exited %d; the log:\n%s", code, log)
 			}
 			last := "workspace-init: " + v.workspace("LEGION-42") + " on legion/LEGION-42 from main"
-			requireSteps(t, log, wall, tc.steps, last, tc.failed)
+			// Every provision that succeeds turns watchman on as its last step, whatever path it took.
+			steps := tc.steps
+			if !tc.failed {
+				steps = append(slices.Clone(tc.steps), "jj-fsmonitor")
+			}
+			requireSteps(t, log, wall, steps, last, tc.failed)
 		})
 	}
 

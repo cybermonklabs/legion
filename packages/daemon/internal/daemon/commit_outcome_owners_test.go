@@ -32,6 +32,9 @@ import (
 
 // ownerRig is one owner of success work, run through a faulted pool or store.
 type ownerRig struct {
+	// db is a pool of the owner's database that no fault cuts, on which a test holds the project
+	// barrier while the owner runs (TestEveryTreeWriterTakesTheSharedBarrier).
+	db    *store.Pool
 	fault *testdb.CommitFault
 	// run runs the owner once and answers its failure: the error an owner returns, or the warning
 	// an owner that returns nothing logs in its place.
@@ -176,7 +179,7 @@ func recordWakes(w *workflowRuntime, keys ...record.LaneKey) []func() int {
 		lanes[key] = lane
 		landed[i] = func() int { return len(lane.wake) }
 	}
-	w.outboxWake.Store(&outbox{running: true, lanes: lanes})
+	w.outboxWake.Store(&outbox{running: true, lanes: lanes, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now})
 	return landed
 }
 
@@ -207,6 +210,7 @@ func backfillOwner(kind string) func(t *testing.T) *ownerRig {
 			phrase = "legion workflow backfill named"
 		}
 		return &ownerRig{
+			db:    direct,
 			fault: fault,
 			run: func(*testing.T) error {
 				var err error
@@ -274,6 +278,7 @@ func idleReleaseOwner(t *testing.T) *ownerRig {
 	rig.w.log = log
 	wakes := recordLaneWakes(rig.w, rig.issue.Key)
 	return &ownerRig{
+		db:    rig.pool,
 		fault: fault,
 		run: func(*testing.T) error {
 			before := count(logs, "idle release: could not decide an issue's pod")
@@ -388,6 +393,7 @@ const cancelLine = "outbox: the idle release of an issue's pod did not finish"
 func releaseCancelOwner(t *testing.T) *ownerRig {
 	rig := newCancelRig(t)
 	return &ownerRig{
+		db:    rig.pool,
 		fault: rig.fault,
 		run: func(*testing.T) error {
 			return rig.runner.cancelRelease(context.Background(), rig.issue.Key, rig.issue.Tree,
@@ -497,6 +503,7 @@ func newLeftCloseRig(t *testing.T) *leftCloseRig {
 func leftPodCloseOwner(t *testing.T) *ownerRig {
 	rig := newLeftCloseRig(t)
 	return &ownerRig{
+		db:    rig.pool,
 		fault: rig.fault,
 		run: func(*testing.T) error {
 			return rig.runner.checkIssueWorkspace(context.Background(), rig.row, rig.payload)

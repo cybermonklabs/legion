@@ -17,11 +17,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -31,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
@@ -263,6 +263,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	if log == nil {
 		log = slog.Default()
 	}
+	logConsumerNames(log, cfg.ConsumerNames)
 	// The id of this daemon run, minted once at the process's start: every state event the run
 	// writes carries it (record.StateBoot, StateChange, StateAdmission), so a reader of the
 	// project's state events tells one run's events from another's. Only a daemon with a workflow
@@ -298,7 +299,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// and the listener's (listenerCredentialOf) wait out a broker, a Dispatch or a listener that
 	// does not answer, which the boot budget does not bound, as it does not bound the plugin gate.
 	environ := o.environment()
-	settled, err := settleCredentials(ctx, cfg, plan.dispatchToken, plan.secrets["ENVOY_TOKEN"], o.release, func(name string) string {
+	settled, err := settleCredentials(ctx, cfg, plan.secrets["ENVOY_TOKEN"], o.release, func(name string) string {
 		value, _ := envValue(environ, name)
 		return value
 	}, log)
@@ -361,6 +362,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		}
 		return err
 	}
+	// Every write the daemon runs under the project barrier names this project's barrier
+	// (treelock.Take), and `fact_scope: serial` makes every one of them take it exclusive.
+	st.Pool().UseProject(cfg.Project)
+	treelock.UseSerial(cfg.FactScope == config.FactScopeSerial)
 	// The project's hold is the first thing after the open, before the claims check, the
 	// migrations and the boot's record: a live daemon of the project on this database is waited for
 	// and then refused by name (takeProjectHold), before this boot reads or writes the store. A stop
@@ -468,14 +473,16 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	planRole := planRoleOf(st)
 	claimApps := roleApps(plan.deploymentApps, planRole)
 	claimApps.Types = appauth.TypesOf(cfg.Roles)
-	workflow, err := openWorkflow(ctx, cfg, st, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs)
+	workflow, err := openWorkflow(ctx, cfg, st, runID, plan.project, settled.dispatch, plan.hookPrompts, plan.repositories, plan.installed, log, o.workflowTokens, o.githubAPI, wakePacer, o.release, plan.clock.Now, o.experimentSource, o.appCalls, plan.paneActs, o.coreLimits)
 	if err != nil {
 		st.Close()
 		// openWorkflow runs on ctx, so a stop ends whichever of its steps is under way: the Apps'
-		// logins and key proof; the boot's record, which the stop rolls back, leaving no row; or,
-		// after the record, the repository backfill and the publications and seeds it queues,
-		// where the stop leaves the boot's row, which openWorkflow stamped as it returned
-		// (stampRecordedBoot).
+		// logins and key proof; the boot's record, with its reset, its boot event and the
+		// design-gate answers that reset moved (recordBoot), which the stop rolls back whole,
+		// leaving none of them; or, after the record, the repository backfill and the publications
+		// and seeds it queues, where the stop leaves the boot's row, which openWorkflow stamped as
+		// it returned (stampRecordedBoot), and its queued boot event and moves, which the next
+		// run's boot event follows on the project's state lane.
 		if ctx.Err() != nil {
 			log.Info("legion daemon stopped while it opened its workflow (its GitHub Apps' logins and key proof, its boot's record, its repository backfill or the publications it queues)", "project", cfg.Project)
 			return nil
@@ -504,11 +511,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// fact before this line.
 		workflow.totalsClock, workflow.totalsRead, workflow.finalsWaitBegan = plan.totalsClock, o.totalsRead, o.finalsWaitBegan
 		workflow.taskConfirmedApplied = o.taskConfirmedApplied
-		// The git identity reads each role's App over the boot's one reader of a claim's App
-		// (claimApps: plan.deploymentApps, and a role of an issue's plan by its type), set before
-		// the plan lends it below: nothing asks it while openWorkflow runs.
-		workflow.roleApps = claimApps
-		plan.identity, plan.identityAs = workflow.identity, workflow.identityAs
+		plan.identityAs = workflow.identityAs
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
 		// The repository the record holds for an issue, which the update-round sweep reads a pod
@@ -519,7 +522,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// copies the plan and would otherwise read no drift at all.
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		// Supervision's outbox writes use the workflow's transaction and project scope.
-		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
+		plan.enqueue = workflow.enqueueOutbox
 		plan.ensureWorkspace = workflow.ensureWorkspace
 		plan.prepareReview, plan.reviewHead = workflow.ensureReviewObjects, workflow.reviewHead
 		plan.firstMessageKeepEnds = workflow.firstMessageKeepEnds
@@ -541,38 +544,26 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.cacheRepositories = workflow.cacheRepositories
 		plan.rootTask, plan.designNews, plan.taskText, plan.workingCopy = workflow.rootTask, workflow.designNews, workflow.taskText, workflow.workingCopy
 		plan.taskConfirmed = workflow.taskConfirmed
+		plan.recordStartFailure = workflow.startFailures.record
 		plan.launchStarted = workflow.launchStarted
 		plan.sessionLost, plan.sessionStoreFault = workflow.sessionLost, workflow.sessionStoreFault
-		plan.startAtRefused = workflow.startAtRefused
-		plan.branchStarted, plan.markBranchStarted = workflow.branchStarted, workflow.markBranchStarted
 		plan.claimWriteRefused = workflow.claimWriteRefused
-		// The run's boot event, and from it on the state event of every write the run makes. The
-		// boot row is queued in a transaction of its own, which commits before either switch below
-		// is on, so it takes the project's next state sequence before any state row this run
-		// writes: supervision's restore, the boot probes' reconcile pass and every later issue,
-		// slot, claim and admission write queue theirs after it, and openWorkflow above wrote none,
-		// since nothing was on while it ran. A row an earlier run left unpublished holds a lower
-		// sequence still, so the project's state lane publishes it first and the boot event follows
-		// it with no gap. Both switches carry this run's id and wake the project's state lane once
-		// a write that queued a row commits (publishRecordStates, publishClaimStates). Only a
-		// daemon with a workflow runs the outbox that sends and deletes the rows, so a daemon with
-		// none writes no boot row and turns nothing on. The event carries the schema version the
-		// store records now that this boot's migrations ran (stateevent.Boot).
-		schemaVersion, err := st.SchemaVersion(boot)
-		if err != nil {
-			workflow.stop()
-			st.Close()
-			return fmt.Errorf("read the schema version of the boot event: %w", err)
-		}
-		if err := workflow.queueStateBoot(boot, runID, api.SettingsOf(cfg), int64(schemaVersion)); err != nil {
-			workflow.stop()
-			st.Close()
-			return err
-		}
+		// The state event of every write the run makes from here on. openWorkflow queued the run's
+		// boot event in its boot's record (recordBoot), with the design-gate answers that boot's
+		// reset after an earlier release's boot moved right after it, before either switch below is
+		// on, so it took the project's next state sequence before any state row this run writes:
+		// supervision's restore, the boot probes' reconcile pass and every later issue, slot, gate,
+		// claim and admission write queue theirs after it, and openWorkflow wrote no other, since
+		// nothing was on while it ran. A row an earlier run left unpublished holds a lower sequence
+		// still, so the project's state lane publishes it first and the boot event follows it with
+		// no gap. Both switches carry this run's id and wake the project's state lane once a write
+		// that queued a row commits (publishRecordStates, publishClaimStates). Only a daemon with a
+		// workflow runs the outbox that sends and deletes the rows, so a daemon with none writes no
+		// boot row and turns nothing on.
 		publishRecordStates(workflow, runID)
 		workflow.stateRun = runID
 		publishClaimStates(st, workflow, runID)
-		log.Info("legion daemon state events on", "project", cfg.Project, "run", runID, "schemaVersion", schemaVersion)
+		log.Info("legion daemon state events on", "project", cfg.Project, "run", runID, "schemaVersion", workflow.bootSchemaVersion)
 		// From here on, a claim write that changes a role holder queues its issue's publication in
 		// its own transaction, and one that moves a claim off a session it recorded queues the
 		// release of the Dispatch claim that session may still hold, since no claims row names it
@@ -607,6 +598,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// into the fact that tells the issue's architect (volumeTrimReports).
 		if plan.volumeReports != nil {
 			plan.volumeReports.bind(workflow.pool, workflow.handlers)
+		}
+		// A launch's word of a gateway-class mark that is due queues its row through the
+		// workflow's records (launchMarks), bound before the runtime is built (openSupervision);
+		// its drainer stops with the mark's lane (stopGatewayClassMarks), before the store closes.
+		if plan.launchMarks != nil {
+			workflow.stopLaunchMarks = plan.launchMarks.bind(ctx, workflow.enqueueGatewayClass, log)
 		}
 	}
 	if cfg.Runtime.Name == "tmux" {
@@ -675,6 +672,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.stop()
 		st.Close()
 		return err
+	}
+	s.supervisor.keepRetiredMachines = o.keepRetiredMachines
+	if o.bootSupervisor != nil {
+		o.bootSupervisor(s.supervisor)
 	}
 	// The Sandbox runtime's launches read the update round over a pod they would keep, record what
 	// a launch's own replacement of an issue pod is about to take, and tell what it took, through
@@ -775,6 +776,27 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 					return workflow.connect(attempt, cfg, plan.nats)
 				}, programbound.Of(&bootTimeout), plan.nats.credential.WaitsOut))
 		}
+		// The gateway-class mark's lane, under a runtime that writes the mark
+		// (gatewayClassWriter), starts before the listing: the runtime is told this boot's id, the
+		// counter of every write of the controller's mark, and the boot's own runner of the lane
+		// starts (startGatewayClassLane), so a change of a record that the listing commits, each
+		// event its catch-up of an own write applies on its own among them, runs its row within 30
+		// seconds of its commit however long the rest of the listing and the roots' catch-up run.
+		// Supervision launches nothing before its start, after attach, so the runtime knows the id
+		// before the controller's first launch. It runs on ctx, as the outbox attach builds runs to
+		// the daemon's stop, and on a context that also ends when supervision's stop begins
+		// (supervision.stopping, which halt ends after its project-hold check, inside the stop's
+		// budget), which a failure of the API or the workflow begins without ending ctx: so a later
+		// wait for it (stopGatewayClassMarks) waits for its last row's finish (settleContext), and
+		// run's last wait for it is bounded (closeWorkflowConnections). workflow.stop ends it on
+		// every return before then.
+		marks, writesMarks := gatewayClassWriter(cfg, s.runtime)
+		if writesMarks && err == nil {
+			lane, endLane := context.WithCancel(ctx)
+			defer endLane()
+			context.AfterFunc(s.stopping, endLane)
+			err = workflow.startGatewayClassLane(lane, marks)
+		}
 		if err == nil {
 			bound := o.admissionReconcileBound
 			if bound == 0 {
@@ -782,6 +804,20 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			}
 			err = bootprobe.Run(probing, "list Dispatch issues for admission", readinessRetry, log,
 				readinessAttempt(workflow.reconcile, bound, dispatch.Unreachable))
+		}
+		// The boot's scan of the marks, once the listing has applied: the rows of the Sandboxes
+		// whose mark differs from their target's, read against the records the listing left, are
+		// queued (queueGatewayClassBoot). The step reads the cluster's API server and the store, and
+		// every failure of it is waited out as an unreachable dependency is, logged at each attempt:
+		// a boot whose marks it cannot read is a boot that does not go on.
+		if writesMarks && err == nil {
+			err = bootprobe.Run(probing, "queue the gateway-class writes of the boot", readinessRetry, log,
+				readinessAttempt(func(attempt context.Context) error {
+					return workflow.queueGatewayClassBoot(attempt, marks)
+				}, programbound.Of(&bootTimeout), func(error) bool { return true }))
+		}
+		if err == nil && o.holdCatchUp != nil {
+			o.holdCatchUp(probing)
 		}
 		// The catch-up of the roots that run or wait on a person is its own probe, after the
 		// reconcile that held them (holdForCatchUp). It reads Dispatch once or twice per root (the
@@ -799,8 +835,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				readinessAttempt(workflow.catchUpAttempt(probing), bound, dispatch.Unreachable))
 		}
 		// The catch-up of check states is a probe of its own after it: it reads the event log of
-		// every issue the workflow records that is not done and does not linger, after the issue's
-		// cursor, a page at a time, and applies the check.state_changed events it finds
+		// every issue the workflow records that is not done and does not linger and whose log the
+		// listing shows past the issue's cursor, after that cursor, a page at a time, several
+		// issues side by side, and applies the check.state_changed events it finds
 		// (catchUpCheckStates), so the daemon holds a state Dispatch published while it was down. It
 		// bounds each page by bootTimeout and keeps across retries how far it read each issue, so a
 		// retry reads on after the last event it handled. checkStatesAttempt classifies the
@@ -829,6 +866,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			cancelRepair()
 		}
 		if err != nil {
+			// The mark's lane stops first: supervision's stop has no bound (stopGatewayClassMarks).
+			workflow.stopGatewayClassMarks()
 			s.stop()
 			listener.Close()
 			workflow.stop()
@@ -843,7 +882,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		workflow.attach(s)
 		if o.supervising != nil {
 			o.supervising(s.supervisor, func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error) {
-				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact, workflow.handlers...)
+				return intake.ApplyFact(ctx, workflow.pool, source, eventID, fact,
+					append([]intake.Handler{workflowcore.Completion(workflow.runner, eventID)}, workflow.handlers...)...)
 			})
 		}
 	}
@@ -867,6 +907,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// The boot is named on the hold's session, as a daemon with the workflow names its boot once
 		// it recorded it, so a second daemon of the project is refused naming it.
 		hold.nameBoot(ctx, bootID)
+	}
+	if wakePacer != nil {
+		wakePacer.SetBoot(bootID)
 	}
 	// From here every way the daemon ends halts supervision before anything waits: the signal, at
 	// once, serve's end, or a start that failed. The signal also ends the boot's own steps: those on
@@ -945,6 +988,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			s.halt(err)
 			listener.Close()
 		}
+		// The mark's lane stops first: supervision's stop has no bound (stopGatewayClassMarks).
+		workflow.stopGatewayClassMarks()
 		s.stop()
 		workflow.stop()
 		lived <- err
@@ -963,8 +1008,12 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// its own lock with the default minute's write deadline, which a server that has stopped
 	// reading would otherwise hold the stop in, long past that contract. The close is harmless
 	// when the goroutine later reaches workflowRuntime.stop, because closing the connection is
-	// idempotent.
-	closeWorkflowNATS(workflow, log)
+	// idempotent. The goroutine may not yet have reached its own stop of the mark's lane (it is
+	// still in s.start, serve or s.halt), or be inside it, so the lane is stopped here too, beside
+	// the close and within its bound (closeWorkflowConnections), before the store closes; where the
+	// goroutine's stop is under way, this one waits for it within the same bound (the lane's stop
+	// runs once).
+	closeWorkflowConnections(workflow, log)
 
 	stopErr := stampBoot(ctx, st, bootID)
 	closeStore(st, log)

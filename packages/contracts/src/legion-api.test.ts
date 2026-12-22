@@ -9,6 +9,7 @@ import {
   daemonApiRecords,
   entryFixtures,
 } from "./daemon-api-records";
+import { DISPATCH_HANDOFF_BODY_MAX } from "./dispatch-tools";
 import { EnvelopeSchema } from "./envelope";
 import * as legionApi from "./legion-api";
 import {
@@ -80,6 +81,8 @@ import {
   LegionReleaseRecordsResponse,
   LegionRepositoryVisibilityResponse,
   LegionReviewAssignRequest,
+  LegionReviewSubmitRequest,
+  LegionReviewSubmitResponse,
   LegionRootCloseRequest,
   LegionSessionActivity,
   LegionSignOffRequest,
@@ -105,7 +108,7 @@ test("a look's report names its check and carries no step's record or commit", (
     wakeAt: "2026-10-19T09:00:00Z",
   };
   expect(LegionHandoffCompleteRequest.parse(report)).toEqual(report);
-  for (const fields of [{ commit: "c0ffee" }, { handoffId: "handoff" }, { handoffVersion: 1 }]) {
+  for (const fields of [{ commit: "c0ffee" }, { report: '{"head":"c0ffee"}' }]) {
     expect(LegionHandoffCompleteRequest.safeParse({ ...report, ...fields }).success).toBeFalse();
   }
 });
@@ -130,6 +133,96 @@ test("a look's report gives its look id, and only a report naming its check give
   expect(refused.error?.issues.map((issue) => issue.message)).toEqual([
     "lookId is carried only by a report naming checkOpenedAt",
   ]);
+});
+
+// The one-call completion: a step's completion carries its handoff report as the text of one JSON
+// object of at most DISPATCH_HANDOFF_BODY_MAX bytes, which the daemon writes as the handoff record
+// itself, and names no record of its own (HANDOFF_REPORT_INVALID; the record fields are gone).
+test("a completion carries its handoff report as the text of one JSON object within the cap, and names no record", () => {
+  const head = "a".repeat(40);
+  const completion = {
+    grantId: "grant",
+    summary: "Done.",
+    verdict: "",
+    commit: head,
+    report: JSON.stringify({ head, note: "The next role reads this." }),
+  };
+  expect(LegionHandoffCompleteRequest.parse(completion)).toEqual(completion);
+  for (const fields of [{ handoffId: "6f1d2c3b" }, { handoffVersion: 2 }]) {
+    expect(
+      LegionHandoffCompleteRequest.safeParse({ ...completion, ...fields }).success
+    ).toBeFalse();
+  }
+  for (const report of ["", "[1]", '"text"', "null", "{not json", "{} {}"]) {
+    expect(LegionHandoffCompleteRequest.safeParse({ ...completion, report }).success).toBeFalse();
+  }
+  // The cap counts UTF-8 bytes, so a filler of two-byte characters reaches it exactly, and one
+  // more byte passes it, which a count of characters would not see.
+  const filler = "é".repeat((DISPATCH_HANDOFF_BODY_MAX - '{"a":""}'.length) / 2);
+  expect(
+    LegionHandoffCompleteRequest.safeParse({ ...completion, report: `{"a":"${filler}"}` }).success
+  ).toBeTrue();
+  expect(
+    LegionHandoffCompleteRequest.safeParse({ ...completion, report: `{"a":"${filler}x"}` }).success
+  ).toBeFalse();
+});
+
+// The review footer goes: the reviewer submits its review through the daemon's route, which
+// posts it as the review App and records whose it is and the head it read.
+test("a review submission names its event, a body for every event but approve, its inline comments and the pull request it is of", () => {
+  const approve = { grantId: "grant", event: "approve", body: "" } as const;
+  expect(LegionReviewSubmitRequest.parse(approve)).toEqual(approve);
+  const changes = {
+    grantId: "grant",
+    event: "request_changes" as const,
+    body: "The test misses the empty case.",
+    head: "b".repeat(40),
+    comments: [
+      { path: "src/a.ts", line: 3, side: "RIGHT" as const, body: "This branch never runs." },
+      { path: "src/b.ts", line: 1, body: "Name the case." },
+    ],
+    pullRequest: { repo: "acme/widgets", number: 1247 },
+  };
+  expect(LegionReviewSubmitRequest.parse(changes)).toEqual(changes);
+  const refused = [
+    { ...approve, event: "dismiss" },
+    { ...changes, body: " \t\n" },
+    { ...changes, event: "comment", body: "" },
+    { ...changes, comments: [{ path: "src/a.ts", line: 0, body: "x" }] },
+    { ...changes, comments: [{ path: "src/a.ts", line: 3, side: "MIDDLE", body: "x" }] },
+    { ...changes, comments: [{ line: 3, body: "x" }] },
+    { ...changes, comments: [{ path: "src/a.ts", line: 3, body: "x", position: 4 }] },
+    { ...changes, pullRequest: { repo: "acme/widgets" } },
+    { ...changes, pullRequest: { repo: "acme/widgets", number: 0 } },
+    { ...approve, footer: "<!-- legion: {} -->" },
+  ];
+  for (const body of refused) {
+    expect(LegionReviewSubmitRequest.safeParse(body).success, JSON.stringify(body)).toBeFalse();
+  }
+  const answer = { reviewId: 3021984, head: "b".repeat(40) };
+  expect(LegionReviewSubmitResponse.parse(answer)).toEqual(answer);
+});
+
+// The issue's record shows each review submitted through that route, newest first, with whose it
+// is and the head it read: what an architect reads in place of a footer.
+test("an issue's record keeps the reviews submitted through the daemon", () => {
+  const record = fixture("issue-record.json") as Record<string, unknown>;
+  const submittedReviews = [
+    {
+      repo: "acme/widgets",
+      number: 1247,
+      reviewId: 3021984,
+      event: "approve",
+      head: "b".repeat(40),
+      claim: "legion-legion-legion-208-reviewer",
+      session: "",
+      entry: 0,
+      submittedAt: "2026-12-14T03:00:00Z",
+    },
+  ];
+  expect(LegionIssueRecordResponse.parse({ ...record, submittedReviews })).toMatchObject({
+    submittedReviews,
+  });
 });
 
 const fixtureDir = path.join(import.meta.dir, "..", "fixtures", "daemon-api");
@@ -284,6 +377,8 @@ const schemas: Record<string, z.ZodType> = {
   "operator-claims-page.json": LegionOperatorClaimsResponse,
   "grant.json": LegionGrantResponse,
   "handoff-complete.json": LegionHandoffCompleteResponse,
+  // The review-submission entry's answer: GitHub's id of the review and the head it was posted at.
+  "review-submit.json": LegionReviewSubmitResponse,
   "issue-status.json": LegionEmptyResponse,
   "fresh-session.json": LegionFreshSessionResponse,
   "compact.json": LegionCompactResponse,
@@ -458,6 +553,34 @@ const schemas: Record<string, z.ZodType> = {
   // description for that code to the daemon's own text, word for word.
   "stale-entry.json": z.strictObject({
     code: z.literal("HANDOFF_STALE_ENTRY"),
+    instruction: z.string().min(1),
+  }),
+  // Nor this one: the code of a completion read against a run a later owed start supersedes and
+  // the words that refusal tells the worker to act on (`RunSupersededInstruction` in
+  // `internal/core/workflow/words.go`), written by `internal/api`'s
+  // TestRunSupersededInstructionGolden so that `packages/pi-shared/src/legion-phase-ops.test.ts`
+  // can hold the `legion` tool's description for that code to the daemon's own text, word for word.
+  "run-superseded.json": z.strictObject({
+    code: z.literal("HANDOFF_RUN_SUPERSEDED"),
+    instruction: z.string().min(1),
+  }),
+  // Nor this one: the code of a completion of an issue held for its plan's tasks that no task
+  // needs and the words that refusal tells the worker to act on (`PlanSinksHeldInstruction` in
+  // `internal/record/record_holds.go`), written by `internal/api`'s
+  // TestPlanSinksHeldInstructionGolden so that `packages/pi-shared/src/legion-phase-ops.test.ts`
+  // can hold the `legion` tool's description for that code to the daemon's own text, word for word.
+  "plan-sinks-held.json": z.strictObject({
+    code: z.literal("PLAN_SINKS_HELD"),
+    instruction: z.string().min(1),
+  }),
+  // Nor this one: the code of a completion that is not of its task's own current run at the place
+  // the task stands at and the words that refusal tells the worker to act on
+  // (`NotCurrentStepInstruction` in `internal/core/workflow/words.go`), written by
+  // `internal/api`'s TestNotCurrentStepInstructionGolden so that
+  // `packages/pi-shared/src/legion-phase-ops.test.ts` can hold the `legion` tool's description for
+  // that code to the daemon's own text, word for word.
+  "not-current-step.json": z.strictObject({
+    code: z.literal("HANDOFF_NOT_CURRENT_STEP"),
     instruction: z.string().min(1),
   }),
   // Nor this one: the rules for ending a child (`record.EndChildRule` in
@@ -752,6 +875,7 @@ const RECORD_SCHEMAS: Record<string, readonly z.ZodType[]> = {
   "release-records": [LegionReleaseRecordsResponse],
   grant: [LegionGrantResponse],
   "handoff-complete": [LegionHandoffCompleteResponse],
+  "review-submit": [LegionReviewSubmitResponse],
   "empty-object": [LegionEmptyResponse],
   "fresh-session": [LegionFreshSessionResponse],
   compact: [LegionCompactResponse],
@@ -1485,13 +1609,9 @@ test("a move back may go to step and name the place it returns to", () => {
   expect(LegionPhaseBackwardRequest.safeParse({ ...move, returnTo: 0 }).success).toBeFalse();
 });
 
-// The held words are the daemon's `record.HeldReasons`, in its order: dispatch://INFRA-3320 added
-// `awaiting_children`, a parent waiting on its open children, between `root_awaiting_person` and
-// `design_gate`, contract 219 added `children_before_retro` and `task_stopped` after
-// `accepted_ancestor`, and the defect-calls entry added `close_waits`, a merged issue whose close
-// waits in verifying, after `task_stopped`.
-test("the held words are the daemon's, with awaiting_children before design_gate", () => {
+test("the held words include the older daemon's accepted_ancestor reason", () => {
   expect(LEGION_HELD_REASONS).toEqual([
+    "root_merge_read",
     "tree_closed",
     "tree_parked",
     "label_off",
@@ -1649,6 +1769,14 @@ test("the state golden carries the experiments each issue was drawn for", () => 
     (row) => row.experiment === "planning"
   );
   expect(planned?.plan).toBe("default");
+  const child = issueOf("LEGION-209");
+  const childDraws = child.assignments;
+  const selectedDraws = [
+    { experiment: "planning", variant: "baseline", plan: "default", ownerPlanSelected: true },
+  ];
+  child.assignments = selectedDraws;
+  expect(LegionStateResponse.parse(state).issues["LEGION-209"]?.assignments).toEqual(selectedDraws);
+  child.assignments = childDraws;
 
   const parses = () => LegionStateResponse.safeParse(state).success;
   expect(parses()).toBeTrue();
@@ -1949,29 +2077,6 @@ test("wakeAt refuses a time with no seconds, as the daemon's decode does", () =>
     "2026-11-06T10:00:00+02:00",
   ]) {
     expect(LegionHandoffCompleteRequest.safeParse({ ...report, wakeAt }).success).toBeTrue();
-  }
-});
-
-// A file-backed phase's completion names the Dispatch handoff record the worker wrote: the
-// planner, tester and reviewer report it alone, the implementer with the commit it pushed. A record
-// is named by a non-empty id and a positive version.
-test("a phase completion names its handoff record", () => {
-  const planner = {
-    grantId: "grant-208",
-    summary: "Planned.",
-    verdict: "",
-    handoffId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
-    handoffVersion: 1,
-  };
-  expect(LegionHandoffCompleteRequest.safeParse(planner).success).toBeTrue();
-  expect(
-    LegionHandoffCompleteRequest.safeParse({ ...planner, commit: "abc123" }).success
-  ).toBeTrue();
-  expect(LegionHandoffCompleteRequest.safeParse({ ...planner, handoffId: "" }).success).toBeFalse();
-  for (const handoffVersion of [0, -1, 1.5]) {
-    expect(
-      LegionHandoffCompleteRequest.safeParse({ ...planner, handoffVersion }).success
-    ).toBeFalse();
   }
 });
 
@@ -2618,9 +2723,13 @@ test("every request the plugin sends parses and names its required fields", () =
         summary: "completed",
         verdict: "",
         commit: "abc123",
-        handoffId: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b",
-        handoffVersion: 2,
+        report: '{"head":"abc123"}',
       },
+    ],
+    [
+      "review submit",
+      LegionReviewSubmitRequest,
+      { grantId: "grant-208", event: "approve", body: "" },
     ],
     [
       "issue status",
@@ -4317,6 +4426,11 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     } = view;
     return kept;
   };
+  expect(
+    Object.values(rest.issues as Record<string, Record<string, unknown>>).some(
+      (issue) => issue.claims !== undefined
+    )
+  ).toBeTrue();
   const narrowedIssues = Object.fromEntries(
     Object.entries(rest.issues as Record<string, Record<string, unknown>>).map(([key, issue]) => {
       // A caller below the P0 start's contract entry is served each issue without the two keys it
@@ -4326,7 +4440,8 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       // entry without its `startWaitsForPod` (the daemon's `withoutStartWaitsForPod`), a caller
       // below production-checks without its two lists, a caller below the pull-requests entry
       // without its `pullRequests` (the daemon's `withoutPullRequests`), and a caller below the
-      // phase-entry-role entry without its `phaseEntryRole` (the daemon's `withoutPhaseEntryRole`).
+      // phase-entry-role entry without its `phaseEntryRole`, and a caller below claim-identities
+      // without `claims`.
       const {
         podHold: _podHold,
         priority: _priority,
@@ -4342,6 +4457,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
         tasks: _tasks,
         pullRequests: _pullRequests,
         phaseEntryRole: _phaseEntryRole,
+        claims: _claims,
         ...kept
       } = issue;
       const narrowed: Record<string, unknown> = { ...kept };
@@ -4361,12 +4477,18 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       if (kept.architect !== undefined) {
         narrowed.architect = narrowedClaimView(kept.architect);
       }
+      // A caller below entry no-round-count is served `rounds`, 0, on every worker (the daemon's
+      // `withRounds`).
       if (isJsonObject(kept.workers)) {
         narrowed.workers = Object.fromEntries(
           Object.entries(kept.workers).map(([role, worker]) => [
             role,
-            isJsonObject(worker) && worker.claim !== undefined
-              ? { ...worker, claim: narrowedClaimView(worker.claim) }
+            isJsonObject(worker)
+              ? {
+                  ...worker,
+                  ...(worker.claim !== undefined ? { claim: narrowedClaimView(worker.claim) } : {}),
+                  rounds: 0,
+                }
               : worker,
           ])
         );
@@ -4391,6 +4513,8 @@ test("a reader at contract 152 parses the repositories block served below 202", 
     rank: _rank,
     ...admission
   } = z.record(z.string(), z.unknown()).parse(rest.admission);
+  // A caller below entry no-round-count is served `review_round_cap`, 3, in the settings (the
+  // daemon's `withReviewRoundCap`).
   expect(narrowedRest).toEqual(
     belowDeploymentRoles({
       ...rest,
@@ -4398,6 +4522,7 @@ test("a reader at contract 152 parses the repositories block served below 202", 
       issues: narrowedIssues,
       capabilities: withoutCachesSource,
       admission,
+      settings: { ...(rest.settings as Record<string, unknown>), review_round_cap: 3 },
     })
   );
 
@@ -4676,7 +4801,7 @@ test("the state golden names the claims nothing will wake, and the list may be l
 test("the state golden names the held lifecycle rows, and the list may be left out", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
   expect(state.heldOutboxRows).toEqual([
-    { id: 3, kind: "supervise", issue: "LEGION-208", waitedSeconds: 150, waitsOn: 2 },
+    { id: 4, kind: "supervise", issue: "LEGION-208", waitedSeconds: 150, waitsOn: 3 },
   ]);
   expect(LegionStateResponse.parse(fixture("state-stage3.json")).heldOutboxRows).toEqual([]);
 
@@ -4932,13 +5057,13 @@ test("the state goldens carry the pause that stands and the last pause, and both
     ],
     held: [
       {
-        id: 3,
+        id: 4,
         kind: "supervise",
         issue: "LEGION-208",
         claim: "legion-legion-legion-208-architect",
         waitedSeconds: 160,
       },
-      { id: 4, kind: "notice", issue: "LEGION-208", waitedSeconds: 7 },
+      { id: 5, kind: "notice", issue: "LEGION-208", waitedSeconds: 7 },
     ],
   });
   expect(paused.lastPause).toBeUndefined();
@@ -5175,21 +5300,21 @@ test("a replay or a discard names one form of selection, and a discard names its
 });
 
 // The daemon's resolved legion.yaml (contract 35): the golden carries the file's
-// `review_round_cap` and `worker_boot_timeout_seconds` and its GitHub Apps' ids and
-// installations with no key, a Stage 3 state carries the defaults, the two typed keys are
-// positive integers and the rest rides loosely. No plugin code reads the block, so a body
-// without it is read rather than refused. `max_fix_attempts` rode here until contract 59
-// removed the key.
+// `worker_boot_timeout_seconds` and its GitHub Apps' ids and installations with no key, a
+// Stage 3 state carries the defaults, the typed key is a positive integer and the rest rides
+// loosely. No plugin code reads the block, so a body without it is read rather than refused.
+// `max_fix_attempts` rode here until contract 59 removed the key, and `review_round_cap` until
+// contract no-round-count removed it.
 test("the state golden carries the daemon's settings with no credential", () => {
   const state = LegionStateResponse.parse(fixture("state.json"));
-  expect(state.settings?.review_round_cap).toBe(4);
+  expect(state.settings?.review_round_cap).toBeUndefined();
   expect(state.settings?.max_fix_attempts).toBeUndefined();
   expect(state.settings?.worker_boot_timeout_seconds).toBe(180);
   const apps = state.settings?.github_apps as { implement: Record<string, unknown> };
   expect(Object.keys(apps.implement).sort()).toEqual(["app_id", "installations"]);
 
   const stage3 = LegionStateResponse.parse(fixture("state-stage3.json"));
-  expect(stage3.settings?.review_round_cap).toBe(3);
+  expect(stage3.settings?.review_round_cap).toBeUndefined();
   expect(stage3.settings?.max_fix_attempts).toBeUndefined();
   expect(stage3.settings?.worker_boot_timeout_seconds).toBe(120);
 
@@ -5198,11 +5323,11 @@ test("the state golden carries the daemon's settings with no credential", () => 
   expect(LegionStateResponse.safeParse(dropped).success).toBeTrue();
 
   const zero = fixture("state.json") as { settings: Record<string, unknown> };
-  zero.settings.review_round_cap = 0;
+  zero.settings.worker_boot_timeout_seconds = 0;
   expect(LegionStateResponse.safeParse(zero).success).toBeFalse();
 
   const typed = fixture("state.json") as { settings: Record<string, unknown> };
-  typed.settings.review_round_cap = "5";
+  typed.settings.worker_boot_timeout_seconds = "5";
   expect(LegionStateResponse.safeParse(typed).success).toBeFalse();
 
   const text = readFileSync(path.join(fixtureDir, "state.json"), "utf8");
@@ -5583,6 +5708,34 @@ test("a state change carries the step role and a claim of a role the deployment 
       changeMessage({ field: "claim", role: "controller", old: null, new: "working" })
     ).success
   ).toBeFalse();
+});
+
+// A design gate's answer at one step moves as a change of `designGate`, which names the step, one
+// of the design gate's own, and goes between `open`, `closed` and `null`: the step's first
+// registration and the clear of its row. No other change names a step, and a value other than the
+// two answers is refused.
+test("a state change carries one step's design-gate answer and names that step", () => {
+  for (const change of [
+    { field: "designGate", step: "spec", old: null, new: "closed" },
+    { field: "designGate", step: "criteria", old: "closed", new: "open" },
+    { field: "designGate", step: "spec", old: "open", new: null },
+  ]) {
+    const message = changeMessage(change);
+    expect(legionStateMessage.safeParse(message).error?.issues ?? [], change.step).toEqual([]);
+    expect<unknown>(legionStateMessage.parse(message)).toEqual(message);
+  }
+  for (const change of [
+    { field: "designGate", old: "closed", new: "open" },
+    { field: "designGate", step: "decisions", old: "closed", new: "open" },
+    { field: "designGate", step: "spec", old: "closed", new: "approved" },
+    { field: "designGate", step: "spec", role: "architect", old: "closed", new: "open" },
+    { field: "phase", step: "spec", old: "planning", new: "implementing" },
+  ]) {
+    expect(
+      legionStateMessage.safeParse(changeMessage(change)).success,
+      JSON.stringify(change)
+    ).toBeFalse();
+  }
 });
 
 // A reader applies a message whose `firstSeq` follows the sequence it holds and reads a later one

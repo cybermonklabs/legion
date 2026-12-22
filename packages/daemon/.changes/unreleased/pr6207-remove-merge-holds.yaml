@@ -4,5 +4,5 @@ body: |-
   the `merge-holds-changed` notice, the `merge_holds_changed` outbox kind and the Dispatch
   consumer's filter on that document go. A store migration deletes the queued rows of both and
   writes `outbox_kind_check` without the kind. Before you roll back to an earlier release, stop
-  every daemon of the database and run the steps of `docs/kubernetes.md`, "Rolling back the
+  every daemon of the database and run the steps of `docs/rollbacks/20261129041016_drop_merge_holds.md`, "Rolling back the
   release that removes the project merge holds".

@@ -90,7 +90,7 @@ of its rows holds its own card, a question with its controls, a thread with its 
 ## How the list is ordered and grouped
 
 The Inbox opens newest first, grouped by priority: one band per priority, P0 at the top, rows
-whose issue has no priority last, and everything you snoozed in a folded **Later** band at the
+whose issue has no priority last, and everything you snoozed in a folded **Snoozed** band at the
 end.
 
 A band draws 50 rows. Where it holds more, **Show more** under it draws the next 50.
@@ -101,7 +101,7 @@ or in **Inbox options** on a phone), changes all of that:
 - **Sort by**: **Newest first**, the default, or Priority, Urgency, Type, Project, or Assignee.
   Whichever you pick, rows that match on it are newest first within it.
 - **Group by**: the same five fields, plus **Waiting on** and **None**. **None** is one list with
-  no headings. A band is drawn only when it holds a row, and a snoozed ask is in **Later**
+  no headings. A band is drawn only when it holds a row, and a snoozed ask is in **Snoozed**
   whatever you group by.
 - **Thread order**: whether a thread's replies read **Oldest first**, the default, or **Newest
   first**. This choice is yours everywhere: it sets the order of every thread in Dispatch, not
@@ -236,7 +236,7 @@ the Inbox narrowed to that agent's asks, under an `Asks from <agent>` chip that 
 and lists at the top of its panel. Choose the chip's **×** to remove the narrowing, or the **↗**
 beside it to open the agent's [live view](/legion/dispatch/agents/#the-live-view).
 
-### Later and snooze
+### Snooze
 
 You can put off an ask instead of answering it now. Every ask has a **Snooze** control with four
 choices, at the head of the right column, or on the ask's own row where there is no second
@@ -249,7 +249,7 @@ column:
 | Next week | At 09:00 next Monday, in your own time zone. |
 | Until I clear it | Only when you end the snooze. |
 
-A snoozed ask moves into the folded **Later** band, which is there whatever you group the list
+A snoozed ask moves into the folded **Snoozed** band, which is there whatever you group the list
 by. Open the band to see when each ask comes back and to end a snooze early. A snooze outranks
 whose turn it is: an agent replying to a snoozed ask does not bring it back, and it does not
 count toward the sidebar's **Inbox** number or **Blocked on you**. A thread cannot be snoozed: it
@@ -284,8 +284,10 @@ Some rows in the Inbox are threads rather than open questions:
   else has written in too, whether you have read it or not. Its row has the type of the item the
   thread starts from: an ask's thread is a **Question**, a **Decision** or an **Approval**, as its
   ask is, a comment thread is a **Comment**, and a message thread on an issue is a **Message**.
-- An **Agent message** row is a one-off message you sent an agent session that the session has
-  answered.
+- An **Agent message** row is a direct message you sent an agent session that the session has
+  answered, including a message it took as a turn of its live conversation.
+  A message starting with `/` or `!` that the session took as a turn is not an Agent row:
+  its command output is in the live conversation.
 
 A thread row shows what the thread is about, who it belongs to, and when it was last written in,
 with a dot while it holds something you have not read. Open the row and the thread is drawn

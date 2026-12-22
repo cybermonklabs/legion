@@ -1019,10 +1019,10 @@ keyword_finds() {
 
 # The search at a past time is read at a cut taken after the row's last write: after the upload's
 # windows are embedded, after the mark, and after the mark is cleared. It finds a document by its
-# words alone and names no block of it (packages/envoy/cmd/dispatch/README.md, "A search at a past
-# time finds comments and documents by their words alone"), and its document keyword leg reads the
-# mark at the cut. /api/v1 alone searches at a cut: /api/v2 declares no as_of, so its search is read
-# at the present.
+# words alone and names no block of it (docs/site/src/content/docs/dispatch/server/search.md, "A
+# search at a past time finds comments and documents by their words alone"), and its document
+# keyword leg reads the mark at the cut. /api/v1 alone searches at a cut: /api/v2 declares no
+# as_of, so its search is read at the present.
 
 # search_at QUERY CUT: the search for QUERY in the row's project at the cut CUT, at /api/v1. A
 # search at a cut that the keyword fill has not reached answers 409 AS_OF_SEARCH_NOT_FILLED, and the

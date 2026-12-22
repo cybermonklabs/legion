@@ -1,7 +1,5 @@
 package daemon
 
-//ci:reads packages/contracts/fixtures/dispatch-events/check-state-changed.json passedAt builds each state event of the catch-up's tests from the check form Envoy's golden writes
-
 import (
 	"context"
 	"encoding/json"
@@ -28,17 +26,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // The heads the state events of these tests name, each a full commit id, as a check.state_changed
-// event names its head; and the migrations whose complete rollback SQL the rollback test reads
-// through wayBackOf.
+// event names its head (statesHeadSHA256 a SHA-256 repository's, 64 lowercase hex digits, as GitHub
+// names a pull request's head there); and the migrations whose complete rollback SQL the rollback
+// test reads through wayBackOf.
 const (
-	statesHeadOne   = "1111111111111111111111111111111111111111"
-	statesHeadTwo   = "2222222222222222222222222222222222222222"
-	statesHeadThree = "3333333333333333333333333333333333333333"
+	statesHeadOne    = "1111111111111111111111111111111111111111"
+	statesHeadTwo    = "2222222222222222222222222222222222222222"
+	statesHeadThree  = "3333333333333333333333333333333333333333"
+	statesHeadSHA256 = "4d2f6a0c8e1b3d5f7a9c0e2b4d6f8a1c3e5b7d904d2f6a0c8e1b3d5f7a9c0e2b"
 
 	checkStatesMigrationFile       = "internal/store/migrations/20261207134402_check_states.up.sql"
 	checkStatesCursorMigrationFile = "internal/store/migrations/20261207134403_check_states_seq.up.sql"
@@ -47,16 +49,20 @@ const (
 // stateLogs is the stand-in Dispatch of the boot's catch-up (awaitingDispatch) holding one event
 // log for each issue: EventsPage serves the whole of key's own log past after, as Dispatch's events
 // route serves a log shorter than a page, saying the log holds no more; records each read as
-// key>after; and answers a key of refused with that status, as Dispatch answers a refusal.
+// key>after, under mu, since the catch-up reads several issues side by side; and answers a key of
+// refused with that status, as Dispatch answers a refusal.
 type stateLogs struct {
 	awaitingDispatch
 	logs    map[string][]json.RawMessage
 	refused map[string]int
+	mu      sync.Mutex
 	reads   []string
 }
 
 func (d *stateLogs) EventsPage(_ context.Context, key string, after int64) (dispatch.EventPage, error) {
+	d.mu.Lock()
 	d.reads = append(d.reads, fmt.Sprintf("%s>%d", key, after))
+	d.mu.Unlock()
 	if status, ok := d.refused[key]; ok {
 		return dispatch.EventPage{}, &dispatch.Error{Status: status, Message: http.StatusText(status)}
 	}
@@ -78,6 +84,8 @@ func (d *stateLogs) EventsPage(_ context.Context, key string, after int64) (disp
 
 // readsOf is every read of key's event log the stand-in answered, by the sequence it was read after.
 func (d *stateLogs) readsOf(key string) []string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	var reads []string
 	for _, read := range d.reads {
 		if strings.HasPrefix(read, key+">") {
@@ -127,7 +135,7 @@ func checkStatesRig(t *testing.T, client dispatch.Client) (*store.Pool, *workflo
 	t.Helper()
 	pool := isolatedOutboxPool(t)
 	log := quietLogger()
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: "ACME", Repositories: testRepositories, Clock: catchUpClock}, log)
+	engine := workflow.New(record.NewStore(), workflow.Config{Project: "ACME", Repositories: testRepositories, Clock: catchUpClock}, log, workflowtest.Core)
 	return pool, &workflowRuntime{pool: pool, records: projectRecords{Store: record.NewStore(), project: "ACME"}, dispatch: client,
 		dispatchProject: "ACME", engine: engine, handlers: []intake.Handler{engine}, log: log, bootID: "boot-1",
 		catchUpRetryDelay: time.Millisecond}
@@ -206,9 +214,12 @@ func statesOf(ctx context.Context, pool *store.Pool, key, head string) ([]string
 // its cursor and applies its state events, so ACME-1 holds both states at its head, and its cursor
 // moves to the last sequence the read went through, past an event that is no state. ACME-2 holds
 // its states too, and stays in planning, as ACME-1 stays in testing: a state moves no issue. ACME-3,
-// done, is not read. Controls: with catchUpCheckStates passing over each issue in testing,
+// done, is not read. ACME-4, implementing, has a log that runs to 41, the sequence the board lists
+// it at, and an earlier boot's catch-up left its cursor at 41, so its log holds nothing to read and
+// the boot reads none of it. Controls: with catchUpCheckStates passing over each issue in testing,
 // or with its step deleted from the boot (run), ACME-1's states stay missing, and the test fails at
-// its read of them.
+// its read of them; with the catch-up reading every issue whatever the listing shows, the boot reads
+// ACME-4>41, and the test fails at its list of the logs read.
 func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	t.Parallel()
 	board := newLiveDispatch(t, "ACME")
@@ -232,7 +243,10 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 		if err := seedCheckStateIssue(ctx, tx, records, stands("ACME-3", phase.Done)); err != nil {
 			return err
 		}
-		for index, issue := range []record.Issue{stands("ACME-1", phase.Testing), stands("ACME-2", phase.Planning)} {
+		acme4 := stands("ACME-4", phase.Implementing)
+		acme4.LastDispatchSeq = 41
+		board.sequence("ACME-4", "U", 41)
+		for index, issue := range []record.Issue{stands("ACME-1", phase.Testing), stands("ACME-2", phase.Planning), acme4} {
 			if err := seedCheckStateIssue(ctx, tx, records, issue); err != nil {
 				return err
 			}
@@ -243,12 +257,13 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 				return err
 			}
 		}
-		return nil
+		return records.SetCheckStatesSeq(ctx, tx, "ACME-4", 41)
 	})
 	board.logEvents("ACME-1", passedAt(t, "ACME-1", 10, statesHeadOne, "k1", "k1", "k2"), passedAt(t, "ACME-1", 11, statesHeadOne, "k2", "k1", "k2"),
 		issueEvent("ACME-1", 12, "comment.created", alice, map[string]any{"id": "comment-1"}))
 	board.logEvents("ACME-2", passedAt(t, "ACME-2", 20, statesHeadTwo, "k1", "k1", "k2"), passedAt(t, "ACME-2", 21, statesHeadTwo, "k2", "k1", "k2"))
 	board.logEvents("ACME-3", passedAt(t, "ACME-3", 30, statesHeadThree, "k1", "k1"))
+	board.logEvents("ACME-4", passedAt(t, "ACME-4", 40, statesHeadThree, "k1", "k1"), issueEvent("ACME-4", 41, "comment.created", alice, map[string]any{"id": "comment-41"}))
 
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
@@ -278,8 +293,11 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	if got := heldStates(t, pool, "ACME-3", statesHeadThree); len(got) != 0 || statesCursor(t, pool, "ACME-3") != 0 {
 		t.Fatalf("done ACME-3 holds the states %v at cursor %d after the boot, want none at 0", got, statesCursor(t, pool, "ACME-3"))
 	}
+	if got := statesCursor(t, pool, "ACME-4"); got != 41 {
+		t.Fatalf("ACME-4's cursor after the boot = %d, want 41, where the earlier boot left it", got)
+	}
 	if got, want := board.allLogReads(), []string{"ACME-1>0", "ACME-2>0"}; !slices.Equal(slices.Sorted(slices.Values(got)), want) {
-		t.Fatalf("the boot read the logs %v, want %v: each issue in work once, from its cursor", got, want)
+		t.Fatalf("the boot read the logs %v, want %v: each issue in work whose log the listing shows past its cursor, once, from its cursor", got, want)
 	}
 }
 
@@ -330,6 +348,34 @@ func TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot(t *testin
 	}
 	if got, want := client.readsOf("ACME-1"), []string{"ACME-1>0", "ACME-1>10"}; !slices.Equal(got, want) {
 		t.Fatalf("the reads of ACME-1's log = %v, want %v", got, want)
+	}
+}
+
+// A state event at a head of a SHA-256 repository is held as one at a SHA-1 repository's head is:
+// the catch-up reads both through the live decoder and the workflow's handler, the store holds the
+// state at each head, and the cursor passes both. Control: with the decoder taking 40 digits alone
+// as a head, it refuses the event at the SHA-256 head as poison, the catch-up passes it over for
+// good, and the test fails at its read of the state there.
+func TestTheCheckStatesCatchUpHoldsAStateAtAHeadOfASHA256Repository(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	client := &stateLogs{logs: map[string][]json.RawMessage{"ACME-1": {
+		passedAt(t, "ACME-1", 10, statesHeadSHA256, "k1", "k1"), passedAt(t, "ACME-1", 11, statesHeadOne, "k1", "k1"),
+	}}}
+	pool, w := checkStatesRig(t, client)
+	seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+		return seedCheckStateIssue(ctx, tx, records, acmeIssue("ACME-1", phase.Implementing, "in_progress"))
+	})
+	if err := w.catchUpCheckStates(ctx); err != nil {
+		t.Fatalf("the boot's catch-up: %v", err)
+	}
+	for _, head := range []string{statesHeadSHA256, statesHeadOne} {
+		if got, want := heldStates(t, pool, "ACME-1", head), []string{"k1=yes"}; !slices.Equal(got, want) {
+			t.Fatalf("the states ACME-1 holds at %s after the boot = %v, want %v", head, got, want)
+		}
+	}
+	if got := statesCursor(t, pool, "ACME-1"); got != 11 {
+		t.Fatalf("the cursor after the boot = %d, want 11, past both events", got)
 	}
 }
 
@@ -643,9 +689,14 @@ func newStalledPagesRig(t *testing.T) *stalledPagesRig {
 	r.cfg = workflowConfigOn(t, natsURL, func(*testing.T, string) string { return server.URL })
 	r.cfg.Project, r.cfg.Projects = "ACME", map[string]config.Project{"ACME": {}}
 	r.cfg.PostgresDSN = r.pool.Config().ConnString()
+	// Dispatch lists an issue at its log's last sequence, and the record stands there too, so the
+	// boot's listing finds ACME-1 caught up on its own facts and shows its log past every cursor
+	// the rows leave.
+	last := int64(statesLogFirst + 2*statesPage)
 	issue := acmeIssue("ACME-1", phase.Testing, workflow.PhaseStatus(phase.Testing))
-	issue.DispatchStatus = issue.Status
+	issue.DispatchStatus, issue.LastDispatchSeq = issue.Status, last
 	board.show(issue.Key, issue.Status)
+	board.sequence(issue.Key, "U", last)
 	seedCatchUp(t, r.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		if err := seedCheckStateIssue(ctx, tx, records, issue); err != nil {
 			return err
@@ -906,7 +957,7 @@ func TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForwar
 			t.Fatalf("run the way back's block of %s as the one transaction an operator runs: %v", file, err)
 		}
 	}
-	st, err := store.Open(ctx, pool.Config().ConnString())
+	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}

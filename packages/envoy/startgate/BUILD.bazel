@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 
+# gazelle:build_tags natslive
+
 go_library(
     name = "startgate",
     srcs = ["startgate.go"],
@@ -10,7 +12,6 @@ go_library(
 go_test(
     name = "startgate_test",
     srcs = [
-        "parallel_rule_test.go",
         "startgate_live_test.go",
         "startgate_test.go",
     ],
@@ -19,7 +20,6 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/testparallel",
         "@com_github_docker_docker//api/types/container",
         "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
     ],

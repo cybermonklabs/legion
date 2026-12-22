@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // The push step's harness, which holds the step to its verdict of each pushed commit, to what it
@@ -25,8 +26,8 @@ import (
 // stopped:
 // real `git push` and `jj git push` pushes through copies of a pod's git and jj wrappers
 // (packages/daemon/docker/git and docker/jj) and of its pre-push hook (docker/githooks/pre-push),
-// pointed at a legion built from the head, whose push step is the head's own scripts
-// (docker/githooks/prepush-check and the prepush-work it runs), copied byte for byte, which run
+// pointed at a shared test executable running the real Legion entrypoint and the head's own
+// scripts (docker/githooks/prepush-check and the prepush-work it runs), copied byte for byte, which run
 // each pushed commit's own bazel/prepush.sh. The wrappers run the real git and jj
 // (fixturegit.CompiledGit and CompiledJJ). It is in package leakguard_test rather than beside
 // wrappers_test.go's helpers, because internal/runtime/sandbox imports this package and the
@@ -49,19 +50,19 @@ import (
 // Beside Q, the cases of the trusted list's reach and most cases of a step that cannot finish push
 // to G, the listed repository of github.com (prepushGURL), which the GitHub stand-in serves
 // (fixturegit.GitHubStandIn, and prepushGitHub for what a push to it carries), and the cases of
-// unlisted destinations to hosts of their own (fixturegit.ServeGitHost, the git daemon, a path). A
-// case whose step must meet a program of the test's first on its PATH puts it there: a git through
-// a kit whose hook's copy puts it first (gitKit), since git puts its exec path, which holds a git,
-// first on a hook's PATH, and any other program through the push's own PATH (prepushPush.path).
+// unlisted destinations to hosts of their own (fixturegit.ServeGitHost, the git daemon, a path).
+// The cases of an operator's route fetch from a cache of G that the route makes of G's URL
+// (prepushRoute) and push to G. A case whose step must meet a program of the test's first on its
+// PATH puts it there: a git through a kit whose hook's copy puts it first (gitKit), since git puts
+// its exec path, which holds a git, first on a hook's PATH, and any other program through the
+// push's own PATH (prepushPush.path).
 //
-// Every go command the harness runs, its builds of legion, runs in the checkout (testcheckout),
-// since under Bazel the test's working directory is in its runfiles, which hold no Go module; the
-// files it copies into a commit or a kit it reads from its working directory, which its data puts
-// in the runfiles.
+// Bazel supplies the Legion executable as a runfile. A native Go test builds it once in the
+// checkout (testcheckout). In both modes the harness reads its scripts from the test's own files.
 //
 // The harness's parts are files of their own: the kits (prepush_kit_test.go), the rig, the push
 // runner and the checks of what a push did (prepush_rig_test.go), the /proc census and the strace
-// parser with the parser's own tests (prepush_census_test.go), and G's rig
+// parser with the parser's own tests (prepush_census_test.go), and G's rig with the route
 // (prepush_github_test.go); the push's tests are here.
 
 // A push of a commit that holds FAIL, from a clean checkout, is refused before any ref reaches
@@ -769,6 +770,152 @@ func TestPushStepChecksNothingForAURLWithNoRemote(t *testing.T) {
 		saysLine(t, res, "prepush: no remote-tracking ref of the destination's default branch here, not checked")
 		if len(res.runs) > 0 {
 			t.Errorf("the stand-in ran %d times with no ref to check against, want none", len(res.runs))
+		}
+	})
+}
+
+func TestPushStepChecksARoutedRolesFetchAndPush(t *testing.T) {
+	t.Parallel()
+	kit := harnessKit(t)
+	eachClient(t, func(t *testing.T, client prepushClient) {
+		r, g, repo := newGitHubRig(t, kit)
+		route := r.serveRoute(t, g, true)
+		reached := len(g.standIn.Presented())
+		res := r.push(t, repo, route.pushing(g, client.fetch()))
+		if res.code != 0 {
+			t.Fatalf("the fetch through the route exited %d, want 0", res.code)
+		}
+		if got := r.remoteRef(t, repo, "cached-only"); got != r.main[1] {
+			t.Errorf("origin's cached-only is %q after the fetch, want the cache's %s", got, r.main[1])
+		}
+		if presented := route.cache.Presented(); len(presented) == 0 || slices.ContainsFunc(presented, func(password string) bool { return password != prepushGitHubToken }) {
+			t.Errorf("the fetch presented %q to the cache, want the role's token on each request", presented)
+		}
+		if got := len(g.standIn.Presented()); got != reached {
+			t.Errorf("the fetch presented %d credentials to G, want none", got-reached)
+		}
+		clean := r.commit(t, repo, r.tree(map[string]string{"routed": "x\n"}), "a clean commit", r.main[2])
+		fail := r.commit(t, repo, r.tree(map[string]string{"FAIL": "x\n"}), "a commit that holds FAIL", r.main[2])
+		r.branch(t, repo, "routed", clean)
+		r.branch(t, repo, "routed-fail", fail)
+		cached, asked := r.refs(t, route.cached), len(route.cache.Presented())
+
+		res = r.push(t, repo, route.pushing(g, client.push("routed")))
+		r.landed(t, res, g.path, "routed", clean)
+		saysLine(t, res, "prepush "+clean+": pass")
+		r.checkWorktrees(t, repo, res, []string{clean})
+		r.sawNoRoute(t, res)
+
+		before := r.refs(t, g.path)
+		res = r.push(t, repo, route.pushing(g, client.push("routed-fail")))
+		r.refusedAt(t, res, g.path, before, fail)
+		failedChecks(t, res, prepushCheckLabel)
+		r.checkWorktrees(t, repo, res, []string{fail})
+		r.sawNoRoute(t, res)
+
+		g.standIn.TokensPresented(t, prepushGitHubToken)
+		if after := r.refs(t, route.cached); after != cached {
+			t.Errorf("the cache's refs moved from\n%s\nto\n%s\nfor pushes to G", cached, after)
+		}
+		if got := len(route.cache.Presented()); got != asked {
+			t.Errorf("the pushes presented %d credentials to the cache, want none", got-asked)
+		}
+	})
+}
+
+func TestPushStepRouteWithoutItsHelperFailsAuthentication(t *testing.T) {
+	t.Parallel()
+	kit := harnessKit(t)
+	eachClient(t, func(t *testing.T, client prepushClient) {
+		r, g, repo := newGitHubRig(t, kit)
+		route := r.serveRoute(t, g, false)
+		reached := len(g.standIn.Presented())
+		res := r.push(t, repo, route.pushing(g, client.fetch()))
+		if res.code == 0 {
+			t.Fatalf("the fetch through the route without its helper exited 0, want the cache to refuse it")
+		}
+		refusal := regexp.MustCompile(`(?m)^(git: )?fatal: could not read Username for '` + regexp.QuoteMeta(route.cache.Base) + `(/[^']*)?': terminal prompts disabled[ \t]*$`)
+		if !refusal.MatchString(res.out) {
+			t.Errorf("the fetch's output holds no line in which git found no credential for the cache %s", route.cache.Base)
+		}
+		if presented := route.cache.Presented(); len(presented) > 0 {
+			t.Errorf("the fetch presented %q to the cache, want no credential", presented)
+		}
+		if got := r.remoteRef(t, repo, "cached-only"); got != "" {
+			t.Errorf("origin's cached-only is %q after a refused fetch, want none", got)
+		}
+		if got := len(g.standIn.Presented()); got != reached {
+			t.Errorf("the fetch presented %d credentials to G, want none", got-reached)
+		}
+	})
+}
+
+func TestPushStepChecksAnExplicitGitHubPushURLUnderARoute(t *testing.T) {
+	t.Parallel()
+	kit := harnessKit(t)
+	eachClient(t, func(t *testing.T, client prepushClient) {
+		r, g, repo := newGitHubRig(t, kit)
+		route := r.serveRoute(t, g, true)
+		r.git(t, repo, "config", "remote.origin.pushurl", prepushGURL)
+		clean := r.commit(t, repo, r.tree(map[string]string{"pushurl": "x\n"}), "a clean commit", r.main[2])
+		r.branch(t, repo, "pushurl", clean)
+		cached := r.refs(t, route.cached)
+		before, presented := r.refs(t, g.path), len(route.cache.Presented())
+		withoutFilter := r.push(t, repo, route.pushing(g, client.push("pushurl"), workspace.PodGitIncludesEnv+"="))
+		if withoutFilter.code == 0 || len(route.cache.Presented()) <= presented {
+			t.Fatalf("with the push filter disabled, exit %d; want the cache to receive and refuse the push", withoutFilter.code)
+		}
+		if after := r.refs(t, g.path); after != before {
+			t.Fatal("the push without the filter changed the upstream refs")
+		}
+		res := r.push(t, repo, route.pushing(g, client.push("pushurl")))
+		r.landed(t, res, g.path, "pushurl", clean)
+		saysLine(t, res, "prepush "+clean+": pass")
+		r.checkWorktrees(t, repo, res, []string{clean})
+		r.sawNoRoute(t, res)
+		if want := client.line("pushurl", clean, prepushZero); res.lines != want {
+			t.Errorf("the leak check read the update lines %q, want git's %q", res.lines, want)
+		}
+		if after := r.refs(t, route.cached); after != cached {
+			t.Errorf("the cache's refs moved from\n%s\nto\n%s\nfor a push to G's push URL", cached, after)
+		}
+	})
+}
+
+func TestPushStepKeepsACloneLocalRewriteWhenTheRouteIsOff(t *testing.T) {
+	t.Parallel()
+	kit := harnessKit(t)
+	eachClient(t, func(t *testing.T, client prepushClient) {
+		r, g, repo := newGitHubRig(t, kit)
+		route := r.serveRoute(t, g, true)
+		elsewhere, url := r.daemon.Bare(r.setup, "elsewhere.git", "main")
+		r.pinMaintenance(t, elsewhere)
+		r.git(t, repo, "config", "url."+url+".insteadOf", prepushGURL)
+		if err := os.WriteFile(route.file, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		clean := r.commit(t, repo, r.tree(map[string]string{"elsewhere": "x\n"}), "a clean commit", r.main[2])
+		r.branch(t, repo, "elsewhere", clean)
+		before, reached := r.refs(t, g.path), len(g.standIn.Presented())
+
+		reported := r.push(t, repo, route.pushing(g, []string{"git", "remote", "get-url", "--push", "origin"}))
+		if got := strings.TrimSpace(reported.stdout); reported.code != 0 || got != url {
+			t.Errorf("git remote get-url --push origin exited %d with %q, want the repository's own rewrite %s", reported.code, got, url)
+		}
+
+		p := route.pushing(g, client.push("elsewhere"))
+		p.protocols = "git:https"
+		res := r.push(t, repo, p)
+		r.landed(t, res, elsewhere, "elsewhere", clean)
+		noStep(t, res)
+		if client == gitClient {
+			saysLine(t, res, "To "+url)
+		}
+		if after := r.refs(t, g.path); after != before {
+			t.Errorf("G's refs moved from\n%s\nto\n%s\nfor a push the repository rewrites elsewhere", before, after)
+		}
+		if got := len(g.standIn.Presented()); got != reached {
+			t.Errorf("the push presented %d credentials to G, want none", got-reached)
 		}
 	})
 }
@@ -1511,12 +1658,15 @@ func TestPushStepPrintsEachCommitTheBoundLeftUnrun(t *testing.T) {
 // A signal to the outer part: SIGINT, SIGTERM and SIGHUP, one case each, sent to the process group
 // of a push started in a session of its own, as a terminal's signal reaches its foreground group,
 // git and the hook among it, once the stand-in runs under STALL. The step kills the work's session
-// and cleans up as at the bound, the hook exits 128 plus the signal (gitKit's hook writes its
-// status), git refuses the push, no ref of Q moves, and no process and no worktree of the push is
-// left.
+// and cleans up as at the bound before it exits, so no process of the push outside the push's own
+// session is alive at the moment gitKit's hook writes its status, which it does once the step has
+// exited (push reads that at once); the hook exits 128 plus the signal, git refuses the push, no
+// ref of Q moves, and no process and no worktree of the push is left. It waits for no bound, so it
+// runs on the production bound (gitProductionKit): the stand-in has the step's whole work to start
+// in.
 func TestPushStepLeavesNoProcessWhenStopped(t *testing.T) {
 	t.Parallel()
-	kit := gitKit(t)
+	kit := gitProductionKit(t)
 	for _, sig := range []struct {
 		name   string
 		signal syscall.Signal

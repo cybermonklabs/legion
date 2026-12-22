@@ -12,11 +12,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// How the corpus a priority's issue list is measured and compared over is built
-// (TestAPriorityListAnswersWithinItsBoundOnEveryPlan, TestAPriorityListAnswersAsTheMergeBaseAnswers,
-// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill,
-// TestNoListingRequestReadsMoreOnTheGenericPlan, TestNoListingShapeReadsMoreThanMainsText).
-// It is a file of its own for the reason priority_speed_seed_test.go is: none of it is a reading.
+// The plan and cardinality tests need a production-size corpus because PostgreSQL can choose a
+// different plan on a small graph. The functional filter comparison uses seedListGraph instead.
+// TestAPriorityListAnswersAsTheMergeBaseAnswers still uses this corpus for its plan subtest.
 //
 // The corpus holds production's counts and row widths: 17,646 issues, 14 live priorities, 11,225
 // issues that advance one, and 1,286 open issues under the largest, of the 2,977 issues under it,
@@ -255,7 +253,7 @@ func listCorpusStatus(place int, open bool) string {
 }
 
 // listCorpusTemplate is the key of the template the list corpus is built in (storetest.OpenFilled),
-// so the five tests that read over it share one build and each clones a clean database of its own.
+// so the tests share one build per binary and each clones a clean database of its own.
 const listCorpusTemplate = "the priority issue list corpus of production's counts and widths (writeListCorpus)"
 
 // listCorpusBuilt is the template's metadata and census, written once inside OpenFilled's sync.Once.

@@ -38,8 +38,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const (
@@ -188,7 +190,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 		ProviderErrorRun: 2,
 	})
 
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -206,7 +208,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	records := record.NewStore()
 	workflowLog := &syncBuffer{}
 	log := slog.New(slog.NewJSONHandler(workflowLog, nil))
-	engine := workflow.New(records, workflow.Config{Project: olderLauncherProject, Repositories: testRepositories}, log)
+	engine := workflow.New(records, workflow.Config{Project: olderLauncherProject, Repositories: testRepositories}, log, workflowtest.Core)
 	w := &workflowRuntime{pool: pool, records: records, log: log, handlers: []intake.Handler{engine}}
 
 	r := &olderLauncherRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), pool: pool, st: st, rt: rt, clock: clock, token: token,
@@ -233,7 +235,7 @@ func newOlderLauncherRig(t *testing.T, failures int) *olderLauncherRig {
 	r.boot(sup)
 	r.runner = &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, supervisor: sup,
 		project: olderLauncherProject, stateDir: t.TempDir(), tokens: outboxTokens{}, notices: r.notices, dispatch: r.dispatch,
-		handlers: []intake.Handler{engine}, now: time.Now, trees: st}
+		handlers: []intake.Handler{engine}, now: time.Now, trees: st, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 	return r
 }
 
@@ -808,7 +810,7 @@ func TestAForgetADaemonStopCutShortIsToldOnce(t *testing.T) {
 
 	// The next daemon's machine tells the workflow of its forget inside its decision, and the
 	// workflow applies the fact on a goroutine of its own (applySessionFact). So the tell takes the
-	// lock every fact applies under (intake.SerializeFacts) before it tells, and lets it go once
+	// lock every fact applies under (the project barrier) before it tells, and lets it go once
 	// that goroutine waits on it; the test then takes the lock itself, which it is granted only
 	// once that goroutine's transaction has ended, and counts the rows after.
 	tell, queued := r.sup.deps.SessionLost, make(chan bool, 1)

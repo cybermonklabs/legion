@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"path/filepath"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -290,7 +293,7 @@ func workingPane(token claim.Token) *runtime.Locator {
 func seedWaitingMember(t *testing.T, dsn string, member record.Issue, worker supervise.Claim, owed record.SuperviseRequest) {
 	t.Helper()
 	ctx := context.Background()
-	st, err := store.Open(ctx, dsn)
+	st, err := testpg.OpenStore(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -459,7 +462,7 @@ func TestAStopEndsTheOwedStartOfAWaitingIssue(t *testing.T) {
 // The stop and the slot coming free have to reach the daemon as one state: a pass that met the
 // stop with the cap still full would end the owed row with no slot to give out, and the pass
 // that freed the slot would have nothing left to decide. So the test makes both while it holds
-// the lock every fact applies under (intake.SerializeFacts, which boot_replay_test.go's live
+// the lock every fact applies under (the project barrier, which boot_replay_test.go's live
 // fact holds in the same way). The daemon's own ticks wait on that lock, and the first pass to
 // take it once the test lets it go is the pass this test is about: one pass, with the retired
 // claim and the free slot both in front of it.
@@ -508,8 +511,8 @@ func TestAFreedSlotGoesPastTheStoppedIssueToTheNextInLine(t *testing.T) {
 	// A failed read below must not leave the lock held: the pool's close at cleanup waits for
 	// this connection.
 	defer func() { _ = lock.Rollback(context.Background()) }()
-	if err := intake.SerializeFacts(context.Background(), lock); err != nil {
-		t.Fatalf("take the lock every fact applies under, which holds the daemon's passes: %v", err)
+	if err := testpg.TakeExclusive(context.Background(), lock); err != nil {
+		t.Fatalf("take the project barrier exclusive, which holds the daemon's passes: %v", err)
 	}
 	theOperatorStops(t, d, stoppedTester)
 	finish(t, pool, record.NewStore(), other)
@@ -549,6 +552,95 @@ func applyFact(t *testing.T, pool store.TxPool, source, eventID string, fact int
 	testrank.Drain(t, pool, handlers...)
 }
 
+// applyCompletion is applyFact of a phase worker's completion the workflow takes, applied as the
+// completion route applies one (complete).
+func applyCompletion(t *testing.T, pool *store.Pool, eventID string, fact intake.HandoffComplete, handlers ...intake.Handler) {
+	t.Helper()
+	result, err := complete(t, context.Background(), pool, eventID, fact, handlers...)
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("complete %s = %+v, %v; want it accepted", eventID, result.Refusal, err)
+	}
+	settleOwedPasses(t, pool, handlers...)
+	testrank.Drain(t, pool, handlers...)
+}
+
+// complete applies fact, a phase worker's completion, under eventID as the completion route applies
+// one (api's handoffComplete): the fact as the route builds it (routeFact), in one intake.ApplyFact
+// under `api`, first through the workflow core's runner over the engine among handlers
+// (completionRunner, workflowcore.Completion), which decides what the completion advances, then
+// through handlers, which react to the move it made. pool is a *store.Pool, as the route's is: the
+// runner applies in the fact's transaction, which it can join only on the pool that opened it.
+func complete(t testing.TB, ctx context.Context, pool *store.Pool, eventID string, fact intake.HandoffComplete, handlers ...intake.Handler) (intake.Result, error) {
+	t.Helper()
+	for _, handler := range handlers {
+		if engine, ok := handler.(*workflow.Engine); ok {
+			built, err := routeFact(ctx, pool, fact)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			through := append([]intake.Handler{workflowcore.Completion(completionRunner(pool, engine), eventID)}, handlers...)
+			return intake.ApplyFact(ctx, pool, "api", eventID, built, through...)
+		}
+	}
+	t.Fatalf("the handlers of completion %s hold no workflow engine for the runner to write through", eventID)
+	return intake.Result{}, nil
+}
+
+// routeFact is fact as the completion route builds it from the claim that completes (api's
+// completionStanding): on an issue with a plan, a fact that names no task is of the task of the
+// claim's run at the issue's generation, else of the task that merges; the claim serves the run
+// whose generation the fact names (Serving); OwnClaim says whether it is the role's own claim of
+// the issue; and a fact that names the handoff record the route wrote carries the report the
+// record holds, as one JSON object.
+func routeFact(ctx context.Context, pool store.TxPool, fact intake.HandoffComplete) (intake.HandoffComplete, error) {
+	if fact.Task == "" {
+		if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			issue, err := records.Issue(ctx, tx, fact.Issue)
+			if err != nil || issue == nil {
+				return err
+			}
+			stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
+			if err != nil || stored == nil {
+				return err
+			}
+			run, ran, err := records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, fact.Claim)
+			if err != nil {
+				return err
+			}
+			id := run.Ref.Task().String()
+			if !ran {
+				id, _ = stored.MergingTask()
+			}
+			if task, ok := stored.TaskOf(id); ok {
+				fact.Task = task.Task
+			}
+			return nil
+		}); err != nil {
+			return fact, fmt.Errorf("read the task of completion of %s: %w", fact.Issue, err)
+		}
+	}
+	if fact.Serving == 0 {
+		fact.Serving = fact.Generation
+	}
+	if project, ok := fact.Claim.Project(); ok {
+		own, err := claim.NewToken(project, fact.Issue, fact.Role)
+		fact.OwnClaim = err == nil && own == fact.Claim
+	}
+	if fact.HandoffRecord != "" && fact.Report == "" {
+		report, _ := json.Marshal(map[string]string{"record": fact.HandoffRecord})
+		fact.Report = string(report)
+	}
+	return fact, nil
+}
+
+// completionRunner is the workflow core's runner on pool that the completion route applies a
+// completion through (api.Options.Completions), writing through engine and reading its clock, as
+// the daemon's own does.
+func completionRunner(pool *store.Pool, engine *workflow.Engine) workflowcore.CompletionRunner {
+	return workflowcore.Runner(pool, workflowcore.New(record.NewStore(), engine)).WithClock(engine)
+}
+
 // heldAndRetried is the held phase's retry, one of the workflow's ways back from a stop: the stop
 // fails no claim, so the hold is applied here as the daemon applies it when the worker of a live
 // phase is gone (workflow's claimFailed), the issue is read standing at held, and the architect's
@@ -568,7 +660,7 @@ func heldAndRetried(t *testing.T, pool store.TxPool, d *daemon, engine *workflow
 	applyFact(t, pool, "api", "retry:"+issue, intake.RetryOrEscalate{Issue: issue, Decision: intake.RetryDecision}, engine)
 }
 
-// factHold is the lock every fact applies under (intake.SerializeFacts), which every admission
+// factHold is the lock every fact applies under (the project barrier), which every admission
 // pass of the daemon's takes, held by the test at a session's level on a connection of its own
 // (holdFacts). TestAFreedSlotGoesPastTheStoppedIssueToTheNextInLine holds that lock in a
 // transaction, which suits writes the daemon reads only once the passes run; a fact the test
@@ -581,7 +673,7 @@ type factHold struct {
 }
 
 // holdFacts holds the fact lock until release, or until the test ends, on a connection of its
-// own to pool's database. The lock's key is read from the lock SerializeFacts takes on that
+// own to pool's database. The lock's key is read from the lock the barrier's exclusive take holds on that
 // connection (pg_locks gives a bigint key as its high half in classid and its low half in
 // objid), so the hold is that lock and no copy of its key: the session-level hold is taken under
 // it, and outlives the transaction that took it.
@@ -599,11 +691,11 @@ func holdFacts(t *testing.T, pool *store.Pool) *factHold {
 	if err != nil {
 		t.Fatalf("open the pool the fact lock is held on: %v", err)
 	}
-	counted := store.NewPool(raw)
+	counted := testpg.ForProject(raw).(*store.Pool)
 	t.Cleanup(counted.Close)
 	hold := &factHold{pool: counted}
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), counted, func(ctx context.Context, tx pgx.Tx) error {
-		if err := intake.SerializeFacts(ctx, tx); err != nil {
+		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `select (classid::bigint << 32) | objid::bigint from pg_locks

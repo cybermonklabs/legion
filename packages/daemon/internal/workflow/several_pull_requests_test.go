@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 var deployLink = intake.PullRequestLink{Repo: "acme/deploy", Number: 6990}
@@ -154,7 +156,7 @@ func mergerKeepsWorking(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 
 func sweepInTx(t *testing.T, pool *pgxpool.Pool, engine *Engine) {
 	t.Helper()
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(t.Context(), testpg.ForProject(pool), "the test's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx = engine.OpenFact(ctx)
 		if err := engine.sweepMerged(ctx, tx); err != nil {
 			return err
@@ -241,11 +243,11 @@ func TestAnIssueWithTwoPullRequestsClosesAtTheLastMerge(t *testing.T) {
 		seedAt(t, pool, root, phase.Retro)
 		seedPR(t, pool, record.PullRequest{State: record.PullRequestMerged, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 			Branch: claim.IssueBranch(root.Key), HeadSHA: "head", MergeSHA: "merge-42", Failing: []string{}})
-		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: "implement-claim"})
+		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, root.Key, claim.RoleImplementer)})
 		apply := applyFacts(t, pool, engine)
 		linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
-		mustSpend(t, "retro completes", apply("retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
-			Role: claim.RoleImplementer, Claim: "implement-claim", Summary: "retro done", Commit: "head"}))
+		mustSpend(t, "retro completes", complete(t, pool, engine, "retro-done", intake.HandoffComplete{Generation: 1, Issue: root.Key,
+			Role: claim.RoleImplementer, Claim: wakeTokenOf(t, root.Key, claim.RoleImplementer), Summary: "retro done", Commit: "head"}))
 		stillOpen(t, pool, root.Key, phase.Merging, "retro completion")
 		if starts := roleStartsOf(t, pool, root.Key, claim.RoleMerger); len(starts) == 0 {
 			t.Fatalf("entry into merging started no merger, want one: %s holds the close, and the merger keeps working", linkedPR)

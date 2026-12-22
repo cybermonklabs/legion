@@ -175,8 +175,42 @@ func TestAStartedIssuePastItsReviewWaitsOnNothing(t *testing.T) {
 			issue.Hold = &record.Hold{From: tc.from, Reason: record.HoldEscalated}
 		}
 		rows["LEGION-1"] = Row{Status: "in_progress", Blockers: []string{"LEGION-9"}}
-		if got := waitsOf(rows, issue, record.LineFacts{}); !reflect.DeepEqual(got, tc.want) {
+		if got := waitsOf(rows, issue, record.LineFacts{}).Issues; !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("an issue in %s (held from %q) waits on %v, want %v", tc.at, tc.from, got, tc.want)
 		}
+	}
+}
+
+// A child of a running tree that waits at admitted on its own blocked_by link to its parent, which
+// waits for its open children, stands in two deciders at once: the child hold reads its link
+// (Holds), which names the parent as a blocker, and the children-first judgement reads the same
+// link as a cycle (record.OpenChild.Cycle, record.ChildWaitRows). Blocked keeps one row for the
+// child, with the parent named once in blockedBy and named as the cycle, whichever row comes
+// first. The parent's own row names its open child and no cycle, and a child of the same parent
+// held by a link to an issue outside the chain is the control: a plain blocked row.
+func TestBlockedKeepsTheCycleOfAChildBothDecidersName(t *testing.T) {
+	parent := "LEGION-10"
+	rows := Rows([]record.DispatchIssueRow{
+		{Key: "LEGION-11", Status: "todo", Blockers: []string{"LEGION-10"}},
+		{Key: "LEGION-12", Status: "todo", Blockers: []string{"LEGION-900"}},
+		{Key: "LEGION-10", Status: "todo"},
+		{Key: "LEGION-900", Status: "todo"},
+	})
+	issues := []record.Issue{
+		{Key: "LEGION-10", Tree: "LEGION-10", Phase: phase.Admitted, Status: "todo"},
+		{Key: "LEGION-11", Tree: "LEGION-10", Parent: &parent, Phase: phase.Admitted, Status: "todo"},
+		{Key: "LEGION-12", Tree: "LEGION-10", Parent: &parent, Phase: phase.Admitted, Status: "todo"},
+	}
+	facts := record.LineFacts{ChildWaits: map[string]record.ChildWait{parent: {Parent: parent, Open: []record.OpenChild{
+		{Key: "LEGION-11", Status: "todo", Released: true, Cycle: parent},
+		{Key: "LEGION-12", Status: "todo", Released: true},
+	}}}}
+	want := []record.BlockedIssue{
+		{Issue: "LEGION-10", BlockedBy: []string{"LEGION-11", "LEGION-12"}},
+		{Issue: "LEGION-11", BlockedBy: []string{"LEGION-10"}, Cycle: parent},
+		{Issue: "LEGION-12", BlockedBy: []string{"LEGION-900"}},
+	}
+	if got := Blocked(rows, issues, nil, facts); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Blocked = %#v, want %#v: the child's link row and its cycle row merged into one row that names the cycle", got, want)
 	}
 }

@@ -534,7 +534,8 @@ type installationMint struct {
 // Each token request names the profile's permissions cut to what that installation holds (cut),
 // so GitHub never grants a permission the request did not name, and the scope's repositories of
 // that installation's account alone, by name, as GitHub's body takes them (repositoriesOf); the
-// release names each entry the cut left out (Minted.LeftOut). A cut that leaves no permission, or
+// release names each entry the cut left out (Minted.LeftOut) and, in either value form, the
+// installation each account's token is of (Minted.Scopes). A cut that leaves no permission, or
 // metadata alone of a profile that names more (emptyCut), refuses the release (ErrMintEmptyCut)
 // before any token request, for every account, since GitHub answers a request naming none with
 // every permission the installation holds, and a token of metadata alone does nothing the
@@ -705,9 +706,11 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 			m.revokeUnreleased(ctx, mint, minted, "app", appID)
 		}
 	}()
-	// accounts is every account minted for so far, and leftOut what each one's cut left out.
+	// accounts is every account minted for so far, leftOut what each one's cut left out, and
+	// scopes the installation each one's token is of.
 	var accounts []string
 	var leftOut map[string][]string
+	scopes := make(map[string]TokenScope, len(each))
 	// expires is the earliest expiry of the installations minted so far, zero until the first.
 	var expires time.Time
 	for _, one := range each {
@@ -750,6 +753,7 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 			ExpiresAt:      token.ExpiresAt,
 		}
 		accounts = append(accounts, one.account)
+		scopes[one.account] = TokenScope{Account: one.account, InstallationID: one.installation.ID}
 		if len(one.leftOut) > 0 {
 			if leftOut == nil {
 				leftOut = map[string][]string{}
@@ -775,13 +779,13 @@ func (m GitHubApp) mintInstallations(ctx context.Context, req MintRequest, mint 
 	if scope.Value == githubname.ValueToken {
 		// The check above has refused a value-token scope of more than one installation, so the
 		// one installation minted is the release.
-		return Minted{Value: minted.Installations[each[0].owner].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
+		return Minted{Value: minted.Installations[each[0].owner].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut, Scopes: scopes}, nil
 	}
 	encoded, err := json.Marshal(minted)
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: encode GitHub App installations: %w", ErrMintUpstream, err)
 	}
-	return Minted{Value: string(encoded), Expires: expires, Accounts: accounts, LeftOut: leftOut}, nil
+	return Minted{Value: string(encoded), Expires: expires, Accounts: accounts, LeftOut: leftOut, Scopes: scopes}, nil
 }
 
 func (m GitHubApp) base() string {

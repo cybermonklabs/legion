@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/tlstimeout"
-
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -35,10 +34,9 @@ type credentials struct {
 
 // settleCredentials settles, at boot and before anything opens (run), the credentials the daemon's
 // own calls present: the transport every Dispatch call goes through (dispatchCredential), and what
-// every call to the Envoy listener presents (listenerCredentialOf). dispatchToken is the bearer
-// dispatch_token_file names and envoyToken the one envoy_token_file names, each "" where the
-// configuration names none (readBoot); release is the build the daemon runs, which its Dispatch
-// client names (dispatchCredential).
+// every call to the Envoy listener presents (listenerCredentialOf). envoyToken is the bearer
+// envoy_token_file names, "" where the configuration names none (readBoot); release is the build
+// the daemon runs, which its Dispatch client names (dispatchCredential).
 //
 // Where either presents the daemon's own broker token — under dispatch_token_broker, or under
 // runtime: kubernetes with no envoy_token_file (config.Config.ListenerPresentsBrokerToken) — the
@@ -47,12 +45,12 @@ type credentials struct {
 // loop, whichever of the two needs it. The renewal starts only once every check here has passed,
 // so a boot that refuses leaves none running. These reads and the first trade are boot's alone,
 // never `legion config check`'s (readBoot).
-func settleCredentials(ctx context.Context, cfg config.Config, dispatchToken, envoyToken, release string, getenv func(string) string, log *slog.Logger) (credentials, error) {
+func settleCredentials(ctx context.Context, cfg config.Config, envoyToken, release string, getenv func(string) string, log *slog.Logger) (credentials, error) {
 	brokerClient, held, err := tradeBrokerCredential(ctx, cfg, getenv, log)
 	if err != nil {
 		return credentials{}, err
 	}
-	dispatchTransport, err := dispatchCredential(ctx, cfg, dispatchToken, release, brokerClient, log)
+	dispatchTransport, err := dispatchCredential(ctx, cfg, release, brokerClient, log)
 	if err != nil {
 		return credentials{}, err
 	}
@@ -116,37 +114,31 @@ func tradeBrokerCredential(ctx context.Context, cfg config.Config, getenv func(s
 }
 
 // dispatchCredentialLine is the boot's one line naming the credential the daemon's Dispatch client
-// presents (dispatchCredential): credential=broker and the session its token names, or
-// credential=file and the file, beside transitionFile where the configuration names one. It names
-// no token.
+// presents (dispatchCredential): credential=broker and the session its token names, beside
+// transitionFile where the configuration names one. It names no token.
 const dispatchCredentialLine = "legion daemon's Dispatch credential"
 
 // dispatchCredential is the transport every Dispatch call of the daemon's goes through, as
 // openWorkflow's client sends: without dispatch_url there is none, and it logs nothing.
 //
-// Without dispatch_token_broker the transport presents dispatchToken, the bearer
-// dispatch_token_file names (readBoot), as the client always has (dispatch.BearerTransport). With
-// it, it presents brokerClient's token, the daemon's own pod identity traded at the secrets broker
-// for a token of the session legion-daemon:<PROJECT> (dispatch.DaemonSession; tradeBrokerCredential),
-// as `Authorization: DPoP` beside a proof of the request's own URL (cipherclient.NewTokenTransport),
-// renewed ahead of its expiry off the request path (renewBrokerCredential). Dispatch's reading of
-// that token, GET /api/v1/whoami, waited out as the boot waits out a Dispatch that does not answer
-// (dispatch.Unreachable), must name the daemon's session, its project and a person
-// (checkDaemonCaller).
+// With dispatch_url the daemon is on dispatch_token_broker (readBoot refuses it otherwise), and the
+// transport presents brokerClient's token, the daemon's own machine identity traded at the secrets
+// broker for a token of the session legion-daemon:<PROJECT> (dispatch.DaemonSession;
+// tradeBrokerCredential), as `Authorization: DPoP` beside a proof of the request's own URL
+// (cipherclient.NewTokenTransport), renewed ahead of its expiry off the request path
+// (renewBrokerCredential). Dispatch's reading of that token, GET /api/v1/whoami, waited out as the
+// boot waits out a Dispatch that does not answer (dispatch.Unreachable), must name the daemon's
+// session, its project and a person (checkDaemonCaller).
 //
 // release is the build the whoami's client names itself by (dispatch.Release), as openWorkflow's
 // client does; empty names none.
 //
-// The transition token dispatch_token_transition_file holds (sandbox.DispatchCredential.Transition)
-// is never this credential: it is the sandbox runtime's alone, for a launch into a pod built before
-// the setting.
-func dispatchCredential(ctx context.Context, cfg config.Config, dispatchToken, release string, brokerClient *cipherclient.Client, log *slog.Logger) (http.RoundTripper, error) {
-	switch {
-	case cfg.DispatchURL == "":
+// Neither dispatch_token_file, the panes' bearer under tmux, nor the transition token
+// dispatch_token_transition_file holds (sandbox.DispatchCredential.Transition) is ever this
+// credential.
+func dispatchCredential(ctx context.Context, cfg config.Config, release string, brokerClient *cipherclient.Client, log *slog.Logger) (http.RoundTripper, error) {
+	if cfg.DispatchURL == "" {
 		return nil, nil
-	case !cfg.DispatchTokenBroker:
-		log.Info(dispatchCredentialLine, "credential", "file", "file", cfg.DispatchTokenFile)
-		return dispatch.BearerTransport(dispatchToken, http.DefaultTransport), nil
 	}
 	transport := cipherclient.NewTokenTransport(brokerClient, http.DefaultTransport)
 	daemonDispatch := daemonDispatchClient(cfg, transport, release, log)
@@ -222,7 +214,7 @@ type listenerCredential struct {
 // envoy_url and ENVOY_PUBLIC_URL: a 401 or 403, which a listener that takes no broker token and
 // has a bearer of its own, or one whose ENVOY_PUBLIC_URL is not envoy_url (the origin every proof
 // names), gives every call (an open listener, which checks no credential, admits the lookup and
-// is not caught here: docs/kubernetes.md); a
+// is not caught here: docs/kubernetes/the-daemons-own-envoy-credential-no-envoy_token_file.md); a
 // redirect or a body that is not the listener's (a 404 it cannot read, say), which is a server at
 // envoy_url that is not the listener; and every other status, a 408, a 501 or a 505 among them.
 // Otherwise every listener call the daemon makes would fail for ever and no line would say why. A
@@ -295,11 +287,11 @@ func (c listenerCredential) publisher(envoyURL string) *notify.HTTPPublisher {
 // Dispatch or listener call presents the token in hand while it is still good, without trading for
 // the next one or waiting on that trade (cipherclient.NewTokenTransport). Boot has just traded for
 // held, so the loop starts when held comes due for renewal (cipherclient.Client.RenewalAt) rather
-// than trade again at once. The loop is the client's own (cipherclient.Client.Run): it trades
-// RenewBefore ahead of each token's expiry, and waits out a broker that does not answer from 15 s
-// doubling to 5 minutes. A refusal no retry cures ends it, logged once at Error; the transports then
-// trade on the call that finds no token still good, as they would with no loop, and that call
-// answers the refusal.
+// than trade again at once. The loop is the client's own (cipherclient.Client.Run): it trades again
+// at half of each token's life, and waits out a broker that does not answer from 15 s doubling to
+// 5 minutes, no wait longer than half of what is left of the token in hand while that is live. A
+// refusal no retry cures ends it, logged once at Error; the transports then trade on the call that
+// finds no token still good, as they would with no loop, and that call answers the refusal.
 func renewBrokerCredential(ctx context.Context, client *cipherclient.Client, held *cipherclient.Token, session string, log *slog.Logger) {
 	due := time.NewTimer(time.Until(client.RenewalAt(held)))
 	defer due.Stop()
@@ -356,7 +348,7 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 }
 
 // RecordBrokerTLSTimeouts has every client cipherclient.HTTPClient makes in this process from then
-// on send over http.DefaultTransport with a record of each TLS handshake timeout it meets (r),
+// on send over clientBase with a record of each TLS handshake timeout it meets (r),
 // which hands the call the transport's own error, so the call fails as it would without it
 // (cipherclient.SetTransport). Those clients are a trade's at the secrets broker and the ones
 // cipherclient.MachineIdentity hands its pool and github-actions identities for their exchanges,
@@ -367,7 +359,7 @@ func daemonBrokerClient(cfg config.Config, why string, getenv func(string) strin
 // route (cmd/legion's reopenedReportBroker), keeps cipherclient's default and records none: the
 // report writes nothing anywhere. Every other process of legion keeps that default too.
 func RecordBrokerTLSTimeouts(r *tlstimeout.Recorder) {
-	cipherclient.SetTransport(tlstimeout.Transport(http.DefaultTransport, r))
+	cipherclient.SetTransport(tlstimeout.Transport(clientBase, r))
 }
 
 // tradeTransient is every failed trade but a refusal no retry cures

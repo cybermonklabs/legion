@@ -41,7 +41,7 @@
 //
 // A test binary that -timeout ends leaves the databases of the tests it was running behind
 // (broker_test_<hex>), as every harness here does on a kill; on a long-lived server they are
-// dropped by hand when no run is going (docs/testing.md, "A database a Go test creates").
+// dropped by hand when no run is going (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 //
 // It also writes the rows only a database writer other than the broker could (Exec,
 // ForgeRequestSignature, CopyAsOtherKind), for the tests that pin what a release or an
@@ -91,7 +91,7 @@ func rawServerURL(t testing.TB) string {
 	t.Helper()
 	raw := os.Getenv(DatabaseURLEnv)
 	if raw == "" {
-		t.Skip(DatabaseURLEnv + " must be set to run Postgres-backed broker tests")
+		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed broker tests", DatabaseURLEnv)
 	}
 	return raw
 }
@@ -450,20 +450,6 @@ func RepeatableReadByDefault(t testing.TB, st *store.Store) *pgxpool.Pool {
 	return pool
 }
 
-// PerPodLoginSchema applies by hand the one statement the release after this one migrates:
-// dropping launcher_credentials_live_subject, 0015's one-live-credential-per-subject index,
-// which migration 0029 deliberately leaves in place so that a roll of the broker serves the
-// previous generation and this one against one database (0029's own comment). Until it is
-// dropped a subject holds one live credential whatever its pod, which is what this release
-// ships; a test that drives the per-pod machine login calls this first, so it runs against the
-// schema the next release leaves, which enroll.Service.IssueTokenLoginTx reads for itself.
-func PerPodLoginSchema(t testing.TB, st *store.Store) {
-	t.Helper()
-	if _, err := st.Pool.Exec(context.Background(), `drop index if exists launcher_credentials_live_subject`); err != nil {
-		t.Fatalf("drop launcher_credentials_live_subject: %v", err)
-	}
-}
-
 // DatabaseURL creates a fresh, UNMIGRATED database on the DatabaseURLEnv server, drops it when t
 // ends, and returns its DSN. URL gives each test a database of its own too, already migrated;
 // DatabaseURL is for a test that needs one nothing has migrated: a LISTEN/NOTIFY test, which reads
@@ -546,6 +532,17 @@ func Exec(statements ...string) func(t testing.TB, st *store.Store, recordID str
 				t.Fatalf("%s changed %d rows, want 1", statement, tag.RowsAffected())
 			}
 		}
+	}
+}
+
+// RejectRevisions makes every insert into st's policy_revisions fail, by a trigger of the test's
+// own that raises 'fixture insert refused', so a commit that would write a revision fails at that
+// insert and rolls back whole.
+func RejectRevisions(t testing.TB, st *store.Store) {
+	t.Helper()
+	if _, err := st.Pool.Exec(context.Background(), `create function reject_revision() returns trigger language plpgsql as $$ begin raise exception 'fixture insert refused'; end $$;
+		create trigger reject_revision before insert on policy_revisions for each row execute function reject_revision()`); err != nil {
+		t.Fatalf("refuse every policy revision insert: %v", err)
 	}
 }
 

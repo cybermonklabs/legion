@@ -433,7 +433,7 @@ func TestAWorkspaceReleaseProofCannotDeleteAPodThatArrivedAfterTheCheck(t *testi
 // the round's read, so a confirmation a person gave before that round is no consent to it: the
 // round keeps the pod again and tells nobody again. The pod ends by its idle release instead, once
 // a person confirms after the last turn: the controller confirms once the pod is idle, as “A pod
-// no reader can read” in docs/kubernetes.md says.
+// no reader can read” in docs/kubernetes/a-pod-no-reader-can-read.md says.
 //
 //   - a_round_over_live_roles_keeps_the_pod: the controller's round keeps a pod no path can read; a
 //     person confirms; the implementer's turn stands for the next round's ask reaching its session;

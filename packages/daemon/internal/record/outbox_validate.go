@@ -6,9 +6,10 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/steprecord"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/stateevent"
@@ -59,13 +60,17 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			}
 		}
 	case GateSeed, LingerClose, IssueBranch, CheckBound, ClaimRelease, DesignNewsReconcile:
+	case CoreOutage:
+		return value.validate()
+	case CorePoint:
+		return value.validate()
 	case TaskBranch:
 		if value.Task == "" {
 			return fmt.Errorf("a task's branch row requires the task it makes the branch of")
 		}
 		for branch, head := range value.Heads {
-			if branch == "" || !IsCommitID(head) {
-				return fmt.Errorf("a task's branch row keeps each need's branch with the full commit id it stood at, not %q at %q", branch, head)
+			if branch == "" || !commitid.Valid(head) {
+				return fmt.Errorf("a task's branch row keeps each need's branch, and the join branch, with the full commit id it stood at, not %q at %q", branch, head)
 			}
 		}
 	case WaitDue:
@@ -135,8 +140,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validNoticeKind(value.Kind) {
 			return fmt.Errorf("unknown notice kind %q", value.Kind)
 		}
-		if value.Claim != "" {
-			return fmt.Errorf("a %s notice names a claim; only the controller's provider-errors notice does, which speaks for one claim of its role", value.Kind)
+		if err := value.validateObligation(issue); err != nil {
+			return err
 		}
 		if (value.Kind == "catch-up") != (value.CatchUp != nil) {
 			return fmt.Errorf("a %s notice carries a catch-up only when it is one", value.Kind)
@@ -199,6 +204,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case ControllerNotice:
 		if _, classed := ControllerNoticeClass(value.Kind); !classed {
 			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
+		}
+		if err := value.validateObligation(); err != nil {
+			return err
 		}
 		if (value.Kind == AgentQuestionNotice) != (value.Question != nil) {
 			return fmt.Errorf("a %s controller notice carries a question only when it is an agent-question notice", value.Kind)
@@ -272,6 +280,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case SuperviseRequest:
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
+		}
+		if err := value.validateObligation(); err != nil {
+			return err
 		}
 		if err := namedClaim(value.Claim, value.ClaimIssue(issue)); err != nil {
 			return err
@@ -625,6 +636,12 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	// the daemon, refused where it is queued rather than found by a warning after the completion
 	// that carried it committed. The experiment and the variant of the record's issue are held
 	// whole for the same reason: they are one value, which a row naming one of them alone breaks.
+	// So are the repository and the number of the pull request the run worked on, whose number
+	// Dispatch takes from 1 alone, and whose repository it takes in the owner/name form GitHub
+	// allows alone: a pair it refuses is a 400 STEP_INPUT that ends the row, and the run's end would
+	// be lost with it.
+	// Dispatch strips a trailing .git without regard to case before checking the name.
+	// It therefore rejects names such as acme/.GIT even though ghrepo.Parse accepts them.
 	case StepRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a step record names no uuid as its id; it names %q", value.ID)
@@ -648,6 +665,15 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a step record carries the experiment of its issue with its variant or neither; it carries the experiment %q with the variant %q",
 				value.StepExperiment.Experiment, value.StepExperiment.Variant)
 		}
+		if pull := value.StepPullRequest; pull != nil {
+			if pull.Repo == "" || pull.Number < 1 {
+				return fmt.Errorf("a step record names its pull request's repository with its number or neither, the number 1 or more; it names the repository %q with the number %d",
+					pull.Repo, pull.Number)
+			}
+			if _, err := ghrepo.Parse("a step record's pull request repository", pull.Repo); err != nil {
+				return err
+			}
+		}
 		// Dispatch refuses a whole write whose set model or answers break its rules (400
 		// STEP_INPUT), which ends the row, and the step's end would never land. The workflow
 		// builds both within those rules, so a write outside them is a defect of the daemon. A set
@@ -667,6 +693,29 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
 		}
+	// An attestation names its key and its whole fact on every write, as task_attestations holds
+	// them (PutAttestation refuses a row without its heads, step or verdict), and the id of the
+	// attesting run's step record, which Dispatch takes as a uuid, or "" where the store found no
+	// run (queueAttestationRecord), which its publication ends without a write. A row breaking
+	// either is a defect of the daemon, refused where it is queued. The rest Dispatch judges.
+	case AttestationRecord:
+		if value.Generation == 0 || value.Task == "" || value.Attester == "" || value.Place < 1 {
+			return fmt.Errorf("an attestation record names its generation, task, attester and place; it names %d, %q, %q and %d",
+				value.Generation, value.Task, value.Attester, value.Place)
+		}
+		if value.Step != "" {
+			if _, err := uuid.Parse(value.Step); err != nil {
+				return fmt.Errorf("an attestation record names the attesting run's step record by its uuid, or none; it names %q", value.Step)
+			}
+		}
+		if value.SourceHead == "" || value.ReadHead == "" || !slices.Contains([]string{"pass", "fail", "read"}, value.Verdict) {
+			return fmt.Errorf("an attestation record carries both heads and a verdict of pass, fail or read; it carries %q, %q and %q",
+				value.SourceHead, value.ReadHead, value.Verdict)
+		}
+	case GatewayClass:
+		if err := value.Validate(); err != nil {
+			return err
+		}
 	case PullRequestLinkRead:
 		if value.Repo == "" || value.Number < 1 {
 			return fmt.Errorf("a linked pull request's read names the repository and the number of the pull request it reads; it names %q#%d",
@@ -676,6 +725,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Generation == 0 || value.Repo == "" || value.Number < 1 || len(value.Branches) == 0 || slices.Contains(value.Branches, "") {
 			return fmt.Errorf("a branch read names the generation, the pull request that closed and each branch it reads; it names generation %d, %q#%d and %q",
 				value.Generation, value.Repo, value.Number, value.Branches)
+		}
+	case StackedCarryRead:
+		if value.Repo == "" || value.Branch == "" || value.Base == "" || value.After.IsZero() || value.Commit == "" || value.Number < 1 || value.Head == "" {
+			return fmt.Errorf("a stacked carry read names the repository, the wait's pull request branch, base and time, the waiting merge's commit, and the pull request that merged and its head; it names %q, %q on %q at %v, %q, #%d and %q",
+				value.Repo, value.Branch, value.Base, value.After, value.Commit, value.Number, value.Head)
 		}
 	default:
 		return fmt.Errorf("unknown outbox payload %T", payload)

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -48,9 +49,9 @@ import (
 // live outbox, and the two boot recorders (readIssuesAtStart, DaemonBooted.Links).
 
 // bootedReplayWait bounds every wait of the booted rig for something the daemon does but one:
-// boot's wait for GitHub's answer to a read of every row (startRead), which the test binary's
-// deadline bounds, since the start read reads the rows one after another and that wait grows with
-// the rows of the boot.
+// boot's wait for GitHub's answer to a read of every row (startRead), which testwait.Until bounds,
+// since the start read reads the rows one after another and that wait grows with the rows of the
+// boot.
 const bootedReplayWait = 60 * time.Second
 
 // replayNumbers numbers the pull requests of every row of this process: the hooks are keyed by the
@@ -191,8 +192,8 @@ func (b *replayBoot) rewriteIssues(value any) {
 // replayRowSpec is what a row is seeded as: its name, the phase its issue stands in, whether its
 // issue's reviewer completed its round (a person's approval then decides it), whether its
 // implementer's claim is a launch the boot relaunches (the handoff route's), whether its facts take
-// no fact lock (intake.TestHooks.Unserialized), the branch of its pull request ("" for the issue's
-// own) and, for a renamed repository, the name the record keeps it under and the name GitHub serves
+// no project barrier (testpg.TransactUnserialized), the branch of its pull request ("" for the
+// issue's own) and, for a renamed repository, the name the record keeps it under and the name GitHub serves
 // and the facts spell.
 type replayRowSpec struct {
 	name         string
@@ -335,7 +336,7 @@ func (b *replayBoot) row(spec replayRowSpec) *replayRow {
 				return err
 			}
 			if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: reviewer, HandoffRecord: "review-1",
-				HandoffVersion: 1, LastHandoff: "review-1", Summary: "reviewed", CompletedAt: time.Now().Add(-time.Minute)}); err != nil {
+				HandoffVersion: 1, Summary: "reviewed", CompletedAt: time.Now().Add(-time.Minute)}); err != nil {
 				return err
 			}
 		}
@@ -343,7 +344,7 @@ func (b *replayBoot) row(spec replayRowSpec) *replayRow {
 	}); err != nil {
 		t.Fatalf("seed %s: %v", key, err)
 	}
-	st, err := store.Open(ctx, b.cfg.PostgresDSN)
+	st, err := testpg.OpenStore(ctx, b.cfg.PostgresDSN)
 	if err != nil {
 		t.Fatalf("open the store: %v", err)
 	}
@@ -365,8 +366,12 @@ func (b *replayBoot) row(spec replayRowSpec) *replayRow {
 	}
 	b.board.show(key, status)
 	b.board.sequence(key, rank, 1)
-	restore := intake.UseTestHooksFor(number, intake.TestHooks{BeforeTransaction: r.beforeTransaction, AfterPullRequestKeys: r.afterKeys,
-		AfterKeptRead: r.afterKeptRead, Applied: r.appliedFact, Unserialized: spec.unserialized})
+	hooks := intake.TestHooks{BeforeTransaction: r.beforeTransaction, AfterPullRequestKeys: r.afterKeys,
+		AfterKeptRead: r.afterKeptRead, Applied: r.appliedFact}
+	if spec.unserialized {
+		hooks.Transact = testpg.TransactUnserialized
+	}
+	restore := intake.UseTestHooksFor(number, hooks)
 	t.Cleanup(restore)
 	b.mu.Lock()
 	b.rows = append(b.rows, r)
@@ -1041,14 +1046,18 @@ type replayPull struct {
 	// published is the pull request as the messages published so far describe it; told is it as
 	// the facts the daemon applied describe it, which the recorder's read sets from published.
 	published, told replayPullState
-	// bodyStatus is the status each read of a review's body is answered with, 0 for the body;
-	// bodyReads and permissionReads count the reads.
-	bodyStatus                 int
+	// permissionStatus is the status each read of a review author's permission on the pull
+	// request's repository is answered with, 0 for the permission. bodyReads and permissionReads
+	// count the reads: the daemon reads no review's body, so bodyReads stays 0 for a check that it
+	// does not.
+	permissionStatus           int
 	bodyReads, permissionReads int
 	asked                      time.Time
 	// armed is whether the next read of the pull request by its number is a recorder's (the read
 	// of a link), answered from published.
 	armed bool
+	// readRelease holds responses to GET /pulls/{number} while set.
+	readRelease <-chan struct{}
 	// readSinceBoot is whether, since boot last called booting (bootUnwaited does not), any reader
 	// asked GitHub for the open pull requests of the pull request's repository, on any branch, or
 	// for the pull request by its number, whatever GitHub answered (startRead).
@@ -1121,12 +1130,28 @@ func (p *replayPull) arm() {
 	p.armed = true
 }
 
-// failBodies sets the status each read of a review's body is answered with: a 500 for a read that
-// fails, a 404 for a review GitHub reports gone, 0 for the body.
-func (p *replayPull) failBodies(status int) {
+// holdPullReads holds further reads of this pull request by number, but not its reviews or
+// any other pull request. The caller releases the reads after checking the recorded facts.
+func (p *replayPull) holdPullReads() (resume func()) {
+	p.gh.mu.Lock()
+	release := make(chan struct{})
+	p.readRelease = release
+	p.gh.mu.Unlock()
+	return sync.OnceFunc(func() {
+		p.gh.mu.Lock()
+		p.readRelease = nil
+		close(release)
+		p.gh.mu.Unlock()
+	})
+}
+
+// failPermission sets the status each read of a review author's permission on the pull request's
+// repository is answered with: a 500 for a read that fails, a 410 for one GitHub answers gone
+// (resolveKeptReview's intake.ReviewGone), 0 for the permission.
+func (p *replayPull) failPermission(status int) {
 	p.gh.mu.Lock()
 	defer p.gh.mu.Unlock()
-	p.bodyStatus = status
+	p.permissionStatus = status
 }
 
 // reads is the count of reads of a review's body and of its author's permission.
@@ -1303,9 +1328,15 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 		}
 		write(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": sha}})
 	case len(tail) == 3 && tail[0] == "collaborators" && tail[2] == "permission":
+		status := 0
 		for _, p := range pulls {
 			p.permissionReads++
 			p.asked = time.Now()
+			status = max(status, p.permissionStatus)
+		}
+		if status != 0 {
+			http.Error(w, fmt.Sprintf(`{"message":%q}`, http.StatusText(status)), status)
+			return
 		}
 		write(map[string]any{"permission": "write", "user": map[string]string{"login": tail[1]}})
 	case len(tail) == 1 && tail[0] == "pulls":
@@ -1323,6 +1354,17 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 		if err != nil || p == nil || (!p.listed && !review) {
 			g.miss(w, req)
 			return
+		}
+		if release := p.readRelease; len(tail) == 2 && release != nil {
+			g.mu.Unlock()
+			select {
+			case <-release:
+			case <-req.Context().Done():
+			}
+			g.mu.Lock()
+			if req.Context().Err() != nil {
+				return
+			}
 		}
 		p.asked = time.Now()
 		switch {
@@ -1343,10 +1385,6 @@ func (g *replayGitHub) serve(w http.ResponseWriter, req *http.Request) {
 			write(reviews)
 		case len(tail) == 4 && tail[2] == "reviews":
 			p.bodyReads++
-			if p.bodyStatus != 0 {
-				http.Error(w, fmt.Sprintf(`{"message":%q}`, http.StatusText(p.bodyStatus)), p.bodyStatus)
-				return
-			}
 			id, _ := strconv.ParseInt(tail[3], 10, 64)
 			write(map[string]any{"id": id, "body": "approved", "state": "APPROVED", "commit_id": p.published.head, "user": map[string]string{"login": "a-writer"}})
 		default:
@@ -1532,7 +1570,9 @@ func (r *replayRow) connectImplementer() {
 	held := r.b.d.claim(r.implementer)
 	session := held.Session
 	if session == "" {
-		session = "ses_impl_" + randomSuffix(t)[:6]
+		// One booted daemon serves every row and refuses a session another of its claims recorded
+		// (claim.SessionHeldRefusal), so each row's implementer takes a session named for its issue.
+		session = "ses_impl_" + r.key
 	}
 	status, body := r.b.d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{BootToken: launch.BootToken, SessionID: session,
 		OmpSessionFile: "/sessions/" + session + ".jsonl", AgentID: "agent-" + r.key, PluginContract: api.DaemonAPIVersion()}, false)
@@ -1554,9 +1594,9 @@ func (r *replayRow) connectImplementer() {
 }
 
 // complete is the row's implementer completing implementing at commit through the daemon's own
-// route, with a grant minted for its session and its implement record written to Dispatch, and
-// answers the daemon's status and body: a grant refused is answered as the grant's own. It fails no
-// test, so a goroutine of its own may call it (completeAsync).
+// route, with a grant minted for its session, in one call carrying its implement report, which the
+// daemon writes to Dispatch, and answers the daemon's status and body: a grant refused is answered
+// as the grant's own. It fails no test, so a goroutine of its own may call it (completeAsync).
 func (r *replayRow) complete(commit string) (int, string) {
 	status, body := r.b.d.request(http.MethodPost, "/legion/v1/grants", api.GrantRequest{SessionID: r.agent.session, Secret: r.agent.secret,
 		Tree: r.key, Issue: r.key}, false)
@@ -1567,9 +1607,9 @@ func (r *replayRow) complete(commit string) (int, string) {
 	if err := json.Unmarshal(body, &granted); err != nil {
 		return 0, fmt.Sprintf("decode the grant %s: %v", body, err)
 	}
-	handoff := r.b.board.handoff(r.key, "implement", r.agent.session)
+	report := fmt.Sprintf(`{"head":%q}`, commit)
 	status, body = r.b.d.request(http.MethodPost, "/legion/v1/handoff/complete", api.HandoffCompleteRequest{GrantID: granted.GrantID,
-		Summary: "implemented", Commit: commit, HandoffID: handoff, HandoffVersion: 1}, false)
+		Summary: "implemented", Commit: commit, Report: report}, false)
 	return status, string(body)
 }
 

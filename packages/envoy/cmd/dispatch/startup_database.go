@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttreefill"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -59,8 +60,19 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)
 	}
+	// Boot pass.
 	if err := database.Migrate(ctx); err != nil {
 		slog.Error("dispatch: migrate database", "error", explainMigrateError(err))
+		os.Exit(1)
+	}
+	// A rollback of INFRA-9244 leaves text_trees a plain table with its partitioning migrations still
+	// recorded, so the migrations above ran nothing and no partition could be attached: refuse to
+	// start, with the recovery, rather than serve a table every display tree store fails on.
+	if err := store.CheckTextTreesPartitioned(ctx, database.Pool, buildCommit); err != nil {
+		slog.Error("dispatch: text_trees is not partitioned; refusing to start", "error", err)
+		// slog's text handler quotes the error and escapes the double quotes of the command it
+		// ends with, so the command copied from that line would not run: print it as written too.
+		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
 	// Every process reads display trees, even when its fill is disabled. Record its build before
@@ -69,10 +81,20 @@ func (startup *startupState) openDatabase() {
 		slog.Error("dispatch: record the display tree build", "error", err)
 		os.Exit(1)
 	}
+	// text_trees is partitioned by display-tree version (migration 20261221081302): make this
+	// version's partition before serving, so no store has to, and repair it where a newer build's
+	// retention left it detach-pending. A lock timeout, or another process's repair, is tried again
+	// for textTreePartitionBootWindow; past that, or on any other error, the boot logs it and
+	// serves: the first store at this version makes a missing partition, and the display tree fill
+	// repairs a pending one before its first store.
+	if err := ensureTextTreePartitionAtBoot(ctx, database.Pool, pmdoc.DisplayTreeVersionNow(), textTreePartitionBootWindow); err != nil {
+		slog.Error(textTreePartitionBootFailedLine, "error", err, "version", pmdoc.DisplayTreeVersionNow())
+	}
 	logExtensionVersions(ctx, database.Pool, slog.Default(), "pg_textsearch")
 	// The indexes a search of the present reads on search_items are built here, after the
 	// migrations, where the table is small, and otherwise by a background task once the process
 	// serves (buildSearchIndexesAtBoot, store's searchIndexes say why no migration builds them).
+	// Boot pass.
 	searchIndexesInBackground := buildSearchIndexesAtBoot(ctx, database, boot.SearchIndexBackground)
 
 	// A test process told to creates the elements its manifest stages for the next version. The
@@ -90,6 +112,7 @@ func (startup *startupState) openDatabase() {
 	// own, started beside the other woken loops in startStoreLoops. Each opens the pool's
 	// transactions, so each marks its context for the pool's nested-acquire guard
 	// (poolguard.WithTransactionTracking).
+	// Boot pass.
 	if err := schemanodes.InstallFromStore(poolguard.WithTransactionTracking(ctx), database.Pool); err != nil {
 		slog.Error("dispatch: install the block schema from the store", "error", err)
 		os.Exit(1)
@@ -102,6 +125,7 @@ func (startup *startupState) openDatabase() {
 	// this boot is what moves them when none was alive, and its drain's notification wakes every
 	// hub listening by then. A drain that fails is logged and the boot goes on: the hub drains
 	// before each read, and each Legion facts pass after its commit.
+	// Boot pass.
 	if moved, err := delivery.DrainPending(ctx, database.Pool); err != nil {
 		slog.Warn("dispatch: move the delivery changes left pending into the change log; the hub's and the facts consumer's drains move them", "error", err)
 	} else if moved > 0 {
@@ -127,7 +151,7 @@ func (startup *startupState) openDatabase() {
 		os.Exit(1)
 	}
 	attributor := delivery.NewAttributor().WithMergeWindow(mergeWindow).WithApprovalCheck(approvalCheck).
-		WithMergeableReadSince(mergeableReadSince)
+		WithMergeableReadSince(mergeableReadSince).WithMergeBotClaims(mergeBotRepositories(boot.MergeBotModes, mergeWindow))
 
 	// document_search (migration 20261101182447) holds each document's latest search vector,
 	// 20261101182454's trigger keeps it in step from the deploy on, and this fills it for the
@@ -141,8 +165,10 @@ func (startup *startupState) openDatabase() {
 	// document_search alone, so a process that served with the table unfilled would answer a
 	// search with documents missing. The rolling deploy keeps that correct - the release
 	// before this one serves every request until this process has filled the table and begins
-	// serving.
-	if filled, err := database.FillDocumentSearch(ctx); err != nil {
+	// serving. The migrations have run, so the database holds the head's schema
+	// (versions.HeadForm).
+	// Boot fill.
+	if filled, err := database.FillDocumentSearch(ctx, dispatchversions.HeadForm); err != nil {
 		slog.Error("dispatch: fill document_search for the documents stored before this release", "error", err)
 		os.Exit(1)
 	} else if filled > 0 {
@@ -157,6 +183,7 @@ func (startup *startupState) openDatabase() {
 	// The old build reads titles from events, and the trigger stores the titles the old pods write.
 	// A failed fill exits this pod, stops the rollout and leaves the old pods serving: with the
 	// table unfilled, delivery.ResolveSessionTitles would name every earlier session by its id.
+	// Boot fill.
 	if filled, err := database.FillSessionTitles(ctx); err != nil {
 		slog.Error("dispatch: fill session_titles for the events stored before this release", "error", err)
 		os.Exit(1)
@@ -186,6 +213,7 @@ func (startup *startupState) openDatabase() {
 	// (net.Listen), which serves the Legion board's PhaseWorkOf. On failure exit so the old pods
 	// keep serving under RollingUpdate until the fill finishes; the old build reads events and
 	// never reads issue_sessions.
+	// Boot fill.
 	if filled, err := database.FillIssueSessions(ctx); err != nil {
 		slog.Error("dispatch: fill issue_sessions for the events stored before this release", "error", err)
 		os.Exit(1)
@@ -208,6 +236,7 @@ func (startup *startupState) openDatabase() {
 	decisionStep := docs.NewDecisionStep(database, buildCommit, nil)
 	// kept for one release: decisions-step
 	if !boot.HoldDecisionsStep {
+		// Boot fill.
 		if err := decisionStep.Boot(ctx); err != nil {
 			slog.Error("dispatch: the decisions step's backfill", "error", err)
 			os.Exit(1)
@@ -263,6 +292,48 @@ func (startup *startupState) openDatabase() {
 	startup.fileStore = fileStore
 	startup.searchIndexesInBackground = searchIndexesInBackground
 	startup.decisionStep = decisionStep
+}
+
+// textTreePartitionBootWindow is how long the boot tries again to make the partition of text_trees
+// for its display-tree version (ensureTextTreePartitionAtBoot) after a lock timeout, or while another
+// process holds the partition key for its own repair of a detach-pending partition. What it can meet
+// is its own repair's FINALIZE, or a retention's detach or FINALIZE in another process: each single
+// wait of theirs ends at its 14 s lock timeout with 55P03, which the boot tries again; one stuck in
+// its own catalog work, or a rare chain of four or more lock waits that together pass 55 s, ends at
+// the 55 s statement timeout with 57014, which the boot does not try again, since a statement
+// timeout can be a genuinely slow statement, and the next fill pass repairs the partition; or
+// another boot's repair. So a minute outlasts any one wait.
+const textTreePartitionBootWindow = time.Minute
+
+// textTreePartitionBootPause is the pause between two of the boot's tries.
+const textTreePartitionBootPause = 250 * time.Millisecond
+
+// textTreePartitionBootFailedLine is the line the boot logs when it could not make or repair the
+// partition of its version, before it serves anyway.
+const textTreePartitionBootFailedLine = "dispatch: make the display tree partition of this build's version; the first store at it makes a missing one, and the display tree fill repairs a pending one"
+
+// ensureTextTreePartitionAtBoot makes text_trees' partition of version (store.EnsureTextTreePartition)
+// before the process serves, repairing it where a newer build's retention left it detach-pending,
+// and tries again after each lock timeout (55P03) and each repair another process holds the
+// partition key for (store.ErrTextTreePartitionRepairBusy) until within has passed since it began;
+// it answers the error of its last try. The boot logs that error and serves: reads do not need the
+// partition, and the display tree fill makes or repairs it before its first store.
+func ensureTextTreePartitionAtBoot(ctx context.Context, pool *store.Pool, version int, within time.Duration) error {
+	deadline := time.Now().Add(within)
+	for {
+		err := store.EnsureTextTreePartition(ctx, pool, version)
+		retry := store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable) || errors.Is(err, store.ErrTextTreePartitionRepairBusy)
+		if err == nil || !retry || !time.Now().Before(deadline) {
+			return err
+		}
+		pause := time.NewTimer(min(textTreePartitionBootPause, time.Until(deadline)))
+		select {
+		case <-ctx.Done():
+			pause.Stop()
+			return err
+		case <-pause.C:
+		}
+	}
 }
 
 // defaultWebDistDir resolves the SPA build directory: configured (DISPATCH_WEB_DIST) when it is
@@ -323,35 +394,25 @@ func defaultWebDistDir(configured string) (string, error) {
 //     ship pg_textsearch and name it in shared_preload_libraries, which on Cloud SQL the flag
 //     cloudsql.enable_pg_textsearch does.
 //
-// Classified the same way the rest of this codebase classifies a specific Postgres failure
-// (api/issue_create.go's isUniqueViolation, internal/pgmigrate/lock.go's errors.As(..., &pgErr)
-// checks): by the stable SQLSTATE code, not by matching the fully wrapped error's text, which a
-// locale or Postgres version could change; pgErr.Message is Postgres's own unwrapped message, so
-// the extension-name check still narrows each code to its one failure rather than every error of
-// that code any migration could ever raise.
+// The classifier reads the stable SQLSTATE rather than matching the full error text, which a
+// locale or Postgres version could change; Postgres's own unwrapped message names the extension,
+// so each check still narrows to its one failure rather than every error of that code any
+// migration could ever raise.
 func explainMigrateError(err error) error {
 	if err == nil {
 		return nil
 	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
-		return err
-	}
-	const (
-		insufficientPrivilege = "42501"
-		featureNotSupported   = "0A000"
-		raiseException        = "P0001"
-	)
+	s := store.ReadSQLState(err)
 	switch {
-	case pgErr.Code == insufficientPrivilege && strings.Contains(pgErr.Message, `extension "vector"`):
+	case s.Is(pgerrcode.InsufficientPrivilege) && strings.Contains(s.PgError().Message, `extension "vector"`):
 		return fmt.Errorf(
 			"%w (this database's own migration role cannot CREATE EXTENSION; the deployment's bootstrap, "+
 				"run as the cluster's master role, must install the vector extension before Dispatch boots "+
 				"against this database for the first time - not something retrying the migration fixes)",
 			err,
 		)
-	case pgErr.Code == featureNotSupported && strings.Contains(pgErr.Message, `extension "pg_textsearch"`),
-		pgErr.Code == raiseException && strings.Contains(pgErr.Message, "pg_textsearch library not loaded"):
+	case s.Is(pgerrcode.FeatureNotSupported) && strings.Contains(s.PgError().Message, `extension "pg_textsearch"`),
+		s.Is(pgerrcode.RaiseException) && strings.Contains(s.PgError().Message, "pg_textsearch library not loaded"):
 		return fmt.Errorf(
 			"%w (Dispatch's search needs the extension pg_textsearch: the database server must ship it and load it "+
 				"in shared_preload_libraries, which takes a restart of the server; on Cloud SQL, set the database flag "+
