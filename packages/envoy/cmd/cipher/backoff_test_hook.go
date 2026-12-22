@@ -12,20 +12,30 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/googleidentity"
 )
 
-// An agent-secrets built with the tag cipher_test_backoff is the exec tests' hooked build
-// (exec_wait_test.go, buildRecordingBackoff): only tests make that build, and no other build has
-// this file. Its init locks the main goroutine to the process's main thread (runtime.LockOSThread
-// in an init function runs main on that thread), so the exec form's loop, which reads each status
-// answer and sends the release, runs on that one thread, whose run delay the tests' fake broker
-// reads. The variables it reads are the tests' waitLimitEnv, backoffVirtualEnv, helperPatienceEnv,
-// backoffLogEnv and backoffClockEnv. Where AGENT_SECRETS_TEST_WAIT_LIMIT is set, it sets
+// An agent-secrets built with the tag cipher_test_backoff is the tests' hooked build
+// (exec_wait_test.go, buildRecordingBackoff; chain_test.go, chainPatientBinary): only tests make
+// that build, and no other build has this file. Its init locks the main goroutine to the process's
+// main thread (runtime.LockOSThread in an init function runs main on that thread), so the exec
+// form's loop, which reads each status answer and sends the release, runs on that one thread,
+// whose run delay the tests' fake broker reads. The variables it reads are the tests'
+// waitLimitEnv, backoffVirtualEnv, helperPatienceEnv, peerPatienceEnv, backoffLogEnv and
+// backoffClockEnv. Where AGENT_SECRETS_TEST_WAIT_LIMIT is set, it sets
 // pollWaitLimit to it, or, for a value that is not a whole number of seconds from 1 to
 // record.MaxRequestWaitSeconds, names the variable on stderr and exits 2 before the program asks
 // anything. It reads AGENT_SECRETS_TEST_BACKOFF_VIRTUAL and AGENT_SECRETS_TEST_HELPER_PATIENCE the
 // same way before it looks at AGENT_SECRETS_TEST_BACKOFF_LOG, and sets helperConnectPatience to the
-// latter, so a row that records no backoff still takes the patience. And where
+// latter, so a row that records no backoff still takes the patience. Where
+// AGENT_SECRETS_TEST_PEER_PATIENCE is set, it raises to at least that duration the budget of each
+// wait on a peer a chain test stands in for inside its own process: the helper probe
+// (identityDeadline), the metadata server's dial, email and token reads
+// (googleidentity.StretchBoundsForTest), each broker call and trade (clientTimeout,
+// cipherclient.StretchTimeoutsForTest) and the settings read that names the store
+// (sourceSettingsTimeout). So a loaded machine that leaves the test process unscheduled past
+// production's 1.5 s, 2 s, 5 s or 30 s does not decide the row. And where
 // AGENT_SECRETS_TEST_BACKOFF_LOG is set, it makes pollBackoff record each requested sleep, the exec
 // form's and machine login's. A row on a fake clock replaces that sleep with a POST to
 // AGENT_SECRETS_TEST_BACKOFF_CLOCK's URL (the virtual-clock row's broker moves its clock there, and
@@ -61,6 +71,18 @@ func init() {
 			os.Exit(2)
 		}
 		helperConnectPatience = patience
+	}
+	if value, set := os.LookupEnv("AGENT_SECRETS_TEST_PEER_PATIENCE"); set {
+		patience, err := time.ParseDuration(value)
+		if err != nil || patience <= 0 {
+			fmt.Fprintf(os.Stderr, "AGENT_SECRETS_TEST_PEER_PATIENCE=%q: want a Go duration above 0\n", value)
+			os.Exit(2)
+		}
+		identityDeadline = max(identityDeadline, patience)
+		clientTimeout = max(clientTimeout, patience)
+		sourceSettingsTimeout = max(sourceSettingsTimeout, patience)
+		googleidentity.StretchBoundsForTest(patience)
+		cipherclient.StretchTimeoutsForTest(patience)
 	}
 	path := os.Getenv("AGENT_SECRETS_TEST_BACKOFF_LOG")
 	if path == "" {
