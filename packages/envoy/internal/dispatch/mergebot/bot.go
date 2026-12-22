@@ -439,6 +439,7 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 		return false
 	}
 	var excluded map[int][]string
+	var evidenceFor []int
 	mode := b.Modes.Of(repo)
 	if (mode == ModeStage || mode == ModeLand) && b.Stagings != nil {
 		candidates := make([]Member, len(seen.snapshot.PullRequests))
@@ -450,10 +451,15 @@ func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated) bool
 			log.Error("dispatch: merge bot: read excluded heads", "error", err)
 			return false
 		}
+		evidenceFor, err = b.Stagings.StagingEvidenceNumbers(ctx, repo)
+		if err != nil {
+			log.Error("dispatch: merge bot: read the in-flight and pending staging members", "error", err)
+			return false
+		}
 	}
 	group := Build(Input{Repo: repo, ID: id, Now: seen.evaluation.PassAt, Mode: mode, Snapshot: seen.snapshot,
 		Evaluation: seen.evaluation, Results: b.issueResults(ctx, log, repo, seen), Size: b.GroupSizes[repo], Excluded: excluded,
-		StacksProven: b.Stacks[repo]})
+		StacksProven: b.Stacks[repo], EvidenceFor: evidenceFor})
 	inserted, err := b.Store.RecordGroup(ctx, group)
 	if err != nil {
 		log.Error("dispatch: merge bot: record the group", "group", group.ID, "error", err)

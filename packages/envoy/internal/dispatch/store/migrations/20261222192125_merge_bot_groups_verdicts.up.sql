@@ -1,14 +1,15 @@
 -- 20261222192125_merge_bot_groups_verdicts.up.sql
 --
 -- verdicts: the merge window's evidence for the pull requests a group holds no row for
--- (mergebot.Group.Verdicts): for each pull request of the window's read at that pass that is
--- neither a member nor left out, its number, the head the window read and the window's rendered
--- verdict line there, whatever the verdict; or, where the window gave it no verdict, the snapshot
--- fact (a draft, a trunk other than the default branch) in "fact" with a line naming it. A JSON
--- array of {"number", "head", "line", "fact"} in number order; '[]' where there is none. A member
--- of a split's half that a later group omits leaves the split with the line at its head as its
--- cause (mergebot.StagingDrop). The verdicts are part of the group: a recheck whose verdicts
--- changed records a new row (mergebot.SameGroup).
+-- (mergebot.Group.Verdicts): for each member of an in-flight staging or a pending half, as the
+-- group is recorded, that the window read at that pass and that is neither a member nor left out,
+-- its number, the head the window read and the window's rendered verdict line there, whatever the
+-- verdict; or, where the window gave it no verdict, the snapshot fact (a draft, a trunk other than
+-- the default branch) in "fact" with a line naming it. A JSON array of {"number", "head", "line",
+-- "fact"} in number order; '[]' where there is none. A member of a split's half that a later
+-- group omits leaves the split with the line at its head as its cause (mergebot.StagingDrop). The
+-- verdicts are part of the group: a recheck whose verdicts changed records a new row
+-- (mergebot.SameGroup); a line that changes for any other open pull request does not.
 --
 -- A column with a constant default, added with no check: Postgres stores the default in the
 -- catalog, so no row is read or rewritten, and every group recorded before reads '[]'. The release

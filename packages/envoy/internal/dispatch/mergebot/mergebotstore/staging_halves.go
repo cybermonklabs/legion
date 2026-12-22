@@ -33,6 +33,34 @@ func (s *Store) NextHalf(ctx context.Context, repo string, inspect mergebot.Stag
 	return s.nextHalfPage(ctx, repo, inspect, mergebot.StagingTransitionsPerStep, false)
 }
 
+// stagingEvidenceNumbersQuery is the number of each member of every in-flight staging of $1 and
+// of every pending half of its ended splits, through the same pending-halves predicate as
+// pendingHalvesQuery.
+const stagingEvidenceNumbersQuery = `select distinct n from (
+ select (m->>'number')::int as n from merge_bot_stagings s
+ cross join lateral jsonb_array_elements(case when jsonb_typeof(s.members)='array' then s.members else '[]'::jsonb end) m
+ where s.repo=$1 and s.ended_at is null
+ union all
+ select x::int from merge_bot_stagings s
+ cross join lateral jsonb_array_elements(case when jsonb_typeof(s.halves)='array' then s.halves else '[]'::jsonb end) with ordinality h(members,ordinality)
+ cross join lateral jsonb_array_elements_text(h.members) x
+ where s.repo=$1 and s.ended_at is not null and s.verdict='splits'
+ and cardinality(s.consumed_halves)<case when jsonb_typeof(s.halves)='array' then jsonb_array_length(s.halves) else 0 end
+ and not h.ordinality::int=any(s.consumed_halves)
+) e order by n`
+
+// StagingEvidenceNumbers is the number of each member of every in-flight staging of repo and of
+// every pending (unconsumed) half of its splits, in order: the pull requests whose window evidence
+// a group keeps (mergebot.Input.EvidenceFor). A half is part of a staging that was in flight until
+// its split, so a half consumed with a group recorded before the split finds its evidence.
+func (s *Store) StagingEvidenceNumbers(ctx context.Context, repo string) ([]int, error) {
+	rows, err := s.pool.Query(ctx, stagingEvidenceNumbersQuery, repo)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[int])
+}
+
 func (s *Store) nextHalfPage(ctx context.Context, repo string, inspect mergebot.StagingPullReader, remaining int, wrapped bool) (mergebot.Staging, []int, bool, error) {
 	if remaining <= 0 {
 		return mergebot.Staging{}, nil, false, mergebot.ErrStagingHalfSelectionBudget

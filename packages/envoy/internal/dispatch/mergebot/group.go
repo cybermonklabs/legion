@@ -25,7 +25,11 @@ import (
 // owner-acceptance and before_merge facts, by pull request number; one the map does not hold
 // was not read, and the bot takes no such pull request. Size is the repository's configured
 // maximum group size N for this pass. StacksProven is whether the repository's stack route is
-// proven (Stacks): until it is, land mode takes no layer of a GitHub stack.
+// proven (Stacks): until it is, land mode takes no layer of a GitHub stack. EvidenceFor is the
+// number of each member of every in-flight staging and every pending half
+// (StagingStore.StagingEvidenceNumbers): a group keeps window evidence for these alone, so a line
+// that changes for any other open pull request records no new group, while a half consumed with
+// this group, even after a split that ended later, finds its omitted members' evidence.
 type Input struct {
 	Repo         string
 	ID           uuid.UUID
@@ -37,6 +41,7 @@ type Input struct {
 	Size         int
 	Excluded     map[int][]string // number -> excluded heads
 	StacksProven bool
+	EvidenceFor  []int
 }
 
 // Build is the group the bot would build at this pass: the first ready units of the window's
@@ -52,8 +57,8 @@ type Input struct {
 // has one row in LeftOut, in judgement order, with its rank and the code of the one fact that
 // keeps it out: Ready's code, LeftOutLeftStaging for an excluded head, LeftOutBeyondSize for a
 // ready one whose unit does not go in, and LeftOutWaitsForLayer for a layer whose lower layer the
-// group does not hold. Each pull request the window judged that has no row has its window verdict
-// in Verdicts (omittedVerdicts).
+// group does not hold. Each pull request of EvidenceFor that has no row has the window's evidence
+// for it in Verdicts (omittedVerdicts).
 //
 // The bot takes a pull request whose trunk is the default branch, read as the window reads a stack
 // (mergewindow.Trunks): one based on it, or a layer of a GitHub stack whose trunk it is, on the run
@@ -201,14 +206,16 @@ func Build(in Input) Group {
 }
 
 // omittedVerdicts is the window's evidence, at the head it read, for each pull request of in's
-// read that g holds no row for, in number then head order (Group.Verdicts): its rendered verdict
-// where the window judged it, whatever the verdict, queued or not; else the snapshot fact for which
-// the window, which judges only its subjects, gave it none: a draft outside the queue, or a trunk,
-// read, other than the default branch. A verdict with no line is no evidence, and a merge group's
-// head is no pull request's. A pull request not in the snapshot has none.
+// read that in.EvidenceFor names and g holds no row for, in number then head order
+// (Group.Verdicts): its rendered verdict where the window judged it, whatever the verdict, queued
+// or not; else the snapshot fact for which the window, which judges only its subjects, gave it
+// none: a draft outside the queue, or a trunk, read, other than the default branch. A verdict with
+// no line is no evidence, and a merge group's head is no pull request's. A pull request not in the
+// snapshot has none.
 func omittedVerdicts(in Input, g Group, trunks map[int]mergewindow.Trunk) []WindowVerdict {
-	rowed := func(number int) bool {
-		return slices.ContainsFunc(g.Members, func(m Member) bool { return m.Number == number }) ||
+	skip := func(number int) bool {
+		return !slices.Contains(in.EvidenceFor, number) ||
+			slices.ContainsFunc(g.Members, func(m Member) bool { return m.Number == number }) ||
 			slices.ContainsFunc(g.LeftOut, func(l LeftOut) bool { return l.Number == number })
 	}
 	var out []WindowVerdict
@@ -219,13 +226,13 @@ func omittedVerdicts(in Input, g Group, trunks map[int]mergewindow.Trunk) []Wind
 				continue
 			}
 			judged[v.Number] = true
-			if v.Line != "" && !rowed(v.Number) {
+			if v.Line != "" && !skip(v.Number) {
 				out = append(out, WindowVerdict{Number: v.Number, Head: h.Head, Line: v.Line})
 			}
 		}
 	}
 	for _, p := range in.Snapshot.PullRequests {
-		if judged[p.Number] || rowed(p.Number) {
+		if judged[p.Number] || skip(p.Number) {
 			continue
 		}
 		v := WindowVerdict{Number: p.Number, Head: p.Head, Fact: WindowFactUnjudged,

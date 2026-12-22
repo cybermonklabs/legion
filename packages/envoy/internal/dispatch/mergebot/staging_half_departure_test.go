@@ -72,8 +72,9 @@ func consumedHalves(t *testing.T, r *stagingRig, split uuid.UUID) []int {
 	return consumed
 }
 
-// recordBuiltGroup records the group Build makes of in, as the bot does after a window pass, and
-// answers whether RecordGroup made a row; r's group is the one it built.
+// recordBuiltGroup records the group Build makes of in, as the bot does after a window pass, with
+// the in-flight and pending staging members the store reads, and answers whether RecordGroup made
+// a row; r's group is the one it built.
 func recordBuiltGroup(t *testing.T, r *stagingRig, in mergebot.Input) bool {
 	t.Helper()
 	var now time.Time
@@ -86,6 +87,11 @@ func recordBuiltGroup(t *testing.T, r *stagingRig, in mergebot.Input) bool {
 	for _, a := range in.Evaluation.Admissions {
 		in.Results[a.Number] = mergebot.IssueResults{Read: true}
 	}
+	evidence, err := r.s.StagingEvidenceNumbers(t.Context(), stagingRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.EvidenceFor = evidence
 	g := mergebot.Build(in)
 	recorded, err := r.s.RecordGroup(t.Context(), g)
 	if err != nil {
@@ -296,9 +302,9 @@ func TestStagingGroupRecheckWithAChangedVerdictRecordsANewRow(t *testing.T) {
 	}
 }
 
-// The group keeps no evidence for an open pull request in no pending half, so a pass in which
-// only that pull request's line changed records no new group: lines that change as checks run
-// across every open pull request do not record a group at each pass.
+// The group keeps no evidence for an open pull request in no in-flight staging and no pending
+// half, so a pass in which only that pull request's line changed records no new group: lines that
+// change as checks run across every open pull request do not record a group at each pass.
 func TestStagingGroupLineChangeOutsideAPendingHalfRecordsNoRow(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
@@ -310,4 +316,42 @@ func TestStagingGroupLineChangeOutsideAPendingHalfRecordsNoRow(t *testing.T) {
 	if recordBuiltGroup(t, r, omitTwo(r, mergewindow.NotJudged, notJudgedLine("the checks of #11517 at 9a0b1c2"))) {
 		t.Fatalf("a pass whose only change is the line for #2, in no pending half, recorded group %s after %s; want no new row", r.group.ID, first)
 	}
+}
+
+// A half can be consumed with a group recorded before its split: a step may record no group
+// before it stages. The group recorded while the split staging was in flight keeps the window's
+// evidence for that staging's members, so a member of its half that the group omits leaves the
+// split with the window's line as its cause, with no new group recorded, and is told (R8).
+func TestStagingHalfOfASplitAfterTheGroupTellsTheVerdict(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	split := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: "old-base", Members: r.group.Members}
+	if ok, err := r.s.StartStaging(t.Context(), split, nil); err != nil || !ok {
+		t.Fatalf("start the staging that splits = %t %v", ok, err)
+	}
+	line := notJudgedLine("the checks of #11517 at 5d6e8bd")
+	if !recordBuiltGroup(t, r, omitTwo(r, mergewindow.NotJudged, line)) {
+		t.Fatal("the group without #2 was not recorded")
+	}
+	if ok, err := r.s.EndStaging(t.Context(), stagingRepo, split.ID, 0, 0, mergebot.StagingSplits, nil, [][]int{{1, 2}, {3, 4}}, mergebot.ModeLand); err != nil || !ok {
+		t.Fatalf("split = %t %v", ok, err)
+	}
+	groups := func() int {
+		var n int
+		if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_groups where repo=$1`, stagingRepo).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	before := groups()
+	r.step(t)
+	child := halfChild(t, r, split.ID)
+	if got := stagingNumbers(child.Members); !slices.Equal(got, []int{1}) {
+		t.Fatalf("the half started with %v, want [1]; %s", got, r.logs.String())
+	}
+	if after := groups(); after != before {
+		t.Fatalf("the step recorded %d groups, want none: the half must take the group recorded before its split", after-before)
+	}
+	r.step(t)
+	requireHalfDeparture(t, r, split.ID, 2, "head-2", line)
 }

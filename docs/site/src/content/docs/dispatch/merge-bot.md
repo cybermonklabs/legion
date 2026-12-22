@@ -334,14 +334,16 @@ of a half emptied by eligibility, or the retirement of an obsolete half. A half 
 pending, as when unreadable heads send the bot to the latest group's members, records none, and
 its members are judged again when it is consumed. The departure's test names the cause: the
 group's left-out reason and fact at that head; the group's evidence at that head (`verdicts`),
-which it keeps for each pull request of the window's read that it holds no row for: the window's
-rendered verdict, whatever it is, or, where the window judges no draft and no pull request whose
-trunk is not the default branch, that snapshot fact; a new head, with the old and new heads; a
-unit hold or cooldown; the failed fresh read; the layer below that left; an excluded head
-(`left_staging`); or, for a pull request absent from the window's read, that the read behind the
-group did not include it. A member that closed or merged is not told. The group's verdicts and
-each left-out row's head are part of the group, so a pass that changes either records a new
-group.
+which it keeps for each member of an in-flight staging or a pending half that it holds no row
+for: the window's rendered verdict, whatever it is, or, where the window judges no draft and no
+pull request whose trunk is not the default branch, that snapshot fact; a new head, with the old
+and new heads; a unit hold or cooldown; the failed fresh read; the layer below that left; an
+excluded head (`left_staging`); or, for a pull request absent from the window's read, that the
+read behind the group did not include it. A member that closed or merged is not told. A half is
+part of a staging that was in flight until its split, so a half consumed with a group recorded
+before the split still finds its members' evidence. The group's verdicts and each left-out
+row's head are part of the group, so a pass that changes either records a new group; a line
+that changes for any other open pull request does not.
 
 See [splitStaging and startStaging](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging.go),
 [ReadStagingSelection and SelectStagingCandidates](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_selection.go),

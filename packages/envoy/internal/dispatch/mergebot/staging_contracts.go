@@ -28,6 +28,10 @@ type StagingStore interface {
 	// StagingWindowInput is the latest recorded window input, pending first.
 	StagingWindowInput(ctx context.Context, repo string) (string, error)
 	DesignGate(ctx context.Context, issue string) (open *bool, published, openPresent bool, err error)
+	// StagingEvidenceNumbers is the number of each member of every in-flight staging and of every
+	// pending (unconsumed) half of repo, in order: the pull requests whose window evidence a group
+	// keeps (Input.EvidenceFor).
+	StagingEvidenceNumbers(ctx context.Context, repo string) ([]int, error)
 	// StartStaging starts s; a half's start (s.HalfOf) consumes the half and records drops as
 	// departures of its split in the same transaction (StagingDrop). A start of no half takes none.
 	StartStaging(ctx context.Context, s Staging, drops []StagingDrop) (bool, error)

@@ -54,9 +54,9 @@ const (
 // LeftOut are the pull requests of the window's admission list
 // the group does not hold, each with why. Mode is the bot's mode when it recorded the group
 // (ModePrint). Waits is why the group, once its staging passes, would not land yet, empty where
-// nothing holds it back. Verdicts is the window's evidence for each pull request of its read that
-// the group holds no row for (WindowVerdict), so a member of a split's half that the group omits
-// can be told why (StagingDrop).
+// nothing holds it back. Verdicts is the window's evidence for each member of an in-flight
+// staging or a pending half that the group holds no row for (WindowVerdict, Input.EvidenceFor),
+// so a member of a split's half that the group omits can be told why (StagingDrop).
 type Group struct {
 	Repo      string
 	ID        uuid.UUID
