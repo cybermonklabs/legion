@@ -258,10 +258,12 @@ type reader struct {
 	mappedVars   map[string][]code
 	refusalVars  map[string][]code
 	errorWriters []string
-	// fieldWrites are each write package api makes of an error field of its own struct types, and
-	// fieldOpen the fields it writes in a form the census does not read (fields.go).
-	fieldWrites map[*types.Var][]fieldWrite
-	fieldOpen   map[*types.Var]bool
+	// fieldWrites are each write package api makes of an error field of its own struct types,
+	// fieldOpen the fields it writes in a form the census does not read, and exportedFields the
+	// fields of its exported struct types, which another package can write (fields.go).
+	fieldWrites    map[*types.Var][]fieldWrite
+	fieldOpen      map[*types.Var]bool
+	exportedFields map[*types.Var]bool
 	// tests are the tests of an error each function's own body makes, as callerTests reads them.
 	tests    map[*node][]callerTest
 	problems []finding

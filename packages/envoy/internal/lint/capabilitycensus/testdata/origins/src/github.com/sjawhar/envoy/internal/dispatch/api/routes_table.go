@@ -84,6 +84,10 @@ var _ = declareRow(func(s *server) routeRow {
 })
 
 var _ = declareRow(func(s *server) routeRow {
+	return routeRow{Method: http.MethodPost, Pattern: "/origins/named-field", Handler: s.handleNamedField, Versions: onlyV2}
+})
+
+var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/origins/param-field", Handler: s.handleParamField, Versions: onlyV2}
 })
 
@@ -141,6 +145,7 @@ var goingToolRoutesV2 = map[string][]goingToolRoute{
 	"dispatch_origins_closed_field":    {{Method: http.MethodPost, Pattern: "/api/v2/origins/closed-field"}},
 	"dispatch_origins_shared_field":    {{Method: http.MethodPost, Pattern: "/api/v2/origins/shared-field"}},
 	"dispatch_origins_sealed_field":    {{Method: http.MethodPost, Pattern: "/api/v2/origins/sealed-field"}},
+	"dispatch_origins_named_field":     {{Method: http.MethodPost, Pattern: "/api/v2/origins/named-field"}},
 	"dispatch_origins_param_field":     {{Method: http.MethodPost, Pattern: "/api/v2/origins/param-field"}},
 	"dispatch_origins_call_field":      {{Method: http.MethodPost, Pattern: "/api/v2/origins/call-field"}},
 	"dispatch_origins_held_field":      {{Method: http.MethodPost, Pattern: "/api/v2/origins/held-field"}},

@@ -29,7 +29,7 @@ type fieldWrite struct {
 // of the type that names it, keyed or not. A field the package writes in any other form (its
 // address taken, an assignment that computes, a range over it) is open.
 func (r *reader) readFieldWrites(files []*ast.File) {
-	r.fieldWrites, r.fieldOpen = map[*types.Var][]fieldWrite{}, map[*types.Var]bool{}
+	r.fieldWrites, r.fieldOpen, r.exportedFields = map[*types.Var][]fieldWrite{}, map[*types.Var]bool{}, exportedFields(r.pass.Pkg)
 	info := r.pass.TypesInfo
 	field := func(expression ast.Expr) *types.Var {
 		selector, ok := ast.Unparen(expression).(*ast.SelectorExpr)
@@ -196,7 +196,7 @@ func (r *reader) readFieldValues() {
 // stop holds (the stop holds what that function makes, which the field carries past it), and one
 // no other package can write.
 func (r *reader) fieldRead(variable *types.Var) bool {
-	if variable.Pkg() != r.pass.Pkg || r.fieldOpen[variable] || variable.Exported() && exportedOwner(variable) {
+	if variable.Pkg() != r.pass.Pkg || r.fieldOpen[variable] || variable.Exported() && r.exportedFields[variable] {
 		return false
 	}
 	for _, write := range r.fieldWrites[variable] {
@@ -207,10 +207,11 @@ func (r *reader) fieldRead(variable *types.Var) bool {
 	return true
 }
 
-// exportedOwner reports whether a struct type of variable's package that another package can name
-// declares variable, a field: one exported type of the package holds it among its fields.
-func exportedOwner(variable *types.Var) bool {
-	scope := variable.Pkg().Scope()
+// exportedFields is each field of a struct type of pkg that another package can name: each field
+// of an exported type of the package, read once, since fieldRead asks of every field selector.
+func exportedFields(pkg *types.Package) map[*types.Var]bool {
+	fields := map[*types.Var]bool{}
+	scope := pkg.Scope()
 	for _, name := range scope.Names() {
 		object, ok := scope.Lookup(name).(*types.TypeName)
 		if !ok || !object.Exported() {
@@ -218,13 +219,11 @@ func exportedOwner(variable *types.Var) bool {
 		}
 		if structure, ok := object.Type().Underlying().(*types.Struct); ok {
 			for index := range structure.NumFields() {
-				if structure.Field(index) == variable {
-					return true
-				}
+				fields[structure.Field(index)] = true
 			}
 		}
 	}
-	return false
+	return fields
 }
 
 // fieldLeaves is each origin of v, an error read off a field in n: each value the package writes
