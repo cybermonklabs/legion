@@ -817,23 +817,19 @@ func githubTopicKinds() []string {
 // GithubFiltersWithoutCI keeps normal GitHub events, including Event Streams, without the raw CI
 // copies. prefix ends at the repository token, without a trailing dot.
 func GithubFiltersWithoutCI(prefix string) []string {
-	return githubFiltersWithoutCI(prefix, true)
+	return githubFiltersWithout(prefix, []string{GithubCIKind})
 }
 
 // GithubFiltersWithoutNamedOnly keeps webhook and settlement topics without the CI copies
 // or Event Streams kinds that sessions must name explicitly.
 func GithubFiltersWithoutNamedOnly(prefix string) []string {
-	return githubFiltersWithoutCI(prefix, false)
+	return githubFiltersWithout(prefix, githubKindsNamedOnly)
 }
 
-func githubFiltersWithoutCI(prefix string, streams bool) []string {
-	count := len(GithubTopicKinds) - 1
-	if !streams {
-		count--
-	}
-	filters := make([]string, 0, 2*count)
+func githubFiltersWithout(prefix string, excluded []string) []string {
+	filters := make([]string, 0, 2*(len(GithubTopicKinds)-len(excluded)))
 	for _, kind := range GithubTopicKinds {
-		if kind != GithubCIKind && (streams || kind != GithubEventStreamsKind) {
+		if !slices.Contains(excluded, kind) {
 			filter := prefix + "." + kind
 			filters = append(filters, filter, filter+".>")
 		}

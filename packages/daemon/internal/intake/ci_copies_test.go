@@ -83,29 +83,25 @@ func TestTheGitHubConsumerHearsEveryGoldenSubjectButTheCICopies(t *testing.T) {
 	}
 }
 
-// The GitHub filters the daemon opens for a repository leave out the Event Streams events, which a
-// daemon hears only by naming their kind, as they leave out the CI copies: the named-only rule
-// (subjectforms.GithubFiltersWithoutNamedOnly). A daemon that filtered on every kind of the
-// repository would take each such event and give it up as no fact it decodes.
-func TestTheDaemonHearsNoStream(t *testing.T) {
+// The daemon explicitly follows Event Streams facts it decodes and excludes raw CI copies.
+func TestTheDaemonNamesStreamWithoutFollowingCICopies(t *testing.T) {
 	t.Parallel()
 	repository := ghrepo.MustParse("acme/widgets")
 	prefix := GitHubRepositoryPrefix(repository)
 	filters := githubFilters([]ghrepo.Repository{repository})
-	if want := subjectforms.GithubFiltersWithoutNamedOnly(prefix); !slices.Equal(filters, want) {
-		t.Errorf("the daemon's GitHub filters of %s are %q, want the named-only rule's %q", repository, filters, want)
+	want := append(subjectforms.GithubFiltersWithoutNamedOnly(prefix), prefix+".stream.>")
+	if !slices.Equal(filters, want) {
+		t.Errorf("the daemon's GitHub filters of %s are %q, want %q", repository, filters, want)
 	}
-	for _, filter := range []string{prefix + ".stream", prefix + ".stream.>"} {
-		if slices.Contains(filters, filter) {
-			t.Errorf("the daemon's GitHub filters of %s hold %s", repository, filter)
-		}
-	}
-	for _, subject := range []string{prefix + ".stream.7.merge_conflict", prefix + ".stream.7.read", prefix + ".stream.7.unwatched", prefix + ".ci.workflow_job.completed"} {
+	for _, subject := range []string{prefix + ".stream", prefix + ".ci.workflow_job.completed"} {
 		if filtersTake(filters, subject) {
 			t.Errorf("the daemon's GitHub filters of %s take %s", repository, subject)
 		}
 	}
-	for _, subject := range []string{prefix + ".pr.7", prefix + ".pr.7.review", prefix + ".push.branch.main"} {
+	for _, subject := range []string{
+		prefix + ".pr.7", prefix + ".pr.7.review", prefix + ".push.branch.main",
+		prefix + ".stream.7.merge_conflict", prefix + ".stream.7.read", prefix + ".stream.7.unwatched",
+	} {
 		if !filtersTake(filters, subject) {
 			t.Errorf("the daemon's GitHub filters of %s leave out %s", repository, subject)
 		}
