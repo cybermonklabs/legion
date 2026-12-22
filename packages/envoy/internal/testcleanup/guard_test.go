@@ -35,18 +35,39 @@ var guarded = []string{
 // *testing.T, a *testing.B, a testing.TB, a field holding one, or a type wrapping one). A comment
 // that says t.Cleanup in English is prose rather than an offence, and a type that defines a Cleanup
 // method of its own is no offence either.
+// Bazel gives each guard invocation only its own package's Go source files.
 func TestTheAPIAndDocumentTestsRegisterEveryCleanupThroughAdd(t *testing.T) {
 	t.Parallel()
+	root, directories := "../..", guarded
+	if runfiles := os.Getenv("TEST_SRCDIR"); runfiles != "" {
+		directory := os.Getenv("ENVOY_CLEANUP_DIRECTORY")
+		if !slices.ContainsFunc(guarded, func(guard string) bool {
+			return directory == guard || strings.HasPrefix(directory, guard+"/")
+		}) {
+			t.Fatalf("the Bazel cleanup check needs a guarded ENVOY_CLEANUP_DIRECTORY, got %q", directory)
+		}
+		root = filepath.Join(runfiles, os.Getenv("TEST_WORKSPACE"), "packages", "envoy")
+		directories = []string{directory}
+	}
 	var offences []string
-	for _, dir := range guarded {
-		offences = append(offences, cleanupCalls(t, "../..", dir)...)
+	for _, dir := range directories {
+		offences = append(offences, cleanupCalls(t, root, dir)...)
 	}
 	if len(offences) > 0 {
 		t.Fatalf("cleanups registered outside testcleanup.Add under %s (%d):\n\t%s\n"+
 			"register them with testcleanup.Add(t, f), which drops its reference to f once f has run; testing keeps "+
 			"a finished parallel test's cleanups, and all they captured (an API test's server, a docs test's document "+
 			"service), until the package's last parallel test ends",
-			strings.Join(guarded, ", "), len(offences), strings.Join(offences, "\n\t"))
+			strings.Join(directories, ", "), len(offences), strings.Join(offences, "\n\t"))
+	}
+}
+
+func TestBazelAndGoTestGuardTheSameCleanupDirectories(t *testing.T) {
+	if os.Getenv("TEST_SRCDIR") == "" {
+		return
+	}
+	if bazel := strings.Fields(os.Getenv("ENVOY_CLEANUP_ROOTS")); !slices.Equal(bazel, guarded) {
+		t.Errorf("Bazel guards %v; go test guards %v", bazel, guarded)
 	}
 }
 

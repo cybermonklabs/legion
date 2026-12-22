@@ -1,4 +1,5 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//packages/envoy:source_checks.bzl", "CLEANUP_ROOTS")  # keep
 
 go_library(
     name = "testcleanup",
@@ -7,18 +8,25 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
-go_test(
+# keep
+test_suite(
     name = "testcleanup_test",
+    tests = [":testcleanup_unit_test"] + [
+        "//packages/envoy/" + path + ":envoy_cleanup_subtree"
+        for path in CLEANUP_ROOTS
+    ],
+)
+
+# keep
+go_test(
+    name = "testcleanup_unit_test",
+    size = "small",
     srcs = [
         "guard_test.go",
         "testcleanup_test.go",
     ],
-    data = [
-        "//packages/envoy/internal/ciphertoken/ciphertokentest:all_files",  # keep
-        "//packages/envoy/internal/dispatch/api:tree",  # keep
-        "//packages/envoy/internal/dispatch/docs:tree",  # keep
-        "//packages/envoy/internal/dispatch/store/storetest:tree",  # keep
-        "//packages/envoy/internal/dispatch/xidwindowtest:all_files",  # keep
-    ],
+    args = ["-test.skip=^TestTheAPIAndDocumentTestsRegisterEveryCleanupThroughAdd$$"],
     embed = [":testcleanup"],
+    env = {"ENVOY_CLEANUP_ROOTS": " ".join(CLEANUP_ROOTS)},
+    visibility = ["//packages/envoy:__subpackages__"],
 )
