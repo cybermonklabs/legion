@@ -181,8 +181,9 @@ request with no Dispatch issue, has no acceptance requirement.
 A missing required pass produces `issue_acceptance_not_passed`, separately from
 `issue_results_not_passed` for `before_merge`. A failed plan, step, carry or check read leaves the
 facts unread and the head out. These fixed reasons contain no private step, test or issue detail.
-If a standalone `Dispatch: KEY` line names an issue Dispatch confirms does not exist, the bot leaves only that pull request out.
-The verdict is `dispatch_claim_unknown_issue`. Fix the issue key in the pull request body.
+If a standalone `Dispatch: KEY` line names no issue of the pull request's repository, because no issue has that key or the issue belongs to another repository, the bot leaves only that pull request out.
+The verdict is `dispatch_claim_unknown_issue` for both keys.
+Fix the issue key in the pull request body, or, for an issue of another repository, add the pull request's URL as an external link on the Dispatch issue (`dispatch issue-update --issue KEY --external-link URL`).
 A failed attribution read instead leaves the rank unread, because the bot cannot decide whether issue checks apply.
 
 One exception holds while no check of the issue names branches (`branches`): a `before_merge`

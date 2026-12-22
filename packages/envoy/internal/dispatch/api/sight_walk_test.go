@@ -360,6 +360,8 @@ var sightSnapshotResolves = map[string]string{
 	"GET /api/v1/me/replies":                   "readMyReplies reads the page, its total and the grants both use in one snapshot",
 	"GET /api/v2/me/threads":                   "readMyReplies reads the page, its total and the grants both use in one snapshot",
 	"GET /api/v2/asks":                         "listAsksV2 reads the asks and the grants it holds them to in one snapshot",
+	"GET /api/v1/projects/{key}/controller":    "getProjectController reads the binding and the grants it holds the project to in one snapshot (TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot)",
+	"GET /api/v2/projects/{key}/controller":    "getProjectController reads the binding and the grants it holds the project to in one snapshot (TestAControllerReadHoldsItsProjectToTheGrantsOfItsOwnSnapshot)",
 }
 
 // seedEmptyProject builds EMPTY, a public project with one issue and one project document, their
@@ -638,11 +640,12 @@ func TestTheMountedServerHoldsAHiddenViewerOnEveryRow(t *testing.T) {
 }
 
 // TestEachHandlerThatReadsItsCallerTakesTheGatesRead: the handlers that hold their answer to what
-// their caller sees - the merge bot's groups, stagings and tested-tree checks, the search records
-// and a project's controller binding - take the sight gate's one read of it (viewerAt) and resolve
-// it no second time, so each request sends the viewer's statement once (isViewerResolve). The
-// mounted walk counts the same on each read row it reaches; it sends these merge-bot rows no day,
-// so they stop before their handler reads the viewer there.
+// their caller sees - the merge bot's groups, stagings and tested-tree checks and the search
+// records - take the sight gate's one read of it (viewerAt) and resolve it no second time, so each
+// request sends the viewer's statement once (isViewerResolve). A project's controller binding is
+// held to the grants of its own snapshot instead (sightSnapshotResolves). The mounted walk counts
+// the same on each read row it reaches; it sends these merge-bot rows no day, so they stop before
+// their handler reads the viewer there.
 func TestEachHandlerThatReadsItsCallerTakesTheGatesRead(t *testing.T) {
 	t.Parallel()
 	statements := &statementCounter{}
@@ -661,8 +664,6 @@ func TestEachHandlerThatReadsItsCallerTakesTheGatesRead(t *testing.T) {
 		"/api/v2/merge-bot/tree-checks?" + day,
 		"/api/v1/search-records?" + window,
 		"/api/v2/search-records?" + window,
-		"/api/v1/projects/" + project + "/controller",
-		"/api/v2/projects/" + project + "/controller",
 	} {
 		awaitBackgroundWrites(t, served)
 		since := statements.mark()

@@ -131,13 +131,16 @@ type windowApprovalCheckRead struct {
 // tools), what else the reconcile's last complete read found of those rules (Rules, unread where a
 // read of an earlier release recorded the row), what their pull_request rules require of reviews,
 // whether a complete read of this release wrote those (ReviewsRead: false on a row an older
-// release wrote, whose review rules the columns' defaults hold), and when that read began.
+// release wrote, whose review rules the columns' defaults hold), whether that read found the
+// repository private (Private: false where it found it public or no read recorded it), and when
+// that read began.
 type WindowRepository struct {
 	Repo, DefaultBranch, BaseSHA string
 	RequiredChecks               []string
 	Rules                        mergewindow.BranchRules
 	Reviews                      mergewindow.ReviewRules
 	ReviewsRead                  bool
+	Private                      bool
 	ReadAt                       time.Time
 }
 
@@ -174,6 +177,7 @@ type WindowPullRequest struct {
 	closedRead    bool
 	linkedFrom    *string
 	claimIssue    *string
+	claimDeclared bool
 	files         []string
 	filesRead     bool
 	filesUnread   string
@@ -734,12 +738,12 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, check 
 	err := q.QueryRow(ctx, `
 		select repo, default_branch, base_sha, required_checks, read_at, required_check_apps, merge_queue,
 			required_approving_review_count, require_code_owner_review, require_last_push_approval, required_review_thread_resolution,
-			required_reviewers, reviews_read
+			required_reviewers, reviews_read, coalesce(private, false)
 		from merge_window_repositories where repo = $1`, repo).
 		Scan(&repository.Repo, &repository.DefaultBranch, &repository.BaseSHA, &repository.RequiredChecks, &repository.ReadAt,
 			&repository.Rules.CheckApps, &mergeQueue,
 			&repository.Reviews.Approvals, &repository.Reviews.CodeOwners, &repository.Reviews.LastPushApproval, &repository.Reviews.ThreadResolution,
-			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead)
+			&repository.Reviews.RequiredReviewers, &repository.ReviewsRead, &repository.Private)
 	// The reconcile writes both columns in one statement, so a null merge_queue is a row no read
 	// of this release recorded.
 	repository.Rules.Read, repository.Rules.MergeQueue = mergeQueue != nil, mergeQueue != nil && *mergeQueue
@@ -1009,7 +1013,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &f.Mergeable, &mergeableReadAt,
-			&checksHead, &settlement, &checksUnread, &p.linkedFrom, &p.claimIssue,
+			&checksHead, &settlement, &checksUnread, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
 			&checkHead, &checkName, &checkRun, &checkApp, &checkConclusion, &checkCompleted, &f.approvalCheckAnswered, &f.ReviewDecision,
 			&f.Labels); err != nil {
 			return p, err
@@ -1111,13 +1115,21 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 // their facts ($2 is mergewindow.UnreadQueue). After the facts come the checks row of the head
 // row's head (pull_request_window_checks): that head, null where no row is, its reduced view, and
 // whether its checks are unread, true where no row is; then linkedFrom, the SQL of the issue whose
-// link names a head row h (windowLinkedFrom); and last the reconcile's last read of the approval
-// check, its head, name and run, null where none is stored, and the greatest run id of the check
-// a read has answered (approval_check_answered), 0 where none is. One
-// statement reads that issue beside the row's own issue, its read time and whether a link's read
-// of it is owed, so a link change, which writes the link and owes the read in one commit
+// link names a head row h (windowLinkedFrom); then the issue the claims resolver answers for h
+// (merge_bot_claimed_issue: null while no current claim is read, ” where the read found none the
+// pull request can take) and whether h's stored claim declares a key, which a statement whose
+// claims is false reads as null and false; and last the reconcile's last read of
+// the approval check, its head, name and run, null where none is stored, and the greatest run id
+// of the check a read has answered (approval_check_answered), 0 where none is. One statement
+// reads that issue beside the row's own issue, its read time and whether a link's read of it is
+// owed, so a link change, which writes the link and owes the read in one commit
 // (Attributor.QueueLinkedReads), is either read whole or not at all.
-func windowPullRequestsQuery(linkedFrom, claimIssue string) string {
+func windowPullRequestsQuery(linkedFrom string, claims bool) string {
+	claim := `null::text, false`
+	if claims {
+		claim = `merge_bot_claimed_issue(h), exists (select from merge_bot_pull_request_claims k
+				where k.repo = h.repo and k.number = h.number and k.body_issue_key <> '')`
+	}
 	return `
 		select h.repo, h.number, h.head_sha, h.head_ref, h.base_ref, h.state, h.issue_key, h.attribution_source, h.title, h.url,
 			h.checked_at, exists (select from pull_request_link_reads l where l.repo = lower(h.repo) and l.number = h.number),
@@ -1136,7 +1148,7 @@ func windowPullRequestsQuery(linkedFrom, claimIssue string) string {
 				else $5::text
 			end, f.mergeable_read_at,
 			c.head_sha, c.settlement, coalesce(c.unread, true),
-			` + linkedFrom + `, ` + claimIssue + `,
+			` + linkedFrom + `, ` + claim + `,
 			f.approval_check_head, f.approval_check_name, f.approval_check_run_id, f.approval_check_app_id,
 			f.approval_check_conclusion, f.approval_check_completed_at,
 			coalesce(f.approval_check_answered, 0),
@@ -1150,4 +1162,4 @@ func windowPullRequestsQuery(linkedFrom, claimIssue string) string {
 }
 
 // windowPullRequests is ReadWindow's statement of the head rows, which reads no linking issue.
-var windowPullRequests = windowPullRequestsQuery("null::text", "null::text")
+var windowPullRequests = windowPullRequestsQuery("null::text", false)
