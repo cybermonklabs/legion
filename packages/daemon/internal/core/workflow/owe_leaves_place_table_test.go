@@ -237,7 +237,8 @@ func olCases() []olCase {
 			effects: []Effect{
 				mootStep(2, "LEG-7/a/2/checker/1", 1, core.NoLongerWanted),
 				{ID: 3, Kind: EffectOweTask, Owe: Owe{Claim: cImplA, Role: Implementer, Task: "a", Place: 1, Phase: Implementing, Entry: 2, MovedBack: true,
-					Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "t1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody},
+					Report: Handoff{Word: "test", Version: 1, Role: Tester, Session: "s-tester", Head: "t1", Verdict: VerdictFail, Summary: "tests fail", Body: failBody,
+						Record: "rec-t"},
 					Failed: FailedInput{Task: "t", Place: 1, Input: "a", Head: "a1"}}},
 				openStep(4, "LEG-7/a/1/implementer/2", 3),
 				stepEnd(5, StepRecord{Task: "t", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultFailed, Record: "rec-t", Commit: "t1"}),
