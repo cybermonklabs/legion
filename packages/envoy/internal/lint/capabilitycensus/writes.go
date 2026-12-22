@@ -26,27 +26,27 @@ import (
 // reaches every judge, and one of a body-target read's type every read.
 //
 // The route's transaction is the variable the handler's read-only BeginTx answers, followed down
-// each call that hands it to a parameter. A statement sent there passes where each of its
-// statements reads, or is one read-only mode refuses whatever it names: DDL, a select into among
-// it, of a temporary table too (statementReads); and where it calls no function but a built-in
-// readOnlyBuiltins names (provenCall), since a read can call one that changes what outlives the
-// check, as pg_current_xact_id's assignment of a transaction id does. Any other statement reports:
-// a write, and a call of a function of keyedwrite.WritingSQLFunctions, since Postgres runs it there
-// where its table is temporary, which a name with no schema is once the session has made one; and a
-// set, a prepare, a listen and the like, which can change what the check's later statements read or
-// outlive the check on its connection. So does a copy of pgx, whose table the census does not read.
-// A statement sent elsewhere, on the pool or on a transaction of its own, is judged by its SQL: a
-// read (a select, a with ... select, values or table that holds no write and no into) passes; a
-// write (keyedwrite.Writes, or a call of a function of keyedwrite.WritingSQLFunctions) passes only
-// at a site of the caller resolution's list (Census.Resolution) that the walk from the handler
-// reaches and no judge does, with the table and the columns the list names; and any other
-// statement, or one whose SQL the census cannot read, reports. A statement whose SQL is a parameter
-// of its function is judged where each reached caller names it. Wherever it is sent, a statement
-// reports that begins or ends a transaction, but the handler's own begin and a rollback of the
-// route's transaction, or that takes a lock, notifies, moves a sequence or sets the session
-// (statementReads, lockingFunction), unless the list names its site; and so does one whose
-// functions the census cannot read (readSQL). A statement's functions are those Postgres's scanner
-// reads it as calling, each by its name past any schema, quoted or not.
+// each call that hands it to a parameter. Wherever it is sent, a statement reports that calls a
+// function but a built-in readOnlyBuiltins names (provenCall), a function the migrations create
+// included, since a call can change what outlives its transaction, as pg_current_xact_id's
+// assignment of a transaction id or setseed's seed does. A statement sent on the route's
+// transaction passes where each of its statements reads, or is one read-only mode refuses whatever
+// it names: DDL, a select into among it, of a temporary table too (statementReads). Any other
+// statement reports: a write, since Postgres runs it there where its table is temporary, which a
+// name with no schema is once the session has made one; and a set, a prepare, a listen and the
+// like, which can change what the check's later statements read or outlive the check on its
+// connection. So does a copy of pgx, whose table the census does not read. A statement sent
+// elsewhere, on the pool or on a transaction of its own, is judged by its SQL: a read (a select, a
+// with ... select, values or table that holds no write and no into) passes; a write
+// (keyedwrite.Writes) passes only at a site of the caller resolution's list (Census.Resolution)
+// that the walk from the handler reaches and no judge does, with the table and the columns the list
+// names; and any other statement, or one whose SQL the census cannot read, reports. A statement
+// whose SQL is a parameter of its function is judged where each reached caller names it. Wherever
+// it is sent, a statement reports that begins or ends a transaction, but the handler's own begin
+// and a rollback of the route's transaction, or that takes a lock, notifies, moves a sequence or
+// sets the session (statementReads, lockingFunction), unless the list names its site; and so does
+// one whose functions the census cannot read (readSQL). A statement's functions are those
+// Postgres's scanner reads it as calling, each by its name past any schema, quoted or not.
 //
 // It reports besides each write that is no SQL: a method of docs.Service Census.DocsReads does not
 // name, the docs ledger's Queue, a graphstore writer, a call of pgx that is neither a statement nor

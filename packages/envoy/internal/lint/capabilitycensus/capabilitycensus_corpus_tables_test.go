@@ -69,6 +69,9 @@ type corpusTable struct {
 	atCalls map[corpusSite][]string
 	// resolution is the caller resolution's list of writes, by site, table and columns.
 	resolution []corpusWrite
+	// builtReads are the statements built at run time the walk of the capability route's writes
+	// passes, by site (Census.BuiltReads).
+	builtReads map[corpusSite]BuiltRead
 	// callbacks are, by a function outside the module, the func parameter it hands a callback and
 	// the functions of the module a call of it runs.
 	callbacks map[string]corpusCallback
@@ -385,6 +388,9 @@ var corpusTables = map[string]corpusTable{
 			{site: corpusSite{"api.server.touchAgentToken", "Exec", 1}, table: "agent_tokens", columns: []string{"last_used_at"}},
 			{site: corpusSite{"api.server.spendProof", "Exec", 1}, table: "dpop_proofs", columns: []string{"expires_at", "htu", "jti"}},
 			{site: corpusSite{"api.sendTokenWrite", "Exec", 1}, table: "agent_tokens", columns: []string{"last_used_at"}},
+		},
+		builtReads: map[corpusSite]BuiltRead{
+			{"api.readStepsHeld", "Exec", 1}: {Code: "5038fc2ac5d9beff", Reason: "heldStepsStatement reads the keys of the table its caller names, a constant"},
 		},
 	},
 	"writesformat": {
