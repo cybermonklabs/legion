@@ -2,7 +2,6 @@ package record
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,17 +11,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-// The architect-stalled wake is a controller notice and no architect's. The architect is the
-// role a notice would otherwise go to, and every arm of the wake is a reading that it did not
-// take its work, is not there, or has not moved, so there is nobody inside the tree to tell. The
-// validation takes it in a ControllerNotice, whose table classes it a wake, and refuses it in a
-// Notice, which is what that split of the two notice-kind lists means.
-func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T) {
+// Old controller rows remain decodable so that the outbox can finish them without publishing.
+// Admission uses the ordinary notice kind for the architect who can register the missing gate.
+func TestArchitectStallNoticesTakeHistoricalAndArchitectRows(t *testing.T) {
 	if class, classed := ControllerNoticeClass(ArchitectStalledNotice); !classed || class != ClassWake {
-		t.Fatalf("the %s kind is classed %q (%t), want a wake, so a notice of it reaches the controller", ArchitectStalledNotice, class, classed)
+		t.Fatalf("the historical %s kind is classed %q (%t), want a wake", ArchitectStalledNotice, class, classed)
 	}
-	if validNoticeKind(ArchitectStalledNotice) {
-		t.Fatalf("the %s kind is on the architect's own list, so an architect would be told a wake meant for the controller", ArchitectStalledNotice)
+	if !validNoticeKind(ArchitectStalledNotice) {
+		t.Fatalf("the %s kind cannot reach the architect who can register the gate", ArchitectStalledNotice)
 	}
 	at := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
 	reason := ArchitectTookNothing.Words() + ": the task of phase entry 3 was first queued to the architect's claim of LEGION-208"
@@ -30,16 +26,15 @@ func TestTheArchitectStalledWakeIsOneOfTheControllerOnlyNoticeKinds(t *testing.T
 		t.Fatalf("the wake the daemon writes is refused: %v", err)
 	}
 	if _, err := NewOutboxRow("LEGION-208", ControllerNotice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect}, at); err == nil {
-		t.Fatalf("a wake carrying no reason is taken, and a controller reading it would learn nothing of which arm raised it")
+		t.Fatal("a historical architect stall without its reason should be invalid")
 	}
-	if _, err := NewOutboxRow("LEGION-208", Notice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect, Reason: reason}, at); err == nil {
-		t.Fatalf("the wake is taken as an architect's notice, which is the one reader that cannot act on it")
+	reason = "The root has no registered design gate."
+	if _, err := NewOutboxRow("LEGION-208", Notice{Kind: ArchitectStalledNotice, Role: claim.RoleArchitect, Reason: reason}, at); err != nil {
+		t.Fatalf("the architect's notice is refused: %v", err)
 	}
 }
 
-// Each arm says its own words, and no two arms say the same ones: the reason of every wake
-// begins with them (admit's wakeStalledArchitects), so a controller holding two wakes of one root
-// reads two different facts rather than one sentence twice.
+// Each legacy arm has its own prefix, which tells the retire path whether to log the evidence.
 func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
 	said := map[string]ArchitectStallArm{}
 	for _, arm := range []ArchitectStallArm{ArchitectTookNothing, ArchitectClaimUnreachable, ArchitectSlowBeforeGate} {
@@ -55,59 +50,6 @@ func TestEachArchitectWakeArmSaysWordsOfItsOwn(t *testing.T) {
 		}
 		said[words] = arm
 	}
-}
-
-// The mark tells once for one issue, one tree, one run and one arm, and tells again for a second
-// arm and for the run after it. It is what keeps the wake the admission pass raises to one
-// however many facts, ticks and sweeps read the same root (admit's architectStalls), and the
-// pass writes every mark of one pass in one call, so the call answers each stall at its own
-// index: a mark that stands answers false, and so does a second copy of one stall in the same
-// call. The read the entry sweep's gate makes before any of that (ArchitectStallsUntold) says
-// whether any stall would still be told, and it changes nothing.
-func TestTheArchitectWakeMarkTellsOncePerArmAndRun(t *testing.T) {
-	ctx := context.Background()
-	st := migratedStore(t)
-	records := NewStore()
-	root := issueFixture("LEGION-829")
-	root.Parent = nil
-	at := time.Date(2026, 11, 12, 9, 0, 0, 0, time.UTC)
-	stall := func(arm ArchitectStallArm, generation uint64, at time.Time) ArchitectStall {
-		return ArchitectStall{Issue: root.Key, Tree: root.Tree, Generation: generation, Arm: arm, At: at}
-	}
-	took := stall(ArchitectTookNothing, root.Generation, at)
-	slow := stall(ArchitectSlowBeforeGate, root.Generation, at)
-	nextRun := stall(ArchitectTookNothing, root.Generation+1, at)
-	inTx(t, st, func(tx pgx.Tx) {
-		seedAt(t, tx, root, root.Phase)
-		untold, err := records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{took})
-		must(t, err)
-		if !untold {
-			t.Fatalf("an arm no call has marked reads as told, so the sweep's gate would never open for it")
-		}
-		told, err := records.TellArchitectsStalled(ctx, tx, []ArchitectStall{took})
-		must(t, err)
-		if len(told) != 1 || !told[0] {
-			t.Fatalf("the first call for an arm answers %v, want [true]: nothing would ever tell the controller", told)
-		}
-		if untold, err = records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{took}); err != nil || untold {
-			t.Fatalf("an arm marked told reads as untold (%v), so the sweep's gate would open for it on every period", err)
-		}
-		if untold, err = records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{took, slow}); err != nil || !untold {
-			t.Fatalf("a second arm of the same root reads as told (%v), so one arm would hide the other at the gate", err)
-		}
-		told, err = records.TellArchitectsStalled(ctx, tx, []ArchitectStall{stall(ArchitectTookNothing, root.Generation, at.Add(time.Minute)), slow, nextRun, slow})
-		must(t, err)
-		if want := []bool{false, true, true, false}; !slices.Equal(told, want) {
-			t.Fatalf("the second call answers %v, want %v: the marked arm again tells nothing, a second arm and the run after a re-admission each tell, and a second copy of one stall in one call tells nothing",
-				told, want)
-		}
-		if untold, err = records.ArchitectStallsUntold(ctx, tx, []ArchitectStall{took, slow, nextRun}); err != nil || untold {
-			t.Fatalf("every stall marked reads as untold (%v), want none", err)
-		}
-		if untold, err = records.ArchitectStallsUntold(ctx, tx, nil); err != nil || untold {
-			t.Fatalf("no stall at all reads as untold (%v), want nothing to tell", err)
-		}
-	})
 }
 
 // The batched read of the architects' phases rows carries the moment each entry was raised and

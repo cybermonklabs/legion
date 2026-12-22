@@ -231,8 +231,8 @@ type providerErrorClass struct {
 }
 
 // classifyProviderError maps the turn policy's class to a claim failure and
-// keeps its cause text for the claim, prompt and notice. Every transient turn
-// counts toward the run whose sixth turn tells the controller.
+// keeps its cause text for the claim, prompt and report. Every transient turn
+// counts toward the consecutive-error report at the sixth turn.
 //
 // A cyber-policy refusal (codeCyberPolicy) is transient whatever its status, a
 // 400 among them: Oh My Pi goes on with the refused turn on a model of its

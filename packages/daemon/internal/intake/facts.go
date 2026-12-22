@@ -2857,9 +2857,7 @@ func (f MemoryGuardKill) namedIssue() (string, bool) { return f.Issue, true }
 //
 // Token and PodUID are the launcher session's own (the claim the connection authenticated for and
 // its pod), never anything the report says. The controller's pod is of no issue, so the fact names
-// none. The workflow tells the project's controller, in a controller notice of its own for each
-// kill, which of its programs was ended and why, in the note the report's Cause chooses
-// (workflow's controllerMemoryGuardKill).
+// none. The workflow logs the process and cause once, after the fact commits.
 type ControllerMemoryGuardKill struct {
 	Token  claim.Token
 	PodUID string

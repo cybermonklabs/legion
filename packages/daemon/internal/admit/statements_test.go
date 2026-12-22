@@ -87,14 +87,9 @@ func seedSlottedWorker(t *testing.T, pool *pgxpool.Pool, key, rank string) {
 // records come in, and another project's slot in the shared table is neither released nor
 // counted.
 //
-// The count holds as well where every slotted root is stalled: each has stood at admitted past
-// the gate arm's bound with no step of its design gate registered, and an earlier fact has told
-// the project's controller so. The pass reads that arm over every root on every pass (the pass
-// rule, Admission.Apply), asks once whether a controller is registered to be told, and marks what
-// it reads in one statement for the whole pass (record.Store.TellArchitectsStalled), so a root
-// that stays stalled costs no statement of its own. The first root's spec is registered after it
-// was told, for the document version, so the smaller of the two stalled runs holds two roots: one
-// that stays stalled beside it.
+// The count also holds after every slotted root's gate stall has been recorded. The pass
+// reads the action marks in one query, so a root that remains stalled adds no statement.
+// The smaller run holds two roots so one remains stalled after the version fact.
 //
 // It holds too where beside each root a slotted issue works the step of a plan
 // (seedSlottedWorker): the pass names each one's phase worker from one read of all their open
@@ -130,13 +125,12 @@ func TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld(t *testing.T) {
 			if _, err := pool.Exec(context.Background(), `update slots set admitted_at = $1`, fixedNow.Add(-pastTheGate)); err != nil {
 				t.Fatalf("age the slots of %d roots past the gate arm's bound: %v", held, err)
 			}
-			if _, err := applyRankedFact(t, context.Background(), pool, "entry-sweep", "tell-the-stalls", intake.EntrySweep{}, handlers...); err != nil {
-				t.Fatalf("apply the fact that tells the controller of %d stalled roots: %v", held, err)
+			if _, err := applyRankedFact(t, context.Background(), pool, "entry-sweep", "record-the-stalls", intake.EntrySweep{}, handlers...); err != nil {
+				t.Fatalf("record the gate stalls of %d roots: %v", held, err)
 			}
 			for i := range held {
-				if wakes := architectWakes(t, pool, slottedKey(i)); len(wakes) != 1 {
-					t.Fatalf("the architect wakes of %s before the counted facts = %q, want the one the first fact told: the case's premise", slottedKey(i), wakes)
-				}
+				assertArchitectStallEffects(t, pool, nil, slottedKey(i), []record.ArchitectStallArm{record.ArchitectSlowBeforeGate},
+					"the first pass recorded this stall before statement counts begin")
 			}
 		}
 		// The document the version fact names is the first root's registered spec, at the

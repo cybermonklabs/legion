@@ -21,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -789,6 +790,79 @@ func TestARateLimitedDefaultBranchReadDeliversTheEventAgainAfterGitHubsWait(t *t
 				t.Fatalf("zeta/tools' entry = %+v, want both Apps installed and the limit as its read error", entry)
 			}
 		})
+	}
+}
+
+func TestAnUnrecordedIssueRetriesAfterGitHubs429(t *testing.T) {
+	t.Parallel()
+	const project, key, eventID = "LEGION", "LEGION-2", "dispatch-17"
+	const retryAfter = time.Second
+	github := newLimitedGitHub(t, limitedBoth, func(w http.ResponseWriter, repo string, read int) bool {
+		if repo != "zeta/tools" || read != 1 {
+			return false
+		}
+		w.Header().Set("Retry-After", "1")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"message":"You have exceeded a secondary rate limit."}`)
+		return true
+	})
+	pool := isolatedOutboxPool(t)
+	js := workflowJetStream(t, workflowNATS(t))
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	w := &workflowRuntime{installs: &installations{}, repositories: newRepositories(project, ghrepo.Renames{}), log: quietLogger(),
+		dispatch:        &outboxDispatch{},
+		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)}
+	event := json.RawMessage(`{"id":17,"seq":1,"issue_key":"LEGION-2","type":"issue.created","notify":true,` +
+		`"actor":{"kind":"user","id":"operator"},"payload":{"key":"LEGION-2","title":"An unrecorded issue","status":"todo",` +
+		`"rank":"M","labels":["legion"],"resolved_repo":"zeta/tools","blocked_by":[],"claim":null}}`)
+	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
+		Project: project, AckWait: time.Minute, NakDelay: 20 * time.Millisecond, Logger: quietLogger(),
+		PrepareRepository: func(ctx context.Context, issue intake.DispatchIssue) (intake.DispatchIssue, error) {
+			return w.prepareUnrecorded(ctx, issue, false)
+		},
+		ReadDispatchEvent: func(_ context.Context, issue string, id int64) (json.RawMessage, bool, error) {
+			if issue != key || id != 17 {
+				return nil, false, fmt.Errorf("unexpected Dispatch issue event read %s/%d", issue, id)
+			}
+			return event, true, nil
+		},
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the admission retry"),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer consumers.Close()
+	var applied atomic.Int64
+	done := make(chan error, 1)
+	go func() { done <- consumers.Run(ctx, factCount{n: &applied}) }()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	const subject = "notifications.dispatch.issue.LEGION-2.issue.created"
+	body, err := json.Marshal(map[string]any{"event_id": eventID, "source": "dispatch", "source_event_id": eventID,
+		"topic": subject, "dedupe_key": eventID, "issued_at": time.Now().UnixMilli(), "payload_summary": "Issue created",
+		"payload": string(event), "trace_id": eventID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := js.Publish(ctx, subject, body); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the admission event applies after the GitHub rate limit", func() bool {
+		var processed bool
+		if err := pool.QueryRow(ctx, `select exists (select 1 from processed_events where source = 'dispatch' and event_id = $1)`, eventID).Scan(&processed); err != nil {
+			t.Fatalf("read the event's processed mark: %v", err)
+		}
+		return processed
+	})
+	if reads := github.readsOf("zeta/tools"); len(reads) != 2 || reads[1].Sub(reads[0]) < retryAfter || applied.Load() != 1 {
+		t.Fatalf("GitHub read times = %v, handler calls = %d; want a retry after at least %s and one application", reads, applied.Load(), retryAfter)
+	}
+	var kept bool
+	if err := pool.QueryRow(ctx, `select exists (select 1 from intake_failures where event_id = $1)`, eventID).Scan(&kept); err != nil || kept {
+		t.Fatalf("the admitted event still has an intake record: %t, %v", kept, err)
 	}
 }
 

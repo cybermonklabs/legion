@@ -375,7 +375,7 @@ func controllerNotices(t *testing.T, store *Store) []record.OutboxRow {
 //
 // The roll forward after the rollback is this release's Migrate, which finds the migration's
 // version recorded and applies nothing, and reads the records where they stood: the two still
-// open are in the state, and a new give-up is recorded and counted in a new notice.
+// open are in the state, and a new give-up is still recorded.
 func TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -468,8 +468,8 @@ func TestTheIntakeGiveUpWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 			return err
 		}
 		gave, ok, err := records.GiveUpIntakeMessage(ctx, tx, "LEGION", failure.ID, record.GiveUpBound, failure.LastError, later)
-		if err != nil || !ok || gave.NoticeID == 0 {
-			return fmt.Errorf("the roll forward's give-up = %#v, %t, %v; want it given up and counted in a notice", gave, ok, err)
+		if err != nil || !ok || !gave.GivenUp() || gave.ID != failure.ID {
+			return fmt.Errorf("the roll forward's give-up = %#v, %t, %v; want record %d marked given up", gave, ok, err, failure.ID)
 		}
 		return nil
 	}); err != nil {

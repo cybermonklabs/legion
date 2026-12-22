@@ -1,10 +1,12 @@
 package intake
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
@@ -53,7 +55,7 @@ func (h *holdDeliveryHandler) ResolveKeptReview(_ context.Context, review PullRe
 }
 func (h *holdDeliveryHandler) PullRequestNames(repo string) []string { return []string{repo} }
 func (h *holdDeliveryHandler) Project() string                       { return "CAPTURE" }
-func (h *holdDeliveryHandler) GiveUpGoneReview(context.Context, pgx.Tx, int64, string) (record.IntakeFailure, bool, error) {
+func (h *holdDeliveryHandler) GiveUpGoneReview(context.Context, pgx.Tx, string, int64, string) (record.IntakeFailure, bool, error) {
 	return record.IntakeFailure{}, false, errors.New("unexpected gone review")
 }
 func (h *holdDeliveryHandler) Logger() *slog.Logger { return slog.Default() }
@@ -127,10 +129,11 @@ func TestAHeldRecorderSurvivesAStoppedOrCrashedDelivery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
+			seedOwnedIntakeIssue(t, pool, "CAPTURE-208")
 			now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 			consumer := githubConsumerName("CAPTURE")
 			const subject = "notifications.github.sjawhar.legion.pr.42"
-			data := envelopeWithID(t, capturedGitHubEnvelope(t, "pr-opened.json"), "held-opened")
+			data := envelopeWithID(t, bytes.ReplaceAll(capturedGitHubEnvelope(t, "pr-opened.json"), []byte("LEGION-208"), []byte("CAPTURE-208")), "held-opened")
 			message := record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject, StreamSeq: 100, StoredAt: now, Payload: data, EventSource: "github", EventID: "held-opened"}
 			keepReviewRow(t, pool, message, "kept-review", now)
 			seedFailure(t, pool, message, 28, 28, now.Add(-3*time.Hour))
@@ -243,10 +246,11 @@ func TestADeliveryThatEndsAsAWaitIsOneThatEnded(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			pool := migratedPool(t)
+			seedOwnedIntakeIssue(t, pool, "CAPTURE-208")
 			now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 			consumer := githubConsumerName("CAPTURE")
 			const subject = "notifications.github.sjawhar.legion.pr.42"
-			data := envelopeWithID(t, capturedGitHubEnvelope(t, "pr-opened.json"), "waiting-opened")
+			data := envelopeWithID(t, bytes.ReplaceAll(capturedGitHubEnvelope(t, "pr-opened.json"), []byte("LEGION-208"), []byte("CAPTURE-208")), "waiting-opened")
 			message := record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject, StreamSeq: 100, StoredAt: now, Payload: data, EventSource: "github", EventID: "waiting-opened"}
 			run := productionRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 			h := &holdDeliveryHandler{}
@@ -288,6 +292,31 @@ func TestADeliveryThatEndsAsAWaitIsOneThatEnded(t *testing.T) {
 	}
 }
 
+func TestAnUnownedRecorderWithAFailedKeptReviewReadIsTerminated(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	now := time.Now().UTC()
+	consumer := githubConsumerName("CAPTURE")
+	const subject = "notifications.github.sjawhar.legion.pr.42"
+	data := envelopeWithID(t, capturedGitHubEnvelope(t, "pr-opened.json"), "unowned-held-opened")
+	keepReviewRow(t, pool, record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject,
+		StreamSeq: 5, StoredAt: now.Add(-time.Minute), Payload: data}, "unowned-kept-review", now)
+	logs := &lockedBuffer{}
+	run := productionRun(t, pool, logs, clocktest.New(now))
+	delivery := newDelivery(t, consumer, subject, data, 100, now)
+	handler := &holdDeliveryHandler{fail: true}
+	consumeDelivery(context.Background(), delivery, run, handler)
+	if handler.reads != 1 {
+		t.Fatalf("read the kept review %d times, want its failing read to run before checking the owner", handler.reads)
+	}
+	if acks, terms, naks := delivery.asked(); acks != 0 || terms != 1 || len(naks) != 0 {
+		t.Fatalf("settlement = %d acknowledgements, %d terminations, naks %v; want one termination", acks, terms, naks)
+	}
+	if failures, notices := intakeRecords(t, pool), readFailureRecipientNotices(t, pool); len(failures) != 0 || len(notices) != 0 || strings.Contains(logs.String(), giveUpLine) {
+		t.Fatalf("the unowned failed read left records %+v or notices %+v, or logged a give-up:\n%s", failures, notices, logs)
+	}
+}
+
 // A held recorder's failure write and a delete of its kept review, at once, both commit (the
 // reviewer's P3 at 8732f79d). The failure already names the review, from an earlier held delivery,
 // so the delete's on delete set null takes the failure's row after the review's. The test plays the
@@ -300,10 +329,11 @@ func TestAHeldFailureWriteAndADeleteOfItsReviewBothCommit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := migratedPool(t)
+	seedOwnedIntakeIssue(t, pool, "CAPTURE-208")
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := githubConsumerName("CAPTURE")
 	const subject = "notifications.github.sjawhar.legion.pr.42"
-	data := envelopeWithID(t, capturedGitHubEnvelope(t, "pr-opened.json"), "held-opened")
+	data := envelopeWithID(t, bytes.ReplaceAll(capturedGitHubEnvelope(t, "pr-opened.json"), []byte("LEGION-208"), []byte("CAPTURE-208")), "held-opened")
 	message := record.IntakeMessage{Project: "CAPTURE", Consumer: consumer, Subject: subject, StreamSeq: 100, StoredAt: now, Payload: data, EventSource: "github", EventID: "held-opened"}
 	reviewID := keepReviewRow(t, pool, message, "kept-review", now)
 	seedFailure(t, pool, message, 29, 29, now.Add(-3*time.Hour))

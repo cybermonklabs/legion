@@ -606,6 +606,9 @@ const outboxErrorInFull = "outbox row's error in full; the row and the lines abo
 // retried or finished refused, and the whole text is in the log even where the retry's or the
 // finish's own write then fails.
 func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
+	if err == errRetiredControllerNoticeSettled {
+		return
+	}
 	if err != nil {
 		r.noteLimit(row, err)
 		kept := storetext.FarSideError(err.Error())
@@ -4154,7 +4157,7 @@ func (r *outbox) publishToRole(ctx context.Context, key, topic, message, noHolde
 // delivery on the controller's half of the store's record of that read once the listener takes it
 // (noReaderNoticeEnded); while it waits, it writes nothing.
 func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, payload record.ControllerNotice) error {
-	if handled, err := convertRetiredNotice(ctx, nil, row.Issue, payload, &row.ID); handled || err != nil {
+	if handled, err := r.convertQueuedControllerNotice(ctx, row, payload); handled || err != nil {
 		return err
 	}
 	class, _ := record.ControllerNoticeClass(payload.Kind)

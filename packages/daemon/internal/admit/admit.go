@@ -781,17 +781,6 @@ func (a *Admission) wakeController(ctx context.Context, tx pgx.Tx, notice record
 	return true, nil
 }
 
-// TellController queues notice on issue in the caller's transaction, for a caller outside any
-// fact: the supervisor, whose machine decides inside its own lock (supervise's
-// Deps.ProviderErrorRunReached, wired in internal/daemon, which opens the transaction). It is
-// wakeController and nothing else: a controller that is not registered is told nothing, and a
-// notice the same wake already waits to send stops this one, so a run of the same cause on the
-// same claim is one wake and another claim's run is a wake of its own (record.NoticePerClaim).
-func (a *Admission) TellController(ctx context.Context, tx pgx.Tx, notice record.ControllerNotice, issue string) error {
-	_, err := a.wakeController(ctx, tx, notice, issue, a.now())
-	return err
-}
-
 // queuePersonHandover handles a person's legion label on an unrecorded triage root.
 // The outbox checks the status and label again before writing todo. A pending handover
 // already carries that write, so a repeat label event or boot listing queues no second row.
@@ -4476,11 +4465,7 @@ func (a *Admission) OwesEntryWork(ctx context.Context, tx pgx.Tx) (bool, error) 
 			return true, nil
 		}
 	}
-	session, err := a.store.ControllerSession(ctx, tx, a.project)
-	if err != nil || session == "" {
-		return false, err
-	}
-	return a.store.ArchitectStallsUntold(ctx, tx, stallMarks(stalls))
+	return false, nil
 }
 
 // owedEntryRoles is every role of an issue at work that is behind the entry it stands on

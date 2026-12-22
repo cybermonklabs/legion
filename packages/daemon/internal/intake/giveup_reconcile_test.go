@@ -24,6 +24,7 @@ import (
 func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	seedFailureRecipientIssue(t, pool)
 	now := time.Date(2026, 12, 16, 3, 0, 0, 0, time.UTC)
 	fails := handlerFunc(func(context.Context, pgx.Tx, Fact) (Result, error) { return Result{}, errors.New("the handler fails") })
 	for _, row := range []struct {
@@ -54,8 +55,8 @@ func TestADispatchGiveUpTellsTheIssueReconcileItsIssueOnceItCommits(t *testing.T
 			}
 			delivery := newDelivery(t, row.consumer, row.subject, row.data, row.seq, now.Add(-time.Minute))
 			consumeDelivery(context.Background(), delivery, run, fails)
-			if f, ok := intakeRecordOf(t, pool, row.consumer, row.seq); !ok || !f.GivenUp() {
-				t.Fatalf("the record of message %d = %+v (found %t), want it given up", row.seq, f, ok)
+			if f, ok := intakeRecordOf(t, pool, row.consumer, row.seq); ok != (row.told != nil) || (ok && !f.GivenUp()) {
+				t.Fatalf("the record of message %d = %+v (found %t), want a give-up only for a Dispatch issue", row.seq, f, ok)
 			}
 			mu.Lock()
 			defer mu.Unlock()

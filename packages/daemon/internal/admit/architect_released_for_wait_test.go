@@ -61,7 +61,7 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 		)
 		pool := migratedPool(t)
 		registerController(t, pool)
-		admission := quiet(t, 1)
+		admission, logged := stallRecordingAdmission(t, 1)
 		fixture := architectWakeRoot(root)
 		fixture.state, fixture.task = supervise.StateFailed, false
 		seedArchitectWakeRoot(t, pool, fixture)
@@ -80,6 +80,6 @@ func TestTheArchitectOfARootReleasedForAWaitIsStillReached(t *testing.T) {
 		if arms := architectStallArmsOf(t, pool, admission, root); !slices.Equal(arms, want) {
 			t.Fatalf("the state's reading of %s names the arms %v, want %v: %s", root, arms, want, why)
 		}
-		assertArchitectWakes(t, pool, root, want, why)
+		assertArchitectStallEffects(t, pool, logged, root, want, why)
 	})
 }

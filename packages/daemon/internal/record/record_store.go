@@ -752,24 +752,6 @@ type Store interface {
 	// generation of the tree and so tells it anew, and so does a hand-over, which gives the issue a
 	// tree of its own.
 	TellChildrenFirst(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64, at time.Time) (bool, error)
-	// TellArchitectsStalled marks that the project's controller has been told each of stalls,
-	// for the run its generation names of its tree, and answers, at each index of stalls,
-	// whether this call is the telling of that one: a stall already marked, or one an earlier
-	// index of the same call marked, answers false, so the one row decides who tells. Each arm has
-	// a mark of its own, so a root two arms read wakes the controller twice and one arm hides no
-	// other. Each arm is told once, because the pass that raises them runs again and again (the
-	// pass rule on admit's Admission.Apply), and a wake that pass repeats would bury the
-	// controller's topic. A re-admission opens a new generation and tells it anew, as
-	// TellChildrenFirst does, and the tree is in the key for the same reason: a generation names a
-	// run within one tree alone. It is one statement however many stalls it marks, and none for no
-	// stall, since every pass of the project calls it
-	// (admit's TestAFactAsksAsManyStatementsWhateverNumberOfSlotsIsHeld).
-	TellArchitectsStalled(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) ([]bool, error)
-	// ArchitectStallsUntold says whether any of stalls holds no mark yet, which is whether the
-	// pass TellArchitectsStalled is called from would tell the controller anything. It writes
-	// nothing, so the entry sweep's gate asks it in its read-only transaction (admit's
-	// OwesEntryWork), in one statement, and in none for no stall.
-	ArchitectStallsUntold(ctx context.Context, tx pgx.Tx, stalls []ArchitectStall) (bool, error)
 	// ForgetKeptDecisions tells what outbox row's published catch-up named of what tree is owed
 	// (KeptDecisions), of the rows row claims or nothing claims: every parked decision still
 	// standing at the reference and time it named — a newer decision on the same reference, kept
@@ -1681,10 +1663,10 @@ type Store interface {
 	// and newest stream sequence, and the newest records, at most newest, without their headers
 	// and payload (intake_failures.go).
 	OpenIntakeGiveUps(ctx context.Context, tx pgx.Tx, project string, newest int) (IntakeGiveUps, error)
-	// GiveUpGoneKeptReview gives up, in the recording's transaction, a kept review GitHub reports
-	// gone, whole, as given up gone, counted as every give-up is (intake_failures.go); the daemon's
-	// records wake the controller notice's lane once it commits.
-	GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (IntakeFailure, bool, error)
+	// IntakeGiveUpByID reads the full message of project's give-up, including closed records.
+	IntakeGiveUpByID(ctx context.Context, tx pgx.Tx, project string, id int64) (IntakeFailure, error)
+	// GiveUpGoneKeptReview moves a kept review GitHub reports gone in issue's PR recording.
+	GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, issue string, id int64, lastError string, now time.Time) (IntakeFailure, bool, error)
 	// FinishOutbox ends the run of row id that leaseToken holds: it deletes the row, or frees it to
 	// run again at once where an enqueue queued it again during the run (Postgres's finishLease). A
 	// stale lease's finish is a no-op, so a worker whose lease expired never removes or frees the

@@ -1,8 +1,11 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -143,60 +146,55 @@ func TestMemoryGuardAKillReportedTwiceIsOneNoteOnTheReportingRolesTopic(t *testi
 	}
 }
 
-// The holder applies a kill of the controller's pod as one fact under the kill's own identity, so
-// the same report sent twice is one fact and one controller notice; the outbox's run publishes
-// that notice once, to the controller's role topic while the registered controller session holds
-// the role live, as `memory-guard-kill on LEGION`, and to no other topic. The notice's reason is
-// the guard's note whole: the process, its pid, its size, the pod's reading and the limit, then
-// the advice, with no pointer to the controller's skill, which has no section for this notice
-// (dispatch://INFRA-3368/ask/aa99c6ba-8a58-4830-998c-7f8102f65dd0).
-func TestMemoryGuardAControllerKillReportedTwiceIsOneNoticeOnTheControllersRoleTopic(t *testing.T) {
+// Redelivery of one report must not create another error line or an outbox row.
+func TestMemoryGuardAControllerKillReportedTwiceIsLoggedOnce(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	records := record.NewStore()
-	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
-	kills := &memoryGuardKills{}
-	kills.bind(pool, []intake.Handler{engine})
-	token := claim.ControllerToken("legion")
-	report := memoryGuardKill()
-	report.Guard = "guard-c0de"
+	for _, registered := range []bool{false, true} {
+		t.Run(fmt.Sprintf("registered=%t", registered), func(t *testing.T) {
+			ctx := context.Background()
+			pool := isolatedOutboxPool(t)
+			if registered {
+				registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
+			}
+			var logged bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&logged, nil))
+			records := record.NewStore()
+			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+				Steps: config.DesignGateRootIssues.Steps()}, log, workflowtest.Core)
+			kills := &memoryGuardKills{}
+			kills.bind(pool, []intake.Handler{engine})
+			token := claim.ControllerToken("legion")
+			report := memoryGuardKill()
+			report.Guard = "guard-c0de"
 
-	for range 2 {
-		if err := kills.controllerKilled(ctx, token, "pod-controller", report); err != nil {
-			t.Fatalf("apply the controller's kill: %v", err)
-		}
-	}
-
-	if applied := appliedMemoryGuardKills(t, pool, "memory-guard-kill:guard-c0de:3"); applied != 1 {
-		t.Fatalf("the kill is applied as %d facts under memory-guard-kill:guard-c0de:3, want one", applied)
-	}
-
-	registerProjectControllerAs(t, pool.Config().ConnString(), "legion", "ses_controller")
-	publisher := &outboxPublisher{}
-	publisher.holds(legionController, "ses_controller")
-	runner := &outbox{log: quietLogger(), pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, project: "legion", now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
-	for run := range 2 {
-		if err := runner.RunOnce(ctx); err != nil {
-			t.Fatalf("run %d: %v", run, err)
-		}
-	}
-	const topic = controllerRoleTopic
-	published := publisher.publishes()
-	if len(published) != 1 || published[0].topic != topic || published[0].message != "memory-guard-kill on LEGION" {
-		t.Fatalf("published %+v, want one notice on %s as memory-guard-kill on LEGION", published, topic)
-	}
-	notice, ok := published[0].payload.(record.Notice)
-	if !ok || notice.Kind != record.MemoryGuardKillNotice || notice.Role != claim.RoleController {
-		t.Fatalf("the published payload is %#v, want a memory-guard-kill notice of the controller", published[0].payload)
-	}
-	const reason = "The launcher's memory guard stopped one of your processes with SIGKILL because your pod was near its memory limit: " +
-		"`python3` (pid 4242) held 812.40 MiB of anonymous memory while the pod's anonymous memory read 3.13 GiB of its 4.00 GiB limit. " +
-		"Your session and the pod's other processes go on. " +
-		"Do not run the same program again unchanged: bound its output (a page, a limit, a stream), " +
-		"or send heavy work where your deployment's instructions say."
-	if notice.Reason != reason {
-		t.Fatalf("the notice's reason is %q, want %q", notice.Reason, reason)
+			for range 2 {
+				if err := kills.controllerKilled(ctx, token, "pod-controller", report); err != nil {
+					t.Fatalf("apply the controller's kill: %v", err)
+				}
+			}
+			if applied := appliedMemoryGuardKills(t, pool, "memory-guard-kill:guard-c0de:3"); applied != 1 {
+				t.Fatalf("applied %d facts for one report, want one", applied)
+			}
+			const message = "workflow: the memory guard stopped a process in the controller's pod"
+			if got := strings.Count(logged.String(), message); got != 1 || !strings.Contains(logged.String(), `level=ERROR msg="`+message+`"`) {
+				t.Fatalf("controller kill log = %s, want one error line for the report", &logged)
+			}
+			if got := outboxRows(t, pool); got != 0 {
+				t.Fatalf("the controller kill queued %d outbox rows, want none", got)
+			}
+			publisher := &outboxPublisher{}
+			if registered {
+				publisher.holds(legionController, "ses_controller")
+			}
+			runner := &outbox{log: log, pool: pool, dispatchProject: "LEGION", records: records, notices: publisher, project: "legion",
+				now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+			if err := runner.RunOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := publisher.publishes(); len(got) != 0 {
+				t.Fatalf("the controller kill was published: %+v", got)
+			}
+		})
 	}
 }
 

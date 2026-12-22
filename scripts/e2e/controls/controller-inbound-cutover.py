@@ -157,7 +157,7 @@ WAKE_CONTROLS = {
 
 def permit_publish(source: str, kind: str, reason: str = "") -> str:
     # Leave the shared kind list, boot cleanup, and delivery report handling alone.
-    call = "\tif handled, err := convertRetiredNotice(ctx, nil, row.Issue, payload, &row.ID); "
+    call = "\tif handled, err := r.convertQueuedControllerNotice(ctx, row, payload); "
     still_retired = f"payload.Kind != record.{kind}"
     if reason:
         still_retired = f'({still_retired} || payload.Reason != "{reason}")'
