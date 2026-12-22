@@ -22,7 +22,10 @@ go_library(
 go_test(
     name = "goingjudge_test",
     size = "small",
-    srcs = ["planner_test.go"],
+    srcs = [
+        "fields_test.go",
+        "planner_test.go",
+    ],
     embed = [":goingjudge"],
     deps = [
         "//packages/envoy/agentloop",

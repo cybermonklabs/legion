@@ -1,0 +1,434 @@
+package goingjudge
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"unicode"
+
+	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
+)
+
+const (
+	fieldUpdate    = "dispatch_issue_update"
+	statusQuestion = "operation:dispatch_issue_update:status"
+	prioQuestion   = "operation:dispatch_issue_update:priority"
+	assignQuestion = "operation:dispatch_issue_update:assignee"
+	assigneeChoice = "argument:assignee"
+	literalWords   = "reopen this as todo and make it P0, it paged nobody last night"
+	compoundWords  = "Assign DEMO-17 to eli and set it to todo."
+	compoundRows   = `{"DEMO-17":{"assignee":"eli@example.com","status":"todo"}}`
+	eli            = "eli@example.com"
+	otherEli       = "z-eli@example.com"
+	nearbyEli      = "elina@example.com"
+
+	// The directory adapter returns substring hits, not eligible assignments.
+	oneEli  = `[{"name":"Elina","email":"elina@example.com"},{"name":"Eli","email":"eli@example.com"}]`
+	twoElis = `[{"name":"Eli","email":"z-eli@example.com"},{"name":"Elina","email":"elina@example.com"},{"name":"Eli","email":"eli@example.com"}]`
+)
+
+func TestJ1InstalledFieldLiterals(t *testing.T) {
+	for _, tc := range []struct {
+		name, words, page, unavailable, want string
+		issues, operations                   []string
+		declinePriority                      bool
+	}{
+		{"status and numeric zero", literalWords, "OPS-7", "", `{"OPS-7":{"status":"todo","priority":0}}`, []string{"OPS-7"}, []string{statusQuestion, prioQuestion}, false},
+		{"only status on named issues", "Move OPS-21 and OPS-31 to backlog.", "", "", `{"OPS-21":{"status":"backlog"},"OPS-31":{"status":"backlog"}}`, []string{"OPS-21", "OPS-31"}, []string{statusQuestion}, false},
+		{"out of range", strings.Replace(literalWords, "P0", "P4", 1), "OPS-7", "", "", []string{"OPS-7"}, []string{statusQuestion, prioQuestion}, false},
+		{"fractional priority", strings.Replace(literalWords, "P0", "P1.5", 1), "OPS-7", "", "", []string{"OPS-7"}, []string{statusQuestion, prioQuestion}, false},
+		{"unknown status", strings.Replace(literalWords, "todo", "not-a-status", 1), "OPS-7", "", "", []string{"OPS-7"}, []string{statusQuestion, prioQuestion}, false},
+		{"priority missing from schema", literalWords, "OPS-7", "priority", "", []string{"OPS-7"}, []string{statusQuestion, prioQuestion}, false},
+		{"priority explicitly rejected", literalWords, "OPS-7", "", "", []string{"OPS-7"}, []string{statusQuestion, prioQuestion}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := fieldRig{t: t, input: Input{Words: tc.words, PageIssue: tc.page}, issues: tc.issues, operations: tc.operations, omitField: tc.unavailable}
+			if tc.declinePriority {
+				rig.declineOperation = prioQuestion
+			}
+			plan, ask, err := rig.run(.8)
+			if tc.want != "" {
+				rig.assertDraft(plan, ask, err, tc.want)
+				return
+			}
+			if plan != nil || (ask == nil) == (err == nil) || !rig.schemaRead || (tc.unavailable == "" && !rig.fieldBatch) {
+				t.Fatalf("invalid or rejected field must suppress the whole draft: plan=%+v ask=%+v err=%v field questions=%v", plan, ask, err, rig.fieldBatch)
+			}
+			if tc.unavailable != "" && err == nil {
+				t.Fatalf("missing installed priority needs a technical refusal, got %+v", ask)
+			}
+		})
+	}
+}
+
+func TestJ1AssigneeUsesPersonCandidates(t *testing.T) {
+	t.Run("only assignment on named issues", func(t *testing.T) {
+		rig := fieldRig{
+			t: t, input: Input{Words: "Assign DEMO-16, DEMO-17, DEMO-24 and DEMO-33 to eli."},
+			issues: []string{"DEMO-16", "DEMO-17", "DEMO-24", "DEMO-33"}, operations: []string{assignQuestion},
+			mention: "eli", people: jsonAnswer(oneEli), eligible: []string{eli}, selected: eli,
+		}
+		plan, ask, err := rig.run(.8)
+		rig.assertDraft(plan, ask, err, `{"DEMO-16":{"assignee":"eli@example.com"},"DEMO-17":{"assignee":"eli@example.com"},"DEMO-24":{"assignee":"eli@example.com"},"DEMO-33":{"assignee":"eli@example.com"}}`)
+	})
+
+	for _, tc := range []struct {
+		name, mention string
+		people        agentwire.CallAnswer
+		eligible      []string
+		selected      string
+		technical     bool
+	}{
+		{"ambiguous despite a confident winner", "eli", jsonAnswer(twoElis), []string{eli, otherEli}, otherEli, false},
+		{"exact email disambiguates", eli, jsonAnswer(`[{"name":"Eli","email":"z-eli@example.com"},{"name":"Eli","email":"eli@example.com"}]`), []string{eli}, eli, false},
+		{"valid empty directory result", "eli", jsonAnswer(`[]`), nil, "", false},
+		{"no authorized source", "eli", agentwire.CallAnswer{Status: http.StatusUnauthorized}, nil, "", true},
+		{"cut source", "eli", agentwire.CallAnswer{Status: http.StatusOK, Cut: true, ContentType: "application/json", Body: []byte(oneEli)}, nil, "", true},
+		{"bodyless replay", "eli", agentwire.CallAnswer{Status: http.StatusOK, Replayed: true, ContentType: "application/json"}, nil, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := compoundFieldRig(t)
+			rig.input.Words = strings.Replace(compoundWords, "to eli ", "to "+tc.mention+" ", 1)
+			rig.mention, rig.people, rig.eligible, rig.selected = tc.mention, tc.people, tc.eligible, tc.selected
+			plan, ask, err := rig.run(.8)
+			if tc.mention == eli {
+				rig.assertDraft(plan, ask, err, compoundRows)
+				return
+			}
+			rig.assertAssignmentRefusal(plan, ask, err, tc.technical)
+			if !tc.technical && !slices.Equal(ask.Choices, rig.offeredKeys) {
+				t.Fatalf("clarification choices %v, want exact eligible choices in canonical email order %v", ask.Choices, rig.offeredKeys)
+			}
+		})
+	}
+}
+
+func TestJ1InvalidFieldJudgmentsBuildNoRows(t *testing.T) {
+	low := func(a agentloop.Decision) agentloop.Decision {
+		a.Probabilities[a.Choice], a.Probabilities["no-match"] = .55, .45
+		return a // Generic confidence stays high.
+	}
+	for _, tc := range []struct {
+		name      string
+		threshold float64
+		edit      func(agentloop.Decision) agentloop.Decision
+		wantDraft bool
+	}{
+		{"valid status and assignment", .8, nil, true},
+		{"missing answer", 0, func(agentloop.Decision) agentloop.Decision { return agentloop.Decision{} }, false},
+		{"out of set at zero threshold", 0, func(agentloop.Decision) agentloop.Decision {
+			return choice("unreturned@example.com", map[string]float64{"unreturned@example.com": 1, "no-match": 0})
+		}, false},
+		{"missing selected probability", 0, func(a agentloop.Decision) agentloop.Decision {
+			delete(a.Probabilities, a.Choice)
+			return a
+		}, false},
+		{"selected probability below threshold", .8, low, false},
+		{"same low selection at zero threshold", 0, low, true},
+		{"explicit no match", .8, func(a agentloop.Decision) agentloop.Decision {
+			return choice("no-match", map[string]float64{a.Choice: .01, "no-match": .99})
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := compoundFieldRig(t)
+			rig.editChoice = tc.edit
+			plan, ask, err := rig.run(tc.threshold)
+			if tc.wantDraft {
+				rig.assertDraft(plan, ask, err, compoundRows)
+				return
+			}
+			rig.assertAssignmentRefusal(plan, ask, err, false)
+			if !slices.Equal(ask.Choices, rig.offeredKeys) {
+				t.Fatalf("invalid judgment exposed different choices: got %v, want %v", ask.Choices, rig.offeredKeys)
+			}
+		})
+	}
+}
+
+func compoundFieldRig(t *testing.T) fieldRig {
+	return fieldRig{
+		t: t, input: Input{Words: compoundWords}, issues: []string{"DEMO-17"}, operations: []string{assignQuestion, statusQuestion},
+		mention: "eli", people: jsonAnswer(oneEli), eligible: []string{eli}, selected: eli,
+	}
+}
+
+var fieldIssueReads = map[string]string{
+	"OPS-7":   `{"key":"OPS-7","project":"OPS","title":"Follow-up: page on-call when the queue backs up","status":"done","priority":1,"assignee":"eli@example.com"}`,
+	"OPS-21":  `{"key":"OPS-21","project":"OPS","title":"Alert: noisy CPU alert at night","status":"triage"}`,
+	"OPS-31":  `{"key":"OPS-31","project":"OPS","title":"Queue: dead letters are not shown on the dashboard","status":"triage"}`,
+	"DEMO-16": `{"key":"DEMO-16","project":"DEMO","title":"CSV export: times out on boards over 500 cards","status":"todo","priority":1}`,
+	"DEMO-17": `{"key":"DEMO-17","project":"DEMO","title":"PDF export: fonts missing on mobile","status":"backlog","priority":2}`,
+	"DEMO-24": `{"key":"DEMO-24","project":"DEMO","title":"Upload: flaky test of resuming after a dropped connection","status":"todo","priority":2}`,
+	"DEMO-33": `{"key":"DEMO-33","project":"DEMO","title":"Board: flaky screenshot test of the column menu","status":"todo","priority":3}`,
+}
+
+type fieldRig struct {
+	t                     *testing.T
+	input                 Input
+	issues, operations    []string
+	omitField             string
+	declineOperation      string
+	mention, selected     string
+	people                agentwire.CallAnswer
+	eligible, offeredKeys []string
+	editChoice            func(agentloop.Decision) agentloop.Decision
+
+	kindAsked, schemaRead, fieldBatch, peopleRead, completed bool
+	issueReads                                            map[string]bool
+}
+
+func (r *fieldRig) run(threshold float64) (*agentwire.PlanProposal, *Clarification, error) {
+	r.t.Helper()
+	r.issueReads = make(map[string]bool)
+	ports := Ports{
+		ReadType: r.readType, ReadCandidates: r.readIssue, Decide: r.decide,
+		ReadCompleteChildren: func(context.Context, string, json.RawMessage) (agentwire.CallAnswer, bool, error) {
+			r.t.Fatal("field instruction requested split-only child evidence")
+			return agentwire.CallAnswer{}, false, nil
+		},
+		Prose: func(context.Context, agentloop.Request) (agentloop.Result, error) {
+			r.t.Fatal("field instruction must not ask prose to select a change")
+			return agentloop.Result{}, nil
+		},
+	}
+	// Keep the red test compiling against the split-only Ports without
+	// synthesizing directory evidence or bypassing Plan when the port is absent.
+	bound := false
+	if r.mention != "" {
+		port := reflect.ValueOf(&ports).Elem().FieldByName("ReadPeopleCandidates")
+		lookup := reflect.ValueOf(r.readPeople)
+		if port.IsValid() && port.CanSet() && lookup.Type().AssignableTo(port.Type()) {
+			port.Set(lookup)
+			bound = true
+		}
+	}
+	plan, ask, err := Plan(r.t.Context(), r.input, ports, threshold)
+	if r.mention != "" && !bound {
+		r.t.Errorf("assignment evidence cannot reach Plan: bind Ports.ReadPeopleCandidates func(context.Context, string, int) (agentwire.CallAnswer, error) to the caller's person-scoped directory read")
+	}
+	return plan, ask, err
+}
+
+func (r *fieldRig) readType(_ context.Context, kind string) (agentwire.CallAnswer, error) {
+	r.t.Helper()
+	if kind != "issue" || !r.kindAsked || r.schemaRead {
+		r.t.Fatalf("unexpected schema read %q; kind judged=%v, already read=%v", kind, r.kindAsked, r.schemaRead)
+	}
+	r.schemaRead = true
+	tool, ok := goingtools.Lookup(fieldUpdate)
+	if !ok || tool.Class != goingtools.Field || tool.Undo != goingtools.WriteBack || !slices.ContainsFunc(tool.Routes, func(route goingtools.Route) bool {
+		return route.Method == http.MethodPatch && route.Pattern == "/api/v2/issues/{key}" && route.Path["key"] == "issue"
+	}) {
+		r.t.Fatalf("%s lacks the installed field-write binding: %+v", fieldUpdate, tool)
+	}
+	// The read_type response projects the installed fields, not their enums or bounds.
+	// Remove a field only from this response; leave the registry and row oracle intact.
+	type schemaField struct {
+		Name     string `json:"name"`
+		Type     string `json:"type"`
+		Required bool   `json:"required"`
+	}
+	var fields []schemaField
+	for _, f := range tool.Spec.Arguments {
+		if f.Name != r.omitField {
+			fields = append(fields, schemaField{f.Name, string(f.Kind), f.Required})
+		}
+	}
+	body, err := json.Marshal(fields)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return jsonAnswer(`{"type":"issue","fields":` + string(body) + `,"relations":[{"kind":"child_of","to":"issue"},{"kind":"affects","to":"component"}]}`), nil
+}
+
+func (r *fieldRig) readIssue(_ context.Context, tool string, args json.RawMessage) (agentwire.CallAnswer, error) {
+	r.t.Helper()
+	var selector map[string]string
+	if err := json.Unmarshal(args, &selector); err != nil {
+		r.t.Fatalf("invalid issue selector %s: %v", args, err)
+	}
+	key := selector["issue"]
+	if tool != "dispatch_read" || len(selector) != 1 || !slices.Contains(r.issues, key) || !r.selectedFields {
+		r.t.Fatalf("unexpected candidate read %s %s after field selection=%v", tool, args, r.selectedFields)
+	}
+	r.issueReads[key] = true
+	return jsonAnswer(fieldIssueReads[key]), nil
+}
+
+func (r *fieldRig) readPeople(_ context.Context, mention string, limit int) (agentwire.CallAnswer, error) {
+	r.t.Helper()
+	if !strings.EqualFold(strings.TrimSpace(mention), r.mention) || limit < 1 || limit > 50 || !r.selectedFields || r.peopleRead {
+		r.t.Fatalf("unexpected assignee lookup %q, limit %d after field selection=%v (repeated=%v)", mention, limit, r.selectedFields, r.peopleRead)
+	}
+	r.peopleRead = true
+	return r.people, nil
+}
+
+func (r *fieldRig) decide(_ context.Context, req agentloop.DecideRequest) (agentloop.DecideResult, error) {
+	r.t.Helper()
+	var state struct{ Words string }
+	if err := json.Unmarshal(req.State, &state); err != nil || state.Words != r.input.Words {
+		r.t.Fatalf("typed request lost the person's words: %s (%v)", req.State, err)
+	}
+	r.assertNoIneligiblePeople(string(req.State))
+	answers := make(map[string]agentloop.Decision, len(req.Questions))
+	selected := 0
+	for name, q := range req.Questions {
+		r.assertNoIneligiblePeople(name, string(q.Criteria), q.Instructions)
+		if name == assigneeChoice {
+			if !r.peopleRead || len(r.issueReads) != len(r.issues) || len(r.eligible) == 0 || r.offeredKeys != nil {
+				r.t.Fatalf("asked for an assignee without current exact candidates and issue evidence: %+v", q)
+			}
+			if a := r.choosePerson(q); a.Type != "" {
+				answers[name] = a
+			}
+			continue
+		}
+		if q.Type != "noul" {
+			r.t.Fatalf("unexpected non-Noul question %q: %+v", name, q)
+		}
+		switch name {
+		case "kind:issue":
+			if r.kindAsked || len(req.Questions) != 1 {
+				r.t.Fatalf("unexpected kind judgment: %+v", req.Questions)
+			}
+			r.kindAsked = true
+			answers[name] = noul(.99)
+		case "complete":
+			r.completed = true
+			answers[name] = noul(.99)
+		case "operation:dispatch_issue", "operation:dispatch_issue_update", statusQuestion, prioQuestion, assignQuestion:
+			if !r.schemaRead {
+				r.t.Fatal("asked about operations before reading the installed issue schema")
+			}
+			// The old questions ask about split creation and parent movement.
+			// Neither is requested. An explicit probability of zero is not
+			// a missing answer, and is unrelated to the numeric priority value.
+			answers[name] = noul(0)
+			if slices.Contains(r.operations, name) {
+				if name != r.declineOperation {
+					answers[name] = noul(.99)
+				}
+				selected++
+			}
+		default:
+			key, target := strings.CutPrefix(name, "target:")
+			if !target || !r.issueReads[key] {
+				r.t.Fatalf("unexpected decision %q: %+v", name, q)
+			}
+			answers[name] = noul(.99)
+		}
+	}
+	if selected == len(r.operations) {
+		r.fieldBatch = true
+	}
+	return agentloop.DecideResult{Answers: answers}, nil
+}
+
+func (r *fieldRig) assertNoIneligiblePeople(texts ...string) {
+	r.t.Helper()
+	for _, text := range texts {
+		if strings.Contains(text, nearbyEli) || strings.Contains(text, "Elina") ||
+			(r.mention != "" && !slices.Contains(r.eligible, otherEli) && strings.Contains(text, otherEli)) ||
+			(r.mention != "" && len(r.eligible) == 0 && strings.Contains(text, eli)) {
+			r.t.Fatalf("ineligible assignee in %q", text)
+		}
+	}
+}
+
+func (r *fieldRig) choosePerson(q agentloop.Question) agentloop.Decision {
+	r.t.Helper()
+	var options map[string]string
+	if err := json.Unmarshal(q.Criteria, &options); err != nil || q.Type != "choice" || len(options) != len(r.eligible)+1 || options["no-match"] == "" {
+		r.t.Fatalf("wrong assignee choices: %s, want exactly %v and no match", q.Criteria, r.eligible)
+	}
+	var selected string
+	for _, email := range r.eligible {
+		var keys []string
+		for key, label := range options {
+			tokens := strings.FieldsFunc(label, func(ch rune) bool { return unicode.IsSpace(ch) || strings.ContainsRune("()<>[],", ch) })
+			if key != "no-match" && slices.Contains(tokens, email) {
+				keys = append(keys, key)
+			}
+		}
+		if len(keys) != 1 || keys[0] == "" || slices.Contains(r.offeredKeys, keys[0]) {
+			r.t.Fatalf("no distinct offered choice for %q: %s", email, q.Criteria)
+		}
+		r.offeredKeys = append(r.offeredKeys, keys[0])
+		if email == r.selected {
+			selected = keys[0]
+		}
+	}
+	if selected == "" {
+		r.t.Fatal("fixture selected no eligible assignee")
+	}
+	probabilities := make(map[string]float64, len(options))
+	for key := range options {
+		probabilities[key] = .01 / float64(len(options)-1)
+	}
+	probabilities[selected] = .99
+	a := choice(selected, probabilities)
+	if r.editChoice != nil {
+		a = r.editChoice(a)
+	}
+	return a
+}
+
+func (r *fieldRig) assertDraft(plan *agentwire.PlanProposal, ask *Clarification, err error, want string) {
+	r.t.Helper()
+	if plan == nil || ask != nil || err != nil {
+		r.t.Fatalf("Plan did not draft %s: plan=%+v ask=%+v err=%v", want, plan, ask, err)
+	}
+	if !r.schemaRead || !r.fieldBatch || !r.completed || len(r.issueReads) != len(r.issues) ||
+		(r.mention != "" && (!r.peopleRead || (r.mention != eli && len(r.offeredKeys) != len(r.eligible)))) {
+		r.t.Fatalf("draft bypassed typed evidence: schema=%v fields=%v complete=%v issues=%v people=%v choices=%v", r.schemaRead, r.fieldBatch, r.completed, r.issueReads, r.peopleRead, r.offeredKeys)
+	}
+	// Compare effective fields regardless of whether the adapter groups
+	// independent updates on one issue; duplicate, extra or dependent rows fail.
+	changes := make(map[string]map[string]json.RawMessage)
+	for _, row := range plan.Changes {
+		var args map[string]json.RawMessage
+		if err := json.Unmarshal(row.Arguments, &args); err != nil || row.Tool != fieldUpdate || len(row.Needs) != 0 || len(args) < 2 {
+			r.t.Fatalf("invalid independent %s row: %+v (%v)", fieldUpdate, row, err)
+		}
+		var key string
+		if err := json.Unmarshal(args["issue"], &key); err != nil || !slices.Contains(r.issues, key) {
+			r.t.Fatalf("row target is not a requested issue: %s (%v)", row.Arguments, err)
+		}
+		if changes[key] == nil {
+			changes[key] = make(map[string]json.RawMessage)
+		}
+		delete(args, "issue")
+		for field, value := range args {
+			if _, duplicate := changes[key][field]; duplicate {
+				r.t.Fatalf("duplicate change of %s on %s", field, key)
+			}
+			changes[key][field] = value
+		}
+	}
+	got, err := json.Marshal(changes)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	assertJSON(r.t, got, json.RawMessage(want))
+}
+
+func (r *fieldRig) assertAssignmentRefusal(plan *agentwire.PlanProposal, ask *Clarification, err error, technical bool) {
+	r.t.Helper()
+	if !r.fieldBatch || len(r.issueReads) != len(r.issues) || !r.peopleRead || len(r.offeredKeys) != len(r.eligible) {
+		r.t.Fatalf("Plan stopped before the assignment control: fields=%v issues=%v people=%v choices=%v; plan=%+v ask=%+v err=%v", r.fieldBatch, r.issueReads, r.peopleRead, r.offeredKeys, plan, ask, err)
+	}
+	if plan != nil || (technical && (err == nil || ask != nil)) || (!technical && (ask == nil || ask.Question == "" || err != nil)) {
+		r.t.Fatalf("unresolved assignment must suppress all rows, including status: plan=%+v ask=%+v err=%v", plan, ask, err)
+	}
+	if ask != nil {
+		r.assertNoIneligiblePeople(ask.Question)
+		r.assertNoIneligiblePeople(ask.Choices...)
+	}
+}
