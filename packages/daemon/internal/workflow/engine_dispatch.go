@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -382,14 +381,15 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 	waits := issue.Phase == phase.Verifying || record.OnNextChange(issue)
 	requester := ""
 	if fact.Status == record.DoneStatus {
-		if fact.ActorSession == "" && (fact.DispatchUser() == "" || !record.OnNextChange(issue)) {
+		person := fact.DispatchUser()
+		if fact.ActorSession == "" && (person == "" || !record.OnNextChange(issue)) {
 			return false, nil
 		}
 		var err error
 		if waits, requester, err = e.CloseWaits(ctx, tx, issue); err != nil {
 			return false, err
 		}
-		if person := fact.DispatchUser(); person != "" && (requester == "" || sameCloseRequester(requester, person)) {
+		if person != "" && (requester == "" || requester == person) {
 			return false, nil
 		}
 	} else if fact.ActorSession == "" {
@@ -402,26 +402,6 @@ func (e *Engine) closeWaitDoor(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return false, err
 	}
 	return true, e.setBackAndJudge(ctx, tx, issue.Key, fact, requester)
-}
-
-// sameCloseRequester matches Dispatch's fold.Login: trim space and fold only ASCII letters.
-func sameCloseRequester(a, b string) bool {
-	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
-	if len(a) != len(b) {
-		return false
-	}
-	lower := func(c byte) byte {
-		if 'A' <= c && c <= 'Z' {
-			return c + ('a' - 'A')
-		}
-		return c
-	}
-	for i := range len(a) {
-		if lower(a[i]) != lower(b[i]) {
-			return false
-		}
-	}
-	return true
 }
 
 func controllerStatusWrite(fact intake.DispatchIssue) bool {

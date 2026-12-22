@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/fold"
 	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -338,13 +339,13 @@ func (i DispatchIssue) LabelSetByPerson() bool {
 	return dispatch.Actor{Kind: i.LabelSetter}.Person()
 }
 
-// DispatchUser names the person who wrote the state in Dispatch, including through a bearer
-// that Dispatch proved was their own. It is empty for the daemon's write on the person's behalf.
+// DispatchUser gives the canonical login of the person who wrote the state in Dispatch, including
+// through a proved personal bearer. It is empty for the daemon's write on the person's behalf.
 func (i DispatchIssue) DispatchUser() string {
 	if i.DaemonActor {
 		return ""
 	}
-	return i.PersonActor
+	return fold.Login(i.PersonActor)
 }
 
 // ObservedIssue is issue as Dispatch's row of it shows it now (dispatch.Client.IssueRow), as an

@@ -142,6 +142,55 @@ func TestOnlyTheInitiatorClosesTheNextChangeAfterRestart(t *testing.T) {
 	}
 }
 
+func TestTheInitiatorsCloseSettlesTheirRequestAcrossLoginSpellings(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, todoLogin string
+		legacy          bool
+	}{
+		{name: "new request", todoLogin: " REQUESTER\t"},
+		{name: "request stored by an older release", todoLogin: "requester", legacy: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			closedChild(t, rig, true)
+			todo := todoBy("person", rig.issue(waitChild).LastDispatchSeq+1)
+			todo.PersonActor = tc.todoLogin
+			rig.fact(todo)
+			started := rig.started(waitChild, changeGeneration, 1)
+			requests := rig.requests(waitChild)
+			if len(requests) != 1 || requests[0].id != started.NextChangeRequestID {
+				t.Fatalf("premise: change initiator %d, requests %+v; want the Todo as the sole request", started.NextChangeRequestID, requests)
+			}
+			id := requests[0].id
+			if tc.legacy {
+				seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+					_, err := tx.Exec(t.Context(), "update defects set person = $2 where id = $1", id, " REQUESTER\t")
+					return err
+				})
+			}
+			restarted := newWaitRigOn(t, rig.pool, "")
+			restarted.now, restarted.facts = rig.now, rig.facts
+			done := todoBy("person", started.LastDispatchSeq+1)
+			done.Status, done.Type, done.PersonActor = "done", "issue.closed", "requeſter"
+			restarted.fact(done)
+			held := restarted.issue(waitChild)
+			if got := restarted.requests(waitChild); held.NextChange != changeGeneration || len(got) != 1 || got[0].withdrawn != "" {
+				t.Fatalf("different person's close left change %d, requests %+v; want the change and its request open", held.NextChange, got)
+			}
+			done.Seq, done.StatusMoveSeq, done.PersonActor = held.LastDispatchSeq+1, held.LastDispatchSeq+1, "requester"
+			restarted.fact(done)
+			if got := restarted.issue(waitChild); got.Phase != phase.Done || got.NextChange != 0 {
+				t.Fatalf("the initiator's close left phase %s, change %d; want done and no open change", got.Phase, got.NextChange)
+			}
+			if got := restarted.requests(waitChild); len(got) != 1 || got[0].id != id || got[0].withdrawn != record.DefectClosedByPerson {
+				t.Fatalf("the initiator closed the issue but left requests %+v; want request %d withdrawn as %s", got, id, record.DefectClosedByPerson)
+			}
+		})
+	}
+}
+
 func TestAControllerChangeStillWaitsForACarriedPersonRequest(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")

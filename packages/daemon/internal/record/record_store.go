@@ -1024,7 +1024,7 @@ type Store interface {
 	// CloseDefectsByPerson accepts an empty person on the ordinary open-defect path, but
 	// retirement of a carried head pending proof requires a Dispatch user.
 	// It closes open defects and, for a named person, carried heads still awaiting proof, at at.
-	// A person's request is ended only where person is the one it names,
+	// A person's request is ended only where person has the same canonical login as the asker,
 	// or any person where it names none, and every other defect whoever closed. A person's done
 	// closed the issue. It is the one statement of who ends what on a done. It answers the ids of
 	// the defects it ended, in order, and the rows it left open, oldest first: each open request of

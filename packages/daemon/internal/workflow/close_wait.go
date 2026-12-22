@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/fold"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -2029,11 +2030,11 @@ func (e *Engine) closeWaits(ctx context.Context, tx pgx.Tx, issue record.CloseWa
 		return false, "", err
 	}
 	if request.ID != issue.NextChangeRequestID {
-		// A carried person request still holds the close when no named initiator made this change.
-		// It does not give its author the right to close it.
+		// A carried person's request can hold the close without naming a requester.
+		// Only the request that started the change can name one.
 		return true, "", nil
 	}
-	return true, request.Person, nil
+	return true, fold.Login(request.Person), nil
 }
 
 func (e *Engine) refreshWrittenCloseWaits(ctx context.Context, tx pgx.Tx) error {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/fold"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
@@ -54,8 +55,8 @@ const DefectClosedByPerson = "closed_by_person"
 // for a reported defect. Check is the block id of the check it is about: always for a check's
 // reason, and where the role named one for a reported defect. Result is the id of the deciding
 // result of a check's reason. Person is the person who asked for a request of a person
-// (DefectKindRequest, RequesterPerson): the Dispatch id of the user whose own event asked, and
-// empty where the door named no person, the operator's grant among them, and on every other row.
+// (DefectKindRequest, RequesterPerson): the canonical Dispatch login of the person whose event
+// asked, and empty where the door named no person, the operator's grant among them.
 // CarriedBy is the generation of the change that carries it, 0 for none yet. CarriedTask is the plan
 // task whose return carries it (workflow's carryReturn), "" for every other carry and for none: only
 // a reported defect (DefectKindDefect) a change carries names one. MergedAt is when the carrying
@@ -134,7 +135,7 @@ func (s *Postgres) PutDefect(ctx context.Context, tx pgx.Tx, defect Defect) (int
 		do update set carried_by = case when defects.merged_at is null then defects.carried_by end, merged_at = null
 		returning id`,
 		defect.Issue, int64(defect.Generation), string(defect.Kind), defect.Text, string(defect.Role), defect.Head, defect.Check,
-		defect.Result, defect.Person, defect.ReportedAt, int64(defect.CarriedBy), defect.CarriedTask, defect.UnmergedTask).Scan(&id); err != nil {
+		defect.Result, fold.Login(defect.Person), defect.ReportedAt, int64(defect.CarriedBy), defect.CarriedTask, defect.UnmergedTask).Scan(&id); err != nil {
 		return 0, fmt.Errorf("record a %s defect of %s: %w", defect.Kind, defect.Issue, err)
 	}
 	if defect.Kind == DefectKindRequest && defect.Role == RequesterPerson {
@@ -358,11 +359,16 @@ func (s *Postgres) MergeDefects(ctx context.Context, tx pgx.Tx, issue string, ge
 }
 
 func (s *Postgres) CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, person string, at time.Time) ([]int64, []Defect, error) {
+	person = fold.Login(person)
+	requests, err := personRequestsToClose(ctx, tx, issue, person)
+	if err != nil {
+		return nil, nil, err
+	}
 	rows, err := tx.Query(ctx, `update defects set withdrawn_at = $3, withdraw_reason = $4
 		where issue = $1 and ((`+openDefect+`) or ($2 <> '' and `+pendingUnmergedHeadProof+`))
-		and (kind <> $5 or role <> $6 or ($2 <> '' and person in ('', $2)))
+		and (kind <> $5 or role <> $6 or id = any($7::bigint[]))
 		returning id`,
-		issue, person, at, DefectClosedByPerson, string(DefectKindRequest), string(RequesterPerson))
+		issue, person, at, DefectClosedByPerson, string(DefectKindRequest), string(RequesterPerson), requests)
 	if err != nil {
 		return nil, nil, fmt.Errorf("mark the open defects of %s closed by a person: %w", issue, err)
 	}
@@ -379,6 +385,33 @@ func (s *Postgres) CloseDefectsByPerson(ctx context.Context, tx pgx.Tx, issue, p
 		return nil, nil, err
 	}
 	return ended, left, nil
+}
+
+// Older request rows may keep an unnormalized login. Compare their names with the same fold
+// used by the close guard instead of depending on the database's case or whitespace rules.
+func personRequestsToClose(ctx context.Context, tx pgx.Tx, issue, person string) ([]int64, error) {
+	if person == "" {
+		return nil, nil
+	}
+	rows, err := tx.Query(ctx, `select id, person from defects
+		where issue = $1 and kind = $2 and role = $3 and `+openDefect+` order by id for update`,
+		issue, string(DefectKindRequest), string(RequesterPerson))
+	if err != nil {
+		return nil, fmt.Errorf("read the open person requests of %s for close: %w", issue, err)
+	}
+	var matched []int64
+	var id int64
+	var asker string
+	if _, err := pgx.ForEachRow(rows, []any{&id, &asker}, func() error {
+		login := fold.Login(asker)
+		if login == "" || login == person {
+			matched = append(matched, id)
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("read the open person requests of %s for close: %w", issue, err)
+	}
+	return matched, nil
 }
 
 func scanDefect(row scanner) (Defect, error) {

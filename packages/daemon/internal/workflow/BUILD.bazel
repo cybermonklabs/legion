@@ -143,6 +143,7 @@ go_library(
         "//packages/daemon/internal/wait",
         "//packages/envoy/commitid",
         "//packages/envoy/dispatchbody",
+        "//packages/envoy/fold",
         "//packages/envoy/steprecord",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",

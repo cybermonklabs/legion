@@ -282,7 +282,7 @@ func TestAPersonsDoneEndsARequestOfAPersonOnlyAsItsAsker(t *testing.T) {
 			name   string
 			defect Defect
 		}{
-			{"named", request(RequesterPerson, "alice", "alice asked")},
+			{"named", request(RequesterPerson, " ALICE\t", "alice asked")},
 			{"unnamed", request(RequesterPerson, "", "the listing asked")},
 			{"controller", request(claim.RoleController, "", "the controller asked")},
 		} {
@@ -318,7 +318,7 @@ func TestAPersonsDoneEndsARequestOfAPersonOnlyAsItsAsker(t *testing.T) {
 	}{
 		{name: "a session's done", ends: []int64{ids["controller"]}, open: []int64{ids["named"], ids["unnamed"]}},
 		{name: "another person's done", person: "bob", ends: []int64{ids["unnamed"]}, open: []int64{ids["named"]}},
-		{name: "the asker's own done", person: "alice", ends: []int64{ids["named"]}},
+		{name: "the asker's own done", person: " AlIcE\t", ends: []int64{ids["named"]}},
 	} {
 		inTx(t, st, func(tx pgx.Tx) {
 			ended, left, err := records.CloseDefectsByPerson(ctx, tx, issue.Key, step.person, at.Add(time.Hour))

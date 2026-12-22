@@ -64,6 +64,7 @@ go_library(
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
         "//packages/envoy/consumernames/pgstore",
+        "//packages/envoy/fold",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsversion",
         "//packages/envoy/steprecord",

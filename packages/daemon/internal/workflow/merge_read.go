@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/fold"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -207,7 +208,11 @@ func (e *Engine) endPendingRead(ctx context.Context, tx pgx.Tx, issue record.Iss
 // done ends a person's request with no pull request, so neither a later request (pendingRequestEvent)
 // nor a door that ends the read (endPendingRead) writes another asker over it or drops it.
 func anotherAsker(read record.MergeRead, req Request) bool {
-	return read.Requester == record.RequesterPerson && (req.Person == "" || req.Person != read.Person)
+	if read.Requester != record.RequesterPerson {
+		return false
+	}
+	person := fold.Login(req.Person)
+	return person == "" || person != fold.Login(read.Person)
 }
 
 // waitForRead queues the merge read of a request that waits for it (record.MergeRead), where none
@@ -331,8 +336,9 @@ func (e *Engine) StartRequestedChange(ctx context.Context, tx pgx.Tx, key string
 	if err != nil {
 		return nil, err
 	}
+	person := fold.Login(request.Person)
 	kept := slices.IndexFunc(open, func(d record.Defect) bool {
-		return d.Kind == record.DefectKindRequest && d.Role == request.Requester && d.Person == request.Person && d.Text == request.Text
+		return d.Kind == record.DefectKindRequest && d.Role == request.Requester && d.Text == request.Text && fold.Login(d.Person) == person
 	})
 	hasKept := kept >= 0
 	if hasKept {
