@@ -77,4 +77,11 @@ func TestCodeSurvivalRefusesEachMissingSettingBeforeStarting(t *testing.T) {
 			t.Fatalf("run = %v; want a refusal naming %s, the file taking precedence over GITHUB_TOKEN", err, missing)
 		}
 	})
+	t.Run("an EVENT_JOBS_GITHUB_RESERVE that is no whole number", func(t *testing.T) {
+		t.Setenv("EVENT_JOBS_GITHUB_RESERVE", "-1")
+		err := runCodeSurvival(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "EVENT_JOBS_GITHUB_RESERVE") {
+			t.Fatalf("run = %v; want a refusal naming EVENT_JOBS_GITHUB_RESERVE", err)
+		}
+	})
 }
