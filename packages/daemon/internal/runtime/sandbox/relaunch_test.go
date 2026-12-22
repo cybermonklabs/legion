@@ -359,6 +359,7 @@ func TestRetryWaitsForThePreviousTreesSandboxWithoutCharging(t *testing.T) {
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-old-tree", modeRunning, labels)})
 	g.store.mu.Lock()
 	g.store.running[issue] = runningClaim{tree: testTree, claim: "legion-legion-legion-209-implementer:working"}
+	g.store.homes[issue] = issue
 	g.store.mu.Unlock()
 	g.eventually("the previous tree's pod", func() bool { return g.pod(name) != nil })
 	oldPod := g.pod(name).UID
@@ -367,24 +368,12 @@ func TestRetryWaitsForThePreviousTreesSandboxWithoutCharging(t *testing.T) {
 	spec.Tree = issue
 	c := supervise.Claim{Token: reviewer, Project: testProject, Issue: issue, Tree: issue,
 		Role: claim.RoleReviewer, State: supervise.StateRetired, Generation: 1}
-	clock := &sandboxRelaunchClock{}
-	machine, err := supervise.NewMachine(g.ctx, supervise.Deps{
-		Runtime: g.r, Conns: g.conns, Store: &supervisedSandboxStore{claim: c}, Specs: &sandboxMachineSpecs{spec: spec},
-		Clock: clock, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 1},
-		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour,
-			Probe: probe, Stop: time.Hour, LaunchBackoff: time.Millisecond},
-		PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0),
-	}, c)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	err = machine.Handle(g.ctx, supervise.RequestAskedRetry{Claim: reviewer, By: supervise.SuspendedByOperator})
+	machine, clock := sandboxRelaunchMachine(t, g, spec, c, probe)
+	err := machine.Handle(g.ctx, supervise.RequestAskedRetry{Claim: reviewer, By: supervise.SuspendedByOperator})
 	wantWaiting := func() {
 		t.Helper()
 		after := machine.Claim()
-		if after.State != supervise.StateLaunching || after.Budgets.LaunchFailures != 0 ||
+		if err != nil || after.State != supervise.StateLaunching || after.Budgets.LaunchFailures != 0 ||
 			after.Locator != nil || !strings.Contains(after.LastStartFailure, "still runs roles") {
 			t.Fatalf("retry = %v; state = %s, launch failures = %d, locator = %v, last start failure = %q; want an uncharged wait for the old role",
 				err, after.State, after.Budgets.LaunchFailures, after.Locator, after.LastStartFailure)
@@ -412,6 +401,66 @@ func TestRetryWaitsForThePreviousTreesSandboxWithoutCharging(t *testing.T) {
 		t.Fatalf("retry after the old role ended: sandbox = %+v, locator = %v, launch failures = %d",
 			s, after.Locator, after.Budgets.LaunchFailures)
 	}
+}
+
+func TestStaleTreeResumeDoesNotWaitToRelabelTheCurrentSandbox(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-209"
+	const reviewer = claim.Token("legion-legion-legion-209-reviewer")
+	name := SandboxName(reviewer)
+	labels := map[string]string{labelProject: testProject, labelTree: labelValue(issue), labelIssue: labelValue(issue)}
+	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, "uid-sandbox-current-tree", modeRunning, labels)})
+	g.store.mu.Lock()
+	g.store.homes[issue] = issue
+	g.store.running[issue] = runningClaim{tree: issue, claim: "legion-legion-legion-209-implementer:working"}
+	g.store.mu.Unlock()
+	g.eventually("the current tree's pod", func() bool { return g.pod(name) != nil })
+	currentPod := g.pod(name).UID
+	g.launcher(reviewer)
+	spec := testSpec(t, reviewer, claim.RoleReviewer, issue)
+	c := supervise.Claim{Token: reviewer, Project: testProject, Issue: issue, Tree: testTree,
+		Role: claim.RoleReviewer, State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased, Generation: 1}
+	machine, clock := sandboxRelaunchMachine(t, g, spec, c, time.Minute)
+
+	err := machine.Handle(g.ctx, supervise.RequestRuleResume{Claim: reviewer, Reason: "a kept delivery woke the role"})
+	after := machine.Claim()
+	if err == nil || !strings.Contains(after.LastStartFailure, "still runs roles") ||
+		after.State != supervise.StateFailed || after.Budgets.LaunchFailures != 3 || clock.fire != nil {
+		t.Errorf("stale resume = %v; state = %s, launch failures = %d, probe armed = %t, last failure = %q; want a charged refusal and no launch probe",
+			err, after.State, after.Budgets.LaunchFailures, clock.fire != nil, after.LastStartFailure)
+	}
+
+	g.store.mu.Lock()
+	delete(g.store.running, issue)
+	g.store.mu.Unlock()
+	if clock.fire != nil {
+		clock.fire()
+	}
+	s, pod := g.sandbox(name), g.pod(name)
+	if s == nil || pod == nil {
+		t.Fatalf("after stale resume: Sandbox present = %t, pod present = %t", s != nil, pod != nil)
+	}
+	if s.Labels[labelTree] != labelValue(issue) || s.mode() != modeRunning || pod.UID != currentPod {
+		t.Fatalf("after stale resume: Sandbox tree = %s, mode = %s, pod = %s; want tree %s, running pod %s",
+			s.Labels[labelTree], s.mode(), pod.UID, issue, currentPod)
+	}
+}
+
+func sandboxRelaunchMachine(t *testing.T, g *rig, spec runtime.SpawnSpec, c supervise.Claim, probe time.Duration) (*supervise.Machine, *sandboxRelaunchClock) {
+	t.Helper()
+	clock := &sandboxRelaunchClock{}
+	machine, err := supervise.NewMachine(g.ctx, supervise.Deps{
+		Runtime: g.r, Conns: g.conns, Store: &supervisedSandboxStore{claim: c}, Specs: &sandboxMachineSpecs{spec: spec},
+		Clock: clock, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Limits: supervise.Limits{LaunchFailures: 3, PromptFailures: 1, PromptRetires: 1},
+		Timeouts: supervise.Timeouts{Boot: time.Hour, RegistrationIntervals: 1, RPC: time.Hour,
+			Probe: probe, Stop: time.Hour, LaunchBackoff: time.Millisecond},
+		PluginContract: 24, RefreshGate: supervise.NewRefreshGate(0),
+	}, c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return machine, clock
 }
 
 // An issue Sandbox the release before the pod-owned disk created still owns the `issue` volume

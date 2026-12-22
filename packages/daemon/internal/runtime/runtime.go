@@ -230,7 +230,7 @@ var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 var ErrSessionStore = errors.New("the session store could not be asked")
 
 // ErrPreviousTreeInUse means another role still runs in the issue's previous Sandbox.
-// A launch cannot relabel the Sandbox until those roles stop, and it must not stop them itself.
+// Only a launch for the issue's current home waits for those roles to stop.
 var ErrPreviousTreeInUse = errors.New("the issue's previous tree still holds its Sandbox")
 
 // ErrAwaitingPodRound is a launch refused because the live pod it would keep cannot run its role
