@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -23,8 +25,10 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agent"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/goingtest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const (
@@ -438,7 +442,7 @@ func TestS7PrivateWorkerTLSFaultInstrument(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("held request did not enter the TLS handler")
 			}
-			listener.inject(silent)
+			listener.inject(silent, false)
 			release()
 			if silent {
 				select {
@@ -483,11 +487,7 @@ func newWorkerTLSFixture(t *testing.T, served *server, chatToken func(context.Co
 	key := issuer.PublishKey(t, workerTLSKeyID)
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	writeWorkerTLSToken(t, tokenFile, issuer.Mint(t, key, issuer.Claims(workerTLSSubject, workerTLSAudience)))
-	tlsFixture := httptest.NewTLSServer(http.NotFoundHandler())
-	cert := tlsFixture.TLS.Certificates[0]
-	roots := x509.NewCertPool()
-	roots.AddCert(tlsFixture.Certificate())
-	tlsFixture.Close()
+	cert, roots := workerTLSCertificate()
 	raw, err := net.Listen("tcp4", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -508,6 +508,14 @@ func newWorkerTLSFixture(t *testing.T, served *server, chatToken func(context.Co
 	return listener, roots, tokenFile, issuer, key
 }
 
+func workerTLSCertificate() (tls.Certificate, *x509.CertPool) {
+	fixture := httptest.NewTLSServer(http.NotFoundHandler())
+	defer fixture.Close()
+	roots := x509.NewCertPool()
+	roots.AddCert(fixture.Certificate())
+	return fixture.TLS.Certificates[0], roots
+}
+
 func newWorkerTLSClient(t *testing.T, address, name, tokenFile string, roots *x509.CertPool) agentwire.Client {
 	t.Helper()
 	client, err := agentwire.NewTLSClient(address, name, tokenFile, roots)
@@ -526,6 +534,82 @@ func writeWorkerTLSToken(t *testing.T, path, token string) {
 		t.Fatal(err)
 	}
 }
+
+func TestS7PrivateWorkerTLSPanic(t *testing.T) {
+	mux, db, _, served := newRegisteredTestServer(t, testServerOptions{})
+	issue := createInteractionIssue(t, mux, "DEMO", "Private panic fixture", "").Key
+	words := "What is the title of " + issue + "?"
+	target, _ := s7SignedInQueue(t, mux, db, served, words)
+	neighbor, _ := s7SignedInQueue(t, mux, db, served, words)
+	// Give the run that receives the panicking reply an explicit queue lead.
+	s7Exec(t, db, `update going_runs set created_at = created_at - interval '1 second' where id = $1`, target)
+	const reply = "The neighboring run finished normally."
+	model := goingtest.NewModel(t, goingtest.Reply{Text: "[[test_panic]]"}, goingtest.Reply{Text: reply})
+	listener, roots, tokenFile, _, _ := newWorkerTLSFixture(t, served, nil)
+	client := newWorkerTLSClient(t, listener.Addr().String(), workerTLSName, tokenFile, roots)
+	workerTLSStart(t, client, agent.Config{Hooks: true, Slots: 1, Model: agentloop.Model{ID: "fixture-prose",
+		Endpoint: agentloop.Endpoint{Kind: agentloop.OpenAIChat, BaseURL: model.URL}}})
+
+	// The reply hook panics synchronously after the provider returns. It
+	// unwinds through the watchdog cleanup to agent.work's outer recovery.
+	// With one slot, the neighbor finishing also proves recovery returned.
+	if state := s7Wait(t, db, neighbor); state != "done" || s7Replies(t, db, neighbor) != reply || model.Calls() != 2 {
+		t.Fatalf("same private worker did not finish its neighbor: state=%q, model calls=%d", state, model.Calls())
+	}
+	got := workerTLSReadRun(t, db, target)
+	if got.state != "failed" || got.ends != 1 || got.replies != 0 ||
+		got.endState != "failed" || !strings.HasPrefix(got.reason, "AGENT_FAILED:") || !strings.Contains(got.reason, "test panic in run") {
+		t.Fatalf("live panicking run must fail exactly once without publishing its reply: %+v", got)
+	}
+}
+
+type workerTLSRun struct {
+	state, endState, reason, offers string
+	ends, replies                   int
+}
+
+func workerTLSReadRun(t *testing.T, db *store.Store, id string) workerTLSRun {
+	t.Helper()
+	var run workerTLSRun
+	err := db.Pool.QueryRow(t.Context(), `select r.state, count(*) filter (where e.name = 'end'),
+		count(*) filter (where e.name = 'reply'), coalesce(max(e.data->>'state') filter (where e.name = 'end'), ''),
+		coalesce(max(e.data->>'reason') filter (where e.name = 'end'), ''),
+		coalesce(max(e.data->>'offers') filter (where e.name = 'end'), '')
+		from going_runs r left join going_run_events e on e.run_id = r.id where r.id = $1 group by r.id`,
+		id).Scan(&run.state, &run.ends, &run.replies, &run.endState, &run.reason, &run.offers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+type workerTLSRunExit struct {
+	done chan struct{}
+	err  error // Read only after done closes.
+}
+
+func workerTLSStart(t *testing.T, client agentwire.Client, config agent.Config) *workerTLSRunExit {
+	t.Helper()
+	ctx, stop := context.WithCancel(t.Context())
+	exit := &workerTLSRunExit{done: make(chan struct{})}
+	go func() {
+		defer close(exit.done)
+		exit.err = agent.Run(ctx, client, config)
+	}()
+	t.Cleanup(func() {
+		stop()
+		select {
+		case <-exit.done:
+		case <-time.After(3 * time.Second):
+			t.Error("worker did not exit after fixture cancellation")
+		}
+	})
+	return exit
+}
+
+type workerTLSRoundTrip func(*http.Request) (*http.Response, error)
+
+func (f workerTLSRoundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestS7PrivateWorkerTLSConnectionLoss(t *testing.T) {
 	for _, tc := range []struct {
@@ -558,35 +642,56 @@ func TestS7PrivateWorkerTLSConnectionLoss(t *testing.T) {
 				<-r.Context().Done()
 				canceled <- time.Now()
 			}))
-			defer gateway.Close()
+			t.Cleanup(gateway.Close)
+			unwind := make(chan struct{})
+			release := sync.OnceFunc(func() { close(unwind) })
+			defer release()
+			transport := workerTLSRoundTrip(func(r *http.Request) (*http.Response, error) {
+				res, err := gateway.Client().Transport.RoundTrip(r)
+				<-unwind
+				return res, err
+			})
 			// A fixture deadline during the measurement could cancel the chat
 			// even if the worker never detected the lost connection.
-			ctx, stop := context.WithCancel(t.Context())
-			done := make(chan error, 1)
-			go func() {
-				done <- agent.Run(ctx, client, agent.Config{Model: agentloop.Model{ID: "fixture-prose", Endpoint: agentloop.Endpoint{
-					Kind: agentloop.AnthropicMessages, BaseURL: gateway.URL,
-				}}})
-			}()
-			defer func() {
-				stop()
-				select {
-				case <-done:
-				case <-time.After(3 * time.Second):
-					t.Error("worker did not exit after fixture cancellation")
-				}
-			}()
+			exit := workerTLSStart(t, client, agent.Config{Slots: 1, Model: agentloop.Model{ID: "fixture-prose",
+				Endpoint: agentloop.Endpoint{Kind: agentloop.AnthropicMessages, BaseURL: gateway.URL, Transport: transport}}})
 			select {
 			case <-entered:
 			case <-time.After(8 * time.Second):
 				t.Fatal("no active chat request before fault injection")
+			}
+			// With its only slot occupied, the worker cannot be polling Claim.
+			// The global waiter is its live Renew, after the lease was renewed.
+			waitCtx, stopWaiting := context.WithTimeout(t.Context(), 3*time.Second)
+			defer stopWaiting()
+			var lease string
+			events := served.goingRunEvents
+			tick := time.NewTicker(5 * time.Millisecond)
+			defer tick.Stop()
+			for {
+				events.mu.Lock()
+				renewing := events.runs[""] != nil
+				events.mu.Unlock()
+				if renewing {
+					break
+				}
+				select {
+				case <-waitCtx.Done():
+					t.Fatal("the occupied private worker never held a Renew")
+				case <-tick.C:
+				}
+			}
+			if err := db.Pool.QueryRow(waitCtx, `select lease_token::text from going_runs where id = $1`, id).Scan(&lease); err != nil {
+				t.Fatal(err)
 			}
 			select {
 			case <-canceled:
 				t.Fatal("chat canceled before fault injection")
 			default:
 			}
-			injected := listener.inject(tc.name == "silent-drop")
+			// Cut the established sockets, but route every new connection to
+			// the real listener before letting canceled prose unwind into End.
+			injected := listener.inject(tc.name == "silent-drop", true)
 			select {
 			case ended := <-canceled:
 				if elapsed := ended.Sub(injected); elapsed < 0 || elapsed > tc.limit {
@@ -597,14 +702,38 @@ func TestS7PrivateWorkerTLSConnectionLoss(t *testing.T) {
 			case <-time.After(time.Until(injected.Add(tc.limit))):
 				t.Fatalf("active chat did not cancel within %v of local fault injection", tc.limit)
 			}
+			release()
+			select {
+			case <-exit.done:
+				if exit.err == nil || !strings.Contains(exit.err.Error(), "lost the private Dispatch connection") {
+					t.Fatalf("worker did not report loss of its private connection: %v", exit.err)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("worker did not exit after its private connection was lost")
+			}
 			var state string
-			var count, replies int
+			var count, replies, ends int
 			err := db.Pool.QueryRow(t.Context(), `select state,
 				(select count(*) from going_runs),
-				(select count(*) from going_run_events where run_id = $1 and name = 'reply')
-				from going_runs where id = $1`, id).Scan(&state, &count, &replies)
-			if err != nil || state != "working" || count != 1 || replies != 0 {
-				t.Fatalf("after disconnect: state=%q, runs=%d, replies=%d, database error=%v", state, count, replies, err)
+				(select count(*) from going_run_events where run_id = $1 and name = 'reply'),
+				(select count(*) from going_run_events where run_id = $1 and name = 'end')
+				from going_runs where id = $1`, id).Scan(&state, &count, &replies, &ends)
+			if err != nil || state != "working" || count != 1 || replies != 0 || ends != 0 {
+				t.Fatalf("after disconnect with a working route: state=%q, runs=%d, replies=%d, ends=%d, database error=%v",
+					state, count, replies, ends, err)
+			}
+			// Positive control: the exact old lease can still write an End
+			// on the restored route. The preceding zero cannot be explained
+			// by a dead socket, an expired lease, or a server refusal.
+			proof, stopProof := context.WithTimeout(t.Context(), 3*time.Second)
+			defer stopProof()
+			if err := client.End(proof, agentwire.EndRequest{Run: id, LeaseToken: lease, State: agentwire.StateFailed,
+				Reason: "fixture live-lease control"}); err != nil {
+				t.Fatalf("restored route did not accept a terminal write under the old lease: %v", err)
+			}
+			if got := workerTLSReadRun(t, db, id); got.state != "failed" || got.ends != 1 ||
+				got.reason != "fixture live-lease control" || got.replies != 0 {
+				t.Fatalf("positive control did not persist the only terminal write: %+v", got)
 			}
 		})
 	}
@@ -617,14 +746,15 @@ type workerFaultListener struct {
 	mu          sync.Mutex
 	connections map[*workerFaultConn]struct{}
 	blocked     bool
-	blackhole   chan struct{}
+	silenceNew  bool
 }
 
 type workerFaultConn struct {
 	net.Conn
-	owner *workerFaultListener
-	ended chan struct{}
-	once  sync.Once
+	owner  *workerFaultListener
+	ended  chan struct{}
+	once   sync.Once
+	silent bool // Protected by owner.mu.
 }
 
 func (l *workerFaultListener) Accept() (net.Conn, error) {
@@ -634,25 +764,34 @@ func (l *workerFaultListener) Accept() (net.Conn, error) {
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.blocked && l.blackhole == nil {
+	if l.blocked {
 		_ = raw.Close()
 		return nil, net.ErrClosed
 	}
-	c := &workerFaultConn{Conn: raw, owner: l, ended: make(chan struct{})}
+	c := &workerFaultConn{Conn: raw, owner: l, ended: make(chan struct{}), silent: l.silenceNew}
 	l.connections[c] = struct{}{}
 	return c, nil
 }
 
-func (l *workerFaultListener) inject(silent bool) time.Time {
+func (l *workerFaultListener) inject(silent, keepAccepting bool) time.Time {
 	l.mu.Lock()
-	l.blocked = true
 	injected := time.Now()
-	if silent {
-		l.blackhole = make(chan struct{})
-		l.mu.Unlock()
-	} else {
-		l.mu.Unlock()
-		_ = l.Close()
+	l.blocked = !silent && !keepAccepting
+	l.silenceNew = silent && !keepAccepting
+	var closing []*workerFaultConn
+	for c := range l.connections {
+		if silent {
+			c.silent = true
+		} else {
+			closing = append(closing, c)
+		}
+	}
+	l.mu.Unlock()
+	if !silent && !keepAccepting {
+		_ = l.Listener.Close()
+	}
+	for _, c := range closing {
+		_ = c.Close()
 	}
 	return injected
 }
@@ -664,10 +803,6 @@ func (l *workerFaultListener) Close() error {
 	connections := make([]*workerFaultConn, 0, len(l.connections))
 	for c := range l.connections {
 		connections = append(connections, c)
-	}
-	if l.blackhole != nil {
-		close(l.blackhole)
-		l.blackhole = nil
 	}
 	l.mu.Unlock()
 	for _, c := range connections {
@@ -688,16 +823,10 @@ func (c *workerFaultConn) Close() error {
 
 func (c *workerFaultConn) pass() error {
 	c.owner.mu.Lock()
-	blackhole := c.owner.blackhole
-	blocked := c.owner.blocked
+	silent := c.silent
 	c.owner.mu.Unlock()
-	if blackhole != nil {
-		select {
-		case <-blackhole:
-		case <-c.ended:
-		}
-	}
-	if blocked {
+	if silent {
+		<-c.ended
 		return net.ErrClosed
 	}
 	return nil
