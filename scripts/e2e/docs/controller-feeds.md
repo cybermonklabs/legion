@@ -20,6 +20,8 @@ The driver writes through the Dispatch HTTP application programming interface an
 - An issue created while A's role is unclaimed reaches the next controller once. The operator forgets the suspended session and retires the claim. The daemon's keeper launches its replacement.
 - An issue created while A's holder is unresponsive waits and reaches it once after its process restarts.
 
+Each immediate copy starts a separate turn. For each retained copy, the driver checks for one transcript card and the same event ID in a request to the model. A startup turn can include the card.
+
 Each control makes a scratch copy of the checkout, applies one source edit and builds Dispatch again.
 `no-role` removes the role destination and the driver's first issue starts no controller turn.
 `post-delete` calculates the deleted priority's audience from the live graph and the deletion reaches neither project.
