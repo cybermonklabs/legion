@@ -320,6 +320,12 @@ var settingsExcluded = map[string]string{
 
 	// Whether the file sets issue_pods' act share, which the loader reads from issue_pods' block.
 	"MemoryGuardConfig.IssuePodsActPercentSet": "derived: whether runtime.kubernetes.memory_guard.issue_pods.act_percent is set, which the loader settles from issue_pods' block and by which an issue pod launcher whose hello does not say that its guard acts again after a give-up is sent that share or its own default; no legion.yaml key names it, and the settings carry that key",
+
+	// An issue-level experiment's dated window and live trial, which the daemon's own draw and launch
+	// read (internal/experiment) and no pod or plugin reads from the state.
+	"Experiment.StartsAt":  "not shown yet: projects.<KEY>.experiments.<name>.starts_at, the first Dispatch issue creation time a dated experiment draws for, which only the daemon's draw reads (experiment.DrawAndRecord) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
+	"Experiment.EndsAt":    "not shown yet: projects.<KEY>.experiments.<name>.ends_at, the Dispatch issue creation time a dated experiment stops drawing at, which only the daemon's draw reads (experiment.DrawAndRecord) and no pod or plugin acts on; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
+	"Experiment.LiveTrial": "not shown yet: projects.<KEY>.experiments.<name>.live_trial, whether an issue-level hash experiment's launches record their intended prompt text, which only the daemon's launch reads (experiment.Launch.Arms) and no pod or plugin reads from the state; carrying it on GET /legion/v1/state is a change of the daemon API contract (answers.go, packages/contracts) that the pull request adding the key does not make",
 }
 
 // Every exported field of every struct the walk reaches (settingsConfigTypes) is named in exactly
