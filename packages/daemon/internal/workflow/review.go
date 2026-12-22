@@ -1220,6 +1220,9 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if !s.reviewRoundStands() || s.walk.Wait == record.StepWaitVerifying {
 		return intake.Result{}, nil
 	}
+	if dismissed && s.walk.Wait == record.StepWaitAttestation {
+		return intake.Result{}, nil
+	}
 	head := e.reviewHead(fact)
 	order := fact.Order()
 	var decision *record.ReviewDecision
@@ -1297,6 +1300,10 @@ func (e *Engine) dismissReview(ctx context.Context, tx pgx.Tx, s TaskScope, pr *
 		if err := e.putPullRequest(ctx, tx, *pr); err != nil {
 			return err
 		}
+	}
+	// The reviewer can still hand off the request for changes that sent the inputs back.
+	if s.walk.Wait == record.StepWaitAttestation {
+		return nil
 	}
 	if worksLinks(s) && !s.reviewRoundStands() {
 		linked, err := e.issuePullRequests(ctx, tx, s.issue, pulls.own)

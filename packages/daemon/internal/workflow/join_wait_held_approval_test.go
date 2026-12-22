@@ -86,3 +86,37 @@ func TestJoinWaitMoveAHeldApprovalAfterTheRejoinedReviewersRequestForChanges(t *
 			c.State, c.PassedHead)
 	}
 }
+
+func TestADismissalLeavesTheReviewDecisionWhileReturningInputs(t *testing.T) {
+	for _, late := range []bool{false, true} {
+		name := "dismiss the request that returned the inputs"
+		if late {
+			name = "replay a dismissed review while the inputs are away"
+		}
+		t.Run(name, func(t *testing.T) {
+			r := rejoinedAtItsReviewer(t, "head-a", "head-c")
+			f, key := r.f, r.f.issue.Key
+			rejection := r.review(2, "head-c", "changes_requested", "Again.")
+			mustTake(t, "the request that returns the inputs", r.apply("reject", rejection))
+			if got := tasksOf(t, f.pool, f.engine, key)["c"].StepWait; got != record.StepWaitAttestation {
+				t.Fatalf("step wait = %q; want attestation", got)
+			}
+			if d := reviewerRowOf(t, f.pool, key, "c").Decision; d == nil || d.ReviewID != rejection.ID {
+				t.Fatalf("saved decision = %+v; want request %d", d, rejection.ID)
+			}
+			dismissed := rejection
+			if late {
+				dismissed = r.review(3, "head-c", "approved", "Looks good.")
+			}
+			cue := dismissed
+			cue.State = "dismissed"
+			r.apply("dismiss", cue)
+			if late {
+				r.apply("late-submission", dismissed)
+			}
+			if d := reviewerRowOf(t, f.pool, key, "c").Decision; d == nil || d.State != "changes_requested" || d.ReviewID != rejection.ID {
+				t.Fatalf("decision while the inputs are away = %+v; want request %d", d, rejection.ID)
+			}
+		})
+	}
+}
