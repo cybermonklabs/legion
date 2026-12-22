@@ -479,10 +479,15 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // between equal neighbours tries its issue rank keys after its owner locks (boardrank.TryRankKeys),
 // which a try may do, since it waits for nothing; and the priority members' lock comes after every
 // lock a transaction takes, since the deferred triggers of priority_members and issue_resolved take
-// it at the commit and each boot fill's batch takes no other.
+// it at the commit and each boot fill's batch takes no other. A duty lease and a deploy program's
+// lock come first: a pass holds its duty lease on its lease connection across every lock it takes
+// there and only ever tries it, and each deploy write takes its program's lock first in a
+// transaction of its own (delivery.RecordDeploy, delivery.RecordProductionDeploys).
 // This package's README.md states it between its order markers
 // (TestTheREADMEStatesThePublishedOrder).
 var Order = []string{
+	DutyLease.Name,
+	DeployProgram.Name,
 	LensKind.Name,
 	ProjectIssueDependencies.Name,
 	DeploymentIssueDependencies.Name,
@@ -514,7 +519,6 @@ var Order = []string{
 	StoretestTemplateHold.Name,
 	StoretestTemplateBuild.Name,
 	DashboardAssets.Name,
-	DeployProgram.Name,
 	DeliverySessionGroups.Name,
 	DeliveryChangeLog.Name,
 	LegionObservations.Name,
@@ -532,7 +536,6 @@ var Order = []string{
 	BacklinkCountsAsk.Name,
 	SearchCoverageCounts.Name,
 	FilesBackfill.Name,
-	DutyLease.Name,
 	HNSWFreezeWork.Name,
 	ProcessRegistry.Name,
 	BuildAnnounce.Name,

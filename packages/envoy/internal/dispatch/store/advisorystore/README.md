@@ -59,6 +59,8 @@ A row that no recorded edge names stands where the code of its writers takes it;
 The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`order_note_test.go`) holds this list to:
 
 <!-- advisory lock order -->
+- `duty-lease`
+- `deploy-program`
 - `lens-kind`
 - `project-issue-dependencies`
 - `deployment-issue-dependencies`
@@ -90,7 +92,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `storetest-template-hold`
 - `storetest-template-build`
 - `dashboard-assets`
-- `deploy-program`
 - `delivery-session-groups`
 - `delivery-change-log`
 - `legion-observations`
@@ -108,7 +109,6 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `backlink-counts-ask`
 - `search-coverage-counts`
 - `files-backfill`
-- `duty-lease`
 - `hnsw-freeze-work`
 - `process-registry`
 - `build-announce`
