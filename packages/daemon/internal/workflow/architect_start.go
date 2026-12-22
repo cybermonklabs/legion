@@ -74,7 +74,7 @@ type ArchitectStart struct {
 	// so the root stays in merging until a person closes it, or, after a merge into a join branch,
 	// whose change is on no base, until a later merge of the task's branch, and its task says so in
 	// the words the merge's notice uses (otherIssueBaseReason). The reader reads it with PhaseFinished
-	// and takes the first stacked merge of the rows that answer it (issuePhaseFinishedByRun).
+	// (issuePhaseFinishedByRun).
 	StackedMerge *record.PullRequest
 	// Runs is the root's open runs (record.Store.OpenRuns), which say the role that works the phase
 	// a carried root stands in (record.Issue.RunWorkerAt), whose start its task names. The reader

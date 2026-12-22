@@ -364,7 +364,9 @@ type Store interface {
 	// itself, in task id order, and the one task of a run with no plan rows. A task whose place has a
 	// run answers the pull request that run names (none where it names none); a task with no run
 	// there answers the row the branch ranks; each row names the task it was selected for. It is the
-	// one read of every merge of a run's tasks (workflow's mergesOfRun). PutPullRequest refuses its
+	// read of every reader that judges the merges of all of a run's merging tasks (workflow's
+	// mergesOfRun, PhaseFinished, ownPullRequestMergedInRun, stoppedMergeVerifies, mergeToLand,
+	// sweepMerged and changeOpenedNoPullRequest; EarlierTaskMergesOfRun). PutPullRequest refuses its
 	// records, naming the read.
 	MergePullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 	// RankedMergePullRequestRows is MergePullRequestRow of each task of issue that has a merge, in
@@ -376,9 +378,9 @@ type Store interface {
 	// has a merge (MergePullRequest's rule), as the run of that task's place names it at the issue's
 	// generation, open or ended (PullRequestRowOfLatestRun), and MergePullRequestRow's where that
 	// place has no run there or the issue has no plan rows: the merge a reader of that task's work
-	// judges (workflow's PhaseFinished, MergingAt, the take's readers stoppedMergeVerifies,
-	// recheckMerges and sweepMerged; FillIdleClaimsAt's MergedInMerging). PutPullRequest refuses
-	// its record, naming the read.
+	// judges (workflow's phaseFinishedByRun, MergingAt, carryIfAlreadyMerged and messagePullRequest;
+	// FillIdleClaimsAt's MergedInMerging; keptAtMerge). PutPullRequest refuses its record, naming the
+	// read.
 	MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
 	TaskPullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 	// TaskPullRequestRowsOf is TaskPullRequestRows for each of issues, by issue key, in one read

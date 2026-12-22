@@ -87,16 +87,12 @@ func issuePhaseFinishedByRun(ctx context.Context, store record.Store, renames gh
 	if err != nil || expected == 0 || len(prs) != expected {
 		return nil, err
 	}
-	pr := &prs[0]
 	for i := range prs {
 		if !record.MergedInMerging(&prs[i], issue.Phase) {
 			return nil, nil
 		}
-		if !pr.MergedIntoIssueBase && prs[i].MergedIntoIssueBase {
-			pr = &prs[i]
-		}
 	}
-	return mergeFinishedBy(ctx, store, renames, tx, issue.Key, pr)
+	return mergeFinishedBy(ctx, store, renames, tx, issue.Key, &prs[0])
 }
 
 // mergeFinishedBy is pr, the merge row its caller read for the issue keyed key standing in merging,
