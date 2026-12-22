@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -44,6 +46,16 @@ func snippetOf(t *testing.T, body displaymodel.SearchResponse, kind, id string) 
 	return ""
 }
 
+// snippetServer starts a server whose searches embed with embedder, its search bounds past the run
+// (r3RoutesUnbounded): these tests read what a search answers, and the 38 or so statements of a
+// search on a test database a busy machine shares can outlast production's 4.5 s bound.
+func snippetServer(t *testing.T, embedder embed.Embedder) (http.Handler, *store.Store) {
+	t.Helper()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{embedder: embedder})
+	r3RoutesUnbounded(served)
+	return handler, database
+}
+
 // A hit whose text holds an angled path, `<org/repo>`, which the substitution turns into a tag,
 // keeps the snippet the first headline gives: the split text's parser reads a tag where the
 // stored text reads none, so the second headline stands for no range of the stored text
@@ -54,7 +66,7 @@ func snippetOf(t *testing.T, body displaymodel.SearchResponse, kind, id string) 
 func TestASnippetKeepsASourceTheSplitWouldReadAsATag(t *testing.T) {
 	t.Parallel()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{"search": queryVector()}}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database := snippetServer(t, embedder)
 	issue := createInteractionIssue(t, handler, "SNAG", "Snippet angles", "")
 	message := searchIssueMessage(t, handler, issue.Key, "alice", "Clone <org/repo> and read search.go now.")
 	embedWindowsAs(t, database, embedder, "message_block", "message/"+message, angledVector(0.9, 2))
@@ -85,7 +97,7 @@ func TestASnippetMarksAWordInsideAJoinedName(t *testing.T) {
 		t.Run(row.shape, func(t *testing.T) {
 			t.Parallel()
 			embedder := &fakeEmbedder{vectors: map[string][]float32{row.word: queryVector()}}
-			handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+			handler, database := snippetServer(t, embedder)
 			issue := createInteractionIssue(t, handler, "SNIP", "Snippet parts", "")
 			message := searchIssueMessage(t, handler, issue.Key, "alice", row.body)
 			embedWindowsAs(t, database, embedder, "message_block", "message/"+message, angledVector(0.9, 2))
@@ -113,7 +125,7 @@ func TestASnippetMarksAWordInsideAJoinedName(t *testing.T) {
 func TestASnippetThatMarksAWordIsNotCutAgain(t *testing.T) {
 	t.Parallel()
 	embedder := &snippetWordEmbedder{word: "keeper"}
-	handler, database, _ := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database := snippetServer(t, embedder)
 	issue := createInteractionIssue(t, handler, "SNAP", "Snippet control", "")
 	plain := searchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	joined := searchComment(t, handler, issue.Key, "alice", "The keeper refits R:DS-wq-queue.slub-flushwq-fallible.1 tonight.")
