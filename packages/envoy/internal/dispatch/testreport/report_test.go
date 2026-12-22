@@ -266,6 +266,36 @@ func TestAStagingAttemptCannotPassByOmittingAnotherAttemptsDeclaration(t *testin
 	}
 }
 
+func TestIncompleteAttemptCannotPassByOmittingAStaleDeclaration(t *testing.T) {
+	t.Parallel()
+	t.Run("same-kind", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.Open(t)
+		insert(t, db, report(group, "group", 10, 1), binding(testA, "pass", revision))
+		insert(t, db, report(group, "group", 10, 2), binding(testA, "pass", revision), binding(testB, "pass", revision-1))
+		first := wantState(t, db, Staging(repo, group, 10, 1), "not_run")
+		if !slices.Equal(first.MissingTests, []string{"//checks:b_test"}) {
+			t.Fatalf("attempt 1 missing tests = %v; want the omitted stale declaration //checks:b_test", first.MissingTests)
+		}
+		second := wantState(t, db, Staging(repo, group, 10, 2), "stale")
+		if len(second.MissingTests) != 0 {
+			t.Fatalf("attempt 2 missing tests = %v; want none, since it reported the stale test", second.MissingTests)
+		}
+		insert(t, db, report(group, "group", 10, 3), binding(testA, "pass", revision), binding(testB, "pass", revision))
+		wantState(t, db, Staging(repo, group, 10, 3), "pass")
+	})
+	t.Run("other-kind", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.Open(t)
+		insert(t, db, report(merge, "group", 10, 1), binding(testB, "pass", revision-1))
+		insert(t, db, report(merge, "main", 20, 1), binding(testA, "pass", revision))
+		answer := wantState(t, db, MainAt(repo, merge), "not_run")
+		if !slices.Equal(answer.MissingTests, []string{"//checks:b_test"}) {
+			t.Fatalf("main report missing tests = %v; want the omitted stale group declaration //checks:b_test", answer.MissingTests)
+		}
+	})
+}
+
 func TestAnOldRevisionFailureDoesNotVetoACurrentPass(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
@@ -275,7 +305,7 @@ func TestAnOldRevisionFailureDoesNotVetoACurrentPass(t *testing.T) {
 	if !slices.Equal(answer.Tests, []Test{oldFailure}) {
 		t.Fatalf("stale failure tests = %+v; want %+v", answer.Tests, oldFailure)
 	}
-	insert(t, db, report(merge, "main", 20, 1), binding(testA, "pass", revision))
+	insert(t, db, report(merge, "main", 20, 1), binding(testA, "pass", revision), binding(testB, "pass", revision))
 	answer = wantState(t, db, MainAt(repo, merge), "pass")
 	if len(answer.Observations) != 2 || !slices.Equal(answer.Observations[1].Tests, []Test{oldFailure}) {
 		t.Fatalf("observations = %+v; want the older failure retained", answer.Observations)

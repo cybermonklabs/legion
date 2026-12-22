@@ -40,6 +40,8 @@ If authenticated payloads for the same attempt differ, Dispatch keeps both and t
 ## Read a check
 
 A report passes a check only if it includes at least one declaring test and every declaring test passed with the current check revision.
+The expected tests are every applicable declaration for the check at that commit, including stale declarations from other kinds of run or other attempts.
+The deciding attempt must report a fresh pass for each expected test.
 One failure fails the check for that report; an unrun test without a failure leaves it without a pass.
 Dispatch never joins partial reports to make a pass.
 A pass and a failure that both count at the same commit make the result unknown, even after another attempt passes.

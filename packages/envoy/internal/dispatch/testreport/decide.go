@@ -190,6 +190,7 @@ func appendTest(tests []Test, test Test) []Test {
 
 // Decide answers from one report at a time. The inventory belongs to the exact checkout, so
 // another report can expose a missing declaration, but only a single complete report can pass.
+// Stale declarations stay in the inventory, but their failures cannot veto another report.
 func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision int, basis Basis) (Answer, error) {
 	reports, err := readObservations(ctx, q, issueKey, checkID, revision, basis)
 	if err != nil {
@@ -200,9 +201,7 @@ func Decide(ctx context.Context, q Querier, issueKey, checkID string, revision i
 	conflictsWithCheck := map[attemptKey]struct{}{}
 	for _, r := range reports {
 		for _, test := range r.scoped {
-			if test.Freshness == "fresh" {
-				expected[test.TestID] = struct{}{}
-			}
+			expected[test.TestID] = struct{}{}
 		}
 		if r.AttemptConflict && len(r.Tests) != 0 {
 			conflictsWithCheck[r.key] = struct{}{}
