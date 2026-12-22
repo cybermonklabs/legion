@@ -357,7 +357,7 @@ func WritePlanGuidance(contents []byte, stateDir, legionID string) error {
 		return writeFailure("create state directory", stateDir, "create the state directory", err)
 	}
 	target := PlanGuidanceCopy(stateDir)
-	body := fmt.Sprintf("# Plan guidance of this deployment (%s)\n\nLegion requires none of this guidance and refuses no plan for a step it lacks.\n\n%s", legionID, contents)
+	body := fmt.Sprintf("# Plan guidance of this deployment (%s)\n\nLegion requires none of this guidance, and refuses a plan for its own rules alone.\n\n%s", legionID, contents)
 	if err := writeAtomically(target, body, paneuser.Modes{}); err != nil {
 		return writeFailure("write", target, "write the plan guidance's copy in the state directory", err)
 	}
