@@ -490,8 +490,8 @@ var loneCRRow1SubscriberCases = []loneCRFieldCase{
 	},
 	{
 		// A personal token naming the path's own session in its body returns on the same-session
-		// branch (subscribers.go:394) before actingPerson reads ?session=, so a lone CR there
-		// changes nothing.
+		// branch (sessionOrPersonActor, ask_followers.go:183, from subscribers.go:414) before
+		// actingPerson reads ?session=, so a lone CR there changes nothing.
 		name: "DELETE /api/v1/issues/{key}/subscribers/{session_id} own-session with an unused ?session",
 		base: "SIDEAAA-UNUSED",
 		arrange: func(t *testing.T, rig *loneCRFieldRig, _, sent string) loneCRFieldAttempt {
@@ -588,13 +588,13 @@ type loneCRActRoute struct {
 	// actorFirst: the handler resolves the body actor before the act session (asks.go:520, :553).
 	actorFirst bool
 	// skipsCompare: an equal PUT returns before actSessionFromBody's session compare
-	// (v2_asks.go:879, :923), so the warning build takes any body actor.id there, a broker
+	// (v2_asks.go:931, :982), so the warning build takes any body actor.id there, a broker
 	// token's interior CR and another session's id included.
 	skipsCompare bool
 	// approve: the route needs approve, which a confirmed box sign-in's broker token holds.
 	approve bool
 	// approveOnly: the route's state takes approve but refuses a confirmed box sign-in
-	// (CreatesCredentialStates, approve_policy.go:252); the approve-only token reaches it.
+	// (CreatesCredentialStates, approve_policy.go:254); the approve-only token reaches it.
 	approveOnly    bool
 	keyed          bool
 	ordinaryStatus int

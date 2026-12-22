@@ -244,7 +244,7 @@ func (l *identifierStandInLaunches) passRequests(started identifierClockReading)
 }
 
 // identifierPassStepKey names a request that a delivery reconcile pass's own steps send after the
-// clock sample (*Reconcile).runOnce takes (delivery/reconcile.go:236 at W, :239 at B and H), and
+// clock sample (*Reconcile).runOnce takes (delivery/reconcile.go:236 at W, :238 at B and H), and
 // that nothing else sends: the merged search's GraphQL query, whose merged qualifier holds a window
 // from that sample (delivery/github_prs.go mergedPullRequestQuery, reached only from
 // reconcileMergedPullRequests), and a workflow runs listing with a created window and no event,
