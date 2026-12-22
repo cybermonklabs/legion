@@ -519,6 +519,20 @@ func (v *Verifier) Live(ctx context.Context, r *http.Request) (Caller, error) {
 	return caller, err
 }
 
+// Recheck asks the broker directly, without a cached answer or a second use of
+// the proof. Only a write whose request already passed Verify can use it.
+func (v *Verifier) Recheck(ctx context.Context, r *http.Request) (Caller, error) {
+	token, ok := Presented(r)
+	if !ok {
+		return Caller{}, ErrNotPresented
+	}
+	answer, err := v.introspect(ctx, token)
+	if err != nil {
+		return Caller{}, err
+	}
+	return sessionCaller(answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation)
+}
+
 // Lapsed reports whether caller, a Caller this verifier answered, is not held and its NotHeldUntil
 // is set and not after this verifier's clock: the deadline an IAP deployment's Dispatch put on its
 // answer that the person is not held has passed, so whether they may still act cannot be read,

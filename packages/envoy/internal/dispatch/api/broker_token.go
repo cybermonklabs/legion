@@ -103,9 +103,13 @@ func (s *server) brokerTokenHold(ctx context.Context, caller ciphertoken.Caller)
 	case recorded.Held:
 		return heldRefusal(person, recorded)
 	case caller.Held:
-		return errorf(apicode.MembershipHeld, "Dispatch holds %s's credentials; they work again once Dispatch confirms them", caller.Person)
+		return brokerReportedHold(caller.Person)
 	}
 	return nil
+}
+
+func brokerReportedHold(person string) error {
+	return errorf(apicode.MembershipHeld, "Dispatch holds %s's credentials; they work again once Dispatch confirms them", person)
 }
 
 // errNoBrokerConfigured is what a DPoP presentation is to a Dispatch with no broker: there is no

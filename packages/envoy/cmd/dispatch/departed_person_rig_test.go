@@ -818,31 +818,39 @@ func (r *credentialsRig) exchange(p *rigPerson) (string, credentialAnswer) {
 // rigOptions.machineSignIn refuses the trade.
 func (r *credentialsRig) signInOnMachine(p *rigPerson) credentialAnswer {
 	r.t.Helper()
-	now := time.Now()
-	identity := func(claims map[string]any) string {
-		claims["iss"], claims["iat"], claims["exp"] = r.google.URL(), now.Add(-time.Minute).Unix(), now.Add(time.Hour).Unix()
-		return r.google.Mint(r.t, r.googleKey, claims)
-	}
 	box := ciphertest.NewSigningKey(r.t)
-	minted, answer := r.tokenRequest(box, url.Values{
-		"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "client_id": {oauthwire.ExchangeClientID},
-		"subject_token":       {identity(map[string]any{"sub": p.subject, "aud": ciphertest.GooglePersonAudience, "email": p.email, "email_verified": true, "hd": "example.com"})},
-		"subject_token_type":  {oauthwire.SubjectTokenTypePerson},
-		"actor_token":         {identity(map[string]any{"sub": "machine-" + ciphertest.GoogleMachineAccount, "aud": ciphertest.GoogleMachineAudience, "email": ciphertest.GoogleMachineAccount, "email_verified": true})},
-		"actor_token_type":    {oauthwire.ActorTokenTypeMachine},
-		oauthwire.FormSession: {strings.Split(p.email, "@")[0] + "-box"},
-	})
+	minted, answer := r.tokenRequest(box, r.machineSignInForm(p))
 	if minted.AccessToken != "" {
 		p.boxKey, p.signInCredential, p.signInToken = box, minted.CredentialID, minted.AccessToken
 	}
 	return answer
 }
 
+func (r *credentialsRig) machineSignInForm(p *rigPerson) url.Values {
+	r.t.Helper()
+	now := time.Now()
+	identity := func(claims map[string]any) string {
+		claims["iss"], claims["iat"], claims["exp"] = r.google.URL(), now.Add(-time.Minute).Unix(), now.Add(time.Hour).Unix()
+		return r.google.Mint(r.t, r.googleKey, claims)
+	}
+	return url.Values{
+		"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "client_id": {oauthwire.ExchangeClientID},
+		"subject_token":       {identity(map[string]any{"sub": p.subject, "aud": ciphertest.GooglePersonAudience, "email": p.email, "email_verified": true, "hd": "example.com"})},
+		"subject_token_type":  {oauthwire.SubjectTokenTypePerson},
+		"actor_token":         {identity(map[string]any{"sub": "machine-" + ciphertest.GoogleMachineAccount, "aud": ciphertest.GoogleMachineAudience, "email": ciphertest.GoogleMachineAccount, "email_verified": true})},
+		"actor_token_type":    {oauthwire.ActorTokenTypeMachine},
+		oauthwire.FormSession: {strings.Split(p.email, "@")[0] + "-box"},
+	}
+}
+
 // tokenAnswer is what the broker's token endpoint granted: the access token, and the box's
 // credential a sign-in on a machine names.
 type tokenAnswer struct {
-	AccessToken  string `json:"access_token"`
-	CredentialID string `json:"credential_id"`
+	AccessToken    string `json:"access_token"`
+	CredentialID   string `json:"credential_id"`
+	ApproveRequest struct {
+		Code string `json:"code"`
+	} `json:"approve_request"`
 }
 
 // tokenRequest posts form to the broker's token endpoint under a DPoP proof key signs, and answers

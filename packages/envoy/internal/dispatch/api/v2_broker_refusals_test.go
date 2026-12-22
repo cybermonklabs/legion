@@ -137,6 +137,9 @@ func brokerCallMismatches(answered map[string]map[string]bool, calls []brokerCal
 		for _, refusal := range call.Refusals {
 			declared[fmt.Sprintf("%d %s", refusal.Code.Status(), refusal.Code.Name())] = true
 		}
+		for _, mapped := range call.Mapped {
+			declared[fmt.Sprintf("%d %s", mapped.status, mapped.name)] = true
+		}
 		for _, account := range brokerAccountRefusals {
 			declared[fmt.Sprintf("%d %s", account.BrokerStatus, account.Refusal.Code.Name())] = true
 		}
