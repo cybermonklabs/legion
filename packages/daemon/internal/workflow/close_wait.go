@@ -425,8 +425,8 @@ func unreadCause(issue record.Issue, view closeView) string {
 // at done works no change (StartRequestedChange): a person's park during the change leaves it
 // there, the change still named open, and nothing asks for a read of its checks or judges that
 // change until a request starts the next one (R1). A read queued before the park still lands and
-// judges nothing (judgeOpenChange), so the park stands as the person left it (R2). Unlike
-// runsNextChange, a held issue still works its change: only done stops its judge.
+// judges nothing (judgeOpenChange), so the park stands as the person left it (R2). A held issue
+// or one in verifying after its no-work plan finished still works its change.
 func worksOpenChange(issue record.Issue) bool {
 	return record.OnNextChange(issue) && issue.Phase != phase.Done
 }
@@ -440,21 +440,20 @@ func checksJudged(issue record.Issue) bool {
 	return issue.Phase == phase.Verifying || worksOpenChange(issue)
 }
 
-// ChecksReadUsed says whether anything will read issue's next read of its checks: a judge of its
-// close or of the next change it works (checksJudged), or the next look of an open production
-// check of the issue, which reads the newest stored read and asks for a fresh one where that read
-// is unusable (lookChecks), whether or not the issue is still in the workflow. Where it answers
-// false, a read of the checks would cost Dispatch its calls for nothing: the leave drops such a
-// read that waits to run (dropUnreadRows), and the outbox finishes one it runs without reading.
+// ChecksReadUsed says whether the next read is used to judge the close or an open next
+// change, to record a failed check of an early task merge, or to inform the next look of
+// an open production check. Where none needs it, the leave drops a waiting read and the
+// outbox finishes a claimed read without calling Dispatch.
 func ChecksReadUsed(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if checksJudged(issue) {
 		return true, nil
 	}
 	checks, err := store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
-	if err != nil {
-		return false, err
+	if err != nil || len(checks) > 0 {
+		return len(checks) > 0, err
 	}
-	return len(checks) > 0, nil
+	merge, err := earlyMerge(ctx, store, tx, issue, "")
+	return merge != nil, err
 }
 
 // askCloseRead queues the read of issue's checks (record.CloseRead) where none waits to run: one
@@ -631,16 +630,19 @@ func (e *Engine) enterWait(issue *record.Issue, view closeView, ended *record.Wa
 
 // EnterVerifyingUnmerged is the entry of issue into verifying where its work ended with no merge,
 // which the workflow core decided (its verifyUnmerged, EffectVerifyUnmerged) and its save wrote:
-// every task done, none of their lines holding a merge, and the issue's own state verifying. An
-// issue in its next change ends that change with no pull request (endChange), which re-enters
-// verifying at the merge the issue retains. Any other issue has no merge: its close's wait is
-// stored with the entry's moment, which is since when the issue waits, and the row that writes
-// close-wait.md, the first read of the checks and one close-waits notice are queued
-// (waitEntered). No production check opens, since none is of a merge (R22), and the close waits
-// for the checks of its goal alone (record.CloseWaitOf).
+// every task done, none of their lines holding a merge, and the issue's own state verifying. If
+// a next change is open, a read is queued and its judge decides whether its reasons are resolved
+// (judgeOpenChange). Until then the issue keeps the change open in verifying. Any other issue has
+// no merge: the close's wait is stored at the entry's moment. The row that writes close-wait.md,
+// the first read of the checks and one close-waits notice are queued (waitEntered). No production
+// check opens, since none is of a merge (R22), and the close waits for the checks of its goal alone
+// (record.CloseWaitOf).
 func (e *Engine) EnterVerifyingUnmerged(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	if record.OnNextChange(issue) {
-		return e.endChange(ctx, tx, issue, nil)
+		if err := e.askCloseRead(ctx, tx, issue); err != nil {
+			return err
+		}
+		return e.judgeOpenChange(ctx, tx, issue, nil)
 	}
 	now := e.now()
 	view, err := e.closeWaitFrom(ctx, tx, issue, now)
@@ -727,11 +729,11 @@ func bulleted(items []string) string {
 
 // closeChecksRead applies the read of an issue's checks (intake.CloseChecksRead): it stores the
 // read as the issue's newest (record.Store.PutCheckRead), which keeps a read only where no later
-// one stands, and judges the close of an issue in verifying on it, with the close-wait-no-result
-// judgement each close of a production check still owes (closeNoResultAtRead), which it hands the
-// read's answer where the read is usable, with an answer and no failure, and nil otherwise. That
-// judgement reads the facts each close kept, not the check as it stands, so the further look this
-// read may open (lookAfterNotRunRead) changes nothing it judges. Where the store keeps a failed
+// one stands. It judges an open change before the issue's close, even when it stands in
+// verifying. For an ordinary close in verifying, it also judges whether a production check's
+// close still owes a no-result notice (closeNoResultAtRead). That judgement reads the facts each
+// close kept, not the check as it stands, so the further look this read may open
+// (lookAfterNotRunRead) changes nothing it judges. Where the store keeps a failed
 // read of an issue it judges (checksJudged), it first keeps in the stored wait the terms only a
 // read gives as the wait shows them, and whether the read the failure replaced counted
 // (keepFailedRead), and the issue's Verification document (keepVerification). That read is read
@@ -785,10 +787,10 @@ func (e *Engine) closeChecksRead(ctx context.Context, tx pgx.Tx, fact intake.Clo
 	if early {
 		return intake.Result{}, e.rememberEarlyCheckWait(ctx, tx, *issue, nil)
 	}
+	if record.OnNextChange(*issue) {
+		return intake.Result{}, e.judgeOpenChange(ctx, tx, *issue, nil)
+	}
 	if issue.Phase != phase.Verifying {
-		if record.OnNextChange(*issue) {
-			return intake.Result{}, e.judgeOpenChange(ctx, tx, *issue, nil)
-		}
 		return intake.Result{}, nil
 	}
 	if err := e.closeNoResultAtRead(ctx, tx, *issue, read.ReadAt, answer); err != nil {
@@ -1028,11 +1030,11 @@ func (e *Engine) resultChanged(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		e.logOnCommit(ctx, msg, "issue", issue.Key, "cause", cause, "phase", issue.Phase, "generation", issue.Generation,
 			"change", issue.NextChange, "seq", fact.Seq, "result", fact.ResultID, "check", fact.Check, "verdict", fact.Verdict)
 	}
-	switch issue.Phase {
-	case phase.Done:
+	switch {
+	case issue.Phase == phase.Done:
 		decided(asksNo, "done")
 		return intake.Result{}, e.tellClosedCheckFailed(ctx, tx, *issue, fact)
-	case phase.Verifying:
+	case issue.Phase == phase.Verifying && !worksOpenChange(*issue):
 		if err := e.lookAfterNotRun(ctx, tx, *issue, fact); err != nil {
 			return intake.Result{}, err
 		}
@@ -1046,7 +1048,7 @@ func (e *Engine) resultChanged(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		return intake.Result{}, e.askCloseRead(ctx, tx, *issue)
 	}
 	// An open next change ends when each of its reasons is resolved, a check's by its pass, so a
-	// result's event reads the checks for it as for an issue in verifying (judgeOpenChange).
+	// result's event asks for the read that lets judgeOpenChange decide.
 	if record.OnNextChange(*issue) {
 		if err := e.reassessAfterResult(ctx, tx, *issue, fact); err != nil {
 			return intake.Result{}, err
@@ -1376,10 +1378,9 @@ func (e *Engine) askAncestorsRead(ctx context.Context, tx pgx.Tx, issue record.I
 	return nil
 }
 
-// judgeClose is the one judge of a merged issue's close: every door that can write done for a
-// merged issue reaches it, and so does every event that changes an input of the predicate. It
-// acts on issue as the store holds it in verifying, and on no other issue. Where the close waits
-// for nothing and this process's boot has taken the running issues' links (judgeCloseNoting), it
+// judgeClose is the judge of an issue in verifying. While the issue has an open next change,
+// judgeOpenChange decides when the change ends instead. Otherwise, where the close waits for
+// nothing and this process's boot has taken the running issues' links (judgeCloseNoting), it
 // closes the issue (closeOnChecks). A boot-only hold keeps the last stored terms. Otherwise a change
 // of an item writes the stored wait, makes its one close-wait.md row due (publishWait), tells
 // the owning architect at once of a check newly failed, newly unknown for a pass and a fail at one
@@ -1412,6 +1413,9 @@ func (e *Engine) judgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	if issue.Phase != phase.Verifying {
 		return nil
+	}
+	if worksOpenChange(issue) {
+		return e.judgeOpenChange(ctx, tx, issue, withdrawn)
 	}
 	view, err := e.closeWait(ctx, tx, issue)
 	if err != nil {
@@ -1615,9 +1619,9 @@ func checkFailedReason(issue record.Issue, check string, wait record.CloseWait) 
 // suspends a merged child's pod where its production check closed while it stood in verifying. In
 // a lingering tree no transition runs, so the close writes the member's done directly, as a merge
 // in a lingering tree did before the wait. withdrawn is what judgeCloseNoting names once: the
-// withdrawal that left the close waiting for nothing. A merge-backed close belongs to the task
-// the issue's verifying stands over (StoredPlan.VerifyingTask) and keeps its place. A plan that
-// finished with no merge closes the issue itself, not a task.
+// withdrawal that left the close waiting for nothing. An own merge closes over the task named
+// by StoredPlan.VerifyingTask and keeps its place. A containing merge or a plan with no merge
+// closes the issue itself, not a task.
 // In the lingering close, the other tasks end where they stand too (closeLingeringMember).
 func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
@@ -1626,7 +1630,8 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 		return err
 	}
 	s := noPlanScope(issue)
-	if storedPlan != nil && (issue.Merge.Merged() || slices.ContainsFunc(storedPlan.Tasks, storedPlan.TaskMerges)) {
+	containing := storedPlan != nil && storedPlan.PartsOnly
+	if storedPlan != nil && !containing && (issue.Merge.Merged() || slices.ContainsFunc(storedPlan.Tasks, storedPlan.TaskMerges)) {
 		task, _ := storedPlan.VerifyingTask()
 		var ok bool
 		if s, ok = scopeOn(issue, storedPlan, task); !ok {
@@ -1648,14 +1653,14 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err := e.publishWait(ctx, tx, s.issue); err != nil {
 		return err
 	}
-	// A merge-backed wait can outlast a change of plan that took the merge out of its task's
-	// line. The stored task then has no row out of verifying and keeps its own place on close.
+	// A nonmerging task keeps its completed place while its issue verifies a retained merge.
+	// A PartsOnly child has no task standing over the containing merge. Close the whole run.
 	at := s.at()
-	row, ok := s.walk.row(at, TriggerChecksPassed, record.TaskPlace{}, Snapshot{Phase: at})
-	withoutMerger := s.walk.Stored && !s.walk.Merges && s.issue.OwnState == record.IssueVerifying
+	withoutMerger := containing || s.walk.Stored && !s.walk.Merges && s.issue.OwnState == record.IssueVerifying
 	if withoutMerger {
-		row, ok = checksPassedRow(s.walk.Place), true
+		at = phase.Verifying
 	}
+	row, ok := s.walk.row(at, TriggerChecksPassed, record.TaskPlace{}, Snapshot{Phase: at})
 	if !ok {
 		return fmt.Errorf("close %s on its checks: its table holds no row out of %s", issue.Key, at)
 	}
@@ -1670,8 +1675,7 @@ func (e *Engine) closeOnChecks(ctx context.Context, tx pgx.Tx, issue record.Issu
 	}
 	var written record.Issue
 	if withoutMerger {
-		// Moving one non-merging task preserves the issue's verification state. End the whole
-		// run so the issue can close without moving a completed task back to passed.
+		// No task owns this verification. End the tasks where they stand.
 		written, err = e.writeCloseOnChecks(ctx, tx, s, row)
 		if err == nil {
 			err = e.store.MarkIssueMoved(ctx, tx, issue.Key, now)
@@ -1737,7 +1741,7 @@ func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []reco
 		if err := e.askCloseRead(ctx, tx, *issue); err != nil {
 			return err
 		}
-		if issue.Phase != phase.Verifying {
+		if worksOpenChange(*issue) {
 			if err := e.judgeOpenChange(ctx, tx, *issue, nil); err != nil {
 				return err
 			}

@@ -95,7 +95,7 @@ var Columns = []Column{
 	{ColumnVerifying, []string{PhaseVerifying}},
 	{ColumnAwaitingChildren, []string{PhaseAwaitingChildren}},
 	{ColumnAwaiting, []string{PhaseAwaitingPerson}},
-	{ColumnHeld, []string{PhaseHeld}},
+	{ColumnHeld, []string{PhaseHeld, PhaseAwaitingInclusion}},
 }
 
 // PhaseColumns is the column each phase the daemon reports falls in, read off Columns, and no

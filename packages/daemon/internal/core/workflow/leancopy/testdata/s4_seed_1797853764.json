@@ -133,6 +133,7 @@
         "State": "running",
         "Pass": 0,
         "OwnersRetro": false,
+        "SkipsMerge": false,
         "RetroHeldTold": null,
         "Needs": null,
         "PassedHead": "",
@@ -192,6 +193,7 @@
         "State": "running",
         "Pass": 0,
         "OwnersRetro": false,
+        "SkipsMerge": false,
         "RetroHeldTold": null,
         "Needs": null,
         "PassedHead": "",
@@ -263,6 +265,7 @@
         "State": "running",
         "Pass": 0,
         "OwnersRetro": false,
+        "SkipsMerge": false,
         "RetroHeldTold": null,
         "Needs": null,
         "PassedHead": "",
@@ -346,6 +349,7 @@
         "State": "running",
         "Pass": 0,
         "OwnersRetro": false,
+        "SkipsMerge": false,
         "RetroHeldTold": null,
         "Needs": null,
         "PassedHead": "h2",
@@ -1453,7 +1457,7 @@
           "Verdict": "",
           "Summary": "reviewed",
           "Body": "{\"head\":\"h2\"}",
-          "Record": ""
+          "Record": "rec-s-review"
         },
         "Reason": "",
         "Failed": {

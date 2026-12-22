@@ -21,6 +21,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/core/taskwork",
         "//packages/daemon/internal/core/workflow/attesttarget",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/redact",
@@ -31,6 +32,7 @@ go_library(
 go_test(
     name = "plan_test",
     srcs = [
+        "attests_test.go",
         "compare_test.go",
         "issue_test.go",
         "merging_refusal_test.go",

@@ -314,10 +314,16 @@ func composedMixed(t *testing.T) {
 	}) {
 		t.Fatal("the independent inline task waited on a child without a declared prerequisite")
 	}
+	if control == "mixed-wrong-identity" {
+		// Open the working copy the altered fixture actually assigned. The identity check below
+		// judges the worker's issue, rather than failing while opening an unrelated working copy.
+		r.key = w.child
+	}
 	worker, free := r.stepWhere("the independent inline task's first step", func(s taskStep) bool { return s.task == "independent" && s.place == 1 })
 	if worker.issue != w.parent || free.task != "independent" {
 		t.Fatalf("the independent inline task ran under the wrong issue identity: %s/%s, want %s/independent", worker.issue, free.task, w.parent)
 	}
+	r.workStep(worker, free)
 	var independent stepRecordRead
 	r.waitStepsOf(w.parent, "the independent inline attempt on its original parent", func(read stepRecordsRead) error {
 		for _, row := range read.records() {
@@ -328,7 +334,7 @@ func composedMixed(t *testing.T) {
 		}
 		return fmt.Errorf("parent has no first independent attempt under %s", worker.session)
 	})
-	r.workStep(worker, free)
+	// The start and its recorded execution both precede the child's report.
 	r.finishCompositionTask("independent")
 	if got := r.workflowCount(`select count(*) from step_starts where issue=$1 and task='dependent'`, w.parent); got != 0 {
 		t.Fatalf("the dependent inline task ran before the child reported readiness: %d starts", got)

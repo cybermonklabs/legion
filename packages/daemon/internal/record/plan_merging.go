@@ -8,16 +8,20 @@ import (
 
 // TaskMerges reports whether this task's own work is meant to merge.
 func (p StoredPlan) TaskMerges(task PlanTask) bool {
-	if p.PartsOnly && !task.Merges {
+	needed := p.PartsOnly
+	if !needed && !task.Merges && task.PartOf == "" {
+		for i := range p.Tasks {
+			if slices.Contains(p.Tasks[i].Needs, task.Task) {
+				needed = true
+				break
+			}
+		}
+	}
+	if !plan.TaskMerges(task.Block(), needed, true) {
 		return false
 	}
-	needed, hasPart := false, false
-	for _, other := range p.Tasks {
-		needed = needed || !task.Merges && slices.Contains(other.Needs, task.Task)
-		hasPart = hasPart || other.PartOf == task.Task
-	}
-	_, bound := p.SubWorkflowInputs[task.Task]
-	return plan.TaskMerges(task.Block(), needed, bound || hasPart && task.Owner != "" || len(task.Needs) == 0 && stepsImplement(p.Steps[task.Task]))
+	work := p.workGraph()
+	return work.HasWork(&task)
 }
 
 // stepsImplement says whether a task on steps, its stored steps, does work of the type
@@ -44,29 +48,18 @@ func (p *StoredPlan) MergingTasks() []string {
 	if p == nil {
 		return nil
 	}
-	return mergingOf(p.Tasks, p.PartsOnly, func(id string) bool {
-		_, bound := p.SubWorkflowInputs[id]
-		return bound || stepsImplement(p.Steps[id])
-	})
+	return plan.MergingWithWork(mergeShape(p.Tasks), p.PartsOnly, func(task plan.Task) bool { return p.ownsWork(task.ID) })
 }
 
 // WorksLinks says whether task of p works the pull requests its issue links that no task holds:
 // the one task of a run with no plan rows (p nil), and the one task of p that merges by itself. Of a
 // plan of several tasks that merge, no task works them by this rule, so no round of one task waits
-// on a link that may be another's; each such link still holds the issue's close (workflow's
-// setHolds).
+// on a link that may be another's. Such a link holds the issue's close only when a run of the plan
+// names it (R30, workflow's setHolds).
 func (p *StoredPlan) WorksLinks(task string) bool {
 	if p == nil {
 		return true
 	}
 	merging := p.MergingTasks()
 	return len(merging) == 1 && merging[0] == task
-}
-
-func mergingOf(tasks []PlanTask, partsOnly bool, implements func(string) bool) []string {
-	shape := make([]plan.Task, len(tasks))
-	for i := range tasks {
-		shape[i] = tasks[i].Block()
-	}
-	return plan.MergingWithWork(shape, partsOnly, func(task plan.Task) bool { return implements(task.ID) })
 }

@@ -147,7 +147,7 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		given.textOnly = append(given.textOnly, id)
 	}
 	if given.issue != nil {
-		moved, err := e.startedTasksMoved(*given.issue, *fact, *given, running)
+		moved, err := e.startedTasksMoved(*given.issue, *fact, *given, comparedHeld, running)
 		if err != nil {
 			return nil, err
 		}
@@ -191,16 +191,14 @@ func (e *Engine) definesRefusedRole(fact intake.PlanGiven, stored *record.Stored
 	return plan.RunningChange(held, kept, task.Task) == nil
 }
 
-// startedTasksMoved is the refusal of the version for each task of the plan in force that runs or
-// is held, read as a running task as compareVersion reads it, and that no reason in refused names
-// already, so no task is named twice: a task whose pull request base the version would move
-// (record.StoredPlan.BaseOf), and else a task whose step at its place the version would run as
-// another agent. It compares the version as givenRows would write it, without writing it, and keeps
-// the branch of each task the generation already knows.
+// startedTasksMoved checks the started tasks not yet named in refused. The version cannot
+// change which other tasks attest a started task, its base while it merges the same way,
+// or the agent of its current step. Compare the rows the version would write, keeping
+// existing branch names.
 //
 // A changed task count cannot change a stored run's worker. Compare the stored logical step
 // names directly, beside the pull request base, without deriving a worker from the task count.
-func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, given givenVersion, refused []plan.Refusal) ([]plan.Refusal, error) {
+func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, given givenVersion, held plan.Plan, refused []plan.Refusal) ([]plan.Refusal, error) {
 	var started []record.PlanTask
 	for _, task := range given.stored.Tasks {
 		if (task.State.RunningOrHeld() || task.State == record.TaskPassed) && !slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == task.Task }) {
@@ -211,17 +209,20 @@ func (e *Engine) startedTasksMoved(issue record.Issue, fact intake.PlanGiven, gi
 		return nil, nil
 	}
 	_, tasks, steps := givenRows(fact, given, e.cfg.DefaultSteps, e.cfg.Deployment, e.now())
-	next := record.StoredPlan{PartsOnly: given.partsOnly, Tasks: tasks, Steps: make(map[string][]record.PlanStep, len(tasks))}
+	next := selectedPlan(given.partsOnly, tasks, steps)
+	next.TaskAttestations = given.stored.TaskAttestations
 	for i, task := range next.Tasks {
 		if before, ok := given.stored.TaskOf(task.Task); ok {
 			next.Tasks[i].Branch = before.Branch
 		}
 	}
-	for _, step := range steps {
-		next.Steps[step.Task] = append(next.Steps[step.Task], step)
-	}
+	proposed := attestsForComparison(fact.Plan, &next)
 	var reasons []plan.Refusal
 	for _, task := range started {
+		if next.TaskAttestations && !slices.Equal(attestersOf(held, task.Task), attestersOf(proposed, task.Task)) {
+			reasons = append(reasons, plan.RunningTaskChanged(task.Task))
+			continue
+		}
 		before, err := given.stored.BaseOf(issue, task.Task)
 		if err != nil {
 			return nil, err

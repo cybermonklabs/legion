@@ -730,10 +730,12 @@ export function daemonUnreachable(error: unknown): "refused" | "dropped" | undef
  * `signal` aborts; an abort during a wait sends no further attempt. Only a call that the daemon
  * applies at most once however often it arrives may run through it: `handoff_complete` (a repeat
  * is answered HANDOFF_ALREADY_RECORDED, or, once the completion moved the issue, refused as no
- * longer the role's phase), `sign_off` (a repeat finds the issue out of accepting and changes
- * nothing), `register_gate` (its fact is keyed by the gate's issue, generation, document,
- * version and Dispatch sequence, and by its basis's document and version where it names one; a
- * repeat after the sequence moved is a new fact, which the gate takes as a re-registration of the
+ * longer the role's phase), `sign_off` (a repeat finds the issue out of accepting, or its task at
+ * a later acceptance, where the daemon refuses the place the repeat names, SIGNOFF_STALE_ENTRY,
+ * or a repeat that names none, PLACE_REQUIRED; it changes nothing), `register_gate` (its fact is
+ * keyed by the gate's issue, generation, document, version and Dispatch sequence, and by its
+ * basis's document and version where it names one; a repeat after the sequence moved is a new
+ * fact, which the gate takes as a re-registration of the
  * same document and tells no one again), `submit_review` (the daemon posts no second review for a
  * submission it already took), `register_plan` (the daemon judges every give against its
  * store: a repeat of a give it applied is answered as taken while that version is in force, and

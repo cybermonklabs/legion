@@ -270,6 +270,7 @@ structure Task where
   state : TaskState
   pass : Int64
   ownersRetro : Bool
+  skipsMerge : Bool := false
   retroHeldTold : List String
   needs : List String
   passedHead : String

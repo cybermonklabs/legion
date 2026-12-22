@@ -54,9 +54,9 @@ func (r *outbox) branchClient(ctx context.Context, issue record.Issue) (githubre
 // The row merges each need at its recorded head in order. GitHub leaves the ref unchanged when
 // it already contains a need, and a conflict leaves the branch with the needs that joined.
 // Every start queues this row (workflow's Engine.start). When a stopped task starts again, the
-// join includes any need a later plan version added. A task with no implementation step gets
-// its pull request from Legion, where its branch holds work its base lacks
-// (openTaskPullRequest), since no step of it opens one. Once its merges end, the end of the join is
+// join includes any need a later plan version added. Unless a task explicitly skips merging,
+// Legion opens a pull request if it has no implementation step or sub-owner to do so and its
+// branch holds work its base lacks (openTaskPullRequest). Once its merges end, the end of the join is
 // applied as a fact (intake.TaskJoined, joined) at the row's own generation, naming the branch,
 // the needs it joined,
 // each need GitHub refused as a conflict and whether the join branch merged into the task's branch
@@ -170,8 +170,8 @@ func (r *outbox) taskBranch(ctx context.Context, row record.OutboxRow, payload r
 	if err != nil {
 		return fmt.Errorf("make the branch %s of task %s of %s: %w", branch, task.Task, issue.Key, err)
 	}
-	// The sub-owner opens its own pull request after it joins its parts.
-	if task.Owner == "" && !stored.Implements(task.Task) {
+	// Tasks that skip merging need no pull request. A sub-owner opens its own.
+	if !task.SkipsMerge && task.Owner == "" && !stored.Implements(task.Task) {
 		base, err := stored.BaseOf(issue, task.Task)
 		if err != nil {
 			return err

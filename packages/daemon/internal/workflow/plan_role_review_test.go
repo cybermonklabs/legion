@@ -48,6 +48,7 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 			}
 
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			ownPullRequestAt(t, pool, key, stepCommitW)
 			reportsAtEntry(t, pool, engine, "impl-1", key, gen, claim.RoleImplementer, "", stepCommitW, 0)
 			first := roleEntryRowOf(t, pool, engine, key, "critic")
 			if first.EntryTask == "" {
@@ -69,6 +70,7 @@ func TestAReviewStepOfARoleOfAPlanGetsTheCommitTheReviewBeforeItRead(t *testing.
 					t.Fatalf("clear the step's commit: %v", err)
 				}
 			}
+			ownPullRequestAt(t, pool, key, stepCommitY)
 			reportsAtEntry(t, pool, engine, "impl-2", key, gen, claim.RoleImplementer, "", stepCommitY, 0)
 			second := roleEntryRowOf(t, pool, engine, key, "critic")
 			if second.Entry <= first.Entry {
@@ -115,9 +117,11 @@ func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 			mustTake(t, "the plan that defines critic", applyFacts(t, pool, engine)(planID(key, gen, 1), given))
 
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			ownPullRequestAt(t, pool, key, stepCommitW)
 			reportsAtEntry(t, pool, engine, "impl-1", key, gen, claim.RoleImplementer, "", stepCommitW, 0)
 			first := roleEntryRowOf(t, pool, engine, key, "critic")
 			reportsAtEntry(t, pool, engine, "fail-1", key, gen, "critic", "fail", stepCommitX, first.Entry)
+			ownPullRequestAt(t, pool, key, stepCommitY)
 			reportsAtEntry(t, pool, engine, "impl-2", key, gen, claim.RoleImplementer, "", stepCommitY, 0)
 			second := roleEntryRowOf(t, pool, engine, key, "critic")
 			if second.ReviewedHead != stepCommitX || second.Entry <= first.Entry {
@@ -138,6 +142,7 @@ func TestAPlanRolesReviewStepMovesNoCommitOutsideItsFences(t *testing.T) {
 				t.Fatalf("the critic's step holds the commit %q after its completion of entry %d at %q, want %q", head, entry, tc.commit, tc.want)
 			}
 
+			ownPullRequestAt(t, pool, key, stepCommitZ)
 			reportsAtEntry(t, pool, engine, "impl-3", key, gen, claim.RoleImplementer, "", stepCommitZ, 0)
 			if third := roleEntryRowOf(t, pool, engine, key, "critic"); !strings.Contains(third.EntryTask, reviewedPartOf(tc.want)) {
 				t.Fatalf("the critic's third task = %q, want it to name %s", third.EntryTask, tc.want)
@@ -215,6 +220,7 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 			}
 			give(1, "Build and review.", "implementer", "critic:one")
 			move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			ownPullRequestAt(t, pool, key, stepCommitW)
 			reportsAtEntry(t, pool, engine, "impl-first", key, generation, claim.RoleImplementer, "", stepCommitW, 0)
 			first := roleEntryRowOf(t, pool, engine, key, "critic")
 			reportsAtEntry(t, pool, engine, "critic-one-fail", key, generation, "critic", "fail", stepCommitX, first.Entry)
@@ -224,6 +230,7 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 				steps = []string{"implementer", "tester", "critic:" + tc.key}
 			}
 			give(2, "Build and review the updated change.", steps...)
+			ownPullRequestAt(t, pool, key, stepCommitY)
 			reportsAtEntry(t, pool, engine, "impl-again", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 			if tc.moved {
 				tester := roleEntryRowOf(t, pool, engine, key, claim.RoleTester)
@@ -254,6 +261,11 @@ func TestDistinctReviewAgentsKeepOnlyTheirOwnReviewedCommit(t *testing.T) {
 				third.Plan.Tasks = append(third.Plan.Tasks, keyed(t, "a", "", steps, "b"))
 				third.Plan.Roles = []plan.PlanRole{{Name: "critic", Type: plan.TypeReview, Prompt: "Review the change."}}
 				mustTake(t, "the version that adds task b", applyFacts(t, pool, engine)(planID(key, generation, 3), third))
+				// Task b works on its own branch, so its implementer's pass waits for b's own pull
+				// request at Y.
+				b := tasksOf(t, pool, engine, key)["b"]
+				seedPR(t, pool, record.PullRequest{Issue: key, Repo: root.Repo, Number: 43, Branch: b.Branch,
+					Base: "main", HeadSHA: stepCommitY, State: record.PullRequestOpen})
 				reportsAtEntry(t, pool, engine, "impl-third", key, generation, claim.RoleImplementer, "", stepCommitY, 0)
 				returned := roleEntryRowOf(t, pool, engine, key, "critic")
 				if returned.StepTask != "b" || returned.ReviewedHead != "" || len(returned.Reviews) != 0 ||
@@ -301,6 +313,7 @@ func TestAReviewerKeyChangeDoesNotInheritAnotherAgentsReviewedHead(t *testing.T)
 			}
 			mustTake(t, "stop", applyFacts(t, pool, engine)("stop", ownersStop(t, root, "a")))
 			give(2, agent, "Build and review the updated change.")
+			ownPullRequestAt(t, pool, root.Key, stepCommitY)
 			reportsAtEntry(t, pool, engine, "impl-two", root.Key, root.Generation, claim.RoleImplementer, "", stepCommitY, 0)
 			next := roleEntryRowOf(t, pool, engine, root.Key, claim.RoleReviewer)
 			want := ""

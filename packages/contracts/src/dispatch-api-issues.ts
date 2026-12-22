@@ -248,15 +248,29 @@ export const issueEventChangesFields = {
    *  (`IssueEventPayloadSchema`) drops it. */
   write_id: z.uuid().optional(),
   taken_in: z
-    .strictObject({
-      operation: z.uuid(),
-      session: z.string(),
-      block_id: z.string(),
-      tree: z.string(),
-      kind: z.enum(["take_in", "takeover"]).optional(),
-      revision: z.number().int().nonnegative().optional(),
-      issues: z.array(z.string()).optional(),
-    })
+    .union([
+      z.strictObject({
+        operation: z.uuid(),
+        session: z.string(),
+        block_id: z.string(),
+        tree: z.string(),
+        kind: z.enum(["take_in", "takeover"]).optional(),
+        revision: z.number().int().nonnegative().optional(),
+        issues: z.array(z.string()).optional(),
+      }),
+      z.strictObject({
+        operation: z.uuid(),
+        kind: z.literal("sub_workflow"),
+        children: z
+          .array(
+            z.strictObject({
+              child: z.string(),
+              management_revision: z.number().int().positive(),
+            })
+          )
+          .min(1),
+      }),
+    ])
     .readonly()
     .optional(),
   /** The status that a project's proven Legion daemon can restore when it undoes this close. */

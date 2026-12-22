@@ -712,6 +712,7 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.String(string(t.State))
 	w.Int64(t.Pass)
 	w.Bool(t.OwnersRetro)
+	w.Bool(t.SkipsMerge)
 	leancodec.List(w, t.RetroHeldTold, (*leancodec.Writer).String)
 	leancodec.List(w, t.Needs, (*leancodec.Writer).String)
 	w.String(t.PassedHead)
@@ -745,6 +746,7 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		Bound: getBoundPart(r), BoundHeads: leancodec.ReadList(r, GetInput), BoundReady: r.Bool(),
 		Line: leancodec.ReadList(r, GetLineStep), At: r.Int64(),
 		State: workflow.TaskState(r.String()), Pass: r.Int64(), OwnersRetro: r.Bool(),
+		SkipsMerge:    r.Bool(),
 		RetroHeldTold: leancodec.ReadList(r, (*leancodec.Reader).String),
 		Needs:         leancodec.ReadList(r, (*leancodec.Reader).String), PassedHead: r.String(), JoinedHead: r.String(),
 		JoinedInputs: leancodec.ReadList(r, GetInput), JoinAttempt: r.Int64(), Wait: r.String(), JoinBlocked: r.Bool(),
@@ -793,7 +795,8 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		PullNumber:              leancodec.MarkInt64(at+26, t.PullNumber),
 		Forward:                 MarkForward(at+27, t.Forward),
 		AttestationTargets:      targets,
-		EndedUnmerged:           leancodec.MarkBool(at+29, t.EndedUnmerged)}
+		EndedUnmerged:           leancodec.MarkBool(at+29, t.EndedUnmerged),
+		SkipsMerge:              leancodec.MarkBool(at+36, t.SkipsMerge)}
 }
 
 func PutForward(w *leancodec.Writer, f workflow.Forward) {

@@ -1038,9 +1038,8 @@ func (c Core) reportStep(ctx context.Context, tx pgx.Tx, subject string, s workf
 	return c.flow.ReportEndedStep(ctx, tx, issue, s.Task, run.Ref, s.Record)
 }
 
-// notice queues n to the architect that owns the issue (the outbox's notice routing reads that
-// architect at delivery, record.OwningArchitect, the one n.To names at the step), with the role and
-// the phase n names, else those of the place it is of, and its summary, verdict and topic.
+// notice queues n to its sub-owner claim when named, else to the owning architect resolved by
+// the outbox at delivery. It uses the named role and phase, or those of the step's place.
 func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.Notice) error {
 	on, err := c.owedOn(ctx, tx, subject, n.Task, n.Place)
 	if err != nil {
@@ -1060,11 +1059,9 @@ func (c Core) notice(ctx context.Context, tx pgx.Tx, subject string, n workflow.
 	return c.flow.Enqueue(ctx, tx, subject, told)
 }
 
-// lateReview sends l's worker the report of the review whose request for changes returned its
-// input before the reviewer completed, as the engine tells a reviewer's row (Engine.AttestationReport):
-// the row of the report l carries (carriedRow) and the review's head and body. It reads no row back:
-// the step that emitted l may have joined the reviewed task again since (the core's rejoinAttester),
-// which leaves the reviewer's row its completion alone (rejoinedRow), and Save wrote that row.
+// lateReview tells the worker the review that returned its input before the reviewer reported.
+// The effect carries the report and decision because the task may have rejoined and cleared the
+// reviewer's report before Save.
 func (c Core) lateReview(ctx context.Context, tx pgx.Tx, subject string, l workflow.LateReview) error {
 	issue, err := c.issue(ctx, tx, subject)
 	if err != nil {
@@ -1076,9 +1073,7 @@ func (c Core) lateReview(ctx context.Context, tx pgx.Tx, subject string, l workf
 		Body: fmt.Sprintf("Task %s's rejected review now has its handoff report.%s", l.Reviewed, c.flow.AttestationReport(issue, row))})
 }
 
-// carriedRow is the phases row of issue that h, a report the core carried, came from, as far as the
-// engine reads a report (startReport, attestationReport): its role, record, version, session, body,
-// head, verdict and summary.
+// carriedRow presents the report fields that the engine's AttestationReport reads.
 func carriedRow(issue string, h workflow.Handoff) record.PhaseRow {
 	return record.PhaseRow{Issue: issue, Role: claim.Role(h.Role), HandoffCommit: h.Head, Verdict: h.Verdict, Summary: h.Summary,
 		HandoffRecord: h.Record, HandoffVersion: int(h.Version), HandoffReport: h.Body, HandoffSession: h.Session}

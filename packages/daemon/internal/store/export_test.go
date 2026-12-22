@@ -31,6 +31,8 @@ const (
 	AuxiliaryAttestationRunsVersion = auxiliaryAttestationRunsVersion
 	PlanNeedsRecordedVersion        = planNeedsRecordedVersion
 	TaskStartedBaseVersion          = taskStartedBaseVersion
+	ReleasedForDeclaredWaitVersion  = releasedForDeclaredWaitVersion
+	PlanTaskSkipsMergeVersion       = planTaskSkipsMergeVersion
 )
 
 const AttestationBlockIdentityVersion = 20261221211005

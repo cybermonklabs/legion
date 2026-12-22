@@ -21,11 +21,12 @@ import (
 )
 
 // contractTask is one task of a plan a case of the merge contract stores: its id, the tasks it
-// needs and the role of each of its steps.
+// needs, the tasks it attests, and the role of each of its steps.
 type contractTask struct {
-	id    string
-	needs []string
-	roles []string
+	id      string
+	needs   []string
+	attests []string
+	roles   []string
 }
 
 // putContractPlan writes tasks as version 1 of the plan of the issue's generation, each task waiting
@@ -41,7 +42,7 @@ func putContractPlan(ctx context.Context, tx pgx.Tx, attests bool, tasks ...cont
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		rows = append(rows, record.PlanTask{Issue: issueKey, Generation: 7, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, State: record.TaskWaiting})
+			Needs: task.needs, Attests: task.attests, State: record.TaskWaiting})
 		for i, role := range task.roles {
 			kind := plan.TypeReview
 			if def, ok := roles[role]; ok {

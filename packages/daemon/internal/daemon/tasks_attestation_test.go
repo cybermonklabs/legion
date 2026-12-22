@@ -30,7 +30,8 @@ func TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead(t *testing.T)
 	}
 	r := newTasksRig(t, false)
 	r.giveTasksPlan(tasksPlan{order: []string{"a", "b", "c"}, needs: map[string][]string{"c": {"a", "b"}},
-		steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester reviewer"}})
+		attests: map[string][]string{"c": {"a", "b"}},
+		steps:   map[string]string{"a": "implementer", "b": "implementer", "c": "tester reviewer"}})
 	if control == "early-start" {
 		r.exec(`update plan_tasks set needs = array['a'] where issue = $1 and task = 'c'`, r.key)
 	}
@@ -271,8 +272,9 @@ func TestAnEarlyImplementerReceivesInputHeadsWithoutARestartAndTakesTheHeadItCho
 	t.Parallel()
 	r := newTasksRig(t, false)
 	r.giveTasksPlan(tasksPlan{order: []string{"a", "b", "c", "d", "e"},
-		needs: map[string][]string{"c": {"a", "b"}, "d": {"a"}, "e": {"c", "d"}},
-		steps: map[string]string{"a": "implementer", "b": "implementer", "c": "tester", "d": "implementer reviewer", "e": "tester"}})
+		needs:   map[string][]string{"c": {"a", "b"}, "d": {"a"}, "e": {"c", "d"}},
+		attests: map[string][]string{"c": {"a", "b"}, "e": {"c", "d"}},
+		steps:   map[string]string{"a": "implementer", "b": "implementer", "c": "tester", "d": "implementer reviewer", "e": "tester"}})
 	r.openGate(phase.Implementing)
 	starts := r.takeStarts("a", "b")
 	a, _ := taskStepOf(starts["a"].prompt)

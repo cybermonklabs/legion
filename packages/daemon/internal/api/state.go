@@ -958,13 +958,15 @@ type Issue struct {
 	// Claims lists each claim of the issue by its token, with its current role and state.
 	// Older callers continue to receive the role-keyed Workers and Architect views.
 	Claims map[claim.Token]IssueClaimView `json:"claims,omitempty"`
-	// PullRequest is the task's own pull request, the issue's merge, the own pull request of the
-	// task that merges (record.Store.PullRequestsOf), open or merged, with the decision of its own
-	// review round, and where the issue has none, the newest open pull request of the issue's set
+	// PullRequest is the issue's merge: the own pull request of the task that merges
+	// (record.Store.PullRequestsOf), open or merged, with the decision of its own review round; of a
+	// plan of several tasks that merge, the newest recorded merge of a task, by merge time and then
+	// number. Where the issue has none, it is the newest open pull request of the issue's set
 	// (PullRequests): the one GitHub changed last (record.PullRequest.ChangedAfter: the later
 	// HeadUpdatedAt, a pull request with none the oldest), then the higher number. Every caller is
 	// served it so, a caller below the contract entry that added PullRequests among them, which
-	// reads it as the issue's one pull request. Absent where the record holds neither.
+	// reads it as the issue's one pull request; a task-aware caller reads Tasks[].PullRequest.
+	// Absent where the record holds neither.
 	PullRequest *PullRequestView `json:"pullRequest,omitempty"`
 	// PullRequests is each pull request of the issue's set (record.Store.PullRequestSetsOf,
 	// dispatch://INFRA-5910 D2): each pull request on the branch of its plan's task, its own and
@@ -1948,8 +1950,8 @@ type HandoffRecordView struct {
 // under Issue.PullRequests each pull request of that set.
 // ReviewDecision is the latest review round's decision for this pull
 // request (changes_requested or approved), the one the workflow ends the round on when the
-// reviewer completes: for the issue's own pull request, its task's own (record.Store.PullRequestsOf),
-// the decision on the reviewer's row; for a pull request the issue links that is not its own, the
+// reviewer completes: for a task's own pull request, that task's own (record.Store.PullRequestsOf),
+// the decision on the reviewer's row of that task; for a pull request the issue links that is not its own, the
 // decision it holds itself (record.PullRequest.ReviewDecision, dispatch://INFRA-5910 D6); and none
 // for another pull request on its task's branch that the issue does not link, which no round
 // reviews. It shows from the review that decided it until the next round opens or a new

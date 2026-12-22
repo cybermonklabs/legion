@@ -216,9 +216,10 @@ func SignedOff(s State, t Task) bool {
 }
 
 // acceptedReport is the report the sign-off of t's acceptance hands on: the report of the step
-// before it, the step the owner accepted, read as lastReport reads a step's report; none where the
-// acceptance is t's first step, as on the line of a task that implements nothing whose one step is
-// the owner's acceptance (the engine's acceptedReport).
+// before it, the step the owner accepted, read as lastReport reads a step's report, the record that
+// holds it included, as every carried report holds its record; none where the acceptance is t's
+// first step, as on the line of a task that implements nothing whose one step is the owner's
+// acceptance (the engine's acceptedReport).
 func acceptedReport(s State, t Task) Handoff {
 	step, before := stepAt(t, t.At-1)
 	if !before {
@@ -230,7 +231,7 @@ func acceptedReport(s State, t Task) Handoff {
 		word = ""
 	}
 	return Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit, Verdict: row.Verdict,
-		Summary: row.Summary, Body: row.Report}
+		Summary: row.Summary, Body: row.Report, Record: row.Record}
 }
 
 // settleStart is the settle before a start of starting's task at its place (EventSettleStart, the

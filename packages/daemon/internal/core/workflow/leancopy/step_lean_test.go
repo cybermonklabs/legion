@@ -3644,6 +3644,34 @@ func stepCases() []stepCase {
 	noTargetsC := caseAttesting()
 	noTargetsC.Tasks[2].AttestationTargets = []string{}
 
+	ownPlusListed := caseAttesting()
+	ownPlusListed.Tasks = ownPlusListed.Tasks[:3]
+	c := &ownPlusListed.Tasks[2]
+	c.Line = append(slices.Clone(ownPlusListed.Tasks[1].Line), c.Line...)
+	c.At, c.PassedHead, c.JoinedHead = 2, "c1", "c1"
+	c.Needs, c.AttestationTargets = []string{"a"}, []string{"a"}
+	c.JoinedInputs = []workflow.Input{{Key: "a", Head: "a1"}}
+	ownPlusListed.Runs = append(ownPlusListed.Runs[:2], caseRun("c", 2, workflow.Tester, 1))
+	passOwnPlusListed := passC
+	passOwnPlusListed.Read.Position = 2
+	passOwnPlusListed.Read.Inputs = []workflow.Input{{Key: "a", Head: "a1"}, {Key: "c", Head: "c1"}}
+	failListed := passOwnPlusListed
+	failListed.Verdict, failListed.FailedTasks, failListed.Body = workflow.VerdictFail, []string{"a"}, caseFailBody
+
+	earlyCritic := caseAttesting()
+	earlyCritic.Tasks = earlyCritic.Tasks[:3]
+	early := &earlyCritic.Tasks[2]
+	early.Line = []workflow.LineStep{
+		{Phase: workflow.StepPhase, Role: genCritic, Claim: genClaim(genCritic), Type: workflow.TypeReview, Attests: true},
+		{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: genClaim(workflow.Implementer), Implements: true},
+	}
+	early.Needs, early.AttestationTargets = []string{"b"}, []string{"b"}
+	early.JoinedHead, early.JoinedInputs = "c1", []workflow.Input{{Key: "b", Head: "b1"}}
+	earlyCritic.Runs = append(earlyCritic.Runs[:2], caseRun("c", 1, genCritic, 1))
+	earlyCritic.Runs[2].ReviewType = true
+	passCritic := caseReport("critic-pass", genCritic, 1, workflow.VerdictPass, "review passed", "")
+	passCritic.Task, passCritic.Commit = "c", "c1"
+
 	refusesFailedTask := func(start workflow.State, code string) func(*testing.T, []workflow.State, [][]workflow.Effect) {
 		return func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 			t.Helper()
@@ -3993,6 +4021,46 @@ func stepCases() []stepCase {
 					return f.Kind == workflow.EffectEndStep && f.Step.Task == "c" && f.Step.Result == workflow.ResultPassed
 				}) {
 					t.Fatalf("the pass answered %+v, want the end of c's passed step", effects[0])
+				}
+			},
+		},
+		{
+			name:   "early_critic_attests_listed_work",
+			start:  earlyCritic,
+			events: []workflow.Event{workflow.NewReport(200, passCritic)},
+			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+				want := []workflow.Attestation{{Task: "b", Attester: "c", Position: 1, Entry: 1, Attempt: 1,
+					SourceHead: "b1", ReadHead: "c1", Verdict: workflow.VerdictPass}}
+				if got := states[0]; !slices.Equal(got.Evidence, want) || got.Tasks[2].At != 2 {
+					t.Fatalf("critic's pass recorded %+v and moved c to %d, want %+v and place 2", got.Evidence, got.Tasks[2].At, want)
+				}
+			},
+		},
+		{
+			name:   "attest_own_and_listed_work",
+			start:  ownPlusListed,
+			events: []workflow.Event{workflow.NewReport(200, passOwnPlusListed)},
+			check: func(t *testing.T, states []workflow.State, _ [][]workflow.Effect) {
+				want := []workflow.Attestation{
+					{Task: "a", Attester: "c", Position: 2, Entry: 1, Attempt: 1, SourceHead: "a1", ReadHead: "c1", Verdict: workflow.VerdictPass, Report: "rec-c-pass"},
+					{Task: "c", Attester: "c", Position: 2, Entry: 1, Attempt: 1, SourceHead: "c1", ReadHead: "c1", Verdict: workflow.VerdictPass, Report: "rec-c-pass"},
+				}
+				if got := states[0].Evidence; !slices.Equal(got, want) {
+					t.Fatalf("evidence = %+v, want %+v", got, want)
+				}
+			},
+		},
+		{
+			name:   "attest_listed_failure_keeps_own_work",
+			start:  ownPlusListed,
+			events: []workflow.Event{workflow.NewReport(200, failListed)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				a, c := states[0].Tasks[0], states[0].Tasks[2]
+				if a.State != workflow.TaskRunning || a.Pass != 1 || c.At != 2 || c.Wait != workflow.WaitAttestation ||
+					!slices.ContainsFunc(effects[0], func(f workflow.Effect) bool {
+						return f.Kind == workflow.EffectOweTask && f.Owe.Task == "a" && f.Owe.Failed.Input == "a"
+					}) {
+					t.Fatalf("listed failure kept a %s at pass %d, c at step %d waiting for %q, with effects %+v", a.State, a.Pass, c.At, c.Wait, effects[0])
 				}
 			},
 		},
@@ -7178,9 +7246,22 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 	customNonImplementation := ordered(3)
 	customNonImplementation.Tasks[0].Line[2].Implements = false
 	customNonImplementation.PullRequest = closedCustomPull.PullRequest
+	customAsOrdinary := func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+		s.Tasks = slices.Clone(s.Tasks)
+		line := s.Tasks[0].Line
+		s.Tasks[0].Line = slices.Clone(line)
+		s.Tasks[0].Line[2].Implements = false
+		next, effects := workflow.Step(s, e)
+		next.Tasks[0].Line = line
+		return next, effects
+	}
 	stale := ordered(1)
 	stale.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: "another-head", Repo: "o/r", Number: 7}
 	stale.Linked = []workflow.PullRequest{{State: workflow.PullRequestOpen, Head: "h2", Repo: "o/r", Number: 9}}
+	staleCustom := ordered(3)
+	staleCustom.PullRequest, staleCustom.Linked = stale.PullRequest, stale.Linked
+	customUnread := custom
+	customUnread.GitHubUnread = true
 	useDefault := func(target int64) goCore {
 		return func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
 			e.Report.ReturnTo = target
@@ -7238,10 +7319,12 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 		}},
 		{"place zero accepts a target before the run", placeZero, zeroReport, 0, "", "", nil},
 		{"place zero rejects a target at the run", placeZero, zeroSelf, 0, "RETURN_REFUSED", "", nil},
-		{"custom implementation waits without an own pull request", noCustomPull, custom, 3, "", "", nil},
+		{"custom implementation without an own pull request holds", noCustomPull, custom, 3, "", "", customAsOrdinary},
 		{"custom implementation refuses its closed pull request", closedCustomPull, custom, 3, "HANDOFF_NO_PULL_REQUEST", "", nil},
 		{"custom implementation refuses its merged pull request at another head", otherHeadCustomPull, custom, 3, "HANDOFF_NO_PULL_REQUEST", "", nil},
-		{"custom non-implementation passes without a pull request", customNonImplementation, custom, 4, "", "", nil},
+		{"custom non-implementation passes despite a closed pull request", customNonImplementation, custom, 4, "", "", nil},
+		{"custom implementation takes a matching own head", ordered(3), custom, 4, "", "", nil},
+		{"custom implementation names the wrong own head despite a matching linked head", staleCustom, customUnread, 3, "", "", nil},
 		{"built-in implementation takes the matching own head", ordered(1), builtIn, 2, "", "", nil},
 		{"built-in implementation waits for its own head despite a matching linked head", stale, builtIn, 1, "", "", func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
 			own := s.PullRequest
@@ -7298,6 +7381,59 @@ func TestStepAgreesWithLean_StepOrder(t *testing.T) {
 			}
 		})
 	}
+	t.Run("matching own pull request resumes the held coder row", func(t *testing.T) {
+		s := ordered(3)
+		s.PullRequest = workflow.PullRequest{State: workflow.PullRequestOpen, Head: "old", Repo: "o/r", Number: 7}
+		s.Rows = []workflow.Row{{Task: "a", Place: 3, Role: coder, Claim: genClaim(coder), Commit: "h2", Verdict: workflow.VerdictPass}}
+		matching := s.PullRequest
+		matching.Head = "h2"
+		events := []workflow.Event{workflow.NewPullRequest(200, workflow.PullRequestEvent{Task: "a", PullRequest: matching})}
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, s, events,
+			func(_ workflow.State, _ workflow.Event, next workflow.State, effects []workflow.Effect) {
+				if next.Tasks[0].At != 4 || !slices.ContainsFunc(effects, func(f workflow.Effect) bool {
+					return f.Kind == workflow.EffectEndStep && f.Step.Place == 3 && f.Step.Role == coder
+				}) {
+					t.Fatalf("matching own pull request did not end coder's held step: %+v %+v", next.Tasks[0], effects)
+				}
+			})
+		if err != nil || d != nil {
+			t.Fatalf("Go and Lean differ: %v, %v", d, err)
+		}
+	})
+	t.Run("repeated implementing phase names its two nearest places", func(t *testing.T) {
+		s := ordered(5)
+		impl := s.Tasks[0].Line[0]
+		s.Tasks[0].Line = []workflow.LineStep{impl, impl, impl,
+			{Phase: workflow.Testing, Role: workflow.Tester},
+			{Phase: workflow.Accepting, Role: workflow.Architect, Owner: true}}
+		event := workflow.NewBackward(200, workflow.Backward{Task: "a", Role: workflow.Architect,
+			To: workflow.Implementing, Generation: s.Generation, By: genOwner})
+		d, err := compareWithLean(leancopy.Copy, goWorkflow, s, []workflow.Event{event},
+			func(_ workflow.State, _ workflow.Event, next workflow.State, effects []workflow.Effect) {
+				wantKinds(t, "ambiguous backward move", effects, workflow.EffectRefuse)
+				if next.Tasks[0].At != 5 || effects[0].Refuse.Code != "BACKWARD_REFUSED" ||
+					!strings.Contains(effects[0].Refuse.Words, "runs as implementing; the two nearest are 2 (implementer) and 3 (implementer)") {
+					t.Fatalf("ambiguous backward move: task at %d, refusal %+v", next.Tasks[0].At, effects[0].Refuse)
+				}
+			})
+		if err != nil || d != nil {
+			t.Fatalf("Go and Lean differ: %v, %v", d, err)
+		}
+		phaseOnly := func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
+			next, effects := workflow.Step(s, e)
+			for i := range effects {
+				if effects[i].Kind == workflow.EffectRefuse && e.Backward.To != workflow.StepPhase {
+					effects[i].Refuse.Words = "a backward move reaches an earlier step of the task, at an earlier phase or at step, and no backward row of accepting serves implementing; the architect's move of LEG-7 changed nothing"
+				}
+			}
+			return next, effects
+		}
+		d, err = compareWithLean(leancopy.Copy, phaseOnly, s, []workflow.Event{event}, nil)
+		if err != nil || d == nil || d.event != 0 {
+			t.Fatalf("comparison must catch the old phase-only wording: %v, %v", d, err)
+		}
+		t.Logf("comparison caught the plant: %v", d)
+	})
 }
 
 // faultRun is the planted faults' events: a refusal that moves nothing, the implementer's pass that

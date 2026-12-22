@@ -379,19 +379,22 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
 	issue, w := &s.issue, &s.walk
-	// The task of a merged issue is done at its merge, whether the issue closes there or waits in
-	// verifying for its close.
+	// A checks close changes the issue's standing, not whether its task has passed its steps.
 	state := record.TaskRunning
 	if to == phase.Done || to == phase.Verifying {
 		state = record.TaskDone
 	}
-	if w.TaskAttestations && !w.Merges && to == phase.Done {
+	if w.TaskAttestations && !w.Merges && to == phase.Done && trigger != TriggerChecksPassed {
 		state = record.TaskPassed
 	}
 	from := s.at()
 	said := moveReason(trigger, from, to, w.endingRole(from), reason)
 	if err := e.nameMoveEnd(ctx, *s, trigger, placeNamed(place, to), handoff); err != nil {
 		return "", record.Issue{}, err
+	}
+	if trigger == TriggerChecksPassed {
+		// An ordinary move of a nonmerging task keeps the issue's verifying wait in force.
+		issue.OwnState = record.IssueStateNone
 	}
 	if err := e.moveTask(ctx, tx, s, to, place, state); err != nil {
 		return "", record.Issue{}, err

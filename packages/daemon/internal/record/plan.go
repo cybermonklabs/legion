@@ -286,6 +286,7 @@ type ReturnCounts struct {
 
 // PlanTask keeps the plan block's work and ownership alongside its runtime state so a run
 // need not read the plan document. The document remains the source of each version.
+//
 // HoldOriginUnknown preserves a legacy hold whose origin was not recorded.
 // The issue alone stores a start held for open children (Issue.ChildrenWait).
 // StepWait and StepWaitSince describe a start waiting for its join or its agent, or a passed task,
@@ -311,6 +312,7 @@ type PlanTask struct {
 	Needs       []string
 	Attests     []string
 	Merges      bool
+	SkipsMerge  bool
 	Owner       string
 	PartOf      string
 	// StepsByDefault distinguishes generated steps from steps named in a block when comparing versions.
@@ -636,6 +638,8 @@ type StoredPlan struct {
 
 	// An entry with no heads is a bound task whose child has no usable report.
 	SubWorkflowInputs map[string]map[string]string
+	// Rows-only branch and pull request readers supply own-work facts without loading steps.
+	ownWork map[string]bool
 }
 
 // TaskOf is the task of p whose id is id, and whether p holds one: a nil plan, of a generation with
@@ -651,9 +655,7 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 	return p.Tasks[at], true
 }
 
-// Sinks is each task of p that no task of p needs (plan.Sinks), in id order: none where p is nil
-// or holds no task. Each of them that has work merges by itself (TaskMerges), beside each task that
-// says it merges.
+// Sinks returns the IDs of the tasks no task needs, independent of whether those tasks merge.
 func (p *StoredPlan) Sinks() []string {
 	if p == nil {
 		return nil
@@ -667,30 +669,15 @@ func sinksOf(tasks []PlanTask) []string {
 
 func mergeShape(tasks []PlanTask) []plan.Task {
 	shape := make([]plan.Task, len(tasks))
-	for i, row := range tasks {
-		shape[i] = plan.Task{ID: row.Task, Needs: row.Needs, PartOf: row.PartOf, Merges: row.Merges}
+	for i := range tasks {
+		shape[i] = tasks[i].Block()
 	}
 	return shape
 }
 
-// NoWork reports whether a task has nothing to join or merge. Missing steps do not establish
-// that a task has no work. Work can come from its own steps, needs, parts, or a bound child.
-func (p StoredPlan) NoWork(task PlanTask) bool {
-	if len(task.Needs) != 0 || !OwnersRetro(p.Steps[task.Task]) {
-		return false
-	}
-	if _, bound := p.SubWorkflowInputs[task.Task]; bound {
-		return false
-	}
-	if task.Owner == "" {
-		return true
-	}
-	return !slices.ContainsFunc(p.Tasks, func(part PlanTask) bool { return part.PartOf == task.Task })
-}
-
 // NeedsTaskBranch includes inline groups before they have parts to join.
 func (p StoredPlan) NeedsTaskBranch(task PlanTask) bool {
-	return task.Owner != "" || !p.NoWork(task)
+	return task.Owner != "" || !p.NoWork(task.Task)
 }
 
 // VerifyingTask is the task of p the issue's verifying stands over, as the workflow core's loader
@@ -820,9 +807,10 @@ type taskBranchNames struct {
 
 func (p StoredPlan) taskBranchNames(issue string, readmitted map[string]string) taskBranchNames {
 	names := taskBranchNames{issue: issue, bare: claim.IssueBranch(issue), readmitted: readmitted}
+	work := p.workGraph()
 	for i := range p.Tasks {
 		task := &p.Tasks[i]
-		names.observe(task.Task, task.Branch, !task.unstarted())
+		names.observe(task.Task, task.Branch, task.Branch == "" && !task.unstarted() && work.HasWork(task))
 	}
 	return names
 }
@@ -877,10 +865,11 @@ func ProposedTaskBranches(ctx context.Context, tx pgx.Tx, issue string, generati
 		return nil, err
 	}
 	names := taskBranchNames{issue: issue, bare: claim.IssueBranch(issue), readmitted: readmitted}
+	work := stored.workGraph()
 	branches := make(map[string]TaskBranchChoice, len(ids))
 	for _, id := range ids {
 		task, ok := stored.TaskOf(id)
-		names.observe(id, task.Branch, ok && !task.unstarted())
+		names.observe(id, task.Branch, ok && task.Branch == "" && !task.unstarted() && work.HasWork(&task))
 		branches[id] = TaskBranchChoice{Ref: task.Branch}
 	}
 	for id, branch := range branches {
@@ -902,7 +891,7 @@ func (p StoredPlan) PullRequestTask(issue Issue, repo, branch string) (string, b
 	return p.AssignedTaskOfBranch(issue.Key, branch)
 }
 
-// AssignedTaskOfBranch resolves a written branch or the sole started legacy task on the issue's branch.
+// AssignedTaskOfBranch resolves a written branch or infers the bare branch for one started legacy task with work.
 func (p StoredPlan) AssignedTaskOfBranch(issue, branch string) (string, bool) {
 	if branch == "" {
 		return "", false
@@ -914,8 +903,9 @@ func (p StoredPlan) AssignedTaskOfBranch(issue, branch string) (string, bool) {
 	}
 	var matched string
 	if branch == claim.IssueBranch(issue) {
+		work := p.workGraph()
 		for _, task := range p.Tasks {
-			if task.Branch == "" && !task.unstarted() {
+			if task.Branch == "" && !task.unstarted() && work.HasWork(&task) {
 				if matched != "" {
 					return "", false
 				}
@@ -980,14 +970,15 @@ func NamedSteps(steps []PlanStep) []plan.Step {
 // are supplied separately for comparison.
 func (t *PlanTask) Block() plan.Task {
 	return plan.Task{
-		ID:      t.Task,
-		BlockID: t.BlockID,
-		Needs:   t.Needs,
-		Attests: t.Attests,
-		Merges:  t.Merges,
-		PartOf:  t.PartOf,
-		Owner:   t.Owner,
-		Text:    t.BlockText,
+		ID:         t.Task,
+		BlockID:    t.BlockID,
+		Needs:      t.Needs,
+		Attests:    t.Attests,
+		Merges:     t.Merges,
+		SkipsMerge: t.SkipsMerge,
+		PartOf:     t.PartOf,
+		Owner:      t.Owner,
+		Text:       t.BlockText,
 	}
 }
 
@@ -1184,14 +1175,14 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 		if needs == nil {
 			needs = []string{}
 		}
-		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, merges,
+		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, merges, skips_merge,
 			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves, block_id, owner, part_of)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
-			needs = excluded.needs, attests = excluded.attests, merges = excluded.merges, steps_by_default = excluded.steps_by_default,
-			owner = excluded.owner, part_of = excluded.part_of,
+			needs = excluded.needs, attests = excluded.attests, merges = excluded.merges, skips_merge = excluded.skips_merge,
+			steps_by_default = excluded.steps_by_default, owner = excluded.owner, part_of = excluded.part_of,
 			block_id = coalesce(nullif(excluded.block_id, ''), plan_tasks.block_id)`,
-			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Attests, task.Merges,
+			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Attests, task.Merges, task.SkipsMerge,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
 			task.Counts.Pass, moves, task.BlockID, task.Owner, task.PartOf); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
@@ -1650,7 +1641,7 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 // planTaskColumns is the columns of a plan_tasks row, named by their table so a read joined to
 // another table names no column twice, in the order scanPlanTasks reads them.
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
-	plan_tasks.block_text, plan_tasks.needs, plan_tasks.attests, plan_tasks.merges,
+	plan_tasks.block_text, plan_tasks.needs, plan_tasks.attests, plan_tasks.merges, plan_tasks.skips_merge,
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
 	plan_tasks.pass, plan_tasks.backward_moves,
 	plan_tasks.branch, plan_tasks.branch_allocation, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
@@ -1695,7 +1686,7 @@ type planTaskScan struct {
 func (s *planTaskScan) targets() []any {
 	task := &s.read
 	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs, &task.Attests,
-		&task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
+		&task.Merges, &task.SkipsMerge, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
 		&task.Counts.Pass, &s.moves,
 		&task.Branch, &task.BranchAllocation, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
 		&task.StepWait, &task.StepWaitSince, &task.StartReason,
@@ -1905,20 +1896,20 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	if !held {
 		return nil
 	}
-	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, merges, steps_by_default, state, block_id, owner, part_of, readded_refs)
-		select issue, $3, task, plan_version, block_text, needs, attests, merges, steps_by_default, 'waiting', block_id, owner, part_of,
+	tasks := `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, merges, skips_merge, steps_by_default, state, block_id, owner, part_of, readded_refs)
+		select issue, $3, task, plan_version, block_text, needs, attests, merges, skips_merge, steps_by_default, 'waiting', block_id, owner, part_of,
 			case when $2 = 0 then readded_refs end
 		from plan_tasks where issue = $1 and generation = $2`
 	var names []string
 	if carried {
-		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, merges,
+		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, attests, merges, skips_merge,
 			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, branch_allocation, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to, block_id, owner, part_of, ended_unmerged, started_base, readded_refs)
-			select issue, $3, task, plan_version, block_text, needs, attests, merges, steps_by_default,
+			select issue, $3, task, plan_version, block_text, needs, attests, merges, skips_merge, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, branch_allocation, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,

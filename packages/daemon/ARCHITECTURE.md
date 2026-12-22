@@ -98,31 +98,40 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   The issue's architect uses the same call to record its design report and start its work; giving a plan does not start it.
 
 - The plan is the issue's `plan.md`.
-  Independent tasks may merge separately. A part merges through its declaring task unless the plan explicitly gives the part a merge.
+  Independent tasks with work may merge separately. A top-level task with work merges if it says `merges="true"`, or if no other task needs it and it leaves `merges` out.
+  A part merges through its declaring task unless the plan explicitly gives the part a merge.
+  `merges="false"` skips the task's own merge and retro, even when no other task needs it.
+  The first implementation step opens the task's pull request, whether it runs as `implementer` or a custom implementation role. A task marked `merges="false"` hands off its branch without opening a pull request.
+  A built-in reviewer of a task with work and no pull request gives a verdict when the task explicitly skips merging. A pass attests the pushed commit, which must match both the review launch and the current branch head.
+  A task with no implementation, input work or sub-owner gets no branch or pull request; its review reports a verdict without attesting a commit.
+  A finished plan with no work, or with an explicit merge opt-out and no task selected to merge, can enter `verifying` without opening a production check.
   An inline group's sub-owner plans and joins its parts, then reports the joined work from the group's first step; the group's child issue is a view, not another execution.
   A task with `issue` instead refers to a child's own workflow; a binding without `owner` uses the child's architect.
-  The parent selects the version and writes the binding in one transaction after Dispatch commits the management move; tasks written under the reference are still the parent's tasks.
-  At first promotion, the parent publishes its plan with the child link even if the only work that starts is a step-less reference.
-  A bound child that contributes to a containing merge stands in `awaiting_inclusion` after its tasks pass. It keeps its open Dispatch status, runs no worker and holds no admission slot. The recorded containing merge, not the task pass, starts verification.
+  A plan that adds a binding is staged. The parent selects the version and writes the binding in one transaction after Dispatch commits the management move; tasks written under the reference are still the parent's tasks.
   A binding cannot move a tree root alone while other issues still use that tree; use ordinary takeover first.
-  A report names the child work it joins, down to the attempts and nested reports; a return makes that report no longer current, even at the same commit.
-  A task may repeat a role; steps with no key start their own agents, and those with the same role and key reuse one agent.
-  Testing and review follow the last implementation step. `acceptance:owner` is optional and may stand at any place, including in a task with no pull request. The owner's sign-off does not attest.
-  An unnamed return from a test or review of its own task goes to the last prior implementation step; an unnamed return from a non-attesting step goes to the first step.
-  The last implementation step's agent does the retro, or the owner if the task has no implementation step.
+  At first promotion, the parent publishes its plan with the child link even if the only work that starts is a step-less reference.
+  A bound workflow report names the child's generation, selected plan version, exact passed attempts and nested report revisions. The joined heads must contain that work. A return makes the report no longer current, even at the same commit.
+  A bound child that contributes to a containing merge stands in `awaiting_inclusion` after its tasks pass. It keeps its open Dispatch status, runs no worker and holds no admission slot. The recorded containing merge, not the task pass, starts verification.
+  Older state and issue record clients read `held` for `awaiting_inclusion`, without a change to the child's Dispatch status.
+  A task may repeat a role; steps with no key start their own agents, and those with the same role and key reuse one agent and session.
+  Testing and review follow the last implementation step. `acceptance:owner` is optional and may stand at any place, including in a task with no pull request.
+  If a task has more than one acceptance, the owner must sign off the step number where the task stands.
+  An unnamed return from a test or review of its own task goes to the last prior implementation step; an unnamed return from a non-attesting step goes to the first prior implementation step.
+  For a task that merges, its last implementation step's agent does the retro, or the owner if no step implements.
 
 - The tasks of an issue each keep their own state, and independent tasks run at the same time, each in a working copy of its own; the issue's phase sums up where its tasks stand rather than naming one task its only work.
   A task that needs others joins their work before its first step starts.
-  An input's pass of its own steps lets the dependent task start; a need alone does not attest or make the input wait for an attester.
-  When an input merges separately, a dependent that attests it can start before its merge; other dependents wait for the merge and take the input from the default branch.
-  Testing and review attest the task's own work after its last implementation step, and work of other implementation tasks named in `attests`.
-  A plan may omit attesters.
+  An input that does not merge separately supplies its work once its own steps pass. A need with no work supplies no commits.
+  A dependent that attests an input which merges separately can start once the input's steps pass. Other dependents wait for its merge and take its work from the default branch, not the input's own branch, which GitHub may have deleted.
+  Testing and review attest the task's own work after its last implementation step and work of other implementation tasks named in `attests`.
+  The workflow refuses an `attests` reference that names no task of the plan, a task of another issue, or a task the listing task does not need. The refusal names the task and the invalid reference.
+  A need alone adds no attestation or wait for an attester. A plan may omit attesters, and an owner's sign-off does not attest.
   A failed attestation sends back only the inputs it names, then the attester joins their corrected work again.
 
-- At its first start, a task takes `legion/<KEY>.<task slug>`. The task `default` takes `legion/<KEY>` unless another task keeps it, in which case it takes `legion/<KEY>.default`. An assigned branch stays with its task.
-  A task that has no implementation, input work or sub-owner, such as an acceptance-only task, gets no branch or pull request.
+- A task that needs a branch takes `legion/<KEY>.<task slug>` at its first start. The task `default` takes `legion/<KEY>` unless another task keeps it, in which case it takes `legion/<KEY>.default`. An assigned branch stays with its task.
   When a plan re-adds a removed task, Legion tells the architect about earlier work or unkept commits and names each earlier pull request only once per issue generation. An agent can archive a cancellation or record a transfer to another task.
   If GitHub cannot be read at registration, Legion takes the version. That task's branch preparation waits only until GitHub answers; other tasks go on.
+  Once a re-added task has its branch, `register_plan` only lists its join ref as unverified if preparing the branch still needs that ref.
   Legion moves a ref only if it can show that the earlier work is kept and, if registration verified the ref, its tip still matches that read. If the ref has unkept work, has changed since registration, or has an earlier pull request still open, the task starts on it as found.
   If a next change reuses a branch with an earlier pull request still open, Legion keeps the branch's commits and asks the architect to have an agent close that pull request.
   The first preparation of a reused join ref uses the first need as its base, rather than carrying earlier inputs forward when it can safely replace them.

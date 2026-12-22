@@ -17,32 +17,41 @@ private def revsetChar (c : Char) : String :=
 private def shellChar (c : Char) : String :=
   if c == '\'' then "'\\''" else c.toString
 
-def pullRequestAtAnotherHeadWords (issue commit : String) (pr : PullRequest) (implementer : String) : String :=
+def pullRequestAtAnotherHeadWords (issue task : String) (row : Row) (pr : PullRequest)
+    (worker : String) (builtIn unread : Bool) : String :=
   let branch := String.join (pr.branch.toList.map revsetChar)
   let revset := s!"exactly(remote_bookmarks(exact:\"{branch}\", exact:\"origin\"), 1)"
   let revision := "'" ++ String.join (revset.toList.map shellChar) ++ "'"
-  s!"{issue}'s implementer completed at {commit}, and its pull request #{pr.number} on {pr.repo} {pr.branch} is open at {pr.head} as the daemon records it, so {issue} stays in implementing: the daemon moves it on only on a pull request at the commit the completion reports. " ++
-  s!"Tell its implementer (envoy_publish to `{roleTopicPrefix}{implementer}`): if {pr.head} holds {commit}, to stand on it (`jj -R {pr.workingCopy} git fetch`, then, if it succeeds, `jj -R {pr.workingCopy} new {revision}`), and complete again with a report whose `head` is {pr.head}; " ++
-  s!"if {commit} is newer, GitHub did not move the pull request onto the push, so to carry it with an empty commit of its own (`jj -R {pr.workingCopy} new --no-edit --insert-after @- -m '{issue}: carry the pull request to the pushed commit'`), push it, and complete there with a report whose `head` is that new `@-`. " ++
-  s!"The daemon moves {issue} to the next step of its task once the pull request's head is the commit its completion reports. " ++
-  s!"When the work should not go on, decide {issue}'s phase as for a pull request closed without merging."
+  let which := if task == "" then issue else s!"{issue} task {task}"
+  let words :=
+    s!"{which}'s {row.role} completed at {row.commit}, and its pull request #{pr.number} on {pr.repo} {pr.branch} is open at {pr.head} as the daemon records it. " ++
+    s!"Check the live pull request head on GitHub. If the live head is {row.commit}, do not push again. Wait for the daemon to record it. " ++
+    "If the task remains held, ask the operator to restart the daemon so it reads the open pull request again. " ++
+    s!"If the live head is newer and contains {row.commit}, tell the step's worker (envoy_publish to `{roleTopicPrefix}{worker}`) to fetch (`jj -R {pr.workingCopy} git fetch`), " ++
+    s!"stand on that head (`jj -R {pr.workingCopy} new {revision}`) and complete again at the live head."
+  let words := words ++ (if unread then
+    s!" If the live head is older and does not contain {row.commit}, tell the same worker to stand on the pushed work " ++
+    s!"and carry it with an empty commit (`jj -R {pr.workingCopy} new --no-edit --insert-after @- -m '{issue}: carry the pull request to the pushed commit'`). " ++
+    "Push that commit and complete again at it."
+    else "")
+  let words := words ++ (if builtIn then
+    " On a new completion, set `head` in the implementation report to the new commit."
+    else "")
+  words ++ " When the work should not go on, decide the issue's phase as for a pull request closed without merging."
 
-def tellPullRequestAtAnotherHead (st : Stepping) (t : Task) (commit : String) (pr : PullRequest) : Stepping :=
+def heldHeadWords (s : State) (t : Task) (row : Row) (pr : PullRequest) (unread : Bool := false) : String :=
+  let builtIn := standing t == Implementing
+  let claim := (stepAt t t.«at»).1.claim
+  let worker := if builtIn && s.implementer != "" then s.implementer else if claim != "" then claim else row.claim
+  pullRequestAtAnotherHeadWords s.issue t.id row pr worker builtIn unread
+
+def tellPullRequestAtAnotherHead (st : Stepping) (t : Task) (row : Row) (pr : PullRequest)
+    (unread : Bool := false) : Stepping :=
   (emit st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with
       to := ownerOfTask st.s t, kind := NoticePullRequestMissing, task := t.id, place := t.«at»,
-      why := pullRequestAtAnotherHeadWords st.s.issue commit pr st.s.implementer } }).2
-
-def tellImplementationAtAnotherHead (st : Stepping) (t : Task) (phase : Phase) (row : Row)
-    (pr : PullRequest) : Stepping :=
-  if phase == Implementing then tellPullRequestAtAnotherHead st t row.commit pr
-  else
-    let why := s!"Task {t.id} stays at its {row.role} step: {row.claim} completed at {row.commit}, but the daemon records its pull request #{pr.number} on {pr.repo} open at {pr.head}. The task moves on when that pull request reaches {row.commit}."
-    (emit st { (default : Effect) with
-      kind := EffectNotice
-      notice := { (default : Notice) with
-        to := st.s.owner, kind := NoticePullRequestMissing, task := t.id, place := t.«at», why } }).2
+      why := heldHeadWords st.s t row pr unread } }).2
 
 def letsImplementationMove (pr : PullRequest) : Bool :=
   (pr.state == PullRequestOpen || pr.state == PullRequestMerged) && !pr.mergedIntoIssueBase

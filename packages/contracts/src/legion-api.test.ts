@@ -432,6 +432,14 @@ const schemas: Record<string, z.ZodType> = {
   "phase-backward.json": LegionEmptyResponse,
   "phase-retry.json": LegionEmptyResponse,
   "signoff.json": LegionEmptyResponse,
+  // The refusals a sign-off's place meets (contract entry 20261222035525 sign-off-place), each
+  // written by internal/api's TestASignOffOfATaskThatAcceptsTwiceNamesItsAcceptanceGolden from what
+  // the route answers a task that accepts twice and stands at its last acceptance: a sign-off that
+  // names no place (400 PLACE_REQUIRED) and one that names the first acceptance (409
+  // SIGNOFF_STALE_ENTRY). `packages/pi-legion/src/tools-daemon-restart.test.ts` answers the
+  // `legion` tool's sign_off with them.
+  "signoff-place-required.json": LegionErrorResponse,
+  "signoff-place-stale.json": LegionErrorResponse,
   "root-close.json": LegionEmptyResponse,
   "child-rerun.json": LegionEmptyResponse,
   "review-assign.json": LegionEmptyResponse,
@@ -3104,10 +3112,10 @@ test("every request the plugin sends parses and names its required fields", () =
 
 test("take-in answers distinguish takeover from joining an unplanned child", () => {
   const legacy = fixture("take-in.json") as Record<string, unknown>;
-  expect(LegionTakeInResponse.parse(legacy)).toEqual(legacy);
-  for (const kind of ["take_in", "takeover"]) {
+  expect<unknown>(LegionTakeInResponse.parse(legacy)).toEqual(legacy);
+  for (const kind of ["take_in", "takeover"] as const) {
     const answer = { ...legacy, kind };
-    expect(LegionTakeInResponse.parse(answer)).toEqual(answer);
+    expect<unknown>(LegionTakeInResponse.parse(answer)).toEqual(answer);
   }
   expect(LegionTakeInResponse.safeParse({ ...legacy, kind: "adopt" }).success).toBeFalse();
 });
@@ -3129,7 +3137,7 @@ test("a takeover acknowledgement requires a non-negative management revision", (
 test("an acknowledgement answer without a claim-ending warning still parses", () => {
   const answer = {
     operation: "f229c725-8f51-4293-815b-2174bda25122",
-    state: "acknowledged",
+    state: "acknowledged" as const,
   };
   expect(LegionAcknowledgeTakeoverResponse.parse(answer)).toEqual(answer);
 });

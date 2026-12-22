@@ -153,7 +153,7 @@ const (
 	waitsAttester
 	waitsCycle
 	roleFile
-	reviewNoPullRequest
+	attestsNotNeeded
 	causes // how many kinds there are
 )
 
@@ -190,7 +190,7 @@ var causeWords = [causes]string{
 	waitsAttester:          "attesting steps that need a waiter on the merge they attest",
 	waitsCycle:             "cycles of plan waits",
 	roleFile:               "role files of the issue's repository that define no role",
-	reviewNoPullRequest:    "reviewer steps of a task that implements nothing and needs no task",
+	attestsNotNeeded:       "attests entries that name a task their task does not need",
 }
 
 // reasons is the reasons of one refusal of a plan, as Supported and Validate find them: of each
@@ -289,9 +289,10 @@ func (r *reasons) refusals() []Refusal {
 // element (Task.ElementNeeds), then each `needs` word that names no task of the plan
 // (Task.Unresolved), then each `needs` word that is a reference into another issue
 // (Task.OutsideIssue), naming that issue, each in the block's order, as FromBlocks fills them, then
-// each owner and step role neither the deployment nor the plan defines, each key longer than
-// MostKeyBytes and each key named twice in a join; then one cycle of waits per strongly
-// connected set. Its reasons are bounded as reasons bounds each kind.
+// each `attests` word that names no task of this plan, names a task in another issue, or names
+// a task absent from the direct needs; each owner and step role neither the deployment nor the
+// plan defines, each key longer than MostKeyBytes and each key named twice in a join; then one
+// cycle of needs or waits per strongly connected set. Its reasons are bounded by kind.
 func Validate(p Plan, d Deployment) []Refusal {
 	return validate(p, d, true, false)
 }
@@ -356,6 +357,23 @@ func validate(p Plan, d Deployment, checkWaits, partsOnly bool) []Refusal {
 			found.add(outsideIssueNeed, task.ID, func() string {
 				return fmt.Sprintf("task %s needs %s, which names another issue, %s: "+
 					"a task can need only a task of this plan, and an issue waits for another issue by a blocked_by link between the two, which dispatch issue blocker add makes.", task.ID, quoted(word), quoted(issueOf(word)))
+			})
+		}
+		for _, word := range task.AttestsUnresolved {
+			found.add(unresolvedNeed, task.ID, func() string {
+				return fmt.Sprintf("task %s attests %s, which names no task of this plan.", task.ID, quoted(word))
+			})
+		}
+		for _, word := range task.AttestsOutsideIssue {
+			found.add(outsideIssueNeed, task.ID, func() string {
+				return fmt.Sprintf("task %s attests %s, which names another issue, %s: "+
+					"a task attests only a task of this plan.", task.ID, quoted(word), quoted(issueOf(word)))
+			})
+		}
+		for _, id := range task.AttestsNotNeeded {
+			found.add(attestsNotNeeded, task.ID, func() string {
+				return fmt.Sprintf("task %s attests %s, which task %s does not need: a task attests only work it needs, "+
+					"so add %s to the needs of %s or take it out of its attests.", task.ID, id, task.ID, id, task.ID)
 			})
 		}
 		if _, defined := roles[task.Owner]; task.Owner != "" && !defined && !claim.IsBuiltin(claim.Role(task.Owner)) {
@@ -715,11 +733,16 @@ func chainOf(cycle []string) string {
 	return strings.Join(append(chain, link(len(cycle)-1)), ", ")
 }
 
-func indexedNeeds(tasks []Task) [][]int {
+func taskIndices(tasks []Task) map[string]int {
 	index := make(map[string]int, len(tasks))
 	for i, task := range tasks {
 		index[task.ID] = i
 	}
+	return index
+}
+
+func indexedNeeds(tasks []Task) [][]int {
+	index := taskIndices(tasks)
 	needs := make([][]int, len(tasks))
 	for i, task := range tasks {
 		for _, id := range task.Needs {

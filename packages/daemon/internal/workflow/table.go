@@ -25,8 +25,8 @@ const (
 	TriggerStepFailed        TriggerKind = "step_failed"
 	TriggerRetroCompleted    TriggerKind = "retro_completed"
 	TriggerPullRequestMerged TriggerKind = "pull_request_merged"
-	// TriggerChecksPassed is the judge's answer that a merged issue's close waits for nothing
-	// (record.CloseWait.Done, judgeClose): the one trigger out of verifying.
+	// TriggerChecksPassed is the judge's answer that a verifying issue's close waits for nothing
+	// (record.CloseWait.Done, judgeClose).
 	TriggerChecksPassed TriggerKind = "checks_passed"
 	TriggerSignOff      TriggerKind = "sign_off"
 	TriggerBackward     TriggerKind = "backward"
@@ -60,16 +60,9 @@ type Snapshot struct {
 }
 
 // Row is one declarative workflow transition. The engine interprets its effects transactionally.
-// FromPlace and ToPlace are where the task stands before and after the move, by the positions of
-// the line the row was built from (TableOf): a step at its place from 1, the retro and the merge at
-// place 0, admitted at no place, and done where the task stays: at the merge, or at the last step
-// of a line with no merge. Verifying, which the merge enters where the close waits, is keyed at
-// the merge too, while the task in verifying stays where it stands, done: at its merge after a
-// merge, or where the end of a next change with no pull request left it (endChange), and Walk.row
-// reads verifying's row at the merge whatever place the task stays at. A walk takes the row whose
-// FromPlace is where its task stands, and a walk with plan rows moves its task to the row's
-// ToPlace, so two steps that run as one phase are two rows; verifying's close moves a task that is
-// done already, which stays where it stands (closeOnChecks).
+// FromPlace and ToPlace distinguish repeated phases on a task's line. The checks-passed
+// row is keyed by the line's merge place, or by no place on a nonmerging line: verifying
+// belongs to the issue, and closing leaves its finished task at its recorded place.
 type Row struct {
 	From      phase.Phase
 	Trigger   TriggerKind
@@ -126,18 +119,14 @@ var stepRows = []struct {
 // phase change. Its rows, in this order: the gate's opening, out of admitted into the first phase
 // of the line; each phase's rows on its role's trigger (stepRows), at each position of the line
 // that phase stands at, the last step of a line with no retro moving to done, since its task is
-// done there; where the line holds the merge, the merge's two rows, out of merging into done where
-// the close waits for nothing and into verifying where it waits, and the close out of verifying
-// into done once the checks of the goal pass; and a backward row from each position of the line to
-// each position before it (backwardRows). A head that conflicts with its base moves no phase
+// done there; on a merging line, two merge rows according to whether the close must wait;
+// on either line, the close out of verifying once the checks of the goal pass; and a backward
+// row to each preceding position (backwardRows). A head that conflicts with its base moves no phase
 // (merge_forward.go). A failed step's return is one of those rows: to the first step of the type
 // implementation before it (Walk.returnTarget), or to the earlier step its completion names
 // (StoredTableOf), and a failed step with neither stops its task. Each row carries the places of
 // its two positions (placeAt), so a line that holds a phase at two places, two steps of roles the
-// issue's plan defines, has a row for each; the merge's two rows and verifying's close are each at
-// the merge, where the merge leaves the task done. In verifying the task stays where it stands,
-// done: at its merge after a merge, or where the end of a next change with no pull request left
-// it (endChange); Walk.row reads verifying's close at the merge whatever place the task stays at.
+// issue's plan defines, has a row for each.
 // A row into accepting starts nobody, because accepting's role is the tree's architect; every
 // other row into a phase of the line starts its role, and a row into done starts nobody. A row
 // into verifying starts nobody either: no role works the wait. No row carries a status of its
@@ -173,30 +162,20 @@ func TableOf(line []phase.Phase) []Row {
 	// GitHub's merge of the pull request as the phase's own terminating fact, where the line holds
 	// the merge: the line of the task that merges. The merge closes the issue only where its close
 	// waits for nothing (closeWaitsNot). Else the issue waits in verifying, on no slot and with no
-	// role, until the judge finds that the checks of its goal passed (judgeClose), which closes it
-	// out of verifying. A line with no merge holds none of the three: an issue whose work ended with
-	// no merge is closed out of verifying at its task's own place (closeOnChecks, checksPassedRow).
-	// Each of the three is from the merge and to it, where the merge leaves the task done. In
-	// verifying the task stays where it stands, done: at its merge after a merge, or where the end
-	// of a next change with no pull request left it (endChange); Walk.row reads an issue in
-	// verifying at the merge it waits on, whatever place the task stays at.
+	// role, until the judge finds that the checks of its goal passed. The checks-passed row
+	// belongs to the merge place on a merging line and to the issue on a nonmerging line.
+	var verifyingPlace record.TaskPlace
 	if slices.Contains(line, phase.Merging) {
-		merge := record.TaskPlace{Kind: record.PlaceMerge}
+		verifyingPlace = record.TaskPlace{Kind: record.PlaceMerge}
 		rows = append(rows,
 			Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: closeWaitsNot, To: phase.Done,
-				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
+				FromPlace: verifyingPlace, ToPlace: verifyingPlace, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
 			Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: closeWaits, To: phase.Verifying,
-				FromPlace: merge, ToPlace: merge, Effects: []EffectKind{EffectNotice}},
-			checksPassedRow(merge))
+				FromPlace: verifyingPlace, ToPlace: verifyingPlace, Effects: []EffectKind{EffectNotice}})
 	}
+	rows = append(rows, Row{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done,
+		FromPlace: verifyingPlace, ToPlace: verifyingPlace, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}})
 	return append(rows, backwardRows(line)...)
-}
-
-// checksPassedRow is the row out of verifying at place on the judge's answer that the checks of
-// the issue's goal passed: the issue is done, its pod suspended, and the owner told.
-func checksPassedRow(place record.TaskPlace) Row {
-	return Row{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done,
-		FromPlace: place, ToPlace: place, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}}
 }
 
 // StoredTableOf is the table of a stored walk's line (Walk.table): TableOf(line), every row with
@@ -204,7 +183,7 @@ func checksPassedRow(place record.TaskPlace) Row {
 // fail, a review's request for changes, the fail of a step that runs as step), one row of that
 // return to each step before it that TableOf's return to implementing does not reach, in the
 // order of the line. So the work of a failed step goes back to whichever earlier step its report
-// or its plan names (returnTarget, returnStep), the step before an implementer included.
+// or its plan names, the step before an implementer included.
 func StoredTableOf(line []phase.Phase) []Row {
 	table := TableOf(line)
 	type move struct {

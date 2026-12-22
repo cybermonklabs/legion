@@ -161,7 +161,7 @@ func TestRegisterPlanStartsAReaddedTaskAfterGitHubRecovers(t *testing.T) {
 			if got := failedReads.Load(); got != wantFailedReads {
 				t.Fatalf("failed registration reads of %s = %d, want %d", branch, got, wantFailedReads)
 			}
-			if err := store.TransactScoped(ctx, rig.pool, "move the issue between the read and branch preparation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+			if err := store.TransactScoped(ctx, rig.pool, "start the first phase before branch preparation", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 				current, err := rig.records.Issue(ctx, tx, issue.Key)
 				if err != nil {
 					return err

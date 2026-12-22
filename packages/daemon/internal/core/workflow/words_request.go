@@ -60,7 +60,7 @@ func backwardNoToWords(role, issue string) string {
 func backwardTwoWords(task, issue string, p1 int64, r1 string, p2 int64, r2 string, at, to Phase, roles string) string {
 	return fmt.Sprintf("task %s of %s has more than one earlier step that runs as %s; the two nearest are %d (%s) and %d (%s), "+
 		"so a move back to %s does not say which one the task returns to; this move changed nothing. A move back from %s names "+
-		"the place with request_backward_move and returnTo, sent by %s.", task, issue, to, p1, r1, p2, r2, to, at, roles)
+		"the place with request_backward_move and return_to, sent by %s.", task, issue, to, p1, r1, p2, r2, to, at, roles)
 }
 
 func backwardUnservedWords(at, to Phase, role, issue string) string {

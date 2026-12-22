@@ -19,9 +19,10 @@ func TestRegisterPlanKeepsWaitingTaskWithWork(t *testing.T) {
 	t.Parallel()
 	r := newTasksRig(t, false)
 	p := tasksPlan{
-		order: []string{"a", "b", "c", "d"},
-		needs: map[string][]string{"c": {"a"}, "d": {"a", "b", "c"}},
-		steps: map[string]string{"a": "implementer", "b": "implementer reviewer", "c": "implementer", "d": "tester"},
+		order:   []string{"a", "b", "c", "d"},
+		needs:   map[string][]string{"c": {"a"}, "d": {"a", "b", "c"}},
+		attests: map[string][]string{"d": {"a", "c"}},
+		steps:   map[string]string{"a": "implementer", "b": "implementer reviewer", "c": "implementer", "d": "tester"},
 	}
 	artifact := r.document("plan.md", r.planText(p))
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
@@ -99,6 +100,7 @@ func TestRegisterPlanKeepsWaitingTaskWithWork(t *testing.T) {
 
 	p.order = []string{"a", "b", "d"}
 	p.needs["d"] = []string{"a", "b"}
+	p.attests["d"] = []string{"a"}
 	if status, body := give(4); status != http.StatusOK {
 		t.Fatalf("remove never-started c: %d %s", status, body)
 	}

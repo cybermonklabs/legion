@@ -39,6 +39,7 @@ go_library(
     deps = [
         "//packages/daemon/internal/core",
         "//packages/daemon/internal/core/jjrevset",
+        "//packages/daemon/internal/core/taskwork",
         "//packages/daemon/internal/core/workflow/attesttarget",
     ],
 )
@@ -61,6 +62,7 @@ go_test(
         "busy_entry_told_record_test.go",
         "busy_reentry_hold_test.go",
         "carried_unmerged_table_test.go",
+        "children_return_place_test.go",
         "done_attestation_gate_test.go",
         "draft_linked_table_test.go",
         "first_join_table_test.go",
@@ -73,6 +75,7 @@ go_test(
         "merged_gate_table_test.go",
         "merged_stands_table_test.go",
         "no_dead_end_test.go",
+        "no_work_dependencies_test.go",
         "no_work_test.go",
         "on_main_follows_head_test.go",
         "on_main_table_test.go",
@@ -97,6 +100,7 @@ go_test(
         "step_attest_test.go",
         "step_held_test.go",
         "step_merger_test.go",
+        "step_own_head_test.go",
         "step_pull_request_own_row_test.go",
         "step_review_test.go",
         "step_s6_test.go",

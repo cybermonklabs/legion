@@ -1,0 +1,11 @@
+-- Existing rows cannot distinguish an omitted merges attribute from an explicit false.
+-- Leave both on the default merge rule until a plan version is registered with an opt-out.
+--
+-- Before rolling back, finish plans that rely on an opt-out. The earlier release ignores it
+-- and can require their pull requests and merges. Stop all daemons that share the database.
+--
+-- begin;
+-- alter table if exists plan_tasks drop column if exists skips_merge;
+-- delete from schema_version where version = 20261222145533;
+-- commit;
+alter table plan_tasks add column skips_merge boolean not null default false;

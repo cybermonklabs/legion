@@ -161,9 +161,9 @@ def reportMovedAt (s : State) («at» : Core.Time) (r : Report) : State × List 
   let pr := s.pullRequest
   if stands == Planning || stands == Retro then
     st := moveOn st ti carried ended worked
-  else if stands == Implementing then
+  else if implementationCompletion t stands r.verdict then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t r.commit pr
+      st := tellPullRequestAtAnotherHead st t row pr
     else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
@@ -385,6 +385,8 @@ def settlePassMovedBack (st : Stepping) : Stepping := Id.run do
       continue
     let row := rowAt st.s.rows t.id t.«at» step.role
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
+      if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
+        st := rejoinAttester st ti true
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
     if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
@@ -454,36 +456,39 @@ def pullRequestEventMovedBack (s : State) («at» : Core.Time) (p : PullRequestE
   let mut st : Stepping := { s, effects := [], «at» }
   st := { st with s.pullRequest := p.pullRequest }
   let (ti, found) := taskIndex s.tasks p.task
-  if !found || standing (s.tasks.getD ti default) != Implementing || stepsPassed (s.tasks.getD ti default) then
+  if !found || stepsPassed (s.tasks.getD ti default) then
     return (st.s, [])
   let t := s.tasks.getD ti default
+  let stands := standing t
+  if stands != Implementing && stands != StepPhase then
+    return (st.s, [])
   let row := stepRow s t
-  if row.commit == "" && row.record == "" then
+  if !implementationCompletion t stands row.verdict || (row.commit == "" && row.record == "") then
     return (st.s, [])
   let pr := p.pullRequest
   if pr.state == PullRequestClosed || pr.state == PullRequestMerged && row.commit != pr.head then
-    if !s.lingers && !stepsPassed t then
+    if !s.lingers then
+      let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
+      let (ended, worked) := endingOf s t stands row entry
       if onMain t || mergedToMain pr then
-        let (word, _) := handoffOf Implementing
-        let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1
+        let (word, _) := handoffOf stands
         st := applyOnMainMovedBack st «at» ti { word, version := row.version, role := row.role,
                                                 session := row.session, head := row.commit, verdict := row.verdict,
-                                                summary := row.summary, body := row.report } ended worked
-          (mainHead t pr)
+                                                summary := row.summary, body := row.report,
+                                                record := row.record } ended worked (mainHead t pr)
       else
-        st := endHoldMovedBack st ti (settledPullRequestWords t.id row.commit pr)
-          (endingOf s t Implementing row (entryRun s.runs t.id row.place Implementer).1).2
+        st := endHoldMovedBack st ti (settledPullRequestWords t.id row.commit pr) worked
   else if row.commit == pr.head then
     if !s.lingers && appliesImplementation pr then
-      let (word, _) := handoffOf Implementing
+      let (word, _) := handoffOf stands
       st := { st with s.movedAt := «at» }
       let (entry, _) := entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role
-      let (ended, worked) := endingOf s t Implementing row entry
+      let (ended, worked) := endingOf s t stands row entry
       st := moveOnMovedBack st ti { word, version := row.version, role := row.role, session := row.session,
                                     head := row.commit, verdict := row.verdict, summary := row.summary,
                                     body := row.report, record := row.record } ended worked
   else if p.tells && pr.state == PullRequestOpen then
-    st := tellPullRequestAtAnotherHead st t row.commit pr
+    st := tellPullRequestAtAnotherHead st t row pr
   return (st.s, st.effects)
 
 def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × List Effect := Id.run do
@@ -624,9 +629,9 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
   let pr := s.pullRequest
   if stands == Planning || stands == Retro then
     st := moveOnMovedBack st ti carried ended worked
-  else if stands == Implementing then
+  else if implementationCompletion t stands r.verdict then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
-      st := tellPullRequestAtAnotherHead st t r.commit pr
+      st := tellPullRequestAtAnotherHead st t row pr
     else if appliesImplementation pr then
       st := moveOnMovedBack st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
@@ -649,7 +654,7 @@ def reportMovedBack (s : State) («at» : Core.Time) (r : Report) : State × Lis
   return settleStep st
 where
   settleStep (st : Stepping) : State × List Effect :=
-    let st := settleAttestationsMovedBack st
+    let st := settleRoundsMovedBack (st.s.tasks.length + 1) st
     (st.s, st.effects)
 
 def agentAvailableMovedBack (s : State) (at_ : Core.Time) (generation : Int64)

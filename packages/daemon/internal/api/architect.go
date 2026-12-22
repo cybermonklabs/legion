@@ -161,12 +161,14 @@ type PhaseRetryResponse struct{}
 // SignOffRequest records the owning architect's acceptance of an issue in accepting. Task names
 // the task of the issue's plan it accepts (intake.SignOff.Task), optional: one that names none is
 // of the one task at accepting. Place is the place of the acceptance step the architect signs off,
-// from 1, optional: a request that names none is of the acceptance its task stands at.
+// from 1 (intake.SignOff.Place): a request that names none is of the acceptance its task stands
+// at, and is refused PLACE_REQUIRED where that task has more than one. It is a pointer so that an
+// explicit 0 is refused INVALID_PLACE rather than read as no place.
 type SignOffRequest struct {
 	GrantID string `json:"grantId"`
 	Issue   string `json:"issue"`
 	Task    string `json:"task,omitempty"`
-	Place   int    `json:"place,omitempty"`
+	Place   *int   `json:"place,omitempty"`
 }
 
 // SignOffResponse confirms the sign-off fact committed.
@@ -1873,16 +1875,19 @@ func (s *server) phaseRetry(w http.ResponseWriter, r *http.Request) {
 		intake.RetryOrEscalate{Issue: req.Issue, Decision: req.Decision, Reason: req.Reason, By: grant.Claim, Generation: recorded.Generation, Task: req.Task}, PhaseRetryResponse{})
 }
 
-// signOff is the owning architect's sign-off of an issue in accepting. A sign-off that accepts the
-// issue, moving it into retro, or into merging on the line of the retro beside the merge, writes
-// retro, the status of both, in Dispatch before the daemon records it
+// signOff is the task owner's sign-off of an acceptance step.
+// A sign-off that moves the issue into retro, or into merging with retro beside the merge,
+// writes retro, the status of both, in Dispatch before the daemon records it
 // (acceptStatus): so the acceptance this sign-off makes is in Dispatch before the daemon records
 // it, another project's daemon refuses a registration on the issue (register_gate's
 // BASIS_ACCEPTED) from that moment, and Dispatch refuses the write while a child of another
 // project is open under the issue, also one filed after the last controller tick: the two checks
 // on an ancestor's acceptance hold across projects too. A sign-off whose plan moves the issue to a
 // later step, a tester's or a reviewer's, accepts nothing, so it writes nothing ahead and is
-// applied as any fact.
+// applied as any fact. The route refuses only a place below 1; the workflow judges the place a
+// sign-off names against the acceptance its task stands at, in the judgement before the write and
+// again under the fact lock (workflow's signOffPlaceRefusal), since a run of that acceptance need
+// not be open and the record can move between the two.
 func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	var req SignOffRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"issue", req.Issue}) {
@@ -1896,9 +1901,13 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if req.Place < 0 {
-		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_PLACE", "place is the place of the acceptance step the sign-off is of, from 1")
-		return
+	var place int
+	if req.Place != nil {
+		if *req.Place < 1 {
+			s.writeFailure(w, r, http.StatusBadRequest, "INVALID_PLACE", "place is the place of the acceptance step the sign-off is of, from 1")
+			return
+		}
+		place = *req.Place
 	}
 	entry, ok := s.openStep(w, r, req.Issue, recorded.Generation, req.Task)
 	if !ok {
@@ -1911,16 +1920,7 @@ func (s *server) signOff(w http.ResponseWriter, r *http.Request) {
 	if !s.signOffTaskOwner(w, r, grant, recorded, task) {
 		return
 	}
-	// One grant of the architect's spans every acceptance of its issue, so a sign-off of a task's
-	// first acceptance sent again once the task stands at a later one is told apart only by the
-	// place it names.
-	if req.Place > 0 && entry.Place.Kind != "" && (entry.Place.Kind != record.PlaceStep || entry.Place.Place != req.Place) {
-		s.writeFailure(w, r, http.StatusConflict, "SIGNOFF_STALE_ENTRY", fmt.Sprintf(
-			"the sign-off names step %d of task %s of %s, and %s stands at the %s at place %d of that task now. Read the evidence of the run that stands before you sign it off. This sign-off changed nothing.",
-			req.Place, entry.Place.Task, req.Issue, req.Issue, entry.Place.Kind, entry.Place.Place))
-		return
-	}
-	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task}
+	fact := intake.SignOff{Issue: req.Issue, By: grant.Claim, Generation: recorded.Generation, Entry: entry, Task: req.Task, Place: place}
 	var judge acceptJudge
 	if s.acceptance != nil {
 		judge = func(ctx context.Context, tx pgx.Tx) (*intake.Refusal, bool, error) {

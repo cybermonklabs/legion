@@ -450,6 +450,36 @@ func TestAMergeWithNothingToWaitForClosesAtTheRead(t *testing.T) {
 	closedOnChecks(t, rig, waitRoot)
 }
 
+// A done task on a nonmerging line stands at done even when the issue verifies a retained merge.
+// Passing the issue's checks closes it without moving the task from its last step.
+func TestChecksCloseARetainedMergeOnANonmergingLine(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Merging, "retro")
+	rig.mergeRoot()
+	rig.stands(waitRoot, phase.Verifying, "testing")
+	retained := rig.issue(waitRoot).Merge
+	// Replace the old default merging line while keeping the issue's recorded merge.
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		return record.NewStore().DeletePlan(t.Context(), tx, waitRoot, waitGeneration)
+	})
+	seedStepsPlan(t, rig.pool, waitRoot, waitGeneration, "acceptance:owner")
+	place := stepPlace(1)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		id := storedTaskID(t, tx, records, waitRoot, waitGeneration, "a")
+		return records.MoveTask(t.Context(), tx, id, place, record.TaskDone)
+	})
+	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
+	closedOnChecks(t, rig, waitRoot)
+	if got := taskOf(t, rig.pool, rig.engine, waitRoot); got.State != record.TaskDone || got.Place != place {
+		t.Errorf("the retained merge's close left task a at %+v in %s, want done at %+v", got.Place, got.State, place)
+	}
+	if got := rig.issue(waitRoot).Merge; got != retained {
+		t.Errorf("the check changed the retained merge from %+v to %+v", retained, got)
+	}
+}
+
 // A withdrawal is said once in close-wait.md, in the first version written after it, whatever
 // writes the stored wait before that version is uploaded (D8). The write that would lose it is the
 // entry into verifying: the architect withdraws a defect in merging, which stores the withdrawal

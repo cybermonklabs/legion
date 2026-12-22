@@ -27,7 +27,7 @@ func TestAPlanWithSeveralMergesIsTaken(t *testing.T) {
 	}{
 		{"one task without merges", []Block{a}, []string{"a"}},
 		{`one task with merges="true"`, []Block{aMerges}, []string{"a"}},
-		{`one task with merges="false"`, []Block{aMergesFalse}, []string{"a"}},
+		{`one task with merges="false"`, []Block{aMergesFalse}, nil},
 		{"a needed task merges explicitly", []Block{aMerges, bNeedsA}, []string{"a", "b"}},
 		{"two tasks that no task needs", []Block{a, b}, []string{"a", "b"}},
 		{"only the task with no needer merges", []Block{a, bNeedsA}, []string{"b"}},
@@ -38,8 +38,9 @@ func TestAPlanWithSeveralMergesIsTaken(t *testing.T) {
 			if got := Supported(p, d); len(got) != 0 {
 				t.Fatalf("Supported = %+v, want the plan taken", got)
 			}
-			if got := MergingOf(p, d, false); !slices.Equal(got, tc.merging) {
-				t.Fatalf("MergingOf = %q, want %q", got, tc.merging)
+			roles := RolesOf(p, d)
+			if got := Merging(p.Tasks, func(task Task) bool { return taskImplements(task, roles) }); !slices.Equal(got, tc.merging) {
+				t.Fatalf("Merging = %q, want %q", got, tc.merging)
 			}
 		})
 	}

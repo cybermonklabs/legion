@@ -19,24 +19,22 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	if task.zero() {
 		return "", fmt.Errorf("%s: %w", describe, errNoTask)
 	}
-	rows, err := tx.Query(ctx, `select task, branch, state, running_kind, position from plan_tasks
-		where issue = $1 and generation = $2 order by task for update`, task.issue, int64(task.generation))
+	rows, err := tx.Query(ctx, `select t.task, t.branch, t.needs, t.state, t.running_kind, t.position, t.owner, t.part_of, `+ownWorkSQL+`
+		from plan_tasks t where t.issue = $1 and t.generation = $2 order by t.task for update`, task.issue, int64(task.generation))
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
-	type branchRow struct {
-		task, branch string
-		started      bool
-	}
-	var claims []branchRow
+	plan := StoredPlan{ownWork: make(map[string]bool)}
 	var assigned string
 	var found bool
 	var r PlanTask
-	_, err = pgx.ForEachRow(rows, []any{&r.Task, &r.Branch, &r.State, &r.Place.Kind, &r.Place.Position}, func() error {
+	var work bool
+	_, err = pgx.ForEachRow(rows, []any{&r.Task, &r.Branch, &r.Needs, &r.State, &r.Place.Kind, &r.Place.Position, &r.Owner, &r.PartOf, &work}, func() error {
 		if r.Task == task.id {
 			assigned, found = r.Branch, true
 		}
-		claims = append(claims, branchRow{r.Task, r.Branch, !r.unstarted()})
+		plan.Tasks = append(plan.Tasks, r)
+		plan.ownWork[r.Task] = work
 		return nil
 	})
 	if err != nil {
@@ -52,15 +50,12 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 	if err != nil {
 		return "", fmt.Errorf("%s: %w", describe, err)
 	}
-	names := taskBranchNames{issue: task.issue, bare: claim.IssueBranch(task.issue), readmitted: readmitted}
-	for _, claim := range claims {
-		names.observe(claim.task, claim.branch, claim.started)
-	}
+	names := plan.taskBranchNames(task.issue, readmitted)
 	choice := names.choose(task.id, "")
 	branch := choice.Ref
-	for _, claim := range claims {
-		if claim.branch == branch && claim.task != task.id {
-			return "", fmt.Errorf("%s: branch %s is already held by task %s", describe, branch, claim.task)
+	for _, other := range plan.Tasks {
+		if other.Branch == branch && other.Task != task.id {
+			return "", fmt.Errorf("%s: branch %s is already held by task %s", describe, branch, other.Task)
 		}
 	}
 	// The issue_branch row writes legion/<KEY> at each generation's start, so only a give of it in
@@ -94,27 +89,40 @@ func (s *Postgres) AssignTaskBranch(ctx context.Context, tx pgx.Tx, task TaskID)
 // without one.
 func ReadmittedTaskBranches(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (map[string]string, error) {
 	bare := claim.IssueBranch(issue)
-	rows, err := tx.Query(ctx, `select prior.task, coalesce(nullif(prior.branch, ''), $3)
-		from plan_tasks prior join issues i on i.key = prior.issue
-		where prior.issue = $1 and i.generation = $2 and i.readmitted_generation = $2
-			and prior.generation = (select max(p.generation) from issue_plans p where p.issue = $1 and p.generation < $2)
-			and (prior.branch <> '' or `+legacyTaskOwnsBare("prior", "$3")+`)
-			and not exists (select from plan_branches b where b.issue = $1 and b.generation = $2
-				and b.branch = coalesce(nullif(prior.branch, ''), $3))`,
+	rows, err := tx.Query(ctx, `select t.task, t.branch, t.needs, t.state, t.running_kind, t.position, t.owner, t.part_of, `+ownWorkSQL+`,
+		exists (select from plan_branches b where b.issue = $1 and b.generation = $2
+			and b.branch = coalesce(nullif(t.branch, ''), $3))
+		from plan_tasks t join issues i on i.key = t.issue
+		where t.issue = $1 and i.generation = $2 and i.readmitted_generation = $2
+			and t.generation = (select max(p.generation) from issue_plans p where p.issue = $1 and p.generation < $2)`,
 		issue, int64(generation), bare)
 	if err != nil {
 		return nil, err
 	}
+	plan := StoredPlan{ownWork: make(map[string]bool)}
+	taken := make(map[string]bool)
+	var row PlanTask
+	var work, alreadyGiven bool
+	_, err = pgx.ForEachRow(rows, []any{&row.Task, &row.Branch, &row.Needs, &row.State, &row.Place.Kind, &row.Place.Position, &row.Owner, &row.PartOf, &work, &alreadyGiven}, func() error {
+		plan.Tasks = append(plan.Tasks, row)
+		plan.ownWork[row.Task], taken[row.Task] = work, alreadyGiven
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	bareTask, _ := plan.AssignedTaskOfBranch(issue, bare)
 	var held map[string]string
-	var task, branch string
-	_, err = pgx.ForEachRow(rows, []any{&task, &branch}, func() error {
+	for _, task := range plan.Tasks {
+		if taken[task.Task] || task.Branch == "" && task.Task != bareTask {
+			continue
+		}
 		if held == nil {
 			held = make(map[string]string)
 		}
-		held[task] = branch
-		return nil
-	})
-	return held, err
+		held[task.Task] = task.BranchOf(issue)
+	}
+	return held, nil
 }
 
 func ReaddTaskRefs(branch string, needs int) []string {
@@ -205,19 +213,33 @@ func ReaddedTaskRefs(ctx context.Context, tx pgx.Tx, issue string, generation ui
 	return refs, err
 }
 
-func UnverifiedReaddedTaskRefs(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (map[string][]string, error) {
+// UnverifiedReaddedTaskRefs lists the unread refs branch preparation still needs.
+// Before a branch is assigned, the registration's provisional refs stand.
+func (p *StoredPlan) UnverifiedReaddedTaskRefs(ctx context.Context, tx pgx.Tx) (map[string][]string, error) {
+	issue := Issue{Key: p.Version.Issue}
 	rows, err := tx.Query(ctx, `select t.task, ref.key
 		from plan_tasks t cross join lateral jsonb_each(t.readded_refs) ref
 		left join task_ref_starts s on s.allocation = t.branch_allocation and s.branch = ref.key
 		where t.issue = $1 and t.generation = $2 and ref.value->'unread' = 'true'::jsonb
 			and not coalesce(s.written, false)
-		order by t.task, ref.key`, issue, int64(generation))
+		order by t.task, ref.key`, issue.Key, int64(p.Version.Generation))
 	if err != nil {
 		return nil, err
 	}
 	var task, ref string
 	var pending map[string][]string
 	_, err = pgx.ForEachRow(rows, []any{&task, &ref}, func() error {
+		if branch, isJoin := strings.CutSuffix(ref, claim.JoinBranchSuffix); isJoin {
+			if row, ok := p.TaskOf(task); ok && row.Branch != "" && row.Branch == branch {
+				join, err := p.JoinOf(issue, row)
+				if err != nil {
+					return err
+				}
+				if !join.OnJoinBranch {
+					return nil
+				}
+			}
+		}
 		if pending == nil {
 			pending = make(map[string][]string)
 		}

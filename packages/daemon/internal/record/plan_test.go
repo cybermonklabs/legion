@@ -51,6 +51,7 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 	ctx := context.Background()
 	issue := issueFixture(planIssue)
 	v, tasks, steps := ownersPlan(planIssue, issue.Generation, 4, planOwner, planGivenAt)
+	tasks[0].Merges, tasks[0].SkipsMerge = false, true
 	tasks[0].State, tasks[0].StoppedReason = TaskStopped, "task a of LEGION-208 was stopped by its owner"
 	tasks[0].Place = TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 3, BackwardMoves: map[string]int{"reviewing-implementing": 2}}
@@ -77,6 +78,9 @@ func TestPlanRowsRoundTrip(t *testing.T) {
 		if got := plans[planIssue]; got == nil || len(got.Steps["a"]) != 2 || !got.Steps["a"][1].Together {
 			t.Fatalf("PlansOf reads the plan of %s as %#v, want task a's step 2 joined to the step before it", planIssue, got)
 		}
+		if got := plans[planIssue].Tasks[0].Block(); got.Merges || !got.SkipsMerge {
+			t.Fatalf("PlansOf reads task a's block with Merges=%t and SkipsMerge=%t, want an explicit opt-out", got.Merges, got.SkipsMerge)
+		}
 		recorded, err := NewStore().Issue(ctx, tx, unrecorded)
 		must(t, err)
 		if recorded != nil {
@@ -95,6 +99,7 @@ func TestALaterVersionIsThePlanInForceAndItsTasksAreItsOwn(t *testing.T) {
 	v1, tasks1, steps1 := ownersPlan(planIssue, 3, 1, planOwner, planGivenAt)
 	v2, tasks2, steps2 := ownersPlan(planIssue, 3, 2, planOwner, planGivenAt.Add(time.Hour))
 	tasks2[0].BlockText = "Build the widget, then its gadget."
+	tasks2[0].Merges, tasks2[0].SkipsMerge = false, true
 	steps2 = steps2[:1]
 
 	inTx(t, st, func(tx pgx.Tx) {
@@ -114,6 +119,14 @@ func TestALaterVersionIsThePlanInForceAndItsTasksAreItsOwn(t *testing.T) {
 	inTx(t, st, func(tx pgx.Tx) {
 		if err := NewStore().PutPlan(ctx, tx, v3, tasks3, steps3); err == nil || !strings.Contains(err.Error(), "task b") {
 			t.Fatalf("a step of a task version 3 does not give = %v, want it refused naming the task", err)
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		v4, tasks4, steps4 := ownersPlan(planIssue, 3, 4, planOwner, planGivenAt.Add(3*time.Hour))
+		tasks4[0].Merges, tasks4[0].SkipsMerge = false, false
+		putPlan(t, tx, v4, tasks4, steps4)
+		if got := readPlan(t, tx, planIssue, 3).Tasks[0].Block(); got.Merges || got.SkipsMerge {
+			t.Fatalf("version 4 omitted merges, got Merges=%t and SkipsMerge=%t", got.Merges, got.SkipsMerge)
 		}
 	})
 }
@@ -240,6 +253,7 @@ func TestARerunCopiesTheOwnersPlanFresh(t *testing.T) {
 	issue := issueFixture(planIssue)
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
 	tasks[0].Task, steps[0].Task, steps[1].Task = "c", "c", "c"
+	tasks[0].Merges, tasks[0].SkipsMerge = false, true
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}
 	inTx(t, st, func(tx pgx.Tx) {
@@ -277,6 +291,7 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 	st := migratedStore(t)
 	ctx := context.Background()
 	v, tasks, steps := ownersPlan(planIssue, 1, 2, planOwner, planGivenAt)
+	tasks[0].Merges, tasks[0].SkipsMerge = false, true
 	tasks[0].State, tasks[0].Place = TaskRunning, TaskPlace{Kind: PlaceStep, Position: 2}
 	tasks[0].Counts = ReturnCounts{Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}
 	inTx(t, st, func(tx pgx.Tx) {

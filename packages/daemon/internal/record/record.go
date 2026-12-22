@@ -182,6 +182,12 @@ type Issue struct {
 	// reaches (workflow's leave), and the re-admission of its tree's root, for every issue of the
 	// tree (admit's releaseTreeSlots). PutStanding keeps the stored value.
 	ReleasedForWaitAt *time.Time
+	// ReleasedForDeclaredWait says that the release ReleasedForWaitAt marks was for the declared
+	// waits of the issue's workers alone, no issue among what it waited on, and is false with no
+	// mark. Only such a release returns above the cap (LineFacts.DeclaredWaitReturns): a release
+	// for an issue wait waits for a free row when that wait ends, whatever a declaration does. It
+	// is written and cleared with the mark, by the same writes.
+	ReleasedForDeclaredWait bool
 	// SlotBinding records the effective review approval of this task. PutStanding keeps the stored
 	// value; the binding is internal to admission and is not part of an API response.
 	SlotBinding *SlotBinding `json:"-"`

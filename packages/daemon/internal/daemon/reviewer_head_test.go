@@ -28,10 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// pullRequestHead is the head of an issue's pull request as a test's record holds it: the daemon
-// reads it at each reviewer launch (specs.reviewCommits) and at each send to a reviewer
-// (supervise.Deps.ReviewHead), as workflowRuntime.reviewCommits and workflowRuntime.reviewHead
-// serve them in production from one record (recordedReviewPR).
+// Both launch and delivery read the same mutable head so the test can move it between them.
 type pullRequestHead struct {
 	mu   sync.Mutex
 	head string

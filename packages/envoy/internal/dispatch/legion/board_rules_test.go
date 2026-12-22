@@ -409,6 +409,7 @@ var columnRows = []columnRow{
 	{"no list names a parent whose last child closed", PhaseAwaitingChildren, nil, QueuedNo, ColumnAwaitingChildren},
 	{"no block was read of a parent waiting on its children", PhaseAwaitingChildren, nil, QueuedUnread, ColumnAwaitingChildren},
 	{"the line names nobody of a held issue", PhaseHeld, nil, QueuedNo, ColumnHeld},
+	{"a bound child awaiting inclusion stays visible off the line", PhaseAwaitingInclusion, nil, QueuedNo, ColumnHeld},
 	{"a phase a later daemon adds is on no column", laterPhase, nil, QueuedUnread, ""},
 	{"the line names an issue in a phase a later daemon adds", laterPhase, nil, QueuedYes, ColumnQueue},
 	// A P0 holder above the cap answers as every slot holder does.

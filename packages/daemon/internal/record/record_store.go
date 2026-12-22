@@ -440,9 +440,9 @@ type Store interface {
 	// repo compared without case, by issue: the pull requests one push onto that branch may have
 	// taken behind or dirty.
 	OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
-	// StackedMergesOnBase reads every recorded stacked merge into base in repo, comparing the
-	// repository without case. The stacked-check GitHub comparison uses these rows to find the
-	// merge commit that carried the waiting change onto the base.
+	// StackedMergesOnBase reads merged pull requests into another issue's branch (MergedIntoIssueBase),
+	// on base in repo, comparing the repository without case. The workflow reads their merge commits
+	// for the stacked carry check.
 	StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error)
 	// PullRequestsOf is the pull request of each of issues' merge (MergePullRequest), by issue key;
 	// an issue the record holds no such pull request for has no entry, and no issues reads nothing.
@@ -1132,6 +1132,9 @@ type Store interface {
 	// Runs is the latest run of each place of each of issues, whatever its mark, in one read
 	// (Postgres.Runs).
 	Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error)
+	// PlanRunPullRequests reads the pull requests named by any attempt of the current issue's plan.
+	// The boolean distinguishes a plan that names none from an issue with no stored plan.
+	PlanRunPullRequests(ctx context.Context, tx pgx.Tx, issue string) ([]RunPullRequest, bool, error)
 	// ImplementationChangedBy reports whether token finished an implementation step with changed
 	// work on any of tasks in the run, including attempts followed by a later attempt.
 	ImplementationChangedBy(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string, token claim.Token) (bool, error)
@@ -1530,16 +1533,20 @@ type Store interface {
 	// each holder whose waits went from none to some or from some to none. A slot given back
 	// takes its row with it.
 	MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, waits bool, at time.Time) error
-	// ReleaseSlotForWait takes issue's slot away because it waits on another issue and records
-	// that it did, in one statement: the row is deleted and Issue.ReleasedForWaitAt set to at, so
-	// no pass can ever read a row gone with no mark, which would say the issue never started, or
-	// a mark beside a row, which would say it waits while it holds its place against the cap.
-	ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue string, at time.Time) error
-	// ClearReleasedForWait sets Issue.ReleasedForWaitAt back to null: the issue holds a slot
-	// again, or holds none for a reason that is not a wait.
+	// ReleaseSlotForWait takes issue's slot away because it waits on another issue or on its
+	// workers' declared waits, and records that it did, in one statement: the row is deleted,
+	// Issue.ReleasedForWaitAt set to at and Issue.ReleasedForDeclaredWait to declared, so no pass
+	// can ever read a row gone with no mark, which would say the issue never started, or a mark
+	// beside a row, which would say it waits while it holds its place against the cap. declared
+	// says that the release is for declared waits alone.
+	ReleaseSlotForWait(ctx context.Context, tx pgx.Tx, issue string, at time.Time, declared bool) error
+	// ClearReleasedForWait sets Issue.ReleasedForWaitAt back to null and
+	// Issue.ReleasedForDeclaredWait to false: the issue holds a slot again, or holds none for a
+	// reason that is not a wait.
 	ClearReleasedForWait(ctx context.Context, tx pgx.Tx, issue string) error
 	// ReleaseTreeSlots frees the slot of every issue of tree and clears Issue.ReleasedForWaitAt
-	// from every issue of it, and answers the issues whose slot it freed, in slot order: the
+	// and Issue.ReleasedForDeclaredWait from every issue of it, and answers the issues whose slot
+	// it freed, in slot order: the
 	// re-admission of the tree's own root, which ends the generation those rows and marks were of
 	// (admit's releaseTreeSlots).
 	ReleaseTreeSlots(ctx context.Context, tx pgx.Tx, tree string) ([]string, error)

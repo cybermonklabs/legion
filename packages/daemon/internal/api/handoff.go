@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
 	"github.com/sjawhar/legion/daemon/internal/credential"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -47,12 +48,17 @@ import (
 // branch at origin (legion/<issue>@origin for the task that holds the issue's own branch); the
 // commit the implementer stands on for retro; and the commit the merger's own completion stands
 // on. The workflow core's entry rule reads it against the head the record holds. The
-// implementer's completion of implementing is also held to an open pull request on its branch at
-// its commit, or a merged one recorded (implementationPullRequest: HANDOFF_NO_PULL_REQUEST). If
-// the task's base is a need's branch or its join branch, the open pull request must be against
+// implementer's completion of implementing, and the pass of a step of the type implementation a
+// role of the plan runs, are held to an open pull request at the reported commit or a recorded
+// merge unless the task explicitly skips merging (implementationPullRequest: HANDOFF_NO_PULL_REQUEST).
+// If the task's base is a need's branch or its join branch, the open pull request must be against
 // that base (HANDOFF_PULL_REQUEST_BASE). A check report carries no commit and no report (nothing
 // was pushed or written) and a Verdict of pass, pending or fail; a tester's completion a Verdict
-// of pass or fail.
+// of pass or fail. A built-in reviewer without a pull request also gives pass or fail if the task
+// has no work or explicitly skips merging. With work, its report must name the commit from its
+// launch, still at the tip of the task's branch. With no work, the verdict neither attests nor
+// returns implementation.
+//
 // WakeAt is the check report's alone: on a pending it is when the checking agent asks to be woken
 // for its next look, which no other verdict and no phase completion carries (checkReport). It is a
 // pointer so that a report naming no time is told from one naming a time at all: with the field
@@ -72,9 +78,8 @@ import (
 // (packages/pi-shared/src/daemon-client.ts) parses each completion with, refuses null, so no
 // plugin sends one. ReturnTo is the step of the issue's running task that a failed
 // step names as the one its task returns to, by its place in the task, 1 for its first: only
-// the completion of a tester or of a role of the issue's plan with the
-// verdict fail names one (returnToRefusal), and it is a pointer for
-// the reason PlanRating is, so a completion naming 0 is refused rather than read as naming none.
+// a completion with verdict fail that can return work names one (returnToRefusal). It is a pointer
+// so a completion naming 0 is refused rather than read as naming none.
 // Which step it may name is the workflow's to judge against the task's steps (RETURN_REFUSED).
 type HandoffCompleteRequest struct {
 	GrantID string `json:"grantId"`
@@ -415,6 +420,16 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		return
 	}
 	passOrFail := req.Verdict == "pass" || req.Verdict == "fail"
+	branchReview := !auxiliary && role == claim.RoleReviewer && of == phase.Reviewing &&
+		position.pullRequest == nil && !position.assignedReview && position.plan.CanReviewWithoutPullRequest(position.task)
+	noWorkReview := branchReview && position.plan.NoWork(position.task)
+	if branchReview && !passOrFail {
+		s.writeFailure(w, r, http.StatusBadRequest, "REVIEWER_VERDICT_REQUIRED", "A review with no pull request requires a verdict of pass or fail.")
+		return
+	}
+	if branchReview && !noWorkReview && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
+		return
+	}
 	if role == claim.RoleTester && !passOrFail {
 		s.writeFailure(w, r, http.StatusBadRequest, "TESTER_VERDICT_REQUIRED", "tester verdict must be pass or fail")
 		return
@@ -423,7 +438,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", role))
 		return
 	}
-	if role != claim.RoleTester && !customStep && !auxiliary && req.Verdict != "" {
+	if role != claim.RoleTester && !customStep && !auxiliary && !branchReview && req.Verdict != "" {
 		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN",
 			"only a tester, a role of the issue's plan, or an extra attestation can report a verdict")
 		return
@@ -433,9 +448,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			"An extra attestation can name failed inputs, but cannot choose a return step.")
 		return
 	}
-	// The step a failed step's task returns to is named by a fail alone, the tester's or a role of
-	// the issue's plan's (returnToRefusal), refused here on every other
-	// completion before anything is read or recorded.
+	if noWorkReview && req.ReturnTo != nil {
+		s.writeFailure(w, r, http.StatusConflict, "RETURN_REFUSED", "This review has no implementation to return. Send the report without returnTo.")
+		return
+	}
+	// Only a failed step that can return work may name a return step.
 	if refusal := returnToRefusal(req, req.Verdict == "fail", fmt.Sprintf("this completion of phase %s of %s", stands, grant.Issue)); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
@@ -651,19 +668,32 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 				return
 			}
 		}
+		if branchReview && !noWorkReview {
+			if c.ReviewLaunchGeneration != c.Generation || c.ReviewLaunchHead == "" || c.ReviewLaunchHead != req.Commit {
+				s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_OLD_HEAD", "Send the commit named in your current review task. Nothing was recorded.")
+				return
+			}
+			if !s.readReviewBranch(w, r, position, req.Commit) {
+				return
+			}
+		}
 		var goesOn bool
 		if proof, goesOn = s.readAttestation(w, r, position, req.Commit, role); !goesOn {
 			return
 		}
-		implementation := role == claim.RoleImplementer && stands == phase.Implementing && req.Report != ""
+		implementation := role == claim.RoleImplementer && stands == phase.Implementing
 		if stands == phase.Step && customStep && req.Verdict == "pass" && req.Report == "" &&
 			position.run.Ref.Place().TaskPlace() == position.at {
 			step, _ := record.StepOfPlace(position.steps, position.at)
 			implementation = step.Type == plan.TypeImplementation
 		}
-		if implementation && !position.lingers {
-			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
-				return
+		task, _ := position.plan.TaskOf(position.task)
+		if implementation && !task.SkipsMerge {
+			githubUnread = true
+			if !position.lingers && (customStep || req.Report != "") {
+				if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
+					return
+				}
 			}
 		}
 	}
@@ -966,9 +996,47 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 	return fmt.Sprintf("%s: the daemon has queued no task of generation %d for this claim, and may queue none (the new run's phase may be another claim's). End this turn without completing and tell the architect; if that task arrives, call the same handoff_complete in its turn", stale, current)
 }
 
-// implementationPullRequest is the implementer's completion's read of GitHub: in implementing, a
-// completion moves its issue to its task's next step (testing, in the default steps) only on a
-// pull request recorded open or merged for it (workflow's TriggerImplementationReady), and only
+func (s *server) readReviewBranch(w http.ResponseWriter, r *http.Request, position completionPosition, commit string) bool {
+	task, _ := position.plan.TaskOf(position.task)
+	if task.Branch == "" {
+		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_OLD_HEAD", "This task has no assigned branch to review.")
+		return false
+	}
+	head, err := s.reviewBranchHead(r.Context(), *position.issue, task.Branch)
+	switch {
+	case err != nil:
+		s.logRequestFailure(r, err, "api: read the branch of a review without a pull request", "issue", position.issue.Key)
+		s.writeFailure(w, r, http.StatusBadGateway, "ATTESTATION_READ_FAILED", "The daemon could not read the task's branch. Nothing was recorded. Retry the completion.")
+	case head != commit:
+		s.writeFailure(w, r, http.StatusConflict, "ATTESTATION_OLD_HEAD",
+			fmt.Sprintf("The task's branch %s is at %s, not %s. Review the current branch head and send its commit.", task.Branch, head, commit))
+	default:
+		return true
+	}
+	return false
+}
+
+func (s *server) reviewBranchHead(ctx context.Context, issue record.Issue, branch string) (string, error) {
+	if s.tokens == nil {
+		return "", errors.New("GitHub token source is unavailable")
+	}
+	repo, err := issue.Repository()
+	if err != nil {
+		return "", err
+	}
+	repo = s.serving(repo)
+	ctx = githubrate.WithCaller(ctx, handoffPullRequestCaller)
+	lease, err := s.tokens.Token(ctx, appauth.Review, repo.Owner())
+	if err != nil {
+		return "", err
+	}
+	client := githubrest.Client{Token: lease.Token, API: githubrest.RepositoryAPI(s.githubAPI, repo)}
+	return ghbranch.Head(ctx, client, repo, branch)
+}
+
+// implementationPullRequest is the GitHub read for a task's completed implementation step when
+// that task requires its own pull request. The workflow core decides the move from the recorded
+// pull request, and only
 // the opened webhook, or the daemon's per-issue read standing in for one that webhook lost
 // (readIssuePullRequest), records one open. So before the completion is applied, the open pull
 // requests on the completing task's branch (position.branch: the issue's own for an issue with no
@@ -1001,7 +1069,9 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //   - one open at commit and against the task's base, where it has one: when the record does not
 //     already hold it open, apply the intake.PullRequestOpened its webhook would have carried,
 //     using the read's stable id (intake.OpenedRead). A failure to apply it is FACT_APPLY_FAILED,
-//     with the completion not applied.
+//     with the completion not applied. Where the record holds it open at another head, behind
+//     GitHub or ahead of this read, the workflow core holds the completion and tells the architect;
+//     the per-issue read the completion queues follows the head GitHub shows (followHead).
 //   - none, with the record holding the pull request merged: the completion is applied and moves
 //     the issue to its task's next step. The work landed, its merge told the architect
 //     (pr-merged), and the workflow runs on.
@@ -1012,10 +1082,9 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //   - unreadable (a repository the record cannot name, a failed token mint or a failed read,
 //     GitHub's rate limit among them): logged WARN, and the completion is applied as it was before
 //     this read, so GitHub's trouble never blocks it; the per-issue read records the pull request
-//     when it finds one. The fact says GitHub went unread (intake.HandoffComplete.GitHubUnread),
-//     so the workflow moves the issue on it only on a pull request the record holds open at its
-//     commit, or merged, and holds it otherwise until a pull request event records one open at
-//     its commit (the workflow core's pull_request event).
+//     when it finds one. The fact records whether the route confirmed an open pull request at
+//     the reported commit. The workflow core always judges the move by the task's recorded pull
+//     request. It uses the flag only for the recovery advice.
 //
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
 // for one that is not already applied (eventID, its key, read with intake.Applied) and whose tree
@@ -1091,7 +1160,7 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 		// record holding the pull request open is one GitHub closed or merged since the daemon last
 		// heard, and the completion waits for whichever of the two the daemon records next.
 		if record.LetsImplementationMove(recorded) && recorded.State != record.PullRequestOpen {
-			return true, false
+			return true, true
 		}
 		var message string
 		if record.OnNextChange(*issue) && issue.Merge.Merged() {

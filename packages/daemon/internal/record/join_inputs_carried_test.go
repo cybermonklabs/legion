@@ -43,10 +43,8 @@ func TestAJoinReadsACarriedUnmergedNeedAsNoInput(t *testing.T) {
 	}
 }
 
-// A join reads a need with no work (StoredPlan.NoWork: a, the owner's acceptance alone, needing no
-// task) as no input once its steps passed, so x joins the base; before a passed, the join waits for
-// it as for any need. The fault it catches is a join that waits for ever for the head of a need
-// that has none. Its control: the same need with an implementation step, passed at h1, joins at h1.
+// A need without implementation or input work contributes no commit after its steps passed.
+// A need that performs implementation still contributes its passed head.
 func TestAJoinReadsANeedWithNoWorkAsNoInput(t *testing.T) {
 	t.Parallel()
 	x := PlanTask{Task: "x", Needs: []string{"a"}, State: TaskRunning}
@@ -112,7 +110,7 @@ func TestTheCarriedMarkRoundTrips(t *testing.T) {
 
 // A carried task that runs again is its change's own work. a, done and marked carried unmerged, is
 // moved to running (MoveTask), passes at a new head h2 (SetPassedHead) and is moved past its last
-// step: its mark is gone, so x, which needs a, joins it at h2, and t, a tester of a, attests it.
+// step: its mark is gone, so x, which needs a, joins it at h2, and t, which names a in attests, attests it.
 //
 // The fault it catches is a mark that outlives the task's return to work, under which the new work
 // at h2 is left out of the join and the attestation.
@@ -139,7 +137,7 @@ func TestACarriedTaskReworkedAtANewHeadIsAnInput(t *testing.T) {
 	// that merge (PassedFor); here a merges nothing by itself, so x joins it at its pass.
 	reworked.Merges = false
 	stored := &StoredPlan{TaskAttestations: true,
-		Tasks: []PlanTask{reworked, {Task: "x", Needs: []string{"a"}, State: TaskRunning}, {Task: "t", Needs: []string{"a"}, State: TaskRunning}},
+		Tasks: []PlanTask{reworked, {Task: "x", Needs: []string{"a"}, State: TaskRunning}, {Task: "t", Needs: []string{"a"}, Attests: []string{"a"}, State: TaskRunning}},
 		Steps: map[string][]PlanStep{
 			"a": stepsOf(steps, "a"),
 			"x": {{Task: "x", Position: 1, Role: "implementer", Type: "implementation"}},
@@ -149,7 +147,7 @@ func TestACarriedTaskReworkedAtANewHeadIsAnInput(t *testing.T) {
 		t.Errorf("the join of x over the reworked a = %v (ready %t), want a at h2", inputs, ready)
 	}
 	if got := stored.AttestedInputs("t", 1); len(got) != 1 || got[0] != "a" {
-		t.Errorf("the tester's attested inputs over the reworked a = %v, want [a]", got)
+		t.Errorf("the reviewer's attested inputs over the reworked a = %v, want [a]", got)
 	}
 }
 

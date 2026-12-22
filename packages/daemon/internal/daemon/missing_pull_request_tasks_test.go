@@ -15,7 +15,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -28,6 +30,11 @@ import (
 // tasks, it gives the plan one task that no other task needs.
 func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, prs ...record.PullRequest) {
 	t.Helper()
+	seedTasksWithImplementationRole(t, pool, ids, reviewing, claim.RoleImplementer, prs...)
+}
+
+func seedTasksWithImplementationRole(t *testing.T, pool *store.Pool, ids []string, reviewing string, implementation claim.Role, prs ...record.PullRequest) {
+	t.Helper()
 	ctx := context.Background()
 	records := record.NewStore()
 	v := record.PlanVersion{Issue: "CAPTURE-1", Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner, GivenAt: time.Now()}
@@ -37,7 +44,7 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 		suffix := strings.Repeat("-2", i)
 		rows = append(rows, record.PlanTask{Issue: "CAPTURE-1", Generation: 1, Task: id, PlanVersion: 1, BlockText: "Task " + id + ".", State: record.TaskWaiting})
 		steps = append(steps,
-			record.PlanStep{Issue: "CAPTURE-1", Generation: 1, Task: id, Position: 1, Role: "implementer", Type: "implementation", Agent: claim.Agent("implementer" + suffix)},
+			record.PlanStep{Issue: "CAPTURE-1", Generation: 1, Task: id, Position: 1, Role: string(implementation), Type: stepplan.TypeImplementation, Agent: claim.Agent(string(implementation) + suffix)},
 			record.PlanStep{Issue: "CAPTURE-1", Generation: 1, Task: id, Position: 2, Role: "reviewer", Type: "review", Agent: claim.Agent("reviewer" + suffix)})
 	}
 	if len(ids) > 1 {
@@ -72,10 +79,9 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 				return err
 			}
 		}
-		// The issue stands in implementing over the tasks just placed (seedIssueAt): a task at an
-		// implementer's step runs the least finished work.
+		at := stepplan.RunsAs(string(implementation))
 		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1",
-			Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing); err != nil {
+			Project: "CAPTURE", Title: "root", Phase: at, Generation: 1, Status: "in_progress", Rank: "U"}, at); err != nil {
 			return err
 		}
 		for _, pr := range prs {
@@ -117,8 +123,8 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 				completed = run
 			}
 		}
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: completed.Claim,
-			HandoffCommit: "handoff-" + implementing, Summary: "implemented", StepTask: implementing, StepPlace: 1,
+		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: implementation, Claim: completed.Claim,
+			HandoffCommit: "handoff-" + implementing, Summary: "implemented", Verdict: "pass", StepTask: implementing, StepPlace: 1,
 			CompletedAt: time.Now().UTC()})
 	}); err != nil {
 		t.Fatalf("seed CAPTURE-1 and its tasks %v: %v", ids, err)
@@ -202,6 +208,37 @@ func TestAMissingPullRequestIsOfTheCompletingTask(t *testing.T) {
 	reasons := noticeReasons(t, pool, "pull-request-missing")
 	if len(reasons) != 1 || !strings.Contains(reasons[0], "legion/CAPTURE-1.b") || !strings.Contains(reasons[0], "handoff-b") {
 		t.Fatalf("the read told pull-request-missing %q, want one naming b's branch legion/CAPTURE-1.b and its handoff commit", reasons)
+	}
+}
+
+// GitHub was unread when the coder passed its implementation step. The next read
+// finds no open pull request and tells the architect how to reach that coder.
+func TestAMissingPullRequestNamesTheCustomImplementationWorker(t *testing.T) {
+	t.Parallel()
+	const issue, task, branch = "CAPTURE-1", "a", "legion/CAPTURE-1.a"
+	pool := isolatedOutboxPool(t)
+	seedTasksWithImplementationRole(t, pool, []string{task}, "", "coder")
+	server, listed := listingStandIn(t)
+	w := readRuntime(pool, server.URL, quietLogger())
+
+	w.readIssuesAtStart(t.Context())
+
+	if got := listed(); !slices.Equal(got, []string{"acme:" + branch}) {
+		t.Fatalf("the daemon listed %v, want only the coder's branch %s", got, branch)
+	}
+	notices := noticesOfKind(t, pool, issue, "pull-request-missing")
+	if len(notices) != 1 {
+		t.Fatalf("the daemon wrote %d missing-pull-request notices, want one: %+v", len(notices), notices)
+	}
+	coder, err := claim.NewToken("capture", issue, "coder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := notices[0]
+	if got.Role != claim.RoleArchitect || !strings.Contains(got.Reason, branch) ||
+		!strings.Contains(got.Reason, "coder passed at handoff-a") ||
+		!strings.Contains(got.Reason, notify.RoleTopicPrefix+string(coder)+"`") {
+		t.Fatalf("missing-pull-request notice = %+v, want the architect told about the coder at handoff-a on %s and how to reach it", got, branch)
 	}
 }
 

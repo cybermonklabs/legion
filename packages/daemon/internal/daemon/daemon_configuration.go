@@ -410,13 +410,11 @@ type plan struct {
 	// prepareReview fills an issue workspace's shared object store with a tmux review role's
 	// launch's two commits (workflowRuntime.ensureReviewObjects); nil without a workflow.
 	prepareReview func(ctx context.Context, issue string, repo ghrepo.Repository, git, base, head string) error
-	// reviewHead fences delivery and held messages to the head selected for the claim's run,
-	// including the preliminary-review and no-run cases (workflowRuntime.recordedReviewPR);
-	// nil without a workflow.
+	// reviewHead lets supervision hold delivery until the reviewer runs at the head selected
+	// for its run (workflowRuntime.recordedReviewTarget).
 	reviewHead func(ctx context.Context, issue string, role claim.Role, token claim.Token) (string, error)
-	// reviewCommits binds that same pull request's recorded head and the forge's base tip to one
-	// launch of a review claim raised at raised (workflowRuntime.reviewCommits); nil without a
-	// workflow.
+	// reviewCommits pins both commits so the reviewer can read them without moving the
+	// task's shared checkout.
 	reviewCommits func(ctx context.Context, issue string, role claim.Role, token claim.Token, raised time.Time) (head, base string, err error)
 	// firstMessageKeepEnds is when the keep of the first message that gave a claim its launch ends,
 	// zero for every other launch (workflowRuntime.firstMessageKeepEnds): the one reviewer launch

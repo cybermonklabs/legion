@@ -3138,6 +3138,11 @@
       "test": "TestLean_valid_report_advances_coverage_14"
     },
     {
+      "name": "Workflow.custom_implementation_completion_witnesses",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_custom_implementation_completion_witnesses"
+    },
+    {
       "name": "Workflow.valid_report_advances_coverage_15",
       "module": "Cores.Workflow.Proofs",
       "test": "TestLean_valid_report_advances_coverage_15"
@@ -10311,6 +10316,18 @@
       "id": "implementation-reads-linked-head",
       "kind": "go",
       "test": "TestStepAgreesWithLean_StepOrder/built-in_implementation_waits_for_its_own_head_despite_a_matching_linked_head",
+      "refutes": "TestStepAgreesWithLean_StepOrder"
+    },
+    {
+      "id": "custom-implementation-judged-by-phase-only",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_StepOrder/custom_implementation_without_an_own_pull_request_holds",
+      "refutes": "TestStepAgreesWithLean_StepOrder"
+    },
+    {
+      "id": "backward-ambiguity-names-only-step-phase",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean_StepOrder/repeated_implementing_phase_names_its_two_nearest_places",
       "refutes": "TestStepAgreesWithLean_StepOrder"
     },
     {

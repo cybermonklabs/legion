@@ -16,9 +16,8 @@ import (
 // testerVerdictLabel labels the tester's verdict a started worker's task carries.
 const testerVerdictLabel = "Tester's verdict"
 
-// reviewerVerdictLabel labels the review's decision, with the head it read, that the task of the
-// start after a join carries beside the tester's verdict (joinedStartReport): approved or
-// changes_requested, as the reviewer's phases row keeps it (record.ReviewDecision.State).
+// reviewerVerdictLabel labels the reviewer's verdict in a handoff. After a join it also labels
+// the decision kept from GitHub and the head it read (joinedStartReport).
 const reviewerVerdictLabel = "Reviewer's verdict"
 
 // startTaskOf is what a start of a step (Engine.start) begun tells the worker of issue, s's copy,
@@ -298,6 +297,8 @@ func startReport(issue record.Issue, handoff record.PhaseRow, to priorReports) s
 		if !deploymentReportInStanding(to, handoff) {
 			text += deploymentStepReport(handoff.StepPlace, string(handoff.Role), handoff.Verdict, handoff.Summary)
 		}
+	case handoff.Role == claim.RoleReviewer:
+		text += " " + reviewerVerdictLabel + ": " + handoff.Verdict + "."
 	default:
 		text += " " + testerVerdictLabel + ": " + handoff.Verdict + "."
 	}

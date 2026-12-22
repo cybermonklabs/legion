@@ -106,29 +106,36 @@ func (t waitInputTask) groupEnd(from int) int {
 }
 
 func (t waitInputTask) reportTargets(p int) []int {
-	if p >= t.lastImplementation && t.line[p].Attests() {
-		return t.targets
+	if !t.line[p].Attests() {
+		return nil
 	}
-	return nil
+	// A step can attest listed inputs before it implements its own task.
+	if p <= t.lastImplementation {
+		return t.targets[1:]
+	}
+	return t.targets
 }
 
 func resolveWaits(tasks []Task, stepsOf func(Task) []WaitStep) []waitInputTask {
 	input := make([]waitInputTask, len(tasks))
-	at := make(map[string]int, len(tasks))
+	at := taskIndices(tasks)
 	needed := neededIDs(tasks)
-	for i, task := range tasks {
-		at[task.ID] = i
+	for i := range tasks {
 		in := &input[i]
-		in.line, in.lastImplementation = stepsOf(task), -1
+		in.line, in.lastImplementation = stepsOf(tasks[i]), -1
 		for p, step := range in.line {
 			if step.Type == TypeImplementation {
 				in.lastImplementation = p
 			}
 		}
-		in.merges = TaskMerges(task, needed[task.ID], in.lastImplementation >= 0)
 	}
+	work := taskWorkGraph(tasks, func(task *Task) bool {
+		in := &input[at[task.ID]]
+		return in.lastImplementation >= 0 || len(in.line) == 0 && implementsWithDefaults(*task, -1)
+	})
 	for i, task := range tasks {
 		in := &input[i]
+		in.merges = TaskMerges(task, needed[task.ID], work.HasWork(&tasks[i]))
 		if !slices.ContainsFunc(in.line, WaitStep.Attests) {
 			continue
 		}

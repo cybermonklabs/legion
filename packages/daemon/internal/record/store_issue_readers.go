@@ -173,8 +173,9 @@ func (s *Postgres) UnnamedIssues(ctx context.Context, tx pgx.Tx, project string)
 	return issues, nil
 }
 
-// handedOffRow is one run handedOffSQL lists at implementing, with the pull request identity the
-// run stores. Either identity column missing means no pull request, as in scanRun.
+// handedOffRow is one run handedOffSQL lists at a step of the type implementation, with the pull
+// request identity the run stores. Either identity column missing means no pull request, as in
+// scanRun.
 type handedOffRow struct {
 	HandedOff
 	prRepo   *string
@@ -185,7 +186,7 @@ type handedOffRow struct {
 // Its batched queries retain the stored task, run and pull request identities; standing comes from
 // StandingOfTask, never the copy of the issue's phase or hold.
 func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, tx pgx.Tx, project string) ([]HandedOff, error) {
-	const what = "in implementing with a recorded handoff and no open or merged pull request"
+	const what = "at a step of the type implementation with a recorded handoff and no open or merged pull request"
 	rows, err := tx.Query(ctx, string(handedOffSQL), project, time.Time{})
 	if err != nil {
 		return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
@@ -195,10 +196,10 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 	var handedOff []HandedOff
 	for rows.Next() {
 		var taskScan planTaskScan
-		var roles, keys []string
+		var roles, keys, types []string
 		var one handedOffRow
 		after := append(taskScan.targets(), &one.Run.kind, &one.Run.place, &one.Run.starts,
-			&one.prRepo, &one.prNumber, &one.Commit, &roles, &keys)
+			&one.prRepo, &one.prNumber, &one.Commit, &roles, &keys, &types)
 		issue, err := scanIssue(scanThen{row: rows, after: after})
 		if err != nil {
 			return nil, fmt.Errorf("list the issues of %s %s: %w", project, what, err)
@@ -213,7 +214,10 @@ func (s *Postgres) HandedOffWithoutOpenOrMergedPullRequest(ctx context.Context, 
 		for i, role := range roles {
 			steps[i] = plan.Step{Role: role, Key: keys[i]}
 		}
-		if at, _ := StandingOfTask(*issue, task, plan.Line(steps, false)); at != phase.Implementing {
+		at, _ := StandingOfTask(*issue, task, plan.Line(steps, false))
+		ofType := at == phase.Step && task.Place.Position >= 1 && task.Place.Position <= len(types) &&
+			plan.Type(types[task.Place.Position-1]) == plan.TypeImplementation
+		if at != phase.Implementing && !ofType {
 			continue
 		}
 		one.Issue, one.Run.task = *issue, task.ID

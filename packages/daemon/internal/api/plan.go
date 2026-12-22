@@ -440,7 +440,7 @@ func (s *server) takenAt(ctx context.Context, issue string, generation uint64, a
 		if running, err = stored.Running(); err != nil {
 			return err
 		}
-		unverified, err = record.UnverifiedReaddedTaskRefs(ctx, tx, issue, generation)
+		unverified, err = stored.UnverifiedReaddedTaskRefs(ctx, tx)
 		return err
 	})
 	return running, added, unverified, err

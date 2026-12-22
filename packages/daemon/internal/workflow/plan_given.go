@@ -98,6 +98,9 @@ func (e *Engine) applyGivenVersion(ctx context.Context, tx pgx.Tx, fact intake.P
 	if !given.recorded {
 		return intake.Result{}, nil
 	}
+	if err := e.tellInertAttests(ctx, tx, fact, given.stored); err != nil {
+		return intake.Result{}, err
+	}
 	if err := e.endSinksHold(ctx, tx, *given.issue, fact.Plan.Version); err != nil {
 		return intake.Result{}, err
 	}
@@ -251,6 +254,48 @@ func (e *Engine) addGiver(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven,
 	e.logOnCommit(ctx, "workflow: an owner's plan is given again by another owner", "issue", fact.Issue, "generation", fact.Generation,
 		"version", fact.Plan.Version, "document", fact.Plan.ArtifactID, "given_by", fact.GivenBy, "giver", giversOf(held))
 	return nil
+}
+
+// tellInertAttests tells the issue's architect, in one plan-not-taken notice, each task whose
+// attests list the version adds or changes over held, the version in force, where the run started
+// without task attestations: that run keeps the completion rules it started with, so the lists
+// select nothing in it, and only a run of the issue that starts later reads them. A run that has
+// no run row yet but whose tasks already stood at an act is such a run; one that has not started is
+// not, since its first step reads the version with task attestations.
+func (e *Engine) tellInertAttests(ctx context.Context, tx pgx.Tx, fact intake.PlanGiven, held *record.StoredPlan) error {
+	if held == nil || held.TaskAttestations {
+		return nil
+	}
+	var changed []string
+	for _, task := range fact.Plan.Tasks {
+		if task.Attests == nil {
+			continue
+		}
+		if row, ok := held.TaskOf(task.ID); ok && row.Attests != nil && sameIDs(row.Attests, task.Attests) {
+			continue
+		}
+		changed = append(changed, task.ID)
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	run, err := e.store.RunRetro(ctx, tx, fact.Issue, fact.Generation)
+	if err != nil || run != nil && run.TaskAttestations {
+		return err
+	}
+	if run == nil && !slices.ContainsFunc(held.Tasks, func(task record.PlanTask) bool { return task.Place.Started() }) {
+		return nil
+	}
+	return e.notice(ctx, tx, fact.Issue, record.Notice{Kind: "plan-not-taken", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+		"Version %d of the plan of %s names attests for %s, but its run started without task attestations: "+
+			"Legion took the version, and those lists select nothing in this run, which keeps the completion rules it started with. "+
+			"A run of %s that starts later reads them.",
+		fact.Plan.Version, fact.Issue, strings.Join(changed, ", "), fact.Issue)})
+}
+
+// sameIDs says whether a and b hold the same ids, whatever their order.
+func sameIDs(a, b []string) bool {
+	return len(a) == len(b) && !slices.ContainsFunc(b, func(id string) bool { return !slices.Contains(a, id) })
 }
 
 // givenVersion is what versionRefusal read of a version it judged: the issue the record holds (nil
@@ -526,8 +571,22 @@ func (e *Engine) versionRefusal(ctx context.Context, tx pgx.Tx, fact intake.Plan
 	return given, nil, nil
 }
 
-// Only selections the run uses can change the work of an existing step. The original list is
-// still written to the plan so a fresh run can read it.
+// attestersOf returns the other tasks whose effective attests list names task, in ID order.
+func attestersOf(p plan.Plan, task string) []string {
+	var attesters []string
+	for _, t := range p.Tasks {
+		if t.ID != task && slices.Contains(t.Attests, task) {
+			attesters = append(attesters, t.ID)
+		}
+	}
+	slices.Sort(attesters)
+	return attesters
+}
+
+// attestsForComparison is p with each task's attests list cut to the entries the run uses: those
+// that name an implementing task, where the run attests by task and the task has a step that
+// attests. An entry the run ignores changes the work of no existing step, so an edit to it alone
+// does not change a running task; the plan still stores the list as given, for a fresh run.
 func attestsForComparison(p plan.Plan, stored *record.StoredPlan) plan.Plan {
 	var tasks []plan.Task
 	for i, task := range p.Tasks {
@@ -566,6 +625,25 @@ func (e *Engine) nameClaims(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 		return nil, err
 	}
 	return record.NameClaimsOf(claims), nil
+}
+
+// selectedPlan reads the proposed rows with the same work and merge rules as the stored plan.
+func selectedPlan(partsOnly bool, tasks []record.PlanTask, steps []record.PlanStep) record.StoredPlan {
+	p := record.StoredPlan{PartsOnly: partsOnly, Tasks: tasks, Steps: make(map[string][]record.PlanStep, len(tasks))}
+	for _, step := range steps {
+		p.Steps[step.Task] = append(p.Steps[step.Task], step)
+	}
+	for _, task := range tasks {
+		line := p.Steps[task.Task]
+		// A bound reference has an owner but no inline stand-in step.
+		if task.Owner != "" && (len(line) == 0 || line[0].Role != string(claim.RoleSubOwner)) {
+			if p.SubWorkflowInputs == nil {
+				p.SubWorkflowInputs = make(map[string]map[string]string)
+			}
+			p.SubWorkflowInputs[task.Task] = nil
+		}
+	}
+	return p
 }
 
 // refusalUnless is refusal where err is nil, and nil where a read failed, which answers the error
@@ -617,7 +695,8 @@ func (e *Engine) writeVersion(ctx context.Context, tx pgx.Tx, fact intake.PlanGi
 	// the task removed here no longer has once its rows go (nameRetroEnd). Each task that merged by
 	// itself and merges no more under the version ends its retro beside its merge.
 	if given.recorded && given.stored != nil {
-		next := plan.MergingOf(fact.Plan, e.cfg.Deployment, given.partsOnly)
+		planned := selectedPlan(given.partsOnly, tasks, steps)
+		next := planned.MergingTasks()
 		for _, merging := range given.stored.MergingTasks() {
 			if slices.Contains(next, merging) {
 				continue
@@ -1017,7 +1096,7 @@ func givenRows(fact intake.PlanGiven, given givenVersion, defaults []plan.Step, 
 			}
 		}
 		tasks = append(tasks, record.PlanTask{Issue: fact.Issue, Generation: fact.Generation, Task: task.ID, PlanVersion: fact.Plan.Version,
-			BlockID: blockID, BlockText: task.Text, Needs: task.Needs, Attests: task.Attests, Merges: task.Merges,
+			BlockID: blockID, BlockText: task.Text, Needs: task.Needs, Attests: task.Attests, Merges: task.Merges, SkipsMerge: task.SkipsMerge,
 			Owner: task.SubOwnerRole(), PartOf: task.PartOf, StepsByDefault: !task.NamesSteps(), State: record.TaskWaiting})
 		if task.IssueRef != "" && !task.NamesSteps() {
 			continue

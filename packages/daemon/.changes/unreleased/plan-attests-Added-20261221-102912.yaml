@@ -1,7 +1,9 @@
 kind: Added
 body: |-
-  A task's testing and review steps attest the other implementation tasks it lists in `attests`, and a task with an implementation step also attests its own work once its last implementation step is behind the step; the owner's acceptance attests nothing.
-  A task still joins all the work in `needs`, but a need alone no longer makes a step attest that work or that work wait for the step.
+  A task's testing and review steps attest the other implementation tasks it lists in `attests`. They also attest their own task after its last implementation step. The owner's acceptance attests nothing.
+  Legion refuses an `attests` reference that names no task of the plan, a task of another issue, or a task the listing task does not need, naming both the listing task and the invalid reference, since an attester reads the work its needs supply.
+  A need alone does not select another task for attestation. Plans registered before this release keep the targets their needs gave them. Runs started before task attestations keep their original completion rules.
+  A later plan version cannot add or remove an attester of a running, held, or passed task.
 time: 2026-12-21T10:29:12Z
 custom:
   Issue: INFRA-3570

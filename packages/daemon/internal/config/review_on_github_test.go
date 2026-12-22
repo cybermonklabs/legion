@@ -27,7 +27,7 @@ func TestProjectReviewOnGitHubIsApproveAndRefusesCommentUntilTheVerdict(t *testi
 	}{
 		{name: "no key at all"},
 		{name: "approve", value: "approve"},
-		{name: "comment", value: "comment", refusal: "projects.DEMO.review_on_github: comment is refused by this release: the reviewer cannot yet send its verdict at its completion (INFRA-4192, task t-w-verdict), and at comment no review of the review App decides a round, so every round would stay undecided; write approve or remove the key"},
+		{name: "comment", value: "comment", refusal: "projects.DEMO.review_on_github: comment is refused by this release: a review of a pull request requires a GitHub decision, and a comment does not give one; write approve or remove the key"},
 		{name: "another word", value: "request_changes", refusal: `projects.DEMO.review_on_github must be approve or comment (got "request_changes")`},
 		{name: "a token", value: token,
 			refusal: "projects.DEMO.review_on_github at line 7 has no key's shape (" + keyShapeWords + "): it must be approve or comment"},

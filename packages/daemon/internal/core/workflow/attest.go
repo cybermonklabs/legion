@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/taskwork"
 	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 )
 
@@ -352,7 +353,7 @@ func ownOnMainFailure(t Task, row Row, r Report) bool {
 // only at its final head, since it cannot change head again.
 func implementsOnSettledPullRequest(s State, t Task, r Report) bool {
 	pr := s.PullRequest
-	return implementationCompletion(t, standing(t), r.Verdict) &&
+	return !t.SkipsMerge && implementationCompletion(t, standing(t), r.Verdict) &&
 		(pr.State == PullRequestClosed || pr.State == PullRequestMerged && pr.Head != r.Commit)
 }
 
@@ -458,30 +459,38 @@ func carriedUnmerged(u Task) bool {
 	return u.EndedUnmerged && stepsPassed(u)
 }
 
-// noWork says whether t implements nothing, needs no task and has no pull request, as an
-// `acceptance:owner` alone does (record.StoredPlan.NoWork): its line holds no merge, it is done at
-// its last step (doneState), and a join of a task that needs it reads none of it (joinsAsNothing).
-// A line with a review step reads a pull request, which registration refuses for such a task
-// (plan's reviewNoPullRequest), so a task whose line reviews is never one with no work.
-func noWork(t Task) bool {
-	return len(t.Needs) == 0 && len(t.Line) > 0 && !subOwnerTask(t) && !implements(t) && t.PullState == "" && t.PullHead == "" &&
-		!slices.ContainsFunc(t.Line, func(step LineStep) bool { return step.Phase == Reviewing })
+func workGraph(tasks []Task) taskwork.Graph[Task] {
+	var parents map[string]bool
+	for i := range tasks {
+		if parent := tasks[i].PartOf; parent != "" {
+			if parents == nil {
+				parents = make(map[string]bool)
+			}
+			parents[parent] = true
+		}
+	}
+	return taskwork.New(tasks, func(t *Task) string { return t.ID }, func(t *Task) ([]string, bool) {
+		return t.Needs, len(t.Line) == 0 || t.Bound.Child != "" || subOwnerTask(*t) && parents[t.ID] || implements(*t)
+	})
 }
 
-// joinsAsNothing says whether u, a need, passed its steps with nothing for a join to read
-// (record.StoredPlan.JoinsAsNothing): carried from an ended change whose work did not merge
-// (carriedUnmerged), or with no work at all (noWork) and no head its pass named. Until it passes,
-// a join waits for it as for any need.
-func joinsAsNothing(u Task) bool {
-	return carriedUnmerged(u) || noWork(u) && stepsPassed(u) && u.PassedHead == ""
+func noWork(tasks []Task, t Task) bool {
+	work := workGraph(tasks)
+	return !work.HasWork(&t)
+}
+
+// A passed need with no work contributes nothing, even if its report named a head.
+func joinsAsNothing(work *taskwork.Graph[Task], u *Task) bool {
+	return carriedUnmerged(*u) || stepsPassed(*u) && !work.HasWork(u)
 }
 
 // joinIds is the ids t's join reads: each need and each implementation input, but a need that
 // joins as nothing (joinsAsNothing).
 func joinIds(tasks []Task, t Task) []string {
 	var ids []string
+	work := workGraph(tasks)
 	for _, id := range slices.Concat(t.Needs, implementationInputs(tasks, t)) {
-		if need, _ := taskOf(tasks, id); !joinsAsNothing(need) {
+		if need, ok := taskOf(tasks, id); !ok || !joinsAsNothing(&work, &need) {
 			ids = append(ids, id)
 		}
 	}
@@ -574,6 +583,16 @@ func failedInputs(s State, t Task, place, entry int64) []string {
 		}
 	}
 	return failed
+}
+
+// retriesListedInput identifies a failed attestation step that must run again after other work
+// passes, including when the task first returned to repair its own work.
+func retriesListedInput(s State, t Task, role string) bool {
+	if len(t.AttestationTargets) == 0 || !implements(t) || onMain(t) {
+		return false
+	}
+	entry, _ := entryRun(s.Runs, t.ID, t.At, role)
+	return slices.ContainsFunc(failedInputs(s, t, t.At, entry.Entry), func(id string) bool { return id != t.ID })
 }
 
 // putAttestation keeps a, unless the evidence of its step is of a later join attempt or entry,
@@ -794,9 +813,10 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 		}
 	}
 	var kept []Attestation
+	branchReviewPass := r.Role == Reviewer && r.Verdict == VerdictPass && r.Record != "" && reportDecidesReview(s, t)
 	for _, id := range inputs {
 		verdict := VerdictPass
-		if r.Role == Reviewer && !fails {
+		if r.Role == Reviewer && !fails && !branchReviewPass {
 			verdict = VerdictRead
 		}
 		if slices.Contains(failed, id) {
@@ -976,7 +996,7 @@ func (st *stepping) passAttested(ti int) bool {
 // attesting plan where t does not merge, since only the merge's gate attests the task that merges;
 // done where t has no work (noWork), since no step attests it and no head of it is read.
 func doneState(s State, t Task) TaskState {
-	if s.Attests && !Merges(t) && !noWork(t) {
+	if s.Attests && !Merges(t) && !noWork(s.Tasks, t) {
 		return TaskPassed
 	}
 	return TaskDone
@@ -1066,36 +1086,30 @@ func (st *stepping) waitAttestation(ti int) {
 	}
 }
 
-// returnAttested returns, for the task at index ti that implements nothing and attests inputs, the
-// work of each input its failure failed whose steps passed, done or not, to that input's last
-// implementation step, telling the tasks that need the input, and holds the task in its attestation
-// wait until the inputs pass again; false where the task returns as any step does.
-//
-// A failed attestation is revoked on the implementation task it attested, which goes back to its
-// implementer by the ordinary entry (the owner's rule, INFRA-3570): a done or verifying input
-// returns as a passed one does (revocable), and is done again only once finishAttested makes it so.
-// An input whose work is already on main by its own pull request (onMainByOwnPullRequest) stays,
-// since no return can take that work back; a failure every one of whose failed inputs is such an
-// input is refused before it is taken (attestationOf, FAILED_INPUTS_ON_MAIN). The tasks that need a
-// failed input are told its failed head only where it can go back: an input whose work is on main is
-// told to nobody (main's returnable, workflow/attestation.go:427-436 at cybermonklabs/legion#9982's
-// 22fa0ba1). A failure that holds
-// no failed input of its run's entry and join attempt claims nothing (false): it falls to
-// returnPlace, which enters the step the report names or runs the attester's own step again. A
-// failed input still at work holds the wait, which that input's own pass releases.
+// returnAttested sends each failed implementation input other than the attester itself back to its
+// last implementation step, provided it passed and is not on main. It reports whether the attester
+// waits at this step for those inputs. When its own work failed as well, returnWork returns it
+// separately by the ordinary return rule.
 func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 	t := st.s.Tasks[ti]
-	if !st.s.Attests || implements(t) || len(attestedInputs(st.s, t, t.At)) == 0 {
+	step, ok := stepAt(t, t.At)
+	if !ok {
 		return false
 	}
-	role := t.Line[t.At-1].Role
+	role := step.Role
 	row := rowAt(st.s.Rows, t.ID, t.At, role)
 	entry, _ := entryRun(st.s.Runs, t.ID, t.At, role)
 	failed := failedInputs(st.s, t, t.At, entry.Entry)
 	if len(failed) == 0 {
 		return false
 	}
-	st.waitAttestation(ti)
+	// The task itself, if failed, is first. It is running, not a passed input.
+	ownFailed := failed[0] == t.ID
+	if ownFailed {
+		failed = failed[1:]
+	} else {
+		st.waitAttestation(ti)
+	}
 	for _, id := range failed {
 		if input, _ := taskOf(st.s.Tasks, id); onMain(input) {
 			continue
@@ -1113,7 +1127,7 @@ func (st *stepping) returnAttested(ti int, carried Handoff) bool {
 		why := FailedInput{Task: t.ID, Place: t.At, Input: id, Head: input.PassedHead, ReviewHead: row.Decision.Head, ReviewBody: row.Decision.Body}
 		st.returnInput(ii, place, why, carried)
 	}
-	return true
+	return !ownFailed
 }
 
 // returnInput sends the task at index ii back to place, its last implementation step: running, its
@@ -1253,26 +1267,31 @@ func (st *stepping) settleAttestations() {
 	}
 }
 
-// verifyUnmerged moves the issue into verifying where its work ended with no merge (R22): every task
-// of its plan is done, no task's line holds a merge, and each task no task needs has no work
-// (noWork), as the record leaves such a task out of the merge (record.StoredPlan.MergingTask), so
-// no pull request of its plan merges and its close waits for the checks of its goal alone. Its own
-// state becomes verifying, where it stands over the done of its tasks (issueStanding), and the
-// runner enters that wait (EffectVerifyUnmerged), opening no production check, since none is of a
-// merge. An issue whose own state is verifying or done, a run with no plan rows, whose one task
-// merges, and a tree that lingers are left as they stand.
+// Without a merge place, the last finished task has no merge event to start the issue's
+// check wait. Start it here without opening a production check.
 func (st *stepping) verifyUnmerged() {
 	if st.s.OwnState != "" || st.s.Lingers || st.s.PartsOnly || len(st.s.Tasks) == 0 {
 		return
 	}
+	explicit := false
 	for _, t := range st.s.Tasks {
-		needed := t.PartOf != "" || slices.ContainsFunc(st.s.Tasks, func(u Task) bool { return slices.Contains(u.Needs, t.ID) })
 		done := t.State == TaskDone
 		if t.Bound.Child != "" {
 			done = t.BoundReady
 		}
-		if t.ID == "" || !done || Merges(t) || !needed && !noWork(t) && t.Bound.Child == "" {
+		if t.ID == "" || !done || Merges(t) {
 			return
+		}
+		explicit = explicit || t.SkipsMerge
+	}
+	if !explicit {
+		// An omitted merge place does not prove that a working plan declined to merge.
+		work := workGraph(st.s.Tasks)
+		for i := range st.s.Tasks {
+			t := &st.s.Tasks[i]
+			if t.PartOf == "" && t.Bound.Child == "" && work.HasWork(t) {
+				return
+			}
 		}
 	}
 	st.s.OwnState = ownStateVerifying
@@ -1322,6 +1341,12 @@ func (st *stepping) settlePass() {
 		}
 		step, ok := stepAt(t, t.At)
 		if t.State != TaskRunning || t.Wait != WaitAttestation || !ready || !ok {
+			continue
+		}
+		if retriesListedInput(settled, t, step.Role) {
+			if _, ready := completionInputs(settled, t, t.At); ready {
+				st.rejoinAttester(ti, false)
+			}
 			continue
 		}
 		// A step's work stands once its row completed, or on a reviewer's own approval (doc.go): a row
@@ -1476,10 +1501,10 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 	st.emit(Effect{Kind: EffectReadInputs, Inputs: read})
 }
 
-// rejoinAttester sends the task at index ti, which attests and implements nothing, back to its
-// first attesting step to read its inputs' corrected work: a pass is counted, the task's owed
-// tasks are withdrawn, the step's start waits for the join of its needs at the next attempt, and a
-// mark as carried unmerged ends (Task.EndedUnmerged), since the rejoin is the task's own work again.
+// rejoinAttester joins corrected work before starting the step again. An implementing task stays
+// at the step that needs the repair. A task that only attests restarts at its first attesting step.
+// The rejoin counts a pass, withdraws owed tasks, joins at the next attempt, and clears the mark
+// of work carried unmerged (Task.EndedUnmerged).
 // The rejoin enters that step, so it clears the step's round as an entry does (clearRejoinedRound:
 // as enteredRow does, and at the reviewer's step every linked pull request's decision), but its
 // row keeps of the report it held the completion's time and verdict, which this settle's rejoin
@@ -1493,9 +1518,12 @@ func (st *stepping) queueAttestationRead(s State, t Task) {
 // it (waitVerifying).
 func (st *stepping) rejoinAttester(ti int, carried bool) {
 	t := st.s.Tasks[ti]
-	place := firstAttesting(t)
+	place := t.At
+	if !implements(t) {
+		place = firstAttesting(t)
+	}
 	step, ok := stepAt(t, place)
-	if implements(t) || !ok {
+	if !ok {
 		return
 	}
 	if aTaskVerifies(st.s.Tasks) {

@@ -183,7 +183,7 @@ const (
 )
 
 // reviewCommentWaits is why the loader refuses `review_on_github: comment` (readProject).
-const reviewCommentWaits = "the reviewer cannot yet send its verdict at its completion (INFRA-4192, task t-w-verdict), and at comment no review of the review App decides a round, so every round would stay undecided; write approve or remove the key"
+const reviewCommentWaits = "a review of a pull request requires a GitHub decision, and a comment does not give one; write approve or remove the key"
 
 // GitHubApp is one App's configuration. Load resolves a configured private-key source into
 // PrivateKey; LoadForValidation preserves command and secret sources without executing them.

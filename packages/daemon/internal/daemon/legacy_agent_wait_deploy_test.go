@@ -55,12 +55,12 @@ func storeBeforeTheLegacyWaitConversion(t *testing.T) *store.Store {
 	return st
 }
 
-// The current reader needs these columns and tables even on the legacy rows.
+// The current reader and writer need these columns and tables even on the legacy rows.
 var planColumnMigrations = map[int]bool{
 	20261221042130: true, 20261221042131: true, fixedTaskBranchesMigration: true, planTaskAttestsMigration: true,
 	20261221181800: true, attestationBlockIdentityStamp: true, 20261222023602: true, 20261222033749: true,
 	20261222033750: true, 20261222034520: true, 20261222043544: true, 20261222052603: true,
-	20261222053219: true, 20261222060122: true, 20261222064132: true,
+	20261222053219: true, 20261222060122: true, 20261222064132: true, 20261222134103: true, 20261222145533: true,
 }
 
 // A wait for an agent that a release before the workflow core wrote on a step's row is held over

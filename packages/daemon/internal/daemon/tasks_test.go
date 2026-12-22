@@ -394,6 +394,10 @@ func TestAFailedCheckOfAnEarlyMergeWaitsWhileAnotherTaskRuns(t *testing.T) {
 			starts := r.takeStarts("a", "b")
 			b, _ := taskStepOf(starts["b"].prompt)
 			merger, a, retro, retroStep := r.reachEarlyMerge(starts["a"])
+			var defect string
+			if outcome == "defect withdrawn" {
+				defect = r.reportEarlyMergeDefect(merger, a)
+			}
 			_, merge := r.completeAndPublishEarlyMerge(merger, a)
 			r.requireEarlyMerge("a", "b")
 			before := r.stepStartsOfGeneration(r.key, 1)
@@ -408,7 +412,6 @@ func TestAFailedCheckOfAnEarlyMergeWaitsWhileAnotherTaskRuns(t *testing.T) {
 					t.Fatalf("the failed read replaced or ended an attempt: before %v; after %v", before, after)
 				}
 			case "defect withdrawn":
-				id := r.reportEarlyMergeDefect(merger, a)
 				plan.order = append(plan.order, "fix")
 				plan.steps["fix"] = plan.steps["b"]
 				r.document("plan.md", r.planText(plan))
@@ -417,7 +420,7 @@ func TestAFailedCheckOfAnEarlyMergeWaitsWhileAnotherTaskRuns(t *testing.T) {
 				}
 				const reason = "The live response shows the stale value was from the fixture, not the merge."
 				status, body := r.d.request(http.MethodPost, "/legion/v1/defects/withdraw", api.DefectWithdrawRequest{
-					GrantID: r.worker(claim.RoleArchitect).grant(), Issue: r.key, Defect: id, Reason: reason,
+					GrantID: r.worker(claim.RoleArchitect).grant(), Issue: r.key, Defect: defect, Reason: reason,
 				}, false)
 				if status != http.StatusOK {
 					t.Fatalf("withdraw the reported defect: %d %s", status, body)
@@ -488,10 +491,16 @@ func TestDefectsReachTheIssueWhileItsEarlyMergeRetroAndAnotherTaskRun(t *testing
 	y.endTurn()
 	y.waitState(supervise.StateIdle)
 	merger, a, retro, retroStep := r.reachEarlyMerge(starts["a"])
+	const reported = "The widget's new response drops its units."
+	beforeReport := r.stepStartsOfGeneration(r.key, 1)
+	retroOpened := r.openEarlyRetro(retro.token)
+	id := r.reportEarlyMergeDefect(merger, a)
+	if after := r.stepStartsOfGeneration(r.key, 1); !slices.Equal(beforeReport, after) {
+		t.Fatalf("the merger's defect changed a running attempt before the merge: before %v; after %v", beforeReport, after)
+	}
 	number, aMerge := r.completeAndPublishEarlyMerge(merger, a)
 	r.requireEarlyMerge("a", "b")
 	before := r.stepStartsOfGeneration(r.key, 1)
-	retroOpened := r.openEarlyRetro(retro.token)
 	preserved := func(what string) {
 		t.Helper()
 		r.requireEarlyMerge("a", "b")
@@ -502,8 +511,6 @@ func TestDefectsReachTheIssueWhileItsEarlyMergeRetroAndAnotherTaskRun(t *testing
 			t.Fatalf("%s reopened A's retro: opened at %s instead of %s", what, after, retroOpened)
 		}
 	}
-	const reported = "The widget's new response drops its units."
-	id := r.reportEarlyMergeDefect(merger, a)
 	d.awaitCloseWaitDocument(r.key, "merger's defect while both attempts run", reported)
 	r.awaitEarlyMergeMessage("defect-reported", "reported defect "+id+" of")
 	preserved("the merger's defect")
@@ -734,7 +741,7 @@ func (r *tasksRig) reportEarlyMergeDefect(merger *stepClaimant, step taskStep) s
 	}, false)
 	var answer api.DefectReportResponse
 	if status != http.StatusOK || json.Unmarshal(body, &answer) != nil || answer.State != "recorded" || answer.Defect == "" {
-		r.t.Fatalf("A's merger reports a defect after merging: %d %s", status, body)
+		r.t.Fatalf("task %s's merger reports a defect: %d %s", step.task, status, body)
 	}
 	return answer.Defect
 }

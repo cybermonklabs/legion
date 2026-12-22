@@ -118,7 +118,7 @@ func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: gatedRoot, Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/" + gatedRoot, HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
 			completes("implement", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RoleImplementer, Claim: claim.Token(treeRoleToken(t, gatedRoot, claim.RoleImplementer)),
-				Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
+				Commit: "head", HandoffRecord: "implement-1", HandoffVersion: 1})
 			tester := phaseStartTask(t, pool, claim.RoleTester, phase.Testing)
 			assertViewSentence(t, "the tester's task", tester, tc.view)
 			reviewer := phaseStartTask(t, pool, claim.RoleReviewer, phase.Testing)

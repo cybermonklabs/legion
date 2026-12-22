@@ -23,11 +23,8 @@ import (
 // kept where its role keeps it, on its phases row: the tester's completion, its verdict, its commit
 // and its handoff record, and the reviewer's review, its decision at the head it read. The task
 // keeps which of them the join has taken and the earliest step a failed one named
-// (record.PlanTask.JoinReported, JoinReturnTo). When each step has reported, the join moves once
-// (settleJoin): on to the step after it where each passed on one head, the pull request's, or back,
-// once, to the earliest step the reports name, carrying every report. A step of the join sends the
-// work back with its report alone: a move back from one of them is refused (backwardRefusal), since
-// it would return the task before the others reported.
+// (record.PlanTask.JoinReported, JoinReturnTo). The join moves only after every step has reported
+// (settleJoin). An individual step cannot move it back (backwardRefusal).
 
 // joinAt is the place of each step that stands at place on w's task: the step at place and each
 // step after it that the plan joins to it (record.PlanStep.Together), up to the place plan.JoinEnd
@@ -200,12 +197,15 @@ func (s TaskScope) stepsToStart() []TaskScope {
 type joinedStep struct {
 	place       int
 	row         record.PhaseRow
+	run         record.Run
 	told        string
 	review      roundOutcome
 	reason      string
+	rejected    *record.PullRequest
 	invalidated bool
 	waiting     bool
 	onItsWay    bool
+	returnedOwn bool
 }
 
 // passed says whether the step's report is a pass: the tester's verdict pass, the reviewer's
@@ -275,12 +275,11 @@ func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place
 // (record.PlanTask.JoinReported), and does nothing before that. Each report is read from its
 // role's phases row (joinedStep).
 //
-//   - A step failed on the current head: the task returns once, to the earliest step the failed reports name: a
-//     tester's returnTo (record.PlanTask.JoinReturnTo), else the step returnTarget reads, the first
-//     of the type implementation before the join. Its trigger is a review's request for changes
-//     where the review failed, and the tester's fail where only the tester failed. The task of the
-//     step it returns to carries every report of the join, each step's Handoff line, its verdict
-//     and the review's reason.
+//   - A step failed on the current head: return only the work each failure identifies. A failed
+//     step of an implementing task that also attests other work must identify the failed inputs.
+//     If it does not, ask for failed_tasks and keep the round in place. Return the attester itself
+//     only for a failure of its own work, to the earliest step named by those failures
+//     (JoinReturnTo or returnTarget). The return carries every report of the join.
 //   - Each step passed on one head, the pull request's: the task moves on to the step after the
 //     join, the owner's acceptance on the default steps, whose task names that head with every
 //     report of the join.
@@ -291,11 +290,10 @@ func (e *Engine) reportJoined(ctx context.Context, tx pgx.Tx, s TaskScope, place
 //     and the join waits for its report before returning or advancing.
 //   - Each step passed on the current heads, but GitHub has not given a merge state the round ends
 //     on: keep every report and decision, and wait for GitHub's later answer. A failed step does
-//     not wait for that answer: it returns the task at once, as above, with the waiting approval
-//     reported as the approval it is.
+//     not wait for the merge state before returning the identified work.
 //
-// Each step of the join ends its run with its own report (nameJoinEnds), passed or failed, the
-// failed ones returning to the step the task returns to.
+// Each step of the join ends its run with its own report (nameJoinEnds). A failed step names a
+// place on the attester's line only if its failure returns the attester's own work.
 func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue, w := s.issue, s.walk
 	if !w.joins() {
@@ -329,7 +327,7 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 		from = row.HandoffCommit
 	}
 	steps := make([]joinedStep, len(places))
-	var failed []joinedStep
+	hasFailure := false
 	review := -1
 	for i, at := range places {
 		place := record.TaskPlace{Kind: record.PlaceStep, Position: at}
@@ -340,15 +338,18 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 		if err != nil {
 			return err
 		}
-		steps[i] = joinedStep{place: at, row: row, told: cmp.Or(run.StartCommit, from)}
+		steps[i] = joinedStep{place: at, row: row, run: run, told: cmp.Or(run.StartCommit, from)}
 		if role == claim.RoleReviewer {
 			review = i
 			pulls, err := e.roundPullsOn(ctx, tx, s, pr)
 			if err != nil {
 				return err
 			}
-			r := e.reviewRound(s.roundAt(), row, pulls)
-			steps[i].review, steps[i].reason = r.outcome, r.body
+			r, fromReport := reportReviewRound(s, &steps[i].row, pulls)
+			if !fromReport {
+				r = e.reviewRound(s.roundAt(), row, pulls)
+			}
+			steps[i].review, steps[i].reason, steps[i].rejected = r.outcome, r.body, r.other
 			steps[i].invalidated = r.invalidated
 			steps[i].waiting = r.waitsOnMergeState && !r.invalidated
 			steps[i].onItsWay = r.codeOnItsWay
@@ -356,9 +357,7 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 				steps[i].told = pr.HeadSHA
 			}
 		}
-		if !steps[i].passed() {
-			failed = append(failed, steps[i])
-		}
+		hasFailure = hasFailure || !steps[i].passed()
 	}
 	for _, step := range steps {
 		if step.onItsWay {
@@ -378,8 +377,8 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	for i, step := range steps {
 		reports[i] = step.row
 	}
-	if len(failed) > 0 {
-		return e.returnJoin(ctx, tx, s, steps, failed, task.JoinReturnTo, review, reports, pr)
+	if hasFailure {
+		return e.returnJoin(ctx, tx, s, task, steps, task.JoinReturnTo, review, reports, pr)
 	}
 	for _, step := range steps {
 		if step.waiting {
@@ -396,19 +395,50 @@ func (e *Engine) settleJoin(ctx context.Context, tx pgx.Tx, s TaskScope, pr *rec
 	return e.transitionReporting(ctx, tx, s, trigger, record.TaskPlace{}, handoff, pr, "", reports)
 }
 
-// returnJoin is settleJoin's return of s's task for the failed steps of the join steps, kept being
-// the earliest step a failed tester's report named (record.PlanTask.JoinReturnTo) and review the
-// index of the review among steps, -1 for none: one move back to the earliest step the failed
-// reports name, as settleJoin says, carrying reports.
-func (e *Engine) returnJoin(ctx context.Context, tx pgx.Tx, s TaskScope, steps, failed []joinedStep, kept, review int,
+func (e *Engine) returnJoin(ctx context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask, steps []joinedStep, kept, review int,
 	reports []record.PhaseRow, pr *record.PullRequest) error {
 	w := s.walk
 	target := 0
 	if back, ok := w.returnTarget(w.Place); ok {
 		target = back.Position
 	}
-	earliest := 0
-	for _, step := range failed {
+	var evidence []record.Attestation
+	readEvidence := false
+	var otherFailures []failedAttestation
+	var handoff record.PhaseRow
+	ownFailed, earliest := false, 0
+	implements := s.plan.Implements(w.Task)
+	for i := range steps {
+		step := &steps[i]
+		if step.passed() {
+			continue
+		}
+		if handoff.Role == "" {
+			handoff = step.row
+		}
+		inputs := s.plan.AttestedInputs(w.Task, step.place)
+		if implements && attestsOtherWork(inputs, w.Task) {
+			if !readEvidence {
+				if lingers, err := record.TreeLingers(ctx, e.store, tx, s.issue.Tree); err != nil || lingers {
+					return err
+				}
+				var err error
+				evidence, err = e.store.Attestations(ctx, tx, s.issue.Key, s.issue.Generation)
+				if err != nil {
+					return err
+				}
+				readEvidence = true
+			}
+			back, err := e.joinedReturnableFailures(ctx, tx, s, task, step, pr, inputs, evidence)
+			if err != nil || len(back) == 0 {
+				return err
+			}
+			otherFailures = appendFailedAttestations(otherFailures, w.Task, step.place, step.row, evidence, back)
+			if !slices.Contains(back, w.Task) {
+				continue
+			}
+		}
+		step.returnedOwn, ownFailed = true, true
 		named := target
 		if step.row.Role == claim.RoleTester && kept > 0 {
 			named = kept
@@ -417,7 +447,7 @@ func (e *Engine) returnJoin(ctx context.Context, tx pgx.Tx, s TaskScope, steps, 
 			earliest = named
 		}
 	}
-	trigger, handoff, reason := TriggerTesterFailed, failed[0].row, ""
+	trigger, reason := TriggerTesterFailed, ""
 	if review >= 0 && !steps[review].passed() {
 		trigger, handoff = TriggerReviewRejected, steps[review].row
 		reason = steps[review].reason
@@ -429,7 +459,46 @@ func (e *Engine) returnJoin(ctx context.Context, tx pgx.Tx, s TaskScope, steps, 
 	if err := e.nameJoinEnds(ctx, s, steps, earliest); err != nil {
 		return err
 	}
+	if len(otherFailures) > 0 {
+		if err := e.returnAttestedEvidence(ctx, tx, s, trigger, handoff, reports, otherFailures, ownFailed); err != nil || !ownFailed {
+			return err
+		}
+		var err error
+		s, err = e.scopeAgain(ctx, tx, s)
+		if err != nil {
+			return err
+		}
+	}
 	return e.transitionReporting(ctx, tx, s, trigger, to, handoff, pr, reason, reports)
+}
+
+func (e *Engine) joinedReturnableFailures(ctx context.Context, tx pgx.Tx, s TaskScope, task record.PlanTask, step *joinedStep,
+	pr *record.PullRequest, inputs []string, evidence []record.Attestation,
+) ([]string, error) {
+	role := step.row.Role
+	head := step.head()
+	if role == claim.RoleReviewer {
+		if record.IssueMerged(pr) {
+			return nil, e.tellOwnWorkOnMain(ctx, tx, s, step.row, step.rejected)
+		}
+		if step.row.Decision == nil {
+			return nil, nil
+		}
+		head = step.row.Decision.Head
+	} else if record.IssueMerged(pr) {
+		return nil, nil
+	}
+	failed, current := failedInputsAtHead(s.plan, task, step.place, step.run.Entry.Entry, head, evidence)
+	if !current {
+		return nil, nil
+	}
+	if len(failed) == 0 {
+		return nil, e.clarifyAttestationFailure(ctx, tx, s, role, step.run, head, inputs)
+	}
+	if role == claim.RoleReviewer {
+		return e.returnableRejection(ctx, tx, s, step.row, step.run, failed, step.rejected)
+	}
+	return e.returnable(ctx, tx, s.issue, s.plan, failed)
 }
 
 // startJoinedAgain starts again each step of stale, steps of the join s's task stands at whose
@@ -477,17 +546,15 @@ func (e *Engine) startJoinedAgain(ctx context.Context, tx pgx.Tx, s TaskScope, s
 		record.WaitedStart{StartReport: report, StartReason: reason}, decidedPull(pr))
 }
 
-// nameJoinEnds names the end of the run of each step of the join s's task stands at, steps, by its
-// own report, before the move that ends them: passed for a pass, and failed, returning to the step
-// at place returnTo where it is above 0, for a fail, each with its role's handoff record. The move's
-// own naming of its ends (nameMoveEnd) then leaves them as they are.
+// nameJoinEnds names each joined run's end before the task moves or waits. A failed step names
+// returnTo only if it failed the task's own work. nameMoveEnd keeps the individual results.
 func (e *Engine) nameJoinEnds(ctx context.Context, s TaskScope, steps []joinedStep, returnTo int) error {
 	stood := standingSteps(s)
 	for _, step := range steps {
 		end := StepEnd{Result: ResultPassed, Report: step.row.HandoffRecord}
 		if !step.passed() {
 			end.Result = ResultFailed
-			if returnTo > 0 {
+			if returnTo > 0 && step.returnedOwn {
 				end.ReturnedTo = new(returnTo)
 			}
 		}

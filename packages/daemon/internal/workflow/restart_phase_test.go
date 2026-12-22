@@ -87,10 +87,14 @@ func TestTheOperatorsRetryOfARoleThatWorksNoStepIsRefused(t *testing.T) {
 
 // The operator's retry of a held claim uses the same path as the architect's retry
 // (restartWorkedPhase sends intake.RetryOrEscalate). It releases the stored failed-claim hold
-// and logs the release.
+// and logs the release, not a restart of an unheld phase.
 func TestTheOperatorsRetryOfAHeldClaimReleasesItsHold(t *testing.T) {
 	t.Parallel()
-	const released = "workflow: a held phase is released"
+	const (
+		released  = "workflow: a held phase is released"
+		restarted = "workflow: a phase its issue stands in is restarted"
+		reason    = "retry held phase"
+	)
 	var logged bytes.Buffer
 	engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logged, nil)))
 	pool := migratedPool(t)
@@ -107,11 +111,22 @@ func TestTheOperatorsRetryOfAHeldClaimReleasesItsHold(t *testing.T) {
 	if result.Refusal != nil {
 		t.Fatalf("the retry of the held claim was refused: %+v", result.Refusal)
 	}
-	if at := storedIssue(t, pool, root).Phase; at != phase.Implementing {
-		t.Fatalf("the retry left %s in %s, want implementing restored", root, at)
+	if after := storedIssue(t, pool, root); after.Phase != phase.Implementing || after.Hold != nil {
+		t.Fatalf("the retry left %s in %s with hold %+v, want implementing and no hold", root, after.Phase, after.Hold)
 	}
-	if line := logged.String(); !strings.Contains(line, released) {
-		t.Errorf("the log of the retry = %q, want %q", line, released)
+	starts := roleStartsOf(t, pool, root, claim.RoleImplementer)
+	if len(starts) != 1 || starts[0].Role != claim.RoleImplementer || starts[0].Phase != phase.Implementing {
+		t.Fatalf("the restart queued %+v, want one start of the implementer on implementing", starts)
+	}
+	if !strings.Contains(starts[0].Task, reason) {
+		t.Fatalf("the restart's task %q does not carry the held retry's reason %q", starts[0].Task, reason)
+	}
+	line := logged.String()
+	if !strings.Contains(line, released) || !strings.Contains(line, reason) {
+		t.Errorf("the log of the retry = %q, want %q with the held retry's reason %q", line, released, reason)
+	}
+	if strings.Contains(line, restarted) {
+		t.Errorf("the log of the retry = %q, want no %q", line, restarted)
 	}
 }
 

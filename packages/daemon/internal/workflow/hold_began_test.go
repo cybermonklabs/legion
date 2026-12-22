@@ -7,13 +7,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A repeat failure report leaves a stored failed-claim hold at its original time.
-// A hold recorded without a start time still reads without one.
 func TestARepeatedFailureKeepsTheStoredHoldTime(t *testing.T) {
 	t.Parallel()
 	engine := returnEngine()
@@ -21,21 +21,55 @@ func TestARepeatedFailureKeepsTheStoredHoldTime(t *testing.T) {
 	heldByFailure(t, pool, engine, root.Key, claim.RoleImplementer, "")
 	began := engine.now()
 	if held := storedIssue(t, pool, root.Key); held.Phase != phase.Held || held.Hold == nil ||
-		held.Hold.Since == nil || !held.Hold.Since.Equal(began) {
-		t.Fatalf("premise: %s stands in %s with hold %+v, want held since %s", root.Key, held.Phase, held.Hold, began)
+		held.Hold.From != phase.Implementing || held.Hold.Since == nil || !held.Hold.Since.Equal(began) {
+		t.Fatalf("premise: %s stands in %s with hold %+v, want held from implementing since %s", root.Key, held.Phase, held.Hold, began)
 	}
 
 	clockReads(engine, began.Add(time.Hour))
 	mustTake(t, "the report of the failed implementer", applyFactsRaw(t, pool, engine)("implementer-failed-again",
 		intake.ClaimFailed{Issue: root.Key, Role: claim.RoleImplementer, Reason: budgetRanOut}))
 	if again := storedIssue(t, pool, root.Key); again.Phase != phase.Held || again.Hold == nil ||
-		again.Hold.Since == nil || !again.Hold.Since.Equal(began) {
-		t.Fatalf("the repeat report left %s in %s with hold %+v, want held since %s", root.Key, again.Phase, again.Hold, began)
+		again.Hold.From != phase.Implementing || again.Hold.Since == nil || !again.Hold.Since.Equal(began) {
+		t.Fatalf("the repeat report left %s in %s with hold %+v, want held from implementing since %s", root.Key, again.Phase, again.Hold, began)
+	}
+}
+
+// A worker's failure does not hold its task. The owner's stop records when the hold began,
+// and a later failure report leaves that time alone.
+func TestTheMoveIntoHeldKeepsWhenTheHoldBegan(t *testing.T) {
+	t.Parallel()
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	pool, root := implementingRoot(t, engine)
+	began := engine.now()
+	apply := applyFacts(t, pool, engine)
+	failure := intake.ClaimFailed{Issue: root.Key, Role: claim.RoleImplementer, Reason: budgetRanOut}
+
+	mustTake(t, "the implementer's failure", apply("implementer-failed", failure))
+	if after := storedIssue(t, pool, root.Key); after.Phase != phase.Implementing || after.Hold != nil {
+		t.Fatalf("the failure left %s in %s with hold %+v, want implementing with no hold", root.Key, after.Phase, after.Hold)
+	}
+	mustTake(t, "the owner's stop", apply("stop", ownersStop(t, root, "a")))
+	if held := storedIssue(t, pool, root.Key); held.Phase != phase.Held || held.Hold == nil ||
+		held.Hold.From != phase.Implementing || held.Hold.Reason != record.HoldTaskStopped ||
+		held.Hold.Since == nil || !held.Hold.Since.Equal(began) {
+		t.Fatalf("the stop left %s in %s with hold %+v, want held by the stop from implementing since %s", root.Key, held.Phase, held.Hold, began)
 	}
 
+	clockReads(engine, began.Add(time.Hour))
+	mustTake(t, "the repeat failure report", apply("implementer-failed-again", failure))
+	if again := storedIssue(t, pool, root.Key); again.Phase != phase.Held || again.Hold == nil ||
+		again.Hold.From != phase.Implementing || again.Hold.Reason != record.HoldTaskStopped ||
+		again.Hold.Since == nil || !again.Hold.Since.Equal(began) {
+		t.Fatalf("the repeat report left %s in %s with hold %+v, want held by the stop from implementing since %s", root.Key, again.Phase, again.Hold, began)
+	}
+}
+
+func TestAStoredHoldWithoutAStartTimeReadsWithoutOne(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
 	const untimed = "LEGION-209"
-	seedAt(t, pool, record.Issue{Key: untimed, Repo: root.Repo, DefaultBranch: root.DefaultBranch, GitHubRepo: root.GitHubRepo,
-		Tree: untimed, Project: root.Project, Title: "held by hand", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing},
+	seedAt(t, pool, record.Issue{Key: untimed, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Tree: untimed, Project: "LEGION", Title: "held by hand", Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing},
 		Generation: 1, Status: "in_progress", Rank: "V"}, phase.Held)
 	if byHand := storedIssue(t, pool, untimed); byHand.Hold == nil || byHand.Hold.Since != nil {
 		t.Fatalf("the hold recorded without a start time reads %+v, want it with no time", byHand.Hold)

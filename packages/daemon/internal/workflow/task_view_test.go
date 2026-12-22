@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -24,35 +23,14 @@ import (
 // seedTasks calls record.PutPlan directly, so a plan with several tasks of one role can name a
 // different agent for each as needed.
 type planTask struct {
-	id     string
-	steps  []string
-	agents []claim.Agent
-	needs  []string
-	merges bool
-	// attests is the task's attests list (attestsList). noAttests writes no list, as a plan whose
-	// later versions name none stores.
-	attests   []string
-	noAttests bool
-	state     record.TaskState
-	place     record.TaskPlace
-}
-
-// attestsList is the attests list the fixture writes for task. A step attests another task only
-// where its task lists it (R24), so where attests is nil and noAttests unset, a task whose written
-// steps hold no step of the type implementation lists its needs, and its testers and reviewers
-// attest the work they join.
-func (task planTask) attestsList() []string {
-	if task.attests != nil || task.noAttests || len(task.steps) == 0 {
-		return task.attests
-	}
-	roles := plan.BuiltinRoles()
-	if slices.ContainsFunc(task.steps, func(word string) bool {
-		role, _, _ := stepWord(word)
-		return seedTypeOf(roles, role) == plan.TypeImplementation
-	}) {
-		return nil
-	}
-	return task.needs
+	id      string
+	steps   []string
+	agents  []claim.Agent
+	needs   []string
+	merges  bool
+	attests []string
+	state   record.TaskState
+	place   record.TaskPlace
 }
 
 // seedTasks writes version 1 of the owner's plan of key at generation, holding tasks: each task's
@@ -69,7 +47,7 @@ func seedTasks(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, 
 	var steps []record.PlanStep
 	for _, task := range tasks {
 		rows = append(rows, record.PlanTask{Issue: key, Generation: generation, Task: task.id, PlanVersion: 1, BlockText: "Do " + task.id + ".",
-			Needs: task.needs, Merges: task.merges, Attests: task.attestsList(), State: task.state, Place: task.place})
+			Needs: task.needs, Merges: task.merges, Attests: task.attests, State: task.state, Place: task.place})
 		for i, word := range task.steps {
 			role, agentKey, joined := stepWord(word)
 			steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: task.id, Position: i + 1, Role: role, AgentKey: agentKey,
@@ -200,7 +178,7 @@ func TestATasksOwnPassStartsItsNeedsBeforeAttestedCompletion(t *testing.T) {
 	t.Parallel()
 	f := newAttestationFixture(t,
 		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
-		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting})
+		planTask{id: "c", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, attests: []string{"a"}, state: record.TaskWaiting})
 	pool, engine, root := f.pool, f.engine, f.issue
 	// A's implementer already passed at the head its reviewer now reads.
 	seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -470,7 +448,7 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				Branch: bBranch, Base: "main", HeadSHA: conflictHead, ConflictingHead: conflictHead, Failing: []string{}}
 			seedPR(t, pool, pr)
 			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-				at, hold, reviewerRuns, line, ok, err := StandingOfPullRequest(ctx, engine.store, tx, pr)
+				at, hold, reviewerRuns, line, place, ok, err := StandingOfPullRequest(ctx, engine.store, tx, pr)
 				if err != nil {
 					return err
 				}
@@ -481,7 +459,7 @@ func TestAConflictUsesItsTasksStandingWhenAnotherTaskIsEarlier(t *testing.T) {
 				if !ok || at != want || (hold != nil) != held || (held && hold.From != phase.Testing) {
 					t.Fatalf("the pull request's task stands in %s with %+v (%t), want %s from its testing step", at, hold, ok, want)
 				}
-				if classify.ConflictReadsHeadChecks(at, hold, reviewerRuns, line, nil, pr) {
+				if classify.ConflictReadsHeadChecks(at, hold, reviewerRuns, line, place, nil, pr) {
 					t.Fatal("the testing round requested head checks, want it to continue without them")
 				}
 				return nil

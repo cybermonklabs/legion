@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-
-	"github.com/sjawhar/legion/daemon/internal/core/workflow/attesttarget"
 )
 
 type partWaitEvent struct {
@@ -50,44 +48,32 @@ func (g *partWaitGraph) waits(event, on int) {
 
 type partTaskWaits struct {
 	start, pass, finish, done int
-	attestingReports          []int
+	attestingReports          []partAttestingReport
 	reportsTo                 int
 	workReports, buildReports int
 }
 
+type partAttestingReport struct{ place, vertex int }
+
 func newPartWaitGraph(tasks []Task, stepsOf func(Task) []WaitStep, partsOnly bool) partWaitGraph {
 	g := partWaitGraph{lines: make([][]WaitStep, len(tasks))}
-	at := make(map[string]int, len(tasks))
+	at := taskIndices(tasks)
 	line := make([]partTaskWaits, len(tasks))
-	implements := make([]bool, len(tasks))
-	parents := parentsWithParts(tasks)
-	var needed map[string]bool
-	if !partsOnly {
-		needed = neededIDs(tasks)
-	}
-	for i, task := range tasks {
-		at[task.ID] = i
+	input := resolveWaits(tasks, stepsOf)
+	for i, in := range input {
 		w := &line[i]
 		w.start = g.vertex(waitStart, i, 0)
 		w.pass = g.vertex(waitLast, i, 0)
 		w.finish = g.vertex(waitFinish, i, 0)
 		w.done = w.finish
-		steps := stepsOf(task)
-		g.lines[i] = steps
-		last := len(steps) - 1
-		for last >= 0 && steps[last].Type != TypeImplementation {
-			last--
-		}
-		implements[i] = last >= 0 || len(steps) == 0 && implementsWithDefaults(task, last)
-		hasWork := implements[i] || len(task.Needs) != 0 || task.IssueRef != "" ||
-			parents[task.ID] && task.SubOwnerRole() != ""
-		if hasWork && mergesByItself(task, needed, partsOnly) {
+		g.lines[i] = in.line
+		if in.merges && (!partsOnly || tasks[i].Merges) {
 			w.done = g.vertex(waitMerge, i, 0)
 			g.waits(w.done, w.finish)
 		}
 		g.waits(w.finish, w.pass)
 
-		g.stepWaits(steps, i, w, last)
+		g.stepWaits(in, i, w)
 
 		// Work includes this task's needs and parts. A part inherits what its parent
 		// builds on, not the parent's work or the work of its siblings.
@@ -108,11 +94,12 @@ func newPartWaitGraph(tasks []Task, stepsOf func(Task) []WaitStep, partsOnly boo
 			g.waits(p.workReports, w.workReports)
 		}
 	}
-	g.needAndAttestationWaits(tasks, at, line, implements)
+	g.needAndAttestationWaits(tasks, at, line, input)
 	return g
 }
 
-func (g *partWaitGraph) stepWaits(steps []WaitStep, i int, w *partTaskWaits, last int) {
+func (g *partWaitGraph) stepWaits(in waitInputTask, i int, w *partTaskWaits) {
+	steps := in.line
 	before := w.start
 	for first := 0; first < len(steps); {
 		end := first + 1
@@ -132,8 +119,8 @@ func (g *partWaitGraph) stepWaits(steps []WaitStep, i int, w *partTaskWaits, las
 			} else {
 				g.waits(group, report)
 			}
-			if place > last && steps[place].Attests() {
-				w.attestingReports = append(w.attestingReports, report)
+			if len(in.reportTargets(place)) != 0 {
+				w.attestingReports = append(w.attestingReports, partAttestingReport{place, report})
 			}
 		}
 		before, first = group, end
@@ -141,28 +128,23 @@ func (g *partWaitGraph) stepWaits(steps []WaitStep, i int, w *partTaskWaits, las
 	g.waits(w.pass, before)
 }
 
-func (g *partWaitGraph) needAndAttestationWaits(tasks []Task, at map[string]int, line []partTaskWaits, implements []bool) {
+func (g *partWaitGraph) needAndAttestationWaits(tasks []Task, at map[string]int, line []partTaskWaits, input []waitInputTask) {
 	attestsAt := make([]int, len(tasks))
 	for i, w := range line {
 		task := tasks[i]
 		for _, report := range w.attestingReports {
-			g.waits(w.reportsTo, report)
+			for _, target := range input[i].reportTargets(report.place) {
+				g.waits(line[target].reportsTo, report.vertex)
+			}
 		}
-		if implements[i] {
+		if input[i].lastImplementation >= 0 {
 			g.waits(w.finish, w.reportsTo)
 			g.waits(w.workReports, w.reportsTo)
 		}
-		if !implements[i] && len(w.attestingReports) != 0 {
-			targets := attesttarget.Direct(task.ID, false, task.Attests, func(id string) bool {
-				j, ok := at[id]
-				return ok && implements[j]
-			})
-			for _, id := range targets {
-				j := at[id]
-				attestsAt[j] = i + 1
-				target := line[j]
-				g.waits(target.reportsTo, w.reportsTo)
-				g.waits(w.finish, target.done)
+		for _, target := range input[i].targets {
+			attestsAt[target] = i + 1
+			if target != i {
+				g.waits(w.finish, line[target].done)
 			}
 		}
 		for _, id := range task.Needs {

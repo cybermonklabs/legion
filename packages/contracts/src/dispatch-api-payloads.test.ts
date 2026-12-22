@@ -37,7 +37,12 @@ test("issue events keep both takeover receipts and receipts from before takeover
     block_id: "task",
     tree: "ACME-1",
   };
-  const takeover = { ...original, kind: "takeover", revision: 2, issues: ["ACME-2", "ACME-3"] };
+  const takeover = {
+    ...original,
+    kind: "takeover" as const,
+    revision: 2,
+    issues: ["ACME-2", "ACME-3"],
+  };
   expect(IssueEventChangesSchema.parse({ taken_in: takeover }).taken_in).toEqual(takeover);
   expect(IssueEventPayloadSchema.parse({ taken_in: takeover }).taken_in).toEqual(takeover);
   expect(IssueEventChangesSchema.parse({ taken_in: original }).taken_in).toEqual(original);
@@ -49,6 +54,21 @@ test("issue events keep both takeover receipts and receipts from before takeover
   ).toBe(false);
   expect(
     IssueEventChangesSchema.safeParse({ taken_in: { ...takeover, issues: "ACME-2" } }).success
+  ).toBe(false);
+});
+
+test("issue events keep the receipt for a bound child workflow", () => {
+  const receipt = {
+    operation: "b0b9c33b-5a5b-462e-b785-6a4225da2ee0",
+    kind: "sub_workflow" as const,
+    children: [{ child: "ACME-2", management_revision: 1 }],
+  };
+  expect<unknown>(IssueEventChangesSchema.parse({ taken_in: receipt }).taken_in).toEqual(receipt);
+  expect<unknown>(IssueEventPayloadSchema.parse({ taken_in: receipt }).taken_in).toEqual(receipt);
+  expect(
+    IssueEventChangesSchema.safeParse({
+      taken_in: { ...receipt, children: [{ child: "ACME-2", management_revision: 0 }] },
+    }).success
   ).toBe(false);
 });
 

@@ -57,7 +57,7 @@ func TestTheTasksThatMergeAndATaskByItsIdAreOneRuleEach(t *testing.T) {
 }
 
 // A task with no work merges nowhere. Missing steps do not prove absence of work.
-// A task can get its work from implementation, declared parts, or a bound child.
+// Work can come from implementation, transitive needs, declared parts, or a bound child.
 // An inline group needs its branch before its parts exist, even though it has no work yet.
 func TestATaskWithNoWorkMergesNowhere(t *testing.T) {
 	t.Parallel()
@@ -87,6 +87,10 @@ func TestATaskWithNoWorkMergesNowhere(t *testing.T) {
 			StoredPlan{Tasks: []PlanTask{{Task: "a"}, {Task: "b", Needs: []string{"a"}}},
 				Steps: map[string][]PlanStep{"a": implement, "b": {{Task: "b", Position: 1, Role: "acceptance", AgentKey: "owner", Type: plan.TypeReview}}}},
 			"b", false, true, []string{"b"}},
+		{"a review that needs only another review",
+			StoredPlan{Tasks: []PlanTask{{Task: "a"}, {Task: "b", Needs: []string{"a"}, Merges: true}},
+				Steps: map[string][]PlanStep{"a": accept, "b": {{Task: "b", Position: 1, Role: "reviewer", Type: plan.TypeReview}}}},
+			"b", true, false, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -94,11 +98,14 @@ func TestATaskWithNoWorkMergesNowhere(t *testing.T) {
 			if !ok {
 				t.Fatalf("fixture is missing task %q", tc.task)
 			}
-			if got := tc.stored.NoWork(task); got != tc.noWork {
+			if got := tc.stored.NoWork(task.Task); got != tc.noWork {
 				t.Fatalf("NoWork(%s) = %t, want %t", task.Task, got, tc.noWork)
 			}
 			if got := tc.stored.NeedsTaskBranch(task); got != tc.needBranch {
 				t.Fatalf("NeedsTaskBranch(%s) = %t, want %t", task.Task, got, tc.needBranch)
+			}
+			if got := tc.stored.TaskMerges(task); got != slices.Contains(tc.want, task.Task) {
+				t.Fatalf("TaskMerges(%s) = %t, want merging tasks %q", task.Task, got, tc.want)
 			}
 			if got := tc.stored.MergingTasks(); !slices.Equal(got, tc.want) {
 				t.Fatalf("MergingTasks = %q, want %q", got, tc.want)

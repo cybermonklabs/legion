@@ -390,7 +390,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 	}
 	if decide {
 		green := classify.GreenContexts(*pr)
-		why := classify.ConflictNeedsMerge(at, hold, s.reviewerRunsAt(at), w.Line, pr, &reviewer, fact.Rules, green)
+		why := classify.ConflictNeedsMerge(at, hold, s.reviewerRunsAt(at), w.Line, s.linePlace(), pr, &reviewer, fact.Rules, green)
 		if why != "" {
 			var checks []string
 			if why == record.ConflictCheckNotGreen {
@@ -1237,6 +1237,15 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 // not decide the round through another member's shared head.
 // Each pull request gets a decision of its own, so a told mark written on one later is no other's.
 func (e *Engine) decideEach(ctx context.Context, tx pgx.Tx, pulls *roundPulls, pr record.PullRequest, decision record.ReviewDecision) (bool, error) {
+	if pr.Linked {
+		named, planned, err := e.store.PlanRunPullRequests(ctx, tx, pr.Issue)
+		if err != nil {
+			return false, err
+		}
+		if planned && !runNamesPullRequest(named, e.cfg.RepositoryRenames, pr.Repo, pr.Number) {
+			return false, nil
+		}
+	}
 	inRound := mergesInRound(pr, e.roundsOwn(pulls.own, pr))
 	shares := func(other record.PullRequest) bool {
 		return e.samePullRequest(other, pr) || inRound && decision.Head != "" && other.HeadSHA == decision.Head
@@ -1791,16 +1800,34 @@ func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row re
 	return e.settleReview(ctx, tx, s, row, pulls, before, by, false)
 }
 
+// reportReviewRound uses only the report for a review with no pull request in its scope.
+func reportReviewRound(s TaskScope, row *record.PhaseRow, pulls roundPulls) (round, bool) {
+	if s.roundAt() != phase.Reviewing || pulls.own != nil || len(pulls.others) != 0 ||
+		row.HandoffRecord == "" || row.Verdict != "pass" && row.Verdict != "fail" ||
+		!s.plan.CanReviewWithoutPullRequest(s.walk.Task) {
+		return round{}, false
+	}
+	// The existing attestation checks use this head. This local row is not stored as a
+	// GitHub decision.
+	row.Decision = &record.ReviewDecision{Head: row.HandoffCommit}
+	if row.Verdict == "fail" && !s.plan.NoWork(s.walk.Task) {
+		return round{outcome: roundRejected, body: row.Summary}, true
+	}
+	return round{outcome: roundApproved}, true
+}
+
 func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pulls roundPulls, before round, by string, reviewerAnswered bool) (bool, error) {
 	// A task whose step waits for a verifying runs no round (review, above): no fact settles one.
 	if s.walk.Wait == record.StepWaitVerifying {
 		return false, nil
 	}
 	issue, at := s.issue, s.at()
-	r := e.reviewRound(s.roundAt(), row, pulls)
-	// At a join (tester+reviewer), the round's end, an approval or a request for changes, is the
-	// review step's report, which moves the task once each step of the join has reported
-	// (reportJoined).
+	r, fromReport := reportReviewRound(s, &row, pulls)
+	if !fromReport {
+		r = e.reviewRound(s.roundAt(), row, pulls)
+	}
+	// A joined review records its report here. The barrier returns failed work only after
+	// all current reports stand, including when the tester reports after the reviewer.
 	joined := s.walk.joinedPlace(claim.RoleReviewer)
 	if joined > 0 && r.invalidated {
 		task, _ := s.plan.TaskOf(s.walk.Task)
@@ -1816,9 +1843,15 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 			return false, err
 		}
 		if s.plan != nil && s.plan.TaskAttestations || record.IssueMerged(pulls.own) {
-			ready, err := e.rejectedAttestation(ctx, tx, s, row, pulls.own, r.other)
+			ready, inputsReturned, err := e.rejectedAttestation(ctx, tx, s, row, pulls.own, r.other, joined)
 			if err != nil || !ready {
-				return false, err
+				return inputsReturned, err
+			}
+			if inputsReturned {
+				s, err = e.scopeAgain(ctx, tx, s)
+				if err != nil {
+					return false, err
+				}
 			}
 		}
 		if joined > 0 {
@@ -2193,7 +2226,7 @@ func settlementRedecidesConflict(s TaskScope, reviewer *record.PhaseRow, pr reco
 	if _, owed := record.OwedMergeForward(pr, s.issue, nil, record.StandsAtOf(at, hold)); owed {
 		return false
 	}
-	return classify.ConflictReadsHeadChecks(at, hold, s.reviewerRunsAt(at), s.walk.Line, reviewer, pr)
+	return classify.ConflictReadsHeadChecks(at, hold, s.reviewerRunsAt(at), s.walk.Line, s.linePlace(), reviewer, pr)
 }
 
 // recordPass counts s's task one more pass through its steps from the one a move back goes to, which

@@ -189,7 +189,7 @@ func TestStepBackwardRefusals(t *testing.T) {
 		{"more than one earlier place runs as the phase named", repeatedImplementing, ownerBack(Implementing, 0), "BACKWARD_REFUSED",
 			"task a of L-7 has more than one earlier step that runs as implementing; the two nearest are 1 (implementer) and 2 (implementer), " +
 				"so a move back to implementing does not say which one the task returns to; this move changed nothing. A move back from accepting names " +
-				"the place with request_backward_move and returnTo, sent by the architect."},
+				"the place with request_backward_move and return_to, sent by the architect."},
 		// deployment_step_test.go's TestABackwardMoveNamesItsPlaceWithReturnTo.
 		{"returnTo names a step of another phase", s6At(3), wrongPhase, "BACKWARD_REFUSED",
 			backwardReturnPhaseWords(1, 1, Planner, "a", Planning, Implementing)},

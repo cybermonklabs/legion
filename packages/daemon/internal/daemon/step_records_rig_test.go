@@ -1485,9 +1485,14 @@ func (r *stepRecordsRig) worker(role claim.Role) *stepClaimant {
 // registered, or the launch the daemon makes now, registered and ready under a session of its own.
 // Its shim counts the agent's calls (dialCountingShim).
 func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
+	r.t.Helper()
+	return r.workerNamed(issue, role, r.tokenOf(issue, role))
+}
+
+// workerNamed connects the existing or newly launched pane of an exact claim.
+func (r *stepRecordsRig) workerNamed(issue string, role claim.Role, token claim.Token) *stepClaimant {
 	t := r.t
 	t.Helper()
-	token := r.tokenOf(issue, role)
 	if c, ok := r.claims[token]; ok {
 		return c
 	}

@@ -2889,6 +2889,8 @@ func (a *Admission) releaseSlots(ctx context.Context, tx pgx.Tx, issues []record
 //
 // The release is one statement an issue (record.Store.ReleaseSlotForWait): the delete of the row
 // and the mark that says why are written together, so no pass can read one without the other.
+// The mark says too whether the release was for the workers' declared waits alone, no issue among
+// what the issue waits on, the one release whose return takes its row above the cap (capHold).
 // The rows it frees are reported to the caller with the rows the ordinary release frees, because
 // the controller's free-slot wake is about the capacity of the project and not about the reason
 // a row came free. Each release is recorded on moves with what the issue waits on (waitReason),
@@ -2904,7 +2906,8 @@ func (a *Admission) releaseSlotsForWaits(ctx context.Context, tx pgx.Tx, issues 
 		if !waiting {
 			continue
 		}
-		if err := a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, a.now()); err != nil {
+		declared := waits.WaitingOn != "" && len(waits.Issues) == 0
+		if err := a.store.ReleaseSlotForWait(ctx, tx, slot.Issue, a.now(), declared); err != nil {
 			return released, fmt.Errorf("release the slot of %s for what it waits on: %w", slot.Issue, err)
 		}
 		inUse--
@@ -3414,13 +3417,11 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 		issues, slots, facts = read.issues, read.slots, read.facts
 	}
 	// A started parent an open Dispatch child holds stops, one whose last open child has gone comes
-	// back as the step its return takes (workflow's Walk.returnPlace: the start it held, or for a held
-	// testing, reviewing or accepting the first step of its walk after the implementer's that stands
-	// at or before that start), and one held before its retro that nothing holds any longer starts
-	// its retro (childrenWaits). Each is written before the releases and read again where any was,
-	// so a stopped parent's slot is freed on this pass by the release below (awaiting_children
-	// keeps none), and a returned parent's start stands in this pass's line among the issues whose
-	// work came back, at the moment its wait ended.
+	// back as the step its return takes (workflow's Walk.returnPlace), and one held before its
+	// retro that nothing holds any longer starts its retro (childrenWaits). Each is written before
+	// the releases and read again where any was, so a stopped parent's slot is freed on this pass by
+	// the release below (awaiting_children keeps none), and a returned parent's start stands in this
+	// pass's line among the issues whose work came back, at the moment its wait ended.
 	waited, err := a.childrenWaits(ctx, tx, issues, slots, facts, heldKeys)
 	if err != nil {
 		return 0, nil, err

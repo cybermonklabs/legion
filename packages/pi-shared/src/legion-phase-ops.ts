@@ -513,7 +513,7 @@ export const PHASE_OP_SENTENCES = {
     "request_backward_move returns an issue to an earlier phase (`to`, `reason`, `return_to`, `task`). A phase worker moves its own issue. " +
     "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task, and an architect's move that names none is refused TASK_REQUIRED, naming the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand at accepting. " +
     "A move back counts no review round: only a review's request for changes or the fail of a step of the type review counts one. " +
-    "A move to `step` goes to the one earlier step that runs as `step`. Where two do, `return_to` names the one, by its place in the task. ",
+    "If more than one earlier step runs in the phase named by `to`, use `return_to` to select the step by its number in the task. ",
   reportDefect:
     "report_defect (`issue`, `defect`, `head`, and `check` where the defect is about a check) records a defect of the change of `issue`, found once its task's last step passed: " +
     "`defect` says what is wrong, with its evidence, `head` is the whole commit id the pull request's head stood at when you saw it (" +
@@ -625,24 +625,28 @@ export function legionToolDescription(host: {
     "Perform the workflow operation the Legion daemon assigned this role. The daemon advances phases; this tool cannot spawn workers. " +
     (host.before ?? "") +
     "handoff_complete takes an architect's design report for their own issue. Give `design_complete: true`, `summary` and `report` (the text of one JSON object). " +
-    "Give any plan first. Leave out verdict and plan rating. Architects use sign_off for acceptance (ACCEPTANCE_IS_SIGN_OFF). " +
+    "Give any plan first. Leave out verdict and plan rating. The task's owner uses sign_off for acceptance (ACCEPTANCE_IS_SIGN_OFF). " +
     "Other than design completion, an architect uses handoff_complete only for a retro they own. " +
     "A phase worker uses handoff_complete to complete its current step, or to report the first completion of the phase it left. The latter advances nothing. " +
     "Only the assigned role reports a production check or a retro. Give `summary` (two sentences for an architect). " +
-    "Only a tester or a role of the issue's plan gives a pass or fail `verdict` on a phase completion. A retro takes no verdict. " +
-    "A production check report gives pass, pending or fail (pending: production does not carry the merge " +
-    "yet, or carries it with a requirement only the deploy can show still unobserved). On the check's last look, pending closes the check as not run. " +
-    "A fail, the tester's or a role of the issue's plan's, may name `return_to`, the place of a step of the task its issue runs, 1 for its first: the step the task goes back " +
-    "to; without it, the task goes back to the first implementation step before the step that failed, and stops where there is none. A completion names it only with the verdict " +
-    "fail (RETURN_TO_NEEDS_FAIL). A place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
+    "A tester, a role of the issue's plan or an extra attestation gives a pass or fail `verdict`. A retro takes no verdict. " +
+    "A built-in reviewer also gives its own verdict if it has no pull request and the task has no work or explicitly skips merging. " +
+    "A review of a task with no work advances with either verdict. Do not give `return_to` or `failed_tasks` for that review. " +
+    "For a task that skips merging and has work, review the pushed commit named in your task. Give that commit as the report's `head`, with your verdict. " +
+    "It must still be the tip of the task's branch. A pass attests the commit. A fail returns the work that needs a fix. " +
+    "A production check report gives pass, pending or fail. Use pending if the merge is not in production, or if a requirement can only be checked after deployment and has not been observed. Pending at the last look closes the check as not run. " +
+    "A fail that returns work may name `return_to`, the number of the step to return to, starting at 1. " +
+    "When a failure returns the task's own work, the default is the last earlier implementation step for a failed attestation, and the first earlier implementation step otherwise. " +
+    "A completion names a return step only with verdict fail (RETURN_TO_NEEDS_FAIL). A place below 1 is refused (INVALID_RETURN_TO), and so is a step the task cannot go back to " +
     "(RETURN_REFUSED). " +
-    "A testing or review step in a task with no implementer attests its implementation inputs. A failed report names every failed input " +
+    "A testing or review step in a task with no implementation may attest the implementation work of its inputs. A failed report names every failed input " +
     "with `failed_tasks`, a list of task ids; all other inputs passed that read. A multi-input failure without identities is refused " +
     "(FAILED_TASKS_REQUIRED). Legion returns those of them whose own pull request has not merged to their last implementation step, then rejoins and asks this step to read again in its existing session. " +
     "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
     "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
+    "An inline sub-owner finishes its join with `summary` and a handoff `report` while its working copy stands at the joined commit. Send the same report if you retry that attempt. " +
     "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
-    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
+    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. A review without work needs no \`head\`. ` +
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
     "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
     "and sends `commit`, the head your report names; in implementing, the implementer's must be the commit its " +
@@ -704,7 +708,7 @@ export function legionToolDescription(host: {
     "commit of your own (`jj -R <copy> new --no-edit --insert-after @- -m '<issue>: carry the pull request to the pushed commit'`), " +
     "push it and complete at that new `@-` with a report that names it; one naming a closed pull request is the architect's to " +
     "decide). " +
-    "For repository work with no own open or eligible merged pull request, open a new one and complete there. " +
+    "If the task says `merges: false`, push your work to the task's branch and report the commit. Do not open a pull request. Otherwise, open a pull request for repository work with no open or eligible merged pull request of its own. " +
     "For a next change after a retained predecessor merge, with no own pull request and only an external record corrected, " +
     "send the architect the exact changed record, its version and evidence. Stop without an empty commit, empty pull request or completion claim. " +
     "The refusal's message names that route's steps, the independent results included. " +

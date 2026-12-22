@@ -97,8 +97,9 @@ func (p *StoredPlan) attestationTargets(task PlanTask, implementing bool) []stri
 }
 
 // AttestedInputs is the work this step reads: its own task after the last implementation step,
-// plus any other implementing tasks listed in attests. A task carried from an ended
-// change whose work did not merge (EndedUnmerged) is not an evidence input.
+// plus any other implementing tasks listed in attests, except those carried from an ended change
+// whose work did not merge (EndedUnmerged).
+// The immutable run flag is the only mode selector.
 func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
@@ -189,10 +190,9 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 
 // JoinsAsNothing says whether need, a task of p that another task needs, has passed its steps
 // with nothing for a join to read: it was carried from an ended change whose work did not merge
-// (CarriedUnmerged), or it has no work at all (NoWork) and its pass named no head. A need of either
-// kind that has not passed yet still holds the join, which waits for its pass as for any need's.
+// (CarriedUnmerged), or it has no work at all (NoWork). A need that has not passed holds the join.
 func (p StoredPlan) JoinsAsNothing(need PlanTask) bool {
-	return need.CarriedUnmerged() || p.NoWork(need) && need.State.StepsPassed() && need.PassedHead == ""
+	return need.CarriedUnmerged() || need.State.StepsPassed() && p.NoWork(need.Task)
 }
 
 // PassedFor says whether the work of need stands passed for task, which reads it: its steps passed
@@ -233,10 +233,10 @@ func (t PlanTask) CarriedUnmerged() bool {
 	return t.EndedUnmerged && t.State.StepsPassed()
 }
 
-// CompletionInputs keeps an implementing task's own work independent of later upstream
-// repairs. Its active steps read its joined inputs: the snapshot that started that work, until
-// an ancestry read of its passed head replaces them with the inputs that head was found to
-// contain. A task that only attests must instead read the latest passed implementation inputs.
+// CompletionInputs starts with the join the implementing task worked on, until an ancestry read
+// of its passed head replaces that snapshot with the inputs the head contains. A task that only
+// attests starts from the latest join inputs. For each task this step attests, it uses its latest
+// passed head.
 func (p *StoredPlan) CompletionInputs(task string, position int) (map[string]string, bool) {
 	row, ok := p.TaskOf(task)
 	if !ok {

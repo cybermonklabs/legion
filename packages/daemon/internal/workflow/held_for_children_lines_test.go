@@ -618,8 +618,8 @@ func heldParentReaders() []heldParentReader {
 			rules := &record.BaseRules{Required: []string{"ci"}, Strict: true}
 			w := readOnlyWalk(t, h.r.pool, h.r.engine, key)
 			place, _ := w.placeIn(record.PlacedAt(issue))
-			return fmt.Sprintf("needs %q, comes next %t, stands %t, defers %t", classify.ConflictNeedsMerge(issue.Phase, issue.Hold, issue.ReviewOpen(), h.line, &pr, nil, rules, nil),
-				classify.MergeComesNext(issue.Phase, issue.Hold, h.line), mergeForwardStands(w, place), classify.ConflictDefersForRound(issue.Phase, issue.Hold))
+			return fmt.Sprintf("needs %q, comes next %t, stands %t, defers %t", classify.ConflictNeedsMerge(issue.Phase, issue.Hold, issue.ReviewOpen(), h.line, place, &pr, nil, rules, nil),
+				classify.MergeComesNext(issue.Phase, issue.Hold, h.line, place), mergeForwardStands(w, place), classify.ConflictDefersForRound(issue.Phase, issue.Hold))
 		}},
 		{"classify MergeStateReadOnce, and basePush's batch of reads of a push onto the held parent's base (Config.ReadBaseMergeStates), in a rig of its own (heldParentOn)", func(t *testing.T, h heldParent) any {
 			p := heldParentOn(t, h.onOldLine())
@@ -636,7 +636,7 @@ func heldParentReaders() []heldParentReader {
 			if result := p.r.apply("base-push", basePushOntoMain); result.Refusal != nil {
 				t.Fatalf("the push onto %s was refused: %+v", basePushOntoMain.Branch, result.Refusal)
 			}
-			return fmt.Sprintf("read once %t; the push's batch %+v", classify.MergeStateReadOnce(p.issue(t)), batch)
+			return fmt.Sprintf("read once %t; the push's batch %+v", classify.MergeStateReadOnce(p.issue(t), nil, p.pr(t)), batch)
 		}},
 		{"workflow mergeForward: the ask of a conflict of the head, with no ask and with each kind of ask on record", func(t *testing.T, h heldParent) any {
 			var answers []string

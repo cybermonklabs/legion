@@ -186,14 +186,18 @@ func settleSequences() []sequence {
 	endedRetro := OpenRun{Generation: 3, Task: "a", Role: Implementer, Claim: cImplementer, Entry: 3}
 	retros := with(reviewing, func(s *State) { s.OpenRuns = []OpenRun{earlierRetro, ownRetro, endedRetro} })
 
-	// gated is LEG-7 on an attesting plan whose task c waits for attestation at its review step, which
-	// the reviewer approved at the head c's pull request stands at, its run still open.
+	// Task c reviews joined implementation work. The approved review's run is still open
+	// when the settle moves c past its attestation wait.
 	cReviewed := Row{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Commit: "c1", Summary: "reviewed", Record: "rec-c-review",
 		Version: 1, Report: reviewBody, Session: "s-reviewer", Completed: 200, Decision: ReviewDecision{State: DecisionApproved, Head: "c1"}}
 	cRun := OpenRun{Generation: 3, Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1}
 	gated := State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: true, MovedAt: 100,
-		Tasks: []Task{{ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1,
-			State: TaskRunning, Wait: WaitAttestation, PullState: PullRequestOpen, PullHead: "c1"}},
+		Tasks: []Task{
+			{ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1,
+				State: TaskRunning, Wait: WaitAttestation, PullState: PullRequestOpen, PullHead: "c1",
+				Needs: []string{"u"}, JoinedHead: "c1", JoinedInputs: []Input{{Key: "u", Head: "u1"}}},
+			{ID: "u", Line: stepOf("LEG-7/impl-u"), At: 1, State: TaskDone, PassedHead: "u1", JoinedHead: "u1"},
+		},
 		Runs:     []Run{{Task: "c", Place: 1, Role: Reviewer, Claim: cReviewer, Entry: 1, Given: true}},
 		Rows:     []Row{cReviewed},
 		OpenRuns: []OpenRun{cRun},

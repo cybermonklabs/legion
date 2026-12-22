@@ -731,51 +731,6 @@ func refusedCompletion(t *testing.T, what string, status int, body string, want 
 	}
 }
 
-// ownerStepsHandoff is one handoff record of an issue as Dispatch answers it: its id, phase and
-// version, which the issue's list carries, and its author, step session and body, which the record
-// itself does.
-type ownerStepsHandoff struct {
-	ID          string `json:"id"`
-	Phase       string `json:"phase"`
-	Version     int    `json:"version"`
-	Body        string `json:"body"`
-	StepSession string `json:"step_session"`
-	Author      struct {
-		Kind string `json:"kind"`
-		ID   string `json:"id"`
-	} `json:"author"`
-}
-
-// handoffRecorded is the one record of word Dispatch holds on issue, written under session with
-// the body report, read as a person reads it: the issue's handoffs
-// (GET /api/v1/issues/{key}/handoffs) narrowed to that word, then each of them read whole
-// (GET /api/v1/handoffs/{id}). The error names what does not hold: no record, more than one, an
-// author that is not that session, or a body that is not report byte for byte.
-func (l *ownerStepsRig) handoffRecorded(issue, word, session, report string) (ownerStepsHandoff, error) {
-	t := l.t
-	t.Helper()
-	var listed []ownerStepsHandoff
-	if err := l.personRead("/api/v1/issues/"+issue+"/handoffs", &listed); err != nil {
-		t.Fatalf("read the handoffs of %s: %v", issue, err)
-	}
-	ofWord := slices.DeleteFunc(listed, func(record ownerStepsHandoff) bool { return record.Phase != word })
-	if len(ofWord) != 1 {
-		return ownerStepsHandoff{}, fmt.Errorf("%s holds %d %s records, want the one the completion wrote: %+v", issue, len(ofWord), word, ofWord)
-	}
-	var read ownerStepsHandoff
-	if err := l.personRead("/api/v1/handoffs/"+ofWord[0].ID, &read); err != nil {
-		t.Fatalf("read the %s record %s of %s: %v", word, ofWord[0].ID, issue, err)
-	}
-	if !writtenForStep(read.Author.Kind, read.Author.ID, read.StepSession, issue, session) {
-		return ownerStepsHandoff{}, fmt.Errorf("%s's %s record %s was written by %+v for session %q, want %s for the session %s the claim registered",
-			issue, word, read.ID, read.Author, read.StepSession, dispatch.DaemonSession(issue), session)
-	}
-	if read.Body != report {
-		return ownerStepsHandoff{}, fmt.Errorf("%s's %s record %s holds the body %q, want the completion's report %q", issue, word, read.ID, read.Body, report)
-	}
-	return read, nil
-}
-
 // declareWait is c declaring, through the route its `declare_wait` posts to, that it waits on
 // waitingOn until ahead from now, and answers the declaration the daemon recorded.
 func (l *ownerStepsLive) declareWait(c *stepClaimant, waitingOn string, ahead time.Duration) api.WaitView {

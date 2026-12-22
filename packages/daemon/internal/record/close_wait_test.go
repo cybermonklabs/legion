@@ -1024,3 +1024,42 @@ func TestAnIssueWithNoMergeHasNoProductionTerm(t *testing.T) {
 		t.Fatalf("control: the production term of a merged issue with no check = %q, want %q", got, ProductionOpening)
 	}
 }
+
+func TestCloseWaitCountsDefaultBranchEvidenceWithoutAMerge(t *testing.T) {
+	t.Parallel()
+	const block = "c-trunk"
+	branch := cwBranch("main", "")
+	pass := cwCheck(block, dispatch.CheckDefaultBranch, cwPass, branch)
+	scoped := pass
+	scoped.CIRepo = strings.ToUpper(cwRepo)
+	for _, tc := range []struct {
+		name  string
+		check dispatch.CheckBlock
+		want  CloseWait
+	}{
+		{name: "pass_on_main", check: pass},
+		{name: "pass_scoped_to_issue_repository", check: scoped},
+		{name: "fail_on_main", check: cwCheck(block, dispatch.CheckDefaultBranch, cwFail, branch),
+			want: CloseWait{Checks: []CheckWait{{Check: block, State: CheckStateFail, Answer: dispatch.PassStandsNo,
+				Reason: dispatch.PassStandsReasonFail, Result: "r-fail", Commit: cwMergeSHA}}}},
+		{name: "no_basis", check: cwCheck(block, dispatch.CheckDefaultBranch, cwPass), want: CloseWait{Unread: true}},
+		{name: "other_repository", check: cwCheck(block, dispatch.CheckDefaultBranch, cwPass, cwLinkedBranch(cwLinkedRepo, "main", "")),
+			want: CloseWait{Unread: true}},
+		{name: "unrecorded_merge", check: cwCheck(block, dispatch.CheckDefaultBranch, cwPass, cwBranch("main", cwMergeSHA)),
+			want: CloseWait{Unread: true}},
+		{name: "after_merge", check: cwCheck("c-after", dispatch.CheckAfterMerge, cwPass, branch), want: CloseWait{Unread: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded, err := json.Marshal(CheckReadAnswer{Results: cwResults(tc.check)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			at := cwEntered.Add(time.Minute)
+			facts := CloseFacts{Repo: cwRepo, Entered: cwEntered, Generation: cwGeneration, ProductionOn: true,
+				Read: &CheckRead{ReadAt: at, RecordedAt: at, Answer: encoded}}
+			if got := CloseWaitOf(facts); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("close wait with no merge = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}

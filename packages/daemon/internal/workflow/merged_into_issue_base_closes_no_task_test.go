@@ -92,7 +92,7 @@ func carrierOf50() record.PullRequest {
 }
 
 // A merge queues no sibling close, whether it lands on the default branch, the issue's own
-// base, or another issue's branch. The own-base cases catch a regression to the old close.
+// base, another issue's branch, or a join branch.
 func TestAMergeQueuesNoSiblingPullRequestClose(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

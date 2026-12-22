@@ -222,8 +222,19 @@ func TestATaskThatWaitsForItsAgentIsLoadedWithItsOwnHeldStart(t *testing.T) {
 			key).Scan(&mark); err != nil || mark != 0 {
 			t.Fatalf("y's row reads mark %d (%v) before the deploy, want a wait for its agent with mark 0: the case is not seeded", mark, err)
 		}
-		if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 {
-			t.Fatalf("deploy applied %d migrations (%v), want the legacy wait conversion alone", applied, err)
+		// The seed database has every migration except the conversion.
+		conversionRecorded := func() bool {
+			var n int
+			if err := pool.QueryRow(t.Context(), `select count(*) from schema_version where version = $1`, legacyWaitConversionStamp).Scan(&n); err != nil {
+				t.Fatalf("read whether the legacy wait conversion is recorded: %v", err)
+			}
+			return n == 1
+		}
+		if conversionRecorded() {
+			t.Fatalf("the release before already records the legacy wait conversion %d: the case is not seeded", legacyWaitConversionStamp)
+		}
+		if applied, err := st.Migrate(t.Context()); err != nil || applied != 1 || !conversionRecorded() {
+			t.Fatalf("deploy applied %d migrations (%v) and recorded the legacy wait conversion %t, want the conversion alone", applied, err, conversionRecorded())
 		}
 		s := committedCoreState(t, pool, engine, key)
 		if waiting := waitingTasks(s); !slices.Equal(waiting, []string{"y"}) {

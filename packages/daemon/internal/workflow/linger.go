@@ -707,15 +707,33 @@ func (e *Engine) mergesOfRun(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	isOwn := func(pr record.PullRequest) bool {
 		return slices.ContainsFunc(owns, func(own record.PullRequest) bool { return e.samePullRequest(own, pr) })
 	}
+	var named []record.RunPullRequest
+	var readPlan, planned, unnamedSnapshot bool
 	for at := range set {
 		pr := &set[at]
+		if pr.State != record.PullRequestMerged || isOwn(*pr) {
+			continue
+		}
+		if pr.Linked {
+			if !readPlan {
+				named, planned, err = e.store.PlanRunPullRequests(ctx, tx, issue.Key)
+				if err != nil {
+					return nil, nil, err
+				}
+				readPlan = true
+			}
+			if planned && !runNamesPullRequest(named, e.cfg.RepositoryRenames, pr.Repo, pr.Number) {
+				unnamedSnapshot = unnamedSnapshot || pr == snapshot
+				continue
+			}
+		}
 		otherTask := pr.Task != "" && !ownTask(pr.Task)
-		if pr.State != record.PullRequestMerged || pr.MergedIntoIssueBase || otherTask || isOwn(*pr) || !madeInRun(pr, false, issue, run) {
+		if pr.MergedIntoIssueBase || otherTask || !madeInRun(pr, false, issue, run) {
 			continue
 		}
 		merges = append(merges, pr)
 	}
-	if len(merges) == 0 {
+	if len(merges) == 0 && !unnamedSnapshot {
 		if held := e.heldSnapshotMerge(ctx, issue, snapshot, reader); held != nil {
 			merges = append(merges, held)
 		}
@@ -852,13 +870,12 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 // checkPathsAtClose) when the project checks production. A merge whose carrier is still owed
 // records a wait on its pull request, only when a checking role is configured: a wait comes only
 // of the issue's own merge, since mergesOfRun passes over any other merge into another issue's
-// branch. A wait on a branch of another task is read at once when its issue's merging task
-// already merged into the default branch after the wait's time (carryIfAlreadyMerged). A merge
-// with neither a carrier nor a wait records nothing, and its missing path is logged where the
-// project checks production. A merge stranded on a join branch (stackedCheckPath.stranded)
-// records nothing either. The merge notice (otherIssueBaseReason) already told the architect of
-// the pull request's own merge into a join branch; it is told here if a later merge stranded the
-// change (strandedNotice).
+// branch. If a task already merged into the default branch after the wait's time,
+// carryIfAlreadyMerged asks whether that merge shows the waiting change on its head.
+// A merge without a carrier or a wait records no check, and its missing path is logged where
+// the project checks production. A merge stranded on a join branch records no check either.
+// Its own merge notice tells the architect; strandedNotice tells them if a later merge
+// stranded the change.
 func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, paths []stackedCheckPath, wake bool) error {
 	for at, pr := range merges {
 		path := paths[at]

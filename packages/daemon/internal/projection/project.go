@@ -240,10 +240,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// The set of pull requests, the merge and each task's own pull request of every shown issue, by
 	// issue key, from one read of their rows (record.Store.ProjectionPullRequests). The set is each
 	// pull request on the branch of its plan's task and each pull request it links, in any repository,
-	// which the issue serves under `pullRequests`. The merge is the own pull request of the task that
-	// merges, or of the issue where it has no plan rows: what the issue serves as its own pull
-	// request, open or merged, and the one pull request of the set whose decision is the reviewer's
-	// row's (reviewerOn). Each task's own pull request is what that task's view serves (taskView): the
+	// which the issue serves under `pullRequests`. The merge is the own pull request of the one task
+	// that merges (or of the issue without plan rows), else the newest completed task merge.
+	// Each task's own pull request is what that task's view serves (taskView): the
 	// one the latest run of the task's place names, an ended run's too, and, before the place has a
 	// run, the one the record ranks for the task.
 	pullRequests, err := in.Store.ProjectionPullRequests(ctx, in.Tx, shownKeys)
@@ -529,33 +528,29 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			view.EntryQueuedAt, view.EntryConfirmedAt = handshakeTimes(workerEntry(handshakeRole).handshake, issue.Generation)
 		}
 
-		// The issue's own pull request is its merge, open or merged, and where it has none the
-		// newest open pull request of its set (issuePullRequest), served with the decision of its
-		// own review round (reviewerOn): the plugin reads it as the task's own, and its exception
-		// for a branch GitHub deleted once that pull request merged holds only where it is merged
-		// (packages/pi-shared/src/handoff-record.ts). Each pull request of the set is served under
-		// `pullRequests`, each with the decision of its own review round (reviewerOn). Each task of
-		// a plan serves its own pull request with the decision of its own latest review round
-		// (taskView, reviewerOfTask).
 		prs := pullRequests[issue.Key]
 		merge, set := prs.Merge, prs.Set
-		pr := issuePullRequest(set, merge)
-		own := merge
-		if own == nil {
-			own = pr
-		}
-		// The reviewer's row is the row of the latest reviewer entry of the task whose pull request
-		// the issue serves as its own (reviewerOfTask), and for an issue with no plan rows, whose
-		// one task walks the task default, the reviewer's row now on that task (record.TaskRowNow).
+		entries := entriesByIssue[issue.Key]
 		var reviewer record.PhaseRow
-		switch {
-		case len(tasks) == 0:
-			reviewer = record.TaskRowNow(rows, entriesByIssue[issue.Key], issue.Key, plan.DefaultTask, claim.RoleReviewer)
-		case own != nil:
-			reviewer = reviewerOfTask(rows, entriesByIssue[issue.Key], issue.Key, own.Task)
+		if len(tasks) == 0 {
+			reviewer = record.TaskRowNow(rows, entries, issue.Key, plan.DefaultTask, claim.RoleReviewer)
 		}
-		view.PullRequest = pullRequestView(own, reviewerOn(reviewer, own, merge))
-		view.PullRequests = setPullRequestViews(set, reviewer, merge)
+		reviewerFor := func(pr *record.PullRequest) record.PhaseRow {
+			if len(tasks) == 0 {
+				return reviewerOn(reviewer, pr, merge)
+			}
+			if pr == nil || pr.Task == "" {
+				return reviewerOn(record.PhaseRow{}, pr, nil)
+			}
+			taskPull := prs.Tasks[pr.Task]
+			if merge != nil && merge.Task == pr.Task {
+				taskPull = merge
+			}
+			return reviewerOn(reviewerOfTask(rows, entries, issue.Key, pr.Task), pr, taskPull)
+		}
+		own := issuePullRequest(set, merge)
+		view.PullRequest = pullRequestView(own, reviewerFor(own))
+		view.PullRequests = setPullRequestViews(set, reviewerFor)
 		// The wait the issue's review round serves (api.Issue.MergeWait). An issue with plan rows,
 		// whatever their count, serves the wait of its plan's one task that merges by itself
 		// (record.ProjectedPullRequests.Merging), read where that task stands and on that task's own
@@ -1537,6 +1532,41 @@ func taskEntry(issue *record.Issue, task string, rows []record.PhaseRow, open []
 	return entry, given, role
 }
 
+// A merger's claim can work several tasks in turn. A late handoff uses the current generation's
+// latest run of that claim (record.RunOfClaim), not the order of the tasks in the plan.
+func doneMergeClaim(issue *record.Issue, task *record.PlanTask, runs, open []record.Run, project string) claim.Token {
+	place := task.Place.StepPlace(task.Task)
+	i := slices.IndexFunc(runs, func(run record.Run) bool {
+		return run.Ref.Generation() == issue.Generation && run.Role == claim.RoleMerger &&
+			run.Ref.Place() == place && run.Mark == record.RunEnded
+	})
+	if i < 0 {
+		return ""
+	}
+	at := &runs[i]
+	token, ours := at.ClaimOf(project)
+	if !ours {
+		return ""
+	}
+	if slices.ContainsFunc(open, func(run record.Run) bool {
+		return run.Ref.Generation() == issue.Generation && run.Claim == token
+	}) {
+		return ""
+	}
+	for j := range runs {
+		other := &runs[j]
+		if other.Ref.Generation() != issue.Generation || other.Claim != token {
+			continue
+		}
+		if cmp.Or(other.StartedAt.Compare(at.StartedAt), cmp.Compare(other.Ref.Starts(), at.Ref.Starts()),
+			strings.Compare(place.Task, other.Ref.Task().String()),
+			strings.Compare(place.Kind, other.Ref.Kind()), cmp.Compare(place.Place, other.Ref.Position())) > 0 {
+			return ""
+		}
+	}
+	return token
+}
+
 func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep, pr *record.PullRequest, rows []record.PhaseRow, runs, open []record.Run, project string) api.TaskView {
 	// The task-act read omits every reported member of a join. Recover the lead step's phase
 	// from its run when all members reported but the round still waits on GitHub.
@@ -1575,6 +1605,10 @@ func taskView(issue *record.Issue, task *record.PlanTask, act record.RunningStep
 	switch task.State {
 	case record.TaskRunning, record.TaskHeld, record.TaskStopped:
 		view.Role, view.Agent, view.Claim = string(act.Role), string(act.Agent), stepClaim(project, issue.Key, act, open)
+	case record.TaskDone:
+		if task.Place.Kind == record.PlaceMerge && record.IssueMerged(pr) {
+			view.Claim = doneMergeClaim(issue, task, runs, open, project)
+		}
 	}
 	if task.State == record.TaskHeld {
 		view.HoldReason = string(task.HoldReason)
@@ -1628,25 +1662,23 @@ func pullRequestView(pr *record.PullRequest, reviewer record.PhaseRow) *api.Pull
 	return view
 }
 
-// issuePullRequest keeps the API's own-pull-request fallback independent of round membership:
-// even a linked draft remains visible when the issue has no merge. The fallback is the newest
-// open row of the set (ChangedAfter), else merge, nil for neither.
+// The issue's pull request is a summary for readers that have no task. Even a linked draft
+// remains visible in this fallback when the issue has no merge.
 func issuePullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
+	if merge != nil {
+		return merge
+	}
 	var newest *record.PullRequest
 	for at := range set {
 		if pr := &set[at]; pr.State == record.PullRequestOpen && (newest == nil || pr.ChangedAfter(newest)) {
 			newest = pr
 		}
 	}
-	if newest != nil {
-		return newest
-	}
-	return merge
+	return newest
 }
 
-// roundPullRequest is issuePullRequest without the draft linked pull requests the issue's round
-// leaves out, as the workflow judges round membership (workflow's mergesInRound): merge stays,
-// draft or not, since the round exists to merge it.
+// The workflow excludes linked drafts from the review round (mergesInRound) unless the draft is
+// the round's own pull request.
 func roundPullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
 	var newest *record.PullRequest
 	for at := range set {
@@ -1665,17 +1697,11 @@ func roundPullRequest(set []record.PullRequest, merge *record.PullRequest) *reco
 	return merge
 }
 
-// reviewerOn is the reviewer's row as it bears on pr, a pull request of the issue's set or its
-// merge, holding the decision of pr's own review round, as the workflow judges that round
-// (workflow's roundsOwn and decisionRow): for the round's own pull request, merge, the issue's
-// own, or where the issue has none, a pull request it does not link, the row itself; for a pull
-// request the issue links that is not its own, the row holding the decision pr holds itself
-// (record.PullRequest.ReviewDecision); and for another pull request on the task's branch that the
-// issue does not link, which no round reviews, the zero row. A nil pr bears the row.
-func reviewerOn(reviewer record.PhaseRow, pr, merge *record.PullRequest) record.PhaseRow {
+// Linked pull requests that are not the round's own hold their decision on the pull request.
+func reviewerOn(reviewer record.PhaseRow, pr, own *record.PullRequest) record.PhaseRow {
 	switch {
-	case pr == nil, merge == nil && !pr.Linked,
-		merge != nil && pr.Number == merge.Number && strings.EqualFold(pr.Repo, merge.Repo):
+	case pr == nil, own == nil && !pr.Linked,
+		own != nil && pr.Number == own.Number && strings.EqualFold(pr.Repo, own.Repo):
 		return reviewer
 	case pr.Linked:
 		reviewer.Decision = pr.ReviewDecision
@@ -1684,18 +1710,14 @@ func reviewerOn(reviewer record.PhaseRow, pr, merge *record.PullRequest) record.
 	return record.PhaseRow{}
 }
 
-// setPullRequestViews is set, an issue's set of pull requests in its order, as the state serves it
-// under `pullRequests` (api.SetPullRequestView), nil for none: each pull request with its task,
-// whether the issue links it, and the decision of its own review round, read from reviewer, the
-// issue's reviewer's row, and merge, the issue's own pull request (reviewerOn).
-func setPullRequestViews(set []record.PullRequest, reviewer record.PhaseRow, merge *record.PullRequest) []api.SetPullRequestView {
+func setPullRequestViews(set []record.PullRequest, reviewerFor func(*record.PullRequest) record.PhaseRow) []api.SetPullRequestView {
 	if len(set) == 0 {
 		return nil
 	}
 	views := make([]api.SetPullRequestView, len(set))
 	for at := range set {
 		pr := &set[at]
-		views[at] = api.SetPullRequestView{PullRequestView: *pullRequestView(pr, reviewerOn(reviewer, pr, merge)), Task: pr.Task, Linked: pr.Linked}
+		views[at] = api.SetPullRequestView{PullRequestView: *pullRequestView(pr, reviewerFor(pr)), Task: pr.Task, Linked: pr.Linked}
 	}
 	return views
 }

@@ -724,7 +724,7 @@ function toolSchema(pi: PiApi): unknown {
     place: z
       .number()
       .describe(
-        "sign_off's place: the place, from 1, of the acceptance step you sign off, the step number your acceptance's task names (`Step <place> of <steps>`). A task can name acceptance:owner more than once; a sign-off whose place is not the acceptance the task stands at is refused SIGNOFF_STALE_ENTRY and changes nothing"
+        "sign_off's place: the place, from 1, of the acceptance step you sign off, the step number your acceptance's task names (`Step <place> of <steps>`). A task can name acceptance:owner more than once, and then a sign-off must name its place: one that names none is refused PLACE_REQUIRED, naming the step the task stands at. A sign-off whose place is not the acceptance the task stands at is refused SIGNOFF_STALE_ENTRY, and a place below 1 INVALID_PLACE; each changes nothing"
       )
       .optional(),
     to: phaseOp.to,
@@ -1140,15 +1140,17 @@ export function createLegionTool(deps: {
         "A task can name an `owner` for its inline parts or bind a child workflow with `issue`. Without `owner`, a binding uses the child's architect. " +
         "A sub-owner uses register_plan to write its group's parts and its own steps, not other tasks. " +
         "A version binding a child can return staged instead of a selected plan. Repeat that version to read the same operation's result; " +
-        "do not send another version while it is pending. " +
+        "do not send another version while it is pending. Update an older plugin if the daemon refuses PLAN_STAGING_UNSUPPORTED. " +
         "report_sub_workflow (issue, generation, version, heads, tasks, nested) is the bound child's owner's report of joined work. " +
-        "Give one joined head per repository, the current passed task attempts, and any nested report revisions. " +
+        "Give the child's current generation and selected plan version, the exact passed task attempts and nested report revisions, and one joined head per repository with passed work. " +
+        "A returned task invalidates its earlier attempt even at the same head. An exact repeat of a current report changes nothing. " +
+        "Update an older plugin if the daemon refuses REPORT_UNSUPPORTED. " +
         "A task may repeat a role. A role block's id is its name, `type` its type, `model` its model and text its prompt. " +
         "Create a role block from the Dispatch block schema version that Dispatch's manifest names as `plan_role`'s `creatable_since`. " +
         "An earlier version that reads the block only reads a stored one. " +
         "Testing and review steps follow the last implementation step, including for roles the plan defines. " +
-        "`acceptance:owner` is optional and can appear anywhere in the step list. For a task that only tests or reviews its inputs, " +
-        "Legion opens the pull request from the joined work. " +
+        "`acceptance:owner` is optional and can appear anywhere in the step list. A merging task that only tests or reviews its inputs " +
+        "gets its pull request from the joined work. " +
         "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
         "letters, digits and hyphens, start with a letter, and have at most 32 bytes. Acceptance uses `owner`. Other roles " +
         "may use another key or no key. A key names one agent identity. Do not assign an implementation " +
@@ -1156,16 +1158,15 @@ export function createLegionTool(deps: {
         "takes a numbered name such as implementer-2. A step keeps its stored name when its agent belongs to that step's role, " +
         "unless another configured role reserves that name. Otherwise it uses the step role's own claim. " +
         "Shared keys do not reuse sessions across roles. Unkeyed steps have agents of their own. " +
-        "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
-        "passes its own steps, from their joined work. " +
-        "Testing and review attest other implementation tasks only where the plan lists them in `attests`. Use the same references as `needs`. " +
-        "A need supplies work and sets start order. A need alone does not attest that work. " +
-        "Legion ignores an `attests` entry that names no task in this plan or a task with no implementation step. " +
-        "Testing and review also attest the task's own work after its last implementation step. " +
-        "The owner's acceptance attests nothing. A plan need not name any attesters. Runs started before task attestations do not use `attests`. " +
-        "Several tasks can merge separately. A top-level task with work that no other task needs can merge on its own. " +
-        "Set `merges=\"true\"` to select a merge for a task with work that another task needs or a part that would otherwise merge through its declaring task. " +
-        "If a merging task has no implementation step, its owner performs the retro with handoff_complete. " +
+        "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts from the joined work of its needs. " +
+        "Wait for each need's steps to pass. If a need merges on its own, wait for its merge and take its work from the default branch, " +
+        "unless your task attests it: then it can join the work as soon as that need's steps pass. A need with no work adds no commits. " +
+        "Testing and review attest their task's own work after its last implementation step and other implementation tasks only where the plan lists them in `attests`. " +
+        "Use the same references as `needs`. Legion refuses an `attests` reference that names no task in this plan, a task of another issue, or one the listing task does not need. " +
+        "A need alone adds no attestation. The owner's acceptance attests nothing. A plan need not name any attesters. Runs started before task attestations do not use `attests`. " +
+        "Independent tasks can run and merge separately. A top-level task with work that no other task needs merges on its own when the plan omits `merges`. " +
+        'Set `merges="true"` for a separate merge of a needed task or part with work. Set `merges="false"` to skip its own merge and retro. ' +
+        "A task with no implementation, input work or sub-owner starts without a branch. If a merging task has no implementation step, its owner performs the retro with handoff_complete. " +
         "An ordinary task with no explicit steps runs the project's default steps. Give the plan before the issue's architect reports that its design is complete. " +
         "Reporting design completion selects the plan in force or the default steps if the architect gave none. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
@@ -1214,7 +1215,9 @@ export function createLegionTool(deps: {
         "If it is the last step, a task selected to merge can proceed to its retro and merge once its required attestations pass. " +
         "task names the task the sign-off accepts; a sign-off that names none is refused TASK_REQUIRED, naming " +
         "the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand in accepting, " +
-        "and TASK_NOT_AT_PHASE refuses a task that does not stand in accepting. The daemon refuses, changing nothing, a " +
+        "and TASK_NOT_AT_PHASE refuses a task that does not stand in accepting. place names the step of the acceptance you sign off; " +
+        "where the task names acceptance:owner more than once, a sign-off that names none is refused PLACE_REQUIRED, naming the step " +
+        "the task stands at, and one of another step than the task stands at SIGNOFF_STALE_ENTRY. The daemon refuses, changing nothing, a " +
         "sign-off of an issue you no longer own (ISSUE_NOT_OWNED, or ISSUE_OUTSIDE_TREE once it left your tree), one of a run of the " +
         "issue or of accepting that ended before Legion applied it (SIGNOFF_STALE_GENERATION, SIGNOFF_STALE_ENTRY: read the issue and " +
         "its evidence again), one in every other phase (SIGNOFF_OUTSIDE_ACCEPTING), one of a task in accepting that still waits for " +
@@ -1956,7 +1959,9 @@ export function createLegionTool(deps: {
           }
           case "sign_off": {
             // A repeat after a sign-off that landed finds the issue out of accepting, at its task's next
-            // step, in merging, or in retro on a run that started before this release, and changes nothing.
+            // step, in merging, or in retro on a run that started before this release, or at a later
+            // acceptance of its task, where the daemon refuses the place the repeat names
+            // (SIGNOFF_STALE_ENTRY) or a repeat that names none (PLACE_REQUIRED); it changes nothing.
             const issue = requiredString(parameters, operation, "issue");
             const task = namedTask(parameters, operation);
             const place = parameters.place;

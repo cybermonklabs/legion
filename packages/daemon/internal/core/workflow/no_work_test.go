@@ -5,9 +5,7 @@ import (
 	"testing"
 )
 
-// noWorkIssue is an issue whose plan is one task a, the owner's acceptance alone, at that
-// acceptance with its run open: a task that implements nothing and needs no task, whose line holds
-// no retro and no merge (record.StoredPlan.MergingTask answers none for it).
+// noWorkIssue starts at the owner's only step, with no implementation or input work.
 func noWorkIssue(attests bool) State {
 	accept := LineStep{Phase: Accepting, Role: Architect, Claim: owner, Owner: true}
 	return State{Issue: issueKey, Tree: treeKey, Generation: 3, Owner: owner, Attests: attests, MovedAt: 100,
@@ -60,6 +58,21 @@ func TestATaskWithNoWorkEndsAtItsSignOffAndItsIssueVerifies(t *testing.T) {
 	if a := signed.Tasks[0]; a.At != 3 || signed.OwnState != "" || countKind(effects, EffectVerifyUnmerged) != 0 {
 		t.Fatalf("control: the sign-off of a task that merges left it at %d with the issue's own state %q and answered %s, "+
 			"want it at its retro, 3, and no verifying", a.At, signed.OwnState, encoded(effects))
+	}
+}
+
+func TestACompletedPlanOfNoWorkNeedsVerifies(t *testing.T) {
+	t.Parallel()
+	s := noWorkIssue(false)
+	s.Runs = nil
+	s.Tasks[0].State = TaskDone
+	b := s.Tasks[0]
+	b.ID, b.Needs = "b", []string{"a"}
+	s.Tasks = append(s.Tasks, b)
+	next, effects := Step(s, NewSettle(300))
+	if next.OwnState != ownStateVerifying || countKind(effects, EffectVerifyUnmerged) != 1 {
+		t.Fatalf("completed no-work tasks left issue in %q and answered %s, want one verifying move",
+			next.OwnState, encoded(effects))
 	}
 }
 

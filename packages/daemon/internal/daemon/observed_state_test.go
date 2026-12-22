@@ -292,7 +292,7 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		// The two roots that wait for their open child and for an unfinished link have given their
 		// slot back for that wait, as the admission pass leaves them (admit.releaseSlotsForWaits).
 		for _, key := range []string{"LEGION-170", "LEGION-180"} {
-			if err := records.ReleaseSlotForWait(ctx, tx, key, releasedAt); err != nil {
+			if err := records.ReleaseSlotForWait(ctx, tx, key, releasedAt, false); err != nil {
 				return err
 			}
 		}

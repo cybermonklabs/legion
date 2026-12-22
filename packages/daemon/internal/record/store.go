@@ -212,7 +212,7 @@ func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, ev
 // plan rows (pods.RunningColumn), one row for each task whose step runs, which scanIssue reads
 // as Issue.Running, and whether a merge_read outbox row stands, read as Issue.MergeReadWaits.
 // Each statement selecting issueColumns is built once.
-var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
+var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.issue_state, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, released_for_declared_wait, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
@@ -278,8 +278,9 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // repo_change_pending and repo_change_reason, which are NoteIssueRepositoryChange's and which
 // CorrectIssueRepository clears; handout_seq, declared_seq and declared_at, which are
 // StartHandout's, TakeInThrough's, Declare's and ClearDeclared's alone; moved_at, which is
-// MarkIssueMoved's; released_for_wait_at, which is ReleaseSlotForWait's, ClearReleasedForWait's
-// and ReleaseTreeSlots's; members_owed, which is OweMembers's and ClearMembersOwed's;
+// MarkIssueMoved's; released_for_wait_at and released_for_declared_wait, which are
+// ReleaseSlotForWait's, ClearReleasedForWait's and ReleaseTreeSlots's; members_owed, which is
+// OweMembers's and ClearMembersOwed's;
 // and claim_left, which is RecordClaimLeft's. For the repository that is what lets a correction
 // stand: an observation prepared before it carries the old repository and writes none of it,
 // so it neither writes over repo_before nor restores a pending change the correction cleared,
@@ -465,7 +466,9 @@ var unnamedIssuesSQL builtSQL = "select " + issueColumns + " from issues where p
 // completion cannot inherit an earlier attempt's dated report. completed_at is non-null: $2 is
 // Go's zero time, its existing unknown-time value. An unknown completion or start keeps its
 // existing meaning; starts and generation clears empty old handoffs.
-// The run's stored role decides which worker the read concerns; its stored pull request repository
+// The run's stored role decides which worker the read concerns: the implementer, or the role of
+// a step of the type implementation, whose pass waits for the task's own pull request as the
+// implementer's does; its stored pull request repository
 // and number identify the row the method reads in one batch (issueRows, pullRequestOfRunSQL).
 // No later pull request on the same branch replaces an ended run's own. StandingOfTask applies
 // the issue's own waits after decoding; plan.Line needs only the ordered step roles and keys,
@@ -473,7 +476,7 @@ var unnamedIssuesSQL builtSQL = "select " + issueColumns + " from issues where p
 // Group the select, joins and conditions separately so the claims-inventory walk can read the
 // composed statement without an unnecessarily deep concatenation chain.
 var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
-	", run.kind, run.place, run.starts, run.pr_repo, run.pr_number, f.handoff_commit, steps.roles, steps.keys" +
+	", run.kind, run.place, run.starts, run.pr_repo, run.pr_number, f.handoff_commit, steps.roles, steps.keys, steps.types" +
 	" from (select " + string(issueColumns) + " from issues where project = $1 and github_repo <> '') issue") +
 	(" join plan_tasks on plan_tasks.issue = issue.key and plan_tasks.generation = issue.generation" +
 		" join lateral (select r.kind, r.place, r.starts, r.role, r.pr_repo, r.pr_number, r.started_at from step_starts r" +
@@ -482,10 +485,12 @@ var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
 		" join phases f on f.issue = plan_tasks.issue and f.role = " + runRoleSQL("run") +
 		" and f.step_task = plan_tasks.task and f.step_place = run.place") +
 	(" join lateral (select coalesce(array_agg(s.role order by s.position), '{}') roles," +
-		" coalesce(array_agg(s.agent_key order by s.position), '{}') keys from plan_steps s where s.issue = plan_tasks.issue" +
+		" coalesce(array_agg(s.agent_key order by s.position), '{}') keys," +
+		" coalesce(array_agg(s.type order by s.position), '{}') types from plan_steps s where s.issue = plan_tasks.issue" +
 		" and s.generation = plan_tasks.generation and s.task = plan_tasks.task) steps on true") +
 	(" where plan_tasks.state = '" + string(TaskRunning) + "' and plan_tasks.running_kind = '" + PlaceStep + "'" +
-		" and plan_tasks.step_wait = '" + string(StepWaitNone) + "' and " + runRoleSQL("run") + " = '" + string(claim.RoleImplementer) + "'" +
+		" and plan_tasks.step_wait = '" + string(StepWaitNone) + "' and (" + runRoleSQL("run") + " = '" + string(claim.RoleImplementer) + "'" +
+		" or steps.types[run.place] = '" + string(plan.TypeImplementation) + "')" +
 		" and f.handoff_commit <> '' and (f.completed_at = $2 or run.started_at is null or f.completed_at >= run.started_at)" +
 		" order by issue.key, plan_tasks.task"))
 
@@ -526,7 +531,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&awaitingAsk, &awaitingGate, &awaitingArtifact, &answeredAt, &answeredBy, &answeredDetail,
 		&answeredFenced, &answeredDocument.Version, &answeredDocument.Artifact, &answeredStep,
 		&sinceSeq, &since, &issue.HandoutSeq, &issue.DeclaredSeq, &declaredAt, &issue.Ancestry, &issue.HandedOverFrom,
-		&issue.ToldParent, &issue.MovedAt, &treeStalledToldAt, &releasedForWaitAt,
+		&issue.ToldParent, &issue.MovedAt, &treeStalledToldAt, &releasedForWaitAt, &issue.ReleasedForDeclaredWait,
 		&issue.ViewOf, &childrenWaitStart, &childrenWaitTask, &childrenWaitReason, &childrenWaitSince, &childrenWaitChildren,
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
 		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,

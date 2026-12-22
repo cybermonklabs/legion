@@ -239,8 +239,6 @@ private def presenceWire [Wire α] : Wire (Option α) where
 
 instance : Wire (Option (List String)) := presenceWire
 
-/-- Task appends the presence-encoded attestation targets after `EndedUnmerged`
-(`workflow/leancopy/codec.go`, `PutTask`, `GetTask`, `MarkTask`). -/
 instance : Wire Forward where
   put x rest := Wire.put x.from <| Wire.put x.to <| Wire.put x.carries rest
   get bs := do
@@ -291,11 +289,12 @@ private instance : Wire (Option PartsRead) where
     else pure (none, bs)
   get_put x rest := by cases x <;> simp [bind, Option.bind]
 
+/-- Task's wire puts the presence-encoded attestation targets between `Forward` and `EndedUnmerged`. -/
 instance : Wire Task where
   put x rest := Wire.put x.id <| Wire.put x.partOf <| Wire.put x.ownerClaim <| Wire.put x.branch <|
     Wire.put x.bound <| Wire.put x.boundHeads <| Wire.put x.boundReady <| Wire.put x.line <| Wire.put x.at <|
     Wire.put x.state <|
-    Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.retroHeldTold <|
+    Wire.put x.pass <| Wire.put x.ownersRetro <| Wire.put x.skipsMerge <| Wire.put x.retroHeldTold <|
     Wire.put x.needs <| Wire.put x.passedHead <| Wire.put x.joinedHead <| Wire.put x.joinedInputs <|
     Wire.put x.joinAttempt <| Wire.put x.wait <| Wire.put x.joinBlocked <| Wire.put x.joinUnqueued <|
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
@@ -315,6 +314,7 @@ instance : Wire Task where
     let (state, bs) ← Wire.get (α := TaskState) bs
     let (pass, bs) ← Wire.get (α := Int64) bs
     let (ownersRetro, bs) ← Wire.get (α := Bool) bs
+    let (skipsMerge, bs) ← Wire.get (α := Bool) bs
     let (retroHeldTold, bs) ← Wire.get (α := List String) bs
     let (needs, bs) ← Wire.get (α := List String) bs
     let (passedHead, bs) ← Wire.get (α := String) bs
@@ -339,7 +339,7 @@ instance : Wire Task where
     let (attestationTargets, bs) ← Wire.get (α := Option (List String)) bs
     let (endedUnmerged, bs) ← Wire.get (α := Bool) bs
     pure (⟨id, partOf, ownerClaim, branch, bound, boundHeads, boundReady, line, at_, state, pass,
-      ownersRetro, retroHeldTold, needs, passedHead,
+      ownersRetro, skipsMerge, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
       pullMergedIntoIssueBase, agentHeldByChildren, retroHeldMovedBack, passedHeadOnMain, endedUnmerged, readCompared,
       readComparedKnown, pullRepo, pullNumber, attestationTargets, forward⟩, bs)
@@ -1182,7 +1182,8 @@ instance : Mark Task where
     Mark.mark (p + 32) x.branch, Mark.mark (p + 33) x.bound, Mark.mark (p + 34) x.boundHeads,
     Mark.mark (p + 35) x.boundReady, Mark.mark (p + 2) x.line, Mark.mark (p + 3) x.at,
     Mark.mark (p + 4) x.state, Mark.mark (p + 5) x.pass,
-    Mark.mark (p + 6) x.ownersRetro, Mark.mark (p + 7) x.retroHeldTold, Mark.mark (p + 8) x.needs,
+    Mark.mark (p + 6) x.ownersRetro, Mark.mark (p + 36) x.skipsMerge,
+    Mark.mark (p + 7) x.retroHeldTold, Mark.mark (p + 8) x.needs,
     Mark.mark (p + 9) x.passedHead, Mark.mark (p + 10) x.joinedHead,
     Mark.mark (p + 11) x.joinedInputs, Mark.mark (p + 12) x.joinAttempt, Mark.mark (p + 13) x.wait,
     Mark.mark (p + 14) x.joinBlocked, Mark.mark (p + 15) x.joinUnqueued, Mark.mark (p + 16) x.pullState,

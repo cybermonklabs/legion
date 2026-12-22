@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -1085,8 +1086,8 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 			Reason: otherIssueBaseReason(*issue, pr, path, e.checkRole() != "")}); err != nil {
 			return intake.Result{}, err
 		}
-		// Re-ask the round when the task's own pull request merges into a join branch.
-		// Its earlier approval may still hold the task in reviewing.
+		// A task's own pull request can merge into a join branch. Re-ask its round so an
+		// approval recorded before the merge does not hold the task in reviewing.
 		if pr.Linked || own {
 			if err := e.reaskRound(ctx, tx, s, pr, prior, byMerge); err != nil {
 				return intake.Result{}, err
@@ -1372,9 +1373,10 @@ func (e *Engine) stackedMergePath(ctx context.Context, tx pgx.Tx, pr *record.Pul
 	return stackedCheckPath{}, nil
 }
 
-// openStackedChecks advances closes waiting for a branch this merge can carry. A wait
-// on the branch that merged follows its stacked path. A wait on another task's branch
-// advances only after GitHub shows the merged head includes that change.
+// openStackedChecks advances waits on the merged branch or on another branch that GitHub
+// proves the merge carries (readStackedCarry). A wait follows later bases or is spent
+// with a notice if the change is stranded on a join branch (carryWait).
+// Each wait belongs only to the pull request on StackedCheckWait.Branch.
 func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project string, merged *record.PullRequest) error {
 	if merged.Branch == "" || merged.Base == "" || merged.MergedAt.IsZero() {
 		return nil
@@ -1493,12 +1495,20 @@ func (e *Engine) carryWait(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 			return err
 		}
 	}
-	return e.openCheck(ctx, tx, issue, e.carriedMerge(issue, *path.carrier), wake)
+	var task string
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	if stored != nil {
+		task, _ = stored.AssignedTaskOfBranch(issue.Key, wait.Branch)
+	}
+	return e.openTaskCheck(ctx, tx, issue, task, e.carriedMerge(issue, *path.carrier), wake)
 }
 
-// carryIfAlreadyMerged asks about other task merges made before the wait stood
-// on its base, or read while the waiting issue was not done. The caller has
-// checked merges of the base branch itself first.
+// carryIfAlreadyMerged asks about another task's merge that was recorded before the wait
+// stood on its base or while the waiting issue was not done. The caller has already
+// checked merges of the base branch itself.
 func (e *Engine) carryIfAlreadyMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, wait record.StackedCheckWait) error {
 	base := wait.Base
 	key, ok := claim.BranchIssue(base)
@@ -1509,24 +1519,27 @@ func (e *Engine) carryIfAlreadyMerged(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil || owner == nil {
 		return err
 	}
-	merges, err := e.store.MergePullRequestRows(ctx, tx, key)
-	if err != nil {
+	stored, err := e.store.Plan(ctx, tx, key, owner.Generation)
+	if err != nil || stored == nil {
 		return err
 	}
-	for i := range merges {
-		merged := &merges[i]
+	if !slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.BranchOf(key) == base }) {
+		return nil
+	}
+	for _, task := range stored.MergingTasks() {
+		merged, err := e.store.MergeRunPullRequestRow(ctx, tx, key, task)
+		if err != nil {
+			return err
+		}
 		if !record.IssueMerged(merged) || merged.Base != owner.DefaultBranch || merged.Branch == base ||
 			!merged.MergedAt.After(wait.After) || !e.sameRepository(issue.GitHubRepo, merged.Repo) {
 			continue
 		}
-		bases, err := e.stackedBasesCarriedBy(ctx, tx, merged)
-		if err != nil {
-			return err
+		if holding, ok := stored.AssignedTaskOfBranch(key, merged.Branch); !ok || holding != task {
+			continue
 		}
-		if slices.Contains(bases, base) {
-			if err := e.readStackedCarry(ctx, tx, issue, wait, merged); err != nil {
-				return err
-			}
+		if err := e.readStackedCarry(ctx, tx, issue, wait, merged); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -1568,23 +1581,23 @@ func (e *Engine) carryStandingWaits(ctx context.Context, tx pgx.Tx, issue record
 	return nil
 }
 
-// stackedBasesCarriedBy lists the merge's own branch and the branches whose waits it
-// may carry when it is a task's merge into the default branch. readStackedCarry asks
-// GitHub whether the head contains the change from each other branch.
+// stackedBasesCarriedBy lists the merged branch and, for a task's own merge to the
+// default branch, other task branches the merge might carry. GitHub must show those
+// changes on the merged head (readStackedCarry).
 func (e *Engine) stackedBasesCarriedBy(ctx context.Context, tx pgx.Tx, merged *record.PullRequest) ([]string, error) {
 	bases := []string{merged.Branch}
 	if merged.MergedIntoIssueBase || merged.Issue == "" {
 		return bases, nil
 	}
 	issue, err := e.store.Issue(ctx, tx, merged.Issue)
-	if err != nil || issue == nil || merged.Base != issue.DefaultBranch {
+	if err != nil || issue == nil || merged.Base != issue.DefaultBranch || !e.sameRepository(issue.GitHubRepo, merged.Repo) {
 		return bases, err
 	}
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return bases, err
 	}
-	if task, holds := stored.PullRequestTask(*issue, merged.Repo, merged.Branch); !holds || !stored.MergesTask(task) {
+	if task, holds := stored.AssignedTaskOfBranch(issue.Key, merged.Branch); !holds || !stored.MergesTask(task) {
 		return bases, nil
 	}
 	seen := map[string]bool{merged.Branch: true}
@@ -2762,25 +2775,52 @@ func leftMergingAt(s TaskScope, lingers bool, pr record.PullRequest, own *record
 // lookup is reserved for scopes without a task row.
 func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.PullRequestMissing) (intake.Result, error) {
 	s, ok, err := e.issueOfPullRequest(ctx, tx, record.PullRequest{Issue: fact.Issue, Repo: fact.Repo, Branch: fact.Branch})
-	if err != nil || !ok || s.at() != phase.Implementing {
+	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	role, waits := implementationRole(s)
+	if !waits {
+		return intake.Result{}, nil
+	}
 	issue := s.issue
-	row, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleImplementer)
-	if err != nil || row.HandoffCommit != fact.HandoffCommit {
+	row, err := e.phaseRowOn(ctx, tx, issue, s.walk, role)
+	// A failed step returns its work rather than waiting for a pull request.
+	if err != nil || row.HandoffCommit != fact.HandoffCommit || role != claim.RoleImplementer && row.Verdict != "pass" {
 		return intake.Result{}, err
 	}
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil || record.LetsImplementationMove(pr) {
 		return intake.Result{}, err
 	}
-	worker, err := e.taskWorkerOf(ctx, tx, s, claim.RoleImplementer)
+	worker, err := e.taskWorkerOf(ctx, tx, s, role)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect,
-		Reason: fmt.Sprintf("%s's implementer completed at %s, and GitHub shows no open pull request on %s %s, so %s stays in implementing. "+
+	var reason string
+	if role == claim.RoleImplementer {
+		reason = fmt.Sprintf("%s's implementer completed at %s, and GitHub shows no open pull request on %s %s, so %s stays in implementing. "+
 			"Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open at %s. "+
 			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
-			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, fact.HandoffCommit, issue.Key)})
+			issue.Key, fact.HandoffCommit, fact.Repo, fact.Branch, issue.Key, notify.RoleTopicPrefix, worker, fact.Branch, issue.Key, fact.HandoffCommit, issue.Key)
+	} else {
+		reason = fmt.Sprintf("Task %s of %s stays at its %s step: the %s passed at %s, and GitHub shows no open pull request on %s %s. "+
+			"Tell the %s (envoy_publish to `%s%s`) to open the task's pull request from %s; the daemon records it and moves the task to its next step once it is open at %s. "+
+			"When the work should not go on, decide %s's phase as for a pull request closed without merging.",
+			s.walk.Task, issue.Key, role, role, fact.HandoffCommit, fact.Repo, fact.Branch, role, notify.RoleTopicPrefix, worker, fact.Branch, fact.HandoffCommit, issue.Key)
+	}
+	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: reason})
+}
+
+func implementationRole(s TaskScope) (claim.Role, bool) {
+	if task, _ := s.plan.TaskOf(s.walk.Task); task.SkipsMerge {
+		return "", false
+	}
+	switch s.at() {
+	case phase.Implementing:
+		return claim.RoleImplementer, true
+	case phase.Step:
+		step, found := s.walk.stepAt(s.walk.Place)
+		return claim.Role(step.Role), found && step.Type == plan.TypeImplementation && s.walk.Wait == record.StepWaitNone
+	}
+	return "", false
 }

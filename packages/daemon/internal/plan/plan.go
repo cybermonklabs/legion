@@ -138,8 +138,15 @@ type Task struct {
 	// it names, moves a word that names an element to ElementNeeds, keeps a reference into another
 	// issue in OutsideIssue, and keeps any other word that names no task in Unresolved.
 	Needs []string
-	// Attests lists direct implementation needs to attest. Nil and empty both attest no other task.
+	// Attests lists direct implementation needs that this task's testing and review steps attest,
+	// in the block's order. Nil and empty both attest no other task. The steps after this task's
+	// last implementation also attest its own work.
 	Attests []string
+	// AttestsUnresolved, AttestsOutsideIssue and AttestsNotNeeded are the `attests` words that name
+	// no task of the plan, those that are references into another issue, and the tasks named that
+	// the task does not need, in the block's order; Validate refuses each one, since an attester
+	// reads the work its needs supply.
+	AttestsUnresolved, AttestsOutsideIssue, AttestsNotNeeded []string
 	// ElementNeeds are the `needs` words that name an element of the plan (Plan.Elements), in the
 	// block's order, as FromBlocks leaves them. Legion does not carry out an element, so no task
 	// waits for one, and Validate refuses each one.
@@ -170,8 +177,9 @@ type Task struct {
 	// or a heading's, which the version Dispatch gives holds no id of. The block is then a task at
 	// the top, and Validate refuses it.
 	MissingParent string
-	// Merges is `merges`: true unless the block leaves the attribute out or writes `false`.
-	Merges bool
+	// Neither flag is set when the block omits merges, so the task uses the plan's default rule.
+	Merges     bool
+	SkipsMerge bool
 	// Steps are the steps the block names, in order; none where its `steps` has no word or it has
 	// no `steps`, and then the task runs the project's default steps (StepsOf).
 	Steps []Step
@@ -682,9 +690,7 @@ func MoveBackRefusal(from, to phase.Phase) string {
 	return "retro and merging end every line, and testing and review steps follow the last implementation"
 }
 
-// movesBack is CanMoveBack's set, each pair written "<from>-<to>" (phase.Pair), built at its
-// first read. Two roles the plan defines, of the type testing, stand for every role beside
-// Legion's that a plan's block or a repository's role file defines: no phase of Legion's is theirs.
+// One design role stands for any plan-defined role: all run as step.
 var movesBack = sync.OnceValue(func() map[string]bool {
 	words := make([]Step, 0, len(builtinRoles)+1)
 	for _, role := range builtinRoles {

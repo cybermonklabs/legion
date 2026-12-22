@@ -14,16 +14,6 @@ func tasksAToE(t *testing.T, bMerges bool) []Task {
 	return tasks
 }
 
-// The work of a task merges by itself where its block says merges, and where it is a task of the
-// top level that no other task needs, in id order. A task that says merges merges though another
-// task needs it. A task of the top level that no task needs merges though its block writes
-// merges="false". A part of another task (PartOf) is no task of the top level, so it merges only
-// where its block says merges.
-//
-// The faults it catches are a task that says merges and is needed, held back (its control: the
-// tasks that no task needs alone, under which the tasks a to e with b saying merges give [e]), and a
-// task that no task needs whose block writes merges="false", held back (its control: the tasks that
-// say merges alone, under which the tasks a to e give none).
 func TestATaskMergesWhenItSaysSoAndWhenNoTaskNeedsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -37,7 +27,7 @@ func TestATaskMergesWhenItSaysSoAndWhenNoTaskNeedsIt(t *testing.T) {
 		{"tasks out of id order, where d needs c", []Task{{ID: "c"}, {ID: "d", Needs: []string{"c"}}, {ID: "a"}, {ID: "g"}, {ID: "x"}, {ID: "y"}},
 			[]string{"a", "d", "g", "x", "y"}},
 		{"a task that no task needs, whose block writes merges=\"false\"",
-			planOf(t, 1, Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"merges": "false"}, Text: "Do it."}).Tasks, []string{"a"}},
+			planOf(t, 1, Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"merges": "false"}, Text: "Do it."}).Tasks, nil},
 		{"a needed task whose block writes merges=\"false\"", planOf(t, 1,
 			Block{ID: "a", Type: TaskBlockType, Attributes: map[string]string{"merges": "false"}, Text: "Do it."},
 			Block{ID: "b", Type: TaskBlockType, Attributes: map[string]string{"needs": "a"}, Text: "Do the next thing."},
@@ -47,6 +37,9 @@ func TestATaskMergesWhenItSaysSoAndWhenNoTaskNeedsIt(t *testing.T) {
 			[]Task{{ID: "a"}, {ID: "b", Steps: []Step{{Role: "reviewer"}}}}, []string{"a"}},
 		{"saying merges does not give a task work to merge",
 			[]Task{{ID: "a", Merges: true, Steps: []Step{{Role: "reviewer"}}}}, nil},
+		{"explicit merge with only review work in its transitive needs",
+			[]Task{{ID: "a", Steps: []Step{{Role: "reviewer"}}}, {ID: "b", Needs: []string{"a"}, Steps: []Step{{Role: "reviewer"}}},
+				{ID: "c", Merges: true, Needs: []string{"b"}, Steps: []Step{{Role: "reviewer"}}}}, nil},
 		{"f and its part f1, which no task needs", []Task{{ID: "f"}, {ID: "f1", PartOf: "f"}}, []string{"f"}},
 		{"f and its part f1, which says merges", []Task{{ID: "f"}, {ID: "f1", PartOf: "f", Merges: true}}, []string{"f", "f1"}},
 	} {
@@ -78,14 +71,21 @@ func TestABoundChildInPartsOnlyModeMergesOnlyByRequest(t *testing.T) {
 		{ID: "f1", PartOf: "f", Merges: true},
 		{ID: "f2", PartOf: "f"},
 	}
-	if got := MergingIn(tasks, true); !slices.Equal(got, []string{"f1"}) {
-		t.Errorf("MergingIn(parts only) = %q, want [f1]", got)
+	implements := func(t Task) bool { return taskImplements(t, builtin.Roles) }
+	if got := MergingWithWork(tasks, true, implements); !slices.Equal(got, []string{"f1"}) {
+		t.Errorf("MergingWithWork(parts only) = %q, want [f1]", got)
 	}
-	if got := MergingIn(tasks, false); !slices.Equal(got, []string{"f", "f1"}) {
-		t.Errorf("MergingIn(ordinary) = %q, want [f f1]", got)
+	if got := MergingWithWork(tasks, false, implements); !slices.Equal(got, []string{"f", "f1"}) {
+		t.Errorf("MergingWithWork(ordinary) = %q, want [f f1]", got)
 	}
 	tasks[1].Merges = false
-	if got := MergingIn(tasks, true); len(got) != 0 {
-		t.Errorf("MergingIn(parts only, no explicit merges) = %q, want none", got)
+	if got := MergingWithWork(tasks, true, implements); len(got) != 0 {
+		t.Errorf("MergingWithWork(parts only, no explicit merges) = %q, want none", got)
 	}
+}
+
+func taskImplements(task Task, roles map[string]RoleDef) bool {
+	return slices.ContainsFunc(StepsOf(task, defaultSteps), func(step Step) bool {
+		return roles[step.Role].Type == TypeImplementation
+	})
 }

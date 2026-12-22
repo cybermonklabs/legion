@@ -804,8 +804,9 @@ type LineFacts struct {
 	// blockers.waitsOf reads). ReadLineFacts reads it (readDeclaredWaits), and each read of the
 	// facts judges it again.
 	DeclaredWaits map[string]RunWait
-	// DeclaredWaitReturns is each issue a pass released for a wait (Issue.ReleasedForWaitAt) that
-	// may no longer wait on a declaration, while a declaration of its runs ended since the release
+	// DeclaredWaitReturns is each issue a pass released for its workers' declared waits alone
+	// (Issue.ReleasedForWaitAt, Issue.ReleasedForDeclaredWait) that may no longer wait on a
+	// declaration, while a declaration of its runs ended since the release
 	// or has no recorded end: its worker's wait ended, or an act beside a standing declaration
 	// needs the slot. Its return is within its admitted run, so it takes its row back whatever the
 	// cap (admit's capHold), once nothing it waits on holds it. ReadLineFacts reads it beside
@@ -822,7 +823,7 @@ type LineFacts struct {
 	// by parent key (readChildWaits over StartedParents): an issue in planning through
 	// accepting, held from one of them, owing a start, or waiting in awaiting_children, with no
 	// entry for one no open child holds. It is what the admission pass moves a started parent into
-	// awaiting_children by and returns one by, to the step workflow's Walk.returnPlace gives its held start (admit's
+	// awaiting_children by and returns one by, to the step the workflow chooses from its held start (admit's
 	// childrenWaits), and the children the held word awaiting_children names (HeldReasonOf). It is
 	// apart from ChildWaits, the wait of an issue whose first phase has not started: a started
 	// parent's children hold no first phase, so no children-first notice, no children_first word

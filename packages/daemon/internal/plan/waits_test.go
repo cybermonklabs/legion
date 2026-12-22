@@ -18,10 +18,12 @@ func waitCases() []waitCase {
 		b.Attributes["steps"] = "implementer reviewer acceptance:owner"
 		return b
 	}
-	tester := func(id, target string, needs ...string) Block {
+	tester := func(id, attests string, needs ...string) Block {
 		b := taskNeeding(id, needs...)
 		b.Attributes["steps"] = "tester acceptance:owner"
-		b.Attributes["attests"] = target
+		if attests != "" {
+			b.Attributes["attests"] = attests
+		}
 		return b
 	}
 	const waits = "the waits of the plan form a cycle"
@@ -43,7 +45,7 @@ func waitCases() []waitCase {
 		},
 		{
 			name:   "the attested task does not merge by itself",
-			blocks: []Block{taskNeeding("a"), taskNeeding("b", "a"), tester("t", "a", "a", "b")},
+			blocks: []Block{taskNeeding("a"), taskNeeding("b", "a"), tester("t", "a b", "a", "b")},
 		},
 		{
 			name: "each attester waits for the merge held by the other",
@@ -57,11 +59,20 @@ func waitCases() []waitCase {
 				tester("ta", "a", "a", "ub"), tester("tb", "b", "b")},
 		},
 		{
+			name:   "explicit attesters of different inputs wait directly for each other's merge",
+			blocks: []Block{merging("a"), merging("b"), tester("ta", "a", "a", "b"), tester("tb", "b", "a", "b")},
+			want:   [][]string{{waits, "task a", "task b", "task ta", "task tb"}},
+		},
+		{
+			name:   "dropping one explicit attestation opens the cycle",
+			blocks: []Block{merging("a"), merging("b"), tester("ta", "a", "a", "b"), tester("tb", "", "a", "b")},
+		},
+		{
 			name:   "the attester does not need the waiter on the merge",
 			blocks: []Block{merging("a"), taskNeeding("b", "a"), tester("t", "a", "a")},
 		},
 		{
-			name:   "the inherited attestation does not wait for the merge",
+			name:   "attesting a need does not attest the work it inherited",
 			blocks: []Block{taskNeeding("a"), merging("j", "a"), taskNeeding("b", "j"), tester("x", "b", "b")},
 		},
 		{
@@ -69,8 +80,8 @@ func waitCases() []waitCase {
 			blocks: []Block{merging("a"), taskNeeding("b"), taskNeeding("c", "a"), tester("t", "a b", "a", "b"), tester("u", "b c", "b", "c")},
 		},
 		{
-			name:   "needs alone create no attestation wait",
-			blocks: []Block{merging("a"), taskNeeding("b", "a"), stepsNeeding("t", "tester acceptance:owner", "a", "b")},
+			name:   "a need alone does not attest the work it reads",
+			blocks: []Block{merging("a"), taskNeeding("b", "a"), tester("t", "", "a", "b")},
 		},
 		{
 			name:   "an ordinary needs cycle keeps its own reason",

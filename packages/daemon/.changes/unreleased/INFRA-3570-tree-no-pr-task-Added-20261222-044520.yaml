@@ -1,9 +1,10 @@
 kind: Added
 body: |-
-    register_plan and a project's `default_steps` take a task that implements nothing and needs no task, such as `acceptance:owner` alone, which the earlier release refused with `task <id> has no step implementer and needs no task, so its steps have no work to read.`. Such a task has no pull request and does not merge: Legion starts no merger and no retro for it, and once every task of the plan is done and none merges, the issue waits in verifying for the checks of its goal, with the status testing, and closes on them. No production check opens, since the issue made no merge, and the close-waits notice says that no pull request merged. A task that needs such a task starts once that task's last step passed, and its join reads nothing of it.
-    A task with no work gets no task branch, so its first step does not wait for branch setup or a join.
-    Such a task with a reviewer step cannot run, since the reviewer's round is decided by a review of a pull request the task never has, and register_plan refuses it: `task <id> implements nothing and needs no task, so its reviewer step (step <n>) has no pull request to review.`
-    register_plan also takes a task whose only implementation step is a role of the plan of the type implementation, with no step `implementer`, which the earlier release refused with `task <id> has no step implementer and names <role> at step <n>, a step of the type implementation: a task with no step implementer has no step of that type in this release.`. That role's agent does the task's retro.
+    An architect can register a task with no implementation or input work, such as `acceptance:owner` alone or a task that needs only other tasks with no work. It gets no task branch, starts no join, and opens no pull request. A dependent waits for its last step to pass and joins no commit from it, even if a report named a commit.
+    A reviewer of a task with no work and no pull request finishes on its own verdict. The next step receives the report even on a failed verdict, because there is no implementation to return. A review of a pull request still needs the normal pull request decision.
+    An architect can use a custom role of type implementation in place of `implementer`. That role handles the retro where the task merges. A completed implementation that still needs a pull request names its actual worker in the architect's missing-pull-request notice.
+    A task can explicitly decline a merge with `merges: false`. Once all tasks finish and no task merges, the issue enters verifying and closes on its goal's checks. Legion starts no merger, retro, or production check for a merge that did not happen.
+    A reviewer of working code in a task marked `merges: false` reviews the pushed branch head without a pull request. Its pass attests that head. Its fail returns the work. A dependent merge still requires a current pass.
 time: 2026-12-22T04:45:20Z
 custom:
     Issue: INFRA-3570
