@@ -2575,6 +2575,9 @@ esac
 set -eu
 [[ "$FIXTURE_POD_NUMBER" == 2 ]] || exit 99
 case "$*" in
+  "build -o "*/bin/daemon-go-job-auth" "*/daemon-go-job-auth.go)
+    test -f "$4"
+    cp "$(command -v daemon-go-job-auth)" "$3";;
   *"mod edit -json") printf '%s\\n' '{"Module":{"Path":"example.test/daemon"}}';;
   *"test -json "*)
     test "$(cat "$GOMODCACHE/cache/download/example.test/fixture/@v/v1.0.0.mod")" = 'module example.test/fixture'
