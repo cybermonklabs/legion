@@ -116,7 +116,7 @@ func wtobSessionOf(p *string) string {
 // wtobPlannedRoleAttempts holds item, the attempted item of want, to a plan of attempts to a role:
 // the role item, naming the holder the case makes the role resolve to, or none where it resolves to
 // none, as B builds it from the delivery rows (addRecordedWriteRecipients,
-// api/write_recipients.go:376-395 at B 58d974a3, the same at e510ed74; the role resolved,
+// api/write_recipients.go:376-395 at B da72fb0f; the role resolved,
 // api/envoy_resolve.go:176-205, or kept for an unheld holder, :184,263-272). Each attempt targets
 // role:<role> for that holder, and its item is the one message or comment the request minted
 // (wtobMintedItem). B keeps the audience known unless an attempt names no session and was not kept
@@ -210,7 +210,7 @@ func wtobPlannedReceipts(c *identifierWToBCase, want expectedWriteRecipients, ki
 // wtobUnresolvedRole holds want, an unknown audience, to the role the case's setup routed its issue
 // to and seeded a claim of for its holder, while keeping the listener from resolving the role
 // (identifierWToBFixture.RoleRoutes, wtobRoleUnresolved): B's outbox fails to resolve the role
-// (resolveRole, outbox/role.go:113 at B 58d974a3, the same at e510ed74), so the role's item takes
+// (resolveRole, outbox/role.go:113 at B da72fb0f), so the role's item takes
 // state unknown and names the holder of the seeded claim (outbox/write_recipients.go:111-120,132),
 // and writeRecipients answers the audience unknown on that error (api/write_recipients.go:246-247).
 // It is exactly that one role item, with no attempt, beside the window's events.
@@ -254,7 +254,7 @@ func wtobHeldRoleAttempt(c *identifierWToBCase, item expectedRecipientItem) bool
 // wtobWB14aRefusal is the body B's restoreArtifact builds for the restore c requests since
 // a1356b078d: 409 RESTORE_NOT_AVAILABLE naming the slug and name of the document's artifacts row
 // in B's rows after the window (restoreNotAvailable, api/artifact_removal.go:539-541 at
-// afce0e52). The refusal changes no row, appends no event and makes no call; of B's rows only the
+// da72fb0f). The refusal changes no row, appends no event and makes no call; of B's rows only the
 // keyed layer's copy of the answer under the request's own key may change, which WB-11b's own rule
 // holds to the answer B sent and to being the only row (wtobFxRefusedWrite.requestKey). Any other
 // effect is an error naming it.
@@ -346,7 +346,7 @@ var wtobWB9dPatterns = []string{"/api/v1/me/agreements"}
 
 // wtobWB9dEmptyPage is the one page census 21 recorded B answer the agreements read with: no agree
 // mark of the caller, and a request that names neither limit nor offset (listMyAgreements,
-// api/answer_agreements.go:308 at B e8e1d26b). A page with rows is a gap.
+// api/answer_agreements.go:308 at B da72fb0f). A page with rows is a gap.
 const wtobWB9dEmptyPage = `{"rows":[],"total":0,"limit":50,"offset":0}`
 
 // wtobWB9dAnswer permits B's answers of GET and HEAD /api/v1/me/agreements where W's router
