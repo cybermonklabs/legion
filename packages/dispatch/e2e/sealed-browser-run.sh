@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run a single Dispatch browser profile after dispatch-browser-built-inputs.sh exports the app.
-# Bazel retains the Playwright report and traces under TEST_UNDECLARED_OUTPUTS_DIR.
+# Bazel retains the Playwright reports, traces and single-worker log under TEST_UNDECLARED_OUTPUTS_DIR.
 set -euo pipefail
 
 : "${PGBIN:?the postgresql_server tool must supply PGBIN}"
@@ -21,11 +21,13 @@ case ${1:-} in
     export PLAYWRIGHT_BLOB_OUTPUT_DIR="$TEST_UNDECLARED_OUTPUTS_DIR/blob-report"
     export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$1.zip"
     rows=$TEST_UNDECLARED_OUTPUTS_DIR/rows
-    mkdir -p "$rows"
-    log=$(mktemp "${TEST_TMPDIR:-/tmp}/playwright-log.XXXXXX")
+    worker_logs=$TEST_UNDECLARED_OUTPUTS_DIR/dispatch-e2e-record/workers/worker-0
+    mkdir -p "$rows" "$worker_logs"
+    # The one-stack harness sends its servers' logs to stderr instead of making worker log files.
+    log=$worker_logs/playwright.log
     status=0
     e2e/name-files.sh bunx playwright test --config e2e/playwright.config.ts \
-      --project="$1" --workers=1 --output "$output" | tee "$log" || status=$?
+      --project="$1" --workers=1 --output "$output" |& tee "$log" || status=$?
     sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$log" | tail -n 1 > "$rows/alone-$1.txt"
     exit "$status"
     ;;
