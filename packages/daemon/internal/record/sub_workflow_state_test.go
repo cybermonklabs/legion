@@ -84,4 +84,42 @@ func TestSubWorkflowReadinessQueuesAReplacementInTheWritersTransaction(t *testin
 		must(t, rolledBack.Rollback(ctx))
 	})
 	assertSnapshot(st.Pool(), 2, ready)
+
+	merge := Merge{Number: 70, Repo: "acme/widgets", Head: "the-final-head", SHA: "the-squash", Base: "release"}
+	heads := map[string]string{merge.Repo: "the-child-head"}
+	inclusion := SubWorkflowMerge{Child: child.Key, Generation: child.Generation,
+		Repo: merge.Repo, Number: merge.Number, Head: merge.Head, MergeCommit: merge.SHA}
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := records.PutSubWorkflowReport(ctx, tx, child.Key, child.Generation, 1, heads, nil, nil)
+		must(t, err)
+		_, err = records.PutMergeSnapshot(ctx, tx, child.Key, merge)
+		must(t, err)
+		must(t, records.PutSubWorkflowMerge(ctx, tx, inclusion))
+		must(t, records.QueueSubWorkflowState(ctx, tx, parent, planGivenAt))
+		// The child's merge snapshot and a candidate inclusion do not prove inclusion.
+		assertSnapshot(tx, 3, ready)
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		inclusion.RequiredHeads = heads
+		must(t, records.PutSubWorkflowMerge(ctx, tx, inclusion))
+		must(t, records.QueueSubWorkflowState(ctx, tx, parent, planGivenAt))
+		assertSnapshot(tx, 4, `{"bound":{"generation":3,"block_id":"bound-block","work_ready":true,
+			"inclusion":{"child":"LEGION-611","repo":"acme/widgets","number":70,"base":"release","merge_commit":"the-squash"}}}`)
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		next, err := tx.Begin(ctx)
+		must(t, err)
+		restarted := child
+		restarted.Generation++
+		must(t, writeIssue(ctx, next, records, restarted))
+		must(t, records.QueueSubWorkflowState(ctx, next, parent, planGivenAt))
+		assertSnapshot(next, 5, notReady)
+		must(t, next.Rollback(ctx))
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		_, err := records.InvalidateSubWorkflowReport(ctx, tx, child.Key)
+		must(t, err)
+		must(t, records.QueueSubWorkflowState(ctx, tx, parent, planGivenAt))
+		assertSnapshot(tx, 5, notReady)
+	})
 }

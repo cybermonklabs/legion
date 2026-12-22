@@ -76,9 +76,19 @@ var Fields = []Field{FieldPhase, FieldTree, FieldSlot, FieldWaitingOn, FieldClai
 // SubWorkflowState is the readiness of one owner-declared task, used by the state route and
 // the state lane. Generation and BlockID tie the answer to the declaration that was evaluated.
 type SubWorkflowState struct {
-	Generation uint64 `json:"generation"`
-	BlockID    string `json:"block_id"`
-	WorkReady  bool   `json:"work_ready"`
+	Generation uint64                `json:"generation"`
+	BlockID    string                `json:"block_id"`
+	WorkReady  bool                  `json:"work_ready"`
+	Inclusion  *SubWorkflowInclusion `json:"inclusion,omitempty"`
+}
+
+// SubWorkflowInclusion is the actual merge proved to include a bound child's report.
+type SubWorkflowInclusion struct {
+	Child       string `json:"child"`
+	Repo        string `json:"repo"`
+	Number      int    `json:"number"`
+	Base        string `json:"base"`
+	MergeCommit string `json:"merge_commit"`
 }
 
 // The two values of a designGate change, beside Null for a step whose gate the issue holds no row

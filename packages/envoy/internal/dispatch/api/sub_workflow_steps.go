@@ -145,31 +145,9 @@ func (r stepsIssueReader) read(key, rootTask string) ([]model.StepTask, error) {
 }
 
 func (s *server) subWorkflowProgress(ctx context.Context, b workflowstore.Binding) (ready, pending *bool, err error) {
-	var data []byte
-	var open bool
-	err = s.deps.Store.Pool.QueryRow(ctx, `
-		select c.value, i.closed_at is null
-		from issues i
-		left join legion_current c on c.project = i.project_key and c.issue_key = $2 and c.field = $3
-		join legion_settings ls on ls.project = i.project_key
-		where i.key = $1
-	`, b.Child, b.Parent, legion.FieldSubWorkflows).Scan(&data, &open)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil, nil
-	}
-	if err != nil {
+	state, open, err := s.readSubWorkflowState(ctx, b)
+	if err != nil || state.BlockID == "" {
 		return nil, nil, err
-	}
-	if len(data) == 0 {
-		return nil, nil, nil
-	}
-	var states map[string]legion.SubWorkflowState
-	if err := json.Unmarshal(data, &states); err != nil {
-		return nil, nil, err
-	}
-	state, exists := states[b.Task]
-	if !exists || state.Generation != b.Generation || state.BlockID != b.BlockID {
-		return nil, nil, nil
 	}
 	verificationPending := false
 	if state.WorkReady && open {
@@ -182,4 +160,63 @@ func (s *server) subWorkflowProgress(ctx context.Context, b workflowstore.Bindin
 		})
 	}
 	return &state.WorkReady, &verificationPending, nil
+}
+
+func (s *server) readSubWorkflowState(ctx context.Context, b workflowstore.Binding) (legion.SubWorkflowState, bool, error) {
+	var data []byte
+	var open bool
+	err := s.deps.Store.Pool.QueryRow(ctx, `
+		select c.value, i.closed_at is null
+		from issues i
+		left join legion_current c on c.project = i.project_key and c.issue_key = $2 and c.field = $3
+		join legion_settings ls on ls.project = i.project_key
+		where i.key = $1
+	`, b.Child, b.Parent, legion.FieldSubWorkflows).Scan(&data, &open)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && len(data) == 0 {
+		return legion.SubWorkflowState{}, false, nil
+	}
+	if err != nil {
+		return legion.SubWorkflowState{}, false, err
+	}
+	var states map[string]legion.SubWorkflowState
+	if err := json.Unmarshal(data, &states); err != nil {
+		return legion.SubWorkflowState{}, false, err
+	}
+	state, exists := states[b.Task]
+	if !exists || state.Generation != b.Generation || state.BlockID != b.BlockID {
+		return legion.SubWorkflowState{}, false, nil
+	}
+	return state, open, nil
+}
+
+// verifiedSubWorkflowInclusion reads the canonical binding's state, not the parent's latest
+// merge or an attributed pull request of the child. A removed or replaced binding cannot use
+// a snapshot left by its earlier plan.
+func (s *server) verifiedSubWorkflowInclusion(ctx context.Context, child string) (*legion.SubWorkflowInclusion, error) {
+	pool := s.deps.Store.Pool
+	bindings, err := workflowstore.BindingsOf(ctx, pool, child)
+	if err != nil {
+		return nil, err
+	}
+	for _, b := range bindings {
+		if b.View {
+			continue
+		}
+		plans, err := workflowstore.IssuesPlans(ctx, pool, []string{b.Parent})
+		if err != nil {
+			return nil, err
+		}
+		if b.PublishedTask(latestStepPlan(plans[b.Parent])) == nil {
+			continue
+		}
+		state, _, err := s.readSubWorkflowState(ctx, b)
+		if err != nil {
+			return nil, err
+		}
+		if inclusion := state.Inclusion; inclusion != nil && inclusion.Child == child &&
+			inclusion.Number > 0 && inclusion.Base != "" && inclusion.MergeCommit != "" {
+			return inclusion, nil
+		}
+	}
+	return nil, nil
 }

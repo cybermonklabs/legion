@@ -302,6 +302,9 @@ func (c *comparisonReader) withLiveDeploy(ctx context.Context, check displaymode
 	var commitRepo *string
 	if scope := ciRepoScope(check); scope != "" {
 		repo, commitRepo = &scope, &scope
+	} else if compared.included && compared.bases[0].Repo != "" {
+		includedRepo := strings.ToLower(compared.bases[0].Repo)
+		repo, commitRepo = &includedRepo, &includedRepo
 	}
 	if c.deploys == nil {
 		c.deploys = map[string]currentDeploysAnswer{}

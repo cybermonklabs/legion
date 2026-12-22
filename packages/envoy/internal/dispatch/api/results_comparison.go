@@ -307,6 +307,7 @@ type comparison struct {
 	linked       []model.CheckBasis
 	reason       string
 	unread       string
+	included     bool // the sole branch basis is the bound child's recorded inclusion
 	mergeUnread  string
 	subjects     []headSubject
 	unordered    bool
@@ -475,6 +476,9 @@ func (c *comparisonReader) prefetchDefaultBranch(ctx context.Context, check disp
 		if result.CommitRepo != nil || compared.derivedAt(result) != nil || planned[key] {
 			continue
 		}
+		if compared.included && strings.EqualFold(result.CommitSHA, basis.MergeCommit) {
+			continue
+		}
 		if _, answered := c.commits[key]; answered {
 			continue
 		}
@@ -579,7 +583,39 @@ func (c *comparisonReader) clearHeadComparisons() {
 	c.headGeneration = c.fills.generation
 }
 
-// branchBases names the own branches and the merged linked repositories' branches. Placement
+func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.CheckBlock) comparison {
+	compared := c.attributedBranchBases(ctx, check)
+	if check.When != checkWhenAfterMerge {
+		return compared
+	}
+	// A non-absent attributed merge keeps its ordinary basis. A linked-only merge leaves
+	// an absent basis in the issue's repository; an inclusion can fill that basis.
+	if len(compared.bases) == 0 && compared.reason != model.ReasonNotMerged && compared.mergeUnread == "" {
+		return compared
+	}
+	for _, merge := range compared.merges {
+		if merge.state != mergeAbsent {
+			return compared
+		}
+	}
+	repo, answered := c.repositoryOf(ctx, check.IssueKey)
+	if answered && repo != nil {
+		if included, found := c.includedBranchBasis(ctx, check, *repo, ciRepoScope(check)); found {
+			if included.included {
+				if slices.ContainsFunc(compared.linked, func(basis model.CheckBasis) bool {
+					return strings.EqualFold(basis.Repo, included.bases[0].Repo)
+				}) {
+					return compared
+				}
+				included.linked = compared.linked
+			}
+			return included
+		}
+	}
+	return compared
+}
+
+// attributedBranchBases names the own branches and the merged linked repositories' branches. Placement
 // walks only the bases of the result's repository, not this served union (onNamedBranch).
 // With no known merge in the repositories the check counts, a failed discovery in one of them
 // marks the whole comparison (mergeUnread) and keeps every basis it names: the missed pull
@@ -587,7 +623,7 @@ func (c *comparisonReader) clearHeadComparisons() {
 // the issue's own repository counts that repository alone, and every other check counts every
 // repository. An `after_merge` check of such an issue has no basis to keep, and reads
 // read_failed for the not_merged the missed merge could change.
-func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.CheckBlock) comparison {
+func (c *comparisonReader) attributedBranchBases(ctx context.Context, check displaymodel.CheckBlock) comparison {
 	repo, answered := c.repositoryOf(ctx, check.IssueKey)
 	if !answered || repo == nil {
 		return noBases(c.nothingReason(ctx, check.IssueKey))
@@ -649,6 +685,29 @@ func (c *comparisonReader) branchBases(ctx context.Context, check displaymodel.C
 		compared.mergeUnread = model.ReasonReadFailed
 	}
 	return compared
+}
+
+func (c *comparisonReader) includedBranchBasis(ctx context.Context, check displaymodel.CheckBlock, ownRepo, scope string) (comparison, bool) {
+	inclusion, err := c.server.verifiedSubWorkflowInclusion(ctx, check.IssueKey)
+	if err != nil {
+		slog.Warn("dispatch: read the containing merge of a bound child", "issue", check.IssueKey, "error", err)
+		return noBases(model.ReasonReadFailed), true
+	}
+	if inclusion == nil || scope != "" && !strings.EqualFold(scope, inclusion.Repo) {
+		return comparison{}, false
+	}
+	if _, _, err := refs.SplitGitHubRepo(inclusion.Repo); err != nil {
+		return noBases(model.ReasonReadFailed), true
+	}
+	basis := model.CheckBasis{Kind: model.CheckBasisBranch, Branch: inclusion.Base, MergeCommit: inclusion.MergeCommit}
+	if !strings.EqualFold(inclusion.Repo, ownRepo) {
+		basis.Repo = inclusion.Repo
+	}
+	return comparison{
+		bases:    []model.CheckBasis{basis},
+		merges:   []mergeAnswer{{state: mergeHeld, commit: inclusion.MergeCommit}},
+		included: true,
+	}, true
 }
 
 // branchesIn chooses bases and their merge requirements in one repository. A default-branch
@@ -1104,6 +1163,19 @@ func (c *comparisonReader) commitStands(
 	if basis := c.resultBasisAt(ctx, check.IssueKey, compared.bases, result); basis != nil {
 		return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: basis}
 	}
+	if compared.included {
+		basis := compared.bases[0]
+		repo := c.commitRepositoryName(ctx, check.IssueKey, result.CommitRepo)
+		if strings.EqualFold(repo, basis.Repo) {
+			if strings.EqualFold(result.CommitSHA, basis.MergeCommit) {
+				return model.ResultCommitStands{Answer: model.CommitAtBasis, Basis: &basis}
+			}
+		} else if !slices.ContainsFunc(compared.linked, func(b model.CheckBasis) bool {
+			return strings.EqualFold(repo, b.Repo)
+		}) {
+			return model.ResultCommitStands{Answer: model.CommitOtherCommit}
+		}
+	}
 	if compared.unread == "" && compared.mergeUnread == "" {
 		// A comparison left unread is answered below, whether or not it named a basis, so its
 		// unknown answer can name the linked repository whose discovery failed.
@@ -1231,7 +1303,9 @@ func (c *comparisonReader) onNamedBranch(
 		}
 		rowNamed = !slices.ContainsFunc(compared.bases, namesRepository) &&
 			!slices.ContainsFunc(compared.linked, namesRepository)
-		compared = c.linkedBranchBases(ctx, check, owner.linked)
+		if !compared.included || !strings.EqualFold(compared.bases[0].Repo, owner.linked) {
+			compared = c.linkedBranchBases(ctx, check, owner.linked)
+		}
 		if len(compared.bases) == 0 {
 			return model.ResultCommitStands{Answer: model.CommitUnknown, Reason: compared.reason, Repo: owner.named}
 		}

@@ -5940,8 +5940,15 @@ test("a state change carries one step's design-gate answer and names that step",
   }
 });
 
-test("a sub-workflow state event replaces the issue's complete readiness map", () => {
-  const ready = { generation: 2, block_id: "prepare-block", work_ready: true };
+test("a sub-workflow state event replaces the issue's complete readiness and inclusion map", () => {
+  const inclusion = {
+    child: "ACME-2",
+    repo: "acme/widgets",
+    number: 70,
+    base: "release",
+    merge_commit: "a0".repeat(20),
+  };
+  const ready = { generation: 2, block_id: "prepare-block", work_ready: true, inclusion };
   const pending = { generation: 2, block_id: "check-block", work_ready: false };
   const field = "subWorkflows";
   const map = { prepare: ready, check: pending };
@@ -5952,6 +5959,11 @@ test("a sub-workflow state event replaces the issue's complete readiness map", (
   for (const change of [
     { field, old: map, new: null },
     { field, old: null, new: { prepare: { generation: 2, work_ready: true } } },
+    {
+      field,
+      old: null,
+      new: { prepare: { ...ready, inclusion: { ...inclusion, merge_commit: "" } } },
+    },
   ]) {
     expect(legionStateMessage.safeParse(changeMessage(change)).success).toBeFalse();
   }

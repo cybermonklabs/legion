@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -32,13 +33,42 @@ func SubWorkflowReadiness(ctx context.Context, tx pgx.Tx, records Store, issue s
 		if readiness == nil {
 			readiness = make(map[string]stateevent.SubWorkflowState)
 		}
-		readiness[task.Task] = stateevent.SubWorkflowState{
+		state := stateevent.SubWorkflowState{
 			Generation: stored.Version.Generation,
 			BlockID:    task.BlockID,
 			WorkReady:  TaskWorkReady(stored, task.Task, bindings),
 		}
+		binding := bindings[task.Task]
+		if binding.Started && binding.ReportCurrent && !binding.View && len(binding.ReportedHeads) != 0 {
+			state.Inclusion, err = recordedSubWorkflowInclusion(ctx, tx, records, binding)
+			if err != nil {
+				return nil, err
+			}
+		}
+		readiness[task.Task] = state
 	}
 	return readiness, nil
+}
+
+func recordedSubWorkflowInclusion(ctx context.Context, tx pgx.Tx, records Store, binding SubWorkflow) (*stateevent.SubWorkflowInclusion, error) {
+	child, err := records.Issue(ctx, tx, binding.Child)
+	if err != nil || child == nil || child.Generation != binding.ReportedGeneration || child.Merge.Base == "" {
+		return nil, err
+	}
+	inclusions, err := records.SubWorkflowMerges(ctx, tx, child.Key)
+	if err != nil {
+		return nil, err
+	}
+	merge := child.Merge
+	for _, inclusion := range inclusions {
+		if inclusion.Generation == child.Generation && len(inclusion.RequiredHeads) != 0 &&
+			inclusion.Number == merge.Number && strings.EqualFold(inclusion.Repo, merge.Repo) {
+			return &stateevent.SubWorkflowInclusion{
+				Child: child.Key, Repo: inclusion.Repo, Number: inclusion.Number, Base: merge.Base, MergeCommit: inclusion.MergeCommit,
+			}, nil
+		}
+	}
+	return nil, nil
 }
 
 // QueueSubWorkflowState queues a replacement snapshot in the same transaction as the change

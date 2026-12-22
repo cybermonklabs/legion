@@ -186,6 +186,9 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.store.ClearChangeGeneration(ctx, tx, started.Key, issue.Generation); err != nil {
 		return nil, err
 	}
+	if err := e.queueBoundParentsProgress(ctx, tx, started.Key, now); err != nil {
+		return nil, err
+	}
 	if err := e.followKeptMerge(ctx, tx, started.Key); err != nil {
 		return nil, err
 	}

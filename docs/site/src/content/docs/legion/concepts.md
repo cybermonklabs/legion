@@ -309,6 +309,8 @@ Legion selects the version only after Dispatch commits the move of that child's 
 If the child is the root of a tree with other issues still in the workflow, use ordinary takeover to move the tree before binding its root.
 The child keeps its own task and attempt records. Its owner uses `report_sub_workflow` to report the selected generation and plan version, the exact current task attempts and nested reports, and one joined head for each repository with passed work.
 A current report can let dependent tasks start. It does not replace the containing merge or the required verification that holds the close.
+For a bound child with no merge of its own, Dispatch reads its after-merge checks at the verified containing merge.
+The merge's commit, not the pull request's final head, is the basis of those checks.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and

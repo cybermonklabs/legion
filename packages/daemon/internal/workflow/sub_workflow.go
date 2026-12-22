@@ -652,6 +652,20 @@ func (e *Engine) subWorkflowChanged(ctx context.Context, tx pgx.Tx, issue string
 	return nil
 }
 
+// queueBoundParentsProgress retracts an earlier generation's inclusion from Dispatch when
+// the child starts a new change, before it has another plan or report to publish.
+func (e *Engine) queueBoundParentsProgress(ctx context.Context, tx pgx.Tx, child string, due time.Time) error {
+	binding, found, err := e.store.SubWorkflowOf(ctx, tx, child)
+	if err != nil || !found || binding.View {
+		return err
+	}
+	parent, err := e.store.Issue(ctx, tx, binding.Issue)
+	if err != nil || parent == nil {
+		return err
+	}
+	return e.store.QueueSubWorkflowState(ctx, tx, *parent, due)
+}
+
 func (e *Engine) subWorkflowBound(ctx context.Context, tx pgx.Tx, f intake.SubWorkflowBound) error {
 	if !f.View {
 		return nil

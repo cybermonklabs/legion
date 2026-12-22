@@ -15,7 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // afterMergeChecks is k5, a check compared with the branch the work merged into, and k6, a check
@@ -68,6 +72,68 @@ func wantBases(t *testing.T, what string, check afterMergeCheck, want ...afterMe
 // branchBasis is a branch basis of the issue's own repository, with the merge it must hold.
 func branchBasis(branch, merge string) afterMergeBasis {
 	return afterMergeBasis{Kind: "branch", Branch: branch, MergeCommit: merge}
+}
+
+func TestAfterMergeResultUsesTheBoundChildsVerifiedInclusion(t *testing.T) {
+	t.Parallel()
+	rig := newAfterMergeRig(t)
+	parent := rig.issue(t, "Containing workflow", "The enclosing workflow has no check.\n")
+	child := decodeBody[model.Issue](t, wantStatus(t, "create child",
+		dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": afterMergeProject, "parent": parent, "title": "Included workflow", "force": true,
+		}, "alice"), http.StatusCreated)).Key
+	uploadDocument(t, rig.handler, "/api/v1/issues/"+child, "verification.md", afterMergeChecks)
+	actor := daemonSessionOf(afterMergeProject)
+	plan := defaultPlanBody(actor, 1)
+	plan["tasks"] = []map[string]any{
+		{"id": "reference", "issue": child, "owner": "implementer", "block_id": "child-source"},
+	}
+	planID := uuid.NewString()
+	putPlanRecordOK(t, rig.handler, parent, planID, plan)
+	if _, err := legion.PutSettings(t.Context(), rig.database.Pool, afterMergeProject, "http://127.0.0.1:1", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	const branch = "release"
+	rig.github.carry(branch, afterMergeM)
+	writeKnownMergeOnBase(t, rig.database, "acme/widgets", 70, afterMergeH1, parent, branch, afterMergeM)
+	read := func() afterMergeCheck { t.Helper(); return rig.read(t, child)["k5"] }
+	atMerge := rig.record(t, child, "k5", "tester", "pass", afterMergeM)
+	wantStands(t, "parent's merge without verified inclusion", read().PassStands, "no", "no_result", nil, "")
+
+	if _, err := rig.database.Pool.Exec(t.Context(), `
+		insert into legion_observations (project, issue_key, field, value, observed_at)
+		values ($1, $2, 'sub_workflows', jsonb_build_object('reference', jsonb_build_object(
+			'generation',1,'block_id','child-source','work_ready',true,
+			'inclusion',jsonb_build_object('child',$3::text,'repo','acme/widgets','number',70,
+				'base',$4::text,'merge_commit',$5::text))), clock_timestamp())
+	`, afterMergeProject, parent, child, branch, afterMergeM); err != nil {
+		t.Fatal(err)
+	}
+	rig.record(t, child, "k5", "tester", "fail", afterMergeH1)
+	check := read()
+	wantBases(t, "child's containing squash", check, branchBasis(branch, afterMergeM))
+	wantStands(t, "pass at squash, not fail at final pull request head", check.PassStands, "yes", "", []string{atMerge}, afterMergeM)
+
+	foreign := rig.record(t, child, "k5", "tester", "fail", afterMergeM)
+	if _, err := rig.database.Pool.Exec(t.Context(),
+		`update check_results set commit_repo='acme/tools' where id=$1::uuid`, foreign); err != nil {
+		t.Fatal(err)
+	}
+	check = read()
+	if got := check.result(t, foreign).CommitStands.Answer; got != "other_commit" {
+		t.Fatalf("a result of a different repository stands %q, want other_commit", got)
+	}
+	wantStands(t, "the foreign result does not replace the pass", check.PassStands, "yes", "", []string{atMerge}, afterMergeM)
+
+	linkPullRequests(t, rig.handler, child, "https://github.com/acme/tools/pull/9")
+	writeKnownMergeOnBase(t, rig.database, "acme/tools", 9, afterMergeC1, "", "main", afterMergeC0)
+	check = read()
+	wantBases(t, "inclusion beside a merged link", check, branchBasis(branch, afterMergeM),
+		afterMergeBasis{Kind: "branch", Repo: "acme/tools", Branch: "main", MergeCommit: afterMergeC0})
+	wantStands(t, "the merged link does not hide the child's inclusion", check.PassStands, "yes", "", []string{atMerge}, afterMergeM)
+
+	putPlanRecordOK(t, rig.handler, parent, uuid.NewString(), defaultPlanBody(actor, 2))
+	wantStands(t, "replacement plan no longer has the binding", read().PassStands, "no", "no_result", nil, "")
 }
 
 // TestAnAfterMergeResultCountsOnlyAtACommitThatHoldsTheMerge: v-after-merge, cases 1, 2 and 3. An

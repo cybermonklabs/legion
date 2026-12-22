@@ -1224,6 +1224,15 @@ const legionSubWorkflowState = z.object({
   generation: z.number().int().positive(),
   block_id: nonEmptyString,
   work_ready: z.boolean(),
+  inclusion: z
+    .object({
+      child: issueKey,
+      repo: nonEmptyString,
+      number: z.number().int().positive(),
+      base: nonEmptyString,
+      merge_commit: nonEmptyString,
+    })
+    .optional(),
 });
 
 /** `api.Issue` — `workers` is keyed by a plain string, not by the role names this build knows, so

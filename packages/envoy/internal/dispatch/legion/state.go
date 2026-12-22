@@ -175,9 +175,19 @@ type Issue struct {
 
 // SubWorkflowState fences readiness to the declaration that the daemon evaluated.
 type SubWorkflowState struct {
-	Generation int64  `json:"generation"`
-	BlockID    string `json:"block_id"`
-	WorkReady  bool   `json:"work_ready"`
+	Generation int64                 `json:"generation"`
+	BlockID    string                `json:"block_id"`
+	WorkReady  bool                  `json:"work_ready"`
+	Inclusion  *SubWorkflowInclusion `json:"inclusion,omitempty"`
+}
+
+// SubWorkflowInclusion names the merge that the daemon verified for this bound child.
+type SubWorkflowInclusion struct {
+	Child       string `json:"child"`
+	Repo        string `json:"repo"`
+	Number      int    `json:"number"`
+	Base        string `json:"base"`
+	MergeCommit string `json:"merge_commit"`
 }
 
 // Slot is the admission slot an issue holds.
