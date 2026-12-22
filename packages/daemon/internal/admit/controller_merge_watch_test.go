@@ -13,9 +13,12 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // deployRepo is the repository of the pull requests a merging issue links in these tests: none of
@@ -158,12 +161,16 @@ func TestTheTickReadsThePullRequestsOfEveryOverdueMergeInOneStatement(t *testing
 func TestTheTickNamesTheLinkedPullRequestThatStillHoldsAMergedTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	admission := quiet(t, 2)
+	admission := quiet(t, 3)
+	const oldDeploy = "acme/deploy-old"
+	admission.engine = workflow.New(admission.store, workflow.Config{Project: testProject,
+		RepositoryRenames: ghrepo.MustRenames(ghrepo.MustRename(oldDeploy, deployRepo))}, admission.log, workflowtest.Core)
 	now := pastMergeBound(admission)
 	old, young := now.Add(-2*stalledMergeAfter), now.Add(-time.Hour)
-	const held, control = "LEGION-811", "LEGION-813"
+	const held, otherHeld, control = "LEGION-811", "LEGION-812", "LEGION-813"
 	seedQuietRoot(t, pool, held, "A", phase.Merging)
-	seedQuietRoot(t, pool, control, "B", phase.Merging)
+	seedQuietRoot(t, pool, otherHeld, "B", phase.Merging)
+	seedQuietRoot(t, pool, control, "C", phase.Merging)
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx, records := context.Background(), record.NewStore()
 		var links []record.PullRequestLink
@@ -176,16 +183,37 @@ func TestTheTickNamesTheLinkedPullRequestThatStillHoldsAMergedTask(t *testing.T)
 		if err := records.SetPullRequestLinkRefused(ctx, tx, deployRepo, 11, record.LinkRefusedFork); err != nil {
 			t.Fatalf("refuse the link of %s#11 as a fork's: %v", deployRepo, err)
 		}
+		if err := records.ReplacePullRequestLinks(ctx, tx, otherHeld, []record.PullRequestLink{
+			{Issue: otherHeld, Repo: oldDeploy, Number: 14},
+			{Issue: otherHeld, Repo: oldDeploy, Number: 15},
+			{Issue: otherHeld, Repo: oldDeploy, Number: 16},
+			{Issue: otherHeld, Repo: oldDeploy, Number: 17},
+		}); err != nil {
+			t.Fatalf("link the pull requests of %s: %v", otherHeld, err)
+		}
+		if err := records.MarkPullRequestLinkClearedRead(ctx, tx, oldDeploy, 15); err != nil {
+			t.Fatalf("mark the cleared link as read: %v", err)
+		}
 	})
 	own := ownPullRequest(held, 811, record.PullRequestMerged, old)
 	own.MergeSHA, own.MergedAt = "merge-811", old
+	otherOwn := ownPullRequest(otherHeld, 812, record.PullRequestMerged, old)
+	otherOwn.MergeSHA, otherOwn.MergedAt = "merge-812", old
 	resolved := linkedPullRequest(held, 8, record.PullRequestMerged, old)
 	resolved.MergeSHA, resolved.MergedAt = "merge-8", old
-	putPullRequests(t, pool, own, ownPullRequest(control, 813, record.PullRequestOpen, old),
+	// A found named row wins over a partner row, even if owned elsewhere or closed.
+	foreign := linkedPullRequest(held, 16, record.PullRequestOpen, old)
+	foreign.Repo = oldDeploy
+	closed := linkedPullRequest(otherHeld, 17, record.PullRequestClosed, old)
+	closed.Repo = oldDeploy
+	putPullRequests(t, pool, own, otherOwn, ownPullRequest(control, 813, record.PullRequestOpen, old),
 		linkedPullRequest(held, 7, record.PullRequestOpen, old), resolved, linkedPullRequest(held, 10, record.PullRequestOpen, young),
-		linkedPullRequest(held, 11, record.PullRequestOpen, old), linkedPullRequest(held, 12, record.PullRequestOpen, old))
+		linkedPullRequest(held, 11, record.PullRequestOpen, old), linkedPullRequest(held, 12, record.PullRequestOpen, old),
+		linkedPullRequest(otherHeld, 14, record.PullRequestOpen, old),
+		linkedPullRequest(otherHeld, 16, record.PullRequestOpen, old), foreign,
+		linkedPullRequest(otherHeld, 17, record.PullRequestOpen, old), closed)
 
-	listed, _ := overdueMerges(t, pool, admission)
+	listed, reads := overdueMerges(t, pool, admission)
 
 	if !slices.ContainsFunc(listed, func(entry record.StalledMerge) bool {
 		return entry.Issue == control && strings.EqualFold(entry.Repo, "acme/widgets") && entry.Number == 813
@@ -202,5 +230,16 @@ func TestTheTickNamesTheLinkedPullRequestThatStillHoldsAMergedTask(t *testing.T)
 	if len(ofHeld) != 1 || ofHeld[0].Task != want.Task || !strings.EqualFold(ofHeld[0].Repo, want.Repo) || ofHeld[0].Number != want.Number {
 		t.Fatalf("the tick lists %+v for %s, want %+v alone: its own pull request is recorded merged, and the linked %s#7 holds it in merging, open with no move past the bound",
 			ofHeld, held, want, deployRepo)
+	}
+	if !slices.ContainsFunc(listed, func(entry record.StalledMerge) bool {
+		return entry.Issue == otherHeld && strings.EqualFold(entry.Repo, deployRepo) && entry.Number == 14
+	}) {
+		t.Fatalf("the tick omitted %s's overdue linked pull request %s#14: %+v", otherHeld, deployRepo, listed)
+	}
+	if len(listed) != 3 {
+		t.Fatalf("the tick lists %+v, want only the two linked blockers and the open own pull request", listed)
+	}
+	if reads != 2 {
+		t.Errorf("the tick sent %d statements that read pull_requests, want one batch for the own rows and one for all linked rows", reads)
 	}
 }

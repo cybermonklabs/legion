@@ -727,26 +727,29 @@ func setHolds(ctx context.Context, store record.Store, renames ghrepo.Renames, t
 		}
 		switch {
 		case row == nil && link.ClearedRead:
-		case row == nil || row.Issue == issue && row.State == record.PullRequestOpen:
+		case row == nil || openLinkRowHoldsClose(issue, row.Issue, row.State):
 			holds = append(holds, heldLink{link: link, row: row})
 		}
 	}
 	return holds, nil
 }
 
-// OpenLinkedHolds is the recorded row of each open pull request that holds issue's close by its link
-// (setHolds): what a task whose own merge is recorded still waits on in merging, which the
-// controller's list of overdue merges names. A link that holds the close with no row, its read owed
-// or refused as unserved or unreadable, names no pull request a merger can report merged.
-func (e *Engine) OpenLinkedHolds(ctx context.Context, tx pgx.Tx, issue string) ([]*record.PullRequest, error) {
-	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue)
-	if err != nil {
+func openLinkRowHoldsClose(issue, rowIssue string, state record.PullRequestState) bool {
+	return rowIssue == issue && state == record.PullRequestOpen
+}
+
+// OpenLinkedHolds reads the recorded-open part of setHolds for the controller's overdue merges.
+// A missing or refused row names no pull request a merger can report.
+func (e *Engine) OpenLinkedHolds(ctx context.Context, tx pgx.Tx, issues []string) (map[string][]*record.LinkedPullRequestRow, error) {
+	rows, err := record.LinkedPullRequestRows(ctx, tx, issues, e.cfg.RepositoryRenames)
+	if err != nil || len(rows) == 0 {
 		return nil, err
 	}
-	var open []*record.PullRequest
-	for _, held := range holds {
-		if held.hold() == record.PullRequestHoldOpen {
-			open = append(open, held.row)
+	open := make(map[string][]*record.LinkedPullRequestRow)
+	for i := range rows {
+		pr := &rows[i]
+		if openLinkRowHoldsClose(pr.LinkIssue, pr.Issue, pr.State) {
+			open[pr.LinkIssue] = append(open[pr.LinkIssue], pr)
 		}
 	}
 	return open, nil

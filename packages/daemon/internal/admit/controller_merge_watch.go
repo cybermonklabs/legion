@@ -66,35 +66,41 @@ func (a *Admission) stalledMerges(ctx context.Context, tx pgx.Tx, issues []recor
 		return nil, err
 	}
 	sameRepo := a.engine.RepositoryRenames().Same
-	var linkedByIssue map[string][]*record.PullRequest
-	var stalled []record.StalledMerge
+	// OpenRuns sorts by issue, so each issue waiting on linked merges appears once in the batch.
+	var linkedIssues []string
 	for _, run := range overdue {
 		task := mergeTask{issue: run.Ref.Issue(), task: run.Ref.Task().String()}
 		pr := own[run.Ref]
 		if pr == nil || record.LeftBehind(active[task], pr, sameRepo) {
+			delete(own, run.Ref)
 			continue
 		}
-		waits := []*record.PullRequest{pr}
+		if pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase &&
+			(len(linkedIssues) == 0 || linkedIssues[len(linkedIssues)-1] != task.issue) {
+			linkedIssues = append(linkedIssues, task.issue)
+		}
+	}
+	linked, err := a.engine.OpenLinkedHolds(ctx, tx, linkedIssues)
+	if err != nil {
+		return nil, err
+	}
+	var stalled []record.StalledMerge
+	for _, run := range overdue {
+		pr := own[run.Ref]
+		if pr == nil {
+			continue
+		}
+		issue, task := run.Ref.Issue(), run.Ref.Task().String()
 		switch {
-		case pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase:
-			// More than one task can wait on the same issue's links after its own merge.
-			var known bool
-			waits, known = linkedByIssue[task.issue]
-			if !known {
-				if waits, err = a.engine.OpenLinkedHolds(ctx, tx, task.issue); err != nil {
-					return nil, err
-				}
-				if linkedByIssue == nil {
-					linkedByIssue = make(map[string][]*record.PullRequest)
-				}
-				linkedByIssue[task.issue] = waits
+		case pr.State == record.PullRequestOpen:
+			if !pr.HeadUpdatedAt.After(cutoff) {
+				stalled = append(stalled, record.StalledMerge{Issue: issue, Task: task, Repo: pr.Repo, Number: pr.Number})
 			}
-		case pr.State != record.PullRequestOpen:
-			continue
-		}
-		for _, waited := range waits {
-			if !waited.HeadUpdatedAt.After(cutoff) {
-				stalled = append(stalled, record.StalledMerge{Issue: task.issue, Task: task.task, Repo: waited.Repo, Number: waited.Number})
+		case pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase:
+			for _, wait := range linked[issue] {
+				if !wait.HeadUpdatedAt.After(cutoff) {
+					stalled = append(stalled, record.StalledMerge{Issue: issue, Task: task, Repo: wait.Repo, Number: wait.Number})
+				}
 			}
 		}
 	}
