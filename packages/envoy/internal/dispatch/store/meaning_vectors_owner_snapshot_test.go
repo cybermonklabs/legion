@@ -81,7 +81,7 @@ func TestMeaningVectorRepairWaitsForSnapshotBeforeCopyGetsXID(t *testing.T) {
 			if _, err := db.Pool.Exec(ctx, `update issues set project_key='MVTO' where key='LABL-1'`); err != nil {
 				t.Fatal(err)
 			}
-			if err := observeMeaningVectorOwnerRepairs(ctx, db.Pool, 20); err != nil {
+			if err := observeRepairs(ctx, db.Pool, meaningVectorOwnerRepairQueue, 20); err != nil {
 				t.Fatal(err)
 			}
 			var seen bool

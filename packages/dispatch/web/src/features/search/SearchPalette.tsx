@@ -1,6 +1,7 @@
 import {
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
 } from "@legion/contracts/dispatch-api-constants";
 import { snippetSegments } from "@legion/contracts/dispatch-snippet";
@@ -1183,6 +1184,8 @@ function PaletteDialog({
             >
               {degraded === SEARCH_DEGRADED_INDEXES_BUILDING ? (
                 "The search indexes are still being built after a deploy, so a hit may be missing or ranked lower."
+              ) : degraded === SEARCH_DEGRADED_MEANING_PARTIAL ? (
+                "Posts that were messages in a large project are found by their words alone until their index is built, so one that uses other words may be missing."
               ) : (
                 <>
                   Searching words only: meaning search{" "}

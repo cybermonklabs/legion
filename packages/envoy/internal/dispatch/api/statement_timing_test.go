@@ -191,7 +191,7 @@ func TestStatementTimings(t *testing.T) {
 	// the snippet-origin flag and cut (documentSearchSeen). Main's two related texts in the Before
 	// branch bind none.
 	relatedKeywordExcludingArguments := slices.Concat(relatedKeywordArguments, excludedOwners, documentSearchSeen())
-	relatedMeaningExcludingArguments := slices.Concat(relatedMeaningArguments, excludedOwners, documentSearchSeen())
+	relatedMeaningExcludingArguments := slices.Concat(relatedMeaningArguments, excludedOwners, documentSearchSeen(), movedCommentArguments(nil))
 	// The probe is measured on a subject of its own, subjects.ProbeLexemes, the project's twenty
 	// rarest words rather than the three the other statements are measured on. Twenty is the
 	// list a question of a paragraph or two hands the picker, and rare is what it hands it: of
@@ -294,7 +294,7 @@ func TestStatementTimings(t *testing.T) {
 		benchtime.Statement{SQL: mainAt4975SearchQueryMeaningScoped, Args: mainAt4975Arguments(afterSearchMeaningArguments, true),
 			Setup: slices.Concat(meaningSetup, countWorkMem)},
 		[]benchtime.Statement{meaningRead, count, {SQL: present.meaningScoped, Setup: countReset,
-			Args: bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchMeaningArguments)}})
+			Args: withMovedArguments(bm25ReadAnswered(t, context.Background(), database, afterParameters, afterSearchMeaningArguments))}})
 	// relatedKeywordQuery and relatedMeaningQuery are gated on the document arm they share
 	// rather than on either whole statement. The arm is the piece whose text differs, and it is
 	// a fraction of a second of a statement of about ten, whose other four arms, fusion, page

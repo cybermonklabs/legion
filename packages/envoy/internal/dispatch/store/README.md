@@ -260,6 +260,7 @@ A table read without a shadow is listed with its reason in `asof.MachineryTables
 The machinery tables are read as they stand now.
 For a `CutReadTables` entry, content must be restricted to the cut.
 Access predicates use current grants so an earlier cut cannot restore access the caller has lost.
+A partition of a listed table is read under its table's entry, since no list can name the partitions of `moved_comment_vectors` that a project made later gets.
 
 **Thirteen indexes on `events` serve the reads at a cut.**
 Each index is a migration of its own, marked `-- pgmigrate:non-transactional`, holding one `CREATE INDEX CONCURRENTLY IF NOT EXISTS`.
@@ -552,9 +553,10 @@ The moved posts' `embeddings` rows are copied by a background pass, `docs.CopyMo
 Each batch copies at most three `message_block` rows that hold a vector, in (owner, window suffix) order from the cursor in `embeddings_copy`, in a transaction of its own, and fills the twins the parking migration gave the windows pending at the migration.
 A batch only tries, and never waits for, each post's owner lock (`store.TryLockOwners`) and then the post's comment-side and message-side `meaning_vectors_sync` keys (`pg_try_advisory_xact_lock`): a writer that holds either ends the batch, which writes nothing and runs again on the next tick, and a writer that arrives later waits in its key trigger until the batch commits.
 The tick gives the pass 5 s, and a tick that leaves rows is full.
-The pass records its end in `embeddings_copy.ended`, and `store.SettleMovedEmbeddingsCopy` then sets `embeddings_copy.done`.
-That record, read with `select done from embeddings_copy`, beside each build's record in `server_build_announcements`, is what the build that deletes the message tables reads to know that release 1 has copied every moved post's windows.
+The pass records its end in `embeddings_copy.ended`, and `store.SettleMovedEmbeddingsCopy` then sets `embeddings_copy.done` once no project of `moved_comment_vectors` holding more copies than the search reads exactly still owes its partition's index (Meaning vectors, below).
+That record, read with `select done from embeddings_copy`, beside each build's record in `server_build_announcements`, is what the build that deletes the message tables reads to know that release 1 has copied every moved post's windows and that the search by meaning finds them through their copies.
 Once `done` is set, each run of the pass reads that row and sends nothing else.
+Until it is set, the index pass settles the copy too, each minute, so an index that a pass outlived and that ends valid still sets `done`.
 SQL cannot split a body as `itemblocks.Split` does, so the copy and the mirror queue each revision they make of a moved post's blocks in `comment_block_texts_owed`, and the tick's texts arm records the texts of those blocks in `comment_block_texts` from the body of that revision: the comment's current body, or a body that `post_body_history` keeps.
 The arm reads the queue only while the catalog holds it, and reads an `undefined_table` error as an empty queue, since the deletion build drops the queue once it is empty.
 It drains at most 200 posts and for at most 2 s a tick, each post in one transaction under its owner lock.
@@ -696,6 +698,7 @@ On an older schema without `meaning_vectors`, it skips the pass.
 A project move leaves its vectors in the previous partition until repair, so the new project misses them in the meantime.
 Moves are rare; repair normally runs on the next minute's maintenance pass after older transactions end, but a backlog or busy source can delay it.
 No search reads this table yet.
+`moved_comment_vectors`, below, is the table the search by meaning of the moved posts reads.
 
 A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index pass removes it; deleting or replacing the table row does not.
 The delete trigger's removal of a deleted source's copy (a soft-deleted comment or message removes its windows' source rows, and the trigger takes their copies from the partition the rows' `project_key` names), an owner repair's move, and a re-embed's replacement of an older vector each leave the old entry in the graph.
@@ -810,4 +813,13 @@ Neither the fill nor initial index builds block server startup.
 Do not ship the meaning arm until the embeddings cleanup, 104 GiB database tier and startup prewarming are in place.
 Its pull request must demonstrate that the cold path meets the search bound, or keep the meaning half answering by keyword when that path would exceed it.
 In the one-graph measurement, two fully cold meaning-arm queries took 59.2 and 21.8 seconds after a preceding query hit its 60-second statement timeout; warm runs alone do not establish the bound.
+
+**The moved posts' copies.**
+`moved_comment_vectors` holds a copy of each `comment_block` window of a moved post (`comments.moved`) that holds a vector and a project, kept equal to `embeddings` by the triggers `embeddings_moved_copy_*` in the writer's own transaction.
+The search by meaning of the moved posts reads it, at the present, at a cut and in the related-item check, and reads no `embeddings` window and no `meaning_vectors` graph.
+It is list-partitioned by project as `meaning_vectors` is: the index pass gives each project with no partition its own first (`EnsureMovedCommentVectorPartitions`), each in a transaction of its own under `lock_timeout = '500ms'` and a try-lock, moving the project's rows out of the default partition, and a lock timeout is logged at INFO and tried again on the next pass.
+Each attach queues the moved project's comments in `moved_comment_vector_repairs`, and the maintenance pass writes their copies again from `embeddings` once older transactions end (`RepairMovedCommentVectors`), each batch under the posts' message-side `meaning_vectors_sync` keys taken by a try: it deletes the posts' copies from every partition, the default among them, so a write planned against the old partition map leaves no stale copy.
+A search reads each project apart: a project holding at most `MovedCommentVectorExactWindows` (10,000) copies exactly, and a larger one through its partition's HNSW index, which the index pass builds once `embeddings_copy.ended` is set (`BuildMovedCommentVectorIndexes`), concurrently, on `embedding` with cosine distance and `meaning_vectors`' `m = 48` and `ef_construction = 400`, under the key of `meaning_vectors`' index builds; until that index is valid the search skips the project and marks its answer `meaning_partial`.
+The default partition never gets an index: a project still in it is read exactly, whatever its size.
+The partitions, their indexes and the triggers read no message table, so the build that deletes the message tables keeps them.
 

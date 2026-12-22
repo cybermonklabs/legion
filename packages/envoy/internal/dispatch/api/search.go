@@ -999,27 +999,31 @@ func (k searchKinds) candidateKinds() searchKinds {
 // those kinds have an index of their own: a document or comment that shares no word with the
 // query is not found at the present. Each document and comment its kind's keyword arm keeps takes
 // the meaning of its own windows instead, read through embeddings_window_owner within a window
-// budget of each kind (searchOwnWindowLegs). So a search of the present whose kinds are those
-// alone still runs a meaning statement, which reads the query's vector, the floor and the
-// embedder's identity in those windows alone; since it runs no meaning arm, runSearch gives it a
-// meaning slot only if one is free, and with none answers it by its keyword statement, unmarked
-// and with no embedding call, as the search with keywords_only answers (searchKinds.hasMeaningArm),
-// where any other interactive search waits in line for a slot (meaningSlots.waitInteractive). A
-// search at a cut leaves both arms out too (searchAsOfMeaningBody) and has no own-window legs, so
-// it finds and ranks documents and comments by their words alone; a search at a cut whose kinds
-// are those alone runs its keyword statement, with no slot and no embedding call (runSearch). An
-// index of their own for those two kinds, a binary HNSW graph of each kind's vectors alone,
-// removes every use of this set at once: the masks in buildSearchMeaningBody and
-// searchAsOfMeaningBody, the own-window legs that stand in for the present's arms, and the keyword
-// answer a set with no other arm takes at a cut or when every slot is held. Restoring the arms at
-// the present alone would give a keyword-matched document or comment two meaning rows, its arm's
-// and its own windows', and count its meaning twice.
+// budget of each kind (searchOwnWindowLegs), but for a moved post, a comment that was a message,
+// which the moved posts' arm finds by meaning at the present and at a cut, through copies of its
+// windows of its own table (searchMovedCommentArm). So a search of the present of documents alone
+// still runs a meaning statement, which reads the query's vector, the floor and the embedder's
+// identity in those windows alone; since it runs no meaning arm, runSearch gives it a meaning slot
+// only if one is free, and with none answers it by its keyword statement, unmarked and with no
+// embedding call, as the search with keywords_only answers (searchKinds.hasMeaningArm), where any
+// other interactive search, one of comments among them, waits in line for a slot
+// (meaningSlots.waitInteractive). A search at a cut leaves both arms out too
+// (searchAsOfMeaningBody) and has no own-window legs, so it finds and ranks documents and comments
+// by their words alone, but for the moved posts' arm; a search at a cut of documents alone runs its
+// keyword statement, with no slot and no embedding call (runSearch). An index of their own for
+// those two kinds, a binary HNSW graph of each kind's vectors alone, removes every use of this set
+// at once: the masks in buildSearchMeaningBody and searchAsOfMeaningBody, the own-window legs that
+// stand in for the present's arms, and the keyword answer a set with no other arm takes at a cut or
+// when every slot is held. Restoring the arms at the present alone would give a keyword-matched
+// document or comment two meaning rows, its arm's and its own windows', and count its meaning
+// twice.
 const searchMeaningUnindexedKinds = searchKinds(1<<searchDocumentKind | 1<<searchCommentKind)
 
 // hasMeaningArm reports whether a meaning statement over this set runs a meaning arm, at the
-// present or at a cut: whether it ranks a kind outside searchMeaningUnindexedKinds.
+// present or at a cut: whether it ranks a kind outside searchMeaningUnindexedKinds, or comments,
+// whose moved posts' arm it runs (searchMovedCommentArm).
 func (k searchKinds) hasMeaningArm() bool {
-	return k|searchMeaningUnindexedKinds != searchNoKind
+	return k|searchMeaningUnindexedKinds != searchNoKind || k&(1<<searchCommentKind) == 0
 }
 
 // ranked is the names of the kinds this set ranks, in searchIndexedKinds' order, and nil for the
@@ -1096,7 +1100,7 @@ var searchStatementsByKinds [int(searchNoKind) + 1]searchStatements
 // statements of its own (search_as_of.go).
 func (k searchKinds) statements() *searchStatements {
 	pair := &searchStatementsByKinds[k]
-	pair.once.Do(func() { pair.build(k, 0) })
+	pair.once.Do(func() { pair.build(k, 0, nil) })
 	return pair
 }
 
@@ -1124,7 +1128,7 @@ func (k searchKinds) statementsAround(missing store.SearchIndexSet) *searchState
 		return built.(*searchStatements)
 	}
 	built := &searchStatements{}
-	built.build(k, missing)
+	built.build(k, missing, nil)
 	kept, _ := searchStatementsAround.LoadOrStore(key, built)
 	return kept.(*searchStatements)
 }
@@ -1135,8 +1139,29 @@ func (p searchParameters) statements() *searchStatements {
 	return p.kinds.statementsAround(p.missingIndexes)
 }
 
-// build writes every statement of the set k, read around the search indexes missing.
-func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet) {
+// searchStatementsOf answers the statements a search on s runs: its kinds' statements read around
+// the search indexes it found missing (searchParameters.statements) on every server the deployment
+// builds, and on a test server that adds comment meaning arms (testServerOptions'
+// commentMeaningArms) statements of its own, with those arms, built on its first ask and kept on
+// that server alone, so a test beside it never meets its arms.
+func (s *server) searchStatementsOf(p searchParameters) *searchStatements {
+	if len(s.commentMeaningArms) == 0 {
+		return p.statements()
+	}
+	key := searchStatementsAroundKey{kinds: p.kinds, missing: p.missingIndexes}
+	if built, ok := s.ownSearchStatements.Load(key); ok {
+		return built.(*searchStatements)
+	}
+	built := &searchStatements{}
+	built.build(p.kinds, p.missingIndexes, s.commentMeaningArms)
+	kept, _ := s.ownSearchStatements.LoadOrStore(key, built)
+	return kept.(*searchStatements)
+}
+
+// build writes every statement of the set k, read around the search indexes missing, each meaning
+// statement with the moved posts' arm and the comment meaning arms of extra where k ranks comments,
+// binding the moved posts' two arguments after every other (searchBM25MovedParams).
+func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet, extra []searchCommentArm) {
 	exclude := k.exclusion()
 	k = k.candidateKinds()
 	keyword := func(projects searchProjectScope, window searchWindow, seen int) string {
@@ -1165,8 +1190,12 @@ func (pair *searchStatements) build(k searchKinds, missing store.SearchIndexSet)
 	pair.bm25CountSeveralUntil = count(searchSeveralProjects, searchUntil)
 	meaning := func(projects searchProjectScope, window searchWindow, seen int, scope meaningProjectScope) string {
 		meaningKinds := k | searchMeaningUnindexedKinds
-		return searchQOpenerIn(12, window, true, projects) + searchMeaningArms(seen, scope, window, meaningKinds) +
-			searchBM25MeaningPage(projects, window, k, meaningKinds, exclude, searchBM25ParamsFor(12, seen, window), missing)
+		p := searchBM25ParamsFor(12, seen, window)
+		comments, names := searchCommentMeaningArms(k, func() string {
+			return searchMovedCommentArm(window, seen, searchBM25MovedParams(p, missing))
+		}, extra)
+		return searchQOpenerIn(12, window, true, projects) + searchMeaningArms(seen, scope, window, meaningKinds) + comments +
+			searchBM25MeaningPage(projects, window, k, meaningKinds, names, exclude, p, missing)
 	}
 	pair.meaningEvery = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningEveryProject)
 	pair.meaningScoped = meaning(searchOneProject, searchSince, searchMeaningSeenParam, meaningOneProject)
@@ -1752,19 +1781,24 @@ func (scope meaningProjectScope) joined() bool {
 // subquery up into that join, and it changes no answer, since artifact_id is document_search's
 // key.
 func searchQueryMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope) string {
-	return buildSearchMeaningBody(keywordLegs, fused, exclude, seen, scope, searchSince, 0)
+	return buildSearchMeaningBody(keywordLegs, fused, exclude, seen, scope, searchSince, 0, nil)
 }
 
-// buildSearchMeaningBody emits the selected meaning arms and the page over them and keywordLegs,
-// with the own-window legs of the kinds the present leaves out of its meaning arms
-// (searchOwnWindowLegs). The related-item check builds its statements with it; present search
-// follows searchMeaningArms with searchBM25MeaningPage. Window-owner joins inside the candidate
-// limit probe a primary key through a lateral LIMIT 1, preventing an expensive join when q is
-// inlined.
-func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds) string {
+// buildSearchMeaningBody emits the selected meaning arms, the moved posts' arm and the comment
+// meaning arms extra adds where the statement ranks comments, and the page over them and
+// keywordLegs, with the own-window legs of the kinds the present leaves out of its meaning arms
+// (searchOwnWindowLegs). The related-item check builds its statements with it, with the acting
+// credential at seen, then the viewer and searchOriginLateral's two, and the moved posts' two
+// arguments after them; present search follows searchMeaningArms with searchBM25MeaningPage.
+// Window-owner joins inside the candidate limit probe a primary key through a lateral LIMIT 1,
+// preventing an expensive join when q is inlined.
+func buildSearchMeaningBody(keywordLegs, fused, exclude string, seen int, scope meaningProjectScope, window searchWindow, kinds searchKinds, extra []searchCommentArm) string {
 	arms := kinds | searchMeaningUnindexedKinds // the present leaves those kinds' arms out
-	return searchMeaningArms(seen, scope, window, arms) +
-		searchMeaningRankedPageOver(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms, searchOwnWindowLegs(kinds, seen))
+	comments, names := searchCommentMeaningArms(kinds, func() string {
+		return searchMovedCommentArm(window, seen, searchMovedParamsAfter(seen+3))
+	}, extra)
+	return searchMeaningArms(seen, scope, window, arms) + comments +
+		searchMeaningRankedPageOver(keywordLegs, fused, exclude, searchPresentTexts, "", seen, arms, names, searchOwnWindowLegs(kinds, seen))
 }
 
 // searchMeaningArms is the meaning arms' CTEs of the kinds a statement ranks, each
@@ -1924,16 +1958,18 @@ var searchMeaningAskOwnerRule = `
      and (owner_project is not null or issue_key is not null or ` +
 	access.ItemOwnerClause("issue_key", "coalesce(artifact_id, block_artifact_id)", searchViewer) + `)`
 
-// searchMeaningRankedPage joins the selected keyword and meaning arms, then ranks and pages
-// their results. seen is the parameter for the acting credential. A search at a cut runs it: its
-// legs are each list's first $7 rows (searchRankedLegs).
-func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds) string {
-	return searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown, seen, kinds, searchRankedLegs)
+// searchMeaningRankedPage joins the selected keyword and meaning arms and the comment meaning arms
+// comments names, then ranks and pages their results. seen is the parameter for the acting
+// credential. A search at a cut runs it: its legs are each list's first $7 rows (searchRankedLegs).
+func searchMeaningRankedPage(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds, comments []string) string {
+	return searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown, seen, kinds, comments, searchRankedLegs)
 }
 
 // searchMeaningRankedPageOver is searchMeaningRankedPage over legs, the CTE that hands fused and
-// legs_unique their rows from ranked: searchRankedLegs, or at the present searchOwnWindowLegs.
-func searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds, legs string) string {
+// legs_unique their rows from ranked: searchRankedLegs, or at the present searchOwnWindowLegs. Its
+// total counts the comment kind's meaning list (searchCommentMeaningList), so a comment the list
+// drops is not counted.
+func searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown string, seen int, kinds searchKinds, comments []string, legs string) string {
 	var arms strings.Builder
 	arms.WriteString(keywordLegs)
 	for index, kind := range searchIndexedKinds {
@@ -1942,9 +1978,9 @@ func searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown strin
 			arms.WriteString(kind)
 		}
 	}
-	return searchKindsCTE(arms.String(), exclude, seen) + `ranked as (
+	return searchMeaningListCTE(arms.String(), comments, exclude, seen) + `ranked as (
   select *, row_number() over (partition by kind, list order by own desc, r desc, updated_at desc, id) as pos
-    from kinds
+    from listed
 ),
 ` + legs + fused + `legs_unique as (
   select distinct on (kind, id) kind, issue_key, owner_artifact_id, artifact_id, id, block_id, covers,
@@ -1953,7 +1989,7 @@ func searchMeaningRankedPageOver(keywordLegs, fused, exclude, texts, shown strin
    order by kind, id, (window_id is null), r desc
 ),
 totals as (
-  select (select count(*) from (select distinct kind, id from kinds) u) as total,
+  select (select count(*) from (select distinct kind, id from listed) u) as total,
          (select count(*) from fused) as reachable,
          false as capped
 ),
@@ -1980,6 +2016,9 @@ type searchOwnWindowKind struct {
 	blockKind, blockOwner, join string
 	// budget is the kind's window budget.
 	budget int
+	// served is an SQL test over the candidate row l, empty for none, true of an item another arm
+	// finds by meaning: its windows spend none of the budget and give it no meaning row.
+	served string
 }
 
 // searchOwnWindowKinds is each kind an own-window leg can read. searchOwnWindowLegs reads only
@@ -1992,8 +2031,13 @@ var searchOwnWindowKinds = [...]searchOwnWindowKind{
 		budget: searchOwnWindowDocumentWindows},
 	{kind: searchCommentKind, windowKind: refs.ItemComment.WindowKind(), ownerKey: "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id",
 		blockKind: refs.ItemComment.BlockKind(), blockOwner: "'" + refs.ItemComment.WindowOwnerKey("") + "' || l.id",
-		budget: searchOwnWindowCommentWindows},
+		budget: searchOwnWindowCommentWindows, served: searchMovedPostServed},
 }
+
+// searchMovedPostServed is the comment leg's served: a moved post, which the moved posts' arm finds
+// by meaning (searchMovedCommentArm), so its windows take no place in the comments' window budget
+// and it takes one meaning place, the arm's, however many lists find it.
+const searchMovedPostServed = `(select served_post.moved from comments served_post where served_post.id = l.id::uuid)`
 
 // searchOwnWindowLegs is the legs CTE of a meaning statement of the present over kinds, the set
 // the statement leaves out: each list's first $7 rows (ranked_legs), and, for each kind of
@@ -2122,12 +2166,17 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
             where (` + visible + `) is not true
          )`
 	}
+	ownWindows := ""
+	if own.served != "" {
+		ownWindows = `
+                   and not coalesce(` + own.served + `, false)`
+	}
 	count := func(limit string) string {
 		return `cross join lateral (
         select count(*) as windows
           from (select from embeddings c
                  where c.kind = '` + windowKind + `' and split_part(c.id, '#', 1) = ` + ownerKey + `
-                   and ` + seen("c") + `
+                   and ` + seen("c") + ownWindows + `
                  limit ` + limit + `) c
       ) n`
 	}
@@ -2163,7 +2212,7 @@ func searchOwnWindowLeg(own searchOwnWindowKind, visible string) string {
         from embeddings e
        where e.kind = '` + windowKind + `' and split_part(e.id, '#', 1) = ` + ownerKey + `
          and e.model = $11
-         and ` + seen("e") + `
+         and ` + seen("e") + ownWindows + `
        order by r desc nulls last, window_id
        limit 1
     ) w
@@ -2915,8 +2964,8 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 	case parameters.keywordsOnly:
 		run = s.runKeywordsOnly
 	case parameters.wordsAloneAtACut():
-		// A search at a cut has no document or comment meaning arm and no own-window leg, so such
-		// a set answers by its keyword statement, unmarked, with no slot or embedding call.
+		// A search of documents alone at a cut has no meaning arm and no own-window leg, so it
+		// answers by its keyword statement, unmarked, with no slot or embedding call.
 		run = s.runKeywordsOnly
 	case s.deps.Embedder == nil:
 		trace.noteNoEmbedder()
@@ -2925,9 +2974,9 @@ func (s *server) runSearch(ctx context.Context, origin searchorigin.Origin, para
 		// waits in line rather than piling another embedding and meaning statement on the
 		// database: the answerer waits for one within its deadline, and an interactive search
 		// waits up to meaningSlotWaitBound and, if none comes free, runs its keyword statement alone
-		// (runKeywordBusy). A search of the present whose set runs no meaning arm takes a slot only
-		// if one is free, and with none answers by its keyword statement, unmarked and with no
-		// embedding call (searchMeaningUnindexedKinds).
+		// (runKeywordBusy). A search of the present of documents alone takes a slot only if one is
+		// free, and with none answers by its keyword statement, unmarked and with no embedding
+		// call (searchMeaningUnindexedKinds).
 		slots := s.meaningSearchSlots()
 		held := true
 		switch {
@@ -3404,6 +3453,18 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 	}
 	started := time.Now()
 	bound, _ := s.searchBounds(ctx)
+	// The projects the moved posts' arm reads, each by its path. A search at a cut reads them on
+	// the pool before it opens its transaction (readMovedCommentPlan says why); a search of the
+	// present reads them in its transaction, below. A set that leaves comments out reads none, and
+	// its statement binds the arm's arguments empty.
+	var moved movedCommentPlan
+	var err error
+	reads := parameters.kinds.readsMovedComments()
+	if reads && parameters.versions != nil {
+		if moved, err = s.readMovedCommentPlan(ctx, s.deps.Store.Pool, parameters.viewer, parameters.readableProjects(), !parameters.namesProjects()); err != nil {
+			return displaymodel.SearchResponse{}, err
+		}
+	}
 	tx, err := s.beginMeaningRead(ctx, parameters, bound)
 	if err != nil {
 		return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
@@ -3419,7 +3480,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 				return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 			}
 		}
-		statement, shape = meaningStatementAtACut(parameters, filled)
+		statement, shape = meaningStatementAtACut(parameters, filled, s.commentMeaningArms)
 	} else {
 		// Each flag is read only where it can change the statement: a filtered search runs the
 		// joined one whatever the fill has reached, and a search naming no project runs the
@@ -3427,7 +3488,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// this search's own kinds, so a request naming a kind runs the scope it would have run
 		// anyway with that kind's rows left out, rather than one choice overriding the other.
 		filtered := parameters.filtered()
-		statements := parameters.statements()
+		statements := s.searchStatementsOf(parameters)
 		several := parameters.projectScope() == searchSeveralProjects
 		filled := false
 		if !filtered && parameters.namesProjects() {
@@ -3464,7 +3525,15 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
 	}
+	// At the present the arm's paths are read beside the embedding, in this transaction, so the
+	// arm's reads and the page statement read one snapshot.
+	if reads && parameters.versions == nil {
+		if moved, err = s.readMovedCommentPlan(ctx, tx, parameters.viewer, parameters.readableProjects(), !parameters.namesProjects()); err != nil {
+			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
+		}
+	}
 	degraded := ""
+	meaning := true
 	var arguments []any
 	// The embedding is collected in this open transaction, since the page statement must read the
 	// read's snapshot, so the wait is held to the search's bound less what the page statement needs
@@ -3475,14 +3544,16 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		statement, shape, degraded = parameters.keywordStatement(), searchShapeKeywordDegraded, contracts.SearchDegradedEmbedderUnavailable
 		arguments = searchQueryArguments(ctx, parameters)
 		parameters.noteShape(ctx, shape)
+		meaning = false
 	} else {
 		searchTraceOf(ctx).noteVectorSet(s.deps.Embedder.Identity())
 		arguments = searchMeaningQueryArguments(ctx, parameters, vector, s.deps.Embedder.Identity())
 	}
-	if waited {
+	if parameters.versions == nil && (waited || reads) {
 		// countBM25 bounded the page statement to what the bound left when the count ended; the
-		// wait since spent part of it, so the page statement takes only what is left, and the read,
-		// the wait and the page statement together stay within the one bound.
+		// wait and the moved posts' read since spent part of it, so the page statement takes only
+		// what is left, and the read, the wait and the page statement together stay within the one
+		// bound.
 		if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(time.Until(read.deadline))); err != nil {
 			return displaymodel.SearchResponse{}, searchEndedAt(err, bound)
 		}
@@ -3492,6 +3563,15 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// keyword_top must come from readBM25 in this same REPEATABLE READ transaction: a convention,
 		// held only by TestNoSearchAnswersAnItemOfAProjectItsCallerMayNotRead for the HTTP targets it lists.
 		arguments = searchBM25StatementArguments(arguments, read)
+	}
+	if meaning {
+		arguments = append(arguments, movedCommentArguments(moved.paths)...)
+		if moved.partial() {
+			degraded = contracts.SearchDegradedMeaningPartial
+		}
+	}
+	if s.searchStatementObserved != nil {
+		s.searchStatementObserved(ctx, tx, statement, arguments)
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)
 	if err != nil {
@@ -3597,13 +3677,14 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 // A search of several projects (searchSeveralProjects) is not answered at a cut: only /api/v1's
 // search routes (GET /api/v1/search and GET /api/v1/search/results) read at one, GET
 // /api/v2/search-results holds no history (the search handler), and every statement at a cut
-// reads $2 as one project or none. So neither statement has a several-projects form.
-func meaningStatementAtACut(parameters searchParameters, filled bool) (statement, shape string) {
+// reads $2 as one project or none. So neither statement has a several-projects form. extra is the
+// comment meaning arms a test server adds beside the moved posts' own, nil on every other.
+func meaningStatementAtACut(parameters searchParameters, filled bool, extra []searchCommentArm) (statement, shape string) {
 	versions, ranksFirst := *parameters.versions, parameters.ranksFirstAtACut()
 	if parameters.project != "" && filled {
-		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOfScoped
+		return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningOneProject, parameters.kinds, extra), searchShapeMeaningAsOfScoped
 	}
-	return searchAsOfMeaningQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOf
+	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningEveryProject, parameters.kinds, extra), searchShapeMeaningAsOf
 }
 
 // embeddingProjectKeysFilled answers whether store.FillEmbeddingProjectKeys has labelled every

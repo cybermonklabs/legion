@@ -737,6 +737,16 @@ So for each surface the two builds share, this is what build N+1 may change whil
   - Until the texts arm drains a revision of a moved post that the mirror makes (an edit on the earlier build's message route, or that build's index of the message side changing its blocks), a read pinned at or after that revision and before the post's current revision gives each block whose latest change at or before the pin the arm has not drained yet its latest recorded text before that change.
     Until the arm records a removal such a revision makes, a read pinned at or after the removing revision and before the current one reports the block removed with its last recorded text and no removing revision (version 0, and no parent version); once the removal is recorded it answers that the revision does not hold the block (`pinnedItemBlockNode` in `internal/dispatch/api/references.go`).
 
+  - Until the vector copy is done (`embeddings_copy.done`), a moved post whose windows the copy has not reached yet is found by its words alone on this build, which reads the moved posts' meaning from their copies alone, where the earlier build still finds it by meaning as a message.
+
+  - After a restart, the first search by meaning of a project whose moved posts are read through their partition's index reads that index from disk, so it can take longer and, past its bound, answer by keywords marked `degraded: meaning_timeout`.
+
+  - Once a project's partition of `moved_comment_vectors` has its index, every copy the triggers write into it is also a graph insert inside the statement that wrote its window, on either build, which holds that window's owner's locks longer.
+
+  - A page of the earlier build that gets an answer marked `degraded: meaning_partial` from this build shows its words-only notice, since it knows no such mark, though the search ran by meaning and left out only the moved posts of a project whose index is not built yet.
+
+  - A window write on either build that meets the attach of its project's partition of `moved_comment_vectors` waits until the attach commits, and one that the attach's move overtakes can fail with SQLSTATE `23514` and is written again by its writer's retry; a copy written against the default partition while the attach moved the project's rows is written again by the repair the attach queued (`RepairMovedCommentVectors`).
+
 - **The keyword table's narrowed issue versions.**
   Each process registers how it reads the keyword table's issue versions in `server_process_keyword_spec_vectors`, keyed by its instance (migration `20261202072449_search_text_versions_spec`): this build registers 1 (`processes.KeywordSpecVectors`) and reads a version that stores its spec's vector once whole, through `store.TextVersions`.
   A process with no registration row, or a row at 0, counts as an earlier build that reads the stored vector as the version's whole one, which ranks its spec words at 0 and misses its phrases.

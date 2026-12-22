@@ -5,6 +5,7 @@ import {
   SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
   SEARCH_DEGRADED_INDEXES_BUILDING,
+  SEARCH_DEGRADED_MEANING_PARTIAL,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_KIND_DEPTH,
   type SearchAsk,
@@ -152,6 +153,10 @@ const searchDegradationNotice = new Map<string, string>([
   [
     SEARCH_DEGRADED_INDEXES_BUILDING,
     "Search indexes are still being built after a deploy: keyword results may miss or misrank items.",
+  ],
+  [
+    SEARCH_DEGRADED_MEANING_PARTIAL,
+    "Posts that were messages in a large project were searched by keyword only until their index is built.",
   ],
 ]);
 

@@ -378,18 +378,21 @@ func TestAPastTimeKeywordSearchFindsTheTextThen(t *testing.T) {
 }
 
 // A later cut proves that the changed text and late embedding, rather than their vectors, keep
-// these message windows out of the earlier cut. "rope" also checks that the changed message keeps
-// its keyword rank without a meaning contribution.
+// these moved posts' windows out of the earlier cut. "rope" also checks that the changed post
+// keeps its keyword rank without a meaning contribution. The posts are written as the base writes
+// them (baseIssueMessage), which the moved posts' arm finds by meaning at a cut as the comments
+// with their ids (searchAsOfMovedCommentArm).
 func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASME", "Rig the schooner", "The rigging plan.")
 	w.embedder.vectors["rope"] = queryVector()
-	unchanged := w.message(t, "The keel needs fresh varnish.")
-	changed := w.message(t, "The mast needs new rope.")
+	unchanged := w.movedPost(t, "The keel needs fresh varnish.")
+	changed := w.movedPost(t, "The mast needs new rope.")
 	w.embedPost(t, "message", unchanged, angledVector(0.9, 2))
 	w.embedPost(t, "message", changed, angledVector(0.85, 3))
 	processAllPending(t, w.database, w.embedder)
-	late := w.message(t, "The hull needs caulking.")
+	requireMovedPostCopied(t, w.database, unchanged, changed)
+	late := w.movedPost(t, "The hull needs caulking.")
 	w.embedPost(t, "message", late, angledVector(0.8, 4))
 	cut := w.cut(t)
 	awaitDatabasePast(t, w.database, cut.Time())
@@ -397,57 +400,61 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 	// The edit leaves the old windows until the block-index tick; the late window is embedded now.
 	w.edit(t, "/api/v1/messages/"+changed, "The mast needs new rope and tar.")
 	processAllPending(t, w.database, w.embedder)
+	requireMovedPostCopied(t, w.database, late)
 	later := w.cut(t)
 	w.fill(t, later)
 
 	after := w.searchAt(t, meaning(searchAtCutQuery), later)
 	for _, id := range []string{unchanged, changed, late} {
-		if after.hit("message", id) == nil {
-			t.Fatalf("the meaning search at the later cut misses the message %s: %+v", id, after.Results)
+		if after.hit("comment", id) == nil {
+			t.Fatalf("the meaning search at the later cut misses the moved post %s: %+v", id, after.Results)
 		}
 	}
 	laterRope := w.searchAt(t, meaning("rope"), later)
 	laterKeywords := w.searchAt(t, keywords("rope"), later)
-	if laterRope.hit("message", changed) == nil || laterKeywords.hit("message", changed) == nil ||
-		laterRope.hit("message", changed).Rank <= laterKeywords.hit("message", changed).Rank {
-		t.Fatalf("at the later cut the edited message's window does not add to its rank for \"rope\": %+v, %+v", laterRope.Results, laterKeywords.Results)
+	if laterRope.hit("comment", changed) == nil || laterKeywords.hit("comment", changed) == nil ||
+		laterRope.hit("comment", changed).Rank <= laterKeywords.hit("comment", changed).Rank {
+		t.Fatalf("at the later cut the edited moved post's window does not add to its rank for \"rope\": %+v, %+v", laterRope.Results, laterKeywords.Results)
 	}
 
 	at := w.searchAt(t, meaning(searchAtCutQuery), cut)
 	if at.Degraded != "" {
 		t.Fatalf("the search at the cut is degraded (%s): its meaning arms did not run", at.Degraded)
 	}
-	if at.hit("message", unchanged) == nil {
-		t.Errorf("the meaning search at the cut misses the message the cut left alone: %+v", at.Results)
+	if at.hit("comment", unchanged) == nil {
+		t.Errorf("the meaning search at the cut misses the moved post the cut left alone: %+v", at.Results)
 	}
-	if at.hit("message", changed) != nil {
-		t.Errorf("the meaning search at the cut finds the message edited after the cut by its window")
+	if at.hit("comment", changed) != nil {
+		t.Errorf("the meaning search at the cut finds the moved post edited after the cut by its window")
 	}
-	if at.hit("message", late) != nil {
-		t.Errorf("the meaning search at the cut finds the message whose window was embedded after the cut")
+	if at.hit("comment", late) != nil {
+		t.Errorf("the meaning search at the cut finds the moved post whose window was embedded after the cut")
 	}
 
 	atRope := w.searchAt(t, meaning("rope"), cut)
 	atKeywords := w.searchAt(t, keywords("rope"), cut)
-	byMeaning, byKeyword := atRope.hit("message", changed), atKeywords.hit("message", changed)
+	byMeaning, byKeyword := atRope.hit("comment", changed), atKeywords.hit("comment", changed)
 	switch {
 	case byMeaning == nil || byKeyword == nil:
-		t.Errorf("the search at the cut for \"rope\" misses the message whose words held it then: %+v, %+v", atRope.Results, atKeywords.Results)
+		t.Errorf("the search at the cut for \"rope\" misses the moved post whose words held it then: %+v, %+v", atRope.Results, atKeywords.Results)
 	case byMeaning.Rank != byKeyword.Rank:
-		t.Errorf("the edited message ranks %v at the cut with its meaning arms and %v with its keywords alone: its window counted", byMeaning.Rank, byKeyword.Rank)
+		t.Errorf("the edited moved post ranks %v at the cut with its meaning arms and %v with its keywords alone: its window counted", byMeaning.Rank, byKeyword.Rank)
 	}
-	if atRope.hit("message", unchanged) == nil {
-		t.Errorf("the search at the cut for \"rope\" misses the message the cut left alone, which its window finds")
+	if atRope.hit("comment", unchanged) == nil {
+		t.Errorf("the search at the cut for \"rope\" misses the moved post the cut left alone, which its window finds")
 	}
-	if atRope.hit("message", late) != nil {
-		t.Errorf("the search at the cut for \"rope\" finds the message whose window was embedded after the cut")
+	if atRope.hit("comment", late) != nil {
+		t.Errorf("the search at the cut for \"rope\" finds the moved post whose window was embedded after the cut")
 	}
 }
 
-// The reserved windows crowd the ask and message limits for their author but not for another
+// The reserved windows crowd the ask and moved post limits for their author but not for another
 // reader. A depth of one gives the issue arm the same control without thousands of issues.
 // Emptying each hidden-node set must crowd the targets out for the other reader too; main's
-// per-window probes must fail the hidden-set index check in both project scopes.
+// per-window probes must fail the hidden-set index check in both project scopes. The moved posts
+// are written as the base writes them (baseIssueMessage), found at the cut by the moved posts' arm
+// as the comments with their ids (searchAsOfMovedCommentArm), which tests the reader's sight of
+// each post's comment before its limit.
 func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing.T) {
 	t.Parallel()
 	const project = "ASVI"
@@ -463,7 +470,7 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	// An arm with no filler is not crowded: the issue arm.
 	type arm struct{ kind, filler, reserved, target string }
 	arms := []arm{
-		{"message", w.message(t, "The hold is dry."), w.message(t, "The anchor chain is rusted."), w.message(t, "The sails are mended.")},
+		{"message", w.movedPost(t, "The hold is dry."), w.movedPost(t, "The anchor chain is rusted."), w.movedPost(t, "The sails are mended.")},
 		{"ask", createSearchAsk(t, w.handler, w.issue, "Is the bilge pumped?"), createSearchAsk(t, w.handler, w.issue, "Is the rudder sound?"),
 			createSearchAsk(t, w.handler, w.issue, "Is the bowsprit braced?")},
 		{"issue", "", issue("Caulk the hull", "The caulking plan."), issue("Tar the shrouds", "The tarring plan.")},
@@ -472,8 +479,8 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	windowOwedOwners(t, w.served.deps)
 	for index, items := range arms {
 		embedAt := func(id string, similarity float64, axis int) {
-			embedWindowsAs(t, w.database, w.embedder, searchMeaningArmKinds[items.kind], cutItem{kind: items.kind, id: id}.owner(),
-				angledVector(similarity, axis))
+			item := cutItem{kind: items.kind, id: id}
+			embedWindowsAs(t, w.database, w.embedder, item.windowKind(), item.owner(), angledVector(similarity, axis))
 		}
 		reserved := 0.5
 		if items.filler != "" {
@@ -488,10 +495,16 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	}
 	processAllPending(t, w.database, w.embedder)
 	w.settle(t)
+	requireMovedPostCopied(t, w.database, arms[0].filler, arms[0].reserved, arms[0].target)
+	reserveMovedPostForItsAuthor(t, w.database, arms[0].reserved)
 	for index, items := range arms {
-		reserveForItsAuthor(t, w.database, items.kind, items.reserved)
+		if items.kind != "message" {
+			reserveForItsAuthor(t, w.database, items.kind, items.reserved)
+		}
+		// A crowd is windows of the item as its own writer stores them: a moved post's are the
+		// base's message_block rows, which the mirror carries and the copies triggers copy.
 		crowd := func(item string, rows int, similarity float64) {
-			crowdOneItemsWindows(t, w.database, w.embedder, items.kind, cutItem{kind: items.kind, id: item}.owner(), project, rows,
+			crowdOneItemsWindows(t, w.database, w.embedder, items.kind, refs.ItemKind(items.kind).WindowOwnerKey(item), project, rows,
 				angledVector(similarity, 1+20*index))
 		}
 		if items.filler != "" {
@@ -508,11 +521,12 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 			t.Fatalf("the search at the cut as %s is degraded (%s): its meaning arms did not run", reader, at.Degraded)
 		}
 		for _, items := range arms {
-			if found := at.hit(items.kind, items.reserved) != nil; found != (reader == "alice") {
+			hit := cutItem{kind: items.kind}.stored()
+			if found := at.hit(hit, items.reserved) != nil; found != (reader == "alice") {
 				t.Errorf("the search at the cut as %s finds the reserved %s: %t", reader, items.kind, found)
 			}
 			want := reader == "bob" || items.filler == ""
-			if found := at.hit(items.kind, items.target) != nil; found != want {
+			if found := at.hit(hit, items.target) != nil; found != want {
 				t.Errorf("the search at the cut as %s finds the %s past the hidden windows: %t, want %t", reader, items.kind, found, want)
 			}
 		}
@@ -533,13 +547,13 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	// Each set of hidden nodes of a kind opens its where clause with the same test of the kind
 	// (searchAsOfHiddenNode), which the control plants on. A set the control did not empty would
 	// still refuse the reserved item's windows.
-	sets := map[string]int{"issue": 1, "ask": 2, "message": 2}
+	sets := map[string]int{"issue": 1, "ask": 2, "comment": 2}
 	emptied := every.SQL
 	for _, items := range arms {
-		kind := items.kind
+		kind := cutItem{kind: items.kind}.stored()
 		set := "where item_node.kind = '" + kind + "'"
-		if held := strings.Count(emptied, set); held != sets[items.kind] {
-			t.Fatalf("the meaning statement holds %d sets of the %s nodes (%q), want %d, the sets its %s arm tests: the control plants on each", held, kind, set, sets[items.kind], items.kind)
+		if held := strings.Count(emptied, set); held != sets[kind] {
+			t.Fatalf("the meaning statement holds %d sets of the %s nodes (%q), want %d, the sets its %s arm tests: the control plants on each", held, kind, set, sets[kind], items.kind)
 		}
 		emptied = strings.ReplaceAll(emptied, set, "where false and item_node.kind = '"+kind+"'")
 	}
@@ -562,10 +576,11 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 				if crowded := items.filler != ""; crowded != (depth == contracts.SearchKindDepth) {
 					continue
 				}
-				if found := run.hit(items.kind, items.reserved) != nil; found != side.reserved {
+				hit := cutItem{kind: items.kind}.stored()
+				if found := run.hit(hit, items.reserved) != nil; found != side.reserved {
 					t.Errorf("%s, run as %s at a depth of %d, finds the reserved %s: %t, want %t", side.name, side.reader, depth, items.kind, found, side.reserved)
 				}
-				if found := run.hit(items.kind, items.target) != nil; found != side.target {
+				if found := run.hit(hit, items.target) != nil; found != side.target {
 					t.Errorf("%s, run as %s at a depth of %d, finds the %s past the hidden windows: %t, want %t", side.name, side.reader, depth, items.kind, found, side.target)
 				}
 			}
@@ -602,7 +617,10 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 			t.Fatalf("bind main's statement of a search of %s to the cut: %v", scope.name, err)
 		}
 		what := "main's statement of a search of " + scope.name + " at the cut"
-		plan, main := cutHiddenSetReads(t, w.database, explaintest.Statement{SQL: mainSQL, Args: sent[scope.scope].Args}, what)
+		// main's statement has no moved posts' arm, so it binds the list less that arm's arguments.
+		args := sent[scope.scope].Args
+		mainArgs := args[:len(args)-len(movedCommentArguments(nil))]
+		plan, main := cutHiddenSetReads(t, w.database, explaintest.Statement{SQL: mainSQL, Args: mainArgs}, what)
 		for _, kind := range searchKindsAsked(searchMeaningUnindexedKinds) {
 			explaintest.RequireControlFails(t, what, "its "+kind+" arm, which probes graph_nodes by its primary key (refs.VisibleKind)",
 				"a read of the set through "+hiddenNodesIndex+" from that probe", plan, func(tb testing.TB) {
@@ -723,15 +741,17 @@ func requireNotFilled(t *testing.T, handler http.Handler, target string) *httpte
 }
 
 // The pre-delete searches distinguish removal from a fixture that never matched: keywords find
-// both posts, and the retained message meaning arm finds the message without matching words.
+// both posts, and the moved posts' arm finds the moved post, written as the base writes one
+// (baseIssueMessage), without matching words (searchAsOfMovedCommentArm).
 func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASDL", "Count the shorebirds", "The count's notes.")
 	comment := w.comment(t, "A note on the zebrafinch survey.")
-	message := w.message(t, "The kingfisher count is due.")
+	message := w.movedPost(t, "The kingfisher count is due.")
 	w.embedPost(t, "comment", comment, angledVector(0.9, 2))
-	w.embedPost(t, "comment", message, angledVector(0.85, 3))
+	w.embedPost(t, "message", message, angledVector(0.85, 3))
 	processAllPending(t, w.database, w.embedder)
+	requireMovedPostCopied(t, w.database, message)
 	cut := w.cut(t)
 	w.fill(t, cut)
 	then := map[string]searchAnswer{}
@@ -739,7 +759,7 @@ func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 		then[q.Encode()] = w.searchAt(t, q, cut)
 	}
 	if then[keywords("zebrafinch").Encode()].hit("comment", comment) == nil || then[keywords("kingfisher").Encode()].hit("comment", message) == nil ||
-		then[meaning(searchAtCutQuery).Encode()].hit("message", message) == nil {
+		then[meaning(searchAtCutQuery).Encode()].hit("comment", message) == nil {
 		t.Fatalf("the search at the cut, read before the deletes, misses a post it must find: %+v", then)
 	}
 	awaitDatabasePast(t, w.database, cut.Time())
@@ -758,7 +778,7 @@ func TestAPastTimeSearchFindsNoPostDeletedAfterTheCut(t *testing.T) {
 
 	for _, q := range []url.Values{keywords("zebrafinch"), keywords("kingfisher"), meaning(searchAtCutQuery), meaning("zebrafinch kingfisher")} {
 		at := w.searchAt(t, q, cut)
-		if at.hit("comment", comment) != nil || at.hit("comment", message) != nil || at.hit("message", message) != nil {
+		if at.hit("comment", comment) != nil || at.hit("comment", message) != nil {
 			t.Errorf("the search at the cut for %q finds a post deleted after the cut: %+v", q.Get("q"), at.Results)
 		}
 		requireNoWord(t, at, "zebrafinch", "the search at the cut for "+q.Get("q"))
@@ -807,39 +827,42 @@ func TestAPastTimeSearchFindsAnEditedMessageByItsTextThen(t *testing.T) {
 }
 
 // Equal search vectors do not prove equal historical text: case and punctuation changes must
-// reject a message's old window, while its historical keyword hit keeps the original snippet.
+// reject a moved post's old window, while its historical keyword hit keeps the original snippet.
+// The post is written as the base writes one (baseIssueMessage) and edited by this build's message
+// route, which edits its comment.
 func TestAnEditOfCaseOrPunctuationAloneIsAChangeForMeaningSearch(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "ASCP", "Rig the schooner", "The rigging plan.")
-	message := w.message(t, "The keel needs fresh varnish")
+	message := w.movedPost(t, "The keel needs fresh varnish")
 	w.embedPost(t, "message", message, angledVector(0.9, 2))
 	processAllPending(t, w.database, w.embedder)
+	requireMovedPostCopied(t, w.database, message)
 	cut := w.cut(t)
 	awaitDatabasePast(t, w.database, cut.Time())
 	w.edit(t, "/api/v1/messages/"+message, "the keel needs fresh varnish!")
 	later := w.cut(t)
 	w.fill(t, later)
-	if after := w.searchAt(t, meaning(searchAtCutQuery), later); after.hit("message", message) == nil {
-		t.Fatalf("the meaning search at a cut after the edit misses the message by its window: %+v", after.Results)
+	if after := w.searchAt(t, meaning(searchAtCutQuery), later); after.hit("comment", message) == nil {
+		t.Fatalf("the meaning search at a cut after the edit misses the moved post by its window: %+v", after.Results)
 	}
 
 	var sameVector, embeddedBefore bool
 	if err := w.database.Pool.QueryRow(t.Context(), `
-		select (select m.search from messages m where m.id = $1::text::uuid)
-		         = (select v.search from search_text_versions v where v.kind = 'message' and v.id = $1::text order by v.event_seq limit 1),
-		       (select bool_and(e.embedded_at <= $2) from embeddings e where e.kind = 'message_block' and split_part(e.id, '#', 1) = 'message/' || $1::text)`,
+		select (select c.search from comments c where c.id = $1::text::uuid)
+		         = (select v.search from search_text_versions v where v.kind = 'comment' and v.id = $1::text order by v.event_seq limit 1),
+		       (select bool_and(e.embedded_at <= $2) from moved_comment_vectors e where e.comment_id = $1::text::uuid)`,
 		message, cut.Time()).Scan(&sameVector, &embeddedBefore); err != nil {
-		t.Fatalf("read the message's vector and windows: %v", err)
+		t.Fatalf("read the moved post's vector and copies: %v", err)
 	}
 	if !sameVector || !embeddedBefore {
-		t.Fatalf("the edit changed the message's vector (%t the same) or its windows' embedding time (%t before the cut): the test needs neither", sameVector, embeddedBefore)
+		t.Fatalf("the edit changed the moved post's vector (%t the same) or its copies' embedding time (%t before the cut): the test needs neither", sameVector, embeddedBefore)
 	}
-	if at := w.searchAt(t, meaning(searchAtCutQuery), cut); at.hit("message", message) != nil {
-		t.Errorf("the meaning search at the cut finds the message whose case and punctuation changed after the cut")
+	if at := w.searchAt(t, meaning(searchAtCutQuery), cut); at.hit("comment", message) != nil {
+		t.Errorf("the meaning search at the cut finds the moved post whose case and punctuation changed after the cut")
 	}
 	at := w.searchAt(t, keywords("varnish"), cut)
-	if hit := at.hit("message", message); hit == nil || strings.Contains(hit.Snippet, "!") {
-		t.Errorf("the keyword search at the cut finds the message as %+v, want it by its words with its text at the cut", hit)
+	if hit := at.hit("comment", message); hit == nil || strings.Contains(hit.Snippet, "!") {
+		t.Errorf("the keyword search at the cut finds the moved post as %+v, want it by its words with its text at the cut", hit)
 	}
 }
 

@@ -256,7 +256,7 @@ func TestMeaningVectorRepairSkipsLockedSourceAndRetries(t *testing.T) {
 		values ('issue','LABL-1','test','v1','v1',('[' || array_to_string(array_fill(0.01::real,array[1536]),',') || ']')::vector,'first',now())`)
 	execFixture(t, ctx, db, "clear bootstrap repairs", `delete from meaning_vectors_owner_repairs`)
 	execFixture(t, ctx, db, "move owner", `update issues set project_key='MVTO' where key='LABL-1'`)
-	if err := observeMeaningVectorOwnerRepairs(ctx, db.Pool, 20); err != nil {
+	if err := observeRepairs(ctx, db.Pool, meaningVectorOwnerRepairQueue, 20); err != nil {
 		t.Fatal(err)
 	}
 	writer, err := db.Pool.Begin(ctx)

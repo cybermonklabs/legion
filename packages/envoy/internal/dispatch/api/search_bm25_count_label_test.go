@@ -45,7 +45,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 		if unlabel {
 			page = strings.Replace(page, countedCTE(t, page), withoutCountLabel(t, countedCTE(t, page), scope), 1)
 		}
-		return readStatementAnswer(t, ctx, database, page, searchBM25StatementArguments(presentPageArguments(ctx, parameters, meaning), read), nil)
+		return readStatementAnswer(t, ctx, database, page, presentPageBound(ctx, parameters, meaning, read), nil)
 	}
 	if labels != 0 {
 		t.Fatalf("the page statement whose count is a statement of its own tests the project label %d times, want none:\n%s", labels, page)
@@ -58,7 +58,7 @@ func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, 
 		t.Fatalf("run the count statement: %v", err)
 	}
 	read.matched = &matched
-	return readStatementAnswer(t, ctx, database, page, searchBM25StatementArguments(presentPageArguments(ctx, parameters, meaning), read), nil)
+	return readStatementAnswer(t, ctx, database, page, presentPageBound(ctx, parameters, meaning, read), nil)
 }
 
 // The capped count of a statement of the present tests each row's own project label before its

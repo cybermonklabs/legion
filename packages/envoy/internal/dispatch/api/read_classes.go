@@ -243,11 +243,12 @@ const asOfNoHistoryWriteDescription = "This route keeps no history and answers t
 // asOfSearchAtACut is what both search rows answer at a cut (search.go, the past-time legs).
 const asOfSearchAtACut = "At a cut the search reads the text that each item had at the cut: the keyword legs read the keyword table of past text, " +
 	"and the document keyword leg reads each document's newest version at the cut. " +
-	"A search at a past time finds comments and documents by their words alone. " +
+	"A search at a past time finds documents, and comments other than the posts that were messages, by their words alone. " +
 	"Their hits have no own-window meaning score and no block_id. " +
-	"A search at a cut of only comments, documents or both takes no meaning slot and makes no embedding call. " +
+	"A search at a cut of only documents takes no meaning slot and makes no embedding call. " +
 	"Its keyword answer has no degraded marker, even with no configured embedder. " +
-	"Issues, asks and messages still match by words and meaning. " +
+	"A search at a cut whose kinds hold comments takes a meaning slot and embeds its query, and with no configured embedder its answer is marked " + contracts.SearchDegradedEmbedderUnavailable + ". " +
+	"Issues, asks and the posts that were messages still match by words and meaning. " +
 	"Their meaning legs use an item's window only when the item did not change after the cut. " +
 	"The window must have been embedded by then with the query's model. " +
 	"A post deleted after the cut gives no hit and no snippet. " +

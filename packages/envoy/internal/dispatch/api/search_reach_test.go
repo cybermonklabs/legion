@@ -15,9 +15,11 @@ import (
 
 // A normal plan on this small corpus can sort exactly and never exercise the per-kind
 // HNSW index. Force its walk over the fixture's near-duplicate vectors, and compare each
-// candidate set with the exact sort the issue, ask and message arms used before those indexes.
+// candidate set with the exact sort the issue and ask arms used before those indexes.
 // Counting candidates also catches a window arm that still reaches 100 items but loses most
-// of the 1,000 windows from which it chooses them.
+// of the 1,000 windows from which it chooses them. The fixture's messages are moved posts, which
+// no arm of embeddings reads: the moved posts' arm reads its own copies, and its walk of their
+// indexes is held by its own tests (TestTheMovedPostsArmReadsEachProjectApart).
 func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 	t.Parallel()
 	fixture := newSearchResultsFixture(t)
@@ -56,7 +58,7 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 		t.Fatalf("candidate read never executed %s:\n%s", indexName, raw)
 	}
 	for index, kind := range searchResultsKinds {
-		if kind.kind != "issue" && kind.kind != "ask" && kind.kind != "message" {
+		if kind.kind != "issue" && kind.kind != "ask" {
 			continue
 		}
 		for _, shape := range []struct {
@@ -76,7 +78,7 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 				meaningArguments := searchMeaningQueryArguments(ctx, parameters, vector, fixture.embedder.Identity())
 				// This build's statement takes the bm25 read's answer after its own arguments, and
 				// main's at 497581c7 the broadened run's two values among them.
-				arguments := presentSearchArguments(t, ctx, fixture.database, parameters, meaningArguments)
+				arguments := withMovedArguments(presentSearchArguments(t, ctx, fixture.database, parameters, meaningArguments))
 				mainArguments := mainAt4975Arguments(meaningArguments, true)
 				selectText := func(s *searchStatements) string {
 					switch shape.field {
@@ -89,7 +91,7 @@ func TestPerKindMeaningWalksKeepExactSortReach(t *testing.T) {
 					}
 				}
 				live := selectText(parameters.kinds.statements())
-				main := selectText(mainAt4975Statements(uint8(parameters.kinds)))
+				main := selectText(mainAt4975MovedStatements(parameters.kinds))
 				candidates := "meaning_" + kind.kind + "_candidates"
 				if kind.kind == "issue" && shape.status != "" && shape.field != "meaningJoined" {
 					candidates = "meaning_issue_filtered_candidates"
@@ -157,8 +159,8 @@ select count(*) from ` + source
 		// done (searchMeaningIssueArm), and a fixture's database never runs the fill.
 		recordEmbeddingProjectKeyFill(t, fixture.database, true)
 		parameters := searchParameters{text: "unmatchedlexeme", limit: searchDefaultLimit, kinds: searchNoKind &^ 1, viewer: everyProjectViewer}
-		arguments := presentSearchArguments(t, ctx, fixture.database, parameters,
-			searchMeaningQueryArguments(ctx, parameters, fixture.embedder.vectors["wombat"], fixture.embedder.Identity()))
+		arguments := withMovedArguments(presentSearchArguments(t, ctx, fixture.database, parameters,
+			searchMeaningQueryArguments(ctx, parameters, fixture.embedder.vectors["wombat"], fixture.embedder.Identity())))
 		arguments[6] = 10 // Below this graph's short walk, so the candidate walk is full.
 		statement := parameters.kinds.statements().meaningEvery
 		var raw []byte

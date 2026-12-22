@@ -701,6 +701,13 @@ export const SEARCH_DEGRADED_MEANING_TIMEOUT = "meaning_timeout";
  *  across kinds. An answer already marked for its meaning half keeps that mark. */
 export const SEARCH_DEGRADED_INDEXES_BUILDING = "indexes_building";
 
+/** `SearchResponse.degraded` when the search by meaning of the moved posts left out a project the
+ *  search reads: one that holds more of them than Dispatch reads exactly and whose index of them
+ *  is still being built. Its words still found every post, and its meaning half found every other
+ *  item and the moved posts of every other project. Generated into Go as
+ *  `contracts.SearchDegradedMeaningPartial`. */
+export const SEARCH_DEGRADED_MEANING_PARTIAL = "meaning_partial";
+
 /** The operator forms `GET /api/v1/search` reads in the words a person wrote: a `"phrase"` in
  *  quotes, the `OR` between two words, and a `-word` the search leaves out. Each is generated
  *  into Go as `contracts.SearchOperatorPhrase`, `SearchOperatorOr` and `SearchOperatorExclude`,

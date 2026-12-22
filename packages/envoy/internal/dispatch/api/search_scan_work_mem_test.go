@@ -207,7 +207,7 @@ func TestOnlyTheCappedCountOfAScopedSearchReadsAtSixteenMegabytesOfWorkMem(t *te
 	names := searchStatementNames(0)
 	atCutTexts := []string{searchAsOfQuery(*cutOfOneProject.versions, cutOfOneProject.ranksFirstAtACut(), 0)}
 	for _, filled := range []bool{false, true} {
-		statement, _ := meaningStatementAtACut(cutOfOneProject, filled)
+		statement, _ := meaningStatementAtACut(cutOfOneProject, filled, nil)
 		atCutTexts = append(atCutTexts, statement)
 	}
 	for _, text := range atCutTexts {

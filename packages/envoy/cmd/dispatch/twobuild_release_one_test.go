@@ -2543,8 +2543,8 @@ func TestTheVectorPassKeepsTheWindowsTheHeadWrote(t *testing.T) {
 	}
 	base = roll.startIndexedBase(t)
 	for name, p := range map[string]*dispatchProcess{"the base": base, "release 1": head} {
-		if _, found := releaseOneFound(releaseOneSearch(t, p, "newwindow1 newwindow1x", releaseOnePersonReader()), x); !found {
-			t.Errorf("%s's search does not find X by W2's text", name)
+		if hit, found := releaseOneFound(releaseOneSearch(t, p, "newwindow1 newwindow1x", releaseOnePersonReader()), x); !found || hit.BlockID == nil {
+			t.Errorf("%s's search finds X by W2's text as %+v (found %v), want a meaning hit carrying a block_id", name, hit, found)
 		}
 		if _, found := releaseOneFound(releaseOneSearch(t, p, "oldwindow4 oldwindow4x", releaseOnePersonReader()), x); found {
 			t.Errorf("%s's search finds X by W1's text", name)
@@ -2564,9 +2564,12 @@ func TestTheVectorPassKeepsTheWindowsTheHeadWrote(t *testing.T) {
 // equal again; Z's twin is claimable, Z is embedded once and its vector carries back to its parked
 // row; Z2 is embedded once; and with the base stopped, two release-1 ticks index and embed X and Y
 // alone. Before the texts arm drains, each block of a moved post reads its text from the body on
-// release 1; once it has drained, comment_block_texts holds each block's text; a base edit R1 then
-// a comment-route edit R2 in one tick read R2's text; a base edit that removes a block gives no text
-// for it; and a base delete leaves no queue row of the deleted post and no revision's text.
+// release 1, and a search for the second of the three paragraphs of a moved post P that the base
+// embedded names that block on P's meaning hit, at the present and at a cut, through the
+// covered-block pick's fallback to the body; once the arm has drained, comment_block_texts holds
+// each block's text; a base edit R1 then a comment-route edit R2 in one tick read R2's text; a base
+// edit that removes a block gives no text for it; and a base delete leaves no queue row of the
+// deleted post and no revision's text.
 func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
 	t.Parallel()
 	roll := newReleaseOneIndexRoll(t, false)
@@ -2580,6 +2583,10 @@ func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
 	testwait.Receive(t, "the base's scan to claim Z2's window and call the embedder", z2Held)
 	q := releaseOneIssueMessage(t, base, issue, "Q cites "+issue+" and holds foxrelease words.", "", nil)
 	releaseOneEmbeddedBefore(t, roll.database, "message", q)
+	p := releaseOneIssueMessage(t, base, issue, releaseOneParagraphs("papa", 3), "", nil)
+	releaseOneEmbeddedBefore(t, roll.database, "message", p)
+	var cut string
+	releaseOneScan(t, roll.database, "read the cut after P's windows were embedded", `select to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`, nil, &cut)
 	releaseIndex := roll.holdIndex(t, "the index debt", base)
 	x := releaseOneIssueMessage(t, base, issue, "X cites "+issue+" and owes golfrelease blocks.", "", nil)
 	y := releaseOneIssueMessage(t, base, issue, "Y owes windows of hotelrelease alone.", "", nil)
@@ -2606,6 +2613,39 @@ func TestTheMigrationCarriesTheIndexDebtOfEachMovedPost(t *testing.T) {
 	}
 
 	head := roll.startIndexedHead(t)
+	awaitReleaseOneCopyDone(t, roll.database)
+	covers := releaseOneStrings(t, roll.database, "read the blocks P's window covers", `
+		select block from embeddings e cross join unnest(e.covers) with ordinality as covered(block, place)
+		where e.kind = 'comment_block' and e.id like 'comment/' || $1 || '#%' order by e.id, covered.place`, p)
+	if len(covers) != 3 {
+		t.Fatalf("P's one window covers %v, want its three paragraphs", covers)
+	}
+	if drained := releaseOneCount(t, roll.database, "count P's block texts", `select count(*) from comment_block_texts where comment_id = $1::uuid`, p); drained != 0 {
+		t.Fatalf("the texts arm recorded %d of P's block texts while the index lease was held", drained)
+	}
+	for _, at := range []string{"", cut} {
+		path := "/api/v1/search?" + url.Values{"q": {"papa1 papa1x"}, "limit": {"50"}}.Encode()
+		if at != "" {
+			path += "&as_of=" + url.QueryEscape(at)
+		}
+		hit := testwait.Until(t, "release 1's meaning hit of P at "+cmpOr(at, "the present"), func() (releaseOneSearchHit, bool) {
+			answer := releaseOneCall(t, head, http.MethodGet, path, nil, asReleaseOnePerson())
+			if answer.status != http.StatusOK {
+				return releaseOneSearchHit{}, false
+			}
+			var page struct {
+				Results []releaseOneSearchHit `json:"results"`
+			}
+			if err := json.Unmarshal(answer.body, &page); err != nil {
+				t.Fatalf("decode the search for P: %v: %s", err, answer)
+			}
+			hit, found := releaseOneFound(page.Results, p)
+			return hit, found && hit.BlockID != nil
+		})
+		if *hit.BlockID != covers[1] {
+			t.Errorf("the meaning hit of P at %s names block %s, want %s, the covered block its words are in and not the window's first", cmpOr(at, "the present"), *hit.BlockID, covers[1])
+		}
+	}
 	testwait.Until(t, "the base's claim on Z2's window to lapse, so release 1's scan may take its twin", func() (int, bool) {
 		claimed := releaseOneCount(t, roll.database, "count Z2's twins still claimed", `
 			select count(*) from embeddings

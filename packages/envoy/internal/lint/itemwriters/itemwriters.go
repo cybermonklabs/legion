@@ -279,9 +279,17 @@ var ItemRowWriters = map[string]map[string]string{
 	"internal/dispatch/store/cursor_fill.go": {
 		"batch": cursorFillException,
 	},
+	"internal/dispatch/store/meaning_vectors_owner_repair.go": {
+		"observeRepairs": "none, and none to take: it stamps the first sight of a repair queue's rows " +
+			"(meaning_vectors_owner_repairs or moved_comment_vector_repairs), not item rows",
+	},
 	"internal/dispatch/store/meaning_vectors_partitions.go": {
 		"attachMeaningVectorPartitionInTx": "none, and none to take: it moves vector rows from the " +
 			"default partition and queues repairs, not item rows",
+	},
+	"internal/dispatch/store/moved_comment_vectors.go": {
+		"attachMovedCommentVectorPartitionInTx": "none, and none to take: it moves the moved posts' " +
+			"copies from the default partition and queues their repairs, not item rows",
 	},
 	"internal/dispatch/store/storetest/base_message_index.go": {
 		"IndexBaseMessage": baseIndexFixtureException,

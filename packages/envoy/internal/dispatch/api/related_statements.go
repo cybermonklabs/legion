@@ -5,8 +5,8 @@ import "fmt"
 // This file holds the related-item check's own SQL: the eight statements it runs
 // (relatedKeywordQuery and relatedKeywordExcludingQuery, relatedMeaningQuery and
 // relatedMeaningExcludingQuery and the two project-scoped counterparts of each, paired into
-// relatedKeywordStatement, relatedMeaningStatement, relatedMeaningScopedStatement and
-// relatedMeaningJoinedStatement) and the fragments below that they are built from. Two
+// relatedKeywordStatement and relatedMeaningStatements) and the fragments below that they are
+// built from. Two
 // fragments they also read live elsewhere: relatedQOpener, which every one of them opens with
 // (related_terms.go), and relatedExcludedOwners, which the four excluding statements take
 // (related_excluded_owners.go). They sit here together, apart from the Go of the check that
@@ -38,34 +38,59 @@ var (
 	// relatedMeaningQuery is the check's stage 2: search's meaning query, which fuses the same
 	// keyword legs with the meaning arms, over the same lexemes and the text's embedding.
 	// Parameters: searchQueryMeaningBody's $1-$11, then $12 the lexemes, $13 their idf, $14
-	// the acting credential, $15 the caller's viewer, and searchOriginLateral's two at $16 and
-	// $17. It is composed three times, as search's own is: scoped on the candidate row's own
-	// `e.project_key = $2`, scoped on the owner each meaning arm joins, and unscoped, with no
-	// project predicate in any arm (meaningProjectScope).
-	relatedMeaningQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningEveryProject)
-	relatedMeaningScopedQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProject)
-	relatedMeaningJoinedQuery = relatedQOpener(relatedMeaningSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, "", relatedMeaningSeen, meaningOneProjectJoined)
-	// relatedMeaningExcludingQuery is relatedMeaningQuery with the same filter, here over $14,
-	// which moves the acting credential to $15, the viewer to $16 and searchOriginLateral's two to
-	// $17 and $18, and its two scoped counterparts.
-	relatedMeaningExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningEveryProject)
-	relatedMeaningScopedExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningOneProject)
-	relatedMeaningJoinedExcludingQuery = relatedQOpener(relatedMeaningExcludingSeen) + relatedTermWeights(12) +
-		searchQueryMeaningBody(relatedKeywordLegs, relatedFusedSQL, relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningOneProjectJoined)
-	// relatedKeywordStatement and relatedMeaningStatement are what relatedSearch runs; a check
-	// that names a project runs relatedMeaningScopedStatement in place of the second once the
-	// embeddings project_key fill has finished, and relatedMeaningJoinedStatement until it has
-	// (relatedMeaningStatementFor).
-	relatedKeywordStatement       = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
-	relatedMeaningStatement       = relatedStatement{plain: relatedMeaningQuery, excluding: relatedMeaningExcludingQuery}
-	relatedMeaningScopedStatement = relatedStatement{plain: relatedMeaningScopedQuery, excluding: relatedMeaningScopedExcludingQuery}
-	relatedMeaningJoinedStatement = relatedStatement{plain: relatedMeaningJoinedQuery, excluding: relatedMeaningJoinedExcludingQuery}
+	// the acting credential, $15 the caller's viewer, searchOriginLateral's two at $16 and
+	// $17, and the moved posts' arm's two at $18 and $19 (movedCommentArguments). It is composed
+	// three times, as search's own is: scoped on the candidate row's own `e.project_key = $2`,
+	// scoped on the owner each meaning arm joins, and unscoped, with no project predicate in any
+	// arm (meaningProjectScope). relatedMeaningExcludingQuery is relatedMeaningQuery with the same
+	// filter, here over $14, which moves the acting credential to $15, the viewer to $16,
+	// searchOriginLateral's two to $17 and $18 and the moved posts' arm's to $19 and $20, and its two
+	// scoped counterparts.
+	relatedMeaningQuery, relatedMeaningScopedQuery, relatedMeaningJoinedQuery,
+	relatedMeaningExcludingQuery, relatedMeaningScopedExcludingQuery, relatedMeaningJoinedExcludingQuery = relatedMeaningQueries(nil)
+	// relatedKeywordStatement and the meaning statements are what relatedSearch runs; a check that
+	// names a project runs relatedMeaningScopedStatement in place of relatedMeaningStatement once
+	// the embeddings project_key fill has finished, and relatedMeaningJoinedStatement until it has
+	// (server.relatedMeaningStatementFor).
+	relatedKeywordStatement  = relatedStatement{plain: relatedKeywordQuery, excluding: relatedKeywordExcludingQuery}
+	relatedMeaningStatements = relatedStatements{
+		meaning:       relatedStatement{plain: relatedMeaningQuery, excluding: relatedMeaningExcludingQuery},
+		meaningScoped: relatedStatement{plain: relatedMeaningScopedQuery, excluding: relatedMeaningScopedExcludingQuery},
+		meaningJoined: relatedStatement{plain: relatedMeaningJoinedQuery, excluding: relatedMeaningJoinedExcludingQuery},
+	}
 )
+
+// relatedMeaningQueries is the check's six meaning statements: the three project scopes, plain and
+// excluding, each with the comment meaning arms of extra beside the moved posts' own, which only a
+// test server adds.
+func relatedMeaningQueries(extra []searchCommentArm) (plain, scoped, joined, excluding, scopedExcluding, joinedExcluding string) {
+	query := func(exclude string, seen int, scope meaningProjectScope) string {
+		return relatedQOpener(seen) + relatedTermWeights(12) +
+			buildSearchMeaningBody(relatedKeywordLegs, relatedFusedSQL, exclude, seen, scope, searchSince, 0, extra)
+	}
+	return query("", relatedMeaningSeen, meaningEveryProject),
+		query("", relatedMeaningSeen, meaningOneProject),
+		query("", relatedMeaningSeen, meaningOneProjectJoined),
+		query(relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningEveryProject),
+		query(relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningOneProject),
+		query(relatedExcludedOwners(14), relatedMeaningExcludingSeen, meaningOneProjectJoined)
+}
+
+// relatedStatements is the check's meaning statements of its three project scopes
+// (server.relatedMeaningStatementFor).
+type relatedStatements struct {
+	meaning, meaningScoped, meaningJoined relatedStatement
+}
+
+// newRelatedStatements is relatedStatements with the comment meaning arms of extra.
+func newRelatedStatements(extra []searchCommentArm) relatedStatements {
+	plain, scoped, joined, excluding, scopedExcluding, joinedExcluding := relatedMeaningQueries(extra)
+	return relatedStatements{
+		meaning:       relatedStatement{plain: plain, excluding: excluding},
+		meaningScoped: relatedStatement{plain: scoped, excluding: scopedExcluding},
+		meaningJoined: relatedStatement{plain: joined, excluding: joinedExcluding},
+	}
+}
 
 // relatedStatement is one of the check's two searches in both its shapes: the statement itself,
 // and the same statement with the exclusion filter over one further parameter. A check that

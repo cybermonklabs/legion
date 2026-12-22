@@ -637,7 +637,7 @@ func searchAsOfKeywordQuery(versions store.TextVersions, ranksFirst bool, kinds 
 // statement of a search at a cut that names no project, or that names one before the fill is done
 // (meaningStatementAtACut).
 func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningEveryProject, kinds)
+	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningEveryProject, kinds, nil)
 }
 
 // searchAsOfMeaningScopedQuery is searchAsOfMeaningQuery with each arm's walk narrowed to the one
@@ -651,20 +651,23 @@ func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds 
 // same order but those of one shape of ask, which searchAsOfMeaningQuery keeps and this walk does
 // not read (searchAsOfAskWindowProject).
 func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningOneProject, kinds)
+	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningOneProject, kinds, nil)
 }
 
 // searchAsOfMeaningQueryWalking is searchAsOfMeaningQuery with each arm's walk reading the
 // windows of scope (searchAsOfWindows): meaningEveryProject for every project's, meaningOneProject
-// for those of the project $2 names.
-func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds) string {
+// for those of the project $2 names; and with the comment meaning arms of extra beside the moved
+// posts' own, which only a test server adds.
+func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds, extra []searchCommentArm) string {
 	return searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
-		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
+		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds(), extra)
 }
 
 // searchAsOfMeaningBody is searchQueryMeaningBody at the cut, a timestamptz literal, over the issue
-// and ask meaning arms alone: documents and comments have no meaning arm at a cut, and
-// their keyword arms alone find them (searchMeaningUnindexedKinds). Each meaning arm keeps a window
+// and ask meaning arms and the moved posts' arm: documents and comments have no meaning arm of
+// their own at a cut, and their keyword arms find them (searchMeaningUnindexedKinds), but for the
+// moved posts, which their arm finds by meaning (searchAsOfMovedCommentArm), binding its two
+// arguments after every other the statement binds. Each meaning arm keeps a window
 // only when the window was embedded at or before the cut with the query's model identity ($11),
 // since a window embedded later was pending at the cut (D1), and only when its item did not change
 // after the cut. The item's version at the cut (text_versions) is compared with its present row, as
@@ -705,7 +708,7 @@ func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool,
 //
 // exclude is the kinds the search leaves out (searchKinds.exclusion), applied where the arms meet
 // as searchQueryMeaningBody applies it.
-func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds) string {
+func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds, extra []searchCommentArm) string {
 	project := meaningOneProjectJoined.candidateProject
 	issueThen := searchAsOfIssueThen(cut, "key", "project_key", "title", "status", "created_by", "updated_at")
 	// The arm applies every row filter before it reads the issue's version at the cut, its
@@ -752,8 +755,11 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 			searchAsOfAskWindowProject(cut, scope)+searchAsOfPostFilters("asks", cut), searchWindowLimit)) + `,
 ` + searchMeaningAskProjection
 	arms := kinds | searchMeaningUnindexedKinds
-	return joinMeaningSearchArms(arms, [...]string{issue, "", "", ask}) +
-		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms)
+	comments, names := searchCommentMeaningArms(kinds, func() string {
+		return searchAsOfMovedCommentArm(cut, seen, searchMovedParamsAfter(seen+3))
+	}, extra)
+	return joinMeaningSearchArms(arms, [...]string{issue, "", "", ask}) + comments +
+		searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, arms, names)
 }
 
 // searchAsOfWindows is one meaning arm's walk at the cut, under the alias w: the windows of

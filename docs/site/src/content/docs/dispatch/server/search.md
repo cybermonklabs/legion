@@ -75,29 +75,39 @@ a text with no whitespace before the cut is found by none of its own.
 An issue's key is always indexed whole.
 Meaning search, where an embedder is configured (below), ranks by the embedding of a window of neighbouring blocks, not by the text's search vector, so it can still return such a text for a query whose words the vector does not hold, and it names the block of the window that ranks highest for the query (`block_id` on the hit).
 
-**A search of the present finds comments and documents only by their words, and ranks them with the meaning of their own windows.**
-Comments and documents have no vector index of their own kind, as issues, asks and messages have (migrations `20261206023335` to `20261206023337`).
+**A search of the present finds comments and documents only by their words, and ranks them with the meaning of their own windows; a moved post it also finds by meaning.**
+Comments and documents have no vector index of their own kind, as issues and asks have (migrations `20261206023335` to `20261206023337`).
 A comment or document meaning arm would read every vector of its kind in the search's scope, every project's for a search that names none, since no index of `embeddings` that this build keeps holds those kinds' vectors: `embeddings_cosine`, the graph over every kind's vectors, is one a process of this build drops (`store.RetiredIndexes`, below), and no search statement reads `meaning_vectors`' per-project graphs; on a production-sized corpus the read of every project's alone outlasts the meaning statement's 15 s bound (`api.SearchStatementBound`).
 Until those kinds have their own indexes, present-time search and the related-item check leave their meaning arms out (`searchMeaningUnindexedKinds` in `internal/dispatch/api/search.go`).
-They find issues, asks and messages by meaning and words, but comments and documents by words alone: one that shares no word with the query is not found until those kinds have an index of their own.
+They find issues and asks by meaning and words, but documents, and comments other than the moved posts (below), by words alone: one that shares no word with the query is not found until those kinds have an index of their own.
 Each comment and document its kind's keyword arm keeps takes its meaning term from its own windows (`searchOwnWindowLegs`): the cosine of its nearest window at or above the floor, weighted as a meaning hit's, and that window's best block as `block_id`, which a document hit's `href` links as `#b-<block>`.
 It takes those candidates in keyword-rank order and reads their windows through each window's owner, within a budget of vectors for each kind (`contracts.SearchOwnWindowDocumentWindows`, `contracts.SearchOwnWindowCommentWindows`).
 A window counts, for the term and for the budget, only where the reader may see every block it covers, by the same check that decides which covered block a hit names, so a hidden block changes nothing that reader's search answers.
 That check reads the rows of windows the reader may not see beside the budget's, though never their vectors.
-A candidate whose visible windows do not fit in what earlier candidates of its kind left, and every later candidate of the same kind, scores on its words alone and carries no `block_id`, so an issue, ask or message matched by meaning can rank above it; each kind has its own walk and budget, so a document that does not fit stops no comment's term.
+A candidate whose visible windows do not fit in what earlier candidates of its kind left, and every later candidate of the same kind, scores on its words alone and carries no `block_id`, so an issue or ask matched by meaning can rank above it; each kind has its own walk and budget, so a document that does not fit stops no comment's term.
 Which candidates take the term depends on the query, the corpus and the reader alone, never on `offset` or `limit`, so the pages of one query over an unchanged corpus walk one order.
 A match within the budget scores and names the block its kind's meaning arm would give it, wherever that arm kept its nearest window and the reader may see every block of it.
-The [answerer's searches](/legion/dispatch/server/answering-a-question/) use these same present-time statements (`goingSearch`), so they too find comments and documents by their words alone and rank them so.
-A search of the present without `keywords_only` whose `kind` names only comments, documents or both runs this meaning statement when one of the process's meaning slots is free, under that slot; while every slot is held it answers by its keyword statement with no embedding call, unmarked when all keyword indexes are built and marked `degraded: indexes_building` otherwise, where any other such search waits for a slot (below).
-On a server with no embedder, it and every other search without `keywords_only` that runs a statement are answered `degraded: embedder_unavailable`, save a search at a past time of comments and documents alone (below).
+The [answerer's searches](/legion/dispatch/server/answering-a-question/) use these same present-time statements (`goingSearch`), so they too find documents, and comments other than the moved posts, by their words alone and rank them so.
+A search of the present without `keywords_only` whose `kind` names only documents runs this meaning statement when one of the process's meaning slots is free, under that slot; while every slot is held it answers by its keyword statement with no embedding call, unmarked when all keyword indexes are built and marked `degraded: indexes_building` otherwise, where any other such search waits for a slot (below).
+On a server with no embedder, it and every other search without `keywords_only` that runs a statement are answered `degraded: embedder_unavailable`, save a search at a past time of documents alone (below).
 
-**A search at a past time finds comments and documents by their words alone.**
+**A moved post is found by meaning, at the present and at a past time, in every project.**
+A moved post is a comment that was a message before release 1 carried every message into the comment with its id (`comments.moved`); a post written since is a plain comment, found as every comment is.
+Its windows' vectors are copied into `moved_comment_vectors`, list-partitioned by project as `meaning_vectors` is, and the moved posts' arm (`searchMovedCommentArm` in `internal/dispatch/api/search_moved_comments.go`) reads that table in every meaning statement whose kinds hold comments: a search of the present, a search at a past time and the related-item check.
+It reads each project the search reads and the caller may read apart (`store.MovedCommentVectorPaths`): a project holding at most 10,000 copies (`store.MovedCommentVectorExactWindows`) exactly, a larger one through its partition's HNSW index, and a larger one whose index is not valid yet not at all.
+A search that skipped a project answers `degraded: meaning_partial`, unless its meaning statement timed out and it answers `meaning_timeout`; its keyword half still searched the skipped project's posts, and the related-item check says what it left out in its `search_note`.
+The comment kind's meaning rows pass one list before the kind's depth cut (`searchCommentMeaningList`): one row for each comment, the nearest first, and none for a comment with no issue and no document.
+A moved post's own-window leg takes no window of the comment budget and gives it no term (`searchMovedPostServed`), since the arm finds it by meaning.
+The index pass gives each project its partition (`EnsureMovedCommentVectorPartitions`) and, once `embeddings_copy.ended` is set, builds the index of each partition above the bound (`BuildMovedCommentVectorIndexes`); the copy is `done` only when no such partition still owes its index (`store.SettleMovedEmbeddingsCopy`).
+
+**A search at a past time finds documents, and comments other than the moved posts, by their words alone.**
 At a cut (`as_of`), their keyword legs remain unchanged and their meaning arms do not run.
 Their hits have no own-window meaning score and no `block_id`.
-A historical search whose `kind` names only comments, documents or both runs through `runKeywordsOnly`, which sends `searchAsOfKeywordQuery` with its query inlined (`with q as not materialized`), so the planner costs the query's words, as the meaning statement such a search ran before inlined them.
+A historical search whose `kind` names only documents runs through `runKeywordsOnly`, which sends `searchAsOfKeywordQuery` with its query inlined (`with q as not materialized`), so the planner costs the query's words, as the meaning statement such a search ran before inlined them.
 With `keywords_only` it sends `searchAsOfQuery`, whose `q` is materialized, as every other keyword statement at a cut does; the two texts differ only in that opening, so they carry different statement hashes in Query Insights and `pg_stat_statements`.
 It makes no embedding call, takes no meaning slot and answers with no degraded marker, even where no embedder is configured.
-Issues, asks and messages still match by words and meaning.
+A historical search whose `kind` holds comments runs the moved posts' arm, so it takes a meaning slot and embeds its query, and with no embedder it is answered `degraded: embedder_unavailable`.
+Issues, asks and the moved posts still match by words and meaning.
 
 No statement of this build reads `embeddings_cosine`, the graph over every kind's vectors, and a process of this build drops it once it serves ([Retired indexes](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#retired-indexes)).
 The build before it, the reader release, already ran no past-time comment or document meaning arm, so no process that serves beside this one during a roll reads the graph.
@@ -105,7 +115,7 @@ The build before it, the reader release, already ran no past-time comment or doc
 **A search that finds every meaning slot held waits up to 2 s for one, and searches by keywords alone where none comes free.**
 A process runs at most four query embeddings and meaning statements at once, each under one of its four meaning slots (`meaningSearchSlots`), and a search with `keywords_only` takes none.
 A search that finds all four held waits up to 2 s for one (`meaningSlotWait`), in the order the searches came; where none comes free, it runs its keyword statement alone (`runKeywordBusy`) and answers its hits marked `degraded: "embedder_unavailable"`, as when no query embedding came back, or `503 SEARCH_BUSY` with `Retry-After: 1` where that statement found nothing, since its meaning half never ran and its result is unknown.
-A search of the present whose `kind` names only comments, documents or both waits for no slot (above), and the answerer's searches wait for one within their own deadline.
+A search of the present whose `kind` names only documents waits for no slot (above), and the answerer's searches wait for one within their own deadline.
 [Search records](#search-records) says how a search's record and its request line name this fallback.
 
 The [issue heap migration header](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/20261205093459_issues_fillfactor.up.sql) owns the fillfactor rationale, HOT/GIN behavior and measurements.
@@ -129,7 +139,7 @@ each kind's body list waits for the index its scan reads, the index over every k
 While the all-kind text index is missing, an ordered body scan supplies each body candidate's score from its kind's index without rereading the text, and a title-only candidate, and a kind's condition-first row, is scored from its text on its kind's text index where that index is built (`searchBM25KindScore`).
 Such an index score is a float4, which for a row still in the index's memtable is computed from the exact document length, where a text score and a spilled row use a fieldnorm-rounded length, exact only through 40 tokens:
 with an average length of 300 the two differ by about 1.3% at 95 tokens and 6% at 2,500 tokens, so a spill can move a row's rank without an edit.
-An answer that read around missing indexes carries `degraded: indexes_building` unless its meaning half already marked it `embedder_unavailable` or `meaning_timeout`; those marks keep precedence (`runSearch`).
+An answer that read around missing indexes carries `degraded: indexes_building` unless its meaning half already marked it `embedder_unavailable`, `meaning_timeout` or `meaning_partial`; those marks keep precedence (`runSearch`).
 Reading a missing index's items some other way costs too much at production's size: on a copy of production's shape (701,617 items), the comments' newest items read through the btree index against a word none of them holds took 60.4 s, and the GIN index answered the first 2,000 matches of `dispatch` among 430,395 in 1.3 s.
 Under load the background build can take over an hour, 3.6 to 5 times its idle-host time.
 Missing indexes do not disable the meaning half, and a search at a past time reads none of these indexes and is never refused `503 SEARCH_ITEMS_NOT_FILLED`.
@@ -495,8 +505,8 @@ It searches the write's own project in two stages started together:
   The query's keyword arms are ranked by idf-weighted coordination, the sum of the idf of the chosen words an item holds plus a thousandth of `ts_rank_cd` to order items holding the same words, so an item holding three of the text's rare words outranks one repeating one of them (`relatedCoordinationRank`).
   The check keeps each kind's best `contracts.SearchKindDepth` (100) of each list, as search does, and fuses its lists by reciprocal rank, as a search of the present fuses its own (`relatedFusedSQL`).
 
-- Stage 2, when an embedder is configured, embeds the text and runs a meaning statement that fuses the same keyword arms with the nearest vectors (`searchQueryMeaningBody`).
-  If it answers within 3 s of the check's start, its result is the check's (searched by meaning and keywords);
+- Stage 2, when an embedder is configured, embeds the text and runs a meaning statement that fuses the same keyword arms with the nearest vectors (`searchQueryMeaningBody`), the moved posts' arm among them, which reads the checked project, or each project the caller may read where the check names none.
+  If it answers within 3 s of the check's start, its result is the check's (searched by meaning and keywords, with a note where it left out the moved posts of a project whose index is not built yet);
   otherwise stage 1's is (searched by keywords only, with the reason).
   If stage 1 has not answered when the 5 s end, the check was not made, for time (reason `timeout`);
   if the request that ran it ends first (its client leaving, for a write sent without an `Idempotency-Key`;
@@ -514,7 +524,7 @@ A word written since the last pass is counted live, at most 50 per check, and a 
 
 The result, under `advice.suggestions` (for an ask block, in `advice.decision_block_checks`, one `{block_id, question, suggestions}` per block in document order), always says what the check did.
 `outcome` is `found`, `none` or `not_made`;
-`search` is `meaning_and_keywords` or `keywords_only`, with `search_note` saying why keywords only, and is absent when the check was not made;
+`search` is `meaning_and_keywords` or `keywords_only`, with `search_note` saying why keywords only, or, with `meaning_and_keywords`, that the moved posts of a large project were left out of the meaning half until their index is built, and is absent when the check was not made;
 `missing` is the reason exactly when it was not made (the text holds no word to search for, the search behind it did not answer within 5s, the request that ran it ended before the check finished, the search behind it failed, …), so a client built before `outcome` still says so;
 and `search_query` is two or three of the words it used, spelled as the title spells them, for a reader's own `dispatch search`.
 `related` holds the three items most like what was filed, one per issue or document, each ask item carrying `ask`, where it stands (`open`;

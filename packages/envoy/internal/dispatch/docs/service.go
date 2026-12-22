@@ -104,6 +104,12 @@ type Deps struct {
 	// test sets another, so that a write past the bound needs a document of a few blocks rather
 	// than two thousand.
 	DeferBlockIndexBlocks int
+	// MovedVectorExactBound is the bound of an exact read of one project's moved posts' copies
+	// that the block-index tick's copy settles embeddings_copy.done over (copyMovedEmbeddings).
+	// Zero or less means store.MovedCommentVectorExactWindows, 10,000, and a deployment leaves it
+	// zero. Only a test sets another, the bound its server's search and index pass read, so that a
+	// project above the bound needs a few copies rather than ten thousand.
+	MovedVectorExactBound int
 	// TestHooks keeps the state the test hooks read and steer (testhooks_rooms.go); cmd/dispatch
 	// sets it under DISPATCH_TEST_HOOKS=1. Without it every hook answers ErrTestHooksOff.
 	TestHooks bool
@@ -276,6 +282,9 @@ type Service struct {
 	// less: the number of blocks above which IndexDocumentReferences leaves a version's blocks to
 	// the block-index reconciliation.
 	blockIndexBound int
+	// movedVectorBound is Deps.MovedVectorExactBound, store.MovedCommentVectorExactWindows when
+	// that is zero or less.
+	movedVectorBound int
 	// eventHorizon is the event log's safe horizon the block-index tick reads, which
 	// blockIndexHorizon builds under horizonOnce on the first tick that asks for it.
 	horizonOnce  sync.Once
@@ -1239,6 +1248,7 @@ func New(deps Deps) *Service {
 		markTimer:         markTimerOn(deps.Clock),
 		timers:            make(map[uint64]clock.Timer),
 		unrecordedMarkTTL: unrecordedMarkTTL,
+		movedVectorBound:  cmp.Or(max(deps.MovedVectorExactBound, 0), store.MovedCommentVectorExactWindows),
 		editNoticeQuiet:   editNoticeQuiet,
 		clock:             serviceClock,
 		excerptClock:      deps.Clock,

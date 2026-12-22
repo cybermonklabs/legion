@@ -3695,18 +3695,23 @@ export const dispatchToolSpecs = [
       "across a page boundary, so one hit can come back twice and another never. " +
       `kind narrows the search to the kinds it names (${SEARCH_KINDS.join(", ")}), which are then ` +
       "the only kinds ranked, counted and paged; with no kind named every kind is searched. " +
-      "Issues, asks and messages are also found by meaning; until comments and documents have " +
-      "vector indexes of their own, a live search finds them by keyword only. It takes the matched " +
+      "Issues and asks are also found by meaning, and so is a post that was a message before " +
+      "Dispatch moved every message to the comment with its id, at the present and at a past time. " +
+      "Until comments and documents have vector indexes of their own, a live search finds every " +
+      "other comment and document by keyword only. It takes the matched " +
       "comments and documents in keyword order, each kind apart, and, while a kind's windows fit in " +
       `its window budget (${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS} document windows, ` +
       `${SEARCH_OWN_WINDOW_COMMENT_WINDOWS} comment windows), ranks each with the meaning of ` +
       "its own windows and names its best block; the first of a kind that does not fit, and every " +
       "later one of the same kind, ranks on its words alone, so an oversized document stops no " +
-      "comment's ranking. A search at a past time finds comments and documents by their words alone. " +
-      "At that time, those hits have no own-window meaning score and no block_id. " +
-      "A historical search of only comments, documents or both takes no meaning slot and makes no embedding call. " +
-      "Its keyword answer has no degraded marker, even with no configured embedder. " +
-      "Historical issues, asks and messages still match by words and meaning. " +
+      "comment's ranking. A search at a past time finds documents, and comments but the moved posts, " +
+      "by their words alone. At that time, those hits have no own-window meaning score and no block_id. " +
+      "A historical search of only documents takes no meaning slot and makes no embedding call, and " +
+      "its keyword answer has no degraded marker, even with no configured embedder; one that names " +
+      "comments takes a meaning slot and embeds the query for the moved posts. " +
+      "Historical issues, asks and moved posts still match by words and meaning. " +
+      "An answer marked meaning_partial left the moved posts of a large project out of its meaning " +
+      "half while their index is built; its keyword half still searched them. " +
       "A search Dispatch could not run now fails with SEARCH_BUSY (overloaded) or SEARCH_TIMEOUT " +
       "(past its time limit), sent once: run no search again and write no new wording of it, and go " +
       "on without it, since dispatch issue and dispatch ask check for related items on their own.",
@@ -3735,7 +3740,7 @@ export const dispatchToolSpecs = [
         .optional(),
       as_of: asOfArgument(
         z,
-        "It searches the text that each item had at that time, by statements of its own. Its keyword legs match what Postgres's websearch_to_tsquery matches, so a keyword hit holds every plain word of the query. The answer counts every match, with no cap and no +. Comments and documents match by words alone, without own-window meaning scores or block_id. Issues, asks and messages still match by words and meaning. Dispatch refuses a time that its keyword table does not reach yet (409 AS_OF_SEARCH_NOT_FILLED), and names the time that it reaches."
+        "It searches the text that each item had at that time, by statements of its own. Its keyword legs match what Postgres's websearch_to_tsquery matches, so a keyword hit holds every plain word of the query. The answer counts every match, with no cap and no +. Documents, and comments but the posts that were messages, match by words alone, without own-window meaning scores or block_id. Issues, asks and the posts that were messages still match by words and meaning. Dispatch refuses a time that its keyword table does not reach yet (409 AS_OF_SEARCH_NOT_FILLED), and names the time that it reaches."
       ),
     }),
     // An empty project searches every project, as the server reads it; any other value is held
@@ -3762,7 +3767,9 @@ export const dispatchToolSpecs = [
       "and claiming nothing about whether they answer your question. The GET form of that " +
       "route, which the dashboard's new-issue dialog calls, lists none of them. " +
       "It searches by meaning and by the text's rarest words, and says how it searched; until " +
-      "comments and documents have vector indexes of their own it finds them by their words only. " +
+      "comments and documents have vector indexes of their own it finds them by their words only, " +
+      "but for a post that was a message, which it finds by meaning too, and says when it left a large " +
+      "project's such posts out of its meaning half while their index is built. " +
       "It takes the matched comments and documents in keyword order, each kind apart, and, while a " +
       `kind's windows fit in its window budget (${SEARCH_OWN_WINDOW_DOCUMENT_WINDOWS} document ` +
       `windows, ${SEARCH_OWN_WINDOW_COMMENT_WINDOWS} comment windows), ranks each ` +

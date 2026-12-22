@@ -445,8 +445,11 @@ func searchSplitBound(t *testing.T, subjects searchSplitSubjects, word searchSpl
 	if statement == searchSplitMeaning {
 		arguments = slices.Concat(arguments[:8], []any{subjects.QueryVector, searchMeaningFloor, subjects.Model}, arguments[8:])
 	}
-	if side == searchSplitMain {
+	switch {
+	case side == searchSplitMain:
 		arguments = mainAt4975Arguments(arguments, statement == searchSplitMeaning)
+	case statement == searchSplitMeaning:
+		arguments = withMovedArguments(arguments)
 	}
 	literals = make([]string, 0, len(arguments))
 	for _, argument := range arguments {
