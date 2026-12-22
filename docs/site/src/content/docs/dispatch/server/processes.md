@@ -474,13 +474,15 @@ So for each surface the two builds share, this is what build N+1 may change whil
   An existing route may take such a member when the caller requests no other change and a server that ignores the member changes nothing.
   The caller must require an explicit acknowledgement of that member before reporting success, even when the requested change is a no-op.
   The blocker commands (`dispatch issue blocker add` and `dispatch issue blocker remove`) use this exception: their issue PATCH sends `needs_add` or `needs_remove` without other issue changes, and they require `needs_change` in the answer.
-  An older exception rests on the recorded deploy order rather than on an acknowledgement: the `needs` of each task of a plan write (`api/plans.go`, `planTaskInput`), whose loss changes only what the steps read shows, never what Legion runs.
-  The release that added it deploys Dispatch before the daemon, the route's one writer (`docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md`, "Rolling back the release that records each task's needs").
-  A second member rests on the same deploy order, Dispatch before the daemon: the `attesters` of each task of a plan write (`api/plans.go`, `planTaskInput`).
-  A Dispatch of the release before drops it, so the plan reads its attesters as not recorded, `null`, which is not the `[]` of a task that needs no attestation, and a later write of the plan at the same version fills them (`workflowstore.PutPlan`).
-  Block identities rest on the same order, and no repository requires Dispatch's check until both releases serve them (`docs/rollbacks/20261221211005_attestation_block_identity.md`): a plan task's `block_id`, an attestation's `task_block_id` and `attester_block_id`.
-  A Dispatch of the release before drops them and keeps each verdict under its slug, so a recreated task can show the old verdict; an upgraded one fills only plan-task IDs on a same-version plan write (`workflowstore.PutPlan`) and hides verdicts whose IDs do not match the plan's.
-  The `end_commit` of a step write (`api/steps.go`, `stepWriteInput`) needs no such order: Dispatch takes it from a person's acceptance alone (`putIssueStepFrom`), and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
+
+  - An older exception rests on the recorded deploy order rather than on an acknowledgement: the `needs` of each task of a plan write (`api/plans.go`, `planTaskInput`), whose loss changes only what the steps read shows, never what Legion runs.
+    The release that added it deploys Dispatch before the daemon, the route's one writer (`docs/rollbacks/sections/rolling-back-the-release-that-records-each-tasks-needs.md`, "Rolling back the release that records each task's needs").
+    A second member rests on the same deploy order, Dispatch before the daemon: the `attesters` of each task of a plan write (`api/plans.go`, `planTaskInput`).
+    A Dispatch of the release before drops it, so the plan reads its attesters as not recorded, `null`, which is not the `[]` of a task that needs no attestation, and a later write of the plan at the same version fills them (`workflowstore.PutPlan`).
+    Block identities rest on the same order, and no repository requires Dispatch's check until both releases serve them (`docs/rollbacks/20261221211005_attestation_block_identity.md`): a plan task's `block_id`, an attestation's `task_block_id` and `attester_block_id`.
+    A Dispatch of the release before drops them and keeps each verdict under its slug, so a recreated task can show the old verdict; an upgraded one fills only plan-task IDs on a same-version plan write (`workflowstore.PutPlan`) and hides verdicts whose IDs do not match the plan's.
+    The `end_commit` of a step write (`api/steps.go`, `stepWriteInput`) needs no such order: Dispatch takes it from a person's acceptance alone (`putIssueStepFrom`), and the release that added it also first took a person's step write, so no Dispatch that admits that writer drops the member.
+
   A member a route stops taking stays declared and is refused by name, so a page or command that still sends it is told rather than silently served without it:
   `primary` on the JSON upload, `idempotency_key` on a broadcast, whose key is the `Idempotency-Key` header.
   `POST /api/v1/issues/{key}/status-change` and `PATCH /api/v2/issues/{key}` accept and ignore `include_parent` so a request from an older client still applies its other fields.
