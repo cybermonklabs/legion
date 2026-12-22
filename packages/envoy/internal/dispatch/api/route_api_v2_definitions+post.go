@@ -12,6 +12,7 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodPost, Pattern: "/definitions", Auth: authAny,
+		Sight: sightUntilPrivate,
 		Description: "Define words a person selected {ask_id?, document?, version?, words}: the words are in " +
 			"the ask ask_id names, a decision block's included, or in the document document names, of an issue or a project, " +
 			"read at version, else at its latest version; name one of the two (400 DEFINITION_INPUT for neither, both, a file " +
