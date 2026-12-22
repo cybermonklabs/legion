@@ -316,7 +316,7 @@ func TestDeclaredPurposePoolsSumToConnectionsPerProcess(t *testing.T) {
 	if got := minBudget(); got != testlimits.MinBudget {
 		t.Errorf("every budgeted pool at its floor beside the unbudgeted connections is %d (minBudget) and testlimits.MinBudget states %d", got, testlimits.MinBudget)
 	}
-	if connectionsPerProcess() != 127 {
-		t.Errorf("connectionsPerProcess() = %d, want 127: a change of the server's connection count is checked against the database's max_connections and the deployments' rolls (store.SharedPoolSize), then written here", connectionsPerProcess())
+	if connectionsPerProcess() != 129 {
+		t.Errorf("connectionsPerProcess() = %d, want 129: a change of the server's connection count is checked against the database's max_connections and the deployments' rolls (store.SharedPoolSize), then written here", connectionsPerProcess())
 	}
 }

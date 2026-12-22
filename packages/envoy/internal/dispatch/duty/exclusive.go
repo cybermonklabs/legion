@@ -37,10 +37,10 @@ type Leases interface {
 const LeasePoolName = "loop leases"
 
 // LeasePoolSize bounds the lease pool (LeasePoolName): the pool the once-overall leases
-// (Exclusive), the intakes' holds (Hold: the two delivery intakes' and the Legion state intake's)
-// and the keyword fill's hold are taken on, and the keyword fill's batches run on. The requirement
-// is one connection per caller that can be using one at the same moment, and it is a caller and
-// not a lease or a hold that needs one.
+// (Exclusive), the intakes' holds (Hold: the two delivery intakes', the Legion state intake's and
+// the CI intake's) and the keyword fill's hold are taken on, and the keyword fill's batches run on.
+// The requirement is one connection per caller that can be using one at the same moment, and it is
+// a caller and not a lease or a hold that needs one.
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
@@ -107,12 +107,12 @@ const LeasePoolName = "loop leases"
 // each LISTEN of the process's hub that settles a mark whose notification no process received
 // among them, so one connection serves it.
 //
-// Each of the three intakes also holds its durable's hold, whose every statement is one statement
-// on a connection of this pool for that statement alone. Two can be in flight per intake at once:
-// the hold's renewal goroutine (Hold's renew, every 5 s, each bounded by the renew interval), and
-// the intake's own goroutine (HoldToken, TryHold, SetToken, Release, one at a time), whose
-// SetToken runs inside the take-over and so needs a connection beside the one its lease is held
-// on. That is six more callers.
+// Each of the three take-over intakes holds its durable's hold, every statement of which runs alone
+// on a connection of this pool. Two can be in flight per intake at once: the hold's renewal
+// goroutine (Hold's renew, every 5 s, each bounded by the renew interval), and the intake's own
+// goroutine (HoldToken, TryHold, SetToken, Release, one at a time), whose SetToken runs inside the
+// take-over beside its lease's connection. That is six more callers, and the CI intake's hold two
+// more: its renewal and its goroutine, with no take-over (delivery.ReserveCIIntakeLeases).
 //
 // The keyword fill (textversions.Run) holds a hold of its own, search-text-versions-fill, for as
 // long as its process fills the keyword table. Its own goroutine takes and releases the hold and
@@ -134,11 +134,11 @@ const LeasePoolName = "loop leases"
 // hold two more, the CI verify loop one more, the reference forms drain one more, the per-issue
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the search items fill one more, the meaning vector fill one more, the check states settler
-// one more and the HNSW freeze one more. The startup parent status repair uses issue owner locks
-// instead of a lease. The HNSW freeze also opens one direct work connection
-// (hnswfreeze.Connections), so a serving process opens at most 127 connections
+// one more, the HNSW freeze one more and the CI intake's hold two more. The startup parent status
+// repair uses issue owner locks instead of a lease. The HNSW freeze also opens one direct work
+// connection (hnswfreeze.Connections), so a serving process opens at most 129 connections
 // (testlimits.ConnectionsPerProcess). With three reserved slots, a tier with max_connections=500
-// admits three processes, not four (508 of 497); a tier with 800 admits six (762 of 797), not
+// admits three processes, not four (516 of 497); a tier with 800 admits six (774 of 797), not
 // seven. Count serving, surge and terminating pods and other clients together, and read SHOW
 // max_connections before changing a deployment's replica or roll limits, as
 // store.SharedPoolSize's note says.
@@ -155,14 +155,15 @@ const LeasePoolName = "loop leases"
 // pool, so a goroutine added inside a caller that has reserved already, and one reservation passed
 // to a second consumer, take a connection nothing counted, and the count still matches: each
 // caller that can hold a connection while another does needs a reservation of its own.
-const LeasePoolSize = 35
+const LeasePoolSize = 37
 
 // LeasePoolMinSize is the fewest connections the lease pool serves its callers with, the floor a
 // test process's connection budget scales it to (store.Purpose.MinSize): an intake's take-over
 // holds its consumer lease's connection while its SetToken takes a second, and the three intakes -
 // the two delivery intakes and the Legion state intake, which runs with or without the GitHub App -
 // take their durables over independently, so three connections can be held while all three
-// take-overs wait for a fourth. Every other caller holds one at a time.
+// take-overs wait for a fourth. Every other caller, the CI intake's hold among them, holds one at a
+// time.
 const LeasePoolMinSize = 4
 
 // trackedLeases is implemented by the serving store's lease pool. It may detach a session

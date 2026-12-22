@@ -14,7 +14,7 @@ import "fmt"
 // TestDeclaredPurposePoolsSumToConnectionsPerProcess (cmd/dispatch) holds the two equal, so a pool
 // raised there fails until this is raised with it. A test process given a connection budget opens
 // at most that budget instead (store.NewBudget).
-const ConnectionsPerProcess = 127
+const ConnectionsPerProcess = 129
 
 // ConnectionsPerTestProcess is the most connections one Dispatch process a test starts opens at
 // production's pool sizes: ConnectionsPerProcess and the test hooks' listener
@@ -22,7 +22,7 @@ const ConnectionsPerProcess = 127
 // holds. For a process started without the hooks it is one more than it opens, an upper bound. It
 // is the smallest connection budget that keeps production's sizes (store.NewBudget). cmd/dispatch's
 // TestDeclaredPurposePoolsSumToConnectionsPerProcess holds it to the server's own count.
-const ConnectionsPerTestProcess = 128
+const ConnectionsPerTestProcess = 130
 
 // MinBudget is the fewest connections a test process can be given (DISPATCH_TEST_POOL_BUDGET):
 // every pool a budget scales at its floor (store.Purpose.MinSize), beside the connections no
@@ -45,7 +45,7 @@ const MinBudget = 23
 // since FewestProcesses is this number.
 //
 // The server cost is connections: 8 x ConnectionsPerTestProcess + SuiteHeadroom + 3
-// reserved = 1047 at this writing (FullSizeServerConnections plus the reserve), below the ceiling
+// reserved = 1063 at this writing (FullSizeServerConnections plus the reserve), below the ceiling
 // of 1255 every CI Postgres service allows (.github/scripts/postgres-service-settings.sh).
 //
 // A test that comes to need more than MaxProcessesAtOnce is refused by name, and

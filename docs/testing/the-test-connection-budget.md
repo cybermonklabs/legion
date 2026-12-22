@@ -51,6 +51,6 @@ A copy writes `testdb: a copy of pid <p>, which holds slots on <host:port>: taki
 The budget does not count the broker's test binaries (`internal/cipher/...`, `BROKER_TEST_DATABASE_URL`), which take no slot, the daemon's tests on `legion-testpg` (`LEGION_TEST_PG_DSN`) in a pod, or the Dispatch server that `packages/envoy-client`'s `dispatch-stack.ts` starts.
 
 `testlimits.PoolBudget` sizes the pools inside each Dispatch process that `cmd/dispatch`'s tests start, while `testdb.TakeSlots` bounds the test binaries sharing one Postgres server and one slot directory.
-From `testlimits.FullSizeServerConnections` plus the superuser reserve (1047 at this writing, below the 1255 CI's Postgres allows), `PoolBudget` keeps production pool sizes plus the test hooks' listener.
-A pod's `legion-testpg` allows the same 1047 connections, so there too each process keeps production pool sizes, with no scale-down.
+From `testlimits.FullSizeServerConnections` plus the superuser reserve (1063 at this writing, below the 1255 CI's Postgres allows), `PoolBudget` keeps production pool sizes plus the test hooks' listener.
+A pod's `legion-testpg` allows the same 1063 connections, so there too each process keeps production pool sizes, with no scale-down.
 On smaller servers, down to `testlimits.MinServerConnections` plus reserve, it gives each process its share of the server, rounded down: `testlimits.MinBudget` at that smallest server, the cap of a process's pools there rather than what it uses.

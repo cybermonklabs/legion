@@ -112,7 +112,7 @@ superuser=$(id -un)
 # holds the sum. So testlimits.PoolBudget leaves each process at production's pool sizes, and the
 # rows that need them (requireProductionPools,
 # packages/envoy/cmd/dispatch/connection_ceiling_test.go) run here.
-max_connections=1047
+max_connections=1063
 
 # printf, not echo: dash's echo reads a backslash sequence in its text, and a message may name a
 # process's command line, which a role's database or role name can reach.
