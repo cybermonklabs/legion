@@ -1191,6 +1191,9 @@ func consumerFilterSubjects(subjects []string) []string {
 }
 
 func migrateLegacyConsumerFilters(js nats.JetStreamContext, subjects []string) error {
+	if _, err := js.StreamInfo(Stream); err != nil {
+		return err
+	}
 	for name := range js.ConsumerNames(Stream) {
 		info, err := js.ConsumerInfo(Stream, name)
 		if err != nil {
