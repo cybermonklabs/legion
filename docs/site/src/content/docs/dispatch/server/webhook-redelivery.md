@@ -36,21 +36,25 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   Redelivery requests go a second apart, as GitHub asks of a large number of POSTs.
 
 - A delivery GitHub has recorded an `OK` attempt for is never asked for again, even when a request for it was recorded as refused (an accepted request whose answer was lost).
+  A sweep closes it when its listing returns that `OK` attempt, whether or not its next request is due:
+  a redelivery GitHub makes is an attempt newer than the cursor, so the sweep after the request lists it, and a sweep reads the record of each delivery whose `OK` redelivery it lists and closes that record when it is still open.
   When the sweep had made at least one request for it, it logs `level=INFO msg="webhook delivery recovered"` once, with `requests`, the number of requests the delivery took.
 
 - A process killed between claiming a delivery and recording GitHub's answer (a SIGKILL, an OOM kill, a lost node) leaves a claim that stands for one minute, three GitHub request timeouts.
   Until then a sweep that reads the delivery counts it `claimed_elsewhere` (`claimed-elsewhere` in the command's table, `--dry-run` included):
   the running sweep while the listing still carries its failed attempt, since the index holds an open delivery back until its claim can be void, and the operator command whether the delivery is listed or not.
-  After the claim ends the delivery is asked for again (`--dry-run` reports `would-redeliver`), even once its failed attempt is older than the sweep's look-back.
+  After the claim ends the delivery is asked for again (`--dry-run` reports `would-redeliver`), even once the sweep's listing no longer reaches its failed attempt.
   If GitHub had already taken the dead process's request, its log shows the redelivery by then:
   an `OK` attempt closes the delivery with no second request, and a failed one is redelivered like any other.
   A claim whose answer could not be written logs `level=ERROR msg="webhook redelivery outcome not recorded; the delivery is decided again once its claim expires"` with `claim_expires_at`.
 
 - Every sweep logs an INFO `msg="webhook redelivery sweep"` line:
   `failed_attempts` (the failed attempts listed), `deliveries` (the deliveries the sweep decided:
-  the GUIDs of the listed failed attempts, less any it left out (below), plus the open deliveries the listing no longer returns that the index says are due, one whose claim was never answered included), `index_entries` (the entries the index read returned, none in the operator command, which reads no index), and one count per outcome, which add up to `deliveries`.
+  the GUIDs of the listed failed attempts, less any it left out (below), plus the open deliveries the listing no longer returns that the index says are due, one whose claim was never answered included, plus the open deliveries whose `OK` redelivery the listing returned), `index_entries` (the entries the index read returned, none in the operator command, which reads no index), `resumed` (whether it took up a listing an earlier sweep left unfinished, below), one count per outcome, which add up to `deliveries`, and `complete` (false when it stopped before deciding every delivery or left one to the next sweep, which leaves the cursor where it was).
+  The line also carries what the sweep cost, and so does the WARN line of a sweep that fails:
+  `listing_requests` (the listing requests it sent, one for each page of up to 100 attempts), `deliveries_in_window` (the attempts of every status its listing served at or after the end of the stretch it was reading, below, each counted every time the listing served it), `app_calls` (every request its client sent GitHub, each signed with the App's JWT: its listing requests, its redelivery requests and any the client sent again), `rate_resource`, `rate_limit` and `rate_remaining` (the App's budget as the last answer named it, each only when that answer named it) and `budget_stop` (below).
   `closed` is a delivery an earlier sweep settled (GitHub recorded it `OK`, or it expired):
-  its failed attempt stays listed until it is older than the sweep's look-back, so after a burst of failures is redelivered, the sweeps of the next hour and six minutes count the burst as `closed`.
+  the running sweep counts as `closed` only a delivery whose failed attempt its listing returns, so one that a sweep of the last few minutes settled, or one in an older stretch it takes up.
   `waiting` is a delivery whose next request is not due yet:
   in the running sweep one the listing returned, one whose index entry is keyed to the sweep's own minute with its request later in that minute, since the index is keyed by the minute and brings back only the deliveries due by it, or one whose entry the sweep adopts because a build without the sweep's index rewrote its record, which the sweep indexes again before it waits, whatever minute that entry is keyed to;
   and in the operator command every open delivery it reads that is not due and not claimed, listed or not.
@@ -82,24 +86,36 @@ So redelivering a delivery that did reach the stream adds nothing to the stream.
   These refusals show the target as `githubapp.ShownBody` shows it.
   It also refuses a next link whose cursor go-github cannot read, so the listing never ends there as if it were whole.
 
-- The running sweep lists the last hour and six minutes (`redeliver.Lookback`, the longest backoff plus three sweep intervals), long enough that a delivery coming due still sees GitHub's answer to its last request in the listing.
-  To that it adds the open deliveries the listing no longer returns that its index says are due, one still owed a request and one whose claim has run out alike.
-  It reads the index from two minutes before its last sweep's start up to now, and over the last three days when it has no cursor yet.
-  The operator command reads every record in the bucket instead, so it decides every delivery whose record is still open, neither delivered nor expired, even when its attempts are older than its window.
-  After a gap in sweeping (Dispatch down), the running sweep resumes its listing from its cursor, back to GitHub's three days.
-  The first sweep ever made, with no cursor, looks back 72 hours.
+- The running sweep lists GitHub's attempts newest first, a page of up to 100 at a time, and decides each page's deliveries before it asks for the next, so it never holds the attempts it listed.
+  It lists back to two minutes before its cursor (`cursorOverlap`), the start of the last running sweep that ended its listing whole, and stops at the first attempt older than that.
+  So each attempt is listed by the sweep after it and, inside those two minutes, by the one after that, where a window of an hour and six minutes listed each attempt about 33 times.
+  The first sweep ever made, with no cursor, lists the 72 hours GitHub keeps, and no running sweep lists further back than those 72 hours.
+  A delivery is decided when the listing names it, not only when its index entry falls due: a redelivery GitHub makes is a new attempt, newer than the cursor, so the sweep after a request lists GitHub's answer to it, and an `OK` attempt closes the delivery then, while a failed one leaves it asked for again on its backoff.
+  After its newest attempts the sweep decides the open deliveries its listing did not name that its index says are due, one still owed a request and one whose claim has run out alike, and only then reads an older stretch an earlier sweep left unfinished, so a backlog holds back no newer failure and no due retry.
+  It reads the index from two minutes before its cursor up to now, and over the last three days when it has no cursor yet.
+  A listing that a failure, a rate limit, the cap of 300 requests, the cap of 10,000 decisions, the App's budget floor (below) or a dead process cuts short leaves its progress in the redelivery bucket under `listing`: the start of the sweep that last read the newest attempts, and at most two stretches still owed, each a page link and the time it ends at.
+  The next sweep lists the newest attempts back to two minutes before that start, then takes up the owed stretch at the first page the earlier sweep did not finish, and its pass line says `resumed=true`.
+  A kept page that GitHub refuses or fails, or that the client no longer follows, is read again from the newest attempts' last page down to the same end, and the sweep logs `level=WARN msg="webhook redelivery cannot take up the listing an earlier sweep left unfinished; it reads on from the newest attempts instead"`.
+  The cursor moves only when a running sweep ends its listing whole and leaves nothing to the next sweep (`complete=true`), and that sweep deletes the progress.
+  A sweep whose last answer from GitHub leaves less than a fifth of the App's budget (`X-RateLimit-Limit`) sends GitHub nothing more, says `budget_stop=true` and logs `level=WARN msg="webhook redelivery sweep stopped short of the App's budget floor, leaving the rest to the App's other calls; the next sweep takes up where it stopped"`.
+  No sweep of that hook then sends a request before GitHub's `X-RateLimit-Reset`, or for two minutes when the answer named no reset, so the App's token mints and installation lookups keep that fifth.
+  That floor holds only while GitHub's answers carry `X-RateLimit-*`, and the first answer that names no budget is logged once, at INFO, for each sweeper.
+  The operator command reads every record in the bucket instead of the index, so it decides every delivery whose record is still open, neither delivered nor expired, even when its attempts are older than its window.
+  After a gap in sweeping (Dispatch down), a running sweep with a cursor and no unfinished listing logs `level=WARN msg="webhook redelivery sweep resuming after a gap"` with `cursor` and `since` when two minutes before its cursor is more than an hour and six minutes ago (`redeliver.Lookback`, the longest backoff plus three sweep intervals).
 
-The cursor, one record per delivery acted on, one index entry per open delivery, keyed `pending.<YYYYMMDD>.<HH>.<MM>.<GUID>` by the minute that delivery next needs a sweep, and the marker that says when a back-fill last gave every open record an entry live in the JetStream KV bucket `envoy_webhook_redelivery`.
-Its 72-hour TTL matches GitHub's horizon, and an index entry a sweeper died before deleting expires with the records.
+The cursor, one record per delivery acted on, one index entry per open delivery, keyed `pending.<YYYYMMDD>.<HH>.<MM>.<GUID>` by the minute that delivery next needs a sweep, the marker that says when a back-fill last gave every open record an entry, and the listing progress, `listing` for the running sweep and `since` for the operator command, live in the JetStream KV bucket `envoy_webhook_redelivery`.
+A sweep of a hook named by `DISPATCH_REDELIVERY_HOOK` keeps each of these keys behind the hook's name and a dot, apart from every other hook's, and with the setting unset the sweep keeps the bucket's unprefixed keys.
+The bucket's 72-hour TTL matches GitHub's horizon, and an index entry a sweeper died before deleting expires with the records.
 A sweep that meets open records an older build wrote without entries gives each one an entry and then writes the marker, which holds the moment that sweep started, at or before the scan it read the records with.
-Once that moment is further behind than the sweep's look-back, the next sweep reads every record again, so the whole-bucket read costs one sweep an hour at most for as long as those back-fills land:
+Once that moment is further behind than an hour and six minutes (`redeliver.Lookback`), the next sweep reads every record again, so the whole-bucket read costs one sweep an hour at most for as long as those back-fills land:
 a back-fill that leaves a record unindexed writes no marker, so the sweep after it reads every record again;
 a sweep that reads a cursor an older build wrote — one carrying no mark of this build's — back-fills at once rather than waiting out that hour.
 The server opens the bucket on the first sweep that finds NATS connected, not at boot, so a NATS that is down at boot skips the sweeps until it answers, each logged as failed.
 A compare-and-swap claim, written before the request and replaced by GitHub's answer after it, keeps two Dispatch processes from requesting the same attempt twice, and the operator command honours the same rate limits.
 
-The operator command runs the same sweep over a chosen window.
-It does not move the running sweep's cursor.
+The operator command runs the same sweep over a chosen window, listing back to `--since`.
+It moves neither the running sweep's cursor nor its progress.
+One that stops at its cap keeps where it stopped under `since`, one stopped before its first page keeps its whole window there, and the next takes it up after its own window.
 `--dry-run` lists every failed delivery and what the sweep would do with it, and requests and writes nothing of its own but the open of the redelivery bucket below;
 a rate limit GitHub answers its listing with is recorded for every process, as any process's is:
 
