@@ -324,6 +324,17 @@
       "jj": true
     },
     {
+      "script": "missed-merge-report.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "MISSED_MERGE_REPORT_EVIDENCE_DIR",
+      "timeout_minutes": 25,
+      "why_hosted": "The proof boots a real daemon, a scratch Dispatch on the runner's PostgreSQL, and a stand-in for GitHub. It needs no outside service.",
+      "jj": true
+    },
+    {
       "script": "nats-callout-sessions.sh",
       "go_version_file": "packages/envoy/go.mod",
       "apt": ["postgresql-client"],
@@ -479,6 +490,19 @@
       "evidence_variable": "FIRST_MESSAGE_POD_EVIDENCE_DIR",
       "timeout_minutes": 120,
       "why_hosted": "The driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener, this head's worker image and lib/kind-broker.sh's fake secrets broker, which bun bundles and the cluster serves over https under a CA openssl makes; it needs no external credential.",
+      "jj": false,
+      "dispatch_only": true,
+      "head_worker_image": true
+    },
+    {
+      "script": "round-read-full-checkout-kind.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": true,
+      "omp": false,
+      "evidence_variable": "ROUND_READ_FULL_CHECKOUT_EVIDENCE_DIR",
+      "timeout_minutes": 250,
+      "why_hosted": "As first-message-pod-kind.sh does, the driver creates an isolated kind cluster with gVisor, PostgreSQL, a real listener, scratch Dispatch, this head's worker image and lib/kind-broker.sh's fake secrets broker, which bun bundles and the cluster serves over https under a CA openssl makes; its git origin, which holds a checkout of 451,940 files, is the driver's own, and it needs no external credential. The kind node's volumes go to /mnt/legion-e2e on a GitHub-hosted runner, and the run ends void below 10 GB free there. It is dispatch_only because it runs the worker image of its checkout's own commit: the daemon and the pod's shim must be of one commit. Its test runs up to 190 minutes (a 30-minute launch, a CodeGraph warm-up of up to 35 minutes, the round's read of up to 30 minutes and the replacement) after the cluster, the listener and the driver are built.",
       "jj": false,
       "dispatch_only": true,
       "head_worker_image": true
@@ -1178,7 +1202,11 @@
     },
     {
       "script": "envoy-session-delivery.sh",
-      "needs": "an issue pod and a model provider, so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), the model gateway key file (/var/run/model-gateway-key/key, or SESSION_DELIVERY_MODEL_KEY_FILE), go (only to build a Go part that no prebuilt input names), bun and the checkout's node_modules, jq, curl, socat 1.8.0 or later, setsid, psql, git, tar, mkfifo and python3"
+      "needs": "an issue pod and a model provider, so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), the model gateway key file (/var/run/model-gateway-key/key, or SESSION_DELIVERY_MODEL_KEY_FILE), go (only to build a Go part that no prebuilt input names), bun and the checkout's node_modules, jq, curl, socat 1.8.0 or later, setsid, psql, git, tar, mkfifo and python3; with --serve --sessions naming codex, also SESSION_DELIVERY_MODEL_KEY_FILE named, an OpenAI Responses-compatible endpoint (SESSION_DELIVERY_CODEX_BASE_URL) and model (SESSION_DELIVERY_CODEX_MODEL), npm (for the .codex-pin release) and tmux"
+    },
+    {
+      "script": "relay-too-large-sessions.sh",
+      "needs": "a builds Job or host with a model provider and a full checkout (clean tracked tree holding any --build-from or --plugins-from commit), so it is run by hand and never in CI: a loopback Postgres with pgvector (LEGION_TEST_PG_DSN), a readable non-empty model key file (SESSION_DELIVERY_MODEL_KEY_FILE), a model gateway (ANTHROPIC_BASE_URL) when --sessions names pi or cc, an OpenAI Responses-compatible endpoint (SESSION_DELIVERY_CODEX_BASE_URL) and model (SESSION_DELIVERY_CODEX_MODEL) with npm and tmux when it names codex (the default names all three), go (for natscli v0.5.2, the sizing helper and the Go parts the serving harness builds), git, jq, curl, base64, sha256sum, awk, find, od, sed, bun with node_modules, socat 1.8.0 or later, setsid, psql, tar, mkfifo and python3"
     },
     {
       "script": "envoy-session-states.sh",

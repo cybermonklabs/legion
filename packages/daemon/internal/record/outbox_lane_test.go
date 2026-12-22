@@ -37,7 +37,7 @@ func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
 		"record/store_outbox_queue.go:EnqueueProjectController": 1,
 		"record/store_outbox_queue.go:EnqueueDesignGates":       1,
 		"record/store_outbox_queue.go:EnqueueID":                1,
-		"record/store_outbox_queue.go:EnqueueStart":             1,
+		"record/store_outbox_queue.go:EnqueueStart":             2,
 		"store/idle.go:insertOutboxRow":                         1,
 		"store/left_sessions.go:enqueueLeftSessionRelease":      1,
 		"store/role_holders.go:EnqueueRoleHolders":              1,
@@ -128,6 +128,7 @@ func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
 			t.Errorf("%s of %s lane = %v, want %q", kind, issue, lane, LaneOf(kind))
 		}
 	}
+	const stoppedIssue = "LEGION-1014"
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.Enqueue(ctx, tx, row("LEGION-1001")))
 		r := row("LEGION-1002")
@@ -139,6 +140,17 @@ func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
 			Phase: phase.Implementing, Generation: 1, Task: "do work", NeedsSlot: true}, now)
 		must(t, err)
 		_, err = records.EnqueueStart(ctx, tx, start)
+		must(t, err)
+		issue := seedAt(t, tx, issueFixture(stoppedIssue), phase.Implementing)
+		putSuspendedClaim(t, tx, issue.Key, claim.RoleTester, supervise.SuspendedByProjectRelease)
+		owed, err := NewOutboxRow(issue.Key, SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleTester,
+			Phase: phase.Testing, Generation: issue.Generation, Task: "Test the change.", NeedsSlot: true}, now)
+		must(t, err)
+		must(t, records.Enqueue(ctx, tx, owed))
+		replacement, err := NewOutboxRow(issue.Key, SuperviseRequest{Op: "start", Tree: issue.Tree, Role: claim.RoleImplementer,
+			Phase: phase.Implementing, Generation: issue.Generation, Task: "Fix the change.", NeedsSlot: true}, now)
+		must(t, err)
+		_, err = records.EnqueueStart(ctx, tx, replacement)
 		must(t, err)
 		must(t, records.EnqueueGatedSteps(ctx, tx, GatedStepsPublish{Project: "LEGION", Steps: []DesignStep{DesignStepSpec}}, now))
 		must(t, records.EnqueueProjectController(ctx, tx, "LEGION", now))
@@ -166,6 +178,14 @@ func TestEveryInsertOfAnOutboxRowStoresItsLane(t *testing.T) {
 		assert(issue, OutboxKindClaimRelease)
 	}
 	assert("LEGION-1004", OutboxKindSupervise)
+	var stoppedLane *string
+	if err := st.Pool().QueryRow(ctx, `select lane from outbox where issue = $1 and kind = 'supervise'
+		and payload @> '{"op":"start","role":"tester","ruleResume":true}'::jsonb`, stoppedIssue).Scan(&stoppedLane); err != nil {
+		t.Fatalf("read the lane of the tester's release-stopped start: %v", err)
+	}
+	if want := string(LaneOf(OutboxKindSupervise)); stoppedLane == nil || *stoppedLane != want {
+		t.Errorf("the tester's release-stopped start lane = %v, want %q", stoppedLane, want)
+	}
 	assert("LEGION", OutboxKindGatedStepsPublish)
 	assert("LEGION", OutboxKindProjectControllerPublish)
 	assert("LEGION-1005", OutboxKindDesignGatesPublish)

@@ -341,6 +341,109 @@ func OutboxLanes() []OutboxLane {
 	return slices.Sorted(maps.Keys(laneKinds))
 }
 
+// HeldByProjectRelease is whether a project release holds an outbox row of payload until the
+// daemon's next boot: the outbox answers such a row a wait, and it runs
+// once the boot has ended the release and started again the claims the release stopped. A held
+// row is one that would start or prompt a role, which a released daemon does for nobody:
+//
+//   - a supervise row that starts a role (op `start`: a start, a resume, a retry, a phase's task,
+//     a start queued for news of the approved design alone (SuperviseRequest.News), the launch
+//     a project pause owed a role it stopped, WakeKind pods.WakePause, and the two starts of a
+//     retro after a close, its agent's (SuperviseRequest.RetroRun) and the wake of its tree root's
+//     architect for its finding (SuperviseRequest.RetroWake)) or stops one for an idle release
+//     (op `release`, whose release the project release took over);
+//   - the rows that publish to a role or its architect, each of which prompts a turn or waits for
+//     a released pod to come back: notice (the architect's notices of a root's design-gate basis
+//     and of a parent's wait on its children, resting-root, basis-ended, basis-changes-requested,
+//     awaiting-children and retro-held, among them), controller_notice of a wake or an escalation
+//     (a project pause's project-paused and project-resumed notices among them), role_message,
+//     phase_ended (the end of a parent's worker's phase, which wakes a released role as a hook
+//     prompt does), hook_prompt, cap_prompt (a kept prompt to one agent of a task, the review
+//     round cap's or an attestation message, kept as the hook prompt is), agent_message (a message
+//     to an agent whose claim the daemon released, which wakes that claim), merge_queue_removal
+//     and merge_forward, and the two reads of GitHub whose answers write such a message:
+//     merge_queue_read, which writes that removal's message, and conflict_confirm, whose
+//     confirmation writes a merge forward's messages;
+//   - the production check's rows, which start and end the checking role's looks: check_wake,
+//     check_look and check_bound;
+//   - the time of a worker's declared wait (wait_due), whose fact ends the wait and hands the
+//     worker the task of its wait's time or wakes its released pod for it;
+//   - the idle release's own workspace check and teardown (issue_bundle, issue_release), and the
+//     workspace check of a left pod's close, of the same kind, which the project release took over;
+//   - an update round's ask (update_ask), but for the asks of the daemon's own release
+//     (releaseRound, the round its asks ride, while it runs and once it finished; "" before its
+//     record committed, which holds every ask).
+//
+// A held row spends no attempt, and nothing of its executor runs, so nothing ends it while the
+// release holds it, a hook prompt's, a phase-ended message's or a cap prompt's hour
+// (internal/daemon's keptRoleMessageEnded) included. At the next boot it runs as any row of its
+// kind. One for a role the release stopped that the boot starts again waits for that start until
+// its session holds the role again, and the hour cannot end it while that start is coming (the
+// daemon's wakeComing and bootStartComing); its hour then runs from that session's ready. For any
+// other role the release's time counts toward the hour.
+//
+// Every other row runs: a controller notice of an alert (ClassAlert: claim-write-refused,
+// session-store-fault, worker-stalled and stall-stopped), which prompts no role and goes to the
+// deployment's alert route while the release runs, where a route with a topic posts it and one
+// with no topic logs it as undelivered (internal/daemon's outbox.controllerNotice); the Dispatch
+// writes and publishes (dispatch_status, dispatch_message, gated_steps_publish,
+// project_controller_publish, design_gates_publish, role_holders_publish and close_wait_publish;
+// a claim the release stops holds its role (supervise.HoldsRole), so its stop queues no
+// publication and Dispatch's set names its session through the release and the boot's start of
+// it), the project's state events
+// (state_change, state_admission and state_boot on the state lane, which publish what Dispatch
+// observes, the claims the release stops among it, and which a held row would hold every later
+// event of the project behind), the writes of an issue's step records and of the plan its run
+// carries out (step_record, plan_record), the release of a Dispatch claim (claim_release: the
+// move's, the boot pass's, and the one a claim write queues for a session it left behind, which
+// starts no role either; a claim the release stops keeps its session, so its stop leaves no
+// session behind, and a left session's row that finds a stopped claim naming that session as its
+// current one leaves the Dispatch claim to it, works-now), the reconcile of a tree's news of its
+// approved design (design_changes), which reads Dispatch and writes the news record, the read of
+// an issue's checks for its close (close_read), the read of whether a closed issue's work merged
+// (merge_read), the read through Dispatch of whether a head seen in merging is a forward merge
+// alone (forward_merge_read), which records its answer and queues nothing, and the two reads of
+// GitHub for an issue's pull requests, of one its issue links
+// in Dispatch (pull_request_link_read) and of the open ones on each branch a task of it holds
+// (pull_request_branch_read), each of which applies what it read as a fact, a supervise
+// row that stops a role (op `suspend`, `issue_close`, `tree_close`, a stopped task's `step_stop`,
+// and a project pause's `pause_stop`, which stops a live role and keeps its session, phase and
+// task, and stops nothing once its pause has ended), the retirement of the task of a phase the
+// workflow stopped (op `retire_task`) or of a look that ended (op `retire_look`), each of which
+// writes the claim's record alone while the release holds, since the machine hands no claim
+// anything then (supervise.Deps.ProjectReleaseHolds), an
+// issue's pod deleted after its close (issue_suspend), a linger's close and its workspace's
+// removal (linger_close, workspace_remove), the removal of the working copy of a task a later
+// version of the plan removed, on the daemon's host (task_copy_remove), the close of open pull
+// requests of tasks of an issue on GitHub (task_pull_requests_close), the bound of a retro after a
+// close (retro_bound), which ends a retro nobody reported and starts no turn, a gate's seed
+// (gate_seed), the two reads of Dispatch for a root's design-gate basis and for a re-parented root
+// (pending_basis_seed, reparent_seed), each of which applies what it read as a fact, and an
+// issue's branch and the branch of a task of its plan (issue_branch, task_branch). None of them
+// makes a pod or prompts a role, and a start or a notice one of them queues is a row this holds. A
+// `pause_stop` that runs while the release holds suspends a role the release has not stopped yet
+// with the idle release's source, which the release's own suspension then takes over
+// (supervise's suspensionRank), and leaves a role the release stopped as it stands, ending its
+// stop as taken over (internal/daemon's pauseStopAnswered).
+func HeldByProjectRelease(payload OutboxPayload, releaseRound string) bool {
+	switch value := payload.(type) {
+	case SuperviseRequest:
+		return value.Op == "start" || value.Op == "release"
+	case UpdateAsk:
+		return releaseRound == "" || value.Round != releaseRound
+	case ControllerNotice:
+		class, _ := ControllerNoticeClass(value.Kind)
+		return class != ClassAlert
+	}
+	switch payload.OutboxKind() {
+	case OutboxKindNotice, OutboxKindRoleMessage, OutboxKindAgentMessage, OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt,
+		OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward,
+		OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindWaitDue, OutboxKindIssueBundle, OutboxKindIssueRelease:
+		return true
+	}
+	return false
+}
+
 // roleWaitKinds is the one list of the kinds whose row publishes a message to one role's Envoy
 // topic (WaitsForRole).
 var roleWaitKinds = []OutboxKind{

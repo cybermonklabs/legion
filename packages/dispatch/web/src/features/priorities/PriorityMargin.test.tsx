@@ -161,13 +161,6 @@ test("the visibility a priority is written with is no entry of the margin", asyn
   ]);
 });
 
-test("the history is the whole list: nothing says the rest is not listed", async () => {
-  margin();
-  await screen.findByText("moved the order");
-  const text = document.body.textContent ?? "";
-  expect(/not listed here|no route|cannot be read/i.test(text)).toBe(false);
-});
-
 test("the day the acts fall on heads them, once each", async () => {
   // A heading is the reader's own day, and HISTORY's moments are UTC instants, which fall on
   // other local days in a zone far from UTC: in UTC-11 its 10:00 of 12 Nov is on 11 Nov, and

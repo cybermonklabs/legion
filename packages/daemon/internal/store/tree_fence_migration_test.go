@@ -18,13 +18,13 @@ import (
 const (
 	treeFenceVersion    = 20261222035058
 	treeFenceLockBudget = 15 * time.Second
-	treeFenceTriggers   = 2 * 84 // one row and one statement trigger per fenced table
+	treeFenceTriggers   = 2 * 85 // one row and one statement trigger per fenced table
 )
 
 // fenceWriterStore opens a database at the migration immediately before the tree fence. It
-// returns the unapplied fence and another project's transaction holding a row lock on
-// listener_reports, the last table the fence locks. It leaves later migrations unapplied
-// because they can replace triggers the test needs to count and roll back.
+// returns the unapplied fence and another session's transaction holding a row lock on
+// listener_reports, the last table the fence locks. Later migrations are left unapplied
+// because they can replace the triggers this test counts and rolls back.
 func fenceWriterStore(t *testing.T) (*Store, migrations.Migration, pgx.Tx) {
 	t.Helper()
 	ctx := context.Background()

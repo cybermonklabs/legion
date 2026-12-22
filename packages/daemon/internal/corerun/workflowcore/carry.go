@@ -1129,10 +1129,13 @@ func (c Core) runReady(ctx context.Context, tx pgx.Tx) error {
 // own move (Engine.EnterStep, owing no effect), as the move into the owner's step, which owes no
 // worker task, is: the waits it ends, the step's start, the news and the merge forward. Its report
 // is the report of the step the move left (lastReport). A release no start carrier made, as of a retro
-// its owner does, is the rest of that release owing no effect (Engine.ReleaseHeldStep). Any other
-// move is written as Save writes one: the task's place and state, and the issue where its tasks put
-// it.
+// its owner does, is the rest of that release owing no effect (Engine.ReleaseHeldStep).
+// runStarts leaves moves into verifying to the merge's take carrier.
+// Any other non-running move is refused before the engine can enter a step for it.
 func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
+	if !m.release && m.state != workflow.TaskRunning {
+		return fmt.Errorf("write deferred move of task %s of %s: state %q cannot enter a running step", m.line.task.Task, m.subject, m.state)
+	}
 	issue, err := c.issue(ctx, tx, m.subject)
 	if err != nil {
 		return err
@@ -1140,19 +1143,13 @@ func (c Core) writeMove(ctx context.Context, tx pgx.Tx, m deferred) error {
 	if m.release {
 		return c.flow.ReleaseHeldStep(ctx, tx, issue, m.line.task.Task, record.ObligationRef{}, 0, time.Time{})
 	}
-	if m.state == workflow.TaskRunning {
-		report, err := c.lastReport(ctx, tx, issue.Key, m.line, m.from)
-		if err != nil {
-			return err
-		}
-		_, err = c.flow.EnterStep(ctx, tx, issue, m.line.task.Task, m.line.taskPlace(m.at), m.line.phases[m.at-1], report, m.at < m.from, "", record.ObligationRef{}, 0,
-			time.Time{})
+	report, err := c.lastReport(ctx, tx, issue.Key, m.line, m.from)
+	if err != nil {
 		return err
 	}
-	if err := c.store.MoveTask(ctx, tx, m.line.task.ID, m.line.taskPlace(m.at), recordState(m.state)); err != nil {
-		return err
-	}
-	return c.flow.PutTaskStanding(ctx, tx, issue, m.line.task.Task)
+	_, err = c.flow.EnterStep(ctx, tx, issue, m.line.task.Task, m.line.taskPlace(m.at), m.line.phases[m.at-1], report, m.at < m.from, "", record.ObligationRef{}, 0,
+		time.Time{})
+	return err
 }
 
 // lastReport is the report of the step at the core's place from, the one a move from there left,

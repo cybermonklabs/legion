@@ -187,7 +187,7 @@ SOURCE_WALK = [
 # These fence checks read the daemon's source as well as the migrated database.
 FENCE_READ_TESTS = [
     "TestEveryProjectReadOfTreeStateRefusesUnderATreeScope",
-    "TestOnlyTheCacheRefreshAllowsAProjectRead",
+    "TestOnlyListedDeclarationsCanWaiveAProjectRead",
 ]
 
 go_test(
@@ -217,6 +217,8 @@ go_test(
         "clear_left_pull_request_test.go",
         "clear_newest_merge_test.go",
         "close_comments_test.go",
+        "close_rules_test.go",
+        "close_unmerged_test.go",
         "close_wait_document_test.go",
         "close_wait_parse_test.go",
         "close_wait_pull_requests_test.go",
@@ -344,6 +346,7 @@ go_test(
         "ready_descendant_test.go",
         "recent_claim_cost_test.go",
         "record_test.go",
+        "release_stopped_start_test.go",
         "released_held_test.go",
         "rename_test.go",
         "retry_outbox_nul_test.go",
