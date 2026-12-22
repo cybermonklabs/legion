@@ -4,7 +4,9 @@ import type { ReactNode } from "react";
 import { api, apiErrorMessage } from "../../api/client";
 import { githubAccountQuery } from "../../api/github-account";
 import { whoAmIQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
+import { invalidateWaitingForPaused, replaceQueryData } from "../../api/query-client";
+import { useReadBound } from "../../api/read-bound";
+import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { addressPath, copyAddress } from "../../lib/page-address";
@@ -28,18 +30,21 @@ export function GitHubAccountSection(): ReactNode {
   const principalKey = user.data?.principal_key;
   const query = githubAccountQuery(principalKey);
   const account = useQuery(query);
+  const [, holdThroughRead] = useReadBound(query.queryKey);
   const disconnect = useKeyedWrite({
     inline: true,
     label: () => "Disconnect GitHub",
     method: "DELETE",
     write: (_input: void, bounds) => api.disconnectGitHubAccount(bounds),
-    onSuccess: (status) => {
+    onMutate: pressOfWrite,
+    onSuccess: (status, _input, press: WritePress) => {
       invalidateGitHubSnippets();
+      // A disconnect that landed with no answer stays held through the account's re-read, which
+      // is what takes Disconnect away.
       if (status === null) {
-        void queryClient.invalidateQueries({ queryKey: query.queryKey });
-      } else {
-        replaceQueryData(queryClient, query.queryKey, () => status);
+        return holdThroughRead(invalidateWaitingForPaused(queryClient, query.queryKey), press);
       }
+      replaceQueryData(queryClient, query.queryKey, () => status);
     },
   });
   const status = account.data;
