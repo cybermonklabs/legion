@@ -63,7 +63,7 @@ func askedTaskPullRequests(t *testing.T, tx pgx.Tx, bMerges bool) (PullRequest, 
 		}
 		pulls[i] = *read
 	}
-	merge, err := records.MergePullRequestRow(ctx, tx, issue.Key)
+	merge, err := records.MergePullRequestRow(ctx, tx, issue.Key, "")
 	must(t, err)
 	if merge == nil || merge.Number != pulls[merging].Number {
 		t.Fatalf("the plan's merge pull request = %+v, want task %s's #%d", merge, tasks[merging].Task, pulls[merging].Number)
@@ -218,12 +218,12 @@ func TestTheIdleMergeGateReadsThePullRequestItsEndedMergerRunNames(t *testing.T)
 			must(t, records.PutPullRequest(ctx, tx, PullRequest{Issue: issue.Key, Repo: issue.Repo, Branch: branch,
 				Number: 42, Base: issue.DefaultBranch, HeadSHA: "head-42", MergeSHA: "merge-42",
 				State: PullRequestMerged, MergedAt: planGivenAt, Failing: []string{}}))
-			ranked, err := records.MergePullRequestRow(ctx, tx, issue.Key)
+			ranked, err := records.MergePullRequestRow(ctx, tx, issue.Key, "")
 			must(t, err)
 			if ranked == nil || ranked.Number != 42 || !MergedInMerging(ranked, phase.Merging) {
 				t.Fatalf("the ranked merge row = %+v, want merged #42 onto the default base, the premise", ranked)
 			}
-			own, err := records.MergeRunPullRequestRow(ctx, tx, issue.Key)
+			own, err := records.MergeRunPullRequestRow(ctx, tx, issue.Key, "")
 			must(t, err)
 			want := 42
 			if ran {

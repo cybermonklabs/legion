@@ -208,11 +208,11 @@ func (phaseRowsStore) TaskPullRequestRows(context.Context, pgx.Tx, string) ([]Pu
 	return nil, nil
 }
 
-func (phaseRowsStore) MergePullRequestRow(context.Context, pgx.Tx, string) (*PullRequest, error) {
+func (phaseRowsStore) MergePullRequestRow(context.Context, pgx.Tx, string, string) (*PullRequest, error) {
 	return nil, nil
 }
 
-func (phaseRowsStore) MergeRunPullRequestRow(context.Context, pgx.Tx, string) (*PullRequest, error) {
+func (phaseRowsStore) MergeRunPullRequestRow(context.Context, pgx.Tx, string, string) (*PullRequest, error) {
 	return nil, nil
 }
 

@@ -139,7 +139,7 @@ func TestAPullRequestIsKeyedByRepositoryAndNumber(t *testing.T) {
 		must(t, err)
 		rowOfTask, err := records.PullRequestRowOfTask(ctx, tx, a)
 		must(t, err)
-		merge, err := records.MergePullRequest(ctx, tx, planIssue)
+		merge, err := records.MergePullRequest(ctx, tx, planIssue, "")
 		must(t, err)
 		onBranch, err := records.PullRequestOnBranch(ctx, tx, planIssue, branch)
 		must(t, err)
