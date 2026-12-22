@@ -304,8 +304,8 @@ go_test(
     race = "on",  # keep
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres"],  # keep
-    # Give CI four independently scheduled race shards of the same binary.
-    shards = 4,  # keep
+    # Distribute the database-heavy cases across independently scheduled race shards.
+    shards = 8,  # keep
     # resources:memory: its processes held 1,441 MB at once (run 50601219288's test-arm64 (10),
     # its leg's `ci-leg: machine` line at 08:38:55Z), with a tenth more (INFRA-6469).
     tags = ["resources:memory:1600"],  # keep

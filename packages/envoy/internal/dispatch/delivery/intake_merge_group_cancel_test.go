@@ -278,9 +278,24 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 		t.Parallel()
 		pool, ctx := deliveryTestPool(t)
 		logs := captureIntakeLogs(t)
-		if _, err := pool.Exec(ctx, `alter table merge_group_cancel_events rename to merge_group_cancel_events_away`); err != nil {
-			t.Fatalf("take the events table away: %v", err)
+		// A sequence advances even when the insert rolls back. Fail the first
+		// write and let the next delivery store the event without a test race.
+		if _, err := pool.Exec(ctx, `
+			create sequence cancel_test_writes;
+			create function refuse_first_cancel_write() returns trigger language plpgsql as $$
+			begin
+				if nextval('cancel_test_writes') = 1 then
+					raise exception 'first merge group cancel write refused';
+				end if;
+				return new;
+			end;
+			$$;
+			create trigger refuse_first_cancel_write before insert on merge_group_cancel_events
+				for each row execute function refuse_first_cancel_write()`); err != nil {
+			t.Fatalf("make the first event write fail: %v", err)
 		}
+		ackWaitPastTheRun(t)
+		redeliverHeadWritesSoon(t)
 		natsClient := intakeTestClient(t)
 		intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(),
 			loadedSettingsCache(t, ctx, pool), NewAttributor())
@@ -312,9 +327,6 @@ func TestMergeGroupCancelIntake(t *testing.T) {
 			t.Fatalf("the intake logged no hand-back naming delivery %s: %v", envelope.SourceEventID, logs())
 		}
 
-		if _, err := pool.Exec(ctx, `alter table merge_group_cancel_events_away rename to merge_group_cancel_events`); err != nil {
-			t.Fatalf("put the events table back: %v", err)
-		}
 		stream, err := natsClient.JS().StreamInfo(bus.Stream)
 		if err != nil {
 			t.Fatalf("read the stream: %v", err)

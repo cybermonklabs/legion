@@ -417,7 +417,7 @@ func TestWindowReconcileRecordsAndLogsEachUnreadCause(t *testing.T) {
 			}
 		})
 	}
-	testWindowChecksOrders(t)
+	testWindowChecksFailuresPreserveReason(t)
 	testWindowHeadRepairReasons(t)
 	t.Run("a failed CI record read of a head a push leaves behind keeps its reason at that head alone", func(t *testing.T) {
 		t.Parallel()

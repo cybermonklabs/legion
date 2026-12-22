@@ -43,13 +43,6 @@ type windowChecksWriter struct {
 	ask       bool
 }
 
-var windowChecksWriters = []windowChecksWriter{
-	{name: "this build's settlement"},
-	{name: "this build's settlement with its approval check ask", ask: true},
-	{name: "the preceding build's settlement", preceding: true},
-	{name: "the preceding build's settlement with its approval check ask", preceding: true, ask: true},
-}
-
 type windowMoment int
 
 const (
@@ -110,20 +103,41 @@ func (o windowChecksOrder) leavesUnread(a windowChecksAnswer) bool {
 		!a.writes && (o.end == windowDuringCIRead || o.end == windowOnceReadWaits)
 }
 
-func testWindowChecksOrders(t *testing.T) {
-	for _, w := range windowChecksWriters {
-		for _, a := range windowChecksAnswers() {
-			for _, o := range windowChecksOrders {
-				if o.infeasible(w, a) != "" {
-					continue
-				}
-				t.Run("against "+w.name+" that "+a.name+", "+o.name, func(t *testing.T) {
-					t.Parallel()
-					testWindowChecksOrder(t, w, a, o)
-				})
+// Separate top-level tests let Bazel assign the four writer matrices to different shards.
+func TestWindowChecksOrdersWithCurrentWriter(t *testing.T) {
+	testWindowChecksOrders(t, windowChecksWriter{name: "this build's settlement"})
+}
+
+func TestWindowChecksOrdersWithCurrentWriterAndAsk(t *testing.T) {
+	testWindowChecksOrders(t, windowChecksWriter{name: "this build's settlement with its approval check ask", ask: true})
+}
+
+func TestWindowChecksOrdersWithPrecedingWriter(t *testing.T) {
+	testWindowChecksOrders(t, windowChecksWriter{name: "the preceding build's settlement", preceding: true})
+}
+
+func TestWindowChecksOrdersWithPrecedingWriterAndAsk(t *testing.T) {
+	testWindowChecksOrders(t, windowChecksWriter{name: "the preceding build's settlement with its approval check ask", preceding: true, ask: true})
+}
+
+func testWindowChecksOrders(t *testing.T, w windowChecksWriter) {
+	t.Helper()
+	t.Parallel()
+	for _, a := range windowChecksAnswers() {
+		for _, o := range windowChecksOrders {
+			if o.infeasible(w, a) != "" {
+				continue
 			}
+			t.Run("against "+w.name+" that "+a.name+", "+o.name, func(t *testing.T) {
+				t.Parallel()
+				testWindowChecksOrder(t, w, a, o)
+			})
 		}
 	}
+}
+
+func testWindowChecksFailuresPreserveReason(t *testing.T) {
+	t.Helper()
 	testWindowChecksVersions(t)
 	t.Run("a successful CI record read whose answer fails keeps the earlier failure's reason", func(t *testing.T) {
 		t.Parallel()
