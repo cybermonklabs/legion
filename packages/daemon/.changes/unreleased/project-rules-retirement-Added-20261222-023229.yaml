@@ -1,0 +1,11 @@
+kind: Added
+body: >-
+  Set `LEGION_RETIRE_PROJECT_RULES_CONFIGMAP` to the name of a ConfigMap to remove its legacy
+  `rules.md` projection from stored issue and controller Sandbox templates. The daemon leaves
+  existing Pods and their workspace volumes in place. It does not change unexpected projections
+  or remove a volume with no matching `RULES.md` mount. Without this setting, the daemon does not
+  attempt the migration. Keep the ConfigMap key until neither Sandbox templates nor live Pods
+  reference it.
+time: 2026-12-22T02:32:29Z
+custom:
+    Issue: project-rules-retirement

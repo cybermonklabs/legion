@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Writes Legion's CLI reference, <content dir>/legion/reference/cli.md, from the `legion` binary on
-# PATH (docs/site/scripts/build-binaries.sh builds the Legion daemon's Go CLI and puts it there).
+# PATH.
 # `legion --help` lists the commands a person runs under "Available Commands:"; each command's
 # `--help` is its section, and a command whose help lists commands of its own gets one section per
 # command, from that command's own `--help`, at any depth. Nothing here names a command: a command
@@ -33,7 +33,7 @@ fail() {
 }
 content=$1
 [ -d "$content" ] || fail "$content is not a directory"
-legion=$(command -v legion) || fail "no legion on PATH; build it first (docs/site/scripts/build-binaries.sh)"
+legion=$(command -v legion) || fail "no legion on PATH; run bun run generate in docs/site"
 
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/legion-cli-reference.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT

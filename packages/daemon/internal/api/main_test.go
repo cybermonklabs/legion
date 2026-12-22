@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // guardKeep is what this package's guard keeps beyond fixtureenv's own test inputs:
@@ -26,7 +27,7 @@ var guardKeep = []string{owedTimingEnabled}
 // themselves.
 func TestMain(m *testing.M) {
 	fixtureenv.MustGuard(guardKeep...)
-	os.Exit(testpg.Main("legion_api_test", func() int { return withRouteCensus(m.Run()) }))
+	os.Exit(testpg.Main("legion_api_test", func() int { return withRouteCensus(testwait.Run(m)) }))
 }
 
 // withRouteCensus is code, or 1 where a write of this run made a pair the answer table does not
