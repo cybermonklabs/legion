@@ -24,21 +24,33 @@ import (
 //
 // When both block IDs are known, plan.CompareTasks keeps the held ID for a run Dispatch dates
 // from at or before the held version: Legion already took that run (plan.Task.Replaces). A later
-// occurrence also keeps the held ID if record.PlanTask.CanRemoveFromPlan is false: a refused
-// removal never took effect. givenRows writes the resulting IDs.
+// occurrence also keeps the held ID if removalRefusal would keep its work or its running task:
+// a refused removal never took effect. givenRows writes the resulting IDs.
 func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.PlanGiven, given *givenVersion) (*intake.Refusal, error) {
 	var err error
+	var work issueWork
 	if given.stored, err = e.store.Plan(ctx, tx, fact.Issue, fact.Generation); err != nil {
 		return nil, err
 	}
-	if given.stored != nil && given.issue != nil && (!given.recorded || beforeItsWork(*given.issue)) {
-		judged := *given.issue
-		if given.released {
-			judged.Tree = fact.Adopting
-		}
-		earlier, err := record.GivenByEarlierOwners(ctx, e.store, tx, given.stored.Version, judged)
+	judged := given.issue
+	if given.released {
+		released := *judged
+		released.Tree = fact.Adopting
+		judged = &released
+	}
+	if given.stored != nil && judged != nil && (!given.recorded || beforeItsWork(*judged)) {
+		earlier, err := record.GivenByEarlierOwners(ctx, e.store, tx, given.stored.Version, *judged)
 		if err != nil {
 			return nil, err
+		}
+		if earlier && given.recorded {
+			choice, err := e.selectFirstPlan(ctx, tx, judged, false, &work)
+			if err != nil {
+				return nil, err
+			}
+			if len(choice.kept) != 0 && choice.plan.Version.Generation == given.stored.Version.Generation {
+				earlier = false
+			}
 		}
 		if earlier {
 			given.passedOver, given.stored = &given.stored.Version, nil
@@ -52,9 +64,16 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 		if reasons := plan.OwnershipRefusals(plan.Plan{}, fact.Plan, given.taskDiff.Changed, fact.Giver); len(reasons) != 0 {
 			return intake.PlanRefused(reasons), nil
 		}
+		if judged != nil {
+			return e.firstPlanRefusal(ctx, tx, fact, judged, &work)
+		}
 		return nil, nil
 	}
 	if given.taken = sameVersion(given.stored.Version, fact.Plan); given.taken {
+		// Another giver can make a pending version the newest plan for the next run.
+		if !given.recorded && judged != nil && !slices.Contains(given.stored.Version.Givers(), fact.GivenBy) {
+			return e.firstPlanRefusal(ctx, tx, fact, judged, &work)
+		}
 		return nil, nil
 	}
 	if refusal := laterVersionRefusal(fact.Issue, given.stored.Version, fact.Plan); refusal != nil {
@@ -63,11 +82,24 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 	if given.unread = !fact.Held.Reads(given.stored.Version); given.unread {
 		return intake.PlanRefused([]plan.Refusal{intake.HeldPlanChanged(fact.Issue, fact.Held, given.stored.Version)}), nil
 	}
+	if !given.recorded && judged != nil {
+		if refusal, err := e.firstPlanRefusal(ctx, tx, fact, judged, &work); err != nil || refusal != nil {
+			return refusal, err
+		}
+	}
 	held := heldPlan(given.stored, fact.Held)
 	fact.Plan, given.taskDiff = plan.CompareTasks(held, fact.Plan, func(id string) bool {
 		task, ok := given.stored.TaskOf(id)
-		return ok && !task.CanRemoveFromPlan()
+		if !ok || err != nil {
+			return false
+		}
+		finished, reason, readErr := e.removalRefusal(ctx, tx, judged, fact, task, &work)
+		err = readErr
+		return finished != nil || reason.Reason != ""
 	})
+	if err != nil {
+		return nil, err
+	}
 	if reasons := plan.OwnershipRefusals(held, fact.Plan, given.taskDiff.Changed, fact.Giver); len(reasons) != 0 {
 		return intake.PlanRefused(reasons), nil
 	}
@@ -76,18 +108,25 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact *intake.Pla
 	var running []plan.Refusal
 	for _, id := range given.taskDiff.Changed {
 		task, ok := given.stored.TaskOf(id)
-		removing := given.taskDiff.Removes(id)
-		if !ok || (removing && task.CanRemoveFromPlan()) {
+		if !ok {
 			given.changed = append(given.changed, id)
+			continue
+		}
+		if given.taskDiff.Removes(id) {
+			finished, reason, err := e.removalRefusal(ctx, tx, judged, fact, task, &work)
+			if err != nil || finished != nil {
+				return finished, err
+			}
+			if reason.Reason != "" {
+				running = append(running, reason)
+			} else {
+				given.changed = append(given.changed, id)
+			}
 			continue
 		}
 		state := task.State
 		if refusal := intake.FinishedTask(fact.Issue, id, state, intake.ChangeOfTask); refusal != nil {
 			return refusal, nil
-		}
-		if removing {
-			running = append(running, plan.RunningTaskChanged(id))
-			continue
 		}
 		// A held task is read as a running one (record.TaskState.RunningOrHeld): it stands at its
 		// place, as a running task of a held issue does.

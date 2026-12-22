@@ -9,6 +9,7 @@
       { "Claim": "LEG-7/merger", "Commit": "m2", "Generation": 2, "Entry": 1, "Task": "" }
     ],
     "Attests": false,
+    "PartsOnly": false,
     "Evidence": null,
     "Told": null,
     "PullRequest": {
@@ -62,6 +63,12 @@
     "Tasks": [
       {
         "ID": "a",
+        "PartOf": "",
+        "OwnerClaim": "",
+        "Branch": "",
+        "Bound": { "Task": "", "Child": "", "ReportRevision": 0 },
+        "BoundHeads": null,
+        "BoundReady": false,
         "Line": [
           {
             "Phase": "planning",
@@ -145,7 +152,9 @@
         "ReadCompared": null,
         "ReadComparedKnown": false,
         "PullRepo": "acme/widgets",
-        "PullNumber": 7
+        "PullNumber": 7,
+        "Forward": { "From": "", "To": "", "Carries": false },
+        "AttestationTargets": null
       }
     ],
     "Runs": [
@@ -773,7 +782,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -848,7 +858,8 @@
         "Carried": false
       },
       "AgentWait": { "Generation": 0, "Since": 0, "Agent": "", "ClaimAgent": "" },
-      "Message": { "To": "", "Role": "", "Body": "" }
+      "Message": { "To": "", "Role": "", "Body": "" },
+      "Forward": { "Task": "", "From": "", "To": "" }
     },
     {
       "ID": 10,
@@ -880,7 +891,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -950,7 +962,8 @@
         "Carried": false
       },
       "AgentWait": { "Generation": 0, "Since": 0, "Agent": "", "ClaimAgent": "" },
-      "Message": { "To": "", "Role": "", "Body": "" }
+      "Message": { "To": "", "Role": "", "Body": "" },
+      "Forward": { "Task": "", "From": "", "To": "" }
     },
     {
       "ID": 11,
@@ -982,7 +995,8 @@
           "ReviewHead": "",
           "ReviewBody": "",
           "Lacking": null,
-          "Unread": false
+          "Unread": false,
+          "Moved": ""
         },
         "Resent": false,
         "FromAgentWait": false,
@@ -1052,7 +1066,8 @@
         "Carried": false
       },
       "AgentWait": { "Generation": 0, "Since": 0, "Agent": "", "ClaimAgent": "" },
-      "Message": { "To": "", "Role": "", "Body": "" }
+      "Message": { "To": "", "Role": "", "Body": "" },
+      "Forward": { "Task": "", "From": "", "To": "" }
     }
   ],
   "event": {

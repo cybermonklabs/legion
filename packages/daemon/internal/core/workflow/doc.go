@@ -797,10 +797,12 @@
 // verifying ("verifying"), and an idle running one keeps its wait; the next change reads its
 // inputs. Any other task that waits
 // for attestation at a step whose work stands moves on, carrying its row's report, at reviewing
-// only on an approval of its pull request's head, and on a person's approval only where the row
-// holds a report (a Commit or a Record), unless its work is on main: the wait of a task whose work
-// is on main is not held for its review; a move out of the owner's acceptance, a sign-off, tells
-// no phase-finished notice. The whole of this, from the first made done, is one pass. The
+// only on an approval of its pull request's head, or of a head from which only merges of main lead
+// to it as Forward answers, and on a person's approval only where the row holds a report (a Commit
+// or a Record), unless its work is on main: the wait of a task whose work is on main is not held for
+// its review; a move out of the owner's acceptance, a sign-off, tells no phase-finished notice. The
+// review row is read as it is: this rule does not say how a review, a dismissal or a request for
+// changes on GitHub acts. The whole of this, from the first made done, is one pass. The
 // attestations settle in rounds: each round is the owner's sign-off pass (each task signed off at
 // its owner's acceptance moves on, as A Settle below states), then that pass, and the rounds repeat
 // until a round emits no effect, makes no task done and sets no task waiting for a verifying, at

@@ -433,7 +433,11 @@ func seedRuns(seed uint64) []seedRun {
 	for i := 1; i < len(runs); i++ {
 		runs[i].start = pullDraws(runs[i].start, rand.New(rand.NewPCG(seed, 6539+uint64(i))))
 	}
-	return append(runs, seedRun{"requests", requestStart, requestEvents}, seedRun{"merged gate", gateStart, gateEvents})
+	runs = append(runs, seedRun{"requests", requestStart, requestEvents}, seedRun{"merged gate", gateStart, gateEvents})
+	for _, run := range runs[1:] {
+		distinctTaskIDs(run.family, run.start)
+	}
+	return runs
 }
 
 // generateRequests draws, on a stream of its own, task a on the default line at a place, each step
@@ -2495,8 +2499,7 @@ var stepRules = []string{
 	"effect moot", "effect end_step", "effect report_step", "effect rate_retro", "effect role_message",
 	"effect judge_close", "effect read_merge_state", "effect tell", "effect late_review", "effect read_attestations",
 	"effect join", "effect await_children", "effect await_agent", "effect take_merge", "effect tell_close_holds",
-	"effect carry_defects", "effect post",
-	"effect read_forward",
+	"effect carry_defects", "effect post", "effect read_forward",
 	"notice phase-finished", "notice pull-request-missing",
 	"notice review-stuck", "notice retro-held", "notice awaiting-children", "notice worker-restarts-stopped",
 	"open step", "close delivered", "close advanced", "moot entry_superseded", "moot run_end",
@@ -6785,9 +6788,10 @@ func TestS4SeedsAgreeWithLean(t *testing.T) {
 	}
 }
 
-// fuzzSeeds are the fuzz target's corpus, which testdata/fuzz/FuzzStepAgreesWithLean holds too: the
-// first seed from stepSeedBase of each of genShapes, in its order, so the fuzzer starts from every
-// shape and spends its time on new inputs, the fixed seeds being TestStepAgreesWithLean's.
+// fuzzSeeds are the fuzz target's corpus, which testdata/fuzz/FuzzStepAgreesWithLean holds too, beside
+// any seed-<n> file a finding of the run targets added (cores.bzl): the first seed from stepSeedBase of
+// each of genShapes, in its order, so the fuzzer starts from every shape and spends its time on new
+// inputs, the fixed seeds being TestStepAgreesWithLean's.
 var fuzzSeeds = []uint64{6547, 6537, 6535, 6533, 6532, 6555, 6540, 6539}
 
 func FuzzStepAgreesWithLean(f *testing.F) {

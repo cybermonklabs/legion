@@ -37,10 +37,11 @@ const legacyReviewerRunsRelease = "the release that gives an earlier reviewer's 
 // on step_starts, so it cannot apply before this one; 20261217084900_step_sign_off_time, which
 // adds a column to step_sign_offs, a table this one makes; 20261217084908_no_round_count, which
 // drops the round columns of plan_tasks that this one copies, so it cannot apply before this one
-// either. The identity, retro and merger-debt backfills read the generation or entry columns
-// added by this migration, so the upgrade applies those migrations after it as well.
+// either. The owner-plan selection, attestation identity, task retro and per-task merger debt
+// backfills read columns this migration adds to step_starts. The test migrates every other
+// embedded migration first, then applies these in the upgrade.
 var notOnMainVersions = []int{stepRunsVersion, legacyReviewerRunsVersion, generationBoundsVersion, signOffTimeVersion, noRoundCountVersion,
-	AttestationBlockIdentityVersion, taskRetrosVersion, taskMergerDebtsVersion}
+	ownerPlanSelectionVersion, AttestationBlockIdentityVersion, taskRetrosVersion, taskMergerDebtsVersion}
 
 // notOnMain says whether migration is one a database main migrated never ran (notOnMainVersions).
 func notOnMain(migration migrations.Migration) bool {
