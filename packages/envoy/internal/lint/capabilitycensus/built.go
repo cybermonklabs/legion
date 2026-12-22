@@ -1,10 +1,8 @@
 package capabilitycensus
 
 import (
-	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"go/printer"
 	"maps"
 	"slices"
 	"strconv"
@@ -453,10 +451,11 @@ func (c *checker) staleSiteCode(sites map[string]map[string]SiteStop) []finding 
 
 // literalStops is the fault of each same-read stop keyed by a function literal whose code pin
 // (SameReadStop.Code) the literal at that place does not hash to, of each that pins code and is
-// keyed by a declared function, and of each walk, route, one-row and built-statement stop keyed by
-// a literal, which has no pin of the literal's code: a literal's name is its place in its function
-// (literalName), so where an edit moves another literal to that place, an unpinned stop would hand
-// that literal its reason.
+// keyed by a declared function, of each walk, route, one-row and built-statement stop keyed by a
+// literal, which has no pin of the literal's code, and of each literal an entry of Census.Callbacks
+// runs whose code pin (Callback.Code) it does not hash to, or each pin of a literal the entry does
+// not run: a literal's name is its place in its function (literalName), so where an edit moves
+// another literal to that place, an unpinned entry would hand that literal its reason.
 func (c *checker) literalStops(table Census) []finding {
 	var faults []finding
 	fault := func(name, message string) {
@@ -482,12 +481,7 @@ func (c *checker) literalStops(table Census) []finding {
 	unpinned(slices.Sorted(maps.Keys(table.Built)), "built-statement stop")
 	for _, name := range slices.Sorted(maps.Keys(table.SameRead)) {
 		_, literal := literalIn(name)
-		var now []string
-		for _, n := range c.named[name] {
-			if hash := c.literalCode(n); hash != "" {
-				now = append(now, hash)
-			}
-		}
+		now := c.literalCodes(name)
 		for _, hash := range slices.Sorted(maps.Keys(table.SameRead[name])) {
 			pin := table.SameRead[name][hash].Code
 			switch {
@@ -498,38 +492,62 @@ func (c *checker) literalStops(table Census) []finding {
 			}
 		}
 	}
+	for _, outside := range slices.Sorted(maps.Keys(table.Callbacks)) {
+		entry := table.Callbacks[outside]
+		for _, name := range entry.Runs {
+			if _, literal := literalIn(name); !literal || len(c.named[name]) == 0 {
+				continue
+			}
+			if now, pin := c.literalCodes(name), entry.Code[name]; pin == "" || !slices.Contains(now, pin) {
+				faults = append(faults, c.findingAt(c.named[name][0], checkUnread, "the entry of Census.Callbacks of "+outside+literalPinFault(pin, now, "Callback.Code")))
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(entry.Code)) {
+			if !slices.Contains(entry.Runs, name) {
+				faults = append(faults, c.staleAt(outside, checkUnread, "Census.Callbacks pins the code of "+name+", which its entry does not run: take the pin off"))
+			}
+		}
+	}
 	return faults
 }
 
-// literalPinFault ends the fault of a stop keyed by a function literal whose code pin, pin (""
-// for none), the literal at its place, which hashes to now, does not match; field is where the
-// pin is written.
+// literalPinFault ends the fault of an entry that names a function literal whose code pin, pin (""
+// for none), the literal at its place, which hashes to now, does not match; field is where the pin
+// is written.
 func literalPinFault(pin string, now []string, field string) string {
 	if len(now) == 0 {
-		return " names a function literal by its place, and the census holds no code of a literal of another package to pin: stop the function " +
-			"that declares it, or answer the refusal from the judge"
+		return " names a function literal by its place, and the census holds no code of it to pin: name the function that declares it, or " +
+			"answer the refusal from the judge"
 	}
 	pinned := " pins no code of it"
 	if pin != "" {
 		pinned = " pins its code as " + pin
 	}
 	return " names a function literal by its place and" + pinned + ", and the literal there now hashes to " + strings.Join(now, ", ") + ": a literal an " +
-		"edit moves to that place would take the stop's reason, so read the literal there again and pin its hash (" + field + ", capabilitycensus.Stops) " +
-		"where the stop's reason holds for it, or take the stop off"
+		"edit moves to that place would take the entry's reason, so read the literal there again and pin its hash (" + field + ", capabilitycensus.Stops) " +
+		"where the entry's reason holds for it, or take the entry off"
 }
 
-// literalCode is the hash of n's own code where n is a function literal of package api, printed
-// with no comments as program's code hashes are, which a stop keyed by the literal pins; "" for any
-// other function, and for a literal read from a summary alone, whose code the census does not
-// hold.
+// literalCodes is the hash of the code of each function literal the census names name.
+func (c *checker) literalCodes(name string) []string {
+	var hashes []string
+	for _, n := range c.named[name] {
+		if hash := c.literalCode(n); hash != "" {
+			hashes = append(hashes, hash)
+		}
+	}
+	return hashes
+}
+
+// literalCode is the hash of n's code where n is a function literal (program.LiteralCode), which an
+// entry keyed by the literal pins: a literal of package api's from its syntax, any other's from its
+// summary (program.Function.Code); "" for a declared function.
 func (c *checker) literalCode(n *node) string {
-	if n.lit == nil {
-		return ""
+	switch {
+	case n.lit != nil:
+		return program.LiteralCode(c.pass.Fset, n.lit)
+	case n.fn != nil && n.fn.Function.Name == "":
+		return n.fn.Function.Code
 	}
-	var text bytes.Buffer
-	if err := printer.Fprint(&text, c.pass.Fset, n.lit); err != nil {
-		return ""
-	}
-	sum := sha256.Sum256(text.Bytes())
-	return hex.EncodeToString(sum[:8])
+	return ""
 }

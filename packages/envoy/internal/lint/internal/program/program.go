@@ -323,6 +323,10 @@ type Function struct {
 	// ("the function literal #2 in docs.Service.Join"), which no edit above the literal moves. 0
 	// for a declared function.
 	Ordinal int
+	// Code is, for a literal, the hash of its code (LiteralCode), which an entry of the capability
+	// census that names the literal by its place pins, so another literal an edit moves to that
+	// place fails the entry; empty for a declared function.
+	Code string
 	// At is the declaration's func keyword, or the literal's.
 	At Pos
 	// Calls is each call of the function's own body (not of a literal inside it, a function of

@@ -23,3 +23,6 @@ func Apply(fn func(run func(func() error) error) error) error {
 		return nil
 	})
 }
+
+// ApplyEach runs fn as Apply does.
+func ApplyEach(fn func(run func(func() error) error) error) error { return Apply(fn) }

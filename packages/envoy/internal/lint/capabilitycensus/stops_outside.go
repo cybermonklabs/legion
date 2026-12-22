@@ -20,6 +20,10 @@ var callbacks = map[string]Callback{
 			"docs.servicePersistenceAdapter.StoreUpdateStored", "docs.servicePersistenceAdapter.StoreUpdateContext",
 			"docs.servicePersistenceAdapter.StoreUpdate",
 		},
+		Code: map[string]string{
+			"the function literal #5 in docs.Service.onLoadDocument": "6aeb36b32b67d843",
+			"the function literal #6 in docs.Service.onLoadDocument": "9e70e2c6d7476861",
+		},
 		Reason: "Apply hands its callback transact, which runs the function it is handed inside the room's Doc.Transact (ygo " +
 			"provider/websocket inject.go:361), whose commit fires the observers registered on the room's live document: the two " +
 			"onLoadDocument registers as the room loads; those VerifyMark, applyCaptured and applyRemoteBatch hold while they run, which a " +

@@ -470,11 +470,14 @@ type RouteStop struct {
 
 // Callback is an entry of Census.Callbacks: Arg, the index of the callback among the outside call's
 // arguments, Param, the index of the callback's func parameter the outside function supplies, Runs,
-// the functions of the module a call of that parameter runs, and Reason.
+// the functions of the module a call of that parameter runs, and Reason. Code pins, by each function
+// literal Runs names, the literal's code (checker.literalCode), since a literal's name is its place,
+// which an edit can move another literal to.
 type Callback struct {
 	Arg, Param int
 	Runs       []string
 	Reason     string
+	Code       map[string]string
 }
 
 // Stops is the census of the server's routes.

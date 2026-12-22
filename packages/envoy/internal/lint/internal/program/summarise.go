@@ -387,6 +387,12 @@ func LiteralOrdinals(files []*ast.File) map[*ast.FuncLit]int {
 	return ordinals
 }
 
+// LiteralCode is the hash of a function literal's code, printed with no comments (codeHash), the one
+// hash of a literal the summary (Function.Code) and the capability census pin it by.
+func LiteralCode(fset *token.FileSet, lit *ast.FuncLit) string {
+	return codeHash(fset, lit)
+}
+
 // declareInit adds the package's initialization as one more node, after the bodies Declared
 // counts: the calls each package-level variable's value makes outside a function literal, which
 // run once as the package initializes, so a function only such a call names has a caller. It is

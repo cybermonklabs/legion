@@ -196,6 +196,8 @@ type corpusCallback struct {
 	arg, param int
 	runs       []string
 	reason     string
+	// code pins the code of each literal runs names (Callback.Code).
+	code map[string]string
 }
 
 // corpusMapping is a named mapping: the function that maps, the error it maps, its constraint where
@@ -410,6 +412,13 @@ var corpusTables = map[string]corpusTable{
 		callbacks: map[string]corpusCallback{
 			"example.com/applier.Apply": {arg: 0, param: 0, runs: []string{"api.observeApplied"},
 				reason: "run runs the function it is handed and then each observer Observe registered, observeApplied alone"},
+			"example.com/applier.ApplyEach": {arg: 0, param: 0,
+				runs: []string{"the function literal #1 in api.server.handleAppliedSwapped", "the function literal #2 in api.server.handleAppliedSwapped"},
+				code: map[string]string{
+					"the function literal #1 in api.server.handleAppliedSwapped": "87510605dc9b4cfb",
+					"the function literal #2 in api.server.handleAppliedSwapped": "803bf6cd1ee7cd20",
+				},
+				reason: "run runs the function it is handed and then each observer Observe registered, handleAppliedSwapped's two"},
 		},
 		sites: map[string]map[string]corpusCount{
 			"api.server.handleTypeParamMethod":   {"": {count: 1, reason: "the corpus frame: the handler answers each of its rows' errors as the row makes it; the rows test the judge's carry or the census's reading, and this answer is no rule of theirs"}},
