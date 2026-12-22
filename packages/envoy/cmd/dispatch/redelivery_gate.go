@@ -246,16 +246,22 @@ type redeliveryGate struct {
 }
 
 // newRedeliveryGate is the gate of carry's hook for this process, its lock taken on a connection
-// of leases.
+// of leases. It warns which key the listener's sweep must wait on: Dispatch writes the key
+// DISPATCH_REDELIVERY_HOOK names, the listener's sweep waits on the one
+// ENVOY_WEBHOOK_REDELIVERY_HOOK names, and a sweep whose key no Dispatch keeps open sends GitHub
+// nothing, so each program logs its key at its start.
 func newRedeliveryGate(leases duty.Leases, carry *holdCarry) *redeliveryGate {
 	host, _ := os.Hostname()
-	return &redeliveryGate{
+	gate := &redeliveryGate{
 		leases:  leases,
 		carry:   carry,
 		holder:  fmt.Sprintf("%s/%d/%s", host, os.Getpid(), buildCommit),
 		logger:  slog.Default(),
 		stopped: make(chan struct{}),
 	}
+	gate.logger.Warn("dispatch: webhook redelivery gate: the listener's sweep sends only while this process keeps this key open, so the listener's ENVOY_WEBHOOK_REDELIVERY_HOOK must equal DISPATCH_REDELIVERY_HOOK",
+		"key", redeliver.GateKey(carry.hook), "hook", carry.hook)
+	return gate
 }
 
 // run takes the lease once start has closed and holds it until ctx ends, then hands it back, and
