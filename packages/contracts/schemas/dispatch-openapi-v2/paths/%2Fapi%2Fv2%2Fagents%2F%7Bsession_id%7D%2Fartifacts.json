@@ -128,6 +128,7 @@
       "OIDC_TOKEN_INVALID": 401,
       "PROOF_STORE_UNAVAILABLE": 503,
       "QUERY_KEY_UNKNOWN": 400,
+      "RESTRICTED_MEMBER": 403,
       "RESULTS_ONLY_TOKEN": 403,
       "SIGNIN_UNAVAILABLE": 503,
       "TOKEN_EXPIRED": 401,
@@ -136,7 +137,7 @@
     }
   },
   "post": {
-    "description": "Upload a file or image to an agent's conversation: ref_key agent/\u003csession_id\u003e/\u003cslug\u003e, addressed dispatch://agent/\u003csession_id\u003e/artifact/\u003cslug\u003e. JSON stores a markdown document, or multipart with a file part stores the file: a text/markdown file is a document, any other an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its bytes are, and otherwise a file under its declared type. An upload under a name or slug the owner already holds is that artifact's next version. A conversation holds files and images only. To replace a file or a picture, precondition {document} names the latest version's token, which GET /api/v2/artifacts/{id}/versions?sort=-number\u0026limit=1 answers on that version; a replacement naming none is taken unchecked. A stale token is 409 PRECONDITION_FAILED with the token and version that stand; a first upload or a version with no token also refuses a named token. A precondition naming blocks is 400 INVALID_PRECONDITION. Answers 201, artifact the artifact's row as it stands once the upload is stored and version the version the upload wrote, for a new artifact and for a new version alike. A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing document's name, a markdown document, as JSON content or a text/markdown file), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB. No event is appended. A caller whose credential proves a session of its own uploads only into that session: any other session_id is 403 SESSION_SCOPE; a session_id that is no session id is 400 INVALID_SESSION_ID.",
+    "description": "Upload a file or image to an agent's conversation: ref_key agent/\u003csession_id\u003e/\u003cslug\u003e, addressed dispatch://agent/\u003csession_id\u003e/artifact/\u003cslug\u003e. JSON stores a markdown document, or multipart with a file part stores the file: a text/markdown file is a document, any other an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its bytes are, and otherwise a file under its declared type. An upload under a name or slug the owner already holds is that artifact's next version. A conversation holds files and images only. To replace a file or a picture, precondition {document} names the latest version's token, which GET /api/v2/artifacts/{id}/versions?sort=-number\u0026limit=1 answers on that version; a replacement naming none is taken unchecked. A stale token is 409 PRECONDITION_FAILED with the token and version that stand; a first upload or a version with no token also refuses a named token. A precondition naming blocks is 400 INVALID_PRECONDITION. Answers 201, artifact the artifact's row as it stands once the upload is stored and version the version the upload wrote, for a new artifact and for a new version alike. A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing document's name, a markdown document, as JSON content or a text/markdown file), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no file, a new name or key over 2692 bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB. No event is appended. A caller whose credential proves a session of its own uploads only into that session: any other session_id is 403 SESSION_SCOPE; a session_id that is no session id is 400 INVALID_SESSION_ID, for a caller that sees every row, and a caller that does not gets the 404 of a conversation it may not read first, whatever the session_id's shape.",
     "operationId": "postApiV2AgentsBySessionIdArtifacts",
     "parameters": [
       {
@@ -289,6 +290,7 @@
       "KEY_IN_FLIGHT": 409,
       "KEY_REUSED": 422,
       "LOGIN_CHANGED": 409,
+      "NOT_FOUND": 404,
       "NO_IDENTITY": 401,
       "NUL_CHARACTER": 400,
       "OIDC_ISSUER_UNAVAILABLE": 503,
