@@ -10,6 +10,7 @@ import {
 } from "./built-css-tokens";
 import * as classes from "./classes";
 import * as shellClasses from "./shell-classes";
+import { readAppStyles } from "./read-app-styles";
 
 /**
  * The exact regression this check exists to catch: a class string in `classes.ts` or
@@ -27,7 +28,6 @@ import * as shellClasses from "./shell-classes";
  * since the minifier rewrites them (`#ffffff` is `#fff`).
  */
 const DIST_DIR = join(import.meta.dir, "..", "..", "dist");
-const STYLES_CSS = join(import.meta.dir, "..", "styles.css");
 
 /** The branches of each function export of a module of classes: the argument that gives each, as
  *  written, and the class string it returns there. */
@@ -156,7 +156,7 @@ function main(): void {
     );
   }
 
-  const source = sourceTokenNames(readFileSync(STYLES_CSS, "utf8"));
+  const source = sourceTokenNames(readAppStyles());
   const built = rootTokenNames(css);
   const missing = [
     ...[...source.light]

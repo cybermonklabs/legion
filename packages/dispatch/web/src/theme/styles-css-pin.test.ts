@@ -1,10 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-
 import { oklchToSrgb8 } from "./contrast";
 import { type ColorNotation, type ColorUse, findColors } from "./css-colors";
 import * as P from "./palette";
+import { readAppStyles } from "./read-app-styles";
 
 /**
  * `styles.css` writes its hand-written colour literals as the values of its `--color-*` tokens:
@@ -19,8 +17,7 @@ import * as P from "./palette";
  * used as masks. The pin accepts only annotated six-digit hex or `rgb()`.
  */
 
-const STYLES_CSS_PATH = join(import.meta.dir, "..", "styles.css");
-const stylesCss = readFileSync(STYLES_CSS_PATH, "utf8");
+const stylesCss = readAppStyles();
 
 const swatchByName = new Map<string, P.Swatch>();
 for (const value of Object.values(P)) {

@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     "./checks": "./checks/index.ts",
+    "./inter-subset": "./src/fonts/inter/subset-script.ts",
     "./theme.css": "./src/theme.css",
     "./ui": "./src/ui/index.ts"
   },

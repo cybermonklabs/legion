@@ -8,6 +8,7 @@ import * as classes from "./classes";
 import { classStringsOf, SHELL_CLASS_FUNCTION_BRANCHES } from "./classes-in-build-css";
 import type * as P from "./palette";
 import { COLOR_FAMILIES } from "./raw-color-pattern";
+import { readAppStyles } from "./read-app-styles";
 import * as shellClasses from "./shell-classes";
 
 /**
@@ -76,7 +77,7 @@ interface SwatchPair {
  *  top-level `@theme` or `@theme static` block of `styles.css` declares (the issue page's, and
  *  the theme's). */
 const THEME_COLOUR_NAMES: ReadonlySet<string> = new Set(
-  themeTokenDeclarations(readFileSync(join(WEB_SRC_ROOT, "styles.css"), "utf8"))
+  themeTokenDeclarations(readAppStyles())
     .filter(({ block }) => block !== "dark :root")
     .map(({ property }) => property.slice("--color-".length))
 );

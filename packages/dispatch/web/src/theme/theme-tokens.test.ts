@@ -4,6 +4,7 @@ import { join } from "node:path";
 import * as ts from "typescript";
 
 import { stripComments } from "../__tests__/strip-comments";
+import { readAppStyles } from "./read-app-styles";
 import { findColors } from "./css-colors";
 import { topLevelBlocks } from "./css-source";
 import { isColorUtilityMatch, RAW_COLOR_PATTERN } from "./raw-color-pattern";
@@ -35,7 +36,6 @@ import { isColorUtilityMatch, RAW_COLOR_PATTERN } from "./raw-color-pattern";
  */
 
 const WEB_SRC_ROOT = join(import.meta.dir, "..");
-const STYLES_CSS_PATH = join(WEB_SRC_ROOT, "styles.css");
 
 /** The two modules of classes, whose offences are named by the declaration holding them. */
 const THEME_FILES: ReadonlySet<string> = new Set(["theme/classes.ts", "theme/shell-classes.ts"]);
@@ -436,7 +436,7 @@ describe("the web app's source holds no dark: variant and no literal colour", ()
   });
 
   test("no literal colour in styles.css outside @theme and dark :root token declarations", () => {
-    const hits = cssColourHits(readFileSync(STYLES_CSS_PATH, "utf8"));
+    const hits = cssColourHits(readAppStyles());
     const selectors = [...groupBy(hits, ({ selector }) => selector)].map(
       ([selector, inRule]) => `\n  ${selector}: ${inRule.length}`
     );

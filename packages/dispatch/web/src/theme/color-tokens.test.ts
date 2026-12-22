@@ -1,11 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { act, renderHook } from "@testing-library/react";
 import { useLayoutEffect } from "react";
 
 import { themeTokenDeclarations } from "./built-css-tokens";
 import { readColorToken, useColorTokens } from "./color-tokens";
+import { readAppStyles } from "./read-app-styles";
 
 // happy-dom loads no style sheet: the preload (`__tests__/setup.ts`) sets each token of
 // `styles.css`'s `@theme static` block on the root element's own style, with its light value. A
@@ -19,7 +18,7 @@ const NAMES = [AXIS, PRESENCE] as const;
 
 /** The value the dark scheme's `:root` of `styles.css` gives each token it changes. */
 const DARK_VALUES: ReadonlyMap<string, string> = new Map(
-  themeTokenDeclarations(readFileSync(join(import.meta.dir, "..", "styles.css"), "utf8"))
+  themeTokenDeclarations(readAppStyles())
     .filter(({ block }) => block === "dark :root")
     .map(({ property, value }) => [property, value])
 );

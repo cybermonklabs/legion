@@ -1,28 +1,14 @@
-/** The typeface Dispatch ships, `Dispatch Inter`, and the one page that draws in it.
- *
- *  `web/src/styles.css` declares the face under a family name of its own and names that family
- *  in one rule, `html[data-issue-page-drawn]`, so the whole document takes it while the new issue
- *  page (`web/src/features/issue-page/IssueOutlinePage.tsx`, whose outermost element carries
- *  `data-issue-page` and which marks the document element with `data-issue-page-drawn` while it
- *  is drawn) is in it, and no other page names it or requests its file. The first row
- *  reads three other pages for the absence, and the second reads the new issue page for the
- *  presence: the face, the file the browser fetched for it, the stacks of the elements a menu can
- *  attach to, the notice the build lists the typeface under, and the way back to a page in the
- *  root's own stack without a reload.
- *
- *  Every family name the rows compare in Node is compared whole and whatever its case; the two
- *  helpers from `issue-page-typeface.ts`, `typefaceAddress` and `typefaceStatuses`, compare the
- *  declared name exactly, in the page. A part of a name never counts: `Inter` is inside
- *  `Inter fallback` and `Dispatch Inter`, and the root's own stack names `Inter`, which is a face
- *  the reader's machine may hold and not one the font set declares.
- *
- *  @stack real its rows read the Dispatch server's content type for the font file, its
- *  /THIRD_PARTY_NOTICES.txt, and the issue.page preference under a real sign-in */
+/** @stack real: route content, the served font asset and notices, and client-side navigation. */
 
-import { createIssue, createProject, createProjectDocument } from "./api";
+import { ROUTES } from "../web/src/route-data";
+import type { ArtifactUploadResponse } from "../web/src/api/types";
+import { createIssue, createProject, createProjectDocument, dashboardOrigin } from "./api";
 import { documentEditor } from "./editor";
 import { withIssuePage } from "./issue-page-option";
 import { TYPEFACE, typefaceAddress, typefaceStatuses } from "./issue-page-typeface";
+import { reviewedRoutes } from "./review-routes";
+import { seedReviewRoutes } from "./review-seed";
+import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, type Response, test } from "./test";
 
 /** A family name without the quotes Chromium writes around a name that holds a space. */
@@ -48,11 +34,11 @@ async function fontSetFamilies(page: Page): Promise<string[]> {
   return families.map(unquoted);
 }
 
-/** The first family of `stack`, in the stack's order, that `held` names. */
-function firstHeld(stack: string, held: string[]): string | undefined {
-  return stackFamilies(stack).find((name) => held.some((family) => sameFamily(family, name)));
+function expectInter(stack: string, where: string): void {
+  expect(stackFamilies(stack)[0]?.toLowerCase(), `${where} draws in \`${stack}\``).toBe(
+    TYPEFACE.toLowerCase()
+  );
 }
-
 /** The computed `font-family` stack one element draws in. */
 function stackOf(element: Locator): Promise<string> {
   return element.evaluate((node) => getComputedStyle(node).fontFamily);
@@ -65,93 +51,89 @@ function rootFontSans(page: Page): Promise<string> {
     .evaluate((node) => getComputedStyle(node).getPropertyValue("--font-sans"));
 }
 
-type ElementStack = { element: string; stack: string };
+test("the Inbox uses the shipped typeface @phone", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator("main").getByText("Nothing needs you")).toBeVisible();
+  expectInter(await stackOf(page.locator("body")), "inbox (/)");
+});
 
-/** The computed `font-family` stack of every element of the document, `html` and `body` among
- *  them, in document order, each beside the words a failure names it by: its tag, then its id,
- *  its test id or its first classes, then its place in the document. */
-function elementStacks(page: Page): Promise<ElementStack[]> {
-  return page.evaluate(() =>
-    Array.from(document.querySelectorAll("*"), (element, index) => {
-      const testId = element.getAttribute("data-testid");
-      let name = Array.from(element.classList.values(), (token) => `.${token}`)
-        .slice(0, 3)
-        .join("");
-      if (testId !== null) name = `[data-testid="${testId}"]`;
-      if (element.id !== "") name = `#${element.id}`;
-      return {
-        element: `<${element.localName}${name}>, element ${index} of the document`,
-        stack: getComputedStyle(element).fontFamily,
+test("every route uses the shipped typeface", async ({ page }) => {
+  test.setTimeout(120_000);
+  const seed = await seedReviewRoutes({ boundMs: 30_000 });
+  const uploaded = await page.request.post(`/api/v1/agents/${sessionIds.planner}/artifacts`, {
+    headers: { Origin: dashboardOrigin },
+    multipart: {
+      file: {
+        buffer: Buffer.from("%PDF-1.4\n% Typeface proof\n"),
+        mimeType: "application/pdf",
+        name: "typeface-proof.pdf",
+      },
+      name: "typeface-proof.pdf",
+    },
+  });
+  expect(uploaded.ok(), await uploaded.text()).toBe(true);
+  const { artifact } = (await uploaded.json()) as ArtifactUploadResponse;
+  const additional = {
+    answers: {
+      path: "/answers",
+      ready: () => expect(page).toHaveURL(/\/\?show=done$/),
+    },
+    replies: {
+      path: "/replies",
+      ready: () => expect(page).toHaveURL(/\/\?type=comment%2Cmessage$/),
+    },
+    "unsent-edits": {
+      path: "/unsent-edits",
+      ready: () => expect(page.getByRole("heading", { name: "Unsent edits" })).toBeVisible(),
+    },
+    "agent-live": {
+      path: `/agents/${sessionIds.planner}/live`,
+      ready: () => expect(page.getByTestId("agent-conversation")).toBeVisible(),
+    },
+    "agent-artifact": {
+      path: `/agents/${sessionIds.planner}/artifacts/${artifact.slug}`,
+      ready: () =>
+        expect(page.getByRole("region", { name: "typeface-proof.pdf version 1" })).toBeVisible(),
+    },
+  };
+  expect(ROUTES.length).toBeGreaterThan(0);
+  for (const route of ROUTES) {
+    const extra = additional[route.id as keyof typeof additional];
+    const reviewed = reviewedRoutes.find((row) => (route.paths as readonly string[]).includes(row.pattern));
+    const path = extra?.path ?? reviewed?.path(seed);
+    if (!path) throw new Error(`No typeface witness for ${route.id}`);
+    await test.step(`${route.id} (${path})`, async () => {
+      await page.goto(path);
+      if (extra) {
+        await extra.ready();
+      } else if (reviewed) {
+        for (const drawn of reviewed.ready(page)) await expect(drawn).toBeVisible();
+      }
+      const where = `${route.id} (${path})`;
+      const stacks = {
+        html: await stackOf(page.locator("html")),
+        body: await stackOf(page.locator("body")),
+        "--font-sans": await rootFontSans(page),
       };
-    })
-  );
-}
-
-/** The first element of `stacks` whose stack names a family of `held`, in the words a failure
- *  prints, or null when no element's does. */
-function firstElementNaming(where: string, stacks: ElementStack[], held: string[]): string | null {
-  for (const { element, stack } of stacks) {
-    const family = firstHeld(stack, held);
-    if (family !== undefined) {
-      return `${where}: ${element} draws in \`${stack}\`, whose ${family} is a family of the font set`;
-    }
-  }
-  return null;
-}
-
-// The row carries `@phone` because the elements it reads differ by viewport: on a phone the shell
-// mounts components of its own, `MarginSheet`'s phone layout among them, by `PHONE_VIEWPORT_QUERY`
-// in `web/src/features/shell/useDialog.ts`, so the phone's pages hold elements whose stacks the
-// desktop width never draws.
-// SLOW(>=2s): three pages loaded one after another, the last a project document whose editor
-// opens its live room, each read for every element's stack after its fonts are ready.
-test("no page but the new issue page takes the shipped typeface @phone", async ({ page }) => {
-  await createProject({ key: "CORE", name: "Core" });
-  const issue = await createIssue({ project: "CORE", title: "A page in the root's stack" });
-  const notes = await createProjectDocument("CORE", {
-    content: "# Design notes\n\nA paragraph in the root's stack.\n",
-    name: "Design notes",
-  });
-  // The Inbox is first, so a selector that reached every page fails on the first page loaded.
-  const pages = [
-    { drawn: page.locator("main").getByText("Nothing needs you"), name: "the Inbox", path: "/" },
-    {
-      drawn: page.getByTestId("issue-header").getByRole("heading", { level: 1, name: issue.title }),
-      name: `today's page of ${issue.key}`,
-      path: `/issues/${issue.key}`,
-    },
-    {
-      drawn: documentEditor(page).getByText("A paragraph in the root's stack."),
-      name: "the project document",
-      path: `/projects/CORE/documents/${notes.artifact.slug}`,
-    },
-  ];
-  const fontFiles = new Map<string, string[]>(pages.map(({ name }) => [name, []]));
-  let loading = pages[0].name;
-  page.on("request", (request) => {
-    if (new URL(request.url()).pathname.endsWith(".woff2")) {
-      fontFiles.get(loading)?.push(request.url());
-    }
-  });
-
-  for (const { drawn, name, path } of pages) {
-    loading = name;
-    await page.goto(path);
-    await expect(drawn).toBeVisible();
-    await page.evaluate(() => document.fonts.ready.then(() => undefined));
-    const held = await fontSetFamilies(page);
-    expect(firstElementNaming(name, await elementStacks(page), held)).toBeNull();
-    const rootSans = await rootFontSans(page);
-    expect(
-      firstHeld(rootSans, held),
-      `${name}: --font-sans on html is \`${rootSans}\``
-    ).toBeUndefined();
-    // Read after the stacks: a request is what a stack naming the face leads to, so the stacks
-    // are the first place a page that took the typeface shows it.
-    expect(fontFiles.get(name), `${name}: the font files the page requested`).toEqual([]);
-    await expect(page.locator("[data-issue-page]")).toHaveCount(0);
+      for (const [element, stack] of Object.entries(stacks)) expectInter(stack, `${where}: ${element}`);
+      await expect.poll(() => typefaceStatuses(page), { message: where }).toEqual(["loaded"]);
+      console.log(`c-typeface: ${where}`);
+    });
   }
 });
+
+test("project document code keeps the monospace face", async ({ page }) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const notes = await createProjectDocument("CORE", {
+    content: "# Design notes\n\nRead the `code sample`.\n",
+    name: "Design notes",
+  });
+  await page.goto(`/projects/CORE/documents/${notes.artifact.slug}`);
+  const code = documentEditor(page).locator("code").filter({ hasText: "code sample" });
+  await expect(code).toBeVisible();
+  expect(stackFamilies(await stackOf(code))[0]).toBe("ui-monospace");
+});
+
 
 // The row carries `@phone` for the first row's reason, and for one of the phone's own: at a phone
 // width the link back to the Inbox is the top bar's, which the shell draws below `xl` in place of
@@ -208,11 +190,7 @@ test("the new issue page draws the whole document in the shipped typeface @phone
     );
   }
 
-  const notices = await page.request.get("/THIRD_PARTY_NOTICES.txt");
-  expect(notices.status()).toBe(200);
-  const noticesText = await notices.text();
-  expect(noticesText).toMatch(/^Inter@4\.1\nLicense: OFL-1\.1$/m);
-  expect(noticesText).toContain("SIL OPEN FONT LICENSE Version 1.1");
+  await expectInterNotices(page);
 
   // A marker on the window, which a reload would take away with the document.
   await page.evaluate(() => {
@@ -238,8 +216,18 @@ test("the new issue page draws the whole document in the shipped typeface @phone
   ).toBeVisible();
   await expect(page.locator("main").getByText("Nothing needs you")).toBeVisible();
   expect(await page.evaluate(() => Reflect.get(window, "__noReload"))).toBe(1);
-  const held = await fontSetFamilies(page);
-  const htmlStack = await stackOf(page.locator("html"));
-  expect(firstHeld(htmlStack, held), `the Inbox's html draws in \`${htmlStack}\``).toBeUndefined();
+  expectInter(await stackOf(page.locator("html")), "the Inbox after client navigation");
   await expect(page.locator("[data-issue-page]")).toHaveCount(0);
+});
+
+async function expectInterNotices(page: Page): Promise<void> {
+  const notices = await page.request.get("/THIRD_PARTY_NOTICES.txt");
+  expect(notices.status()).toBe(200);
+  const noticesText = await notices.text();
+  expect(noticesText).toMatch(/^Inter@4\.1\nLicense: OFL-1\.1$/m);
+  expect(noticesText).toContain("SIL OPEN FONT LICENSE Version 1.1");
+}
+
+test("Inter and its license appear in the served notices", async ({ page }) => {
+  await expectInterNotices(page);
 });

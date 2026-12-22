@@ -387,7 +387,7 @@ pictures taken elsewhere. The pictures are drawn in Inter, as the demo's were,
 and the app asks for the family `Inter`. On a machine that lacks it, point
 Chromium's fontconfig (`FONTCONFIG_FILE`) at a file that adds Inter 4.1's
 `InterVariable.ttf` (from `Inter-4.1.zip`, the release
-`web/src/fonts/inter/subset.sh` pins) and maps the family `Inter` onto
+`packages/design/src/fonts/inter/subset.sh` pins) and maps the family `Inter` onto
 `Inter Variable`, the name that file gives itself; without that mapping
 Chromium draws every screen in a fallback, and each picture differs from the
 demo's in every line of text.

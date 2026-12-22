@@ -113,7 +113,7 @@ bun_test(
     data = [
         "bundled-dependencies.ts",
         "third-party-notices.ts",
-        "//packages/dispatch:reads_scripts",
+        "//packages/design:srcs",
     ],
     directory = "",
     script = None,

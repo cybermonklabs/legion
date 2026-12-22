@@ -1,4 +1,7 @@
-@source "./ui/Button.tsx";
+@source "./";
+@source not "./**/*.test.ts";
+@source not "./**/*.test.tsx";
+@source not "./fonts";
 
 /* A layer is written `z-(--layer-<name>)`; Tailwind has no theme namespace for z-index, so the
    layers are plain custom properties. */
@@ -9,48 +12,422 @@
   --layer-notice: 700;
 }
 
-@theme {
-  --color-bg: var(--color-slate-50);
-  --color-surface: var(--color-white);
-  --color-surface-hover: var(--color-slate-100);
-  --color-border: var(--color-slate-200);
-  --color-border-strong: var(--color-slate-300);
+@theme static {
+  --color-bg: var(--color-canvas);
+  --color-surface-hover: var(--color-surface-muted);
+  --color-border: var(--color-line);
+  --color-border-strong: var(--color-line-strong);
   --color-border-choice: var(--color-slate-500);
-  --color-text: var(--color-slate-900);
-  --color-text-muted: var(--color-slate-700);
-  --color-text-disabled: var(--color-slate-400);
-  --color-accent: var(--color-sky-500);
-  --color-focus: var(--color-sky-600);
-  --color-primary: var(--color-sky-700);
-  --color-on-primary: var(--color-white);
-  --color-attention: var(--color-amber-500);
-  --color-attention-text: var(--color-amber-800);
-  --color-attention-tint: var(--color-amber-50);
-  --color-danger: var(--color-rose-700);
-  --color-success: var(--color-emerald-700);
-  --color-progress: var(--color-sky-500);
-  --color-merged: #57534e;
+  --color-text: var(--color-ink-primary);
+  --color-text-muted: var(--color-ink-secondary);
+  --color-text-disabled: var(--color-ink-disabled);
+  --color-on-primary: var(--color-on-accent);
+  --color-attention: var(--color-rail-needs-you);
+  --color-attention-text: var(--color-warning-ink);
+  --color-attention-tint: var(--color-callout-warning);
+  --color-progress: var(--color-status-in-progress);
+  --color-merged: var(--color-page-muted);
+  --font-sans:
+    "Dispatch Inter", "Inter fallback", "Inter fallback DejaVu", ui-sans-serif, system-ui,
+    sans-serif;
   --leading-prose: 22px;
   --spacing-indent: 28px;
 }
 
+/* The app's colour tokens, each named for what it is: every colour a class of
+   `theme/classes.ts` or `theme/shell-classes.ts` draws, and every colour of this file's own
+   rules. A class names a token (`bg-surface`, `text-ink-primary`) and a rule reads one
+   (`var(--color-root-ink)`); the dark scheme's `:root` below sets the value behind each name that
+   changes with the scheme, so neither names a scheme of its own. `theme/classes.ts`'s
+   `THEME_COLORS` names the swatch of each class role in each scheme, which its contrast checks
+   read, and `theme/theme-colours.test.ts` holds this file and those swatches to each other. The
+   issue page's own palette is further down. */
+@theme {
+  /* The roles of the classes, each a Tailwind shade named as that shade's own token, so an
+     opacity modifier (`bg-backdrop/50`) mixes the shade's own OKLCH value. */
+  --color-canvas: var(--color-slate-50);
+  --color-surface: var(--color-white);
+  --color-surface-recessed: var(--color-white);
+  --color-surface-muted: var(--color-slate-100);
+  --color-surface-muted-strong: var(--color-slate-200);
+  --color-ink-primary: var(--color-slate-900);
+  --color-ink-secondary: var(--color-slate-700);
+  --color-ink-muted: var(--color-slate-500);
+  --color-ink-muted-strong: var(--color-slate-600);
+  --color-ink-disabled: var(--color-slate-400);
+  --color-split-action-refused-ink: var(--color-slate-400);
+  --color-status-pill-ink: var(--color-slate-800);
+  --color-line: var(--color-slate-200);
+  --color-line-strong: var(--color-slate-300);
+  --color-dot-unknown: var(--color-slate-400);
+  --color-focus: var(--color-sky-600);
+  --color-accent: var(--color-sky-500);
+  --color-accent-soft: var(--color-sky-400);
+  --color-link: var(--color-sky-700);
+  --color-link-hover: var(--color-sky-900);
+  --color-switch-on: var(--color-sky-600);
+  --color-filter-active-ink: var(--color-sky-700);
+  --color-resize-hover: var(--color-sky-300);
+  --color-callout-info: var(--color-sky-50);
+  --color-callout-info-line: var(--color-sky-200);
+  --color-callout-info-title: var(--color-sky-950);
+  --color-badge-info: var(--color-sky-100);
+  --color-badge-info-ink: var(--color-sky-800);
+  --color-badge-info-raised: var(--color-sky-100);
+  --color-badge-info-hover: var(--color-sky-200);
+  --color-badge-info-outline: var(--color-sky-300);
+  --color-badge-info-edge: var(--color-sky-200);
+  --color-danger: var(--color-rose-700);
+  --color-danger-hover: var(--color-rose-900);
+  --color-danger-hover-line: var(--color-rose-300);
+  --color-callout-danger: var(--color-rose-50);
+  --color-callout-danger-line: var(--color-rose-200);
+  --color-badge-danger: var(--color-rose-100);
+  --color-badge-danger-ink: var(--color-rose-800);
+  --color-badge-danger-raised: var(--color-rose-100);
+  --color-badge-danger-hover: var(--color-rose-200);
+  --color-diff-removed-ink: var(--color-rose-950);
+  --color-dot-danger: var(--color-rose-500);
+  --color-code-error: var(--color-white);
+  --color-code-error-ink: var(--color-slate-900);
+  --color-warning-ink: var(--color-amber-800);
+  --color-warning-line: var(--color-amber-700);
+  --color-callout-warning: var(--color-amber-50);
+  --color-callout-warning-line: var(--color-amber-200);
+  --color-callout-warning-title: var(--color-amber-950);
+  --color-badge-warning: var(--color-amber-100);
+  --color-badge-warning-raised: var(--color-amber-100);
+  --color-search-hit-ink: var(--color-amber-950);
+  --color-dot-warning: var(--color-amber-500);
+  --color-success: var(--color-emerald-700);
+  --color-success-hover: var(--color-emerald-900);
+  --color-success-strong: var(--color-emerald-600);
+  --color-callout-success: var(--color-emerald-50);
+  --color-callout-success-line: var(--color-emerald-200);
+  --color-callout-success-body: var(--color-emerald-800);
+  --color-diff-added: var(--color-emerald-100);
+  --color-diff-added-ink: var(--color-emerald-950);
+  --color-dot-success: var(--color-emerald-500);
+  --color-chart-empty: var(--color-slate-300);
+  --color-chart-target: var(--color-slate-500);
+
+  /* The roles that are the same in both schemes: the text on an accent, the primary button, the
+     quote and reference rules, the backdrop, the navigation rail and the status scale. */
+  --color-on-accent: var(--color-white);
+  --color-primary: var(--color-sky-700);
+  --color-primary-hover: var(--color-sky-800);
+  --color-checkbox: var(--color-sky-600);
+  --color-quote-accent: var(--color-sky-400);
+  --color-quote-accent-success: var(--color-emerald-400);
+  --color-reference-line: var(--color-sky-300);
+  --color-backdrop: var(--color-slate-950);
+  --color-rail: var(--color-slate-950);
+  --color-rail-raised: var(--color-slate-800);
+  --color-rail-ink: var(--color-slate-100);
+  --color-rail-ink-secondary: var(--color-slate-300);
+  --color-rail-ink-muted: var(--color-slate-400);
+  --color-rail-accent: var(--color-sky-300);
+  --color-rail-accent-hover: var(--color-sky-200);
+  --color-rail-danger: var(--color-rose-300);
+  --color-rail-badge: var(--color-sky-500);
+  --color-rail-needs-you: var(--color-amber-500);
+  --color-selection-bar: var(--color-neutral-900);
+  --color-selection-bar-ink: var(--color-neutral-100);
+  --color-selection-bar-key-ink: var(--color-neutral-300);
+  --color-status-triage: var(--color-sky-100);
+  --color-status-icebox: var(--color-sky-200);
+  --color-status-backlog: var(--color-sky-300);
+  --color-status-todo: var(--color-sky-400);
+  --color-status-in-progress: var(--color-sky-500);
+  --color-status-testing: var(--color-sky-700);
+  --color-status-needs-review: var(--color-sky-800);
+  --color-status-retro: var(--color-sky-900);
+  --color-status-done: var(--color-sky-950);
+  --color-status-ink: var(--color-sky-950);
+
+  --color-header-shadow: rgb(28 25 23 / 0.06); /* page-ink at 6% alpha */
+  --color-composer-shadow: rgb(28 25 23 / 0.07); /* page-ink at 7% alpha */
+  --color-margin-shadow: rgb(28 25 23 / 0.14); /* page-ink at 14% alpha */
+  --color-menu-shadow: rgb(28 25 23 / 0.18); /* page-ink at 18% alpha */
+  --color-details-scrim: rgb(28 25 23 / 0.25); /* page-ink at 25% alpha */
+  --color-split-button-rule: rgb(255 255 255 / 0.35); /* pure-white at 35% alpha */
+  --color-selection-bar-tint: rgb(255 255 255 / 0.12); /* pure-white at 12% alpha */
+  --color-contents-shadow: rgb(0 0 0 / 0.2); /* pure-black at 20% alpha */
+  --color-sheet-shadow: rgb(15 23 42 / 0.08); /* slate-900-v3 at 8% alpha */
+
+  /* The colours of Markdown's `prose`, which `.dispatch-markdown` reads below: Tailwind
+     Typography's slate scale with the app's link blue. The dark scheme's `:root` overrides each
+     with its inverted slate colour and the dark link blue. */
+  --color-prose-link: #0069a8; /* sky-700 */
+  --color-prose-counters: var(--color-slate-500);
+  --color-prose-bullets: var(--color-slate-300);
+  --color-prose-hr: var(--color-slate-200);
+  --color-prose-quote-borders: var(--color-slate-200);
+  --color-prose-kbd: var(--color-slate-900);
+  --color-prose-kbd-shadows: color-mix(in oklab, var(--color-slate-900) 10%, transparent);
+  --color-prose-code: var(--color-slate-900);
+  --color-prose-pre-code: var(--color-slate-200);
+  --color-prose-pre-bg: var(--color-slate-800);
+  --color-prose-th-borders: var(--color-slate-300);
+  --color-prose-td-borders: var(--color-slate-200);
+
+  /* The colours of this file's own rules below, each as the rule wrote it. */
+  --color-root-ink: #0f172b; /* slate-900 */
+  --color-root-canvas: #f8fafc; /* slate-50 */
+  --color-editor-code-bg: #f1f5f9; /* slate-100 */
+  --color-editor-pre-bg: #0f172b; /* slate-900 */
+  --color-editor-pre-ink: #f1f5f9; /* slate-100 */
+  --color-editor-quote-line: #cad5e2; /* slate-300 */
+  --color-editor-quote-ink: #45556c; /* slate-600 */
+  --color-editor-table-head-bg: #f8fafc; /* slate-50 */
+  --color-doc-active-mark: #0084d1; /* sky-600 */
+  --color-block-meta-ink: #62748e; /* slate-500 */
+  --color-block-badge-ink: #45556c; /* slate-600 */
+  --color-search-highlight: #fee685; /* amber-200 */
+  --color-mark-comment: var(--color-amber-300);
+  --color-mark-comment-active-line: var(--color-amber-400);
+  --color-mark-compose-line: var(--color-amber-500);
+  --color-mark-insert: var(--color-green-500);
+  --color-mark-delete: var(--color-red-500);
+  --color-mark-delete-ink: var(--color-slate-500);
+}
+
+/* The colours a script reads with `getComputedStyle` (the delivery charts' axes, marks and series,
+   and a collaborator's presence colour), and the two class roles that only a contrast check of
+   `theme/classes.ts` reads. `static` keeps each in the built stylesheet, though no class names
+   it. A script's token is a 6-digit hex: the charts' library parses no `oklch()`, and a presence
+   colour reaches the other collaborators as `#rrggbb`. */
+@theme static {
+  --color-chart-axis: #cbd5e1; /* slate-300-v3 */
+  --color-chart-label: #64748b; /* slate-500-v3 */
+  --color-chart-split: #e2e8f0; /* slate-200 */
+  --color-chart-outline: #ffffff; /* pure-white */
+  --color-chart-deploy: #22c55e; /* green-500-v3 */
+  --color-chart-failure: #ef4444; /* red-500-v3 */
+  --color-chart-waiting: #f59e0b; /* amber-500-v3 */
+  --color-series-1: #38bdf8; /* sky-400-v3 */
+  --color-series-2: #f472b6; /* pink-400-v3 */
+  --color-series-3: #a3e635; /* lime-400-v3 */
+  --color-series-4: #fb923c; /* orange-400-v3 */
+  --color-series-5: #c084fc; /* purple-400-v3 */
+  --color-series-6: #facc15; /* yellow-400-v3 */
+  --color-series-7: #2dd4bf; /* teal-400-v3 */
+  --color-series-8: #f87171; /* red-400-v3 */
+  --color-series-9: #818cf8; /* indigo-400-v3 */
+  --color-series-10: #4ade80; /* green-400-v3 */
+  --color-series-placeholder: #64748b; /* slate-500-v3 */
+  --color-series-other: #a8a29e; /* stone-400-v3 */
+  --color-presence-1: #0284c7; /* sky-600-v3 */
+  --color-presence-2: #7c3aed; /* violet-600-v3 */
+  --color-presence-3: #c2410c; /* orange-700-v3 */
+  --color-presence-4: #047857; /* emerald-700-v3 */
+  --color-presence-5: #be123c; /* rose-700-v3 */
+  --color-presence-6: #4338ca; /* indigo-700-v3 */
+
+  --color-callout-danger-title: var(--color-rose-950);
+  --color-status-connected: var(--color-emerald-100);
+}
+
+/* The app's colour tokens in the dark scheme: each token whose colour changes with the scheme, set
+   to its dark value. A token missing here is the same in both schemes. */
 @media (prefers-color-scheme: dark) {
   :root {
-    --color-bg: var(--color-slate-950);
+    --color-canvas: var(--color-slate-950);
     --color-surface: var(--color-slate-900);
-    --color-surface-hover: var(--color-slate-800);
-    --color-border: var(--color-slate-800);
-    --color-border-strong: var(--color-slate-700);
-    --color-text: var(--color-slate-100);
-    --color-text-muted: var(--color-slate-300);
-    --color-text-disabled: var(--color-slate-600);
-    --color-accent: var(--color-sky-400);
+    --color-surface-recessed: var(--color-slate-950);
+    --color-surface-muted: var(--color-slate-800);
+    --color-surface-muted-strong: var(--color-slate-700);
+    --color-ink-primary: var(--color-slate-100);
+    --color-ink-secondary: var(--color-slate-300);
+    --color-ink-muted: var(--color-slate-400);
+    --color-ink-muted-strong: var(--color-slate-400);
+    --color-ink-disabled: var(--color-slate-600);
+    --color-split-action-refused-ink: var(--color-slate-500);
+    --color-status-pill-ink: var(--color-slate-200);
+    --color-line: var(--color-slate-800);
+    --color-line-strong: var(--color-slate-700);
+    --color-dot-unknown: var(--color-slate-500);
     --color-focus: var(--color-sky-400);
-    --color-attention-tint: var(--color-amber-950);
-    --color-attention-text: var(--color-amber-300);
+    --color-accent: var(--color-sky-400);
+    --color-accent-soft: var(--color-sky-300);
+    --color-link: var(--color-sky-400);
+    --color-link-hover: var(--color-sky-300);
+    --color-switch-on: var(--color-sky-500);
+    --color-filter-active-ink: var(--color-sky-300);
+    --color-resize-hover: var(--color-sky-700);
+    --color-callout-info: var(--color-sky-950);
+    --color-callout-info-line: var(--color-sky-900);
+    --color-callout-info-title: var(--color-sky-300);
+    --color-badge-info: var(--color-sky-950);
+    --color-badge-info-ink: var(--color-sky-300);
+    --color-badge-info-raised: var(--color-sky-900);
+    --color-badge-info-hover: var(--color-sky-900);
+    --color-badge-info-outline: var(--color-sky-800);
+    --color-badge-info-edge: var(--color-sky-800);
     --color-danger: var(--color-rose-400);
+    --color-danger-hover: var(--color-rose-300);
+    --color-danger-hover-line: var(--color-rose-800);
+    --color-callout-danger: var(--color-rose-950);
+    --color-callout-danger-line: var(--color-rose-900);
+    --color-callout-danger-title: var(--color-rose-300);
+    --color-badge-danger: var(--color-rose-950);
+    --color-badge-danger-ink: var(--color-rose-300);
+    --color-badge-danger-raised: var(--color-rose-900);
+    --color-badge-danger-hover: var(--color-rose-900);
+    --color-diff-removed-ink: var(--color-rose-100);
+    --color-dot-danger: var(--color-rose-400);
+    --color-code-error: var(--color-rose-950);
+    --color-code-error-ink: var(--color-rose-300);
+    --color-warning-ink: var(--color-amber-300);
+    --color-warning-line: var(--color-amber-400);
+    --color-callout-warning: var(--color-amber-950);
+    --color-callout-warning-line: var(--color-amber-900);
+    --color-callout-warning-title: var(--color-amber-300);
+    --color-badge-warning: var(--color-amber-950);
+    --color-badge-warning-raised: var(--color-amber-900);
+    --color-search-hit-ink: var(--color-amber-100);
+    --color-dot-warning: var(--color-amber-400);
     --color-success: var(--color-emerald-400);
-    --color-merged: #cad5e2;
+    --color-success-hover: var(--color-emerald-300);
+    --color-success-strong: var(--color-emerald-400);
+    --color-callout-success: var(--color-emerald-950);
+    --color-callout-success-line: var(--color-emerald-900);
+    --color-callout-success-body: var(--color-emerald-300);
+    --color-diff-added: var(--color-emerald-900);
+    --color-diff-added-ink: var(--color-emerald-100);
+    --color-status-connected: var(--color-emerald-950);
+    --color-dot-success: var(--color-emerald-400);
+    --color-chart-empty: var(--color-slate-600);
+    --color-chart-target: var(--color-slate-300);
+
+    --color-chart-axis: #334155; /* slate-700-v3 */
+    --color-chart-label: #94a3b8; /* slate-400-v3 */
+    --color-chart-split: #1e293b; /* slate-800-v3 */
+    --color-chart-outline: #0f172a; /* slate-900-v3 */
+
+    --color-prose-link: #00bcff; /* sky-400 */
+    --color-prose-counters: var(--color-slate-400);
+    --color-prose-bullets: var(--color-slate-600);
+    --color-prose-hr: var(--color-slate-700);
+    --color-prose-quote-borders: var(--color-slate-700);
+    --color-prose-kbd: var(--color-white);
+    --color-prose-kbd-shadows: rgb(255 255 255 / 10%); /* pure-white at 10% alpha */
+    --color-prose-code: var(--color-white);
+    --color-prose-pre-code: var(--color-slate-300);
+    --color-prose-pre-bg: rgb(0 0 0 / 50%); /* pure-black at 50% alpha */
+    --color-prose-th-borders: var(--color-slate-600);
+    --color-prose-td-borders: var(--color-slate-700);
+
+    --color-root-ink: #f1f5f9; /* slate-100 */
+    --color-root-canvas: #020618; /* slate-950 */
+    --color-editor-code-bg: #1d293d; /* slate-800 */
+    --color-editor-pre-bg: #020618; /* slate-950 */
+    --color-editor-quote-line: #45556c; /* slate-600 */
+    --color-editor-quote-ink: #cad5e2; /* slate-300 */
+    --color-editor-table-head-bg: #1d293d; /* slate-800 */
+    --color-doc-active-mark: #00bcff; /* sky-400 */
+    --color-block-meta-ink: #90a1b9; /* slate-400 */
+    --color-block-badge-ink: #90a1b9; /* slate-400 */
+    --color-search-highlight: #973c00; /* amber-800 */
+  }
+}
+@theme {
+  /* The issue page's palette (dispatch://INFRA-1196), the approved prototype's own colours
+     (`theme/palette.ts`'s `PAGE_*` and `ICON_RAIL*`), each named for what it is on that page:
+     the paper, the ink and its two lighter greys, the rules, the left pane and its marked row,
+     and for each kind of node the colour of its bullet and tag and the tint behind it. Each
+     makes the utilities its name says (`bg-page-paper`, `text-page-question`), which
+     `theme/classes.ts` composes; the dark scheme below swaps the value behind each name, so no
+     component writes a `dark:` of its own for them. */
+  --color-page-paper: #ffffff; /* page-paper */
+  --color-page-ink: #1c1917; /* page-ink */
+  --color-page-words: #292524; /* page-words */
+  --color-page-muted: #57534e; /* page-muted */
+  --color-page-quiet: #78716c; /* page-quiet */
+  --color-page-line: #eceae7; /* page-line */
+  --color-page-hair: #ddd8cf; /* page-hair */
+  --color-page-pane: #fafaf9; /* page-pane */
+  --color-page-mark: #efedea; /* page-mark */
+  --color-page-guide: #e7e5e4; /* page-guide */
+  --color-page-bullet: #a8a29e; /* page-bullet */
+  --color-page-question: #2563eb; /* page-question */
+  --color-page-question-tint: #eff6ff; /* page-question-tint */
+  --color-page-person: #1c1917; /* page-ink */
+  --color-page-person-tint: #f6eedf; /* page-person-tint */
+  --color-page-decision: #7c3aed; /* page-decision */
+  --color-page-decision-tint: #f5f3ff; /* page-decision-tint */
+  --color-page-statement: #0f766e; /* page-statement */
+  --color-page-statement-tint: #f0fdfa; /* page-statement-tint */
+  --color-page-check: #4338ca; /* page-check */
+  --color-page-check-tint: #eef2ff; /* page-check-tint */
+  --color-page-step: #b45309; /* page-step */
+  --color-page-step-tint: #fffbeb; /* page-step-tint */
+  --color-page-child: #db2777; /* page-child */
+  --color-page-child-text: #c6005c; /* pink-700 */
+  --color-page-child-tint: #fdf2f8; /* page-child-tint */
+  --color-page-lens: #a21caf; /* page-lens */
+  --color-page-lens-tint: #fdf4ff; /* page-lens-tint */
+  --color-page-agent: #64748b; /* page-agent */
+  --color-page-issue: #44403c; /* page-issue */
+  --color-page-waiting: #ea580c; /* page-waiting */
+  --color-page-waiting-tint: #fff7ed; /* page-waiting-tint */
+  --color-page-waiting-text: #c2410c; /* page-waiting-text */
+  --color-page-passed: #15803d; /* page-passed */
+  --color-page-failed: #b91c1c; /* page-failed */
+  --color-page-not-run: #6b7280; /* page-not-run */
+  --color-page-in-progress: #1d4ed8; /* page-in-progress */
+
+  /* The icon rail the issue page draws in place of the navigation column, dark in both
+     schemes as the shell's own rail is. */
+  --color-icon-rail: #0b1324; /* icon-rail */
+  --color-icon-rail-text: #cbd5e1; /* icon-rail-text */
+  --color-icon-rail-accent: #38bdf8; /* icon-rail-accent */
+  --color-icon-rail-active: #1f2636; /* icon-rail-active */
+}
+
+/* The issue page's palette in the dark scheme: the app's own dark greys for the paper, the ink
+   and the rules, and for each kind a Tailwind shade of the same hue, light on the dark paper, its
+   tint the deepest shade of that hue. Each pairing clears the contrast `theme/classes.ts`
+   registers for it in both schemes (`palette.test.ts`). */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --color-page-paper: #020618; /* slate-950 */
+    --color-page-ink: #f1f5f9; /* slate-100 */
+    --color-page-words: #e2e8f0; /* slate-200 */
+    --color-page-muted: #cad5e2; /* slate-300 */
+    --color-page-quiet: #90a1b9; /* slate-400 */
+    --color-page-line: #1d293d; /* slate-800 */
+    --color-page-hair: #314158; /* slate-700 */
+    --color-page-pane: #0f172b; /* slate-900 */
+    --color-page-mark: #1d293d; /* slate-800 */
+    --color-page-guide: #1d293d; /* slate-800 */
+    --color-page-bullet: #62748e; /* slate-500 */
+    --color-page-question: #51a2ff; /* blue-400 */
+    --color-page-question-tint: #162456; /* blue-950 */
+    --color-page-person: #f1f5f9; /* slate-100 */
+    --color-page-person-tint: #292524; /* stone-800 */
+    --color-page-decision: #a684ff; /* violet-400 */
+    --color-page-decision-tint: #2f0d68; /* violet-950 */
+    --color-page-statement: #00d5be; /* teal-400 */
+    --color-page-statement-tint: #022f2e; /* teal-950 */
+    --color-page-check: #7c86ff; /* indigo-400 */
+    --color-page-check-tint: #1e1a4d; /* indigo-950 */
+    --color-page-step: #ffb900; /* amber-400 */
+    --color-page-step-tint: #461901; /* amber-950 */
+    --color-page-child: #fb64b6; /* pink-400 */
+    --color-page-child-text: #fb64b6; /* pink-400 */
+    --color-page-child-tint: #510424; /* pink-950 */
+    --color-page-lens: #ed6aff; /* fuchsia-400 */
+    --color-page-lens-tint: #4b004f; /* fuchsia-950 */
+    --color-page-agent: #90a1b9; /* slate-400 */
+    --color-page-issue: #d6d3d1; /* stone-300 */
+    --color-page-waiting: #ff8904; /* orange-400 */
+    --color-page-waiting-tint: #441306; /* orange-950 */
+    --color-page-waiting-text: #ffb86a; /* orange-300 */
+    --color-page-passed: #05df72; /* green-400 */
+    --color-page-failed: #ff6467; /* red-400 */
+    --color-page-not-run: #99a1af; /* gray-400 */
+    --color-page-in-progress: #51a2ff; /* blue-400 */
   }
 }
 
@@ -59,5 +436,166 @@
   :where([data-design-focus]):focus-visible {
     outline: 2px solid var(--color-focus);
     outline-offset: 2px;
+  }
+}
+
+@font-face {
+  font-family: "Dispatch Inter";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("./fonts/inter/InterVariable-subset.woff2") format("woff2");
+  unicode-range:
+    U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+    U+2000-206F, U+20AC, U+2122, U+2190-21FF, U+2212, U+2215, U+2248, U+2298, U+2318, U+2325,
+    U+25B2, U+25BC, U+25C6, U+25CB, U+25CF, U+26A0, U+2713, U+2717, U+FEFF, U+FFFD;
+}
+
+/* Metric-adjusted Arial-compatible and DejaVu faces limit reflow before the subset loads.
+   The overrides use Inter's 1984/494/0 ascent, descent and line gap over each adjusted em. */
+@font-face {
+  font-family: "Inter fallback";
+  font-weight: 400;
+  src:
+    local("Arial"), local("ArialMT"), local("Liberation Sans"), local("LiberationSans"),
+    local("Arimo"), local("Arimo-Regular");
+  size-adjust: 107.12%;
+  ascent-override: 90.44%;
+  descent-override: 22.52%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Inter fallback";
+  font-weight: 500;
+  src:
+    local("Arial"), local("ArialMT"), local("Liberation Sans"), local("LiberationSans"),
+    local("Arimo"), local("Arimo-Regular");
+  size-adjust: 108.21%;
+  ascent-override: 89.52%;
+  descent-override: 22.29%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Inter fallback";
+  font-weight: 600;
+  src:
+    local("Arial Bold"), local("Arial-BoldMT"), local("Liberation Sans Bold"),
+    local("LiberationSans-Bold"), local("Arimo Bold"), local("Arimo-Bold");
+  size-adjust: 101.53%;
+  ascent-override: 95.42%;
+  descent-override: 23.76%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Inter fallback";
+  font-weight: 700;
+  src:
+    local("Arial Bold"), local("Arial-BoldMT"), local("Liberation Sans Bold"),
+    local("LiberationSans-Bold"), local("Arimo Bold"), local("Arimo-Bold");
+  size-adjust: 102.54%;
+  ascent-override: 94.47%;
+  descent-override: 23.52%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Inter fallback DejaVu";
+  font-weight: 400;
+  src: local("DejaVu Sans"), local("DejaVuSans");
+  size-adjust: 93.95%;
+  ascent-override: 103.12%;
+  descent-override: 25.67%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Inter fallback DejaVu";
+  font-weight: 500;
+  src: local("DejaVu Sans"), local("DejaVuSans");
+  size-adjust: 94.91%;
+  ascent-override: 102.07%;
+  descent-override: 25.42%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Inter fallback DejaVu";
+  font-weight: 600;
+  src: local("DejaVu Sans Bold"), local("DejaVuSans-Bold");
+  size-adjust: 84.86%;
+  ascent-override: 114.15%;
+  descent-override: 28.42%;
+  line-gap-override: 0%;
+}
+
+@font-face {
+  font-family: "Inter fallback DejaVu";
+  font-weight: 700;
+  src: local("DejaVu Sans Bold"), local("DejaVuSans-Bold");
+  size-adjust: 85.71%;
+  ascent-override: 113.02%;
+  descent-override: 28.14%;
+  line-gap-override: 0%;
+}
+
+/* The primary pointer sets the bar's painted height. A coarse pointer, even a secondary
+   one, needs a 44 px hit target. Portaled panels and the Inbox reading strip are outside
+   the line. */
+:is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
+  --bar-control-height: 28px;
+  --bar-control-target: var(--bar-control-height);
+  height: var(--bar-control-height);
+  min-height: 0;
+  min-width: 0;
+  padding-block: 0;
+  position: relative;
+}
+
+/* The native input is the target, but its wrapper paints the field. Inputs cannot
+   extend their own hit areas with a pseudo-element. */
+.bar-control > input.bar-search-input {
+  position: absolute;
+  inset-inline: -1px;
+  top: 50%;
+  translate: 0 -50%;
+  width: calc(100% + 2px);
+  height: var(--bar-control-target);
+  min-height: 0;
+  min-width: 0;
+  padding-block: 0;
+}
+
+@media (pointer: coarse) {
+  :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
+    --bar-control-height: 36px;
+  }
+}
+
+@media (any-pointer: coarse) {
+  :is(.bar-control, [data-control="control-row"] :is(button, a[href])):not([hidden]) {
+    --bar-control-target: 44px;
+    /* Reserve the width so adjacent targets never cover each other. */
+    min-width: var(--bar-control-target);
+  }
+
+  [data-control="control-row"] :is(button, a[href])::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    translate: -50% -50%;
+    width: max(100%, var(--bar-control-target));
+    height: var(--bar-control-target);
+  }
+
+  /* Leave room at the shared edges for hit-test rounding on a fractional-pixel row. */
+  [data-control="control-row"] [data-control="segmented-control"] {
+    column-gap: 2px;
+  }
+  [data-control="control-row"] [data-control="segmented-control"] button:not([hidden]) {
+    min-width: calc(var(--bar-control-target) + 2px);
   }
 }

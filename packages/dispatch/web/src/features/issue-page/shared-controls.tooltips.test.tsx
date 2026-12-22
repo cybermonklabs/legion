@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
+import { subsetScriptValue } from "@legion/design/inter-subset";
 import { type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -3542,17 +3543,12 @@ test("the colour judge passes a system colour under forced colours, and refuses 
 });
 
 // The page's typeface holds only the characters of `subset.sh`'s UNICODES, which the face's
-// `unicode-range` in styles.css repeats (`fonts/inter/subset.test.ts` holds the two equal). A
+// `unicode-range` in the design package's theme repeats. A
 // character outside them is drawn in a face of the reader's own machine, at that face's width,
 // so the page draws such a glyph as an inline svg. A value the reader or a fixture wrote is no
 // glyph the page draws, so author text and each of a mount's `values` are skipped.
 test("inside NoTooltips no shared control draws a character the page's typeface lacks", async () => {
-  const subsetSh = readFileSync(
-    join(import.meta.dir, "..", "..", "fonts", "inter", "subset.sh"),
-    "utf8"
-  );
-  const unicodes = /^UNICODES=(\S+)$/m.exec(subsetSh)?.[1];
-  if (unicodes === undefined) throw new Error("subset.sh has no UNICODES= line");
+  const unicodes = subsetScriptValue("UNICODES");
   const ranges = unicodes.split(",").map((entry) => {
     const match = /^U\+([0-9A-F]{4,6})(?:-([0-9A-F]{4,6}))?$/i.exec(entry.trim());
     if (match === null) throw new Error(`${entry} in subset.sh's UNICODES is no U+ entry`);

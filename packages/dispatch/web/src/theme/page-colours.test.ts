@@ -1,11 +1,9 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-
 import { type ColorPair, PAGE_COLORS } from "./classes";
 import { oklchToSrgb8 } from "./contrast";
 import { type CssBlock, ruleDeclarations, topLevelBlocks, withoutComments } from "./css-source";
 import type { Swatch } from "./palette";
+import { readAppStyles } from "./read-app-styles";
 
 /**
  * The new issue page's colour tokens, held to the approved design's table ("The colours" in the
@@ -71,8 +69,7 @@ const DARK = new Map(
   DESIGN.flatMap(([token, , dark]) => (dark === undefined ? [] : [[token, dark] as const]))
 );
 
-const STYLES_CSS_PATH = join(import.meta.dir, "..", "styles.css");
-const stylesCss = readFileSync(STYLES_CSS_PATH, "utf8");
+const stylesCss = readAppStyles();
 
 /** A declaration of either prefix that the table does not hold fails the test. */
 const TOKEN_NAME_PATTERN = /^--color-(?:page-|icon-rail)/;

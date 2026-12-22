@@ -47,7 +47,7 @@ import type {
   StatusChangeAnswer,
   UserIssueState,
 } from "../../api/types";
-import { subsetRanges } from "../../fonts/inter/subset-script";
+import { subsetRanges } from "@legion/design/inter-subset";
 import * as waitingItems from "../dashboard/useWaitingItems";
 import { decision } from "../decision-card/decision-fixture";
 import {

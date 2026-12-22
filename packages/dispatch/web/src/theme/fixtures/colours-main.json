@@ -1,0 +1,1018 @@
+{
+  "--color-accent": [
+    "oklch(68.5% .169 237.323)",
+    "oklch(74.6% .16 232.661)"
+  ],
+  "--color-accent-soft": [
+    "oklch(74.6% .16 232.661)",
+    "oklch(82.8% .111 230.318)"
+  ],
+  "--color-amber-100": [
+    "oklch(96.2% .059 95.617)",
+    "oklch(96.2% .059 95.617)"
+  ],
+  "--color-amber-200": [
+    "oklch(92.4% .12 95.746)",
+    "oklch(92.4% .12 95.746)"
+  ],
+  "--color-amber-300": [
+    "oklch(87.9% .169 91.605)",
+    "oklch(87.9% .169 91.605)"
+  ],
+  "--color-amber-400": [
+    "oklch(82.8% .189 84.429)",
+    "oklch(82.8% .189 84.429)"
+  ],
+  "--color-amber-50": [
+    "oklch(98.7% .022 95.277)",
+    "oklch(98.7% .022 95.277)"
+  ],
+  "--color-amber-500": [
+    "oklch(76.9% .188 70.08)",
+    "oklch(76.9% .188 70.08)"
+  ],
+  "--color-amber-700": [
+    "oklch(55.5% .163 48.998)",
+    "oklch(55.5% .163 48.998)"
+  ],
+  "--color-amber-800": [
+    "oklch(47.3% .137 46.201)",
+    "oklch(47.3% .137 46.201)"
+  ],
+  "--color-amber-900": [
+    "oklch(41.4% .112 45.904)",
+    "oklch(41.4% .112 45.904)"
+  ],
+  "--color-amber-950": [
+    "oklch(27.9% .077 45.635)",
+    "oklch(27.9% .077 45.635)"
+  ],
+  "--color-backdrop": [
+    "oklch(12.9% .042 264.695)",
+    "oklch(12.9% .042 264.695)"
+  ],
+  "--color-badge-danger": [
+    "oklch(94.1% .03 12.58)",
+    "oklch(27.1% .105 12.094)"
+  ],
+  "--color-badge-danger-ink": [
+    "oklch(45.5% .188 13.697)",
+    "oklch(81% .117 11.638)"
+  ],
+  "--color-badge-danger-raised": [
+    "oklch(94.1% .03 12.58)",
+    "oklch(41% .159 10.272)"
+  ],
+  "--color-badge-info": [
+    "oklch(95.1% .026 236.824)",
+    "oklch(29.3% .066 243.157)"
+  ],
+  "--color-badge-info-ink": [
+    "oklch(44.3% .11 240.79)",
+    "oklch(82.8% .111 230.318)"
+  ],
+  "--color-badge-info-raised": [
+    "oklch(95.1% .026 236.824)",
+    "oklch(39.1% .09 240.876)"
+  ],
+  "--color-badge-warning": [
+    "oklch(96.2% .059 95.617)",
+    "oklch(27.9% .077 45.635)"
+  ],
+  "--color-badge-warning-raised": [
+    "oklch(96.2% .059 95.617)",
+    "oklch(41.4% .112 45.904)"
+  ],
+  "--color-black": [
+    "#000",
+    "#000"
+  ],
+  "--color-block-badge-ink": [
+    "#45556c",
+    "#90a1b9"
+  ],
+  "--color-block-meta-ink": [
+    "#62748e",
+    "#90a1b9"
+  ],
+  "--color-callout-danger": [
+    "oklch(96.9% .015 12.422)",
+    "oklch(27.1% .105 12.094)"
+  ],
+  "--color-callout-danger-line": [
+    "oklch(89.2% .058 10.001)",
+    "oklch(41% .159 10.272)"
+  ],
+  "--color-callout-danger-title": [
+    "oklch(27.1% .105 12.094)",
+    "oklch(81% .117 11.638)"
+  ],
+  "--color-callout-info": [
+    "oklch(97.7% .013 236.62)",
+    "oklch(29.3% .066 243.157)"
+  ],
+  "--color-callout-info-line": [
+    "oklch(90.1% .058 230.902)",
+    "oklch(39.1% .09 240.876)"
+  ],
+  "--color-callout-info-title": [
+    "oklch(29.3% .066 243.157)",
+    "oklch(82.8% .111 230.318)"
+  ],
+  "--color-callout-success": [
+    "oklch(97.9% .021 166.113)",
+    "oklch(26.2% .051 172.552)"
+  ],
+  "--color-callout-success-body": [
+    "oklch(43.2% .095 166.913)",
+    "oklch(84.5% .143 164.978)"
+  ],
+  "--color-callout-success-line": [
+    "oklch(90.5% .093 164.15)",
+    "oklch(37.8% .077 168.94)"
+  ],
+  "--color-callout-warning": [
+    "oklch(98.7% .022 95.277)",
+    "oklch(27.9% .077 45.635)"
+  ],
+  "--color-callout-warning-line": [
+    "oklch(92.4% .12 95.746)",
+    "oklch(41.4% .112 45.904)"
+  ],
+  "--color-callout-warning-title": [
+    "oklch(27.9% .077 45.635)",
+    "oklch(87.9% .169 91.605)"
+  ],
+  "--color-canvas": [
+    "oklch(98.4% .003 247.858)",
+    "oklch(12.9% .042 264.695)"
+  ],
+  "--color-chart-axis": [
+    "#cbd5e1",
+    "#334155"
+  ],
+  "--color-chart-deploy": [
+    "#22c55e",
+    "#22c55e"
+  ],
+  "--color-chart-empty": [
+    "oklch(86.9% .022 252.894)",
+    "oklch(44.6% .043 257.281)"
+  ],
+  "--color-chart-failure": [
+    "#ef4444",
+    "#ef4444"
+  ],
+  "--color-chart-label": [
+    "#64748b",
+    "#94a3b8"
+  ],
+  "--color-chart-outline": [
+    "#fff",
+    "#0f172a"
+  ],
+  "--color-chart-split": [
+    "#e2e8f0",
+    "#1e293b"
+  ],
+  "--color-chart-target": [
+    "oklch(55.4% .046 257.417)",
+    "oklch(86.9% .022 252.894)"
+  ],
+  "--color-chart-waiting": [
+    "#f59e0b",
+    "#f59e0b"
+  ],
+  "--color-checkbox": [
+    "oklch(58.8% .158 241.966)",
+    "oklch(58.8% .158 241.966)"
+  ],
+  "--color-code-error": [
+    "#fff",
+    "oklch(27.1% .105 12.094)"
+  ],
+  "--color-code-error-ink": [
+    "oklch(20.8% .042 265.755)",
+    "oklch(81% .117 11.638)"
+  ],
+  "--color-composer-shadow": [
+    "#1c191712",
+    "#1c191712"
+  ],
+  "--color-contents-shadow": [
+    "#0003",
+    "#0003"
+  ],
+  "--color-danger": [
+    "oklch(51.4% .222 16.935)",
+    "oklch(71.2% .194 13.428)"
+  ],
+  "--color-danger-hover": [
+    "oklch(41% .159 10.272)",
+    "oklch(81% .117 11.638)"
+  ],
+  "--color-danger-hover-line": [
+    "oklch(81% .117 11.638)",
+    "oklch(45.5% .188 13.697)"
+  ],
+  "--color-details-scrim": [
+    "#1c191740",
+    "#1c191740"
+  ],
+  "--color-diff-added": [
+    "oklch(95% .052 163.051)",
+    "oklch(37.8% .077 168.94)"
+  ],
+  "--color-diff-added-ink": [
+    "oklch(26.2% .051 172.552)",
+    "oklch(95% .052 163.051)"
+  ],
+  "--color-diff-removed-ink": [
+    "oklch(27.1% .105 12.094)",
+    "oklch(94.1% .03 12.58)"
+  ],
+  "--color-doc-active-mark": [
+    "#0084d1",
+    "#00bcff"
+  ],
+  "--color-dot-danger": [
+    "oklch(64.5% .246 16.439)",
+    "oklch(71.2% .194 13.428)"
+  ],
+  "--color-dot-success": [
+    "oklch(69.6% .17 162.48)",
+    "oklch(76.5% .177 163.223)"
+  ],
+  "--color-dot-unknown": [
+    "oklch(70.4% .04 256.788)",
+    "oklch(55.4% .046 257.417)"
+  ],
+  "--color-dot-warning": [
+    "oklch(76.9% .188 70.08)",
+    "oklch(82.8% .189 84.429)"
+  ],
+  "--color-editor-code-bg": [
+    "#f1f5f9",
+    "#1d293d"
+  ],
+  "--color-editor-pre-bg": [
+    "#0f172b",
+    "#020618"
+  ],
+  "--color-editor-pre-ink": [
+    "#f1f5f9",
+    "#f1f5f9"
+  ],
+  "--color-editor-quote-ink": [
+    "#45556c",
+    "#cad5e2"
+  ],
+  "--color-editor-quote-line": [
+    "#cad5e2",
+    "#45556c"
+  ],
+  "--color-editor-table-head-bg": [
+    "#f8fafc",
+    "#1d293d"
+  ],
+  "--color-emerald-100": [
+    "oklch(95% .052 163.051)",
+    "oklch(95% .052 163.051)"
+  ],
+  "--color-emerald-200": [
+    "oklch(90.5% .093 164.15)",
+    "oklch(90.5% .093 164.15)"
+  ],
+  "--color-emerald-300": [
+    "oklch(84.5% .143 164.978)",
+    "oklch(84.5% .143 164.978)"
+  ],
+  "--color-emerald-400": [
+    "oklch(76.5% .177 163.223)",
+    "oklch(76.5% .177 163.223)"
+  ],
+  "--color-emerald-50": [
+    "oklch(97.9% .021 166.113)",
+    "oklch(97.9% .021 166.113)"
+  ],
+  "--color-emerald-500": [
+    "oklch(69.6% .17 162.48)",
+    "oklch(69.6% .17 162.48)"
+  ],
+  "--color-emerald-600": [
+    "oklch(59.6% .145 163.225)",
+    "oklch(59.6% .145 163.225)"
+  ],
+  "--color-emerald-700": [
+    "oklch(50.8% .118 165.612)",
+    "oklch(50.8% .118 165.612)"
+  ],
+  "--color-emerald-800": [
+    "oklch(43.2% .095 166.913)",
+    "oklch(43.2% .095 166.913)"
+  ],
+  "--color-emerald-900": [
+    "oklch(37.8% .077 168.94)",
+    "oklch(37.8% .077 168.94)"
+  ],
+  "--color-emerald-950": [
+    "oklch(26.2% .051 172.552)",
+    "oklch(26.2% .051 172.552)"
+  ],
+  "--color-filter-active-ink": [
+    "oklch(50% .134 242.749)",
+    "oklch(82.8% .111 230.318)"
+  ],
+  "--color-focus": [
+    "oklch(58.8% .158 241.966)",
+    "oklch(74.6% .16 232.661)"
+  ],
+  "--color-green-500": [
+    "oklch(72.3% .219 149.579)",
+    "oklch(72.3% .219 149.579)"
+  ],
+  "--color-header-shadow": [
+    "#1c19170f",
+    "#1c19170f"
+  ],
+  "--color-icon-rail": [
+    "#0b1324",
+    "#0b1324"
+  ],
+  "--color-icon-rail-accent": [
+    "#38bdf8",
+    "#38bdf8"
+  ],
+  "--color-icon-rail-active": [
+    "#1f2636",
+    "#1f2636"
+  ],
+  "--color-icon-rail-text": [
+    "#cbd5e1",
+    "#cbd5e1"
+  ],
+  "--color-ink-disabled": [
+    "oklch(70.4% .04 256.788)",
+    "oklch(44.6% .043 257.281)"
+  ],
+  "--color-ink-muted": [
+    "oklch(55.4% .046 257.417)",
+    "oklch(70.4% .04 256.788)"
+  ],
+  "--color-ink-muted-strong": [
+    "oklch(44.6% .043 257.281)",
+    "oklch(70.4% .04 256.788)"
+  ],
+  "--color-ink-primary": [
+    "oklch(20.8% .042 265.755)",
+    "oklch(96.8% .007 247.896)"
+  ],
+  "--color-ink-secondary": [
+    "oklch(37.2% .044 257.287)",
+    "oklch(86.9% .022 252.894)"
+  ],
+  "--color-line": [
+    "oklch(92.9% .013 255.508)",
+    "oklch(27.9% .041 260.031)"
+  ],
+  "--color-line-strong": [
+    "oklch(86.9% .022 252.894)",
+    "oklch(37.2% .044 257.287)"
+  ],
+  "--color-link": [
+    "oklch(50% .134 242.749)",
+    "oklch(74.6% .16 232.661)"
+  ],
+  "--color-link-hover": [
+    "oklch(39.1% .09 240.876)",
+    "oklch(82.8% .111 230.318)"
+  ],
+  "--color-margin-shadow": [
+    "#1c191724",
+    "#1c191724"
+  ],
+  "--color-mark-comment": [
+    "oklch(87.9% .169 91.605)",
+    "oklch(87.9% .169 91.605)"
+  ],
+  "--color-mark-comment-active-line": [
+    "oklch(82.8% .189 84.429)",
+    "oklch(82.8% .189 84.429)"
+  ],
+  "--color-mark-compose-line": [
+    "oklch(76.9% .188 70.08)",
+    "oklch(76.9% .188 70.08)"
+  ],
+  "--color-mark-delete": [
+    "oklch(63.7% .237 25.331)",
+    "oklch(63.7% .237 25.331)"
+  ],
+  "--color-mark-delete-ink": [
+    "oklch(55.4% .046 257.417)",
+    "oklch(55.4% .046 257.417)"
+  ],
+  "--color-mark-insert": [
+    "oklch(72.3% .219 149.579)",
+    "oklch(72.3% .219 149.579)"
+  ],
+  "--color-mauve-500": [
+    "oklch(54.2% .034 322.5)",
+    "oklch(54.2% .034 322.5)"
+  ],
+  "--color-menu-shadow": [
+    "#1c19172e",
+    "#1c19172e"
+  ],
+  "--color-mist-700": [
+    "oklch(37.8% .015 216)",
+    "oklch(37.8% .015 216)"
+  ],
+  "--color-olive-300": [
+    "oklch(88% .011 106.6)",
+    "oklch(88% .011 106.6)"
+  ],
+  "--color-on-accent": [
+    "#fff",
+    "#fff"
+  ],
+  "--color-page-agent": [
+    "#64748b",
+    "#90a1b9"
+  ],
+  "--color-page-bullet": [
+    "#a8a29e",
+    "#62748e"
+  ],
+  "--color-page-check": [
+    "#4338ca",
+    "#7c86ff"
+  ],
+  "--color-page-check-tint": [
+    "#eef2ff",
+    "#1e1a4d"
+  ],
+  "--color-page-child": [
+    "#db2777",
+    "#fb64b6"
+  ],
+  "--color-page-child-text": [
+    "#c6005c",
+    "#fb64b6"
+  ],
+  "--color-page-child-tint": [
+    "#fdf2f8",
+    "#510424"
+  ],
+  "--color-page-decision": [
+    "#7c3aed",
+    "#a684ff"
+  ],
+  "--color-page-decision-tint": [
+    "#f5f3ff",
+    "#2f0d68"
+  ],
+  "--color-page-failed": [
+    "#b91c1c",
+    "#ff6467"
+  ],
+  "--color-page-guide": [
+    "#e7e5e4",
+    "#1d293d"
+  ],
+  "--color-page-hair": [
+    "#ddd8cf",
+    "#314158"
+  ],
+  "--color-page-in-progress": [
+    "#1d4ed8",
+    "#51a2ff"
+  ],
+  "--color-page-ink": [
+    "#1c1917",
+    "#f1f5f9"
+  ],
+  "--color-page-issue": [
+    "#44403c",
+    "#d6d3d1"
+  ],
+  "--color-page-lens": [
+    "#a21caf",
+    "#ed6aff"
+  ],
+  "--color-page-lens-tint": [
+    "#fdf4ff",
+    "#4b004f"
+  ],
+  "--color-page-line": [
+    "#eceae7",
+    "#1d293d"
+  ],
+  "--color-page-mark": [
+    "#efedea",
+    "#1d293d"
+  ],
+  "--color-page-muted": [
+    "#57534e",
+    "#cad5e2"
+  ],
+  "--color-page-not-run": [
+    "#6b7280",
+    "#99a1af"
+  ],
+  "--color-page-pane": [
+    "#fafaf9",
+    "#0f172b"
+  ],
+  "--color-page-paper": [
+    "#fff",
+    "#020618"
+  ],
+  "--color-page-passed": [
+    "#15803d",
+    "#05df72"
+  ],
+  "--color-page-person": [
+    "#1c1917",
+    "#f1f5f9"
+  ],
+  "--color-page-person-tint": [
+    "#f6eedf",
+    "#292524"
+  ],
+  "--color-page-question": [
+    "#2563eb",
+    "#51a2ff"
+  ],
+  "--color-page-question-tint": [
+    "#eff6ff",
+    "#162456"
+  ],
+  "--color-page-quiet": [
+    "#78716c",
+    "#90a1b9"
+  ],
+  "--color-page-statement": [
+    "#0f766e",
+    "#00d5be"
+  ],
+  "--color-page-statement-tint": [
+    "#f0fdfa",
+    "#022f2e"
+  ],
+  "--color-page-step": [
+    "#b45309",
+    "#ffb900"
+  ],
+  "--color-page-step-tint": [
+    "#fffbeb",
+    "#461901"
+  ],
+  "--color-page-waiting": [
+    "#ea580c",
+    "#ff8904"
+  ],
+  "--color-page-waiting-text": [
+    "#c2410c",
+    "#ffb86a"
+  ],
+  "--color-page-waiting-tint": [
+    "#fff7ed",
+    "#441306"
+  ],
+  "--color-page-words": [
+    "#292524",
+    "#e2e8f0"
+  ],
+  "--color-presence-1": [
+    "#0284c7",
+    "#0284c7"
+  ],
+  "--color-presence-2": [
+    "#7c3aed",
+    "#7c3aed"
+  ],
+  "--color-presence-3": [
+    "#c2410c",
+    "#c2410c"
+  ],
+  "--color-presence-4": [
+    "#047857",
+    "#047857"
+  ],
+  "--color-presence-5": [
+    "#be123c",
+    "#be123c"
+  ],
+  "--color-presence-6": [
+    "#4338ca",
+    "#4338ca"
+  ],
+  "--color-primary": [
+    "oklch(50% .134 242.749)",
+    "oklch(50% .134 242.749)"
+  ],
+  "--color-primary-hover": [
+    "oklch(44.3% .11 240.79)",
+    "oklch(44.3% .11 240.79)"
+  ],
+  "--color-prose-bullets": [
+    "oklch(86.9% .022 252.894)",
+    "oklch(44.6% .043 257.281)"
+  ],
+  "--color-prose-code": [
+    "oklch(20.8% .042 265.755)",
+    "#fff"
+  ],
+  "--color-prose-counters": [
+    "oklch(55.4% .046 257.417)",
+    "oklch(70.4% .04 256.788)"
+  ],
+  "--color-prose-hr": [
+    "oklch(92.9% .013 255.508)",
+    "oklch(37.2% .044 257.287)"
+  ],
+  "--color-prose-kbd": [
+    "oklch(20.8% .042 265.755)",
+    "#fff"
+  ],
+  "--color-prose-kbd-shadows": [
+    "color-mix(in oklab, oklch(20.8% .042 265.755) 10%, transparent)",
+    "#ffffff1a"
+  ],
+  "--color-prose-link": [
+    "#0069a8",
+    "#00bcff"
+  ],
+  "--color-prose-pre-bg": [
+    "oklch(27.9% .041 260.031)",
+    "#00000080"
+  ],
+  "--color-prose-pre-code": [
+    "oklch(92.9% .013 255.508)",
+    "oklch(86.9% .022 252.894)"
+  ],
+  "--color-prose-quote-borders": [
+    "oklch(92.9% .013 255.508)",
+    "oklch(37.2% .044 257.287)"
+  ],
+  "--color-prose-td-borders": [
+    "oklch(92.9% .013 255.508)",
+    "oklch(37.2% .044 257.287)"
+  ],
+  "--color-prose-th-borders": [
+    "oklch(86.9% .022 252.894)",
+    "oklch(44.6% .043 257.281)"
+  ],
+  "--color-quote-accent": [
+    "oklch(74.6% .16 232.661)",
+    "oklch(74.6% .16 232.661)"
+  ],
+  "--color-quote-accent-success": [
+    "oklch(76.5% .177 163.223)",
+    "oklch(76.5% .177 163.223)"
+  ],
+  "--color-rail": [
+    "oklch(12.9% .042 264.695)",
+    "oklch(12.9% .042 264.695)"
+  ],
+  "--color-rail-accent": [
+    "oklch(82.8% .111 230.318)",
+    "oklch(82.8% .111 230.318)"
+  ],
+  "--color-rail-accent-hover": [
+    "oklch(90.1% .058 230.902)",
+    "oklch(90.1% .058 230.902)"
+  ],
+  "--color-rail-badge": [
+    "oklch(68.5% .169 237.323)",
+    "oklch(68.5% .169 237.323)"
+  ],
+  "--color-rail-danger": [
+    "oklch(81% .117 11.638)",
+    "oklch(81% .117 11.638)"
+  ],
+  "--color-rail-ink": [
+    "oklch(96.8% .007 247.896)",
+    "oklch(96.8% .007 247.896)"
+  ],
+  "--color-rail-ink-muted": [
+    "oklch(70.4% .04 256.788)",
+    "oklch(70.4% .04 256.788)"
+  ],
+  "--color-rail-ink-secondary": [
+    "oklch(86.9% .022 252.894)",
+    "oklch(86.9% .022 252.894)"
+  ],
+  "--color-rail-needs-you": [
+    "oklch(76.9% .188 70.08)",
+    "oklch(76.9% .188 70.08)"
+  ],
+  "--color-rail-raised": [
+    "oklch(27.9% .041 260.031)",
+    "oklch(27.9% .041 260.031)"
+  ],
+  "--color-red-500": [
+    "oklch(63.7% .237 25.331)",
+    "oklch(63.7% .237 25.331)"
+  ],
+  "--color-reference-line": [
+    "oklch(82.8% .111 230.318)",
+    "oklch(82.8% .111 230.318)"
+  ],
+  "--color-resize-hover": [
+    "oklch(82.8% .111 230.318)",
+    "oklch(50% .134 242.749)"
+  ],
+  "--color-root-canvas": [
+    "#f8fafc",
+    "#020618"
+  ],
+  "--color-root-ink": [
+    "#0f172b",
+    "#f1f5f9"
+  ],
+  "--color-rose-100": [
+    "oklch(94.1% .03 12.58)",
+    "oklch(94.1% .03 12.58)"
+  ],
+  "--color-rose-200": [
+    "oklch(89.2% .058 10.001)",
+    "oklch(89.2% .058 10.001)"
+  ],
+  "--color-rose-300": [
+    "oklch(81% .117 11.638)",
+    "oklch(81% .117 11.638)"
+  ],
+  "--color-rose-400": [
+    "oklch(71.2% .194 13.428)",
+    "oklch(71.2% .194 13.428)"
+  ],
+  "--color-rose-50": [
+    "oklch(96.9% .015 12.422)",
+    "oklch(96.9% .015 12.422)"
+  ],
+  "--color-rose-500": [
+    "oklch(64.5% .246 16.439)",
+    "oklch(64.5% .246 16.439)"
+  ],
+  "--color-rose-700": [
+    "oklch(51.4% .222 16.935)",
+    "oklch(51.4% .222 16.935)"
+  ],
+  "--color-rose-800": [
+    "oklch(45.5% .188 13.697)",
+    "oklch(45.5% .188 13.697)"
+  ],
+  "--color-rose-900": [
+    "oklch(41% .159 10.272)",
+    "oklch(41% .159 10.272)"
+  ],
+  "--color-rose-950": [
+    "oklch(27.1% .105 12.094)",
+    "oklch(27.1% .105 12.094)"
+  ],
+  "--color-search-highlight": [
+    "#fee685",
+    "#973c00"
+  ],
+  "--color-search-hit-ink": [
+    "oklch(27.9% .077 45.635)",
+    "oklch(96.2% .059 95.617)"
+  ],
+  "--color-series-1": [
+    "#38bdf8",
+    "#38bdf8"
+  ],
+  "--color-series-10": [
+    "#4ade80",
+    "#4ade80"
+  ],
+  "--color-series-2": [
+    "#f472b6",
+    "#f472b6"
+  ],
+  "--color-series-3": [
+    "#a3e635",
+    "#a3e635"
+  ],
+  "--color-series-4": [
+    "#fb923c",
+    "#fb923c"
+  ],
+  "--color-series-5": [
+    "#c084fc",
+    "#c084fc"
+  ],
+  "--color-series-6": [
+    "#facc15",
+    "#facc15"
+  ],
+  "--color-series-7": [
+    "#2dd4bf",
+    "#2dd4bf"
+  ],
+  "--color-series-8": [
+    "#f87171",
+    "#f87171"
+  ],
+  "--color-series-9": [
+    "#818cf8",
+    "#818cf8"
+  ],
+  "--color-series-other": [
+    "#a8a29e",
+    "#a8a29e"
+  ],
+  "--color-series-placeholder": [
+    "#64748b",
+    "#64748b"
+  ],
+  "--color-sheet-shadow": [
+    "#0f172a14",
+    "#0f172a14"
+  ],
+  "--color-sky-100": [
+    "oklch(95.1% .026 236.824)",
+    "oklch(95.1% .026 236.824)"
+  ],
+  "--color-sky-200": [
+    "oklch(90.1% .058 230.902)",
+    "oklch(90.1% .058 230.902)"
+  ],
+  "--color-sky-300": [
+    "oklch(82.8% .111 230.318)",
+    "oklch(82.8% .111 230.318)"
+  ],
+  "--color-sky-400": [
+    "oklch(74.6% .16 232.661)",
+    "oklch(74.6% .16 232.661)"
+  ],
+  "--color-sky-50": [
+    "oklch(97.7% .013 236.62)",
+    "oklch(97.7% .013 236.62)"
+  ],
+  "--color-sky-500": [
+    "oklch(68.5% .169 237.323)",
+    "oklch(68.5% .169 237.323)"
+  ],
+  "--color-sky-600": [
+    "oklch(58.8% .158 241.966)",
+    "oklch(58.8% .158 241.966)"
+  ],
+  "--color-sky-700": [
+    "oklch(50% .134 242.749)",
+    "oklch(50% .134 242.749)"
+  ],
+  "--color-sky-800": [
+    "oklch(44.3% .11 240.79)",
+    "oklch(44.3% .11 240.79)"
+  ],
+  "--color-sky-900": [
+    "oklch(39.1% .09 240.876)",
+    "oklch(39.1% .09 240.876)"
+  ],
+  "--color-sky-950": [
+    "oklch(29.3% .066 243.157)",
+    "oklch(29.3% .066 243.157)"
+  ],
+  "--color-slate-100": [
+    "oklch(96.8% .007 247.896)",
+    "oklch(96.8% .007 247.896)"
+  ],
+  "--color-slate-200": [
+    "oklch(92.9% .013 255.508)",
+    "oklch(92.9% .013 255.508)"
+  ],
+  "--color-slate-300": [
+    "oklch(86.9% .022 252.894)",
+    "oklch(86.9% .022 252.894)"
+  ],
+  "--color-slate-400": [
+    "oklch(70.4% .04 256.788)",
+    "oklch(70.4% .04 256.788)"
+  ],
+  "--color-slate-50": [
+    "oklch(98.4% .003 247.858)",
+    "oklch(98.4% .003 247.858)"
+  ],
+  "--color-slate-500": [
+    "oklch(55.4% .046 257.417)",
+    "oklch(55.4% .046 257.417)"
+  ],
+  "--color-slate-600": [
+    "oklch(44.6% .043 257.281)",
+    "oklch(44.6% .043 257.281)"
+  ],
+  "--color-slate-700": [
+    "oklch(37.2% .044 257.287)",
+    "oklch(37.2% .044 257.287)"
+  ],
+  "--color-slate-800": [
+    "oklch(27.9% .041 260.031)",
+    "oklch(27.9% .041 260.031)"
+  ],
+  "--color-slate-900": [
+    "oklch(20.8% .042 265.755)",
+    "oklch(20.8% .042 265.755)"
+  ],
+  "--color-slate-950": [
+    "oklch(12.9% .042 264.695)",
+    "oklch(12.9% .042 264.695)"
+  ],
+  "--color-status-backlog": [
+    "oklch(82.8% .111 230.318)",
+    "oklch(82.8% .111 230.318)"
+  ],
+  "--color-status-connected": [
+    "oklch(95% .052 163.051)",
+    "oklch(26.2% .051 172.552)"
+  ],
+  "--color-status-done": [
+    "oklch(29.3% .066 243.157)",
+    "oklch(29.3% .066 243.157)"
+  ],
+  "--color-status-icebox": [
+    "oklch(90.1% .058 230.902)",
+    "oklch(90.1% .058 230.902)"
+  ],
+  "--color-status-in-progress": [
+    "oklch(68.5% .169 237.323)",
+    "oklch(68.5% .169 237.323)"
+  ],
+  "--color-status-ink": [
+    "oklch(29.3% .066 243.157)",
+    "oklch(29.3% .066 243.157)"
+  ],
+  "--color-status-needs-review": [
+    "oklch(44.3% .11 240.79)",
+    "oklch(44.3% .11 240.79)"
+  ],
+  "--color-status-pill-ink": [
+    "oklch(27.9% .041 260.031)",
+    "oklch(92.9% .013 255.508)"
+  ],
+  "--color-status-retro": [
+    "oklch(39.1% .09 240.876)",
+    "oklch(39.1% .09 240.876)"
+  ],
+  "--color-status-testing": [
+    "oklch(50% .134 242.749)",
+    "oklch(50% .134 242.749)"
+  ],
+  "--color-status-todo": [
+    "oklch(74.6% .16 232.661)",
+    "oklch(74.6% .16 232.661)"
+  ],
+  "--color-status-triage": [
+    "oklch(95.1% .026 236.824)",
+    "oklch(95.1% .026 236.824)"
+  ],
+  "--color-success": [
+    "oklch(50.8% .118 165.612)",
+    "oklch(76.5% .177 163.223)"
+  ],
+  "--color-success-hover": [
+    "oklch(37.8% .077 168.94)",
+    "oklch(84.5% .143 164.978)"
+  ],
+  "--color-success-strong": [
+    "oklch(59.6% .145 163.225)",
+    "oklch(76.5% .177 163.223)"
+  ],
+  "--color-surface": [
+    "#fff",
+    "oklch(20.8% .042 265.755)"
+  ],
+  "--color-surface-muted": [
+    "oklch(96.8% .007 247.896)",
+    "oklch(27.9% .041 260.031)"
+  ],
+  "--color-surface-muted-strong": [
+    "oklch(92.9% .013 255.508)",
+    "oklch(37.2% .044 257.287)"
+  ],
+  "--color-surface-recessed": [
+    "#fff",
+    "oklch(12.9% .042 264.695)"
+  ],
+  "--color-switch-on": [
+    "oklch(58.8% .158 241.966)",
+    "oklch(68.5% .169 237.323)"
+  ],
+  "--color-taupe-900": [
+    "oklch(21.4% .009 43.1)",
+    "oklch(21.4% .009 43.1)"
+  ],
+  "--color-warning-ink": [
+    "oklch(47.3% .137 46.201)",
+    "oklch(87.9% .169 91.605)"
+  ],
+  "--color-warning-line": [
+    "oklch(55.5% .163 48.998)",
+    "oklch(82.8% .189 84.429)"
+  ],
+  "--color-white": [
+    "#fff",
+    "#fff"
+  ]
+}
