@@ -17,7 +17,8 @@ read of `joinedHead` found. A pass moves `joinedHead` to the pass's head and kee
 the key then names the older head; the copy's writer of a report's read, `keepAttestations`, writes no such key.
 
 `ReadFound s T` is the rule: a read of `T`'s own current head stands, and it found each input `T`'s join takes now and,
-where `T` implements or merges, the head at which each input was attested by an attester that does not read it.
+where `T` implements or merges, the head read by each attesting step the current plan still names for the input.
+It does not require the head from an attester that reads `T`.
 `finishAttested_reads_own_head` states it over every stepping, for `finishAttested`, the settle's finish and the only
 maker of done tasks that do not merge in any step (`done_only_through_attestation`, DoneOnlyStep.lean):
 every task it makes done reads `ReadFound` in its output. `gate_opens_on_own_head_read` states it for the merge's gate,

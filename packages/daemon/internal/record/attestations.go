@@ -73,10 +73,14 @@ func (p *StoredPlan) AttestedInputs(task string, position int) []string {
 	if p == nil || !p.TaskAttestations {
 		return nil
 	}
-	return p.plannedAttestedInputs(task, position)
+	return p.stepAttestationInputs(task, position, true)
 }
 
 func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
+	return p.stepAttestationInputs(task, position, false)
+}
+
+func (p *StoredPlan) stepAttestationInputs(task string, position int, skipEndedUnmerged bool) []string {
 	step, ok := StepAt(p.Steps[task], TaskPlace{Kind: PlaceStep, Position: position})
 	if !ok || !AttestingStep(step) {
 		return nil
@@ -87,12 +91,16 @@ func (p *StoredPlan) plannedAttestedInputs(task string, position int) []string {
 		}
 		return []string{task}
 	}
-	var inputs []string
-	for _, id := range p.ImplementationInputs(task) {
-		if input, ok := p.TaskOf(id); ok && input.EndedUnmerged {
-			continue
-		}
-		inputs = append(inputs, id)
+	inputs := p.ImplementationInputs(task)
+	if !skipEndedUnmerged {
+		return inputs
+	}
+	inputs = slices.DeleteFunc(inputs, func(id string) bool {
+		input, ok := p.TaskOf(id)
+		return ok && input.EndedUnmerged
+	})
+	if len(inputs) == 0 {
+		return nil
 	}
 	return inputs
 }

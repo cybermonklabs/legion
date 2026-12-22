@@ -396,10 +396,14 @@ func attestedInputs(s State, t Task, place int64) []string {
 	if !s.Attests {
 		return nil
 	}
-	return plannedAttestedInputs(s.Tasks, t, place)
+	return stepAttestationInputs(s.Tasks, t, place, true)
 }
 
 func plannedAttestedInputs(tasks []Task, t Task, place int64) []string {
+	return stepAttestationInputs(tasks, t, place, false)
+}
+
+func stepAttestationInputs(tasks []Task, t Task, place int64, skipEndedUnmerged bool) []string {
 	if step, ok := stepAt(t, place); !ok || !step.Attests {
 		return nil
 	}
@@ -409,7 +413,18 @@ func plannedAttestedInputs(tasks []Task, t Task, place int64) []string {
 		}
 		return []string{t.ID}
 	}
-	return implementationInputs(tasks, t)
+	inputs := implementationInputs(tasks, t)
+	if !skipEndedUnmerged {
+		return inputs
+	}
+	inputs = slices.DeleteFunc(inputs, func(id string) bool {
+		i, ok := taskIndex(tasks, id)
+		return ok && tasks[i].EndedUnmerged
+	})
+	if len(inputs) == 0 {
+		return nil
+	}
+	return inputs
 }
 
 func currentAttestationPass(tasks []Task, a Attestation, passedHead string) bool {
