@@ -109,11 +109,19 @@ func viewerFrom(ctx context.Context) (model.Viewer, bool) {
 
 // holdListedProject makes, once, the viewer a project-scoped credential's write's holds read
 // (viewerFrom) on the request's own read of what the token's person reads (ctx's lazyViewer):
-// viewer, that read, seeing listed, the project the token names, as well. A viewer that sees every
-// row, or sees listed already, needs none, and the holds read viewer itself.
+// viewer, that read, seeing listed, the project the token names, as well (holdListed).
 func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) {
-	lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer)
-	if !carried || viewerSeesEveryRow(viewer) {
+	if lazy, carried := ctx.Value(requestViewerKey{}).(*lazyViewer); carried {
+		holdListed(lazy, viewer, listed)
+	}
+}
+
+// holdListed records listed on lazy, so a later read of the same caller's grants in a snapshot
+// holds it again (snapshotViewerOf), and holds viewer, lazy's read, seeing listed as well. A viewer
+// that sees every row, or sees listed already, needs no hold, and the holds read viewer itself.
+func holdListed(lazy *lazyViewer, viewer model.Viewer, listed string) {
+	lazy.listed.Store(&listed)
+	if viewerSeesEveryRow(viewer) {
 		return
 	}
 	at, seen := slices.BinarySearch(viewer.Sees, listed)
@@ -583,7 +591,8 @@ func (s *server) holdToSightClass(route apiRoute, next http.HandlerFunc) http.Ha
 				s.writeAuthenticationError(w, r, err)
 				return
 			}
-			if !resolved || viewerSeesEveryRow(viewer) {
+			if !resolved || viewerSeesEveryRow(viewer) || route.AdminsReach && s.adminReaches(r, viewer, r.PathValue("key")) ||
+				route.AccessAccountsReach && s.isAccessAccount(r) {
 				next(w, r)
 				return
 			}
@@ -756,9 +765,11 @@ func (s *server) sightOf(of projectPath) (sightResolver, bool) {
 // a caller with no credential (authPublic) stating any class but sightDeployment, since such a
 // caller sees no project; a project's write (scopeProject) stating any class but sightPath, the one
 // that holds the row its path names to its caller (sightUntilPrivate admits every full member, so
-// it holds no row); and a route whose path names a project's row stating sightOwn or
-// sightDeployment, which read no such row. register refuses to mount a table this names anything
-// for.
+// it holds no row); a route whose path names a project's row stating sightOwn or sightDeployment,
+// which read no such row; and a route an administrator or an access account reaches whatever
+// project it names (AdminsReach, AccessAccountsReach) that is not one of the rows
+// adminsReachRows or accessAccountsReachRows names for it, none of which answers a project's
+// content. register refuses to mount a table this names anything for.
 func sightClassRefusals(routes []apiRoute) []string {
 	var refused []string
 	for _, route := range routes {
@@ -780,7 +791,27 @@ func sightClassRefusals(routes []apiRoute) []string {
 		case addressed && (route.Sight == sightOpenOnly || route.Sight == sightFiltered):
 			refused = append(refused, name+": its path names a row, which "+route.Sight.String()+
 				" serves without reading whether its caller sees that row (sightPath)")
+		case route.AdminsReach && !reachRow(route, adminsReachRows):
+			refused = append(refused, name+": AdminsReach lets a caller reach a project it does not see, "+
+				"and this route is not a project's access record (adminsReachRows)")
+		case route.AccessAccountsReach && !reachRow(route, accessAccountsReachRows):
+			refused = append(refused, name+": AccessAccountsReach lets a caller reach a project it does not see, "+
+				"and this route is not a project's membership answer (accessAccountsReachRows)")
 		}
 	}
 	return refused
+}
+
+// adminsReachRows are the paths, below their version, of the rows an administrator reaches
+// whatever project they name: a project's access record and its person list, which hold who may
+// see the project and none of its content (project_access.go). accessAccountsReachRows are the
+// rows an access account reaches so: the secrets broker's membership answer (access_answer.go).
+var (
+	adminsReachRows         = []string{"/projects/{key}/access", "/projects/{key}/access/persons/{email}"}
+	accessAccountsReachRows = []string{"/projects/{key}/membership"}
+)
+
+func reachRow(route apiRoute, paths []string) bool {
+	path, ok := strings.CutPrefix(route.Pattern, versionPrefix(route.Version))
+	return ok && route.Sight == sightPath && route.ProjectOf == projectPathProject && slices.Contains(paths, path)
 }
