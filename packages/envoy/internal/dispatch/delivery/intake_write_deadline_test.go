@@ -20,7 +20,7 @@ import (
 // frozenWriteMessageTimeout, plus frozenWriteAckLanding, 5 s. The third message comes back to the
 // holder only at the server's redelivery once that ack wait has passed, which is the row's claim,
 // and the row counts each message handled once, so the ack wait stays far above one handling and
-// its acknowledgement's trip: about 717 ms together at the largest docs/testing.md records ("A test
+// its acknowledgement's trip: about 717 ms together at the largest docs/testing/a-test-asserts-no-count-of-work-a-broker-may-repeat.md records ("A test
 // asserts no count of work a broker may repeat"). Both are the server's span, which no clock of
 // this module reaches (INFRA-3149's item 8). The handlers' own deadline is on the holder's clock, a
 // fake the row never moves, so frozenWriteMessageTimeout cuts no handling short.

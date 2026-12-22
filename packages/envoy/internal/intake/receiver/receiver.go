@@ -59,14 +59,10 @@ const (
 	TooLarge Reason = "too_large"
 	// Method is a 405 with Allow: POST: any method but POST.
 	Method Reason = "method"
-	// HeadersTooLarge is a 431: a request line and headers above the public server's bound
-	// (maxRequestHeaderBytes) or above net/http's 500 header values, which net/http answers before
-	// any handler runs (Server).
+	// HeadersTooLarge is an HTTP/1 431 from net/http before a handler runs.
 	HeadersTooLarge Reason = "headers_too_large"
-	// Malformed is any other answer net/http writes before any handler runs, to a request it
-	// cannot read as HTTP: 400 for a malformed request line or header, 417 for an Expect other
-	// than 100-continue, 501 for a transfer coding it does not support and 505 for a protocol
-	// version it does not serve (Server).
+	// Malformed is another HTTP/1 response net/http writes before a handler runs
+	// (400, 417, 501 or 505).
 	Malformed Reason = "malformed"
 )
 
@@ -218,7 +214,7 @@ func (r *Receiver) Handler() http.Handler {
 }
 
 func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route delivery.Route) {
-	start := firstByte(request.Context(), r.config.Clock)
+	start := requestStart(request, r.config.Clock)
 	defer func() {
 		r.answers.Observe(r.config.Clock.Now().Sub(start).Seconds(), [2]string{"route", string(route)})
 	}()
@@ -407,7 +403,8 @@ func (r *Receiver) answer(w http.ResponseWriter, request *http.Request, route de
 	if route == delivery.GitHub {
 		r.config.Logger.Info("intake stored", "sender_id", sender, "outcome", outcome,
 			"X-GitHub-Hook-ID", request.Header.Get("X-GitHub-Hook-ID"),
-			"X-GitHub-Hook-Installation-Target-Type", request.Header.Get("X-GitHub-Hook-Installation-Target-Type"))
+			"X-GitHub-Hook-Installation-Target-Type", request.Header.Get("X-GitHub-Hook-Installation-Target-Type"),
+			"X-GitHub-Hook-Installation-Target-ID", request.Header.Get("X-GitHub-Hook-Installation-Target-ID"))
 	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("ok"))

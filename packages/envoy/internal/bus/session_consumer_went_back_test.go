@@ -105,10 +105,8 @@ func restartAfterAWholeLossLeftItUnreconciled(t *testing.T, session string, path
 	// The reconcile the restarted server made of the consumer kicked its state file's write.
 	waitForStoredState(t, owner, session)
 	restarted := path(t, consumers, session, filters)
-	if restarted.Name != fixedName(t, session) || !restarted.CreatedAt.Equal(consumerCreatedAt(t, consumers, session)) ||
-		!restarted.Created || restarted.Updated || restarted.StartSeq != 1 || restarted.Gap || !restarted.Clamped ||
-		restarted.StreamID != id || restarted.AckFloor != 0 {
-		t.Errorf("the restart of a consumer whose ack floor %d is above the stream's last sequence %d = %+v; want the consumer created again at the stream's first sequence 1, clamped with no gap, stream %s and ack floor 0", info.AckFloor.Stream, held[1], restarted, id)
+	if want := (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), Created: true, StartSeq: 1, Clamped: true, StreamID: id, AckFloor: 0}); restarted != want {
+		t.Errorf("the restart of a consumer whose ack floor %d is above the stream's last sequence %d = %+v; want %+v, the consumer created again at the stream's first sequence", info.AckFloor.Stream, held[1], restarted, want)
 	}
 	requireConsumerStart(t, consumers, session, 1, "the stream's first sequence, where the restart created it again")
 	requireOneLine(t, logs, "WARN", clampedStartLine, session, map[string]any{

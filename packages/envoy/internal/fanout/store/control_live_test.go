@@ -165,7 +165,7 @@ func TestARefusedConfirmationReadsTheHeadKeyAgainAndAppliesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decode the unconfirmed registration: %v", err)
 	}
-	head.Registration.Seq, head.Registration.Stream = &src.Seq, stream
+	head.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: src.Seq, Stream: stream}
 	confirmed, err := listenerwire.EncodeCatchup(head)
 	if err != nil {
 		t.Fatalf("encode the catch-up reader's confirmation: %v", err)
@@ -379,7 +379,7 @@ func TestARefusedConfirmationOverALossMarkAppliesNothing(t *testing.T) {
 				if err != nil {
 					t.Fatalf("build the registration's stream: %v", err)
 				}
-				head.Registration.Seq, head.Registration.Stream = &src.Seq, stream
+				head.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: src.Seq, Stream: stream}
 			}
 			if row.foreign {
 				head.Registration.ID = "22222222222222222222222222222222"

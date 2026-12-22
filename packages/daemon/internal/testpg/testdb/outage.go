@@ -55,7 +55,7 @@ func Outage(t testing.TB, dsn string, plan ...Connection) *OutageProxy {
 		case Silent:
 			o.proxy.track(client)
 		default:
-			o.proxy.forward(client, copyToServer, o.answer)
+			o.proxy.forward(client, o.answer)
 		}
 	})
 	return o

@@ -85,6 +85,7 @@ type BuildVector = {
     request_id?: string;
     last_sequence?: string;
     retention_gap?: boolean;
+    withheld?: boolean;
     holder?: string;
     holder_generation?: string;
     holder_epoch?: string;
@@ -244,6 +245,7 @@ function serviceFrameInput(vector: BuildVector): ServiceFrameInput {
       requestId: input.request_id as string,
       lastSequence: BigInt(input.last_sequence as string),
       retentionGap: input.retention_gap === true,
+      withheld: input.withheld === true,
     };
   }
   return {
@@ -253,6 +255,7 @@ function serviceFrameInput(vector: BuildVector): ServiceFrameInput {
     holder: input.holder as string,
     holderGeneration: BigInt(input.holder_generation as string),
     holderEpoch: BigInt(input.holder_epoch as string),
+    withheld: input.withheld === true,
   };
 }
 
@@ -319,8 +322,8 @@ function base64Bytes(text: string): Uint8Array {
 // Each section held at least this many rows when this was written: a read that finds a handful,
 // or none, passes while covering nothing.
 const least = {
-  builds: 24,
-  decodes: 105,
+  builds: 31,
+  decodes: 124,
   gap_digests: 5,
   range_digests: 8,
   current_history: 9,
@@ -362,6 +365,26 @@ describe("buildServiceFrame", () => {
           ([name]) => name === "Envoy-Role-Predecessor"
         );
         expect(decoded.value.last_sequence.toString()).toBe(stored?.[1] as string);
+      }
+      if (decoded.ok && vector.input.withheld === true) {
+        // A withheld item stands as a gap at its copy's sequence and carries none of the copy's
+        // own headers.
+        expect(decoded.value.item).toEqual({
+          type: "gap",
+          gap: { kind: "withheld", first_seq: BigInt(vector.input.stored.sequence) },
+        });
+        expect(decoded.value).not.toHaveProperty("gap_before");
+        const names = headers.map(([name]) => name);
+        for (const name of [
+          "Envoy-Publication-Digest",
+          "Envoy-Origin-Subject",
+          "Envoy-Origin-Project",
+          "Envoy-Source-Stream-Id",
+          "Envoy-Source-Seq",
+          "Envoy-Session-Contexts",
+        ]) {
+          expect(names).not.toContain(name);
+        }
       }
     });
   }

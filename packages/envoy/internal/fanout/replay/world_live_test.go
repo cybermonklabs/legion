@@ -119,6 +119,9 @@ type world struct {
 	// durable is the arm's durable on ENVOY_NOTIFICATIONS, which a restore of the stream brings
 	// back as provisioning made it.
 	durable jetstream.ConsumerConfig
+	// fault arms a row's fault on a model term's storage proxy as the term's acquisition connects,
+	// before its first read through it; nil where the row has none.
+	fault func(term int, proxy *testnats.Proxy)
 }
 
 // startWorld makes a trace's world on r, which holds no stream, for an arm whose durable is
@@ -311,7 +314,7 @@ func TestARigATraceUsedStartsTheNextWorldAsANewRigDoes(t *testing.T) {
 			var used *rig
 			if !t.Run("trace", func(t *testing.T) {
 				used = rigs.take(t)
-				replayStates(t, kind, trace.Name, traceStates(t, trace), used)
+				replayStates(t, kind, trace.Name, traceStates(t, trace), used, nil)
 			}) {
 				return
 			}
@@ -667,7 +670,17 @@ func (w *world) awaitStored(what, stream, subject string, after uint64) bus.Subj
 // passAfter is the first pass record ENVOY_NOTIFICATIONS holds past after, read at the leader,
 // past each validation record of the pass subject, which is no pass; false with none.
 func (w *world) passAfter(after uint64) (bus.SubjectMessage, bool) {
-	for _, msg := range w.messagesOn(bus.Stream, native.AuthorityPassSubject) {
+	return w.recordAfter(bus.Stream, native.AuthorityPassSubject, after)
+}
+
+// copyAfter is the first pass copy ENVOY_CONTROL holds past after, as passAfter reads a pass.
+func (w *world) copyAfter(after uint64) (bus.SubjectMessage, bool) {
+	return w.recordAfter(topology.ControlStream, store.ControlPassSubject, after)
+}
+
+// recordAfter is the first message of stream on subject past after that is no validation record.
+func (w *world) recordAfter(stream, subject string, after uint64) (bus.SubjectMessage, bool) {
+	for _, msg := range w.messagesOn(stream, subject) {
 		if msg.Sequence > after && len(msg.Header[listenerwire.CatchupAuthorityValidationHeader]) == 0 {
 			return msg, true
 		}

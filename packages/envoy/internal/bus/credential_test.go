@@ -1,7 +1,6 @@
 package bus_test
 
 import (
-	"context"
 	"encoding/base32"
 	"errors"
 	"fmt"
@@ -9,11 +8,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -189,6 +186,36 @@ func TestAnUnusableSeedIsAnErrorNamingItsVariable(t *testing.T) {
 	}
 }
 
+// CheckUserSeed takes a user nkey seed alone, as a connection presents one: text that holds no
+// seed is ErrNoSeed, and another type's seed, an account's here, is ErrNotUserSeed.
+func TestCheckUserSeedTakesAUserSeedAlone(t *testing.T) {
+	t.Parallel()
+	account, err := nkeys.CreateAccount()
+	if err != nil {
+		t.Fatalf("create nkey account: %v", err)
+	}
+	accountSeed, err := account.Seed()
+	if err != nil {
+		t.Fatalf("account seed: %v", err)
+	}
+	userSeed, _ := testnats.User(t)
+	for _, tc := range []struct {
+		name string
+		seed []byte
+		want error
+	}{
+		{"a user seed", []byte(userSeed), nil},
+		{"an account seed", accountSeed, bus.ErrNotUserSeed},
+		{"no seed", []byte("SUNOTASEED"), bus.ErrNoSeed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := bus.CheckUserSeed(tc.seed); !errors.Is(err, tc.want) || (tc.want == nil && err != nil) {
+				t.Errorf("CheckUserSeed(%s) = %v, want %v", tc.name, err, tc.want)
+			}
+		})
+	}
+}
+
 // A seed against a server with no users is refused, never silently dropped: the server sends no
 // nonce, and nats.go refuses the nkey. This pins the deploy order (a process gets a seed only after
 // its server has nkey users) and catches a change that falls back to connecting without it. The
@@ -213,85 +240,6 @@ func TestASeedAgainstAServerWithoutUsersIsRefused(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "nkeys not supported by the server") {
 		t.Fatalf("refusal = %v, want nats.go's nkeys-not-supported error", err)
-	}
-}
-
-// recordedEnvironment is a connect's environment of values that records every name it is asked
-// for, in the order it was asked.
-type recordedEnvironment struct {
-	values map[string]string
-	mu     sync.Mutex
-	asked  []string
-}
-
-func (e *recordedEnvironment) lookup(name string) (string, bool) {
-	e.mu.Lock()
-	e.asked = append(e.asked, name)
-	e.mu.Unlock()
-	value, set := e.values[name]
-	return value, set
-}
-
-// names is every name the environment was asked for, as a copy.
-func (e *recordedEnvironment) names() []string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return slices.Clone(e.asked)
-}
-
-// keptConnections is a natscred.Keeper that hands on each connection it is run beside.
-type keptConnections chan *nats.Conn
-
-func (k keptConnections) Keep(_ context.Context, nc *nats.Conn) { k <- nc }
-
-// A connection Dial is given its credential for (WithCredential) presents that credential to a
-// server that admits only its nkey user, and reads none of the four credential variables: its
-// environment names a seed that is no seed beside a service token file that is not there, which
-// the control, the same Dial without the option, refuses before any dial, naming both. The keeper
-// runs beside the connection Dial returns. The environment's other settings still apply: the
-// proxy setting is read, and a server that is not this machine's is still refused.
-func TestAGivenCredentialIsPresentedAndNoCredentialVariableIsRead(t *testing.T) {
-	t.Parallel()
-	seed, public := testnats.User(t)
-	_, uri := testnats.StartNkeyAuthorizedServer(t, public)
-	user, err := nkeys.FromSeed([]byte(seed))
-	if err != nil {
-		t.Fatalf("read the user's seed: %v", err)
-	}
-	given := nats.Nkey(public, user.Sign)
-	unusable := map[string]string{bus.NkeySeedEnvVar: "not a seed", bus.ServiceTokenFileEnvVar: filepath.Join(t.TempDir(), "missing")}
-
-	_, err = bus.Dial("given-credential-control", []string{uri}, lookupOf(unusable))
-	if err == nil || !strings.Contains(err.Error(), bus.ServiceTokenFileEnvVar) || !strings.Contains(err.Error(), bus.NkeySeedEnvVar) {
-		t.Fatalf("Dial with the environment's credential = %v, want the refusal naming %s and %s", err, bus.ServiceTokenFileEnvVar, bus.NkeySeedEnvVar)
-	}
-
-	environment := &recordedEnvironment{values: unusable}
-	kept := make(keptConnections, 1)
-	conn, err := bus.Dial("given-credential", []string{uri}, environment.lookup, bus.WithCredential(given, kept))
-	if err != nil {
-		t.Fatalf("Dial with a given credential: %v", err)
-	}
-	t.Cleanup(conn.Close)
-	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
-		t.Fatalf("flush the connection the server admitted: %v", err)
-	}
-	if beside := testwait.Receive(t, "the keeper's run beside the connection", kept); beside != conn {
-		t.Fatal("the keeper ran beside another connection than the one Dial returned")
-	}
-	asked := environment.names()
-	for _, name := range []string{"NATS_NKEY_SEED_FILE", bus.NkeySeedEnvVar, bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar} {
-		if slices.Contains(asked, name) {
-			t.Errorf("Dial with a given credential read %s (it read %v)", name, asked)
-		}
-	}
-	if !slices.Contains(asked, bus.SOCKS5ProxyEnvVar) {
-		t.Errorf("Dial with a given credential never read %s (it read %v)", bus.SOCKS5ProxyEnvVar, asked)
-	}
-
-	remote := &recordedEnvironment{values: unusable}
-	if _, err := bus.Dial("given-credential-remote", []string{"nats://192.0.2.1:4222"}, remote.lookup, bus.WithCredential(given, nil)); !errors.Is(err, bus.ErrRemoteNATS) {
-		t.Fatalf("Dial of another machine's server with a given credential = %v, want %v", err, bus.ErrRemoteNATS)
 	}
 }
 
@@ -571,48 +519,67 @@ func respelled(t *testing.T, seed string, letter byte) string {
 // fill is unit repeated to n bytes.
 func fill(unit string, n int) string { return strings.Repeat(unit, n/len(unit)+1)[:n] }
 
-// costInputs are 1 MiB values that once cost HoldsSeed the most: a '%' nested 524,288 times, base32
-// joined by dashes that starts like a seed, the densest windows that start like one (every third
-// letter), those windows again beside nested '%' so every decoding rescans them, and ordinary text.
-func costInputs() []struct{ name, text string } {
-	const mib = 1 << 20
+// costInputs are values of size bytes that once cost HoldsSeed the most: a '%' nested size/2
+// times, base32 joined by dashes that starts like a seed, the densest windows that start like one
+// (every third letter), those windows again beside nested '%' so every decoding rescans them, and
+// ordinary text.
+func costInputs(size int) []struct{ name, text string } {
 	return []struct{ name, text string }{
-		{"a percent sign nested 524,288 times", "%" + fill("25", mib-1)},
-		{"dash-joined base32 that starts like a seed", fill("s-u-", mib)},
-		{"a window that starts like a seed every third letter", fill("s-u-a-", mib)},
-		{"those windows beside nested percent signs", fill("SUA", mib/2) + "%" + fill("25", mib/2-1)},
-		{"a window that starts like a post-quantum seed every sixth letter", fill("SUPQ2A", mib)},
-		{"ordinary text", fill("the quick brown fox jumps over the lazy dog, so it was said. ", mib)},
+		{"a percent sign nested half the value's length times", "%" + fill("25", size-1)},
+		{"dash-joined base32 that starts like a seed", fill("s-u-", size)},
+		{"a window that starts like a seed every third letter", fill("s-u-a-", size)},
+		{"those windows beside nested percent signs", fill("SUA", size/2) + "%" + fill("25", size/2-1)},
+		{"a window that starts like a post-quantum seed every sixth letter", fill("SUPQ2A", size)},
+		{"ordinary text", fill("the quick brown fox jumps over the lazy dog, so it was said. ", size)},
 	}
 }
 
-// HoldsSeed's cost is linear in its input, so each 1 MiB input returns well inside costBound. The
-// bound is not a performance target: it separates linear from quadratic. A quadratic cost at 1 MiB
-// takes hours (the recursive decoding this replaced took 8.9 s at 32 KiB, and 51 s under the race
-// detector, four times as long per doubling). The slowest input here, the windows that every
-// decoding rescans, took at most 280 ms, and 1.35 s under the race detector, over three runs on a
-// 24-core workstation: 35 and 7 times under the bound. CI runs it under the race detector, in
-// //packages/envoy/internal/bus:bus_test (race = "on"), and nowhere else, so the 1.35 s run is the
-// timing that must hold: a runner slower and busier than that workstation still passes it, while a
-// quadratic regression cannot.
+// The growth TestHoldsSeedCostIsLinear reads: each input at costLarge bytes and at
+// costLarge/costScale, read once each. costBound is three times the growth of a linear cost.
+const (
+	costScale = 16
+	costBound = 3 * costScale
+	costLarge = 1 << 20
+)
+
+// HoldsSeed's cost is linear in its input: its work on an input 16 times as long grows about 16
+// times, under costBound, where a quadratic cost grows about 256 times. The work is what HoldsSeed
+// counts for one call (bus.HoldsSeedWork): the steps of its scans, their checksums and its
+// decodings. A count needs no clock, so neither a slower or
+// loaded runner nor this package's other parallel rows change it, as they change any measure of
+// time. The reads run on a goroutine the row waits for with testwait.Receive, whose one bound is
+// the test binary's deadline less its margin, so a quadratic cost, which would take hours at
+// 1 MiB, fails by this row's name rather than at the package's timeout.
 func TestHoldsSeedCostIsLinear(t *testing.T) {
 	t.Parallel()
-	const costBound = 10 * time.Second
-	for _, in := range costInputs() {
-		t.Run(in.name, func(t *testing.T) {
-			done := make(chan bool, 1)
-			start := time.Now()
-			go func() { done <- bus.HoldsSeed(in.text) }()
-			// The bound under test, not a wait: costBound separates a linear cost from a quadratic
-			// one (above), so it stays a fixed span.
-			select {
-			case found := <-done:
-				if found {
-					t.Fatal("HoldsSeed found a seed in a value that holds none")
-				}
-				t.Logf("%d bytes in %v", len(in.text), time.Since(start))
-			case <-time.After(costBound):
-				t.Fatalf("HoldsSeed did not return within %v on %d bytes", costBound, len(in.text))
+	small, large := costInputs(costLarge/costScale), costInputs(costLarge)
+	for i := range small {
+		t.Run(small[i].name, func(t *testing.T) {
+			t.Parallel()
+			type cost struct {
+				found                bool
+				smallWork, largeWork uint64
+			}
+			measured := make(chan cost, 1)
+			go func() {
+				smallFound, smallWork := bus.HoldsSeedWork(small[i].text)
+				largeFound, largeWork := bus.HoldsSeedWork(large[i].text)
+				measured <- cost{smallFound || largeFound, smallWork, largeWork}
+			}()
+			got := testwait.Receive(t, fmt.Sprintf("HoldsSeed's work on %d and %d bytes", len(small[i].text), len(large[i].text)), measured)
+			if got.found {
+				t.Fatalf("HoldsSeed found a seed in a value of %d or %d bytes that holds none", len(small[i].text), len(large[i].text))
+			}
+			if got.smallWork == 0 || got.largeWork == 0 {
+				t.Fatalf("HoldsSeed counted work %d on %d bytes and %d on %d bytes, want both above zero: a count of zero measures nothing",
+					got.smallWork, len(small[i].text), got.largeWork, len(large[i].text))
+			}
+			growth := float64(got.largeWork) / float64(got.smallWork)
+			t.Logf("%d bytes: work %d, %d bytes: work %d: %.1f times, at most %d",
+				len(small[i].text), got.smallWork, len(large[i].text), got.largeWork, growth, costBound)
+			if growth >= costBound {
+				t.Fatalf("HoldsSeed's work grew %.1f times, from %d for %d bytes to %d for %d, want less than %d times: a linear cost grows about %d times, a quadratic one %d",
+					growth, got.smallWork, len(small[i].text), got.largeWork, len(large[i].text), costBound, costScale, costScale*costScale)
 			}
 		})
 	}

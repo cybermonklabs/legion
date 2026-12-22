@@ -86,7 +86,11 @@ func (s *Service) inherited(ctx context.Context, readBound time.Time, queued lis
 		if err != nil {
 			return native.InheritedReadAnswer{}, err
 		}
-		if s.identityChanged(ctx, taken.identity) {
+		changed, err := s.identityChanged(ctx, taken.identity)
+		if err != nil {
+			return native.InheritedReadAnswer{}, err
+		}
+		if changed {
 			continue
 		}
 		listed := make([]native.PredecessorSeq, len(rows))

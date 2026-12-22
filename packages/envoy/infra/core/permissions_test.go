@@ -134,14 +134,16 @@ var listenerBasePublish = []string{
 }
 
 // sessionConsumerPublish are the session consumers' calls (create with and without a filter
-// subject, info, delete, pull and acknowledgements on any consumer of the stream, and the stream's
-// consumer list), which ListenerPermissions alone adds to the base grant.
+// subject, info, delete, pull, pause, reset and acknowledgements on any consumer of the stream, and
+// the stream's consumer list), which ListenerPermissions alone adds to the base grant.
 var sessionConsumerPublish = []string{
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>",
 	"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*",
+	"$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*",
+	"$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*",
 	"$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
 	"$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
 }
@@ -160,9 +162,19 @@ var selectionBucketPublish = []string{
 // HostPermissions nor DispatchPermissions holds it, though both users write that bucket.
 var mergeStatePurge = []string{"$JS.API.STREAM.PURGE.KV_envoy_merge_state"}
 
+// consumerRepairsPublish are the repair claims' calls on their own bucket (natsgrant.ConsumerRepairs):
+// the bucket's info and create, with no update, the leader read of its keys and the writes to them,
+// which ListenerPermissions adds after the selection bucket's.
+var consumerRepairsPublish = []string{
+	"$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
+	"$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
+	"$KV.envoy_consumer_repairs.>",
+}
+
 // listenerPublish is the listener's own publish grant: the base grant, then the merge-state purge,
-// then the session consumers' calls, then the selection bucket's.
-var listenerPublish = slices.Concat(listenerBasePublish, mergeStatePurge, sessionConsumerPublish, selectionBucketPublish)
+// then the session consumers' calls, then the selection bucket's, then the repair claims'.
+var listenerPublish = slices.Concat(listenerBasePublish, mergeStatePurge, sessionConsumerPublish, selectionBucketPublish, consumerRepairsPublish)
 
 // listenerSubscribe is the listener's subscribe grant for example-host-a: reply inboxes, then the
 // role lanes in the machine's queue group and in the one every listener shares.
@@ -440,15 +452,17 @@ func TestHostPermissionsKeepTheSubscribeToEveryTopicTheSessionsLost(t *testing.T
 }
 
 // Dispatch's user is built on the same base grant, so it holds its own durables' per-durable
-// entries and no session consumer's call, and last publishes catch-up's removal endpoint for its own
-// identity. Its publish deny is the base grant's with Dispatch's lane taken off, envoy-dispatch
-// publishing every event there and nothing on GitHub's lane, then the listener's resume lane, which
-// only a listener holding the session consumers' calls writes.
+// entries and no session consumer's call, then publishes catch-up's removal endpoint for its own
+// identity and last the direct get of catch-up's served key. Its publish deny is the base grant's
+// with Dispatch's lane taken off, envoy-dispatch publishing every event there and nothing on
+// GitHub's lane, then the listener's resume lane, which only a listener holding the session
+// consumers' calls writes.
 func TestDispatchPermissions(t *testing.T) {
 	t.Parallel()
 	dispatchPublish := append(append([]string{}, listenerBasePublish...),
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-events",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events.>",
+		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-events",
 		"$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events",
 		"$JS.ACK.ENVOY_NOTIFICATIONS.delivery-events.>",
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.delivery-jobs",
@@ -471,6 +485,8 @@ func TestDispatchPermissions(t *testing.T) {
 		"agentstream.*.control",
 		"dispatch.rooms.>",
 		"envoy.catchup.v1.unfollow.dispatch.example-host-a",
+		"envoy.catchup.v1.follows.dispatch.example-host-a",
+		"$JS.API.DIRECT.GET.KV_envoy_context_records.$KV.envoy_context_records.served",
 	)
 	// Dispatch's subscribe holds no deny: its allow list reaches no subject of the CI lane, and the
 	// pin mover moves the broker only to a release whose Dispatch grant contains every serving

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -117,47 +118,48 @@ func TestAProxysRequestTimeoutReachesTheRuntimeWithNoReason(t *testing.T) {
 // otherwise the boot timeout from its first send: the bound each wait of a launch has, never a
 // multiple of it.
 func TestALaunchsRequestStopsWaitingAtItsDeadline(t *testing.T) {
-	// Not parallel: it holds a read's wall-clock wait to its deadline plus one recheck interval,
-	// and to 600 ms under a 400 ms boot timeout, bounds other tests' load would move.
+	t.Parallel()
+	const bootTimeout = 400 * time.Millisecond
 	for name, tc := range map[string]struct {
-		// bootTimeout is the rig's boot timeout, 0 for the rig's own; deadline is the request's
-		// context's, 0 for none.
-		bootTimeout, deadline time.Duration
-		// least and most bound how long the request is waited out.
-		least, most time.Duration
+		deadline time.Duration // Zero leaves the request's context without a deadline.
+		least    time.Duration
 	}{
-		"a deadline on its context":  {deadline: 50 * time.Millisecond, most: 50*time.Millisecond + recheckInterval},
-		"no deadline on its context": {bootTimeout: 400 * time.Millisecond, least: 200 * time.Millisecond, most: 600 * time.Millisecond},
+		"a deadline on its context":  {deadline: 50 * time.Millisecond},
+		"no deadline on its context": {least: 200 * time.Millisecond},
 	} {
 		t.Run(name, func(t *testing.T) {
-			var options []rigOption
-			if tc.bootTimeout != 0 {
-				options = append(options, withOptions(func(o *Options) { o.BootTimeout = tc.bootTimeout }))
-			}
-			g := newRig(t, nil, options...)
-			ctx := launching(g.ctx)
-			if tc.deadline != 0 {
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, tc.deadline)
-				defer cancel()
-			}
-			var sent atomic.Int32
-			g.kube.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
-				sent.Add(1)
-				return true, nil, apierrors.NewInternalError(errors.New(etcdThrottle))
+			g := newRig(t, nil, withOptions(func(o *Options) { o.BootTimeout = bootTimeout }))
+			// Only the request runs in the bubble: its context deadline, backoff timers
+			// and elapsed-time checks all use the same virtual clock.
+			synctest.Test(t, func(t *testing.T) {
+				ctx := launching(context.Background())
+				start := time.Now()
+				bound := start.Add(bootTimeout)
+				if tc.deadline != 0 {
+					bound = start.Add(tc.deadline)
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithDeadline(ctx, bound)
+					defer cancel()
+				}
+				sent := 0
+				g.kube.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, k8sruntime.Object, error) {
+					sent++
+					if !time.Now().Before(bound) {
+						t.Errorf("read %d was sent after waiting %s, want before %s", sent, time.Since(start), bound.Sub(start))
+					}
+					return true, nil, apierrors.NewInternalError(errors.New(etcdThrottle))
+				})
+				_, err := g.r.kube.CoreV1().Secrets(testNamespace).Get(ctx, "a-secret", metav1.GetOptions{})
+				if !apierrors.IsInternalError(err) || !strings.Contains(err.Error(), "the API server answered get secrets a-secret overloaded") {
+					t.Fatalf("get through a throttle that never clears = %v, want the server's last answer saying how long it was waited out", err)
+				}
+				if sent < 2 {
+					t.Fatalf("the read was sent %d times, want it sent again inside its deadline", sent)
+				}
+				if took, budget := time.Since(start), bound.Sub(start); took < tc.least || took > budget {
+					t.Fatalf("the read was waited out for %s, want between %s and %s", took, tc.least, budget)
+				}
 			})
-			start := time.Now()
-			_, err := g.r.kube.CoreV1().Secrets(testNamespace).Get(ctx, "a-secret", metav1.GetOptions{})
-			took := time.Since(start)
-			if !apierrors.IsInternalError(err) || !strings.Contains(err.Error(), "the API server answered get secrets a-secret overloaded") {
-				t.Fatalf("get through a throttle that never clears = %v, want the server's last answer saying how long it was waited out", err)
-			}
-			if took < tc.least || took > tc.most {
-				t.Fatalf("the read was waited out for %s, want between %s and %s", took, tc.least, tc.most)
-			}
-			if sent.Load() < 2 {
-				t.Fatalf("the read was sent %d times, want it sent again inside its deadline", sent.Load())
-			}
 		})
 	}
 }

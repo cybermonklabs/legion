@@ -1,14 +1,15 @@
 // The named key-value writes of one key of a bucket, as methods of a Client on its connection, for a
-// caller that holds no bucket handle: UpdateKey, PutKey, UpdateKeyAtStreamSequence and
-// CreateKeyAtStreamSequence. The catch-up service writes envoy_context_records through them: each
-// write of a key that carries no Nats-TTL is one of them, and a deletion marker that must carry one
-// is PublishIfLastSubjectSequence or PublishIfLastSubjectAndStreamSequence on the key's own subject.
+// caller that holds no bucket handle: UpdateKey, PutKey, UpdateKeyAtStreamSequence,
+// CreateKeyAtStreamSequence and PutKeyIfSubjectAt. The catch-up service writes
+// envoy_context_records through them: each write of a key that carries no Nats-TTL is one of them,
+// and a deletion marker that must carry one is PublishIfLastSubjectSequence on the key's own
+// subject.
 //
 // Each write is one publish to the key's subject, $KV.<bucket>.<key>, of the bucket's stream,
 // KV_<bucket>, as nats.go's own writes of a key are, with Nats-Expected-Stream naming that stream
 // and no Nats-Msg-Id, and it is sent once (storeOnce): a write whose answer is lost is
 // ErrUnacknowledged, and its caller reads the key back. A write a condition refuses is
-// ErrWrongLastSequence, and stores nothing.
+// ErrWrongLastSequence, or for PutKeyIfSubjectAt ErrSubjectInFlight, and stores nothing.
 
 package bus
 
@@ -22,9 +23,42 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// ErrZeroRevision is the refusal of UpdateKeyAtStreamSequence at revision 0, before anything is
-// sent: an update names a value of its key that it replaces.
-var ErrZeroRevision = errors.New("bus: an update at the stream's last sequence names revision 0 of its key")
+// ErrZeroRevision is the refusal of a write that names revision 0 of the key it replaces
+// (UpdateKeyAtStreamSequence) or of the subject it stores under (PutKeyIfSubjectAt), before
+// anything is sent.
+var ErrZeroRevision = errors.New("bus: a write names revision 0 of the key it replaces or stores under")
+
+// ErrSubjectInFlight is PutKeyIfSubjectAt refused because another write that expects the same
+// subject is still in flight at the stream's leader, which refuses a second expectation of one
+// subject until the first is applied (nats-server v2.15.4 server/jetstream_batching.go 823-835,
+// error 10164): the subject may be unchanged, so the caller reads it again before it sends again.
+var ErrSubjectInFlight = errors.New("bus: another write that expects the same subject is still in flight")
+
+// PutKeyIfSubjectAt stores value under key of bucket, whatever the key holds, only while subject,
+// another subject of the bucket's stream, holds last as its last sequence: one publish to the key's
+// subject carrying Nats-Expected-Last-Subject-Sequence last and
+// Nats-Expected-Last-Subject-Sequence-Subject subject. A write of any other subject leaves it able
+// to store; a write of subject since last refuses it with ErrWrongLastSequence, and one still in
+// flight with ErrSubjectInFlight. last 0 is ErrZeroRevision, refused before anything is sent:
+// nothing stores under a subject that holds no message. Its other refusals are UpdateKey's, and a
+// subject NATS does not accept is ErrInvalidSubject, refused before anything is sent.
+func (c *Client) PutKeyIfSubjectAt(ctx context.Context, bucket, key string, value []byte, subject string, last uint64) (uint64, error) {
+	what := fmt.Sprintf("while %s is at %d", subject, last)
+	if last == 0 {
+		return 0, fmt.Errorf("bus: write %s of bucket %s %s: %w", key, bucket, what, ErrZeroRevision)
+	}
+	if err := checkSubject(subject); err != nil {
+		return 0, fmt.Errorf("bus: write %s of bucket %s %s: %w", key, bucket, what, err)
+	}
+	stored, err := c.writeKey(ctx, bucket, key, value, what, func(header nats.Header) {
+		header.Set(jetstream.ExpectedLastSubjSeqHeader, strconv.FormatUint(last, 10))
+		header.Set(jetstream.ExpectedLastSubjSeqSubjHeader, subject)
+	})
+	if refusal := (*jetstream.APIError)(nil); errors.As(err, &refusal) && refusal.ErrorCode == jetstream.JSErrCodeStreamWrongLastSequenceConstant {
+		return 0, fmt.Errorf("bus: write %s of bucket %s %s: %w: %w", key, bucket, what, ErrSubjectInFlight, refusal)
+	}
+	return stored, err
+}
 
 // UpdateKey stores value under key of bucket only while the key's last revision, the last sequence
 // of its subject in the bucket's stream, is revision: 0 while the key holds no message, and a
@@ -91,5 +125,6 @@ func (c *Client) writeKey(ctx context.Context, bucket, key string, value []byte,
 	if condition != nil {
 		condition(header)
 	}
-	return c.storeOnce(ctx, stream, &nats.Msg{Subject: subject, Header: header, Data: value}, named)
+	ack, err := c.storeOnce(ctx, stream, &nats.Msg{Subject: subject, Header: header, Data: value}, named)
+	return ack.Sequence, err
 }

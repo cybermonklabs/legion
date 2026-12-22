@@ -214,7 +214,7 @@ type listenerCredential struct {
 // envoy_url and ENVOY_PUBLIC_URL: a 401 or 403, which a listener that takes no broker token and
 // has a bearer of its own, or one whose ENVOY_PUBLIC_URL is not envoy_url (the origin every proof
 // names), gives every call (an open listener, which checks no credential, admits the lookup and
-// is not caught here: docs/kubernetes.md); a
+// is not caught here: docs/kubernetes/the-daemons-own-envoy-credential-no-envoy_token_file.md); a
 // redirect or a body that is not the listener's (a 404 it cannot read, say), which is a server at
 // envoy_url that is not the listener; and every other status, a 408, a 501 or a 505 among them.
 // Otherwise every listener call the daemon makes would fail for ever and no line would say why. A

@@ -49,9 +49,10 @@ func withCatchup(args *gcp.ClusteredNatsHubArgs) *gcp.ClusteredHubCatchupArgs {
 }
 
 // withEveryCatchupSetting sets every optional setting of c, each to a value envoy-catchup takes:
-// Q + 2S + D + 1 minute is 8 minutes, below R's 30.
+// Q + 2S + D + 1 minute, S being the program's 5-minute clock-skew bound, is 16 minutes, below R's
+// 30.
 func withEveryCatchupSetting(c *gcp.ClusteredHubCatchupArgs) *gcp.ClusteredHubCatchupArgs {
-	c.ClockSkew, c.ReadBound, c.MaxQueueAge = pulumi.StringRef("1m"), pulumi.StringRef("2m"), pulumi.StringRef("3m")
+	c.ReadBound, c.MaxQueueAge = pulumi.StringRef("2m"), pulumi.StringRef("3m")
 	c.ResponseThreshold = pulumi.StringRef("30m")
 	c.PageBytes = pulumi.IntRef(1048576)
 	c.SenderMessagesPerMinute, c.SenderMessageBurst = pulumi.IntRef(600), pulumi.IntRef(20)
@@ -91,8 +92,7 @@ func TestTheCatchupDeploymentRunsAtLeastTwoReplicasWithItsTwoIdentities(t *testi
 	template := deploymentPodTemplate(t, m, clusteredCatchupName)
 	catchup := podContainer(t, template, "catchup")
 	env := containerEnv(t, catchup)
-	require.Equal(t, "/var/run/secrets/envoy/answer-seed", env["ENVOY_CATCHUP_ANSWER_CREDENTIALS_FILE"])
-	require.Equal(t, "/var/run/secrets/envoy/store-seed", env["ENVOY_CATCHUP_STORE_CREDENTIALS_FILE"])
+	require.Equal(t, "/var/run/secrets/envoy/nats-token", env["ENVOY_CATCHUP_NATS_TOKEN_FILE"])
 	volumes := template["spec"].(map[string]any)["volumes"].([]any)
 	require.Len(t, volumes, 1, "one volume, the two seeds'")
 	sources := volumes[0].(map[string]any)["projected"].(map[string]any)["sources"].([]any)
@@ -154,7 +154,6 @@ func catchupSeedRows() []clusteredSeedRow {
 		{"catchup.storeIdentity.seedSecretKey", "catchup.storeIdentity.seedSecretKey", "catchup.storeIdentity.seedSecretKey", func(a *A, s string) {
 			withCatchup(a).StoreIdentity.SeedSecretKey = s
 		}},
-		{"catchup.clockSkew", "catchup.clockSkew", "catchup.clockSkew", func(a *A, s string) { withCatchup(a).ClockSkew = str(s) }},
 		{"catchup.readBound", "catchup.readBound", "catchup.readBound", func(a *A, s string) { withCatchup(a).ReadBound = str(s) }},
 		{"catchup.maxQueueAge", "catchup.maxQueueAge", "catchup.maxQueueAge", func(a *A, s string) { withCatchup(a).MaxQueueAge = str(s) }},
 		{"catchup.responseThreshold", "catchup.responseThreshold", "catchup.responseThreshold", func(a *A, s string) {
@@ -224,11 +223,6 @@ func TestACatchupSettingOutsideItsRuleIsRefusedByName(t *testing.T) {
 		{"no context cap", func(a *A) { withCatchup(a).ContextCap = 0 }, "catchup.contextCap", []string{"catchup.contextCap 0 must be at least 2"}},
 		{"a context cap above the shared header bound", func(a *A) { withCatchup(a).ContextCap = native.SessionContextsMaxIDs + 1 }, "catchup.contextCap",
 			[]string{fmt.Sprintf("catchup.contextCap %d must be at most %d", native.SessionContextsMaxIDs+1, native.SessionContextsMaxIDs)}},
-		{"a clock skew that is no duration", func(a *A) { withCatchup(a).ClockSkew = str("five minutes") }, "catchup.clockSkew",
-			[]string{`catchup.clockSkew "five minutes" must be a Go duration`, "at least 0s"}},
-		{"a negative clock skew", func(a *A) { withCatchup(a).ClockSkew = str("-1s") }, "catchup.clockSkew", []string{`catchup.clockSkew "-1s"`}},
-		{"a clock skew of one hour", func(a *A) { withCatchup(a).ClockSkew = str("1h") }, "catchup.clockSkew",
-			[]string{`catchup.clockSkew "1h" must be a Go duration`, "at least 0s and below 1h0m0s"}},
 		{"a read bound below a second", func(a *A) { withCatchup(a).ReadBound = str("500ms") }, "catchup.readBound",
 			[]string{`catchup.readBound "500ms"`, "at least 1s"}},
 		{"a queue age below a second", func(a *A) { withCatchup(a).MaxQueueAge = str("0s") }, "catchup.maxQueueAge", []string{`catchup.maxQueueAge "0s"`}},
@@ -287,14 +281,13 @@ func TestTheCatchupRendersEachOptionalSettingOnlyWhenGiven(t *testing.T) {
 	}
 	order, env := names(withCatchup(&gcp.ClusteredNatsHubArgs{}))
 	require.Equal(t, []string{
-		"ENVOY_CATCHUP_NATS_URLS", "ENVOY_CATCHUP_ANSWER_CREDENTIALS_FILE", "ENVOY_CATCHUP_STORE_CREDENTIALS_FILE",
+		"ENVOY_CATCHUP_NATS_URLS", "ENVOY_CATCHUP_NATS_TOKEN_FILE",
 		"ENVOY_CATCHUP_HEALTH_PORT", "ENVOY_CATCHUP_CONTEXT_CAP", "ENVOY_CATCHUP_DRAIN_LIMIT",
 		"ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT", "ENVOY_CATCHUP_READING_AGE", "ENVOY_CATCHUP_WRITER_BYTES",
 	}, order)
 	require.Equal(t, map[string]any{
 		"ENVOY_CATCHUP_NATS_URLS":                "nats://envoy-nats.envoy.svc.cluster.local:4222",
-		"ENVOY_CATCHUP_ANSWER_CREDENTIALS_FILE":  "/var/run/secrets/envoy/answer-seed",
-		"ENVOY_CATCHUP_STORE_CREDENTIALS_FILE":   "/var/run/secrets/envoy/store-seed",
+		"ENVOY_CATCHUP_NATS_TOKEN_FILE":          "/var/run/secrets/envoy/nats-token",
 		"ENVOY_CATCHUP_HEALTH_PORT":              "8080",
 		"ENVOY_CATCHUP_CONTEXT_CAP":              "8",
 		"ENVOY_CATCHUP_DRAIN_LIMIT":              "30s",
@@ -305,15 +298,15 @@ func TestTheCatchupRendersEachOptionalSettingOnlyWhenGiven(t *testing.T) {
 
 	order, env = names(withEveryCatchupSetting(withCatchup(&gcp.ClusteredNatsHubArgs{})))
 	require.Equal(t, []string{
-		"ENVOY_CATCHUP_NATS_URLS", "ENVOY_CATCHUP_ANSWER_CREDENTIALS_FILE", "ENVOY_CATCHUP_STORE_CREDENTIALS_FILE",
-		"ENVOY_CATCHUP_HEALTH_PORT", "ENVOY_CATCHUP_CONTEXT_CAP", "ENVOY_CATCHUP_CLOCK_SKEW", "ENVOY_CATCHUP_READ_BOUND",
+		"ENVOY_CATCHUP_NATS_URLS", "ENVOY_CATCHUP_NATS_TOKEN_FILE",
+		"ENVOY_CATCHUP_HEALTH_PORT", "ENVOY_CATCHUP_CONTEXT_CAP", "ENVOY_CATCHUP_READ_BOUND",
 		"ENVOY_CATCHUP_MAX_QUEUE_AGE", "ENVOY_CATCHUP_RESPONSE_THRESHOLD", "ENVOY_CATCHUP_PAGE_BYTES", "ENVOY_CATCHUP_DRAIN_LIMIT",
 		"ENVOY_SENDER_MESSAGES_PER_MINUTE", "ENVOY_SENDER_MESSAGE_BURST",
 		"ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT", "ENVOY_CATCHUP_READING_AGE", "ENVOY_CATCHUP_WRITER_BYTES",
 		"ENVOY_CATCHUP_LANDING_WAIT",
 	}, order)
 	for name, want := range map[string]string{
-		"ENVOY_CATCHUP_CLOCK_SKEW": "1m", "ENVOY_CATCHUP_READ_BOUND": "2m", "ENVOY_CATCHUP_MAX_QUEUE_AGE": "3m",
+		"ENVOY_CATCHUP_READ_BOUND": "2m", "ENVOY_CATCHUP_MAX_QUEUE_AGE": "3m",
 		"ENVOY_CATCHUP_RESPONSE_THRESHOLD": "30m", "ENVOY_CATCHUP_PAGE_BYTES": "1048576",
 		"ENVOY_SENDER_MESSAGES_PER_MINUTE": "600", "ENVOY_SENDER_MESSAGE_BURST": "20",
 		"ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT": "1073741824", "ENVOY_CATCHUP_READING_AGE": "2s",

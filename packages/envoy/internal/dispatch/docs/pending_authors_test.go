@@ -166,7 +166,7 @@ func storedHoldsPeerEdit(t *testing.T, database *store.Store, artifactID string,
 // waitForLandedAppends waits until every update the room has recorded is durable, on the room's
 // idle signal and with no span of its own: a room's appends queue behind every other room's on
 // the service's room-appends pool, so how long they take is the machine's, while appends that
-// have stopped still fail by name (awaitRoomAppends; docs/testing.md, "A document test that
+// have stopped still fail by name (awaitRoomAppends; docs/testing/a-document-test-that-waits-for-a-rooms-appends.md, "A document test that
 // waits for a room's appends").
 func waitForLandedAppends(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
@@ -448,6 +448,7 @@ func TestARoomWhoseSettlementWroteNoVersionIsReleasedWhenIdle(t *testing.T) {
 	arrangeNoVersionSettlement(t, service, artifactID, model.Actor{Kind: "user", ID: "alice"})
 
 	waitFor(t, 30*time.Second, "the idle room to be evicted", func() bool {
+		sweepIdleRoomsNow(service)
 		return service.srv.GetDoc(artifactID) == nil && !slices.Contains(service.srv.Rooms(), artifactID)
 	})
 	waitFor(t, 10*time.Second, "the evicted room's state to be released", func() bool {

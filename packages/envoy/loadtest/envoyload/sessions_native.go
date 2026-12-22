@@ -201,11 +201,11 @@ func (o *NATSNativeOps) Register(ctx context.Context, sid, ctxID string, project
 	}
 	touches := []listenerwire.CatchupHeadTouch{}
 	for _, d := range slices.Sorted(maps.Keys(accepted)) {
-		touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: true, B: before[d]})
+		touches = append(touches, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: d, Follows: true}, B: before[d]})
 	}
 	for _, d := range slices.Sorted(maps.Keys(before)) {
 		if !accepted[d] {
-			touches = append(touches, listenerwire.CatchupHeadTouch{T: d, F: false, B: true})
+			touches = append(touches, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: d}, B: true})
 		}
 	}
 	id, err := nativeChangeID()
@@ -246,7 +246,7 @@ func (o *NATSNativeOps) Register(ctx context.Context, sid, ctxID string, project
 	commit := c.revision
 	confirmed := head
 	confirmed.Registration.Identity.Revision, confirmed.Change.Identity.Revision = &commit, &commit
-	confirmed.Registration.Seq, confirmed.Registration.Stream = &cut, stream
+	confirmed.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: cut, Stream: stream}
 	key, err := native.ContextHeadKey(sid, ctxID)
 	if err != nil {
 		return NativeRegistration{}, err
@@ -268,15 +268,15 @@ func (o *NATSNativeOps) Register(ctx context.Context, sid, ctxID string, project
 		if decodeErr != nil {
 			return NativeRegistration{}, decodeErr
 		}
-		if current.Registration.ID != id || current.Change.ID != id || current.Registration.Seq == nil ||
-			*current.Registration.Seq != cut || current.Registration.Stream != stream {
+		position := current.Registration.ContextRetirementPair
+		if current.Registration.ID != id || current.Change.ID != id || position == nil || *position != (native.ContextRetirementPair{Seq: cut, Stream: stream}) {
 			found := "no cut"
-			if current.Registration.Seq != nil {
-				found = "cut " + strconv.FormatUint(*current.Registration.Seq, 10)
+			if position != nil {
+				found = "cut " + strconv.FormatUint(position.Seq, 10) + " on stream " + strconv.Quote(position.Stream)
 			}
 			return NativeRegistration{}, fmt.Errorf("native sessions: the confirmation of %s's registration %s at cut %d was refused (%w), "+
-				"and its head at revision %d holds registration %s, change %s, %s on stream %q instead",
-				key, id, cut, err, stored.Sequence, current.Registration.ID, current.Change.ID, found, current.Registration.Stream)
+				"and its head at revision %d holds registration %s, change %s, %s instead",
+				key, id, cut, err, stored.Sequence, current.Registration.ID, current.Change.ID, found)
 		}
 		revision, confirmed, err = stored.Sequence, current, nil
 	}

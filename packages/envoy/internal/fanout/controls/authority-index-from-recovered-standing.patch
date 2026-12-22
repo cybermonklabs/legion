@@ -1,8 +1,11 @@
-Control authority-index-from-recovered-standing of fanout-v-eligibility: a new owner of partition
-0 takes its standing for its term's first pass from the state its activation recovered, with no
-validation record and no proof of any key's last record, so its index lists a key from a set a
-former owner's later record removed.
-It must fail TestATakeoverProvesEachListedKeysLastRecordWithAtMostOneValidationRecordEach:
+Control authority-index-from-recovered-standing of fanout-v-eligibility: a writer of partition 0
+that holds no set in force when its term begins takes its standing for the term's first pass with
+no validation record and no proof of any key's last record: a new owner from the state its
+activation recovered, and a writer whose term a writer hold began from what it held before the
+hold. So a new owner's index lacks a key a former owner's later record added and lists a key from
+a set such a record removed, and a writer whose restore brought back a set it had removed stores
+no record of that key.
+It must fail each row of TestATakeoverProvesEachListedKeysLastRecordWithAtMostOneValidationRecordEach:
   go -C packages/envoy test -tags natslive -count=1 -run '^TestATakeoverProvesEachListedKeysLastRecordWithAtMostOneValidationRecordEach$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/authority.go

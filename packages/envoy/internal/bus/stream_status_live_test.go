@@ -119,8 +119,8 @@ func TestStreamStatusAnswersTheMomentTheLeaderBuiltItsAnswer(t *testing.T) {
 
 // ConsumerState answers a durable's acknowledgement wait, the count it has yet to deliver, and the
 // stream sequences of its last delivery and of its ack floor, beside how it delivers (pulled, with
-// an explicit acknowledgement and no filter here); a durable the stream does not hold is
-// ErrNoConsumer, and a stream that does not exist ErrNoStream.
+// an explicit acknowledgement, from the first message and with no filter here); a durable the
+// stream does not hold is ErrNoConsumer, and a stream that does not exist ErrNoStream.
 func TestConsumerStateAnswersTheDurablesWaitAndPositions(t *testing.T) {
 	t.Parallel()
 	const stream = "STATE_QUEUE"
@@ -150,7 +150,12 @@ func TestConsumerStateAnswersTheDurablesWaitAndPositions(t *testing.T) {
 
 	// The server counts a stored message as pending once its signal reaches the durable, which can
 	// come after the publish's acknowledgement, so the read is asked until it counts the third.
-	want := ConsumerState{AckWait: 7 * time.Second, MaxAckPending: 9, MaxDeliver: 5, Pending: 1, Delivered: second, AckFloor: first, Pull: true, AckExplicit: true}
+	want := ConsumerState{
+		ConsumerSettings: ConsumerSettings{AckWait: 7 * time.Second, MaxAckPending: 9, MaxDeliver: 5, Pull: true, AckExplicit: true, DeliverAll: true},
+		Pending:          1,
+		Delivered:        second,
+		AckFloor:         first,
+	}
 	testwait.Until(t, "ConsumerState to answer the durable's wait and positions", func() (string, bool) {
 		state, err := client.ConsumerState(ctx, stream, "worker")
 		if err != nil {

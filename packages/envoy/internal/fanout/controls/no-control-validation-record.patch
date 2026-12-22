@@ -9,7 +9,7 @@ TestARestoreOfTheControlStoreBehindGoesOnWithNoRepairCopy:
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
 @@ -149,9 +149,13 @@
- 		return fmt.Errorf("%w: the pass names %s, and ENVOY_CONTROL is %s", ErrComputedUnderEarlierIdentity, rec.ControlStreamID, identity)
+ 		return err
  	}
  	if !a.controlTipped {
 -		if _, err := a.validateControl(ctx); err != nil {

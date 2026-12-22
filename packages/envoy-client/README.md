@@ -50,16 +50,14 @@ guard instead.
 A row on Bun's fake clock calls `turnsUntil(what, done, { state, each, turn })` from
 `@legion/test-fixtures/fake-clock`. The wait takes no duration and ends at the row's deadline,
 read in real time while the fake clock stands still. `package.json`'s `"//"` note gives the
-readings each guard was sized on, and names the rows that keep a guard of their own: those of the
-files a Bazel target of the `test-arm64` leg runs with a bare `bun test <file>`, the files whose
-`setDefaultTimeout(HANG_GUARD_MS)` sets Bun's kill for a bare run, and the rows that keep the guard
-they had before #4437, declaring it with `useRowGuard` when they use a shared wait.
+readings each guard was sized on and names every row that keeps a guard of its own, including rows
+that take a guard sized from their readings.
 No row's own guard is shorter than a shared wait inside it. Each says why beside its number.
 
 Bun reads the guard from the command line alone.
 `bunfig.toml` has no `[test] timeout` key, a preload that calls `jest.setTimeout` governs the first test file of a run only, and `BUN_TEST_TIMEOUT` is not read, each of the three measured on Bun 1.4.4.
 So a bare `bun test <file>` here has the command-line guard of Bun's 5,000 ms default. Bun kills each row at that guard, except in the files that call `setDefaultTimeout(HANG_GUARD_MS)`, whose rows it kills at 120,000 ms. A row's shared waits end at the row's start plus the command-line guard less the shared wait's margin, in those files too (`bunfig.toml` preloads the row-deadline marks).
-The rows that run past 5,000 ms by design take a guard of their own (their command's, from `test/command-guards.ts`, or their file's `HANG_GUARD_MS` through `useRowGuard`), so they pass a bare run too; for the whole suite, run the package's script.
+The rows that run past 5,000 ms by design take a guard of their own (their command's, from `test/command-guards.ts`, their file's `HANG_GUARD_MS`, or one sized on their readings, which package.json's notes give, each through `useRowGuard`), so they pass a bare run too; for the whole suite, run the package's script.
 
 A row that reads one of the client's own timers without reading a clock takes one of three ways:
 Bun's fake clock (`jest.useFakeTimers()`, which holds `AbortSignal.timeout` as well), which the row
@@ -307,6 +305,11 @@ of a wait too, once for each token, between the planned redials, whose schedule 
 A token of another session than the last one dialed (a switch) goes out so whatever the wait; a
 renewal goes out so at most once between two planned redials while the hub refuses, and once more
 after each admission (`BrokerNatsCredential.admitted`). A seed or no credential keeps the flat 2 s.
+A `wss://` server uses TLS WebSocket with the runtime's trusted certificate authorities; its
+default port is 443. WSS and TCP addresses cannot be mixed in one server list. WSS reconnects to
+the configured addresses, not server-advertised addresses, so a private load balancer remains the
+route after a hub restart. TCP discovery and connection options are unchanged.
+
 A plugin opens its connection with
 `connectNats(connect, options, plan, hooks)`: one bound around the whole `connect()` (the name
 lookup, every address and every server, which nats.js times one at a time), and a failed dial
@@ -443,10 +446,12 @@ stack, `dispatch` for the Dispatch stack, `cipherd`, `dev-oidc-issuer`, `dev-pro
 `agent-secrets` for the CI results stack, `ci-report` and `spec-check` for the fixture CI job's
 suite, and `calloutd` for the broker credential suite. A start refuses a relative directory, or one
 that lacks what it starts or holds it as no regular file. Build them from this checkout in
-`packages/envoy` to run the commands above with `LEGION_ENVOY_STACK_BIN=<dir>`:
+`packages/envoy` to run the commands above with `LEGION_ENVOY_STACK_BIN=<dir>`. The first build has
+`-tags testhooks`, which the stacks' Dispatch server needs for the `DISPATCH_TEST_*` settings they
+start it with; that one `go build` gives the tag to every command it builds:
 
 ```bash
-go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener \
+go build -tags testhooks -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener \
   ./cmd/dispatch ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/ci-report \
   ./cmd/spec-check ./internal/testnats/cmd/calloutd
 go build -o <dir>/agent-secrets ./cmd/cipher
@@ -965,8 +970,8 @@ empty `dispatch.token` is. A refusal of the listener's bearer turns Envoy off wi
 The file's `envoy.natsSeed` goes only with the servers written in the file, since a server that is
 not the real one can relay the real server's nonce and replay the signature: `ENVOY_NATS_URL` gets
 it only when it names those servers, compared as a set of normalised URLs (scheme and host
-lower-cased, a trailing `/` dropped, the default port 4222 written when none is, so
-`nats://a:4222` and `nats://a:4222/` pair), and is otherwise refused with `ENVOY_NATS_URL names
+lower-cased, a trailing `/` dropped, and the default port 443 for `wss` or 4222 otherwise written
+when none is, so `nats://a:4222` and `nats://a:4222/` pair), and is otherwise refused with `ENVOY_NATS_URL names
 other servers than <file>'s envoy.natsUrls; set NATS_NKEY_SEED_FILE for them`. The seed is for NATS
 alone, so its refusal (that pairing, a `natsSeed` command that fails, or a seed variable that cannot
 be read) leaves Envoy on with its listener and bearer, and turns off inbound messages: `inbound.off`
@@ -1539,13 +1544,29 @@ Once a renewal has failed, a call made while the token in hand is live goes on w
 
 The identity the client trades depends on the sign-ins on the machine (`brokerTokenClient`). With
 no sign-in, the client trades the machine. The machine's identity is the subject, and the session
-name is the caller's own session, else `AGENT_SECRETS_SESSION`. In a pod, where
-`AGENT_SECRETS_MACHINE_IDENTITY` is `kubernetes` and `AGENT_SECRETS_KEY_DIR` names the role's own
-directory, the DPoP key is the role's own agent-secrets key, the `key.pem` that
-`agent-secrets keygen` wrote there, which the broker holds the pod session's trade to; when that
-file cannot be read, the call fails naming the path. Everywhere else the DPoP key is one this
-process makes. Where a person ran `agent-secrets login` on the machine, the client trades that
-person, as the Go client does:
+name is the caller's own session, else `AGENT_SECRETS_SESSION`. Where `AGENT_SECRETS_KEY_DIR`
+names a directory and the identity is `kubernetes` or `metadata`, the DPoP key is the
+agent-secrets key in it, the `key.pem` there. A `key.pem` that cannot be read or holds no P-256
+key fails the call naming the variable. A directory with no `key.pem` proves a key this process
+makes, but in a pod, where the call fails the same way.
+
+- In a pod, where `AGENT_SECRETS_MACHINE_IDENTITY` is `kubernetes`, it is the role's own key, which
+  `agent-secrets keygen` wrote and the broker holds the pod session's trade to.
+- In an agent box, where it is `metadata`, it is its session's key, which the person's launcher
+  enrolled under the session's name. The broker holds that name for the person, and admits the
+  machine's trade under it only when the trade proves the key of the person's own live enrollment
+  of the name, so the box presents its session's token and every process that cannot read the key
+  is refused the name. The token names the machine's fleet and no person: the Envoy hub and
+  listener take it as the session, and Dispatch reads as the session and refuses every write it
+  makes. The launcher starts the box before it copies the key in and enrols it, and marks that
+  window with `enrollment.pending` in the directory: while that marker is fresh and `key.pem` or
+  `enrollment` is not there yet, the client waits for both, for `AGENT_SECRETS_ENROLL_WAIT` at most
+  (a Go duration, 20 s by default, as the Go `agent-secrets` waits), and fails the call if they do
+  not come, so the next call asks again rather than trade before the enrollment holds the name.
+
+Everywhere else, `pool` and `github-actions` included, the DPoP key is one this process makes. A
+host session names no key directory. Where a person ran `agent-secrets login`
+on the machine, the client trades that person, as the Go client does:
 
 - The subject is the person's Google identity token. The client renews it at every trade, from
   the refresh token the sign-in keeps, at the sign-in issuer (`person-identity.ts`).

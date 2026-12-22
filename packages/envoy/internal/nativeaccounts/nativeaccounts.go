@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/fanout/router"
 	"github.com/sjawhar/envoy/internal/fanout/scan"
+	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -121,10 +122,10 @@ func NotificationsSubjects() []string {
 	)
 }
 
-// FanoutInboxPrefix is the inbox prefix of fan-out's storage connections (router.InboxPrefix):
+// FanoutInboxPrefix is the inbox prefix of fan-out's storage connections (store.InboxPrefix):
 // every answer to one, JetStream's and a route request's, comes under it, the one reply family
 // its grant lets it take.
-const FanoutInboxPrefix = router.InboxPrefix
+const FanoutInboxPrefix = store.InboxPrefix
 
 // fanoutRoutes are the router arm's route requests (router.RouteFamily), which a router publishes
 // and a partition owner subscribes to, as fan-out's user, inside FanoutAccount.

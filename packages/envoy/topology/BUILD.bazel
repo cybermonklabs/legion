@@ -8,6 +8,7 @@ go_library(
         "fixed_infra-7053.go",
         "fixed_infra-8632.go",
         "fixed_infra-8633.go",
+        "intake.go",
         "topology.go",
     ],
     importpath = "github.com/sjawhar/envoy/topology",

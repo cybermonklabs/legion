@@ -258,7 +258,7 @@ func TestATailCheckAnswersRegisteredWithTheResolvedRegistration(t *testing.T) {
 	c := state.c
 	registration := r.writer.Head(c.sid, c.ctx).Value.Registration
 	captured := registration.Watermark
-	new40 := listenerwire.CatchupHeadPair{Seq: 40, Stream: r.writer.RegistrationStream()}
+	new40 := native.ContextRetirementPair{Seq: 40, Stream: r.writer.RegistrationStream()}
 	if captured.Seq < 2 || captured.MailboxStreamID != r.writer.MailboxIdentity() {
 		t.Fatalf("N captured the triple %+v, want a tail of at least 2 under %s", captured, r.writer.MailboxIdentity())
 	}
@@ -278,12 +278,20 @@ func TestATailCheckAnswersRegisteredWithTheResolvedRegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.start("b", 2, replicaConfig{})
-	got := registeredTail(t, "the fresh replica's tail check", c.tailCheck()).Registration
-	if got.Change != registration.ID || got.Seq != new40.Seq || got.Stream != new40.Stream ||
+	const what = "the fresh replica's tail check"
+	answersRegistration(t, what, registeredTail(t, what, c.tailCheck()).Registration, registration, new40, earlier.AccountedSeq, earlier.AccountedAt)
+}
+
+// answersRegistration fails t unless got, the registration of the tail result what answered, names
+// reg's change id, pair, reg's captured triple and the first watermark accountedSeq at accountedAt.
+func answersRegistration(t *testing.T, what string, got listenerwire.CatchupTailRegistration, reg listenerwire.CatchupHeadRegistration, pair native.ContextRetirementPair, accountedSeq uint64, accountedAt time.Time) {
+	t.Helper()
+	captured := reg.Watermark
+	if got.Change != reg.ID || got.Seq != pair.Seq || got.Stream != pair.Stream ||
 		got.Watermark.MailboxStreamID != captured.MailboxStreamID || got.Watermark.Seq != captured.Seq || !got.Watermark.At.Equal(captured.At) {
-		t.Errorf("the fresh replica's tail check answered the registration %+v, want change %s at new40 %+v with the captured triple %+v", got, registration.ID, new40, captured)
+		t.Errorf("%s answered the registration %+v, want change %s at %+v with the captured triple %+v", what, got, reg.ID, pair, captured)
 	}
-	if got.AccountedSeq != earlier.AccountedSeq || !got.AccountedAt.Equal(earlier.AccountedAt) {
-		t.Errorf("the fresh replica's tail check answered the first watermark %d at %s, want O's %d at %s", got.AccountedSeq, got.AccountedAt, earlier.AccountedSeq, earlier.AccountedAt)
+	if got.AccountedSeq != accountedSeq || !got.AccountedAt.Equal(accountedAt) {
+		t.Errorf("%s answered the first watermark %d at %s, want %d at %s", what, got.AccountedSeq, got.AccountedAt, accountedSeq, accountedAt)
 	}
 }

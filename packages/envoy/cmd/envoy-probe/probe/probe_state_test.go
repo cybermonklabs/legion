@@ -60,9 +60,9 @@ type stubListener struct {
 	releaseStatus int
 	registrations []listenerwire.SubscribeRequest
 	refusals      int
-	claims        []listenerwire.LegacyRoleSetHTTPRequest
+	claims        []listenerwire.RoleSetRequest
 	claimRefusals int
-	standing      *listenerwire.LegacyRoleSetHTTPRequest
+	standing      *listenerwire.RoleSetRequest
 	lookups       int
 	during        func(path int, text string)
 	// These hooks hold a request before it changes the standing claim, with mu released.
@@ -98,7 +98,7 @@ func newStubListener(t *testing.T) *stubListener {
 			_, _ = w.Write([]byte("{}"))
 			return
 		case roleSetRoute:
-			var body listenerwire.LegacyRoleSetHTTPRequest
+			var body listenerwire.RoleSetRequest
 			if json.NewDecoder(r.Body).Decode(&body) != nil {
 				http.Error(w, "unreadable role claim", http.StatusBadRequest)
 				return

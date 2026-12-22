@@ -380,7 +380,7 @@ type held struct {
 	// followers are a held GitHub source's following contexts, as the state at its position says,
 	// and repository the repository its event names (eventRepository).
 	followers  []ContextKey
-	repository string
+	repository eventRepo
 	// key and context are a held registration's context and the state it takes once its backfill
 	// is resumed, which the partition stores only then, so its state never runs ahead of the
 	// source it decided last.

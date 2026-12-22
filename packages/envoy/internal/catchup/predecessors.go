@@ -84,10 +84,14 @@ func (s *Service) readChain(ctx context.Context, sid string) ([]ChainRow, error)
 	return rows, nil
 }
 
+// progressKey is a predecessor's progress key as read at the leader: its name and subject, its last
+// revision, whether it holds no value (no message or a delete marker), and the value it holds under
+// the identity read.
 type progressKey struct {
 	name    string
 	subject string
 	last    uint64
+	empty   bool
 	value   listenerwire.CatchupPredecessorProgress
 }
 
@@ -102,13 +106,14 @@ func (s *Service) readProgress(ctx context.Context, conn *bus.Client, sid, cid, 
 	}
 	msg, err := conn.LastBySubject(ctx, positionsStream, subject)
 	if errors.Is(err, bus.ErrNoMessage) {
-		return progressKey{name: name, subject: subject}, nil
+		return progressKey{name: name, subject: subject, empty: true}, nil
 	}
 	if err != nil {
 		return progressKey{}, fmt.Errorf("read the predecessor progress %s: %w", subject, err)
 	}
 	key := progressKey{name: name, subject: subject, last: msg.Sequence}
 	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
+		key.empty = true
 		return key, nil
 	}
 	value, err := listenerwire.DecodeCatchup[listenerwire.CatchupPredecessorProgress](msg.Data)
@@ -123,7 +128,9 @@ func (s *Service) readProgress(ctx context.Context, conn *bus.Client, sid, cid, 
 }
 
 // An unacknowledged write may already be durable. Reading its revision again avoids overwriting
-// progress another replica committed while this replica waited for the acknowledgement.
+// progress another replica committed while this replica waited for the acknowledgement. A key that
+// holds no value is written through the guard (createIfAbsent): a value it finds is read again as a
+// refused write's is, and a record the leader cannot read is an error.
 func (s *Service) changeProgress(ctx context.Context, conn *bus.Client, sid, cid, pred, identity string, change func(listenerwire.CatchupPredecessorProgress) (listenerwire.CatchupPredecessorProgress, bool)) (bool, error) {
 	var unconfirmed *listenerwire.CatchupPredecessorProgress
 	for {
@@ -143,15 +150,22 @@ func (s *Service) changeProgress(ctx context.Context, conn *bus.Client, sid, cid
 		if err != nil {
 			return false, fmt.Errorf("encode the predecessor progress %s: %w", key.subject, err)
 		}
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-		_, err = conn.UpdateKey(attempt, native.PositionsBucket, key.name, data, key.last)
-		cancel()
+		write := func(ctx context.Context, expected uint64) (uint64, error) {
+			attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+			defer cancel()
+			return conn.UpdateKey(attempt, native.PositionsBucket, key.name, data, expected)
+		}
+		if key.empty {
+			_, err = s.createIfAbsent(ctx, conn, positionsStream, key.subject, kindProgress, write)
+		} else {
+			_, err = write(ctx, key.last)
+		}
 		switch {
 		case err == nil:
 			return true, nil
 		case ctx.Err() != nil:
 			return false, ctx.Err()
-		case errors.Is(err, bus.ErrWrongLastSequence):
+		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists):
 		case errors.Is(err, bus.ErrUnacknowledged):
 			unconfirmed = &next
 		default:

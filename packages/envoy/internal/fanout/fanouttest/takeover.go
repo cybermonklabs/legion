@@ -53,6 +53,33 @@ func HoldLiveness(t testing.TB, ops Operators, slot uint32, holder string) (rele
 	}
 }
 
+// RequireRenewal fails t unless slot's liveness key, read at its stream's leader as ops' operator,
+// holds a renewal of holder at term. Read just before a writer hold's release, it shows that the
+// release comes within the liveness bucket's age of the owner's last renewal, the bound within
+// which an owner whose renewals run (store.Owner.Run) keeps its slot in place across the hold.
+func RequireRenewal(t testing.TB, ops Operators, slot uint32, holder string, term uint64) {
+	t.Helper()
+	msg, err := ops.Leader(LivenessStream).LastBySubject(testnats.Context(t), LivenessStream, LivenessSubject(store.LivenessKey(slot)))
+	if err != nil {
+		t.Fatalf("read slot %d's liveness key at its leader just before the release: %v; want %s's renewal at term %d there", slot, err, holder, term)
+	}
+	renewal, err := listenerwire.DecodeFanout[listenerwire.FanoutLiveness](msg.Data)
+	if err != nil || renewal.Holder != holder || renewal.Term != term {
+		t.Fatalf("just before the release, slot %d's liveness key at its leader holds %+v (%v) at %d, want %s's renewal at term %d: the release is not within the liveness bucket's age of that owner's last renewal", slot, renewal, err, msg.Sequence, holder, term)
+	}
+}
+
+// OwnerTerm is the term slot's owner key holds, read at envoy_fanout's leader as ops' operator.
+func OwnerTerm(t testing.TB, ops Operators, slot uint32) uint64 {
+	t.Helper()
+	msg := LastOn(t, ops.Leader(StateStream), StateStream, StateSubject(store.OwnerKey(slot)))
+	owner, err := listenerwire.DecodeFanout[listenerwire.FanoutOwner](msg.Data)
+	if err != nil {
+		t.Fatalf("decode slot %d's owner key at %d: %v", slot, msg.Sequence, err)
+	}
+	return owner.Term
+}
+
 // DirectLastGet is the subject of a direct get of the newest message on subject of stream, which a
 // bucket handle sends for a key's read (jetstream.KeyValue.Get on a bucket that allows direct gets).
 func DirectLastGet(stream, subject string) string {

@@ -174,10 +174,8 @@ func createdAtTheStreamsFirstSequence(t *testing.T, again createAgain, owner *Cl
 	}); err != nil {
 		t.Fatalf("Ensure after the delete, asked for the start %d: %v", asked, err)
 	}
-	if start.Name != fixedName(t, session) || !start.CreatedAt.Equal(consumerCreatedAt(t, consumers, session)) ||
-		!start.Created || start.Updated || start.StartSeq != first || start.Gap || start.Clamped ||
-		start.StreamID != id || start.AckFloor != first-1 {
-		t.Errorf("Ensure after the delete, asked for the start %d = %+v; want the consumer created at the stream's first sequence %d, the floor %d the delete recorded plus one, with no gap or clamp, stream %s and ack floor %d", asked, start, first, recordFloor, id, first-1)
+	if want := (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), Created: true, StartSeq: first, StreamID: id, AckFloor: first - 1}); start != want {
+		t.Errorf("Ensure after the delete, asked for the start %d = %+v; want %+v, the consumer created at the stream's first sequence, the floor %d the delete recorded plus one", asked, start, want, recordFloor)
 	}
 	requireConsumerStart(t, consumers, session, first, "the stream's first sequence, the floor the delete recorded plus one")
 	if again.lowered {

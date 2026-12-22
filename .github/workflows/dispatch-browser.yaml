@@ -58,17 +58,14 @@ jobs:
       - name: Build contracts for dispatch e2e
         run: bun run build:dispatch
         working-directory: packages/contracts
-      # The step builds runtime-inputs itself, as setup-bazel does only in a job with the remote
-      # cache: the nightly's jobs and a fork's have none, and their shards run all the same.
+      # Nightly runs and forks need runtime-inputs even when setup-bazel starts no remote cache.
       - name: Declare the browser runtime inputs
         id: browser-inputs
         env:
           BROWSER_IMAGE: *browser_image
           BROWSER_CONTAINER_OPTIONS: *browser_options
         run: |
-          bazel build --config=ci //tools/bazelci/cmd/runtime-inputs
-          runtime_inputs="$(bazel info --config=ci execution_root)/$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/runtime-inputs)"
-          "$runtime_inputs" browser >> "$GITHUB_ENV"
+          bash .github/scripts/dispatch-browser-runtime-inputs.sh >> "$GITHUB_ENV"
       - name: Browser-test dispatch dashboard (shard ${{ matrix.shard }} of ${{ strategy.job-total }})
         timeout-minutes: 34
         run: .github/scripts/dispatch-browser-shard-by-name.sh "${{ inputs.job }}" "${{ matrix.shard }}"

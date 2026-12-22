@@ -37,8 +37,9 @@ Which region?
 )
 
 // useInquiryAsTheWaitingType installs, through the server's path for the store's manifest, a block
-// schema that adds the type `inquiry`, a copy of `ask`, waiting on a person, and clears that
-// property on `ask`. The caller restores the process-wide schema (pmdoctest.UseBlockSchema).
+// schema that adds the type `inquiry`, a copy of `ask`, waiting on a person and a parent of
+// `reading`, and clears that property on `ask`. The caller restores the process-wide schema
+// (pmdoctest.UseBlockSchema).
 func useInquiryAsTheWaitingType(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := t.Context()
@@ -64,6 +65,9 @@ func useInquiryAsTheWaitingType(t *testing.T, database *store.Store) {
 
 		update graph_nodes set attributes = attributes || '{"waits_on_person":false}'::jsonb
 		where kind = 'supertag' and id = 'ask';
+
+		update graph_nodes set attributes = jsonb_set(attributes, '{parents}', coalesce(attributes->'parents', '[]'::jsonb) || '["inquiry"]'::jsonb)
+		where kind = 'supertag' and id = 'reading';
 	`); err != nil {
 		t.Fatalf("flag inquiry and clear ask in the store's block schema: %v", err)
 	}
@@ -163,6 +167,23 @@ func TestTheRestoreReadsTheBlocksOfATypeThatWaitsOnAPersonByTheStoresManifest(t 
 // specHead is the spec the restore tests below start from, with no block that waits on a person.
 const specHead = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n:::\n"
 
+// inquiry is inquiryBlock under the block id id.
+func inquiry(id string) string { return strings.Replace(inquiryBlock, "#q1", "#"+id, 1) }
+
+// sourceless gives the spec an answered block of typ, which the release before's agent then
+// drops, and points its ask's row at z5, a block no version of the spec held. It answers z5, the
+// block's wording and the ask's id.
+func sourceless(t *testing.T, issue *restoreIssue, typ string) (string, string, string) {
+	t.Helper()
+	issue.replaceAsPerson(issue.spec, specHead+"\n"+strings.Replace(inquiry("q5"), ":::inquiry{", ":::"+typ+"{", 1))
+	held := issue.answer(issue.spec, "q5", "REST.")
+	issue.replace(issue.spec, specHead)
+	if _, err := issue.database.Pool.Exec(t.Context(), `update asks set block_id = 'z5' where id = $1`, held); err != nil {
+		t.Fatalf("point the row of q5 at a block no version held: %v", err)
+	}
+	return "z5", "Which transport?", held
+}
+
 // The decisions step's restore writes each block of a type the store's manifest makes wait on a
 // person with the type of the block it takes the content from: the block the decisions document
 // holds, or the block of the spec's last version that held it, else the type the decisions
@@ -171,33 +192,20 @@ const specHead = "# Spec\n\n:::requirement{#r1}\nThe store holds the corpus.\n::
 // the spec's next settlement still collects it and its ask stands on it in the state it held,
 // under the id it held where a row named it. That holds where the restore moves the block,
 // rebuilds it from its row's wording, moves a block no row names, returns a block the spec held,
-// and rebuilds a block the room no longer holds, whether the finder's work or the pass's own plan
+// with the reading of a decisions section that restates its ask where the pass converts, and
+// rebuilds a block the room no longer holds, whether the finder's work or the pass's own plan
 // of the decisions document moves it. Written as an ask block, the settlement would collect no
 // block of it: it would retract the ask of a block with a row and open none for a block without
 // one. A block the restore builds from its ask's row alone, with no block or index entry
-// to take a type from, is an ask block while ask waits; while ask does not wait its type is
-// unresolved, and the pass fails DOC-1 on it, writes no version of the spec, leaves the ask's row
-// as it was and counts nothing restored.
+// to take a type from, is an ask block while ask waits.
 func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 	// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
 	const reworded = "Which wire protocol carries the calls?"
-	inquiry := func(id string) string { return strings.Replace(inquiryBlock, "#q1", "#"+id, 1) }
-	// sourceless gives the spec an answered block of typ, which the release before's agent then
-	// drops, and points its ask's row at z5, a block no version of the spec held.
-	sourceless := func(t *testing.T, issue *restoreIssue, typ string) (string, string, string) {
-		issue.replaceAsPerson(issue.spec, specHead+"\n"+strings.Replace(inquiry("q5"), ":::inquiry{", ":::"+typ+"{", 1))
-		held := issue.answer(issue.spec, "q5", "REST.")
-		issue.replace(issue.spec, specHead)
-		if _, err := issue.database.Pool.Exec(t.Context(), `update asks set block_id = 'z5' where id = $1`, held); err != nil {
-			t.Fatalf("point the row of q5 at a block no version held: %v", err)
-		}
-		return "z5", "Which transport?", held
-	}
 	for _, test := range []struct {
 		name string
 		// waits is the type the store's manifest makes wait on a person, typ the type of the
-		// block the spec holds after the restore ("" where the restore refuses it), and state the
-		// state of its ask once the spec settles.
+		// block the spec holds after the restore, and state the state of its ask once the spec
+		// settles.
 		waits, typ, state string
 		// write gives DOC-1 the block the restore writes, and answers that block, the wording it
 		// must hold, and the id of the ask that names it, "" for a block no row names.
@@ -205,6 +213,10 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 		// unlisted runs the pass over no work the finder read, so the pass's own plan of the
 		// decisions document moves the block (planDocumentMoves).
 		unlisted bool
+		// convert runs the pass with the conversion, and reading is the words that the spec's
+		// restored block must hold in a reading block, "" for none.
+		convert bool
+		reading string
 	}{
 		{name: "moved with its question row", waits: "inquiry", typ: "inquiry", state: "open", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
 			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("q1"))
@@ -246,6 +258,14 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 			issue.replace(issue.spec, specHead)
 			return "q4", "Which transport?", held
 		}},
+		{name: "returned with the reading of the section that restates it", waits: "inquiry", typ: "inquiry", state: "answered", convert: true, reading: "We keep one port for every call.", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
+			issue.replaceAsPerson(issue.spec, specHead+"\n"+inquiry("q8"))
+			held := issue.answer(issue.spec, "q8", "REST.")
+			issue.replace(issue.spec, specHead)
+			issue.document("decisions-md", "decisions.md", false, "decisions",
+				"# Decisions\n\n## Calls go over REST\n\nWe keep one port for every call. Decided in dispatch://DOC-1/ask/"+held+".\n")
+			return "q8", "Which transport?", held
+		}},
 		{name: "rebuilt after an agent dropped it from the room before the room settled", waits: "inquiry", typ: "inquiry", state: "open", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
 			decisions := issue.document("decisions-md", "decisions.md", false, "decisions", "# Decisions\n\n"+inquiry("q6"))
 			held := blockAskOn(t, issue.service, decisions, "q6").ID
@@ -261,9 +281,6 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 		{name: "built from its row alone while ask waits", waits: "ask", typ: "ask", state: "answered", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
 			return sourceless(t, issue, "ask")
 		}},
-		{name: "built from its row alone while ask does not wait", waits: "inquiry", typ: "", state: "answered", write: func(t *testing.T, issue *restoreIssue) (string, string, string) {
-			return sourceless(t, issue, "inquiry")
-		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			pmdoctest.UseBlockSchema(t, installedSchema(t))
@@ -273,35 +290,40 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 			}
 			block, wording, held := test.write(t, issue)
 
-			if test.typ == "" {
-				before := specVersions(t, issue.database, issue.spec)
-				step := NewDecisionStep(issue.database, "", nil)
-				step.UseDocuments(issue.service)
-				pass, err := step.RestoreAndConvert(t.Context(), "DOC", false, false)
-				if err != nil || len(pass.Done) != 0 || len(pass.Failed) != 1 || pass.Failed[0].Issue != "DOC-1" || !strings.Contains(pass.Failed[0].Err.Error(), "unresolved") {
-					t.Fatalf("the third phase answered %v, did %+v and failed %+v, want DOC-1 failed on the unresolved type of its block", err, pass.Done, pass.Failed)
-				}
-				if after := specVersions(t, issue.database, issue.spec); after != before {
-					t.Errorf("the spec has %d versions after the refused restore, want the %d it had", after, before)
-				}
+			if test.unlisted {
+				issue.restoreWith(nil, test.convert)
 			} else {
-				if test.unlisted {
-					issue.restoreWith(nil, false)
-				} else {
-					issue.run(false)
+				issue.run(test.convert)
+			}
+			opener := ":::" + test.typ + "{#" + block + " "
+			// holdsReading looks inside the block alone: a block that holds a reading opens and closes
+			// with a fence one colon longer than the reading's.
+			holdsReading := func(markdown string) bool {
+				at := strings.Index(markdown, ":"+opener)
+				if at < 0 {
+					return false
 				}
-				opener := ":::" + test.typ + "{#" + block + " "
-				markdown := issue.latest(issue.spec)
-				if !strings.Contains(markdown, opener) || test.typ != "ask" && strings.Contains(markdown, ":::ask{#"+block+" ") {
-					t.Fatalf("the spec's newest version holds %s as another type than %s:\n%s", block, test.typ, markdown)
-				}
-				if !strings.Contains(markdown, wording) {
-					t.Errorf("the spec's newest version holds no %q:\n%s", wording, markdown)
-				}
-				settleCurrentGeneration(t, issue.service, issue.spec)
-				if markdown := issue.latest(issue.spec); !strings.Contains(markdown, opener) {
-					t.Errorf("after the spec's settlement its newest version holds %s as another type than %s:\n%s", block, test.typ, markdown)
-				}
+				body := markdown[at:]
+				end := strings.Index(body, "\n::::\n")
+				return end >= 0 && strings.Contains(body[:end], ":::reading{") && strings.Contains(body[:end], test.reading)
+			}
+			markdown := issue.latest(issue.spec)
+			if !strings.Contains(markdown, opener) || test.typ != "ask" && strings.Contains(markdown, ":::ask{#"+block+" ") {
+				t.Fatalf("the spec's newest version holds %s as another type than %s:\n%s", block, test.typ, markdown)
+			}
+			if !strings.Contains(markdown, wording) {
+				t.Errorf("the spec's newest version holds no %q:\n%s", wording, markdown)
+			}
+			if test.reading != "" && !holdsReading(markdown) {
+				t.Errorf("the spec's newest version holds no reading %q in %s:\n%s", test.reading, block, markdown)
+			}
+			settleCurrentGeneration(t, issue.service, issue.spec)
+			markdown = issue.latest(issue.spec)
+			if !strings.Contains(markdown, opener) {
+				t.Errorf("after the spec's settlement its newest version holds %s as another type than %s:\n%s", block, test.typ, markdown)
+			}
+			if test.reading != "" && !holdsReading(markdown) {
+				t.Errorf("after the spec's settlement its newest version holds no reading %q in %s:\n%s", test.reading, block, markdown)
 			}
 			rows := askRowsOn(t, issue.service, issue.spec)
 			at := slices.IndexFunc(rows, func(row model.Ask) bool { return blockOf(row) == block })
@@ -309,5 +331,32 @@ func TestTheRestoreKeepsTheTypeOfABlockThatWaitsOnAPerson(t *testing.T) {
 				t.Errorf("the spec's asks are %s, want an %s ask on %s (%q where its row was)", askRowSummaries(rows), test.state, block, held)
 			}
 		})
+	}
+}
+
+// A block the decisions step's restore builds from its ask's row alone, with no block or index
+// entry to take a type from, has no type while ask does not wait on a person: the pass fails DOC-1
+// on its unresolved type, writes no version of the spec, and leaves the ask's row as it was,
+// answered and naming the block.
+func TestTheRestoreLeavesAnIssueUnappliedWhenItsBlockBuiltFromARowAloneHasNoTypeThatWaits(t *testing.T) {
+	// Not parallel: installs pmdoc's process-wide block schema through schemanodes.InstallFromStore.
+	pmdoctest.UseBlockSchema(t, installedSchema(t))
+	issue := newRestoreIssue(t, specHead)
+	useInquiryAsTheWaitingType(t, issue.database)
+	block, _, held := sourceless(t, issue, "inquiry")
+
+	before := specVersions(t, issue.database, issue.spec)
+	step := NewDecisionStep(issue.database, "", nil)
+	step.UseDocuments(issue.service)
+	pass, err := step.RestoreAndConvert(t.Context(), "DOC", false, false)
+	if err != nil || len(pass.Done) != 0 || len(pass.Failed) != 1 || pass.Failed[0].Issue != "DOC-1" || !strings.Contains(pass.Failed[0].Err.Error(), "unresolved") {
+		t.Fatalf("the third phase answered %v, did %+v and failed %+v, want DOC-1 failed on the unresolved type of its block", err, pass.Done, pass.Failed)
+	}
+	if after := specVersions(t, issue.database, issue.spec); after != before {
+		t.Errorf("the spec has %d versions after the refused restore, want the %d it had", after, before)
+	}
+	rows := askRowsOn(t, issue.service, issue.spec)
+	if at := slices.IndexFunc(rows, func(row model.Ask) bool { return blockOf(row) == block }); at < 0 || rows[at].State != "answered" || rows[at].ID != held {
+		t.Errorf("the spec's asks are %s, want an answered ask on %s (%q where its row was)", askRowSummaries(rows), block, held)
 	}
 }

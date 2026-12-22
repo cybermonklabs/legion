@@ -62,7 +62,7 @@ func TestAProcessStartedWhileNATSIsDownServesAndConnectsLater(t *testing.T) {
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		NATSURL:       natsURL,
 		SkipProvision: true,
-		Binary:        cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit),
+		Binary:        cmdtest.BuildStamped(t, "envoy-dispatch-nats-down", natsDownCommit, serverTag),
 		Env:           githubAppEnv(t, github.URL),
 	})
 

@@ -56,13 +56,8 @@ type keyRefusal struct {
 // at once.
 type clientRequester struct{ client *Client }
 
-func (r clientRequester) Request(ctx context.Context, msg *nats.Msg) (reply *nats.Msg, err error) {
-	kind := OperationPublish
-	if apiRequest(msg.Subject) {
-		kind = OperationAPI
-	}
-	defer func() { r.client.apiBank().operationAnswered(CallerKV, kind, reply, err) }()
-	return r.client.requestConfirmedMsg(ctx, CallerKV, msg)
+func (r clientRequester) Request(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	return r.client.requestConfirmedMsg(ctx, msg)
 }
 
 // ConnRequester is a consumernames.Requester over Conn, a connection no bus client owns, through
@@ -278,19 +273,27 @@ func freshTarget(sessionID string, subjects []string) ([]string, error) {
 
 // freshCreate is the consumernames.CreateFunc of sessionID's consumers on filters: create's
 // consumer, at the start Names gives, clamped past the stream's end to its first sequence as every
-// create is (pastStreamEnd, firstStart), carrying the session in its metadata. Each create the
-// server confirmed writes what it did to *result, and logs the clamp and a start the resume record
-// lowered (lowered, set by the first-create rule) as create does.
-func (s *SessionConsumers) freshCreate(sessionID string, filters []string, result *SessionConsumerStart, lowered *loweredStart) consumernames.CreateFunc {
+// create is (pastStreamEnd, firstStart), carrying the session in its metadata. A start that
+// *judged holds a restart's verdict on (keepAtFloor) is clamped to the first sequence of that
+// verdict's read with no wait of its own, as create clamps one; judged is nil, or holds a zero
+// seq, where no verdict stands. Each create the server confirmed writes what it did to *result,
+// and logs the clamp and a start the resume record lowered (lowered, set by the first-create rule)
+// as create does.
+func (s *SessionConsumers) freshCreate(sessionID string, filters []string, result *SessionConsumerStart, lowered *loweredStart, judged *judgedEnd) consumernames.CreateFunc {
 	return func(ctx context.Context, name string, start consumernames.Start) (*jetstream.ConsumerInfo, error) {
-		state, err := s.streamState(ctx)
-		if err != nil {
-			return nil, err
-		}
 		startSeq := start.Seq
-		bound, clamped, err := s.pastStreamEnd(ctx, state, startSeq)
-		if err != nil {
-			return nil, err
+		var bound sessionStreamState
+		clamped := true
+		if judged != nil && judged.seq != 0 && judged.seq == startSeq {
+			bound = judged.read
+		} else {
+			state, err := s.streamState(ctx)
+			if err != nil {
+				return nil, err
+			}
+			if bound, clamped, err = s.pastStreamEnd(ctx, sessionID, state, startSeq); err != nil {
+				return nil, err
+			}
 		}
 		if clamped {
 			startSeq = bound.firstStart()
@@ -317,7 +320,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 				slog.String("consumer", name),
 				slog.Uint64("asked_start", lowered.asked),
 				slog.Uint64("record_floor", lowered.floor),
-				slog.String("stream_id", state.id))
+				slog.String("stream_id", bound.id))
 		}
 		if clamped {
 			s.logger.Warn("session consumer start past the stream's end, created at the stream's first sequence",
@@ -328,7 +331,7 @@ func (s *SessionConsumers) freshCreate(sessionID string, filters []string, resul
 				slog.String("stream_id", bound.id),
 				slog.Uint64("consumer_start", startSeq))
 		}
-		*result = SessionConsumerStart{Created: true, Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, StreamID: bound.id, AckFloor: startSeq - 1, LastSeq: bound.lastSeq}
+		*result = SessionConsumerStart{Created: true, Name: name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < bound.firstSeq, Clamped: clamped, StreamID: bound.id, AckFloor: startSeq - 1}
 		return info, nil
 	}
 }
@@ -427,7 +430,7 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 	var result SessionConsumerStart
 	var lowered loweredStart
 	sel, created, err := s.fresh.names.Ensure(ctx, sessionID, consumernames.CreateRequest{
-		Create: s.freshCreate(sessionID, filters, &result, &lowered),
+		Create: s.freshCreate(sessionID, filters, &result, &lowered, nil),
 		First:  s.freshFirst(sessionID, startSeq, wasStopped, &lowered),
 		Lower:  startSeq,
 	})
@@ -502,19 +505,19 @@ func (s *SessionConsumers) freshInfo(ctx context.Context, sessionID string) (*je
 // predecessor's delete did after. A replace that failed before its publish reports nothing, since
 // the predecessor is still the current, and a round the record's conflict sends back counts again
 // from the info that round reads, so one restart reports once.
-//
-// A replacement reports Redeliver where its predecessor, as the restart read it before the
-// replace, had delivered messages awaiting an acknowledgement, which the replacement delivers
-// again, as the fixed mode's recreate reports it. A current Step 0 published for an open operation
-// is the fixed mode's create at the start a failed restart left pending: no Redeliver.
 func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID string, subjects []string, dropRequests bool) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
 	}
 	var result SessionConsumerStart
-	create := s.freshCreate(sessionID, filters, &result, nil)
+	// judged is the round's keep check's verdict that the consumer's next sequence is past the
+	// stream's end, which the replacement's create then takes (freshCreate); each round clears it,
+	// so a verdict stands only for the round that reached it.
+	var judged judgedEnd
+	create := s.freshCreate(sessionID, filters, &result, nil, &judged)
 	for conflicts := 0; ; {
+		judged = judgedEnd{}
 		stream := s.joinStreamRead()
 		sel, err := s.fresh.names.SelectExisting(ctx, sessionID, create)
 		if err := s.freshAnswer(sessionID, err); err != nil {
@@ -528,10 +531,13 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 		}
 		name, info := sel.Record.Current, sel.Info
 		if mayKeepAtFloor(info, dropRequests) {
-			start, kept, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
+			start, kept, past, err := s.keepAtFloor(ctx, sessionID, name, info, filters, stream)
 			if err != nil || kept {
 				start.Name = name
 				return start, err
+			}
+			if past != nil {
+				judged = *past
 			}
 		}
 		startSeq := ackFloor(info) + 1
@@ -549,12 +555,7 @@ func (s *SessionConsumers) freshRestartAtFloor(ctx context.Context, sessionID st
 			return SessionConsumerStart{}, err
 		}
 		s.reportNarrowed(sessionID, passedOver)
-		start, err := s.published(ctx, replaced, result, filters)
-		if err != nil {
-			return start, err
-		}
-		start.Redeliver = info.NumAckPending > 0
-		return start, nil
+		return s.published(ctx, replaced, result, filters)
 	}
 }
 
@@ -589,7 +590,7 @@ func (s *SessionConsumers) freshKeepListed(ctx context.Context, sessionID string
 	if startSeq > state.lastSeq+1 {
 		return SessionConsumerStart{}, false, nil
 	}
-	return SessionConsumerStart{Name: info.Name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1, LastSeq: state.lastSeq}, true, nil
+	return SessionConsumerStart{Name: info.Name, CreatedAt: info.Created, StartSeq: startSeq, Gap: startSeq < state.firstSeq, StreamID: state.id, AckFloor: startSeq - 1}, true, nil
 }
 
 // freshDelete is Delete in the fresh mode: the delete through the session's record, which records

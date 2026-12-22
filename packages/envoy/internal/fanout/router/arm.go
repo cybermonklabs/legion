@@ -19,21 +19,21 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// Arm runs the replica's acquired router and partitions. A local damage hold prevents the replica
-// from acquiring the router until its damaged record reads whole, is deleted or leaves the
-// stream. The damage alert requests operator investigation; the arm starts no restore.
+// Arm runs the replica's acquired router and partitions. A slot whose owner stopped at a skipped
+// sequence stays stopped in its owner key, in the phase damaged: its owner holds it there while
+// this replica lives, and a replica that takes it after a loss of this one holds it too, until the
+// damage ends (store.Owner.HoldDamaged). The damage alert requests operator investigation; the arm
+// starts no restore.
 type Arm struct {
 	conn *nats.Conn
 	cfg  Config
 	log  *slog.Logger
 
 	mu sync.Mutex
-	// router is the router the arm runs now, nil for none; damaged holds the router after one it
-	// ran stopped at a record it cannot load, nil for none; owned is each partition it runs now;
+	// router is the router the arm runs now, nil for none; owned is each partition it runs now;
 	// acquiring is each slot whose acquisition is under way, store.RouterSlot for the router's;
 	// ended counts what the routers and owners it ran before counted.
 	router    *Router
-	damaged   *store.DamageHold
 	owned     map[uint32]*Owner
 	acquiring map[uint32]bool
 	ended     Counts
@@ -43,8 +43,8 @@ type Arm struct {
 }
 
 // New is the read-once arm of cfg on conn, a connection as fan-out's storage user under
-// InboxPrefix, which the replica's router and every owner it runs share, as they share the
-// replica's ClockSkew and ValidationClaims.
+// store.InboxPrefix (store.DialStorage), which the replica's router and every owner it runs share,
+// as they share the replica's ClockSkew and ValidationClaims.
 func New(conn *nats.Conn, cfg Config) (*Arm, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
@@ -91,14 +91,32 @@ func (a *Arm) Counts() Counts {
 	return total
 }
 
+// TakeWindowMaxAboveCheckpoint ends the current timed window of each partition the arm runs and of
+// its router, and answers, by partition, the most decided sources above the partition's committed
+// checkpoint at once in that window (scan.Partition.TakeWindowMaxAboveCheckpoint), and under the
+// router's slot (store.RouterSlot) the most sources the router held above its own at once
+// (Router.TakeWindowMaxAboveCheckpoint); none where the arm runs nothing.
+func (a *Arm) TakeWindowMaxAboveCheckpoint() map[uint32]int {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	// An owner that ended inside the window, a router among them, contributes nothing to it.
+	taken := make(map[uint32]int, len(a.owned)+1)
+	for partition, o := range a.owned {
+		taken[partition] = o.p.TakeWindowMaxAboveCheckpoint()
+	}
+	if a.router != nil {
+		taken[store.RouterSlot] = a.router.TakeWindowMaxAboveCheckpoint()
+	}
+	return taken
+}
+
 // Run starts an acquisition of each eligible slot with none under way each round, concurrently
 // and without an initial delay. A round waits for no acquisition, so the next one reads the
 // liveness keys one read interval after it, and a slot whose key ages out a read after another's
 // is taken while the other's takeover still runs. The round's liveness snapshot only selects
 // candidates; each acquisition checks liveness again with its opening reads before attempting the
-// owner-key compare-and-set. A local router damage hold is reconsidered before candidate
-// selection, and holds no partition back. Cancellation waits for every started acquisition and
-// owner loop, leaving acquired slots for Drain.
+// owner-key compare-and-set. Cancellation waits for every started acquisition and owner loop,
+// leaving acquired slots for Drain.
 func (a *Arm) Run(ctx context.Context) error {
 	if !a.running.CompareAndSwap(false, true) {
 		return errors.New("router: the arm runs already")
@@ -126,7 +144,6 @@ func (a *Arm) Run(ctx context.Context) error {
 }
 
 func (a *Arm) contend(ctx context.Context, liveness jetstream.KeyValue) {
-	a.release(ctx)
 	live, routed, ok := a.readLiveness(ctx, liveness)
 	if !ok {
 		return
@@ -168,38 +185,15 @@ func (a *Arm) acquire(ctx context.Context, slot uint32, start func(context.Conte
 	}()
 }
 
-// mayRoute reports whether the arm may take the router: it runs none, and holds none for damage.
+// mayRoute reports whether the arm may take the router: it runs none.
 func (a *Arm) mayRoute() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.router == nil && a.damaged == nil
-}
-
-// release reads again the record a router it ran stopped at, where that read is due
-// (store.DamageHold.Release), and lets the arm contend for the router again once the damage has
-// ended.
-func (a *Arm) release(ctx context.Context) {
-	a.mu.Lock()
-	hold := a.damaged
-	a.mu.Unlock()
-	if hold == nil {
-		return
-	}
-	released, err := hold.Release(ctx, a.conn, a.cfg.clock().Now())
-	switch {
-	case err != nil:
-		a.log.Warn("the read of the damaged router's record failed; the replica reads it again later", "holder", a.cfg.Holder, "error", err)
-	case released:
-		a.log.Info("the damaged router's record reads whole, is deleted or has left the stream; the replica contends for the router again", "holder", a.cfg.Holder)
-		a.mu.Lock()
-		a.damaged = nil
-		a.mu.Unlock()
-	}
+	return a.router == nil
 }
 
 // startRouter acquires the router and runs it until it stops or ctx ends; a router that stops
-// while the arm runs is closed, and the arm contends for the router again, once the damage ends
-// where it stopped at damage.
+// while the arm runs is closed, and the arm contends for the router again.
 func (a *Arm) startRouter(ctx context.Context) {
 	r, err := activateRouter(ctx, a.conn, a.cfg, true)
 	if err != nil {
@@ -220,18 +214,10 @@ func (a *Arm) startRouter(ctx context.Context) {
 			// The arm is stopping: the router stays, for Drain.
 			return
 		}
-		hold, damaged := store.HoldDamage(err, a.cfg.clock().Now())
-		if damaged {
-			a.log.Warn("the router stopped at a record its stream cannot load; the replica contends for it again only once the damage ends", "holder", a.cfg.Holder, "term", r.Term(), "error", err)
-		} else {
-			a.log.Warn("the router stopped; the replica contends for it again", "holder", a.cfg.Holder, "term", r.Term(), "error", err)
-		}
+		a.log.Warn("the router stopped; the replica contends for it again", "holder", a.cfg.Holder, "term", r.Term(), "error", err)
 		r.Close()
 		a.mu.Lock()
 		a.router = nil
-		if damaged {
-			a.damaged = hold
-		}
 		a.ended.add(r.Counts())
 		a.mu.Unlock()
 	}()

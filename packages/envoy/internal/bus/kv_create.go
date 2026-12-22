@@ -130,7 +130,6 @@ type streamCreateOutcome uint8
 const (
 	streamCreateUnconfirmed streamCreateOutcome = iota
 	streamCreateConfirmed
-	streamAlreadyPresent
 )
 
 // streamCreator reads the attribution in a copied bucket's STREAM.CREATE answer. The legacy
@@ -158,13 +157,10 @@ func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamCo
 	if err != nil {
 		return streamCreateUnconfirmed, err
 	}
-	attempt := JetStreamAPIBankOn(conn).RawAttempt(CallerStreamSubjects, jsAPI("STREAM.CREATE", cfg.Name))
 	msg, err := conn.RequestWithContext(ctx, jsAPI("STREAM.CREATE", cfg.Name), payload)
 	if err != nil {
-		attempt.Refused(err)
 		return streamCreateUnconfirmed, err
 	}
-	attempt.Answered(msg.Data, msg.Header)
 	var reply struct {
 		Error     *nats.APIError `json:"error"`
 		Cluster   *struct{}      `json:"cluster"`
@@ -184,7 +180,7 @@ func requestStreamCreate(conn *nats.Conn, wait time.Duration, cfg *nats.StreamCo
 	case reply.DidCreate:
 		return streamCreateConfirmed, nil
 	default:
-		return streamAlreadyPresent, nil
+		return streamCreateUnconfirmed, &BucketExistsReply{data: msg.Data}
 	}
 }
 

@@ -5,7 +5,8 @@
 // account layout nativeaccounts renders, whose users are fan-out's storage user, alone in a
 // JetStream-disabled serving account, a role-service stand-in, the test writer and an operator in
 // each store account (StartRig); a connection as fan-out's storage user through a proxy that
-// records every subject it publishes (Rig.ConnectFanout); a writer hold of a store account
+// records every subject it publishes (Rig.ConnectFanout), or one dialled as a deployment dials it
+// through a proxy of its own (Rig.DialStorage); a writer hold of a store account
 // (Rig.HoldWriters); and, under the natslive tag, the three-server cluster of the same layout a
 // fence-proof test runs on (Cluster).
 package fanouttest
@@ -46,10 +47,13 @@ type Options struct {
 	// Partitions is the partition count whose reader durables of envoy_presence and
 	// envoy_session_positions Stores makes (ProvisionReaders); 0 makes none.
 	Partitions uint32
-	// NotificationsAllowDeletes makes ENVOY_NOTIFICATIONS without deny_delete and deny_purge, for a
-	// case that deletes from its middle to stand for damage: a server that repairs a damaged block
-	// loses the messages past the damage, and the stream's deleted list names them though it refuses
-	// every delete.
+	// NotificationsAllowDeletes makes ENVOY_NOTIFICATIONS without deny_delete and deny_purge. A case
+	// that deletes from its middle to stand for damage (a server that repairs a damaged block loses
+	// the messages past the damage, and the stream's deleted list names them though it refuses every
+	// delete) denies both again once its delete is made (DenyNotificationsDeletes), before an owner
+	// reads the stream, since under them no validation record's claim can be checked
+	// (store.ErrClaimUnavailable) and no owner of partition 0 activates; a case that keeps them
+	// allowed is one of a reader that must answer that unavailable.
 	NotificationsAllowDeletes bool
 	// NotificationsAllowPurges makes ENVOY_NOTIFICATIONS without deny_purge while it keeps
 	// deny_delete, for a case of a reader that must refuse a stream from which a purge can take a
@@ -64,6 +68,21 @@ type Options struct {
 	// ControlAge is ENVOY_CONTROL's age, which a test of a pass copy that ages out sets short; 0 for
 	// its fixed settings' own.
 	ControlAge time.Duration
+	// LivenessAge is the liveness bucket's age, how long it keeps a key after its last write, which a
+	// test that waits for a crashed or stopped owner's key to age out sets short; 0 for its fixed
+	// settings' own. A test that sets it runs its owners at LivenessEvery.
+	LivenessAge time.Duration
+}
+
+// LivenessEvery is the renewal interval (store.Config.LivenessEvery) of an owner whose liveness
+// bucket Stores made with o: store.LivenessEvery in the proportion o's LivenessAge holds to the fixed
+// age, so a renewal keeps the same share of the key's age; 0, the store's own, for the fixed age.
+func (o Options) LivenessEvery() time.Duration {
+	if o.LivenessAge == 0 {
+		return 0
+	}
+	fixed := topology.FanoutLivenessFixedSettings().Bucket.TTL
+	return time.Duration(float64(o.LivenessAge) * float64(store.LivenessEvery) / float64(fixed))
 }
 
 // declared are the stores Stores makes, in the order it makes them, with options applied:
@@ -76,7 +95,7 @@ type Options struct {
 //     duplicate window no longer than an age the options shorten.
 //   - ENVOY_MAILBOXES, as topology.MailboxFixedSettings declares it, with a stream identity.
 //   - envoy_fanout and its liveness bucket, as topology.FanoutStateFixedSettings and
-//     topology.FanoutLivenessFixedSettings declare them.
+//     topology.FanoutLivenessFixedSettings declare them, with a liveness age the options shorten.
 //   - envoy_presence and envoy_session_positions, as their owners' fixed settings declare them
 //     (topology.PresenceFixedSettings and SessionPositionsFixedSettings), each made as the stream
 //     its bucket row declares with a stream identity of its own, under which an owner reads it,
@@ -121,12 +140,14 @@ func declared(options Options) []topology.Store {
 		config.Metadata = map[string]string{bus.StreamIDMetadataKey: id.New()}
 		row.Stream, row.Bucket = &config, nil
 	}
+	liveness := topology.FanoutLivenessFixedSettings()
+	liveness.Bucket.TTL = cmp.Or(options.LivenessAge, liveness.Bucket.TTL)
 	return []topology.Store{
 		notifications,
 		control,
 		mailboxes,
 		state,
-		topology.FanoutLivenessFixedSettings(),
+		liveness,
 		presence,
 		positions,
 		topology.TransfersFixedSettings(),
@@ -372,17 +393,36 @@ func (r *Rig) ConnectFanout(t testing.TB, member int, opts ...natsgo.Option) (*n
 	return conn, proxy
 }
 
-// KeepPinned is a replica's pinned connection as fan-out's storage user to urls
-// (store.PinnedClient), once its first client is dialled: the replica dials each client, the first
-// and the replacement of each whose connection ended, with bus.WithoutReconnect. It closes when the
-// test ends.
+// DialStorage is fan-out's storage connection to member as a deployment dials it
+// (store.DialStorage), as fan-out's storage user, through a proxy of its own started with
+// testnats.ProxyRecordSubjects, once it has connected. Both end with the test.
+func (r *Rig) DialStorage(t testing.TB, member int) (*natsgo.Conn, *testnats.Proxy) {
+	t.Helper()
+	proxy := testnats.StartProxy(t, r.Servers[member].URL(), testnats.ProxyRecordSubjects())
+	conn, err := store.DialStorage(t.Name(), []string{proxy.URL()}, r.Fanout.Seed, slog.Default())
+	if err != nil {
+		t.Fatalf("dial fan-out's storage connection to member %s: %v", r.Name(member), err)
+	}
+	t.Cleanup(conn.Close)
+	testwait.Until(t, "fan-out's storage connection to connect", func() (natsgo.Status, bool) {
+		status := conn.Status()
+		return status, status == natsgo.CONNECTED
+	})
+	return conn, proxy
+}
+
+// KeepPinned is KeepPinnedLogging to the default logger.
 func (u Users) KeepPinned(t testing.TB, urls ...string) *store.PinnedClient {
 	t.Helper()
-	options := bustest.AnsweredOnTheWallClock(t, bus.WithName(t.Name()+" pinned"), bus.WithEnvironment(testnats.SeedOnly(u.Fanout.Seed)),
-		bus.WithInboxPrefix(u.Fanout.InboxPrefix), bus.WithoutStreamSubjects(), bus.WithoutReconnect())
-	pinned := store.KeepPinnedClient(context.Background(), func() (*bus.Client, error) {
-		return bus.Connect(urls, options...)
-	}, slog.Default())
+	return u.KeepPinnedLogging(t, slog.Default(), urls...)
+}
+
+// KeepPinnedLogging is a replica's pinned connection as fan-out's storage user to urls, kept as a
+// deployment keeps it (store.KeepPinnedClient, which dials each client with store.DialPinned), once
+// its first client is dialled, logging each dial that failed to log. It closes when the test ends.
+func (u Users) KeepPinnedLogging(t testing.TB, log *slog.Logger, urls ...string) *store.PinnedClient {
+	t.Helper()
+	pinned := store.KeepPinnedClient(context.Background(), t.Name(), urls, u.Fanout.Seed, log, bustest.AnsweredOnTheWallClock(t)...)
 	t.Cleanup(pinned.Close)
 	testwait.Until(t, "the replica's first pinned connection", func() (bool, bool) {
 		dialled := pinned.Client() != nil

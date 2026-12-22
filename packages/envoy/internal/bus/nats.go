@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // ConnectOption configures a client: Connect and ConnectOwningStream take every one. Dial takes
@@ -31,10 +32,10 @@ type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
 // WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait and WithRedialWait. Dial's
-// name and environment are its parameters, so WithName and WithEnvironment are not DialOptions,
-// and neither are WithoutReconnect or the options of a client's JetStream (WithReplicas,
-// WithPublishAcknowledgementClock).
+// WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait, WithRedialWait and
+// WithCredential. Dial's name and environment are its parameters, so WithName and WithEnvironment
+// are not DialOptions, and neither are WithoutReconnect or the options of a client's JetStream
+// (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -48,6 +49,8 @@ type connectOpts struct {
 	name                        string
 	replicas                    int
 	streamMaxBytes              int64
+	interestRetention           bool
+	retentionDurable            bool
 	keepInterval                time.Duration
 	keepClock                   clock.Clock
 	pullClock                   clock.Clock
@@ -86,8 +89,9 @@ type connectOpts struct {
 	publishRefusalsUnlogged     bool
 	lossAtOnce                  bool
 	withoutReconnect            bool
-	credential                  nats.Option
-	jetStreamAPIBank            *JetStreamAPIBank
+	// credential and keeper are WithCredential's, nil for the credential the environment names.
+	credential nats.Option
+	keeper     natscred.Keeper
 	// logger is where the client and its connections write their lines (WithLogger):
 	// followsDefault, which writes where slog.Default() points at each line, when no option names
 	// one.
@@ -202,6 +206,22 @@ func (o connectOpts) streamConfig() nats.StreamConfig {
 	return cfg
 }
 
+// WithInterestRetention sets the retention the client's retention steps switch the stream to:
+// interest when enabled, once this generation's retention durable exists (switchRetention); the
+// default leaves the deployed retention as it is. It acts only in a client that makes those steps
+// (HoldRetention). An operator sets it only after every consumer of the stream runs a build that
+// supports interest retention (packages/envoy/deploy/README.md, ENVOY_NOTIFICATIONS_RETENTION).
+func WithInterestRetention(enabled bool) ConnectOption {
+	return clientOption(func(o *connectOpts) { o.interestRetention = enabled })
+}
+
+// withRetentionDurable makes the owning client's retention steps from its first connect
+// (retentionHold.enabled), as HoldRetention makes them from the moment it is called; the bus
+// package's tests take it to start a client whose steps run from the start.
+func withRetentionDurable() ConnectOption {
+	return clientOption(func(o *connectOpts) { o.retentionDurable = true })
+}
+
 // AcknowledgementClock supplies deadline contexts for publish windows and stored publishes.
 type AcknowledgementClock interface {
 	WithTimeout(context.Context, time.Duration) (context.Context, context.CancelFunc)
@@ -273,9 +293,11 @@ func WithAfterPublishTransport(after func(topic string, jetStream bool)) Connect
 // keeper after it (keepStream). Neither ever lowers a deployed limit, so an operator's raise of a
 // full stream stands and programs with different limits leave the largest; lowering one is an
 // operator step once every program's setting is lowered. A full stream refuses a new publish
-// (ErrStreamFull) and keeps every stored message, which leaves only by age, so the limit must sit
-// above what the stream takes in its age. 0, the default, sets none: the stream is created with no
-// byte limit, and a deployed stream keeps the limit it has.
+// (ErrStreamFull) and drops no stored message to make room: under limits retention a message
+// leaves only by age, and under interest retention a GitHub CI copy can also leave once every
+// consumer that covers it acknowledged it, so the limit must sit above what the stream keeps in its
+// age. 0, the default, sets none: the stream is created with no byte limit, and a deployed stream
+// keeps the limit it has.
 func WithStreamMaxBytes(n int64) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.streamMaxBytes = n })
 }
@@ -715,8 +737,7 @@ type recoverableSubscription struct {
 //
 // A Client writes its lines through log, which a zero-value Client answers with followsDefault.
 type Client struct {
-	Conn             *nats.Conn
-	jetStreamAPIBank *JetStreamAPIBank
+	Conn *nats.Conn
 	// severable is Conn with its dialer, stored beside Conn under mu at each write of Conn
 	// (noteSeverable: install, ensureConnWithContext). Sever and clientOwning read it without mu,
 	// which a caller can hold while it waits for nats.go's lock (ResendRefusedCore, Close,
@@ -748,8 +769,10 @@ type Client struct {
 	// nats.go's answer for its connection's close, the order nats.go gives when close clears the
 	// pending requests before its status report.
 	lifeEndGate func()
-	// jetStreamWatchTaken counts watches taken by a legacy wrapper or RequestOnConnection.
-	// Nothing outside a test sets it.
+	// jetStreamWatchTaken runs as a call takes its connection's watch, before it reads it: through
+	// watchOwnedConnection (a watched call of a JetStream context or a bucket handle, watchedBy, and
+	// BoundedOn) or RequestOnConnectionWithoutWait. Nothing outside a test sets it: a test counts
+	// those watches, holds one until the connection has dropped, or reads one as a call admitted.
 	jetStreamWatchTaken func()
 	// watchRead, when not nil, is called with the read of the watch a call through a bucket handle
 	// or a JetStream context is waited for beside (watchedBy), on the goroutine that reads it, and
@@ -1016,6 +1039,7 @@ type Client struct {
 	// streamConfig is the stream an owning client ensures on its first connect and on every
 	// connection event after it (ensureStreamOn); nil for a client that owns no stream.
 	streamConfig *nats.StreamConfig
+	retention    retentionHold
 	// deployedSubjects holds the read of the deployed stream's subjects the client keeps
 	// (DeployedStreamCaptures, keepSubjects): the subjects that read answered, and when it started
 	// among the client's reads; nil until the client has kept one.
@@ -1165,7 +1189,8 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 			return nil, err
 		}
 	}
-	credential, err := opts.connectCredential(environment)
+	opts.environment = environment
+	credential, err := opts.presentedCredential()
 	if err != nil {
 		return nil, err
 	}
@@ -1260,7 +1285,7 @@ func newClient(configured []string, ownsStream bool, opts connectOpts) (*Client,
 			return nil, err
 		}
 	}
-	credential, err := opts.connectCredential(opts.environment)
+	credential, err := opts.presentedCredential()
 	if err != nil {
 		return nil, err
 	}
@@ -1393,7 +1418,6 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		requestExpiry:               opts.requestExpiry,
 		closedHook:                  opts.closedHook,
 		closeSettleBound:            opts.closeSettleBound,
-		jetStreamAPIBank:            opts.jetStreamAPIBank,
 		stopCh:                      make(chan struct{}),
 		logger:                      opts.logger,
 	}
@@ -1404,6 +1428,8 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 	stream := opts.streamConfig()
 	if ownsStream {
 		c.streamConfig = &stream
+		c.retention.enabled.Store(opts.retentionDurable)
+		c.retention.interest = opts.interestRetention
 	} else if opts.withoutStreamSubjects {
 		// The client holds no deployed subjects and reads none: subjectsRefused stops every later
 		// read, a judgement's (subjectsReadSince, rereadForTransport) and the periodic one
@@ -1490,11 +1516,7 @@ func (c *Client) jetStreamOn(nc *nats.Conn) (nats.JetStreamContext, error) {
 	if c.customAcknowledgementClock() {
 		timeout = 0 // nats.go disables its async timeout at zero.
 	}
-	js, err := tracedJetStream(c.apiBank(), nc, nats.MaxWait(c.jetStreamWait()), nats.PublishAsyncTimeout(timeout))
-	if err != nil {
-		return nil, err
-	}
-	return namedRequests{JetStreamContext: js, conn: nc, bucketCreateWait: c.jetStreamWait(), operations: c.apiBank()}, nil
+	return jetStreamOn(nc, c.jetStreamWait(), nats.PublishAsyncTimeout(timeout))
 }
 
 func (c *Client) customAcknowledgementClock() bool {
@@ -1604,8 +1626,9 @@ const streamSubjectsRereadGap = 250 * time.Millisecond
 // and keeps the subjects it carries afterwards as a read of them like any other: numbered as it
 // starts, and kept unless the client already keeps a read that started after it (keepSubjects).
 // The ensure's own list is what it wrote, after a read of its own, or what that read answered
-// when it wrote nothing (the stream needed no change, or a newer
-// build's generation owns its settings). A read the client began between the ensure's read and its
+// when it wrote nothing (the stream needed no change, a newer build's generation owns its
+// settings, or it runs interest retention at a lower generation before this client confirmed its
+// retention durable). A read the client began between the ensure's read and its
 // write can be answered before the write lands, so when a read began while the ensure ran, the
 // subjects are read back once the ensure ends, numbered as that read-back starts: a read answered
 // before the write started before it and keeps nothing over it. An ensure no read began during
@@ -1618,7 +1641,7 @@ const streamSubjectsRereadGap = 250 * time.Millisecond
 // (WithClock), each carried by ctx (withStartGuard, withWaitClock).
 func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, defaultsAnUnsetCap bool, at streamEnsure) error {
 	started := c.subjectsReadSeq.Add(1)
-	subjects, err := ensureStreamWithConfig(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.log(), js, c.streamConfig, defaultsAnUnsetCap, at)
+	subjects, err := ensureStreamWithConfig(c.withRetentionConfirmed(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard())), c.log(), js, c.streamConfig, defaultsAnUnsetCap, at)
 	if err != nil {
 		return err
 	}
@@ -1630,6 +1653,17 @@ func (c *Client) ensureStream(ctx context.Context, js nats.JetStreamContext, def
 	}
 	c.keepSubjects(started, subjects)
 	return nil
+}
+
+// retentionStepLogged returns no error: the stream works under its earlier retention, and
+// switchRetention or the next keeper pass makes the step again. A step that fails while the client
+// stops is not logged.
+func (c *Client) retentionStepLogged(ctx context.Context, msg string, step func(context.Context) error) {
+	ctx, cancel := hangGuard(withStartGuard(withWaitClock(ctx, c.ownClock()), c.ownStartGuard()), c.ownStartGuard())
+	defer cancel()
+	if err := step(withReadLimit(ctx)); err != nil && !c.stopped() {
+		c.warnRetentionStep(msg, err)
+	}
 }
 
 // ensureStreamOn is an owning client's reconnect hook: it ensures the stream on conn after each
@@ -1663,13 +1697,29 @@ func (c *Client) ensureStreamOn(ctx context.Context, conn *nats.Conn) error {
 // ensureStreamReported ensures the stream through js with what conn's server reports it is
 // (Client.connectedDefaultsAnUnsetCap), waiting for that report until versionCtx is done or
 // natsversion.VersionWait passes; a connection that reports none in that time ensures nothing and
-// answers the error. ctx ends the ensure itself, made for at (ensureStream).
+// answers the error. ctx ends the ensure itself, made for at (ensureStream). Around the ensure it
+// makes the retention steps: createRetentionDurableFirst before it, and at a start switchRetention
+// after it. Each step's failure is logged, never returned.
 func (c *Client) ensureStreamReported(versionCtx, ctx context.Context, conn *nats.Conn, js nats.JetStreamContext, at streamEnsure) error {
 	defaultsAnUnsetCap, err := c.connectedDefaultsAnUnsetCap(versionCtx, conn)
 	if err != nil {
 		return err
 	}
-	return c.ensureStream(ctx, c.readsOwnRefusals(conn, js), defaultsAnUnsetCap, at)
+	js = c.readsOwnRefusals(conn, js)
+	c.retentionStepLogged(ctx, "envoy nats retention durable not created before the stream's ensure", func(ctx context.Context) error {
+		return c.createRetentionDurableFirst(ctx, js)
+	})
+	if err := c.ensureStream(ctx, js, defaultsAnUnsetCap, at); err != nil {
+		return err
+	}
+	// A reconnect leaves the switch to the keeper, so the hooks after its ensure wait for one
+	// retention step at most (createRetentionDurableFirst).
+	if at == atStart {
+		c.retentionStepLogged(ctx, "envoy nats stream retention not switched; the keeper tries again", func(ctx context.Context) error {
+			return c.switchRetention(ctx, js, true)
+		})
+	}
+	return nil
 }
 
 // lookOnce is a context already done, for a read of the server version that must not wait: given
@@ -1709,7 +1759,7 @@ func (c *Client) readDeployedSubjects(ctx context.Context, conn *nats.Conn, time
 // user cannot read them later either, so the client keeps deciding by what it holds, and reads no
 // more (subjectsRefused).
 func (c *Client) readDeployedSubjectsAs(ctx context.Context, conn *nats.Conn, timeout time.Duration, started uint64) bool {
-	js, err := jetStreamObservedBy(c.apiBank(), conn, nats.MaxWait(timeout))
+	js, err := JetStreamOn(conn, nats.MaxWait(timeout))
 	if err == nil {
 		var subjects []string
 		if subjects, err = readStreamSubjects(readsRefusals(conn, requestsUnder(ctx, js))); err == nil {
@@ -4004,9 +4054,9 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 }
 
 // StoredAck is the stream's acknowledgement of a stored publish (PublishStoredAck,
-// PublishAckWithin, StoreMessage): the stream that stored the copy, the stream sequence of the copy
-// the stream holds under the publish's message id, whether an earlier publish stored that copy, and
-// whether the acknowledgement answers a resend. A duplicate's Sequence is that earlier copy's, which
+// PublishAckWithin, StoreMessage): the stream sequence of the copy the stream holds under the
+// publish's message id, whether an earlier publish stored that copy, and whether the
+// acknowledgement answers a resend. A duplicate's Sequence is that earlier copy's, which
 // nats-server names in its answer, so a caller can read the copy the stream already holds
 // (MessageAt, or NextStoredMessage at that sequence).
 //
@@ -4019,7 +4069,6 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 // the stream refused, as still in process, a send of the same call that nothing had answered
 // (ErrUnacknowledged). StoreMessage sends once, so it never sets it.
 type StoredAck struct {
-	Stream    string
 	Sequence  uint64
 	Duplicate bool
 	Resent    bool
@@ -4454,7 +4503,7 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, conditional bool
 		}
 		return StoredAck{}, unacknowledged(storedRefusal(c.refused(err, sent)), mayHold)
 	}
-	return StoredAck{Stream: ack.Stream, Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold}, nil
+	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate, Resent: resent && mayHold}, nil
 }
 
 // ErrCursorMoved is wrapped by the error of a PublishCursorAt the stream refused because its
@@ -4714,7 +4763,10 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 // clock made ctx. ctx must report a deadline: the publish's confirmation reads ctx.Deadline() and
 // takes a context that reports none as a window already spent (publishConfirmed, windowSpent),
 // so a context a fake made, which keeps its deadline to itself, is passed shown one
-// (clock.WithShownDeadline). ctx must stay live until Wait returns.
+// (clock.WithShownDeadline). ctx must stay live until Wait returns. A ctx marked as made under a
+// lock of its caller's (WithLockHeld) is admitted as every request under it is (connForRequest):
+// a forward made while the connection is down sends nothing and answers the loss at once, unsent,
+// rather than wait for the connection with that lock held.
 func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (*PendingForward, error) {
 	forward, err := c.startStoredForward(ctx, subject, item, msgID, keep)
 	if err != nil {
@@ -4725,7 +4777,8 @@ func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, i
 }
 
 // startStoredForward is the publish both forms make, within ctx: the forward to subject under
-// msgID, with its reply inbox subscribed first.
+// msgID, with its reply inbox subscribed first, once the connection admits it as it admits a
+// request (connForRequest).
 func (c *Client) startStoredForward(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep Keep) (*PendingForward, error) {
 	if msgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
@@ -4737,7 +4790,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 	if err != nil {
 		return nil, err
 	}
-	if err := c.ensureConnWithContext(ctx); err != nil {
+	if err := c.connForRequest(ctx); err != nil {
 		return nil, err
 	}
 	watch, read := c.watchConnectionWithin(ctx)
@@ -4762,7 +4815,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		Header:  headers,
 	}
 	requestCtx, stopWatching := watch.bound(ctx)
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward, watch.conn.PublishMsg)
+	err = c.publishConfirmedOn(ctx, requestCtx, watch, forward)
 	stopWatching()
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		// A forward the connection's loss cut off in its flush whose acknowledgement is already in
@@ -4868,7 +4921,7 @@ func (f *PendingForward) Wait() (StoredAck, error) {
 		if ack.Error != nil {
 			return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, duplicateInProcess(ack.Error))
 		}
-		return StoredAck{Stream: ack.Stream, Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
+		return StoredAck{Sequence: ack.Seq, Duplicate: ack.Duplicate}, nil
 	}
 	if f.unconfirmed != nil {
 		return StoredAck{}, fmt.Errorf("%w: %w", ErrForwardNotStored, f.unconfirmed)

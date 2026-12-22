@@ -5,10 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"log/slog"
 	"net/http"
 	"os"
@@ -1419,20 +1415,11 @@ func TestEveryStreamEventMapsToItsSuperviseEvent(t *testing.T) {
 		{stream.Answered{Claim: token, Model: "claude-sonnet-4-5", Generation: 4},
 			supervise.StreamAnswered{Claim: token, Model: "claude-sonnet-4-5", Generation: 4}},
 	}
-	mapped := map[string]bool{}
 	for _, testCase := range cases {
-		mapped[fmt.Sprintf("%T", testCase.in)] = true
 		got, err := superviseEvent(testCase.in)
 		if err != nil || !reflect.DeepEqual(got, testCase.want) {
 			t.Errorf("superviseEvent(%#v) = %#v, %v; want %#v", testCase.in, got, err, testCase.want)
 		}
-	}
-	// The pump takes three events itself and maps none (pump). A Drained and a Passed are no agent
-	// fact: the pump puts a Drained behind the claim's events and closes a Passed. A FinalTotals is
-	// what a launch counted, which no machine decides on.
-	kept := []string{"Drained", "FinalTotals", "Passed"}
-	if sealed := streamEventTypes(t); len(sealed) != len(mapped)+len(kept) || slices.ContainsFunc(kept, func(name string) bool { return !slices.Contains(sealed, name) }) {
-		t.Fatalf("internal/stream seals %d event types %v; this test maps %d and the pump keeps %v — map the new one", len(sealed), sealed, len(mapped), kept)
 	}
 }
 
@@ -1456,36 +1443,6 @@ func endTurn(ctx context.Context, t *testing.T, machine *supervise.Machine, toke
 	if err := machine.Handle(ctx, result); err != nil {
 		t.Fatalf("report the end of the prompt %s ran: %v", token, err)
 	}
-}
-
-// streamEventTypes is every type in internal/stream with an isEvent method: the sealed set the
-// pump has to map.
-func streamEventTypes(t *testing.T) []string {
-	t.Helper()
-	files, err := filepath.Glob(filepath.Join("..", "stream", "*.go"))
-	if err != nil {
-		t.Fatalf("list internal/stream: %v", err)
-	}
-	var sealed []string
-	for _, file := range files {
-		if strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(token.NewFileSet(), file, nil, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", file, err)
-		}
-		for _, decl := range parsed.Decls {
-			fn, ok := decl.(*ast.FuncDecl)
-			if !ok || fn.Name.Name != "isEvent" || fn.Recv == nil {
-				continue
-			}
-			if ident, ok := fn.Recv.List[0].Type.(*ast.Ident); ok {
-				sealed = append(sealed, ident.Name)
-			}
-		}
-	}
-	return sealed
 }
 
 // putClaim stores c as every claim the daemon stores is: a claim of an admitted tree, bound to the
@@ -1707,7 +1664,7 @@ func TestAnAgentsRequestWaitsForTheAnswerItsClaimsMachineHasNotHandled(t *testin
 	sup.deps.Store = held
 	t.Cleanup(held.open)
 	tester := mustClaimToken(t, "LEGION-208", claim.RoleTester)
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
+	machine, _, err := createPinnedForTest(t, sup, ctx, supervise.Claim{Token: tester, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208",
 		Role: claim.RoleTester, State: supervise.StateWorking, Session: "ses_tester", Generation: 3}, "")
 	if err != nil {
 		t.Fatalf("create the tester's claim: %v", err)

@@ -3,17 +3,20 @@
 package fanouttest
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go/jetstream"
-
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
 
@@ -107,81 +110,186 @@ func LoggedError(records []slog.Record, target error) error {
 	return nil
 }
 
-// notTakenFor is how long RequireNotTakenAgain watches a slot once no live owner holds it: many
-// contention rounds of a test arm, and the first write of an acquisition after one.
-const notTakenFor = 3 * time.Second
+// heldFor is how long the helpers below watch a slot whose holder keeps it in the phase damaged:
+// many contention rounds and retry intervals of a test arm, in which an owner that ran the slot
+// would copy a source stored as the watch begins.
+const heldFor = 3 * time.Second
 
-// RequireNotTakenAgain fails t where the partition at slot, or the router slot, is taken again
-// after its owner stopped, reading as the operators ops: it waits until the slot's liveness key
-// holds no value, as the stopped owner renews nothing, and then for notTakenFor more, and requires
-// taken, a replica's report that it runs the slot, to stay false meanwhile, and the slot's owner
-// key to hold the stopped owner's last write throughout, which any acquisition replaces first.
-func RequireNotTakenAgain(t testing.TB, ops Operators, slot uint32, taken func() bool) {
+// OwnerKey is the value of slot's owner key, the partition's or the router's, read at
+// envoy_fanout's leader as the operators ops.
+func OwnerKey(t testing.TB, ops Operators, slot uint32) listenerwire.FanoutOwner {
+	t.Helper()
+	data := LastOn(t, ops.Leader(StateStream), StateStream, StateSubject(store.OwnerKey(slot))).Data
+	owner, err := listenerwire.DecodeFanout[listenerwire.FanoutOwner](data)
+	if err != nil {
+		t.Fatalf("slot %d's owner key holds %s: %v", slot, data, err)
+	}
+	return owner
+}
+
+// RequireDamagedOwnerKey fails t unless the owner key of slot, the partition or the router slot,
+// read at envoy_fanout's leader as the operators ops, holds the phase damaged with the damaged
+// record of kind and stream at seq, under stream's identity at its leader now, and answers the
+// key's value.
+func RequireDamagedOwnerKey(t testing.TB, ops Operators, slot uint32, kind listenerwire.FanoutDamageKind, stream listenerwire.FanoutDamageStream, seq uint64) listenerwire.FanoutOwner {
+	t.Helper()
+	ctx := testnats.Context(t)
+	status, err := ops.Leader(string(stream)).StreamStatus(ctx, string(stream), "")
+	if err != nil {
+		t.Fatalf("read %s's identity at its leader: %v", stream, err)
+	}
+	data := LastOn(t, ops.Leader(StateStream), StateStream, StateSubject(store.OwnerKey(slot))).Data
+	owner, err := listenerwire.DecodeFanout[listenerwire.FanoutOwner](data)
+	want := listenerwire.FanoutDamage{Kind: kind, Stream: stream, StreamID: status.ID, Seq: seq}
+	if err != nil || owner.Phase != listenerwire.FanoutPhaseDamaged || owner.Damaged == nil || owner.Damaged.Kind != want.Kind ||
+		owner.Damaged.Stream != want.Stream || owner.Damaged.StreamID != want.StreamID || owner.Damaged.Seq != want.Seq {
+		t.Fatalf("slot %d's owner key holds %s (%v), want the phase damaged with the record %+v", slot, data, err, want)
+	}
+	return owner
+}
+
+// AwaitTakeover waits until holder has taken slot, the partition or the router slot, at a term
+// above above, and answers the owner key's value then: the key, read at envoy_fanout's leader as
+// the operators ops, names holder at such a term with its copy fence installed, which only the
+// takeover's last write records (store.Contender.Activate). It fails t where that takes longer
+// than ReplicaLossBound from since.
+func AwaitTakeover(t testing.TB, ops Operators, slot uint32, holder string, above uint64, since time.Time) listenerwire.FanoutOwner {
+	t.Helper()
+	for until := since.Add(ReplicaLossBound); ; testwait.Pause(100 * time.Millisecond) {
+		data := LastOn(t, ops.Leader(StateStream), StateStream, StateSubject(store.OwnerKey(slot))).Data
+		owner, err := listenerwire.DecodeFanout[listenerwire.FanoutOwner](data)
+		if err == nil && owner.Holder == holder && owner.Term > above && owner.CopyFenceSeq != 0 {
+			return owner
+		}
+		if time.Now().After(until) {
+			t.Fatalf("%s has not taken slot %d at a term above %d within %v: its owner key holds %s (%v)", holder, slot, above, ReplicaLossBound, data, err)
+		}
+	}
+}
+
+// RequireStoresNothing fails t where ENVOY_MAILBOXES stores anything, or slot's owner key, the
+// partition's or the router's, is written, from before arrive stores sources a running slot would
+// copy until heldFor after it, each read at its stream's leader as the operators ops: the holder
+// of a slot in the phase damaged stores no copy and no marker, and keeps the key as its takeover
+// wrote it.
+func RequireStoresNothing(t testing.TB, ops Operators, slot uint32, arrive func()) {
 	t.Helper()
 	ownerKey := StateSubject(store.OwnerKey(slot))
-	last := LastOn(t, ops.Leader(StateStream), StateStream, ownerKey).Sequence
-	liveness, err := ops.JetStream("KV_"+topology.FanoutLivenessBucket).KeyValue(testnats.Context(t), topology.FanoutLivenessBucket)
-	if err != nil {
-		t.Fatalf("open %s: %v", topology.FanoutLivenessBucket, err)
-	}
-	notTaken := func() {
+	mailboxes := func() uint64 {
 		t.Helper()
-		if taken() {
-			t.Fatalf("slot %d is run again after its owner stopped", slot)
+		status, err := ops.Leader(native.MailboxStream).StreamStatus(testnats.Context(t), native.MailboxStream, "")
+		if err != nil {
+			t.Fatalf("read %s at its leader: %v", native.MailboxStream, err)
 		}
-		if again := LastOn(t, ops.Leader(StateStream), StateStream, ownerKey).Sequence; again != last {
-			t.Fatalf("slot %d's owner key is written again at %d after its owner stopped, its last write at %d: an acquisition took the slot", slot, again, last)
-		}
+		return status.LastSequence
 	}
-	testwait.Until(t, "the stopped owner's liveness key to age out", func() (bool, bool) {
-		notTaken()
-		_, err := liveness.Get(testnats.Context(t), store.LivenessKey(slot))
-		return false, errors.Is(err, jetstream.ErrKeyNotFound)
-	})
-	for end := time.Now().Add(notTakenFor); time.Now().Before(end); testwait.Pause(100 * time.Millisecond) {
-		notTaken()
+	stored, key := mailboxes(), LastOn(t, ops.Leader(StateStream), StateStream, ownerKey).Sequence
+	arrive()
+	testwait.Pause(heldFor)
+	if now := mailboxes(); now != stored {
+		t.Fatalf("%s stored through %d, past %d before sources arrived, while slot %d's holder is to keep it in the phase damaged: the holder copies", native.MailboxStream, now, stored, slot)
 	}
-	notTaken()
+	if again := LastOn(t, ops.Leader(StateStream), StateStream, ownerKey).Sequence; again != key {
+		t.Fatalf("slot %d's owner key is written again at %d, past its holder's write at %d in the phase damaged", slot, again, key)
+	}
 }
 
 // RequireDamageRelease fails t unless the replica that holds slot, the partition or the router
-// slot whose owner stopped at damage under a clock advance moves, reads the damaged record again,
-// on the reads that reads replaces, only once store.DamageRelease has passed since the stop and
-// again since its last read, takes the slot no sooner while the damage holds, and takes it again
-// within store.DamageRelease once end has ended the damage. It reads the slot's owner key as the
-// operators ops, which any acquisition writes first.
-func RequireDamageRelease(t testing.TB, ops Operators, slot uint32, advance func(time.Duration), reads *testnats.ReplacedAnswers, end func()) {
+// slot, in the phase damaged on a clock advance moves, reads the damage again, on the reads that
+// reads replaces, once and only once store.DamageRelease has passed since the hold began, within
+// ReplicaLossBound of that, and alerts at that read as records shows (DamageAlerts), while the
+// slot's owner key, read at envoy_fanout's leader as the operators ops, keeps the holder's write;
+// and unless, once end has ended the damage and store.DamageRelease more has passed, the key leaves
+// the phase damaged within ReplicaLossBound.
+func RequireDamageRelease(t testing.TB, ops Operators, slot uint32, advance func(time.Duration), reads *testnats.ReplacedAnswers, records func() []slog.Record, end func()) {
 	t.Helper()
 	ownerKey := StateSubject(store.OwnerKey(slot))
 	last := LastOn(t, ops.Leader(StateStream), StateStream, ownerKey).Sequence
 	requireHeld := func(what string) {
 		t.Helper()
 		if again := LastOn(t, ops.Leader(StateStream), StateStream, ownerKey).Sequence; again != last {
-			t.Fatalf("%s: slot %d's owner key is written again at %d, after its owner's stop at damage at %d", what, slot, again, last)
+			t.Fatalf("%s: slot %d's owner key is written again at %d, past its holder's write at %d in the phase damaged", what, slot, again, last)
 		}
 	}
-	before := reads.Requests()
+	before, alerts := reads.Requests(), DamageAlerts(records())
 	advance(store.DamageRelease - time.Minute)
-	testwait.Pause(notTakenFor)
+	testwait.Pause(heldFor)
 	if n := reads.Requests(); n != before {
-		t.Fatalf("the replica read the damaged record %d times before store.DamageRelease had passed since the stop", n-before)
+		t.Fatalf("the holder read the damage %d times before store.DamageRelease had passed since its takeover", n-before)
 	}
 	requireHeld("before store.DamageRelease")
 	advance(time.Minute)
-	testwait.Until(t, "the replica's read of the damaged record once store.DamageRelease has passed", func() (int, bool) {
-		n := reads.Requests()
-		return n, n > before
-	})
-	testwait.Pause(notTakenFor)
+	for until := time.Now().Add(ReplicaLossBound); reads.Requests() == before || DamageAlerts(records()) == alerts; testwait.Pause(100 * time.Millisecond) {
+		if time.Now().After(until) {
+			t.Fatalf("the holder read the damage %d times and alerted %d times within %v of store.DamageRelease passing since its takeover, want a read and an alert", reads.Requests()-before, DamageAlerts(records())-alerts, ReplicaLossBound)
+		}
+	}
+	testwait.Pause(heldFor)
+	if n := reads.Requests(); n != before+1 {
+		t.Fatalf("the holder read the damage %d times once store.DamageRelease had passed, want once", n-before)
+	}
 	requireHeld("while the damage holds")
 	end()
 	advance(store.DamageRelease)
-	for until := time.Now().Add(ReplicaLossBound); LastOn(t, ops.Leader(StateStream), StateStream, ownerKey).Sequence == last; testwait.Pause(100 * time.Millisecond) {
+	for until := time.Now().Add(ReplicaLossBound); ; testwait.Pause(100 * time.Millisecond) {
+		data := LastOn(t, ops.Leader(StateStream), StateStream, ownerKey).Data
+		owner, err := listenerwire.DecodeFanout[listenerwire.FanoutOwner](data)
+		if err == nil && owner.Phase != listenerwire.FanoutPhaseDamaged {
+			return
+		}
 		if time.Now().After(until) {
-			t.Fatalf("slot %d is not taken again within %v of a read store.DamageRelease after its damage ended", slot, ReplicaLossBound)
+			t.Fatalf("slot %d's owner key holds %s (%v) %v after a read store.DamageRelease after its damage ended, want it out of the phase damaged", slot, data, err, ReplicaLossBound)
 		}
 	}
 }
+
+// AheadClock is the clock of a replica whose holder a test moves past store.DamageRecheck or
+// store.DamageRelease while its liveness renewals and other ticks go on in real time: its Now reads
+// the wall clock plus what Advance has added, and its waits run on the wall clock. A moment it is
+// handed (NewTimerAt, ResetAt, WithDeadline) is one as its Now reads it, and its wait ends when the
+// wall clock reaches that moment less what was added. clocktest.WithNow(clock.Real(),
+// clocktest.Held().Now) places such a wait on the wall clock's own reading, so each wait a ticker
+// arms there runs long by what was added, and a holder's liveness key ages out once the test moves
+// its clock. Advance fires nothing: a wait armed before it ends when the wall clock reaches it.
+type AheadClock struct {
+	clock.Clock
+	added atomic.Int64
+}
+
+// Ahead is an AheadClock with nothing added.
+func Ahead() *AheadClock { return &AheadClock{Clock: clock.Real()} }
+
+// Advance adds d to what the clock's Now reads.
+func (c *AheadClock) Advance(d time.Duration) { c.added.Add(int64(d)) }
+
+func (c *AheadClock) Now() time.Time { return c.Clock.Now().Add(time.Duration(c.added.Load())) }
+
+// wall is at, a moment as Now reads it, on the wall clock.
+func (c *AheadClock) wall(at time.Time) time.Time { return at.Add(-time.Duration(c.added.Load())) }
+
+func (c *AheadClock) NewTimer(d time.Duration) clock.Timer {
+	return aheadTimer{Timer: c.Clock.NewTimer(d), ahead: c}
+}
+
+func (c *AheadClock) NewTimerAt(at time.Time) clock.Timer {
+	return aheadTimer{Timer: c.Clock.NewTimerAt(c.wall(at)), ahead: c}
+}
+
+func (c *AheadClock) AfterFunc(d time.Duration, f func()) clock.Timer {
+	return aheadTimer{Timer: c.Clock.AfterFunc(d, f), ahead: c}
+}
+
+func (c *AheadClock) WithDeadline(ctx context.Context, at time.Time) (context.Context, context.CancelFunc) {
+	return c.Clock.WithDeadline(ctx, c.wall(at))
+}
+
+// aheadTimer is a wall-clock timer of an AheadClock, armed again for a moment as its Now reads it.
+type aheadTimer struct {
+	clock.Timer
+	ahead *AheadClock
+}
+
+func (t aheadTimer) ResetAt(at time.Time) bool { return t.Timer.ResetAt(t.ahead.wall(at)) }
 
 // DamageAlert is the stream and the sequence the first Error record of records names, the alert of
 // an owner that a record it cannot load stops (store.DamagedError), and false where none does.
@@ -204,4 +312,24 @@ func DamageAlert(records []slog.Record) (stream string, seq uint64, ok bool) {
 		}
 	}
 	return "", 0, false
+}
+
+// DamageAlerts is how many Error records of records name a stream: the alert of an owner that
+// damage stopped (DamageAlert), and of a holder whose read of the damage finds it holding
+// (store.Owner.HoldDamaged).
+func DamageAlerts(records []slog.Record) int {
+	n := 0
+	for _, record := range records {
+		if record.Level != slog.LevelError {
+			continue
+		}
+		record.Attrs(func(attr slog.Attr) bool {
+			if attr.Key == "stream" {
+				n++
+				return false
+			}
+			return true
+		})
+	}
+	return n
 }

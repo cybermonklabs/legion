@@ -263,7 +263,7 @@ func loadWith(t *testing.T, values map[string]string) (Service, error) {
 	t.Helper()
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", ProfilePortEnvVar, InboxPrefixEnvVar, "ENVOY_LISTEN_HOST"} {
+	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", "ENVOY_NOTIFICATIONS_RETENTION"} {
 		if value, ok := values[name]; ok {
 			t.Setenv(name, value)
 		} else {
@@ -308,47 +308,36 @@ func TestLoadReadsTheReplicaCountTheStreamByteLimitAndTheSessionMaxAge(t *testin
 	}
 }
 
-func TestLoadReadsTheProfilePortOnTheListenHost(t *testing.T) {
-	for _, row := range []struct {
-		name   string
-		values map[string]string
-		want   string
+func TestLoadNotificationRetention(t *testing.T) {
+	for _, tc := range []struct {
+		value    string
+		interest bool
+		invalid  bool
 	}{
-		{"unset", nil, ""},
-		{"empty", map[string]string{ProfilePortEnvVar: " "}, ""},
-		{"the kernel's choice", map[string]string{ProfilePortEnvVar: "0"}, "127.0.0.1:0"},
-		{"every interface", map[string]string{ProfilePortEnvVar: " 6060 ", "ENVOY_LISTEN_HOST": "0.0.0.0"}, "0.0.0.0:6060"},
-		{"the highest port", map[string]string{ProfilePortEnvVar: "65535"}, "127.0.0.1:65535"},
+		{"", false, false},
+		{"limits", false, false},
+		{"interest", true, false},
+		{"other", false, true},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			service, err := loadWith(t, row.values)
-			if err != nil {
-				t.Fatalf("Load: %v", err)
+		t.Run(tc.value, func(t *testing.T) {
+			service, err := loadWith(t, map[string]string{"ENVOY_NOTIFICATIONS_RETENTION": tc.value})
+			if (err != nil) != tc.invalid {
+				t.Fatalf("Load(%q): %v", tc.value, err)
 			}
-			if service.ProfileAddress != row.want {
-				t.Fatalf("ProfileAddress = %q, want %q", service.ProfileAddress, row.want)
+			if !tc.invalid && service.InterestRetention != tc.interest {
+				t.Fatalf("interest = %v, want %v", service.InterestRetention, tc.interest)
 			}
 		})
 	}
 }
 
-func TestLoadKeepsTheExplicitInboxPrefix(t *testing.T) {
-	const prefix = "_INBOX.benchmark-listener"
-	service, err := loadWith(t, map[string]string{InboxPrefixEnvVar: prefix})
-	if err != nil || service.InboxPrefix != prefix {
-		t.Fatalf("Load = inbox %q, error %v; want %q and no error", service.InboxPrefix, err, prefix)
-	}
-}
-
+// Load refuses a replica count, a byte limit or a session maximum age its parser refuses, naming
+// the variable and the value.
 func TestLoadRefusesASettingItsParserRefuses(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{
 		{"ENVOY_NATS_REPLICAS", "6"},
 		{"ENVOY_STREAM_MAX_BYTES", "10GB"},
 		{"ENVOY_SESSION_MAX_AGE", "90"},
-		{ProfilePortEnvVar, "65536"},
-		{ProfilePortEnvVar, "-1"},
-		{ProfilePortEnvVar, "not-a-port"},
-		{ProfilePortEnvVar, "127.0.0.1:6060"},
 	} {
 		t.Run(tc.name+"="+tc.value, func(t *testing.T) {
 			_, err := loadWith(t, map[string]string{tc.name: tc.value})

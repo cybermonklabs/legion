@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/softlimit"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -20,7 +21,7 @@ const (
 	// landingGrace is how long a landing wait reads the head subject alone before it syncs, since
 	// the source stores a value a moment after its write, and a sync costs an ordinary write.
 	landingGrace = 200 * time.Millisecond
-	// fallbackSkipWindow is how long after h.sync was last stored, with Settings.ClockSkew added, a
+	// fallbackSkipWindow is how long after h.sync was last stored, with S added, a
 	// collection pass's fallback puts no sync of its own and waits for that one: an hour, never the
 	// pass interval, so across every replica the collector stores at most one fallback sync in each
 	// hour, whatever the replica count and the pass interval.
@@ -94,10 +95,7 @@ func (s *Service) landingWait(ctx context.Context, conn *bus.Client, h head, pat
 	if err != nil {
 		return landing{}, err
 	}
-	records, err := s.records()
-	if err != nil {
-		return landing{}, err
-	}
+	records := s.records
 	started := time.Now()
 	defer func() {
 		records.landingWaits.Inc([2]string{"path", string(path)})
@@ -161,9 +159,12 @@ func (s *Service) landingEnded(ctx, wait context.Context, err error) error {
 	return err
 }
 
-// landedAfterSync decides h's landing once a sync after it has landed: the head subject's newest
-// record names h's revision, a later one, or an older one or none, when h has landed at no position
-// the read names.
+// landedAfterSync decides h's landing once a sync after it has landed: at the head subject's newest
+// record when that names h's revision, stale when it names a later one. Any other answer, "no
+// message" among them, is a landing of no position (seq 0), which proves only that h landed, by the
+// sync: it proves no position and no absence, and every consumer proves its own from reads of its
+// own (confirm resolves, a change's search reads the record index, and an evidence scan ends only
+// at the subject index, headRecords.proveEnd).
 func (s *Service) landedAfterSync(ctx context.Context, conn *bus.Client, epoch headEpoch, subject string, h head) (landing, error) {
 	last, held, err := s.lastRecord(ctx, conn, subject, epoch.apiPrefix)
 	if err != nil {
@@ -250,7 +251,7 @@ func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client) (landed bo
 	if err != nil {
 		return false, err
 	}
-	if revision == 0 || s.now().Sub(at) >= fallbackSkipWindow+s.settings.ClockSkew {
+	if revision == 0 || s.now().Sub(at) >= fallbackSkipWindow+s.clockSkew {
 		if revision, err = s.putFallbackSync(ctx, conn, revision); err != nil {
 			return false, err
 		}
@@ -266,7 +267,7 @@ func (s *Service) fallbackSync(ctx context.Context, conn *bus.Client) (landed bo
 }
 
 // syncKey is h.sync's last revision and stored time, read at the leader of the bucket's stream: 0
-// while the key holds no message.
+// while the key holds no message or a delete marker, which holds no sync.
 func (s *Service) syncKey(ctx context.Context, conn *bus.Client) (uint64, time.Time, error) {
 	msg, err := conn.LastBySubject(ctx, contextRecordsStream, native.ContextSyncKeySubject)
 	if errors.Is(err, bus.ErrNoMessage) {
@@ -275,30 +276,48 @@ func (s *Service) syncKey(ctx context.Context, conn *bus.Client) (uint64, time.T
 	if err != nil {
 		return 0, time.Time{}, fmt.Errorf("read the key %s: %w", native.ContextSyncKey, err)
 	}
+	if markerMessage(msg) {
+		return 0, time.Time{}, nil
+	}
 	return msg.Sequence, msg.Time, nil
 }
 
 // putFallbackSync puts a nonce to h.sync conditional on its revision revision, as a settling write,
 // and answers the revision a wait proves the pass's heads by: the put's own, or, where the put was
-// refused or neither of its two sends was answered, h.sync's revision read again.
+// refused or neither of its two sends was answered, h.sync's revision read again. At revision 0 the
+// put goes through the guard (createIfAbsent), at 0 or at a delete marker's revision: a sync the
+// guard finds is the one waited for, and a record the leader cannot read, or a put the guard leaves
+// unknown, is an error, which leaves the pass's unproved contexts to the next pass.
 func (s *Service) putFallbackSync(ctx context.Context, conn *bus.Client, revision uint64) (uint64, error) {
 	body, err := listenerwire.EncodeCatchup(listenerwire.CatchupContextSync{Nonce: id.New()})
 	if err != nil {
 		return 0, err
 	}
+	put := func(ctx context.Context, expected uint64) (uint64, error) {
+		s.hooks.bucketWrites(ctx, native.ContextSyncKeySubject)
+		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
+		defer cancel()
+		return conn.UpdateKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body, expected)
+	}
 	for sent := 1; ; sent++ {
 		if _, err := s.admit(ctx, softlimit.Settling, syncCharge(uint64(native.JSONSequenceMax), body)); err != nil {
 			return 0, err
 		}
-		s.hooks.bucketWrites(ctx, native.ContextSyncKeySubject)
-		attempt, cancel := context.WithTimeout(ctx, recordAttemptWait)
-		stored, err := conn.UpdateKey(attempt, native.ContextRecordsBucket, native.ContextSyncKey, body, revision)
-		cancel()
+		var stored uint64
+		if revision == 0 {
+			stored, err = s.createIfAbsent(ctx, conn, contextRecordsStream, native.ContextSyncKeySubject, kindFallbackSync, put)
+		} else {
+			stored, err = put(ctx, revision)
+		}
+		var found *bus.SubjectExistsError
 		switch {
 		case err == nil:
 			return stored, nil
+		case errors.As(err, &found):
+			return found.Seq, nil
 		case errors.Is(err, bus.ErrUnacknowledged) && sent < 2 && ctx.Err() == nil:
 			continue
+		case errors.Is(err, bus.ErrCreateUnknown):
 		case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrUnacknowledged) && ctx.Err() == nil:
 			current, _, err := s.syncKey(ctx, conn)
 			return current, err
@@ -311,10 +330,7 @@ func (s *Service) putFallbackSync(ctx context.Context, conn *bus.Client, revisio
 // answers true, at most landing_wait, and counts the wait under the collector's path. done is false
 // once landing_wait passed while ctx lasts.
 func (s *Service) awaitLanded(ctx context.Context, landed func(context.Context) (bool, error)) (done bool, err error) {
-	records, err := s.records()
-	if err != nil {
-		return false, err
-	}
+	records := s.records
 	started := time.Now()
 	defer func() {
 		records.landingWaits.Inc([2]string{"path", string(landingCollector)})
@@ -342,18 +358,17 @@ func (s *Service) awaitLanded(ctx context.Context, landed func(context.Context) 
 }
 
 // confirm writes the confirmation of h's unconfirmed registration, for a reader that did not
-// classify: at h's own landing where h is the registration's own record (ownRecord) and that
-// landing names a position, under the identity that first stored that sequence, with that pair as
-// its witness; else at the pair the resolver gives the registration (resolve), its witness too
-// unless the expiry fallback gave it. A landing that names no position proves nothing about the
-// registration's own record, so the fallback's position comes only from the resolver's sixth row,
-// and a registration the resolver gives no pair is not confirmed. A head that carries lost or is a
-// retirement is errNoRegistrationInForce, with nothing read or written.
+// classify: at h's own landing where h is the registration's own record (contextstate.OwnRecord)
+// and that landing names a position, under the identity that first stored that sequence; else at
+// the pair the resolver gives the registration (resolve), from its first four rows. A landing that
+// names no position proves nothing about the registration's own record, and a registration the
+// resolver gives no pair is not confirmed. A head that carries lost or is a retirement is
+// errNoRegistrationInForce, with nothing read or written.
 func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed landing) (head, error) {
 	if !h.registered() {
 		return head{}, errNoRegistrationInForce
 	}
-	if landed.seq == 0 || !ownRecord(h.value, h.revision) {
+	if landed.seq == 0 || !contextstate.OwnRecord(h.value, h.revision) {
 		resolution, err := s.resolve(ctx, conn, h, h.value.Registration, h.value.Registration.Identity)
 		if err != nil {
 			return head{}, err
@@ -361,7 +376,7 @@ func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed 
 		if resolution.Outcome != listenerwire.CatchupResolutionPair {
 			return head{}, fmt.Errorf("the registration %s of %s.%s resolves %s, with no pair to confirm: %s", h.value.Registration.ID, h.sid, h.cid, resolution.Outcome, resolution.Cause)
 		}
-		return s.confirmAt(ctx, conn, h, *resolution.Pair, !resolution.Fallback())
+		return s.confirmAt(ctx, conn, h, *resolution.Pair)
 	}
 	status, err := conn.StreamStatus(ctx, bus.Stream, "")
 	if err != nil {
@@ -375,24 +390,20 @@ func (s *Service) confirm(ctx context.Context, conn *bus.Client, h head, landed 
 	if err != nil {
 		return head{}, fmt.Errorf("the registration_stream of %s's identity: %w", bus.Stream, err)
 	}
-	return s.confirmAt(ctx, conn, h, listenerwire.CatchupHeadPair{Seq: landed.seq, Stream: stream}, true)
+	return s.confirmAt(ctx, conn, h, native.ContextRetirementPair{Seq: landed.seq, Stream: stream})
 }
 
 // confirmAt writes the confirmation of h's unconfirmed registration at pair, conditional on h's
-// revision, a settling write: pair is its birth pair, and its witness too where witness, a pair of
-// the registration's own record; the expiry fallback's confirmation writes none. A write that came
-// first is errHeadMoved, and the reader reads the head again. A head that carries lost or is a
-// retirement is errNoRegistrationInForce, with no write.
-func (s *Service) confirmAt(ctx context.Context, conn *bus.Client, h head, pair listenerwire.CatchupHeadPair, witness bool) (head, error) {
+// revision, a settling write: pair is its birth pair and its witness. A write that came first is
+// errHeadMoved, and the reader reads the head again. A head that carries lost or is a retirement is
+// errNoRegistrationInForce, with no write.
+func (s *Service) confirmAt(ctx context.Context, conn *bus.Client, h head, pair native.ContextRetirementPair) (head, error) {
 	if !h.registered() {
 		return head{}, errNoRegistrationInForce
 	}
 	value := h.kept()
-	seq := pair.Seq
-	value.Registration.Seq, value.Registration.Stream = &seq, pair.Stream
-	if witness {
-		value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, Stream: pair.Stream, Seq: pair.Seq}
-	}
+	value.Registration.ContextRetirementPair = &pair
+	value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: pair}
 	revision, err := s.writeHead(ctx, conn, h, value, softlimit.Settling, nil, 0)
 	if err != nil {
 		return head{}, err
@@ -406,12 +417,12 @@ func (s *Service) confirmAt(ctx context.Context, conn *bus.Client, h head, pair 
 // revision it names; a settling write from the reserve. A refused write is errHeadMoved, and the
 // reader reads the head again and resolves again. A head that carries lost or is a retirement is
 // errNoRegistrationInForce, with no write.
-func (s *Service) writeWitness(ctx context.Context, conn *bus.Client, h head, pair listenerwire.CatchupHeadPair) (head, error) {
+func (s *Service) writeWitness(ctx context.Context, conn *bus.Client, h head, pair native.ContextRetirementPair) (head, error) {
 	if !h.registered() {
 		return head{}, errNoRegistrationInForce
 	}
 	value := h.kept()
-	value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, Stream: pair.Stream, Seq: pair.Seq}
+	value.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: value.Registration.Identity, ContextRetirementPair: pair}
 	revision, err := s.writeHead(ctx, conn, h, value, softlimit.Settling, nil, 0)
 	if err != nil {
 		return head{}, err

@@ -103,6 +103,55 @@ func (w *world) awaitRenewedAfter(t *testing.T, arm *router.Arm, held uint64) {
 	}
 }
 
+// renewalSpread is the most the test lets the router's and the partition owner's last liveness
+// renewals lie apart when its hold starts, just after the newest of them, so the hold's release
+// comes within the liveness bucket's age of the oldest. Two owners that renew each
+// store.LivenessEvery always have a newest renewal within half of it, 2.5 s, of an oldest one
+// (alignRenewals); the rest is room for a renewal a loaded machine makes late.
+const renewalSpread = 3 * time.Second
+
+// alignRenewals waits until each of slots' liveness key, read at its stream's leader, holds a
+// renewal stored since the call, and answers the stored time of the oldest of those renewals once
+// the newest lies within renewalSpread of it, just after the newest. While they lie further apart
+// it waits for the oldest's owner to renew again, which makes it the newest. Each owner renews each
+// store.LivenessEvery, so two owners' renewals alternate round the interval, and one of the two
+// gaps between them spans at most half of it; the waits reach the renewal that ends that gap within
+// one renewal of each owner.
+func (w *world) alignRenewals(t *testing.T, slots []uint32) time.Time {
+	t.Helper()
+	after := map[uint32]time.Time{}
+	for _, slot := range slots {
+		after[slot] = time.Now()
+	}
+	for range slots {
+		renewed := testwait.Until(t, "a renewal of each owner's liveness", func() (map[uint32]time.Time, bool) {
+			stored := map[uint32]time.Time{}
+			fresh := true
+			for _, slot := range slots {
+				stored[slot] = fanouttest.LastRenewal(t, w.ops, slot)
+				fresh = fresh && stored[slot].After(after[slot])
+			}
+			return stored, fresh
+		})
+		oldest, newest := slots[0], slots[0]
+		for _, slot := range slots {
+			if renewed[slot].Before(renewed[oldest]) {
+				oldest = slot
+			}
+			if renewed[slot].After(renewed[newest]) {
+				newest = slot
+			}
+		}
+		if spread := renewed[newest].Sub(renewed[oldest]); spread <= renewalSpread {
+			t.Logf("the owners' last renewals lie %v apart, the oldest on the liveness key %s", spread, store.LivenessKey(oldest))
+			return renewed[oldest]
+		}
+		after[oldest] = renewed[oldest]
+	}
+	t.Fatalf("the owners' last renewals never lay within %v of each other in %d renewals of each", renewalSpread, len(slots))
+	return time.Time{}
+}
+
 // requireNoStopFor fails the test where logs report a stop of the router or an owner (a
 // store.StopError) for any of causes.
 func requireNoStopFor(t *testing.T, logs *logtest.Recorder, causes ...error) {
@@ -142,14 +191,17 @@ func pointed(seq *uint64) string {
 // ENVOY_MAILBOXES, envoy_fanout, its liveness bucket, envoy_presence, envoy_session_positions and
 // envoy_transfers each move into their own account by snapshot and restore, keeping
 // envoy_stream_id and the sequences, and each moved stream's leader moves to a replica that did not
-// restore it. A commit the hold cuts stops neither the router nor the owner. A hold that outlasts
-// the liveness key's age can stop either at its next renewal (store.ErrLivenessLost), and the arm
-// then takes that slot again at a new term; so once the hold is released the test waits until the
-// router and the owner the arm runs have each renewed their keys. Neither takes a move for a
-// restore: no stop names one, and after the hold's release the owner rebuilds no copy and writes no
-// rebuild_complete or stream_replaced marker, writes no witness record over the context's head
-// key, names ENVOY_MAILBOXES' identity unchanged on every copy, keeps its checkpoint's identities
-// and both reader positions, and stores every eligible copy once, in order; the router keeps its
+// restore it. The hold starts just after a renewal of the router's liveness key and of the owner's,
+// once the two lie within renewalSpread of each other (alignRenewals), and holds only the moves and
+// a read of the liveness stream's last sequence, so it is released within the liveness bucket's
+// age of each one's last renewal: just before the release each key, read at its stream's leader,
+// still holds that renewal (fanouttest.RequireRenewal). A commit the hold cuts stops neither the
+// router nor the owner. Once the hold is released the test waits until the router and the owner the
+// arm runs have each renewed their keys. Neither takes a move for a restore: no stop names one, and
+// after the hold's release the owner rebuilds no copy and writes no rebuild_complete or
+// stream_replaced marker, writes no witness record over the context's head key, names
+// ENVOY_MAILBOXES' identity unchanged on every copy, keeps its checkpoint's identities and both
+// reader positions, and stores every eligible copy once, in order; the router keeps its
 // checkpoint's identity; the partition's owners count the handled position written before the move
 // once and the one written after it once.
 func TestTheContainmentCutsMovesAreNoRestore(t *testing.T) {
@@ -185,13 +237,28 @@ func TestTheContainmentCutsMovesAreNoRestore(t *testing.T) {
 	})
 	before, routerBefore := w.fullCheckpoint(t, 0), w.fullCheckpoint(t, store.RouterSlot)
 	head := w.headRevision(t, sid, ctxN(1))
+	slots := []uint32{store.RouterSlot, 0}
+	terms := map[uint32]uint64{}
+	for _, slot := range slots {
+		terms[slot] = fanouttest.OwnerTerm(t, w.ops, slot)
+	}
+	reconnects := conn.Stats().Reconnects
 
+	oldest := w.alignRenewals(t, slots)
+	cut := time.Now()
 	proxy.Cut()
 	testwait.Until(t, "the held connection to drop", func() (bool, bool) { return conn.IsConnected(), !conn.IsConnected() })
-	reconnects := conn.Stats().Reconnects
+	dropped := time.Now()
 	w.ops = w.rig.Move(t, w.ops, nil, 1, fanouttest.CutMoves...)
+	moved := time.Now()
 	held := w.lastSeq(t, fanouttest.LivenessStream)
+	t.Logf("the hold started %v after the oldest of the owners' last renewals; under it the connection dropped in %v, the moves took %v and the read of the liveness stream's last sequence %v",
+		cut.Sub(oldest), dropped.Sub(cut), moved.Sub(dropped), time.Since(moved))
+	for _, slot := range slots {
+		fanouttest.RequireRenewal(t, w.ops, slot, "replica-a", terms[slot])
+	}
 	proxy.Restore()
+	t.Logf("the hold was released %v after it started and %v after the oldest of the owners' last renewals", time.Since(cut), time.Since(oldest))
 	testwait.Until(t, "the held connection to come back", func() (uint64, bool) {
 		return conn.Stats().Reconnects, conn.IsConnected() && conn.Stats().Reconnects > reconnects
 	})

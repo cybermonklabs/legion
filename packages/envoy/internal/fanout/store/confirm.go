@@ -55,7 +55,7 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
 	if o.cfg.Partition == RouterSlot {
 		return nil, errors.New("store: the router confirms no registration")
 	}
-	if !rec.IsRegistration() || rec.Head.Registration.Seq != nil {
+	if !rec.IsRegistration() || rec.Head.Registration.ContextRetirementPair != nil {
 		return nil, fmt.Errorf("store: the head at %d of %s is no unconfirmed registration", src.Seq, src.Subject)
 	}
 	cls := protocol.Classify(src.Subject)
@@ -68,7 +68,7 @@ func (o *Owner) ConfirmRegistration(ctx context.Context, src protocol.Source, re
 		return nil, fmt.Errorf("store: the registration_stream of the head at %d of %s: %w", src.Seq, src.Subject, err)
 	}
 	own := *rec.Head
-	own.Registration.Seq, own.Registration.Stream = &src.Seq, stream
+	own.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: src.Seq, Stream: stream}
 	if own.Registration.Identity.Revision == nil {
 		commit := rec.Revision
 		own.Registration.Identity.Revision = &commit
@@ -158,7 +158,7 @@ func (o *Owner) settle(ctx context.Context, h handles, subject string, rec, atOw
 	id := rec.Head.Registration.ID
 	superseded := func(over string) (*protocol.ContextRecord, bool, error) {
 		o.log.Info("a later write replaced an unconfirmed registration; the owner applies it once at its own sourced record's position",
-			"partition", o.cfg.Partition, "subject", subject, "registration", id, "head_registration", over, "seq", *atOwn.Head.Registration.Seq)
+			"partition", o.cfg.Partition, "subject", subject, "registration", id, "head_registration", over, "seq", atOwn.Head.Registration.Seq)
 		return &atOwn, false, nil
 	}
 	ended := func() (*protocol.ContextRecord, bool, error) {
@@ -189,9 +189,9 @@ func (o *Owner) settle(ctx context.Context, h handles, subject string, rec, atOw
 	switch {
 	case err != nil:
 		return nil, false, fmt.Errorf("%w: %s holds a value the head codec refuses: %w", ErrUnconfirmed, subject, err)
-	case head.Registration.ID == id && head.Registration.Seq != nil:
+	case head.Registration.ID == id && head.Registration.ContextRetirementPair != nil:
 		stored := *rec.Head
-		stored.Registration.Seq, stored.Registration.Stream = head.Registration.Seq, head.Registration.Stream
+		stored.Registration.ContextRetirementPair = head.Registration.ContextRetirementPair
 		rec.Head = &stored
 		return &rec, false, nil
 	case head.Registration.ID != id || head.Collect != nil:
@@ -230,7 +230,8 @@ const pinnedRedialWait = time.Second
 // confirmation so never goes on over a later connection, which could reach a store restored since
 // it read the head key: one whose connection ends answers bus.ErrConnectionEnded. The replica dials
 // the replacement only once the client's connection has ended, once for each drop, and dials again
-// each pinnedRedialWait while a dial fails.
+// each pinnedRedialWait while a dial fails, whatever it failed on: a writer hold refuses the
+// credential until its release.
 type PinnedClient struct {
 	stop context.CancelFunc
 	done chan struct{}
@@ -239,13 +240,13 @@ type PinnedClient struct {
 	client *bus.Client
 }
 
-// KeepPinnedClient dials the replica's pinned client with dial, which makes each client with
-// bus.WithoutReconnect, in the background, and the replacement of each whose connection ends,
-// until ctx ends or Close; either closes the client it holds. Each dial that fails is logged to log.
-func KeepPinnedClient(ctx context.Context, dial func() (*bus.Client, error), log *slog.Logger) *PinnedClient {
+// KeepPinnedClient dials the replica's pinned client (DialPinned of name, urls, seed, logger and
+// options) in the background, and the replacement of each whose connection ends, until ctx ends or
+// Close; either closes the client it holds. Each dial that fails is logged to logger.
+func KeepPinnedClient(ctx context.Context, name string, urls []string, seed string, logger *slog.Logger, options ...bus.ConnectOption) *PinnedClient {
 	ctx, stop := context.WithCancel(ctx)
 	p := &PinnedClient{stop: stop, done: make(chan struct{})}
-	go p.keep(ctx, dial, log)
+	go p.keep(ctx, func() (*bus.Client, error) { return DialPinned(name, urls, seed, logger, options...) }, logger)
 	return p
 }
 

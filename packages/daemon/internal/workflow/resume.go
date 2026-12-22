@@ -70,7 +70,9 @@ import (
 // that still has to run a step no role may start, of a role neither the deployment nor the plan in
 // force defines or of a role the plan defines on a model the deployment no longer lists
 // (stopLostRoles), comes next, so the resume finds each of those issues held, or waiting where no
-// role works, on a person or on its children, and starts no such role. Then each start the engine
+// role works, on a person or on its children, and starts no such role. The hold of each issue not
+// at done whose plan of two or more tasks records no needs follows (holdSinksAtBoot), so the
+// resume starts no role of one either, and its line counts it. Then each start the engine
 // refused because the deployment no longer defined its step's role or model starts where this
 // boot's deployment defines the role or lists the model again (handBackRefusedStarts); a start
 // still refused stands stopped by that stop, and starts nothing. The owners' read
@@ -86,6 +88,9 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 		return intake.Result{}, err
 	}
 	if err := e.stopLostRoles(ctx, tx); err != nil {
+		return intake.Result{}, err
+	}
+	if err := e.holdSinksAtBoot(ctx, tx); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.handBackRefusedStarts(ctx, tx); err != nil {
@@ -555,8 +560,8 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // boot's fact (AwaitBoot); the boot moves it into verifying, whose close
 // waits for those issues as a term (closeMerged; D16, door 4). Each is re-read before its move: a
 // child's close may have moved the merged issues above it. An issue it moves is told close-waits
-// once, at that move. The sweep skips merges recorded as merges into the branches of other issues'
-// pull requests (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose
+// once, at that move. The sweep skips merges recorded as merges into other issues' branches
+// (record.PullRequest.MergedIntoIssueBase), and moves nothing of an issue whose
 // merge a pull request of its set still holds (closeMerged). Then it reads again, completes the
 // merge snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete)
 // from its merged row (completeSnapshotFromRow), since a release before could enter verifying with

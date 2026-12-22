@@ -63,7 +63,8 @@ func HeadEpochOf(bucket listenerwire.RecoveryChain, sources []HeadSource) (HeadE
 
 // SourceEpoch is the newest epoch whose consumer ENVOY_NOTIFICATIONS sources the bucket's stream
 // through, of sources, ENVOY_NOTIFICATIONS's sources. named is false when no source of the bucket
-// names a consumer; a consumer that names no epoch is refused.
+// names a consumer. The bucket's recovery record bounds an epoch at native.JSONSequenceMax, so a
+// consumer naming no epoch from 1 to that bound is refused.
 func SourceEpoch(sources []HeadSource) (uint64, bool, error) {
 	var newest uint64
 	named := false
@@ -73,8 +74,8 @@ func SourceEpoch(sources []HeadSource) (uint64, bool, error) {
 		}
 		raw, ok := strings.CutPrefix(source.Consumer, HeadSourceConsumerPrefix)
 		epoch, err := strconv.ParseUint(raw, 10, 64)
-		if !ok || err != nil || epoch == 0 {
-			return 0, false, fmt.Errorf("ENVOY_NOTIFICATIONS sources %s through the consumer %q, which names no epoch", recordsStream, source.Consumer)
+		if !ok || err != nil || epoch == 0 || epoch > native.JSONSequenceMax {
+			return 0, false, fmt.Errorf("ENVOY_NOTIFICATIONS sources %s through the consumer %q, which names no epoch from 1 to %d", recordsStream, source.Consumer, uint64(native.JSONSequenceMax))
 		}
 		newest, named = max(newest, epoch), true
 	}

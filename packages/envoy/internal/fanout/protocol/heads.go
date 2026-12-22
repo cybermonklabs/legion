@@ -6,7 +6,6 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -74,8 +73,8 @@ func headState(before ContextState, rec ContextRecord, seq uint64) ContextState 
 		Follows:  slices.Sorted(slices.Values(head.Follows)),
 		Absence:  before.Absence,
 	}
-	if head.Registration.Seq != nil {
-		st.Cut = *head.Registration.Seq
+	if head.Registration.ContextRetirementPair != nil {
+		st.Cut = head.Registration.Seq
 	}
 	if st.Status == listenerwire.FanoutContextStatusRetired {
 		st.RetiredSeq = seq
@@ -129,9 +128,10 @@ type FollowState struct {
 }
 
 // Takes reports, for a source on subject at P, whether the follow state copies it to the context
-// by a followed topic, before its scope decides it, and whether the source's state is unknown for
-// the context: it matches no topic followed at P whose text the bucket holds, while a topic
-// followed at P has no text there, or a topic of unknown state may hold it.
+// by a followed topic that holds it (TopicHolds), before its scope decides it, and whether the
+// source's state is unknown for the context: it matches no topic followed at P whose text the
+// bucket holds, while a topic followed at P has no text there, or a topic of unknown state may hold
+// it.
 func (f FollowState) Takes(subject string) (copied, unknown bool) {
 	if !f.Known {
 		return false, true
@@ -146,7 +146,7 @@ func (f FollowState) Takes(subject string) (copied, unknown bool) {
 			unread = true
 			continue
 		}
-		if bus.SubjectContains(text, subject) {
+		if TopicHolds(text, subject) {
 			return true, false
 		}
 	}
@@ -206,7 +206,7 @@ func FollowStateAt(at uint64, inForce ContextState, known bool, later []Source) 
 			continue
 		}
 		seen[head.Change.ID] = true
-		if head.Change.Kind == listenerwire.CatchupChangeRegistration && head.Registration.Seq != nil && *head.Registration.Seq <= at {
+		if head.Change.Kind == listenerwire.CatchupChangeRegistration && head.Registration.ContextRetirementPair != nil && head.Registration.Seq <= at {
 			continue
 		}
 		effective = append(effective, head)
@@ -231,12 +231,12 @@ func FollowStateAt(at uint64, inForce ContextState, known bool, later []Source) 
 	followed := map[string]bool{}
 	for _, head := range effective {
 		for _, touch := range head.Change.Topics {
-			if touched[touch.T] {
+			if touched[touch.Digest] {
 				continue
 			}
-			touched[touch.T] = true
+			touched[touch.Digest] = true
 			if touch.B {
-				followed[touch.T] = true
+				followed[touch.Digest] = true
 			}
 		}
 	}

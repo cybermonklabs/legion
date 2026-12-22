@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  `cmd/fanoutproto` logs `fan-out prototype window counts` every second and once more at its drain:
+  `window_start`, where the window began, the time of the line before it (the first at the arm's
+  start), so the windows tile the run, and `window_max_above_checkpoint`, from each partition the
+  replica runs, and in the read-once arm the router's slot `4294967295`, to the most decided sources
+  above its committed checkpoint at once within the window, `{}` where it runs none. The arms read
+  it with `TakeWindowMaxAboveCheckpoint`, from a count each owner and the router keep exactly
+  (`scan.WindowMax`); an owner contributes nothing to the window it ended in. The benchmark-only
+  setting `ENVOY_FANOUT_FENCE_REFRESH_EVERY` (a Go duration, default 24h, at least 1s) is how often
+  each owner the replica runs, the router among them, stores a new version of its fences, for the
+  benchmark's full-store phase.
+time: 2026-12-22T19:40:00Z
+custom:
+  Issue: INFRA-8633

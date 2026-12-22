@@ -1,0 +1,26 @@
+Control renewal-waits-a-tick-after-hold of fanout-v-engine, row R11: a liveness renewal the storage
+connection refused while it reconnects is made again only at the owner's next tick,
+store.LivenessEvery later, as any renewal that fails is, so after a writer hold released 6 s after
+the owner's last renewal its next renewal comes 4 s after the release, at the moment the key ages
+out, rather than as soon as the connection is back.
+It must fail TestAWriterHoldReleasedWithinTheLivenessAgeOfTheLastRenewalKeepsEachOwnerAtItsTerm:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestAWriterHoldReleasedWithinTheLivenessAgeOfTheLastRenewalKeepsEachOwnerAtItsTerm$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -1252,13 +1252,8 @@
+ 		case <-ticks.C():
+ 			ticks.Took()
+ 			renewed, err := o.renewLiveness(ctx, revision)
+-			if errors.Is(err, bus.ErrReconnecting) && o.Err() == nil {
+-				o.log.Warn("the owner's liveness renewal was refused while its connection reconnects; it renews again once the connection is back",
+-					"partition", o.cfg.Partition, "term", o.term, "error", err)
+-				for errors.Is(err, bus.ErrReconnecting) && o.Err() == nil && AwaitReconnection(ctx, o.h.client.Conn) {
+-					renewed, err = o.renewLiveness(ctx, renewed)
+-				}
+-			}
++			// Control renewal-waits-a-tick-after-hold: a renewal refused while the connection
++			// reconnects is made again at the next tick, as any renewal that fails is.
+ 			if stop := o.Err(); stop != nil {
+ 				return stop
+ 			}

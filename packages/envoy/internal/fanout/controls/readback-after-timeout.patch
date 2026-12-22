@@ -6,7 +6,7 @@ It must fail the timed-out row's schedules, TestATimedOutPassThatLandedLeavesNoL
 --- a/packages/envoy/internal/fanout/store/authority.go
 +++ b/packages/envoy/internal/fanout/store/authority.go
 @@ -953,6 +953,12 @@
- 	case errors.Is(err, bus.ErrReconnecting), errors.Is(err, bus.ErrNoStreamResponder):
+ 	case storedNothing(err):
  		return 0, fmt.Errorf("the record on %s under the copy fence at %d was not stored: %w", subject, fence.Seq, err)
  	}
 +	// Control readback-after-timeout: an unanswered write is read back, and where the subject's last

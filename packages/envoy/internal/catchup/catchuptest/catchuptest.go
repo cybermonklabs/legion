@@ -10,8 +10,6 @@ package catchuptest
 import (
 	"context"
 	"errors"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,10 +44,11 @@ const UnboundedSoftLimit = 1 << 50
 //     identity under the metadata key envoy_stream_id.
 //   - ENVOY_NOTIFICATIONS, a test fixture of the listener's stream: the subjects the stream carries
 //     today (bus.StreamCarriedSubjects) and the native families the parent design stores in it
-//     (context, authority and dead-letter records, the copy fences, the agent-input cut and the
-//     partition owners' retirement requests), with its identity under the same key, and no
-//     max_msg_size, so its source limit is the server's max_payload; and its durable
-//     catchup-retirements, as topology declares it and storage provisions it.
+//     (context, authority and dead-letter records, the copy fences, the agent-input cut, the
+//     partition owners' retirement requests, and catch-up's confirmation record and witness), with
+//     its identity under the same key, and no max_msg_size, so its source limit is the server's
+//     max_payload; and its durable catchup-retirements, as topology declares it and storage
+//     provisions it.
 //   - envoy_context_records, a test fixture of storage's bucket: one version for each key, no age
 //     limit and per-message TTLs for its deletion markers, as nats.go makes a bucket's stream, and
 //     its identity under the same key; its head keys and h.sync reach ENVOY_NOTIFICATIONS through
@@ -67,6 +66,8 @@ func Stores() []topology.Store {
 		native.CopyFencePrefix+">",
 		native.DeadLetterPrefix+">",
 		native.AgentInputCutSubject,
+		native.CatchupVisibilitySubject,
+		native.CatchupWitnessSubject,
 		topology.CatchupRetirementsSubjects,
 	)
 	return []topology.Store{
@@ -192,6 +193,19 @@ func CreateStores(t testing.TB, cluster *testnats.CatchupCluster) {
 	}
 }
 
+// RoleLeasesBucket is the role service's bucket of role leases: a store of the hub beside the
+// catch-up service's stores, which the service holds no grant on and never reads or writes.
+const RoleLeasesBucket = "envoy_role_leases"
+
+// RoleLeases is a test fixture of RoleLeasesBucket: one version for each key, and no age limit.
+func RoleLeases() topology.Store {
+	return topology.Store{
+		Bucket: &natsgo.KeyValueConfig{Bucket: RoleLeasesBucket, History: 1, Storage: natsgo.FileStorage, Replicas: 3},
+		Owner:  "test fixture",
+		Source: "the role service's bucket of role leases, which catch-up holds no grant on",
+	}
+}
+
 // EndpointSubjects are the subjects the catch-up endpoints take requests on, each as the wildcard
 // subject an endpoint subscribes to, built from listenerwire's names and not the service's: one for
 // each verb of listenerwire.AllCatchupVerbs under the session account's import,
@@ -210,28 +224,20 @@ func EndpointSubjects() []string {
 	)
 }
 
-// Environ is the catch-up program's environment for cluster: the URL of each of its members, a
-// file holding each of the answering and the storage users' seeds, the context cap ContextCap, and
-// an admission of ENVOY_NOTIFICATIONS that refuses no write (UnboundedSoftLimit), then each
-// name=value of extra, whose entry for a name wins over one before it (catchup.ReadSettings).
+// Environ is the catch-up program's environment for cluster: the URL of each of its members, the
+// file holding the cluster's token, which its callout admits as either catch-up kind
+// (testnats.CatchupCluster.TokenFile), the context cap ContextCap, and an admission of
+// ENVOY_NOTIFICATIONS that refuses no write (UnboundedSoftLimit), then each name=value of extra,
+// whose entry for a name wins over one before it (catchup.ReadSettings).
 func Environ(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) []string {
 	t.Helper()
 	urls := make([]string, len(cluster.Servers))
 	for i, server := range cluster.Servers {
 		urls[i] = server.URL()
 	}
-	dir := t.TempDir()
-	seedFile := func(name, seed string) string {
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, []byte(seed+"\n"), 0o600); err != nil {
-			t.Fatalf("write the %s seed file: %v", name, err)
-		}
-		return path
-	}
 	environ := []string{
 		catchup.NATSURLsSetting + "=" + strings.Join(urls, ","),
-		catchup.AnswerCredentialsFileSetting + "=" + seedFile("answer", cluster.Answerer.Seed),
-		catchup.StoreCredentialsFileSetting + "=" + seedFile("store", cluster.Storage.Seed),
+		catchup.NATSTokenFileSetting + "=" + cluster.TokenFile(),
 		catchup.ContextCapSetting + "=" + strconv.Itoa(ContextCap),
 		catchup.NotificationsSoftLimitSetting + "=" + strconv.FormatUint(UnboundedSoftLimit, 10),
 		catchup.ReadingAgeSetting + "=" + time.Hour.String(),
@@ -287,13 +293,20 @@ func Start(t testing.TB, cluster *testnats.CatchupCluster, extra ...string) *cat
 func StartWith(t testing.TB, cluster *testnats.CatchupCluster, configure func(*catchup.Config), extra ...string) *catchup.Service {
 	t.Helper()
 	service := NewWith(t, cluster, configure, extra...)
+	StartService(t, cluster, service)
+	return service
+}
+
+// StartService starts service, one NewWith made, and returns once it serves its endpoints and every
+// member of cluster holds the interest of each.
+func StartService(t testing.TB, cluster *testnats.CatchupCluster, service *catchup.Service) {
+	t.Helper()
 	if err := service.Start(testnats.Context(t)); err != nil {
 		t.Fatalf("start the catch-up service: %v", err)
 	}
 	for _, subject := range EndpointSubjects() {
 		cluster.AwaitAccountInterest(t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
 	}
-	return service
 }
 
 // Histories is a test reader of the sessions' verified transition histories

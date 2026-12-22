@@ -86,7 +86,7 @@ func TestAClientsRequestAnsweredOnceItsLinkChangedEndsItsInboxOffItsGoroutine(t 
 		answers <- answer{what: "RequestCore", reply: reply, err: err}
 	}()
 	go func() {
-		reply, err := client.requestConfirmed(ctx, CallerOther, subject, []byte("{}"))
+		reply, err := client.requestConfirmed(ctx, subject, []byte("{}"))
 		answers <- answer{what: "requestConfirmed", reply: reply, err: err}
 	}()
 	forward, err := client.StartRequestStoredWithin(testnats.Context(t), stored, contracts.Envelope{EventID: "evt-held-handshake-client-answer", Topic: stored}, "held-handshake-client-answer", Keep{})

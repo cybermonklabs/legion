@@ -7,8 +7,8 @@ It must fail TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStrea
 
 --- a/packages/envoy/internal/fanout/scan/partition.go
 +++ b/packages/envoy/internal/fanout/scan/partition.go
-@@ -537,9 +537,7 @@
- 		return false, err
+@@ -575,9 +575,7 @@
+ 		return err
  	}
  	if p.identity != rec.Chain.Identity {
 -		// The deliveries since the last CommitStep are the replaced stream's, which the owner

@@ -464,14 +464,17 @@ func TestAnOwnerSilencedPastItsKeysAgeLandsNoRenewalAfterTheTakeover(t *testing.
 }
 
 // An owner whose control write is never answered stops, renews its liveness no more, and is taken
-// over. Replica A runs the router and partition 0 and contends only at its start, so once its
-// partition's owner stops the partition is replica B's to take; B contends beside it. A's proxy
-// holds back for good one publish of A's on the pass subject: its next pass record, a control
-// record that waits bus.RequestTimeout for its answer, or its first validation record there, which
-// waits nats.go's five seconds, held from A's start. The wait runs out and stops A's partition
-// owner (store.ErrUnanswered). No write of the partition's liveness key naming A is stored past
-// fanouttest.RenewalSlack after that stop, and B takes the partition over once the key has aged out
-// and copies a direct message stored after the publish was held back, within
+// over. Replica A runs the router and contends for partition 0 only at its start, so once its
+// partition's owner stops the partition is replica B's to take. A's proxy holds back for good one
+// publish of A's on the pass subject: its next pass record once A runs the partition, a control
+// record that waits bus.RequestTimeout for its answer, or its first validation record there, held
+// from A's start, which waits nats.go's five seconds. A's takeover stores that validation record
+// (store.AuthorityWriter.TakeOver) while its partition owner renews the partition's liveness and
+// before the arm lists the partition as owned. Once the publish is held back, A runs the router and
+// the partition's liveness key names A, B starts and contends beside A. The wait runs out and stops
+// A's partition owner (store.ErrUnanswered). No write of the partition's liveness key naming A is
+// stored past fanouttest.RenewalSlack after that stop, and B takes the partition over once the key
+// has aged out and copies a direct message stored after the publish was held back, within
 // fanouttest.ReplicaLossBound of the stop. The test logs the time from the held publish to B's copy.
 func TestAnOwnerWhoseControlWriteIsNeverAnsweredStopsRenewingAndIsTakenOver(t *testing.T) {
 	t.Parallel()
@@ -499,16 +502,21 @@ func TestAnOwnerWhoseControlWriteIsNeverAnsweredStopsRenewingAndIsTakenOver(t *t
 			if row.validation {
 				held = proxy.Withhold(native.AuthorityPassSubject, listenerwire.CatchupAuthorityValidationHeader)
 			}
+			renewals := fanouttest.WatchRenewals(t, w.ops, 0)
 			armA, _ := w.startArmOn(t, conn, proxy, cfg)
-			w.awaitAll(t, armA, "replica A to run the router and the partition")
 			if !row.validation {
+				w.awaitAll(t, armA, "replica A to run the router and the partition")
 				fanouttest.AwaitPassRecord(t, w.ops)
 				held = proxy.Withhold(native.AuthorityPassSubject, "")
 			}
-			armB, _ := w.startArm(t, 1, w.config("replica-b"))
-			renewals := fanouttest.WatchRenewals(t, w.ops, 0)
 			testwait.Receive(t, "A's publish on the pass subject to be held back", held.Held())
 			heldAt := time.Now()
+			testwait.Until(t, "replica A to run the router, and a write of the partition's liveness key naming A", func() (string, bool) {
+				writes := renewals.Writes(t)
+				named := slices.ContainsFunc(writes, func(write fanouttest.Renewal) bool { return write.Holder == "replica-a" })
+				return fmt.Sprintf("routing %t, the key's writes %+v", armA.Routing(), writes), armA.Routing() && named
+			})
+			armB, _ := w.startArm(t, 1, w.config("replica-b"))
 			src := w.directMail(t, sid)
 
 			stopped := testwait.Until(t, "A's partition owner to stop at its unanswered publish", func() (time.Time, bool) {

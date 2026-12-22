@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The delivery-promise model in `tests/models/delivery-promise` measures a repository-authority
+  pass's freshness by its covered time, as fan-out does, rather than by the epoch the pass landed
+  in: each pass records the epoch of ENVOY_NOTIFICATIONS' newest record when it read its names, and
+  a pass decides for a repository source only where that record is of the source's epoch or later.
+  The authority profile's set in force comes from a pass stored an epoch before the run, so a pass
+  that covers no record of the run decides for none of its sources, and the source waits for the
+  next pass, as the fan-out replay's arms hold it. The new hold property `latePassDecidesNothing` of
+  the `delivery-promise` row checks that no copy or `repository_withheld` marker of a repository
+  source rests on a pass that covered only older records, and the planted fault
+  `freshness-by-landing-time`, which measures freshness by when a pass landed, violates it.
+time: 2026-12-22T00:50:00Z
+custom:
+  Issue: INFRA-8633

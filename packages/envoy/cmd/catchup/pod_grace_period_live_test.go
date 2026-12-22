@@ -10,8 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nkeys"
-
 	"github.com/sjawhar/envoy/internal/catchup"
 )
 
@@ -125,7 +123,7 @@ func TestTheCatchupPodGraceCoversTheDrainLimit(t *testing.T) {
 			}
 			value := *v.Value
 			if kind == "file" {
-				value = writeSeedFile(t, v.Name)
+				value = writeFile(t, v.Name, "a.projected.token")
 			}
 			environ = append(environ, v.Name+"="+value)
 		}
@@ -146,23 +144,4 @@ func TestTheCatchupPodGraceCoversTheDrainLimit(t *testing.T) {
 	}
 	t.Logf("%s grants %s %d seconds of termination grace, spends %d on a preStop sleep and leaves the drain %s: the %s drain limit and the %s margin",
 		catchupDeploymentPath, catchupPodContainer, grace, wait, left, values.DrainLimit, catchupPodGraceMargin)
-}
-
-// writeSeedFile writes a new user's nkey seed to a file of the test's own and returns its path, the
-// value of setting, a file row of the table, in place of the pod's path.
-func writeSeedFile(t *testing.T, setting string) string {
-	t.Helper()
-	user, err := nkeys.CreateUser()
-	if err != nil {
-		t.Fatalf("create the user whose seed %s names: %v", setting, err)
-	}
-	seed, err := user.Seed()
-	if err != nil {
-		t.Fatalf("read the seed %s names: %v", setting, err)
-	}
-	path := filepath.Join(t.TempDir(), setting)
-	if err := os.WriteFile(path, seed, 0o600); err != nil {
-		t.Fatalf("write the seed %s names: %v", setting, err)
-	}
-	return path
 }

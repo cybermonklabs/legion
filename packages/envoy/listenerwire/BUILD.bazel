@@ -68,6 +68,7 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/wirecheck",
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/testcheckout",

@@ -30,11 +30,17 @@ import (
 // and the next owner repairs the lead of one.
 var ErrPassRefused = errors.New("store: ENVOY_NOTIFICATIONS refused a pass whose copy ENVOY_CONTROL stores")
 
-// ErrComputedUnderEarlierIdentity discards a pass whose copy the writer was about to store when it
-// read, after a writer hold during the pass, that ENVOY_CONTROL had taken another identity since the
-// pass read its names: the pass names the earlier identity, so the writer stores nothing of it and
-// its next pass is computed under the new one.
-var ErrComputedUnderEarlierIdentity = errors.New("store: ENVOY_CONTROL took another identity during the pass")
+// ErrComputedUnderEarlierIdentity discards a pass where the writer read, before one of the pass's
+// writes and after a writer hold during the pass, that ENVOY_CONTROL or ENVOY_NOTIFICATIONS had
+// taken another identity since the pass read its names, while both fences and the owner key still
+// held the owner's versions (readNamesAfterHold): the pass names the earlier identity, so the writer
+// stores nothing more of it, and its next pass is computed under the new one.
+var ErrComputedUnderEarlierIdentity = errors.New("store: a store the pass names took another identity during the pass")
+
+// ErrRestoredAfterCopy wraps the ErrComputedUnderEarlierIdentity of a pass whose copy ENVOY_CONTROL
+// already stores, read before the pass's write to ENVOY_NOTIFICATIONS: the copy stays, naming the
+// earlier identity, so it decides nothing, and Discarded does not count the pass.
+var ErrRestoredAfterCopy = errors.New("store: the pass is discarded after its copy")
 
 // DamageKind is what a DamagedError names: a record no read returns, or a lead of ENVOY_CONTROL
 // over ENVOY_NOTIFICATIONS that the write order makes impossible.
@@ -68,8 +74,11 @@ func sameDecided(a, b listenerwire.CatchupPassRecord) bool {
 
 // readNames reads the pass's names before its reads of Cipher (passNames): ENVOY_CONTROL's identity
 // through its chain of recovery records (readControlIdentity), then ENVOY_NOTIFICATIONS'
-// information and its newest message, each at its stream's leader, the two sent together.
+// information and its newest message, each at its stream's leader, the two sent together. It keeps
+// both identities as those the pass names, and the storage connection's marks of a writer hold,
+// taken first, as those of its read of ENVOY_NOTIFICATIONS' identity (readNamesAfterHold).
 func (a *AuthorityWriter) readNames(ctx context.Context) (passNames, error) {
+	a.notificationsReconnects, a.notificationsViolation = holdMarksOf(a.owner.h.client.Conn)
 	control, err := a.readControlIdentity(ctx, true)
 	if err != nil {
 		return passNames{}, err
@@ -81,6 +90,7 @@ func (a *AuthorityWriter) readNames(ctx context.Context) (passNames, error) {
 	reads.Go(func() { notifications, errs[0] = a.owner.h.status(ctx, bus.Stream, "") })
 	reads.Go(func() { newest, errs[1] = a.owner.h.client.LastBySubject(ctx, bus.Stream, ">") })
 	reads.Wait()
+	a.namedControl, a.namedNotifications = control, notifications.ID
 	if err := errors.Join(errs...); err != nil {
 		return passNames{}, fmt.Errorf("read the pass's names: %w", err)
 	}
@@ -132,21 +142,19 @@ func (a *AuthorityWriter) storePass(ctx context.Context, rec listenerwire.Catchu
 
 // writeCopy stores rec's copy on ControlPassSubject, naming the writer's tip there as its
 // predecessor, under the owner's control fence and with no Nats-Msg-Id (fencedWrite), storing a
-// validation record first where the writer holds no tip there (validateControl). It reads
-// ENVOY_CONTROL's identity again first where a writer hold may have come since (readControlIdentity),
-// and discards the pass where that identity is no longer the one rec names
-// (ErrComputedUnderEarlierIdentity). A copy the stream refuses for room waits, unsettled, and is
-// stored again each retryEvery with the same decided fields, while the owner keeps its term; a
-// refusal by the control fence stops the owner (ErrFenceRefused), and a write whose outcome is
+// validation record first where the writer holds no tip there (validateControl). It reads what a
+// writer hold may have changed first (readNamesAfterHold), which discards the pass where either
+// store's identity is no longer the one rec names (ErrComputedUnderEarlierIdentity), and a send
+// that stored nothing, one nats.go refused while it reconnected the connection or one no stream
+// captured (storedNothing), discards the pass too, with the owner running. A copy the stream
+// refuses for room waits, unsettled, and is stored again each retryEvery with the same decided
+// fields, while the owner keeps its term; a refusal by the
+// control fence stops the owner (ErrFenceRefused), and a write whose outcome is
 // unknown stops it too (ErrUnanswered); any other definite refusal stores nothing and discards the
 // pass.
 func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.CatchupPassRecord) error {
-	identity, err := a.readControlIdentity(ctx, false)
-	if err != nil {
+	if err := a.readNamesAfterHold(ctx); err != nil {
 		return err
-	}
-	if identity != rec.ControlStreamID {
-		return fmt.Errorf("%w: the pass names %s, and ENVOY_CONTROL is %s", ErrComputedUnderEarlierIdentity, rec.ControlStreamID, identity)
 	}
 	if !a.controlTipped {
 		if _, err := a.validateControl(ctx); err != nil {
@@ -168,6 +176,8 @@ func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.Catchu
 		case err == nil:
 			a.controlTip = seq
 			return nil
+		case storedNothing(err):
+			return fmt.Errorf("the copy under the control fence at %d was not stored: %w", fence.Seq, err)
 		case errors.Is(err, ErrWriteUnavailable):
 			return fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err)
 		case refusedForRoom(err):
@@ -189,9 +199,11 @@ func (a *AuthorityWriter) writeCopy(ctx context.Context, rec listenerwire.Catchu
 // writePass stores rec on the pass subject of ENVOY_NOTIFICATIONS, naming the writer's tip there
 // (writeChained), once its copy is stored. A write the stream refuses for room waits and is stored
 // again each retryEvery with the same decided fields, and so does one that stored nothing for a
-// cause no stream decided: a send nats.go refused while it reconnected, a fence or tip read that
-// decided nothing, or a validation record whose claim it could not check yet. Any definite refusal
-// stops the owner, by the copy fence (ErrFenceRefused) or otherwise (ErrPassRefused), and so does a
+// cause no stream decided: a send nats.go refused or no stream captured (storedNothing), a fence or
+// tip read that decided nothing, or a validation record whose claim it could not check yet. A
+// restore that the write reads first discards the pass after its copy (ErrRestoredAfterCopy). Any
+// definite refusal stops the owner, by the copy fence (ErrFenceRefused) or otherwise
+// (ErrPassRefused), and so does a
 // write whose outcome is unknown (ErrUnanswered).
 func (a *AuthorityWriter) writePass(ctx context.Context, rec listenerwire.CatchupPassRecord) (uint64, error) {
 	for waited := false; ; waited = true {
@@ -206,7 +218,9 @@ func (a *AuthorityWriter) writePass(ctx context.Context, rec listenerwire.Catchu
 			return 0, a.owner.Err()
 		case ctx.Err() != nil:
 			return 0, err
-		case refusedForRoom(err), errors.Is(err, bus.ErrReconnecting), errors.Is(err, bus.ErrNoStreamResponder),
+		case errors.Is(err, ErrComputedUnderEarlierIdentity):
+			return 0, fmt.Errorf("%w: %w", ErrRestoredAfterCopy, err)
+		case refusedForRoom(err), storedNothing(err),
 			errors.Is(err, ErrWriteUnavailable), errors.Is(err, ErrUndecided), errors.Is(err, ErrKeyUnavailable), errors.Is(err, ErrClaimUnavailable):
 			if !waited {
 				a.owner.log.Warn("partition 0's pass is not stored in ENVOY_NOTIFICATIONS yet; the owner stores it again each retry interval, its copy leading by that pass",
@@ -219,6 +233,56 @@ func (a *AuthorityWriter) writePass(ctx context.Context, rec listenerwire.Catchu
 			return 0, a.owner.stop(ErrPassRefused, err)
 		}
 	}
+}
+
+// readNamesAfterHold is the read each write of a pass makes first (write, writeCopy), as the copy
+// writer reads its chains after each writer hold (CopyWriter.readAfterHold): where the storage
+// connection may have been held since the writer last read ENVOY_NOTIFICATIONS' identity, being not
+// connected now or having reconnected or reported another permissions violation since
+// (holdMarksOf), it reads ENVOY_NOTIFICATIONS' chain of recovery records and identity at its leader
+// (StreamRecords), and then ENVOY_CONTROL's identity (readControlIdentity, which takes a restore of
+// ENVOY_CONTROL in place or stops the owner). Where ENVOY_NOTIFICATIONS' identity is no longer the
+// one the pass names, a restore under the hold may have lost or replaced the messages the writer's
+// tips name: the owner checks every fence and the owner key first (Owner.checkFences,
+// checkOwnerKey), as RecoverInPlace does, and stops restored where any lost the owner's version;
+// otherwise the writer begins a new term of its chains (Forget). Where either identity is no longer
+// the one the pass names, the pass is discarded (ErrComputedUnderEarlierIdentity). A read that
+// fails decides nothing (ErrUndecided), and the write is not sent.
+func (a *AuthorityWriter) readNamesAfterHold(ctx context.Context) error {
+	conn := a.owner.h.client.Conn
+	reconnects, violation := holdMarksOf(conn)
+	if conn.IsConnected() && reconnects == a.notificationsReconnects && violation == a.notificationsViolation {
+		return nil
+	}
+	undecided := func(err error) error {
+		if stop := a.owner.Err(); stop != nil {
+			return stop
+		}
+		return fmt.Errorf("%w: a read after a possible writer hold: %w", ErrUndecided, err)
+	}
+	chain, err := StreamRecords(a.owner.h.client).Read(ctx, bus.Stream)
+	if err != nil {
+		return undecided(err)
+	}
+	if chain.Identity != a.namedNotifications {
+		if err := a.owner.checkFences(ctx); err != nil {
+			return undecided(err)
+		}
+		if err := a.owner.checkOwnerKey(ctx); err != nil {
+			return undecided(err)
+		}
+		a.forgetLocked()
+		return fmt.Errorf("%w: the pass names %s, and ENVOY_NOTIFICATIONS is %s", ErrComputedUnderEarlierIdentity, a.namedNotifications, chain.Identity)
+	}
+	control, err := a.readControlIdentity(ctx, false)
+	if err != nil {
+		return undecided(err)
+	}
+	if control != a.namedControl {
+		return fmt.Errorf("%w: the pass names %s, and ENVOY_CONTROL is %s", ErrComputedUnderEarlierIdentity, a.namedControl, control)
+	}
+	a.notificationsReconnects, a.notificationsViolation = reconnects, violation
+	return nil
 }
 
 // validateControl stores a validation record on ControlPassSubject in ENVOY_CONTROL, proving the
@@ -736,4 +800,11 @@ func clearedWithoutPass(ctx context.Context, client *bus.Client, s leadState, fi
 	}
 	s.oldest = oldest
 	return s.classify() != leadBroken, nil
+}
+
+// storedNothing reports whether err, the error of a write of a pass, is a refusal of the send that
+// stored nothing: one nats.go refused while it reconnected the connection (bus.ErrReconnecting), or
+// one the server answered that no stream captures its subject (bus.ErrNoStreamResponder).
+func storedNothing(err error) bool {
+	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrNoStreamResponder)
 }

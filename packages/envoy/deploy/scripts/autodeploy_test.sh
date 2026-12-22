@@ -128,8 +128,17 @@ EOF
 cat >"$bin/jj" <<'EOF'
 #!/usr/bin/env bash
 case "$*" in
-  *" git fetch"*) ;;
-  *"ancestors(main@origin, 30)"*) printf 'new-image\n' ;;
+  # Like jj's, this fetch writes to standard error when nothing changed, and names a failure there.
+  *" git fetch"*)
+    if [[ "${AUTODEPLOY_TEST_ORIGIN:-}" == fetch-failed ]]; then
+      printf 'Error: fake fetch refused\n' >&2
+      exit 1
+    fi
+    printf 'Nothing changed.\n' >&2
+    ;;
+  *" bookmark list "*) printf '%s' "${AUTODEPLOY_TEST_ORIGIN_TIP-1111111111111111111111111111111111111111}" ;;
+  *'ancestors(commit_id("1111111111111111111111111111111111111111"), 30)'*) printf 'new-image\n' ;;
+  *'ancestors('*) printf 'unpinned-image\n' ;;
   *"description.first_line()"*) printf 'test deployment\n' ;;
 esac
 EOF
@@ -149,6 +158,9 @@ held_migration_commits() {
 }
 case "$1" in
   manifest)
+    if [[ -n "${AUTODEPLOY_TEST_MANIFEST_MARKER:-}" ]]; then
+      printf '%s\n' "$*" >>"$AUTODEPLOY_TEST_MANIFEST_MARKER"
+    fi
     exit 0
     ;;
   run)
@@ -644,6 +656,29 @@ done
 # This file's groups: each is a function whose body is its cases as they stood at the top level,
 # unindented.
 group_rollback_1() {
+for fault in fetch-failed no-unconflicted-bookmark; do
+  fresh_env
+  marker="$root/manifest-$fault"
+  if [[ "$fault" == fetch-failed ]]; then
+    tip=1111111111111111111111111111111111111111
+    reason="could not fetch origin: Error: fake fetch refused"
+  else
+    tip=
+    reason="origin's main bookmark has no single unconflicted tip"
+  fi
+  # Standard error goes to a file of its own: the stop reason belongs on standard output, the
+  # deployer's log, beside every other line it writes.
+  output=$(AUTODEPLOY_TEST_ORIGIN="$fault" AUTODEPLOY_TEST_ORIGIN_TIP="$tip" \
+    AUTODEPLOY_TEST_MANIFEST_MARKER="$marker" test_stderr_fd=4 deploy_once 4>"$root/stderr-$fault") || true
+  if [[ -e "$marker" || -s "$log" ]]; then
+    fail "deployer looked for or started an image with origin state $fault"
+  fi
+  if [[ "$output" != *"$reason; not deploying"* || "$(<"$root/stderr-$fault")" == *"$reason"* ]]; then
+    fail "deployer did not report on its standard output why origin state $fault stopped it; its standard error held: $(<"$root/stderr-$fault")"
+  fi
+  printf 'PASS: %s stops before any image inspection\n' "$fault"
+done
+
 # A deploy that fails its origin check with the schema where it was stops the candidate, confirms
 # it stopped, reads the schema, and rolls back. Every database client gets the URL without its
 # password and the password as PGPASSWORD.
@@ -676,7 +711,10 @@ fi
 if [[ $(grep -c '^docker run ' "$argv") -ne 3 || $(grep -c '^docker run --init ' "$argv") -ne 3 ]]; then
   fail 'deployer ran a database client container without --init, which a timeout could not stop'
 fi
-printf 'PASS: %s\n' 'a deploy that fails its origin check stops the candidate, confirms the stop, reads the schema, backs up once and rolls back, with no password in any output or argument'
+if [[ "$output" == *"Nothing changed."* ]]; then
+  fail "deployer printed what jj's fetch wrote on a fetch that succeeded"
+fi
+printf 'PASS: %s\n' 'a deploy that fails its origin check stops the candidate, confirms the stop, reads the schema, backs up once and rolls back, with no password in any output or argument and nothing of a fetch that succeeded'
 
 # A new image that serves with its NATS connection failing (`nats` false) fails the health check
 # and is rolled back, as when Dispatch exited at boot without NATS; one with NATS turned off

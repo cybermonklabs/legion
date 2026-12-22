@@ -19,7 +19,7 @@ import (
 )
 
 // The retention table's shortened TTL, clock skew S and read bound D, given to the service by test
-// configuration (the RetentionTTL hook, ENVOY_CATCHUP_CLOCK_SKEW and ENVOY_CATCHUP_READ_BOUND). A
+// configuration (the RetentionTTL and ClockSkew hooks and ENVOY_CATCHUP_READ_BOUND). A
 // read reports a retention gap when its service time is TTL - 2S - D = 6 seconds or more past its
 // watermark's accounted_at, so each row reads either well inside or well past that.
 const (
@@ -195,6 +195,7 @@ func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
 		now: func() time.Time { return time.Now().Add(time.Duration(offset.Load())) },
 		hooks: catchup.Hooks{
 			RetentionTTL: retentionTTL,
+			ClockSkew:    new(retentionSkew),
 			Captured: func(ctx context.Context, request listenerwire.CatchupQueuedRequest, _ uint64) {
 				seq, ok := holdUntilGone.Load(request.Request.RequestID)
 				if !ok {
@@ -211,10 +212,7 @@ func TestTheRetentionWatermarkDecidesEachCase(t *testing.T) {
 				}
 			},
 		},
-		env: []string{
-			catchup.ClockSkewSetting + "=" + retentionSkew.String(),
-			catchup.ReadBoundSetting + "=" + retentionBound.String(),
-		},
+		env: []string{catchup.ReadBoundSetting + "=" + retentionBound.String()},
 	})
 	newRow := func(t *testing.T, member int) retentionRow {
 		on := r.on(t)

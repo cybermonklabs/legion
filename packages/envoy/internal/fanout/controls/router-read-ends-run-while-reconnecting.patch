@@ -1,0 +1,21 @@
+Control router-read-ends-run-while-reconnecting of fanout-v-engine, row R11: a read the router's
+run makes after a possible writer hold that the storage connection refused while it reconnects ends
+the router's run, as any read that does not decide nothing does, so a writer hold released within
+the liveness bucket's age of the router's last renewal still stops the router.
+It must fail TestARouterKeepsItsTermThroughAWriterHoldReleasedWithinTheLivenessAge:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 300s -run '^TestARouterKeepsItsTermThroughAWriterHoldReleasedWithinTheLivenessAge$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/router/route.go
++++ b/packages/envoy/internal/fanout/router/route.go
+@@ -398,8 +398,10 @@
+ // (readAfterHold) reads everything a hold may have changed again. It answers nil then, ctx's error
+ // once ctx ends, and err where the connection closed, since nothing reconnects it.
+ func (r *Router) undecided(ctx context.Context, what string, err error) error {
+-	reconnecting := errors.Is(err, bus.ErrReconnecting)
++	// Control router-read-ends-run-while-reconnecting: a read refused while the storage connection
++	// reconnects ends the router's run.
++	reconnecting := false
+ 	if !reconnecting && !errors.Is(err, store.ErrUndecided) {
+ 		return err
+ 	}
+ 	if stop := r.owner.Err(); stop != nil {

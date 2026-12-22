@@ -1,0 +1,22 @@
+Control damaged-holder-copies of fanout-v-engine, case (dl13): an owner whose takeover took its
+owner key in the phase damaged holds nothing back, and copies, or routes, while the key stays
+damaged.
+It must fail the rows "the record reads whole" and "a contender killed between its owner-key
+write and its fences" ("...its fence" for the router) of TestADamagedPartitionStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole
+and TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestADamagedPartitionStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole$/^(the_record_reads_whole|a_contender_killed_between_its_owner-key_write_and_its_fences)$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestADamagedRouterSlotStaysStoppedAcrossAKillAndResumesOnceItsRecordReadsWhole$/^(the_record_reads_whole|a_contender_killed_between_its_owner-key_write_and_its_fence)$' ./internal/fanout/router/
+
+--- a/packages/envoy/internal/fanout/store/owner.go
++++ b/packages/envoy/internal/fanout/store/owner.go
+@@ -136,7 +136,9 @@
+ 		revision: revision,
+ 		nonces:   nonces,
+ 	}
+-	if d := record.Damaged; d != nil {
++	// Control damaged-holder-copies: an owner whose takeover took its owner key in the phase damaged
++	// holds nothing, and copies while the key stays damaged.
++	if d := record.Damaged; d != nil && false {
+ 		o.damaged.Store(&DamagedError{Stream: string(d.Stream), StreamID: d.StreamID, Seq: d.Seq})
+ 	}
+ 	return o

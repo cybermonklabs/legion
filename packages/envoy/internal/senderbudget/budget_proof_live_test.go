@@ -284,11 +284,14 @@ func TestTheLargestRecordStoresThroughTheBudgetsWrite(t *testing.T) {
 // rate refills one message (2 s + 2 s): still refused a millisecond before, and counted then.
 func TestALateSettleAfterExpiryRefundsNothingOfTheReservationAgain(t *testing.T) {
 	for _, row := range []struct {
-		name  string
-		again func(r *budgetRig, s *sender, publication string) string
+		name string
+		// byCatchup is whether catch-up makes the second reservation, so its instance and the
+		// condition of its write are catch-up's to assert.
+		byCatchup bool
+		again     func(r *budgetRig, s *sender, publication string) string
 	}{
-		{"catch-up reserves again", func(_ *budgetRig, s *sender, publication string) string { return s.counted(publication) }},
-		{"the test writer reserves again", func(r *budgetRig, _ *sender, publication string) string {
+		{"catch-up reserves again", true, func(_ *budgetRig, s *sender, publication string) string { return s.counted(publication) }},
+		{"the test writer reserves again", false, func(r *budgetRig, _ *sender, publication string) string {
 			instance, made := id.New(), uint64(r.clock.now().UnixMicro())
 			r.writeRecord(senderA, listenerwire.CatchupBudgetRecord{RefilledMicros: made, Entries: []listenerwire.CatchupBudgetEntry{
 				{KeyDigest: keyOf(r.t, senderA, publication), Instance: instance, OpenMadeMicros: &made},
@@ -306,11 +309,11 @@ func TestALateSettleAfterExpiryRefundsNothingOfTheReservationAgain(t *testing.T)
 			expiring, _, _ := r.written(senderA)
 			r.expired(senderA, expiring.Sequence)
 			second := row.again(r, s, publication)
-			if second == first {
+			if row.byCatchup && second == first {
 				t.Fatalf("the reservation again after the record expired answered the first instance %s, want a new one", first)
 			}
 			before, _, _ := r.written(senderA)
-			if condition := before.Header.Get(jetstream.ExpectedLastSubjSeqHeader); condition != "0" {
+			if condition := before.Header.Get(jetstream.ExpectedLastSubjSeqHeader); row.byCatchup && condition != "0" {
 				t.Errorf("the reservation again was written conditional on %q, want 0, the key holding no record", condition)
 			}
 			if s.settle(publication, first, listenerwire.CatchupSettleRefused) {

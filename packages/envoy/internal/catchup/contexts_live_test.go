@@ -7,8 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/contextstate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -136,16 +139,26 @@ type asked[Ans any] struct {
 // is none, on the channel it returns.
 func askAsync[Ans listenerwire.CatchupWireType](c *contextClient, verb listenerwire.CatchupVerb, body []byte) <-chan asked[Ans] {
 	c.t.Helper()
-	subject := c.subject(verb)
-	ctx := testnats.Context(c.t)
+	return requestAsync[Ans](c.t, c.conn, c.subject(verb), body)
+}
+
+// requestAsync sends body on subject as conn, with a reply under conn's inbox prefix, on a goroutine
+// of its own, and delivers the answer decoded as Ans, or why there is none, on the channel it
+// returns.
+func requestAsync[Ans listenerwire.CatchupWireType](t *testing.T, conn *natsgo.Conn, subject string, body []byte) <-chan asked[Ans] {
+	t.Helper()
+	ctx := testnats.Context(t)
 	out := make(chan asked[Ans], 1)
 	go func() {
-		msg, err := c.conn.RequestWithContext(ctx, subject, body)
+		msg, err := conn.RequestWithContext(ctx, subject, body)
 		if err != nil {
 			out <- asked[Ans]{err: err}
 			return
 		}
 		answer, err := listenerwire.DecodeCatchup[Ans](msg.Data)
+		if err != nil {
+			err = fmt.Errorf("the answer %q does not decode: %w", msg.Data, err)
+		}
 		out <- asked[Ans]{answer: answer, err: err}
 	}()
 	return out
@@ -235,12 +248,41 @@ func (c *contextClient) admit(request listenerwire.CatchupRegisterRequest) (regi
 	return answer, request
 }
 
+// unavailableRetries bounds how many times a helper that wants an operation to succeed sends it
+// again after an unavailable answer. A context operation answers unavailable with a retry interval
+// when its read is inconsistent, a stored record reads as none under load, or its record has not
+// landed within landing_wait, which a loaded test machine reaches; a library sends the same change
+// again, and so do registered, followed, unfollowed and retired. Two keep a mutant that refuses
+// every attempt, each after the operation's whole wait, failing before the test's deadline.
+const unavailableRetries = 2
+
 // registered registers the context accepting topics as admit does, and fails the test unless it is
 // admitted.
 func (c *contextClient) registered(topics ...string) listenerwire.CatchupRegisterResult {
 	c.t.Helper()
-	answer, _ := c.admit(c.registerRequest(topics...))
+	answer, request := c.admit(c.registerRequest(topics...))
+	for range unavailableRetries {
+		if answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalUnavailable {
+			break
+		}
+		answer, request = c.admit(request)
+	}
 	return admitted(c.t, "the registration of "+c.ctx, answer)
+}
+
+// committed sends a change through send under one change id, again while it is refused
+// unavailable, and fails the test unless it is stored; it returns the record's sequence.
+func (c *contextClient) committed(what string, send func(change string) (*native.ContextCommitAnswer, *native.ContextRefusal)) uint64 {
+	c.t.Helper()
+	change := newChangeID()
+	result, refusal := send(change)
+	for range unavailableRetries {
+		if refusal == nil || refusal.Refused != native.ContextRefusalUnavailable {
+			break
+		}
+		result, refusal = send(change)
+	}
+	return stored(c.t, what, result, refusal)
 }
 
 // admitted fails t unless answer is a registration's result, and returns it.
@@ -330,30 +372,39 @@ func refusedAs[R storedResult](t *testing.T, what string, code listenerwire.Catc
 // followed follows topics, failing the test unless the follow is stored, and returns its sequence.
 func (c *contextClient) followed(topics ...string) uint64 {
 	c.t.Helper()
-	result, refusal := c.followAs(newChangeID(), topics...)
-	return stored(c.t, "the follow of "+strings.Join(topics, ", "), result, refusal)
+	return c.committed("the follow of "+strings.Join(topics, ", "), func(change string) (*native.ContextCommitAnswer, *native.ContextRefusal) {
+		return c.followAs(change, topics...)
+	})
 }
 
 // unfollowed unfollows topics, failing the test unless the unfollow is stored.
 func (c *contextClient) unfollowed(topics ...string) uint64 {
 	c.t.Helper()
-	result, refusal := c.unfollowAs(newChangeID(), topics...)
-	return stored(c.t, "the unfollow of "+strings.Join(topics, ", "), result, refusal)
+	return c.committed("the unfollow of "+strings.Join(topics, ", "), func(change string) (*native.ContextCommitAnswer, *native.ContextRefusal) {
+		return c.unfollowAs(change, topics...)
+	})
 }
 
 // retired retires the context, failing the test unless the retirement is stored.
 func (c *contextClient) retired() uint64 {
 	c.t.Helper()
-	result, refusal := c.retireAs(newChangeID())
-	return stored(c.t, "the retirement of "+c.ctx, result, refusal)
+	return c.committed("the retirement of "+c.ctx, c.retireAs)
 }
 
 // tailCheck sends the context's tail check and returns its answer. The answer's decoder refuses a
 // result that names no registration, so a registered answer without one fails the test.
 func (c *contextClient) tailCheck() listenerwire.CatchupTailAnswer {
 	c.t.Helper()
+	return c.tailCheckLogged(nil)
+}
+
+// tailCheckLogged is tailCheck for a replica whose log is logs: a tail check the replica will not
+// answer fails the test as soon as the replica logs that (answerOf).
+func (c *contextClient) tailCheckLogged(logs *logLines) listenerwire.CatchupTailAnswer {
+	c.t.Helper()
 	requestID := newRequestID()
-	answer := ask[listenerwire.CatchupTailAnswer](c, listenerwire.CatchupVerbTail, encode(c.t, listenerwire.CatchupTailRequest{RequestID: requestID}))
+	answer := answerOf(c.t, logs, c.subject(listenerwire.CatchupVerbTail),
+		askAsync[listenerwire.CatchupTailAnswer](c, listenerwire.CatchupVerbTail, encode(c.t, listenerwire.CatchupTailRequest{RequestID: requestID})))
 	if answer.RequestID != requestID {
 		c.t.Fatalf("the tail check %s was answered for request %s", requestID, answer.RequestID)
 	}
@@ -405,23 +456,17 @@ func (c *contextClient) recordAt(seq uint64) storedRecord {
 	return storedRecord{}
 }
 
-// noRecords fails t when the context's subject holds a record.
+// noRecords fails t when the context's head key holds a message, a creation record or a marker
+// included, or its subject holds a message the bucket's source stored: the head key shows a write
+// whose record the source has not stored yet.
 func (c *contextClient) noRecords(what string) {
 	c.t.Helper()
-	if records := c.records(); len(records) != 0 {
+	if revision := headRevision(c.t, c.r, c); revision != 0 {
+		c.t.Errorf("%s wrote the head key of %s at %d, want no write", what, c.ctx, revision)
+	}
+	if records := c.r.writer.Records(c.sid, c.ctx); len(records) != 0 {
 		c.t.Errorf("%s left %d records on %s, want none", what, len(records), c.contextSubject())
 	}
-}
-
-// ownerRetirement is fan-out's owner retirement of a context whose state record holds, under the
-// registration at registrationSeq, naming named as the record it read: a test-written record of
-// fan-out's format, the parent design's "Context admission and eligibility", since no fan-out
-// writes one yet. It carries the owner's term and no change id.
-func ownerRetirement(record listenerwire.CatchupContextRecord, registrationSeq, named uint64) listenerwire.CatchupContextRecord {
-	term := uint64(1)
-	record.Kind, record.Change = listenerwire.CatchupContextOwnerRetirement, ""
-	record.RegistrationSeq, record.Term, record.NamedSeq = &registrationSeq, &term, &named
-	return record
 }
 
 // sameCommit reports whether two commit answers name the same change, positions, registration_stream
@@ -449,6 +494,10 @@ func counter(t *testing.T, service *catchup.Service, name string) int64 {
 	return 0
 }
 
+// A context's records hold its whole accepted state and each its own change alone: the records of a
+// registration, a follow, an unfollow and a retirement each carry the accepted set, the captured
+// watermark and the follows after the change, and touch only the topics that change named, each
+// with whether the context follows it after and followed it just before, never an earlier change's.
 func TestAContextRecordHoldsTheWholeAcceptedState(t *testing.T) {
 	longest := strings.Repeat("s", native.NativeSessionIDMaxBytes)
 	r := newRig(t, rigConfig{sessions: []string{longest}})
@@ -477,23 +526,32 @@ func TestAContextRecordHoldsTheWholeAcceptedState(t *testing.T) {
 				slices.Sort(out)
 				return out
 			}
+			touched := func(after, before bool, topics ...string) []listenerwire.CatchupHeadTouch {
+				t.Helper()
+				out := []listenerwire.CatchupHeadTouch{}
+				for _, digest := range digests(topics...) {
+					out = append(out, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: after}, B: before})
+				}
+				return out
+			}
 			want := []struct {
-				commit native.ContextCommitAnswer
-				kind   listenerwire.CatchupContextChangeKind
-				topics []string
-				status listenerwire.CatchupContextStatus
+				commit  native.ContextCommitAnswer
+				kind    listenerwire.CatchupContextChangeKind
+				topics  []string
+				status  listenerwire.CatchupContextStatus
+				touched []listenerwire.CatchupHeadTouch
 			}{
-				{registered.Commit, listenerwire.CatchupChangeRegistration, digests(alphaTopic, betaTopic), listenerwire.CatchupStatusRegistered},
-				{*follow, listenerwire.CatchupChangeFollow, digests(alphaTopic, betaTopic, gammaTopic), listenerwire.CatchupStatusRegistered},
-				{*unfollow, listenerwire.CatchupChangeUnfollow, digests(betaTopic, gammaTopic), listenerwire.CatchupStatusRegistered},
-				{*retirement, listenerwire.CatchupChangeRetirement, digests(betaTopic, gammaTopic), listenerwire.CatchupStatusRetired},
+				{registered.Commit, listenerwire.CatchupChangeRegistration, digests(alphaTopic, betaTopic), listenerwire.CatchupStatusRegistered, touched(true, false, alphaTopic, betaTopic)},
+				{*follow, listenerwire.CatchupChangeFollow, digests(alphaTopic, betaTopic, gammaTopic), listenerwire.CatchupStatusRegistered, touched(true, false, gammaTopic)},
+				{*unfollow, listenerwire.CatchupChangeUnfollow, digests(betaTopic, gammaTopic), listenerwire.CatchupStatusRegistered, touched(false, true, alphaTopic)},
+				{*retirement, listenerwire.CatchupChangeRetirement, digests(betaTopic, gammaTopic), listenerwire.CatchupStatusRetired, touched(false, false)},
 			}
 			records := r.writer.Records(sid, c.ctx)
 			if len(records) != len(want)+2 || records[0].Creation == nil {
 				t.Fatalf("got %d sourced records, want a creation, four commits and one confirmation: %+v", len(records), records)
 			}
 			confirmation := records[2].Value
-			if confirmation == nil || confirmation.Registration.Seq == nil || *confirmation.Registration.Seq != registered.Commit.Seq ||
+			if confirmation == nil || confirmation.Registration.ContextRetirementPair == nil || confirmation.Registration.Seq != registered.Commit.Seq ||
 				confirmation.Registration.Stream != registered.Commit.RegistrationStream {
 				t.Fatalf("confirmation does not preserve the registration's pair: %+v", confirmation)
 			}
@@ -508,16 +566,19 @@ func TestAContextRecordHoldsTheWholeAcceptedState(t *testing.T) {
 					h.Status != expected.status || !slices.Equal(h.Follows, expected.topics) {
 					t.Fatalf("record %d = %+v, want %+v", index, record, expected)
 				}
+				if !slices.Equal(h.Change.Topics, expected.touched) {
+					t.Fatalf("record %d of the %s touches %+v, want %+v", index, expected.kind, h.Change.Topics, expected.touched)
+				}
 				if !slices.Equal(h.Registration.Accepted, digests(alphaTopic, betaTopic)) ||
 					h.Registration.Watermark.Seq != registered.Commit.Watermark.Seq ||
 					!h.Registration.Watermark.At.Equal(registered.Commit.Watermark.At) {
 					t.Errorf("record %d lost the accepted set or captured watermark: %+v", index, h.Registration)
 				}
 				if i == 0 {
-					if h.Registration.Seq != nil || h.Registration.Stream != "" {
+					if h.Registration.ContextRetirementPair != nil {
 						t.Errorf("the registration commit guesses its position: %+v", h.Registration)
 					}
-				} else if h.Registration.Seq == nil || *h.Registration.Seq != registered.Commit.Seq ||
+				} else if h.Registration.ContextRetirementPair == nil || h.Registration.Seq != registered.Commit.Seq ||
 					h.Registration.Stream != registered.Commit.RegistrationStream {
 					t.Errorf("record %d lost the confirmed registration pair: %+v", index, h.Registration)
 				}
@@ -556,10 +617,11 @@ func TestAContextRecordHoldsTheWholeAcceptedState(t *testing.T) {
 }
 
 // A write that races a newer record of its subject retries on it and loses no operation: while an
-// unfollow of the service is between its read and its write, a test-written record lands on the
-// subject, as another writer's newer record whose accepted set has one more topic; the unfollow's
-// conditional write is refused, and its retry applies the unfollow to that newer record, so the
-// record it stores keeps the topic the newer record added and drops the one it unfollowed.
+// unfollow of alpha by the service is between its read and its write, a test-written record lands
+// on the subject, as another writer's newer record that follows gamma in place of alpha; the
+// unfollow's conditional write is refused, and its retry applies the unfollow to that newer record,
+// so the record it stores keeps the topic the newer record added, and its touch of alpha carries the
+// flags the newer record gives: alpha not followed after the unfollow and not followed just before.
 func TestAWriteThatRacesARewriteRetriesOnTheNewerRecord(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	// target is the subject whose writes the hook counts, and holds the first of; empty until the
@@ -586,7 +648,7 @@ func TestAWriteThatRacesARewriteRetriesOnTheNewerRecord(t *testing.T) {
 	unfollow := listenerwire.CatchupUnfollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{alphaTopic}}
 	answers := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbUnfollow, encode(t, unfollow))
 	testwait.Receive(t, "the unfollow to reach its write", arrived)
-	newerSeq := c.testChange(listenerwire.CatchupContextFollow, alphaTopic, betaTopic, gammaTopic)
+	newerSeq := c.testChange(listenerwire.CatchupContextFollow, betaTopic, gammaTopic)
 	close(proceed)
 	got := testwait.Receive(t, "the unfollow's answer", answers)
 	if got.err != nil {
@@ -598,6 +660,13 @@ func TestAWriteThatRacesARewriteRetriesOnTheNewerRecord(t *testing.T) {
 	if seq <= newerSeq || final.Change.Kind != listenerwire.CatchupChangeUnfollow || !slices.Equal(topics, []string{betaTopic, gammaTopic}) || final.Change.ID != unfollow.Change {
 		t.Errorf("the unfollow stored %+v at %d with topics %v, want unfollow %s after %d keeping beta and gamma", final, seq, topics, unfollow.Change, newerSeq)
 	}
+	alpha, err := native.TopicDigest(alphaTopic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []listenerwire.CatchupHeadTouch{{ContextManifestTopic: native.ContextManifestTopic{Digest: alpha, Follows: false}, B: false}}; !slices.Equal(final.Change.Topics, want) {
+		t.Errorf("the unfollow retried on the newer record touches %+v, want %+v as that record gives alpha's flags", final.Change.Topics, want)
+	}
 	if records := c.records(); len(records) != 3 {
 		t.Errorf("the context subject holds %d records, want the registration, the newer record and one unfollow", len(records))
 	}
@@ -608,8 +677,10 @@ func TestAWriteThatRacesARewriteRetriesOnTheNewerRecord(t *testing.T) {
 
 // Topic 257 of a context is refused too_many_topics with no write: a registration of 256 topics is
 // admitted with all of them; a follow of one topic more, a follow whose body asks 257 topics and a
-// registration whose body asks 257 topics are each refused too_many_topics and store nothing. A
-// body of 257 topics that the codec refuses for another cause as well is refused bad_request.
+// registration whose body asks 257 topics are each refused too_many_topics and store nothing, so the
+// follow of one topic more leaves the bucket's last sequence where it was and stores no text of its
+// topic. A body of 257 topics that the codec refuses for another cause as well is refused
+// bad_request.
 func Test256TopicsRegisterAnd257AnswerTooManyTopicsWithNoWrite(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -622,8 +693,16 @@ func Test256TopicsRegisterAnd257AnswerTooManyTopicsWithNoWrite(t *testing.T) {
 	if got := c.recordAt(registration.Commit.Seq).record.Follows; len(got) != listenerwire.CatchupTopicsMax {
 		t.Fatalf("the registration of %d topics stored %d", listenerwire.CatchupTopicsMax, len(got))
 	}
+	text := collectionTopic(t, c.ctx, topics[listenerwire.CatchupTopicsMax])
+	before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	result, refusal := c.followAs(newChangeID(), topics[listenerwire.CatchupTopicsMax])
 	contextRefusedAs(t, "the follow of topic 257", native.ContextRefusalTooManyTopics, result, refusal)
+	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != before {
+		t.Errorf("the follow of topic 257 moved the bucket's last sequence from %d to %d, want no write", before, after)
+	}
+	if msg, held := collectionKey(t, r, text); held {
+		t.Errorf("the follow of topic 257 stored its topic's text key %s at %d, want none", text, msg.Sequence)
+	}
 
 	// The encoder refuses 257 topics, so each such body is one of 256 topics with one more, and a
 	// change of one more field where the body is to break another rule too.
@@ -1043,10 +1122,11 @@ func TestAnEffectiveOwnerRetirementAnswersRetiredAndFreesItsSlot(t *testing.T) {
 	past.registered(alphaTopic)
 }
 
-// An owner's retirement that names an older record than the one just before it takes no effect:
-// the record before it stays in force, so the tail check answers the context's tail and not
-// retired, the context stays in admission's count, and a registration past the cap is still
-// refused too_many_contexts.
+// An owner's retirement request through catchup-retirements that names the head revision of an
+// older record than the one just before it takes no effect: the replica finds a later write over
+// that revision, commits no retirement and leaves the record before it in force, so the tail check
+// answers the context's tail and not retired, the context stays in admission's count, and a
+// registration past the cap is still refused too_many_contexts.
 func TestAVoidOwnerRetirementNeitherAnswersRetiredNorLeavesTheCount(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -1058,7 +1138,13 @@ func TestAVoidOwnerRetirementNeitherAnswersRetiredNorLeavesTheCount(t *testing.T
 		registrations = append(registrations, c.registered(alphaTopic).Commit.Seq)
 	}
 	contexts[0].followed(betaTopic)
-	contexts[0].testOwnerRetirement(registrations[0])
+	followed := r.writer.Head(contexts[0].sid, contexts[0].ctx).Revision
+	if owner := contexts[0].testOwnerRetirement(registrations[0]); owner != 0 {
+		t.Errorf("the owner's retirement of the registration under a later follow committed a retirement at %d, want none", owner)
+	}
+	if h := r.writer.Head(contexts[0].sid, contexts[0].ctx); h.Revision != followed || h.Value == nil || h.Value.Status != listenerwire.CatchupStatusRegistered {
+		t.Errorf("the owner's retirement of the registration under a later follow left the head %+v, want the follow at %d in force", h, followed)
+	}
 	if tail := contexts[0].tailCheck(); tail.Result == nil {
 		t.Errorf("the tail check under a void owner's retirement answered %+v, want the context's tail", tail)
 	}
@@ -1240,7 +1326,7 @@ func TestABucketRestoreGivesANewGenerationKeyThatLaterPassesLeaveAlone(t *testin
 // nothing either, and answers the registration in force under that registration's change id.
 func TestARetriedRegistrationReturnsItsFirstPairAndWritesNoSecondRecord(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}})
+	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}})
 	c := r.contextOf(1, rigSession, 0)
 	answer, request := c.admit(c.registerRequest(alphaTopic))
 	first := admitted(t, "the registration", answer)
@@ -1265,6 +1351,137 @@ func TestARetriedRegistrationReturnsItsFirstPairAndWritesNoSecondRecord(t *testi
 	}
 }
 
+// A change whose answer was lost and whose context took an unfollow on another replica before its
+// retry answers its first commit answer and writes nothing (case 3, first run): replica a commits a
+// registration R accepting alpha and beta and a follow F of gamma, whose answers the library loses;
+// replica b commits an unfollow of beta and gamma, so neither R nor F is the head's newest change and
+// no replica that took R or F is left; on a third replica R's retry and F's retry each find their
+// change, among the head subject's records for F, and answer its first commit answer, and the
+// bucket's last sequence does not move.
+func TestARetryAfterAnUnfollowOnAnotherReplicaAnswersItsFirstCommitAndWritesNothing(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	answer, registration := c.admit(c.registerRequest(alphaTopic, betaTopic))
+	first := admitted(t, "R", answer)
+	follow := newChangeID()
+	result, refusal := c.followAs(follow, gammaTopic)
+	stored(t, "F", result, refusal)
+	followed := *result
+	if err := a.service.Stop(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	b := r.start("b", 1, replicaConfig{})
+	c.unfollowed(betaTopic, gammaTopic)
+	if err := b.service.Stop(testnats.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	r.start("c", 2, replicaConfig{})
+	before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	retry := admitted(t, "R's retry", c.registerWith(retryOf(registration)))
+	if !sameCommit(retry.Commit, first.Commit) || retry.MailboxStreamID != first.MailboxStreamID {
+		t.Errorf("R's retry after the unfollow answered %+v under %s, want R's first commit answer %+v under %s", retry.Commit, retry.MailboxStreamID, first.Commit, first.MailboxStreamID)
+	}
+	result, refusal = c.followAs(follow, gammaTopic)
+	stored(t, "F's retry", result, refusal)
+	if !sameCommit(*result, followed) {
+		t.Errorf("F's retry after the unfollow answered %+v, want F's first commit answer %+v", *result, followed)
+	}
+	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != before {
+		t.Errorf("the retries after the unfollow moved the bucket's last sequence from %d to %d, want no write", before, after)
+	}
+}
+
+// A follow F of T whose answer was lost is sent again under its own id once its own record has aged
+// out of ENVOY_NOTIFICATIONS, while F is still the registered head's newest change and a later record
+// that only repeats F is held after it, a witness record or a confirmation as the partition owner
+// writes it (case 3, fifth run). The retry is applied against the state in force: it commits a new
+// head whose newest change is F with T touched, followed before and after, and answers that record's
+// sequence, which is neither F's aged-out one nor the repeat's, under the registration's pair; the
+// bucket stores that commit and nothing else but a landing wait's sync. A second retry under F
+// answers the same commit answer and writes nothing.
+func TestARetriedFollowWhoseRecordAgedOutUnderALaterRepeatCommitsAgain(t *testing.T) {
+	for _, row := range []struct {
+		name string
+		// registered registers c and returns the registration's pair; repeat sets in v what the
+		// partition owner's record writes with that pair.
+		registered func(t *testing.T, r *rig, c *contextClient) native.ContextRetirementPair
+		repeat     func(v *listenerwire.CatchupContextHead, pair native.ContextRetirementPair)
+	}{
+		{"witness_record", func(t *testing.T, r *rig, c *contextClient) native.ContextRetirementPair {
+			// The partition owner's confirmation names the birth pair and no witness, which the
+			// witness record then adds.
+			_, revision, seq := unconfirmedRegistration(t, r, c)
+			pair := native.ContextRetirementPair{Seq: seq, Stream: r.writer.RegistrationStream()}
+			v := *r.writer.Head(c.sid, c.ctx).Value
+			v.Registration.Identity.Revision, v.Change.Identity.Revision = new(revision), new(revision)
+			v.Registration.ContextRetirementPair = &pair
+			r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, v, revision))
+			return pair
+		}, func(v *listenerwire.CatchupContextHead, pair native.ContextRetirementPair) {
+			v.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: v.Registration.Identity, ContextRetirementPair: pair}
+		}},
+		{"confirmation", func(t *testing.T, r *rig, c *contextClient) native.ContextRetirementPair {
+			commit := c.registered(alphaTopic).Commit
+			return native.ContextRetirementPair{Seq: commit.RegistrationSeq, Stream: commit.RegistrationStream}
+		}, func(v *listenerwire.CatchupContextHead, pair native.ContextRetirementPair) {
+			v.Registration.ContextRetirementPair = &pair
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			r.start("a", 0, recoveryReplicaConfig())
+			c := r.contextOf(1, rigSession, 0)
+			pair := row.registered(t, r, c)
+			follow := newChangeID()
+			result, refusal := c.followAs(follow, betaTopic)
+			lostSeq := stored(t, "F", result, refusal)
+			// An age limit takes every message older than it, so the repeat is written once F's own
+			// record has aged out, and lands after it.
+			ageOutNotifications(t, r, lostSeq)
+			h := r.writer.Head(c.sid, c.ctx)
+			if h.Value == nil || h.Value.Change.ID != follow {
+				t.Fatalf("after the age-out the head is %+v, want F %s as its newest change", h, follow)
+			}
+			v := *h.Value
+			v.Change.Identity.Revision = new(h.Revision)
+			row.repeat(&v, pair)
+			repeatSeq := r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, v, h.Revision))
+			before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+
+			result, refusal = c.followAs(follow, betaTopic)
+			if got := stored(t, "F's retry", result, refusal); got == lostSeq || got == repeatSeq {
+				t.Errorf("F's retry answered the sequence %d, want a new record's, neither F's aged-out %d nor the repeat's %d", got, lostSeq, repeatSeq)
+			}
+			digest, err := native.TopicDigest(betaTopic)
+			if err != nil {
+				t.Fatal(err)
+			}
+			committed := r.writer.Head(c.sid, c.ctx)
+			touched := []listenerwire.CatchupHeadTouch{{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: true}, B: true}}
+			if committed.Value == nil || committed.Value.Change.ID != follow || committed.Value.Change.Kind != listenerwire.CatchupChangeFollow || !reflect.DeepEqual(committed.Value.Change.Topics, touched) {
+				t.Fatalf("F's retry left the head %+v, want a new commit of F touching %s, followed before and after", committed, betaTopic)
+			}
+			want := native.ContextCommitAnswer{Change: follow, Seq: r.writer.Landed(c.sid, c.ctx, committed.Revision), RegistrationSeq: pair.Seq, RegistrationStream: pair.Stream, Watermark: committed.Value.Registration.Watermark.ContextWatermark}
+			if !sameCommit(*result, want) {
+				t.Errorf("F's retry answered %+v, want %+v: the new record's sequence under the registration's pair", *result, want)
+			}
+			if after := recordsAfter(r, c, repeatSeq); len(after) != 1 || after[0].Revision != committed.Revision {
+				t.Errorf("F's retry left %d records after the repeat at %d, want its commit alone", len(after), repeatSeq)
+			}
+			onlyLandingSyncs(t, r, "F's retry", before, catchuptest.HeadKey(t, c.sid, c.ctx))
+
+			before = r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			again, refusal := c.followAs(follow, betaTopic)
+			stored(t, "F's second retry", again, refusal)
+			if !sameCommit(*again, *result) {
+				t.Errorf("F's second retry answered %+v, want the first retry's %+v", *again, *result)
+			}
+			committedNothing(t, r, c, "F's second retry", committed.Revision, before)
+		})
+	}
+}
+
 // A retry of a change whose answer was lost answers the same commit answer after a restore of
 // ENVOY_NOTIFICATIONS changes its identity: the registration's registration_stream is the SHA-256 of
 // the identity its record landed under, which the recorded restore kept, so the retry of the
@@ -1272,7 +1489,7 @@ func TestARetriedRegistrationReturnsItsFirstPairAndWritesNoSecondRecord(t *testi
 // registration whose record lands after the restore names the new identity's.
 func TestARetryAnswersTheIdentityItsRegistrationLandedUnder(t *testing.T) {
 	r := newRig(t, rigConfig{})
-	r.start("a", 0, replicaConfig{env: []string{catchup.ClockSkewSetting + "=0s"}})
+	r.start("a", 0, replicaConfig{hooks: catchup.Hooks{ClockSkew: new(time.Duration)}})
 	c := r.contextOf(1, rigSession, 0)
 	answer, request := c.admit(c.registerRequest(alphaTopic))
 	first := admitted(t, "the registration", answer)
@@ -1349,8 +1566,8 @@ func unknownRegistration(t *testing.T, r *rig, c *contextClient, follows ...stri
 	}
 	v.Registration.Identity.Revision, v.Change.Identity.Revision = new(revision), new(revision)
 	stream := r.writer.RegistrationStream()
-	v.Registration.Seq, v.Registration.Stream = new(seq), stream
-	v.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: v.Registration.Identity, Seq: seq, Stream: stream}
+	v.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: seq, Stream: stream}
+	v.Registration.Witness = &listenerwire.CatchupHeadWitness{Identity: v.Registration.Identity, ContextRetirementPair: native.ContextRetirementPair{Seq: seq, Stream: stream}}
 	revision = r.writer.WriteHead(c.sid, c.ctx, v, revision)
 	(resolutionState{c: c, expireThrough: r.writer.Landed(c.sid, c.ctx, revision)}).expireRecords(t, r)
 	last := r.streamInfo(bus.Stream).State.LastSeq
@@ -1369,10 +1586,10 @@ func unknownRegistration(t *testing.T, r *rig, c *contextClient, follows ...stri
 
 // A follow and an unfollow over a registration that resolves unknown are refused unknown (case 23,
 // eighth run): against the fourth unknown history of (24h) (unknownRegistration), each is refused
-// with INFRA-8631's refusal naming unknown, which carries no position, and against a registered head
-// whose evidence read fails, each answers unavailable with its retry. In both, step 2 stores
-// nothing but the landing wait's sync, and the text of a topic not yet stored that the follow's step
-// 1 stored takes no effect: a collection pass past 72 hours collects it.
+// with the refusal unknown (native.ContextRefusal), which carries no position, and against a
+// registered head whose evidence read fails, each answers unavailable with its retry. In both, step
+// 2 stores nothing but the landing wait's sync: the text of a topic not yet stored is stored once,
+// by the follow's step 1, and takes no effect: a collection pass past 72 hours collects it.
 func TestAFollowOverARegistrationThatResolvesUnknownIsRefusedUnknown(t *testing.T) {
 	for _, row := range []struct {
 		name    string
@@ -1387,7 +1604,7 @@ func TestAFollowOverARegistrationThatResolvesUnknownIsRefusedUnknown(t *testing.
 			_, revision, seq := unconfirmedRegistration(t, r, c)
 			v := *r.writer.Head(c.sid, c.ctx).Value
 			v.Registration.Identity.Revision, v.Change.Identity.Revision = new(revision), new(revision)
-			v.Registration.Seq, v.Registration.Stream = new(seq), r.writer.RegistrationStream()
+			v.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: seq, Stream: r.writer.RegistrationStream()}
 			r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, v, revision))
 			config := r.streamInfo(bus.Stream).Config
 			key := listenerwire.CatchupRecoveryMetadataPrefix + "invalid"
@@ -1411,6 +1628,7 @@ func TestAFollowOverARegistrationThatResolvesUnknownIsRefusedUnknown(t *testing.
 			clock := &collectionClock{}
 			a := r.start("a", 0, replicaConfig{now: clock.now})
 			text := collectionTopic(t, c.ctx, gammaTopic)
+			textStores := publishesOn(t, r, "$KV."+native.ContextRecordsBucket+"."+text)
 			revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 			result, refusal := c.followAs(newChangeID(), gammaTopic)
 			follow := contextRefusedAs(t, "the follow of a topic not yet stored", row.refusal, result, refusal)
@@ -1423,6 +1641,9 @@ func TestAFollowOverARegistrationThatResolvesUnknownIsRefusedUnknown(t *testing.
 				t.Errorf("the refused follow and unfollow moved the head from %d to %d", revision, h.Revision)
 			}
 			onlyLandingSyncs(t, r, "the refused follow and unfollow", before, "$KV."+native.ContextRecordsBucket+"."+text)
+			if n := textStores(); n != 1 {
+				t.Errorf("the refused follow and unfollow stored gamma's text %d times, want once, by the follow's step 1", n)
+			}
 			collectionPresent(t, r, text)
 			mend()
 			clock.advance(73 * time.Hour)
@@ -1432,19 +1653,49 @@ func TestAFollowOverARegistrationThatResolvesUnknownIsRefusedUnknown(t *testing.
 	}
 }
 
-// A session's own retirement over a registration that resolves unknown, or only by the resolver's
-// expiry fallback, is refused unknown: a retirement answers retired only over a registration that
-// the resolver's first four rows resolve to a pair. Its step 2 writes no confirmation and nothing
-// but the landing wait's sync, so the fallback's registration stays unconfirmed.
+// publishesOn subscribes the operator to subject, a key of a bucket, and returns how many publishes
+// on it the operator has heard since: each store of the key, one its stream refused included, which
+// a stream that keeps one message for each key cannot show once a later store replaced it. The
+// replica that stores must reach the operator's member, so no route delays its publish past the
+// operator's flush.
+func publishesOn(t *testing.T, r *rig, subject string) func() int {
+	t.Helper()
+	sub, err := r.operator.SubscribeSync(subject)
+	if err != nil {
+		t.Fatalf("subscribe to %s: %v", subject, err)
+	}
+	t.Cleanup(func() { _ = sub.Unsubscribe() })
+	if err := r.operator.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush the subscription to %s: %v", subject, err)
+	}
+	return func() int {
+		t.Helper()
+		if err := r.operator.FlushWithContext(testnats.Context(t)); err != nil {
+			t.Fatalf("flush the subscription to %s: %v", subject, err)
+		}
+		n, _, err := sub.Pending()
+		if err != nil {
+			t.Fatalf("the publishes heard on %s: %v", subject, err)
+		}
+		return n
+	}
+}
+
+// A session's own retirement over a registration that resolves unknown is refused unknown: a
+// retirement answers retired only over a registration that the resolver's first four rows resolve
+// to a pair. One such registration has neither a witness nor a birth pair and its own record left
+// before any confirmation, while the bucket's source holds a later sync. Its step 2 writes no
+// confirmation and nothing but the landing wait's sync, so the registration stays unconfirmed.
 func TestASessionsOwnRetirementOverAnUnresolvedRegistrationIsRefusedUnknown(t *testing.T) {
 	for _, row := range []struct {
 		name  string
 		build func(t *testing.T, r *rig, c *contextClient)
 	}{
 		{"a registration that resolves unknown", func(t *testing.T, r *rig, c *contextClient) { unknownRegistration(t, r, c) }},
-		{"a registration that only the expiry fallback resolves", func(t *testing.T, r *rig, c *contextClient) {
+		{"a registration whose own record left before any confirmation", func(t *testing.T, r *rig, c *contextClient) {
 			_, revision, _ := unconfirmedRegistration(t, r, c)
 			(resolutionState{c: c, expireThrough: r.writer.Landed(c.sid, c.ctx, revision)}).expireRecords(t, r)
+			landSync(t, r)
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1456,7 +1707,7 @@ func TestASessionsOwnRetirementOverAnUnresolvedRegistrationIsRefusedUnknown(t *t
 			result, refusal := c.retireAs(newChangeID())
 			contextRefusedAs(t, "the session's own retirement", native.ContextRefusalUnknown, result, refusal)
 			committedNothing(t, r, c, "the refused retirement", head.Revision, before)
-			if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || (h.Value.Registration.Seq == nil) != (head.Value.Registration.Seq == nil) {
+			if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || (h.Value.Registration.ContextRetirementPair == nil) != (head.Value.Registration.ContextRetirementPair == nil) {
 				t.Errorf("the refused retirement left the head %+v, want the registration as it was", h)
 			}
 		})
@@ -1486,7 +1737,7 @@ func TestARegistrationEqualToTheOneInForceCommitsNothingAndAnswersItsResolvedPai
 	other := r.contextOf(2, rigSession, 0)
 	revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	again := admitted(t, "the registration again", other.registerWith(other.registerRequest(alphaTopic)))
-	pair := listenerwire.CatchupHeadPair{Seq: descriptor.Witness.Seq, Stream: descriptor.Witness.Stream}
+	pair := native.ContextRetirementPair{Seq: descriptor.Witness.Seq, Stream: descriptor.Witness.Stream}
 	if pair.Seq < 1 || pair.Seq != first.Commit.RegistrationSeq || pair.Stream != first.Commit.RegistrationStream {
 		t.Fatalf("the descriptor's witness %+v, want the registration's answered pair %d/%s", pair, first.Commit.RegistrationSeq, first.Commit.RegistrationStream)
 	}
@@ -1500,8 +1751,9 @@ func TestARegistrationEqualToTheOneInForceCommitsNothingAndAnswersItsResolvedPai
 // A found change is answered only while the context classifies registered (case 3's second run and
 // case 25j): a registration R1, confirmed and landed, is followed by a registration R2 with another
 // position and another watermark, and R1's retry is answered with R1's own position and watermark,
-// never R2's. Once a loss mark is written over the head, R1's retry and R2's, each of which step 2
-// finds, are answered the lost head's challenge and commit nothing.
+// never R2's, and leaves the bucket's last sequence where it was. Once a loss mark is written over
+// the head, R1's retry and R2's, each of which step 2 finds, are answered the lost head's challenge
+// and commit nothing.
 func TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered(t *testing.T) {
 	r := newRig(t, rigConfig{})
 	r.start("a", 0, replicaConfig{})
@@ -1514,9 +1766,13 @@ func TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered(t *testin
 	if second.Commit.RegistrationSeq == first.Commit.RegistrationSeq || second.Commit.Watermark.Seq == first.Commit.Watermark.Seq {
 		t.Fatalf("R2 answered %+v, want another position and watermark than R1's %+v", second.Commit, first.Commit)
 	}
+	before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
 	retry := admitted(t, "R1's retry", c.registerWith(retryOf(r1)))
 	if !sameCommit(retry.Commit, first.Commit) || retry.MailboxStreamID != first.MailboxStreamID {
 		t.Errorf("R1's retry answered %+v under %s, want R1's own %+v under %s, never R2's %+v", retry.Commit, retry.MailboxStreamID, first.Commit, first.MailboxStreamID, second.Commit)
+	}
+	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != before {
+		t.Errorf("R1's retry moved the bucket's last sequence from %d to %d, want no write", before, after)
 	}
 	h := r.writer.Head(c.sid, c.ctx)
 	lost := *h.Value
@@ -1531,15 +1787,12 @@ func TestAFoundChangeIsAnsweredOnlyWhileTheContextClassifiesRegistered(t *testin
 }
 
 // lostUnconfirmed writes, as a test identity, mark as the lost member of c's head over a
-// registration that no reader has confirmed (unconfirmedRegistration), and returns that head once
-// its record has landed with the sequence of that record.
+// registration that no reader has confirmed (unconfirmedRegistration, markedLost), and returns
+// that head once its record has landed with the sequence of that record.
 func lostUnconfirmed(t *testing.T, r *rig, c *contextClient, mark listenerwire.CatchupContextLossMark) (catchuptest.StoredHead, uint64) {
 	t.Helper()
-	_, revision, _ := unconfirmedRegistration(t, r, c)
-	value := *r.writer.Head(c.sid, c.ctx).Value
-	value.Lost = mark
-	revision = r.writer.WriteHead(c.sid, c.ctx, value, revision)
-	seq := r.writer.Landed(c.sid, c.ctx, revision)
+	unconfirmedRegistration(t, r, c)
+	seq := markedLost(t, r, c, mark)
 	return r.writer.Head(c.sid, c.ctx), seq
 }
 
@@ -1553,8 +1806,8 @@ func keptLost(t *testing.T, r *rig, c *contextClient, lost catchuptest.StoredHea
 		if v == nil || replacement != "" && v.Registration.ID == replacement {
 			continue
 		}
-		if v.Lost != lost.Value.Lost || v.Registration.Seq != nil || v.Registration.Witness != nil {
-			t.Errorf("the record at %d over the lost head holds lost %q, registration_seq %v and witness %+v; want lost %q, unconfirmed, with no witness", record.Seq, v.Lost, v.Registration.Seq, v.Registration.Witness, lost.Value.Lost)
+		if v.Lost != lost.Value.Lost || v.Registration.ContextRetirementPair != nil || v.Registration.Witness != nil {
+			t.Errorf("the record at %d over the lost head holds lost %q, birth pair %+v and witness %+v; want lost %q, unconfirmed, with no witness", record.Seq, v.Lost, v.Registration.ContextRetirementPair, v.Registration.Witness, lost.Value.Lost)
 		}
 	}
 }
@@ -1565,9 +1818,9 @@ func keptLost(t *testing.T, r *rig, c *contextClient, lost catchuptest.StoredHea
 // record, a session's own retirement, an owner's retirement, a confirmation and a witness record
 // asked of it directly, and the registration again. After each run but the registration again the
 // tail check answers the unknown challenge, each write keeps the lost member, and no record
-// confirms the registration or names its witness: the follow, the unfollow and the session's own
-// retirement are refused unknown and, with the tail check and the confirmation and witness record
-// asked directly, write nothing; the collection record and the owner's retirement keep lost. Only
+// confirms the registration or names its witness: the follow and the unfollow are refused unknown
+// and, with the tail check and the confirmation and witness record asked directly, write nothing;
+// the collection record, the session's own retirement and the owner's retirement keep lost. Only
 // the acknowledged registration writes a head with no lost member, and after it the context answers
 // registered. A confirmation and a witness record asked of a retirement write nothing either.
 func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T) {
@@ -1608,14 +1861,18 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 			r.writer.Landed(c.sid, c.ctx, h.Revision)
 			return ""
 		}},
-		{name: "a session's own retirement", run: func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string {
-			result, refusal := c.retireAs(newChangeID())
-			contextRefusedAs(t, "the session's own retirement of the lost head", native.ContextRefusalUnknown, result, refusal)
+		{name: "a session's own retirement", writes: true, run: func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string {
+			change := newChangeID()
+			result, refusal := c.retireAs(change)
+			stored(t, "the session's own retirement of the lost head", result, refusal)
+			if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Change.ID != change || h.Value.Status != listenerwire.CatchupStatusRetired || h.Value.Lost != lost.Value.Lost {
+				t.Fatalf("the session's own retirement of the lost head at %d left the head %+v, want its retirement keeping lost %q", lost.Revision, h, lost.Value.Lost)
+			}
 			return ""
 		}},
 		{name: "an owner's retirement", writes: true, run: func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string {
 			request := listenerwire.CatchupOwnerRetirementRequest{SessionID: c.sid, ContextID: c.ctx, Term: 1, Revision: lost.Revision}
-			seq := r.writer.Notification(native.RetirementRequestSubject(0), encode(t, request))
+			seq := r.writer.OwnerRetirementRequest(0, encode(t, request))
 			consumer, err := r.js.Consumer(testnats.Context(t), bus.Stream, topology.CatchupRetirementsDurable)
 			if err != nil {
 				t.Fatal(err)
@@ -1641,10 +1898,10 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 			return ""
 		}},
 		{name: "a witness record asked of the lost head", run: func(t *testing.T, r *rig, a *replica, clock *collectionClock, c *contextClient, lost catchuptest.StoredHead) string {
-			var pair listenerwire.CatchupHeadPair
+			var pair native.ContextRetirementPair
 			for _, record := range r.writer.Records(c.sid, c.ctx) {
 				if record.Value != nil && record.Value.Change.ID == lost.Value.Registration.ID && pair.Seq == 0 {
-					pair = listenerwire.CatchupHeadPair{Seq: record.Seq, Stream: r.writer.RegistrationStream()}
+					pair = native.ContextRetirementPair{Seq: record.Seq, Stream: r.writer.RegistrationStream()}
 				}
 			}
 			if witnessed, err := catchup.WitnessHeadForTest(testnats.Context(t), a.service, c.sid, c.ctx, pair); err == nil {
@@ -1693,7 +1950,7 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 		if confirmed, err := catchup.ConfirmHeadForTest(testnats.Context(t), a.service, c.sid, c.ctx); err == nil {
 			t.Errorf("a confirmation asked of the retirement wrote %+v", confirmed)
 		}
-		if witnessed, err := catchup.WitnessHeadForTest(testnats.Context(t), a.service, c.sid, c.ctx, listenerwire.CatchupHeadPair{Seq: cut, Stream: r.writer.RegistrationStream()}); err == nil {
+		if witnessed, err := catchup.WitnessHeadForTest(testnats.Context(t), a.service, c.sid, c.ctx, native.ContextRetirementPair{Seq: cut, Stream: r.writer.RegistrationStream()}); err == nil {
 			t.Errorf("a witness record asked of the retirement wrote %+v", witnessed)
 		}
 		if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != before {
@@ -1702,9 +1959,9 @@ func TestNoReaderConfirmsOrWitnessesALostHeadAndEveryWriteKeepsLost(t *testing.T
 	})
 }
 
-// A found change answers its own record's sequence, never a later record that repeats its change id
-// (INFRA-7053 v62 [13] of "Context admission"): a collection record repeats a retirement, and a loss
-// mark repeats a follow. While the change's own record is held, the change sent again under its id
+// A found change answers the sequence of its own record, the one that committed it, never that of a
+// later record that repeats its change id: a collection record repeats a retirement, and a loss mark
+// repeats a follow. While the change's own record is held, the change sent again under its id
 // answers that record; once that record has left ENVOY_NOTIFICATIONS, it names no repeat's
 // sequence: the retirement is refused retired and the follow over the lost head is refused
 // unknown, and neither writes.
@@ -1730,10 +1987,7 @@ func TestAFoundChangeAnswersItsOwnRecordAndNoRepeatOfIt(t *testing.T) {
 		change := newChangeID()
 		result, refusal := c.followAs(change, betaTopic)
 		stored(t, "the follow", result, refusal)
-		h := r.writer.Head(c.sid, c.ctx)
-		lost := *h.Value
-		lost.Lost = listenerwire.CatchupLostKept
-		return func() (*native.ContextCommitAnswer, *native.ContextRefusal) { return c.followAs(change, betaTopic) }, *result, r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, lost, h.Revision))
+		return func() (*native.ContextCommitAnswer, *native.ContextRefusal) { return c.followAs(change, betaTopic) }, *result, markedLost(t, r, c, listenerwire.CatchupLostKept)
 	}
 	for _, row := range []struct {
 		name    string
@@ -1822,4 +2076,608 @@ func TestAdmissionsCountLeavesAYoungRetirementWhoseRecordIsGone(t *testing.T) {
 	clock.advance(73 * time.Hour)
 	r.contextOf(1, rigSession, 1).registered(betaTopic)
 	headMarked(t, r, retired.ctx)
+}
+
+// A first registration paused after its creation record lands and before its commit holds no
+// registration: its context answers the unknown challenge at the tail check, and admission's count
+// leaves it out, so a registration that takes the cap's last slot beside it is admitted.
+func TestAFirstRegistrationPausedBeforeItsCommitIsNeitherRegisteredNorCounted(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	var paused atomic.Value
+	held, release := make(chan struct{}, 1), make(chan struct{})
+	logs := &logLines{}
+	r.start("a", 0, replicaConfig{logger: slog.New(slog.NewJSONHandler(logs, nil)), hooks: catchup.Hooks{RecordWriting: func(ctx context.Context, subject string) {
+		if subject != paused.Load() {
+			return
+		}
+		select {
+		case held <- struct{}{}:
+		default:
+			return
+		}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}}})
+	for i := range catchuptest.ContextCap - 1 {
+		r.contextOf(1, rigSession, i).registered(alphaTopic)
+	}
+	p := r.contextOf(1, rigSession, catchuptest.ContextCap-1)
+	paused.Store(p.contextSubject())
+	request := p.registerRequest(alphaTopic)
+	challenge := challenged(t, "the paused context's first registration", p.registerWith(request))
+	answer := askContextAsync[listenerwire.CatchupRegisterResult](p, listenerwire.CatchupVerbRegister, encode(t, acknowledging(request, challenge.Challenge)))
+	testwait.Receive(t, "the paused registration to reach its commit", held)
+	creation := r.writer.Head(p.sid, p.ctx)
+	if creation.Creation == nil {
+		close(release)
+		t.Fatalf("the paused registration's head key holds %+v, want its creation record", creation)
+	}
+	r.writer.Landed(p.sid, p.ctx, creation.Revision)
+	tailChallenge(t, "the tail check of the context whose first registration is paused", native.ContextChallengeUnknown, p.tailCheckLogged(logs))
+	last := r.contextOf(1, rigSession, catchuptest.ContextCap)
+	beside, _ := last.admit(last.registerRequest(alphaTopic))
+	close(release)
+	admitted(t, "the registration of the cap's last slot beside the paused context", beside)
+	testwait.Receive(t, "the paused registration's answer", answer)
+}
+
+// With no partition owner writing, as in an outage of every owner, and ENVOY_NOTIFICATIONS'
+// retention shortened below that outage, the registered contexts of a session at the cap keep their
+// registration once every sourced head of theirs has expired: each tail check answers from the head
+// key that the context is registered, never unknown or retired, and admission's count still holds
+// each, so a registration past the cap is refused too_many_contexts and stores nothing.
+func TestARegisteredContextWhoseSourcedHeadsExpiredStaysRegisteredAndCounted(t *testing.T) {
+	const retention = 3 * time.Second
+	r := newRig(t, rigConfig{store: func(store *topology.Store) {
+		if store.Stream != nil && store.Stream.Name == bus.Stream {
+			store.Stream.MaxAge = retention
+		}
+	}})
+	r.start("a", 0, replicaConfig{})
+	var contexts []*contextClient
+	for i := range catchuptest.ContextCap {
+		c := r.contextOf(1, rigSession, i)
+		c.registered(alphaTopic)
+		contexts = append(contexts, c)
+	}
+	testwait.Until(t, "every sourced head of the session's contexts to expire", func() (bool, bool) {
+		for _, c := range contexts {
+			if len(r.writer.Records(c.sid, c.ctx)) != 0 {
+				return false, false
+			}
+		}
+		return true, true
+	})
+	for _, c := range contexts {
+		if tail := c.tailCheck(); tail.Result == nil {
+			raw, _ := json.Marshal(tail)
+			t.Errorf("the tail check of %s, whose sourced heads expired, answered %s, want the context registered", c.ctx, raw)
+		}
+	}
+	past := r.contextOf(1, rigSession, catchuptest.ContextCap)
+	if answer, _ := past.admit(past.registerRequest(alphaTopic)); answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalTooManyContexts {
+		raw, _ := json.Marshal(answer)
+		t.Errorf("the registration past the cap of contexts whose sourced heads expired was answered %s, want too_many_contexts", raw)
+	}
+	past.noRecords("the registration past the cap")
+}
+
+// A head holds the accepted state and its newest change alone, not the changes that led to it:
+// across 1,000 complete cycles, each a follow and an unfollow of beta, each head the cycles store
+// is stored within CatchupContextHeadMaxBytes and touches beta alone, as its change does, and the
+// head after the last cycle equals the head after the first in every field but its sequences and
+// change ids.
+func TestAThousandFollowCyclesLeaveTheHeadAsTheFirstCycleLeftIt(t *testing.T) {
+	const cycles = 1000
+	r := newRig(t, rigConfig{storeRoom: 56 << 20})
+	r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	key := catchuptest.HeadKey(t, c.sid, c.ctx)
+	// committedHead sends a change through send under one change id, again while it is refused
+	// unavailable, and fails t unless the head key then holds, as stored, a head within
+	// CatchupContextHeadMaxBytes whose change touches touched alone, and the change was stored; it
+	// returns that head. The size is read before the answer, since a replica whose own reads refuse
+	// an oversized head answers unavailable.
+	committedHead := func(what string, touched listenerwire.CatchupHeadTouch, send func(change string) (*native.ContextCommitAnswer, *native.ContextRefusal)) listenerwire.CatchupContextHead {
+		t.Helper()
+		change := newChangeID()
+		result, refusal := send(change)
+		for range unavailableRetries {
+			if refusal == nil || refusal.Refused != native.ContextRefusalUnavailable {
+				break
+			}
+			result, refusal = send(change)
+		}
+		msg, err := (&bus.Client{Conn: r.operator}).LastBySubject(testnats.Context(t), catchuptest.ContextRecordsStream, key)
+		if err != nil {
+			t.Fatalf("read the head key after %s: %v", what, err)
+		}
+		if len(msg.Data) > listenerwire.CatchupContextHeadMaxBytes {
+			t.Fatalf("after %s the head key holds %d bytes, past CatchupContextHeadMaxBytes %d", what, len(msg.Data), listenerwire.CatchupContextHeadMaxBytes)
+		}
+		stored(t, what, result, refusal)
+		head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](msg.Data)
+		if err != nil {
+			t.Fatalf("after %s the head key holds %q: %v", what, msg.Data, err)
+		}
+		if want := []listenerwire.CatchupHeadTouch{touched}; !slices.Equal(head.Change.Topics, want) {
+			t.Fatalf("after %s the head touches %+v, want %+v", what, head.Change.Topics, want)
+		}
+		return head
+	}
+	digest, err := native.TopicDigest(betaTopic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first listenerwire.CatchupContextHead
+	for i := range cycles {
+		committedHead("the follow of beta", listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: true}}, func(change string) (*native.ContextCommitAnswer, *native.ContextRefusal) {
+			return c.followAs(change, betaTopic)
+		})
+		last := committedHead("the unfollow of beta", listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest}, B: true}, func(change string) (*native.ContextCommitAnswer, *native.ContextRefusal) {
+			return c.unfollowAs(change, betaTopic)
+		})
+		// The change's id and its identity's revision, a sequence of the bucket's stream, name each
+		// commit, and are no part of the state.
+		last.Change.ID, last.Change.Identity.Revision = "", nil
+		switch i {
+		case 0:
+			first = last
+		case cycles - 1:
+			if !reflect.DeepEqual(last, first) {
+				t.Errorf("after %d cycles the head is %+v, want the head after the first cycle %+v but for its sequences and change ids", cycles, last, first)
+			}
+		}
+	}
+}
+
+// markedLost writes, as a test identity, mark as the lost member of c's head over the value it
+// holds, and returns the sequence its record landed at. Like every rewrite of a head it writes each
+// null revision as the revision it names, so it keeps each identity and is no change's own record.
+func markedLost(t *testing.T, r *rig, c *contextClient, mark listenerwire.CatchupContextLossMark) uint64 {
+	t.Helper()
+	h := r.writer.Head(c.sid, c.ctx)
+	v := *h.Value
+	contextstate.NameRevisions(&v, h.Revision)
+	v.Lost = mark
+	return r.writer.Landed(c.sid, c.ctx, r.writer.WriteHead(c.sid, c.ctx, v, h.Revision))
+}
+
+// A change against a head with no registration in force stores nothing (case 23, first and fourth
+// runs). A follow of a topic whose text is not yet stored and an unfollow are refused retired
+// against a retirement, and unknown against a retirement that carries lost, a head key that holds a
+// creation record alone, no head key and a registered head that carries lost; a retirement is
+// refused unknown against the first three of those four, and two retirements of the retirement in
+// force, each under a new change id, answer its commit answer, watermark included, under their own
+// change id. A session's own retirement of the registered head that carries lost commits a
+// retirement that keeps lost, and answers its record's sequence under the registration's pair and
+// watermark. A follow in parts against the retirement is refused retired at each part request. No
+// request but that commit moves the bucket's last sequence, h.sync included, or
+// ENVOY_NOTIFICATIONS' last sequence, so it stores no message on the context's subject, a creation
+// record included, or on any other.
+func TestAChangeAgainstAHeadWithNoRegistrationInForceStoresNothing(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	retired := r.contextOf(1, rigSession, 0)
+	retired.registered(alphaTopic)
+	retirement, refusal := retired.retireAs(newChangeID())
+	retirementSeq := stored(t, "the retirement", retirement, refusal)
+	lostRetirement := r.contextOf(1, rigSession, 1)
+	lostRetirement.registered(alphaTopic)
+	lostRetirement.retired()
+	markedLost(t, r, lostRetirement, listenerwire.CatchupLostKept)
+	creation := r.contextOf(1, rigSession, 2)
+	r.writer.Landed(creation.sid, creation.ctx, r.writer.WriteHead(creation.sid, creation.ctx, listenerwire.CatchupContextCreation{Create: true}, 0))
+	missing := r.contextOf(1, rigSession, 3)
+	lostRegistration := r.contextOf(1, rigSession, 4)
+	lostRegistered := lostRegistration.registered(alphaTopic)
+	markedLost(t, r, lostRegistration, listenerwire.CatchupLostKept)
+
+	for _, row := range []struct {
+		name    string
+		c       *contextClient
+		refused string
+	}{
+		{"the retirement", retired, native.ContextRefusalRetired},
+		{"the retirement that carries lost", lostRetirement, native.ContextRefusalUnknown},
+		{"the creation record alone", creation, native.ContextRefusalUnknown},
+		{"no head key", missing, native.ContextRefusalUnknown},
+		{"the registered head that carries lost", lostRegistration, native.ContextRefusalUnknown},
+	} {
+		before, records := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq, len(r.writer.Records(row.c.sid, row.c.ctx))
+		notifications := r.streamInfo(bus.Stream).State.LastSeq
+		unchanged := func(what string) {
+			t.Helper()
+			if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != before {
+				t.Errorf("%s against %s moved the bucket's last sequence from %d to %d", what, row.name, before, after)
+			}
+			if got := len(r.writer.Records(row.c.sid, row.c.ctx)); got != records {
+				t.Errorf("%s against %s left %d records on the context's subject, want %d", what, row.name, got, records)
+			}
+			if after := r.streamInfo(bus.Stream).State.LastSeq; after != notifications {
+				t.Errorf("%s against %s moved %s's last sequence from %d to %d", what, row.name, bus.Stream, notifications, after)
+			}
+		}
+		result, refusal := row.c.followAs(newChangeID(), betaTopic)
+		contextRefusedAs(t, "the follow against "+row.name, row.refused, result, refusal)
+		unchanged("the follow")
+		result, refusal = row.c.unfollowAs(newChangeID(), alphaTopic)
+		contextRefusedAs(t, "the unfollow against "+row.name, row.refused, result, refusal)
+		unchanged("the unfollow")
+		switch row.c {
+		case retired:
+			for range 2 {
+				change := newChangeID()
+				result, refusal = retired.retireAs(change)
+				stored(t, "a retirement of the retirement in force", result, refusal)
+				want := *retirement
+				want.Change = change
+				if !sameCommit(*result, want) {
+					t.Errorf("a retirement of the retirement in force answered %+v, want the commit answer %+v at %d under its own change id", *result, want, retirementSeq)
+				}
+				unchanged("a retirement")
+			}
+		case lostRegistration:
+			change := newChangeID()
+			result, refusal = row.c.retireAs(change)
+			seq := stored(t, "the retirement against "+row.name, result, refusal)
+			h := r.writer.Head(row.c.sid, row.c.ctx)
+			if h.Value == nil || h.Value.Change.ID != change || h.Value.Status != listenerwire.CatchupStatusRetired || h.Value.Lost != listenerwire.CatchupLostKept {
+				t.Fatalf("the retirement against %s left the head %+v, want its retirement %s keeping lost %q", row.name, h, change, listenerwire.CatchupLostKept)
+			}
+			want := lostRegistered.Commit
+			want.Change, want.Seq = change, r.writer.Landed(row.c.sid, row.c.ctx, h.Revision)
+			if !sameCommit(*result, want) {
+				t.Errorf("the retirement against %s answered %+v at %d, want %+v: its record's sequence under the registration's pair and watermark", row.name, *result, seq, want)
+			}
+		default:
+			result, refusal = row.c.retireAs(newChangeID())
+			contextRefusedAs(t, "the retirement against "+row.name, native.ContextRefusalUnknown, result, refusal)
+			unchanged("the retirement")
+		}
+	}
+
+	text, err := listenerwire.EncodeCatchupTopicText(gammaTopic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts, err := listenerwire.EncodeCatchupAuthorityParts(retired.sid, retired.scope, false, retired.projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before, notifications := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq, r.streamInfo(bus.Stream).State.LastSeq
+	change := newChangeID()
+	// Each order puts a text and a staged part before the other, so neither is stored ahead of the
+	// refusal.
+	for _, items := range [][]native.ContextPartItem{
+		{{Kind: native.ContextPartTopicText, Bytes: text}, {Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]}},
+		{{Kind: native.ContextPartStagedAuthorityPart, Bytes: parts[0]}, {Kind: native.ContextPartTopicText, Bytes: text}},
+	} {
+		body, err := native.EncodeContextPartRequest(native.ContextPartRequest{Change: change, Items: items})
+		if err != nil {
+			t.Fatal(err)
+		}
+		msg, err := retired.conn.RequestWithContext(testnats.Context(t), retired.subject(listenerwire.CatchupVerbFollow), body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if refused, err := native.DecodeContextRefusal(msg.Data); err != nil || refused.Change != change || refused.Refused != native.ContextRefusalRetired {
+			t.Errorf("a part request of a follow against the retirement answered %q (%v), want the refusal retired", msg.Data, err)
+		}
+		if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != before {
+			t.Errorf("a part request of a follow against the retirement moved the bucket's last sequence from %d to %d", before, after)
+		}
+		if after := r.streamInfo(bus.Stream).State.LastSeq; after != notifications {
+			t.Errorf("a part request of a follow against the retirement moved %s's last sequence from %d to %d", bus.Stream, notifications, after)
+		}
+	}
+}
+
+// A session's own retirement over a registered head that carries lost commits a retirement that
+// keeps lost, as an owner's retirement does (case 23, first run; case 17). Over a loss mark, kept or
+// stale, that repeats a registration no reader has confirmed, the retirement answers its own record's
+// sequence under the pair the resolver gives the registration from its own record and the
+// registration's watermark. The head subject gains that record alone, which keeps the loss mark and
+// names the registration unconfirmed with no witness, so the retirement wrote no confirmation and no
+// witness record, and the bucket stored nothing else but a landing wait's sync. The tail check after
+// it answers the unknown challenge.
+func TestASessionsOwnRetirementOverARegisteredLostHeadCommitsAndKeepsLost(t *testing.T) {
+	for _, mark := range []listenerwire.CatchupContextLossMark{listenerwire.CatchupLostKept, listenerwire.CatchupLostStale} {
+		t.Run(string(mark), func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			r.start("a", 0, replicaConfig{})
+			c := r.contextOf(1, rigSession, 0)
+			_, _, own := unconfirmedRegistration(t, r, c)
+			marked := markedLost(t, r, c, mark)
+			lost := r.writer.Head(c.sid, c.ctx)
+			before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			change := newChangeID()
+			result, refusal := c.retireAs(change)
+			stored(t, "the session's own retirement over the lost head", result, refusal)
+			h := r.writer.Head(c.sid, c.ctx)
+			if h.Value == nil || h.Value.Change.ID != change || h.Value.Change.Kind != listenerwire.CatchupChangeRetirement {
+				t.Fatalf("the retirement over the lost head at %d left the head %+v, want the retirement %s", lost.Revision, h, change)
+			}
+			if h.Value.Status != listenerwire.CatchupStatusRetired || h.Value.StatusBefore != listenerwire.CatchupStatusRegistered || h.Value.Lost != mark {
+				t.Errorf("the retirement over the lost head left status %s after %s with lost %q, want retired after registered with lost %q", h.Value.Status, h.Value.StatusBefore, h.Value.Lost, mark)
+			}
+			want := native.ContextCommitAnswer{Change: change, Seq: r.writer.Landed(c.sid, c.ctx, h.Revision), RegistrationSeq: own, RegistrationStream: r.writer.RegistrationStream(), Watermark: lost.Value.Registration.Watermark.ContextWatermark}
+			if !sameCommit(*result, want) {
+				t.Errorf("the retirement over the lost head answered %+v, want %+v: its own record's sequence under the registration's own record and watermark", *result, want)
+			}
+			if after := recordsAfter(r, c, marked); len(after) != 1 || after[0].Revision != h.Revision {
+				t.Errorf("the head subject holds %d records after the loss mark at %d, want the retirement's own alone", len(after), marked)
+			}
+			keptLost(t, r, c, lost, marked, "")
+			onlyLandingSyncs(t, r, "the retirement over the lost head", before, catchuptest.HeadKey(t, c.sid, c.ctx))
+			tailChallenge(t, "the tail check after the retirement over the lost head", native.ContextChallengeUnknown, c.tailCheck())
+		})
+	}
+}
+
+// A session's own retirement over a registered head that carries lost, sent again under its own
+// change id, answers its commit answer at once and writes nothing: its own record keeps lost and is
+// still its own record. So is it once a later loss mark that repeats the retirement is the newest
+// record on the head subject: a loss mark only repeats the change, and the retry finds the
+// retirement's own record before it.
+func TestARetriedRetirementOverALostHeadAnswersItsOwnRecord(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		later bool
+	}{{"the retirement in force", false}, {"under a later loss mark", true}} {
+		t.Run(row.name, func(t *testing.T) {
+			r := newRig(t, rigConfig{})
+			r.start("a", 0, replicaConfig{})
+			c := r.contextOf(1, rigSession, 0)
+			lostUnconfirmed(t, r, c, listenerwire.CatchupLostKept)
+			change := newChangeID()
+			result, refusal := c.retireAs(change)
+			stored(t, "the retirement over the lost head", result, refusal)
+			committed := *result
+			if row.later {
+				marked := markedLost(t, r, c, listenerwire.CatchupLostStale)
+				if records := r.writer.Records(c.sid, c.ctx); records[len(records)-1].Seq != marked || records[len(records)-1].Value.Change.ID != change {
+					t.Fatalf("the head subject's newest record is not the loss mark at %d that repeats the retirement %s", marked, change)
+				}
+			}
+			revision, before := r.writer.Head(c.sid, c.ctx).Revision, r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+			result, refusal = c.retireAs(change)
+			stored(t, "the retirement's retry", result, refusal)
+			if !sameCommit(*result, committed) {
+				t.Errorf("the retirement's retry answered %+v, want its commit answer %+v", *result, committed)
+			}
+			committedNothing(t, r, c, "the retirement's retry", revision, before)
+		})
+	}
+}
+
+// A follow and an unfollow against a retirement whose record has not landed are refused retired at
+// once, with no landing wait and nothing stored, h.sync included, and a follow F2 that landed before
+// the retirement answers its own commit answer at once when sent again (case 23, sixth run). The
+// head source stays paused from before the retirement's write until after the three requests. The
+// retirement's own answer, unavailable once landing_wait has passed, comes before them: its landing
+// wait has then synced, counted itself and ended, so neither its sync nor its count falls between
+// the counts the requests are checked against.
+func TestAChangeAgainstAnUnlandedRetirementIsRefusedAtOnce(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, unlandedReplicaConfig())
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	f2 := newChangeID()
+	result, refusal := c.followAs(f2, betaTopic)
+	f2Seq := stored(t, "F2", result, refusal)
+	f2Answer := *result
+	pauseHeadSource(t, r, 1)
+	retirement := newChangeID()
+	retiring := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbRetire, encode(t, listenerwire.CatchupRetireRequest{RequestID: newRequestID(), Change: retirement}))
+	testwait.Until(t, "the retirement's head write while its source is paused", func() (catchuptest.StoredHead, bool) {
+		h := r.writer.Head(c.sid, c.ctx)
+		return h, h.Value != nil && h.Value.Change.ID == retirement
+	})
+	landingUnavailable(t, "the retirement awaiting its source", testwait.Receive(t, "the retirement's answer", retiring))
+	waits := landingWaitsOf(t, a, "step2")
+	before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	result, refusal = c.followAs(newChangeID(), gammaTopic)
+	contextRefusedAs(t, "the follow against the unlanded retirement", native.ContextRefusalRetired, result, refusal)
+	result, refusal = c.unfollowAs(newChangeID(), alphaTopic)
+	contextRefusedAs(t, "the unfollow against the unlanded retirement", native.ContextRefusalRetired, result, refusal)
+	result, refusal = c.followAs(f2, betaTopic)
+	if got := stored(t, "F2's retry against the unlanded retirement", result, refusal); got != f2Seq || !sameCommit(*result, f2Answer) {
+		t.Errorf("F2's retry against the unlanded retirement answered %+v, want F2's own commit answer %+v", *result, f2Answer)
+	}
+	if got := landingWaitsOf(t, a, "step2") - waits; got != 0 {
+		t.Errorf("the changes against the unlanded retirement counted %d landing waits, want none", got)
+	}
+	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != before {
+		t.Errorf("the changes against the unlanded retirement moved the bucket's last sequence from %d to %d", before, after)
+	}
+	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Change.ID != retirement {
+		t.Errorf("the head key holds %+v after the changes, want the unlanded retirement %s", h, retirement)
+	}
+	resumeHeadSource(t, r, 1)
+}
+
+// ageOutNotifications shortens ENVOY_NOTIFICATIONS' age limit until its message at through, and
+// every message before it, has aged out, gives the stream back its limits and then stores a
+// notification of no context, so the stream holds a message newer than those it lost and none that
+// the bucket's source stored.
+func ageOutNotifications(t *testing.T, r *rig, through uint64) {
+	t.Helper()
+	config := r.streamInfo(bus.Stream).Config
+	age, duplicates := config.MaxAge, config.Duplicates
+	config.MaxAge, config.Duplicates = 150*time.Millisecond, 100*time.Millisecond
+	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, fmt.Sprintf("ENVOY_NOTIFICATIONS' messages through %d to age out", through), func() (error, bool) {
+		_, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), bus.Stream, through)
+		return err, errors.Is(err, bus.ErrNoMessage)
+	})
+	config.MaxAge, config.Duplicates = age, duplicates
+	if _, err := r.js.UpdateStream(testnats.Context(t), config); err != nil {
+		t.Fatal(err)
+	}
+	r.writer.Notification("notifications.github.acme.contexts.issue.1", []byte("after the age-out"))
+}
+
+// A follow and an unfollow against a retirement whose records have aged out of the head subject
+// (case 23, fifth run): ENVOY_NOTIFICATIONS' age limit is shortened until the retirement's record,
+// and every record the bucket's source stored before it, has aged out, and the source stores
+// nothing since. Each, under a new change id, is refused at once with the native refusal naming
+// retired, counts no landing wait and leaves the bucket's last sequence where it was, h.sync
+// included.
+func TestAChangeAgainstARetirementWhoseRecordsLeftIsRefusedAtOnce(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, recoveryReplicaConfig())
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	retirement := c.retired()
+	ageOutNotifications(t, r, r.streamInfo(bus.Stream).State.LastSeq)
+	if records := r.writer.Records(c.sid, c.ctx); len(records) != 0 {
+		t.Fatalf("the head subject still holds %d records after the age-out past the retirement's record %d", len(records), retirement)
+	}
+	waits, before := landingWaitsOf(t, a, "step2"), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	result, refusal := c.followAs(newChangeID(), gammaTopic)
+	contextRefusedAs(t, "the follow against the retirement whose records aged out", native.ContextRefusalRetired, result, refusal)
+	result, refusal = c.unfollowAs(newChangeID(), alphaTopic)
+	contextRefusedAs(t, "the unfollow against the retirement whose records aged out", native.ContextRefusalRetired, result, refusal)
+	if got := landingWaitsOf(t, a, "step2") - waits; got != 0 {
+		t.Errorf("the changes against the retirement whose records aged out counted %d landing waits, want none", got)
+	}
+	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != before {
+		t.Errorf("the changes against the retirement whose records aged out moved the bucket's last sequence from %d to %d", before, after)
+	}
+}
+
+// A follow against a retirement whose own-record lookup fails answers unavailable with its retry
+// and writes nothing: only a lookup that read the head subject to its end, or found it empty with
+// no source progress to check, takes the change as found nowhere. The lookup's first read of
+// ENVOY_NOTIFICATIONS' state is held on the pinned connection, which is then cut.
+func TestAChangeAgainstARetirementWhoseOwnRecordLookupFailsAnswersUnavailable(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	a := r.start("a", 0, recoveryReplicaConfig())
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+	c.retired()
+	waits, before := landingWaitsOf(t, a, "step2"), r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	held := a.pinned.Withhold("$JS.API.STREAM.INFO."+bus.Stream, "")
+	defer held.Release()
+	following := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, encode(t, listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: newChangeID(), Topics: []string{gammaTopic}}))
+	testwait.Receive(t, "the follow's own-record lookup to read ENVOY_NOTIFICATIONS' state", held.Held())
+	a.pinned.Cut()
+	got := testwait.Receive(t, "the follow's answer", following)
+	if got.err != nil {
+		t.Fatalf("the follow whose lookup failed: %v", got.err)
+	}
+	refusal := contextRefusedAs(t, "the follow whose own-record lookup failed", native.ContextRefusalUnavailable, got.answer.Result, got.answer.Refusal)
+	if refusal.RetryAfterMs != listenerwire.CatchupUnavailableRetryAfterMs {
+		t.Errorf("the follow whose own-record lookup failed carries retry_after_ms %d, want %d", refusal.RetryAfterMs, listenerwire.CatchupUnavailableRetryAfterMs)
+	}
+	if got := landingWaitsOf(t, a, "step2") - waits; got != 0 {
+		t.Errorf("the follow whose own-record lookup failed counted %d landing waits, want none", got)
+	}
+	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != before {
+		t.Errorf("the follow whose own-record lookup failed moved the bucket's last sequence from %d to %d", before, after)
+	}
+}
+
+// A follow G held between its step 1 and its step 2 while a retirement commits is refused retired
+// (case 23, third run): G's first read finds the registration in force, its step 1 stores gamma's
+// text, and G is held there, before its step 2, until the retirement has committed and landed; G
+// then resumes at step 2, on the retirement, and is refused with the native refusal naming retired.
+// No commit of G is stored, the text, stored before the retirement, is the one message G adds to
+// the bucket, and a collection pass past 72 hours deletes it.
+func TestAFollowHeldWhileARetirementCommitsIsRefusedRetired(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	text := collectionTopic(t, c.ctx, gammaTopic)
+	var held atomic.Bool
+	arrived, proceed := make(chan struct{}), make(chan struct{})
+	clock := &collectionClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now, hooks: catchup.Hooks{BucketWritten: func(ctx context.Context, subject string) {
+		if subject != "$KV."+native.ContextRecordsBucket+"."+text || !held.CompareAndSwap(false, true) {
+			return
+		}
+		close(arrived)
+		select {
+		case <-proceed:
+		case <-ctx.Done():
+		}
+	}}})
+	c.registered(alphaTopic)
+	before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	g := newChangeID()
+	following := askContextAsync[native.ContextCommitAnswer](c, listenerwire.CatchupVerbFollow, encode(t, listenerwire.CatchupFollowRequest{RequestID: newRequestID(), Change: g, Topics: []string{gammaTopic}}))
+	testwait.Receive(t, "G's step 1 to store gamma's text", arrived)
+	textMsg := collectionPresent(t, r, text)
+	if stepped := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; stepped != before+1 || textMsg.Sequence != stepped {
+		t.Fatalf("G's step 1 added the bucket's messages %d to %d and stored gamma's text at %d, want the text alone at %d", before+1, stepped, textMsg.Sequence, before+1)
+	}
+	c.retired()
+	committed := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	close(proceed)
+	got := testwait.Receive(t, "G's answer", following)
+	if got.err != nil {
+		t.Fatalf("G's answer: %v", got.err)
+	}
+	contextRefusedAs(t, "G, held while the retirement committed", native.ContextRefusalRetired, got.answer.Result, got.answer.Refusal)
+	for _, record := range r.writer.Records(c.sid, c.ctx) {
+		if record.Value != nil && record.Value.Change.ID == g {
+			t.Errorf("the head subject holds a commit of G at %d: %+v", record.Seq, record.Value)
+		}
+	}
+	if h := r.writer.Head(c.sid, c.ctx); h.Value == nil || h.Value.Status != listenerwire.CatchupStatusRetired {
+		t.Errorf("the head key holds %+v after G, want the retirement", h)
+	}
+	if after := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq; after != committed {
+		t.Errorf("G added the bucket's messages %d to %d after the retirement committed, want none", committed+1, after)
+	}
+	if now := collectionPresent(t, r, text); now.Sequence != textMsg.Sequence {
+		t.Errorf("G stored gamma's text again at %d after its step 1 stored it at %d", now.Sequence, textMsg.Sequence)
+	}
+	clock.advance(73 * time.Hour)
+	collectionPass(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}))
+	collectionDeleted(t, r, text, "72h")
+}
+
+// A registration of a registered context whose authority does not hash to the context is refused
+// authority_mismatch and writes nothing over the registration in force (case 7): neither the
+// authority a request carries nor the staged parts of a registration in parts reach a key of the
+// bucket, an authority part, a staged part or the head among them; the bucket's stream stores
+// nothing after each request but a landing wait's sync.
+func TestAnAuthorityThatDoesNotHashToTheContextKeepsThePartsInForce(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	r.start("a", 0, replicaConfig{})
+	c := r.contextOf(1, rigSession, 0)
+	c.registered(alphaTopic)
+
+	before := r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	request := c.registerRequest(alphaTopic, betaTopic)
+	request.ReadOnly = true
+	if answer := c.registerWith(request); answer.Refusal == nil || answer.Refusal.Refused != native.ContextRefusalAuthorityMismatch {
+		t.Errorf("the registration whose authority does not hash to the context was answered %+v, want authority_mismatch", answer)
+	}
+	onlyLandingSyncs(t, r, "the registration whose authority does not hash to the context", before)
+
+	staged, err := listenerwire.EncodeCatchupAuthorityParts(c.sid, c.scope, true, c.projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta, err := listenerwire.EncodeCatchupTopicText(betaTopic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	change := newChangeID()
+	sendContextPart(c, listenerwire.CatchupVerbRegister, change,
+		native.ContextPartItem{Kind: native.ContextPartTopicText, Bytes: beta},
+		native.ContextPartItem{Kind: native.ContextPartStagedAuthorityPart, Bytes: staged[0]})
+	before = r.streamInfo(catchuptest.ContextRecordsStream).State.LastSeq
+	reply := askContext[listenerwire.CatchupRegisterResult](c, listenerwire.CatchupVerbRegister, manifestBody(t, change, native.ContextChangeRegistration, uint64(len(staged)), alphaTopic, betaTopic))
+	if reply.Refusal == nil || reply.Refusal.Refused != native.ContextRefusalAuthorityMismatch {
+		t.Errorf("the manifest whose staged parts do not hash to the context was answered %+v, want authority_mismatch", reply)
+	}
+	onlyLandingSyncs(t, r, "the manifest whose staged parts do not hash to the context", before)
 }

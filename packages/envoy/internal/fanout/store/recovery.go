@@ -541,9 +541,10 @@ type heldCopy struct {
 // records (Envoy-Source-Stream-Id and Envoy-Source-Seq), with the sequence of each of the
 // partition's copies of that source at or below seq, by copy id; false where the stream holds no
 // copy of the partition there. A copy is the partition's when its stored header names the
-// partition's mailbox fence as its condition, and a marker records no source. An owner stores the
-// copies of its sources in their order, so every copy of that source lies above the partition's
-// newest copy of an earlier one. It reads the session mailboxes' messages at the stream's leader,
+// partition's mailbox fence as its condition, and a marker is no copy (partitionCopy), though a
+// registration marker records its registration record's position. An owner stores the copies of
+// its sources in their order, so every copy of that source lies above the partition's newest copy
+// of an earlier one. It reads the session mailboxes' messages at the stream's leader,
 // in stream order, in windows below seq that double in width, down to a copy of an earlier source.
 func newestCopy(ctx context.Context, client *bus.Client, partition uint32, seq uint64) (protocol.Position, map[string]uint64, bool, error) {
 	fence := native.MailboxFenceSubject(uint64(partition))

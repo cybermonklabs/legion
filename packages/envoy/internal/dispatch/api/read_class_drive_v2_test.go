@@ -179,4 +179,9 @@ func init() {
 		fromMemory: "it refuses 403 PROJECT_REPOSITORY_READER_REQUIRED a credential that acts for a person, as each of the drive's does, before it reads anything",
 		status:     http.StatusForbidden,
 	}
+	readRowDrives["GET /api/v2/projects/{key}/exclusion-roster"] = rowDrive{
+		target:     "/api/v2/projects/$project/exclusion-roster",
+		fromMemory: "the drive's credential acts for a person, not for the configured read-only service, so the route refuses 403 without reading",
+		status:     http.StatusForbidden,
+	}
 }

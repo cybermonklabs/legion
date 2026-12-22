@@ -248,7 +248,7 @@ stand_in="$stand_in_bin/curl"
 # The two other bun rows are the same binary for another runner (.github/ci-tools.yaml says so),
 # and no case installs them, so nothing would serve their payload. The -aarch64 rows are the
 # `tool-fallback-arm` job's, whose installs read their real sources and no origin of this rig's.
-STAGED_ROWS="crane changie gotestsum jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm promtool"
+STAGED_ROWS="crane changie gotestsum jj bun-linux-x64 elan uv pulumi-docker pulumi-cli helm"
 
 # The hosts both jobs fault, written here and in no step of .github/workflows/tool-fallback.yaml:
 # github.com, where a release download starts, the two githubusercontent.com hosts it ends at,

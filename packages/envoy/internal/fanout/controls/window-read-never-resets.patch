@@ -1,0 +1,18 @@
+Control window-read-never-resets of fanout-v-bench-run: a timed window's read never begins the
+next window at the count then, so each window reads the largest count since the owner started, a
+count from before the window among them, and not the largest within it.
+It must fail TestAWindowReadsItsLargestCountAndTheNextBeginsAtTheCountItEndedWith:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 120s -run '^TestAWindowReadsItsLargestCountAndTheNextBeginsAtTheCountItEndedWith$' ./internal/fanout/scan/
+
+--- a/packages/envoy/internal/fanout/scan/window.go
++++ b/packages/envoy/internal/fanout/scan/window.go
+@@ -23,7 +23,6 @@
+ func (w *WindowMax) Take() int {
+ 	w.mu.Lock()
+ 	defer w.mu.Unlock()
+-	largest := w.largest
+-	w.largest = w.count
+-	return largest
++	// Control window-read-never-resets: the next window keeps the largest count so far.
++	return w.largest
+ }

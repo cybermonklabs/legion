@@ -68,7 +68,7 @@ func reviewAssignGitHub(t *testing.T, during func()) string {
 			headRepo = fmt.Sprintf(`{"full_name":%q}`, base)
 		}
 		number := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
-		fmt.Fprintf(w, `{"number":%s,"state":"open","head":{"sha":%q,"repo":%s},"base":{"ref":"main","repo":{"full_name":%q}}}`, number, head, headRepo, base)
+		_, _ = fmt.Fprintf(w, `{"number":%s,"state":"open","head":{"sha":%q,"repo":%s},"base":{"ref":"main","repo":{"full_name":%q}}}`, number, head, headRepo, base)
 	}))
 	t.Cleanup(github.Close)
 	return github.URL
@@ -372,19 +372,16 @@ func TestAnAssignmentRacingATreeReadmissionIsRefused(t *testing.T) {
 // readReviewBase gives it: a supervise.AssignedHeadMoved, which fails the claim under
 // supervise.CauseAssignedHeadMoved (the daemon's
 // TestAnAssignedReviewerWhosePullRequestMovedFailsAtTheKeepsBound holds its own failure to that
-// cause). otherRefusal is a launch the runtime refused for any other cause, and quotedRefusal one
-// whose text quotes the moved head's clause but whose cause is another: the refusal of a role file
-// whose front matter's mode is that clause, as the daemon's resolveRepositoryRole wraps
-// prompts.ParseRepositoryRole's error.
+// cause). errOtherRefusal is a launch the runtime refused for any other cause, and quotedRefusal
+// one whose text quotes the moved head's clause but whose cause is another: a role file whose
+// front matter's mode is that clause, which prompts.ParseRepositoryRole refuses and quotes.
 var (
 	movedHeadRefusal = &supervise.AssignedHeadMoved{Refusal: fmt.Sprintf("GitHub answers acme/widgets#42 at head %q, not at %s, the head its "+
 		"architect assigned this reviewer, and no new assignment came within 3h5m0s of the launch, so the reviewer does not launch: %s",
 		movedOnHead, sideHead, reviewround.MovedHeadFix)}
-	otherRefusal = errors.New("the runtime refused the launch")
+	errOtherRefusal = errors.New("the runtime refused the launch")
 )
 
-// quotedRefusal is the role file's refusal the doc above names: ParseRepositoryRole refuses a mode
-// that is the moved head's clause, and quotes it.
 func quotedRefusal(t *testing.T) error {
 	t.Helper()
 	_, err := prompts.ParseRepositoryRole("---\nmode: " + reviewround.MovedHeadFix + "\n---\nbody\n")
@@ -415,7 +412,7 @@ func failedReviewerOn(t *testing.T, h *harness, tree, issue string, refusal erro
 	}
 	refusedLaunch := fake.SpawnResult{Err: refusal}
 	h.runtime.ScriptSpawn(refusedLaunch, refusedLaunch, refusedLaunch)
-	m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: tree, Issue: issue,
+	m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: tree, Issue: issue,
 		Role: claim.RoleReviewer, State: supervise.StateQueued}, "role prompt")
 	if err != nil {
 		t.Fatalf("create %s: %v", token, err)
@@ -524,7 +521,7 @@ func TestAnAssignmentLeavesAReviewerThatFailedForAnotherCause(t *testing.T) {
 			return m
 		}},
 		{name: "a reviewer whose launches the runtime refused", failed: func(t *testing.T, h *harness) *supervise.Machine {
-			m, _ := failedReviewerOn(t, h, "LEGION-208", "LEGION-209", otherRefusal)
+			m, _ := failedReviewerOn(t, h, "LEGION-208", "LEGION-209", errOtherRefusal)
 			return m
 		}},
 		{name: "a reviewer whose launch error quotes the moved head's clause", failed: func(t *testing.T, h *harness) *supervise.Machine {
@@ -614,7 +611,7 @@ func TestAnAssignmentAnswersWhileTheReviewersStartRuns(t *testing.T) {
 	if recorder.Code != http.StatusOK || reviewAssignmentOf(t, h, "LEGION-209") == nil {
 		t.Fatalf("the assignment = %d %s, want 200 and recorded", recorder.Code, recorder.Body)
 	}
-	if state := m.View().Claim.State; state != supervise.StateLaunching {
+	if state := m.View().State; state != supervise.StateLaunching {
 		t.Fatalf("while its start hangs the reviewer reads %s, want launching", state)
 	}
 

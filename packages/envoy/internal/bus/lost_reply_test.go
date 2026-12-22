@@ -175,7 +175,7 @@ func TestARequestWhoseReplyTheDropLostFailsAtTheDrop(t *testing.T) {
 	}{
 		{"core request", "$JS.API.STREAM.INFO.", withFlush, func(_ *testing.T, c *Client) func(context.Context) error {
 			return func(ctx context.Context) error {
-				_, err := c.requestConfirmed(ctx, CallerOther, "$JS.API.STREAM.INFO."+Stream, nil)
+				_, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+Stream, nil)
 				return err
 			}
 		}},

@@ -173,7 +173,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			// blocks of the document the {id} names, read under the id the step above left
 			// there. An {id} that is no document's names no blocks to match among, and the
 			// route answers for that {id} rather than for its block; so does the {id} of a
-			// document of a project the caller does not read (documentsHiddenFrom), so that the
+			// document of a project the caller does not read (hiddenFromCaller), so that the
 			// lookup tells such a caller nothing of the document's blocks.
 			document, err := s.documentRefKey(r.Context(), r.PathValue("id"))
 			if err != nil {
@@ -185,7 +185,7 @@ func (s *server) resolveIDPrefixes(route apiRoute, handler http.HandlerFunc) htt
 			// the path wrote it in (postgresUUID).
 			canonical, spelled := postgresUUID(r.PathValue("id"))
 			if document != "" && spelled {
-				if hidden, err = s.documentsHiddenFrom(r.Context(), documentProjectsByID, []string{canonical}); err != nil {
+				if hidden, err = s.hiddenFromCaller(r.Context(), documentProjectsByID, []string{canonical}); err != nil {
 					s.writeHandlerError(w, r, err)
 					return
 				}

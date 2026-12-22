@@ -1,0 +1,22 @@
+Control ci-copy-read-by-payload-repo of fanout-v-eligibility: fan-out reads a CI-kind GitHub
+source's repository from its payload's repo, as it reads every other GitHub event's, so the copy
+the listener stores of a CI delivery, whose payload is GitHub's own body or the marker that stands
+for it and holds no repo, names no repository and is withheld not_in_project from every context.
+It must fail TestACIKindCopyIsDecidedByTheRepositoryItsGitHubPayloadNames, its copy's and its
+marker's rows:
+  go -C packages/envoy test -tags natslive -count=1 -run '^TestACIKindCopyIsDecidedByTheRepositoryItsGitHubPayloadNames$' ./internal/fanout/protocol/
+
+--- a/packages/envoy/internal/fanout/protocol/authority.go
++++ b/packages/envoy/internal/fanout/protocol/authority.go
+@@ -120,7 +120,10 @@ func (r eventRepo) namedBy(repository string) bool {
+ // subject's, so that no record of the subject's key can list it; ambiguous_key or prototype_key
+ // for one that names its payload or repository under keys its readers disagree on.
+ func eventRepository(src Source, cls Classification) (eventRepo, WithheldReason) {
+-	owner, name, named, err := githubevent.Repository(src.Subject, src.Data)
++	// Control ci-copy-read-by-payload-repo: a CI-kind source's repository is read from its
++	// payload's repo, as every other GitHub event's is: the read is given no subject, so no CI
++	// kind's rule applies.
++	owner, name, named, err := githubevent.Repository("", src.Data)
+ 	switch {
+ 	case errors.Is(err, githubevent.ErrPrototypeKey):
+ 		return eventRepo{}, WithheldPrototypeKey

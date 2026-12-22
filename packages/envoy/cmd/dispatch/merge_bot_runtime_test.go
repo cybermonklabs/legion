@@ -536,7 +536,10 @@ func (h *mergeBotRuntime) checkStaging(s mergebot.Staging) {
 	}
 	fixture := filepath.Join(h.trace, "staging-check.json")
 	runtimeWrite(h.t, fixture, runtimeJSON(h.t, record))
-	checker := cmdtest.BuildCommand(h.t, cmdtest.Command{Name: "merge-bot-check-runtime", Dir: "../merge-bot-check"})
+	checker, declared := runtimeDeclaredBinary(h.t, "DISPATCH_MERGE_BOT_RUNTIME_CHECKER", "")
+	if !declared {
+		checker = cmdtest.BuildCommand(h.t, cmdtest.Command{Name: "merge-bot-check-runtime", Dir: "../merge-bot-check"})
+	}
 	code, out := h.command("merge-bot-check", exec.Command(checker, "staging", "--repo", h.repo(), "--github-api", h.githubURL, "--from-file", fixture))
 	h.assert("required-job-set-and-cache", "c-staging-runtime", nil, code == 0 && strings.Contains(out, "PASS: staging"), out)
 }
@@ -616,11 +619,25 @@ func runtimeCaseControls(sub, scenario string) []string {
 func runtimeTell(t *testing.T) {
 	h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "tell", Failure: "one"})
 	s := h.awaitStaging("leaving staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
-	// The issue read shows the real comment link; following it reads the full body
-	// rather than the issue's deliberately abbreviated event preview.
-	issue := h.cli("read", "--issue", "ACME-1")
-	link := regexp.MustCompile(`dispatch://ACME-1/comment/[0-9a-f-]+`).FindString(issue)
-	h.assert("comment-is-on-the-issue", "c-tell", []string{"missing-comment"}, link != "", issue)
+	// Ending the staging records the departure, not its comment. Wait for the
+	// comment link on the issue, then follow it to read the full body.
+	commentLink := regexp.MustCompile(`dispatch://ACME-1/comment/[0-9a-f-]+`)
+	var issue, link string
+	assertComment := func() {
+		h.assert("comment-is-on-the-issue", "c-tell", []string{"missing-comment"}, link != "", issue)
+	}
+	// A missing comment must also leave a failed assertion in the trace.
+	defer func() {
+		if link == "" && issue != "" {
+			assertComment()
+		}
+	}()
+	testwait.Until(t, "comment-is-on-the-issue (c-tell)", func() (string, bool) {
+		issue = h.cli("read", "--issue", "ACME-1")
+		link = commentLink.FindString(issue)
+		return issue, link != ""
+	})
+	assertComment()
 	out := h.cli("read", "--ref", link)
 	h.assert("comment-has-reason-run-test", "c-tell", []string{"missing-comment", "missing-run", "missing-test"}, strings.Contains(out, "Reason: the failed test reads a file") && strings.Contains(out, fmt.Sprintf("https://github.com/%s/actions/runs/%d", runtimeRepo, s.Pushes[0].Run)) && strings.Contains(out, "//pkg:x_test"), out)
 	var count int

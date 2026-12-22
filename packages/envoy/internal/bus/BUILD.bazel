@@ -1,8 +1,14 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 
-# gazelle:build_tags envoy_observation_test
 # gazelle:build_tags natslive
 # gazelle:build_tags odatrace
+
+# The bus's test that reads the module path from ../../go.mod and parses every non-test Go file of
+# the module (giveup_census_test.go): bus_census_test runs it, the one target that holds them.
+# keep
+CENSUS = [
+    "TestEveryGivenUpBucketWritePassesItsCallersContext",
+]
 
 go_library(
     name = "bus",
@@ -11,6 +17,7 @@ go_library(
         "async.go",
         "bucket_grant.go",
         "callback_lines.go",
+        "catchup_served.go",
         "ci_publish.go",
         "clickhouse_durable.go",
         "close_settled.go",
@@ -19,7 +26,6 @@ go_library(
         "connect.go",
         "consume.go",
         "consumer_list.go",
-        "consumer_names.go",
         "core_messages.go",
         "credential.go",
         "credential_wait.go",
@@ -27,11 +33,6 @@ go_library(
         "denials.go",
         "families.go",
         "intake.go",
-        "jsapi.go",
-        "jsapi_fixture_control.go",
-        "jsapi_observation.go",
-        "jsapi_observation_control.go",
-        "jsapi_observers.go",
         "keeper.go",
         "kept_expiry.go",
         "kv.go",
@@ -56,6 +57,7 @@ go_library(
         "refusal_reads.go",
         "request_lost.go",
         "requests_under.go",
+        "retention_durable.go",
         "role_lane.go",
         "rooms.go",
         "rooms_subscription.go",
@@ -118,6 +120,7 @@ go_test(
         "adoption_defaults_test.go",
         "adoption_inbox_test.go",
         "adoption_test.go",
+        "answered_by_leader_test.go",
         "async_error_test.go",
         "async_test.go",
         "bound_jetstream_places_test.go",
@@ -131,6 +134,7 @@ go_test(
         "callback_lines_test.go",
         "callers_loss_recovery_test.go",
         "cas_conflict_replicated_test.go",
+        "catchup_served_test.go",
         "ci_publish_test.go",
         "clickhouse_durable_test.go",
         "clock_options_test.go",
@@ -163,6 +167,7 @@ go_test(
         "core_messages_live_test.go",
         "core_permission_test.go",
         "count_connection_event_test.go",
+        "credential_dial_test.go",
         "credential_printed_test.go",
         "credential_resolution_test.go",
         "credential_test.go",
@@ -193,7 +198,6 @@ go_test(
         "hook_run_superseded_test.go",
         "hook_stall_test.go",
         "inbox_prefix_test.go",
-        "jsapi_test.go",
         "keeper_clock_test.go",
         "keeper_grant_test.go",
         "keeper_hold_test.go",
@@ -248,7 +252,6 @@ go_test(
         "no_stream_lagging_test.go",
         "no_stream_stored_listed_test.go",
         "no_stream_test.go",
-        "norace_test.go",
         "owner_lookup_test.go",
         "parallel_rule_test.go",
         "prompt_redial_test.go",
@@ -263,14 +266,13 @@ go_test(
         "publish_too_large_test.go",
         "publish_unacknowledged_test.go",
         "publisher_stalled_write_test.go",
-        "read_again_test.go",
         "reader_live_test.go",
         "reader_startup_live_test.go",
-        "reader_subjects_live_test.go",
         "reconnect_err_test.go",
         "reconnect_writes_test.go",
         "reconnecting_test.go",
         "recovery_test.go",
+        "reduce_ci_copies_test.go",
         "refusal_subject_choice_test.go",
         "refusal_subject_test.go",
         "registration_lost_test.go",
@@ -291,6 +293,8 @@ go_test(
         "request_while_down_test.go",
         "resend_order_test.go",
         "restart_test.go",
+        "retention_durable_test.go",
+        "retention_generation_test.go",
         "role_lane_limits_test.go",
         "role_lane_test.go",
         "role_notice_fixtures_test.go",
@@ -307,6 +311,7 @@ go_test(
         "session_consumer_past_end_test.go",
         "session_consumer_record_rule_test.go",
         "session_consumer_scan_live_test.go",
+        "session_consumer_trailing_read_test.go",
         "session_consumer_went_back_test.go",
         "session_consumer_whole_loss_test.go",
         "session_consumers_test.go",
@@ -374,16 +379,19 @@ go_test(
         "without_reconnect_live_test.go",
         "write_deadline_test.go",
     ],
+    # Every test but CENSUS, which bus_census_test runs on this binary.
+    args = [
+        "-test.skip",
+        anchored(CENSUS),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "//packages/contracts:files_fixtures_role_notices_any",  # keep
-        # giveup_census_test.go reads the module path from ../../go.mod and parses every non-test
-        # Go file of the module; hold the module's go_tree so no directory needs a hand-kept list.
-        "//packages/envoy:go.mod",  # keep
-        "//packages/envoy:go_tree",  # keep
-    ],
+    ],  # keep
     deadline = 1800,  # keep
     embed = [":bus"],
     race = "on",  # keep
+    # bus_census_test runs this test's inner with args of its own, compiled and linked once.
+    shared_inner = True,  # keep
     # resources:memory: its processes held 1,312 MB at once (run 50592398535's test-arm64 (1), its
     # leg's `ci-leg: machine` line at 07:00:28Z), with a tenth more (INFRA-6469).
     tags = ["resources:memory:1500"],  # keep
@@ -413,7 +421,6 @@ go_test(
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
-        "//packages/envoy/internal/metrics/metricstest",
         "//packages/envoy/internal/rolenotice",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/shapetest",
@@ -425,6 +432,7 @@ go_test(
         "//packages/envoy/listenerwire/native",
         "//packages/envoy/natsconn",
         "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testparallel",
@@ -454,17 +462,22 @@ go_tagged_test(
     ],
 )
 
-# The one test the race build cannot run (//go:build !race), in the plain build.
+# CENSUS, on bus_test's race binary (shared), with the module's go.mod and every Go file of it
+# (go_tree): the one bus target a change to any of them reruns.
 # keep
 go_test_part(
-    name = "bus_norace_test",
+    name = "bus_census_test",
     of = "bus_test",
     args = [
         "-test.run",
-        anchored(["TestHoldsSeedAllocatesAtMostOneCopyPerDecoding"]),
+        anchored(CENSUS),
     ],
-    deadline = 480,
-    tags = [],
+    data = [
+        "//packages/envoy:go.mod",
+        "//packages/envoy:go_tree",
+    ],
+    deadline = 600,
+    shared = True,
 )
 
 # The listener's own cases src/__tests__/stream-topics.test.ts of //packages/envoy-client reads.

@@ -83,7 +83,7 @@ const (
 	// settingFixed is a setting no update changes (nats-server v2.15.1 consumer.go
 	// checkNewConsumerConfig, :2537-2604; and pause_until, which the server sets back to the
 	// consumer's own on every update, jetstream_api.go :5261-5264, jetstream_cluster.go
-	// :12678-12680, so only a CONSUMER.PAUSE request, which no listener grant holds, changes it),
+	// :12678-12680, so only a CONSUMER.PAUSE request changes it),
 	// or one an update writes to the server's record of the consumer and not to its delivery: a
 	// push consumer's deliver group, whose interest the server registered at the create
 	// (consumer.go :1865, :2780-2783). A candidate must hold the family's create's value, or it is
@@ -167,13 +167,12 @@ func (c *Client) replyInboxPrefix() string {
 // family's create on c names it. A read that fails is its own error, never a refusal. A family's
 // consumernames.Config.Adopt asks here; every setting an update changes is the correction's to
 // write after it (CorrectedConfig).
-func (c *Client) ConsumerAdoptable(ctx context.Context, name string, create jetstream.ConsumerConfig) (err error) {
-	defer func() { c.apiBank().operationReturned(CallerDurable, OperationAPI, err) }()
+func (c *Client) ConsumerAdoptable(ctx context.Context, name string, create jetstream.ConsumerConfig) error {
 	var response struct {
 		Config map[string]json.RawMessage `json:"config"`
 		Error  *jetstream.APIError        `json:"error"`
 	}
-	if err := c.consumerRequest(ctx, CallerDurable, consumerAPI("INFO", name), nil, &response); err != nil {
+	if err := c.consumerRequest(ctx, consumerAPI("INFO", name), nil, &response); err != nil {
 		return err
 	}
 	if response.Error != nil {
@@ -324,9 +323,8 @@ func CorrectedConfig(current, create jetstream.ConsumerConfig) (jetstream.Consum
 // settings and the pause among them). The server's refusal, no such consumer among them, is its
 // error, naming the consumer. A family that corrects a consumer it adopted reads it here
 // (CorrectedConfig, UpdateConsumer).
-func (c *Client) ConsumerInfo(ctx context.Context, name string) (info *jetstream.ConsumerInfo, err error) {
-	defer func() { c.apiBank().operationReturned(CallerDurable, OperationAPI, err) }()
-	info, err = c.consumerInfo(ctx, CallerDurable, name)
+func (c *Client) ConsumerInfo(ctx context.Context, name string) (*jetstream.ConsumerInfo, error) {
+	info, err := c.consumerInfo(ctx, name)
 	var refused *jetstream.APIError
 	if errors.As(err, &refused) {
 		return nil, fmt.Errorf("bus: read consumer %s: %w", name, refused)
@@ -337,9 +335,8 @@ func (c *Client) ConsumerInfo(ctx context.Context, name string) (info *jetstream
 // UpdateConsumer sends config as the update of its consumer (config.Durable) of the stream on c, as
 // every consumer API request of this package is sent (consumerRequest). The server's refusal is
 // its error, naming the consumer.
-func (c *Client) UpdateConsumer(ctx context.Context, config jetstream.ConsumerConfig) (err error) {
-	defer func() { c.apiBank().operationReturned(CallerDurable, OperationAPI, err) }()
-	_, err = c.upsertConsumer(ctx, CallerDurable, config.Durable, config, "update")
+func (c *Client) UpdateConsumer(ctx context.Context, config jetstream.ConsumerConfig) error {
+	_, err := c.upsertConsumer(ctx, config.Durable, config, "update")
 	var refused *jetstream.APIError
 	if errors.As(err, &refused) {
 		return fmt.Errorf("bus: update consumer %s: %w", config.Durable, refused)

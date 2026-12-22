@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 // storedMessageAPI is the JetStream API subject of a stored-message read of the notification
@@ -97,7 +99,7 @@ func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64
 	if err != nil {
 		return 0, err
 	}
-	reply, err := c.requestConfirmed(ctx, CallerStoredRead, streamInfoSubject, data)
+	reply, err := c.requestConfirmed(ctx, streamInfoSubject, data)
 	if err != nil {
 		return 0, err
 	}
@@ -138,11 +140,12 @@ func (c *Client) LastStoredSequence(ctx context.Context, subject string) (uint64
 // has at most 180 valid keep-time subjects, so they fit in one filtered stream info response.
 // The STREAM.INFO waits under a watch of the connection it went out on (RequestOnConnection), as
 // TakeoverRecords' does: nats.go fails no request whose connection drops, so a read whose answer
-// was lost with its connection fails at the reconnect with ErrRequestLostWithConnection rather
-// than holding its caller to ctx's end. Its one wait for the connection is RequestOnConnection's
-// (connForRequest), so a caller holding the role's guard, which marks ctx so (WithLockHeld), hears
-// the loss at once, unsent, while the connection is down, and waits for it with the guard let go
-// (Reconnected). The listener bounds this read by roleKeepDrainWindow, one KeptRoleClaimWindow.
+// was lost with its connection fails at nats.go's report of the drop with
+// ErrRequestLostWithConnection rather than holding its caller to ctx's end. Its one wait for the
+// connection is RequestOnConnection's (connForRequest), so a caller holding the role's guard,
+// which marks ctx so (WithLockHeld), hears the loss at once, unsent, while the connection is down,
+// and waits for it with the guard let go (Reconnected). The listener bounds this read by
+// roleKeepDrainWindow, one KeptRoleClaimWindow.
 func (c *Client) KeptRoleForLaneSubjects(ctx context.Context, role string) (map[string]uint64, error) {
 	info, err := RequestOnConnection(ctx, c, func(ctx context.Context) (*nats.StreamInfo, error) {
 		return c.JS().StreamInfo(Stream, &nats.StreamInfoRequest{SubjectsFilter: KeptRoleForSubjects(role)}, nats.Context(ctx))
@@ -335,7 +338,7 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*
 	if err != nil {
 		return nil, err
 	}
-	reply, err := c.requestConfirmed(ctx, CallerStoredRead, storedMessageAPI, body)
+	reply, err := c.requestConfirmed(ctx, storedMessageAPI, body)
 	if err != nil {
 		return nil, err
 	}
@@ -398,19 +401,26 @@ func requestStoredMessage[T any](ctx context.Context, c *Client, request any) (*
 // (namedOn), with nats.go's error kept in the chain; a request lost with its connection answers
 // that loss as it is, unnamed (namedOn). A ctx with no deadline waits the client's confirmedWait:
 // WithRequestWait's, or storedMessageWait.
-func (c *Client) requestConfirmed(ctx context.Context, caller JetStreamCaller, subject string, data []byte) (*nats.Msg, error) {
-	return c.requestConfirmedMsg(ctx, caller, &nats.Msg{Subject: subject, Data: data})
+func (c *Client) requestConfirmed(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return c.requestConfirmedMsg(ctx, &nats.Msg{Subject: subject, Data: data})
 }
 
 // requestConfirmedMsg is requestConfirmed of msg, whose header it sends: the conditional write of
 // a selection record carries its expected last sequence there (consumernames.KVStore). msg's
 // reply subject is set to the request's own inbox.
-func (c *Client) requestConfirmedMsg(ctx context.Context, caller JetStreamCaller, msg *nats.Msg) (*nats.Msg, error) {
-	return c.request(ctx, caller, msg, false)
+func (c *Client) requestConfirmedMsg(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	return c.request(ctx, msg, false)
 }
 
-// request sends msg with the marker gate applied when gated is set.
-func (c *Client) request(ctx context.Context, caller JetStreamCaller, msg *nats.Msg, gated bool) (*nats.Msg, error) {
+// requestGated is requestConfirmedMsg of a consumer call (SessionConsumers): on a client with a
+// marker gate (GateOnMarker) it is refused with ErrMarkerUnread, unsent, unless the gate is open
+// for the connection it would go out on, as that connection is right before the publish.
+func (c *Client) requestGated(ctx context.Context, msg *nats.Msg) (*nats.Msg, error) {
+	return c.request(ctx, msg, true)
+}
+
+// request is requestConfirmedMsg, and requestGated when gated is set.
+func (c *Client) request(ctx context.Context, msg *nats.Msg, gated bool) (*nats.Msg, error) {
 	if _, ok := ctx.Deadline(); !ok {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, c.confirmedWait())
@@ -421,7 +431,7 @@ func (c *Client) request(ctx context.Context, caller JetStreamCaller, msg *nats.
 		if err != nil {
 			return nil, err
 		}
-		reply, err := c.requestConfirmedOn(ctx, watch, caller, msg, gated)
+		reply, err := c.requestConfirmedOn(ctx, watch, msg, gated)
 		if !sentNothingWhileDown(ctx, err) {
 			return reply, namedOn(ctx, watch.conn, err)
 		}
@@ -500,7 +510,7 @@ func RequestConfirmedMsgOnConn(ctx context.Context, conn *nats.Conn, msg *nats.M
 		if !read {
 			return nil, reconnectWaitEnded(ctx)
 		}
-		reply, err := unowned.requestConfirmedOn(ctx, watch, callerNone, msg, false)
+		reply, err := unowned.requestConfirmedOn(ctx, watch, msg, false)
 		if sentNothingWhileDown(ctx, err) {
 			continue
 		}
@@ -532,7 +542,7 @@ func watchUnowned(conn *nats.Conn) connWatch {
 // then, also one that was waiting in the inbox, ends the inbox off the caller's goroutine. A
 // responder message already queued in the inbox when the loss ends the wait is the server's
 // answer, and the request answers it rather than the loss (readyReply).
-func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller JetStreamCaller, msg *nats.Msg, gated bool) (*nats.Msg, error) {
+func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *nats.Msg, gated bool) (*nats.Msg, error) {
 	conn, life := watch.conn, watch.life
 	if !lifeCurrent(life) {
 		return nil, c.unsentAtLoss(ctx, conn, msg.Subject)
@@ -549,24 +559,15 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller
 			return nil, err
 		}
 	}
-	var send *rawSend
-	if apiRequest(msg.Subject) {
-		send = newRawSend(c.apiBank(), caller, conn)
-	}
-	publish := conn.PublishMsg
-	if send != nil {
-		publish = send.publishMsg
-	}
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data}, publish)
+	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: msg.Subject, Reply: inbox, Header: msg.Header, Data: msg.Data})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		// A reply already queued answers a request the connection's loss cut off in its flush.
 		// replied stays false: the connection was lost, so the inbox ends off the caller's
 		// goroutine (endReplies).
 		if errors.Is(err, ErrRequestLostWithConnection) {
 			if reply := readyReply(replies); reply != nil {
-				send.answered(reply)
 				return reply, nil
 			}
 		}
@@ -591,7 +592,6 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, caller
 		}
 	}
 	replied = true
-	send.answered(reply)
 	return reply, nil
 }
 
@@ -683,7 +683,7 @@ func (c *Client) requestCoreOn(ctx context.Context, watch connWatch, subject, re
 	defer func() { endReplies(subscription, replied && lifeCurrent(life)) }()
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
-	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header}, watch.conn.PublishMsg)
+	err = c.publishConfirmedOn(ctx, requestCtx, watch, &nats.Msg{Subject: subject, Reply: reply, Header: header})
 	if err != nil && !errors.Is(err, ErrPublishUnconfirmed) {
 		// A reply already queued answers a request the connection's loss cut off in its flush, as
 		// requestConfirmedOn's does.
@@ -791,9 +791,13 @@ func tokensContain(patternTokens, subjectTokens []string) bool {
 // JetStream requires of one consumer's filters, matching every subject any of them matched: a
 // subject another contains (SubjectContains) is dropped, and two that overlap without either
 // containing the other are replaced by their longest common prefix of whole tokens followed by `>`
-// (`>` alone when the first tokens differ), until no two overlap. `X` and `X.>` do not overlap (one
-// matches X alone, the other only what lies under X), so both stay. The result is sorted and holds
-// each subject once, so the same set always reduces to the same list.
+// (`>` alone when the first tokens differ), until no two overlap. Two that both name the copies'
+// kind on GitHub's lane (contracts.NamesGithubCI) are replaced by the least filter that contains
+// both, which names it too. Where the common prefix would take a CI delivery's copy and neither of
+// the two does, they are replaced by the filters of every other kind of the lane that contain both
+// instead (mergeTokens). `X` and `X.>` do not overlap (one matches X alone, the other only what
+// lies under X), so both stay. The result is sorted and holds each subject once, so the same set
+// always reduces to the same list.
 //
 // A registration reduces its topics twice (sessionConsumerTarget), inside the request's own time
 // budget, and a session can register hundreds of them. So each subject is split into its tokens
@@ -900,18 +904,83 @@ func reduceFilterPairs(subjects []filterSubject) ([]filterSubject, bool, int) {
 				subjects = slices.Delete(subjects, i, i+1)
 				j = i + 1
 			default:
-				tokens := append(commonTokenPrefix(a.tokens, b.tokens), ">")
-				merged := filterSubject{subject: strings.Join(tokens, "."), tokens: tokens}
+				var fed []int
 				if a.fed != nil || b.fed != nil {
-					merged.fed = slices.Concat(a.fed, b.fed)
+					fed = slices.Concat(a.fed, b.fed)
 				}
 				subjects = slices.Delete(subjects, j, j+1)
 				subjects = slices.Delete(subjects, i, i+1)
-				return append(subjects, merged), true, weighed
+				for k, tokens := range mergeTokens(a, b) {
+					part := fed
+					if k > 0 {
+						part = slices.Clone(fed)
+					}
+					subjects = append(subjects, filterSubject{subject: strings.Join(tokens, "."), tokens: tokens, fed: part})
+				}
+				return subjects, true, weighed
 			}
 		}
 	}
 	return subjects, false, weighed
+}
+
+// ciKindTokens cover every subject under the CI kind on GitHub's lane.
+var ciKindTokens = strings.Split(contracts.GithubTopicPrefix+"*.*."+contracts.GithubCIKind+".>", ".")
+
+// mergeTokens is what a and b, two filters that overlap with neither containing the other, merge
+// into: their longest common prefix followed by `>`, one filter. Two filters that both name the
+// CI kind (contracts.NamesGithubCI) merge into their generalization (generalTokens), which keeps
+// the kind and the tokens after it they share. Where the common prefix would take a subject under
+// the CI kind (ciKindTokens), neither a nor b takes one, and their generalization is a filter of
+// GitHub's lane, it is that generalization's filters of every kind of the lane but ci
+// (contracts.GithubTopicWithoutCI): a session that names the CI kind nowhere gets none of its
+// subjects from a merge, as it gets none from a topic of its own (cmd/listener sessionFilter). A
+// pair whose generalization is no filter of GitHub's lane, such as one with a wildcard where the
+// lane's name goes, merges into the common prefix and `>`.
+func mergeTokens(a, b filterSubject) [][]string {
+	if contracts.NamesGithubCI(a.subject) && contracts.NamesGithubCI(b.subject) {
+		return [][]string{generalTokens(a.tokens, b.tokens)}
+	}
+	merged := append(commonTokenPrefix(a.tokens, b.tokens), ">")
+	if !tokensOverlap(merged, ciKindTokens) || tokensOverlap(a.tokens, ciKindTokens) || tokensOverlap(b.tokens, ciKindTokens) {
+		return [][]string{merged}
+	}
+	general := strings.Join(generalTokens(a.tokens, b.tokens), ".")
+	if !strings.HasPrefix(general, contracts.GithubTopicPrefix) {
+		return [][]string{merged}
+	}
+	parts := contracts.GithubTopicWithoutCI(general)
+	split := make([][]string, 0, len(parts))
+	for _, part := range parts {
+		tokens := strings.Split(part, ".")
+		if tokensOverlap(tokens, ciKindTokens) {
+			return [][]string{merged}
+		}
+		split = append(split, tokens)
+	}
+	return split
+}
+
+// generalTokens is the least filter that contains both a and b, two filters that overlap: at each
+// place the token they share, or `*` where they differ, up to the first `>` of either, which ends
+// it. Two filters that overlap differ in a place only where one has `*` there, and are as long
+// as each other unless one ends in `>`.
+func generalTokens(a, b []string) []string {
+	general := make([]string, 0, max(len(a), len(b)))
+	for index := 0; index < len(a) && index < len(b); index++ {
+		switch {
+		case a[index] == ">" || b[index] == ">":
+			return append(general, ">")
+		case a[index] == b[index]:
+			general = append(general, a[index])
+		default:
+			general = append(general, "*")
+		}
+	}
+	if len(a) != len(b) {
+		general = append(general, ">")
+	}
+	return general
 }
 
 // commonTokenPrefix is the tokens a and b begin with alike, up to the first that differs or is `>`,

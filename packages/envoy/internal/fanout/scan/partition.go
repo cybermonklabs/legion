@@ -98,6 +98,8 @@ type Partition struct {
 	// until then (noteSettled).
 	window       []uint64
 	lowSettledAt time.Time
+	// aboveCheckpoint is len(window), and the most it held in the current timed window.
+	aboveCheckpoint WindowMax
 	// retryAt is the earliest an unsettled source's writes are stored again.
 	retryAt time.Time
 	// controlHeld is whether partition 0 holds a control write it could not store, the write of an
@@ -343,8 +345,10 @@ func (a *Acquisition) InstallControlFence(ctx context.Context) error {
 // Close ends an acquisition that made no owner, or the owner it made (Partition.Close).
 func (a *Acquisition) Close() { a.contender.Close(); a.p.Close() }
 
-// Activate is the acquisition's last step: it writes the owner key active (store.Contender.Activate)
-// and keeps the owner's intervals from then on; opens the copy writer, reads the epoch of the
+// Activate is the acquisition's last step: it writes the owner key (store.Contender.Activate),
+// active, or in the phase damaged its takeover found the key in, and keeps the owner's intervals
+// from then on; holds a damaged partition, storing nothing, until the damage ends and the owner
+// writes the key active (store.Owner.HoldDamaged); opens the copy writer, reads the epoch of the
 // bucket's source (readHeads), reads recovery from the checkpoint witnessed after the owner-key
 // CAS, decodes the joined state (readState); makes the core and, for partition 0, the authority
 // writer, which takes from that state's authority only the keys whose last records it proves at
@@ -364,9 +368,9 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 		return nil, err
 	}
 	p.owner = owner
-	// The owner's intervals start at once, so its liveness holds the partition while it recovers,
-	// however long the rebuild takes. Its checkpoint ticks find no pending progress: only
-	// CommitStep advances it, and commits at once.
+	// The owner's intervals start at once, so its liveness holds the partition while the damage
+	// holds it and while it recovers, however long the rebuild takes. Its checkpoint ticks find no
+	// pending progress: only CommitStep advances it, and commits at once.
 	p.runs.Add(1)
 	go func() {
 		defer p.runs.Done()
@@ -374,6 +378,9 @@ func (a *Acquisition) Activate(ctx context.Context) (*Partition, error) {
 			p.log.Warn("the partition's owner stopped", "term", owner.Term(), "error", err)
 		}
 	}()
+	if err := owner.HoldDamaged(ctx); err != nil {
+		return nil, err
+	}
 	if p.cw, err = owner.CopyWriter(ctx, store.WriterConfig{ContextCap: p.cfg.ContextCap, TTL: p.cfg.TTL, Records: p.cfg.Records}); err != nil {
 		return nil, err
 	}
@@ -509,6 +516,23 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	if p.rebuild != nil {
 		return false, nil
 	}
+	restored, err := p.readAfterHold(ctx)
+	if err != nil || !restored {
+		return false, err
+	}
+	if err := p.recoverInPlace(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// readAfterHold is RecoverAfterHold's reads before it takes anything: ENVOY_CONTROL's identity
+// (readControl), the copy writer's chains of recovery records with ENVOY_MAILBOXES' identity, where
+// a writer hold may have come since it last read them (store.CopyWriter.Restored), and, where they
+// hold a restore since, the epoch of the bucket's source (readHeads). It reports whether they hold
+// such a restore. Each read keeps its answer alone, and only once it has one, so after a read that
+// fails the next call makes them all again from the first.
+func (p *Partition) readAfterHold(ctx context.Context) (bool, error) {
 	if err := p.readControl(ctx); err != nil {
 		return false, err
 	}
@@ -519,6 +543,12 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	if err := p.readHeads(ctx); err != nil {
 		return false, err
 	}
+	return true, nil
+}
+
+// recoverInPlace is RecoverAfterHold's recovery in place from the restore its reads found
+// (readAfterHold), from the copy writer's RecoverInPlace to the rebuild's start.
+func (p *Partition) recoverInPlace(ctx context.Context) error {
 	reached := p.settled
 	switch {
 	case p.held != nil:
@@ -528,7 +558,7 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	}
 	rec, err := p.cw.RecoverInPlace(ctx, protocol.Position{StreamID: p.identity, Seq: reached})
 	if err != nil {
-		return false, err
+		return err
 	}
 	state := snapshot{state: p.core.State(), presence: p.presenceAt}
 	if p.held != nil && p.held.before != nil {
@@ -541,6 +571,7 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	}
 	waiting = append(waiting, p.incoming...)
 	p.held, p.queue, p.window, p.lowSettledAt = nil, nil, nil, time.Time{}
+	p.aboveCheckpoint.Set(len(p.window))
 	p.incoming, p.behind = survivors(rec, waiting), survivors(rec, p.behind)
 	next := p.core.State()
 	next.Applied = rec.After
@@ -549,7 +580,7 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 		Recovery: rec.Chain, ScopePermits: p.cfg.ScopePermits, Visibility: p.cfg.Visibility,
 		FreshnessWindow: p.cfg.FreshnessWindow,
 	}, next); err != nil {
-		return false, err
+		return err
 	}
 	if p.identity != rec.Chain.Identity {
 		// The deliveries since the last CommitStep are the replaced stream's, which the owner
@@ -562,10 +593,8 @@ func (p *Partition) RecoverAfterHold(ctx context.Context) (bool, error) {
 	p.identity = rec.Chain.Identity
 	p.seen, p.settled = rec.After.Seq, rec.After.Seq
 	p.rec, p.rebuilding, p.kept = rec, true, kept
-	if p.rebuild, err = p.cw.StartRebuild(ctx, rec, p); err != nil {
-		return false, err
-	}
-	return true, nil
+	p.rebuild, err = p.cw.StartRebuild(ctx, rec, p)
+	return err
 }
 
 // readHeads makes the owner's head-record adapter of the epoch of the bucket's source now
@@ -606,10 +635,31 @@ func survivors(rec *store.Recovery, sources []protocol.Source) []protocol.Source
 }
 
 // recoverAfterHold is RecoverAfterHold with every step of the rebuild it begins, each step whose
-// read decides nothing again (undecided).
+// read decides nothing again (undecided). A read before the recovery in place (readAfterHold) that
+// the storage connection refused while nats.go reconnects it, or that failed while it reconnected,
+// refuses nothing and stops nothing: the owner writes nothing until the connection is back
+// (awaitReconnection), and then makes those reads again from the first. A writer hold may have come
+// and gone while the connection reconnected, so the owner reads ENVOY_CONTROL's identity, the
+// chains of recovery records and ENVOY_MAILBOXES' identity again before its next write.
 func (p *Partition) recoverAfterHold(ctx context.Context) error {
-	if _, err := p.RecoverAfterHold(ctx); err != nil {
-		return err
+	for p.rebuild == nil {
+		reconnects := p.client.Conn.Stats().Reconnects
+		restored, err := p.readAfterHold(ctx)
+		if err != nil && (errors.Is(err, bus.ErrReconnecting) || p.client.Conn.Stats().Reconnects != reconnects) {
+			if err := p.awaitReconnection(ctx, err); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if !restored {
+			return nil
+		}
+		if err := p.recoverInPlace(ctx); err != nil {
+			return err
+		}
 	}
 	for p.rebuild != nil {
 		if _, err := p.RebuildStep(ctx); err != nil {
@@ -619,6 +669,24 @@ func (p *Partition) recoverAfterHold(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// awaitReconnection waits, after err, a read the storage connection refused or lost while nats.go
+// reconnects it, until the connection is back (store.AwaitReconnection), and answers nil then. It
+// answers the owner's stop where the owner has stopped, ctx's error once ctx ends, and err where the
+// connection closed, since nothing reconnects a closed connection.
+func (p *Partition) awaitReconnection(ctx context.Context, err error) error {
+	if stop := p.stopped(ctx); stop != nil {
+		return stop
+	}
+	p.log.Warn("a read after a possible writer hold failed while the storage connection reconnects; the owner writes nothing and reads again once the connection is back", "error", err)
+	if store.AwaitReconnection(ctx, p.client.Conn) {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 // Start ends the owner's activation once its rebuild has ended: it opens the partition's durable,
@@ -679,6 +747,10 @@ func (p *Partition) Counts() Counts {
 	return c
 }
 
+// TakeWindowMaxAboveCheckpoint ends the owner's current timed window and answers the most decided
+// sources it held above its committed checkpoint at once in it (window, WindowMax.Take).
+func (p *Partition) TakeWindowMaxAboveCheckpoint() int { return p.aboveCheckpoint.Take() }
+
 // State is the core's state as of the last source it decided (store.RebuildArm).
 func (p *Partition) State() protocol.State { return p.core.State() }
 
@@ -699,6 +771,8 @@ func (p *Partition) Process(ctx context.Context, src protocol.Source) error {
 		if p.held == nil && len(p.queue) == 0 {
 			return nil
 		}
+		// The pass ends on this goroutine before the owner's next step (runPass), which the
+		// delivery-promise model's stepping, no step between a pass's copy and its record, depends on.
 		if err := p.passIfDue(ctx); err != nil {
 			return err
 		}
@@ -850,6 +924,7 @@ func (p *Partition) commitProgress(ctx context.Context) error {
 		passed++
 	}
 	p.window, p.lowSettledAt = p.window[passed:], time.Time{}
+	p.aboveCheckpoint.Set(len(p.window))
 	return nil
 }
 
@@ -974,7 +1049,8 @@ func (p *Partition) runPass(ctx context.Context) error {
 // source its last pull delivered, then stores what the queue owes; once each checkpoint interval
 // it checks absence (CheckAbsence) and takes CommitStep, and between them it takes CommitStep at
 // once wherever its window is full and a commit makes room in it (commitDue). A pull waits at most
-// until the next checkpoint is due.
+// until the next checkpoint is due. Where a read of the sources a delivery skipped found damage, the
+// owner takes no step until the damage ends (store.Owner.HoldDamaged), and then reads them again.
 func (p *Partition) Run(ctx context.Context) error {
 	if !p.started {
 		return errNotStarted
@@ -984,9 +1060,14 @@ func (p *Partition) Run(ctx context.Context) error {
 		if err := p.stopped(ctx); err != nil {
 			return err
 		}
+		if err := p.owner.HoldDamaged(ctx); err != nil {
+			return err
+		}
 		if err := p.recoverAfterHold(ctx); err != nil {
 			return err
 		}
+		// The pass ends on this goroutine before the owner's next step (runPass), which the
+		// delivery-promise model's stepping, no step between a pass's copy and its record, depends on.
 		if err := p.passIfDue(ctx); err != nil {
 			return err
 		}
@@ -1177,6 +1258,7 @@ func (p *Partition) decideNext(ctx context.Context) error {
 	src := p.incoming[0]
 	p.incoming = p.incoming[1:]
 	p.window = append(p.window, src.Seq)
+	p.aboveCheckpoint.Set(len(p.window))
 	if n := int64(len(p.window)); n > p.maxAboveCheckpoint.Load() {
 		p.maxAboveCheckpoint.Store(n)
 	}
@@ -1421,7 +1503,7 @@ func (p *Partition) decide(ctx context.Context, src protocol.Source) error {
 // which the owner confirms before the core applies it. A loss mark takes effect only as the
 // context's loss, so the owner confirms nothing over one.
 func (p *Partition) confirms(cls protocol.Classification, known *protocol.ContextState, rec protocol.ContextRecord, seq uint64) bool {
-	if !rec.IsRegistration() || rec.Head.Registration.Seq != nil || rec.Head.Lost != "" || native.FanoutPartition(cls.Session, p.cfg.Partitions) != p.partition {
+	if !rec.IsRegistration() || rec.Head.Registration.ContextRetirementPair != nil || rec.Head.Lost != "" || native.FanoutPartition(cls.Session, p.cfg.Partitions) != p.partition {
 		return false
 	}
 	var before protocol.ContextState

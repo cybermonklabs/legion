@@ -20,11 +20,14 @@
     }
   ],
   "refused": [
-    {"name": "no result fields", "value": "{}"},
-    {"name": "null", "value": "null"},
-    {"name": "an array", "value": "[]"},
-    {"name": "two JSON values", "value": "{} {}"},
-    {"name": "the removed envelope", "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{}}"},
+    { "name": "no result fields", "value": "{}" },
+    { "name": "null", "value": "null" },
+    { "name": "an array", "value": "[]" },
+    { "name": "two JSON values", "value": "{} {}" },
+    {
+      "name": "the removed envelope",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"result\":{}}"
+    },
     {
       "name": "accounted_seq above 0 with no accounted_at",
       "value": "{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4,\"registration_seq\":4,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":5}"
@@ -41,12 +44,18 @@
       "name": "a transfer with no floor_unknown",
       "value": "{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0,\"transfer\":{\"id\":\"fedcba9876543210fedcba9876543210\",\"start\":1186}}"
     },
-    {"name": "no commit answer", "value": "{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}"},
+    {
+      "name": "no commit answer",
+      "value": "{\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}"
+    },
     {
       "name": "no mailbox_stream_id",
       "value": "{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"}},\"accounted_seq\":0}"
     },
-    {"name": "a commit answer that is a string", "value": "{\"commit\":\"committed\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}"},
+    {
+      "name": "a commit answer that is a string",
+      "value": "{\"commit\":\"committed\",\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}"
+    },
     {
       "name": "a commit answer with a field it does not know",
       "value": "{\"commit\":{\"v\":1,\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"seq\":4210,\"registration_seq\":4210,\"registration_stream\":\"9c56cc51b374c3ba189210d5b6d4bf57790d351c96c47c02190ecf1e430635ab\",\"watermark\":{\"seq\":1186,\"at\":\"2026-12-12T09:30:00.5Z\"},\"later\":1},\"mailbox_stream_id\":\"n7Kd2pQwZr9xLmTa\",\"accounted_seq\":0}"

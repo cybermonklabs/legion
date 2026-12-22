@@ -675,7 +675,8 @@ var lineKinds = []EnumeratedValue{
 // reading record.HeldReasons, because a word added to the ladder later arrives at its own
 // contract.
 var heldReasons = []EnumeratedValue{
-	{Value: string(record.HeldAcceptedAncestor), Since: heldContract},
+	// Older daemon answers can carry this value. Keep it in the reader's domain, not in admission.
+	{Value: "accepted_ancestor", Since: heldContract},
 	{Value: string(record.HeldAncestry), Since: heldContract},
 	{Value: string(record.HeldAtWork), Since: heldContract},
 	{Value: string(record.HeldChildrenBeforeRetro), Since: OwnerPlanContract},
@@ -690,10 +691,11 @@ var heldReasons = []EnumeratedValue{
 	{Value: string(record.HeldUnclassified), Since: heldContract},
 }
 
-// holdReasons is every reason an issue's hold can carry (record.HoldReason). `escalated` is older
-// than the floor; `children`, a parent whose last step is not the owner's acceptance, waiting
-// before its retro for the issues beneath it, and `task-stopped`, a task its owner stopped,
-// arrived at OwnerPlanContract. Written out value by value, sorted by value, as waitAnswers is.
+// holdReasons is every reason an issue's hold carried at the frozen contracts (record.HoldReason).
+// `escalated` is older than the floor; `children`, a parent whose last step is not the owner's
+// acceptance, waiting before its retro for the issues beneath it, and `task-stopped`, a task its
+// owner stopped, arrived at OwnerPlanContract. Each later reason is its entry's (`plan-sinks`,
+// planSinksHoldContract's). Written out value by value, sorted by value, as waitAnswers is.
 var holdReasons = []EnumeratedValue{
 	{Value: string(record.HoldForChildren), Since: OwnerPlanContract},
 	{Value: string(record.HoldEscalated), Since: ServingFloor},

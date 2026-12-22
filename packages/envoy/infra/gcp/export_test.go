@@ -2,6 +2,7 @@ package gcp
 
 import (
 	"testing"
+	"time"
 
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 )
@@ -171,6 +172,32 @@ var RefuseClusteredHubSecret = refuseClusteredHubSecret
 // ProtectClusteredHubStatefulSet is gcp:ClusteredNatsHub's chart transform, for the test that
 // calls it directly: chart children are not registered under the mocks.
 var ProtectClusteredHubStatefulSet = protectClusteredHubStatefulSet
+
+// ClusteredHubMargin is the terms of gcp:ClusteredNatsHub's render that catch-up's margin rests on.
+type ClusteredHubMargin struct {
+	LivenessPeriodSeconds, LivenessTimeoutSeconds, LivenessFailureThreshold int
+	TerminationGracePeriodSeconds                                           int
+	WriteDeadline                                                           time.Duration
+	Debug, Trace                                                            bool
+}
+
+// RenderClusteredHubMargin makes every gcp:ClusteredNatsHub the test resolves or constructs until
+// it ends render the hub's own terms as edit changes them. The terms are the package's, so the
+// test must not be parallel.
+func RenderClusteredHubMargin(t *testing.T, edit func(*ClusteredHubMargin)) {
+	t.Helper()
+	saved := clusteredHubMarginSettings
+	m := ClusteredHubMargin{
+		saved.livenessPeriodSeconds, saved.livenessTimeoutSeconds, saved.livenessFailureThreshold,
+		saved.terminationGracePeriodSeconds, saved.writeDeadline, saved.debug, saved.trace,
+	}
+	edit(&m)
+	clusteredHubMarginSettings = clusteredHubMargin{
+		m.LivenessPeriodSeconds, m.LivenessTimeoutSeconds, m.LivenessFailureThreshold,
+		m.TerminationGracePeriodSeconds, m.WriteDeadline, m.Debug, m.Trace,
+	}
+	t.Cleanup(func() { clusteredHubMarginSettings = saved })
+}
 
 // The shutdown budget of each gcp:ClusteredNatsHub workload that stops on a SIGTERM, for the
 // tests that hold each within its own pod's grace period: the tailnet host's tailscale container,

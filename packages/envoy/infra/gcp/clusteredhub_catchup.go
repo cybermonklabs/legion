@@ -28,21 +28,19 @@ import (
 // reads the rendered Deployment's golden with the program's own settings reader, which holds every
 // name the pod renders to a row of that table.
 const (
-	catchupNATSURLsSetting              = "ENVOY_CATCHUP_NATS_URLS"
-	catchupAnswerCredentialsFileSetting = "ENVOY_CATCHUP_ANSWER_CREDENTIALS_FILE"
-	catchupStoreCredentialsFileSetting  = "ENVOY_CATCHUP_STORE_CREDENTIALS_FILE"
-	catchupHealthPortSetting            = "ENVOY_CATCHUP_HEALTH_PORT"
-	catchupContextCapSetting            = "ENVOY_CATCHUP_CONTEXT_CAP"
-	catchupClockSkewSetting             = "ENVOY_CATCHUP_CLOCK_SKEW"
-	catchupReadBoundSetting             = "ENVOY_CATCHUP_READ_BOUND"
-	catchupMaxQueueAgeSetting           = "ENVOY_CATCHUP_MAX_QUEUE_AGE"
-	catchupResponseThresholdSetting     = "ENVOY_CATCHUP_RESPONSE_THRESHOLD"
-	catchupPageBytesSetting             = "ENVOY_CATCHUP_PAGE_BYTES"
-	catchupDrainLimitSetting            = "ENVOY_CATCHUP_DRAIN_LIMIT"
-	catchupNotificationsSoftLimit       = "ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT"
-	catchupReadingAgeSetting            = "ENVOY_CATCHUP_READING_AGE"
-	catchupWriterBytesSetting           = "ENVOY_CATCHUP_WRITER_BYTES"
-	catchupLandingWaitSetting           = "ENVOY_CATCHUP_LANDING_WAIT"
+	catchupNATSURLsSetting          = "ENVOY_CATCHUP_NATS_URLS"
+	catchupNATSTokenFileSetting     = "ENVOY_CATCHUP_NATS_TOKEN_FILE"
+	catchupHealthPortSetting        = "ENVOY_CATCHUP_HEALTH_PORT"
+	catchupContextCapSetting        = "ENVOY_CATCHUP_CONTEXT_CAP"
+	catchupReadBoundSetting         = "ENVOY_CATCHUP_READ_BOUND"
+	catchupMaxQueueAgeSetting       = "ENVOY_CATCHUP_MAX_QUEUE_AGE"
+	catchupResponseThresholdSetting = "ENVOY_CATCHUP_RESPONSE_THRESHOLD"
+	catchupPageBytesSetting         = "ENVOY_CATCHUP_PAGE_BYTES"
+	catchupDrainLimitSetting        = "ENVOY_CATCHUP_DRAIN_LIMIT"
+	catchupNotificationsSoftLimit   = "ENVOY_CATCHUP_NOTIFICATIONS_SOFT_LIMIT"
+	catchupReadingAgeSetting        = "ENVOY_CATCHUP_READING_AGE"
+	catchupWriterBytesSetting       = "ENVOY_CATCHUP_WRITER_BYTES"
+	catchupLandingWaitSetting       = "ENVOY_CATCHUP_LANDING_WAIT"
 )
 
 const (
@@ -52,9 +50,6 @@ const (
 	// clusteredHubCatchupMinContextCap is the least ENVOY_CATCHUP_CONTEXT_CAP envoy-catchup takes:
 	// at least two contexts at once for each session.
 	clusteredHubCatchupMinContextCap = 2
-	// clusteredHubCatchupMaxClockSkew is the S envoy-catchup refuses to start at or above, its
-	// maxClockSkew, which this module cannot import.
-	clusteredHubCatchupMaxClockSkew = time.Hour
 
 	// clusteredHubCatchupHealthPort is ENVOY_CATCHUP_HEALTH_PORT, the port of the program's
 	// /healthz, /readyz and /metrics, which the probes ask and the scrape reads by the port's name,
@@ -116,13 +111,12 @@ type ClusteredHubCatchupArgs struct {
 	StoreIdentity  ClusteredHubCatchupIdentityArgs `pulumi:"storeIdentity"`
 	// The cap must be at least 2 and fit native.SessionContextsMaxIDs in the mailbox header.
 	ContextCap int `pulumi:"contextCap"`
-	// S, D, Q and R, each a Go duration such as 5m: ENVOY_CATCHUP_CLOCK_SKEW (at least 0s and
-	// below 1h), ENVOY_CATCHUP_READ_BOUND, ENVOY_CATCHUP_MAX_QUEUE_AGE and
-	// ENVOY_CATCHUP_RESPONSE_THRESHOLD (each at least 1s). R is the session export's response
-	// threshold, so it is the value the store account's export is rendered with. Unset, each
-	// variable is unset and the program takes its default; envoy-catchup refuses to start, naming
-	// the setting, unless Q + 2S + D + 1 minute is below R.
-	ClockSkew         *string `pulumi:"clockSkew,optional"`
+	// D, Q and R, each a Go duration such as 5m: ENVOY_CATCHUP_READ_BOUND,
+	// ENVOY_CATCHUP_MAX_QUEUE_AGE and ENVOY_CATCHUP_RESPONSE_THRESHOLD (each at least 1s). R is the
+	// session export's response threshold, so it is the value the store account's export is
+	// rendered with. Unset, each variable is unset and the program takes its default; envoy-catchup
+	// refuses to start, naming the setting, unless Q + 2S + D + 1 minute is below R, where S is the
+	// program's 5-minute clock-skew bound, a constant and no setting.
 	ReadBound         *string `pulumi:"readBound,optional"`
 	MaxQueueAge       *string `pulumi:"maxQueueAge,optional"`
 	ResponseThreshold *string `pulumi:"responseThreshold,optional"`
@@ -199,7 +193,7 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 		path  string
 		value *string
 	}{
-		{"catchup.clockSkew", c.ClockSkew}, {"catchup.readBound", c.ReadBound},
+		{"catchup.readBound", c.ReadBound},
 		{"catchup.maxQueueAge", c.MaxQueueAge}, {"catchup.responseThreshold", c.ResponseThreshold},
 		{"catchup.landingWait", c.LandingWait},
 	} {
@@ -214,7 +208,7 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 // core.InputError naming the input, an image not pinned by digest, fewer than two replicas, an
 // identity's Secret name that is no DNS subdomain or key that is no Secret's key, a context cap
 // below two or above native.SessionContextsMaxIDs, a duration that is not a Go duration at or above
-// its row's minimum and, for clockSkew, below one hour, a page bound, soft limit or writer bytes below one byte, a reading
+// its row's minimum, a page bound, soft limit or writer bytes below one byte, a reading
 // age that is no Go duration above 0, and the sender limit core.CheckSenderLimit refuses. The rule
 // across rows, Q + 2S + D + 1 minute below R, is the program's to hold when it starts: it reads its
 // defaults for the rows left unset, and R's is the export list's, which this module does not
@@ -222,7 +216,7 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 // these.
 //
 // The environment holds the rows in the table's order: the hub's client Service as the store
-// account's servers, the two seed files, the health port, the context cap, the drain limit the
+// account's servers, the token file at natsTokenFile, the health port, the context cap, the drain limit the
 // pod's grace holds and the three soft-limit rows, which have no default, and each optional row
 // exactly when it is given.
 func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) (*clusteredHubCatchup, error) {
@@ -258,33 +252,27 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 	}
 	env := []string{
 		catchupNATSURLsSetting + "=" + s.serviceURL,
-		catchupAnswerCredentialsFileSetting + "=" + natsCredentialDir + "/" + clusteredHubCatchupAnswerSeedFile,
-		catchupStoreCredentialsFileSetting + "=" + natsCredentialDir + "/" + clusteredHubCatchupStoreSeedFile,
+		catchupNATSTokenFileSetting + "=" + natsCredentialDir + "/" + natsTokenFile,
 		catchupHealthPortSetting + "=" + strconv.Itoa(clusteredHubCatchupHealthPort),
 		catchupContextCapSetting + "=" + strconv.Itoa(c.ContextCap),
 	}
 	// envoy-catchup refuses to start on a duration outside its row's rule, so the component refuses
-	// it rather than render pods that exit at start. A maximum of 0 is none.
+	// it rather than render pods that exit at start.
 	for _, d := range []struct {
-		input, setting   string
-		value            *string
-		minimum, maximum time.Duration
+		input, setting string
+		value          *string
+		minimum        time.Duration
 	}{
-		{"catchup.clockSkew", catchupClockSkewSetting, c.ClockSkew, 0, clusteredHubCatchupMaxClockSkew},
-		{"catchup.readBound", catchupReadBoundSetting, c.ReadBound, time.Second, 0},
-		{"catchup.maxQueueAge", catchupMaxQueueAgeSetting, c.MaxQueueAge, time.Second, 0},
-		{"catchup.responseThreshold", catchupResponseThresholdSetting, c.ResponseThreshold, time.Second, 0},
+		{"catchup.readBound", catchupReadBoundSetting, c.ReadBound, time.Second},
+		{"catchup.maxQueueAge", catchupMaxQueueAgeSetting, c.MaxQueueAge, time.Second},
+		{"catchup.responseThreshold", catchupResponseThresholdSetting, c.ResponseThreshold, time.Second},
 	} {
 		if d.value == nil {
 			continue
 		}
-		rule := fmt.Sprintf("at least %s", d.minimum)
-		if d.maximum > 0 {
-			rule += fmt.Sprintf(" and below %s", d.maximum)
-		}
-		if parsed, err := time.ParseDuration(*d.value); err != nil || parsed < d.minimum || (d.maximum > 0 && parsed >= d.maximum) {
-			return nil, core.InputErrorf(d.input, "%s %q must be a Go duration such as 5m, %s: envoy-catchup reads it as %s and refuses to start on any other",
-				d.input, *d.value, rule, d.setting)
+		if parsed, err := time.ParseDuration(*d.value); err != nil || parsed < d.minimum {
+			return nil, core.InputErrorf(d.input, "%s %q must be a Go duration such as 5m, at least %s: envoy-catchup reads it as %s and refuses to start on any other",
+				d.input, *d.value, d.minimum, d.setting)
 		}
 		env = append(env, d.setting+"="+*d.value)
 	}

@@ -13,6 +13,6 @@ It must fail TestAuthorityFreshnessDecidesEachCase, its row of a source at t=30:
 +	// Control b-for-t30: every GitHub source waits for the first pass after it, a source with a pass
 +	// in the 60 s before it included.
 +	if true {
- 		pending := Pending{Kind: PendingPass, Source: src.Position(), After: src.Seq, Keys: []string{authorityKey(repository)}}
+ 		pending := Pending{Kind: PendingPass, Source: src.Position(), After: src.Seq, Keys: []string{repository.key()}}
  		p.held = &held{pending: pending, source: src, cls: cls, followers: followers, repository: repository}
  		result.Pending = &pending

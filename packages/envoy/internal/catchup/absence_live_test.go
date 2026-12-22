@@ -246,7 +246,7 @@ func TestAnOwnerRetirementWhoseHeadReadsNoMessageOrALowerRevisionIsRetried(t *te
 				return row.answer(msg)
 			})
 			request := listenerwire.CatchupOwnerRetirementRequest{SessionID: c.sid, ContextID: c.ctx, Term: 7, Revision: head.Revision}
-			seq := r.writer.Notification(native.RetirementRequestSubject(0), encode(t, request))
+			seq := r.writer.OwnerRetirementRequest(0, encode(t, request))
 			consumer, err := r.js.Consumer(testnats.Context(t), bus.Stream, topology.CatchupRetirementsDurable)
 			if err != nil {
 				t.Fatal(err)
@@ -288,10 +288,10 @@ func TestAnUnconfirmedRegistrationWhoseLandingReadsNoRecordIsConfirmedAtTheResol
 	}
 	h := r.writer.Head(u.sid, u.ctx)
 	stream := r.writer.RegistrationStream()
-	if h.Value == nil || h.Value.Registration.Seq == nil {
+	if h.Value == nil || h.Value.Registration.ContextRetirementPair == nil {
 		t.Fatalf("admission's count left the registration unconfirmed: %+v", h)
 	}
-	if got := *h.Value.Registration.Seq; got != cut || h.Value.Registration.Stream != stream {
+	if got := h.Value.Registration.Seq; got != cut || h.Value.Registration.Stream != stream {
 		t.Fatalf("admission's count confirmed the registration at %d of %s, want its own record at %d of %s", got, h.Value.Registration.Stream, cut, stream)
 	}
 	if w := h.Value.Registration.Witness; w == nil || w.Seq != cut || w.Stream != stream {
@@ -439,27 +439,63 @@ func TestAdmissionsCountKeepsAYoungRetirementWhoseRecordAnswersNoMessage(t *test
 	collectionPresent(t, r, authority)
 }
 
+// The retirement's record really leaves ENVOY_NOTIFICATIONS, so each read of its head subject
+// answers "no message" and the subject index, read after the miss, lists no subject: an absence
+// the pass proves. A record gone with no later record above it shows nothing of the restore's age,
+// so though the stream's first sequence is above 1, the pass dates the retirement by its head key
+// alone: the head stays while the head key is 72 hours old or less, and goes once it is older. Each
+// pass's clock is held at a moment set from the head key's stored time, so no step depends on how
+// long the rig takes.
 func TestARetirementWhoseRecordAnswersNoMessageIsDatedOnlyByItsHeadKey(t *testing.T) {
-	const deleteAge = 4 * time.Second
-	r := newRig(t, rigConfig{})
-	a := r.start("a", 0, replicaConfig{})
+	const otherSession = "ses_absence_other"
+	r := newRig(t, rigConfig{sessions: []string{otherSession}})
+	clock := &passClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
 	firstSequenceAboveOne(t, r)
 	c := r.contextOf(1, rigSession, 0)
 	c.registered(alphaTopic)
-	untilWallClock(t, time.Now().Add(deleteAge+time.Second))
 	c.retired()
 	retirement := landedHead(t, r, c)
 	subject := c.contextSubject()
-	missed, _ := missPinnedReads(t, a, func(read bus.StreamRead) bool {
-		return read.Stream == bus.Stream && read.Subject == subject && read.Seq != 0
+	stream, err := r.js.Stream(testnats.Context(t), bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := stream.Purge(testnats.Context(t), jetstream.WithPurgeSubject(subject)); err != nil {
+		t.Fatal(err)
+	}
+	if held := r.writer.Records(c.sid, c.ctx); len(held) != 0 {
+		t.Fatalf("the purge of %s left %d records", subject, len(held))
+	}
+	// The head subject no longer shows the retirement landed, so a context of another session,
+	// whose admission count reads none of rigSession's heads, gives the source progress past the
+	// retirement's revision that proves it.
+	r.contextOf(1, otherSession, 0).registered(betaTopic)
+	headKey, err := native.ContextHeadKey(c.sid, c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := collectionPresent(t, r, headKey)
+	if written.Sequence != retirement.Revision {
+		t.Fatalf("the head key's last write is %d, want the retirement at %d", written.Sequence, retirement.Revision)
+	}
+	var reads atomic.Int64
+	answerPinnedReads(t, a, func(read bus.StreamRead, leader func() (bus.SubjectMessage, error)) (bus.SubjectMessage, error) {
+		if read.Stream == bus.Stream && read.Subject == subject && read.Seq != 0 {
+			reads.Add(1)
+		}
+		return leader()
 	})
-	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{Refresh: time.Second, Delete: deleteAge})
+	collector := catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{})
+	// Just past the refresh age, the youngest age at which a pass's scan meets the context's keys.
+	young := written.Time.Add(48*time.Hour + time.Second)
+	clock.held.Store(&young)
 	collectionPass(t, collector)
-	if missed.Load() == 0 {
+	if reads.Load() == 0 {
 		t.Fatal("the pass read none of the retired context's head subject")
 	}
 	if h := r.writer.Head(c.sid, c.ctx); h.Revision != retirement.Revision {
-		t.Fatalf("the pass over the young retirement whose record reads answered no message wrote its head: %+v, want the retirement at %d", h, retirement.Revision)
+		t.Fatalf("the pass over the retirement whose head key is 72 hours old or less wrote its head: %+v, want the retirement at %d", h, retirement.Revision)
 	}
 	authority, err := native.ContextAuthorityKey(c.sid, c.ctx, 0)
 	if err != nil {
@@ -468,11 +504,60 @@ func TestARetirementWhoseRecordAnswersNoMessageIsDatedOnlyByItsHeadKey(t *testin
 	text := collectionTopic(t, c.ctx, alphaTopic)
 	collectionPresent(t, r, authority)
 	collectionPresent(t, r, text)
-	untilWallClock(t, time.Now().Add(deleteAge+time.Second))
+	old := written.Time.Add(72*time.Hour + time.Second)
+	clock.held.Store(&old)
 	collectionPass(t, collector)
 	collectionDeleted(t, r, authority, "72h")
 	collectionDeleted(t, r, text, "72h")
 	headMarked(t, r, c.ctx)
+}
+
+// A retirement whose head key's own last write is more than 72 hours old, while its record, which
+// the source stored after that write, is younger. The record's block answers every read that loads
+// it with "no message", as a load error does, though the stream holds it. That miss proves no
+// absence, so neither reading dates the retirement: the pass writes nothing and leaves the head and
+// its keys for a later pass.
+func TestAYoungRetirementWhoseRecordReadAnswersNoMessageKeepsItsHead(t *testing.T) {
+	r := newRig(t, rigConfig{})
+	clock := &passClock{}
+	a := r.start("a", 0, replicaConfig{now: clock.now})
+	c, retirement := collectableRetirement(t, r)
+	subject := c.contextSubject()
+	own := recordsOf(t, r, c, retirement.Value.Change.ID)[0]
+	var before uint64
+	for _, record := range r.writer.Records(c.sid, c.ctx) {
+		if record.Seq < own {
+			before = record.Seq
+		}
+	}
+	headKey, err := native.ContextHeadKey(c.sid, c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	written := collectionPresent(t, r, headKey)
+	record, err := (&bus.Client{Conn: r.operator}).MessageAt(testnats.Context(t), bus.Stream, own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if written.Sequence != retirement.Revision || !record.Time.After(written.Time) {
+		t.Fatalf("the head key's last write is %d at %v and the retirement's record is at %v; want the retirement at %d, written before its record", written.Sequence, written.Time, record.Time, retirement.Revision)
+	}
+	// Halfway between the two stored times, past 72 hours: the head key's write is more than 72 hours
+	// old, the retirement's record less.
+	at := written.Time.Add(72*time.Hour + record.Time.Sub(written.Time)/2)
+	clock.held.Store(&at)
+	attempt := collectionAttempt(t, catchup.NewCollectorForTest(a.service, catchup.CollectionAgesForTest{}), c.ctx)
+	missed, _ := missPinnedReads(t, a, func(read bus.StreamRead) bool {
+		return read.Stream == bus.Stream && read.Subject == subject && (read.Seq == 0 || read.Seq > before && read.Seq <= own)
+	})
+	err = attempt.Collect(testnats.Context(t))
+	if missed.Load() == 0 {
+		t.Fatalf("the pass, which answered %v, read none of the retirement's record at %d", err, own)
+	}
+	leftWhole(t, r, c, retirement, "the pass over a young retirement whose record read answered no message")
+	if err == nil {
+		t.Fatal("the pass over a young retirement whose record read answered no message answered no error")
+	}
 }
 
 func TestATouchedReadThatStopsBelowTheLastRecordKeepsTheText(t *testing.T) {

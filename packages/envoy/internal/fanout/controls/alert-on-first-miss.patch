@@ -4,9 +4,9 @@ miss, rather than at a read store.DamageRecheck later that misses it too, so it 
 at a record that a deposed leader's window or a transient fault kept from one read.
 It must fail the rows "a sequence one read dropped", "a stale deleted list" and "real damage" of
 TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt, and the router arm's
-TestARouterStopsWhereTwoReadsThirtySecondsApartMissASkippedSequenceAndIsNotTakenAgain:
+TestARouterStopsWhereTwoReadsThirtySecondsApartMissASkippedSequenceAndRoutesNothingPastIt:
   go -C packages/envoy test -tags natslive -count=1 -timeout 400s -run '^TestASkippedSequenceIsDamageOnlyWhereTwoReadsThirtySecondsApartMissIt$/^(a_sequence_one_read_dropped|a_stale_deleted_list|real_damage)$' ./internal/fanout/scan/
-  go -C packages/envoy test -tags natslive -count=1 -timeout 400s -run '^TestARouterStopsWhereTwoReadsThirtySecondsApartMissASkippedSequenceAndIsNotTakenAgain$' ./internal/fanout/router/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 400s -run '^TestARouterStopsWhereTwoReadsThirtySecondsApartMissASkippedSequenceAndRoutesNothingPastIt$' ./internal/fanout/router/
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go

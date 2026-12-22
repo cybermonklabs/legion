@@ -461,17 +461,7 @@ func durableProbe(ctx context.Context, client *bus.Client, consumer string) erro
 		if read > 0 && clock.Real().Sleep(ctx, durableProbeConfirm) != nil {
 			return nil
 		}
-		report := observedBindingEvidence{Started: bindingMetricClock().Now(), Subject: client.SubSubject()}
 		info, err := durableInfo(ctx, client, consumer)
-		switch {
-		case err != nil:
-			report.Result = "failed"
-		case durableUnbound(info, client):
-			report.Result = "unbound"
-		default:
-			report.Result = "positive"
-		}
-		observeBindingReadSettled(report, err)
 		if err != nil {
 			if errors.Is(err, nats.ErrConsumerNotFound) {
 				return err

@@ -313,7 +313,7 @@ func TestANativeGitHubSourceNamesTheRepositoryOfItsSubjectInItsPayload(t *testin
 	for _, subject := range subjects {
 		_, want, _ := contracts.SubjectProject(subject)
 		envelope := nativeSource("load-1", subject, "Load workload")
-		owner, name, named, err := githubevent.Repository(workloadRaw(envelope))
+		owner, name, named, err := githubevent.Repository(subject, workloadRaw(envelope))
 		if err != nil || !named || owner+"/"+name != want || envelope.Source != "github" || envelope.Topic != subject {
 			t.Errorf("the source stored on %s is from %q on %q and names the repository %s/%s (%t, %v), want one from github on its subject that names %s",
 				subject, envelope.Source, envelope.Topic, owner, name, named, err, want)

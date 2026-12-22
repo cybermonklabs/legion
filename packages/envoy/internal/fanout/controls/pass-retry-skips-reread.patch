@@ -1,0 +1,53 @@
+Control pass-retry-skips-reread of fanout-v-engine: no write of partition 0's pass, its key records, its index,
+its copy in ENVOY_CONTROL or the pass record, sent first or again, reads ENVOY_NOTIFICATIONS' recovery records or
+either store's identity again after a writer hold, so a pass under way across a restore of ENVOY_NOTIFICATIONS
+under the hold lands in the restored stream naming the tips the restore took away, and one waiting after its copy
+across a restore of ENVOY_CONTROL lands naming ENVOY_CONTROL's earlier identity.
+It must fail every row of the pass-hold test, TestAPassInFlightThroughARestoreUnderAHoldDoesNotLandWithItsStaleTips,
+but the write in flight at the cut:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestAPassInFlightThroughARestoreUnderAHoldDoesNotLandWithItsStaleTips$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/store/lead.go
++++ b/packages/envoy/internal/fanout/store/lead.go
+@@ -244,39 +244,8 @@
+ // the one the pass names, the pass is discarded (ErrComputedUnderEarlierIdentity). A read that
+ // fails decides nothing (ErrUndecided), and the write is not sent.
+ func (a *AuthorityWriter) readNamesAfterHold(ctx context.Context) error {
+-	conn := a.owner.h.client.Conn
+-	reconnects, violation := holdMarksOf(conn)
+-	if conn.IsConnected() && reconnects == a.notificationsReconnects && violation == a.notificationsViolation {
+-		return nil
+-	}
+-	undecided := func(err error) error {
+-		if stop := a.owner.Err(); stop != nil {
+-			return stop
+-		}
+-		return fmt.Errorf("%w: a read after a possible writer hold: %w", ErrUndecided, err)
+-	}
+-	chain, err := StreamRecords(a.owner.h.client).Read(ctx, bus.Stream)
+-	if err != nil {
+-		return undecided(err)
+-	}
+-	if chain.Identity != a.namedNotifications {
+-		if err := a.owner.checkFences(ctx); err != nil {
+-			return undecided(err)
+-		}
+-		if err := a.owner.checkOwnerKey(ctx); err != nil {
+-			return undecided(err)
+-		}
+-		a.forgetLocked()
+-		return fmt.Errorf("%w: the pass names %s, and ENVOY_NOTIFICATIONS is %s", ErrComputedUnderEarlierIdentity, a.namedNotifications, chain.Identity)
+-	}
+-	control, err := a.readControlIdentity(ctx, false)
+-	if err != nil {
+-		return undecided(err)
+-	}
+-	if control != a.namedControl {
+-		return fmt.Errorf("%w: the pass names %s, and ENVOY_CONTROL is %s", ErrComputedUnderEarlierIdentity, a.namedControl, control)
+-	}
+-	a.notificationsReconnects, a.notificationsViolation = reconnects, violation
++	// Control pass-retry-skips-reread: no write of a pass, sent first or again, reads the recovery
++	// records or either identity again after a writer hold.
+ 	return nil
+ }
+ 

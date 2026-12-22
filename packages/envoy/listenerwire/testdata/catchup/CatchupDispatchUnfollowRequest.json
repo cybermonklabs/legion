@@ -22,6 +22,26 @@
       "name": "a field it does not know",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"},\"context\":\"1661db37852b3bb0837e5b3abec5f483bc87aa19ea6bfd259f3a66d12a432b73\"}",
       "encoded": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses_a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "a sid that holds *, which fails the native session-id rule",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses*a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "a sid that holds >",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses>a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "a sid that holds .",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses.a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "a session asker whose sid holds :",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"legion-daemon:INFRA\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"session\",\"id\":\"legion-daemon:INFRA\"}}"
+    },
+    {
+      "name": "a sid of characters JSON escapes",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses\\\"a\\\\b\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
     }
   ],
   "refused": [
@@ -54,16 +74,20 @@
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
     },
     {
-      "name": "a sid that holds *",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses*a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+      "name": "an empty sid",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
     },
     {
-      "name": "a sid that holds >",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses>a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+      "name": "a sid that holds a control character",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses\\u0001a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
     },
     {
-      "name": "a sid that holds .",
-      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses.a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+      "name": "a sid with an escaped lone surrogate",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":\"ses\\ud800a\",\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
+    },
+    {
+      "name": "a sid that is not a string",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"sid\":7,\"topics\":[\"notifications.github.acme.widgets.pr.42\"],\"change\":\"5f1d0c3a9b8e47d2a6c4e0f1b2d3c4a5\",\"asker\":{\"kind\":\"person\",\"id\":\"person-7f3a\"}}"
     },
     {
       "name": "a sid of 1,906 bytes",
@@ -139,6 +163,31 @@
     }
   ],
   "builders": [
+    {
+      "fn": "ValidCatchupDispatchSessionID",
+      "args": ["ses_a"],
+      "want": "ses_a"
+    },
+    {
+      "fn": "ValidCatchupDispatchSessionID",
+      "args": ["ses*a"],
+      "want": "ses*a"
+    },
+    {
+      "fn": "ValidCatchupDispatchSessionID",
+      "args": ["legion-daemon:INFRA"],
+      "want": "legion-daemon:INFRA"
+    },
+    {
+      "fn": "ValidCatchupDispatchSessionID",
+      "args": [""],
+      "want": null
+    },
+    {
+      "fn": "ValidCatchupDispatchSessionID",
+      "args": ["ses\u0001a"],
+      "want": null
+    },
     {
       "fn": "CatchupDispatchUnfollowSubject",
       "args": ["dispatch"],

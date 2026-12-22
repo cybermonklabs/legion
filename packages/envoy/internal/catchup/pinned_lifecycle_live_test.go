@@ -7,7 +7,13 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"os"
+	"slices"
+	"strings"
 	"testing"
+	"time"
+
+	natsserver "github.com/nats-io/nats-server/v2/server"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
@@ -17,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 func TestTheServiceReplacesOnlyItsEndedPinnedClient(t *testing.T) {
@@ -182,6 +189,155 @@ func newPinnedLifecycleService(t *testing.T) (*catchup.Service, *testnats.Proxy,
 		catchup.SetHooks(config, catchup.Hooks{PinnedURLs: []string{proxy.URL()}})
 	})
 	return service, proxy, logs
+}
+
+// pinnedTokenRig is a started replica whose pinned connection reaches member 0 of cluster through
+// proxy, with hooks beside the proxy's.
+type pinnedTokenRig struct {
+	cluster *testnats.CatchupCluster
+	proxy   *testnats.Proxy
+	service *catchup.Service
+}
+
+func startPinnedTokenRig(t *testing.T, config testnats.CatchupClusterConfig, hooks catchup.Hooks) pinnedTokenRig {
+	t.Helper()
+	config.ResponseThreshold = responseThreshold
+	cluster := testnats.StartCatchupCluster(t, config)
+	catchuptest.CreateStores(t, cluster)
+	proxy := testnats.StartProxy(t, cluster.Servers[0].URL(), testnats.ProxyRecordSubjects())
+	hooks.PinnedURLs = []string{proxy.URL()}
+	service := catchuptest.StartWith(t, cluster, func(c *catchup.Config) { catchup.SetHooks(c, hooks) })
+	return pinnedTokenRig{cluster: cluster, proxy: proxy, service: service}
+}
+
+// pinnedName is the start of the name each pinned connection gives the server.
+const pinnedName = catchup.ServiceName + "-pinned"
+
+// liveToken is the token the rig's token file holds now.
+func (r pinnedTokenRig) liveToken(t *testing.T) string {
+	t.Helper()
+	raw, err := os.ReadFile(r.cluster.TokenFile())
+	if err != nil {
+		t.Fatalf("read the cluster's token: %v", err)
+	}
+	return strings.TrimSpace(string(raw))
+}
+
+// firstPinnedClosed is member 0's record of the first pinned connection the replica made, once
+// the member holds it closed.
+func (r pinnedTokenRig) firstPinnedClosed(t *testing.T) *natsserver.ConnInfo {
+	t.Helper()
+	return testwait.Until(t, "member 0 to hold the first pinned connection closed", func() (*natsserver.ConnInfo, bool) {
+		var first *natsserver.ConnInfo
+		for _, conn := range r.cluster.Servers[0].Connections(t) {
+			if strings.HasPrefix(conn.Name, pinnedName) && (first == nil || conn.Cid < first.Cid) {
+				first = conn
+			}
+		}
+		return first, first != nil && first.Stop != nil
+	})
+}
+
+// replaced waits for the replica's pinned client to stand on a second relayed connection, and
+// returns it.
+func (r pinnedTokenRig) replaced(t *testing.T) *bus.Client {
+	t.Helper()
+	return testwait.Until(t, "a second pinned connection to stand", func() (*bus.Client, bool) {
+		client, err := catchup.PinnedForTest(r.service)
+		return client, r.proxy.Relayed() >= 2 && err == nil && client.Connected()
+	})
+}
+
+// The replica ends its pinned connection natscred.ServiceRenewBefore before the token it
+// presented lapses (here Hooks.PinnedRenewBefore, a minute, of a token of three minutes), before
+// the server would end it at that expiry, so member 0 records the connection closed by its client
+// and not as an authentication expiry; one new pinned dial then follows that end.
+func TestThePinnedConnectionEndsBeforeItsTokenLapsesThenDialsItsReplacement(t *testing.T) {
+	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{TokenLife: 3 * time.Minute}, catchup.Hooks{PinnedRenewBefore: time.Minute})
+	expiry, err := natscred.Expiry(r.liveToken(t))
+	if err != nil {
+		t.Fatalf("read the cluster's token's expiry: %v", err)
+	}
+	original, err := catchup.PinnedForTest(r.service)
+	if err != nil {
+		t.Fatalf("the started replica has no pinned client: %v", err)
+	}
+	endedAt := testwait.Until(t, "the first pinned connection to end", func() (time.Time, bool) {
+		return time.Now(), !original.Connected()
+	})
+	if !endedAt.Before(expiry) {
+		t.Errorf("the first pinned connection ended at %s, not before its token's expiry %s", endedAt.Format(time.RFC3339Nano), expiry.Format(time.RFC3339Nano))
+	}
+	if closed := r.firstPinnedClosed(t); closed.Reason != natsserver.ClientClosed.String() {
+		t.Errorf("member 0 records the first pinned connection closed for %q, want %q: its replica ended it before its token lapsed", closed.Reason, natsserver.ClientClosed.String())
+	}
+	if replacement := r.replaced(t); replacement == original || r.proxy.Relayed() != 2 {
+		t.Errorf("after the first pinned connection ended the replica stands on client %p (the first was %p), over %d relayed connections; want one new dial", replacement, original, r.proxy.Relayed())
+	}
+}
+
+// The pinned connection runs no token keeper: once the token file holds a later token, the
+// storage and the answering connections' keepers present it on reconnects in place, while the
+// pinned client stays on the connection it made, and no dial of it presents the later token.
+// The token lives five minutes, under natscred.ServiceRenewBefore, so a keeper moves to the
+// later token as soon as it can read it.
+func TestThePinnedConnectionRunsNoTokenKeeper(t *testing.T) {
+	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{TokenLife: 5 * time.Minute}, catchup.Hooks{})
+	original, err := catchup.PinnedForTest(r.service)
+	if err != nil {
+		t.Fatalf("the started replica has no pinned client: %v", err)
+	}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	requests := r.cluster.Callout().Watch()
+	r.cluster.RenewToken(t)
+	later := r.liveToken(t)
+	pinnedDials := make(chan testnats.CatchupCalloutRequest, 8)
+	go func() {
+		for {
+			select {
+			case request := <-requests:
+				if strings.HasPrefix(request.Name, pinnedName) && request.Token == later {
+					pinnedDials <- request
+				}
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	testwait.Until(t, "the storage and the answering connections to present the later token", func() ([]string, bool) {
+		var kept []string
+		for _, request := range r.cluster.Callout().Requests() {
+			if request.Token == later && request.Admitted && !slices.Contains(kept, request.User) {
+				kept = append(kept, request.User)
+			}
+		}
+		return kept, slices.Contains(kept, natscred.CatchupStoreUser) && slices.Contains(kept, natscred.CatchupAnswerUser)
+	})
+	testwait.Quiet(t, "a dial of the pinned connection presenting the later token", pinnedDials, 3*time.Second,
+		"a keeper asks its reader for a later token every second (natscred's servicePoll), so one on the pinned connection would present it within a second of the others; nothing records a keeper that never ran")
+	if client, err := catchup.PinnedForTest(r.service); err != nil || client != original || !original.Connected() || r.proxy.Relayed() != 1 {
+		t.Errorf("after the token file took a later token the pinned client is %p (%v), the first %p connected %t, over %d relayed connections; want the first, on its one connection", client, err, original, original.Connected(), r.proxy.Relayed())
+	}
+}
+
+// A hub reload that changes what the auth callout decides on, here one more static user, closes
+// every connection the callout admitted on that member, the pinned connection among them: member
+// 0 records the first pinned connection closed, and the replica dials one replacement, a client
+// of its own and not the first one reconnected in place.
+func TestAHubReloadThatClosesThePinnedConnectionDialsOneReplacement(t *testing.T) {
+	r := startPinnedTokenRig(t, testnats.CatchupClusterConfig{}, catchup.Hooks{})
+	original, err := catchup.PinnedForTest(r.service)
+	if err != nil {
+		t.Fatalf("the started replica has no pinned client: %v", err)
+	}
+	if err := r.cluster.ReloadCallout(t, 0); err != nil {
+		t.Fatalf("reload member 0 with one more static user: %v", err)
+	}
+	r.firstPinnedClosed(t)
+	if replacement := r.replaced(t); replacement == original || r.proxy.Relayed() != 2 {
+		t.Errorf("after the reload closed the first pinned connection the replica stands on client %p (the first was %p), over %d relayed connections; want one new client of its own dial", replacement, original, r.proxy.Relayed())
+	}
 }
 
 func waitPinnedUnavailable(t *testing.T, service *catchup.Service) listenerwire.Health {

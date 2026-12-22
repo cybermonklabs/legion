@@ -65,29 +65,16 @@ func (h head) change() string {
 
 // confirmed reports whether the registration the head names carries its position.
 func (h head) confirmed() bool {
-	return h.value != nil && h.value.Registration.Seq != nil
+	return h.value != nil && h.value.Registration.ContextRetirementPair != nil
 }
 
 // kept is h's value for a write that rewrites h's key: the same head, the registration's identity,
 // its witness and the newest change's identity included, with each null revision written as the
-// revision it names, h's own. A rewrite that copied a null would name its own revision, a new
-// identity. Only a registration's commit writes a new descriptor.
+// revision it names, h's own (contextstate.NameRevisions). Only a registration's commit writes a new
+// descriptor.
 func (h head) kept() listenerwire.CatchupContextHead {
 	value := *h.value
-	named := func(id listenerwire.CatchupHeadIdentity) listenerwire.CatchupHeadIdentity {
-		if id.Revision == nil {
-			revision := h.revision
-			id.Revision = &revision
-		}
-		return id
-	}
-	value.Registration.Identity = named(value.Registration.Identity)
-	value.Change.Identity = named(value.Change.Identity)
-	if value.Registration.Witness != nil {
-		witness := *value.Registration.Witness
-		witness.Identity = named(witness.Identity)
-		value.Registration.Witness = &witness
-	}
+	contextstate.NameRevisions(&value, h.revision)
 	return value
 }
 
@@ -167,24 +154,12 @@ type headRecord struct {
 
 // change is the change id the record's head names, "" for a creation record or a marker. A
 // confirmation, a witness record, a collection record and a loss mark repeat the change before
-// them, so a change's own record (ownRecord) is the first record that names it.
+// them, so a change's own record (contextstate.OwnRecord) is the first record that names it.
 func (r headRecord) change() string {
 	if r.value == nil {
 		return ""
 	}
 	return r.value.Change.ID
-}
-
-// ownRecord reports whether value, held at revision, is the record at which its newest change took
-// effect, not a record that repeats it: no loss mark, which a session's change never commits over,
-// no collection record, and a change identity whose revision is null or names revision itself,
-// since every rewrite of a head carries the revision of the commit it repeats.
-func ownRecord(value *listenerwire.CatchupContextHead, revision uint64) bool {
-	if value == nil || value.Lost != "" || value.Collect != nil {
-		return false
-	}
-	named := value.Change.Identity.Revision
-	return named == nil || *named == revision
 }
 
 // sourceOrigin reads a Nats-Stream-Source header as a record of the bucket's stream
@@ -294,12 +269,13 @@ func (s *Service) firstRecordOf(ctx context.Context, conn *bus.Client, h head, s
 	}
 }
 
-// ownRecordOf is change's own record on subject at or after from (ownRecord). Its own record comes
-// before every record that repeats it, so when the first record that names change is a repeat, the
-// stream no longer holds the record at which change took effect, and change has no record.
+// ownRecordOf is change's own record on subject at or after from (contextstate.OwnRecord). Its own
+// record comes before every record that repeats it, so when the first record that names change is a
+// repeat, the stream no longer holds the record at which change took effect, and change has no
+// record.
 func (s *Service) ownRecordOf(ctx context.Context, conn *bus.Client, h head, subject, change string, from uint64) (headRecord, bool, error) {
 	r, found, err := s.firstRecordOf(ctx, conn, h, subject, change, from)
-	if err != nil || !found || !ownRecord(r.value, r.revision) {
+	if err != nil || !found || !contextstate.OwnRecord(r.value, r.revision) {
 		return headRecord{}, false, err
 	}
 	return r, true, nil
@@ -358,8 +334,8 @@ func (s *Service) indexedRecordOf(ctx context.Context, conn *bus.Client, h head,
 // force's position, before which no record of a change under it stands, or the stream's first
 // message for a head that names no confirmed registration.
 func recordSearchStart(h head) uint64 {
-	if h.value != nil && h.value.Registration.Seq != nil {
-		return *h.value.Registration.Seq
+	if h.value != nil && h.value.Registration.ContextRetirementPair != nil {
+		return h.value.Registration.Seq
 	}
 	return 1
 }
@@ -367,13 +343,17 @@ func recordSearchStart(h head) uint64 {
 // sessionHeads is each head key of session sid stored at or below last, read at the leader of the
 // bucket's stream by the filter $KV.envoy_context_records.h.<sid>.*, one read for each key, in the
 // order of their revisions: the enumeration of the session's contexts. A delete or purge marker is
-// read as a head with no value.
+// read as a head with no value. A read that answers "no message" ends the enumeration only where
+// scanEnded proves no head after it; otherwise the enumeration fails.
 func (s *Service) sessionHeads(ctx context.Context, conn *bus.Client, sid string, last uint64) ([]head, error) {
 	filter := "$KV." + native.ContextRecordsBucket + "." + native.ContextHeadKeyToken + "." + sid + ".*"
 	var heads []head
 	for from := uint64(1); from <= last; {
 		msg, err := conn.NextBySubject(ctx, contextRecordsStream, filter, from)
 		if errors.Is(err, bus.ErrNoMessage) {
+			if err := scanEnded(ctx, conn, contextRecordsStream, filter, from, last); err != nil {
+				return nil, fmt.Errorf("read the heads of session %s: %w", sid, err)
+			}
 			break
 		}
 		if err != nil {
@@ -393,6 +373,41 @@ func (s *Service) sessionHeads(ctx context.Context, conn *bus.Client, sid string
 		heads = append(heads, h)
 	}
 	return heads, nil
+}
+
+// scanEnded proves the end of a forward read of filter in stream that answered "no message" from
+// from, which a load error and a leader that lost its quorum answer too, for a read that covers the
+// stream through through. The filter's newest message, read after the miss, proves it below from;
+// above through, so does the filter's first message from from read again, when it is above through
+// too. A filter whose newest message also reads as none holds no message only while the stream's
+// subject index lists no subject under it. Any other answer proves nothing, and the read fails.
+func scanEnded(ctx context.Context, conn *bus.Client, stream, filter string, from, through uint64) error {
+	last, err := conn.LastBySubject(ctx, stream, filter)
+	switch {
+	case errors.Is(err, bus.ErrNoMessage):
+		status, err := conn.StreamStatus(ctx, stream, filter)
+		if err != nil {
+			return fmt.Errorf("read the subjects under %s after its read from %d answered none: %w", filter, from, err)
+		}
+		if len(status.Subjects) != 0 {
+			return fmt.Errorf("the read of %s from %d answered no message, and so did its newest message, while %s lists %d subjects under it", filter, from, stream, len(status.Subjects))
+		}
+		return nil
+	case err != nil:
+		return fmt.Errorf("read the newest message on %s after its read from %d answered none: %w", filter, from, err)
+	case last.Sequence < from:
+		return nil
+	case last.Sequence <= through:
+		return fmt.Errorf("the read of %s from %d answered no message below its newest message %d", filter, from, last.Sequence)
+	}
+	next, err := conn.NextBySubject(ctx, stream, filter, from)
+	if err != nil {
+		return fmt.Errorf("read %s from %d again after it answered none: %w", filter, from, err)
+	}
+	if next.Sequence <= through {
+		return fmt.Errorf("the read of %s from %d answered no message below its message %d", filter, from, next.Sequence)
+	}
+	return nil
 }
 
 // bucketLast is the last sequence of the bucket's stream, read at its leader.
@@ -432,7 +447,7 @@ func topicDigests(topics []string) ([]string, error) {
 func touches(before, after, named []string) []listenerwire.CatchupHeadTouch {
 	out := make([]listenerwire.CatchupHeadTouch, 0, len(named))
 	for _, digest := range named {
-		out = append(out, listenerwire.CatchupHeadTouch{T: digest, F: slices.Contains(after, digest), B: slices.Contains(before, digest)})
+		out = append(out, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: slices.Contains(after, digest)}, B: slices.Contains(before, digest)})
 	}
 	return out
 }

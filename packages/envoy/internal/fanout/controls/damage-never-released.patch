@@ -1,20 +1,21 @@
-Control damage-never-released of fanout-v-engine, case (dl13): a replica whose owner stopped at
-damage reads the damaged record each store.DamageRelease but never releases its hold, so it never
-takes the partition, or the router, again once the record reads whole, is deleted or has left the
-stream's front.
-It must fail TestADamagedPartitionIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves and
+Control damage-never-released of fanout-v-engine, case (dl13): the holder of a slot in the phase
+damaged reads the damage again each store.DamageRelease, and alerts, but takes a read that finds
+the damage ended for one that finds it holding, so it never writes its owner key active and never
+copies again once the record reads whole, is deleted or has left the stream's front.
+It must fail the row "the record reads whole" of
+TestADamagedPartitionIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves and
 TestADamagedRouterIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves:
-  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADamagedPartitionIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves$' ./internal/fanout/scan/
-  go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADamagedRouterIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves$' ./internal/fanout/router/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestADamagedPartitionIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves$/^the_record_reads_whole$' ./internal/fanout/scan/
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestADamagedRouterIsTakenAgainOnceItsRecordReadsWholeIsDeletedOrLeaves$/^the_record_reads_whole$' ./internal/fanout/router/
 
 --- a/packages/envoy/internal/fanout/store/owner.go
 +++ b/packages/envoy/internal/fanout/store/owner.go
-@@ -643,5 +643,7 @@ func (h *DamageHold) Release(ctx context.Context, conn *nats.Conn, now time.Time) (bool, error) {
- 		return false, nil
- 	}
- 	h.next = now.Add(DamageRelease)
--	return DamageCleared(ctx, conn, h.record)
-+	// Control damage-never-released: the read of the damaged record releases nothing.
-+	_, err := DamageCleared(ctx, conn, h.record)
-+	return false, err
- }
+@@ -1164,6 +1164,8 @@
+ 		if now := o.clock.Now(); !ended && !now.Before(next) {
+ 			next = now.Add(DamageRelease)
+ 			cleared, err := DamageCleared(ctx, o.h.client.Conn, damaged)
++			// Control damage-never-released: a read that finds the damage ended releases nothing.
++			cleared = false
+ 			switch {
+ 			case err != nil:
+ 				o.log.Warn("the owner could not read again the damage its slot is held at; it reads it again once DamageRelease has passed",

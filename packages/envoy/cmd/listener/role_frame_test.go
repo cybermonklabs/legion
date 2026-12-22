@@ -252,7 +252,7 @@ func TestTheRelaysFirstReadOfAFrameMakesNoAllocationForEachKey(t *testing.T) {
 		judge func(t *testing.T, data []byte)
 	}{
 		{"a frame that is no role message, which the relay sends", contracts.AgentTopicPrefix + "ses_many_keys", func(t *testing.T, data []byte) {
-			if taken := relays.takeOverFrame(ctx, "ses_many_keys", bus.SessionMessage{Data: data}); taken.handled {
+			if taken := relays.takeOverFrame(ctx, "ses_many_keys", bus.SessionMessage{Data: data}, nil); taken.handled {
 				t.Fatal("the relay took a frame that is no role message")
 			}
 		}},
@@ -288,6 +288,7 @@ func TestACopiedRoleMessageCarriesEveryFieldAmongManyKeys(t *testing.T) {
 		Source:            "agent",
 		SourceEventID:     "src-every-field",
 		SourceSession:     "ses_every_field_sender",
+		SourceDedupeKey:   "legion-outbox:every-field",
 		Topic:             contracts.RoleTopicPrefix + "reader",
 		DedupeKey:         "dedupe-every-field",
 		IssuedAt:          1795191371979,

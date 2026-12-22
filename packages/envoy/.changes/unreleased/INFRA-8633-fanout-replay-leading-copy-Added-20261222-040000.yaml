@@ -1,0 +1,25 @@
+kind: Added
+body: |-
+  The fan-out replay drives the delivery-promise model's leading copy against both arms. A pass is
+  two steps through the writer's own code: `writerCopy` stores its copy in ENVOY_CONTROL and holds
+  its pass record's write in flight at the term's proxy, and `writerPass` sends it on. The scan
+  arm runs that pass on a context with no deadline, as the owner's run does, so a write a
+  restore's hold left unanswered ends at the bus's request wait and stops the owner; since that
+  wait comes within one epoch of the model's clock, the authority profile's freshness window is
+  the bus's request wait and 10 s more. An activation or a restart records the pass its takeover
+  of the lead repairs. A restore that meets a pass in flight ends it before the owner reads the
+  restore. Catch-up's witness changes nothing of fan-out. On the router arm, a repository source
+  the model's copy step decides is settled within the step, by routing it again to the owner,
+  which reads one pass at each turn. The comparison weighs ENVOY_CONTROL's copies and
+  ENVOY_NOTIFICATIONS' passes by their decided fields, and each repository copy and marker by the
+  identity of ENVOY_NOTIFICATIONS fan-out read its source under; it checks both pass chains on
+  every state; after a restore of ENVOY_NOTIFICATIONS, which loses passes whose copies stay, it
+  checks the lead alone, once a pass is stored under the restored identity. On the router arm it
+  leaves out, logged once each, a pass and its copy that
+  a routed owner's turn stored with no writerCopy behind it: its first turn's, and one after each
+  move of its clock past the pass interval. The replay takes the new row
+  `delivery-promise-notifications-restore-authority`, and `TestEachOutcomeTraceDecodes` checks the
+  new state's shape.
+time: 2026-12-22T04:00:00Z
+custom:
+  Issue: INFRA-8633

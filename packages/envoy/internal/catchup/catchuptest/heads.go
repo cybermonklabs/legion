@@ -361,7 +361,7 @@ func (w *Writer) Register(r Registration) uint64 {
 	slices.Sort(touched)
 	touches := make([]listenerwire.CatchupHeadTouch, 0, len(touched))
 	for _, digest := range touched {
-		touches = append(touches, listenerwire.CatchupHeadTouch{T: digest, F: slices.Contains(digests, digest), B: slices.Contains(before, digest)})
+		touches = append(touches, listenerwire.CatchupHeadTouch{ContextManifestTopic: native.ContextManifestTopic{Digest: digest, Follows: slices.Contains(digests, digest)}, B: slices.Contains(before, digest)})
 	}
 	identity := listenerwire.CatchupHeadIdentity{Origin: w.ContextRecordsIdentity()}
 	value := listenerwire.CatchupContextHead{
@@ -388,7 +388,7 @@ func (w *Writer) Confirm(sid, ctx string, value listenerwire.CatchupContextHead,
 
 func (w *Writer) confirm(sid, ctx string, value listenerwire.CatchupContextHead, revision, cut uint64, stream string) uint64 {
 	w.t.Helper()
-	value.Registration.Seq, value.Registration.Stream = &cut, stream
+	value.Registration.ContextRetirementPair = &native.ContextRetirementPair{Seq: cut, Stream: stream}
 	w.Landed(sid, ctx, w.WriteHead(sid, ctx, value, revision))
 	return cut
 }

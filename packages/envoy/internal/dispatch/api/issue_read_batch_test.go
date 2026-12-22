@@ -816,3 +816,18 @@ func preparedStatementNames(t *testing.T, database *store.Store) []string {
 	}
 	return names
 }
+
+// TestIssueDetailWritesThePullRequestBeforeTheArtifacts holds the order a reader of the start of
+// GET /api/v1/issues/{key} relies on: merge-bot-check's verdict-time stops at artifacts, so a pull
+// request written after them would read as none.
+func TestIssueDetailWritesThePullRequestBeforeTheArtifacts(t *testing.T) {
+	t.Parallel()
+	b, err := json.Marshal(issueDetail{PullRequest: &issuePullRequest{Repo: "acme/widgets", Number: 7}, Artifacts: []artifactRead{}})
+	if err != nil {
+		t.Fatalf("encode an issue's read: %v", err)
+	}
+	pull, artifacts := bytes.Index(b, []byte(`"pull_request":`)), bytes.Index(b, []byte(`"artifacts":`))
+	if pull < 0 || artifacts < 0 || pull > artifacts {
+		t.Fatalf("pull_request at byte %d and artifacts at byte %d of %s; want both, the pull request first", pull, artifacts, b)
+	}
+}

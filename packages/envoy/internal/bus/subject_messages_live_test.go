@@ -15,6 +15,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -489,6 +490,85 @@ func watchSubject(t *testing.T, conn *nats.Conn, subject string) *nats.Subscript
 	return sub
 }
 
+// The conditional write under a publication id stores the message with its Nats-Msg-Id the id, and
+// a resend under that id, at the subject's last sequence the first send made, stores nothing and is
+// answered Duplicate with the first copy's sequence. A send under another id at a stale sequence is
+// ErrWrongLastSequence and stores nothing, and one under a filter is judged on the filter's last
+// sequence. Headers that carry a Nats-Msg-Id beside the id, and an empty id, are refused before
+// anything is sent. A send into ENVOY_NOTIFICATIONS at its byte limit is ErrStreamFull, which a
+// caller sends again once room frees, and no ErrStreamRefused.
+func TestPublishIfLastSubjectSequenceWithIDAnswersADuplicateAndRefusesAStaleSequence(t *testing.T) {
+	t.Parallel()
+	const stream = "SUBJECT_WITH_ID"
+	const subject = "catchup.notice.ses_a"
+	const filter = "catchup.notice.*"
+	client, js := subjectStream(t, stream, "catchup.>")
+	ctx := testwait.Context(t)
+	write := func(data, filter string, last uint64, id PublicationID) (StoredAck, error) {
+		return client.PublishIfLastSubjectSequenceWithID(ctx, stream, SubjectWrite{Subject: subject, Data: []byte(data)}, filter, last, id)
+	}
+
+	first, err := write("first", "", 0, "notice-1")
+	if err != nil {
+		t.Fatalf("the first send at 0: %v", err)
+	}
+	if first.Sequence == 0 || first.Duplicate {
+		t.Fatalf("the first send = %+v, want a new copy", first)
+	}
+	again, err := write("again", "", first.Sequence, "notice-1")
+	if err != nil || !again.Duplicate || again.Sequence != first.Sequence {
+		t.Fatalf("the resend under the same id at %d = %+v, %v; want a duplicate naming the first copy at %d", first.Sequence, again, err, first.Sequence)
+	}
+	if _, err := write("stale", "", 0, "notice-2"); !errors.Is(err, ErrWrongLastSequence) {
+		t.Fatalf("the send under a new id at the stale sequence 0 = %v, want ErrWrongLastSequence", err)
+	}
+	newest, err := client.LastBySubject(ctx, stream, subject)
+	if err != nil {
+		t.Fatalf("read %s back: %v", subject, err)
+	}
+	if newest.Sequence != first.Sequence || string(newest.Data) != "first" || !slices.Equal(newest.Header[jetstream.MsgIDHeader], []string{"notice-1"}) {
+		t.Errorf("%s holds %q with headers %v at %d, want \"first\" under Nats-Msg-Id notice-1 at %d: a duplicate and a refused send store nothing", subject, newest.Data, newest.Header, newest.Sequence, first.Sequence)
+	}
+
+	sibling := storeMessage(t, js, "catchup.notice.ses_b", nil, "a sibling's")
+	if _, err := write("behind the sibling", filter, first.Sequence, "notice-3"); !errors.Is(err, ErrWrongLastSequence) {
+		t.Fatalf("the send under %s at %d, past which a sibling stored %d, = %v; want ErrWrongLastSequence", filter, first.Sequence, sibling, err)
+	}
+	fenced, err := write("at the filter's last", filter, sibling, "notice-3")
+	if err != nil || fenced.Duplicate || fenced.Sequence <= sibling {
+		t.Fatalf("the send under %s at its last sequence %d = %+v, %v; want a new copy past it", filter, sibling, fenced, err)
+	}
+
+	writes := watchSubject(t, client.Connection(), subject)
+	withID := SubjectWrite{Subject: subject, Header: map[string][]string{jetstream.MsgIDHeader: {"notice-4"}}, Data: []byte("under two ids")}
+	if _, err := client.PublishIfLastSubjectSequenceWithID(ctx, stream, withID, "", fenced.Sequence, "notice-4"); !errors.Is(err, ErrPublishCarriesMsgID) {
+		t.Errorf("the send whose headers carry %s beside the id = %v, want ErrPublishCarriesMsgID", jetstream.MsgIDHeader, err)
+	}
+	if _, err := write("under no id", "", fenced.Sequence, ""); !errors.Is(err, ErrNoPublicationID) {
+		t.Errorf("the send under no id = %v, want ErrNoPublicationID", err)
+	}
+	if sent := heldBefore(t, client.Connection(), writes); len(sent) != 0 {
+		t.Errorf("the refused sends sent %d messages on %s, want none", len(sent), subject)
+	}
+
+	if _, err := js.CreateStream(ctx, jetstream.StreamConfig{Name: Stream, Subjects: []string{"notifications.>"}, Storage: jetstream.MemoryStorage, MaxBytes: 16 << 10, Discard: jetstream.DiscardNew}); err != nil {
+		t.Fatalf("create %s: %v", Stream, err)
+	}
+	legacy, err := js.Conn().JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	testnats.FillStream(t, legacy, Stream, "notifications.github.fill")
+	const notice = "notifications.agent.ses_a"
+	_, err = client.PublishIfLastSubjectSequenceWithID(ctx, Stream, SubjectWrite{Subject: notice, Data: []byte("a notice at the byte limit")}, "", 0, "notice-5")
+	if !errors.Is(err, ErrStreamFull) || errors.Is(err, ErrStreamRefused) || errors.Is(err, ErrUnacknowledged) {
+		t.Fatalf("the send into the full %s = %v, want ErrStreamFull alone", Stream, err)
+	}
+	if message, err := client.LastBySubject(ctx, Stream, notice); !errors.Is(err, ErrNoMessage) {
+		t.Errorf("%s holds %+v (%v) after the refused send, want nothing", notice, message, err)
+	}
+}
+
 // The conditional write sends every header of the caller's message but the ones its condition
 // sets, Nats-TTL among them: a key-value write that must carry a per-message TTL is this write on
 // the key's own subject. A stream that allows per-message TTLs stores the message with its TTL and
@@ -621,4 +701,125 @@ func TestPublishIfLastSubjectSequenceIsRefusedOnAReplicatedStreamWhileTheWriteIt
 	if !errors.Is(err, ErrWrongLastSequence) {
 		t.Fatalf("the write at %d beside a replicating write of %s = %v, want ErrWrongLastSequence", last, subject, err)
 	}
+}
+
+// A conditional write of a message past the server's max payload is ErrTooLarge, an ErrRefused, as
+// StoreMessage's and Send's are, and never ErrUnacknowledged: nats.go refuses it before anything
+// is sent, and the stream stores nothing.
+func TestAConditionalWritePastTheServersMaxPayloadIsTooLarge(t *testing.T) {
+	t.Parallel()
+	const stream = "SUBJECT_TOO_LARGE"
+	const subject = "catchup.context.ses_a.ctx_1"
+	client, _ := subjectStream(t, stream, "catchup.>")
+	ctx := testwait.Context(t)
+	limit := client.MaxPayload()
+	if limit <= 0 {
+		t.Fatalf("control: the client reads the server's max payload as %d, want a limit", limit)
+	}
+	msg := SubjectWrite{Subject: subject, Data: make([]byte, limit+1)}
+	writes := []struct {
+		what  string
+		write func() (uint64, error)
+	}{
+		{"PublishIfLastSubjectSequence", func() (uint64, error) {
+			return client.PublishIfLastSubjectSequence(ctx, stream, msg, "", 0)
+		}},
+		{"PublishIfLastSubjectAndStreamSequence", func() (uint64, error) {
+			return client.PublishIfLastSubjectAndStreamSequence(ctx, stream, msg, 0, 0)
+		}},
+	}
+	for _, write := range writes {
+		if seq, err := write.write(); seq != 0 || !errors.Is(err, ErrTooLarge) || !errors.Is(err, ErrRefused) || errors.Is(err, ErrUnacknowledged) {
+			t.Errorf("%s of %d bytes against a max payload of %d = %d, %v; want ErrTooLarge, an ErrRefused, and no ErrUnacknowledged", write.what, len(msg.Data), limit, seq, err)
+		}
+	}
+	if message, err := client.LastBySubject(ctx, stream, subject); !errors.Is(err, ErrNoMessage) {
+		t.Errorf("%s holds %+v (%v) after the refused writes, want nothing", subject, message, err)
+	}
+}
+
+// A stream message get, a stream status read, a consumer state read and a conditional write answer
+// at their caller's bound while nats.go holds its connection lock through a reconnect's handshake:
+// nats.go waits for that lock with nothing of ctx's to end the wait, so each request runs beside
+// the caller's wait (Bounded). The reads answer ctx's end. The write answers ErrUnacknowledged
+// beside it, since its send goes out once nats.go lets the lock go: once the hold is released, the
+// stream holds it. A StoreMessage reads the connection's max payload within ctx before it sends
+// (checkEnvelopePayload), so it too answers at the bound, and since ctx has ended by then it sends
+// nothing and answers no ErrUnacknowledged.
+//
+// The controls: the read answers the stored message before the hold, and each answer comes while
+// the lock is still held (testnats.RequireLockHeld). The negative control is each request but
+// StoreMessage made on the caller's goroutine: none answers until the hold is released.
+func TestASubjectReadAndAConditionalWriteAnswerAtTheirBoundDuringAHeldHandshake(t *testing.T) {
+	// Not parallel: each answer has a wall-clock bound, heldBound and heldMargin.
+	const stream = "SUBJECT_HELD"
+	const subject = "catchup.context.ses_a.ctx_1"
+	client, hold := heldHandshakeClient(t, answered(t)...)
+	conn := client.Connection()
+	own := testnats.Connect(t, testnats.URL(t))
+	t.Cleanup(own.Close)
+	js, err := jetstream.New(own, testnats.RequestTimeout(t))
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	if _, err := js.CreateStream(testwait.Context(t), jetstream.StreamConfig{Name: stream, Subjects: []string{"catchup.>"}, Storage: jetstream.MemoryStorage}); err != nil {
+		t.Fatalf("create stream %s: %v", stream, err)
+	}
+	first := storeMessage(t, js, subject, nil, "first")
+	if message, err := client.LastBySubject(testwait.Context(t), stream, subject); err != nil || message.Sequence != first {
+		t.Fatalf("control: LastBySubject before the hold = %+v, %v; want the message at %d", message, err, first)
+	}
+
+	hold.HoldReconnectUntilEnded(t, conn)
+	bounded := func(call func(context.Context) error) func() error {
+		return func() error {
+			ctx, cancel := context.WithTimeout(context.Background(), heldBound)
+			defer cancel()
+			return call(ctx)
+		}
+	}
+	answers := testnats.AnswersWithin(t, heldBound+heldMargin, "a subject call during the held handshake",
+		bounded(func(ctx context.Context) error {
+			_, err := client.LastBySubject(ctx, stream, subject)
+			return err
+		}),
+		bounded(func(ctx context.Context) error {
+			_, err := client.PublishIfLastSubjectSequence(ctx, stream, SubjectWrite{Subject: subject, Data: []byte("second")}, "", first)
+			return err
+		}),
+		bounded(func(ctx context.Context) error {
+			_, err := client.StoreMessage(ctx, stream, SubjectWrite{Subject: "catchup.request.ses_a", Data: []byte("request")}, "held-request")
+			return err
+		}),
+		bounded(func(ctx context.Context) error {
+			_, err := client.StreamStatus(ctx, stream, subject)
+			return err
+		}),
+		bounded(func(ctx context.Context) error {
+			_, err := client.ConsumerState(ctx, stream, "held_durable")
+			return err
+		}),
+	)
+	testnats.RequireLockHeld(t, conn)
+	if err := answers[0]; !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNoMessage) {
+		t.Errorf("LastBySubject during the held handshake = %v, want its context's end", err)
+	}
+	if err := answers[1]; !errors.Is(err, ErrUnacknowledged) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("PublishIfLastSubjectSequence during the held handshake = %v, want ErrUnacknowledged beside its context's end", err)
+	}
+	if err := answers[2]; !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrUnacknowledged) {
+		t.Errorf("StoreMessage during the held handshake = %v, want its context's end with nothing sent", err)
+	}
+	if err := answers[3]; !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("StreamStatus during the held handshake = %v, want its context's end", err)
+	}
+	if err := answers[4]; !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrNoConsumer) {
+		t.Errorf("ConsumerState during the held handshake = %v, want its context's end", err)
+	}
+
+	releaseUntilConnected(t, hold, conn)
+	testwait.Until(t, "the write its context ended in its lock wait to land once the lock is let go (the last read is the subject's newest message)", func() (string, bool) {
+		message, err := client.LastBySubject(testwait.Context(t), stream, subject)
+		return fmt.Sprintf("%q at %d (%v)", message.Data, message.Sequence, err), err == nil && string(message.Data) == "second"
+	})
 }

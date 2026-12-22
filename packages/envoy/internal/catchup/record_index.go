@@ -165,8 +165,19 @@ func (s *Service) indexRecords(ctx context.Context, conn *bus.Client, h head, su
 	}
 }
 
+// indexEnd ends a scan of subject at a read that found no message after its last one. Where last,
+// the subject's last message as LastBySubject read it before the scan, is not 0, the scan has read
+// every message up to it, so the index is complete to that bound: a load error never answers an
+// older last message, since nats-server v2.15.4 answers every load error of a message get "no
+// message found" (server/jetstream_api.go:4062-4063). Where last is 0, that read may itself have
+// been a load error, so the end stands only on the subject index at source progress
+// (headRecords.proveEnd); a head with no value and no landing anchor proves nothing, and each
+// search of one answers a refusal and writes nothing.
 func (s *Service) indexEnd(ctx context.Context, conn *bus.Client, h head, subject string, last uint64) error {
 	if last != 0 {
+		return nil
+	}
+	if h.anchor.seq == 0 && h.value == nil {
 		return nil
 	}
 	epoch, err := s.currentHeadEpoch(ctx, conn)
@@ -188,9 +199,6 @@ func (s *Service) indexEnd(ctx context.Context, conn *bus.Client, h head, subjec
 	}
 	if again.revision != h.revision {
 		return errHeadMoved
-	}
-	if anchor.seq == 0 && h.value == nil {
-		return nil
 	}
 	evidence := headRecords{s: s, ctx: ctx, conn: conn, subject: subject, epoch: epoch, anchor: anchor}
 	return evidence.proveEnd()

@@ -66,16 +66,15 @@ type Registry struct {
 	floatFuncs  []*floatGaugeFunc
 	gaugeSets   []*gaugeSet
 	gaugeGroups []*gaugeGroup
-	// metrics holds the kinds of fixed.go, float.go, max.go and whole.go, in the order they were
-	// registered.
+	// metrics holds the kinds of fixed.go and max.go, in the order they were registered.
 	metrics []metric
 	// snapshots holds the snapshot collectors (counter_snapshot.go), in the order they were
 	// registered; each writes all its families from one call of its function.
 	snapshots []*SnapshotCollector
 }
 
-// metric is a metric of the kinds fixed.go, float.go, max.go and whole.go define, as the registry
-// serves and lists it.
+// metric is a metric of the kinds fixed.go and max.go define, as the registry serves and lists
+// it.
 type metric interface {
 	// series is the metric as Registry.Series lists it, sharing its slices with the metric.
 	series() Series
@@ -363,11 +362,11 @@ func (r *Registry) NewFloatGaugeFunc(name, help string, fn func() float64) {
 // Gauge set
 // ---------------------------------------------------------------------------
 
-// GaugeSample is one series of a gauge set: the labels that name it, as Counter.Inc takes them,
-// and the value it reads.
+// GaugeSample is one named gauge series. A nonzero FloatValue overrides Value.
 type GaugeSample struct {
-	Labels [][2]string
-	Value  int64
+	Labels     [][2]string
+	Value      int64
+	FloatValue float64
 }
 
 // gaugeSet is a labelled gauge whose series fn computes on each scrape.
@@ -559,6 +558,10 @@ func (r *Registry) render(keep func(name string) bool) []byte {
 func writeSamples(w *bytes.Buffer, name string, samples []GaugeSample) {
 	lines := make([]string, len(samples))
 	for i, s := range samples {
+		if s.FloatValue != 0 {
+			lines[i] = name + labelFormat(s.Labels) + " " + strconv.FormatFloat(s.FloatValue, 'g', -1, 64) + "\n"
+			continue
+		}
 		lines[i] = fmt.Sprintf("%s%s %d\n", name, labelFormat(s.Labels), s.Value)
 	}
 	sort.Strings(lines)
@@ -585,24 +588,25 @@ type Series struct {
 	// Fixed reports that the metric writes no label but Labels, and no label value outside the
 	// list of a label that carries one: a metric of fixed.go, max.go or whole.go, a family of a
 	// snapshot collector (counter_snapshot.go), or one that writes no label at all, a FloatGauge, a
-	// Gauge or a gauge function. A Counter, a Histogram, a gauge set and a gauge group's family
-	// write whatever labels their callers pass them, so they are not fixed.
+	// Gauge or a gauge function. A Counter, a Histogram and a gauge set write whatever labels their
+	// callers pass them, so they are not fixed.
 	Fixed bool
 }
 
 // Series lists every metric the registry serves, in the order its scrape writes them, for a
 // reader such as a label inventory that walks every series a program registers. The list is a
-// copy, which shares nothing with the registry. It asks each gauge set's and gauge group's
-// function for its samples, as a scrape does, to name the labels they carry. It lists each family
-// of a snapshot collector with its fixed labels and calls no collector's function.
+// copy, which shares nothing with the registry. It asks each gauge set's and gauge group's function
+// for its samples, as a scrape does, to name the labels they carry. It lists each family of a
+// snapshot collector with its fixed labels and calls no collector's function.
 func (r *Registry) Series() []Series {
 	r.mu.RLock()
 	counters, histograms, gauges := slices.Clone(r.counters), slices.Clone(r.histograms), slices.Clone(r.gauges)
 	gaugeFuncs, floatFuncs, gaugeSets, gaugeGroups := slices.Clone(r.gaugeFuncs), slices.Clone(r.floatFuncs), slices.Clone(r.gaugeSets), slices.Clone(r.gaugeGroups)
-	ms, snapshots := slices.Clone(r.metrics), slices.Clone(r.snapshots)
+	ms := slices.Clone(r.metrics)
+	snapshots := slices.Clone(r.snapshots)
 	r.mu.RUnlock()
 
-	list := make([]Series, 0, len(counters)+len(histograms)+len(gauges)+len(gaugeFuncs)+len(floatFuncs)+len(gaugeSets)+len(ms))
+	list := make([]Series, 0, len(counters)+len(histograms)+len(gauges)+len(gaugeFuncs)+len(gaugeSets)+len(ms))
 	for _, c := range counters {
 		c.mu.Lock()
 		labels := namedLabels(c.names)
@@ -630,11 +634,11 @@ func (r *Registry) Series() []Series {
 	for _, gg := range gaugeGroups {
 		samples := gg.fn()
 		for i, family := range gg.families {
-			var labels []Label
+			var names []string
 			if i < len(samples) {
-				labels = namedLabels(sampleNames(samples[i]))
+				names = sampleNames(samples[i])
 			}
-			list = append(list, Series{Name: family.Name, Type: "gauge", Labels: labels})
+			list = append(list, Series{Name: family.Name, Type: "gauge", Labels: namedLabels(names)})
 		}
 	}
 	for _, m := range ms {

@@ -21,7 +21,8 @@
 // record larger, the instance its writer drew, which a settle names, and the time it was made on
 // the balance's clock. An entry lives one refill time, the time an empty budget takes to refill to
 // the burst rounded up to whole seconds (refillTime): within it a duplicate reservation reuses the
-// entry and its instance, and at its end an entry still open is settled as charged, since its
+// entry and its instance, once a write of the record conditional on the sequence it read is stored
+// with the entry still in it, and at its end an entry still open is settled as charged, since its
 // publish may have stored the message, and every entry is dropped. So a record holds only the
 // charges taken within the last refill time.
 //
@@ -67,6 +68,10 @@ const (
 	// retryPause is the pause after a write that failed at once, as one does while the
 	// connection reconnects or the stream elects its leader.
 	retryPause = 100 * time.Millisecond
+	// guardWriter is the writer label of envoy_unreadable_subject_total under which the guard of a
+	// write over a key holding no value counts an unreadable record: catch-up's, whose service is
+	// the one program that makes a Budget.
+	guardWriter = "catchup"
 	// kvOperationHeader marks a delete or a purge of a key in a bucket's stream, with kvDeleted
 	// or kvPurged as its value (nats.go@v1.55.0 kv.go).
 	kvOperationHeader = "KV-Operation"
@@ -84,7 +89,10 @@ type Limit struct {
 // Budget is the sender budget of one Limit, read and written through one bus client.
 type Budget struct {
 	client *bus.Client
-	limit  Limit
+	// api is the JetStream API on client that the guard of a write over a key holding no value
+	// reads the key through (bus.CreateIfAbsent).
+	api   bus.JetStreamAPI
+	limit Limit
 	// every is how long the budget takes to gain one message back: a minute / Limit.PerMinute,
 	// as today's limit refills, and 0 with no rate.
 	every time.Duration
@@ -98,6 +106,11 @@ type Budget struct {
 	// record's sender and the last sequence the write names: a test holds a write there to change
 	// the key under it.
 	beforeWrite func(ctx context.Context, sender string, last uint64)
+	// afterRead, nil but in a test of this package (export_test.go), is called after each read of
+	// a record that a reservation decides on, before it decides, with the record's sender and the
+	// last sequence the read found: a test changes the key there, so the decision rests on a read
+	// the key has moved past.
+	afterRead func(ctx context.Context, sender string, last uint64)
 }
 
 // CheckBurst refuses a sender rate of perMinute messages a minute whose effective burst, burst
@@ -116,7 +129,7 @@ func CheckBurst(perMinute, burst int) error {
 // New is the budget of limit on client, which reads the service's clock now, time.Now where nil. It
 // refuses a limit outside today's bounds: a rate from 0 to bus.MaxSenderMessagesPerMinute, a burst
 // of at least 1 beside a rate, and none beside no rate; and a burst above MaxBurst (CheckBurst).
-func New(client *bus.Client, limit Limit, now func() time.Time) (*Budget, error) {
+func New(client *bus.Client, api bus.JetStreamAPI, limit Limit, now func() time.Time) (*Budget, error) {
 	switch {
 	case limit.PerMinute < 0 || limit.PerMinute > bus.MaxSenderMessagesPerMinute:
 		return nil, fmt.Errorf("senderbudget: a rate of %d messages a minute, outside 0 to %d", limit.PerMinute, bus.MaxSenderMessagesPerMinute)
@@ -131,7 +144,7 @@ func New(client *bus.Client, limit Limit, now func() time.Time) (*Budget, error)
 	if now == nil {
 		now = time.Now
 	}
-	b := &Budget{client: client, limit: limit, now: now}
+	b := &Budget{client: client, api: api, limit: limit, now: now}
 	if limit.PerMinute > 0 {
 		b.every, b.refill = time.Minute/time.Duration(limit.PerMinute), refillTime(limit)
 		b.ttl = 2 * b.refill
@@ -161,9 +174,13 @@ type Reservation struct {
 // not AgentSource are not counted, read nothing and write nothing. A publication the sender's
 // record holds an entry for, made within one refill time, is counted again with that entry's
 // instance and no new charge; the horizon runs from the entry's making, and no later write
-// extends it. Otherwise the record's balance, brought to now (advance), lends one message to a
-// new open entry under a new instance of 128 random bits, or, empty, refuses it Limited with no
-// write, with the wait until the budget holds one message again (retryAfter).
+// extends it. It is counted again only once the record as read, brought to now with that entry
+// unchanged, is written conditional on the sequence read and stored, since the entry read can be
+// one a refund has removed since: a write refused or unconfirmed reads the record again and
+// decides on it, so an entry a refund removed is charged anew under a new instance. Otherwise the
+// record's balance, brought to now (advance), lends one message to a new open entry under a new
+// instance of 128 random bits, or, empty, refuses it Limited with no write, with the wait until
+// the budget holds one message again (retryAfter).
 //
 // The record is read at the leader of the bucket's stream and written conditional on the key's
 // last sequence (write), so reservations on two replicas at once cannot both spend one message: a
@@ -171,7 +188,8 @@ type Reservation struct {
 // conditional on a record that expired after it was read, which the stream refuses as it refuses
 // one that lost: the read after it finds no record and writes conditional on 0. A write whose
 // acknowledgement did not come is resolved by reading the record: one that holds the publication
-// is reserved, under the instance it holds. ctx bounds every read and write.
+// under the instance this reservation drew is reserved under it with no further write. ctx bounds
+// every read and write.
 func (b *Budget) Reserve(ctx context.Context, sender, publicationID, source string) (Reservation, error) {
 	if b.limit.PerMinute == 0 || sender == "" || source != AgentSource {
 		return Reservation{}, nil
@@ -183,25 +201,34 @@ func (b *Budget) Reserve(ctx context.Context, sender, publicationID, source stri
 	instance := id.New()
 	for {
 		now := b.now().Truncate(time.Microsecond)
-		r, last, err := b.read(ctx, sender, now)
+		r, last, empty, err := b.read(ctx, sender, now)
 		if err != nil {
 			return Reservation{}, err
 		}
+		if b.afterRead != nil {
+			b.afterRead(ctx, sender, last)
+		}
 		b.advance(&r, now)
+		reserved := instance
 		if i := slices.IndexFunc(r.entries, func(e entry) bool { return e.key == key }); i >= 0 {
-			return Reservation{Counted: true, Instance: r.entries[i].instance}, nil
-		}
-		if r.balance < 1 {
+			reserved = r.entries[i].instance
+			if reserved == instance {
+				// No settle can name an instance not yet answered, so no refund can have removed
+				// the entry this reservation's own unconfirmed write stored.
+				return Reservation{Counted: true, Instance: instance}, nil
+			}
+		} else if r.balance < 1 {
 			return Reservation{Limited: true, RetryAfter: b.retryAfter(r, now)}, nil
+		} else {
+			r.balance--
+			r.entries = append(r.entries, entry{key: key, instance: instance, made: now, open: true})
 		}
-		r.balance--
-		r.entries = append(r.entries, entry{key: key, instance: instance, made: now, open: true})
-		written, err := b.write(ctx, sender, r, last)
+		written, err := b.write(ctx, sender, r, last, empty)
 		if err != nil {
 			return Reservation{}, err
 		}
 		if written == writeStored {
-			return Reservation{Counted: true, Instance: instance}, nil
+			return Reservation{Counted: true, Instance: reserved}, nil
 		}
 	}
 }
@@ -235,7 +262,7 @@ func (b *Budget) Settle(ctx context.Context, sender, publicationID, instance str
 	unconfirmed := false
 	for {
 		now := b.now().Truncate(time.Microsecond)
-		r, last, err := b.read(ctx, sender, now)
+		r, last, empty, err := b.read(ctx, sender, now)
 		if err != nil {
 			return false, err
 		}
@@ -252,7 +279,7 @@ func (b *Budget) Settle(ctx context.Context, sender, publicationID, instance str
 		} else {
 			r.entries[i].open = false
 		}
-		written, err := b.write(ctx, sender, r, last)
+		written, err := b.write(ctx, sender, r, last, empty)
 		if err != nil {
 			return false, err
 		}
@@ -382,27 +409,27 @@ func (b *Budget) retryAfter(r record, now time.Time) time.Duration {
 }
 
 // read is sender's record, read at the leader of the bucket's stream (bus.Client.LastBySubject),
-// and the key's last sequence, which a write of the record is conditional on. A key never written,
-// deleted or purged holds a full budget refilled at now: a sender's first record. So does a key
-// whose record expired at its TTL (write), which holds no message, since the stream places no
-// marker there (topology.SenderBudgetFixedSettings), and whose last sequence is then 0. A record
-// that does not decode is an error, never a fresh budget, since a budget read as fresh refills its
-// sender.
-func (b *Budget) read(ctx context.Context, sender string, now time.Time) (record, uint64, error) {
+// the key's last sequence, which a write of the record is conditional on, and whether the key holds
+// no value. A key never written, deleted or purged holds a full budget refilled at now: a sender's
+// first record. So does a key whose record expired at its TTL (write), which holds no message,
+// since the stream places no marker there (topology.SenderBudgetFixedSettings), and whose last
+// sequence is then 0. A record that does not decode is an error, never a fresh budget, since a
+// budget read as fresh refills its sender.
+func (b *Budget) read(ctx context.Context, sender string, now time.Time) (record, uint64, bool, error) {
 	fresh := record{balance: uint64(b.limit.Burst), refilledAt: now}
 	msg, err := b.client.LastBySubject(ctx, budgetStream, keyPrefix+sender)
 	if errors.Is(err, bus.ErrNoMessage) {
-		return fresh, 0, nil
+		return fresh, 0, true, nil
 	}
 	if err != nil {
-		return record{}, 0, fmt.Errorf("senderbudget: read the budget of %s: %w", sender, err)
+		return record{}, 0, false, fmt.Errorf("senderbudget: read the budget of %s: %w", sender, err)
 	}
 	if op := headerValue(msg.Header, kvOperationHeader); op == kvDeleted || op == kvPurged {
-		return fresh, msg.Sequence, nil
+		return fresh, msg.Sequence, true, nil
 	}
 	stored, err := listenerwire.DecodeCatchup[listenerwire.CatchupBudgetRecord](msg.Data)
 	if err != nil {
-		return record{}, 0, fmt.Errorf("senderbudget: the budget record of %s at %d: %w", sender, msg.Sequence, err)
+		return record{}, 0, false, fmt.Errorf("senderbudget: the budget record of %s at %d: %w", sender, msg.Sequence, err)
 	}
 	r := record{balance: stored.Balance, refilledAt: time.UnixMicro(int64(stored.RefilledMicros)).UTC(), entries: make([]entry, 0, len(stored.Entries)+1)}
 	for _, e := range stored.Entries {
@@ -412,7 +439,7 @@ func (b *Budget) read(ctx context.Context, sender string, now time.Time) (record
 		}
 		r.entries = append(r.entries, entry{key: e.KeyDigest, instance: e.Instance, made: time.UnixMicro(int64(*made)).UTC(), open: open})
 	}
-	return r, msg.Sequence, nil
+	return r, msg.Sequence, false, nil
 }
 
 // written is what one write of a record came to.
@@ -432,12 +459,16 @@ const (
 // microseconds since 1970 (its refill time rounded up, so a sender never gains a message it has
 // not earned), with no Nats-Msg-Id and with the per-message TTL every write of a record carries
 // (Budget.ttl, as Nats-TTL), conditional on last, the key's last sequence the caller read
-// (bus.Client.PublishIfLastSubjectSequence), within attemptWait. On any answer but writeStored the
-// caller reads the record again and decides on what it holds; a late landing of an unconfirmed
-// write is refused, since the caller's next write is conditional on the same sequence or a later
-// one. A refusal of the stream other than the condition's (bus.ErrStreamRefused), such as a stream
-// that does not allow per-message TTLs, a record the codec refuses and the end of ctx are errors.
-func (b *Budget) write(ctx context.Context, sender string, r record, last uint64) (written, error) {
+// (bus.Client.PublishIfLastSubjectSequence), within attemptWait. A key that holds no value (empty)
+// is written through the guard (bus.CreateIfAbsent), which reads it at the leader first, at 0 or at
+// a delete marker's revision: a value it finds is writeRefused, and a record the leader cannot
+// read is an error. On any answer but writeStored the caller reads the record again and decides on
+// what it holds; a late landing of an unconfirmed write is refused, since the caller's next write
+// is conditional on the same sequence or a later one. A refusal of the stream other than the
+// condition's (bus.ErrStreamRefused), such as a stream that does not allow per-message TTLs, a
+// guard's read that failed before any write, a record the codec refuses and the end of ctx are
+// errors.
+func (b *Budget) write(ctx context.Context, sender string, r record, last uint64, empty bool) (written, error) {
 	if b.beforeWrite != nil {
 		b.beforeWrite(ctx, sender, last)
 	}
@@ -460,18 +491,28 @@ func (b *Budget) write(ctx context.Context, sender string, r record, last uint64
 		return writeRefused, fmt.Errorf("senderbudget: encode the budget record of %s: %w", sender, err)
 	}
 	msg := bus.SubjectWrite{Subject: keyPrefix + sender, Header: map[string][]string{native.HeaderNatsTTL: {b.ttl.String()}}, Data: data}
-	attempt, cancel := context.WithTimeout(ctx, attemptWait)
-	_, err = b.client.PublishIfLastSubjectSequence(attempt, budgetStream, msg, "", last)
-	failedAtOnce := attempt.Err() == nil
-	cancel()
+	sent, failedAtOnce := false, false
+	send := func(ctx context.Context, expected uint64) (uint64, error) {
+		sent = true
+		attempt, cancel := context.WithTimeout(ctx, attemptWait)
+		defer cancel()
+		seq, err := b.client.PublishIfLastSubjectSequence(attempt, budgetStream, msg, "", expected)
+		failedAtOnce = attempt.Err() == nil
+		return seq, err
+	}
+	if empty {
+		_, err = bus.CreateIfAbsent(ctx, b.api, budgetStream, msg.Subject, guardWriter, send)
+	} else {
+		_, err = send(ctx, last)
+	}
 	switch {
 	case err == nil:
 		return writeStored, nil
-	case errors.Is(err, bus.ErrWrongLastSequence):
+	case errors.Is(err, bus.ErrWrongLastSequence), errors.Is(err, bus.ErrSubjectExists):
 		return writeRefused, nil
 	case ctx.Err() != nil:
 		return writeUnconfirmed, fmt.Errorf("senderbudget: write the budget of %s: %w", sender, ctx.Err())
-	case errors.Is(err, bus.ErrStreamRefused):
+	case !sent, errors.Is(err, bus.ErrUnreadableSubject), errors.Is(err, bus.ErrStreamRefused):
 		return writeRefused, fmt.Errorf("senderbudget: write the budget of %s: %w", sender, err)
 	}
 	if failedAtOnce {

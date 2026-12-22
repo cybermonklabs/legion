@@ -622,9 +622,7 @@ func TestRestartAtFloorNeverDeliversWhatTheStreamHeldBeforeTheConsumer(t *testin
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if start.Name != fixedName(t, session) || !start.CreatedAt.Equal(info.Created) ||
-		start.Created || start.Updated || start.StartSeq != last+1 || start.Gap || start.Clamped ||
-		start.StreamID != streamIDOf(t, consumers) || start.AckFloor != last {
+	if start != (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: info.Created, StartSeq: last + 1, StreamID: streamIDOf(t, consumers), AckFloor: last}) {
 		t.Fatalf("RestartAtFloor of a consumer that delivered nothing = %+v, want it kept at %d with no gap", start, last+1)
 	}
 
@@ -808,9 +806,7 @@ func TestRestartAtFloorWithNothingAwaitingAnAckKeepsTheConsumer(t *testing.T) {
 	if err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if start.Name != fixedName(t, session) || !start.CreatedAt.Equal(before.Created) ||
-		start.Created || start.Updated || start.StartSeq != written+1 || start.Gap || start.Clamped ||
-		start.StreamID != streamIDOf(t, consumers) || start.AckFloor != written {
+	if start != (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: before.Created, StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written}) {
 		t.Fatalf("RestartAtFloor with nothing awaiting an ack = %+v, want the consumer kept at %d", start, written+1)
 	}
 	var after *jetstream.ConsumerInfo
@@ -887,10 +883,8 @@ func TestRestartAtFloorWithAMessageAwaitingAnAckCreatesTheConsumerAgain(t *testi
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if start.Name != fixedName(t, session) || !start.CreatedAt.Equal(consumerCreatedAt(t, consumers, session)) ||
-		!start.Created || start.Updated || start.StartSeq != held || start.Gap || start.Clamped ||
-		start.StreamID != streamIDOf(t, consumers) || start.AckFloor != held-1 || !start.Redeliver {
-		t.Fatalf("RestartAtFloor with a message awaiting an ack = %+v, want the consumer created again at %d, reported as a recreation for the message awaiting an ack", start, held)
+	if start != (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), Created: true, StartSeq: held, StreamID: streamIDOf(t, consumers)}) {
+		t.Fatalf("RestartAtFloor with a message awaiting an ack = %+v, want the consumer created again at %d", start, held)
 	}
 	var after *jetstream.ConsumerInfo
 	if err := madeAgainOnceBack(ctx, func() (err error) {
@@ -1192,9 +1186,7 @@ func TestAStartBelowTheStreamsFirstSequenceIsAGap(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("restart at floor: %v", err)
 	}
-	if start.Name != fixedName(t, session) || !start.CreatedAt.Equal(consumerCreatedAt(t, consumers, session)) ||
-		start.Created || start.Updated || start.StartSeq != gone[0] || !start.Gap || start.Clamped ||
-		start.StreamID != streamIDOf(t, consumers) || start.AckFloor != gone[0]-1 {
+	if start != (SessionConsumerStart{Name: fixedName(t, session), CreatedAt: consumerCreatedAt(t, consumers, session), StartSeq: gone[0], Gap: true, StreamID: streamIDOf(t, consumers)}) {
 		t.Fatalf("RestartAtFloor below the stream's first sequence = %+v, want it kept at %d with a gap", start, gone[0])
 	}
 
@@ -1205,9 +1197,7 @@ func TestAStartBelowTheStreamsFirstSequenceIsAGap(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("ensure seeded: %v", err)
 	}
-	if seeded.Name != fixedName(t, "ses_seeded") || !seeded.CreatedAt.Equal(consumerCreatedAt(t, consumers, "ses_seeded")) ||
-		!seeded.Created || seeded.Updated || seeded.StartSeq != gone[0] || !seeded.Gap || seeded.Clamped ||
-		seeded.StreamID != streamIDOf(t, consumers) || seeded.AckFloor != gone[0]-1 {
+	if seeded != (SessionConsumerStart{Name: fixedName(t, "ses_seeded"), CreatedAt: consumerCreatedAt(t, consumers, "ses_seeded"), Created: true, StartSeq: gone[0], Gap: true, StreamID: streamIDOf(t, consumers)}) {
 		t.Fatalf("Ensure seeded below the stream's first sequence = %+v, want created at %d with a gap", seeded, gone[0])
 	}
 	var held SessionConsumerStart
@@ -1260,12 +1250,9 @@ func TestRestartsAtOnceReportEachGap(t *testing.T) {
 	}
 	wg.Wait()
 	for i := range ids {
-		start := starts[i]
-		if errs[i] != nil || start.Name != fixedName(t, ids[i]) ||
-			!start.CreatedAt.Equal(consumerCreatedAt(t, consumers, ids[i])) ||
-			start.Created || start.Updated || start.StartSeq != seqs[i] || start.Gap != (i < gone) || start.Clamped ||
-			start.StreamID != streamID || start.AckFloor != seqs[i]-1 {
-			t.Errorf("RestartAtFloor of %s = %+v, %v; want its consumer kept at %d with gap %t, stream %s and ack floor %d", ids[i], start, errs[i], seqs[i], i < gone, streamID, seqs[i]-1)
+		want := SessionConsumerStart{Name: fixedName(t, ids[i]), CreatedAt: consumerCreatedAt(t, consumers, ids[i]), StartSeq: seqs[i], Gap: i < gone, StreamID: streamID, AckFloor: seqs[i] - 1}
+		if errs[i] != nil || starts[i] != want {
+			t.Errorf("RestartAtFloor of %s = %+v, %v; want %+v", ids[i], starts[i], errs[i], want)
 		}
 	}
 }
@@ -2542,10 +2529,8 @@ func TestListedConsumersAreKeptWhenARestartWouldChangeNothing(t *testing.T) {
 		start, ok, err = consumers.KeepListed(ctx, kept, []string{contracts.LegacyAgentSubject(kept)}, listed[kept])
 		return err
 	})
-	if err != nil || !ok || start.Name != fixedName(t, kept) || !start.CreatedAt.Equal(listed[kept].Created) ||
-		start.Created || start.Updated || start.StartSeq != written+1 || start.Gap || start.Clamped ||
-		start.StreamID != streamIDOf(t, consumers) || start.AckFloor != written {
-		t.Fatalf("KeepListed of an acked consumer = %+v, %t, %v; want its consumer kept at %d with no gap and ack floor %d", start, ok, err, written+1, written)
+	if want := (SessionConsumerStart{Name: fixedName(t, kept), CreatedAt: listed[kept].Created, StartSeq: written + 1, StreamID: streamIDOf(t, consumers), AckFloor: written}); err != nil || !ok || start != want {
+		t.Fatalf("KeepListed of an acked consumer = %+v, %t, %v; want %+v kept, its AckFloor StartSeq-1", start, ok, err, want)
 	}
 	if err := madeAgainOnceBack(ctx, func() (err error) {
 		_, ok, err = consumers.KeepListed(ctx, held, []string{contracts.LegacyAgentSubject(held)}, listed[held])
@@ -4199,6 +4184,34 @@ func TestAConsumerCarriesTheInactiveThresholdItsHandleWasOpenedWith(t *testing.T
 	}
 }
 
+func TestGitHubWildcardNarrowingCountsOnlyTheCICopyPassedOver(t *testing.T) {
+	t.Parallel()
+	owner, consumers := sessionConsumersOnStream(t)
+	consumers.SetNarrowed(func(string, map[string]uint64, bool) {})
+	const prefix = "notifications.github.acme.widgets"
+	const ci = prefix + ".ci.>"
+	for _, subject := range []string{prefix + ".pr.7", prefix + ".stream.7.read", prefix + ".ci.workflow_job.completed"} {
+		publishStored(t, owner, subject, subject)
+	}
+	info := &jetstream.ConsumerInfo{Config: jetstream.ConsumerConfig{FilterSubject: prefix + ".>"}}
+	filters := contracts.GithubTopicWithoutCI(prefix + ".>")
+	for _, row := range []struct {
+		name    string
+		filters []string
+		want    map[string]uint64
+	}{
+		{"without a CI follow", filters, map[string]uint64{ci: 1}},
+		{"with a CI follow", append(slices.Clone(filters), prefix+".ci.workflow_job.>"), map[string]uint64{}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, err := consumers.passedOverBy(testwait.Context(t), "s-ci-narrowing", info, row.filters, 1)
+			if err != nil || !maps.Equal(got, row.want) {
+				t.Fatalf("passed over %v, %v; want %v", got, err, row.want)
+			}
+		})
+	}
+}
+
 // A narrowing whose count of passed-over messages loses its connection before the counting
 // consumer's create is sent returns that loss, unsent, and changes nothing, through each call
 // that narrows a session consumer's filter: the filter update (update), the fixed mode's restart
@@ -4338,7 +4351,7 @@ func TestAPassedOverCountKeepsAnUnsentConnectionLoss(t *testing.T) {
 				t.Fatalf("the narrowing call returned %v; want the counting consumer %s's unsent create loss", err, counter)
 			}
 			loss := err
-			unchanged, err := owner.consumerInfo(ctx, CallerSessionConsumers, start.Name)
+			unchanged, err := owner.consumerInfo(ctx, start.Name)
 			if err != nil {
 				t.Fatalf("read the original consumer while the narrowing connection is down: %v", err)
 			}

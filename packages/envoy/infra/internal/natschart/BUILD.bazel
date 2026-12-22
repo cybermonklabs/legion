@@ -7,9 +7,3 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/internal/natschart",
     visibility = ["//packages/envoy/infra:__subpackages__"],
 )
-
-# keep
-exports_files(
-    ["nats-2.15.1.tgz"],
-    visibility = ["//packages/envoy/loadtest:__pkg__"],
-)

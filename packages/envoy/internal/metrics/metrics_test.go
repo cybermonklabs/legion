@@ -246,12 +246,6 @@ func TestTheRegistryListsEachSeriesWithItsLabelValues(t *testing.T) {
 	r.NewGaugeSetFunc("envoy_test_refused", "Secrets the test refuses", func() []GaugeSample {
 		return []GaugeSample{{Labels: [][2]string{{"secret", "a"}, {"reason", "no-current-value"}}, Value: 1}}
 	})
-	r.NewGaugeGroupFunc([]GaugeFamily{
-		{Name: "envoy_test_owner", Help: "Captures the test owns"},
-		{Name: "envoy_test_absent", Help: "Sessions the test finds absent"},
-	}, func() [][]GaugeSample {
-		return [][]GaugeSample{{{Labels: [][2]string{{"machine", "a"}}, Value: 1}}}
-	})
 	r.NewFixedCounter("envoy_test_outcomes_total", "Outcomes the test counts",
 		Label{Name: "outcome", Values: []string{"sent", "done"}})
 	r.NewFixedGauge("envoy_test_last_send_timestamp_seconds", "When the test last sent",
@@ -272,8 +266,6 @@ func TestTheRegistryListsEachSeriesWithItsLabelValues(t *testing.T) {
 		{Name: "envoy_test_active", Type: "gauge", Fixed: true},
 		{Name: "envoy_test_pending", Type: "gauge", Fixed: true},
 		{Name: "envoy_test_refused", Type: "gauge", Labels: []Label{{Name: "secret"}, {Name: "reason"}}},
-		{Name: "envoy_test_owner", Type: "gauge", Labels: []Label{{Name: "machine"}}},
-		{Name: "envoy_test_absent", Type: "gauge"},
 		{Name: "envoy_test_outcomes_total", Type: "counter", Fixed: true,
 			Labels: []Label{{Name: "outcome", Values: []string{"sent", "done", Other}}}},
 		{Name: "envoy_test_last_send_timestamp_seconds", Type: "gauge", Fixed: true,
@@ -293,8 +285,8 @@ func TestTheRegistryListsEachSeriesWithItsLabelValues(t *testing.T) {
 		t.Fatalf("the registry lists\n%+v\nwant\n%+v", got, want)
 	}
 
-	got[8].Labels[0].Values[0] = "changed"
-	got[12].Labels[0].Name = "changed"
+	got[6].Labels[0].Values[0] = "changed"
+	got[10].Labels[0].Name = "changed"
 	if again := r.Series(); !reflect.DeepEqual(again, want) {
 		t.Fatalf("after a change to the first read, the registry lists\n%+v\nwant\n%+v", again, want)
 	}

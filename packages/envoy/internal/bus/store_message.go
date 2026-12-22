@@ -1,9 +1,8 @@
 // The stored writes under the publication id the caller gives: Store, of an envelope on
 // ENVOY_NOTIFICATIONS, and StoreMessage, of one message to a stream the caller names. The catch-up
-// service stores its dead-letter notices with Store and its queued requests on
-// ENVOY_CATCHUP_REQUESTS with StoreMessage. Each id is the message's Nats-Msg-Id, so the stream
-// keeps one copy of a logical publication however often its writer sends it within the stream's
-// duplicate window.
+// service stores its queued requests on ENVOY_CATCHUP_REQUESTS with StoreMessage. Each id is the
+// message's Nats-Msg-Id, so the stream keeps one copy of a logical publication however often its
+// writer sends it within the stream's duplicate window.
 
 package bus
 
@@ -140,5 +139,5 @@ func (c *Client) StoreMessage(ctx context.Context, stream string, msg SubjectWri
 	if ack.Error != nil {
 		return StoredAck{}, named(refusedWrite(stream, ack.Error))
 	}
-	return StoredAck{Stream: ack.Stream, Sequence: ack.Sequence, Duplicate: ack.Duplicate}, nil
+	return StoredAck{Sequence: ack.Sequence, Duplicate: ack.Duplicate}, nil
 }

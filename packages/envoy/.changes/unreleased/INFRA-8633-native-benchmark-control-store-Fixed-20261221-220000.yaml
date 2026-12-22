@@ -1,9 +1,0 @@
-kind: Fixed
-body: |-
-  The native load harness provisions ENVOY_CONTROL, with a stream identity, beside
-  ENVOY_NOTIFICATIONS, and makes ENVOY_NOTIFICATIONS refuse deletes and purges. Without them no
-  fan-out replica acquired a partition, partition 0 for want of its control fence and every other
-  for want of ENVOY_CONTROL's recovery records, so the native driver delivered nothing.
-time: 2026-12-21T22:00:00Z
-custom:
-    Issue: INFRA-8633

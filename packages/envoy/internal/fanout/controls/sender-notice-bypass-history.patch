@@ -5,10 +5,10 @@ It must fail TestSenderNoticesUseTheSharedDecoderAtCurrentAndHistoricalPositions
 
 --- a/packages/envoy/internal/fanout/protocol/heads.go
 +++ b/packages/envoy/internal/fanout/protocol/heads.go
-@@ -7,7 +7,6 @@
+@@ -6,7 +6,6 @@
+ 	"maps"
  	"slices"
  
- 	"github.com/sjawhar/envoy/internal/bus"
 -	"github.com/sjawhar/envoy/internal/rolenotice"
  	"github.com/sjawhar/envoy/listenerwire"
  	"github.com/sjawhar/envoy/listenerwire/native"

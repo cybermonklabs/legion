@@ -34,6 +34,6 @@ the table "Authority freshness", TestAuthorityFreshnessDecidesEachCase:
 +	// Control withhold-on-nondeciding-pass: any pass counts, one that decides nothing for the source
 +	// among them, so the source is decided, and withheld, by its projects' last reads.
 +	if last := p.state.LastPass; last == nil {
- 		pending := Pending{Kind: PendingPass, Source: src.Position(), After: src.Seq, Keys: []string{authorityKey(repository)}}
+ 		pending := Pending{Kind: PendingPass, Source: src.Position(), After: src.Seq, Keys: []string{repository.key()}}
  		p.held = &held{pending: pending, source: src, cls: cls, followers: followers, repository: repository}
  		result.Pending = &pending

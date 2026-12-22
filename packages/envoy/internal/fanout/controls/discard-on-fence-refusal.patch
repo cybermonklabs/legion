@@ -5,7 +5,7 @@ It must fail the failure row's fence schedule, TestAFailedControlStoreWriteStops
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -158,32 +158,15 @@
+@@ -158,34 +158,15 @@
  	if err != nil {
  		return err
  	}
@@ -19,6 +19,8 @@ It must fail the failure row's fence schedule, TestAFailedControlStoreWriteStops
 -		case err == nil:
 -			a.controlTip = seq
 -			return nil
+-		case storedNothing(err):
+-			return fmt.Errorf("the copy under the control fence at %d was not stored: %w", fence.Seq, err)
 -		case errors.Is(err, ErrWriteUnavailable):
 -			return fmt.Errorf("the copy under the control fence at %d: %w", fence.Seq, err)
 -		case refusedForRoom(err):

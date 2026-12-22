@@ -1,0 +1,99 @@
+{
+  "description": "Catch-up's witness on notifications.envoy.catchup.witness of ENVOY_NOTIFICATIONS: the identity of ENVOY_NOTIFICATIONS its replica read, the pass subject's last sequence the witness expects, 0 where that subject holds no record, the new sending connection's id, 128 random bits as 32 lowercase hexadecimal characters, and the attempt's number, from 1. It carries no protocol and no form, refuses a field it does not know, and encodes in at most CatchupClosingRecordMaxBytes. A row's case names its part in TestTheClosingRecordsEncodeWithinTheirStatedBytes: the longest legal value, and that value written with white space to one byte past the bound.",
+  "type": "CatchupWitness",
+  "valid": [
+    {
+      "name": "a witness of a first attempt",
+      "value": "{\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"pass_seq\":1234,\"connection\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"attempt\":1}"
+    },
+    {
+      "name": "a witness that expects the pass subject empty",
+      "value": "{\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"pass_seq\":0,\"connection\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"attempt\":1}"
+    },
+    {
+      "name": "a retry's witness, a new attempt",
+      "value": "{\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"pass_seq\":1234,\"connection\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"attempt\":2}"
+    },
+    {
+      "name": "a witness whose stream_id comes last, which both encoders write first",
+      "value": "{\"pass_seq\":1234,\"connection\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"attempt\":1,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\"}",
+      "encoded": "{\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"pass_seq\":1234,\"connection\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"attempt\":1}"
+    },
+    {
+      "name": "the longest, each field at its longest",
+      "value": "{\"stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"pass_seq\":9007199254740991,\"connection\":\"ffffffffffffffffffffffffffffffff\",\"attempt\":9007199254740991}",
+      "case": "longest"
+    }
+  ],
+  "refused": [
+    {
+      "name": "not JSON",
+      "value": "{"
+    },
+    {
+      "name": "an empty body",
+      "value": ""
+    },
+    {
+      "name": "a list",
+      "value": "[]"
+    },
+    {
+      "name": "no stream_id",
+      "value": "{\"pass_seq\":1234,\"connection\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"attempt\":1}"
+    },
+    {
+      "name": "no pass_seq",
+      "value": "{\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"connection\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"attempt\":1}"
+    },
+    {
+      "name": "no connection",
+      "value": "{\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"pass_seq\":1234,\"attempt\":1}"
+    },
+    {
+      "name": "no attempt",
+      "value": "{\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"pass_seq\":1234,\"connection\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\"}"
+    },
+    {
+      "name": "attempt 0, where attempts count from 1",
+      "value": "{\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"pass_seq\":1234,\"connection\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"attempt\":0}"
+    },
+    {
+      "name": "a pass_seq as a string",
+      "value": "{\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"pass_seq\":\"1234\",\"connection\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"attempt\":1}"
+    },
+    {
+      "name": "a negative pass_seq",
+      "value": "{\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"pass_seq\":-1,\"connection\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"attempt\":1}"
+    },
+    {
+      "name": "a connection of 31 characters",
+      "value": "{\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"pass_seq\":1234,\"connection\":\"fffffffffffffffffffffffffffffff\",\"attempt\":1}"
+    },
+    {
+      "name": "a connection in upper case",
+      "value": "{\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"pass_seq\":1234,\"connection\":\"0F1E2D3C4B5A69788796A5B4C3D2E1F0\",\"attempt\":1}"
+    },
+    {
+      "name": "an empty stream_id",
+      "value": "{\"stream_id\":\"\",\"pass_seq\":1234,\"connection\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"attempt\":1}"
+    },
+    {
+      "name": "a field it does not know",
+      "value": "{\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"pass_seq\":1234,\"connection\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"attempt\":1,\"replica\":\"a\"}"
+    },
+    {
+      "name": "a form",
+      "value": "{\"form\":2,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"pass_seq\":1234,\"connection\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"attempt\":1}"
+    },
+    {
+      "name": "a protocol",
+      "value": "{\"protocol\":1,\"stream_id\":\"c2f6a1d4e8b3907f5a6c1e2d3b4a5968\",\"pass_seq\":1234,\"connection\":\"0f1e2d3c4b5a69788796a5b4c3d2e1f0\",\"attempt\":1}"
+    },
+    {
+      "name": "the longest one byte past the bound, written with white space",
+      "value": "{\"stream_id\":\"ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss\",\"pass_seq\":9007199254740991,\"connection\":\"ffffffffffffffffffffffffffffffff\",\"attempt\":9007199254740991                                                                                                                                                                                                                                                                                                                                          }",
+      "case": "past_bound"
+    }
+  ]
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // An operator's changes of ENVOY_NOTIFICATIONS' configuration, which refuses every delete and purge
@@ -106,6 +107,18 @@ func LiftNotificationsByteLimit(t testing.TB, ops Operators) {
 	apiRequest(t, ops.Conn(bus.Stream), "$JS.API.STREAM.UPDATE."+bus.Stream, config)
 }
 
+// DenyNotificationsDeletes makes ENVOY_NOTIFICATIONS refuse deletes and purges again, as its
+// declared settings do, as the operators ops. A case made with Options.NotificationsAllowDeletes
+// calls it once its own delete has made the gap and before an owner reads the stream, so the
+// owner, its claim check among its reads, meets production's settings. No update takes the refusal
+// back (nats-server refuses one that cancels deny_delete or deny_purge).
+func DenyNotificationsDeletes(t testing.TB, ops Operators) {
+	t.Helper()
+	config := notificationsConfig(t, ops)
+	config["deny_delete"], config["deny_purge"] = json.RawMessage("true"), json.RawMessage("true")
+	apiRequest(t, ops.Conn(bus.Stream), "$JS.API.STREAM.UPDATE."+bus.Stream, config)
+}
+
 // LimitNotificationsMessageSize makes ENVOY_NOTIFICATIONS refuse each message whose header and
 // body together pass size bytes, as the operators ops, and returns the restore of the limit the
 // stream held, which the test calls once.
@@ -119,6 +132,31 @@ func LimitNotificationsMessageSize(t testing.TB, ops Operators, size int32) (res
 		t.Helper()
 		apiRequest(t, ops.Conn(bus.Stream), "$JS.API.STREAM.UPDATE."+bus.Stream, declared)
 	}
+}
+
+// ReidentifyNotifications gives ENVOY_NOTIFICATIONS identity in place, as the operators ops, with
+// the recovery record of a restore that kept the stream and its durables: recoveryID, the identity
+// it held as the previous one and its last sequence, read at its leader, as restored_through. It
+// returns the record as a link of the stream's chain.
+func ReidentifyNotifications(t testing.TB, ops Operators, identity, recoveryID string) listenerwire.RecoveryLink {
+	t.Helper()
+	config := notificationsConfig(t, ops)
+	var metadata map[string]string
+	if err := json.Unmarshal(config["metadata"], &metadata); err != nil {
+		t.Fatalf("read %s's metadata: %v", bus.Stream, err)
+	}
+	status, err := ops.Leader(bus.Stream).StreamStatus(testnats.Context(t), bus.Stream, "")
+	if err != nil {
+		t.Fatalf("read %s at its leader: %v", bus.Stream, err)
+	}
+	link := listenerwire.RecoveryLink{RecoveryID: recoveryID, From: metadata[bus.StreamIDMetadataKey], To: identity, RestoredThrough: status.LastSequence}
+	raw, err := json.Marshal(recorded(t, metadata, link))
+	if err != nil {
+		t.Fatalf("encode %s's metadata: %v", bus.Stream, err)
+	}
+	config["metadata"] = raw
+	apiRequest(t, ops.Conn(bus.Stream), "$JS.API.STREAM.UPDATE."+bus.Stream, config)
+	return link
 }
 
 // notificationsConfig is the configuration ENVOY_NOTIFICATIONS' information holds, each field as

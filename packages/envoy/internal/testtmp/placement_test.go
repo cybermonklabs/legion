@@ -25,7 +25,7 @@ var exceptions = map[string]string{
 
 // Every test of this module that wants a temporary directory of its own takes it from this
 // package, so that one place measures a socket path against what the system holds and one place
-// knows where to fall back to (docs/testing.md, "Unix sockets in Go tests"). The check reads the
+// knows where to fall back to (docs/testing/unix-sockets-in-go-tests.md, "Unix sockets in Go tests"). The check reads the
 // module's test files and fails on the two shapes the copied helpers were written in: an
 // os.MkdirTemp whose first argument is a string literal naming a directory, which writes there
 // wherever the test runs and whatever TMPDIR says, and an os.TempDir, which reads TMPDIR without
@@ -36,10 +36,6 @@ var exceptions = map[string]string{
 //
 // It reads the source as the parser does rather than as text, so a comment that spells
 // os.TempDir() in English is prose rather than an offence.
-//
-// packages/daemon/internal/testtmp keeps the same test, with its own module's exceptions, one of
-// which is the long directory internal/shim/socketpath_test.go builds on purpose. Change one and
-// change the other.
 func TestNoTestFilePlacesATemporaryDirectoryOfItsOwn(t *testing.T) {
 	offences := placements(t, "../..")
 	if len(offences) == 0 {
@@ -48,7 +44,7 @@ func TestNoTestFilePlacesATemporaryDirectoryOfItsOwn(t *testing.T) {
 	t.Fatalf("call sites that place a temporary directory of their own (%d):\n\t%s\n"+
 		"take the directory from testtmp.Dir(t, longest), or the socket path from testtmp.Socket(t, name): it measures "+
 		"the path against the %d bytes a unix socket path holds and falls back to %s for that length alone, saying so "+
-		"(docs/testing.md, \"Unix sockets in Go tests\")",
+		"(docs/testing/unix-sockets-in-go-tests.md, \"Unix sockets in Go tests\")",
 		len(offences), strings.Join(offences, "\n\t"), maxSocketPath(runtime.GOOS), fallbackBase)
 }
 

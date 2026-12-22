@@ -59,9 +59,8 @@ type APIRequester struct{ client *Client }
 // CreateOnly, over c's connection.
 func (c *Client) APIRequester() APIRequester { return APIRequester{client: c} }
 
-func (r APIRequester) RequestWithContext(ctx context.Context, subject string, data []byte) (reply *nats.Msg, err error) {
-	defer func() { r.client.apiBank().operationAnswered(CallerTopology, OperationAPI, reply, err) }()
-	return r.client.requestConfirmed(ctx, CallerTopology, subject, data)
+func (r APIRequester) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	return r.client.requestConfirmed(ctx, subject, data)
 }
 
 // StartHangGuard is the start's hang guard of c, the bound of each step of a start that waits on

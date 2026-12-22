@@ -31,11 +31,15 @@ func comparable(body []byte, physical uint64) ([]byte, error) {
 		return nil, err
 	}
 	h.Collect = nil
-	writeRevisions(&h, physical)
+	NameRevisions(&h, physical)
 	return listenerwire.EncodeCatchup(h)
 }
 
-func writeRevisions(h *listenerwire.CatchupContextHead, physical uint64) {
+// NameRevisions writes each null revision of h, held at revision physical, as the revision it
+// names: its registration's identity, its newest change's and its witness's, the witness copied
+// before it is written. A rewrite of a head takes it so, since a null it copied would name the
+// rewrite's own revision, a new identity.
+func NameRevisions(h *listenerwire.CatchupContextHead, physical uint64) {
 	if h.Registration.Identity.Revision == nil {
 		h.Registration.Identity.Revision = new(physical)
 	}

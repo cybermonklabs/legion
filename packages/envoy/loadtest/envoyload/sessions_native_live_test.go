@@ -390,7 +390,7 @@ func TestARefusedConfirmationStandsOnlyWhereAnotherWriterStoredTheSameRegistrati
 			if err != nil {
 				t.Fatal(err)
 			}
-			if head.Registration.Seq == nil || *head.Registration.Seq != reg.Seq || head.Registration.Stream != reg.Stream ||
+			if position := head.Registration.ContextRetirementPair; position == nil || *position != (native.ContextRetirementPair{Seq: reg.Seq, Stream: reg.Stream}) ||
 				ops.head(row.sid, ctxID).revision != entry.Revision() {
 				t.Errorf("the head at revision %d confirms %+v and the harness holds revision %d, want registration %+v at the other writer's revision",
 					entry.Revision(), head.Registration, ops.head(row.sid, ctxID).revision, reg)
@@ -417,7 +417,7 @@ type interposedHeads struct {
 
 func (h *interposedHeads) Update(ctx context.Context, key string, value []byte, revision uint64) (uint64, error) {
 	head, err := listenerwire.DecodeCatchup[listenerwire.CatchupContextHead](value)
-	if err != nil || head.Registration.Seq == nil || h.other == nil {
+	if err != nil || head.Registration.ContextRetirementPair == nil || h.other == nil {
 		return h.KeyValue.Update(ctx, key, value, revision)
 	}
 	other := h.other(value)

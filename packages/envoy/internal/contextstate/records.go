@@ -59,6 +59,18 @@ func past(r Record, revision uint64) bool {
 	return r.Current && r.Revision > revision
 }
 
+// SourceFirst is the source revision of the first record of a current epoch that source, the
+// bucket's records in ENVOY_NOTIFICATIONS, holds at or after from, 0 for none. A restore of the
+// bucket reuses revisions, so a record of an earlier epoch tells nothing of a revision written since
+// and is passed over.
+func SourceFirst(source Records, from uint64) (uint64, error) {
+	r, found, err := scan(source, from, func(r Record) bool { return r.Current })
+	if err != nil || !found {
+		return 0, err
+	}
+	return r.Revision, nil
+}
+
 // scan reads records forward from from until stop takes one; found is false when the subject ends
 // first. A record that does not decode may be the one stop wants, so it fails the scan.
 func scan(records Records, from uint64, stop func(Record) bool) (Record, bool, error) {

@@ -2,6 +2,7 @@ package catchup
 
 import (
 	"context"
+	"sync/atomic"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -24,7 +25,7 @@ type hooks struct {
 	// after an identity change is called again. ctx carries the read bound D.
 	captured func(ctx context.Context, request listenerwire.CatchupQueuedRequest, tail uint64)
 	// framed is called after each frame is published, with the frame's mailbox sequence. ctx
-	// carries the read bound D.
+	// carries the frames' bound, D less recaptureReserve.
 	framed func(ctx context.Context, request listenerwire.CatchupQueuedRequest, seq uint64)
 	// answering is called before a run's answer is published. ctx carries the minute after the
 	// reads end in which the answer is published or given up.
@@ -62,6 +63,17 @@ type hooks struct {
 	// envoy_context_records, after every read the append is conditional on, with the key's subject:
 	// a test holds the attempt there across a writer hold and restore of the bucket.
 	bucketWriting func(ctx context.Context, subject string)
+	// bucketWritten is called by storeFenced once its append of a topic text, authority part or
+	// staged part key is acknowledged, with the key's subject: a test holds a change there after
+	// its step 1 stored the key and before its step 2 reads the head again.
+	bucketWritten func(ctx context.Context, subject string)
+	// guardWriting is called by createIfAbsent before the guard reads the subject of an
+	// expect-empty write, with the write's kind and that subject, so a test sees each kind guarded.
+	guardWriting func(ctx context.Context, kind writeKind, subject string)
+	// guardReads stands in for the JetStream API every guard read goes through (guardAPI), given
+	// the one the replica made on the write's connection: a test answers the leader's reads of one
+	// subject from a script of its own.
+	guardReads func(api bus.JetStreamAPI) bus.JetStreamAPI
 	// noticePublishing is called once a dead-letter record that names a notice is durable, before
 	// the service publishes the notice under the nonce that record holds, with the dead-letter
 	// subject: a message stored here under that nonce is one the notice's publish is answered as a
@@ -75,9 +87,22 @@ type hooks struct {
 	// subject's newest record, with the subject and the revision the wait is for, so a test makes
 	// the wait read once a record has landed.
 	landingReading func(ctx context.Context, subject string, revision uint64)
-	// evidenceStatus replaces the filtered stream-status answer used to close an evidence scan.
-	// Tests supply stale index answers independently of the message-get answers.
+	// evidenceStatus replaces each filtered stream-status answer that closes an evidence scan or
+	// proves that a mailbox read's filter holds nothing to read, so a test supplies a stale or
+	// incomplete subject index independently of the message-get answers.
 	evidenceStatus func(context.Context, string, bus.StreamStatus) (bus.StreamStatus, error)
+	// evidenceFirstRecord replaces the server-stored time of the record that an evidence read's
+	// message get of ENVOY_NOTIFICATIONS's first sequence seq found, nil for none, so a test supplies
+	// a record older or younger than 72 hours less S, which only days of waiting make.
+	evidenceFirstRecord func(ctx context.Context, seq uint64, at *time.Time) (*time.Time, error)
+	// evidenceSourceFirst replaces the source revision of the first current-epoch record of the
+	// bucket's source that an evidence read found, 0 for none, so a test reads what each read found
+	// or answers another.
+	evidenceSourceFirst func(ctx context.Context, revision uint64) (uint64, error)
+	// evidenceRecordReads is told of each read of a head subject's records that an evidence read
+	// makes (headRecords.next), with the subject and the sequence it reads from, so a test counts
+	// what a classification reads.
+	evidenceRecordReads func(ctx context.Context, subject string, from uint64)
 	// passTimer makes each timer of the collection's run, the hour mark of a pass and the wait
 	// before the next one, in place of time.NewTimer: it answers the channel the timer fires on,
 	// and ctx ends once run no longer waits for it. A test fires each timer when it chooses, so
@@ -91,6 +116,31 @@ type hooks struct {
 	// writes, which only waiting moves; zero keeps the 60 seconds.
 	visibilityFreshness time.Duration
 	pinnedURLs          []string
+	// owedObserving counts the tail checks' oldest-owed observations that run now, each from
+	// before its check's answer to its end, recorded or not, so a test reads the gauge once each
+	// has ended; nil counts none.
+	owedObserving *atomic.Int64
+	// clockSkew takes the place of S, contracts.ClockSkewBound, in the retention rule and the
+	// fallback sync's skip window, so a test sets the bound its clocks keep, 0 among them; nil keeps
+	// the constant.
+	clockSkew *time.Duration
+	// pinnedRenewBefore takes the place of natscred.ServiceRenewBefore as the lead before its
+	// token's expiry at which the replica ends its pinned connection, so a test with a token of
+	// minutes sees the end; zero keeps ServiceRenewBefore.
+	pinnedRenewBefore time.Duration
+	// sendingLife takes the place of L, the most a sending connection's user lives, so a test
+	// runs a lease of seconds; zero keeps L.
+	sendingLife time.Duration
+	// confirmMargin takes the place of M, the margin past L a confirmation's writer waits; zero
+	// keeps M.
+	confirmMargin time.Duration
+	// socketClosed is told, with the test host's clock, when the replica itself closes the socket
+	// of each sending connection, named connection.
+	socketClosed func(connection string, at time.Time)
+	// sendHeld holds a send between its check and its hand-over to its sending connection.
+	sendHeld func(ctx context.Context, msg bus.SubjectWrite)
+	// flushHeld holds a sending connection's flush, named connection.
+	flushHeld func(ctx context.Context, connection string)
 }
 
 func (h hooks) runStarted(ctx context.Context, request listenerwire.CatchupQueuedRequest) {
@@ -157,6 +207,18 @@ func (h hooks) bucketWrites(ctx context.Context, subject string) {
 	}
 }
 
+func (h hooks) bucketStored(ctx context.Context, subject string) {
+	if h.bucketWritten != nil {
+		h.bucketWritten(ctx, subject)
+	}
+}
+
+func (h hooks) guardWrite(ctx context.Context, kind writeKind, subject string) {
+	if h.guardWriting != nil {
+		h.guardWriting(ctx, kind, subject)
+	}
+}
+
 func (h hooks) noticeDue(ctx context.Context, subject string) {
 	if h.noticePublishing != nil {
 		h.noticePublishing(ctx, subject)
@@ -173,6 +235,16 @@ func (h hooks) landingReads(ctx context.Context, subject string, revision uint64
 	if h.landingReading != nil {
 		h.landingReading(ctx, subject, revision)
 	}
+}
+
+// owedObservation counts one oldest-owed observation as running, where owedObserving is set, and
+// answers the function that counts it ended.
+func (h hooks) owedObservation() (ended func()) {
+	if h.owedObserving == nil {
+		return func() {}
+	}
+	h.owedObserving.Add(1)
+	return func() { h.owedObserving.Add(-1) }
 }
 
 // timer is a timer of d for the collection's run, from passTimer when it is set, and the function

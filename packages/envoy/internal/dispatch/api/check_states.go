@@ -62,11 +62,18 @@ import (
 // every head they hold, none of them a change anybody made then, so the event of a backlog row
 // whose state is still the one stored is quiet (model.CheckStateChangedEventPayload.Quiet) and
 // reaches no follower of the issue as a card. The event of a state of no result before any CI run
-// of its check ended at the head (noResultYet) is quiet too where the head held no state, as each
-// check of a push's new head does, or where the check already held a state of no result there: it
-// tells a follower of no change it can act on. A state of no result that replaces a pass, a fail
-// or unknown, that follows a CI run that ended proving nothing, or of a check added at a head that
-// already holds states is not quiet. A row such a release stores after this process started
+// of its check ended at the head (noResultYet) is quiet too where the check held no state at the
+// head, as each check of a push's new head does and as a check a version of the Verification
+// document adds does at each open head, or where the check already held a state of no result
+// there: it tells a follower of no change it can act on. A state of no result that replaces a
+// pass, a fail or unknown, or that follows a CI run that ended proving nothing, is not quiet. The
+// yes of a check new at a head that already holds states, as a check a version adds is, is quiet
+// too, since a check added alone makes no head ready; its fail and its unknown are not. The set
+// form of a head whose set lost checks, which a version that removes a check publishes where no
+// check's own event carries the head's new set, is quiet unless the loss made the head ready
+// (readyByRemoval): every state the head still holds is yes, and a check it lost held a state
+// there that was not yes. At a head a removal made ready no event is quiet, whichever carries its
+// new set, an added check's yes included. A row such a release stores after this process started
 // publishes as any other change.
 //
 // A settle whose row Postgres refuses for good, a check_violation or a data exception (SQLSTATE
@@ -1186,6 +1193,27 @@ func noResultYet(state checkStateAt) bool {
 	return state.state == model.PassStandsNo && state.reason == model.PassSubjectReasonNoResult && !cicase.Ended(state.ciCase)
 }
 
+// readyByRemoval reports whether the checks a head's set lost, from before (the set stored), made
+// the head ready: each state the head still holds is yes, and a check it lost held a state there
+// that was not yes, or none. A head that was ready before the loss, or that a state not yes still
+// holds back, gains nothing a follower acts on.
+func readyByRemoval(head headStates, before []string, published map[checkStateKey]publishedCheckState) bool {
+	for _, state := range head.states {
+		if state.state != model.PassStandsYes {
+			return false
+		}
+	}
+	for _, check := range before {
+		if slices.Contains(head.checks, check) {
+			continue
+		}
+		if row, held := published[checkStateKey{head.repo, head.head, check}]; !held || row.state != model.PassStandsYes {
+			return true
+		}
+	}
+	return false
+}
+
 // publish appends one check.state_changed event for each state of computed that differs from the
 // one published at that head, or whose row no event carried (event_seq 0), and the set form for
 // each head whose set of checks moved, or whose row no event carried, with no check's event to
@@ -1208,9 +1236,11 @@ func noResultYet(state checkStateAt) bool {
 // first. Only the settler writes check_states and check_state_sets, under the issue's lease, so the
 // rows it reads here are the newest published. The event of a row the backlog holds as it is
 // (checkStatesBacklog), whose state the settle still computes, is quiet, and the commit drops the
-// issue from the backlog; so is the event of a state of no result yet (noResultYet) on a head that
-// held no state, or where the check's row already held no result. It answers the events, which
-// the caller publishes once the transaction has committed.
+// issue from the backlog; so is the event of a state of no result yet (noResultYet) where the
+// check held no state at the head, or where its row already held no result, the yes of a check new
+// at a head that holds a set, and the set form of a set that lost checks; but at a head the loss
+// made ready (readyByRemoval) no event is quiet. It answers the events, which the caller publishes
+// once the transaction has committed.
 func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []int64, failures int64, computed checkStatesComputed) ([]model.Event, error) {
 	tx, err := c.pool.Begin(ctx)
 	if err != nil {
@@ -1249,6 +1279,10 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		var setEventSeq int64
 		set := checkSetKey{head.repo, head.head}
 		setRow, setHeld := sets[set]
+		sameSet := setHeld && sameStringSet(setRow.checks, head.checks)
+		// A head the checks its set lost made ready (readyByRemoval) is a change a follower acts
+		// on, so no event at it is quiet, whichever event carries its new set.
+		madeReady := setHeld && !sameSet && readyByRemoval(head, setRow.checks, published)
 		for _, state := range head.states {
 			key := checkStateKey{head.repo, head.head, state.check}
 			kept[key] = true
@@ -1259,19 +1293,22 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			// A row no event carried whose state the settle still computes, and that the backlog
 			// holds as it is, is the backlog's: its event tells nobody of a change.
 			backlog := held && row.eventSeq == 0 && row.sameState(state) && c.backlog.heldState(issue, key, row)
-			// A state of no result yet tells nobody of a change on a head that held no state (a
-			// push's new head, a pull request newly credited to the issue), or where the check
-			// already held a state of no result there. One that replaces a pass, a fail or unknown,
-			// that follows a CI run that ended proving nothing, or of a check added at a head that
-			// holds states, is shown.
+			// A state of no result yet tells nobody of a change where the check held no state at
+			// the head (a push's new head, a pull request newly credited to the issue, a check a
+			// version of the Verification document adds), or where it already held a state of no
+			// result there. One that replaces a pass, a fail or unknown, or that follows a CI run
+			// that ended proving nothing, is shown.
 			nothingYet := noResultYet(state) &&
-				(!setHeld || held && row.state == model.PassStandsNo && row.reason == model.PassSubjectReasonNoResult)
+				(!held || row.state == model.PassStandsNo && row.reason == model.PassSubjectReasonNoResult)
+			// The yes of a check new at a head that holds a set, as a check a version adds is,
+			// tells nobody of a change either: a check added alone makes no head ready.
+			addedYes := setHeld && !held && state.state == model.PassStandsYes
 			check, version, answer := state.check, state.version, state.state
 			seq, err := appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
 				PullRequests: head.pullRequests, Checks: head.checks, Check: &check, CheckVersion: &version,
 				State: &answer, Reason: state.reason, Roles: state.roles, Results: state.results, CICase: state.ciCase,
-				Quiet: backlog || nothingYet,
+				Quiet: !madeReady && (backlog || nothingYet || addedYes),
 			})
 			if err != nil {
 				return nil, err
@@ -1282,18 +1319,22 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 			}
 		}
 		keptSets[set] = true
-		if setHeld && setRow.eventSeq != 0 && sameStringSet(setRow.checks, head.checks) {
+		if sameSet && setRow.eventSeq != 0 {
 			continue
 		}
 		// The head's set of checks moved, the head is new, or no event carried the set stored. A
 		// check's event at this head carries the new set; with none, the set form tells it, so a
 		// reader can tell a head with no check from a head no event has reached yet. The set form
-		// of a set the backlog holds as it is, still the head's set, is quiet as a state's is.
+		// of a set the backlog holds as it is, still the head's set, is quiet as a state's is. So is
+		// that of a set that lost checks, as each open head's does after a version that removes a
+		// check (a check added carries the set in its own event), unless the loss made the head
+		// ready (readyByRemoval).
 		if setEventSeq == 0 {
-			backlog := setHeld && setRow.eventSeq == 0 && sameStringSet(setRow.checks, head.checks) && c.backlog.heldSet(issue, set, setRow.checks)
+			backlog := sameSet && setRow.eventSeq == 0 && c.backlog.heldSet(issue, set, setRow.checks)
+			notReady := setHeld && !sameSet && !madeReady
 			if setEventSeq, err = appendState(model.CheckStateChangedEventPayload{
 				Issue: issue, CheckArtifactID: artifact, Repo: head.repo, Head: head.head,
-				PullRequests: head.pullRequests, Checks: head.checks, Quiet: backlog,
+				PullRequests: head.pullRequests, Checks: head.checks, Quiet: backlog || notReady,
 			}); err != nil {
 				return nil, err
 			}

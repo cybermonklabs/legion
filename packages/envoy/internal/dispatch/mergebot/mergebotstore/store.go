@@ -80,17 +80,16 @@ func (r rankRow) rank() mergewindow.DeliveryRank {
 	}
 }
 
-// leftOutRow is one mergebot.LeftOut as merge_bot_groups.left_out keeps it: its number, rank and
-// reason code, and the check, the lower pull request and the fact, each absent where its reason
-// names none.
+// leftOutRow is one mergebot.LeftOut as merge_bot_groups.left_out keeps it.
 type leftOutRow struct {
-	Number int     `json:"number"`
-	Head   string  `json:"head,omitempty"`
-	Rank   rankRow `json:"rank"`
-	Reason string  `json:"reason"`
-	Check  string  `json:"check,omitempty"`
-	Behind int     `json:"behind,omitempty"`
-	Fact   string  `json:"fact,omitempty"`
+	Number       int     `json:"number"`
+	Head         string  `json:"head,omitempty"`
+	Rank         rankRow `json:"rank"`
+	Reason       string  `json:"reason"`
+	Check        string  `json:"check,omitempty"`
+	Behind       int     `json:"behind,omitempty"`
+	Fact         string  `json:"fact,omitempty"`
+	OwnReadiness string  `json:"own_readiness,omitempty"`
 }
 
 // queueGroupRow is one mergebot.QueueGroup as merge_bot_queue_reads.groups keeps it, the shape the
@@ -168,7 +167,8 @@ func (s *Store) RecordGroup(ctx context.Context, g mergebot.Group) (bool, error)
 	members := memberRowsOf(g.Members)
 	leftOut := make([]leftOutRow, len(g.LeftOut))
 	for k, l := range g.LeftOut {
-		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
+		leftOut[k] = leftOutRow{Number: l.Number, Head: l.Head, Rank: rankRowOf(l.Rank), Reason: string(l.Reason), Check: l.Check,
+			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness}
 	}
 	tag, err := tx.Exec(ctx, `
 		insert into merge_bot_groups (repo, id, pass_at, base_sha, members, size, left_out, mode, judgement, waits)
@@ -201,7 +201,8 @@ func scanGroup(row pgx.CollectableRow) (mergebot.Group, error) {
 	g.Members = membersOf(members)
 	g.LeftOut = make([]mergebot.LeftOut, len(leftOut))
 	for k, l := range leftOut {
-		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Head: l.Head, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check, Behind: l.Behind, Fact: l.Fact}
+		g.LeftOut[k] = mergebot.LeftOut{Number: l.Number, Head: l.Head, Rank: l.Rank.rank(), Reason: mergebot.LeftOutReason(l.Reason), Check: l.Check,
+			Behind: l.Behind, Fact: l.Fact, OwnReadiness: l.OwnReadiness}
 	}
 	return g, nil
 }

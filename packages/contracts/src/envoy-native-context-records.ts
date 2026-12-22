@@ -18,9 +18,10 @@ import {
 /**
  * The keys of a session context's records in the `envoy_context_records` bucket, the topic digest
  * that names a topic's text, the history digest a challenge's binding names, and the codecs of the
- * session's context operation: the commit answer, the challenge answer with its binding, and the
- * part request, the manifest, the part answer and the refusal answer of a change in parts, with the
- * record key of a challenge's report (`gapChallengeRecordKey`).
+ * session's context operation: the commit answer with its watermark, the challenge answer with its
+ * binding and the binding's retirement pair, and the part request, the manifest, the part answer
+ * and the refusal answer of a change in parts, with the record key of a challenge's report
+ * (`gapChallengeRecordKey`).
  * The values these keys hold, and their maxima, are the catch-up service's contracts, and none is
  * read here: the part request carries a topic's text and a staged authority part as opaque bytes,
  * and the manifest names topics by digest and authority parts by count. The head subject, the sync
@@ -389,7 +390,44 @@ const COMMIT_ANSWER_FIELDS = [
   "registration_stream",
   "watermark",
 ] as const;
+const WATERMARK = "context watermark";
 const WATERMARK_FIELDS = ["seq", "at"] as const;
+
+/** Decodes a watermark on its own: `seq`, a mailbox tail, a whole number from 0 to
+ *  JSON_SEQUENCE_MAX, and `at`, a time's canonical text other than Go's zero time. The form that
+ *  holds it bounds its encoding. */
+export function decodeEnvoyContextWatermark(body: string | Uint8Array): EnvoyContextWatermark {
+  const reader = RecordReader.parse(WATERMARK, body).keys(WATERMARK_FIELDS);
+  return { seq: reader.integer("seq"), at: reader.time("at") };
+}
+
+/** Writes a watermark on its own, the text a commit answer holds and
+ *  `native.EncodeContextWatermark` writes, refusing what decodeEnvoyContextWatermark refuses. */
+export function encodeEnvoyContextWatermark(watermark: EnvoyContextWatermark): string {
+  const text = `{"seq":${jsonNumber(watermark.seq)},"at":${jsonText(watermark.at)}}`;
+  decodeEnvoyContextWatermark(text);
+  return text;
+}
+
+/** The piece the member `name` of the record `text` holds, which `decode` reads from the member's
+ *  own text, so the piece keeps every refusal it has on its own: the last member of that name, as
+ *  the reader keeps it. */
+function nestedPiece<Piece>(
+  reader: RecordReader,
+  text: string,
+  name: string,
+  decode: (body: string) => Piece
+): Piece {
+  const value =
+    jsonMembers(text)
+      .filter((member) => member.name === name)
+      .at(-1)?.value ?? "";
+  try {
+    return decode(value);
+  } catch (error) {
+    reader.fail(`${name}: ${(error as Error).message}`);
+  }
+}
 
 /** Decodes a commit answer. A sequence of a landed record, `seq` and `registration_seq`, is at least
  *  1; the watermark's `seq`, a mailbox tail, may be 0. */
@@ -408,8 +446,11 @@ export function decodeEnvoyContextCommitAnswer(
     registration_seq: reader.integer("registration_seq", JSON_SEQUENCE_MAX, 1),
     registration_stream: reader.matching("registration_stream", isDigestHex, DIGEST),
   };
-  const watermark = reader.object("watermark").keys(WATERMARK_FIELDS);
-  return { ...answer, watermark: { seq: watermark.integer("seq"), at: watermark.time("at") } };
+  const text = bodyText(COMMIT_ANSWER, body);
+  return {
+    ...answer,
+    watermark: nestedPiece(reader, text, "watermark", decodeEnvoyContextWatermark),
+  };
 }
 
 /** Writes a commit answer, the bytes `native.EncodeContextCommitAnswer` writes, refusing what
@@ -419,7 +460,7 @@ export function encodeEnvoyContextCommitAnswer(answer: EnvoyContextCommitAnswer)
     `{"v":${ENVOY_CONTEXT_CHANGE_VERSION},"change":${jsonText(answer.change)},` +
     `"seq":${jsonNumber(answer.seq)},"registration_seq":${jsonNumber(answer.registration_seq)},` +
     `"registration_stream":${jsonText(answer.registration_stream)},` +
-    `"watermark":{"seq":${jsonNumber(answer.watermark.seq)},"at":${jsonText(answer.watermark.at)}}}`;
+    `"watermark":${encodeEnvoyContextWatermark(answer.watermark)}}`;
   decodeEnvoyContextCommitAnswer(text);
   return text;
 }
@@ -689,11 +730,30 @@ const BINDING_FIELDS = [
   "reason",
   "at",
 ] as const;
+const RETIREMENT = "context retirement pair";
 const RETIREMENT_FIELDS = ["seq", "stream"] as const;
 
-/** The binding `reader` holds, its fields read in the encoder's order. A `retired` binding names
- *  its retirement's pair and an `unknown` one names none. */
-function readBinding(reader: RecordReader): EnvoyContextBinding {
+/** Decodes a retirement pair on its own: `seq`, a whole number from 0 to JSON_SEQUENCE_MAX, and
+ *  `stream`, a stream identity (`isStreamId`). The form that holds it bounds its encoding. */
+export function decodeEnvoyContextRetirementPair(
+  body: string | Uint8Array
+): EnvoyContextRetirementPair {
+  const reader = RecordReader.parse(RETIREMENT, body).keys(RETIREMENT_FIELDS);
+  return { seq: reader.integer("seq"), stream: reader.streamIdentity("stream") };
+}
+
+/** Writes a retirement pair on its own, the text a `retired` binding holds and
+ *  `native.EncodeContextRetirementPair` writes, refusing what decodeEnvoyContextRetirementPair
+ *  refuses. */
+export function encodeEnvoyContextRetirementPair(pair: EnvoyContextRetirementPair): string {
+  const text = `{"seq":${jsonNumber(pair.seq)},"stream":${jsonText(pair.stream)}}`;
+  decodeEnvoyContextRetirementPair(text);
+  return text;
+}
+
+/** The binding `reader` holds, read from `text`, its fields read in the encoder's order. A
+ *  `retired` binding names its retirement's pair and an `unknown` one names none. */
+function readBinding(reader: RecordReader, text: string): EnvoyContextBinding {
   reader.keys(BINDING_FIELDS, ["retirement"]);
   const context = reader.matching("context", isDigestHex, DIGEST);
   const generation = reader.streamIdentity("generation");
@@ -704,8 +764,7 @@ function readBinding(reader: RecordReader): EnvoyContextBinding {
   let retirement: EnvoyContextRetirementPair | undefined;
   if (reason === "retired") {
     if (!reader.has("retirement")) reader.fail("a retired binding names no retirement");
-    const pair = reader.object("retirement").keys(RETIREMENT_FIELDS);
-    retirement = { seq: pair.integer("seq"), stream: pair.streamIdentity("stream") };
+    retirement = nestedPiece(reader, text, "retirement", decodeEnvoyContextRetirementPair);
   } else if (reader.has("retirement")) {
     reader.fail("an unknown binding names a retirement");
   }
@@ -727,7 +786,7 @@ function bindingText(binding: EnvoyContextBinding): string {
   const retirement =
     binding.retirement === undefined
       ? ""
-      : `,"retirement":{"seq":${jsonNumber(binding.retirement.seq)},"stream":${jsonText(binding.retirement.stream)}}`;
+      : `,"retirement":${encodeEnvoyContextRetirementPair(binding.retirement)}`;
   return (
     `{"context":${jsonText(binding.context)},"generation":${jsonText(binding.generation)},` +
     `"revision":${jsonNumber(binding.revision)},"state":${jsonText(binding.state)},` +
@@ -787,7 +846,7 @@ function scanJsonValue(text: string, at: number): { end: number; repeated?: stri
 
 /** Each member of the JSON object `text` holds, which `readNativeJson` took: its name and its
  *  value's text, in the order of the text. */
-function jsonMembers(text: string): { name: string; value: string }[] {
+export function jsonMembers(text: string): { name: string; value: string }[] {
   const members: { name: string; value: string }[] = [];
   let i = skipJsonSpace(text, skipJsonSpace(text, 0) + 1);
   if (text[i] === "}") return members;
@@ -835,8 +894,9 @@ function nestedBinding(reader: RecordReader, text: string, name: string): EnvoyC
  */
 export function decodeEnvoyContextBinding(body: string | Uint8Array): EnvoyContextBinding {
   const reader = RecordReader.parse(BINDING, body, ENVOY_CONTEXT_BINDING_MAX_BYTES);
-  refuseRepeatedMember(reader, bodyText(BINDING, body));
-  return readBinding(reader);
+  const text = bodyText(BINDING, body);
+  refuseRepeatedMember(reader, text);
+  return readBinding(reader, text);
 }
 
 /** Writes a binding in its canonical text, the bytes `native.EncodeContextBinding` writes: its

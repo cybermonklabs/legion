@@ -117,6 +117,7 @@ const (
 	GapKindContextUnknown     = "context_unknown"
 	GapKindExpired            = "expired"
 	GapKindLost               = "lost"
+	GapKindWithheld           = "withheld"
 	GapFormScalar             = "scalar"
 	GapFormRange              = "range"
 	RefusalMissingHeader      = "missing_header"

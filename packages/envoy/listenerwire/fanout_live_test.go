@@ -138,23 +138,37 @@ func requireFanoutRefused[T listenerwire.FanoutWireType](t *testing.T, what stri
 }
 
 // The owner key's value with every field at its longest, a term and three fence sequences of
-// JSONSequenceMax, a holder of FanoutHolderMaxBytes and the phase acquiring, encodes to exactly
-// FanoutOwnerMaxBytes, and a holder one byte longer is refused.
+// JSONSequenceMax, a holder of FanoutHolderMaxBytes and the phase damaged with its damaged record at
+// its longest, the kind skipped_sequence, the stream ENVOY_NOTIFICATIONS, a stream identity of
+// StreamIDMaxBytes and a sequence of JSONSequenceMax, encodes to exactly FanoutOwnerMaxBytes, and a
+// holder or a stream identity one byte longer is refused.
 func TestTheLargestFanoutOwnerEncodesWithinItsStatedBytes(t *testing.T) {
 	t.Parallel()
 	owner := listenerwire.FanoutOwner{
 		Term:            maximalSeq,
 		Holder:          maximalHolder,
-		Phase:           listenerwire.FanoutPhaseAcquiring,
+		Phase:           listenerwire.FanoutPhaseDamaged,
 		CopyFenceSeq:    maximalSeq,
 		MailboxFenceSeq: maximalSeq,
 		ControlFenceSeq: &maximalSeq,
+		Damaged: &listenerwire.FanoutDamage{
+			Kind:     listenerwire.FanoutDamageKindSkippedSequence,
+			Stream:   listenerwire.FanoutDamageStreamNotifications,
+			StreamID: maximalStreamID,
+			Seq:      maximalSeq,
+		},
 	}
 	if size := fanoutEncodedSize(t, owner); size != listenerwire.FanoutOwnerMaxBytes {
 		t.Errorf("the largest owner encodes to %d bytes, want FanoutOwnerMaxBytes = %d", size, listenerwire.FanoutOwnerMaxBytes)
 	}
-	owner.Holder += "h"
-	requireFanoutRefused(t, "an owner whose holder is one byte past its bound", owner)
+	longer := owner
+	longer.Holder += "h"
+	requireFanoutRefused(t, "an owner whose holder is one byte past its bound", longer)
+	damaged := *owner.Damaged
+	damaged.StreamID += "s"
+	longer = owner
+	longer.Damaged = &damaged
+	requireFanoutRefused(t, "an owner whose damaged stream identity is one byte past its bound", longer)
 }
 
 // A fence's body with every field at its longest encodes to exactly FanoutFenceMaxBytes.

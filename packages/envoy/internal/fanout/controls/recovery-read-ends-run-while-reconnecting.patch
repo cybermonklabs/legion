@@ -1,0 +1,27 @@
+Control recovery-read-ends-run-while-reconnecting of fanout-v-engine, row R11: a read an owner's
+turn makes after a possible writer hold (ENVOY_CONTROL's identity, the copy writer's chains of
+recovery records and identities) that the storage connection refused while it reconnects ends the
+owner's run, as any read that fails does, so a writer hold released within the liveness bucket's
+age of the owner's last renewal still loses the partition to a contender at a higher term.
+It must fail TestAWriterHoldReleasedWithinTheLivenessAgeOfTheLastRenewalKeepsEachOwnerAtItsTerm:
+  go -C packages/envoy test -tags natslive -count=1 -timeout 900s -run '^TestAWriterHoldReleasedWithinTheLivenessAgeOfTheLastRenewalKeepsEachOwnerAtItsTerm$' ./internal/fanout/store/
+
+--- a/packages/envoy/internal/fanout/scan/partition.go
++++ b/packages/envoy/internal/fanout/scan/partition.go
+@@ -635,14 +635,9 @@
+ // chains of recovery records and ENVOY_MAILBOXES' identity again before its next write.
+ func (p *Partition) recoverAfterHold(ctx context.Context) error {
+ 	for p.rebuild == nil {
+-		reconnects := p.client.Conn.Stats().Reconnects
+ 		restored, err := p.readAfterHold(ctx)
+-		if err != nil && (errors.Is(err, bus.ErrReconnecting) || p.client.Conn.Stats().Reconnects != reconnects) {
+-			if err := p.awaitReconnection(ctx, err); err != nil {
+-				return err
+-			}
+-			continue
+-		}
++		// Control recovery-read-ends-run-while-reconnecting: a read refused while the storage
++		// connection reconnects ends the owner's run, as any read that fails does.
+ 		if err != nil {
+ 			return err
+ 		}

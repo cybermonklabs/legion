@@ -8,6 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/catchup/catchuptest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/senderbudget"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -41,14 +46,34 @@ const (
 const budgetStream = "KV_" + topology.SenderBudgetBucket
 
 // testClock is a clock every replica of a rig reads, which only the test moves, so no budget
-// refills between two reservations unless the test says so.
-type testClock struct{ at atomic.Pointer[time.Time] }
+// refills between two reservations unless the test says so. A replica in a process of its own
+// reads it from file (budgetRig.startProcess), which advance writes again once it is set.
+type testClock struct {
+	at   atomic.Pointer[time.Time]
+	t    testing.TB
+	file string
+}
 
 func (c *testClock) now() time.Time { return *c.at.Load() }
 
 func (c *testClock) advance(d time.Duration) {
 	at := c.now().Add(d)
 	c.at.Store(&at)
+	if c.file != "" {
+		c.write()
+	}
+}
+
+// write writes the clock's time to its file, through a rename, so a reader never reads half of it.
+func (c *testClock) write() {
+	c.t.Helper()
+	next := c.file + ".next"
+	if err := os.WriteFile(next, []byte(c.now().Format(time.RFC3339Nano)), 0o600); err != nil {
+		c.t.Fatalf("write the clock's file: %v", err)
+	}
+	if err := os.Rename(next, c.file); err != nil {
+		c.t.Fatalf("put the clock's file in place: %v", err)
+	}
 }
 
 // budgetRig is a catch-up cluster with every store the service reads, catch-up replicas that run
@@ -79,7 +104,7 @@ func newBudgetRig(t *testing.T, perMinute, burst int) *budgetRig {
 	if err != nil {
 		t.Fatalf("open the operator's JetStream: %v", err)
 	}
-	clock := &testClock{}
+	clock := &testClock{t: t}
 	at := time.Date(2026, 12, 12, 9, 0, 0, 0, time.UTC)
 	clock.at.Store(&at)
 	r := &budgetRig{t: t, cluster: cluster, js: js, client: &bus.Client{Conn: operator}, clock: clock}
@@ -92,7 +117,7 @@ func newBudgetRig(t *testing.T, perMinute, burst int) *budgetRig {
 // budget is a budget of the rig's own of limit, on the operator's connection and the rig's clock.
 func (r *budgetRig) budget(limit senderbudget.Limit) *senderbudget.Budget {
 	r.t.Helper()
-	budget, err := senderbudget.New(r.client, limit, r.clock.now)
+	budget, err := senderbudget.New(r.client, bus.JetStreamAPI{Requests: r.client.APIRequester()}, limit, r.clock.now)
 	if err != nil {
 		r.t.Fatalf("make the budget of %+v: %v", limit, err)
 	}
@@ -113,6 +138,38 @@ func (r *budgetRig) start(member int) *replica {
 	env := append([]string{catchup.NATSURLsSetting + "=" + proxy.URL()}, r.env...)
 	service := catchuptest.StartWith(r.t, r.cluster, func(c *catchup.Config) { c.Now = r.clock.now }, env...)
 	return &replica{proxy: proxy, service: service}
+}
+
+func TestMain(m *testing.M) { os.Exit(cmdtest.Main(m)) }
+
+// replicaServing is what a replica process prints once it serves its endpoints (testdata/replica).
+const replicaServing = "the replica process serves its endpoints"
+
+// startProcess starts a replica whose connections reach member in a process of its own: the
+// program of testdata/replica, on the rig's clock, sharing no memory with this process. It returns
+// once every member holds the interest of each of the replica's endpoints. The replica stops at
+// the end of the test.
+func (r *budgetRig) startProcess(member int) {
+	r.t.Helper()
+	r.clock.file = filepath.Join(r.t.TempDir(), "clock")
+	r.clock.write()
+	binary := cmdtest.BuildCommand(r.t, cmdtest.Command{Name: "senderbudget-replica", Target: "./testdata/replica"})
+	cmd := exec.Command(binary, r.clock.file)
+	settings := append([]string{catchup.NATSURLsSetting + "=" + r.cluster.Servers[member].URL()}, r.env...)
+	cmd.Env = catchuptest.Environ(r.t, r.cluster, settings...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		r.t.Fatalf("make the replica process's standard input: %v", err)
+	}
+	process := cmdtest.Start(r.t, "the replica process", cmd)
+	r.t.Cleanup(func() {
+		_ = stdin.Close()
+		process.WaitExit(r.t, "its standard input ended")
+	})
+	process.WaitForOutput(r.t, replicaServing)
+	for _, subject := range catchuptest.EndpointSubjects() {
+		r.cluster.AwaitAccountInterest(r.t, testnats.CatchupStoreAccount, strings.ReplaceAll(subject, "*", "interest"))
+	}
 }
 
 // writes counts the replica's publishes of sid's budget record so far.
@@ -474,8 +531,9 @@ func TestAnUncertainStoreKeepsTheCharge(t *testing.T) {
 
 // A restart reads the sender's balance and refill time and never refills: a replica spends a burst
 // of three at one message a minute, each publish stored, and is stopped; a replica started after it
-// refuses the sender's next reservation sender_rate_limited, and, a minute later on the clock,
-// counts the one message the stored refill time owes, and no more.
+// in a process of its own, which holds nothing the first held in memory, refuses the sender's next
+// reservation sender_rate_limited, and, a minute later on the clock, counts the one message the
+// stored refill time owes, and no more.
 func TestARestartDoesNotRefill(t *testing.T) {
 	r := newBudgetRig(t, 1, 3)
 	first := r.start(0)
@@ -489,7 +547,7 @@ func TestARestartDoesNotRefill(t *testing.T) {
 	if err := first.service.Stop(stop); err != nil {
 		t.Fatalf("stop the first replica: %v", err)
 	}
-	r.start(1)
+	r.startProcess(1)
 	restarted := r.sender(1, senderA)
 	restarted.limited(id.New())
 	r.clock.advance(time.Minute)
@@ -809,6 +867,67 @@ func TestADuplicateReusesItsInstanceOnlyWithinOneRefillTime(t *testing.T) {
 	}
 }
 
+// A duplicate reuses its reservation only once a write of the sender's record, conditional on the
+// sequence it read, is stored with the reservation still in it, since the entry it read can be one
+// a refund has since removed: at one message a minute and a burst of 1, X is reserved, and between
+// the duplicate's read of the record and its decision a test writer settles X as refused, which
+// removes X's entry. The duplicate's write on what it read is refused, and it reads again and
+// charges X anew: it answers a new instance, the record holds X's entry open under that instance
+// alone, and a third publication's reservation is refused. With no writer in between, half a
+// refill time after Y is reserved, Y's duplicate answers Y's instance after one write of the
+// record, conditional on the sequence it read, which leaves the balance and Y's entry, with the
+// time it was made, as they were.
+func TestADuplicateReusesItsReservationOnlyAfterARewriteCommits(t *testing.T) {
+	r := newBudgetRig(t, 0, 0)
+	limit := senderbudget.Limit{PerMinute: 1, Burst: 1}
+	budget, writer := r.budget(limit), r.budget(limit)
+	x := id.New()
+	removed := counted(t, budget, senderA, x)
+	refunds := 0
+	senderbudget.SetAfterRead(budget, func(context.Context, string, uint64) {
+		if refunds > 0 {
+			return
+		}
+		refunds++
+		if !settled(t, writer, senderA, x, removed, listenerwire.CatchupSettleRefused) {
+			t.Fatalf("the test writer's settle of X as refused answered no refund")
+		}
+	})
+	again := counted(t, budget, senderA, x)
+	if refunds != 1 {
+		t.Fatalf("the test writer refunded X %d times before its duplicate answered, want once", refunds)
+	}
+	if again == removed {
+		t.Errorf("the duplicate whose entry a refund removed answered the refunded instance %s, want a new one", removed)
+	}
+	want := []held{{key: keyOf(t, senderA, x), instance: again, open: true}}
+	if balance, entries := r.balance(senderA); balance != 0 || !slices.Equal(entries, want) {
+		t.Errorf("after the duplicate the record holds the balance %d and the entries %+v, want 0 and %+v", balance, entries, want)
+	}
+	if reservation := reserved(t, budget, senderA, id.New()); !reservation.Limited {
+		t.Errorf("a third publication's reservation answered %+v, want it limited", reservation)
+	}
+
+	senderbudget.SetAfterRead(budget, nil)
+	y := id.New()
+	instance := counted(t, budget, senderB, y)
+	read, before, _ := r.written(senderB)
+	r.clock.advance(30 * time.Second)
+	if again := counted(t, budget, senderB, y); again != instance {
+		t.Errorf("the duplicate with no writer in between answered the instance %s, want its reservation's %s", again, instance)
+	}
+	msg, after, _ := r.written(senderB)
+	if msg.Sequence != read.Sequence+1 {
+		t.Errorf("the duplicate left the record at %d, want one write after the %d it read", msg.Sequence, read.Sequence)
+	}
+	if condition := msg.Header.Get(jetstream.ExpectedLastSubjSeqHeader); condition != strconv.FormatUint(read.Sequence, 10) {
+		t.Errorf("the duplicate's write was conditional on the last sequence %q, want %d, the one it read", condition, read.Sequence)
+	}
+	if after.Balance != before.Balance || !reflect.DeepEqual(after.Entries, before.Entries) {
+		t.Errorf("the duplicate's write holds %s, want the balance and the entries of %s", msg.Data, read.Data)
+	}
+}
+
 // A settle whose instance the record does not hold open refunds nothing and writes nothing: at one
 // message a minute and a burst of 2, the settle as refused of an open reservation's publication
 // under another instance, and of a publication never reserved, each answer no refund and leave
@@ -890,7 +1009,7 @@ func TestARecordEntryHoldsTheKeyDigestAndNoPublicationID(t *testing.T) {
 // a burst of 2,000 at the rate's largest, 60,000 a minute.
 func TestNewRefusesAnEffectiveBurstAbove2000(t *testing.T) {
 	for _, limit := range []senderbudget.Limit{{PerMinute: 60, Burst: 2001}, {PerMinute: 2001, Burst: 2001}} {
-		_, err := senderbudget.New(nil, limit, nil)
+		_, err := senderbudget.New(nil, bus.JetStreamAPI{}, limit, nil)
 		if err == nil {
 			t.Errorf("New(%+v) made a budget, want a refusal", limit)
 			continue
@@ -902,7 +1021,7 @@ func TestNewRefusesAnEffectiveBurstAbove2000(t *testing.T) {
 		}
 	}
 	for _, limit := range []senderbudget.Limit{{PerMinute: 60000, Burst: 2000}, {PerMinute: 2000, Burst: 2000}} {
-		if _, err := senderbudget.New(nil, limit, nil); err != nil {
+		if _, err := senderbudget.New(nil, bus.JetStreamAPI{}, limit, nil); err != nil {
 			t.Errorf("New(%+v): %v, want a budget", limit, err)
 		}
 	}

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 )
@@ -44,24 +43,48 @@ func TestGenerateCheckRefusesAStaleFile(t *testing.T) {
 	}
 }
 
-func TestHeaderImports(t *testing.T) {
+func TestGenerateCheckRefusesDuplicateTheoremNames(t *testing.T) {
+	const first = "entries/step-x.json"
+	const second = "entries/step-y.json"
+	other := strings.NewReplacer(`"step-x"`, `"step-y"`, `"name": "a"`, `"name": "b"`).Replace(stepEntry)
 	for _, tc := range []struct {
-		name, src string
-		want      []string
+		name, file, content, secondPlace string
 	}{
-		{"none", "theorem t : True := trivial\n", nil},
-		{"lines", "import Cores.A\nimport Cores.B.C\n\ndef x := 1\nimport Cores.Late\n", []string{"Cores.A", "Cores.B.C"}},
-		{"comments", "-- a line\n/- a block /- nested -/ import Cores.Hidden -/\nimport Cores.A -- trailing\n/-! doc -/\n", []string{"Cores.A"}},
-		{"guillemets", "import Cores.«weird name».X\n", []string{"Cores.«weird name».X"}},
-		{"other library", "import Lean.Elab.Tactic\nimport Cores.A\n", []string{"Lean.Elab.Tactic", "Cores.A"}},
+		{
+			"within a file", first,
+			strings.Replace(stepEntry, `"test": "TestLean_a"}]`, `"test": "TestLean_a"}, {"name": "a", "module": "Cores.A", "test": "TestLean_a"}]`, 1),
+			first + ":theorems[1]",
+		},
+		{
+			"across files", second,
+			strings.Replace(other, `"name": "b"`, `"name": "a"`, 1),
+			second + ":theorems[0]",
+		},
 	} {
-		got, err := headerImports(tc.src)
-		if err != nil || !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("%s: headerImports = %q, %v; want %q", tc.name, got, err, tc.want)
-		}
-	}
-	if _, err := headerImports("module\npublic import Cores.A\n"); err == nil {
-		t.Error("a module-system header was read")
+		t.Run(tc.name, func(t *testing.T) {
+			dir := writeProject(t, map[string]string{"Cores/A.lean": "\n", first: stepEntry, second: other})
+			out := filepath.Join(dir, "modules.bzl")
+			check := []string{"-check", dir, out}
+			if err := runGenerate(&bytes.Buffer{}, []string{dir, out}); err != nil {
+				t.Fatal(err)
+			}
+			if err := runGenerate(&bytes.Buffer{}, check); err != nil {
+				t.Fatalf("distinct theorem names: %v", err)
+			}
+			t.Log("generate -check accepted the fixture before introducing a duplicate")
+			if err := os.WriteFile(filepath.Join(dir, tc.file), []byte(tc.content), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			err := runGenerate(&bytes.Buffer{}, check)
+			if err == nil {
+				t.Fatal("generate -check accepted duplicate theorem name a")
+			}
+			for _, want := range []string{`"a"`, first + ":theorems[0]", tc.secondPlace} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("duplicate diagnostic %q does not contain %q", err, want)
+				}
+			}
+		})
 	}
 }
 
@@ -89,48 +112,13 @@ func TestReadProjectRefuses(t *testing.T) {
 	}
 }
 
-// Each root reaches a module, and so does an import of a module a root reaches.
-func TestReadProjectTakesAModuleEachRootReaches(t *testing.T) {
-	harness := `{"id": "harness", "lean": {"modules": ["Cores.A"], "archive": "Cores.B"}, "go": {"packages": ["./internal/core/x"]}}`
-	for _, tc := range []struct {
-		name  string
-		files map[string]string
-	}{
-		{"an import", map[string]string{"Cores/A.lean": "import Cores.B\n"}},
-		{"a step entry's lean.modules", map[string]string{"entries/step-x.json": strings.Replace(stepEntry, `"modules": ["Cores.A"]`, `"modules": ["Cores.A", "Cores.B"]`, 1)}},
-		{"a step entry's lean.archive", map[string]string{"entries/step-x.json": strings.Replace(stepEntry, `"archive": "Cores.A"`, `"archive": "Cores.B"`, 1)}},
-		{"a model entry", map[string]string{"entries/models/m.json": `{"id": "m", "lean": {"modules": ["Cores.B"]}}`}},
-		{"the harness's lean.archive", map[string]string{"entries/harness/harness.json": harness}},
-	} {
-		files := map[string]string{"Cores/A.lean": "\n", "Cores/B.lean": "\n"}
-		for name, content := range tc.files {
-			files[name] = content
-		}
-		if _, err := readProject(writeProject(t, files)); err != nil {
-			t.Errorf("%s: readProject = %v", tc.name, err)
-		}
-	}
-}
-
-func TestLimitSeconds(t *testing.T) {
-	for limit, want := range map[string]int{"5m": 300, "1h30m": 5400, "45s": 45, "2m10s": 130} {
-		if got, err := limitSeconds(limit); err != nil || got != want {
-			t.Errorf("limitSeconds(%q) = %d, %v; want %d", limit, got, err, want)
-		}
-	}
-	for _, limit := range []string{"", "5", "m", "5x", "0m"} {
-		if _, err := limitSeconds(limit); err == nil {
-			t.Errorf("limitSeconds(%q) read a limit", limit)
-		}
-	}
-}
-
 func TestVerdict(t *testing.T) {
 	e := entry{ID: "step-x"}
 	e.Theorems = append(e.Theorems, struct {
+		Name   string `json:"name"`
 		Module string `json:"module"`
 		Test   string `json:"test"`
-	}{"Cores.A", "TestLean_a"})
+	}{"a", "Cores.A", "TestLean_a"})
 	e.Faults = append(e.Faults, struct {
 		Kind      string `json:"kind"`
 		Module    string `json:"module"`

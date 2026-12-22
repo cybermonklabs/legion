@@ -89,18 +89,18 @@ if [ -z "$base_bin" ]; then
   mkdir "$work/base"
   (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'cannot archive the pre-migration producer'
   base_bin=$work/bin/dispatch-base
-  go -C "$work/base/packages/envoy" build -buildvcs=false -o "$base_bin" ./cmd/dispatch
+  go -C "$work/base/packages/envoy" build -buildvcs=false -tags testhooks -o "$base_bin" ./cmd/dispatch
 else base_bin=$(absolute_binary "$base_bin"); fi
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/dispatch-head
-  go -C "$root/packages/envoy" build -buildvcs=false -o "$dispatch_bin" ./cmd/dispatch
+  go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$dispatch_bin" ./cmd/dispatch
 else dispatch_bin=$(absolute_binary "$dispatch_bin"); fi
 if [ -z "$broker_bin" ]; then
   broker_bin=$work/bin/broker
   go -C "$root/packages/envoy" build -buildvcs=false -o "$broker_bin" ./cmd/cipherd
 else broker_bin=$(absolute_binary "$broker_bin"); fi
 # Compile the driver once. Controls replace only the real Dispatch binary it boots.
-go -C "$root/packages/envoy" test -c -tags e2e -o "$work/bin/receiver.test" ./cmd/dispatch
+go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "$work/bin/receiver.test" ./cmd/dispatch
 
 run_case() {
   local label=$1 binary=$2
@@ -140,7 +140,7 @@ for control in v1-only owner unknown-off no-person backfill; do
   fixture=$root/scripts/e2e/testdata/issue-create-receiver-$control.patch
   patch --batch --fuzz=0 -p1 -d "$work/source" <"$fixture" || fail 'control patch did not apply'
   binary=$work/bin/dispatch-$control
-  go -C "$work/source/packages/envoy" build -buildvcs=false -o "$binary" ./cmd/dispatch || fail 'control did not build; no behavioral result'
+  go -C "$work/source/packages/envoy" build -buildvcs=false -tags testhooks -o "$binary" ./cmd/dispatch || fail 'control did not build; no behavioral result'
   patch --batch --fuzz=0 -R -p1 -d "$work/source" <"$fixture" || fail 'control source restore failed'
   status=0
   run_case "$control" "$binary" || status=$?

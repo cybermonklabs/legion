@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  The listener counts a registration refused for a delegated broker token, the 403
-  `DELEGATION_ONLY_TOKEN` a Legion daemon's token for one registered session gets on any route but
-  `POST /v1/messages/send`, in `envoy_registrations_refused_total` under the cause `delegation_only`.
-time: 2026-12-21T11:00:00Z
-custom:
-  Issue: INFRA-8633

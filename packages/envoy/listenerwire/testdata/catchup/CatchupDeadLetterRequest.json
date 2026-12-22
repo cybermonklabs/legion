@@ -87,6 +87,18 @@
     {
       "name": "no reason",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1}"
+    },
+    {
+      "name": "an empty reason",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1187,\"reason\":\"\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "a reason holding a dot",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1187,\"reason\":\"rate.limited\",\"detail\":\"role_mailbox\"}"
+    },
+    {
+      "name": "a reason that is the JSON value true",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"mailbox_seq\":1187,\"reason\":true,\"detail\":\"role_mailbox\"}"
     }
   ]
 }

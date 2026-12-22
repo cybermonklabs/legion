@@ -32,8 +32,8 @@ UNDECLARED = {
     # tags (packages/envoy/cmd/cipher/BUILD.bazel).
     "cipher_test_backoff": ("packages/envoy/cmd/cipher",),
     "cipher_test_time_unit": ("packages/envoy/cmd",),
-    # Files `go run` or `go build` takes by their paths, which no package compiles.
-    "ignore": ("packages/envoy/loadtest/envoyload/spike", "scripts/e2e/lib", "tools/moves/gosplit"),
+    # Files `go run` executes by their paths, which no package compiles.
+    "ignore": ("scripts/e2e/lib", "tools/moves/gosplit"),
 }
 # Go's ports (go tool dist list), the names Go matches beside them, and the tags Gazelle ignores.
 NOT_GENERIC = {

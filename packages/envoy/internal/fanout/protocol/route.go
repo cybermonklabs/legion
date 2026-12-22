@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -84,14 +85,23 @@ func registered(st ContextState, seq uint64) bool {
 	return st.Status == listenerwire.FanoutContextStatusRegistered && seq > st.Cut
 }
 
-// follows reports whether one of topics holds subject.
+// follows reports whether one of topics holds subject (TopicHolds).
 func follows(topics []string, subject string) bool {
 	for _, topic := range topics {
-		if bus.SubjectContains(topic, subject) {
+		if TopicHolds(topic, subject) {
 			return true
 		}
 	}
 	return false
+}
+
+// TopicHolds reports whether topic, the text of a followed topic, holds subject: its tokens match
+// subject's, and a subject under GitHub's CI kind is held only by a topic that names the kind, as
+// the listener's subject index holds it, so a native session takes the CI copies the listener path
+// hands it and no other. Each of fan-out's decisions whether a followed topic holds a source's
+// subject is this one.
+func TopicHolds(topic, subject string) bool {
+	return bus.SubjectContains(topic, subject) && (!contracts.IsGithubCIKindSubject(subject) || contracts.NamesGithubCI(topic))
 }
 
 // permits asks the contracts' predicate whether st's scope permits a copy of project and subject.

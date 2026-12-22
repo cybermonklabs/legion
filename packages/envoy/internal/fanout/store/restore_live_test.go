@@ -869,7 +869,7 @@ func TestACommitDuringARebuildInPlaceKeepsTheRestoreOwed(t *testing.T) {
 			}
 			const restored, recovery = "mailboxes-restored", "restore-mailboxes-1"
 			r.restore(t, native.MailboxStream, snap, restored, recovery)
-			holdWriter(t, o.conn, o.proxy)
+			r.holdRenewedWriter(t, o.conn, o.proxy, 1, holderA, o.owner.Term())
 			if began, err := o.owner.RecoverAfterHold(ctx); err != nil || !began {
 				t.Fatalf("the owner's recovery in place after the restore: began %t, %v; want a rebuild", began, err)
 			}
@@ -1406,7 +1406,7 @@ func TestAScanOwnerDropsThePulledDeliveriesOfAReplacedNotificationsStream(t *tes
 	if n1 != s2 || n2 != s3 {
 		t.Fatalf("the restored stream reused %d and %d, want %d and %d", n1, n2, s2, s3)
 	}
-	holdWriter(t, conn, proxy)
+	r.holdRenewedWriter(t, conn, proxy, partition, holderA, owner.Term())
 	proxy.TakeSubjects(t)
 	if began, err := owner.RecoverAfterHold(ctx); err != nil || !began {
 		t.Fatalf("the owner's recovery in place after the restore: began %t, %v; want a rebuild", began, err)
@@ -1492,7 +1492,7 @@ func TestAForcedRestartRecopiesEveryEligibleSourceAboveTheCheckpoint(t *testing.
 	}
 	r.acquire(t, 1, config(1, holderB))
 	r.restore(t, native.MailboxStream, snap, "mailboxes-restored", "restore-forced-restart")
-	holdWriter(t, o.conn, o.proxy)
+	r.holdRenewedWriter(t, o.conn, o.proxy, 1, holderA, o.owner.Term())
 	if _, err := o.owner.RecoverAfterHold(ctx); !errors.Is(err, store.ErrRestored) {
 		t.Fatalf("the former holder whose copy fence was replaced: %v; want its restore stop", err)
 	}

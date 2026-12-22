@@ -197,13 +197,12 @@ func refuseBody[Req, Ans listenerwire.CatchupWireType](req *bus.ServiceRequest, 
 // and a JetStream acknowledgement subject among them, is dropped before e's handler, with no answer,
 // no read and no write, and logged: a store-account identity that delivers a stored body onto an
 // endpoint's subject, by a consumer or with a reply it chose, so gets nothing done. serve runs e's
-// handler on a goroutine of its own for each other request, so the endpoint's requests are answered
-// beside each other rather than one after another, each under a context that also ends as the stop
-// channel closes (serviceboot.FromStop). Once Stop has begun, a request still delivered runs on the
-// subscription's goroutine instead, under a context already ended, so Stop's wait for the handlers
-// counts no handler that starts after it. A failed publish of an answer is logged, unless the
-// request named no reply subject, as one of a kind the service does not serve may: no answer is
-// owed to it.
+// handler on a goroutine of its own for each other request (goTracked), so the endpoint's requests
+// are answered beside each other rather than one after another, each under a context that also ends
+// as the stop channel closes (serviceboot.FromStop). Once Stop has begun, a request still delivered
+// runs on the subscription's goroutine instead, under a context already ended. A failed publish of
+// an answer is logged, unless the request named no reply subject, as one of a kind the service does
+// not serve may: no answer is owed to it.
 func (s *Service) serve(e endpoint) func(context.Context, *bus.ServiceRequest) {
 	run := func(ctx context.Context, req *bus.ServiceRequest) {
 		ctx, cancel := serviceboot.FromStop(ctx, s.stop)
@@ -220,19 +219,25 @@ func (s *Service) serve(e endpoint) func(context.Context, *bus.ServiceRequest) {
 			s.logger.Warn("catch-up drops a request whose reply is outside its caller kind's reply family", "endpoint", e.name, "subject", req.Subject(), "kind", kind, "reply", req.Reply())
 			return
 		}
-		s.mu.Lock()
-		stopping := s.stopping
-		if !stopping {
-			s.handlers.Add(1)
-		}
-		s.mu.Unlock()
-		if stopping {
+		if !s.goTracked(func() { run(ctx, req) }) {
 			run(ctx, req)
-			return
 		}
-		go func() {
-			defer s.handlers.Done()
-			run(ctx, req)
-		}()
 	}
+}
+
+// goTracked runs work on a goroutine of its own, counted in s.handlers so Stop waits for it, and
+// reports true; once Stop has begun it starts nothing and reports false, so Stop's wait counts no
+// work that starts after it.
+func (s *Service) goTracked(work func()) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopping {
+		return false
+	}
+	s.handlers.Add(1)
+	go func() {
+		defer s.handlers.Done()
+		work()
+	}()
+	return true
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func ConfirmHeadForTest(ctx context.Context, s *Service, sid, cid string) (listenerwire.CatchupContextHead, error) {
@@ -24,7 +25,7 @@ func ConfirmHeadForTest(ctx context.Context, s *Service, sid, cid string) (liste
 
 // WitnessHeadForTest writes pair as the witness of the registration the head of context cid of
 // session sid holds, as a reader that resolved it writes its witness record.
-func WitnessHeadForTest(ctx context.Context, s *Service, sid, cid string, pair listenerwire.CatchupHeadPair) (listenerwire.CatchupContextHead, error) {
+func WitnessHeadForTest(ctx context.Context, s *Service, sid, cid string, pair native.ContextRetirementPair) (listenerwire.CatchupContextHead, error) {
 	h, err := s.readHead(ctx, s.store, sid, cid)
 	if err != nil {
 		return listenerwire.CatchupContextHead{}, err

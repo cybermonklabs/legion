@@ -55,6 +55,9 @@ packages/envoy/infra/docs/
 packages/envoy/infra/scripts/
 packages/envoy/infra/host/heldportwrapper/Dockerfile
 packages/envoy/infra/host/heldportwrapper/Dockerfile.dockerignore
+# The front-door Tailscale image's recipe, which no build of this image compiles: its servetest is
+# a Go module of its own, and frontdoor-tailscale-image.yaml builds that image.
+packages/envoy/infra/frontdoor-tailscale/
 # The NATS chart the Pulumi plugin's gcp package embeds, with its licence: envoy-infra does not
 # import package natschart (go list -deps ./cmd/envoy-infra), so no build of this image reads them.
 packages/envoy/infra/internal/natschart/LICENSE

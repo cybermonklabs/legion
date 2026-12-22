@@ -26,6 +26,7 @@ go_library(
 go_test(
     name = "natsgrant_test",
     srcs = [
+        "catchup_served_test.go",
         "catchup_subjects_test.go",
         "ci_lane_grant_test.go",
         "clickhouse_test.go",

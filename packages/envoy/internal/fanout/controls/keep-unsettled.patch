@@ -7,10 +7,10 @@ TestARegistrationWhoseKeyEndedAppliesOnceAtItsOwnPosition:
 
 --- a/packages/envoy/internal/fanout/store/confirm.go
 +++ b/packages/envoy/internal/fanout/store/confirm.go
-@@ -107,7 +107,8 @@
+@@ -159,7 +159,8 @@
  	superseded := func(over string) (*protocol.ContextRecord, bool, error) {
  		o.log.Info("a later write replaced an unconfirmed registration; the owner applies it once at its own sourced record's position",
- 			"partition", o.cfg.Partition, "subject", subject, "registration", id, "head_registration", over, "seq", *atOwn.Head.Registration.Seq)
+ 			"partition", o.cfg.Partition, "subject", subject, "registration", id, "head_registration", over, "seq", atOwn.Head.Registration.Seq)
 -		return &atOwn, false, nil
 +		// Control keep-unsettled: a superseded registration stays unsettled.
 +		return nil, false, fmt.Errorf("%w: %s holds %q over registration %s", ErrUnconfirmed, subject, over, id)

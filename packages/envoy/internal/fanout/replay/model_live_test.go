@@ -15,22 +15,41 @@ import (
 // topic, "follow", "register" with its topics, "retire" naming the record its writer read, or
 // "pass"; rev is a registration's revision of its head, its own position where it was committed
 // and the lost one's where the source landed it again after a restore; term is the fan-out term
-// that wrote it under the copy fence, 0 for a record catch-up or a producer stores; lost marks a
-// record a restore of the stream lost.
+// that wrote it under the copy fence, 0 for a record catch-up or a producer stores; at is the
+// epoch a repository source or a pass was stored in; a pass's ok, covered and nid are its decided
+// fields (passFields); lost marks a record a restore of the stream lost.
 type modelSrc struct {
 	kind, ctx, topic string
 	topics           []string
 	rev, named       int
 	ok               bool
 	term             int
+	at, covered, nid int
 	lost             bool
 }
 
-// modelItem is one message of the model's ENVOY_MAILBOXES (promise's Item).
+// passFields are a pass's decided fields as the model keeps them, which its copy in ENVOY_CONTROL
+// carries too (promise's decided): whether it names P read, the epoch of the newest record it
+// covered, BEFORE_RUN for one before the run, and the identity of ENVOY_NOTIFICATIONS it names, 1
+// before the run's restore of it and 2 after.
+type passFields struct {
+	ok           bool
+	covered, nid int
+}
+
+func (s modelSrc) fields() passFields { return passFields{ok: s.ok, covered: s.covered, nid: s.nid} }
+
+// beforeRun is the model's BEFORE_RUN: the epoch of the pass that put the authority profile's set
+// in force, stored before the run's first record.
+const beforeRun = -1
+
+// modelItem is one message of the model's ENVOY_MAILBOXES (promise's Item); nid is the identity
+// of ENVOY_NOTIFICATIONS fan-out read a repository source under, on its copy or
+// repository_withheld marker, and 0 on any other message.
 type modelItem struct {
 	ctx, kind string
 	src       int
-	term      int
+	term, nid int
 	expired   bool
 }
 
@@ -44,7 +63,8 @@ type modelProc struct {
 type modelFence struct{ term, at int }
 
 // modelFanout is the model's fanout record, with the mailbox fence in force, which the model keeps
-// in ENVOY_MAILBOXES (promise's mboxFence).
+// in ENVOY_MAILBOXES (promise's mboxFence); control is ENVOY_CONTROL's pass copies, oldest first,
+// and passing the term whose writer holds a pass between its copy and its pass record, 0 for none.
 type modelFanout struct {
 	ownerTerm            int
 	ownerPhase           string
@@ -55,6 +75,8 @@ type modelFanout struct {
 	acked                int
 	copied               []int
 	rebuildAt, rebuildTo int
+	control              []modelSrc
+	passing              int
 }
 
 // modelState is one state of a trace as the replay reads it: the action that led to it and the
@@ -80,17 +102,7 @@ func decodeState(s modelreplay.State) (modelState, error) {
 	st.profile = baseProfile(d.str(env["profile"], "env.profile"))
 	st.now = d.int(env["now"], "env.now")
 	for i, v := range d.list(s.Vars["stream"], "stream") {
-		r := d.record(v, fmt.Sprintf("stream[%d]", i))
-		src := modelSrc{
-			kind: d.str(r["kind"], "kind"), ctx: d.str(r["ctx"], "ctx"), topic: d.str(r["topic"], "topic"),
-			rev: d.int(r["rev"], "rev"), named: d.int(r["named"], "named"), ok: d.bool(r["ok"], "ok"), term: d.int(r["term"], "term"),
-			lost: d.bool(r["lost"], "lost"),
-		}
-		for _, topic := range d.set(r["topics"], "topics") {
-			src.topics = append(src.topics, d.str(topic, "topic"))
-		}
-		slices.Sort(src.topics)
-		st.stream = append(st.stream, src)
+		st.stream = append(st.stream, d.src(v, fmt.Sprintf("stream[%d]", i)))
 	}
 	mailbox := d.record(s.Vars["mailbox"], "mailbox")
 	st.sid = d.int(mailbox["sid"], "mailbox.sid")
@@ -103,7 +115,7 @@ func decodeState(s modelreplay.State) (modelState, error) {
 		r := d.record(v, fmt.Sprintf("items[%d]", i))
 		st.items = append(st.items, modelItem{
 			ctx: d.str(r["ctx"], "ctx"), kind: d.str(r["kind"], "kind"), src: d.int(r["src"], "src"),
-			term: d.int(r["term"], "term"), expired: d.bool(r["expired"], "expired"),
+			term: d.int(r["term"], "term"), nid: d.int(r["nid"], "nid"), expired: d.bool(r["expired"], "expired"),
 		})
 	}
 	f := d.record(s.Vars["fanout"], "fanout")
@@ -123,6 +135,10 @@ func decodeState(s modelreplay.State) (modelState, error) {
 		copyFence: copyFence, mboxFence: st.fanout.mboxFence,
 		procs: map[int]modelProc{}, acked: d.int(f["acked"], "acked"),
 		rebuildAt: d.int(f["rebuildAt"], "rebuildAt"), rebuildTo: d.int(f["rebuildTo"], "rebuildTo"),
+		passing: d.int(d.record(f["passing"], "fanout.passing")["term"], "passing.term"),
+	}
+	for i, v := range d.list(f["control"], "fanout.control") {
+		st.fanout.control = append(st.fanout.control, d.src(v, fmt.Sprintf("control[%d]", i)))
 	}
 	for _, e := range d.mapOf(f["procs"], "procs") {
 		r := d.record(e.Value, "proc")
@@ -139,7 +155,10 @@ func decodeState(s modelreplay.State) (modelState, error) {
 
 // baseProfiles are the model's profiles that are no split of another (promise's PROFILES less
 // SPLITS).
-var baseProfiles = []string{"window", "takeover", "move", "restore", "notificationsRestore", "restartRestore", "restartFanoutRestore", "authority", "absence"}
+var baseProfiles = []string{
+	"window", "takeover", "move", "restore", "notificationsRestore", "restartRestore", "restartFanoutRestore",
+	"authority", "notificationsRestoreAuthority", "absence",
+}
 
 // baseProfile is the profile split p is of, the one every rule but the menu and the restore's
 // limits reads (promise's baseOf): each split's name begins with its base's, so it is the longest
@@ -195,6 +214,23 @@ func (d *decoder) record(v modelreplay.Value, what string) modelreplay.Record {
 		d.fail(what, v)
 	}
 	return r
+}
+
+// src reads a record of the model's ENVOY_NOTIFICATIONS, or a copy of ENVOY_CONTROL, which has its
+// shape.
+func (d *decoder) src(v modelreplay.Value, what string) modelSrc {
+	r := d.record(v, what)
+	src := modelSrc{
+		kind: d.str(r["kind"], what+".kind"), ctx: d.str(r["ctx"], what+".ctx"), topic: d.str(r["topic"], what+".topic"),
+		rev: d.int(r["rev"], what+".rev"), named: d.int(r["named"], what+".named"), ok: d.bool(r["ok"], what+".ok"),
+		term: d.int(r["term"], what+".term"), at: d.int(r["at"], what+".at"), covered: d.int(r["covered"], what+".covered"),
+		nid: d.int(r["nid"], what+".nid"), lost: d.bool(r["lost"], what+".lost"),
+	}
+	for _, topic := range d.set(r["topics"], what+".topics") {
+		src.topics = append(src.topics, d.str(topic, what+".topic"))
+	}
+	slices.Sort(src.topics)
+	return src
 }
 
 func (d *decoder) list(v modelreplay.Value, what string) modelreplay.List {

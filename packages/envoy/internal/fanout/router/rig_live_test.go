@@ -74,6 +74,9 @@ type world struct {
 	// notifications is ENVOY_NOTIFICATIONS' identity.
 	notifications string
 	cipher        *cipherStandIn
+	// livenessEvery is each owner's renewal interval on the world's liveness bucket
+	// (fanouttest.Options.LivenessEvery).
+	livenessEvery time.Duration
 }
 
 // startWorld starts a rig of options whose fan-out user reads through the router's durable and the
@@ -95,12 +98,13 @@ func startWorldOf(t *testing.T, partitions uint32, options fanouttest.Options, p
 	fanouttest.Stores(t, ops, options)
 	heads := fanouttest.ContextHeads(t, ops)
 	w := &world{
-		rig:        rig,
-		partitions: partitions,
-		ops:        ops,
-		writer:     jetStream(t, rig.Connect(t, 2, rig.Writer)),
-		heads:      heads,
-		cipher:     startCipher(t),
+		rig:           rig,
+		partitions:    partitions,
+		ops:           ops,
+		writer:        jetStream(t, rig.Connect(t, 2, rig.Writer)),
+		heads:         heads,
+		cipher:        startCipher(t),
+		livenessEvery: options.LivenessEvery(),
 	}
 	if _, err := w.ops.JetStream(bus.Stream).CreateConsumer(testnats.Context(t), bus.Stream, router.ConsumerConfig()); err != nil {
 		t.Fatalf("create the router's durable: %v", err)
@@ -123,8 +127,8 @@ func jetStream(t *testing.T, conn *natsgo.Conn) jetstream.JetStream {
 }
 
 // config is holder's arm configuration on the world, with partition 0's authority writer reading
-// project from the stand-in of Cipher each second, and short contention, retry and route
-// intervals.
+// project from the stand-in of Cipher each second, short contention, retry and route intervals,
+// and the renewal interval of the world's liveness age.
 func (w *world) config(holder string) router.Config {
 	return router.Config{
 		Config: scan.Config{
@@ -137,8 +141,9 @@ func (w *world) config(holder string) router.Config {
 				Projects: []string{project}, CipherURL: w.cipher.url, CipherAccount: bearer("fanout"), Visibility: privateProjects{},
 				PassEvery: time.Second,
 			},
-			ContendEvery: 250 * time.Millisecond,
-			RetryEvery:   100 * time.Millisecond,
+			LivenessEvery: w.livenessEvery,
+			ContendEvery:  250 * time.Millisecond,
+			RetryEvery:    100 * time.Millisecond,
 		},
 		RouteWait: time.Second,
 	}
@@ -201,13 +206,17 @@ func (r *running) requireRunning(t *testing.T) {
 	}
 }
 
-// crash ends each loop and closes the connection with no drain, as a replica that crashed leaves
-// them: it commits and acknowledges nothing more, and its liveness keys age out.
+// crash closes the connection and ends each loop, as a replica that crashed leaves them: on the
+// closed connection it commits and acknowledges nothing more, and its liveness keys age out. It is
+// then drained there, which writes nothing and only ends its goroutines, as the crashed process's
+// end does: left running, its renewals would go on retrying on the closed connection until the
+// test binary ends.
 func (r *running) crash(t *testing.T) {
 	t.Helper()
 	r.once.Do(func() {
 		r.conn.Close()
 		r.stop(t)
+		_ = r.drain(context.Background())
 	})
 }
 
@@ -240,12 +249,18 @@ func (w *world) startRouter(t *testing.T, member int, cfg router.Config) (*route
 // on one connection of its own through member, and runs each owner.
 func (w *world) startOwners(t *testing.T, member int, cfg router.Config, partitions ...uint32) ([]*router.Owner, *running) {
 	t.Helper()
+	conn, proxy := w.rig.ConnectFanout(t, member)
+	return w.startOwnersOn(t, conn, proxy, cfg, partitions...)
+}
+
+// startOwnersOn is startOwners on conn, a connection through proxy.
+func (w *world) startOwnersOn(t *testing.T, conn *natsgo.Conn, proxy *testnats.Proxy, cfg router.Config, partitions ...uint32) ([]*router.Owner, *running) {
+	t.Helper()
 	if len(partitions) == 0 {
 		for p := range w.partitions {
 			partitions = append(partitions, p)
 		}
 	}
-	conn, proxy := w.rig.ConnectFanout(t, member)
 	cfg = w.pinnedThrough(t, proxy, cfg)
 	var owners []*router.Owner
 	var loops []func(context.Context) error

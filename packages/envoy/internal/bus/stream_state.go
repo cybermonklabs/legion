@@ -136,13 +136,30 @@ func (s *SessionConsumers) sendStreamRead(read *streamRead) {
 	ctx, cancel := clock.WithShownTimeout(s.client.ownClock(), context.Background(), s.client.streamReadWait())
 	defer cancel()
 	read.state, read.err = s.client.readStreamState(ctx)
+	if read.err == nil {
+		read.state = s.trailed(read.state)
+	}
 	close(read.done)
 }
 
+// trailed is state as a server whose copy of the stream trails by trailBy sequences answers it,
+// while a test has set trailUntil and it has not passed on the client's own clock, and state
+// otherwise. It holds a test's stream read to the answer a trailing copy gives, which a cluster
+// gives only now and then.
+func (s *SessionConsumers) trailed(state sessionStreamState) sessionStreamState {
+	s.streamMu.Lock()
+	until, by := s.trailUntil, s.trailBy
+	s.streamMu.Unlock()
+	if until.IsZero() || !s.client.ownClock().Now().Before(until) {
+		return state
+	}
+	state.lastSeq -= min(by, state.lastSeq)
+	return state
+}
+
 // readStreamState reads the stream's identity and sequences with one stream info.
-func (c *Client) readStreamState(ctx context.Context) (state sessionStreamState, err error) {
-	defer func() { c.apiBank().operationReturned(CallerStreamState, OperationAPI, err) }()
-	reply, err := c.requestConfirmed(ctx, CallerStreamState, "$JS.API.STREAM.INFO."+Stream, nil)
+func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error) {
+	reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.INFO."+Stream, nil)
 	if err != nil {
 		return sessionStreamState{}, err
 	}

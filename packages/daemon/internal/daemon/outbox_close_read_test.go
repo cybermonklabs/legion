@@ -34,24 +34,29 @@ import (
 // closeReadBoard is outboxDispatch answering the reads of an issue's close: its results (and its
 // results at one commit, each commit asked kept in askedAt), its children, and its Verification
 // document's approval and blocks at each version. resultsErr is what the results read answers in
-// place of all that. onResults runs at the start of each results read, the read's first Dispatch
+// place of all that, and resultsErrFor what the results read of each issue it names answers in
+// place of resultsErr. onResults runs at the start of each results read, the read's first Dispatch
 // call, after the executor captured its issue snapshot.
 type closeReadBoard struct {
 	*outboxDispatch
-	mu         sync.Mutex
-	results    dispatch.IssueResults
-	atHead     dispatch.IssueResults
-	askedAt    []string
-	children   []dispatch.IssueChild
-	approved   int
-	blocks     map[int][]dispatch.DocumentBlock
-	resultsErr error
-	onResults  func()
+	mu            sync.Mutex
+	results       dispatch.IssueResults
+	atHead        dispatch.IssueResults
+	askedAt       []string
+	children      []dispatch.IssueChild
+	approved      int
+	blocks        map[int][]dispatch.DocumentBlock
+	resultsErr    error
+	resultsErrFor map[string]error
+	onResults     func()
 }
 
-func (d *closeReadBoard) IssueResults(context.Context, string) (dispatch.IssueResults, error) {
+func (d *closeReadBoard) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
 	if d.onResults != nil {
 		d.onResults()
+	}
+	if err, named := d.resultsErrFor[key]; named {
+		return d.results, err
 	}
 	return d.results, d.resultsErr
 }

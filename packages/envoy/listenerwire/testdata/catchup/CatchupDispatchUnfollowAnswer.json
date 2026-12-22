@@ -23,6 +23,10 @@
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"bad_request\"}}"
     },
     {
+      "name": "not_native: a sid that fails the native session-id rule",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"not_native\"}}"
+    },
+    {
       "name": "a refusal answer of exactly 120 bytes",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"transfer_pending\",\"retry_after_ms\":100000000000000}}"
     }
@@ -67,6 +71,10 @@
     {
       "name": "unavailable with no retry interval",
       "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"unavailable\"}}"
+    },
+    {
+      "name": "not_native with a retry interval",
+      "value": "{\"request_id\":\"0123456789abcdef0123456789abcdef\",\"refusal\":{\"code\":\"not_native\",\"retry_after_ms\":1000}}"
     },
     {
       "name": "an encoding of 164 bytes",

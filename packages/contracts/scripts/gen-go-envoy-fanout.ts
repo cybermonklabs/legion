@@ -26,17 +26,32 @@ import { goNamedValues, goRegexp, goWord } from "./gen-go-words";
 // and encoded maxima, the struct type of every record and the field tables listenerwire/fanout.go
 // decodes and encodes them by, the marker kinds, and the wake report, all from src/envoy-fanout.ts.
 
-/** The Go type and constant prefix of each closed list, and what its words are. */
-const LISTS: Record<FanoutClosedListName, { type: string; all: string; doc: string }> = {
+/** The Go type and constant prefix of each closed list, what its words are, and the Go name of each
+ *  word whose goWord spelling would not read as one (goNames). */
+const LISTS: Record<
+  FanoutClosedListName,
+  { type: string; all: string; doc: string; goNames?: Readonly<Record<string, string>> }
+> = {
   phase: {
     type: "FanoutPhase",
     all: "AllFanoutPhases",
-    doc: "FanoutPhase is a partition owner's phase: acquiring from its owner-key write until both of its fences are installed, then active, the only phase in which it processes sources. Generated from FANOUT_PHASES.",
+    doc: "FanoutPhase is a partition owner's phase: acquiring from its owner-key write until both of its fences are installed, then active, the only phase in which it processes sources; damaged once the owner stopped at damage, which its owner key's damaged record names (FanoutDamage). A replica that takes a slot in phase damaged reads the phase from the key rather than stopping afresh: each of its owner-key writes, its fence installs included, keeps damaged and the same record, and it copies nothing until a read finds the damage ended; with its fences installed, it then writes active by compare-and-set on the key's revision. A reader whose list lacks damaged refuses such a record as a phase outside its closed list, so a replica of a release before it takes no damaged slot and writes nothing to its owner key. Generated from FANOUT_PHASES.",
   },
   context_status: {
     type: "FanoutContextStatus",
     all: "AllFanoutContextStatuses",
     doc: "FanoutContextStatus is what the head in force says of a context: registered, so fan-out copies to its mailbox; retired, so it copies nothing more there; or unknown, a head in force that carries a loss mark, so it copies nothing there until a registration ends the loss. A context with no head in force has no state at all. Generated from FANOUT_CONTEXT_STATUSES.",
+  },
+  damage_kind: {
+    type: "FanoutDamageKind",
+    all: "AllFanoutDamageKinds",
+    doc: "FanoutDamageKind is what an owner stopped at damage at: skipped_sequence, a sequence of ENVOY_NOTIFICATIONS its durable skipped that two message gets and two deleted-list reads at least 30 seconds apart found neither stored nor deleted. A broken lead is no kind of it: that stop is not kept in the owner key. Generated from FANOUT_DAMAGE_KINDS.",
+  },
+  damage_stream: {
+    type: "FanoutDamageStream",
+    all: "AllFanoutDamageStreams",
+    doc: "FanoutDamageStream is a stream an owner stops at damage in: ENVOY_NOTIFICATIONS, for a skipped sequence. Generated from FANOUT_DAMAGE_STREAMS.",
+    goNames: { ENVOY_NOTIFICATIONS: "Notifications" },
   },
 };
 
@@ -98,7 +113,7 @@ function goType(type: FanoutFieldType, optional: boolean): string {
     case "enum":
       return LISTS[type.list].type;
     case "object":
-      return type.shape;
+      return optional ? `*${type.shape}` : type.shape;
     case "list":
       return `[]${goType(type.item, false)}`;
     default:
@@ -163,6 +178,13 @@ function renderShapeTable(name: string, shape: FanoutShape): string {
     const groups = shape.together.map((group) => `{${group.map((name) => JSON.stringify(name)).join(", ")}}`);
     head.push(`together: [][]string{${groups.join(", ")}}`);
   }
+  if (shape.heldWhen !== undefined) {
+    const rules = shape.heldWhen.map(
+      (rule) =>
+        `{field: ${JSON.stringify(rule.field)}, word: ${JSON.stringify(rule.word)}, fields: ${goStrings(rule.fields)}}`
+    );
+    head.push(`heldWhen: []fanoutHeldWhen{${rules.join(", ")}}`);
+  }
   const fields = shape.fields
     .map((field) => {
       const optional = field.optional ? ", optional: true" : "";
@@ -175,8 +197,9 @@ function renderShapeTable(name: string, shape: FanoutShape): string {
 function renderList(name: FanoutClosedListName): string {
   const list = LISTS[name];
   const words = FANOUT_CLOSED_LISTS[name];
+  const goNames = words.map((word) => `${list.type}${list.goNames?.[word] ?? goWord(word)}`);
   const constants = words
-    .map((word) => `\t${list.type}${goWord(word)} ${list.type} = ${JSON.stringify(word)}`)
+    .map((word, i) => `\t${goNames[i]} ${list.type} = ${JSON.stringify(word)}`)
     .join("\n");
   return `${comment(list.doc)}
 type ${list.type} string
@@ -186,7 +209,7 @@ ${constants}
 )
 
 // ${list.all} is every ${list.type}, in its list's order.
-var ${list.all} = []${list.type}{${words.map((word) => `${list.type}${goWord(word)}`).join(", ")}}`;
+var ${list.all} = []${list.type}{${goNames.join(", ")}}`;
 }
 
 function renderWakeReport(): string {

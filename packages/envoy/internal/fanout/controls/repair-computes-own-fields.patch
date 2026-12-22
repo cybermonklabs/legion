@@ -1,20 +1,24 @@
 Control repair-computes-own-fields of fanout-v-engine: a contender's repair carries project lines it computes
 itself from its own reads of Cipher, so it lands a pass whose decided fields no copy in ENVOY_CONTROL carries.
-It must fail the late-repair row's invariant read, TestADeposedContendersLateRepairIsARaceWriteTheChainPassesOver:
+It must fail TestADeposedContendersLateRepairIsARaceWriteTheChainPassesOver at C's pass, which stops where
+ENVOY_CONTROL's newest pass copy leads ENVOY_NOTIFICATIONS by more than one pass (lead_live_test.go:627):
   go -C packages/envoy test -tags natslive -count=1 -timeout 600s -run '^TestADeposedContendersLateRepairIsARaceWriteTheChainPassesOver$' ./internal/fanout/store/
 
 --- a/packages/envoy/internal/fanout/store/lead.go
 +++ b/packages/envoy/internal/fanout/store/lead.go
-@@ -616,6 +616,17 @@
+@@ -616,6 +616,20 @@
  // is its error.
  func (a *AuthorityWriter) repair(ctx context.Context, s leadState) (bool, error) {
  	rec := s.c.rec
 +	// Control repair-computes-own-fields: the repair carries the project lines the contender
-+	// computes itself from its own reads of Cipher.
-+	_, errs := a.readEach(ctx)
++	// computes itself from its own reads of Cipher and of each project's visibility.
++	_, errs, visibilities := a.readEach(ctx)
 +	rec.Projects = nil
 +	for i, project := range a.projects {
 +		line := listenerwire.CatchupPassProject{Project: project, Outcome: listenerwire.CatchupPassSucceeded}
++		if visibility := visibilities[i]; visibility.Visibility != native.ProjectVisibilityUnknown {
++			line.Visibility, line.VisibilityRevision = visibility.Visibility, &visibility.Revision
++		}
 +		if errs[i] != nil {
 +			line.Outcome = listenerwire.CatchupPassFailed
 +		}

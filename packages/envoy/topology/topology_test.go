@@ -48,18 +48,20 @@ func rowNamed(t *testing.T, name string) topology.Store {
 	return topology.Store{}
 }
 
-// The table holds exactly five stores and two durables in declaration order, with the declared
-// settings, each row naming its owner and the source of its settings; the revisions subjects
-// lie outside the notification stream's, and the CI events stream's subjects are the CI lane's,
-// which the notification stream does not capture. Dispatch's durable is named by the hub's
-// consumer-name mode, and ClickHouse's under its declared name in every mode.
-func TestTheTableDeclaresExactlyTheFiveStoresAndTwoDurables(t *testing.T) {
+// The table must name every intended store, no extras, with one kind and a source for each row.
+func TestTheTableDeclaresExactlyTheSevenStoresAndFourDurables(t *testing.T) {
 	t.Parallel()
 	stores := topology.Declared()
 	var names, consumers []string
 	for i, store := range stores {
-		if (store.Stream == nil) == (store.Bucket == nil) {
-			t.Fatalf("row %d sets a stream (%t) and a bucket (%t); a row is exactly one of them", i, store.Stream != nil, store.Bucket != nil)
+		kinds := 0
+		for _, present := range []bool{store.Stream != nil, store.Bucket != nil, store.Object != nil} {
+			if present {
+				kinds++
+			}
+		}
+		if kinds != 1 {
+			t.Fatalf("row %d sets %d store kinds, want one", i, kinds)
 		}
 		names = append(names, store.Name())
 		if store.Owner == "" || store.Source == "" {
@@ -72,10 +74,10 @@ func TestTheTableDeclaresExactlyTheFiveStoresAndTwoDurables(t *testing.T) {
 			}
 		}
 	}
-	if want := []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks", "ENVOY_CI_EVENTS"}; !slices.Equal(names, want) {
+	if want := []string{"ENVOY_CI_REVISIONS", "KV_envoy_listener", "ENVOY_MEASURE", "KV_legion_tasks", "ENVOY_CI_EVENTS", "ENVOY_INTAKE_DELIVERIES", "OBJ_envoy_intake_bodies"}; !slices.Equal(names, want) {
 		t.Fatalf("Declared() names %v, want exactly %v", names, want)
 	}
-	if want := []string{"ENVOY_CI_REVISIONS/dispatch-ci-revisions", "ENVOY_CI_EVENTS/clickhouse-ci"}; !slices.Equal(consumers, want) {
+	if want := []string{"ENVOY_CI_REVISIONS/dispatch-ci-revisions", "ENVOY_CI_EVENTS/clickhouse-ci", "ENVOY_INTAKE_DELIVERIES/envoy-intake-github", "ENVOY_INTAKE_DELIVERIES/envoy-intake-slack"}; !slices.Equal(consumers, want) {
 		t.Fatalf("Declared() declares the consumers %v, want exactly %v", consumers, want)
 	}
 

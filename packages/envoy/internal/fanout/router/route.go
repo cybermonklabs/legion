@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/fanout/protocol"
+	"github.com/sjawhar/envoy/internal/fanout/scan"
 	"github.com/sjawhar/envoy/internal/fanout/store"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -87,6 +88,8 @@ type Router struct {
 	window []routedSource
 	last   map[uint32]uint64
 	copied uint64
+	// aboveCheckpoint is len(window), and the most it held in the current timed window.
+	aboveCheckpoint scan.WindowMax
 	// mu guards window while lanes run, and pending and the lanes' copy steps. lanes are Run's lanes
 	// while it runs, nil otherwise, and pending the sources Run routed that some owner they concern
 	// has not confirmed yet, in stream order, each with how many have not (advance).
@@ -116,10 +119,12 @@ type routedSource struct {
 
 // ActivateRouter acquires the router slot of cfg on conn, a connection as fan-out's storage user,
 // and returns the router ready for its first source. It acquires the slot in every step
-// (store.Acquire) and keeps the slot's intervals from then on, its liveness among them; reads both
-// streams' identities, its checkpoint, witnessed by an unchanged rewrite, and the follows of every
-// context the owners committed, up to that witness (recoverRouter); opens its durable; and commits
-// its first checkpoint, the one it recovered, so its later batches accept it.
+// (store.Acquire) and keeps the slot's intervals from then on, its liveness among them; holds a
+// slot its takeover took in the phase damaged, routing nothing, until the damage ends and the
+// slot's owner writes its owner key active (store.Owner.HoldDamaged); reads both streams'
+// identities, its checkpoint, witnessed by an unchanged rewrite, and the follows of every context
+// the owners committed, up to that witness (recoverRouter); opens its durable; and commits its
+// first checkpoint, the one it recovered, so its later batches accept it.
 func ActivateRouter(ctx context.Context, conn *nats.Conn, cfg Config) (*Router, error) {
 	return activateRouter(ctx, conn, cfg, false)
 }
@@ -162,6 +167,7 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 		Partition: store.RouterSlot, Holder: cfg.Holder,
 		CheckpointEvery: cfg.CheckpointEvery, LivenessEvery: cfg.LivenessEvery, FenceRefreshEvery: cfg.FenceRefreshEvery,
 		Clock: cfg.Clock, Logger: cfg.Logger, ClockSkew: cfg.ClockSkew, ValidationClaims: cfg.ValidationClaims, Unreadable: cfg.Unreadable,
+		AfterOwnerKey: cfg.AfterOwnerKey,
 	})
 	if err != nil {
 		return nil, err
@@ -175,6 +181,9 @@ func activateRouter(ctx context.Context, conn *nats.Conn, cfg Config, ifFree boo
 			r.log.Warn("the router's slot owner stopped", "error", err)
 		}
 	}()
+	if err := owner.HoldDamaged(ctx); err != nil {
+		return nil, err
+	}
 	if err := r.readAfterHold(ctx); err != nil {
 		return nil, err
 	}
@@ -265,6 +274,7 @@ func (r *Router) readAfterHold(ctx context.Context) error {
 			r.seen = r.incoming[n-1].Seq
 		}
 		r.window = slices.DeleteFunc(r.window, func(w routedSource) bool { return mapPosition(w.seq) != w.seq })
+		r.aboveCheckpoint.Set(len(r.window))
 		r.viewChanges = slices.DeleteFunc(r.viewChanges, func(change routingChange) bool { return mapPosition(change.seq) != change.seq })
 		for p, seq := range r.last {
 			r.last[p] = mapPosition(seq)
@@ -324,6 +334,7 @@ func (r *Router) rewind(ctx context.Context) error {
 	r.incoming = append(sources, r.incoming...)
 	r.committed, r.copied, r.once = checkpoint.SourceSeq, checkpoint.SourceSeq, false
 	r.window, r.last = nil, map[uint32]uint64{}
+	r.aboveCheckpoint.Set(len(r.window))
 	return nil
 }
 
@@ -346,6 +357,7 @@ func (r *Router) recoverRouter(ctx context.Context) error {
 	}
 	r.seen, r.copied = r.committed, r.committed
 	r.window, r.last = nil, map[uint32]uint64{}
+	r.aboveCheckpoint.Set(len(r.window))
 	status, err := r.cfg.ClockSkew.Read(ctx, r.client, bus.Stream, "")
 	if err != nil {
 		return fmt.Errorf("router: read %s's first sequence: %w", bus.Stream, err)
@@ -360,6 +372,7 @@ func (r *Router) recoverRouter(ctx context.Context) error {
 			r.last[uint32(p)] = floor
 		}
 		r.window = []routedSource{{seq: floor, partitions: all}}
+		r.aboveCheckpoint.Set(len(r.window))
 	}
 	states, err := r.owner.RecoveredState()
 	if err != nil {
@@ -390,17 +403,33 @@ func (r *Router) restoreView(ctx context.Context, states map[string][]byte) erro
 }
 
 // undecided answers err, the error of what, unless it is a read that decides nothing
-// (store.ErrUndecided): then it reports it and waits a retry interval, for the caller to read
-// again, and answers nil, or the slot owner's stop, or ctx's error once ctx ends.
+// (store.ErrUndecided), or one the storage connection refused while nats.go reconnects it
+// (bus.ErrReconnecting), and answers the slot owner's stop where the owner has stopped. A read that
+// decides nothing it reports and waits a retry interval for, and one refused while the connection
+// reconnects it reports and waits for the connection to be back (store.AwaitReconnection), for the
+// caller to read again: after a reconnect the router's next read after a writer hold
+// (readAfterHold) reads everything a hold may have changed again. It answers nil then, ctx's error
+// once ctx ends, and err where the connection closed, since nothing reconnects it.
 func (r *Router) undecided(ctx context.Context, what string, err error) error {
-	if !errors.Is(err, store.ErrUndecided) {
+	reconnecting := errors.Is(err, bus.ErrReconnecting)
+	if !reconnecting && !errors.Is(err, store.ErrUndecided) {
 		return err
 	}
 	if stop := r.owner.Err(); stop != nil {
 		return stop
 	}
-	r.log.Warn("a read decides nothing yet; the router reads again", "what", what, "error", err)
-	return r.clock.Sleep(ctx, r.cfg.retryEvery())
+	if !reconnecting {
+		r.log.Warn("a read decides nothing yet; the router reads again", "what", what, "error", err)
+		return r.clock.Sleep(ctx, r.cfg.retryEvery())
+	}
+	r.log.Warn("a read was refused while the storage connection reconnects; the router writes nothing and reads again once the connection is back", "what", what, "error", err)
+	if store.AwaitReconnection(ctx, r.conn) {
+		return nil
+	}
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
 }
 
 // Term is the router's term.
@@ -410,6 +439,10 @@ func (r *Router) Term() uint64 { return r.owner.Term() }
 func (r *Router) Counts() Counts {
 	return Counts{Stored: r.stored.Load(), Routes: r.routes.Load()}
 }
+
+// TakeWindowMaxAboveCheckpoint ends the router's current timed window and answers the most sources
+// it held above its committed checkpoint at once in it (window, scan.WindowMax.Take).
+func (r *Router) TakeWindowMaxAboveCheckpoint() int { return r.aboveCheckpoint.Take() }
 
 // CopyStep is the first of a source's two steps. It takes the router's next source (receive) and
 // routes it to the owner of each partition it concerns, which takes it after every source routed
@@ -513,6 +546,7 @@ func (r *Router) CommitStep(ctx context.Context) error {
 		}
 		r.mu.Lock()
 		r.window = slices.DeleteFunc(r.window, func(w routedSource) bool { return w.seq <= through })
+		r.aboveCheckpoint.Set(len(r.window))
 		r.mu.Unlock()
 	}
 	for len(r.deliveries) > 0 {
@@ -556,7 +590,10 @@ func (r *Router) firstAbove(partition uint32, seq uint64) uint64 {
 // each source its last pull delivered on its lanes (route) while each lane has room, and takes
 // CommitStep once each checkpoint interval, whatever copy steps the lanes have in flight. A pull
 // waits at most until the next checkpoint is due; with sources taken and a lane with no room, the
-// router waits as long for a confirmation instead.
+// router waits as long for a confirmation instead. Where a read of the sources a delivery skipped
+// found damage, the router routes nothing more and commits nothing until the damage ends
+// (store.Owner.HoldDamaged), and then reads them again; the copy steps its lanes have in flight go
+// on meanwhile.
 func (r *Router) Run(ctx context.Context) error {
 	lanes := r.startLanes(ctx)
 	defer lanes.stop()
@@ -564,6 +601,9 @@ func (r *Router) Run(ctx context.Context) error {
 	commitAt := r.clock.Now().Add(every)
 	for {
 		if err := r.stopped(ctx); err != nil {
+			return err
+		}
+		if err := r.owner.HoldDamaged(ctx); err != nil {
 			return err
 		}
 		if err := lanes.failed(); err != nil {
@@ -840,15 +880,16 @@ func (r *Router) routed(seq uint64, partitions []uint32) {
 	}
 	if len(partitions) > 0 {
 		r.window = append(r.window, routedSource{seq: seq, partitions: partitions})
+		r.aboveCheckpoint.Set(len(r.window))
 	}
 }
 
 // concerns are the partitions src concerns, in ascending order: a context head's session's,
 // which the index of contexts takes first; every partition for an authority change or pass record;
 // the session's for direct mail, an agent input or a sender notice; each partition with a
-// registered context whose topics hold a topic's or a repository event's subject; and none for any
-// other source. Whether a context's scope permits a copy, or a cut or the authority withholds it,
-// the owner's core decides.
+// registered context whose topics hold a topic's or a repository event's subject
+// (protocol.TopicHolds); and none for any other source. Whether a context's scope permits a copy,
+// or a cut or the authority withholds it, the owner's core decides.
 func (r *Router) concerns(ctx context.Context, src protocol.Source) ([]uint32, error) {
 	cls := protocol.Classify(src.Subject)
 	switch cls.Class {
@@ -871,7 +912,7 @@ func (r *Router) concerns(ctx context.Context, src protocol.Source) ([]uint32, e
 			if st.Status != listenerwire.FanoutContextStatusRegistered {
 				continue
 			}
-			if slices.ContainsFunc(st.Topics, func(topic string) bool { return bus.SubjectContains(topic, src.Subject) }) {
+			if slices.ContainsFunc(st.Topics, func(topic string) bool { return protocol.TopicHolds(topic, src.Subject) }) {
 				out = append(out, native.FanoutPartition(key.Session, r.cfg.Partitions))
 			}
 		}

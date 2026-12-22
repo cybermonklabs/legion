@@ -10,10 +10,11 @@
 #
 #   database-skips.sh --report FILE [-run=PATTERN] [-skip=PATTERN] [--shard SHARD_TESTS DECLARED_TESTS] --package IMPORT_PATH
 #
-# Its callers: database-skips-check.sh, the `check` of the Go targets of the broker's packages, of
-# the Dispatch API's race targets and of mergebotgithub_test, converts the target's own test.log
-# with the Go SDK's test2json (//bazel/go:test2json) and runs this script over those events in the
-# target's sandbox; api-no-database-skips.sh reads EXPECTED_SKIPS off this file's text.
+# Its callers: database-skips-check.sh, the `check` of each Go target that
+# .github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests names, converts the
+# target's own test.log with the Go SDK's test2json (//bazel/go:test2json) and runs this script over
+# those events in the target's sandbox; api-no-database-skips.sh reads EXPECTED_SKIPS off this
+# file's text.
 #
 # `--report FILE` is the report to read. `--package IMPORT_PATH` names its package by the import
 # path the report names it with; events of any other package are not read.

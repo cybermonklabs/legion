@@ -3,11 +3,11 @@ import Cores.Acceptance.Settle.Common
 /-!
 # A rejoin that keeps the task's owed tasks is no settle
 
-doc.go:654-656: a task that implements nothing "goes back to its first attesting place, running, its Pass and
-JoinAttempt raised, its owed tasks mooted as entry superseded, and its join asked (join)". At `e6eeae09` nothing in
-`settle_moves` or `AttestationsSettled` read `Owed`, so `keepOut` met both. They now carry the chain of the pass's steps
-(`SettleAttest.SettleStep`), whose rejoin is `rejoinedFrom`: the owed tasks of the rejoined task are mooted and leave
-`Owed`.
+doc.go "To settle the attestations": a task that implements nothing "goes back to its first attesting place, running,
+its Pass and JoinAttempt raised, its owed tasks mooted as entry superseded, and its join asked (join)". At `e6eeae09`
+nothing in `settle_moves` or `AttestationsSettled` read `Owed`, so `keepOut` met both. They now carry the chain of the
+pass's steps (`SettleAttest.SettleStep`), whose rejoin is `rejoinedFrom`: the owed tasks of the rejoined task are mooted
+and leave `Owed`.
 
 `rejoinOwedCase` is `rejoinCase` with one task owed for `a`. The copy moots it (one `moot` effect, `Owed` empty) and
 asks the join (`rejoin_facts`, `keepOut_settle_differs`, the controls). `keepOut` rejoins `a` and asks the join but keeps
@@ -42,7 +42,7 @@ theorem keepOut_settle_differs :
     ((settleWith (patched rejoinOwedCase keepOut) rejoinOwedCase.s rejoinOwedCase.«at»).1.owed.filter
       (·.task == "a")).length = 1 ∧
     ((settle rejoinOwedCase.s rejoinOwedCase.«at»).1.owed.filter (·.task == "a")).length = 0 := by
-  rw [settleWith_patched_at _ _ rfl]
+  rw [settleWith_patched_at rejoinOwedCase keepOut rfl (releaseVerifying_of_none _ (by decide +kernel))]
   decide +kernel
 
 /-- Along any chain of the pass's steps from `rejoinOwedCase`, `i` is left and `a` rejoins, so the pass ends with no
@@ -59,9 +59,12 @@ theorem chain_moots (A : Stepping) (h : SettleChain rejoinOwedCase A) : A.s.owed
   have hX2 : X 2 = rejoinedFrom (X 1) 1 := (h1.1 (Or.inl (by decide +kernel))).1 (by decide +kernel)
   have hown : (X 0).s.owed = rejoinOwedCase.s.owed := by unfold Keeps3 at hK; rw [hK]
   have hid : ((X 0).s.tasks.getD 1 default).id = "a" := by rw [ht]; decide +kernel
+  -- no task of the case verifies, so the rejoin is the rejoin, not the wait for a verifying
+  have hv : aTaskVerifies (X 0).s.tasks = false := by rw [ht]; decide +kernel
   rw [← hend, hX2, hX1]
   unfold rejoinedFrom
-  dsimp only
+  simp only [hv, Bool.false_eq_true, ↓reduceIte]
+  try dsimp only
   rw [hown, hid]
   decide
 
