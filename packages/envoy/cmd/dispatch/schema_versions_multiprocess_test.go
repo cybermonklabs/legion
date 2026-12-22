@@ -126,6 +126,7 @@ func restoreSchemaMigrations(t *testing.T, ctx context.Context, tx pgx.Tx, versi
 		}
 	}
 }
+
 // requireTreeSchemaVersions checks the versions this tree's own declarations name: the decision
 // group (decision, reading, their attributes and choices, and ask's shaped), read from 12 and
 // created from 15, plan_task's skills and docs, read and created from 16, and its size, read from
