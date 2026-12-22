@@ -108,10 +108,14 @@ func composedObsoleteHolds(t *testing.T) {
 			return
 		}
 	}
+	// A run whose continuation with real agents did not run (v87RealAgentStep) is provisional, as a
+	// run with Agents B pending is: never v-in-flight's pass.
+	realAgent := v87RealAgentStep(t)
 	composedCapture(t, "obsolete-holds-complete.json", map[string]any{
 		"case": "obsolete-holds", "complete": true, "writer": obsoleteHoldsWriter, "early_in_flight": early,
 		"loaded_revision": obsoleteHoldsLoadedRevision, "loaded_sha256": digest, "pins": pins, "forms": obsoleteHoldsForms, "issues": seen,
-		"provisional": pins.AgentsB == "pending",
+		"real_agent": realAgent, "private": os.Getenv(v87PrivateEnv) == "1",
+		"provisional": pins.AgentsB == "pending" || realAgent == v87RealAgentNotRun,
 	})
 }
 
@@ -573,7 +577,7 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 			}
 			markdown = strings.Replace(markdown, opener, opener+" "+parent, 1)
 		}
-		given := owner.upload("plan.md", textPlan("default", "", "Keep the planner's work.")+"\n\n"+markdown, previous.Token)
+		given := v87PlanVersion(t, owner, f, textPlan("default", "", "Keep the planner's work.")+"\n\n"+markdown, previous.Token)
 		if given.id != f.Document || given.version != 2 {
 			t.Fatal("obsolete-holds owner did not write version 2 of the old planner document")
 		}
@@ -639,7 +643,7 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 			if strings.Count(previous.Markdown, text) != 1 {
 				t.Fatal("obsolete-holds old unattested document lacks the exact text to replace")
 			}
-			given := owner.upload("plan.md", strings.Replace(previous.Markdown, text, "Make the same change, with the clarified text.", 1), previous.Token)
+			given := v87PlanVersion(t, owner, f, strings.Replace(previous.Markdown, text, "Make the same change, with the clarified text.", 1), previous.Token)
 			if given.id != f.Document || given.version != 2 {
 				t.Fatal("obsolete-holds owner did not submit an invalid later version of the original plan")
 			}
@@ -678,6 +682,35 @@ func proveObsoleteHoldsPlan(t *testing.T, r *stepRecordsRig, f obsoleteHoldsFixt
 	if err := r.st.Pool().QueryRow(t.Context(), `select generation from issues where key = $1`, f.Issue).Scan(&generation); err != nil || generation != f.Generation {
 		t.Fatalf("v87 %s reached done at generation %d, want its stored generation %d: %v", f.Form, generation, f.Generation, err)
 	}
+}
+
+// v87PlanVersion gives markdown as the next version of f's plan document with the command line
+// client, `dispatch artifact --force` over the version whose token is token, in the person's shell
+// (v87PersonShell), and answers the version the document then holds, read from Dispatch's text
+// route.
+func v87PlanVersion(t *testing.T, owner *ownerStepsRig, f obsoleteHoldsFixture, markdown, token string) stored {
+	t.Helper()
+	file := filepath.Join(t.TempDir(), "plan.md")
+	if err := os.WriteFile(file, []byte(markdown), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	precondition, err := json.Marshal(map[string]string{"document": token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	shell := v87PersonShell(t, owner.dispatch)
+	out, code := shell.bun(nil, dispatchCLI(liveCLICheckout(t)), "artifact", "--issue", f.Issue, "--name", "plan.md",
+		"--content-file", file, "--force", "--precondition-json", string(precondition))
+	if code != 0 {
+		t.Fatalf("`dispatch artifact --issue %s --name plan.md --force` exited %d: %s%s", f.Issue, code, out.stdout, out.stderr)
+	}
+	now := owner.live(f.Document)
+	if now.Token == token {
+		t.Fatalf("`dispatch artifact --issue %s --name plan.md --force` left document %s at the version it replaced", f.Issue, f.Document)
+	}
+	composedCapture(t, f.Form+"-plan-version-cli.json", map[string]any{"issue": f.Issue, "document": f.Document,
+		"version": *now.Version, "exit": code, "stdout": string(out.stdout)})
+	return stored{id: f.Document, version: *now.Version}
 }
 
 func obsoleteHoldsStarts(t *testing.T, pool *store.Pool, issue, task string) []record.SuperviseRequest {

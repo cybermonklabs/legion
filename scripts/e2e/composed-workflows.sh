@@ -2,7 +2,9 @@
 # Real-process workflow verification and pinned-writer capture. Run in CI or a build Job, never an issue
 # pod. Reuses lib/live-daemon-proof.sh: loopback LEGION_TEST_PG_DSN (pgvector and CREATEDB),
 # Go, Bun after bun install, git, jj, jq, tar, awk, python3 and libpq are required. No model key,
-# live session database, Docker or OMP process is used. The library starts the real NATS server.
+# live session database or Docker is used. The obsolete-holds candidate case also needs tmux and
+# LEGION_OMP_PATH, the Oh My Pi the released legion-v28.13.1 checks when it boots on the paused copy;
+# that boot launches no agent. The library starts the real NATS server.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
@@ -26,11 +28,20 @@ control_patch=
 history_input=
 archives=${LEGION_E2E_COMPOSED_ARCHIVES:-}
 evidence=${COMPOSED_WORKFLOWS_EVIDENCE_DIR:-}
+# v-in-flight's seed: writers (the default, the pinned earlier writers' database, which the public
+# hosted run uses) or real-copy (a private copy of a real project's database that
+# LEGION_E2E_COMPOSED_V87_COPY names, in a private Job only).
+seed=writers
+seed_given=
+# The released legion-v28.13.1 asset the way back boots on the paused copy, by its published digest.
+v28_release_url=https://github.com/cybermonklabs/legion/releases/download/legion-v28.13.1/legion-linux-amd64.tar.gz
+v28_release_sha256=ddaa889a34225f2c9c62b54cf4f701b24a378af1ad348ed67980730fdb1af059
+v28_release=
 usage() {
   echo "usage: $0 [--cases NAME[,NAME...]] [--evidence-dir DIR]  (cases: readers, child-wait-defaults)" >&2
   echo "       $0 --cases readers --control remove-issue|drop-client-issue [--evidence-dir DIR]" >&2
   echo "       $0 --cases child-wait-defaults --control child-wait-all-prospective-starts|drop-default-child-input [--evidence-dir DIR]" >&2
-  echo "       $0 --cases obsolete-holds --holds-pins FILE [--control NAME] --evidence-dir DIR" >&2
+  echo "       $0 --cases obsolete-holds --holds-pins FILE [--seed writers|real-copy] [--control NAME] --evidence-dir DIR" >&2
   echo "       $0 --capture-early [--history-repo DIR] --evidence-dir DIR" >&2
   echo "       $0 --capture-writer HASH --forms ordinary-child,held-parent --evidence-dir DIR" >&2
   echo "       $0 --capture-writer $holds_writer --forms $holds_writer_forms --evidence-dir DIR" >&2
@@ -46,6 +57,7 @@ while (($#)); do
     --holds-pins) (($# >= 2)) || usage; holds_pins=$2; shift 2 ;;
     --control) (($# >= 2)) || usage; control=$2; shift 2 ;;
     --control-patch) (($# >= 2)) || usage; control_patch=$2; shift 2 ;;
+    --seed) (($# >= 2)) || usage; seed=$2; seed_given=1; shift 2 ;;
     --history-repo) (($# >= 2)) || usage; history_input=$2; shift 2 ;;
     --evidence-dir) (($# >= 2)) || usage; evidence=$2; shift 2 ;;
     --help|-h) usage ;;
@@ -60,7 +72,7 @@ case "$control" in
   *) [[ -z "$control_patch" ]] || refuse_input '--control-patch is only for the three source-level v87 controls' ;;
 esac
 if [[ -n "$capture_early" ]]; then
-  [[ -z "$cases_given$writer$forms$control$holds_pins" ]] || usage
+  [[ -z "$cases_given$writer$forms$control$holds_pins$seed_given" ]] || usage
 fi
 if [[ -n "$writer" ]]; then
   [[ -z "$cases_given$control$holds_pins" && -n "$forms" ]] || usage
@@ -103,6 +115,9 @@ else
       refuse_input 'obsolete-holds runs alone and requires --holds-pins FILE'
     if [[ -z "$capture_early" ]]; then
       command -v psql >/dev/null || refuse_input 'psql is required for the obsolete-holds way back'
+      command -v tmux >/dev/null || refuse_input 'tmux is required for the boot of the released legion-v28.13.1'
+      [[ "${LEGION_OMP_PATH:-}" == /* && -x "${LEGION_OMP_PATH:-}" ]] ||
+        refuse_input 'LEGION_OMP_PATH must name the Oh My Pi that the released legion-v28.13.1 checks at its boot'
     fi
   elif [[ -n "$holds_pins" ]]; then
     refuse_input '--holds-pins is only for obsolete-holds'
@@ -111,6 +126,20 @@ fi
 if [[ -n "$history_input" && -z "$holds_case" ]]; then
   refuse_input '--history-repo is only for obsolete-holds or --capture-early'
 fi
+case "$seed" in
+  writers) ;;
+  real-copy)
+    [[ -n "$holds_case" && -z "$capture_early" ]] || refuse_input '--seed real-copy is only for the obsolete-holds candidate case'
+    # A hosted run uploads its evidence, and the copy's records must stay in the private Job.
+    [[ "${GITHUB_ACTIONS:-}" != true ]] || refuse_input '--seed real-copy runs only in a private Job, never a hosted run'
+    copy=${LEGION_E2E_COMPOSED_V87_COPY:-}
+    copy=${copy#file://}
+    [[ "$copy" == /* && -f "$copy" && -r "$copy" && -s "$copy" ]] ||
+      refuse_input 'LEGION_E2E_COMPOSED_V87_COPY must name the private copy by an absolute path or a file URI'
+    command -v pg_restore >/dev/null || refuse_input 'pg_restore is required for --seed real-copy'
+    ;;
+  *) refuse_input "unknown seed $seed (writers or real-copy)" ;;
+esac
 if [[ -n "$archives" ]]; then
   # Staged archives give the trees. The candidate case also needs the commit graph for its
   # ancestry checks, from --history-repo (which may be a tree-less partial clone); the captures need none.
@@ -205,6 +234,7 @@ if [[ -n "$holds_case" ]]; then
     v87-overlap) assertion='v87 overlap refused: earlier daemon still served' ;;
     v87-ended-pause) assertion='v87 stored pause ended before candidate boot' ;;
     v87-lost-review-claim) assertion='v87 lost or changed the earlier claim' ;;
+    v87-lose-issue-record) assertion='v87 migration deleted the issues record' ;;
     v87-missing-review-entry) assertion="v87 missing review entry refused the earlier session's actual report" ;;
     v87-repeat-launch) assertion='v87 repeated launch of the same entered claim' ;;
     v87-omit-default-migration) assertion='v87 default-plan migration did not give legacy-' ;;
@@ -231,6 +261,13 @@ if [[ -n "$holds_case" ]]; then
     mapfile -t holds_revisions < <(jq -r '.predecessor,.tree,.s6,(.agents_b | select(. != "pending"))' "$holds_pins")
     holds_ancestors=$((${#holds_revisions[@]} - 1))
     holds_provisional=$(jq -r 'if .agents_b == "pending" then "true" else "false" end' "$holds_pins")
+    provisional_reasons=$(jq -r 'if .agents_b == "pending" then "the agents_b pin is pending" else "" end' "$holds_pins")
+    # The continuation with real agents takes its staging route from these inputs; a run that names
+    # none says "real-agent step not run" in its receipts and is provisional too.
+    if [[ -z "${LEGION_E2E_COMPOSED_REAL_AGENT_GATEWAY_URL:-}${LEGION_E2E_COMPOSED_REAL_AGENT_KEY_FILE:-}${LEGION_E2E_COMPOSED_REAL_AGENT_DISPATCH_URL:-}" ]]; then
+      holds_provisional=true
+      provisional_reasons+="${provisional_reasons:+; }the real-agent step did not run"
+    fi
     holds_revisions+=("$holds_head" "$holds_writer" "$preplan_writer" "$unattested_writer" "$planner_writer")
   fi
   # The revisions whose trees are built: the four writers, and for the candidate case the
@@ -285,6 +322,24 @@ if [[ -n "$holds_case" ]]; then
     --slurpfile pins "$evidence/obsolete-holds-pins.json" \
     '{candidate:$head, writer:$writer, unattested_writer:$attest, planner_writer:$planner,
       pins:$pins[0], control:$control, provisional:$provisional}' >"$evidence/obsolete-holds-builds.json"
+  # The way back boots the released legion-v28.13.1 itself: its asset, staged beside the archives
+  # or fetched from the public release, and held to the digest that release published.
+  v28_release=$scratch/legion-v28.13.1-legion-linux-amd64.tar.gz
+  if [[ -n "$archives" && -f "$archives/legion-v28.13.1-legion-linux-amd64.tar.gz" ]]; then
+    cp -- "$archives/legion-v28.13.1-legion-linux-amd64.tar.gz" "$v28_release"
+  else
+    command -v curl >/dev/null || refuse_input 'curl is required to fetch the released legion-v28.13.1'
+    curl -fsSL --retry 3 -o "$v28_release" "$v28_release_url" ||
+      refuse_input "cannot fetch legion-v28.13.1's legion-linux-amd64.tar.gz; stage it in LEGION_E2E_COMPOSED_ARCHIVES"
+  fi
+  [[ "$(sha256sum <"$v28_release" | awk '{print $1}')" == "$v28_release_sha256" ]] ||
+    refuse_input "the legion-linux-amd64.tar.gz staged for legion-v28.13.1 is not the one that release published"
+  printf '%s  %s\n' "$v28_release_sha256" legion-v28.13.1-legion-linux-amd64.tar.gz >"$evidence/v28-release-archive.sha256"
+  if [[ "$seed" == real-copy ]]; then
+    # The copy's records reach this run's evidence; it stays in the private Job's output.
+    printf '%s\n' 'Private: this evidence holds records of a real project. Never upload it, attach it, commit it or quote it.' \
+      >"$evidence/PRIVATE-DO-NOT-UPLOAD"
+  fi
   fi
   holds_harness=packages/daemon/internal/daemon/composed_workflows_obsolete_holds_writer_live_test.go
   review_harness=packages/daemon/internal/daemon/composed_review_hold_b1_writer_live_test.go
@@ -405,6 +460,8 @@ if [[ -n "$holds_case" ]]; then
     export LEGION_E2E_REPO_ROOT="$root" LEGION_E2E_COMPOSED_CASES=obsolete-holds
     export LEGION_E2E_COMPOSED_HOLDS_HEAD="$holds_head" LEGION_E2E_COMPOSED_HOLDS_PINS="$evidence/obsolete-holds-pins.json"
     export LEGION_E2E_COMPOSED_HOLDS_CONTROL="$control"
+    export LEGION_E2E_COMPOSED_V87_SEED="$seed" LEGION_E2E_COMPOSED_V28_RELEASE_ARCHIVE="$v28_release"
+    if [[ "$seed" == real-copy ]]; then export LEGION_E2E_COMPOSED_V87_PRIVATE=1; fi
     export LEGION_E2E_COMPOSED_HISTORICAL_ROOT="$scratch/historical/source" LEGION_E2E_COMPOSED_HISTORICAL_DRIVER="$scratch/historical/daemon.test"
     export LEGION_E2E_COMPOSED_PREDECESSOR_ROOT="$scratch/predecessor/source" LEGION_E2E_COMPOSED_PREDECESSOR_DRIVER="$scratch/predecessor/daemon.test"
     export LEGION_E2E_COMPOSED_UNATTESTED_ROOT="$scratch/unattested/source" LEGION_E2E_COMPOSED_UNATTESTED_DRIVER="$scratch/unattested/daemon.test"
@@ -435,9 +492,14 @@ if [[ -n "$holds_case" ]]; then
     fail "case did not run: $missing"
   missing=$(go_tests_passed "$evidence/case-results.log" TestComposedWorkflowsLive/obsolete-holds/early-in-flight) ||
     fail "required early cohort did not run: $missing"
-  jq -e --arg revision "$holds_head" '.complete == true and .loaded_revision == $revision and
-    (.issues | length == 4) and .retained_claims >= 11 and .pause > 0' "$evidence/v87-early-complete.json" >/dev/null ||
+  jq -e --arg revision "$holds_head" --arg seed "$seed" '.complete == true and .loaded_revision == $revision and
+    (.issues | length == 4) and .retained_claims >= 11 and .pause > 0 and .seed == $seed and
+    (.real_agent == "real-agent step not run") == .provisional' "$evidence/v87-early-complete.json" >/dev/null ||
     fail 'no complete early cohort receipt for the loaded candidate'
+  jq -e '.target_sha256 | test("^[a-f0-9]{64}$")' "$evidence/v87-way-back.json" >/dev/null ||
+    fail 'the way back did not boot the released legion-v28.13.1'
+  jq -e '.launches == []' "$evidence/v87-earlier-boot-launches.json" >/dev/null ||
+    fail 'the released legion-v28.13.1 launched on the paused copy'
   IFS=, read -r -a expected_forms <<<"$holds_writer_forms,$review_hold_forms"
   for form in "${expected_forms[@]}"; do
     missing=$(go_tests_passed "$evidence/case-results.log" "TestComposedWorkflowsLive/obsolete-holds/$form") ||
@@ -465,7 +527,9 @@ if [[ -n "$holds_case" ]]; then
     (.forms == ($forms | split(","))) and ((.issues | length) == (.forms | length))' "$evidence/obsolete-holds-complete.json" >/dev/null ||
     fail 'no complete obsolete-holds receipt for the loaded candidate'
   if [[ "$holds_provisional" == true ]]; then
-    echo "obsolete-holds: PROVISIONAL pass at $holds_head: the agents_b pin is pending, so this run is not the counted v-in-flight result"
+    echo "obsolete-holds: PROVISIONAL pass at $holds_head: $provisional_reasons, so this run is not the counted v-in-flight result"
+  elif [[ "$seed" == real-copy ]]; then
+    echo "obsolete-holds: PASS at $holds_head on the private real copy (evidence, private: $evidence)"
   else
     echo "obsolete-holds: PASS at $holds_head (evidence: $evidence)"
   fi

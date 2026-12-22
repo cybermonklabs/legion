@@ -293,14 +293,14 @@
     {
       "script": "composed-workflows-obsolete-holds.sh",
       "go_version_file": "packages/daemon/go.mod",
-      "apt": ["postgresql-client"],
+      "apt": ["postgresql-client", "tmux"],
       "bun": true,
-      "omp": false,
+      "omp": true,
       "jj": true,
       "dispatch_only": true,
       "evidence_variable": "COMPOSED_WORKFLOWS_EVIDENCE_DIR",
       "timeout_minutes": 120,
-      "why_hosted": "The exact branch names the candidate and pins the predecessor commits. The proof fetches the pinned commits, builds the archived writers, the predecessor and the candidate with their Dispatch, transfers isolated databases on the hosted loopback PostgreSQL service and uses the existing NATS harness and psql. No deployed daemon or GitHub App is contacted. No hosted run of it is measured yet, so its bound is a first estimate: six test-binary builds and the 60-minute proof."
+      "why_hosted": "The exact branch names the candidate and pins the predecessor commits. The proof fetches the pinned commits, builds the archived writers, the predecessor and the candidate with their Dispatch, transfers isolated databases on the hosted loopback PostgreSQL service and uses the existing NATS harness and psql. The way back boots the released legion-v28.13.1 executable, which it fetches from the public release and checks against its published digest, on the tmux runtime from apt, with the Oh My Pi install-omp gives as LEGION_OMP_PATH; that boot launches no agent. No deployed daemon or GitHub App is contacted. The hosted run uses the writer-built seed and stays provisional: its real-copy seed runs only in a private Job and its real-agent step has no route here. No hosted run of it is measured yet, so its bound is a first estimate: six test-binary builds and the 60-minute proof."
     },
     {
       "script": "owner-steps-client.sh",

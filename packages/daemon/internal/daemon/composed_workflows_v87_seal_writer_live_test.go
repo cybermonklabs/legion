@@ -39,18 +39,31 @@ const v87SealWait = 20 * time.Second
 // TestComposedWorkflowsSealV87 uses the same databases as the older writers, then applies the
 // final predecessor's typed record writers to rows its older release still serves.
 func TestComposedWorkflowsSealV87(t *testing.T) {
-	// Not parallel: the writer, candidate and rollback boot take turns on the same project.
+	// Not parallel: the writer and the candidate take turns on the same project.
 	if obsoleteHoldsLoadedRevision != "7a5969af083f634b7d189a758c6760cabd0dbead" {
 		t.Fatal("early project must be sealed by the pinned v28.13.1 executable")
 	}
 	p, board, dir := openV87Writer(t)
+	mode := os.Getenv("LEGION_E2E_COMPOSED_EARLY_SEAL")
+	if mode == "migrate" {
+		// openV87Writer has brought the restored copy of a real project to this release's schema
+		// with this release's own Store.Migrate, and its Dispatch has made its own database.
+		var newest int64
+		if err := p.st.Pool().QueryRow(t.Context(), `select max(version) from schema_version`).Scan(&newest); err != nil {
+			t.Fatalf("read the migrated copy's schema version: %v", err)
+		}
+		board.stop()
+		writeV87Receipt(t, filepath.Join(dir, "v87-early-migrate.json"), map[string]any{
+			"writer": obsoleteHoldsLoadedRevision, "newest": newest, "complete": true,
+		})
+		return
+	}
 	prior := readV87PrePlan(t, dir)
 	r := &ownerStepsRig{stepRecordsRig: v87SharedSteps(t, p, board, prior)}
 	// The daemon launches the project's controller here, which reads the controller's role file and
 	// skills from its repository's tree; the stand-in GitHub of this release answers no tree.
 	tree := v87ControllerTreeGitHub(t, r.github.url)
 	r.tune = func(o *overrides) { o.githubAPI = tree }
-	mode := os.Getenv("LEGION_E2E_COMPOSED_EARLY_SEAL")
 	var settled map[string]string
 	var pause int64
 	var pauseSession string
@@ -65,8 +78,6 @@ func TestComposedWorkflowsSealV87(t *testing.T) {
 		if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from issues`).Scan(&records); err != nil || records != 0 {
 			t.Fatalf("fresh v28.13.1 schema contains %d issues: %v", records, err)
 		}
-	case "rollback":
-		pause, pauseSession = bootV87AfterWayBack(t, r, prior)
 	case "overlap":
 		r.boot()
 		if r.d.state().Issues[prior.Issues[0].Issue].Phase == "" {
@@ -109,30 +120,6 @@ func v87ControllerTreeGitHub(t *testing.T, upstream string) string {
 	}))
 	t.Cleanup(server.Close)
 	return server.URL
-}
-
-func bootV87AfterWayBack(t *testing.T, r *ownerStepsRig, prior v87PrePlan) (int64, string) {
-	t.Helper()
-	r.boot()
-	state := r.d.state()
-	r.d.stop()
-	for _, old := range prior.Issues {
-		if state.Issues[old.Issue].Phase == "" {
-			t.Fatalf("v28.13.1 after way back did not load %s", old.Issue)
-		}
-	}
-	for _, call := range r.rt.Calls() {
-		if call.Spec.Issue != "" && (call.Method == "Spawn" || call.Method == "Resume") {
-			t.Fatalf("v28.13.1 launched %s during the retained project pause", call.Spec.Claim)
-		}
-	}
-	var pause int64
-	var session string
-	if err := r.st.Pool().QueryRow(t.Context(), `select id, by_session from project_pauses
-		where project = $1 and ended_at is null and by_kind = 'controller'`, prior.Project).Scan(&pause, &session); err != nil || pause <= 0 || session == "" {
-		t.Fatalf("v28.13.1 did not keep the original project paused: %v", err)
-	}
-	return pause, session
 }
 
 func sealV87EarlyProject(t *testing.T, r *ownerStepsRig, prior v87PrePlan) map[string]string {

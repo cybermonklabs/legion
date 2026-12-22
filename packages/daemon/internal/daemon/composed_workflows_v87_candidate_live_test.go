@@ -3,9 +3,11 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -40,7 +42,16 @@ type v87Snapshot struct {
 
 func proveV87EarlyCohort(t *testing.T) {
 	t.Helper()
-	db := captureV87Early(t)
+	realAgent := v87RealAgentStep(t)
+	var db earlyV87Databases
+	switch seed := os.Getenv(v87SeedEnv); seed {
+	case "", "writers":
+		db = captureV87Early(t)
+	case v87SeedCopy:
+		db = captureV87Copy(t)
+	default:
+		t.Fatalf("v-in-flight has no seed %q (writers or %s)", seed, v87SeedCopy)
+	}
 	control := os.Getenv("LEGION_E2E_COMPOSED_HOLDS_CONTROL")
 	if control == "v87-overlap" {
 		controlV87Overlap(t, db)
@@ -54,6 +65,9 @@ func proveV87EarlyCohort(t *testing.T) {
 	composedCapture(t, "v87-paused-before.json", pausedBefore)
 	if control == "v87-lost-review-claim" {
 		plantV87LostReviewClaim(t, db)
+	}
+	if control == "v87-lose-issue-record" {
+		plantV87LostIssueRecord(t, db)
 	}
 	forward, pg := migrateV87Early(t, db, db.daemon, before)
 	if control == "v87-omit-default-migration" {
@@ -160,8 +174,46 @@ func proveV87EarlyCohort(t *testing.T) {
 	proveV87EarlyWayBack(t, db, pausedBefore)
 	composedCapture(t, "v87-early-complete.json", map[string]any{
 		"project": db.project, "issues": db.issues, "retained_claims": len(before.Claims),
-		"paused_claims": len(pausedBefore.Claims), "pause": db.pause, "loaded_revision": obsoleteHoldsLoadedRevision, "complete": true,
+		"paused_claims": len(pausedBefore.Claims), "pause": db.pause, "loaded_revision": obsoleteHoldsLoadedRevision,
+		"seed": cmp.Or(os.Getenv(v87SeedEnv), "writers"), "private": os.Getenv(v87PrivateEnv) == "1",
+		"real_agent": realAgent, "provisional": realAgent == v87RealAgentNotRun, "complete": true,
 	})
+}
+
+// v87RealAgentNotRun is what a receipt says of v-in-flight's continuation with real agents where
+// the run names no route for it; such a run stays provisional and is never v-in-flight's pass.
+const v87RealAgentNotRun = "real-agent step not run"
+
+// v87RealAgentInputs is the staging route the continuation with real agents takes, each from the
+// environment: the model gateway's URL, the file holding its credential, and the staging Dispatch.
+var v87RealAgentInputs = []string{"LEGION_E2E_COMPOSED_REAL_AGENT_GATEWAY_URL", "LEGION_E2E_COMPOSED_REAL_AGENT_KEY_FILE",
+	"LEGION_E2E_COMPOSED_REAL_AGENT_DISPATCH_URL"}
+
+// v87RealAgentStep is the state of the continuation with real agents: not run where the
+// environment names none of its route. A route named in part, or named at all while no route exists
+// to continue a preserved session of the earlier release with real agents, fails the run rather
+// than passing without it.
+func v87RealAgentStep(t *testing.T) string {
+	t.Helper()
+	var named []string
+	for _, name := range v87RealAgentInputs {
+		if os.Getenv(name) != "" {
+			named = append(named, name)
+		}
+	}
+	if len(named) == 0 {
+		return v87RealAgentNotRun
+	}
+	if len(named) != len(v87RealAgentInputs) {
+		t.Fatalf("the real-agent continuation's staging route is named in part (%s); name all of %s or none",
+			strings.Join(named, ", "), strings.Join(v87RealAgentInputs, ", "))
+	}
+	if info, err := os.Stat(os.Getenv(v87RealAgentInputs[1])); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("%s names no readable credential file: %v", v87RealAgentInputs[1], err)
+	}
+	t.Fatalf("the real-agent continuation's staging route is named, but no staging route exists yet that holds a preserved " +
+		"session of legion-v28.13.1 for a real agent to continue; unset its inputs to run the rest provisionally")
+	return ""
 }
 
 func assertV87ClaimContinuity(t *testing.T, earlier, current []v87Claim, boundary string) {
@@ -216,6 +268,7 @@ func migrateV87Early(t *testing.T, db earlyV87Databases, dsn string, before v87S
 		}
 		t.Fatal("v87 migration added an unexpected project claim before boot")
 	}
+	assertV87NoRecordDeleted(t, before, out)
 	if n, err := st.Migrate(t.Context()); err != nil || n != 0 {
 		t.Fatalf("v87 second migration ran %d migrations, want zero: %v", n, err)
 	}
@@ -264,6 +317,56 @@ func snapshotV87(t *testing.T, dsn, project string) v87Snapshot {
 		t.Fatal("v87 snapshot did not enumerate claims and the recorded migrations")
 	}
 	return s
+}
+
+// v87RecordKeys names, for each table the snapshot reads, the columns that say which record a
+// row is: the primary key where no migration of this release rewrites it. A step start keeps its
+// issue alone, since 20261207052831 rekeys step_starts by generation, task, kind, place and
+// starts, gives a no-plan issue's starts its default task and place, and 20261215102522 folds a
+// generation-0 copy of a run into its generation-1 twin; a phase keeps its issue and role.
+var v87RecordKeys = map[string][]string{
+	"issues": {"key"}, "claims": {"token"}, "project_pauses": {"id"},
+	"issue_plans": {"issue", "generation", "version"}, "plan_tasks": {"issue", "generation", "task"},
+	"step_starts": {"issue"}, "phases": {"issue", "role"},
+}
+
+// assertV87NoRecordDeleted fails where a record of before has no record of after (v87RecordKeys):
+// "no record is deleted" of v-in-flight's expected result, read on the seven tables it names.
+func assertV87NoRecordDeleted(t *testing.T, before, after v87Snapshot) {
+	t.Helper()
+	for _, table := range slices.Sorted(maps.Keys(v87RecordKeys)) {
+		kept := map[string]bool{}
+		for _, key := range v87RecordIdentities(t, table, after.Rows[table]) {
+			kept[key] = true
+		}
+		for _, key := range v87RecordIdentities(t, table, before.Rows[table]) {
+			if !kept[key] {
+				t.Fatalf("v87 migration deleted the %s record %s", table, key)
+			}
+		}
+	}
+}
+
+// v87RecordIdentities is each row of rows, as snapshotV87 read table, by its v87RecordKeys columns.
+func v87RecordIdentities(t *testing.T, table string, rows json.RawMessage) []string {
+	t.Helper()
+	var decoded []map[string]json.RawMessage
+	if err := json.Unmarshal(rows, &decoded); err != nil {
+		t.Fatalf("decode the v87 %s snapshot: %v", table, err)
+	}
+	identities := make([]string, 0, len(decoded))
+	for _, row := range decoded {
+		parts := make([]string, 0, len(v87RecordKeys[table]))
+		for _, column := range v87RecordKeys[table] {
+			value, ok := row[column]
+			if !ok {
+				t.Fatalf("the v87 %s snapshot has a row with no %s", table, column)
+			}
+			parts = append(parts, column+"="+string(value))
+		}
+		identities = append(identities, strings.Join(parts, " "))
+	}
+	return identities
 }
 
 func assertV87DefaultRun(t *testing.T, pool *store.Pool, db earlyV87Databases, old earlyV87Issue) {
@@ -422,11 +525,18 @@ func verifyV87ParentWait(t *testing.T, r *stepRecordsRig, board *scratchDispatch
 			continue
 		}
 		r.on(old.Issue)
-		child := scratchIssueOf(t, board.base, db.settled["open-child"])
-		if child.Key == "" || child.Status == "done" || len(launchesSince(r.rt, claim.Token(old.Claim), 0)) != 0 {
+		// The person reads and closes the child with the command line client, which sends
+		// Dispatch's own routes, as a person's shell does (v87PersonShell).
+		person, child := v87PersonShell(t, board), db.settled["open-child"]
+		if child == "" || v87CLIStatus(t, person, child) == "done" || len(launchesSince(r.rt, claim.Token(old.Claim), 0)) != 0 {
 			t.Fatal("v87 legacy parent did not wait on its genuinely open child")
 		}
-		setDispatchStatus(t, board.base, child.Key, "done")
+		out, code := person.bun(nil, dispatchCLI(liveCLICheckout(t)), "issue-update", "--issue", child, "--status", "done",
+			"--reason", "The input the parent waited on is collected.")
+		if code != 0 || v87CLIStatus(t, person, child) != "done" {
+			t.Fatalf("`dispatch issue-update --issue %s --status done` exited %d and did not close the child: %s%s", child, code, out.stdout, out.stderr)
+		}
+		composedCapture(t, "v87-child-close-cli.json", map[string]any{"child": child, "exit": code, "stdout": string(out.stdout)})
 		r.awaitLaunch(claim.Token(old.Claim))
 		return
 	}
@@ -472,6 +582,37 @@ func verifyV87Continuation(t *testing.T, r *stepRecordsRig, old earlyV87Issue) {
 	if got := len(launchesSince(r.rt, f.Claim, 0)); got != 1 {
 		t.Fatalf("v87 %s launched its continuing %s claim %d times, want once", old.Form, role, got)
 	}
+	var generation int64
+	if err := r.st.Pool().QueryRow(t.Context(), `select generation from issues where key = $1`, old.Issue).Scan(&generation); err != nil ||
+		generation != old.Generation {
+		t.Fatalf("v87 %s reached done at generation %d, want its stored generation %d: %v", old.Form, generation, old.Generation, err)
+	}
+}
+
+// v87PersonShell is the person's own `dispatch` shell on board: a personal token Dispatch minted
+// for the person the harness acts as there (`smoke`, dispatchCall), with the person scope, so the
+// command line client acts as that person through Dispatch's own routes.
+func v87PersonShell(t *testing.T, board *scratchDispatch) cliShell {
+	t.Helper()
+	minter := &personHandoverRig{t: t, baseURL: board.base, scratch: board}
+	return cliShell{t: t, dir: t.TempDir(), session: "v87-person", base: board.base,
+		token: minter.mintPersonalToken("v87-person", "person")}
+}
+
+// v87CLIStatus is key's status as `dispatch read --issue` prints it on its Status line.
+func v87CLIStatus(t *testing.T, shell cliShell, key string) string {
+	t.Helper()
+	out, code := shell.bun(nil, dispatchCLI(liveCLICheckout(t)), "read", "--issue", key)
+	if code != 0 {
+		t.Fatalf("`dispatch read --issue %s` exited %d: %s%s", key, code, out.stdout, out.stderr)
+	}
+	for _, line := range strings.Split(string(out.stdout), "\n") {
+		if status, ok := strings.CutPrefix(line, "Status: "); ok {
+			return strings.TrimSpace(status)
+		}
+	}
+	t.Fatalf("`dispatch read --issue %s` printed no Status line: %s", key, out.stdout)
+	return ""
 }
 
 // resumeV87Owner registers the owner of issue that an earlier release launched, which this release

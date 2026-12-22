@@ -120,12 +120,7 @@ func proveV87EarlyWayBack(t *testing.T, db earlyV87Databases, pausedBefore v87Sn
 			t.Fatalf("v87 way back dropped the recorded version of retained migration %d", version)
 		}
 	}
-	v87Archive(t, "UNATTESTED", "TestComposedWorkflowsSealV87", db.pausedDaemon, db.pausedDispatch, "", "rollback", "v87-rollback-boot.log")
-	var restored earlyV87Seal
-	readV87Receipt(t, filepath.Join(composedEvidence(t), "v87-early-rollback.json"), &restored)
-	if restored.Writer != pausedV87Predecessor || restored.Project != db.project || restored.Pause != db.pause || restored.PauseSession != db.pauseSession || !restored.Complete {
-		t.Fatal("the exact v28.13.1 daemon did not observe the same paused project")
-	}
+	restored := bootV87ReleaseBinary(t, db)
 	afterBoot := snapshotV87(t, db.pausedDaemon, db.project)
 	composedCapture(t, "v87-after-earlier-boot.json", afterBoot)
 	if !slices.Equal(schemaVersions, afterBoot.Versions) {
@@ -145,8 +140,9 @@ func proveV87EarlyWayBack(t *testing.T, db earlyV87Databases, pausedBefore v87Sn
 		questionCounts[i] = len(rows)
 	}
 	composedCapture(t, "v87-way-back.json", map[string]any{
-		"target": restored.Writer, "applied_before": applied, "executed": executed, "without_way_back": retained,
-		"versions_after": schemaVersions, "pause": db.pause, "retained_question_and_spend_counts": questionCounts, "complete": true,
+		"target": restored.Version, "target_sha256": restored.BinarySHA256, "applied_before": applied, "executed": executed,
+		"without_way_back": retained, "versions_after": schemaVersions, "pause": db.pause,
+		"retained_question_and_spend_counts": questionCounts, "complete": true,
 	})
 }
 

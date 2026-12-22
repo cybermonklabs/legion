@@ -144,6 +144,24 @@ func plantV87LostReviewClaim(t *testing.T, db earlyV87Databases) {
 	}
 }
 
+// plantV87LostIssueRecord deletes the admitted boundary issue, which holds no claim, after the
+// before snapshot read it: the red of the "no record is deleted" check (assertV87NoRecordDeleted),
+// which must name it.
+func plantV87LostIssueRecord(t *testing.T, db earlyV87Databases) {
+	t.Helper()
+	key := db.settled["admitted"]
+	conn, err := connectV87Database(t, db.daemon, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(context.Background()) }()
+	tag, err := conn.Exec(t.Context(), `delete from issues where key = $1 and phase = 'admitted'
+		and not exists (select 1 from claims where issue = $1)`, key)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("v87 record-loss plant did not delete the one admitted issue %q: %v", key, err)
+	}
+}
+
 // assertV87StoredPause compares the paused copy with the earlier controller's receipt: the same
 // pause, still open, by that controller's session. The v87-ended-pause control ends it first.
 func assertV87StoredPause(t *testing.T, db earlyV87Databases) {

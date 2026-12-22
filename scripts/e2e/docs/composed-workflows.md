@@ -26,6 +26,7 @@ The nightly run excludes it.
 The proof needs Go, Bun after `bun install`, git, jj, jq, tar, awk, python3 and libpq.
 `LEGION_TEST_PG_DSN` must name an isolated loopback PostgreSQL server with pgvector and permission to create and drop databases.
 Pinned writer capture also needs a `pg_dump` compatible with that PostgreSQL server.
+The `obsolete-holds` candidate case also needs psql, tmux and `LEGION_OMP_PATH`, an Oh My Pi that the released `legion-v28.13.1` checks when it boots, and curl where the release asset is not staged.
 The proof starts no database.
 The shared [live-daemon harness](lib/live-daemon-proof.md#liblive-daemon-proofsh) starts NATS, using `LEGION_E2E_NATS_BIN` when supplied.
 Only agents/runtime, the external listener and GitHub's external API have substitutes.
@@ -131,6 +132,8 @@ Where the job runner cannot use Git's network transport, set `LEGION_E2E_COMPOSE
 Create each file with `git archive <full commit> | gzip -n`; do not repackage an expanded tree.
 `SHA256SUMS` names the compressed files by their relative filenames.
 The driver checks all four digests and Git tar commit IDs before building, then writes `verified-input-archives.sha256`.
+The candidate case also reads `legion-v28.13.1-legion-linux-amd64.tar.gz` from that directory where it is there, the release's own `legion-linux-amd64.tar.gz`; otherwise it fetches that asset from the public release.
+Either way the driver holds it to the digest the release published, `ddaa889a34225f2c9c62b54cf4f701b24a378af1ad348ed67980730fdb1af059`, and writes `v28-release-archive.sha256`.
 As an alternative, `--history-repo DIR` reads the same pins from an already provisioned Git repository with full history.
 Neither transport fetches Git history inside the capture job.
 
@@ -139,6 +142,11 @@ Supply exactly `predecessor`, `agents_b`, `tree`, `s6` and `migration`: full low
 The candidate must contain the integrated predecessor, and that predecessor must contain the `tree`, `s6` and `agents_b` revisions.
 While Agents B is not on main, `agents_b` may be the literal `pending`.
 Such a run checks every other input, writes `"provisional": true` in `obsolete-holds-complete.json`, prints `PROVISIONAL`, and is not the recorded `v-in-flight` result.
+A run is provisional in the same way while its continuation with real agents does not run.
+That step takes its staging route from the environment: `LEGION_E2E_COMPOSED_REAL_AGENT_GATEWAY_URL` (the model gateway), `LEGION_E2E_COMPOSED_REAL_AGENT_KEY_FILE` (the file holding its credential) and `LEGION_E2E_COMPOSED_REAL_AGENT_DISPATCH_URL` (the staging Dispatch).
+With none of them set, `v87-early-complete.json` and `obsolete-holds-complete.json` say `"real_agent": "real-agent step not run"`.
+A run that names only some of them fails.
+No staging route yet holds a preserved session of `legion-v28.13.1` for a real agent to continue, so a run that names all three fails too, rather than passing without the step.
 None of the inputs defaults to a branch head.
 This checks source ancestry; it does not make the historical writer's rows evidence of what Agents B, the tree release or S6 wrote.
 
@@ -156,8 +164,14 @@ When the saved prompt can be sent without rejudging a review, the migration also
 An unentered terminal place remains a native child-input wait at the same task and generation; it starts once when the real child closes.
 The isolated project pause stays in force through the migration, the migration's way back run by `psql -X -v ON_ERROR_STOP=1` and the integrated predecessor's boot.
 Reapplication keeps one pending delivery and the candidate delivers it after resume.
-Separately, the early paused copy runs the ordered ways back and boots the actual `legion-v28.13.1` daemon while its original controller pause stays active.
+Separately, the early paused copy runs the ordered ways back and boots the released `legion-v28.13.1` executable while its original controller pause stays active.
+That is the `legion` of the release's `legion-linux-amd64.tar.gz`, whose sha256 `e3e401688a99d9f525570e7894ac72b6373c5e20d13c4cad39f462ca95ef960c` and `legion version` the driver checks, and whose running process it reads from `/proc`.
+It runs `legion config check` and `legion start` on the tmux runtime that release ships, beside the archived v28.13.1 Dispatch, and reads its `/healthz` and `/legion/v1/state`.
+For 30 seconds after it serves, the driver reads each claim's recorded process and the panes of the daemon's tmux server: a new process or a pane is a launch, and `v87-earlier-boot-launches.json` must list none.
 Its schema comparison uses a fresh database migrated by that archive, with `step_starts.sign_off_placeholder` and the three documented retained shapes added only to the reference.
+After the migrations, every record the seven tables held before is still there, by its key (an issue, claim, pause, stored plan or plan task) or by its issue (a step start or a phase).
+The person closes the open child with `dispatch issue-update --status done` and reads it with `dispatch read`; the owners give their plan versions with `dispatch artifact --force`.
+Each runs this checkout's command line client against Dispatch's own routes, as a personal token of the person.
 For each textless entry the migration writes the original open obligation but no empty start.
 After rollback, reapplication and resume, the ordinary repair renders its tester prompt, delivers the same entry once, and closes that obligation.
 The reviewer fixtures require no physical start before the ordinary round judge runs.
@@ -166,6 +180,20 @@ Each case reads back the same technical handoff from Dispatch.
 The failed-claim case also lets the ordinary start's lease expire after a failed finish and requires replay to keep the first confirmed delivery and launch count.
 The plan cases take the same older unattested version with one warning, refuse a text-only later version, and finish on the original plan. The planner-block case keeps each original block under one default task.
 The receipt and archive records identify the loaded commits and executable digests.
+
+### The seed: `--seed writers|real-copy`
+
+`--seed` chooses the database the early cohort starts from.
+`writers`, the default and the public hosted run's, is the database the pinned earlier writers write, as above.
+`real-copy` restores a copy of a real project's database off production, which a private Job names in `LEGION_E2E_COMPOSED_V87_COPY` (an absolute path or a `file://` URI) and which `pg_restore` restores with no owner, privilege or comment.
+The name and the copy's records never reach a tracked file, a commit, a pull request, a GitHub comment or a public run.
+The script refuses `real-copy` in a hosted run (`GITHUB_ACTIONS=true`), writes `PRIVATE-DO-NOT-UPLOAD` into the evidence directory, and the receipts say `"private": true`; keep that evidence in the private Job's output.
+The route brings the copy to `legion-v28.13.1`'s schema with that release's own `Store.Migrate` first (`TestComposedWorkflowsSealV87` with seal `migrate`).
+The archived v28.13.1 Dispatch then imports each issue of the copy's project at the status the copy stores, through Dispatch's own routes, in key order; a number the copy holds no issue at is an issue of its own, which the import closes.
+`v87-copy-census.json` lists which named case the copy holds and which writer makes each one it lacks.
+A named case the copy lacks is added only by a writer of the earlier release.
+No copy of the daemon's database holds the planner's blocks, which Dispatch's plan document holds, and only the planner before cybermonklabs/legion#6097 writes them, a release older than the schema the copy is brought to first.
+So the route stops at the census, naming that case and any other that no writer of `legion-v28.13.1` makes, until the owner lets the older writers into the copy.
 
 Run each negative case separately with `--control NAME` and a fresh evidence directory:
 
@@ -183,6 +211,7 @@ Run each negative case separately with `--control NAME` and a fresh evidence dir
 | `v87-overlap` | The actual earlier daemon still serves, and the candidate cannot take the same project's lock or migrate its database. |
 | `v87-omit-default-migration` | The entire embedded default-plan migration is absent. If a later migration fails before boot, `v87-whole-migration-omission.json` records that first error without claiming the missing-plan test ran. |
 | `v87-lost-review-claim` | The earlier reviewing claim's exact token is missing from the project census. |
+| `v87-lose-issue-record` | The admitted issue, deleted after the before read, is a record the migrations lost. It is the red of the record check, not one of v-in-flight's nine controls. |
 | `v87-missing-review-entry` | The earlier reviewer's actual report is refused at the missing persisted entry. |
 | `v87-ended-pause` | The earlier controller ended the original pause before the candidate boot. |
 | `v87-repeat-launch` | Reading the first boot's actual launch again fails the paused boot's launch comparison. |
