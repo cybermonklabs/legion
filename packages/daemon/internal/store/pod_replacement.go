@@ -116,12 +116,14 @@ func (s *Store) PodReplacements(ctx context.Context, project string) ([]PodRepla
 // PodReplacementStands is whether a record of a replacement of issue's pod stands in project: the
 // yes or no that PodReplacements answers for one issue, read by the issue's key alone.
 func (s *Store) PodReplacementStands(ctx context.Context, project, issue string) (bool, error) {
-	var stands bool
-	if err := s.pool.QueryRow(ctx, `select exists (select 1 from pod_replacements where project = $1 and issue = $2)`,
-		project, issue).Scan(&stands); err != nil {
-		return false, fmt.Errorf("read whether a record of %s's pod replacement stands: %w", issue, err)
-	}
-	return stands, nil
+	return ReadOnly(ctx, s.pool, "read standing pod replacement", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var stands bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from pod_replacements where project = $1 and issue = $2)`,
+			project, issue).Scan(&stands); err != nil {
+			return false, fmt.Errorf("read whether a record of %s's pod replacement stands: %w", issue, err)
+		}
+		return stands, nil
+	})
 }
 
 // PodReplacementFinish is what a finish of a record did (FinishPodReplacement).
