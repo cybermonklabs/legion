@@ -221,6 +221,7 @@ func applyCommandRows(t *testing.T, client agentwire.Client, runID string, want 
 }
 
 func TestSignedInCommandApprovalAndUndo(t *testing.T) {
+	t.Parallel()
 	t.Run("ordered_split_with_selective_approval_and_real_reversal", func(t *testing.T) {
 		w := newCommandWitness(t)
 		parent := createTestIssue(t, w.alice, commandWitnessProject, "Original ferry work")

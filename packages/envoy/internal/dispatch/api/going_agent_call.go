@@ -45,6 +45,15 @@ func (a *AgentListener) call(ctx context.Context, request agentwire.CallRequest)
 	}
 	switch request.Kind {
 	case agentwire.KindDecision:
+		var approved bool
+		err := a.s.deps.Store.Pool.QueryRow(ctx, `select coalesce((select state = 'approved'
+			from going_plans where run_id = $1::uuid order by plan desc limit 1), false)`, request.Run).Scan(&approved)
+		if err != nil {
+			return answer, goingWorkerError(agentwire.CallCall, request.Run, err)
+		}
+		if approved {
+			return answer, goingAgentRefusal(agentwire.CodeCallRefused, "run the approved rows before making another decision")
+		}
 		return a.decisionCall(ctx, request, woken)
 	case agentwire.KindRoute:
 		answer, refusal = a.routeCall(ctx, request, caller)
@@ -167,8 +176,8 @@ func goingAgentReadRoute(pattern string) bool {
 }
 
 func (a *AgentListener) routeCall(ctx context.Context, request agentwire.CallRequest, caller resolvedCaller) (agentwire.CallAnswer, *agentwire.Error) {
-	if request.Row != nil {
-		return agentwire.CallAnswer{}, goingAgentRefusal(agentwire.CodeWriteNotApproved, "this server does not run worker writes")
+	if request.Row != nil || goingWriteTool(request.Tool) {
+		return a.callApprovedRow(ctx, request)
 	}
 	path, refusal := a.readPath(ctx, request)
 	if refusal != nil {

@@ -617,6 +617,10 @@ func (s *server) claimWrite(
 	if err != nil {
 		return claimApplied{}, err
 	}
+	mutation := goingMutation(ctx)
+	if err := mutation.checkIssue(before); err != nil {
+		return claimApplied{}, err
+	}
 	change, err := decide(before)
 	if errors.Is(err, errHolderUnjudged) {
 		return claimApplied{}, errStaleResolution
@@ -675,6 +679,9 @@ func (s *server) claimWrite(
 			return claimApplied{}, err
 		}
 		applied = claimApplied{issue: after, legionManagedStatus: managed, event: *appended}
+	}
+	if err := mutation.keepIssue(ctx, tx, "claim", before, applied.issue, http.StatusOK); err != nil {
+		return claimApplied{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return claimApplied{}, err
