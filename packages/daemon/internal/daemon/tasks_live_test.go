@@ -1112,14 +1112,29 @@ func (l *liveTasksRun) takeStartsOf(tasks ...string) map[string]takenPrompt {
 // (nextPromptOn): the next prompt that tells a step of a task, passing over each that tells none
 // (passOver), taken (take), with its agent, which it counts as an agent of a step of the issue
 // (played).
+// scratchMergeTaken is, per issue key, whether the walk took a merging step (scratch only: the
+// forced merger-first order of the steps-read experiment).
+var scratchMergeTaken = map[string]bool{}
+
 func (l *liveTasksRun) nextStepOn(what string) (*stepClaimant, taskStep) {
 	l.t.Helper()
+	var held []takenPrompt
 	for {
 		c, prompt := l.nextPromptOn(what)
 		step, ok := taskStepOf(prompt)
 		if !ok {
 			l.passOver(c, prompt)
 			continue
+		}
+		// Scratch: hold a retro's prompt back until the walk took a merging step of the issue, so the
+		// merger's prompt is worked first whenever both come.
+		if phase.Phase(step.phase) == phase.Retro && !scratchMergeTaken[l.key] {
+			held = append(held, takenPrompt{agent: c, prompt: prompt})
+			continue
+		}
+		l.queue = append(held, l.queue...)
+		if phase.Phase(step.phase) == phase.Merging {
+			scratchMergeTaken[l.key] = true
 		}
 		l.take(c, prompt, step)
 		l.played[l.key][c.token] = true
