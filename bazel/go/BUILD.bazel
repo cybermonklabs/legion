@@ -86,11 +86,13 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# Check runtime shard assignment; the shell harness also reads this binary's listings.
+# Check runtime shard assignment; the shell harness also reads this binary's listings. It is a
+# plain go_test, so it holds //:bazel_pins (.bazelversion) itself, as the test macros give theirs.
 _go_test(
     name = "shard_fixture_test",
     size = "small",
     srcs = ["testdata/shard_fixture_test.go"],
+    data = ["//:bazel_pins"],
     shard_count = 3,
 )
 
