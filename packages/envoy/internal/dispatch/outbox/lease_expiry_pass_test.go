@@ -381,7 +381,7 @@ func startExpiryPassRow(t *testing.T, name string, call expiryPassCall, fake *cl
 // the gate opens once both of held's connections, its client's and its notice reader's, have seen
 // the cut.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxCutFromNATSInItsExpiryPassReleasesThePublisher(t *testing.T) {
 	for _, call := range expiryPassCalls {
 		t.Run(call.name, func(t *testing.T) {
@@ -422,7 +422,7 @@ func TestAnOutboxCutFromNATSInItsExpiryPassReleasesThePublisher(t *testing.T) {
 // is seen in its confirmed flush on the clock of the connection it went out on (readWindow), and
 // the probe's flush on the client's.
 //
-// Not parallel: it swaps the default logger (logtest.SetDefault).
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
 func TestAnOutboxWhoseNATSGoesSilentInItsExpiryPassGivesThePublisherToTheOther(t *testing.T) {
 	for _, call := range expiryPassCalls {
 		t.Run(call.name, func(t *testing.T) {
