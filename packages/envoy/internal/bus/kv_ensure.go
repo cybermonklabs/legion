@@ -231,7 +231,7 @@ func openKeyValue(ctx context.Context, logger *slog.Logger, guard time.Duration,
 	// on that error alone (cmd/listener's openExisting), holding at its gates. Any other missing
 	// bucket is StoreNotMade, of a store the process makes with the variable unset where this open
 	// would create it (openOrCreate).
-	operatorMade := owner != nil && owner.operatorMade
+	operatorMade := owner != nil
 	var outcome streamCreateOutcome
 	switch {
 	case errors.Is(err, nats.ErrBucketNotFound) && mode == openOnly:
