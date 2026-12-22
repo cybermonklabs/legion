@@ -20,6 +20,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -138,7 +139,7 @@ func TestALostMessageReplyPostsOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	transport := &messageKeyTransport{base: dispatch.BearerTransport(token, nil), drop: true}
-	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(base, transport), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(base, api.DaemonAPIVersion(), transport), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +147,7 @@ func TestALostMessageReplyPostsOnce(t *testing.T) {
 		t.Fatalf("after lost reply: %d rows, want one", got)
 	}
 	// The real server committed before the proxy hid its event from the retry.
-	bodies, err := dispatch.New(base, dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	bodies, err := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0].Body, record.MessageMarker(id)) {
 		t.Fatalf("direct read after dropped reply: %q, %v", bodies, err)
 	}
@@ -157,7 +158,7 @@ func TestALostMessageReplyPostsOnce(t *testing.T) {
 	if got := outboxRows(t, pool); got != 0 {
 		t.Fatalf("after retry: %d rows, want none", got)
 	}
-	bodies, err = dispatch.New(base, dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-2*time.Hour))
+	bodies, err = dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-2*time.Hour))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0].Body, record.MessageMarker(id)) {
 		t.Fatalf("direct read after retry: %q, %v; want exactly one marked message", bodies, err)
 	}
@@ -214,7 +215,7 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 		t.Fatal("the first request did not claim its key")
 	}
 	transport := &messageKeyTransport{base: dispatch.BearerTransport(d.token, nil)}
-	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(d.base, transport), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(d.base, api.DaemonAPIVersion(), transport), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +232,7 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 	if err := tx.Commit(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-done; err != nil {
+	if err := testwait.Receive(t, "the first request's answer", done); err != nil {
 		t.Fatal(err)
 	}
 	now = now.Add(time.Hour)
@@ -242,7 +243,7 @@ func TestAKeyInFlightAnswerIsTriedAgainWithTheSameKey(t *testing.T) {
 		t.Fatalf("after retry: %d rows, want none", got)
 	}
 	transport.check(t, key)
-	bodies, err := dispatch.New(d.base, dispatch.BearerTransport(d.token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-2*time.Hour))
+	bodies, err := dispatch.New(d.base, api.DaemonAPIVersion(), dispatch.BearerTransport(d.token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-2*time.Hour))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0].Body, record.MessageMarker(id)) {
 		t.Fatalf("messages = %q, %v; want exactly one", bodies, err)
 	}
@@ -462,7 +463,7 @@ func TestANoticeStoppedBeforeItsRowSettlesIsReplayedUnderItsKeyAfterARestart(t *
 	r := startNoticeRestart(t, natsURL, scratch, proxy)
 	now := time.Now().UTC()
 	id := r.postStopped(t, issue, record.MessagePost{Body: "A notice across a daemon restart."})
-	direct := dispatch.New(scratch.base, dispatch.BearerTransport(scratch.token, nil))
+	direct := dispatch.New(scratch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(scratch.token, nil))
 	bodies, err := direct.NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0].Body, record.MessageMarker(id)) {
 		t.Fatalf("before restart: posts=%q, err=%v", bodies, err)
@@ -495,7 +496,7 @@ func TestANoticeAnOlderDaemonPostedAsAMessageIsNotPostedAgain(t *testing.T) {
 	postAs(t, d, issue, "messages", keyed.Posted(keyedID), messageKey("LEGION", keyedID))
 	postAs(t, d, issue, "messages", unkeyed.Posted(unkeyedID), "")
 	requests := &requestLog{base: dispatch.BearerTransport(d.token, nil)}
-	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(d.base, requests), log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(d.base, api.DaemonAPIVersion(), requests), log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := runner.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -542,7 +543,7 @@ func TestALongNoticeIsFoundWholeInEitherEventKind(t *testing.T) {
 		issues[route] = issue
 	}
 	requests := &requestLog{base: dispatch.BearerTransport(d.token, nil)}
-	restarted := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(d.base, requests), log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
+	restarted := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: dispatch.New(d.base, api.DaemonAPIVersion(), requests), log: quietLogger(), now: func() time.Time { return now }, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: func() time.Time { return now }}
 	if err := restarted.RunOnce(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -626,7 +627,7 @@ func TestAKeyReusedAnswerIsSettledByTheNextTrysMarkerRead(t *testing.T) {
 	now := time.Now().UTC()
 	row := record.OutboxRow{ID: 42, Issue: issue, Kind: record.OutboxKindDispatchMessage, CreatedAt: now}
 	transport := &messageKeyTransport{base: dispatch.BearerTransport(token, nil), drop: true, refuseArtifact: true}
-	runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(base, transport), log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+	runner := &outbox{dispatchProject: "LEGION", dispatch: dispatch.New(base, api.DaemonAPIVersion(), transport), log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
 	payload := record.MessagePost{Body: "Original message.", Artifact: &record.MessageArtifact{Name: "full-list", Content: "A full list."}}
 	if err := runner.message(context.Background(), row, payload); err == nil {
 		t.Fatal("the first reply was not dropped")
@@ -646,7 +647,7 @@ func TestAKeyReusedAnswerIsSettledByTheNextTrysMarkerRead(t *testing.T) {
 	if len(transport.keys) != 2 || transport.keys[0] != transport.keys[1] || transport.keys[0] != "legion-LEGION-outbox-42" || transport.bodies[0] == transport.bodies[1] {
 		t.Fatalf("posts: keys=%q bodies=%q; want two different bodies under the same key", transport.keys, transport.bodies)
 	}
-	bodies, err := dispatch.New(base, dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
+	bodies, err := dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)).NoticeBodiesSince(context.Background(), issue, now.Add(-time.Second))
 	if err != nil || len(bodies) != 1 || !strings.Contains(bodies[0].Body, record.MessageMarker(row.ID)) {
 		t.Fatalf("messages = %q, %v; want exactly one marked message", bodies, err)
 	}
