@@ -32,8 +32,7 @@ const priorWorkerKey = "inventory-builder";
 const guidanceMarker = "Inventory planning guide: independent review";
 const configuredRole = "inventory-checker";
 const priorPlan = `:::plan_task{#inventory steps="implementer:${priorWorkerKey} tester acceptance:owner"}
-Write \`runs/{{ISSUE}}/inventory.txt\` with the lines \`apples\` and \`oranges\`, in that order.
-Push the task branch and open its pull request. Test the exact contents before owner acceptance.
+Write \`runs/{{ISSUE}}/inventory.txt\` with the lines \`apples\` and \`oranges\`, in that order. Push the task branch and open its pull request. Test the exact contents before owner acceptance.
 :::
 `;
 const inventoryWork =

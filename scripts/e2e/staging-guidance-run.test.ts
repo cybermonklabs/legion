@@ -24,6 +24,16 @@ for (const condition of ["guided", "unguided"] as const) {
         if (action === "create") {
           if (!label) throw new Error("create is missing its case label");
           calls.push(label);
+          if (label === "guidance-prior-plan") {
+            const planPath = args[args.indexOf("--plan-file") + 1];
+            if (!planPath) throw new Error("the prior issue needs its fixture plan");
+            const plan = await readFile(planPath, "utf8");
+            expect(plan.trimEnd().split("\n")).toEqual([
+              ':::plan_task{#inventory steps="implementer:inventory-builder tester acceptance:owner"}',
+              expect.stringMatching(/^Write .* Push the task branch .* owner acceptance\.$/u),
+              ":::",
+            ]);
+          }
           if (label === `guidance-${condition}`) {
             expect(args).not.toContain("--plan-file");
             if (condition === "unguided") {
