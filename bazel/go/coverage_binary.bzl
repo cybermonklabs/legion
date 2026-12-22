@@ -18,10 +18,9 @@ a file no Go build reads builds no new binary. The action copies the srcs, links
 go:embed refuses a link), to their workspace paths in a temporary tree, and runs the
 SDK's go test -c in the package's directory there: that SDK as GOROOT, the declared module tree
 (bazel/go/module_proxy.bzl) as its one module source, build and module caches of its own, no go env
-file or toolchain switch, without cgo, and with -trimpath, so the binary's bytes depend on its
-declared inputs. Like bazel/go/sdk_command.bzl's action it also runs the host's shell and GNU
-coreutils (mktemp, cp, xargs, rm), which its key does not hold and which copy files and nothing
-the binary is made of.
+file or toolchain switch, without cgo, and with -trimpath. The host's shell and file utilities
+stage the declared files, and awk and paste turn go list's output into the comma-separated
+-coverpkg argument. These host tools are not declared inputs to the action.
 
 An explicit coverpkg selects packages such as the standard-library walks above. Alternatively,
 modules emits the go list mapping of every non-standard dependency to its module. The same
