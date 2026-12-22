@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `dispatch result` with no `--request-id` asks the Legion daemon of its pane (`LEGION_DAEMON_URL`,
+  `GET /legion/v1/claims/request`, presenting the pane's boot token) for the request of the work its
+  claim does now, and sends it as `request_id`. The flag always wins; outside a Legion pane, on any
+  failure, or on an answer that is no request id, the result names no request, as before (INFRA-979
+  plan row 75).
+time: 2026-12-22T13:42:31Z
+custom:
+    Issue: INFRA-979

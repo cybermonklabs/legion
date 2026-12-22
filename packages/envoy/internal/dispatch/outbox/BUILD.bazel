@@ -81,6 +81,7 @@ go_test(
         "ask_answer_cases_test.go",
         "ask_opened_test.go",
         "attempt_test.go",
+        "attestation_recorded_test.go",
         "claim_test.go",
         "copy_rule_snapshot_test.go",
         "core_denied_test.go",

@@ -8,6 +8,7 @@
 import type { CheckResultRecorded } from "@legion/contracts";
 import { actorText } from "../actor-text";
 import { printableJson, printableLine, printableStrings } from "../runner-log";
+import { readSecretFile } from "../secret-file";
 import { printsJson } from "./as-of";
 import { formatCheckResults, recorderPhrase } from "./check-results";
 import {
@@ -24,6 +25,49 @@ import {
 import { dispatchAnswered, refusalWithCode } from "./failures";
 import { withWriteRecipients } from "./results";
 import { specCheckResultCommand, specCheckResultsCommand } from "./spec-check-results";
+
+/** The form of a request id Dispatch takes as a result's `request_id`: `step/<id>` or
+ *  `delivery/<id>`, the id 1 to 128 characters of `A-Z a-z 0-9 . _ : -`. */
+const requestIdForm = /^(step|delivery)\/[A-Za-z0-9._:-]{1,128}$/;
+
+/** How long `dispatch result` waits for the Legion daemon's answer before it names no request. */
+const legionRequestWait = 3_000;
+
+/**
+ * The request a `dispatch result` names (`request_id`): its `--request-id` where it gives one,
+ * which always wins, and otherwise the request of the work this pane's Legion claim does now,
+ * which the Legion daemon at `LEGION_DAEMON_URL` answers at `GET /legion/v1/claims/request` for
+ * the claim whose launch minted the pane's boot token (`LEGION_BOOT_TOKEN_FILE`, else
+ * `LEGION_BOOT_TOKEN`), so a worker passes no flag. Outside a Legion pane, on any failure, on an
+ * answer that names none and on one that is not a request id, it is undefined, and the result
+ * names no request, as a result recorded before the daemon answered did.
+ */
+export async function resultRequest(
+  args: CommandContext["args"],
+  env: Readonly<Record<string, string | undefined>>,
+  fetchImpl: typeof fetch
+): Promise<string | undefined> {
+  const given = optionalString(args, "request_id");
+  if (given !== undefined) return given;
+  const daemon = env.LEGION_DAEMON_URL;
+  if (daemon === undefined || daemon === "") return undefined;
+  try {
+    const boot =
+      env.LEGION_BOOT_TOKEN_FILE !== undefined
+        ? await readSecretFile("LEGION_BOOT_TOKEN_FILE", env.LEGION_BOOT_TOKEN_FILE)
+        : env.LEGION_BOOT_TOKEN;
+    if (boot === undefined || boot === "") return undefined;
+    const answer = await fetchImpl(new URL("/legion/v1/claims/request", daemon), {
+      headers: { authorization: `Bearer ${boot}` },
+      signal: AbortSignal.timeout(legionRequestWait),
+    });
+    if (!answer.ok) return undefined;
+    const { requestId } = (await answer.json()) as { requestId?: unknown };
+    return typeof requestId === "string" && requestIdForm.test(requestId) ? requestId : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 /** Whether the CLI's `--dry-run` of a call asks Dispatch what the call's write would answer: a
  *  `dispatch result` record of an issue's check, whose dry run prints the result line the record
@@ -94,7 +138,10 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     ...defined("skipped", optionalNumber(args, "skipped")),
     ...defined("excluded", optionalNumber(args, "excluded")),
     ...defined("screenshots", optionalStringArray(args, "screenshots")),
-    ...defined("request_id", optionalString(args, "request_id")),
+    ...defined(
+      "request_id",
+      await resultRequest(args, context.input.env ?? process.env, context.input.fetchImpl ?? fetch)
+    ),
   };
   const input = {
     actor,
