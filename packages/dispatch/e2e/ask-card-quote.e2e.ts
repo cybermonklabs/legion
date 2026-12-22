@@ -915,6 +915,8 @@ for (const variant of quoteRecoveryCases) {
           const focus = HTMLElement.prototype.focus;
           const into = Element.prototype.scrollIntoView;
           const to = window.scrollTo;
+          const by = window.scrollBy;
+          const scrollTop = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
           const record = (name: string, target: Element | null, args: unknown[]) => {
             calls.push({
               name,
@@ -936,6 +938,19 @@ for (const variant of quoteRecoveryCases) {
             record("to", null, args);
             Reflect.apply(to, window, args);
           };
+          window.scrollBy = (...args: unknown[]) => {
+            record("by", null, args);
+            Reflect.apply(by, window, args);
+          };
+          if (scrollTop?.configurable && scrollTop.set !== undefined) {
+            Object.defineProperty(Element.prototype, "scrollTop", {
+              ...scrollTop,
+              set(this: Element, value: number) {
+                record("scrollTop", this, [value]);
+                scrollTop.set?.call(this, value);
+              },
+            });
+          }
           window.addEventListener("scroll", () => record("event", document.activeElement, []));
         });
       }
