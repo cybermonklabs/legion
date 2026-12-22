@@ -7,11 +7,11 @@ import Cores.Workflow.DoneKept
 # Guarantee 1 as it is stated, over a fact and over a run, and 8a whole
 
 INFRA-6532, in the owner's form of 2026-12-18 23:17Z: guarantee 1 (LEGION's progress guarantee) is stated in full, with
-no exclusion hypothesis. From a state that meets the loader's contract (`InvL`: `ContractL`; where no hold stands, the
-running steps `Occupants`; and where no hold and no PR-9 state stands, every task's history `Ledger []`) and the
-evidence's invariants (`Kept`, `ProgressKept.lean`), every fact whose acts meet the contract on acts (`FactActsL`) keeps
-both, and, where each notice the fact's result owes reaches its recipient, leaves a next move for every open task of an
-issue that wants agents (`Progressing`). The same holds at every state of a run of facts.
+no exclusion hypothesis. From a state that meets the loader's contract (`InvL`: `ContractL`, `LingerLoadClosed`;
+where no hold stands, the running steps `Occupants`; and where neither a hold nor a PR-9 state stands, every task's
+history `Ledger []`) and the evidence's invariants (`Kept`, `ProgressKept.lean`), every fact whose acts meet
+`FactActsL` keeps both. Where each notice the fact's result owes reaches its recipient, the fact also leaves a next
+move for every open task of an issue that wants agents (`Progressing`). The same holds at every state of a run of facts.
 
 Each premise is a contract a Go test discharges or a named gap (INFRA-6532's assumption ledger maps them). Three
 configurations #10082's Go reaches are not excluded by any premise: a hold (`NoHolds`: the loader
@@ -53,10 +53,20 @@ def ContractL (s : State) : Prop :=
     (∀ w ∈ s.agentWaiters, w.episode ≠ 0) ∧ EntriesBelow s ∧ (RunsApart s ∧ NoMergeWaits s) ∧
     (∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n)
 
-/-- The state the statement starts from: the loader's contract; where no hold stands, the running steps; and where no
-hold and no PR-9 state (`Writes.ReadmitStalls`) stands, every task's history. -/
+/-- Between committed facts, a lingering tree has no open run whose end rule has fired. On
+main `a159b46f`, the root leave writes the linger (`workflow/linger.go:1137–1140`); the same
+fact settles the members (`workflow/run_end.go:186,269–292,584–608,781–828`). The next fact
+loads only open runs (`corerun/workflowcore/settle_inputs.go:29–46`). `runOver` retains the
+exemptions for open non-phase retros and merges that can still land.
+`TestRootLingerEndsNonExemptMemberRunsBeforeTheNextFact` checks this boundary in Go. -/
+def LingerLoadClosed (s : State) : Prop :=
+  s.lingers = true → ∀ r ∈ s.openRuns, runOver s r none = false
+
+/-- The loader's contract and the between-facts linger boundary; where no hold stands, the running steps;
+and where neither a hold nor a PR-9 state (`Writes.ReadmitStalls`) stands, every task's history. -/
 def InvL (s : State) : Prop :=
-  ContractL s ∧ (NoHolds s → Occupants s ∧ (¬ Writes.ReadmitStalls s → Ledger [] s))
+  ContractL s ∧ LingerLoadClosed s ∧
+    (NoHolds s → Occupants s ∧ (¬ Writes.ReadmitStalls s → Ledger [] s))
 
 /-- The contract on a list of acts as the statement reads it: `ActsOK` (`Progress.lean`) whose write clause asks of the
 state a write leaves `ContractL`, and the running steps where no hold stands; no `NoHolds` or `OwesApart`. -/
@@ -104,11 +114,15 @@ theorem contractL_of {s : State} (h : Contract s) : ContractL s := by
   obtain ⟨h1, h2, h3, h4, h5, h6, -, h8, h9, h10⟩ := h
   exact ⟨h1, h2, h3, h4, h5, h6, h8, h9, h10⟩
 
-theorem invL_of {s : State} (h : Inv s) : InvL s := ⟨contractL_of h.1, fun _ => ⟨h.2.2.2, fun _ => h.2.2.1⟩⟩
+theorem invL_of {s : State} (h : Inv s) : InvL s := by
+  refine ⟨contractL_of h.1, ?_, fun _ => ⟨h.2.2.2, fun _ => h.2.2.1⟩⟩
+  intro hl
+  rw [h.2.1.1] at hl
+  cases hl
 
 theorem inv_of_L {s : State} (h : InvL s) (hn : NoHolds s) (hr : ¬ Writes.ReadmitStalls s) (ha : OwesApart s) :
     Inv s :=
-  ⟨contract_of_L h.1 ha, hn, (h.2 hn).2 hr, (h.2 hn).1⟩
+  ⟨contract_of_L h.1 ha, hn, (h.2.2 hn).2 hr, (h.2.2 hn).1⟩
 
 /-- `ActsL`, where every write leaves no hold and no owe beside a run of another place or generation, is `ActsOK`. -/
 theorem actsOK_of_actsL {stepFn : State → Event → State × List Effect} {guard : State → Act → Prop}

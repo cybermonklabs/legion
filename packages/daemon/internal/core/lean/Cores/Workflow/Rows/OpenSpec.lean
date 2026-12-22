@@ -298,7 +298,7 @@ theorem opensIn_holdsStart {issue owner : String} (st : Stepping) (t : Task) (mb
       exact opensIn_awaitChildren st (taskIndex st.s.tasks t.id).1 t mb c ended h
   · simp only [holdsStart, hr, ↓reduceIte, Id.run_pure]
     split
-    · exact opensIn_holdRetro st (taskIndex st.s.tasks t.id).1 t _ ended h
+    · exact opensIn_holdRetro st (taskIndex st.s.tasks t.id).1 { t with retroHeldMovedBack := mb } _ ended h
     · exact opensIn_awaitChildren (tellEnded st ended) (taskIndex st.s.tasks t.id).1 t mb c ended
         (opensIn_tellEnded st ended h)
 

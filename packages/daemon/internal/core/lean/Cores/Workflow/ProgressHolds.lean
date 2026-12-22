@@ -8,9 +8,8 @@ The copy still has the holds R29, R41 and R42 forbid, which the plan's p-core-ho
 proof's invariant keeps none (`NoHolds`, `Progress.lean`); the statement does not assume that (`ProgressStated.lean`),
 and `fact_keeps_progress_step` (`ProgressFinal.lean`) splits on a hold at the fact's first state or after one of its
 writes: that branch is a `sorry` naming p-core-holds, and `holds_stalls` is its control on the statement's own terms
-(`InvL`, `Kept`, `FactActsL`): the lingering tree, a state the loader gives (the issue row's linger, which the engine
-writes), from which one fact leaves an open task with no next move. Here on #10082's core (re-checked 2026-12-19: each
-counterexample and control below holds on that core). For holds
+(`InvL`, `Kept`, `FactActsL`): the lingering tree after the root's leave has ended the planner's run, from which a late
+planner completion leaves an open task with no next move. For holds
 (1) to (3) this file gives, on the copy's `step`, a state `s` that meets `Contract`, `Ledger []` and
 `Occupants` and fails `NoHolds` in that one part (the same state without the hold meets `Inv`), and a fact whose acts
 meet `FactActs` after which the issue, which wants agents, has an open task with no next move for any `reaches`; and the
@@ -644,20 +643,38 @@ theorem stale_children_excluded :
 
 /-! ## The control of the statement's hold split -/
 
-/-- **The hold split's control** (`fact_keeps_progress_step`, `ProgressFinal.lean`; p-core-holds): `lingering` meets
-the statement's premises, the loader's contract `InvL` and `Kept` (no evidence), the planner's completion meets
-`FactActsL`, a hold stands (the tree lingers), and the fact leaves task `a` open with no next move: guarantee 1 is false
-there, so its branch is a `sorry`. -/
+/-- The root's leave ends the planner run in the earlier fact. A later planner report
+still finds the saved entry, but there is no open run or start owed for it. -/
+def lingeringAfterLeave : State :=
+  { lingering with openRuns := [], owed := [], runningAgents := [] }
+
+/-- The real between-facts linger boundary does not remove the stall: the report still
+leaves the task planning without an open planner run or a new implementer start. -/
 theorem holds_stalls :
-    InvL lingering ∧ Kept lingering ∧ FactActsL step 300 [] [] lingering [] plannedFact ∧ ¬ NoHolds lingering ∧
-    ∀ reaches, ¬ Progressing reaches (factOf step lingering plannedFact 300 [] []) := by
-  obtain ⟨hC, hL, hO, hN, -, hF, hP⟩ := lingers_cx
-  exact ⟨⟨contractL_of hC, fun _ => ⟨hO, fun _ => hL⟩⟩, kept_empty rfl, factActsL_of hF, hN, hP⟩
+    InvL lingeringAfterLeave ∧ Kept lingeringAfterLeave ∧
+    FactActsL step 300 [] [] lingeringAfterLeave [] plannedFact ∧ ¬ NoHolds lingeringAfterLeave ∧
+      ∀ reaches, ¬ Progressing reaches (factOf step lingeringAfterLeave plannedFact 300 [] []) := by
+  refine ⟨⟨?_, by unfold LingerLoadClosed lingeringAfterLeave; decide +kernel,
+    fun h => by have h0 := h.1; change true = false at h0; cases h0⟩, kept_empty rfl, ?_, by decide +kernel, fun reaches => ?_⟩
+  · unfold ContractL
+    refine ⟨?_, ?_, ?_, ⟨fun _ => 0, ?_⟩, ?_⟩ <;> (try unfold NoMergeWaits) <;> decide +kernel
+  · simp only [plannedFact, FactActsL, ActsL, CloseOKL]
+    decide +kernel
+  · exact not_progressing (by decide +kernel) (by decide +kernel)
+      (idle_no_move (by decide +kernel) (by decide +kernel) (by decide +kernel)
+        (by decide +kernel) (by decide +kernel))
 
 /-- The hold split's control refutes guarantee 1 for the copy's `step`. -/
 theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by
   obtain ⟨hI, hK, hF, -, hP⟩ := holds_stalls
   exact hP (fun _ => True) (h (fun _ => True) _ _ _ _ _ hI hK hF (fun _ _ _ => trivial)).2.2
+
+/-- A run containing only the same admitted late completion has the same stalled state. -/
+theorem staged_linger_refutes_run : ¬ RunKeepsProgress step := fun h => by
+  obtain ⟨hI, hK, hF, -, hP⟩ := holds_stalls
+  have facts : FactsOKL step lingeringAfterLeave [(plannedFact, 300, [], [])] := ⟨hF, trivial⟩
+  exact hP (fun _ => True) (h (fun _ => True) lingeringAfterLeave [(plannedFact, 300, [], [])] hI hK facts
+    1 (by decide) (by decide) (fun _ _ _ => trivial))
 
 /-! ## The axioms check -/
 
@@ -705,6 +722,8 @@ theorem holds_refutes : ¬ FactKeepsProgress step := fun h => by
 #guard_msgs in #print axioms holds_stalls
 /-- info: 'Workflow.Progress.Holds.holds_refutes' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms holds_refutes
+/-- info: 'Workflow.Progress.Holds.staged_linger_refutes_run' depends on axioms: [propext, Classical.choice, Quot.sound] -/
+#guard_msgs in #print axioms staged_linger_refutes_run
 
 end Holds
 end Progress

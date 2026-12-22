@@ -953,6 +953,9 @@ MODULES = {
     "Cores.Workflow.Faults.HeldWithoutWait": [
         "Cores.Workflow.LackingRules",
     ],
+    "Cores.Workflow.Faults.HoldLinger": [
+        "Cores.Workflow.StagedLinger",
+    ],
     "Cores.Workflow.Faults.InferredRecorded": [
         "Cores.Workflow.Proofs",
     ],
@@ -1811,6 +1814,9 @@ MODULES = {
         "Cores.Workflow.SettleAttest",
         "Cores.Workflow.SignOffRest",
     ],
+    "Cores.Workflow.StagedLinger": [
+        "Cores.Workflow.Step",
+    ],
     "Cores.Workflow.StartAgentExclusive": [
         "Cores.Workflow.C5Queue",
         "Cores.Workflow.StartOneDecider",
@@ -2096,6 +2102,7 @@ ENTRIES = {
             "Cores.Workflow.Faults.FirstStartRejoin",
             "Cores.Workflow.Faults.HandOffOpensRun",
             "Cores.Workflow.Faults.HeldReleaseEarly",
+            "Cores.Workflow.Faults.HoldLinger",
             "Cores.Workflow.Faults.MergeTakenOffMain",
             "Cores.Workflow.Faults.MergedSentBack",
             "Cores.Workflow.Faults.OnMainStaleJoinSkips",

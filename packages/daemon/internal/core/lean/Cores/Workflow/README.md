@@ -112,9 +112,11 @@ Guarantee 1 (LEGION 2026-12-17 22:45Z, shape A): after every fact, every open ta
 next move. It is stated IN FULL, with no exclusion hypotheses (the owner's form, 2026-12-18 23:17Z):
 [ProgressStated.lean](ProgressStated.lean)'s `FactKeepsProgress` and `RunKeepsProgress` (`InvL s → Kept s → FactActsL
 … → notices reach → InvL ∧ Kept ∧ Progressing`), and 8a whole, `PlanCarriedOut` (the kept-tasks half, `step_keeps_tasks` and
-`run_keeps_tasks` of [DoneKept.lean](DoneKept.lean), and guarantee 1). [ProgressFinal.lean](ProgressFinal.lean) proves
-`fact_keeps_progress_step`, `run_keeps_progress_step` and `plan_carried_out_step`. The proof is b66fed97's
-(`origin/infra-6532/progress`) ported onto #10082's core: [Fact.lean](Fact.lean), [Progress.lean](Progress.lean), the
+`run_keeps_tasks` of [DoneKept.lean](DoneKept.lean), and guarantee 1).
+[ProgressFinal.lean](ProgressFinal.lean) states `fact_keeps_progress_step`, `run_keeps_progress_step` and
+`plan_carried_out_step` with admitted branches; none is registered for axiom checking. The corresponding
+fact and run statements have checked refutations for a late planner report after the root leaves (`ProgressHolds.lean`).
+The invariant proof uses [Fact.lean](Fact.lean), [Progress.lean](Progress.lean), the
 event chain (ProgressEntry*, ProgressAttestPass, ProgressSettle, ProgressEvents*, ProgressAvailable,
 [ProgressRequests.lean](ProgressRequests.lean) for S6's move back, retry and lost worker, and the owner's sign-off,
 ProgressSignOff), the report and
@@ -171,7 +173,8 @@ part `NoMergeWaits` among them: no held start is a merge's, which every core eve
 engine write the copy models and every write of the close keep (`write_noMergeWaits`,
 `Writes.closeAct_noMergeWaits`), and the loader reads from the core's own waits (`Progress.lean` cites the Go); without
 it a re-admission breaks the ledger outside PR-9's configuration (`Stalls.readmit_needs_noMergeWaits`);
-`Occupants` where no hold stands; `Ledger []` where neither a hold nor a PR-9 state stands), `Kept`, and the contract on
+`LingerLoadClosed`, which checks each open run against the linger end rule; `Occupants` where no hold stands;
+`Ledger []` where neither a hold nor a PR-9 state stands), `Kept`, and the contract on
 acts `FactActsL` (`ActsL`: a write leaves `ContractL`, and `Occupants` where no hold stands; `EventOK`'s report clause
 admits row 3's wait, `RefusedStart`: a start the engine refused for a lost role or model stays owed with no run, the
 controller told once, and counts as M1). Three configurations the Go

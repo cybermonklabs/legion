@@ -3515,6 +3515,7 @@ func TestLean_SettleFixpoint_waits_settle(t *testing.T) {
 var proofsSettle = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProofsSettle",
 	"Workflow.SettleFrame.settled_pass",
 	"Workflow.SettleFrame.settled_settle",
+	"Workflow.SettleFrame.round_hold_controls",
 	"Workflow.pass_moves_frame")
 
 func TestLean_SettleFrame_settled_pass(t *testing.T) {
@@ -3523,6 +3524,10 @@ func TestLean_SettleFrame_settled_pass(t *testing.T) {
 
 func TestLean_SettleFrame_settled_settle(t *testing.T) {
 	proofsSettle.Check(t, "Workflow.SettleFrame.settled_settle")
+}
+
+func TestLean_SettleFrame_round_hold_controls(t *testing.T) {
+	proofsSettle.Check(t, "Workflow.SettleFrame.round_hold_controls")
 }
 
 func TestLean_pass_moves_frame(t *testing.T) {
