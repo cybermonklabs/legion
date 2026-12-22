@@ -23,6 +23,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/blockers"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -579,7 +580,7 @@ type mnwCountedDispatch struct {
 // newMNWCountedDispatch is the daemon's client of the scratch Dispatch at base, with the agent
 // bearer token, as the daemon reads it.
 func newMNWCountedDispatch(base, token string) *mnwCountedDispatch {
-	return &mnwCountedDispatch{Client: dispatch.New(base, dispatch.BearerTransport(token, nil)), reads: map[string]int{}}
+	return &mnwCountedDispatch{Client: dispatch.New(base, api.DaemonAPIVersion(), dispatch.BearerTransport(token, nil)), reads: map[string]int{}}
 }
 
 func (d *mnwCountedDispatch) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
