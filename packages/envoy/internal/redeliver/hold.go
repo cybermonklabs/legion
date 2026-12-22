@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
@@ -384,7 +385,7 @@ func (s *Sweeper) strikeHold(ctx context.Context, revise func(hold) (hold, bool)
 		}
 		switch {
 		case next.empty() && revision != 0:
-			err = s.state.Delete(key, nats.LastRevision(revision))
+			err = s.state.DeleteWithin(ctx, key, jetstream.LastRevision(revision))
 		case revision == 0:
 			_, err = s.state.CreateWithin(ctx, key, data)
 		default:
@@ -463,7 +464,7 @@ func (s *Sweeper) clearHold(ctx context.Context, start hold) {
 		return
 	}
 	if err == nil {
-		err = s.state.Delete(s.key(holdKey), nats.LastRevision(revision))
+		err = s.state.DeleteWithin(ctx, s.key(holdKey), jetstream.LastRevision(revision))
 	}
 	if err != nil && !bus.IsCASConflict(err) && !errors.Is(err, nats.ErrKeyNotFound) {
 		s.Logger.Warn("webhook redelivery rate limit not cleared", append(s.hookAttrs(), "error", bucketErr(err))...)
