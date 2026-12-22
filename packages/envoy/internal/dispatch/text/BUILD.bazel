@@ -68,6 +68,7 @@ exports_files(
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//packages/envoy/internal/dispatch/refs:__pkg__",
         "//packages/envoy/internal/dispatch/text/mentions:__pkg__",
+        "//packages/envoy/loadtest:__pkg__",
     ],
 )
 

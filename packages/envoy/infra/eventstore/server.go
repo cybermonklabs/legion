@@ -11,9 +11,16 @@ import (
 )
 
 // configXML is ConfigDir's ConfigFile. Its comments are the operator's, who reads the file in the
-// server's container; they say why each part is there.
+// server's container; they say why each part is there. Without .Keeper it is a one-server store
+// with Keeper inside the server; with .Keeper, the hosts of a Keeper ensemble of its own, it is
+// one replica of several.
 var configXML = template.Must(template.New(ConfigFile).Parse(`<!--
+{{- if .Keeper}}
+  Legion's event store: one ClickHouse server of several replicas, on the image's own config.xml
+  with these overrides.
+{{- else}}
   Legion's event store: one ClickHouse server, on the image's own config.xml with these overrides.
+{{- end}}
   The logs go to the console alone: a log file would fill the container's own disk.
 -->
 <clickhouse>
@@ -30,6 +37,28 @@ var configXML = template.Must(template.New(ConfigFile).Parse(`<!--
     <tcp_port>{{.NativePort}}</tcp_port>
     <mysql_port remove="1"/>
     <postgresql_port remove="1"/>
+{{- if .Keeper}}
+    <!--
+      Each replica fetches the parts it lacks from another over the interserver port, at the name
+      the other recorded in Keeper: the server's own stable name, from {{.InterserverHostEnv}}.
+    -->
+    <interserver_http_port>{{.InterserverHTTPPort}}</interserver_http_port>
+    <interserver_http_host from_env="{{.InterserverHostEnv}}"/>
+    <!--
+      ClickHouse Keeper runs apart, as an ensemble of three, so the store keeps its quorum while
+      one Keeper server is away: Legion's tables are Replicated, its database is a Replicated one,
+      and its access statements run ON CLUSTER events, the cluster of that database, which needs
+      distributed_ddl.
+    -->
+    <zookeeper>
+{{- range .Keeper}}
+        <node>
+            <host>{{.}}</host>
+            <port>{{$.KeeperPort}}</port>
+        </node>
+{{- end}}
+    </zookeeper>
+{{- else}}
     <!--
       The Replicated database engine refuses to run without an interserver port. The server is the
       database's one replica, which fetches parts from no other, so it names itself by loopback, an
@@ -61,6 +90,7 @@ var configXML = template.Must(template.New(ConfigFile).Parse(`<!--
             <port>{{.KeeperPort}}</port>
         </node>
     </zookeeper>
+{{- end}}
     <distributed_ddl>
         <path>/clickhouse/task_queue/ddl</path>
     </distributed_ddl>
@@ -88,12 +118,27 @@ var configXML = template.Must(template.New(ConfigFile).Parse(`<!--
 // server, the {shard} and {replica} macros, the {replica} from ReplicaEnv, distributed DDL, and
 // replicated storage of access entities ahead of users.xml.
 func ConfigXML() string {
+	return renderConfig(nil)
+}
+
+// EnsembleConfigXML is ConfigXML for one replica of a store of several: Keeper is not inside the
+// server but the ensemble at keeperHosts (KeeperHosts), each on KeeperPort, and the server's
+// interserver host, at which the other replicas fetch its parts, is InterserverHostEnv's value.
+func EnsembleConfigXML(keeperHosts []string) string {
+	if len(keeperHosts) == 0 {
+		panic("eventstore: EnsembleConfigXML needs the Keeper ensemble's hosts")
+	}
+	return renderConfig(keeperHosts)
+}
+
+func renderConfig(keeperHosts []string) string {
 	var out bytes.Buffer
 	if err := configXML.Execute(&out, struct {
 		DataDir                                                               string
 		HTTPPort, NativePort, InterserverHTTPPort, KeeperPort, KeeperRaftPort int
-		ReplicaEnv                                                            string
-	}{DataDir, HTTPPort, NativePort, InterserverHTTPPort, KeeperPort, KeeperRaftPort, ReplicaEnv}); err != nil {
+		ReplicaEnv, InterserverHostEnv                                        string
+		Keeper                                                                []string
+	}{DataDir, HTTPPort, NativePort, InterserverHTTPPort, KeeperPort, KeeperRaftPort, ReplicaEnv, InterserverHostEnv, keeperHosts}); err != nil {
 		panic(err)
 	}
 	return out.String()

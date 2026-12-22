@@ -619,7 +619,7 @@ func TestAStartWhoseForgetFailedIsNotDeliveredAgainAfterItsTurn(t *testing.T) {
 		t.Fatalf("start the task's turn: %v", err)
 	}
 	endTurn(ctx, t, machine, token)
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if pending := machine.Claim().Pending; pending != nil {
 		t.Fatalf("the delivery after its turn ended = %#v, want it retired", pending)
 	}
@@ -627,7 +627,7 @@ func TestAStartWhoseForgetFailedIsNotDeliveredAgainAfterItsTurn(t *testing.T) {
 	if err := runner.execute(ctx, start); err != nil {
 		t.Fatalf("retry the start row: %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if pending := machine.Claim().Pending; pending != nil {
 		t.Fatalf("the retried start queued %#v again after the architect's turn on it ended; want each decision told once", pending)
 	}

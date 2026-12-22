@@ -265,6 +265,10 @@ func (p observedWebhookPublish) PublishEachWithin(ctx context.Context, item cont
 	return err
 }
 
+func (p observedWebhookPublish) MaxPayload(ctx context.Context) (int64, bool) {
+	return p.client.MaxPayload(ctx)
+}
+
 // A webhook's publish waits for the bus within the request: Slack's within the 3 s Slack waits for
 // an answer, a GitHub event's until its caller drops the request. On a bus that went silent each
 // answers 503 inside its caller's wait, before the bus's own 5 s bound. The negative control is

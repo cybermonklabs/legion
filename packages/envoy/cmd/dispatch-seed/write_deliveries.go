@@ -170,7 +170,7 @@ func (r *seedRun) planDeliveries() []delivery {
 	var askPool []int
 	for index, ask := range plan.asks {
 		if ask.State == "open" && ask.BlockDoc < 0 && ask.CreatedAt.Before(before.from) &&
-			!slices.Contains(plan.hotAskThreads, index) {
+			!slices.Contains(plan.hotAskThreads, index) && !plan.reader.holdsAsk(index) {
 			askPool = append(askPool, index)
 		}
 	}
@@ -218,7 +218,7 @@ func (r *seedRun) planDeliveries() []delivery {
 func (r *seedRun) deliveryPools(random *rand.Rand, span deliverySpan, askPool *[]int) deliveryPools {
 	var comments, roots, replies []int
 	for index, comment := range r.plan.comments {
-		if span.holds(comment.CreatedAt) && r.plan.deliverableComment(index) {
+		if span.holds(comment.CreatedAt) && r.plan.deliverableComment(index) && !r.plan.reader.holdsComment(index) {
 			comments = append(comments, index)
 		}
 	}

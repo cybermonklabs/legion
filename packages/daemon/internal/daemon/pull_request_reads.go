@@ -249,10 +249,8 @@ func (w *workflowRuntime) applyMergeabilityAnswer(ctx context.Context, github gi
 	return fact, err
 }
 
-// readMergeabilityAnswer takes the verdict, review-request count and head rollup from one
-// GraphQL answer for a blocked, mergeable REST answer, or a conflicting head whose standing
-// conflict reads its checks. A merged answer is returned at GitHub's actual head, so the caller
-// records the merge and stops. It applies no fact and follows no head.
+// readMergeabilityAnswer fills in check evidence when the REST reply lacks it. A merged answer
+// is returned at GitHub's actual head. This read applies no fact and follows no head.
 func (w *workflowRuntime) readMergeabilityAnswer(ctx context.Context, pr record.PullRequest, pull githubPullRequest, readAt time.Time) (githubPullRequest, time.Time) {
 	if pull.Merged || pull.batch != nil {
 		return pull, readAt
@@ -307,15 +305,11 @@ func (w *workflowRuntime) conflictReadsHeadChecks(ctx context.Context, pr record
 	return reads, err
 }
 
-// readWholeAnswer is pr's pull request as GitHub's GraphQL API answers the query a base's batch
-// asks (queryChunk, through the same gate of the installation), in place of rest, the REST answer
-// read at readAt, with the moment the new answer arrived. The verdict, open review request
-// count and head rollup come from that one answer. The REST answer
-// of a pull request carries no rollup, and the combined status and the check suites are two more
-// reads that still leave the suites' runs to page. A query that fails, a pull request it does not
-// answer, and a non-merged answer at another head are logged, and rest is answered at readAt with
-// no count - its two lists dropped - and no rollup, an answer the readers read again
-// (classify.MergeAnswerIncomplete). A merged answer is authoritative even at another head.
+// readWholeAnswer replaces the REST answer with the batch's GraphQL answer and its read time.
+// REST gives no head rollup. The batch reads it beside the merge state and review count, and on
+// a blocked, mergeable head resolves running counts against the contexts of that exact commit.
+// A failed query, no pull request or a non-merged answer for another head leaves both the review
+// count and the checks unread. A merged answer is authoritative even at another head.
 func (w *workflowRuntime) readWholeAnswer(ctx context.Context, pr record.PullRequest, rest githubPullRequest, readAt time.Time) (githubPullRequest, time.Time) {
 	unread := rest
 	unread.RequestedReviewers, unread.RequestedTeams = nil, nil
@@ -324,18 +318,18 @@ func (w *workflowRuntime) readWholeAnswer(ctx context.Context, pr record.PullReq
 		w.log.Warn("github: could not read the head's whole answer", "repo", pr.Repo, "pullRequest", pr.Number, "error", err)
 		return unread, readAt
 	}
-	got, err := w.queryChunk(ctx, w.repositories.serving(recorded), []int{pr.Number})
-	node, answered := got.answers[pr.Number]
+	got, err := w.queryChunk(ctx, w.repositories.serving(recorded), []int{pr.Number}, rest.Head.SHA)
+	answer, answered := got.answers[pr.Number]
 	switch {
 	case err != nil:
 		w.log.Warn("github: could not read the head's whole answer", "repo", pr.Repo, "pullRequest", pr.Number, "head", rest.Head.SHA, "error", err)
 		return unread, readAt
-	case !answered || (node.HeadRefOid != rest.Head.SHA && node.State != "MERGED"):
+	case !answered || (answer.Head.SHA != rest.Head.SHA && !answer.Merged):
 		w.log.Warn("github: GitHub's GraphQL answer names no answer of the head the REST read found; it is read again",
-			"repo", pr.Repo, "pullRequest", pr.Number, "head", rest.Head.SHA, "answeredHead", node.HeadRefOid, "unanswered", got.unanswered[pr.Number])
+			"repo", pr.Repo, "pullRequest", pr.Number, "head", rest.Head.SHA, "answeredHead", answer.Head.SHA, "unanswered", got.unanswered[pr.Number])
 		return unread, readAt
 	}
-	return node.githubPullRequest(), got.readAt
+	return answer, got.readAt
 }
 
 // answerIncomplete says whether fact, an answer a read applied, is one the readers read again

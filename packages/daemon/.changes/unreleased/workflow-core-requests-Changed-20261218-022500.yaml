@@ -1,0 +1,20 @@
+kind: Changed
+body: |-
+    The workflow core decides the move back (`request_backward_move`), the operator's retry of a
+    step's worker (`legion claims retry`) and the failure of a phase worker's claim, each by one
+    rule. A failed phase worker no longer holds its task. The workflow owes the step another
+    start, and the architect receives one `worker-died` notice per failed attempt. The supervisor
+    starts the worker again when it can launch the claim.
+    The workflow stops automatic restarts at `launch_failure_limit` failures in the same step run,
+    even if the failures are more than an hour apart. The architect receives `worker-restarts-stopped`
+    and can escalate for a controller retry. A manual retry starts the worker once without clearing
+    that run's count. A retry of a start held for a busy agent keeps it held, and one with
+    `--fresh-session` starts it in a session of its own once the agent is free (store migration
+    `20261222023602_start_fresh`). A move back out of the retro or the merge carries the open
+    defects of the task, and every return is counted once, including a return to the same step.
+    A merger's move back keeps its retro open so the retro can still report on that run.
+    The route refuses a reason that Dispatch would reject before it sends a fact to the core. A task a
+    failure held before this release keeps its `retry_or_escalate` release.
+time: 2026-12-18T02:25:00Z
+custom:
+    Issue: INFRA-3570

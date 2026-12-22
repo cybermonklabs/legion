@@ -168,6 +168,31 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 | Repositories removed from an installation | `notifications.github.unknown.unknown.installation_repositories` |
 | GitHub App authorization revoked | `notifications.github.unknown.unknown.github_app_authorization` |
 | A CI delivery's copy, with `ENVOY_GITHUB_CI_COPIES=on`: `workflow_job`, `workflow_run`, `check_run`, `check_suite`, `merge_group`, `status` (its state in place of the action), and a pull request's `enqueued` and `dequeued` | `notifications.github.{owner}.{repo}.ci.{event}.{action}` |
+| A watched pull request's Event Streams event, and cipher's `read` and `unwatched` of it | `notifications.github.{owner}.{repo}.stream.{number}.{type}` |
+
+### GitHub's body on the envelope
+
+With `ENVOY_GITHUB_BODIES=on`, the listener carries GitHub's own body on each envelope of a
+non-CI kind (`pull_request`, `pull_request_review`, `pull_request_review_comment`,
+`issue_comment`, `issues`, `sub_issues`, `push`, `merge_group` and the four authority kinds),
+every mention copy among them, beside the capped `payload`:
+
+- `github_event`: the delivery's `X-GitHub-Event`;
+- `github_body`: GitHub's body as GitHub sent it, a JSON text, read whole, or, in its place,
+- `github_body_omitted`: the marker of a body the hub cannot take in one message (its envelope
+  within 8 KiB of the hub's max payload, or refused as too large), or of a body that holds an
+  object of another repository (a cross-repository sub-issue, an issue transferred out): why, the
+  body's `body_bytes`, the `event`, `action`, `delivery` and `repository`, and the delivery's
+  object, to read once from GitHub: `object_id` and `number` (a pull request, review, comment or
+  issue), `head_sha` (the head the object was made at), `object_name` (a push's ref, a merge
+  group's head ref), and
+  for a push its `before`, `pusher`, `sender` and `head_subject`. A marker keeps the capped
+  `payload`.
+
+The CI kinds, a finished Actions job and a workflow run carry neither: their body is the CI
+copy's. Go readers take the body through `githubbody.Of` (packages/envoy/githubbody), which
+refuses a body of another repository or number than its subject's; an envelope with neither
+field comes from a listener with the bodies off, and its reader reads `payload`.
 
 ### Subscription granularity
 
@@ -175,14 +200,17 @@ Consumers subscribe at the granularity they need using wildcard patterns.
 |------|-------------|
 | All events for PR #42 | `notifications.github.acme.widgets.pr.42`, `notifications.github.acme.widgets.pr.42.>` |
 | All PR events in repo | `notifications.github.acme.widgets.pr.>` |
-| Every kind in repo but `ci` | `notifications.github.acme.widgets.>` |
+| Every kind in repo but `ci` and `stream` | `notifications.github.acme.widgets.>` |
 | CI copies in repo | `notifications.github.acme.widgets.ci.>` |
+| Event Streams events in repo | `notifications.github.acme.widgets.stream.>` |
 | Exact resource topic | `notifications.github.acme.widgets.pr.42` |
 
 The `>` wildcard matches one or more following levels.
 The `*` wildcard matches exactly one level.
-A session's topic reaches `ci` subjects only when it names `ci` as its kind: a `*` or `>` before the owner position, a `>` at the owner or repository position, or a wildcard at the kind position does not reach them.
-A `*` in the owner or repository position does: `notifications.github.acme.*.ci.>` receives the CI copies of every repository of `acme`.
+A session's topic reaches `ci` or `stream` subjects only when it names that kind as its kind: a `*` or `>` before the owner position, a `>` at the owner or repository position, or a wildcard at the kind position does not reach them.
+A `*` in the owner or repository position does: `notifications.github.acme.*.ci.>` receives the CI copies of every repository of `acme`, and `notifications.github.acme.*.stream.>` its Event Streams events.
+The Legion daemon names `stream.>` for each repository it reads and excludes raw CI copies.
+Dispatch's narrowed intake filters exclude both kinds.
 
 `{owner}` and `{repo}` are each one level:
 a dot in either is written `_`, as `sanitizeSubjectSegment` writes one, so `sjawhar/.github` publishes under `notifications.github.sjawhar._github`.
