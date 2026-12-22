@@ -117,11 +117,12 @@ func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID 
 // ask whose block the document's block index holds and live, the room as that version reads it,
 // does not hold as an ask block, as the person authors names (versionPerson): the authors of the
 // room's edits no version has listed, which a settlement's version lists. No writer but a
-// person's own editor takes an answered ask's block out of a document in the room: every other
-// write comes through a route that refuses it (refuseDroppedAnsweredAsks) and writes a version of
-// its own. So the browser's deletion is that person's removal, as the same deletion over HTTP is
-// at once (answerDroppedAnsweredAsks), and it stays taken: the version's index pass states it on
-// the ask's node (removalsOf), which the restore then declines (R6).
+// person's own editor takes an answered ask's block out of a document in the room: a socket a
+// broker-issued token opened is read-only (authorize), and every other write comes through a route
+// that refuses it (refuseDroppedAnsweredAsks) and writes a version of its own. So the browser's
+// deletion is that person's removal, as the same deletion over HTTP is at once
+// (answerDroppedAnsweredAsks), and it stays taken: the version's index pass states it on the
+// ask's node (removalsOf), which the restore then declines (R6).
 //
 // The settlement that versions the room holds it (settlement.go), and so does each write that
 // versions the room in a settlement's place, before the settlement runs: an upload (ReplaceText),
