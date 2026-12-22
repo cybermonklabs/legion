@@ -90,8 +90,8 @@ function origin(value: string | undefined, scratch: boolean, name: string): stri
 function configuration(): Target {
   const mode = env.STAGING_RUN_TARGET ?? "staging";
   requireInput(
-    mode === "staging" || mode === "scratch",
-    "STAGING_RUN_TARGET must be staging or scratch"
+    mode === "staging" || mode === "scratch" || mode === "single-node",
+    "STAGING_RUN_TARGET must be staging, scratch or single-node"
   );
   const project = env.STAGING_RUN_PROJECT ?? "";
   const repo = env.STAGING_RUN_REPOSITORY ?? "";
@@ -101,12 +101,12 @@ function configuration(): Target {
     "set STAGING_RUN_REPOSITORY to the existing test repository"
   );
   requireInput(
-    mode === "scratch" || repo.endsWith("-staging-sandbox"),
+    mode !== "staging" || repo.endsWith("-staging-sandbox"),
     "staging requires the designated staging sandbox repository"
   );
   const dispatch = origin(
     env.STAGING_RUN_DISPATCH_URL,
-    mode === "scratch",
+    localDispatch(mode),
     "STAGING_RUN_DISPATCH_URL"
   );
   const github =
@@ -114,6 +114,12 @@ function configuration(): Target {
       ? origin(env.STAGING_RUN_GITHUB_URL, true, "STAGING_RUN_GITHUB_URL")
       : "https://api.github.com";
   return { mode, dispatch, project, repo, github };
+}
+
+// A single-node run's Dispatch is the rig's own loopback server, as a scratch run's is, while its
+// GitHub is the real test repository, as a staging run's is.
+function localDispatch(mode: string): boolean {
+  return mode === "scratch" || mode === "single-node";
 }
 
 function parsed<T>(text: string): T {
@@ -151,7 +157,7 @@ function cli(target: Target, dir: string, args: string[], input?: string) {
   delete childEnv.DISPATCH_TOKEN_FILE;
   delete childEnv.DISPATCH_BROKER_TOKEN_FILE;
   delete childEnv.DISPATCH_BROKER_DPOP_KEY_FILE;
-  if (target.mode === "scratch") {
+  if (localDispatch(target.mode)) {
     requireInput(
       env.STAGING_RUN_SCRATCH_TOKEN,
       "set STAGING_RUN_SCRATCH_TOKEN for the scratch CLI"
@@ -192,7 +198,7 @@ async function localRequest<T>(
 }
 
 async function dispatch<T = Wire>(target: Target, dir: string, path: string) {
-  if (target.mode === "scratch")
+  if (localDispatch(target.mode))
     return localRequest<T>(target.dispatch, path, "GET", undefined, {
       "X-Dispatch-User": "staging-run-probe",
     });
@@ -781,8 +787,8 @@ async function main() {
       case "cleanup": {
         requireInput(run.captured || v.abort, "cleanup needs a captured run or --abort");
         if (!["done", "backlog"].includes(issue.status)) {
-          if (target.mode === "scratch") {
-            // The scratch harness's trusted operator is not an unrelated agent session.
+          if (localDispatch(target.mode)) {
+            // The scratch and single-node rigs' trusted operator is not an unrelated agent session.
             await localRequest(
               target.dispatch,
               path,

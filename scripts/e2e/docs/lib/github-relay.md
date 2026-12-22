@@ -1,0 +1,30 @@
+# lib/github-relay.ts
+
+Posts to a single-node rig's Envoy listener the GitHub deliveries that the test repository would send a deployed listener for the run's own pull requests.
+A rig on one box has no address GitHub can deliver to, and the daemon and Dispatch take these facts only from the listener's stream.
+[`single-node-acceptance.sh`](../single-node-acceptance.md) starts it once the listener serves.
+
+```sh
+bun scripts/e2e/lib/github-relay.ts --repo OWNER/REPO --prefix legion/<PROJECT>- --listener URL --secret-file FILE --log FILE [--interval SECONDS] [--keep-calls N]
+```
+
+Every `--interval` seconds (15 by default) it lists the repository's pull requests, and for each whose head branch starts with `--prefix` on the same repository it posts:
+
+- `pull_request` `opened` the first time it reads one;
+
+- `pull_request` `synchronize` when its head moved;
+
+- `pull_request` `closed` when it closed, with `merged` as GitHub reports it;
+
+- `check_run` `completed` for each check run on its open head once GitHub shows that run completed.
+
+Each delivery carries the objects GitHub's REST API returns for the pull request, the check run and the repository, and is signed with the listener's `ENVOY_GITHUB_WEBHOOK_SECRET` from `--secret-file`, as GitHub signs one.
+It reads GitHub with the driver's `gh` and writes nothing there.
+Each delivery and its answer is a line of `--log`.
+
+It posts no review.
+A Legion reviewer's approval enters through the daemon's `submit_review` route, which posts the review and applies it itself.
+The daemon reads GitHub's merge state of a head itself, as it does in a deployment.
+
+The App installation's REST budget is shared by every session that reaches GitHub through it.
+A head whose check runs are all completed is read no more, and the relay stops, exit 3, once a call reports fewer than `--keep-calls` (5000 by default) calls left in the hour.

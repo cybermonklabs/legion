@@ -46,6 +46,50 @@ test("scratch selection refuses a non-loopback host before creating the run dire
   expect(await Bun.file(join(output, "manifest.json")).exists()).toBe(false);
 });
 
+test("single-node takes the rig's loopback Dispatch with its token and any test repository", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "staging-run-"));
+  roots.push(dir);
+  const spec = join(dir, "spec.md");
+  const cli = join(dir, "dispatch");
+  await Bun.write(spec, "# Fixture\n");
+  await Bun.write(
+    cli,
+    `#!/bin/sh
+set -eu
+test "$DISPATCH_TOKEN" = "rig-token"
+test "$DISPATCH_URL" = "http://127.0.0.1:9"
+test "$1" = "issue"
+printf 'Created STAGERUN-1: fixture\\n'
+`
+  );
+  await chmod(cli, 0o700);
+  const target = {
+    ...settings,
+    STAGING_RUN_TARGET: "single-node",
+    STAGING_RUN_SCRATCH_TOKEN: "rig-token",
+    STAGING_RUN_DISPATCH_BIN: cli,
+  };
+  const remote = await launch(
+    ["create", "--run-dir", join(dir, "remote"), "--case", "guard", "--spec-file", spec],
+    { ...target, STAGING_RUN_DISPATCH_URL: "https://dispatch.staging.example" }
+  );
+  expect(remote.code).toBe(2);
+  expect(remote.stderr).toContain("scratch requires a loopback HTTP origin");
+  const got = await launch(
+    ["create", "--run-dir", join(dir, "run"), "--case", "single-node", "--spec-file", spec],
+    { ...target, STAGING_RUN_DISPATCH_URL: "http://127.0.0.1:9" }
+  );
+  expect(got.code).toBe(0);
+  const manifest = await Bun.file(join(dir, "run", "manifest.json")).json();
+  expect(manifest.target).toEqual({
+    mode: "single-node",
+    dispatch: "http://127.0.0.1:9",
+    project: "STAGERUN",
+    repo: "example/fixture",
+    github: "https://api.github.com",
+  });
+});
+
 test("staging CLI keeps pod identity but does not inherit Dispatch credential files", async () => {
   const dir = await mkdtemp(join(tmpdir(), "staging-run-"));
   roots.push(dir);

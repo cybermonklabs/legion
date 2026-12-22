@@ -1,0 +1,89 @@
+# single-node-acceptance.sh
+
+One Legion deployment on this box, of its own for each run, drives one real issue end to end:
+a real daemon on the tmux runtime, a scratch Dispatch, an Envoy listener and NATS, real Oh My Pi agents, and the real GitHub test repository.
+It counts every git and GitHub write the daemon made during the run with [`daemon-writes.ts`](daemon-writes.md).
+The same driver gives a slice's acceptance check both halves:
+a run on a build of `main` shows the failure the slice fixes, and a run on the slice's heads shows it gone.
+
+```sh
+LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file holding the gateway key> LEGION_E2E_MODEL_BASE_URL=<gateway base URL> \
+SINGLE_NODE_REVIEW_APP_ID=<review App id> SINGLE_NODE_REVIEW_APP_SECRET=<its broker github-app secret> \
+  bash scripts/e2e/single-node-acceptance.sh --scenario joined --expect writes --source <checkout of the build> [--kit <prebuilt binaries>]
+# → "single-node acceptance joined: PASS (evidence: <dir>)", exit 0
+```
+
+**CI does not run this script.**
+It runs on a devbox from the operator's own Oh My Pi session, whose `gh` is the proof human (`require_proof_human`, [`lib/workflow.sh`](lib/workflow.md#libworkflowsh)).
+Run it in the foreground of that session, or as a service the session holds: each App's `token_command` asks the secrets broker as that session, and a run detached from it (`setsid nohup … &`) loses that identity and is refused.
+
+## What is the run's own
+
+Each run makes a project key of its own, `SN<digits>`, and every branch it touches on the test repository is `legion/<KEY>` or `legion/<KEY>.<task>` of that project.
+Its Postgres and NATS are docker containers of its own, named by the script's pid, with the limits [the overview](overview.md#running-the-proofs) gives.
+Its Envoy listener, Dispatch, daemon, tmux server, state directory and Oh My Pi profile are under its work directory, and every process carries its mark (`LEGION_E2E_RUN`).
+Nothing is shared with another run but the test repository and the secrets broker.
+
+## The scenarios
+
+- `joined` (Slice 2's case): two implementation tasks, `left` and `right`, each adding one file, and a task `combine` that needs both and is tested and reviewed before it merges.
+  The architect registers the plan, the run waits for the issue to reach `done` (90 minutes at most), and the counter reads the whole run.
+  `--expect writes` passes when the counter says `COUNT` with at least one write: the run on `main`, where the daemon creates the branches, joins the inputs and opens `combine`'s pull request.
+  `--expect no-writes` passes only on `ZERO 0`: the run on Slice 2's heads, where the agents do that work.
+
+- `two-merges` (Feature 3's case): three tasks, each with an implementer and a reviewer.
+  `left` is marked `merges="true"`, so it merges by itself; `right` merges with `combine`; and `combine` needs both and, as a task that does not attest `left`, starts only once `left`'s merge is on the default branch.
+  The plan so gives two merging tasks.
+  `--expect refused` passes when the architect's `register_plan` answer is a refusal: the run on `main`, whose one-merge cap refuses it.
+  `--expect two-merges` passes when the plan registers, the issue reaches `done`, [`several-merges-judge.ts`](several-merges-judge.md) passes the run's records, and the same judge fails them with `left`'s merge taken out (the one-merge control): the run on Feature 3's heads.
+
+- `counter-control`: the counter's own controls on the live rig ([daemon-writes.md](daemon-writes.md#controls)), on one issue whose architect is told to register nothing.
+
+The plan is the issue's document `plan-md`, version 1, and the deployment's `instructions` tell the architect to register it unchanged and to stop on a refusal.
+The design gate is off, so the architect's `register_gate` opens the issue's work at once.
+
+## Inputs
+
+- `--source` names the Legion checkout whose daemon, Dispatch, listener and Oh My Pi plugins the run runs, and whose `.omp-pin` its panes run.
+  The rig itself, the shared runner, the relay and the counter are this checkout's.
+
+- `--kit`, optional, names prebuilt `legion`, `envoy-listener`, `envoy-dispatch` (`-tags testhooks`) and `fixturebuckets` of `--source`; [`lib/built-from.sh`](lib/built-from.md) refuses binaries stamped with another commit or tree.
+  Without it the run builds them from `--source`.
+
+- The model route of the Oh My Pi agents, as [claude-backend-tmux.sh](claude-backend-tmux.md) takes it: `LEGION_E2E_MODEL_ROUTE` (`key-file`, or `gateway` with `LEGION_E2E_MODEL_GATEWAY_URL`), `LEGION_E2E_ANTHROPIC_KEY_FILE` and `LEGION_E2E_MODEL_BASE_URL`.
+  The key reaches no argv and no pane's environment.
+
+- The role Apps: both take their installation tokens from the secrets broker's `github-app` secrets through `token_command`, as a deployed daemon does ([docs/deployment.md](../../../docs/deployment.md)).
+  The implement App defaults to the deployment's own (`lib/github-apps.sh`), or `SINGLE_NODE_IMPLEMENT_APP_ID` and `SINGLE_NODE_IMPLEMENT_APP_SECRET`.
+  `SINGLE_NODE_REVIEW_APP_ID` and `SINGLE_NODE_REVIEW_APP_SECRET` name the review App, which must be another App: GitHub refuses an App's approval of a pull request that App opened.
+  Each App is proved against GitHub before the run writes anything (`read_app_logins`).
+
+- `SINGLE_NODE_REPOSITORY`, the test repository (`sjawhar/legion-smoke` by default), and `SINGLE_NODE_EVIDENCE_DIR`, the evidence directory (a fresh one under `TMPDIR` by default).
+
+## What the run does
+
+1. Starts Postgres and NATS, provisions the listener's buckets, and starts the Dispatch identity issuer, the Dispatch broker stand-in ([`lib/dispatch-broker.sh`](lib/dispatch-broker.md)), the listener with its GitHub webhook route, and Dispatch.
+
+2. Makes the project with the test repository as its default repository, installs `--source`'s `pi-envoy` and `pi-legion` into the run's profile, and starts the daemon.
+
+3. Installs the counter's outbox audit in the daemon's store, before any issue exists.
+
+4. Starts [`lib/github-relay.ts`](lib/github-relay.md), which posts the run's pull request and check run deliveries to the listener, since GitHub cannot reach a listener on one box.
+
+5. Creates, starts, watches and captures the issue with the shared runner [`staging-run.ts`](staging-run.md) on its `single-node` target.
+
+6. Runs the counter, judges the scenario's expectation, and cleans up.
+
+## Evidence
+
+The evidence directory holds `transcript.log` (every check and note), `build-info.txt` (the commit and digest of each binary), `relay.jsonl`, `logs/` (each service's log, the daemon's among them), `transcripts/` (every Oh My Pi session), `counter/<label>/` (what the counter read and decided) and `runs/<case>/`:
+the runner's manifest, its capture under `snapshots/end/` (Dispatch's issue, events, steps, handoffs, the selected plan, the pull requests with their reviews and checks), `register-plan-answer.txt`, `agent-turns.txt` (each session's assistant turns), `started-at`, `ended-at` and `cleanup.json`.
+Keep the transcripts private; share reviewed excerpts.
+
+## Teardown
+
+The `EXIT` trap first runs the runner's cleanup of each issue, which closes its open pull requests and deletes its branches on the test repository, and then closes every open pull request and deletes every branch of the run's project key.
+It then stops the relay and every service by its recorded pid, ends the private tmux server, removes the two containers by name, sweeps every process carrying the run's mark, and copies the transcripts.
+The script's shell is a child subreaper ([`lib/subreaper.sh`](lib/subreaper.md)), so the sweep passes another session's process whose environment it cannot read by its line of parents.
+A line that changes under the sweep, such as a short test binary of another session whose parent exits during the read, reads as one that may carry the run's mark; the sweep is tried three times, 10 s apart, and only a third failure fails the run, since a process of the run that cannot be read stays and fails each try.
+A run that passed removes its work directory.

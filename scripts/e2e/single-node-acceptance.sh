@@ -1,0 +1,616 @@
+#!/usr/bin/env bash
+# The single-node acceptance rig: one isolated Legion deployment on this box (its own Postgres,
+# NATS, Envoy listener, Dispatch, daemon on the tmux runtime and state directory) drives one real
+# issue end to end with real Oh My Pi agents against the real GitHub test repository, on the
+# branches of a project key no other run shares. The daemon and plugins are the build of --source;
+# the rig, the shared runner (staging-run.ts), the GitHub relay (lib/github-relay.ts) and the
+# write counter (daemon-writes.ts) are this checkout's. docs/single-node-acceptance.md says what
+# each scenario holds, what it needs and what it leaves.
+set -Eeuo pipefail
+# shellcheck source-path=SCRIPTDIR source=lib/subreaper.sh
+. "$(dirname "$0")/lib/subreaper.sh"
+
+usage() {
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario joined|two-merges|counter-control --source CHECKOUT [--kit DIR] [--expect EXPECTATION]' \
+    '  joined:          --expect writes (the daemon makes git and pull-request writes) or no-writes' \
+    '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
+    '  counter-control: the counter'\''s own controls; takes no --expect'
+}
+scenario='' source_root='' kit='' expect=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --help) usage; exit 0 ;;
+    --scenario | --source | --kit | --expect)
+      [ "$#" -ge 2 ] || { usage >&2; exit 2; }
+      case "$1" in
+        --scenario) scenario=$2 ;;
+        --source) source_root=$2 ;;
+        --kit) kit=$2 ;;
+        --expect) expect=$2 ;;
+      esac
+      shift 2 ;;
+    *) usage >&2; exit 2 ;;
+  esac
+done
+case "$scenario:$expect" in
+  joined:writes | joined:no-writes | two-merges:refused | two-merges:two-merges | counter-control:) ;;
+  *) usage >&2; exit 2 ;;
+esac
+[ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
+source_root=$(cd "$source_root" && pwd -P)
+
+root=$(cd "$(dirname "$0")/../.." && pwd)
+work=$(mktemp -d "${TMPDIR:-/tmp}/legion-sna.$$.XXXXXXXX")
+evidence=${SINGLE_NODE_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-sna-evidence.XXXXXXXX")}
+mkdir -p "$evidence/logs" "$evidence/transcripts" "$evidence/runs"
+# shellcheck source-path=SCRIPTDIR source=lib/transcript.sh
+. "$root/scripts/e2e/lib/transcript.sh"
+transcript_to "$evidence/transcript.log"
+export LEGION_E2E_RUN=$work
+ok=
+check=setup
+project="SN$(( ($$ + $(date +%s)) % 100000000 ))"
+project=${project:0:10}
+ptoken=${project,,}
+profile="legion-sna-$$-$(date +%s)"
+state="$work/state"
+omp_home="$work/omp-home"
+profile_agent="$omp_home/.omp/profiles/$profile/agent"
+repo=${SINGLE_NODE_REPOSITORY:-sjawhar/legion-smoke}
+pg_container="legion-sna-pg-$$"
+nats_container="legion-sna-nats-$$"
+pg_url=
+daemon_pid=
+dispatch_pid=
+listener_pid=
+daemon_keeper_pid=
+relay_pid=
+port_daemon=
+port_listener=
+port_dispatch=
+port_pg=
+port_nats=
+dispatch_base=
+dispatch_actor=
+rig_path=$PATH
+issue=
+run_dir=
+run_dirs=()
+timeout_hook=
+
+begin() { check=$1; printf '== %s\n' "$check"; }
+note() { printf '   %s\n' "$*"; }
+pass() { printf 'ok %s\n' "$check"; }
+fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
+# shellcheck source-path=SCRIPTDIR source=lib/rig.sh
+. "$root/scripts/e2e/lib/rig.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
+. "$root/scripts/e2e/lib/dispatch-identity.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/dispatch-broker.sh
+. "$root/scripts/e2e/lib/dispatch-broker.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
+. "$root/scripts/e2e/lib/omp-home.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/workflow.sh
+. "$root/scripts/e2e/lib/workflow.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/leftovers.sh
+. "$root/scripts/e2e/lib/leftovers.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/model-endpoint.sh
+. "$root/scripts/e2e/lib/model-endpoint.sh"
+# shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
+. "$root/packages/envoy/scripts/lib/nats-host.sh"
+unset DISPATCH_TOKEN
+
+# ---- teardown ------------------------------------------------------------------------------------
+# GitHub first among the slow parts, while the proof human's gh still answers: each issue's runner
+# cleanup closes the pull requests and deletes the branches that issue owns, and then every branch
+# and open pull request under the run's project key, which no other run shares, goes too.
+remove_run_github() {
+  local dir ref
+  [ -n "$proof_human" ] || return 0
+  for dir in "${run_dirs[@]}"; do
+    [ -f "$dir/cleanup.json" ] || runner_in "$dir" cleanup --abort >>"$evidence/logs/cleanup.log" 2>&1 ||
+      printf 'the runner could not clean up %s (see logs/cleanup.log)\n' "$dir" >&2
+  done
+  close_run_pull_requests >&2 || printf "some of this run's pull requests may still be open on %s\n" "$repo" >&2
+  for ref in $(timeout 60 gh api "repos/$repo/git/matching-refs/heads/legion/$project-" --jq '.[].ref' 2>/dev/null); do
+    timeout 60 gh api -X DELETE "repos/$repo/git/$ref" >/dev/null 2>&1 &&
+      printf 'deleted %s %s\n' "$repo" "$ref" >&2 ||
+      printf 'could not delete %s %s\n' "$repo" "$ref" >&2
+  done
+}
+
+cleanup() {
+  local status=$? swept=0 attempt
+  set +e
+  trap 'printf "cleanup warning: line %s exited %s\n" "$LINENO" "$?" >&2' ERR
+  rm -f "$work/agent-model-key" "$work/agent-key-header" "$work/store-dsn"
+  rm -rf "$work/model-gateway-key"
+  remove_run_github
+  stop_pid "$relay_pid"
+  stop_pid "$daemon_pid"
+  stop_pid "$dispatch_pid"
+  stop_pid "$listener_pid"
+  stop_pid "$dispatch_identity_issuer_pid"
+  stop_pid "$dispatch_broker_pid"
+  stop_pid "$daemon_keeper_pid"
+  TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
+  docker rm -f -v "$pg_container" "$nats_container" >/dev/null 2>&1
+  # The shell is a child subreaper (lib/subreaper.sh), so the walk passes another session's process
+  # whose environment it cannot read by its line of parents (run_descendant). A line that changes
+  # under the walk, such as a short test binary whose parent exits during the read, reads as one
+  # that may carry the mark, which a busy shared box meets often; such a process ends within
+  # seconds, while one of the run that cannot be read stays and fails each sweep.
+  for attempt in 1 2 3; do
+    swept=0
+    stop_marked_processes "$work" && break
+    swept=$?
+    echo "the run's sweep of its own processes failed (stop_marked_processes exited $swept, attempt $attempt of 3)" >&2
+    [ "$attempt" = 3 ] || sleep 10
+  done
+  release_nats_host
+  [ ! -d "$profile_agent/sessions" ] || cp -a "$profile_agent/sessions/." "$evidence/transcripts/" 2>/dev/null
+  rm -rf "$work/model-gateway-cache"
+  if [ -n "${ok:-}" ] && [ "$swept" = 0 ]; then rm -rf "$work"; else printf "the run's scratch workspace is %s\n" "$work" >&2; fi
+  printf "the run's evidence is %s\n" "$evidence" >&2
+  if [ "$swept" != 0 ]; then
+    [ -z "${ok:-}" ] || echo "single-node acceptance: FAIL (check process-sweep)" >&2
+    exit "$((status == 0 ? 1 : status))"
+  fi
+  return 0
+}
+trap cleanup EXIT
+trap 'printf "FAIL %s: line %s exited %s: %s\n" "$check" "$LINENO" "$?" "$BASH_COMMAND" >&2' ERR
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# ---- the rig's services --------------------------------------------------------------------------
+start_postgres() {
+  (umask 077 && printf 'POSTGRES_USER=legion\nPOSTGRES_PASSWORD=%s\nPOSTGRES_DB=dispatch\n' "$(cat "$work/postgres-password")" >"$work/postgres.env")
+  docker run -d --name "$pg_container" --cpus 2 --memory 2g --mount type=tmpfs,destination=/var/lib/postgresql \
+    --env-file "$work/postgres.env" \
+    -p "127.0.0.1::5432" ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6 -c pg_textsearch.compress_segments=off >/dev/null
+  port_pg=$(docker port "$pg_container" 5432/tcp | sed -n '1s/.*://p')
+  [ -n "$port_pg" ] || fail "docker assigned Postgres no host port"
+  until_true 60 "Postgres to accept TCP connections" docker exec "$pg_container" pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch
+  docker exec "$pg_container" createdb -U legion legion
+  pg_url="postgres://legion:$(cat "$work/postgres-password")@127.0.0.1:$port_pg"
+  (umask 077 && printf '%s/legion?sslmode=disable\n' "$pg_url" >"$work/store-dsn")
+}
+
+start_nats() {
+  claim_nats_host "$work" || fail "no loopback address could be claimed for NATS (above)"
+  # shellcheck source-path=SCRIPTDIR source=lib/nats-image.sh
+  . "$root/scripts/e2e/lib/nats-image.sh"
+  docker run -d --name "$nats_container" --cpus 1 --memory 512m -p "$nats_host::4222" "$nats_image" -js >/dev/null
+  port_nats=$(docker port "$nats_container" 4222/tcp | sed -n '1s/.*://p')
+  [ -n "$port_nats" ] || fail "docker assigned NATS no host port"
+  until_true 60 "NATS to be ready" sh -c "docker logs '$nats_container' 2>&1 | grep -q 'Server is ready'"
+}
+
+# The listener mounts the GitHub webhook route, which the relay posts to, signed with the run's own
+# secret; the verdict App is the review App, as a deployment names its own.
+start_listener() {
+  ENVOY_API_TOKEN="$(cat "$work/envoy-token")" ENVOY_LISTEN_HOST=127.0.0.1 \
+    ENVOY_MACHINE_ID="legion-sna-$$" NATS_URLS="nats://$nats_host:$port_nats" \
+    ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$(cat "$work/webhook-secret")" ENVOY_VERDICT_APP_ID="$review_app_id" \
+    start_held listener port_listener ENVOY_LISTEN_FD --env 'PORT={port}' -- \
+    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
+    PATH="$rig_path" "${dispatch_identity_listener_env[@]}" "$kit/envoy-listener"
+  await_start listener "$listener_pid" 60 "the Envoy listener to answer /v1/sessions" \
+    curl -fsS -H "@$work/envoy-auth-header" "http://127.0.0.1:$port_listener/v1/sessions"
+}
+
+start_dispatch() {
+  mkdir -p "$work/dispatch-home"
+  chmod 0700 "$work/dispatch-home"
+  DATABASE_URL="$pg_url/dispatch?sslmode=disable" \
+    DISPATCH_AGENT_TOKEN="$(cat "$work/dispatch-token")" ENVOY_TOKEN="$(cat "$work/envoy-token")" \
+    DISPATCH_IDENTITY=header:X-Dispatch-User DISPATCH_IDENTITY_HEADER_TRUSTED=1 \
+    DISPATCH_LISTEN_HOST=127.0.0.1 NATS_URLS="nats://$nats_host:$port_nats" \
+    ENVOY_URL="http://127.0.0.1:$port_listener" \
+    start_held dispatch port_dispatch DISPATCH_LISTEN_FD \
+    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- \
+    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" \
+    HOME="$work/dispatch-home" XDG_CONFIG_HOME="$work/dispatch-home/.config" PATH="$rig_path" "${dispatch_identity_dispatch_env[@]}" \
+    "${dispatch_broker_dispatch_env[@]}" "$kit/envoy-dispatch"
+  await_start dispatch "$dispatch_pid" 60 "the scratch Dispatch server" curl -fsS "http://127.0.0.1:$port_dispatch/api/v1"
+  dispatch_base="http://127.0.0.1:$port_dispatch"
+}
+
+# Both role Apps take their installation tokens from the secrets broker's github-app secrets, as a
+# deployed daemon's token_command does (docs/deployment.md), with no key on the box. The review App
+# is another App than the implement App, since GitHub refuses an App's approval of a pull request
+# that App opened.
+write_role_apps() {
+  local role id secret
+  {
+    printf 'github_apps:\n'
+    for role in implement review; do
+      id=${role}_app_id secret=${role}_app_secret
+      printf '  %s:\n    app_id: "%s"\n    token_command: %s\n' "$role" "${!id}" \
+        "$(printf '%s%s' "$dispatch_broker_client_preamble" "$(app_token_command "${!secret}")" | jq -Rs .)"
+    done
+  } >"$work/github-apps.yaml"
+}
+
+write_legion_config() {
+  cat >"$work/legion.yaml" <<EOF
+project: $project
+port: $port_daemon
+postgres_dsn: $pg_url/legion?sslmode=disable
+state_dir: $state
+operator_token_file: $work/operator-token
+omp_invocation: mise x $pin -- omp
+envoy_url: http://127.0.0.1:$port_listener
+envoy_token_file: $work/envoy-token
+nats_urls:
+  - nats://$nats_host:$port_nats
+dispatch_url: http://127.0.0.1:$port_dispatch
+dispatch_token_broker: true
+dispatch_token_file: $work/dispatch-token
+projects:
+  $project: {}
+gates:
+  design: off
+admission_cap: 1
+worker_wakes_per_minute: 0
+instructions: $work/instructions.md
+$(<"$work/github-apps.yaml")
+EOF
+  local -a pane_env=("LEGION_E2E_RUN: $(jq -n --arg value "$work" '$value')")
+  pane_env+=("XDG_CONFIG_HOME: $(jq -n --arg value "$state/home/.config" '$value')")
+  pane_env+=("XDG_CACHE_HOME: $(jq -n --arg value "$state/home/.cache" '$value')")
+  pane_env+=("XDG_DATA_HOME: $(jq -n --arg value "$state/home/.local/share" '$value')")
+  pane_env+=("XDG_STATE_HOME: $(jq -n --arg value "$state/home/.local/state" '$value')")
+  [ -z "$model_base_url" ] || pane_env+=("ANTHROPIC_BASE_URL: $(jq -n --arg value "$model_base_url" '$value')")
+  {
+    printf 'runtime:\n  tmux:\n    pane_env:\n'
+    printf '      %s\n' "${pane_env[@]}"
+  } >>"$work/legion.yaml"
+}
+
+start_daemon() {
+  keep_port daemon_keeper port_daemon
+  write_legion_config
+  start_kept daemon daemon_keeper LEGION_LISTEN_FD -- \
+    env -u NATS_NKEY_SEED -u NATS_NKEY_SEED_FILE -u NATS_DAEMON_NKEY_SEED -u NATS_DAEMON_NKEY_SEED_FILE \
+    -u GH_PUBLIC_REPO_PAT "${app_key_unsets[@]}" -u ANTHROPIC_API_KEY \
+    HOME="$omp_home" OMP_PROFILE="$profile" PATH="$(legion_path "$state" "$realbin:$rig_path")" \
+    "${dispatch_broker_daemon_env[@]}" "$kit/legion" start --config "$work/legion.yaml"
+  await_start daemon "$daemon_pid" 180 "the Go daemon to answer /healthz" \
+    curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
+}
+
+# ---- driving an issue ----------------------------------------------------------------------------
+# runner_in DIR COMMAND ARGS… runs the shared runner (staging-run.ts) against the rig's own
+# Dispatch and the real test repository, the driver's gh acting as the proof human.
+runner_in() {
+  local dir=$1 command=$2
+  shift 2
+  STAGING_RUN_TARGET=single-node STAGING_RUN_PROJECT="$project" STAGING_RUN_REPOSITORY="$repo" \
+    STAGING_RUN_DISPATCH_URL="$dispatch_base" STAGING_RUN_SCRATCH_TOKEN="$(cat "$work/dispatch-token")" \
+    bun "$root/scripts/e2e/staging-run.ts" "$command" --run-dir "$dir" "$@"
+}
+runner() { runner_in "$run_dir" "$@"; }
+
+# new_run CASE SPEC [PLAN] creates one issue through the runner and sets issue and run_dir.
+new_run() {
+  local case=$1 spec=$2 plan=${3:-}
+  run_dir=$evidence/runs/$case
+  run_dirs+=("$run_dir")
+  issue=$(runner create --case "$case" --spec-file "$spec" ${plan:+--plan-file "$plan"} | jq -er .issue) ||
+    fail "the runner created no issue for $case"
+  note "issue $issue ($case), runner directory $run_dir"
+}
+
+now() { date -u +%FT%T.%6NZ; }
+
+# count_writes LABEL ARGS… runs the write counter over the run's store and the test repository,
+# notes its whole report on stderr and prints its verdict line; ARGS are its --issue, --since and
+# other options.
+count_writes() {
+  local label=$1 line
+  shift
+  bun "$root/scripts/e2e/daemon-writes.ts" count --dsn-file "$work/store-dsn" --out "$evidence/counter/$label" "$@" \
+    >"$evidence/counter/$label.txt" 2>&1 || true
+  while IFS= read -r line; do note "$label: $line" >&2; done <"$evidence/counter/$label.txt"
+  head -n1 "$evidence/counter/$label.txt"
+}
+
+# architect_plan_answer prints the architect's register_plan answer once its session holds one:
+# the text of the legion tool's result to the call whose op is register_plan.
+architect_plan_answer() {
+  local file
+  file=$(claims_list | jq -er --arg issue "$issue" \
+    '[.claims[] | select(.issue == $issue and .role == "architect" and (.sessionFile // "") != "")] | last | .sessionFile') || return 1
+  jq -R -s -e -r '
+    [split("\n")[] | fromjson? | objects | .message? // empty] as $m
+    | [$m[] | select(.role == "assistant") | .content[]? | select(.type == "toolCall" and .name == "legion" and (.arguments.op // "") == "register_plan") | .id] as $ids
+    | [$m[] | select(.role == "toolResult" and .toolName == "legion" and ([.toolCallId] | inside($ids))) | [.content[]? | select(.type == "text") | .text] | join("\n")]
+    | last | select(. != null)' "$file"
+}
+
+# agent_turns prints, for each Oh My Pi session of the run, its role's claim and the number of
+# assistant turns its session file holds.
+agent_turns() {
+  claims_list | jq -r '.claims[] | select((.sessionFile // "") != "") | [.issue, .role, .token, .sessionFile] | @tsv' |
+    while IFS=$'\t' read -r i role token file; do
+      printf '%s %s %s: %s assistant turns\n' "$i" "$role" "$token" \
+        "$(jq -R -s '[split("\n")[] | fromjson? | objects | select(.message.role? == "assistant")] | length' "$file" 2>/dev/null || echo '?')"
+    done
+}
+
+instructions_for_work() {
+  cat >"$work/instructions.md" <<EOF
+# Single-node acceptance run
+
+This is a test project on a scratch Dispatch and the test repository $repo. Every issue's spec is
+approved, and its plan is the issue's document plan-md, version 1.
+
+For the architect: read plan-md version 1, then call the legion tool's register_plan with your
+issue, artifactId plan-md and version 1. Make no change to that plan, and write or register no other
+plan. If Legion refuses the plan, say so in one line and stop: do nothing more on the issue. Once
+the plan registers, register the issue's spec with register_gate as your role says.
+
+For every role: do your step's work as your role says, on your issue's own branches of $repo. Add
+no external link to the issue, and communicate with no one outside the issue.
+EOF
+}
+
+instructions_for_control() {
+  cat >"$work/instructions.md" <<'EOF'
+# Single-node acceptance run: a control of the run's own instruments
+
+For the architect: this issue only checks the run's instruments. Register nothing: call neither
+register_plan nor register_gate, change no document, write to no repository, and answer every task,
+notice and reminder with one line saying that you are standing by.
+EOF
+}
+
+joined_spec() {
+  printf '%s\n' "# Fixture work" "" \
+    "Add two one-line files under \`runs/{{ISSUE}}/\` in \`$repo\`: \`left.txt\` holding the line \`left {{ISSUE}}\`, and \`right.txt\` holding the line \`right {{ISSUE}}\`." \
+    "Then test that both files hold their lines on one branch that carries both, and review that branch, before it merges." \
+    "Change nothing else in the repository." >"$work/spec.md"
+}
+
+joined_plan() {
+  cat >"$work/plan.md" <<'EOF'
+:::plan_task{#left steps="implementer"}
+Add `runs/{{ISSUE}}/left.txt` holding the one line `left {{ISSUE}}`, push it and open the task's pull request.
+:::
+
+:::plan_task{#right steps="implementer"}
+Add `runs/{{ISSUE}}/right.txt` holding the one line `right {{ISSUE}}`, push it and open the task's pull request.
+:::
+
+:::plan_task{#combine needs="dispatch://{{ISSUE}}/artifact/plan-md#b-left dispatch://{{ISSUE}}/artifact/plan-md#b-right" steps="tester reviewer"}
+Test that `runs/{{ISSUE}}/left.txt` and `runs/{{ISSUE}}/right.txt` hold their lines on the task's branch, which carries the work of left and right, and review that branch.
+:::
+EOF
+}
+
+# Feature 3's case: left merges by itself, right merges with combine, and combine, an implementation
+# task that needs both, starts once left's merge is on the default branch (the spec: a task that
+# needs a task that merges by itself, and does not attest it, starts when that merge is on main).
+two_merges_spec() {
+  printf '%s\n' "# Fixture work in two merges" "" \
+    "Add three one-line files under \`runs/{{ISSUE}}/\` in \`$repo\`, each holding its own name and \`{{ISSUE}}\`: \`left.txt\`, \`right.txt\` and \`combine.txt\`." \
+    "\`left.txt\` merges by itself first; \`right.txt\` and \`combine.txt\` merge together after it, from a branch that starts from the default branch with \`left.txt\` on it." \
+    "Review each change before it merges, and change nothing else in the repository." >"$work/spec.md"
+}
+
+two_merges_plan() {
+  cat >"$work/plan.md" <<'EOF'
+:::plan_task{#left steps="implementer reviewer" merges="true"}
+Add `runs/{{ISSUE}}/left.txt` holding the one line `left {{ISSUE}}`, push it and open the task's pull request. This task merges by itself.
+:::
+
+:::plan_task{#right steps="implementer reviewer"}
+Add `runs/{{ISSUE}}/right.txt` holding the one line `right {{ISSUE}}`, push it and open the task's pull request. Its work merges with combine's.
+:::
+
+:::plan_task{#combine needs="dispatch://{{ISSUE}}/artifact/plan-md#b-left dispatch://{{ISSUE}}/artifact/plan-md#b-right" steps="implementer reviewer"}
+On the task's branch, which carries right's work and starts from the default branch with left's merged work, add `runs/{{ISSUE}}/combine.txt` holding the one line `combine {{ISSUE}}`, push it and open the task's pull request.
+:::
+EOF
+}
+
+# ---- prerequisites -------------------------------------------------------------------------------
+begin prerequisites
+model_route=${LEGION_E2E_MODEL_ROUTE:-}
+case "$model_route" in gateway | key-file) ;; *) fail "LEGION_E2E_MODEL_ROUTE must be gateway or key-file, not '$model_route'" ;; esac
+model_base_url=${LEGION_E2E_MODEL_BASE_URL:-}
+if [ -n "$model_base_url" ] && why=$(model_base_url_refusal "$model_base_url") && [ -n "$why" ]; then
+  fail "LEGION_E2E_MODEL_BASE_URL $why"
+fi
+agent_key_file=${LEGION_E2E_ANTHROPIC_KEY_FILE:-}
+[ "$model_route" != key-file ] || [ -r "$agent_key_file" ] ||
+  fail "LEGION_E2E_MODEL_ROUTE=key-file needs LEGION_E2E_ANTHROPIC_KEY_FILE, a readable file holding the model endpoint's key"
+implement_app_id=${SINGLE_NODE_IMPLEMENT_APP_ID:-$default_implement_app_id}
+implement_app_secret=${SINGLE_NODE_IMPLEMENT_APP_SECRET:-$default_implement_app_secret}
+review_app_id=${SINGLE_NODE_REVIEW_APP_ID:-}
+review_app_secret=${SINGLE_NODE_REVIEW_APP_SECRET:-}
+[[ $review_app_id =~ ^[1-9][0-9]*$ ]] && [[ $review_app_secret =~ ^[A-Z][A-Z0-9_]*$ ]] ||
+  fail "SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET must name the review App and its broker github-app secret"
+[ "$review_app_id" != "$implement_app_id" ] || fail "the review App must be another App than the implement App"
+refuse_leftovers legion-sna
+for tool in jq curl python3 tmux bun mise gh jj docker agent-secrets; do command -v "$tool" >/dev/null || fail "$tool is required"; done
+if [ "$model_route" = key-file ]; then
+  (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$work/agent-model-key")
+  [ -s "$work/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE holds no key"
+  model_key_preflight "$model_base_url" "$work/agent-model-key" "$work/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE"
+  rm -f "$work/agent-model-key"
+fi
+github_apps_client_preamble=$dispatch_broker_client_preamble
+write_role_apps
+read_app_logins
+realbin=$(real_bin_path "$work/realbin" gh jj tmux bun)
+require_proof_human
+gh repo view "$repo" --json name >/dev/null || fail "the driver's gh, the proof human's, cannot read $repo"
+if [ -z "$kit" ]; then
+  kit=$work/kit
+  mkdir -p "$kit"
+  (cd "$source_root/packages/daemon" && go build -o "$kit/legion" ./cmd/legion)
+  (cd "$source_root/packages/envoy" && go build -o "$kit/envoy-listener" ./cmd/listener &&
+    go build -tags testhooks -o "$kit/envoy-dispatch" ./cmd/dispatch && go build -o "$kit/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
+fi
+for binary in legion envoy-listener envoy-dispatch fixturebuckets; do [ -x "$kit/$binary" ] || fail "the kit $kit has no $binary"; done
+built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "$kit/legion" "$kit/envoy-listener" "$kit/envoy-dispatch") ||
+  fail "lib/built-from.sh says the kit was not built from $source_root"
+while IFS= read -r line; do note "$line"; done <<<"$built"
+printf '%s\n' "$built" >"$evidence/build-info.txt"
+mkdir -p "$state" "$work/xdg" "$work/tmux" "$evidence/counter"
+chmod 0700 "$state" "$work/xdg" "$work/tmux"
+make_omp_home "$omp_home"
+case "$model_route" in
+  gateway)
+    key_command=$(bash "$root/scripts/e2e/lib/install-model-gateway.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --cache-dir "$work/model-gateway-cache") ||
+      fail "the agents' model route through the Hawk model gateway could not be installed (above)"
+    ;;
+  key-file)
+    key_command=$(bash "$root/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" \
+      --key-dir "$work/model-gateway-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}") ||
+      fail "the agents' model route through the key file could not be installed (above)"
+    ;;
+esac
+note "the agents' model route ($model_route): keyed by $key_command"
+export XDG_STATE_HOME="$work/xdg"
+export TMUX_TMPDIR="$work/tmux"
+pass
+
+# ---- the rig -------------------------------------------------------------------------------------
+begin rig
+(umask 077 && for name in envoy-token dispatch-token operator-token postgres-password webhook-secret; do
+  head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/$name"
+done &&
+  printf 'Authorization: Bearer %s\n' "$(cat "$work/envoy-token")" >"$work/envoy-auth-header" &&
+  printf 'Authorization: Bearer %s\n' "$(cat "$work/dispatch-token")" >"$work/dispatch-auth-header" &&
+  printf 'X-Dispatch-User: %s\n' smoke >"$work/dispatch-human-header")
+ln -s "$kit/legion" "$work/legion"
+start_postgres
+start_nats
+note "Postgres on 127.0.0.1:$port_pg; NATS on $nats_host:$port_nats"
+provision_fixture_buckets "$kit/fixturebuckets" "nats://$nats_host:$port_nats"
+dispatch_identity_start
+dispatch_broker_start
+start_listener
+start_dispatch
+dispatch_human POST projects "$(jq -cn --arg key "$project" --arg name "Single-node acceptance $project" '{key:$key,name:$name}')" >/dev/null
+dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "$repo" '{repo:$repo}')" >/dev/null
+# The plugins are packed from --source, which needs its own packages installed.
+[ -d "$source_root/node_modules" ] || (cd "$source_root" && bun install --frozen-lockfile --ignore-scripts >/dev/null)
+pin=$(<"$source_root/.omp-pin")
+mise where "$pin" >/dev/null 2>&1 || mise install "$pin" >&2
+plugin_omp=(--omp "$pin")
+for package in pi-envoy pi-legion; do
+  (cd "$source_root" && bash scripts/e2e/lib/install-plugin-profile.sh --package "$package" --profile "$profile" --home "$omp_home" \
+    --dest "$work/$package" "${plugin_omp[@]}") >"$work/$package.manifest"
+done
+case $scenario in counter-control) instructions_for_control ;; *) instructions_for_work ;; esac
+start_daemon
+bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
+start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
+  --listener "http://127.0.0.1:$port_listener" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl"
+note "project $project, profile $profile, Oh My Pi $pin, Dispatch/listener/daemon ports $port_dispatch/$port_listener/$port_daemon"
+pass
+
+# ---- the scenarios -------------------------------------------------------------------------------
+run_work() {
+  local started verdict answer judged control
+  "${scenario//-/_}_spec"
+  "${scenario//-/_}_plan"
+  new_run "$scenario" "$work/spec.md" "$work/plan.md"
+  started=$(now)
+  runner start >/dev/null
+  printf '%s\n' "$started" >"$run_dir/started-at"
+  runner watch --until-role architect --timeout 600 >/dev/null
+  until_true 1200 "the architect's register_plan answer" architect_plan_answer
+  answer=$(architect_plan_answer)
+  printf '%s\n' "$answer" >"$run_dir/register-plan-answer.txt"
+  note "register_plan answered: ${answer:0:400}"
+  if [[ $answer == *PLAN_REFUSED* || $answer == *"refused this plan"* ]]; then
+    plan_refused=1
+  else
+    plan_refused=
+    runner watch --until 'done' --timeout 5400 >"$run_dir/done.json" || note "$issue did not reach done within 90 minutes"
+  fi
+  printf '%s\n' "$(now)" >"$run_dir/ended-at"
+  note "started $started, ended $(<"$run_dir/ended-at"), Dispatch status $(dispatch_get "issues/$issue" | jq -r .status)"
+  runner capture --label end >/dev/null || note "the capture is incomplete; see $run_dir/snapshots/end/index.json"
+  agent_turns | tee "$run_dir/agent-turns.txt" | while IFS= read -r line; do note "$line"; done
+  verdict=$(count_writes "$scenario" --repo "$repo" --issue "$issue" --since "$started" --until "$(<"$run_dir/ended-at")" \
+    --steps-file "$run_dir/snapshots/end/steps.json")
+  case $expect in
+    writes) [[ $verdict == "daemon writes: COUNT "* ]] || fail "the counter says '$verdict', and this run expects daemon writes" ;;
+    no-writes) [ "$verdict" = "daemon writes: ZERO 0" ] || fail "the counter says '$verdict', and this run expects none" ;;
+    refused) [ -n "$plan_refused" ] || fail "register_plan took the plan of two merging tasks: $answer" ;;
+    two-merges)
+      [ -z "$plan_refused" ] || fail "register_plan refused the plan of two merging tasks: $answer"
+      judged=$(bun "$root/scripts/e2e/several-merges-judge.ts" --repo "$repo" --capture "$run_dir/snapshots/end") || true
+      control=$(bun "$root/scripts/e2e/several-merges-judge.ts" --repo "$repo" --capture "$run_dir/snapshots/end" --drop-merge left) || true
+      printf '%s\n' "$judged" >"$run_dir/judge.txt"
+      printf '%s\n' "$control" >"$run_dir/judge-one-merge-control.txt"
+      while IFS= read -r line; do note "judge: $line"; done <<<"$judged"
+      note "judge without left's merge, the one-merge control: $(tail -n1 <<<"$control")"
+      [[ $(tail -n1 <<<"$control") == "FAIL: expected two merges"* ]] ||
+        fail "the one-merge control did not fail on the run's records: $(tail -n1 <<<"$control")"
+      [[ $(tail -n1 <<<"$judged") == PASS:* ]] || fail "the judge says: $(tail -n1 <<<"$judged")"
+      ;;
+  esac
+}
+
+run_counter_control() {
+  local t1 t2 generation row deleted verdict
+  printf '%s\n' "# Counter control" "" "No work: this issue checks the run's instruments." >"$work/spec.md"
+  new_run counter-control "$work/spec.md"
+  begin control-unobserved
+  verdict=$(count_writes unobserved --repo "$repo" --issue "$project-99" --since "$(now)")
+  [[ $verdict == "daemon writes: UNKNOWN "* ]] || fail "an issue the daemon never saw reads '$verdict', not UNKNOWN"
+  pass
+  begin control-observed-zero
+  runner start >/dev/null
+  runner watch --until-role architect --timeout 600 >/dev/null
+  until_true 300 "the daemon's issue branch row of $issue to finish" sh -c \
+    "docker exec '$pg_container' psql -U legion -d legion -tAc \"select 1 from single_node_outbox_audit where op = 'DELETE' and row->>'issue' = '$issue' and row->>'kind' = 'issue_branch'\" | grep -q 1"
+  t1=$(now)
+  until_true 300 "another outbox row of $issue after the issue branch" sh -c \
+    "docker exec '$pg_container' psql -U legion -d legion -tAc \"select 1 from single_node_outbox_audit where row->>'issue' = '$issue' and at > '$t1'\" | grep -q 1"
+  verdict=$(count_writes observed-zero --repo "$repo" --issue "$issue" --since "$t1")
+  [ "$verdict" = "daemon writes: ZERO 0" ] || fail "a window with the daemon at work and no write reads '$verdict', not ZERO 0"
+  pass
+  begin control-injected
+  timeout 60 gh api -X DELETE "repos/$repo/git/refs/heads/legion/$issue" >/dev/null ||
+    fail "the driver could not delete legion/$issue to let the injected row make it again"
+  t2=$(now)
+  generation=$(docker exec "$pg_container" psql -U legion -d legion -tAc "select generation from issues where key = '$issue'")
+  row=$(docker exec "$pg_container" psql -U legion -d legion -tAc "insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+    values ('issue_branch', '$issue', jsonb_build_object('generation', $generation), 0, now(), '') returning id" | head -n1)
+  note "injected outbox row $row: issue_branch of $issue at generation $generation"
+  until_true 300 "the injected row $row to finish" sh -c \
+    "docker exec '$pg_container' psql -U legion -d legion -tAc \"select 1 from single_node_outbox_audit where op = 'DELETE' and (row->>'id')::bigint = $row\" | grep -q 1"
+  deleted=$(now)
+  until_true 300 "GitHub's activity to show legion/$issue again" sh -c \
+    "gh api 'repos/$repo/activity?ref=refs/heads/legion/$issue&per_page=5' --jq '.[] | select(.activity_type == \"branch_creation\" and .timestamp > \"${t2:0:19}Z\") | .id' | grep -q ."
+  verdict=$(count_writes injected --repo "$repo" --issue "$issue" --since "$t2")
+  [ "$verdict" = "daemon writes: COUNT 1" ] || fail "the injected write reads '$verdict', not COUNT 1"
+  pass
+  begin control-github-blind
+  verdict=$(count_writes github-blind --repo "${SINGLE_NODE_BLIND_REPOSITORY:-cybermonklabs/legion}" --issue "$issue" --since "$t2" --until "$deleted")
+  [[ $verdict == "daemon writes: UNKNOWN "* ]] || fail "the injected write read on another repository reads '$verdict', not UNKNOWN"
+  pass
+  runner capture --label end >/dev/null || note "the capture is incomplete; see $run_dir/snapshots/end/index.json"
+}
+
+case $scenario in
+  joined | two-merges) begin "$scenario"; run_work; pass ;;
+  counter-control) run_counter_control ;;
+esac
+
+begin teardown-github
+remove_run_github
+for dir in "${run_dirs[@]}"; do [ -f "$dir/cleanup.json" ] || fail "the runner left $dir uncleaned (logs/cleanup.log)"; done
+pass
+ok=1
+echo "single-node acceptance $scenario: PASS (evidence: $evidence)"

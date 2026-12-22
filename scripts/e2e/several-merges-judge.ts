@@ -1,0 +1,213 @@
+// Judges a single-node run of the two-merges plan from its own records: Dispatch's steps, results
+// and events as the shared runner captured them, and GitHub's pull requests of the issue. The plan
+// is single-node-acceptance.sh's: `left` merges by itself, `right` merges with `combine`, and
+// `combine` needs both. docs/several-merges-judge.md says what each rule reads.
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+
+export type Step = {
+  task: string;
+  role: string;
+  kind?: string;
+  result: string;
+  started_at: string;
+  ended_at: string;
+  pull_request: number | null;
+};
+
+export type Merge = {
+  number: number;
+  task: string;
+  mergedAt: string;
+  base: string;
+  paths: string[];
+};
+
+export type Evidence = {
+  issue: string;
+  defaultBranch: string;
+  status: string;
+  doneAt: string;
+  steps: Step[];
+  merges: Merge[];
+  results: { check: string; result: string; at: string }[];
+};
+
+export class Unknown extends Error {}
+
+function at(value: string | undefined, what: string): number {
+  const ms = Date.parse(value ?? "");
+  if (!Number.isFinite(ms)) throw new Unknown(`${what} has no time`);
+  return ms;
+}
+
+function check(ok: unknown, message: string): asserts ok {
+  if (!ok) throw new Error(message);
+}
+
+// judge throws Unknown where a record it needs is missing, and Error naming the first rule the run
+// broke; it returns the lines a passing run prints.
+export function judge(e: Evidence): string[] {
+  if (!e.steps.length) throw new Unknown("no Dispatch step records");
+  if (!e.defaultBranch) throw new Unknown("no default branch");
+  const merged = e.merges.filter((m) => m.base === e.defaultBranch);
+  check(
+    merged.length === 2,
+    `expected two merges into ${e.defaultBranch}, one by left and one by combine; observed ${merged.length}`
+  );
+  const left = merged.find((m) => m.task === "left");
+  const combine = merged.find((m) => m.task === "combine");
+  check(
+    left && combine && left.number !== combine.number,
+    `the merges are not left's and combine's own: ${merged.map((m) => `#${m.number} ${m.task}`).join(", ")}`
+  );
+  const file = (task: string) => `runs/${e.issue}/${task}.txt`;
+  check(
+    left.paths.length === 1 && left.paths[0] === file("left"),
+    `left's merge holds other work than ${file("left")}: ${left.paths.join(", ")}`
+  );
+  check(
+    combine.paths.includes(file("combine")) &&
+      combine.paths.includes(file("right")) &&
+      !combine.paths.includes(file("left")),
+    `combine's merge does not hold exactly right's and combine's work: ${combine.paths.join(", ")}`
+  );
+  const combineSteps = e.steps.filter((s) => s.task === "combine");
+  if (!combineSteps.length) throw new Unknown("no step record of combine");
+  const firstCombine = Math.min(...combineSteps.map((s) => at(s.started_at, "a step of combine")));
+  check(
+    at(left.mergedAt, "left's merge") < firstCombine,
+    `combine started at ${new Date(firstCombine).toISOString()}, before left's merge at ${left.mergedAt} was on ${e.defaultBranch}`
+  );
+  check(e.status === "done", `the issue is ${e.status}, not done`);
+  const done = at(e.doneAt, "the issue's close");
+  for (const m of merged)
+    check(at(m.mergedAt, `#${m.number}`) <= done, `the issue closed before #${m.number} merged`);
+  for (const s of e.steps)
+    check(
+      at(s.ended_at, `${s.task} ${s.role}`) <= done,
+      `the issue closed before ${s.task}'s ${s.role} ended`
+    );
+  for (const r of e.results) {
+    check(r.result === "pass", `check ${r.check} recorded ${r.result}`);
+    check(
+      at(r.at, `check ${r.check}`) <= done,
+      `the issue closed before check ${r.check} was recorded`
+    );
+  }
+  return [
+    `left merged #${left.number} at ${left.mergedAt} holding only its own work`,
+    `combine started ${new Date(firstCombine).toISOString()}, after left's merge, and merged #${combine.number} at ${combine.mergedAt} with right's work`,
+    `the issue closed at ${e.doneAt}, after both merges, every step and ${e.results.length} check result(s)`,
+  ];
+}
+
+async function gh<T>(path: string): Promise<T> {
+  const proc = Bun.spawn(["gh", "api", "--hostname", "github.com", path], {
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 60_000,
+  });
+  const [status, out, err] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  if (status !== 0) throw new Unknown(`gh api ${path} exited ${status}: ${err.trim()}`);
+  return JSON.parse(out) as T;
+}
+
+type Pull = { number: number; merged_at: string | null; base: { ref: string } };
+
+// evidence reads the runner's capture: steps.json, issue.json, events.json, results.json and
+// prs.json, and each merged pull request's files from GitHub. A pull request is a task's by the
+// step records that name it.
+async function evidence(repo: string, capture: string): Promise<Evidence> {
+  const read = async <T>(name: string): Promise<T> => {
+    try {
+      return JSON.parse(await readFile(join(capture, name), "utf8")) as T;
+    } catch {
+      throw new Unknown(`the capture has no readable ${name}`);
+    }
+  };
+  const stepsRead = await read<{
+    issue: string;
+    tasks: { task: string; steps: Omit<Step, "task">[] }[];
+  }>("steps.json");
+  const issue = await read<{ key: string; status: string; default_branch?: string }>("issue.json");
+  const events =
+    await read<{ type: string; created_at?: string; at?: string; payload?: unknown }[]>(
+      "events.json"
+    );
+  const results = await read<{
+    results?: {
+      check_id?: string;
+      check?: string;
+      result: string;
+      recorded_at?: string;
+      created_at?: string;
+    }[];
+  }>("results.json");
+  const pulls = await read<Pull[]>("prs.json");
+  const steps = stepsRead.tasks.flatMap((t) => t.steps.map((s) => ({ ...s, task: t.task })));
+  const taskOf = new Map<number, string>();
+  for (const s of steps) if (s.pull_request) taskOf.set(s.pull_request, s.task);
+  const { default_branch } = await gh<{ default_branch: string }>(`repos/${repo}`);
+  const merges: Merge[] = [];
+  for (const pull of pulls) {
+    if (!pull.merged_at) continue;
+    const files = await gh<{ filename: string }[]>(
+      `repos/${repo}/pulls/${pull.number}/files?per_page=100`
+    );
+    merges.push({
+      number: pull.number,
+      task: taskOf.get(pull.number) ?? "",
+      mergedAt: pull.merged_at,
+      base: pull.base.ref,
+      paths: files.map((f) => f.filename).sort(),
+    });
+  }
+  const done = events.filter((ev) => JSON.stringify(ev.payload ?? ev).includes('"done"')).at(-1);
+  return {
+    issue: stepsRead.issue,
+    defaultBranch: default_branch,
+    status: issue.status,
+    doneAt: done?.created_at ?? done?.at ?? "",
+    steps,
+    merges,
+    results: (results.results ?? []).map((r) => ({
+      check: r.check_id ?? r.check ?? "",
+      result: r.result,
+      at: r.recorded_at ?? r.created_at ?? "",
+    })),
+  };
+}
+
+if (import.meta.main) {
+  const { values: v } = parseArgs({
+    args: process.argv.slice(2),
+    strict: true,
+    options: {
+      repo: { type: "string" },
+      capture: { type: "string" },
+      "drop-merge": { type: "string" },
+    },
+  });
+  try {
+    if (!v.repo || !v.capture)
+      throw new Unknown(
+        "usage: several-merges-judge.ts --repo OWNER/REPO --capture DIR [--drop-merge TASK]"
+      );
+    const e = await evidence(v.repo, v.capture);
+    if (v["drop-merge"]) e.merges = e.merges.filter((m) => m.task !== v["drop-merge"]);
+    for (const line of judge(e)) console.log(`  ${line}`);
+    console.log("PASS: two merges, each when its task says");
+  } catch (error) {
+    const unknown = error instanceof Unknown || error instanceof SyntaxError;
+    console.log(
+      `${unknown ? "UNKNOWN" : "FAIL"}: ${error instanceof Error ? error.message : String(error)}`
+    );
+    process.exitCode = unknown ? 2 : 1;
+  }
+}

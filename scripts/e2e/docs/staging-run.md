@@ -7,6 +7,8 @@ A case drives those changes through the application and GitHub between runner co
 Set `STAGING_RUN_DISPATCH_URL`, `STAGING_RUN_PROJECT`, `STAGING_RUN_REPOSITORY`, and `STAGING_RUN_BROKER_URL` to the approved staging target and run with the staging pod's identity.
 Repository operations use the pod's configured GitHub identity.
 For a scratch rehearsal, set `STAGING_RUN_TARGET=scratch`, use explicit loopback HTTP origins for Dispatch and `STAGING_RUN_GITHUB_URL`, and supply the scratch Dispatch CLI's token as `STAGING_RUN_SCRATCH_TOKEN`.
+For a single-node run, set `STAGING_RUN_TARGET=single-node`: Dispatch is the rig's loopback origin and `STAGING_RUN_SCRATCH_TOKEN` its CLI token, as in a scratch run, and the repository is the real test repository, read and cleaned up through `gh`, as in staging.
+[`single-node-acceptance.sh`](single-node-acceptance.md) drives its issues this way.
 The runner never defaults to the operator's Dispatch or repository.
 
 Call each command as `bun scripts/e2e/staging-run.ts COMMAND --run-dir DIR`.

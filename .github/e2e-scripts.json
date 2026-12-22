@@ -1033,6 +1033,18 @@
       "needs": "a devbox, from the operator's own session, or a Legion issue pod: tmux, docker (or, with none, legion-testpg, psql and the nats-server packages/envoy pins, which it builds), Claude Code on PATH (or, with none, npm and the /opt/legion/claude-code pin it installs), Oh My Pi on a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file; in a pod key-file, the gateway's key file and LEGION_E2E_MODEL_BASE_URL the in-cluster model gateway), agent-secrets, and the smoke repository, written as the proof human: the operator's own session's gh, or, in a Legion issue pod, LEGION_E2E_PROOF_HUMAN_SECRET, a broker proxy profile of the proof human's App that the driver's gh alone runs through; with LEGION_E2E_REVIEW_APP_KEY_COMMAND the roles take the key route, two Apps, and without it, as in a pod, the proxy route, both roles the implement App through the secrets broker's airlock proxy (GITHUB_WRITE and GITHUB_READ narrowed to the smoke repository); in a Legion role's process the run first drops the role's own session store, agent directory, App tokens, Envoy and Dispatch from its environment"
     },
     {
+      "script": "single-node-acceptance.sh",
+      "needs": "a devbox, from the operator's own session, whose gh is the proof human: docker, tmux, mise with the Oh My Pi .omp-pin names, bun and this repository's node_modules, jq, curl, python3, jj, agent-secrets with the implement App's and the review App's broker github-app secrets (SINGLE_NODE_REVIEW_APP_ID and SINGLE_NODE_REVIEW_APP_SECRET), a model route (LEGION_E2E_MODEL_ROUTE, with a gateway or a key file), the real test repository it writes branches and pull requests on (SINGLE_NODE_REPOSITORY), and a Legion checkout or a prebuilt kit to run (--source, --kit)"
+    },
+    {
+      "script": "prod-run.sh",
+      "needs": "an off-box build kit of a main commit (LIVE_RIG_PREBUILT, its legion, dispatch, driver and envoy-listener), a loopback PostgreSQL (LEGION_TEST_PG_DSN), the pinned Oh My Pi (LEGION_OMP_PATH), an installed nats-server (LEGION_E2E_NATS_BIN) and an authenticated model route (LEGION_E2E_MODEL_BASE_URL, LEGION_E2E_MODEL and its key command or file)"
+    },
+    {
+      "script": "staging-reader-bundle.sh",
+      "needs": "a pristine checkout of the reviewed source commit with git and bun, the exact bun revision, the trusted bundle's SHA-256 and a new output path; it runs outside the reader Job, never on a hosted runner"
+    },
+    {
       "script": "claude-bridge-stop.sh",
       "needs": "a Linux host with go, bun and bunx, the local Git object store with the commit named by --base, writable TMPDIR, and a real model key file (CLAUDE_BRIDGE_STOP_MODEL_KEY_FILE, default /var/run/model-gateway-key/key); optionally ANTHROPIC_BASE_URL for a model gateway. It runs the worker image's pinned Claude Code, two builds of the bridge and no database"
     },
