@@ -325,7 +325,8 @@ While the build before this one is not known, retention keeps the two newest ver
 A build that does not record itself, a release before `text_tree_builds`, gets a row with a null version when a boot or a retention pass finds it in either of two records.
 One is `server_build_announcements`, where every server process of every release since the registry writes the commit the whole fleet serves once it serves it alone (internal/dispatch/startup's announcer); its rows are never deleted, and the build's `last_started` is its latest `announced_at`.
 The other is `server_processes`, for a build in the fleet that no announcement names yet: a row whose heartbeat is within `store.OwnerLockLegacyWindow` of the database's `now()`, the window in which the fleet reads count a process of an earlier build (`processes.EarlierLegionIntake`), and the build's `last_started` is when its newest process there started.
-So after a rollback to such a release the next deploy keeps the version it reads until a later deploy follows a recorded build, whether or not a process of the rolled-back build runs beside the next one: a one-pod stack's `Recreate` roll and a deploy through the stop path at zero replicas start the next build after every process of the one before has stopped.
+So after a rollback to such a release, whose version no record holds, the next deploy's retention keeps the two newest versions the table holds until a later deploy follows a recorded build.
+This holds whether or not a process of the rolled-back build runs beside the next one: a one-pod stack's `Recreate` roll and a deploy through the stop path at zero replicas start the next build after every process of the one before has stopped.
 Retention keeps the two newest versions too while a process of a build with no recorded version is in the fleet, even one that started before the most recently started other build.
 Retention also keeps the two newest versions while the newest `server_build_announcements` row of another build names a build with no recorded version.
 A rollback to that build writes no new announcement if the latest already names it, even when a newer build booted but never served fleet-wide; this build's own announcement does not end the fallback, but a later build's retention can end it once this build is announced.
@@ -495,7 +496,8 @@ A read or a build that fails before serving leaves them to that task too, logged
 
 `store.BuildSearchIndexes` runs on one connection of the shared pool, which it closes rather than give back.
 There it first tries a session-level advisory lock of its own, `store.SearchIndexLockKey` (`SRCHIDXB`), and builds nothing where another session holds it.
-Then, one index at a time in the list's order, it skips an index the catalog reads valid, ready and live (`pg_index`), and builds any other through the migration runner's own concurrent build (`pgmigrate.Locking.ExecNonTransactional`).
+Then, one index at a time in the list's order, it skips an index the catalog reads as valid, ready and live (`pg_index`).
+It builds each other index through the migration runner's own concurrent build (`pgmigrate.Locking.ExecNonTransactionalOutlivingCancel`).
 The list's order is the order a search of the present gets the indexes back in, cheapest first: the btree index of each kind's newest items, the three name indexes, the asks', the messages', the issues', the comments' and the documents' text indexes, the GIN index, and last the `bm25` index over every kind's text.
 No two builds run at once: each takes `SHARE UPDATE EXCLUSIVE`, which conflicts with itself.
 Each build has the runner's build settings (`statement_timeout` and `transaction_timeout` at 0 among them, whatever a role or database default says), each lock wait bounded at 5 minutes, and an `INVALID` index of the same name dropped first with `DROP INDEX CONCURRENTLY`, the leftover of a build that failed.
@@ -677,7 +679,8 @@ No search reads this table yet.
 
 A partition's HNSW graph keeps the entry of every row version it was given until a VACUUM index pass removes it; deleting or replacing the table row does not.
 The delete trigger's removal of a deleted source's copy (a soft-deleted comment or message removes its windows' source rows, and the trigger takes their copies from the partition the rows' `project_key` names), an owner repair's move, and a re-embed's replacement of an older vector each leave the old entry in the graph.
-The partition pass makes each partition with index cleanup on (`TestMeaningVectorPartitionMovesDefaultRowsAndIsIdempotent`).
+The partition pass makes each partition with no `vacuum_index_cleanup` setting of its own, so a VACUUM cleans the partition's indexes as PostgreSQL's default, `auto`, decides.
+The pass does not set the setting to `off` (`TestMeaningVectorPartitionMovesDefaultRowsAndIsIdempotent`).
 Once the planned index maintenance sets `vacuum_index_cleanup = off` on these partitions, an entry stays until the next rebuild of its graph.
 PostgreSQL returns no dead row from the index scan, but the walk still visits each stale entry, and each takes one of the walk's candidate places.
 A moved row also stays live in its old partition until repair.

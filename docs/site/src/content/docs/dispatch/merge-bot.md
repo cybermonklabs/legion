@@ -38,7 +38,8 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   with `merge-bot` set back to failure on each head where it posted success and has no confirmed
   merge. A staging that passes in drain ends with its passing verdict and lands nothing, whatever
   mode it started under, recorded as ended in `drain`. Drain records no group and starts no
-  staging. A repository is drained when the two in-flight reads below show nothing unfinished.
+  staging. A repository is drained when the latest entry of its merge-bot journal is `drained`;
+  nothing is in flight there once no staging is unfinished either (below).
   A repository in `stage`, `drain` or `land` mode refuses startup where the GitHub App's private
   key is missing, naming the repository and its mode: the merge window, which runs the bot, needs
   the key. In `off` or `print` mode the process starts without it, the merge window off.
@@ -49,7 +50,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   so a stack's unit, which takes a group to N plus half of N, fits the most members a staging
   request to the worker carries. An oversized stage, drain or land setting refuses
   startup without echoing its value. A blank setting is valid only when every repository is off.
-  The bot takes ready units in delivery-rank order, and N is the only cap. A unit is one pull
+  The bot takes ready units in delivery-rank order, except that in land mode in
+  `cybermonklabs/legion` a person's answered order can move a pull request ahead
+  (`placePersonOrders`); N is the only cap. A unit is one pull
   request, or a GitHub stack's layers from the lowest unmerged one up to the highest layer that is
   ready with every layer below it ready, bottom first; each layer counts one place, and no group
   boundary splits a unit. A plain pull request goes in while the group then holds at most N, a unit
@@ -391,7 +394,9 @@ has failed (its condition is `failure()`); `.github/ci-notes/ci-job-test-arm64.m
 targets", says what the file holds. Without that file from each failed job, a red run's cause is
 unknown: the group splits, and a one-unit group ends `unknown`. Flaky-test retries need each failed target's input
 keys in that file and `main`'s flaky-test record as well, and neither has a producer yet. Cancelled
-and setup-only work runs again without the file, since the job listing alone shows those.
+and setup-only work runs again without the file: the job listing shows cancelled work, and a failed
+job is setup-only when it failed in setup (below) and the run's artifact listing holds no
+failed-targets file for it.
 
 The [retryPairs](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_judge.go)
 reader admits a retry only for a known, complete `leaves` or `splits` cause. Every reached failed
@@ -411,7 +416,9 @@ accepted only with `PassedRun` from an earlier push of that same staging; withou
 it ends `retry_unproven`, with no pass authority, departure, blame or hold, and the group is
 eligible to stage again immediately.
 
-Before judging a concluded non-incomplete run, [stagingReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go)
+Before judging a concluded non-incomplete run, the staging step's readiness read
+([notReadyAtConclusion](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_readiness.go),
+which `stagingReadyAtConclusion` wraps)
 uses the bot's latest judged window evaluation. If this process has no judged evaluation yet,
 or the window's recorded input has moved past that evaluation, the verdict waits; the stall
 bounds still apply. Outside-cancel recovery runs before this read and can restart the same
