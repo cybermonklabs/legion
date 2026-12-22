@@ -110,7 +110,7 @@ func readPoolSizes(env settingValues) (store.PoolSizes, error) {
 		}
 		raw := strings.TrimSpace(value)
 		n, err := strconv.Atoi(raw)
-		if raw == "" || err != nil || strings.TrimLeft(raw, "0123456789") != "" {
+		if err != nil || strings.TrimLeft(raw, "0123456789") != "" {
 			return store.PoolSizes{}, fmt.Errorf("%s=%q (expected a whole number of connections)", pool.Setting, value)
 		}
 		*pool.Size = new(n)
