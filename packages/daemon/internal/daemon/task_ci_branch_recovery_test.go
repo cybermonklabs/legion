@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -17,12 +18,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 func TestBootRecoversBranchCIWithoutAPullRequestOrANewPush(t *testing.T) {
 	const issue, branch = "CAPTURE-1", "legion/CAPTURE-1"
 	const ref = "refs/heads/" + branch
+	serial := treelock.Serial()
+	treelock.UseSerial(false)
+	t.Cleanup(func() { treelock.UseSerial(serial) })
 	repo := githubtest.GitRepository(t, "acme", "widgets", "main")
 	old := repo.Commit(t, branch, map[string]string{"first.txt": "the previous pass\n"}, "Previous pass")
 	head := repo.Commit(t, branch, map[string]string{"next.txt": "the current change\n"}, "Current change")
@@ -68,8 +73,15 @@ func TestBootRecoversBranchCIWithoutAPullRequestOrANewPush(t *testing.T) {
 			w.runner = workflowcore.Runner(w.pool, adapter).WithClock(engine)
 			return workflowcore.NewEvents(w.runner, adapter)
 		})
-	w.handlers = []intake.Handler{w.engine}
+	settler := &branchRecoverySettler{Engine: w.engine}
+	w.handlers = []intake.Handler{settler}
 	w.readIssuesAtStart(t.Context())
+	if !settler.reached {
+		t.Fatal("the branch recovery never opened a fact")
+	}
+	if err := settler.projectRead; err != nil {
+		t.Fatalf("the first recovery attempt could not read admission across the project: %v", err)
+	}
 	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		const check = "k-ci"
 		for i, commit := range []string{old, head} {
@@ -107,4 +119,24 @@ func TestBootRecoversBranchCIWithoutAPullRequestOrANewPush(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+}
+
+type branchRecoverySettler struct {
+	*workflow.Engine
+	reached     bool
+	projectRead error
+}
+
+func (s *branchRecoverySettler) OpenFact(ctx context.Context) context.Context {
+	// Observe the first take: an automatic retry under the exclusive
+	// barrier must not hide a shared scope at the start of the recovery.
+	if !s.reached {
+		s.reached = true
+		if held := treelock.HeldOf(ctx); held == nil || !held.Mark() {
+			s.projectRead = errors.New("recovery held no project barrier")
+		} else {
+			s.projectRead = treelock.ProjectRead(ctx)
+		}
+	}
+	return s.Engine.OpenFact(ctx)
 }

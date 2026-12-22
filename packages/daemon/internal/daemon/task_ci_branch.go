@@ -81,7 +81,8 @@ func (w *workflowRuntime) recoverBranchCIRef(ctx context.Context, task record.Ta
 	if !move.Confirms(branch, head) {
 		return fmt.Errorf("latest activity for task branch %s on %s did not confirm its current ref", branch, repo)
 	}
-	return store.TransactScoped(ctx, w.pool, "recover task branch CI", treelock.ForIssues(task.Issue()), func(ctx context.Context, tx pgx.Tx) error {
+	// Settling a recovered head can restore admission slots across all trees.
+	return store.TransactScoped(ctx, w.pool, "recover task branch CI", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		ctx, settle := intake.OpenSettlers(ctx, w.handlers...)
 		if err := w.engine.RecoverTaskCIRef(ctx, tx, task, repository, branch, prior, head, move.Timestamp); err != nil {
 			return err
