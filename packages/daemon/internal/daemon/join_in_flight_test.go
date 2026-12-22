@@ -32,10 +32,11 @@ import (
 // (submitted_reviews, phase_handoff_report) sort after every other one and are left out as well: the
 // release before writes phases.last_handoff, which phase_handoff_report drops, and st.Migrate
 // applies both at the boot as a real upgrade does. The round counts' drop (no_round_count) is left
-// out too: the release before writes phases.rounds, which it drops. No kept migration reads these
-// columns.
+// out too: the release before writes phases.rounds, which it drops. So is the pending verdict of
+// task_attestations (task_attestation_pending), which alters a table this store does not hold yet
+// and which no release lacking 20261206214137 can hold. No kept migration reads these columns.
 var joinMigrations = []string{"_plan_step_together.up.sql", "_join_reports.up.sql", "_task_attestations.up.sql",
-	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql"}
+	"_submitted_reviews.up.sql", "_phase_handoff_report.up.sql", "_no_round_count.up.sql", "_task_attestation_pending.up.sql"}
 
 // oldDefaultStepsRig is the walk's rig on the store the release before leaves: the two issues
 // that release left on its default steps (inFlightRig's walks, the first in testing and the second
