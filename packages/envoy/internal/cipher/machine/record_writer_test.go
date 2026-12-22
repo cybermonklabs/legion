@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestMain hands package machine's own tests the requests package's writers of the
@@ -30,7 +31,7 @@ import (
 // those tests cannot import: requests imports machine, and this package, machine_test, may.
 func TestMain(m *testing.M) {
 	machine.RequestsRecordWriter, machine.RequestsPendingEnder = requests.RecordWriter{}, requests.PendingEnder{}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 const (

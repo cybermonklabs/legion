@@ -29,6 +29,7 @@ import {
   marginComposeSendKey,
   marginReplySendKey,
   useMargin,
+  useMarginHover,
 } from "./margin-context";
 import {
   composerOwner,
@@ -103,8 +104,6 @@ export function useMarginSheet(
     focusBlock,
     focusRequest,
     grantComposeFocus,
-    hoveredItemId,
-    hoveredMarkId,
     markPlacements,
     placementsReported,
     retypeCompose,
@@ -115,6 +114,7 @@ export function useMarginSheet(
     setMarkItemIds,
     shownCompose,
   } = useMargin();
+  const { hoveredItemId, hoveredMarkId } = useMarginHover();
   const store = useHeldSends();
   const queryClient = useQueryClient();
   const { hash, key: locationKey, pathname, search } = useLocation();

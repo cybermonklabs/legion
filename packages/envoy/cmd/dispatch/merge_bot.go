@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -26,12 +25,13 @@ import (
 // (Evaluator.OnEvaluation), which only keeps it.
 func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot, attributor *delivery.Attributor, worker *conflicts.Client) *mergewindow.Evaluator {
 	return &mergewindow.Evaluator{
-		Pool:      pool,
-		GitHub:    gitHub,
-		Worker:    worker,
-		Repos:     repos,
-		QueueCaps: boot.MergeWindowQueueCaps,
-		Log:       slog.Default(),
+		Pool:       pool,
+		GitHub:     gitHub,
+		Worker:     worker,
+		Repos:      repos,
+		ClaimRepos: mergeBotRepositories(boot.MergeBotModes, repos),
+		QueueCaps:  boot.MergeWindowQueueCaps,
+		Log:        slog.Default(),
 		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
 			load := attributor.LoadWindowSnapshot
 			if boot.MergeBotModes.Of(repo) != mergebot.ModeOff {
@@ -64,7 +64,7 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		Modes:         boot.MergeBotModes,
 		GroupSizes:    boot.MergeBotGroupSizes,
 		Stacks:        boot.MergeBotStacks,
-		Store:         mergeBotRecords{Store: records, pool: pool},
+		Store:         records,
 		GitHub:        &reads,
 		Stagings:      records,
 		StagingGitHub: &stagingReads,
@@ -84,26 +84,6 @@ func newMergeBot(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, de
 		bot.Builder = worker
 	}
 	return bot
-}
-
-// mergeBotRecords is the merge bot's store with the answered order asks it reads beside the
-// journal: the asks package reads them and judges who answered (asks.OrderAnswers), since the bot
-// may not import Dispatch's model.
-type mergeBotRecords struct {
-	*mergebotstore.Store
-	pool *store.Pool
-}
-
-func (r mergeBotRecords) PersonOrderCandidates(ctx context.Context) ([]mergebot.PersonOrderCandidate, error) {
-	answers, err := asks.OrderAnswers(ctx, r.pool, mergebot.PersonOrderQuestionPrefix)
-	if err != nil {
-		return nil, err
-	}
-	candidates := make([]mergebot.PersonOrderCandidate, len(answers))
-	for i, a := range answers {
-		candidates[i] = mergebot.PersonOrderCandidate(a)
-	}
-	return candidates, nil
 }
 
 // startMergeBotLoop launches the existing loop only for an enabled repository.

@@ -1,0 +1,79 @@
+diff --git a/packages/dispatch/e2e/load-settled-expected.ts b/packages/dispatch/e2e/load-settled-expected.ts
+index 109cf25652847..69e0e9102505e 100644
+--- a/packages/dispatch/e2e/load-settled-expected.ts
++++ b/packages/dispatch/e2e/load-settled-expected.ts
+@@ -39,7 +39,12 @@ export const LOAD_SETTLED_EXPECTED: Record<
+     requests: PAGE_LOAD,
+   },
+   query: {
+-    loaded: "[data-testid=issue-column]",
+-    requests: PAGE_LOAD,
++    // Planted fault (planted-faults/b6/late-query.patch): the late query's own content, and one
++    // more read of the issue.
++    loaded: "[data-planted-late-query]",
++    requests: [
++      { count: 2, route: "/api/v1/issues/:id" },
++      ...PAGE_LOAD.filter((one) => one.route !== "/api/v1/issues/:id"),
++    ],
+   },
+ };
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+--- a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+@@ -1,4 +1,5 @@
+-import type { ReactNode } from "react";
++import { useQuery, useQueryClient } from "@tanstack/react-query";
++import { type ReactNode, useEffect, useState } from "react";
+ import { useLocation } from "react-router-dom";
+ 
+ import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
+@@ -54,6 +55,41 @@
+  */
+ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
+   const issue = useIssueRead(route.key);
++  // Planted fault (e2e/planted-faults/b6): a query that depends on the first answer, started on a
++  // 300 ms timer from the moment the page's reads have all answered, and set afresh each time a
++  // read starts first, whose answer draws `data-planted-late-query`. So for 300 ms after the
++  // page's last answer nothing is in flight, and only the caller's fact shows that query to come.
++  const client = useQueryClient();
++  const answered = issue.data !== undefined;
++  const [lateQuery, setLateQuery] = useState(false);
++  useEffect(() => {
++    if (!answered) return;
++    let timer: number | undefined;
++    let started = false;
++    const timeFromIdle = () => {
++      if (started) return;
++      if (client.isFetching() > 0) {
++        window.clearTimeout(timer);
++        timer = undefined;
++      } else if (timer === undefined) {
++        timer = window.setTimeout(() => {
++          started = true;
++          setLateQuery(true);
++        }, 300);
++      }
++    };
++    const unsubscribe = client.getQueryCache().subscribe(timeFromIdle);
++    timeFromIdle();
++    return () => {
++      unsubscribe();
++      window.clearTimeout(timer);
++    };
++  }, [answered, client]);
++  const late = useQuery({
++    enabled: lateQuery,
++    queryFn: () => fetch(`/api/v1/issues/${route.key}`).then((answer) => answer.text()),
++    queryKey: ["planted-late-query", route.key],
++  });
+   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
+   // lands an address on its cards by the page's rule.
+   useDrawerPage(issue.data);
+@@ -101,6 +137,7 @@
+           data-testid="issue-column"
+           {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
+         >
++          {late.data === undefined ? null : <p data-planted-late-query="">The late query answered.</p>}
+           <StageSlot {...props} />
+           <FootSlot {...props} />
+         </div>

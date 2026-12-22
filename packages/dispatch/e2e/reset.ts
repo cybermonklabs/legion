@@ -107,6 +107,10 @@ const tables = [
   "doc_snapshots",
   "doc_updates",
   "artifact_versions",
+  // Each version's form row (migration 20261222010748_artifact_versions_text_form), keyed by the
+  // version's id. No foreign key reaches it, so the closure below does not find it: it goes with
+  // artifact_versions, whose rows it describes, or a row's form rows would outlive its versions.
+  "artifact_version_forms",
   "artifacts",
   "issue_external_links",
   "issues",
@@ -334,7 +338,6 @@ const tablesIfPresent = [
   "merge_bot_judgements",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
-  "merge_bot_person_order_journal",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
   // Staging state is optional for older schemas; list dependent rows before stagings.
@@ -477,6 +480,8 @@ const kept: Readonly<Record<string, string>> = {
     "each live server process's registration that it takes the owner locks of a board move between equal neighbours before it tries the rank keys (migration 20261217112819), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each move between equal neighbours would answer 409 RANK_CONTENDED (internal/dispatch/processes)",
   server_process_mergeable_barriers:
     "each live print server process's mergeability cutoff (migration 20261210080924), written with its server_processes row at boot and kept with it (internal/dispatch/processes)",
+  server_process_version_forms:
+    "each live server process's registration that it reads delta rows (migration 20261222010750), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, which reads a delta row as a file version (internal/dispatch/processes)",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:

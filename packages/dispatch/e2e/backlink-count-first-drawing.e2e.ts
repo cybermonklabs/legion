@@ -11,7 +11,7 @@ import { queryQNull, readStoredCounts } from "./corpus-test";
 import { gotoIssue, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
 import { type Browser, expect, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectNothingLater, watchLoad } from "./traffic";
 import { asUser } from "./users";
 
 const MARGIN = '[data-referenced-by-control="margin"]';
@@ -33,7 +33,7 @@ async function expectFirstDrawing(
   try {
     if (choice === "setting") await withIssuePage(context, "alice");
     const page = await context.newPage();
-    const reads = watchApiRequests(page);
+    const reads = await watchLoad(page);
     const firstShown = await watchFirstShownCount(page, MARGIN);
     await gotoIssue(
       page,
@@ -43,7 +43,7 @@ async function expectFirstDrawing(
     const control = page.locator(MARGIN);
     await expect(control, `${issue} (${choice}): the new page drew no Referenced by`).toBeVisible();
     expect(await firstShown(), `${issue} (${choice}): the new page's first drawing`).toBe(expected);
-    await expectLoadSettled(reads);
+    await expectNothingLater(page, reads, () => expect(control).toBeVisible());
     await expect(
       control,
       `${issue} (${choice}): the new page once its load settled`

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests for `mirror-ci-tools.sh`: a row the package holds is held and nothing is pushed, a row it
 # holds under no tag gets its manifest pushed, a row it lacks is filled with the layer, the config
-# and the manifest in that order and the blob is read back, a fill the package did not keep fails
+# and the manifest in that order and the blob is read back, again after a wait while the package
+# does not show it yet, a fill the package did not keep fails
 # naming the row, an asset that serves other bytes than the row pins fails naming both digests and
 # pushes nothing, a blob the package held and no longer holds fails naming the row, an asset that
 # does not answer leaves the row cold and the run green, a row with a mirror_member pushes and
@@ -21,8 +22,10 @@
 # the path the seam carries, and the two readings differ nowhere else.
 # The origin's whole state is one directory: `blobs/sha256:<digest>` is what the package holds,
 # `manifests/<tag>` is what a tag resolves to, `assets/<path>` is what the release host serves,
-# and `flags/<name>` are the five answers a case asks the origin for — `blob-head-404` for a
-# package that keeps no blob, `blob-head-redirect` for one that answers a HEAD of a blob with a 302
+# and `flags/<name>` are the six answers a case asks the origin for — `blob-head-404` for a
+# package that keeps no blob, `blob-lag` for one whose first HEADs of a blob it has just taken
+# answer 404, as many as the flag's file says, as a registry answers for a moment after a write,
+# `blob-head-redirect` for one that answers a HEAD of a blob with a 302
 # to the address the flag's file holds, `store` for an origin that is the store such a redirect
 # points at, which answers a HEAD of a blob it holds with no bearer asked for, as a signed address
 # asks for none, `absolute-location` for an upload location written as a whole URL, and
@@ -90,6 +93,16 @@ fi
 exec "$real_curl" "\$@" --retry-max-time 1 \${forward[@]+"\${forward[@]}"}
 SH
 chmod 0755 "$work/bin/curl"
+
+# The cases' sleep, first on PATH beside that curl: the script waits between its reads of a blob
+# it has just pushed, and this sleep waits for nothing and appends each wait it was asked for to
+# a file a case reads, so a case reads the waits without taking them.
+sleeps="$work/sleeps"
+cat > "$work/bin/sleep" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$1" >> "$sleeps"
+SH
+chmod 0755 "$work/bin/sleep"
 
 # digest_of <file>: the sha256 the manifest writes bare.
 digest_of() { sha256sum -- "$1" | awk '{ print $1 }'; }
@@ -211,6 +224,20 @@ class Handler(http.server.BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         return self.rfile.read(length) if length else b""
 
+    def unseen(self, digest):
+        """Whether this HEAD of a blob the origin has just taken is one of the first the
+        `blob-lag` flag says answer 404, counting it."""
+        file = os.path.join(state, f"unseen-{digest}")
+        if not os.path.isfile(file):
+            return False
+        with open(file) as handle:
+            left = int(handle.read().strip() or 0)
+        if left <= 0:
+            return False
+        with open(file, "w") as handle:
+            handle.write(str(left - 1))
+        return True
+
     def bearer(self, method, path):
         """Whether the request carries the push token, which the script sends on curl's standard
         input. One that does not is recorded and refused 401, as the registry refuses it, so every
@@ -275,7 +302,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 self.end_headers()
                 return
             file = os.path.join(state, "blobs", digest)
-            if flag("blob-head-404") or not os.path.isfile(file):
+            if flag("blob-head-404") or not os.path.isfile(file) or self.unseen(digest):
                 self.answer_head(404, 0)
                 return
             self.answer_head(200, os.path.getsize(file))
@@ -330,6 +357,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return
             with open(os.path.join(state, "blobs", read), "wb") as handle:
                 handle.write(body)
+            if flag("blob-lag"):
+                with open(os.path.join(state, "flags", "blob-lag")) as source:
+                    lag = source.read().strip()
+                with open(os.path.join(state, f"unseen-{read}"), "w") as handle:
+                    handle.write(lag)
             self.record(f"PUT blob {read}")
             self.answer(201, b"", (("Docker-Content-Digest", read),))
             return
@@ -490,6 +522,7 @@ fixture() {
 run_mirror() {
   set +e
   : > "$curl_arguments"
+  : > "$sleeps"
   out=$(env \
     CI_TOOLS_GHCR_BASE="$base" \
     CI_TOOLS_GITHUB_BASE="$base/github" \
@@ -569,6 +602,31 @@ check "and the config blob it pushed" \
 check "read the blob back after the push" \
   "$(is "$(requests HEAD)" "HEAD blob sha256:$WHOLE HEAD manifest $WHOLE_TAG HEAD blob sha256:$WHOLE ")"
 check "and left no temporary file" "$(is "$(temporary_files)" "")"
+check "and waited for nothing" "$(is "$(tr '\n' ' ' < "$sleeps")" "")"
+
+echo "case: a fill the package shows only after a moment"
+# A registry can answer 404 for a blob it has just taken. The read-back runs again after a wait,
+# and nothing is pushed again.
+fixture fill-shows-late whole
+echo 1 > "$state/flags/blob-lag"
+run_mirror
+check "exits 0" "$(is "$status" 0)"
+check "says it reads the blob again" \
+  "$(contains "$out" "^wait whole: a HEAD of $base/v2/$REGISTRY_PATH/blobs/sha256:$WHOLE answered 404; reading it again in 1s$")"
+check "after a wait of one second" "$(is "$(tr '\n' ' ' < "$sleeps")" "1 ")"
+check "and fills the row" "$(contains "$out" "^filled whole sha256:$WHOLE ($WHOLE_TAG)$")"
+check "read the blob back twice after the push" \
+  "$(is "$(requests HEAD)" "HEAD blob sha256:$WHOLE HEAD manifest $WHOLE_TAG HEAD blob sha256:$WHOLE HEAD blob sha256:$WHOLE ")"
+check "pushing the layer, the config and the manifest once" \
+  "$(is "$(requests PUT)" "PUT blob sha256:$WHOLE PUT blob sha256:$WHOLE_CONFIG PUT manifest $WHOLE_TAG ")"
+
+echo "case: a fill the package shows only at the last read"
+fixture fill-shows-at-the-last-read whole
+echo 5 > "$state/flags/blob-lag"
+run_mirror
+check "exits 0" "$(is "$status" 0)"
+check "after waits of 1, 2, 4, 8 and 16 seconds" "$(is "$(tr '\n' ' ' < "$sleeps")" "1 2 4 8 16 ")"
+check "and fills the row" "$(contains "$out" "^filled whole sha256:$WHOLE ($WHOLE_TAG)$")"
 
 echo "case: a fill the package did not keep"
 fixture fill-does-not-land whole
@@ -581,6 +639,10 @@ check "says it is a defect of the fill" \
   "$(contains "$out" 'this is a defect of the fill and not an outage')"
 check "says nothing was filled" \
   "$(is "$(contains "$out" '^filled ')" false)"
+check "after six reads of the blob after the push" \
+  "$(is "$(requests HEAD)" "HEAD blob sha256:$WHOLE HEAD manifest $WHOLE_TAG $(printf 'HEAD blob sha256:%s ' "$WHOLE" "$WHOLE" "$WHOLE" "$WHOLE" "$WHOLE" "$WHOLE")")"
+check "with waits of 1, 2, 4, 8 and 16 seconds between them" \
+  "$(is "$(tr '\n' ' ' < "$sleeps")" "1 2 4 8 16 ")"
 
 echo "case: an asset that serves bytes of another digest"
 fixture asset-changed whole

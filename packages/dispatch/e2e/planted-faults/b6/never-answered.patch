@@ -1,0 +1,18 @@
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+--- a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
+@@ -1,3 +1,4 @@
++import { useQuery } from "@tanstack/react-query";
+ import type { ReactNode } from "react";
+ import { useLocation } from "react-router-dom";
+ 
+@@ -54,6 +55,9 @@
+  */
+ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
+   const issue = useIssueRead(route.key);
++  // Planted fault (e2e/planted-faults/b6): a read that is never answered, so the page never
++  // stops fetching.
++  useQuery({ queryFn: () => new Promise<never>(() => undefined), queryKey: ["planted-never"] });
+   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
+   // lands an address on its cards by the page's rule.
+   useDrawerPage(issue.data);

@@ -9,7 +9,7 @@ import { sql } from "./psql";
 import { resetDatabase } from "./reset";
 import { sqlLiteral } from "./seed";
 import { type Browser, devices, expect, type Page, type Response, test } from "./test";
-import { expectLoadSettled, watchApiRequests } from "./traffic";
+import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 /*
@@ -201,13 +201,15 @@ async function watchPage(page: Page, key: string): Promise<PageWatch> {
 }
 
 /** Opens the issue at its own address, which shows its default tab, and waits until the page has
- *  settled: its title and the Conversation tab shown and nothing in flight (`expectLoadSettled`). */
+ *  settled: its title and the Conversation tab shown and nothing left to do
+ *  (`expectQueriesSettled`). */
 async function openIssue(page: Page, seed: LargeConversation): Promise<void> {
   const requests = watchApiRequests(page);
   await page.goto(`/issues/${seed.key}`);
   await expect(page.getByRole("heading", { level: 1, name: seed.title })).toBeVisible();
-  await expect(page.getByRole("tab", { name: "Conversation" })).toBeVisible();
-  await expectLoadSettled(requests);
+  await expectQueriesSettled(page, requests, () =>
+    expect(page.getByRole("tab", { name: "Conversation" })).toBeVisible()
+  );
 }
 
 /** Presses the Conversation tab from a timer of the page's own (the file's head says why), and
