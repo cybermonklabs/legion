@@ -134,6 +134,16 @@ func (f *completionRecords) RunOfClaim(_ context.Context, _ pgx.Tx, _ string, _ 
 	return f.run, f.run.Ref.Kind() != "", f.reading("run")
 }
 
+// RunOfEntry is the fixture's run where its claim, role and entry are the ones asked: the run a
+// run-bearing fixture's claim serves is the run it runs.
+func (f *completionRecords) RunOfEntry(_ context.Context, _ pgx.Tx, _ string, _ uint64, token claim.Token, role claim.Role, entry int64) (record.Run, bool, error) {
+	found := f.run.Ref.Kind() != "" && f.run.Claim == token && f.run.Role == role && f.run.Entry.Entry == entry
+	if !found {
+		return record.Run{}, false, f.reading("entry run")
+	}
+	return f.run, true, f.reading("entry run")
+}
+
 func (f *completionRecords) NewestRetroAfterClose(_ context.Context, _ pgx.Tx, _ string) (*record.RunRetro, error) {
 	return f.retro, f.reading("retro")
 }
