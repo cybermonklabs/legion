@@ -744,14 +744,7 @@ func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.Ret
 // (finishRetroAfterClose), which stops no claim of the issue and takes no pod of it at either
 // cause: those are the new run's.
 //
-// What the tree the ended row names kept for its retros is decided there by that tree's own state,
-// whatever issue's record says now (stopTreeAfterRetro). A child of a tree whose root has left the
-// workflow is not re-entered (its tree is not live) but re-admitted into a tree of its own, as an
-// orphan, so its todo can end the last open retro of the tree it left: the woken root architect,
-// the root's pod and the tree's close are then owed as at a report. A root's own todo takes its
-// whole tree into the new run, and readmit calls this once it has written the re-admitted root, so
-// the tree reads as running and nothing of it stops; a child's re-entry ends its retro only under a
-// tree that is live, whose root is in the workflow, so nothing of that tree stops either.
+// The retro belongs to the tree its row names, not necessarily the issue's current tree.
 func (e *Engine) EndOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issue, cause record.RetroEndCause) error {
 	open, err := e.store.OpenRetroOfIssue(ctx, tx, issue.Key)
 	if err != nil || open == nil {
@@ -1011,11 +1004,16 @@ func (e *Engine) suspendRootPod(ctx context.Context, tx pgx.Tx, root record.Issu
 // came, and the wake would then reopen the lifecycle with nothing left to close it. So the end
 // queues that close due once the hour has passed (record.TreeClose with RetrosEnded,
 // closeAfterRetros), which writes it then unless a retro of the tree is open again. A tree with a
-// retro or a production check the close waits on still open (checksTheCloseWaitsOn), or whose root
-// is in the workflow, is left as it is: the end of that retro, or the close of that check, closes it.
+// retro or a production check the close waits on still open (checksTheCloseWaitsOn), whose root
+// is in the workflow, or whose closed root admission reopened it for its members
+// (record.TreeRunning), is left as it is: the end of that retro, the close of that check, or the
+// root's next done or park closes it.
 func (e *Engine) closeTreeAfterRetros(ctx context.Context, tx pgx.Tx, root record.Issue, open []record.RunRetro, ended time.Time) error {
 	if len(open) > 0 || root.Phase != phase.Done {
 		return nil
+	}
+	if reopened, err := record.TreeRunning(ctx, e.store, tx, root, e.cfg.Steps); err != nil || reopened {
+		return err
 	}
 	checks, err := e.checksTheCloseWaitsOn(ctx, tx, root.Tree)
 	if err != nil || len(checks) > 0 {

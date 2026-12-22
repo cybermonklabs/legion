@@ -33,11 +33,13 @@ func (s *Postgres) Issues(ctx context.Context, tx pgx.Tx) ([]Issue, error) {
 }
 
 // LiveIssues is every record of project that is not finished, by key: each not in phase done, each
-// set back to todo (a done root a person re-admits, a parked child of a live tree), and each done
-// one that still holds a slot, which the next release of slots frees. The first two are the
-// issues_live index's predicate (0062), so the read grows with the project's unfinished records,
-// which admission's cap bounds, and never with the done records a project keeps for good; the
-// last comes through the slots, which the cap bounds too.
+// set back to todo (a done root a person re-admits, a parked child of a live tree), each done one
+// that still holds a slot, which the next release of slots frees, and each done root whose closed
+// tree admission reopened for its members (Issue.TreeReopenedEpoch), which the pass's live roots
+// must hold for those members to stand in the line. The first two are the issues_live index's
+// predicate (0062), and the last the issues_reopened_roots index's, so the read grows with the
+// project's unfinished records, which admission's cap bounds, and never with the done records a
+// project keeps for good; the third comes through the slots, which the cap bounds too.
 func (s *Postgres) LiveIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error) {
 	issues, err := queryIssues(ctx, tx, string(liveIssuesSQL), project)
 	if err != nil {

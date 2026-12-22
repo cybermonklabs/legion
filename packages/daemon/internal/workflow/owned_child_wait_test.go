@@ -772,9 +772,7 @@ func TestTheFirstStepOfAnUnrelatedTaskDoesNotInheritAParentsChildWait(t *testing
 // the adoption of a todo member, which writes a fresh record (enterChild), the adoption of a member
 // parked at done (moveIntoTree), a child's re-entry (ReenterChild) and a next change
 // (StartNextChange). A write that raises the generation and keeps the wait is refused by the store
-// before it writes (record.Store.PutStanding). Each case seeds a parent waiting, its one task a the
-// owner, holding implementing; the re-admissions, ordinary and of a carried orphan, are admission's
-// (admit's readmit) and are held there.
+// before it writes. Each case seeds a parent waiting before implementation, with task a as the wait's owner.
 //
 // The fault it catches is a move that keeps the old wait and owner, or names a task of the new
 // generation as its owner.

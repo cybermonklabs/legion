@@ -320,77 +320,8 @@ func readmitAndOpen(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
 		ApprovedMark: record.EventMark{Seq: 9, At: reviewedAt}})
 }
 
-func orphanOfClosedTree(t *testing.T, pool *pgxpool.Pool, shape func(*record.Issue)) intake.DispatchIssue {
-	t.Helper()
-	closedPathsRoot(t, pool)
-	parent := pathsRoot
-	child := record.Issue{Key: pathsChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: pathsRoot, Project: testProject,
-		Title: pathsChild, Parent: &parent, Phase: phase.Reviewing, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}
-	shape(&child)
-	inTx(t, pool, func(tx pgx.Tx) {
-		records, ctx := record.NewStore(), context.Background()
-		for _, put := range []error{
-			seedPut(ctx, tx, records, child),
-			records.PutGate(ctx, tx, record.DesignGate{Issue: pathsRoot, ArtifactID: "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26", LatestVersion: 2, ApprovedVersion: new(2)}),
-			records.PutPullRequest(ctx, tx, record.PullRequest{Issue: pathsChild, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209", HeadSHA: "head-42",
-				Generation: 1, State: record.PullRequestOpen}),
-		} {
-			if put != nil {
-				t.Fatalf("seed: %v", put)
-			}
-		}
-	})
-	return intake.DispatchIssue{Key: pathsChild, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: pathsChild,
-		Parent: pathsRoot, Rank: "B", HandedOver: true}
-}
-
-// assertCarriedOrphan fails unless pathsChild is a root of its own at generation 2 that still
-// stands where its run stood, at want, with the hold it had.
-func assertCarriedOrphan(t *testing.T, pool *pgxpool.Pool, want phase.Phase, hold *record.Hold) {
-	t.Helper()
-	if got := issue(t, pool, pathsChild); got.Tree != pathsChild || got.Generation != 2 || got.Phase != want || !reflect.DeepEqual(got.Hold, hold) {
-		t.Fatalf("carried %s = tree %s, generation %d, %s (hold %+v), want its own tree at generation 2, still %s (hold %+v)",
-			pathsChild, got.Tree, got.Generation, got.Phase, got.Hold, want, hold)
-	}
-}
-
-// carriedPlan is stored as it stands at generation 1, copied to generation 2 with each task where
-// it stood and each role of the plan (record.Store's CarryPlan with carried), each task's id the
-// one the plan at generation 2 holds, read once.
-func carriedPlan(t *testing.T, pool *pgxpool.Pool, stored *record.StoredPlan) *record.StoredPlan {
-	t.Helper()
-	carried := &record.StoredPlan{Version: stored.Version, Steps: map[string][]record.PlanStep{}, Roles: []record.PlanRole{}}
-	carried.Version.Generation = 2
-	inTx(t, pool, func(tx pgx.Tx) {
-		read, err := record.NewStore().Plan(context.Background(), tx, stored.Version.Issue, 2)
-		if err != nil {
-			t.Fatalf("read the plan of %s at generation 2: %v", stored.Version.Issue, err)
-		}
-		for _, task := range stored.Tasks {
-			row, ok := read.TaskOf(task.Task)
-			if !ok {
-				t.Fatalf("read task %s of %s at generation 2: the plan holds no such task", task.Task, task.Issue)
-			}
-			task.Generation, task.ID = 2, row.ID
-			carried.Tasks = append(carried.Tasks, task)
-		}
-	})
-	for task, steps := range stored.Steps {
-		for _, step := range steps {
-			step.Generation = 2
-			carried.Steps[task] = append(carried.Steps[task], step)
-		}
-	}
-	for _, role := range stored.Roles {
-		role.Generation = 2
-		carried.Roles = append(carried.Roles, role)
-	}
-	return carried
-}
-
 // A fresh run takes the newest plan the owner gave, not the old run's position and counts.
-// Without a plan it starts on the deployment's default steps. A handed-over run instead
-// keeps its place and counts, including a stopped task that cannot start a step.
+// Without a plan it starts on the deployment's default steps.
 func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 	t.Parallel()
 	childPaths := []struct {
@@ -463,45 +394,6 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 
 		assertTakesDefaultSteps(t, pool, pathsRoot, 2)
 		assertPlanUnchanged(t, pool, pathsRoot, 1, old)
-	})
-
-	t.Run("a carried orphan goes on at the step it stood at, with the same place and counts", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		labelled := orphanOfClosedTree(t, pool, func(*record.Issue) {})
-		old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskRunning,
-			Place:  record.TaskPlace{Kind: record.PlaceStep, Position: 2},
-			Counts: record.ReturnCounts{Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}})
-
-		apply(t, pool, admission, "person-labels", labelled, admission.engine)
-
-		assertCarriedOrphan(t, pool, phase.Reviewing, nil)
-		if got, want := storedPlanAt(t, pool, pathsChild, 2), carriedPlan(t, pool, old); !reflect.DeepEqual(got, want) {
-			t.Fatalf("the plan of the carried orphan at generation 2 = %+v, want its task where it stood, with its place and counts: %+v", got, want)
-		}
-		assertPlanUnchanged(t, pool, pathsChild, 1, old)
-		if got, want := workerStarts(t, pool, pathsChild), []string{"reviewer/reviewing@2"}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("the worker starts of the carried orphan = %v, want %v: the step it stood at, and no first step", got, want)
-		}
-	})
-	t.Run("a carried orphan, control: one held for its stopped task stays held and starts no step", func(t *testing.T) {
-		pool := migratedPool(t)
-		admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-		hold := &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped}
-		labelled := orphanOfClosedTree(t, pool, func(child *record.Issue) { child.Phase, child.Hold = phase.Held, hold })
-		old := seedOwnersPlan(t, pool, pathsChild, pathsRoot, 1, record.PlanTask{State: record.TaskStopped, StoppedReason: "The owner stopped it.",
-			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
-		hold = issue(t, pool, pathsChild).Hold
-
-		apply(t, pool, admission, "person-labels", labelled, admission.engine)
-
-		assertCarriedOrphan(t, pool, phase.Held, hold)
-		if got, want := storedPlanAt(t, pool, pathsChild, 2), carriedPlan(t, pool, old); !reflect.DeepEqual(got, want) {
-			t.Fatalf("the plan of the held orphan at generation 2 = %+v, want its task stopped where it stood: %+v", got, want)
-		}
-		if got := workerStarts(t, pool, pathsChild); len(got) != 0 {
-			t.Fatalf("the worker starts of the held orphan = %v, want none", got)
-		}
 	})
 
 	t.Run("a tree readmission resets only legacy phases-owned counts", func(t *testing.T) {
@@ -587,22 +479,6 @@ func TestEachPathThatOpensAGenerationSaysItsPlan(t *testing.T) {
 			readmitAndOpen(t, pool, admission)
 
 			assertTakesDefaultSteps(t, pool, pathsRoot, 2)
-		})
-		t.Run("a carried orphan keeps its backfilled default plan and goes on at its phase", func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			labelled := orphanOfClosedTree(t, pool, func(*record.Issue) {})
-			old := storedPlanAt(t, pool, pathsChild, 1)
-
-			apply(t, pool, admission, "person-labels", labelled, admission.engine)
-
-			assertCarriedOrphan(t, pool, phase.Reviewing, nil)
-			if got, want := storedPlanAt(t, pool, pathsChild, 2), carriedPlan(t, pool, old); !reflect.DeepEqual(got, want) {
-				t.Fatalf("the carried orphan's backfilled plan = %+v, want its default task carried unchanged: %+v", got, want)
-			}
-			if got, want := workerStarts(t, pool, pathsChild), []string{"reviewer/reviewing@2"}; !reflect.DeepEqual(got, want) {
-				t.Fatalf("the worker starts of the carried orphan = %v, want %v", got, want)
-			}
 		})
 	})
 }

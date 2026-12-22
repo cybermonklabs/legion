@@ -28,18 +28,13 @@ type Assignment struct {
 	// as a string because internal/config imports this package itself (the design gate's steps are
 	// record.DesignStep), so an import of config here would close a cycle.
 	Unit string
-	// Variant is the arm drawn (config.Variant.Name), "" for no variant: an experiment at mode
-	// off, which gives every new unit no arm, and the answer a hand-over settles a child at for
-	// an experiment the tree it left held no row for.
+	// Variant is empty for a disabled experiment or a legacy assignment with no draw.
 	Variant string
-	// Mode is the experiment's mode when the draw was made (a config.ExperimentMode word), "" where
-	// a hand-over settled the row and the old tree held none, so no draw was ever made under any
-	// mode.
+	// Mode is empty in a legacy assignment with no draw.
 	Mode string
 	// DrawnAt is when the draw was made, nil where a hand-over settled the row with no draw.
 	DrawnAt *time.Time
-	// Carried marks a row a hand-over wrote rather than a draw: the answer this unit took from the
-	// tree it left, whether that answer was an arm or no arm at all (Store.CarryAssignments).
+	// Carried marks a legacy assignment that did not draw for this tree.
 	Carried bool
 	// Plan is how the issue drawn is done, a config.PlanGroup word taken as a string for the
 	// reason Unit is: `owner` or `default`, the `plan` of the arm drawn, and "" where the arm
@@ -48,15 +43,6 @@ type Assignment struct {
 	// issue keeps it for its whole life, whatever the project's file says later
 	// (internal/experiment's GroupOf reads it).
 	Plan string
-}
-
-// DeclaredExperiment is one experiment a hand-over settles a child at: the name the project
-// declares it under and the unit it covers, which together are the whole of what the settling
-// write records (Store.CarryAssignments). A settled row carries no arm, no mode and no instant
-// by construction, so there is no field here to pass one in.
-type DeclaredExperiment struct {
-	Experiment string
-	Unit       string
 }
 
 const assignmentColumns = `issue_key, experiment, unit, variant, mode, drawn_at, carried, plan`
@@ -118,65 +104,6 @@ func (s *Postgres) PutAssignments(ctx context.Context, tx pgx.Tx, issue string, 
 		return 0, fmt.Errorf("record %d experiment assignments of %s: %w", len(rows), issue, err)
 	}
 	return int(tag.RowsAffected()), nil
-}
-
-// CarryAssignments settles the assignments of key, a child handed over as a tree of its own, from
-// the tree it left. The copy comes first: every tree-unit assignment row of from's root, onto key
-// with its arm, its mode and its instant verbatim and the carried mark set, so the work that has
-// been running under those arms goes on running under them. Then each experiment of settled — the
-// experiments declared at the hand-over — is written at no variant, no mode and no instant, under
-// the same write-once insert, so it lands only for an experiment the copy left unwritten: an
-// experiment the old tree held a tree row for keeps the copy, and one it held none for is settled
-// here at no variant and is never drawn for later. A row key already holds stands either way. It
-// reports how many rows the two wrote.
-//
-// Only the tree rows are copied. A tree row is the whole tree's answer, which every issue of the
-// tree is shown (internal/projection's assignmentViews) and which a launch of any of them reads
-// off the root's key, so the child takes it on as the root of its own tree. An issue row of the
-// old root is that one issue's own answer, drawn for it and read back under its own key alone: it
-// says nothing about the child, which held no row of its own for that experiment and so ran in no
-// arm of it before the hand-over. Copied, the child would run in the old root's arm afterwards
-// and be marked as having carried it, where the settling below is what answers for it — at no
-// variant, as for any experiment the tree it left held no row for.
-//
-// The driver row is the old tree's lifecycle row, under project, the normalized runtime token
-// tree_lifecycles is keyed by (issues.project is the Dispatch key). A tree with no such row was
-// never opened and hands nothing over, so key is drawn for at its own first open. The old tree's
-// root record is not required — an operator opened a tree the daemon recorded no root for —
-// since the copy reads the assignment rows themselves, of which such a tree has none, and the
-// settled rows then answer for it. key's own record is required, as PutAssignments' target is: a
-// child the daemon holds no record of takes no row and raises nothing.
-func (s *Postgres) CarryAssignments(ctx context.Context, tx pgx.Tx, project, key, from string, settled []DeclaredExperiment) (int, error) {
-	tag, err := tx.Exec(ctx, `insert into experiment_assignments (issue_key, experiment, unit, variant, mode, drawn_at, carried)
-		select target.key, source.experiment, source.unit, source.variant, source.mode, source.drawn_at, true
-		from tree_lifecycles life
-		join issues target on target.key = $2
-		join experiment_assignments source on source.issue_key = $3 and source.unit = 'tree'
-		where life.project = $1 and life.tree = $3
-		on conflict (issue_key, experiment) do nothing`, project, key, from)
-	if err != nil {
-		return 0, fmt.Errorf("carry the experiment assignments of %s to %s: %w", from, key, err)
-	}
-	written := int(tag.RowsAffected())
-	if len(settled) == 0 {
-		return written, nil
-	}
-	experiments := make([]string, len(settled))
-	units := make([]string, len(settled))
-	for i, row := range settled {
-		experiments[i], units[i] = row.Experiment, row.Unit
-	}
-	tag, err = tx.Exec(ctx, `insert into experiment_assignments (issue_key, experiment, unit, variant, mode, drawn_at, carried)
-		select target.key, declared.experiment, declared.unit, '', '', null::timestamptz, true
-		from tree_lifecycles life
-		join issues target on target.key = $2
-		cross join unnest($4::text[], $5::text[]) as declared(experiment, unit)
-		where life.project = $1 and life.tree = $3
-		on conflict (issue_key, experiment) do nothing`, project, key, from, experiments, units)
-	if err != nil {
-		return 0, fmt.Errorf("settle %d experiments of %s at the hand-over out of %s: %w", len(settled), key, from, err)
-	}
-	return written + int(tag.RowsAffected()), nil
 }
 
 // AssignmentsOf is every assignment recorded for issue, in experiment order, so two reads of one

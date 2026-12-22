@@ -367,27 +367,7 @@ func listed(words []string, conjunction string) string {
 	return strings.Join(words[:last], ", ") + " " + conjunction + " " + words[last]
 }
 
-// WritePlan queues the plan node of issue's run (planNode), the plan it carries out, read from the
-// walk of each task of its plan (readWalks), where the run's work starts: at the run's move out of
-// admitted (startReady at the gate's opening, which queues it on the walks of the plan as the
-// first task it starts left them, after that task's status, writePlanOn; and transition's
-// TriggerGateOpened for a run with no plan rows), after the first step has settled the plan
-// (planFirstStep), and at a hand-over's carry, which re-admits an orphan at a new generation in
-// the phase it ran in elsewhere (admit's readmit), so that run never leaves admitted, after the
-// carry has written its plan rows (record.Store.CarryPlan). A record key that is no issue key
-// writes nothing (recordsSteps), and reads no walk.
-func (e *Engine) WritePlan(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if !recordsSteps(issue) {
-		return nil
-	}
-	walks, err := readWalks(ctx, e.store, tx, issue)
-	if err != nil {
-		return err
-	}
-	return e.writePlanOn(ctx, tx, issue, walks)
-}
-
-// writePlanOn is WritePlan on walks, the walk of each task of issue's run as its caller read them.
+// The caller supplies the walks as they stand after it has moved the task.
 func (e *Engine) writePlanOn(ctx context.Context, tx pgx.Tx, issue record.Issue, walks []Walk) error {
 	if !recordsSteps(issue) {
 		return nil

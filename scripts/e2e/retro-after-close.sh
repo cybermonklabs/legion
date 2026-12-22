@@ -49,23 +49,18 @@
 #      and resumes T's suspended architect in its kept session and is delivered to it; T's retro
 #      completes.
 #  10. member-open-at-root-close: step 3's open retro survived T's close and completes with rating.
-#  21. todo-ends-closed-trees-last-retro: T's woken architect ends its turn, and step 20's
-#      child, the last open retro of T's closed tree, takes a person's backlog and then todo
-#      (row ends stopped) -> T's architect suspended, and the tree's close for the hour after
-#      queued (linger_close retrosEnded).
+#  21. todo-waits-for-closed-trees-last-retro: the child stays in T's tree and waits for its retro.
+#      Its report lets T's architect retire and completes cleanup before reopening the tree.
 #  12. root-closed-after-park: root R2 run into implementing, parked in icebox, which closes its
 #      tree and retires its claims, then closed done -> implementer resumed in its kept session,
 #      retro completes; R2's architect woken for the finding.
-#  22. woken-root-stops: R2's woken architect ends its turn, the hour after R2's last retro made to
-#      pass and its linger_close retrosEnded row brought due -> the tree's close retires R2's
-#      architect.
+#  22. woken-root-stops: R2's woken architect ends its turn after R2's last retro reports,
+#      and the tree's close retires the architect.
 #  13. triaged-root-closed: root R3 run into implementing, parked in triage, which closes its tree
 #      and retires its claims, then closed done -> implementer relaunched in its kept session in a
 #      reopened tree lifecycle, retro completes.
-#  23. last-retro-todo-reserves-cleanup: root R4 with a started child closed done (retro left
-#      open), R4 closed done and its retro completed, R4's tree's close waiting for the child's
-#      retro, then the child takes a person's backlog and then todo (row ends stopped) and the hour
-#      after made to pass -> R4's tree cleanup reserved.
+#  23. last-retro-report-reopens-tree-for-child: R4's child's request waits for its retro report
+#      and the tree's cleanup; the child then starts without a new generation of R4.
 #
 # Each step runs on its own, printing `== <step>` and `ok <step>` or `FAIL <step> at <assertion>`,
 # so a step that fails does not stop the next; the run exits non-zero if any step failed.

@@ -216,6 +216,10 @@ type Issue struct {
 	// released_for_wait_at: every write site that records the root holds a copy read before its own
 	// fact, and a copy read before the clear would otherwise owe the members a second return.
 	MembersOwed bool
+	// The epoch that the workflow reopened for a member's request. A done root's tree runs only
+	// while its lifecycle stands open at this epoch, without rerunning the root.
+	// Zero means no reopen. Only Store.MarkTreeReopened writes it.
+	TreeReopenedEpoch uint64
 	// TreeGeneration is the tree's run, read on a tree root: what fences each member's idle
 	// release, its suspension and its design-news credits, and the run of the tree's architect.
 	// A root's next change raises the root's Generation and leaves it, so the members and the
@@ -618,6 +622,15 @@ func (i Issue) TreeClosedAt(generation uint64) bool {
 	return i.Phase == phase.Done && i.Generation == generation
 }
 
+// ClosedRoot says whether root closed its tree rather than parked it: it stands at phase done
+// with the status done, or with a status that is no park and no todo of its own, as Dispatch's
+// reopen of the necessary ancestors leaves it (R41). A request on a member of such a tree opens
+// the tree again under the root's generation (workflow core's ChildRequestOf), where a parked
+// root's tree waits for the root's own todo.
+func ClosedRoot(root Issue) bool {
+	return root.Phase == phase.Done && root.Status != "todo" && (root.Status == DoneStatus || !OutOfWorkflow(root.Status))
+}
+
 // Readmittable says whether a todo on this record starts a new generation of its tree: it is a
 // root that is done. A child's done is only the child's.
 //
@@ -636,21 +649,7 @@ func (i Issue) Standing() pods.Standing {
 	return pods.Standing{Phase: i.Phase, Status: i.Status}
 }
 
-// CarriesRun says whether the issue carries a run: it started a phase, and its tree neither left
-// it admitted nor finished or parked it (phase done). It is one reading with two uses, and the
-// only definition of it.
-//
-// A child moving to a root of its own carries its run there when it has one: a child still
-// admitted never started under its old tree's gate, and a finished one (set back to todo during
-// its tree's close, say) has no run to carry — carried at done, its new root would take a slot
-// and start an architect with nothing to run. Every path that moves a child to a tree of its own
-// asks it: a person's labelling of an orphan, and a re-admission of a child into a tree of its own.
-// And the promotion never holds a candidate that carries a run by its links, whatever
-// they say (blockers.Exempt); once it holds a slot, blockers.waitsOf reads its links like any
-// other issue's.
-//
-// A record no read has computed a phase for, a new root built before its first write (admit's
-// putNewRoot), carries no Phase: it stands nowhere yet, which is admitted, so it carries no run.
+// Work already under way is not held on new dependency links before promotion.
 func (i Issue) CarriesRun() bool {
 	return i.Phase != "" && i.Phase != phase.Admitted && i.Phase != phase.Done
 }

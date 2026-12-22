@@ -39,6 +39,27 @@ func OpenSettlers(ctx context.Context, handlers ...Handler) (context.Context, fu
 	}
 }
 
+// CleanupResumer applies work made possible by a confirmed cleanup in the same transaction.
+type CleanupResumer interface {
+	Settler
+	ResumeRequestsAfterCleanup(context.Context, pgx.Tx, string) error
+}
+
+func ResumeAfterCleanup(ctx context.Context, tx pgx.Tx, tree string, handlers ...Handler) error {
+	for _, handler := range handlers {
+		if resumer, ok := handler.(CleanupResumer); ok {
+			work := resumer.OpenFact(ctx)
+			if err := resumer.ResumeRequestsAfterCleanup(work, tx, tree); err != nil {
+				return err
+			}
+			if err := resumer.SettleFact(work, tx); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // CleanupWaiter is a handler something waits in for a tree's cleanup to confirm: admission
 // (admit.Admission), which passes a root over while its tree's cleanup is reserved
 // (record.PassedTreeCleanup). A cleanup confirms outside any fact, at a workflow tree's close row

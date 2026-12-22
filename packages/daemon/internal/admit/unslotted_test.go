@@ -40,12 +40,7 @@ func TestAWaitingRootMovedToARunningTreesStatusLeavesTheWorkflow(t *testing.T) {
 	for _, tc := range []struct {
 		name, actor, status string
 		phase               phase.Phase
-		// handedOverFrom is the tree a root carried its run out of: a root past admitted waits
-		// in the line only as an orphan a person's label carried out of a closed tree, since a
-		// root's own record is what says its generation has still to run (record.Waiting).
-		// generation is the one it waits at, 0 for the 1 seedWaiting writes: the orphan's
-		// re-admission opens one past the generation the root ran at in the tree it left
-		// (readmit), so a carried root is at 2 at least.
+		// A legacy root can wait for promotion with a phase from its former tree.
 		handedOverFrom string
 		generation     uint64
 	}{

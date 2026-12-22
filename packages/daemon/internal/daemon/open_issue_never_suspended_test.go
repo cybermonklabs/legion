@@ -291,24 +291,14 @@ func TestAnOpenIssueThatIsWorkingHasNoClaimStopped(t *testing.T) {
 	assertOpen("a pass of the idle tick over working pods")
 }
 
-// TestOpenIssueSuspensionInvariantKeepsTheExceptions enumerates every stop an open issue's claims
-// may take: the tree move that carries a child, the three statuses that take an issue out of the
-// workflow, the owner's stop of a task, and the idle release (INFRA-945). The stop of a task and
-// the release leave the issue in the workflow: the release brings its pod back at the next wake
-// for one of its roles, and the stopped task's issue stays held until a later version of its plan
-// starts the task again. Each is told from the others by the kind and op it writes.
+// Stopping a task and releasing an idle pod leave the issue in the workflow. The next wake
+// brings a released pod back; a stopped task waits for a new plan.
 // TestTheStoreRecordsWhoSuspendedAClaim covers the operator's real
 // POST /legion/v1/operator/claims/{token}/suspend route, and
 // TestAnOpenIssueThatIsWorkingHasNoClaimStopped that an open issue whose pod is working takes
 // none of these.
 func TestOpenIssueSuspensionInvariantKeepsTheExceptions(t *testing.T) {
 	t.Parallel()
-
-	t.Run("tree move", func(t *testing.T) {
-		carriedChildStops(t, "LEGION-811", "LEGION-812", false, func(apply func(string, intake.Fact)) {
-			apply("carry", intake.DispatchIssue{Key: "LEGION-812", ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: "LEGION-811", Rank: "B", HandedOver: true})
-		}, false, turnEnds)
-	})
 
 	for _, status := range []string{"done", "backlog", "icebox"} {
 		t.Run("leave "+status, func(t *testing.T) {

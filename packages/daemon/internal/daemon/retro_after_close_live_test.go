@@ -149,7 +149,7 @@ type retroLive struct {
 	child          string
 	childArchitect *retroAgent
 	// lastMember is step 20's started child, closed by a person, whose retro after the close is left
-	// open past T's close, so that it is the last open retro of T's tree that step 21's todo ends.
+	// open past T's close to hold the tree's cleanup in step 21.
 	lastMember string
 }
 
@@ -178,11 +178,11 @@ func TestTheRetroRunsAfterTheCloseLive(t *testing.T) {
 	r.run("member-left-open", r.memberLeftOpen)
 	r.run("root-closed", r.rootClosed)
 	r.run("member-open-at-root-close", r.memberOpenAtRootClose)
-	r.run("todo-ends-closed-trees-last-retro", r.todoEndsClosedTreesLastRetro)
+	r.run("todo-waits-for-closed-trees-last-retro", r.todoWaitsForClosedTreesLastRetro)
 	r.run("root-closed-after-park", r.rootClosedAfterPark)
 	r.run("woken-root-stops", r.wokenRootStops)
 	r.run("triaged-root-closed", r.triagedRootClosed)
-	r.run("last-retro-todo-reserves-cleanup", r.lastRetroTodoReservesCleanup)
+	r.run("last-retro-report-reopens-tree-for-child", r.lastRetroReportReopensTreeForChild)
 	if len(r.failed) > 0 {
 		t.Fatalf("%d steps did not hold: %s", len(r.failed), strings.Join(r.failed, ", "))
 	}
@@ -732,7 +732,7 @@ func (r *retroLive) todoDropsHeldTask() {
 
 // member-left-open (step 20): before T's close, another started child of T is closed by a person,
 // and its retro after the close is left open, so that it outlives T's own retro (step 11) and step
-// 3's (step 10) and is the last open retro of T's closed tree, which step 21's todo ends.
+// 3's (step 10) and is the last open retro of T's closed tree.
 func (r *retroLive) memberLeftOpen() {
 	r.lastMember = r.leaveRetroOpen(r.tree)
 }
@@ -837,16 +837,9 @@ func (r *retroLive) memberOpenAtRootClose() {
 	r.completesRetro(c, agent, taskMark{}, 4)
 }
 
-// todo-ends-closed-trees-last-retro (step 21): after T's close, T's own retro (step 11) and
-// step 3's (step 10) have ended, so step 20's child holds the last open retro after a close of T's
-// tree, whose close waits for it (workflow's closeTreeIfDue); T's architect, woken for the finding
-// in step 11, ends its turn. A person labels that child and confirms that its work never merged, a
-// backlog and then a todo (backlogThenTodo): T is out of the workflow, so admission takes the child
-// as an orphan and re-admits it into a tree of its own, which ends that retro stopped. That end
-// stops T's architect as a report of the tree's last retro would: the daemon suspends it, and
-// queues the tree's close for the hour after the end (a linger_close row of T carrying
-// retrosEnded, workflow's closeTreeAfterRetros).
-func (r *retroLive) todoEndsClosedTreesLastRetro() {
+// The child's request must not end T's last retro. Its report lets T's architect retire and
+// completes cleanup so the child can re-enter.
+func (r *retroLive) todoWaitsForClosedTreesLastRetro() {
 	c := r.lastMember
 	if c == "" {
 		r.fail("member-left-open left no child")
@@ -857,26 +850,17 @@ func (r *retroLive) todoEndsClosedTreesLastRetro() {
 	if _, open := r.retrosAfterClose(c); open != 1 {
 		r.fail("%s holds %d open retros after a close before the todo, want 1", c, open)
 	}
-	before := r.retrosEndedRows(r.tree)
 	time.Sleep(liveSettle)
 	if held := r.d.claim(token); held.State != string(supervise.StateIdle) {
 		r.fail("T's architect %s stands %s before the todo, want idle", token, held.State)
 	}
-	r.note("T's architect %s ended its turn and stands idle; read back: %s's retro after its close is the tree's last open one; %d linger_close row(s) with retrosEnded of %s",
-		token, c, before, r.tree)
-	r.backlogThenTodo(c, r.tree, r.links.of(c), true)
-	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
-	r.note("a person labelled %s, set it to backlog and then back to todo; read back: its retro row ended stopped; it stands %s in tree %s", c, r.d.state().Issues[c].Phase, r.d.state().Issues[c].Tree)
-	stopped := testwait.Holds(retroWait*3, retroPoll, func() bool { return r.d.claim(token).State == string(supervise.StateSuspended) })
-	held := r.d.claim(token)
-	after := r.retrosEndedRows(r.tree)
-	r.note("read back: after the todo, T's architect stands %s (suspended by %q); %d linger_close row(s) with retrosEnded of %s", held.State, held.SuspendedBy, after, r.tree)
-	if !stopped {
-		r.fail("T's architect %s stands %s after the todo ended its tree's last open retro, want it suspended by the daemon", token, held.State)
-	}
-	if after <= before {
-		r.fail("no linger_close row with retrosEnded of %s was queued by the todo (%d before, %d after)", r.tree, before, after)
-	}
+	epoch := r.lifecycleEpoch(r.tree)
+	r.childRequestWaitsForRetro(c, r.tree)
+	r.reportLastChildRetro(c)
+	r.waitState(token, supervise.StateRetired)
+	r.until("T's tree opens again after the last retro report", retroWait, func() bool {
+		return r.lifecycleEpoch(r.tree) == epoch+1
+	})
 	r.root.end()
 }
 
@@ -891,12 +875,8 @@ func (r *retroLive) rootClosedAfterPark() {
 	r.parkedRootClosed(r.r2, "icebox", true)
 }
 
-// woken-root-stops (step 22): after step 12, R2's architect, which the finding woke after R2's
-// close, ends its turn. The report of R2's retro, the last open retro of its tree, came before that
-// wake, so it stopped nothing then and queued the tree's close for the hour after its end: a
-// linger_close row of R2 carrying retrosEnded, due an hour after the end it names
-// (closeTreeAfterRetros). The driver then makes that hour pass (passHourAfterRetros), and once the
-// row comes due the tree's close retires the architect.
+// R2's architect wakes for a finding while the retro is still open. Once that retro reports and
+// the architect finishes its turn, the tree's close retires the architect.
 func (r *retroLive) wokenRootStops() {
 	token := r.token(r.r2, claim.RoleArchitect)
 	r.mu.Lock()
@@ -906,38 +886,12 @@ func (r *retroLive) wokenRootStops() {
 		r.fail("no process of %s is held by the driver", token)
 	}
 	woken.endTurn()
-	r.waitState(token, supervise.StateIdle)
-	var rows int
-	r.until("a linger_close row of "+r.r2+" carrying retrosEnded", retroWait, func() bool {
-		rows = r.retrosEndedRows(r.r2)
-		return rows > 0
-	})
-	var due time.Time
-	var endedText string
-	if err := r.st.Pool().QueryRow(context.Background(), `select next_at, payload->>'retrosEnded' from outbox where issue = $1 and kind = 'linger_close'
-		and payload->>'retrosEnded' is not null order by next_at limit 1`, r.r2).Scan(&due, &endedText); err != nil {
-		r.fail("read the due time and the retrosEnded of %s's linger_close row: %v", r.r2, err)
-	}
-	ended, err := time.Parse(time.RFC3339Nano, endedText)
-	if err != nil {
-		r.fail("%s's linger_close row carries retrosEnded %q, which is no time: %v", r.r2, endedText, err)
-	}
-	// The payload carries the end as JSON text, to the nanosecond, and next_at is a timestamptz, to
-	// the microsecond, so the row's due time is held to an hour after that end within a second
-	// rather than to the instant.
-	if after := due.Sub(ended); (after - time.Hour).Abs() > time.Second {
-		r.fail("%s's linger_close row is due %s, %s after the end it names (retrosEnded %s), want an hour after it, to within a second",
-			r.r2, due.UTC().Format(time.RFC3339Nano), after, endedText)
-	}
-	r.note("%s's architect %s ended its turn on the finding; read back: %d linger_close row(s) with retrosEnded queued, the first due %s (%s from now), %s after the end it names (%s)",
-		r.r2, token, rows, due.UTC().Format(time.RFC3339), time.Until(due).Round(time.Second), due.Sub(ended).Round(time.Millisecond), endedText)
-	r.passHourAfterRetros(r.r2)
-	r.until(string(token)+" retired by its tree's close once the hour after its last retro came due", retroWait*3, func() bool {
+	r.until(string(token)+" retired after its tree's last retro reported", retroWait*3, func() bool {
 		return r.d.claim(token).State == string(supervise.StateRetired)
 	})
 	held := r.d.claim(token)
 	woken.end()
-	r.note("read back: the tree's close retired %s (session file %s kept) once that row came due; %s stands %s", token, held.SessionFile, r.r2, r.d.state().Issues[r.r2].Phase)
+	r.note("read back: after the retro and the architect's turn ended, the tree's close retired %s and kept session file %s", token, held.SessionFile)
 }
 
 // triaged-root-closed (step 13): a third root R3 runs into implementing with no architect
@@ -948,17 +902,9 @@ func (r *retroLive) triagedRootClosed() {
 	r.parkedRootClosed(r.r3, "triage", false)
 }
 
-// last-retro-todo-reserves-cleanup (step 23): a fourth root R4, its architect live, gets a started
-// child, which a person closes and whose retro after the close is left open (leaveRetroOpen); a
-// person then closes R4 after its first phase, and R4's own retro completes, so the child's is the
-// last open retro after a close of R4's tree. R4's tree's close waits for that retro
-// (closeTreeIfDue, stopTreeAfterRetro): R4's architect stays suspended by the close, not retired,
-// and no cleanup is reserved. A person labels the child and confirms that its work never merged, a
-// backlog and then a todo (backlogThenTodo): admission re-admits it into a tree of its own, which
-// ends R4's last open retro and queues the close owed the hour after that end (a linger_close row
-// of R4 carrying retrosEnded). The driver makes that hour pass (passHourAfterRetros), and once the
-// row comes due R4's tree cleanup is reserved (tree_lifecycles.cleanup_started).
-func (r *retroLive) lastRetroTodoReservesCleanup() {
+// R4's closed tree must finish its last retro and release its resources before opening a
+// new epoch for the child's request. The root has no new run of its own.
+func (r *retroLive) lastRetroReportReopensTreeForChild() {
 	root := r.r4
 	r.waitIssue(root+" in planning", root, func(i api.Issue) bool { return i.Phase == phase.Planning })
 	architect := r.register(root, root, claim.RoleArchitect)
@@ -988,26 +934,41 @@ func (r *retroLive) lastRetroTodoReservesCleanup() {
 	}
 	r.note("read back: %s's own retro ended with %s's retro after its close open: %s's architect stands %s; %s's lifecycle epoch %d, cleanup_started %v; %s's implementer stands %s",
 		root, c, root, r.d.claim(token).State, root, epoch, started, c, r.d.claim(r.token(c, claim.RoleImplementer)).State)
-	r.backlogThenTodo(c, root, r.links.of(c), true)
-	r.awaitRetroRow(c, 0, retroRowWant{result: "stopped"})
-	r.note("a person labelled %s, set it to backlog and then back to todo; read back: its retro row ended stopped; it stands %s in tree %s", c, r.d.state().Issues[c].Phase, r.d.state().Issues[c].Tree)
-	var rows int
-	r.until("a linger_close row of "+root+" carrying retrosEnded", retroWait, func() bool {
-		rows = r.retrosEndedRows(root)
-		return rows > 0
+	oldRoot, oldChild := r.d.state().Issues[root], r.d.state().Issues[c]
+	r.childRequestWaitsForRetro(c, root)
+	r.reportLastChildRetro(c)
+	r.until("the child's tree reopening after old cleanup", retroWait*3, func() bool {
+		state := r.d.state()
+		child, rootIssue := state.Issues[c], state.Issues[root]
+		started, current := r.treeCleanup(root)
+		return !started && current == epoch+1 && child.Tree == root && child.Generation == oldChild.Generation+1 &&
+			child.Phase != phase.Done && rootIssue.Phase == phase.Done && rootIssue.Generation == oldRoot.Generation
 	})
-	r.passHourAfterRetros(root)
-	r.note("read back: %d linger_close row(s) with retrosEnded of %s queued; the hour after the end made to pass and the row brought due", rows, root)
-	reserved := testwait.Holds(retroWait*3, retroPoll, func() bool { s, _ := r.treeCleanup(root); return s })
-	started, epoch = r.treeCleanup(root)
-	var closes int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'linger_close'`, root).Scan(&closes); err != nil {
-		r.fail("read the linger_close rows of %s: %v", root, err)
+}
+
+func (r *retroLive) childRequestWaitsForRetro(child, root string) {
+	r.t.Helper()
+	generation := r.d.state().Issues[child].Generation
+	oldEpoch := r.lifecycleEpoch(root)
+	r.backlogThenTodo(child, root, r.links.of(child), true)
+	got := r.d.state().Issues[child]
+	started, epoch := r.treeCleanup(root)
+	if _, open := r.retrosAfterClose(child); open != 1 || started || epoch != oldEpoch || got.Tree != root ||
+		got.Phase != phase.Done || got.Status != "todo" || got.Generation != generation {
+		r.fail("%s after todo = %+v, open retros %d, epoch %d cleanup reserved %t; want it waiting in %s until the old retro finishes",
+			child, got, open, epoch, started, root)
 	}
-	r.note("read back: after the hour, %s's lifecycle epoch %d, cleanup_started %v; %d linger_close row(s) of %s left queued", root, epoch, started, closes, root)
-	if !reserved {
-		r.fail("%s's tree cleanup was not reserved after the close owed the hour after its last retro's end came due", root)
+}
+
+func (r *retroLive) reportLastChildRetro(child string) {
+	r.t.Helper()
+	r.mu.Lock()
+	agent := r.agents[r.token(child, claim.RoleImplementer)]
+	r.mu.Unlock()
+	if agent == nil {
+		r.fail("no open retro agent for %s", child)
 	}
+	r.completesRetro(child, agent, taskMark{}, 4)
 }
 
 // parkedRootClosed is steps 12 and 13: root runs into implementing, and a person parks it at
@@ -1063,12 +1024,12 @@ func (r *retroLive) parkedRootClosed(root, status string, withArchitect bool) {
 		return
 	}
 	finding := r.publishFinding(root, architect.token, agent)
+	r.wokenArchitect(root, architect.token, architectFile, architect.boot, finding)
 	r.completesRetro(root, agent, mark, 4)
 	if _, open := r.retrosAfterClose(root); open != 0 {
 		r.fail("%s's run_retros rows hold %d open retros after its report, want none: the report ended the tree's last open retro", root, open)
 	}
-	r.note("read back: the retro's report came at once after the finding and ended the last open retro of %s's tree", root)
-	r.wokenArchitect(root, architect.token, architectFile, architect.boot, finding)
+	r.note("read back: the retro's report ended the last open retro of %s's tree", root)
 }
 
 // ---- the processes the driver plays --------------------------------------------------------------
@@ -2162,38 +2123,6 @@ func (r *retroLive) treeCleanup(root string) (bool, int64) {
 		r.fail("read the lifecycle of %s: %v", root, err)
 	}
 	return started, epoch
-}
-
-// retrosEndedRows is how many of root's linger_close rows the outbox holds that name the end of
-// its tree's last retro after a close (the payload's retrosEnded): the stop or the close the hour
-// after that end owes, read through SQL.
-func (r *retroLive) retrosEndedRows(root string) int {
-	r.t.Helper()
-	var n int
-	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'linger_close'
-		and payload->>'retrosEnded' is not null`, root).Scan(&n); err != nil {
-		r.fail("read the linger_close rows of %s: %v", root, err)
-	}
-	return n
-}
-
-// passHourAfterRetros makes the hour after the end of the last retro after a close of root's tree
-// pass, as the record and the queued rows read it, through SQL: the ends of the tree's retros
-// (run_retros.ended_at) and the retrosEnded of root's linger_close rows that name one move 61
-// minutes back together, and those rows come due now. Bringing a row due alone would not do: its
-// fact waits until its retrosEnded plus the hour. The outbox can take a few sweeps to run the row,
-// so a step waits up to retroWait*3 for what the row does.
-func (r *retroLive) passHourAfterRetros(root string) {
-	r.t.Helper()
-	ctx := context.Background()
-	if _, err := r.st.Pool().Exec(ctx, `update run_retros set ended_at = ended_at - interval '61 minutes' where tree = $1 and ended_at is not null`, root); err != nil {
-		r.fail("move the retro ends of %s's tree back an hour: %v", root, err)
-	}
-	if _, err := r.st.Pool().Exec(ctx, `update outbox set next_at = now(), payload = jsonb_set(payload, '{retrosEnded}',
-		to_jsonb(to_char(((payload->>'retrosEnded')::timestamptz - interval '61 minutes') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')))
-		where issue = $1 and kind = 'linger_close' and payload->>'retrosEnded' is not null`, root); err != nil {
-		r.fail("bring the linger_close rows of %s due: %v", root, err)
-	}
 }
 
 // queuedRetroStarts is how many supervise start rows of issue's retro phase the outbox still

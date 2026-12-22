@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	noLingerVersion = 20261219224228
+	noLingerVersion = 20261222045915
 	noLingerRelease = "the linger removal"
 )
 

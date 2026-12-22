@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -174,7 +175,7 @@ func seedDaemonController(s *seeding) composition {
 	s.mirrorOnly(reading("LEGION-300", "in_progress", 8, "", ""))
 	s.mirrorOnly(reading("LEGION-302", "todo", 9, "", ""))
 	s.in("the hand-over of LEGION-211", func(ctx context.Context, tx pgx.Tx) error {
-		return s.records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: "LEGION-211", Generation: 2, GateCarried: true})
+		return recordtest.SeedHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: "LEGION-211", Generation: 2, GateCarried: true})
 	})
 	// The promotion of LEGION-208 took its slot and opened its tree (admit's promotion).
 	s.in("the slot of LEGION-208", func(ctx context.Context, tx pgx.Tx) error {

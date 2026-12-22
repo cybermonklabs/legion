@@ -90,67 +90,6 @@ func TestUnregisteredStepHoldsTheWorkAndRaisesNoWait(t *testing.T) {
 	})
 }
 
-// A carried orphan takes a copy of every step of its old root's gate, each keeping its own step,
-// so a tree gated on several steps arrives approved on each of them as the old root was, and the
-// new root's phases run on from where the old tree left them.
-func TestGatedStepsCarryEveryStepToACarriedOrphan(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := newAdmissionWithSteps(t, 1, []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
-		slog.New(slog.NewTextHandler(io.Discard, nil)))
-	const root, child = "LEGION-208", "LEGION-209"
-	parent := root
-	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
-		for _, put := range []error{
-			seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
-			seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "B",
-				LastDispatchSeq: 1}),
-			records.PutGate(context.Background(), tx, record.DesignGate{Issue: root, Step: record.DesignStepCriteria,
-				ArtifactID: criteriaDoc, LatestVersion: 2, ApprovedVersion: new(2)}),
-			records.PutGate(context.Background(), tx, record.DesignGate{Issue: root, Step: record.DesignStepSpec,
-				ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(4)}),
-		} {
-			if put != nil {
-				t.Fatalf("seed: %v", put)
-			}
-		}
-	})
-
-	apply(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true}, admission.engine)
-
-	if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 || got.Phase != phase.Merging {
-		t.Fatalf("the labelled child = %#v, want its own tree at generation 2, still merging", got)
-	}
-	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
-		gates, err := records.GatesOf(context.Background(), tx, child)
-		if err != nil || len(gates) != 2 {
-			t.Fatalf("the carried gates = %#v, %v; want one row for each step the old root held", gates, err)
-		}
-		for step, want := range map[record.DesignStep]record.DesignGate{
-			record.DesignStepCriteria: {Issue: child, Step: record.DesignStepCriteria, ArtifactID: criteriaDoc, LatestVersion: 2, ApprovedVersion: new(2)},
-			record.DesignStepSpec:     {Issue: child, Step: record.DesignStepSpec, ArtifactID: "artifact-root", LatestVersion: 4, ApprovedVersion: new(4)},
-		} {
-			got := gates[step]
-			if got.Issue != want.Issue || got.Step != want.Step || got.ArtifactID != want.ArtifactID || got.LatestVersion != want.LatestVersion ||
-				got.ApprovedVersion == nil || *got.ApprovedVersion != *want.ApprovedVersion {
-				t.Fatalf("the carried %s gate = %#v, want %#v", step, got, want)
-			}
-		}
-		if handedRoot, err := records.HandedOverRoot(context.Background(), tx, child); err != nil || handedRoot == nil ||
-			handedRoot.Generation != 2 || !handedRoot.GateCarried {
-			t.Fatalf("the handed-over root = %#v, %v; want generation 2 with its gate carried", handedRoot, err)
-		}
-	})
-	if starts := phaseStarts(t, pool, child, claim.RoleMerger, phase.Merging); starts != 1 {
-		t.Fatalf("the carried root's merger was started %d times, want once: every carried step is open, so its phase runs", starts)
-	}
-}
-
 // A step nobody has registered holds the tree's work and nothing more: the wait a registered
 // step after it raised still reaches the person, and the root keeps the row it holds through
 // that wait (record.KeepsSlot). Reading the unregistered step as the step the person has would

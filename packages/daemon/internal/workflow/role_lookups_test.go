@@ -119,25 +119,3 @@ func TestARequestAboutOneTasksRunIsNotStaleForAnotherTasksStart(t *testing.T) {
 		t.Fatalf("a sign-off of task b's run after task a's later start = %+v, want no refusal: a's start is no run of b", refusal)
 	}
 }
-
-// The carried start of a wait on the children is held on the scope of the wait's owner, the task
-// whose start it held, and named for that task's worker, not the first task's.
-func TestACarriedWaitIsHeldOnItsOwnersScope(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	engine := returnEngine()
-	root, _, _ := twoImplementers(t, pool)
-	var s TaskScope
-	var role claim.Role
-	factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		issue, err := engine.store.Issue(ctx, tx, root.Key)
-		if err != nil {
-			return err
-		}
-		s, role, err = engine.TaskStepScope(ctx, tx, *issue, "b")
-		return err
-	})
-	if s.Task() != "b" || role != claim.RoleImplementer {
-		t.Fatalf("the scope of task b's carried start = task %q with role %q, want task b and the implementer", s.Task(), role)
-	}
-}

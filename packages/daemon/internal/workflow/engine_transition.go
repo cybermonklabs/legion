@@ -254,10 +254,7 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 		return err
 	}
 	issue, w = s.issue, s.walk
-	// The move out of admitted is where the run's work starts, and so where the plan it carries
-	// out is written (WritePlan): the run's plan node, the plan whose first step is the start below.
-	// The node, the move's write and the start each read w, the walk this transition read once, of
-	// a run with no plan rows (gateOpened), whose node holds that walk's one task.
+	// The plan node for a run with no plan rows must describe the same walk as the first start.
 	if trigger == TriggerGateOpened {
 		if err := e.writePlanOn(ctx, tx, issue, []Walk{w}); err != nil {
 			return err

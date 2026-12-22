@@ -35,7 +35,7 @@ func TestAttestationsSurvivePhaseClearsAndCarriedRuns(t *testing.T) {
 		must(t, records.PutAttestation(ctx, tx, a))
 		must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: planIssue, Role: "implementer", StepTask: "a", StepPlace: 1}))
 		must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+1, true))
-		must(t, records.CarryRunRetro(ctx, tx, planIssue, gen, gen+1, planIssue))
+		must(t, records.MarkRunStarted(ctx, tx, planIssue, gen+1, planIssue, planGivenAt, true))
 		must(t, records.CarryPlan(ctx, tx, planIssue, gen, gen+2, false))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
@@ -99,12 +99,6 @@ func TestAttestationModeIsChosenOncePerRun(t *testing.T) {
 		must(t, err)
 		if run == nil || !run.TaskAttestations {
 			t.Fatalf("a new run did not select attestation: %+v", run)
-		}
-		must(t, records.CarryRunRetro(ctx, tx, planIssue, 1, 3, planIssue))
-		run, err = records.RunRetro(ctx, tx, planIssue, 3)
-		must(t, err)
-		if run == nil || run.TaskAttestations {
-			t.Fatalf("carrying an old run changed its mode: %+v", run)
 		}
 		plans, err := records.PlansOf(ctx, tx, []string{planIssue})
 		must(t, err)

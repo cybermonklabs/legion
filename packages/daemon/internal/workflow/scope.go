@@ -981,29 +981,6 @@ func (e *Engine) PromotedScope(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return scopeWithRunResult(ctx, e.store, tx, s, err)
 }
 
-// TaskStepScope is the scope of task of issue at its generation, with its stored run attached, and
-// the role of the running step that task stands at (record.Issue.Running), "" where it stands at
-// none. Resuming a carried wait needs the task that waited, not the first task using its role.
-func (e *Engine) TaskStepScope(ctx context.Context, tx pgx.Tx, issue record.Issue, task string) (TaskScope, claim.Role, error) {
-	var role claim.Role
-	for _, step := range issue.Running {
-		if step.Task == task || task == "" && step.Task == defaultTask {
-			role = step.Role
-			break
-		}
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil || stored == nil {
-		return noPlanScope(issue), role, err
-	}
-	s, ok := scopeOn(issue, stored, task)
-	if !ok {
-		return TaskScope{}, "", fmt.Errorf("read the scope of task %s of %s at generation %d: its plan holds no such task", task, issue.Key, issue.Generation)
-	}
-	s, err = scopeWithRun(ctx, e.store, tx, s)
-	return s, role, err
-}
-
 // putScope is the write of the issue a step handler acts on: it writes the issue s was read for
 // where its tasks and its own states put it (tasksStanding, derivedStanding over the plan read
 // again in tx, which holds every write of s's task the caller made before), whatever the plan's

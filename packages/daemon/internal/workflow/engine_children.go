@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Admission records only roots and orphans because this runs first in intake.ApplyFact.
+// Admission handles a labelled child only if this live-tree path did not record it.
 func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (intake.Result, error) {
 	if !fact.ChildTodo() {
 		return intake.Result{}, nil
@@ -29,6 +29,59 @@ func (e *Engine) recordChildUnderLiveTree(ctx context.Context, tx pgx.Tx, fact i
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.recordChild(ctx, tx, *root, fact)
+}
+
+// RecordLabelledChild takes the first recorded ancestor in Dispatch order. Once an ancestor
+// supplies the tree, even a repository refusal must not send the child to root admission.
+func (e *Engine) RecordLabelledChild(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (bool, error) {
+	if !fact.HandedOver || !fact.ChildTodo() || !fact.UnderParentOfItsProject() {
+		return false, nil
+	}
+	ancestor, err := e.store.Issue(ctx, tx, fact.Parent)
+	if err != nil {
+		return false, err
+	}
+	if ancestor == nil {
+		for _, key := range fact.Ancestry {
+			if key == fact.Parent {
+				continue
+			}
+			ancestor, err = e.store.Issue(ctx, tx, key)
+			if err != nil {
+				return false, err
+			}
+			if ancestor != nil {
+				break
+			}
+		}
+	}
+	if ancestor == nil {
+		return false, nil
+	}
+	if ancestor.Tree != ancestor.Key {
+		root, err := e.store.Issue(ctx, tx, ancestor.Tree)
+		if err != nil {
+			return false, err
+		}
+		if root != nil {
+			ancestor = root
+		}
+	}
+	if err := e.recordChild(ctx, tx, *ancestor, fact); err != nil {
+		return true, err
+	}
+	if !record.ClosedRoot(*ancestor) {
+		return true, nil
+	}
+	child, err := e.store.Issue(ctx, tx, fact.Key)
+	if err != nil || child == nil {
+		return true, err
+	}
+	inPlace, err := e.RequestInPlace(ctx, tx, *child)
+	if err != nil || inPlace {
+		return true, err
+	}
+	return true, e.KeepRequest(ctx, tx, *child, RequestOf(fact))
 }
 
 const unprovenTodoTold = "unproven-child-todo-told"
@@ -120,17 +173,7 @@ func (e *Engine) liveRoot(ctx context.Context, tx pgx.Tx, tree string) (*record.
 	return root, nil
 }
 
-// recordChild records an unrecorded todo child under root's live tree on the repository its event
-// resolves to, or, when that is none or one GitHub does not answer for as a repository a role App
-// reaches, records nothing and says why on the child and to the architect that owns its parent
-// (refuseChild). A child recorded on a repository nothing named before has that repository heard
-// and cached from here (Config.HearRepository).
-//
-// The daemon holds no record of this child, so this entry is the one moment the issue-unit
-// experiments the project declares are drawn for it (drawExperiments), in the transaction that
-// records it: a draw covers a unit from the moment the daemon records that unit, so a re-entry, a
-// rerun and an adoption, each of a record the daemon already holds, draw nothing, and an
-// experiment declared after a child was recorded never reaches it.
+// First entry draws issue experiments in the same transaction as the issue record.
 func (e *Engine) recordChild(ctx context.Context, tx pgx.Tx, root record.Issue, fact intake.DispatchIssue) error {
 	resolution, err := e.ResolveIssueRepository(fact)
 	if err != nil {
@@ -173,39 +216,11 @@ func recordedResolution(issue record.Issue) Resolution {
 	return Resolution{Repo: issue.Repo, DefaultBranch: issue.DefaultBranch, GitHubRepo: issue.GitHubRepo}
 }
 
-// ReenterChild takes a recorded child set back to todo into a new run under its live tree, the way
-// recordChildUnderLiveTree enters an unrecorded one: the run is the child's next generation, so no
-// row its previous run queued acts on it; the previous run's facts are cleared, and the architect
-// above the child is told. A child whose tree is not live is an orphan, which admission, running
-// after this handler, admits as a root of its own. fact carries the values the new generation
-// takes — a live todo event's for a reopened child, or the child's own already-recorded ones for
-// admission's promotion of a stranded child no live event ever reopened, so the run is exported
-// for that caller too: one re-entry, not two.
+// The new generation fences work queued by the child's previous run. A todo on an already
+// running change does not replace that change or the request it carries.
 //
-// A todo on a child whose next change runs in that live tree (runsNextChange) asks for the work
-// that change is doing already: the change carries the request that opened it, so a later todo on
-// it only reasserts its status. So such a child is not re-entered: a new generation would no longer
-// be that change, and its request would move to a run that is no change (keepNextChange). A child
-// of a tree that is not live is left to admission's orphan door, a held child is re-entered, and
-// admission re-enters only stranded children at done, whose change no longer runs.
-//
-// A done child's open production check stays open, at its look, through the new run, as a
-// re-admitted root's does: no look starts while the run holds the child (endLookPending,
-// checkWakeDue), and the check closes by its own report, at its bound (checkBound), when the run's
-// merge stands the child in verifying, as replaced by that merge (closeEarlierCheck), or when the
-// run leaves the workflow with no merge (leave). Only the task of its look ends here (RetireOpenLook), so the new run's worker on
-// the checking role's claim is never sent it. Its open retro after the close ends as stopped by the
-// todo, with no rating (EndOpenRetro), and the ended retro refuses the retro's report. The run's
-// generation fences a completion left by an interrupted phase, and the look id keeps a completion
-// of the old run from counting as a report on the check, as the close at the re-entry did before:
-// only a report that gives the id of the check's current look, which that look's own task alone
-// gave, is one (dispatch://INFRA-3518). So every claim stays live, and a report of the look its
-// role read still counts while the child runs.
-//
-// A re-entry is a todo's rerun as today, the path a request takes on a child whose work never
-// merged, so the new run carries each open request of the child, whatever earlier run carried it
-// (CarryOpenRequests): the run's merge ends them, and the judge of its close starts no change for
-// them.
+// An open production check keeps its look and can still accept a report for that look, but
+// its old task must not reach a worker of the new run.
 func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue, fact intake.DispatchIssue) error {
 	root, err := e.liveRoot(ctx, tx, child.Tree)
 	if err != nil || root == nil {
@@ -244,13 +259,8 @@ func (e *Engine) ReenterChild(ctx context.Context, tx pgx.Tx, child record.Issue
 	return e.notice(ctx, tx, child.Key, ChildReenteredNotice(child.Key, root.Key))
 }
 
-// enterChild records a todo child under root's live tree, admitted at generation on the
-// repository at names, at its default branch and with GitHub's spelling of it. A re-entered child
-// keeps the repository it was first recorded with, but not the mark of a run it had before
-// (record.Issue.TakenBack): the run this opens is a new one, which has stood in no phase yet, and
-// a blocker it now waits on holds it like any other child's. The re-admission mark names
-// both the generation and the Dispatch move so a retry of the same fact cannot reset
-// a claim's launch-failure window again. A first entry or an adoption is not a re-admission.
+// A new member can wait at admitted before its tree opens. Re-entry fences the prior run's work
+// and resets the claim's launch-failure window once for the Dispatch move.
 //
 // Admission reads the dependency mirror and the tree's approval once per project pass,
 // not once per todo event. The child waits in admitted until those conditions and the

@@ -1,0 +1,22 @@
+kind: Changed
+body: |-
+  Breaking: When a root leaves the workflow, Legion stops and closes its tree in the same step.
+  It retires the tree's claims and removes each member's workspace. An open production check
+  the close waits for or an open retro after a close postpones cleanup. Legion keeps the
+  sessions and the work pushed to each issue's branch.
+
+  A child does not become a root. A request on a closed child of a done root reopens the same
+  tree for the child's next change without starting another run of the root. A child of a parked
+  root waits for the root to return to `todo`. Children already made roots keep their own trees.
+
+  The daemon accepts but ignores `linger_hours`. `GET /legion/v1/state` no longer returns
+  `lingerUntil` on issues, and the daemon no longer returns `TREE_LINGERING`.
+
+  Store migration `20261222045915_no_linger` drops `issues.linger_until` and `handovers`, makes
+  queued `linger_close` rows due immediately except those waiting out a retro's message window,
+  removes queued writes that would make children roots, and adds `issues.tree_reopened_epoch`. To roll
+  back, stop every daemon sharing the database and run the SQL in the migration header before
+  pinning the earlier image. The SQL restores the schema, not the old deadlines or queued writes.
+time: 2026-12-22T05:25:25Z
+custom:
+  Issue: INFRA-3570

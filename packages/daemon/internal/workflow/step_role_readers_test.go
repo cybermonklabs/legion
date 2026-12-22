@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -243,7 +244,7 @@ func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 		root.Generation = 2
 		root = standAtStep(t, pool, root, false)
 		seedRecord(t, pool, func(tx pgx.Tx) error {
-			return record.NewStore().PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation, GateCarried: true})
+			return recordtest.SeedHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation, GateCarried: true})
 		})
 		var start ArchitectStart
 		if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {

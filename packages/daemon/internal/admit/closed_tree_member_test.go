@@ -239,8 +239,7 @@ func TestAClosedTreesMemberIsAdoptedByTheTreeThatTakesIt(t *testing.T) {
 				}},
 			{name: "a former member re-admitted as a root of its own",
 				seed: func(t *testing.T, pool *pgxpool.Pool) {
-					// A person's labelled todo made this one a tree of its own, which its
-					// re-admission recorded (record.Issue.HandedOverFrom); C4 leaves it one.
+					// A legacy handed-over root is not a member available for adoption.
 					handed := treeMember(refused, refused, closedTree, "E1", 3)
 					handed.HandedOverFrom = closedTree
 					putIssue(t, pool, handed)

@@ -339,14 +339,7 @@ func (r *retroRig) report(t *testing.T, key string, generation uint64) intake.Re
 		PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}})
 }
 
-// readmits is admission's re-admission of key at a person's todo, in the order admit's readmit
-// takes it, in the fact of the todo: the record of key's next generation is written first, a root
-// of its own at admitted (its own state, record.IssueAdmitted, on a generation with no plan rows)
-// and todo (a child moves out of its tree into the tree its
-// own key names, recording the tree it left), and key's open retro after its close then ends
-// (EndOpenRetro), whose step row's end the fact's settle writes. The rest of readmit — the old
-// tree's suspends of a child's roles, the carry of a child's run, the clear of the tree's facts —
-// is written beside these and is no part of what the retro's end reads.
+// Seed the new run before ending the retro so its end sees the tree the retro belongs to.
 func (r *retroRig) readmits(t *testing.T, key string) {
 	t.Helper()
 	if err := store.Transact(r.engine.OpenFact(pg.InClass(t.Context(), pg.ClassFacts)), countedFixturePool(r.pool), func(ctx context.Context, tx pgx.Tx) error {
@@ -2205,21 +2198,7 @@ func assertTreeCloses(t *testing.T, pool *pgxpool.Pool, mark int64, closing []st
 // an issue still closed, never at a todo). At the hour the close writes no suspension: the
 // tree_close of every claim takes the root architect.
 //
-// Round 3's case (review thread PRRT_kwDORFy7ds69DTRE) is the child's todo: the child has left the
-// tree, so the close the hour after finds the root alone to close, and writes the root's rows.
-//
-// The combinations with no row cannot happen:
-//   - the report or the bound of a retro whose issue has left the tree: only a re-admission moves
-//     an issue out of its tree, and it is a todo, which ends the issue's retro first;
-//   - a child's todo that keeps it in a tree whose root closed: that tree is not live, so the todo
-//     does not re-enter the child into it (ReenterChild) but re-admits it into a tree of its own,
-//     as an orphan (admit's readmit);
-//   - the root's own todo leaving its tree: a root's tree is its own key, which its re-admission
-//     keeps;
-//   - the root's own todo in a tree that runs: a root whose retro after its close is open has
-//     closed;
-//   - a wake in a tree that runs: the architect of a root that runs takes no retro's wake
-//     (RetroWakeStands).
+// A retro can still name a previous tree on a legacy handed-over record.
 func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"
@@ -2227,8 +2206,7 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 	for _, tc := range []struct {
 		end  retroEnd
 		tree treeAt
-		// left is whether the retro's issue has left the tree at the end: a child's todo in a tree
-		// that is not live re-admits the child into a tree of its own.
+		// The retro belongs to a tree other than the issue's current tree.
 		left bool
 		wake bool
 		stop architectStop
@@ -2253,7 +2231,7 @@ func TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState(t *testing.T) {
 	} {
 		name := fmt.Sprintf("%s while the tree %s", tc.end, tc.tree)
 		if tc.left {
-			name += ", the child re-admitted into a tree of its own"
+			name += ", the child's retro belongs to its previous tree"
 		}
 		if tc.wake {
 			name += ", a retro's wake of the root architect queued"

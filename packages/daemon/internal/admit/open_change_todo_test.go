@@ -22,15 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-// The controller's todo reaches a labelled child whose next change runs in implementing, through
-// the workflow and then admission, as the daemon applies a Dispatch event. Under a live tree the
-// workflow keeps that change: the child keeps its generation, its change markers and its tree,
-// takes the observation and is set back to in_progress, and admission stops at the sequence fence
-// the kept observation wrote. Under a tree whose root closed, the workflow writes nothing, so
-// admission's orphan door still takes the child as a root of its own (readmitOrphan), as before: it
-// carries its run's phase and takes the slot the closed root released. A kept observation there
-// would have stopped admission as outdated and stranded the child in a tree that runs nothing.
-func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfAClosedOne(t *testing.T) {
+func TestATodoOnARunningNextChangeKeepsItInItsTree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
@@ -58,7 +50,7 @@ func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfAClosedOne(t *
 				}
 				rootIssue.Phase = phase.Implementing
 				if tc.closed {
-					rootIssue.Phase, rootIssue.Status = phase.Done, "done"
+					rootIssue.Phase, rootIssue.Status = phase.Done, "backlog"
 					if err := records.ReleaseSlot(ctx, tx, root); err != nil {
 						t.Fatalf("release root slot: %v", err)
 					}
@@ -154,11 +146,10 @@ func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfAClosedOne(t *
 				}
 				return
 			}
-			if got.Tree != child || got.Phase != phase.Implementing || reasserts != 0 {
-				t.Fatalf("the child under its closed tree = %#v with %d re-assertions, want admission's orphan door to make it a root of its own "+
-					"that carries its run in implementing, with no re-assertion", got, reasserts)
+			if got.Tree != root || got.Generation != 2 || got.NextChange != 2 || got.Phase != phase.Implementing || got.Status != "todo" || reasserts != 0 {
+				t.Fatalf("the child under its closed tree = %#v with %d re-assertions, want its change kept in %s with todo recorded", got, reasserts, root)
 			}
-			assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
+			assertSlots(t, pool, nil)
 		})
 	}
 }

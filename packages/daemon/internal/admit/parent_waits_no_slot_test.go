@@ -629,7 +629,7 @@ func pnAsksTheBaseMergeRun(t *testing.T, path pnTestingPath, kind pnParentKind) 
 // children that merged named (dispatch://INFRA-3320 R11, R12, R13, and its check
 // dispatch://INFRA-3320/artifact/verification-md#b-k13, of which this package proves the wait, the
 // returns, the tester's rule for every round of a parent, the blocked_by order, the grandparent,
-// the carry of an orphan, the held list and the stalled measure). Every case runs through the
+// the held list and the stalled measure). Every case runs through the
 // workflow engine and the admission pass as the daemon runs them.
 func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 	t.Parallel()
@@ -1463,115 +1463,6 @@ func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
 					t.Fatalf("the held task = %q, want the task the reviewer was given as it was composed, %q, with none of its round's sentences", wait.Task, composed)
 				}
 			})
-		}
-	})
-
-	// A person's labelled todo of a closed tree's child ends the old generation's wait and applies
-	// the admission guard again. Its fresh wait keeps the carried task slotless until its last open
-	// child is done.
-	t.Run("a labelled orphan carries a waiting child whole, which is promoted holding no slot and comes back as above", func(t *testing.T) {
-		const (
-			root       = "LEGION-208"
-			child      = "LEGION-209"
-			grandchild = "LEGION-210"
-			artifact   = "7d1e3a5c-9b2f-4c6e-8a40-3f5d7b9e1c26"
-			task       = "Continue LEGION-209. Issue: LEGION-209. Phase: implementing."
-			reason     = "a review asked for changes, while these Dispatch children of LEGION-209 were open: LEGION-210 (backlog)"
-		)
-		pool := migratedPool(t)
-		admission := pnAdmission(t, pool, 1)
-		seedStarted(t, pool, spFiller, phase.Implementing, nil)
-		waited := fixedNow.Add(-2 * time.Hour)
-		held := record.ChildrenWait{Start: phase.Implementing, Task: task, Reason: reason, Since: waited}
-		parent := root
-		inTx(t, pool, func(tx pgx.Tx) {
-			records, ctx := record.NewStore(), context.Background()
-			for _, put := range []error{
-				seedPut(ctx, tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-					Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
-				seedPut(ctx, tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-					Project: testProject, Title: child, Parent: &parent, Phase: phase.AwaitingChildren, Generation: 1, Status: "in_progress", Rank: "B",
-					LastDispatchSeq: 1, ChildrenWait: &held, ChildrenWaitedAt: &waited}),
-				records.PutGate(ctx, tx, record.DesignGate{Issue: root, ArtifactID: artifact, LatestVersion: 2, ApprovedVersion: new(2)}),
-				records.PutPullRequest(ctx, tx, record.PullRequest{Issue: child, Repo: "acme/widgets", Number: 42, Branch: "legion/LEGION-209",
-					HeadSHA: "head-42", Generation: 1, State: record.PullRequestOpen}),
-				records.PutPhase(ctx, tx, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: pwRoleToken(t, child, claim.RoleImplementer)}),
-			} {
-				if put != nil {
-					t.Fatalf("seed: %v", put)
-				}
-			}
-		})
-		seedEntryRun(t, pool, child, claim.RoleImplementer, record.RunEntry{Entry: 2, Task: task}, waited.Add(-time.Hour))
-		seedMirrorChild(t, pool, grandchild, "backlog", child)
-		oldWait := issue(t, pool, child).ChildrenWait
-		if oldWait == nil || oldWait.Owner.Generation() != 1 {
-			t.Fatalf("the old child wait = %+v, want its generation-1 owner", oldWait)
-		}
-
-		apply(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-			Status: "todo", Title: child, Parent: root, Rank: "B", HandedOver: true}, pnEngine())
-
-		got := issue(t, pool, child)
-		if got.Tree != child || got.Generation != 2 || got.Phase != phase.AwaitingChildren || got.ChildrenWait == nil ||
-			got.ChildrenWait.Owner.Generation() != 2 || got.ChildrenWait.Owner.Issue() != child ||
-			got.ChildrenWait.Owner.String() != oldWait.Owner.String() || got.ChildrenWait.Owner == oldWait.Owner ||
-			got.ChildrenWait.Start != phase.Implementing || got.ChildrenWait.Task != task || !got.ChildrenWait.Since.Equal(fixedNow) ||
-			got.ChildrenWaitedAt == nil || !got.ChildrenWaitedAt.Equal(fixedNow) {
-			t.Fatalf("the carried child = %+v; want its own tree at generation 2, with a fresh wait of its carried task at the carry, not %+v", got, oldWait)
-		}
-		if got.Status != "in_progress" || got.HandedOverFrom != "" || holdsSlot(t, pool, child) {
-			t.Fatalf("the carried child = status %s, handed over from %q, slots %v; want it promoted in_progress holding no slot",
-				got.Status, got.HandedOverFrom, pnSlotted(t, pool))
-		}
-		written := false
-		for _, effect := range effects(t, pool) {
-			written = written || (effect.issue == child && reflect.DeepEqual(effect.payload, record.OrdinaryStatusWrite("in_progress", "todo", "")))
-		}
-		if !written {
-			t.Fatalf("outbox effects = %+v, want %s written in_progress at its promotion", effects(t, pool), child)
-		}
-		if writes := writesOf(t, pool, child); !reflect.DeepEqual(writes, []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}) {
-			t.Fatalf("status writes of %s = %+v, want exactly one in_progress over todo from its promotion", child, writes)
-		}
-		if retired := spRetired(t, pool, child); len(retired) != 0 {
-			t.Fatalf("task retirements of %s = %+v, want none: its worker was already stopped before the carry", child, retired)
-		}
-		if ended := pwPayloads[record.PhaseEnded](t, pool, child); len(ended) != 0 {
-			t.Fatalf("phase-ended messages of %s = %+v, want none: no worker took the phase at the carry", child, ended)
-		}
-		if starts := pwWorkerStarts(t, pool, child); len(starts) != 0 || architectStarts(t, pool, child) != 1 {
-			t.Fatalf("starts of %s = %+v, want its architect's alone", child, startsOf(t, pool, child))
-		}
-		inTx(t, pool, func(tx pgx.Tx) {
-			records, ctx := record.NewStore(), context.Background()
-			pr, err := records.PullRequestOnBranch(ctx, tx, child, claim.IssueBranch(child))
-			if err != nil || pr == nil || pr.HeadSHA != "head-42" || pr.Generation != 1 {
-				t.Fatalf("carried pull request = %+v, %v; want head-42 with its settlement's generation 1 kept", pr, err)
-			}
-			gates, err := records.GatesOf(ctx, tx, child)
-			if gate := record.SpecGate(gates); err != nil || gate == nil || gate.ArtifactID != artifact {
-				t.Fatalf("carried gate = %+v, %v; want the old root's", gates, err)
-			}
-		})
-		if run := entryRun(t, pool, child, claim.RoleImplementer); run.Entry.Entry != 2 || run.Entry.Task != task {
-			t.Fatalf("the implementer's run = %+v, want it carried at entry 2", run.Entry)
-		}
-
-		spMirror(t, pool, grandchild, "done", child, 2)
-		spPass(t, pool, admission)
-
-		if back := issue(t, pool, child); back.Phase != phase.Implementing || back.ChildrenWait != nil {
-			t.Fatalf("the carried root after its child is done = phase %s, held start %+v; want implementing", back.Phase, back.ChildrenWait)
-		}
-		starts := pwWorkerStarts(t, pool, child)
-		if len(starts) != 1 || starts[0].role != claim.RoleImplementer || !starts[0].needsSlot || starts[0].claimable ||
-			!strings.HasPrefix(starts[0].task, task) {
-			t.Fatalf("starts of %s = %+v, want the implementer's on the held task, waiting for a slot under the full cap", child, starts)
-		}
-		pnAsksNoForwardMerge(t, "the carried root's implementer task", starts[0].task)
-		if entry := spEntry(spLine(t, pool), child); entry == nil || entry.Kind != record.LineReturning {
-			t.Fatalf("the carried root's place in the line = %+v, want it among the issues whose work came back", entry)
 		}
 	})
 

@@ -187,7 +187,7 @@ var issueColumns = builtSQL(`key, tree, project, title, parent, phase, issues.is
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), coalesce(next_change_follows_repo, ''), coalesce(next_change_start_number, 0), coalesce(next_change_start_base, ''), coalesce(next_change_start_head, ''), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, ` + string(observedStepRoleColumn) + `, tree_generation, readmitted_generation, readmitted_seq, children_wait_readmission, children_wait_owner, claim_left, ` +
 	`children_wait_pull_known, children_wait_pull_repo, children_wait_pull_number, ` +
 	`slot_binding_tree, slot_binding_generation, slot_binding_task, slot_binding_pr, slot_binding_entry, ` +
-	`slot_binding_head, slot_binding_at, slot_binding_owed, design_news_placement, ` +
+	`slot_binding_head, slot_binding_at, slot_binding_owed, design_news_placement, coalesce(tree_reopened_epoch, 0), ` +
 	`case when held_from is not null then (select held_at from issue_holds where issue_holds.issue = issues.key) end, ` +
 	pods.JoinedReviewColumn("issues.key", "issues.generation") + `, ` +
 	pods.RunningColumn("issues.key", "issues.generation") + `, ` +
@@ -211,6 +211,9 @@ var liveIssuesSQL builtSQL = "select " + issueColumns + ` from issues
 		where project = $1 and (phase <> 'done' or status = 'todo')
 		union all select ` + issueColumns + ` from issues
 		where project = $1 and phase = 'done' and status <> 'todo' and key in (select issue from slots)
+		union all select ` + issueColumns + ` from issues
+		where project = $1 and phase = 'done' and status <> 'todo' and tree_reopened_epoch is not null
+			and key not in (select issue from slots)
 		order by key`
 
 var publicationIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
@@ -249,8 +252,8 @@ var slottedIssuesSQL builtSQL = `select ` + issueColumns + ` from issues
 // StartHandout's, TakeInThrough's, Declare's and ClearDeclared's alone; moved_at, which is
 // MarkIssueMoved's; released_for_wait_at, which is ReleaseSlotForWait's, ClearReleasedForWait's
 // and ReleaseTreeSlots's; members_owed, which is OweMembers's and ClearMembersOwed's;
-// claim_left, which is RecordClaimLeft's; and branch_started_generation, which is
-// MarkBranchStarted's. For the repository that is what lets a correction
+// tree_reopened_epoch, which is MarkTreeReopened's; claim_left, which is RecordClaimLeft's; and
+// branch_started_generation, which is MarkBranchStarted's. For the repository that is what lets a correction
 // stand: an observation prepared before it carries the old repository and writes none of it,
 // so it neither writes over repo_before nor restores a pending change the correction cleared,
 // and a correction has a writer of its own, CorrectIssueRepository, beside which this
@@ -474,7 +477,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	var observedStepRole string
 	var mergedAt *time.Time
 	var closeWait, childrenWaitReadmission []byte
-	var nextChange, branchStarted, treeGeneration, readmittedGeneration int64
+	var nextChange, branchStarted, treeGeneration, readmittedGeneration, treeReopenedEpoch int64
 	var bindingTree, bindingTask, bindingHead *string
 	var bindingGeneration, bindingEntry *int64
 	var bindingPR *int
@@ -495,7 +498,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		&observedStepRole, &treeGeneration, &readmittedGeneration, &issue.ReadmittedSeq, &childrenWaitReadmission, &childrenWaitOwner, &claimLeft,
 		&childrenWaitPull.Known, &childrenWaitPull.Repo, &childrenWaitPull.Number,
 		&bindingTree, &bindingGeneration, &bindingTask, &bindingPR, &bindingEntry,
-		&bindingHead, &bindingAt, &bindingOwed, &issue.DesignNewsPlacement, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
+		&bindingHead, &bindingAt, &bindingOwed, &issue.DesignNewsPlacement, &treeReopenedEpoch, &heldSince, &issue.JoinedReviewTasks, &running, &issue.MergeReadWaits); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -521,6 +524,10 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 		return nil, fmt.Errorf("issue %s has negative re-admitted generation %d: %w", issue.Key, readmittedGeneration, ErrIssueUnreadable)
 	}
 	issue.ReadmittedGeneration = uint64(readmittedGeneration)
+	if treeReopenedEpoch < 0 {
+		return nil, fmt.Errorf("issue %s has negative tree reopen epoch %d: %w", issue.Key, treeReopenedEpoch, ErrIssueUnreadable)
+	}
+	issue.TreeReopenedEpoch = uint64(treeReopenedEpoch)
 	// The columns' checks hold both to Dispatch's 0 to 3 or null, each of which DispatchPriority
 	// reads, and the resolved one to null wherever Dispatch sent none.
 	issue.Priority, _ = DispatchPriority(priority)

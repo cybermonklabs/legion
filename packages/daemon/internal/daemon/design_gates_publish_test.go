@@ -496,37 +496,6 @@ func TestGateChangeQueuesItsDispatchPublication(t *testing.T) {
 		t.Fatalf("the gates of %s record %+v after a version and a review, want the pairs unmoved at %+v", root, got, both)
 	}
 	r.wantPublished("a person's approval of the registered spec", r.published())
-
-	// 3. A finished root, gated on both its steps, and a child of it mid-run. The person hands the
-	// child to Legion while the tree is done, so admission admits it as a root of its own and
-	// carries the old root's rows onto it.
-	const old, child, oldCriteria, oldSpec = "LEGION-200", "LEGION-201", "artifact-old-criteria", "artifact-old-spec"
-	r.inTx(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := seedIssueAt(ctx, tx, r.records, record.Issue{Key: old, Repo: "acme/widgets", DefaultBranch: "main",
-			GitHubRepo: "acme/widgets", Project: gatePublishProject, Title: old, Tree: old, Phase: phase.Done,
-			Generation: 1, Status: "done", DispatchStatus: "done", Rank: "B", HandedOver: true,
-			LastDispatchSeq: 1}, phase.Done)
-		return err
-	})
-	carried := []record.DesignGateDocument{
-		{Step: record.DesignStepCriteria, ArtifactID: oldCriteria, Holds: new(true)},
-		{Step: record.DesignStepSpec, ArtifactID: oldSpec, Holds: new(true)},
-	}
-	r.seedGates(old, carried...)
-	r.seedMember(child, old, old, phase.Implementing, "in_progress", "C", 2)
-	r.wantPublished("the seeded records of the finished tree", r.published())
-
-	r.apply("child-handed-over", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3,
-		Type: "issue.updated", Status: "todo", Title: child, Parent: old, Rank: "C", HandedOver: true})
-	admitted := readIssue(t, r.pool, child)
-	if admitted == nil || admitted.Tree != child {
-		t.Fatalf("%s = %+v after its hand-over, want a root of its own: the carry this row is about never happened", child, admitted)
-	}
-	if got := r.gatesOf(child); !reflect.DeepEqual(got, carried) {
-		t.Fatalf("the gates carried to %s = %+v, want the old root's %+v", child, got, carried)
-	}
-	r.wantPublished("the carry of the old root's gate onto its child", r.published(),
-		gatePublished{Issue: child, Gates: wire(carried...), Open: new(true)})
 }
 
 // Each entry of a publication says whether its row holds the issue's tree (record.GateDocuments),

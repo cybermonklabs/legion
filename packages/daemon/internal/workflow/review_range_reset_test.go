@@ -277,10 +277,7 @@ func TestACarriedReviewersReviewMovesTheCommitOnlyWhenItNamesThePromotionsEntry(
 			if before.ReviewedHead != headOne {
 				t.Fatalf("round 2's reviewer row reads the reviewed commit %q, want %s", before.ReviewedHead, headOne)
 			}
-			// The carried orphan's re-admission raises its generation and keeps its phase and its
-			// rows, as the subtest "a carried hand-over's promotion" of
-			// TestTheReviewedCommitSurvivesEachWayBackIntoReviewing stands it in, round 2's start
-			// delivered to the reviewer before it (deliveredToCore).
+			// The old delivery must not become current when a legacy handed-over run is promoted.
 			deliveredToCore(t, pool, engine, "LEGION-208")
 			carried := issueRecord(t, pool, "LEGION-208")
 			carried.Generation++

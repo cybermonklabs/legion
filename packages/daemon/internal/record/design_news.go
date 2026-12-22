@@ -32,11 +32,8 @@ const (
 // credits make it). So it says what that agent was given, never what the daemon meant to give it.
 // Its first value is written at the agent's entry by the fresh agent's rule
 // (Postgres.BaselineAgentTold): the record of the agent of its task's step that ran last before it,
-// or, where there is none, the issue's own record (Agent ""), or the approved versions its tree's
-// gate stands at then. A tree root's architect row is written from those its tree's first opening
-// released (workflow's putGateTold, Postgres.BaselineTold), or the gate a hand-over carried to it
-// (admit's readmit). The rows go with the issue's generation (Postgres.ClearGeneration), so the
-// next generation takes its own records.
+// or, where there is none, the issue's own record (Agent ""), or the tree's approved versions.
+// A root architect takes the tree's approved baseline when the gate opens.
 type DesignTold struct {
 	Issue    string
 	Audience DesignAudience

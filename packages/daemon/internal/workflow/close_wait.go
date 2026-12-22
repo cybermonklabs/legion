@@ -600,23 +600,6 @@ func enteredAt(issue record.Issue, now time.Time) (record.StoredWait, error) {
 	return stored, err
 }
 
-// The new generation cannot rely on the verification read from the carried run.
-func (e *Engine) EnterCarriedVerification(ctx context.Context, tx pgx.Tx, issue *record.Issue) error {
-	if issue.Phase != phase.Verifying {
-		return nil
-	}
-	now := e.now()
-	wait, err := enteredAt(*issue, now)
-	if err != nil {
-		return err
-	}
-	wait.Failed = nil
-	if err := putStoredWait(issue, wait); err != nil {
-		return err
-	}
-	return e.askCloseReadAt(ctx, tx, *issue, now)
-}
-
 // enterWait writes issue's stored wait as a merge's entry into verifying leaves it: the wait of
 // view, entered at now in its generation and ended as the merge ended its change. GitHub's
 // merged_at supplies the start of the wait if the issue does not already name one.

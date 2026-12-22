@@ -218,7 +218,7 @@ func TestACatchUpStatesTheHandOverItsRootRecordsWhenItIsDelivered(t *testing.T) 
 					return
 				}
 				d.write(t, "record the hand-over of LEGION-1", func(ctx context.Context, tx pgx.Tx) error {
-					return d.records.PutHandedOverRoot(ctx, tx, *root)
+					return recordtest.SeedHandedOverRoot(ctx, tx, *root)
 				})
 			}
 			handOver(tc.before)

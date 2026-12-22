@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -231,69 +230,6 @@ func TestAReadmissionEndsAnOpenRetroAfterAClose(t *testing.T) {
 			}
 			if rows := retrosEndedRowsSince(t, pool, root, mark); len(rows) != 0 {
 				t.Fatalf("tree close rows naming the retro's end at the todo = %+v, want none: the tree runs again", rows)
-			}
-		})
-	}
-}
-
-// A person's todo on a done child of a closed tree takes the child into a tree of its own at its
-// next generation, an orphan of a tree that is not live, and ends the retro after the child's
-// close, the last open retro of the tree it left. The todo takes either door
-// (retroAfterCloseDoors), a row each: "never merged" re-admits the child (readmit), and "merged"
-// starts its next change as a root of its own (continueChange). The root's close left the tree's
-// close to its retros: the root's own retro ended at its report while the child's was open, so
-// nothing closed the tree then. The end of the child's retro is decided by the old tree's own
-// state, read from the ended row, whichever door ended it: the root is out of the workflow, so it
-// queues the old tree's close for the hour after the end on the root (a tree close row naming the
-// end), whose rows the workflow's TestEveryEndOfATreesLastRetroStopsWhatTheTreeKeptByItsState
-// asserts.
-func TestAChildsReadmissionFromAClosedTreeQueuesTheClose(t *testing.T) {
-	t.Parallel()
-	for _, door := range retroAfterCloseDoors {
-		t.Run(door.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			now := fixedNow
-			engine, admission := retroAdmission(&now)
-			const root, child = "LEGION-1", "LEGION-2"
-			seedSlotted(t, pool, root, "A")
-			startFirstPhase(t, pool, engine, admission, root)
-			parent := root
-			putIssue(t, pool, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
-				Title: child, Tree: root, Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", HandedOver: true})
-			startFirstPhase(t, pool, engine, admission, child)
-			apply(t, pool, admission, "child-closed", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.closed", Status: "done",
-				Title: child, Parent: root, Rank: "B", HandedOver: true}, engine)
-			apply(t, pool, admission, "root-closed", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.closed", Status: "done",
-				Title: root, Rank: "A", HandedOver: true}, engine)
-			closed := issue(t, pool, root)
-			if closed.Phase != phase.Done || !closed.TreeClosedAt(1) {
-				t.Fatalf("%s after a person's done = %#v; want it done, out of the workflow at generation 1", root, closed)
-			}
-			if _, err := applyRankedFact(t, context.Background(), pool, "api", "retro-after-close:LEGION-1:1", intake.RetroReport{Issue: root,
-				Claim: roleToken(t, root, claim.RoleImplementer), Generation: 1, PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}},
-				engine, admission); err != nil {
-				t.Fatalf("the report of the root's retro: %v", err)
-			}
-			if ended, _, _, tree := retroEnd(t, pool, child, 1); ended != nil || tree != root {
-				t.Fatalf("the child's retro after the root's retro ended = ended %v in %s's tree; want it open in %s's, the tree's last", ended, tree, root)
-			}
-			door.before(t, pool, child)
-
-			now = now.Add(10 * time.Minute)
-			mark := outboxMark(t, pool)
-			apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo",
-				Title: child, Parent: root, Rank: "B", HandedOver: true}, engine)
-			if got := issue(t, pool, child); got.Tree != child || got.Generation != 2 {
-				t.Fatalf("%s after a person's todo = tree %s, generation %d; want it a root of its own at generation 2", child, got.Tree, got.Generation)
-			}
-			ended, outcome, endedBy, tree := retroEnd(t, pool, child, 1)
-			if ended == nil || outcome != record.RetroOutcomeStopped || endedBy != door.cause || tree != root {
-				t.Fatalf("the child's retro after the todo = ended %v, outcome %q, by %q, in %s's tree; want it ended stopped by %q in %s's", ended, outcome, endedBy, tree, door.cause, root)
-			}
-			rows := retrosEndedRowsSince(t, pool, root, mark)
-			if len(rows) != 1 || rows[0].close.Generation != 1 || !rows[0].close.RetrosEnded.Equal(*ended) || !rows[0].due.Equal(ended.Add(pods.RetroWakeWindow)) {
-				t.Fatalf("tree close rows of %s naming the retro's end at the child's todo = %+v, want one at generation 1 naming the end %s, due the hour after it",
-					root, rows, ended)
 			}
 		})
 	}

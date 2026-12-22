@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
@@ -861,19 +862,7 @@ func TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts(t *testi
 	}
 }
 
-// A signed-off child reopened to todo belongs to its tree while the tree is live: it runs in that
-// tree (decision 11; the shipped admitOnTodo) and needs no label of its own. The workflow
-// re-enters it, and the waiting line starts the child's next generation under the open gate once
-// a slot of its own is free, and with it the child's own architect, which every child's first
-// phase start starts (workflow.Engine.StartFirstPhase); its tree stays the tree's. Under a closed
-// tree the child is an orphan, and admission admits it as a root of its own, as the shipped daemon
-// does — handed to Legion by its label, as every root is.
-//
-// The tree's architect hears twice about the live-tree re-entry, and the two sentences are
-// different: the re-entry says the child is todo and runs again (workflow.ChildReenteredNotice),
-// and the start says it has begun its first phase (workflow.ChildStartedNotice). They are two
-// events now that a child starts at its slot rather than at its re-entry, and each is told once.
-func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfAClosedOne(t *testing.T) {
+func TestAReopenedChildReentersItsTree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name       string
@@ -898,9 +887,16 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfAClosedOne(t *testing
 				}
 				rootIssue.Phase = phase.Implementing
 				if tc.closed {
-					rootIssue.Phase, rootIssue.Status = phase.Done, "done"
+					rootIssue.Phase, rootIssue.Status = phase.Done, "in_progress"
 					if err := records.ReleaseSlot(ctx, tx, root); err != nil {
 						t.Fatalf("release root slot: %v", err)
+					}
+					lifecycle, err := treelifecycle.ReserveCleanup(t.Context(), tx, "legion", root, treelififecycle.AuthorityWorkflow)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := treelifecycle.ConfirmCleanup(t.Context(), tx, "legion", root, lifecycle.Epoch); err != nil {
+						t.Fatal(err)
 					}
 				}
 				approved := 1
@@ -915,8 +911,6 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfAClosedOne(t *testing
 					}
 				}
 			})
-			// The child closed with no merge in its record: a person confirmed that its work never
-			// merged (D17), so its todo re-enters it, or admits it as an orphan, as today.
 			confirmNeverMerged(t, pool, child)
 
 			apply(t, pool, admission, "child-reopened", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 3, Type: "issue.updated", Status: "todo", Title: "child", Parent: root, Rank: "B", HandedOver: tc.handedOver}, engine)
@@ -930,17 +924,14 @@ func TestAReopenedChildReentersALiveTreeAndIsAnOrphanRootOfAClosedOne(t *testing
 					told++
 				}
 			}
-			if !tc.closed {
-				if reopened.Tree != root || reopened.Generation != 2 || reopened.Phase != phase.Planning || architectStarts != 1 || told != 2 {
-					t.Fatalf("reopened child = %#v with %d architect starts and %d child-status notices, want planning again in tree %s as the child's generation 2, its own architect started with its first phase, and the tree's architect told of the re-entry and of the start", reopened, architectStarts, told, root)
-				}
+			if reopened.Tree != root || reopened.Generation != 2 || reopened.Phase != phase.Planning || architectStarts != 1 || told != 2 {
+				t.Fatalf("reopened child = %#v with %d architect starts and %d child-status notices, want planning in %s at generation 2, with a notice for re-entry and one for start", reopened, architectStarts, told, root)
+			}
+			if tc.closed {
+				assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
+			} else {
 				assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}, {Issue: child, Index: 1, AdmittedAt: fixedNow}})
-				return
 			}
-			if reopened.Tree != child || reopened.Phase != phase.Admitted || architectStarts != 1 {
-				t.Fatalf("reopened orphan = %#v with %d architect starts, want its own admitted root with its architect started", reopened, architectStarts)
-			}
-			assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 		})
 	}
 }

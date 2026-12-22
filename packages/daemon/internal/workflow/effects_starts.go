@@ -422,37 +422,3 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope
 	}
 	return false, e.handOff(ctx, s, role, begun, marks, pull)
 }
-
-// StartCarriedAgentWaits makes, at issue's generation, the start of each task whose step waited for
-// its agent at generation from, the generation a re-admitted orphan's carry copied its run from
-// (admit's readmit, record.Store.CarryPlan). The carry ends such a wait, which is the workflow
-// core's of the generation that opened it, and keeps none of its start on the new row; so the start
-// that wait kept on the task's row at from (record.PlanTask.WaitedStart: the report and reason of
-// the move, its mark, task and pull selection) is made again here, whole, for a task that still runs
-// at that place, and handed to the core, which owes it at once where the step's agent is free and
-// holds it on a wait of the new generation where that agent is busy. A start the issue's wait on
-// its open children holds is not made, as the hand-on of a waiting step makes none there.
-func (e *Engine) StartCarriedAgentWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, from uint64) error {
-	left, err := e.store.Plan(ctx, tx, issue.Key, from)
-	if err != nil || left == nil {
-		return err
-	}
-	for _, row := range left.Tasks {
-		if row.State != record.TaskRunning || row.StepWait != record.StepWaitAgent {
-			continue
-		}
-		s, err := e.scopeOf(ctx, tx, issue, row.Task)
-		if err != nil {
-			return err
-		}
-		w := s.walk
-		if w.State != record.TaskRunning || w.Place != row.Place || w.Wait != record.StepWaitNone ||
-			record.StartHeldByChildren(issue, s.plan, row.Task, w.placePhase()) {
-			continue
-		}
-		if err := e.startWaited(ctx, tx, s, w.endingRole(w.placePhase()), row.WaitedStart, startMarks{}); err != nil {
-			return err
-		}
-	}
-	return nil
-}

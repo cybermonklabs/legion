@@ -69,16 +69,11 @@ Each of these ends deletes the Sandbox with foreground propagation.
 Kubernetes' garbage collector then deletes the claim before the Sandbox is gone.
 Where the class's reclaim policy is `Delete`, the disk goes with the claim.
 
-- Each suspension of the issue that the workflow queues (`SuspendIssue`, `internal/runtime/sandbox/issue_suspend.go`).
-  That is a move to `backlog`, `icebox` or `triage`, a close as `done` where no production check opens, and the tree's linger.
-  A close queues none for an issue where it spares a claim: the checking role of a production check that the close opens or waits for, or the agent of a retro after the close.
-  A linger queues none for a member whose open production check or retro after a close keeps a claim.
-  The close of that issue's last open check then queues it (`checkClosed`, `internal/workflow/check.go`), and the end of the retro queues it where no check is open (`finishRetroAfterClose`, `internal/workflow/retro.go`).
-  The end of a look queues none.
-  The suspension waits while a claim of the issue can still run, such as the agent of a retro that is still open.
-  A root's leave suspends every issue of its tree.
+- A workflow suspension (`SuspendIssue`) after an issue closes or is parked, or its root leaves the workflow.
+  If the stop spares a production check's worker or a retro's agent, the daemon does not queue a suspension for that member yet.
+  It queues one when the last check or retro using the pod ends, not when an individual look ends.
 
-- The tree's cleanup when its linger ends (`CleanupTree`), and the orphan sweep (`ReconcileOrphans`).
+- The tree's cleanup after its root leaves the workflow (`CleanupTree`), and the orphan sweep (`ReconcileOrphans`).
 
 - The reset (below).
 
@@ -90,7 +85,7 @@ Where the class's reclaim policy is `Delete`, the disk goes with the claim.
 
 So a kept volume does not outlive its issue's time in the workflow, or, after a close that spares a claim, the suspension above.
 A tree that the operator holds is the exception.
-When its issues leave the workflow, the workflow queues no suspension for them (`leaveUnderOperator`, `internal/workflow/linger.go`), so their kept volumes stay until the operator's own cleanup, as their Sandboxes do.
+The workflow queues no suspension or close for an operator-held tree, so its kept volumes and Sandboxes stay until the operator's own cleanup.
 Between looks, an idle release keeps the volume, as any idle release does.
 
 Each launch that replaces the Sandbox logs `sandbox runtime: replacing the issue's Sandbox, with any volume claim it owns`, with the issue, the Sandbox, its old uid, the claim and the reason.

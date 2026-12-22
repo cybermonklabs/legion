@@ -3,8 +3,6 @@ package admit
 import (
 	"context"
 	"fmt"
-	"io"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -12,14 +10,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
-	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // stepWrites is every step record row issue's outbox holds, in the order they were written.
@@ -121,17 +116,6 @@ func reopenFinishingTree(t *testing.T, pool *pgxpool.Pool, admission *Admission,
 	apply(t, pool, admission, "root-reopened", intake.DispatchIssue{Key: finishedRoot, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: finishedRoot, Rank: "A", HandedOver: true}, engine)
 }
 
-// labelOutOfClosedTree applies a person's todo with the label on key, a member of the closed
-// finishing tree, which admits it as an orphan, a root of its own carrying its run (admission's
-// readmitOrphan).
-func labelOutOfClosedTree(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine intake.Handler, key string) {
-	t.Helper()
-	apply(t, pool, admission, key+"-labelled", intake.DispatchIssue{Key: key, ResolvedRepo: "acme/widgets", Seq: 4, Type: "issue.updated", Status: "todo", Title: key, Parent: finishedRoot, Rank: "B", HandedOver: true}, engine)
-	if got := issue(t, pool, key); got.Tree != key || got.Generation != 2 {
-		t.Fatalf("the labelled %s = %#v, want a root of its own at generation 2", key, got)
-	}
-}
-
 // seedAwaitingPullRequest gives the finishing tree's member in merging its open pull request #5.
 func seedAwaitingPullRequest(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
@@ -162,64 +146,8 @@ func conflictReadOfAwaiting(t *testing.T, pool *pgxpool.Pool, _ *Admission, _ in
 	})
 }
 
-// A run's re-admission ends that run when nothing ended it before: a child left mid-run in testing
-// by a root that closed, handed to Legion by a person. Its readmit ends the old generation's run
-// stopped, the run its seed opened, before the promotion starts the tester of the new generation.
-func TestAHandedOverIssueEndsItsOldRun(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	pool := migratedPool(t)
-	admission := newAdmission(t, 2, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Clock: func() time.Time { return fixedNow }}, nil, workflowtest.Core)
-	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "finished root", Tree: "LEGION-208", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LastDispatchSeq: 1}
-	parent := root.Key
-	child := record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject, Title: "testing child", Tree: root.Key, Parent: &parent,
-		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "B", LastDispatchSeq: 1}
-	putIssue(t, pool, root)
-	putIssue(t, pool, child)
-	inTx(t, pool, func(tx pgx.Tx) {
-		if err := record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{Issue: child.Key, Repo: "acme/widgets", Number: 42,
-			Branch: "legion/LEGION-209", HeadSHA: "head-42", State: record.PullRequestOpen}); err != nil {
-			t.Fatalf("seed open pull request: %v", err)
-		}
-		if _, err := treelifecycle.Open(ctx, tx, "legion", root.Key, treelifecycle.AuthorityWorkflow); err != nil {
-			t.Fatalf("open old tree lifecycle: %v", err)
-		}
-		lifecycle, err := treelifecycle.ReserveCleanup(ctx, tx, "legion", root.Key, treelifecycle.AuthorityWorkflow)
-		if err != nil {
-			t.Fatalf("reserve old tree cleanup: %v", err)
-		}
-		if err := treelifecycle.ConfirmCleanup(ctx, tx, "legion", root.Key, lifecycle.Epoch); err != nil {
-			t.Fatalf("confirm old tree cleanup: %v", err)
-		}
-	})
-
-	apply(t, pool, admission, "person-hands-over", intake.DispatchIssue{Key: child.Key, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: child.Title, Parent: root.Key, Rank: child.Rank, HandedOver: handed}, engine)
-
-	if got := issue(t, pool, child.Key); got.Tree != child.Key || got.Generation != 2 || got.Phase != phase.Testing {
-		t.Fatalf("handed-over child = %#v, want its own tree at generation 2 in testing", got)
-	}
-	assertStepWrites(t, pool, child.Key, end("stopped", "step", 3, 1, 1), start("step", 3, 2, 2))
-}
-
-// A member awaiting its merge keeps its merge step open through its root's close, and a person
-// labels it out of the closed tree with no merge: its readmit ends that merge step stopped, once,
-// before the promotion starts the new generation's merger.
-func TestAClosedTreesMemberThatNeverMergesEndsItsMergeStepOnce(t *testing.T) {
-	t.Parallel()
-	pool, admission, engine := seedFinishingTree(t)
-	closeFinishingTree(t, pool, admission, engine)
-	assertStepWrites(t, pool, awaiting)
-	labelOutOfClosedTree(t, pool, admission, engine, awaiting)
-	assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2))
-}
-
-// The root's close leaves a member's merge step open, and only one of three writes ends it before
-// any new start of it: the promotion of the tree admitted again, which starts the member's merger
-// again; the merge, landing between the root's readmit and that promotion; or a person's label of
-// the member out of the closed tree, where readmit ends it and the promotion of the new root ends
-// nothing more.
+// A merge that lands before promotion ends the old step. Otherwise promotion ends it before
+// resuming the merge worker.
 func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *testing.T) {
 	t.Parallel()
 	t.Run("the promotion", func(t *testing.T) {
@@ -251,34 +179,6 @@ func TestAReadmittedTreeEndsTheOpenMergeStepBeforeItStartsTheMemberAgain(t *test
 			t.Fatalf("the reopened root was not promoted once a slot was free")
 		}
 		assertStepWrites(t, pool, awaiting, end("passed", "merge", 0, 1, 1))
-	})
-	t.Run("a labelled todo of the member", func(t *testing.T) {
-		pool, admission, engine := seedFinishingTree(t)
-		seedAwaitingPullRequest(t, pool)
-		closeFinishingTree(t, pool, admission, engine)
-		labelOutOfClosedTree(t, pool, admission, engine, awaiting)
-		assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2))
-	})
-	// The member is held from merging when a person labels it out of the closed tree: the carry
-	// raises its generation and the promotion starts no worker of a held member, so the
-	// promotion's own start (workflow.Engine.StartStepRecord) opens the new generation's merge,
-	// after it ends the run of the generation before, which the root's close left open. Its merge
-	// then ends that new run passed.
-	t.Run("a labelled todo of a member held from merging", func(t *testing.T) {
-		pool, admission, engine := seedFinishingTree(t)
-		seedAwaitingPullRequest(t, pool)
-		held := issue(t, pool, awaiting)
-		held.Phase, held.Hold = phase.Held, &record.Hold{From: phase.Merging, Reason: record.HoldEscalated}
-		putIssue(t, pool, held)
-		closeFinishingTree(t, pool, admission, engine)
-		labelOutOfClosedTree(t, pool, admission, engine, awaiting)
-		if got := issue(t, pool, awaiting); got.Generation != 2 {
-			t.Fatalf("the labelled member stands at generation %d, want 2", got.Generation)
-		}
-		if result, err := applyRankedFact(t, context.Background(), pool, "github", "merged-5", intake.PullRequestMerged{Repo: "acme/widgets", Number: 5, MergeSHA: "merge-5"}, engine, admission); err != nil || result.Refusal != nil {
-			t.Fatalf("merge %s = %+v, %v", awaiting, result.Refusal, err)
-		}
-		assertStepWrites(t, pool, awaiting, end("stopped", "merge", 0, 1, 1), start("merge", 0, 2, 2), end("passed", "merge", 0, 2, 2))
 	})
 }
 

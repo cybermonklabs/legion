@@ -38,9 +38,11 @@ It deletes the disk only after a read of the workspace found nothing that no bra
 No role process runs in that pod, so the pod's launcher makes the read, with the count a role's shim makes, in its own namespace as [Contract discipline](contract-discipline.md#contract-discipline) describes: the release queues that workspace check first, and the teardown waits for it.
 A read that finds work keeps the pod (`unowned_unpushed_work`), and so does a read that cannot be made (`unowned_workspace_unread`), such as one that runs out of time or one the launcher refuses.
 For a launcher that does not support the read, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
-The issue's architect, the one that owns the issue (the notice route walks up the tree), gets one `workspace-kept` notice for each pod kept so, naming the state of each claim of the issue and what the read found; where that architect will not hold its role again (its claim failed, or its tree lingers or has closed), the project's controller gets the notice instead.
+The issue's architect, found by walking up the tree, gets one `workspace-kept` notice for each pod kept for unpushed work or an unreadable workspace.
+The notice names the claims' states and what the read found.
+If that architect will not hold its role again because the claim failed or the tree stopped, the project's controller gets the notice.
 The no-reader case has the notices described in [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
-A read that found work holds the pod until a start or a turn of a claim of the issue after that read, and the read the release then makes finds nothing; until the runtime holds another pod for the issue; or until the issue or its tree leaves the workflow or lingers.
+A read that found work holds the pod until a later start or turn leads to a clean read, the runtime replaces the issue's pod, or the issue or its tree leaves the workflow.
 A failed read holds it the same way, and is also asked again after an hour.
 The daemon pushes and saves nothing.
 A start or a turn of a claim of the issue after the release's mark cancels the teardown, so a read a later turn could make stale deletes nothing.
@@ -62,7 +64,7 @@ The launcher reads every visible jj commit and every Git ref outside jj's own of
 A launcher that cannot make that read, as on an older worker image, keeps the pod as one that could not read the disk (`unowned_workspace_unread`).
 For launchers that do not support the read, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
 The rule answers six reasons more, which the daemon counts in the per-pass line of its log and writes to no record:
-the issue's Sandbox has gone already (`unowned_sandbox_gone`), the issue or its tree root has left the workflow or lingers (`unowned_tree_not_live`), a release of the pod is already running (`unowned_releasing`), a live claim holds the pod again (`unowned_claim_live`), the record holds no claim of the issue at all (`unowned_no_claim`), and the pod did something inside the period (`unowned_not_idle`).
+the issue's Sandbox has gone already (`unowned_sandbox_gone`), the issue or its tree is not running in the workflow (`unowned_tree_not_live`), a release of the pod is already running (`unowned_releasing`), a live claim holds the pod again (`unowned_claim_live`), the record holds no claim of the issue at all (`unowned_no_claim`), and the pod did something inside the period (`unowned_not_idle`).
 `unowned_sandbox_gone` is the word an operator reads most, and it is no fault.
 It also names a kept Sandbox that a release left `Suspended`, which runs no pod and owns no Secret.
 The runtime answers a `Suspended` kept Sandbox that carries the release's record `legion.dev/secrets-released` as absent (`IssueSandbox`, `podimage.go`), so the rule does not release it again at each pass.
@@ -71,7 +73,7 @@ The rule releases such a Sandbox once.
 That release deletes its Secrets, keeps the Sandbox with its uid and writes the record, and the next pass holds the issue under `unowned_sandbox_gone`.
 The runtime also answers absent a Sandbox whose stored object carries a `deletionTimestamp`, for as long as it does, and, from the moment the API server answered this runtime's write until the runtime's store of Sandboxes shows it, one its own delete has taken and a kept Sandbox its own release has just written `legion.dev/secrets-released` on (`IssueSandbox`, `podimage.go`).
 The release learns from the API server that its write is done, and the store learns it only when the watch delivers it, so without that answer the pass after a release can read the Sandbox as it was and release the pod a second time.
-Nothing takes a released issue out of the list the pass decides, because this release changes no claim, so the rule reads every issue whose pod it has taken on every later pass and holds it under that word, once a minute, until a start makes a claim of the issue live, which builds its pod again, or the issue or its tree root leaves the workflow or lingers.
+This release changes no claim, so later passes keep counting the issue once a minute until a start makes a claim live and rebuilds the pod, or the issue or its tree leaves the workflow.
 A pass line whose `held` counts are mostly `unowned_sandbox_gone` is the ordinary state of a deployment that has released pods, and the two numbers to read beside it are `decided` and `released`.
 A suspension that holds keeps the pod because it is one that the daemon never ends by itself (`RuleMayResume`).
 Its holder ends that pod, or a resume or a stop that outranks the holder does: resuming the agent starts the role in the pod that is still there where that pod was built with the role, and stopping it retires the agent and leaves the issue to this rule.
@@ -94,11 +96,9 @@ A read that finds work, or cannot be made, keeps the pod, as the release of a po
 For the no-reader case, including its notices, see [A pod no reader can read](a-pod-no-reader-can-read.md#a-pod-no-reader-can-read).
 A child whose Sandbox the runtime does not hold, which is nearly every such child, is passed over with no line and no record.
 A pause keeps the pod (`paused`, `pause_held`), and so do a stopped claim that still records a process (`unowned_claim_process`) and an operator's suspension (`unowned_operator_suspended`).
-Every other pod of an issue that has left the workflow, or whose tree lingers, is held as `tree_not_live` while its close is still to come or still running:
-a lingering tree is closed when its linger ends, a root that has left the workflow has had its tree's close already or belongs to the operator, and a role stop or a Sandbox suspension of the issue that is still queued is that close at work.
-A member of a lingering tree that stands in verifying is the one exception to the first: the linger spares its production check's worker and its retro's agent and suspends nothing of a pod it spared a claim in, and the member may stay in verifying after its check closes, after a fail, a check closed as not run, or a pass beside a check that has none.
-So in a tree inside its linger, the close of the member's last open check queues its Sandbox's suspension where no retro of it is still open (`checkClosed`, `internal/workflow/check.go`), and the report or the bound of the member's retro closes its agent's claim and queues the suspension where no check of it is still open (`finishRetroAfterClose`, `internal/workflow/retro.go`).
-No pass lists such a member once its claims have all stopped, and without those suspensions a pod a look woke after the linger began stood with nobody in it until the linger ended.
+The pass holds every other pod of an issue outside the workflow or in a stopped tree as `tree_not_live` while the stop or cleanup still owns it.
+An open production check that the tree close waits for or a retro after a close can postpone the cleanup.
+The close of the member's last check or the end of its retro queues the member's Sandbox suspension once neither uses its pod.
 An open look of the issue's production check holds the pod as `tree_not_live` too, until the look's report or its bound.
 Between looks, an open check leaves the pod to the ordinary idle release.
 Where only that open check makes the pod the release's, the release keeps the pod while the operator or the controller holds a suspension over any claim of it (`unowned_operator_suspended`), as this pass keeps it.
@@ -190,7 +190,7 @@ The wakes are these:
     The walk logs at ERROR and increments `envoy_role_kept_expired_unaccounted_total`.
     Only the hour-end drop also increments `envoy_role_kept_expired_total`.
 
-  - A hook prompt's row waits while its role is being woken: its claim is released and its issue is still in the workflow with a tree that does not linger, so the row's own attempt wakes it, or its claim is launching under that wake or under the wake pacing's hold.
+  - A hook prompt's row waits while its role is being woken: its claim is released and both its issue and its tree are running in the workflow, so the row's attempt wakes it, or its claim is launching under that wake or under the wake pacing's hold.
     Otherwise it waits for one hour from the later of the hook's firing and the role's last ready, so a released role of an issue that has left the workflow gets no wake, and its row ends at that hour; a role whose claim failed or was retired is never published to, and the row ends at once.
     The waiting row holds the pod from idle release only while its role has a claim on the issue that runs, is starting, or was suspended by an idle release, which the row's own first attempt wakes.
     A row whose role has no claim, or whose claim was suspended for any other cause, holds no pod: such a role comes back only by a start or a resume, the operator's or the controller's, and either brings a pod of its own.
@@ -260,7 +260,8 @@ For an issue the daemon records as waiting on another issue (its admission slot 
 The normal delay applies again at the first wake tick after the issue takes a slot, so a backstop already past it then wakes the pod at once.
 
 A tree root's architect that its own exit suspended (`suspendedBy: exit`) is woken by the same events as a released claim, though no release took its pod: a message published to its role topic, a message to its session or on a topic it follows, a notice the daemon holds for it, and a task.
-The listener's report queues one start of the architect, through the released claim's gate: its issue is in the workflow and its tree does not linger, a start already queued takes the wake, and a pause of the project holds the start (`listenerWakeExited`, `internal/workflow/wake.go`).
+The listener's report queues one start of the architect if its tree is running in the workflow.
+A start already queued takes the wake, and a project pause holds the start (`listenerWakeExited`, `internal/workflow/wake.go`).
 A notice resumes the claim by rule and waits until the woken session holds its role (`exitWake`, `internal/daemon/wake.go`), except while a pause of the project stands.
 No such wake records a pod resume.
 Only the start that a listener's report queues carries a task that says the architect's own exit stopped its session and this wake starts it again (`WakeTask` with `StoppedByExit`): a notice resumes the claim with no such task, and a task's start carries that task.
@@ -278,12 +279,13 @@ It waits for that merger too, and it reaches the merger when a resume lifts that
 While it waits, the message holds the issue's pod, as any row of the role-message lane does.
 The idle release does not take that pod, and the other roles of the issue keep running in it.
 
-While an issue and its tree are in the workflow and do not linger, a wake acts only on a claim that is still `released`.
-After the issue's close, or while its tree lingers, a wake acts on a `released` claim in two cases only.
+While an issue and its tree are running in the workflow, a wake acts only on a claim that is still `released`.
+After the issue or its tree leaves the workflow, a wake acts on a `released` claim in two cases only.
 The first is the worker claim of an open production check's checking role between looks, so a message reaches the check's saved session (`CheckWakeOf`, `internal/workflow/check_wait.go`).
 It covers no other claim of the issue, no claim of a run started again after the check's merge, and no closed check.
 The second is a claim that an eligible retro after the close uses: the retro's agent, and the tree root's architect while its tree takes the wake of a retro's finding (`RetroWakeOf`, `internal/workflow/wake.go`).
-Every other path that suspends, resumes, stops or closes the agent of a released claim takes that agent over from the release, after which no wake acts on it: a linger, a park, a close, a hand-over, a production check's close, the operator's `legion claims` commands, and the controller's `suspend`, `resume_agent`, `stop` and `fresh_session`.
+A park, a close, a production check's close, the operator's claim commands and the controller's `suspend`, `resume_agent`, `stop` and `fresh_session` can take the agent over from idle release.
+A wake does not act on the claim after that.
 That holds for a checker's wake queued while the claim was `released` that runs after the claim failed or was stopped, a wake a project's pause held among them: it finishes without acting, so it records no start, provisions no workspace and retries nothing.
 The boot's resume by rule passes over a released claim (`booted`), and a wake or a backstop that came due while the daemon was down acts once the daemon has started.
 Two other boot steps can start a released claim.
@@ -341,7 +343,7 @@ Every other answer stands as the store gave it, with its own hold, recorded in `
 
 - a cancel for `overtaken`, which the store decides where the pod was given work after the mark, records the hold `overtaken`;
 
-- a cancel for `unauthorized`, which the store decides where the run the release was taken against has moved on, the issue has left the workflow, its tree lingers or its cleanup is reserved, records the hold `unauthorized`;
+- a cancel for `unauthorized` records that hold if the issue's run has moved on, the issue or its tree is no longer running in the workflow, or the tree's cleanup is reserved;
 
 - a release committed or recorded acts, since an earlier attempt was authorized to take that pod.
 

@@ -164,6 +164,14 @@ func (e *Engine) leaveSteps(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		if leftBefore(issue, status) {
+			// A tree reopened for the root's members runs until the root's next done or
+			// park, which stops and closes it as the root's first leave did.
+			if reopened, err := record.TreeRunning(ctx, e.store, tx, issue, e.cfg.Steps); err != nil || reopened {
+				if err != nil {
+					return err
+				}
+				return e.closeReopenedTree(ctx, tx, issue, status, by)
+			}
 			// A park already stopped the tree. A later done can still owe the parked run's retro.
 			// Its start resumes the agent without stopping the other claims again.
 			plan, err := e.retroAtClose(ctx, tx, issue, status)
@@ -1201,6 +1209,36 @@ func (e *Engine) closeTreeIfDue(ctx context.Context, tx pgx.Tx, root record.Issu
 	return e.closeTree(ctx, tx, root)
 }
 
+// closeReopenedTree stops and closes the tree reopened for the members of root, which
+// closed, at root's next done or park (status, moved by by): root stands at phase done and leaves
+// no second time, so this is that tree's one stop. Its mark goes in the same fact
+// (record.Issue.TreeReopenedEpoch), so the tree reads as closed at once rather than when the close's
+// rows reserve its cleanup. The run's retro is owed as at any close (retroAtClose).
+func (e *Engine) closeReopenedTree(ctx context.Context, tx pgx.Tx, root record.Issue, status, by string) error {
+	if err := e.store.MarkTreeReopened(ctx, tx, root.Key, 0); err != nil {
+		return err
+	}
+	root.TreeReopenedEpoch = 0
+	plan, err := e.retroAtClose(ctx, tx, root, status)
+	if err != nil {
+		return err
+	}
+	if err := e.stopTree(ctx, tx, root, status, plan, by); err != nil {
+		return err
+	}
+	if err := e.releaseParkedClaim(ctx, tx, root, status); err != nil {
+		return err
+	}
+	pr, err := e.taskPullRequest(ctx, tx, root, plan)
+	if err != nil {
+		return err
+	}
+	if err := e.openRetroAfterClose(ctx, tx, root, plan, pr); err != nil {
+		return err
+	}
+	return e.closeTreeIfDue(ctx, tx, root)
+}
+
 // treeCloseOf is the core's decision of when root's tree closes (coreworkflow.TreeCloseOf), read
 // from whether a retro after a close of the tree is open and from the open production checks the
 // close waits on (checksTheCloseWaitsOn), which it answers too.
@@ -1237,16 +1275,21 @@ func (e *Engine) closeTree(ctx context.Context, tx pgx.Tx, root record.Issue) er
 
 // treeCloseDue is a TreeClose row of root at the generation it names coming due (intake.TreeCloseDue).
 // A root no longer closed at that generation (record.Issue.TreeClosedAt: re-admitted, or moved on
-// by a next change) changes nothing. A fact that names RetrosEnded is the hour after the end of the
-// tree's last retro after a close (closeAfterRetros). Any other closes the tree at once, unless a
-// retro after a close of the tree is open again, whose end closes it, or a production check the
-// close waits on is open: the check's looks run in the tree's Sandbox, on its volume, which the
-// close deletes, so the fact returns a wait naming the moment the earliest open check is bound to
-// have ended its last look (its bound plus the look bound), rolls back unapplied, and its row runs
-// again then, or sooner, since the close of the tree's last such check queues another (checkClosed).
+// by a next change), or whose closed tree reopened for its members since the row was
+// queued (record.TreeRunning), changes nothing: the root's next done or park closes that tree. A
+// fact that names RetrosEnded is the hour after the end of the tree's last retro after a close
+// (closeAfterRetros). Any other closes the tree at once, unless a retro after a close of the tree
+// is open again, whose end closes it, or a production check the close waits on is open: the
+// check's looks run in the tree's Sandbox, on its volume, which the close deletes, so the fact
+// returns a wait naming the moment the earliest open check is bound to have ended its last look
+// (its bound plus the look bound), rolls back unapplied, and its row runs again then, or sooner,
+// since the close of the tree's last such check queues another (checkClosed).
 func (e *Engine) treeCloseDue(ctx context.Context, tx pgx.Tx, fact intake.TreeCloseDue) (intake.Result, error) {
 	root, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || root == nil || !root.TreeClosedAt(fact.Generation) {
+		return intake.Result{}, err
+	}
+	if reopened, err := record.TreeRunning(ctx, e.store, tx, *root, e.cfg.Steps); err != nil || reopened {
 		return intake.Result{}, err
 	}
 	if fact.RetrosEnded != nil {

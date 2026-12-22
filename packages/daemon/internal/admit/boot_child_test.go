@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // The grandchild's key sorts before its parent's, so neither the listing's order nor the keys'
@@ -144,9 +145,7 @@ func TestTheBootReadRecordsATodoChildOfALiveTreeThatHasNoRecord(t *testing.T) {
 	}
 }
 
-// A labelled todo child whose parent is in no running tree is still an orphan at boot: the
-// workflow records nothing of it, and admission records it as a root of its own, as before.
-func TestTheBootReadStillAdmitsALabelledOrphanAsItsOwnRoot(t *testing.T) {
+func TestTheBootReadAdmitsALabelledIssueWithNoRecordedAncestor(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
@@ -160,41 +159,108 @@ func TestTheBootReadStillAdmitsALabelledOrphanAsItsOwnRoot(t *testing.T) {
 	assertSlots(t, pool, []record.Slot{{Issue: bootChild, Index: 0, AdmittedAt: fixedNow}})
 }
 
-// A child whose parent is recorded but whose tree is not live is no member of it at boot either:
-// the workflow records nothing of it, so one without the label stays unrecorded and a labelled one
-// is admitted as a root of its own, as its live event leaves it.
-func TestTheBootReadRecordsNoChildOfATreeThatIsNotLive(t *testing.T) {
+func TestTheBootReadLeavesAnUnlabelledChildOfAClosedTreeUnrecorded(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name     string
-		labelled bool
-	}{
-		{name: "no label"},
-		{name: "labelled", labelled: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			admission := newAdmissionWithGate(t, 2, config.DesignGateRootIssues, slog.New(slog.NewTextHandler(io.Discard, nil)))
-			putIssue(t, pool, record.Issue{Key: bootRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: testProject,
-				Title: bootRoot, Tree: bootRoot, Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", HandedOver: true, LastDispatchSeq: 1})
-			root := bootRoot
-			reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
-				{Key: bootChild, ResolvedRepo: "acme/widgets", Title: "child", Status: "todo", Parent: &root, Rank: "B", HandedOver: tc.labelled, LastSeq: 7},
-			}, 10, 10, true)
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	mnwClosedRoot(t, pool, false, false)
+	reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
+		{Key: mnwChild, ResolvedRepo: "acme/widgets", Title: mnwChild, Status: "todo", Parent: new(mnwRoot), Rank: "B", LastSeq: mnwSeq + 1},
+	}, 10, 10, true)
+	if got := maybeIssue(t, pool, mnwChild); got != nil {
+		t.Fatalf("unlabelled child after boot = %+v, want no record while its tree is closed", got)
+	}
+	assertSlots(t, pool, nil)
+}
 
-			got := maybeIssue(t, pool, bootChild)
-			if !tc.labelled {
-				if got != nil {
-					t.Fatalf("%s after the boot read = %#v, want no record: its tree is closed", bootChild, *got)
-				}
-				assertSlots(t, pool, nil)
-				return
-			}
-			if got == nil || got.Tree != bootChild || got.Phase != phase.Admitted {
-				t.Fatalf("the labelled child after the boot read = %#v, want a root of its own at admitted", got)
-			}
-			assertSlots(t, pool, []record.Slot{{Issue: bootChild, Index: 0, AdmittedAt: fixedNow}})
+func TestTheBootReadRecordsALabelledChildInItsClosedTree(t *testing.T) {
+	t.Parallel()
+	checkFirstChildAfterItsTreesCleanup(t, mnwRoot, func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+		reconcileWithPosition(t, pool, admission, []dispatch.IssueSummary{
+			{Key: mnwChild, ResolvedRepo: "acme/widgets", Title: mnwChild, Status: "todo", Parent: new(mnwRoot), Rank: "B", HandedOver: true, LastSeq: mnwSeq + 1},
+		}, 10, 10, true)
+	})
+}
+
+func TestTheTodoEventRecordsALabelledChildInItsClosedTree(t *testing.T) {
+	t.Parallel()
+	t.Run("recorded parent", func(t *testing.T) {
+		checkFirstChildAfterItsTreesCleanup(t, mnwRoot, func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person"))
 		})
+	})
+	t.Run("nearest recorded ancestor", func(t *testing.T) {
+		const parent = "LEGION-719"
+		checkFirstChildAfterItsTreesCleanup(t, parent, func(t *testing.T, pool *pgxpool.Pool, admission *Admission) {
+			fact := mnwMove(mnwChild, parent, "todo", mnwSeq+1, "person")
+			fact.Ancestry = []string{parent, mnwRoot}
+			mnwMoves(t, pool, admission, fact)
+		})
+	})
+}
+
+func checkFirstChildAfterItsTreesCleanup(t *testing.T, parent string, file func(*testing.T, *pgxpool.Pool, *Admission)) {
+	t.Helper()
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	mnwRootAtDone(t, pool, "in_progress", true, false)
+	before := mnwLifecycle(t, pool)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if _, err := treelifecycle.ReserveCleanup(t.Context(), tx, "legion", mnwRoot, treelifecycle.AuthorityWorkflow); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	file(t, pool, admission)
+
+	got := issue(t, pool, mnwChild)
+	if got.Tree != mnwRoot || deref(got.Parent) != parent || got.Phase != phase.Admitted || got.Status != "todo" {
+		t.Fatalf("filed child = %+v, want admitted todo in %s under %s before cleanup confirms", got, mnwRoot, parent)
+	}
+	assertSlots(t, pool, nil)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := treelifecycle.ConfirmCleanup(t.Context(), tx, "legion", mnwRoot, before.Epoch); err != nil {
+			t.Fatal(err)
+		}
+		if err := intake.ResumeAfterCleanup(t.Context(), tx, mnwRoot, admission.engine); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	tick(t, pool, admission, "child-tree-cleanup-confirmed")
+
+	started := issue(t, pool, mnwChild)
+	if started.Tree != mnwRoot || deref(started.Parent) != parent || started.Generation != got.Generation || started.Phase != phase.Planning {
+		t.Fatalf("child after cleanup = %+v, want its first start in %s under %s at generation %d", started, mnwRoot, parent, got.Generation)
+	}
+	root := issue(t, pool, mnwRoot)
+	if root.Phase != phase.Done || root.Status != "in_progress" || root.Generation != 1 || root.TreeRun() != 1 || architectStarts(t, pool, mnwRoot) != 0 {
+		t.Fatalf("root after its child started = %+v, want phase done, in_progress, generation and tree run 1, and no architect start", root)
+	}
+	if lifecycle := mnwLifecycle(t, pool); !lifecycle.OpenUnderWorkflow() || lifecycle.Epoch != before.Epoch+1 {
+		t.Fatalf("tree after its child started = %+v, want open at epoch %d", lifecycle, before.Epoch+1)
+	}
+	assertSlots(t, pool, []record.Slot{{Issue: mnwChild, Index: 0, AdmittedAt: fixedNow}})
+}
+
+func TestATodoEventRecordsALabelledChildWhileItsRootIsParked(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	admission := quiet(t, 2)
+	mnwRootAtDone(t, pool, "backlog", false, false)
+	before := mnwLifecycle(t, pool)
+	mnwMoves(t, pool, admission, mnwMove(mnwChild, mnwRoot, "todo", mnwSeq+1, "person"))
+	got := issue(t, pool, mnwChild)
+	if got.Tree != mnwRoot || got.Phase != phase.Admitted || got.Status != "todo" {
+		t.Fatalf("filed child of a parked root = %+v, want admitted todo in %s", got, mnwRoot)
+	}
+	if lifecycle := mnwLifecycle(t, pool); lifecycle.OpenUnderWorkflow() || lifecycle.Epoch != before.Epoch {
+		t.Fatalf("parked root's lifecycle = %+v, want closed epoch %d", lifecycle, before.Epoch)
+	}
+	assertSlots(t, pool, nil)
+	mnwMoves(t, pool, admission, mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
+	if got := issue(t, pool, mnwChild); got.Tree != mnwRoot || got.Phase != phase.Planning {
+		t.Fatalf("child after its root's todo = %+v, want planning in %s", got, mnwRoot)
 	}
 }
 

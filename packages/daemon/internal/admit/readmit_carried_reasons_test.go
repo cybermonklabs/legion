@@ -2,6 +2,7 @@ package admit
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"testing"
 	"time"
@@ -14,16 +15,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// The tests of a reason that a re-admission left carried (record.CarriedNow), each reached through
-// the doors that re-admit an issue, so admission's readmit runs: a person's backlog and todo of a
-// root whose work never merged, and a person's labelled todo of a child whose tree closed while its
-// next change was open. Each re-admission raises the issue's generation past the change that
-// carried the reason, and that change never merged it.
+// A new run must not recycle a check failure carried by an older change.
 
 const (
-	// rcRoot is the root of each case, and rcChild the child the check's case labels out of its tree.
+	// rcChild owns the check in the member case.
 	rcRoot  = "LEGION-880"
 	rcChild = "LEGION-881"
 	// rcDefect is the defect the implementer reports in the root's retro.
@@ -238,16 +236,7 @@ func TestADefectAReadmissionLeftCarriedStartsTheNextChange(t *testing.T) {
 	}
 }
 
-// A check's reason that a re-admission left carried is no reason again, and a fail of its check
-// after the re-run's merge, by a new deciding result, is one new reason. The child of a running
-// root merges and its check fails, which starts the child's next change carrying that fail. A
-// person then parks and closes the root, which closes its tree, and a person labels the child, its
-// change still open, as a root of its own: the labelled todo re-admits it at the next generation.
-// The re-run merges and the check fails again: the fail is recorded once, and the next
-// change carries it alone, while the old reason stays with the change that carried it. Read as a
-// reason again once its carrying generation was left behind, the old fail stood for the new one
-// (recordCheckReasons took the check as already a reason, so nothing was recorded) and the next
-// change carried the old fail, whose deciding result decides nothing any more.
+// A new failing result must not reuse a check reason carried by a parked change.
 func TestACheckReasonAReadmissionLeftCarriedIsNoReasonAgain(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -267,21 +256,30 @@ func TestACheckReasonAReadmissionLeftCarriedIsNoReasonAgain(t *testing.T) {
 		t.Fatalf("the reasons of %s = %+v, want c-after's fail by result-1, carried by its change 2", rcChild, rows)
 	}
 
+	apply(t, pool, admission, "rc-child-backlog", mnwMove(rcChild, rcRoot, "backlog", 5, "person"), admission.engine)
 	apply(t, pool, admission, "rc-root-backlog", mnwMove(rcRoot, "", "backlog", 2, "person"), admission.engine)
 	apply(t, pool, admission, "rc-root-done", mnwMove(rcRoot, "", record.DoneStatus, 3, "person"), admission.engine)
-	rcApply(t, pool, admission, "rc-tree-close", intake.TreeCloseDue{Issue: rcRoot, Generation: 1})
-	apply(t, pool, admission, "rc-child-labelled", mnwMove(rcChild, rcRoot, "todo", 10, "person"), admission.engine)
-	if got := issue(t, pool, rcChild); got.Tree != rcChild || got.Generation != 3 || got.NextChange != 0 {
-		t.Fatalf("%s after its labelled todo = tree %s at generation %d with change %d open; want its own tree at generation 3 with no change",
-			rcChild, got.Tree, got.Generation, got.NextChange)
+	inTx(t, pool, func(tx pgx.Tx) {
+		lifecycle, err := treelifecycle.ReserveCleanup(t.Context(), tx, "legion", rcRoot, treelifecycle.AuthorityWorkflow)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := treelifecycle.ConfirmCleanup(t.Context(), tx, "legion", rcRoot, lifecycle.Epoch); err != nil {
+			t.Fatal(err)
+		}
+	})
+	apply(t, pool, admission, "rc-child-reopened", mnwMove(rcChild, rcRoot, "todo", 10, "person"), admission.engine)
+	if got := issue(t, pool, rcChild); got.Tree != rcRoot || got.Generation != 3 || got.NextChange != 3 {
+		t.Fatalf("%s after its todo = tree %s at generation %d with change %d open; want its next change at generation 3 in %s",
+			rcChild, got.Tree, got.Generation, got.NextChange, rcRoot)
 	}
 
 	rcMerging(t, pool, rcChild, 32)
 	rcMerge(t, pool, admission, rcChild, 32)
 	rcRead(t, pool, admission, rcChild, 3, 2*time.Second, rcCheck(rcChild, 32, "result-2"))
 
-	rcChanged(t, pool, rcChild, 4, 2)
-	rows := rcReasons(t, pool, rcChild)
+	rcChanged(t, pool, rcChild, 4, 3)
+	rows := slices.DeleteFunc(rcReasons(t, pool, rcChild), func(r rcReason) bool { return r.kind != record.DefectKindCheck })
 	if len(rows) != 2 || rows[0].result != "result-1" || rows[0].carriedBy != 2 || !rows[0].open ||
 		rows[1].kind != record.DefectKindCheck || rows[1].generation != 3 || rows[1].result != "result-2" || rows[1].carriedBy != 4 {
 		t.Fatalf("the reasons of %s = %+v, want the old fail by result-1 still with change 2 and one new reason, by result-2, carried by the next change 4",

@@ -204,10 +204,10 @@ const issueSlotsMigration = 20261103183833
 const dispatchValueSequencesMigration = 20261120055717
 
 // noLingerMigration drops issues.linger_until and the handovers table
-// (20261219224228_no_linger), which earlier migrations read (issueSlotsMigration,
+// (20261222045915_no_linger), which earlier migrations read (issueSlotsMigration,
 // legacyReviewerRunsMigration). A store of a release before one of those is a store before it
 // too, so a test that withholds one withholds it as well, and Store.Migrate applies it last.
-const noLingerMigration = 20261219224228
+const noLingerMigration = 20261222045915
 
 // preReleaseStore is a database of this test's own carrying every embedded migration except
 // issueSlotsMigration, dispatchValueSequencesMigration and noLingerMigration, each applied as

@@ -167,14 +167,8 @@ func TestAReservedTreeCloseFinishesItsCleanupAfterReadmission(t *testing.T) {
 	}
 }
 
-// A child of a closed tree set back to todo is re-admitted as a root of its own (an orphan),
-// while its roles' claims, suspended by the old tree's close, still name the old tree. The old
-// tree's cleanup does not wait on those claims, which run nothing and are no longer its, and the
-// orphan's start re-points its claim to the orphan's own tree before it starts it, so the claim
-// binds the new tree's lifecycle rather than the old tree's confirmed one. The claim keeps its
-// session and resumes it under every runtime: under tmux it is on the host; under the Sandbox
-// runtime, which provisions each issue's workspace in a pod, it is in the session database the
-// deployment's session_store names, which every tree's pods read.
+// A persisted legacy hand-over can leave suspended claims under the former tree. Its planner
+// must resume the kept session under the epoch of the tree that now owns the issue.
 func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -213,7 +207,7 @@ func TestAnOrphansClaimsLeaveTheirOldTreeAndStartInTheirOwn(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			// The old tree's close reserved its cleanup; the child was re-admitted as a root.
+			// Seed the legacy root before confirming cleanup of its former tree.
 			lifecycle, reserved, err := st.ReserveWorkflowTreeCleanup(ctx, "legion", root.Key, root.Generation)
 			if err != nil || !reserved {
 				t.Fatalf("reserve the old tree's cleanup = %v, %v", reserved, err)
@@ -369,18 +363,8 @@ func (f *carryFixture) run(t *testing.T, what string, attempts int) {
 	}
 }
 
-// A done root's close suspends every claim of its tree, and a person's labelled todo on an
-// unfinished child carries it into a tree of its own at its next generation (admission's orphan
-// carry), which every row of the old tree then serves an earlier one of. The child's own suspend
-// can run only after the carry has moved it, and a child its new tree holds (on a blocker, behind
-// the admission cap) is not started there, so nothing re-points its role, which still runs in the
-// old tree. The old tree's cleanup waits on every claim still running in its tree, and the old
-// root's next run waits on that cleanup. So the old tree's stop rows still stop the role while it
-// stands in the old tree, as the daemon and keeping its session, as the new tree's start does.
-// Neither the child's row nor its new tree's start releases anything of the old tree on the
-// child's lane: each makes the old tree's waiting close due at once, and that close confirms the
-// cleanup on its own issue's lane at the same moment, not at its backoff's retry. A role the new
-// tree has re-pointed and started is that tree's, and the old tree's rows leave it running.
+// A delayed row from a former tree still owns a legacy claimant while that claimant remains
+// there. It must not suspend a role that already started in the new tree.
 func TestTheOldTreesStopsReachACarriedRoleItsCloseSuspendMissed(t *testing.T) {
 	t.Parallel()
 	const rootKey, childKey = "LEGION-207", "LEGION-208"
@@ -644,18 +628,10 @@ func TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree(t *testing.T) {
 	}
 }
 
-// A role of a closed root's member can still run in that root's tree with no stop row of the tree
-// left to reach it: a production check's look is the one start such a tree runs, and the tree's
-// close waits on that check. The suspend at the root's leave can be superseded by the look's newer
-// start and finish without acting; or that look's start, already past its fences when the move
-// commits, can bring the claim up only after the move has read the claims. A person, who confirmed
-// that the closed child's work never merged (D17), sets it back to todo while its look runs, and
-// admission carries it into a tree of its own (an orphan), held there on an unfinished blocker, so
-// its new tree starts nothing that would stop the role. When the old tree's close comes due, the
-// old tree's cleanup waits on the role still running in it. The move itself queues the old tree's
-// stop of every role of the issue, so the role is stopped, its session kept, and the old tree's
-// cleanup confirms while the child still waits on its blocker.
-func TestAMoveStopsTheCarriedRoleNoStopRowOfItsOldTreeStillReaches(t *testing.T) {
+// Adoption can move an unstarted member of a closed tree even while an old role is still
+// launching. The old tree must finish cleanup regardless of which side of the adoption the
+// role became ready, and the new tree must not start the child while it is blocked.
+func TestAnAdoptionStopsALateRoleInItsFormerTree(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name string
@@ -667,26 +643,30 @@ func TestAMoveStopsTheCarriedRoleNoStopRowOfItsOldTreeStillReaches(t *testing.T)
 		{name: "the look's in-flight start brings the claim up after the move", afterMove: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			movedCarriedRole(t, tc.afterMove)
+			adoptionStopsLateRole(t, tc.afterMove)
 		})
 	}
 }
 
-// movedCarriedRole runs one case of TestAMoveStopsTheCarriedRoleNoStopRowOfItsOldTreeStillReaches.
-func movedCarriedRole(t *testing.T, afterMove bool) {
-	const rootKey, childKey, blockerKey = "LEGION-207", "LEGION-208", "LEGION-300"
+func adoptionStopsLateRole(t *testing.T, afterMove bool) {
+	const rootKey, childKey, blockerKey, targetKey = "LEGION-207", "LEGION-208", "LEGION-300", "LEGION-400"
 	start := time.Now().UTC().Truncate(time.Second)
 	parent := rootKey
 	root := record.Issue{Key: rootKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION",
 		Title: "root", Phase: phase.Done, Generation: 1, Status: "done", Rank: "A", LastDispatchSeq: 1}
 	child := record.Issue{Key: childKey, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: rootKey, Project: "LEGION",
-		Title: "child", Parent: &parent, Phase: phase.Done, Generation: 1, Status: "done", Rank: "B", LastDispatchSeq: 1}
-	fixture := newCarryFixture(t, start, root, child, rootKey)
-	ctx, pool, records, trees, sup, rt, engine, admission := fixture.ctx, fixture.pool, fixture.records, fixture.trees, fixture.sup, fixture.rt, fixture.engine, fixture.admission
+		Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "todo", Rank: "B", LastDispatchSeq: 1}
+	fixture := newCarryFixture(t, start, root, child, rootKey, targetKey)
+	ctx, pool, records, trees, sup, rt, engine := fixture.ctx, fixture.pool, fixture.records, fixture.trees, fixture.sup, fixture.rt, fixture.engine
+	admission := admit.New(records, engine, 2, "LEGION", quietLogger())
+	fixture.runner.handlers = []intake.Handler{engine, admission}
+	putOutboxIssue(t, pool, records, record.Issue{Key: targetKey, Tree: targetKey, Project: "LEGION", Repo: "acme/widgets",
+		DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1, Status: "in_progress", HandedOver: true})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, put := range []error{
+			records.PutGate(ctx, tx, record.DesignGate{Issue: targetKey, ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1)}),
 			records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: childKey, Project: "LEGION", Seq: 1,
-				Status: record.Carry("done"), Parent: record.Carry(""), Blockers: record.Carry([]string{blockerKey})}),
+				Status: record.Carry("todo"), Parent: record.Carry(targetKey), Blockers: record.Carry([]string{blockerKey})}),
 			records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: blockerKey, Project: "LEGION", Seq: 1,
 				Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry[[]string](nil)}),
 		} {
@@ -721,29 +701,25 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 		}
 	}
 
-	// A person sets the closed child back to todo: an orphan, a tree of its own held on its blocker.
-	// Its record holds no merge, so the todo takes that rerun only on a person's confirmation that
-	// its work never merged (D17).
-	confirmOutboxNeverMerged(t, pool, childKey)
-	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "person-sets-the-child-todo", intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets",
-		Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: rootKey, Rank: "B", HandedOver: true, Blockers: []string{blockerKey}},
-		engine, admission); err != nil {
-		t.Fatalf("apply the child's todo: %v", err)
+	if _, err := intake.ApplyFact(ctx, pool, "dispatch", "person-moves-the-child", intake.DispatchIssue{Key: childKey, ResolvedRepo: "acme/widgets",
+		Seq: 2, Type: "issue.updated", Status: "todo", Title: "child", Parent: targetKey, ParentChanged: true,
+		Rank: "B", HandedOver: true, Blockers: []string{blockerKey}}, engine, admission); err != nil {
+		t.Fatalf("apply the child's new parent: %v", err)
 	}
 	var carried *record.Issue
 	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		carried, err = records.Issue(ctx, tx, childKey)
 		return err
-	}); err != nil || carried == nil || carried.Tree != childKey || carried.Generation != 2 || carried.Phase != phase.Admitted {
-		t.Fatalf("the carried child = %+v, %v; want its own tree at generation 2, admitted", carried, err)
+	}); err != nil || carried == nil || carried.Tree != targetKey || carried.Generation != 2 || carried.Phase != phase.Admitted {
+		t.Fatalf("adopted child = %+v, %v; want admitted in %s at generation 2", carried, err, targetKey)
 	}
 	if afterMove {
 		// The look's start, past its fences before the move, brings its claim up in the old tree now.
 		tester := launchedClaim(t, sup, rootKey, childKey, claim.RoleTester)
 		machine, _ = sup.Machine(tester)
 	}
-	run("the carry's rows while the child waits on its blocker")
+	run("adoption rows while the child waits on its blocker")
 
 	// The old tree's close comes due, and reserves the old tree's cleanup.
 	if _, err := intake.ApplyFact(ctx, pool, "outbox", "tree-close-due", intake.TreeCloseDue{Issue: rootKey, Generation: 1}, engine, admission); err != nil {
@@ -763,8 +739,8 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 		t.Errorf("the old tree's cleanup once its close came due: live %t, %v, its close last waiting on %q; want it confirmed", live, err, lastError)
 	}
 	for _, call := range append(rt.CallsOf("Spawn"), rt.CallsOf("Resume")...) {
-		if call.Spec.Tree == childKey {
-			t.Errorf("the child's new tree launched %s while the child waits on %s; want nothing launched", call.Spec.Claim, blockerKey)
+		if call.Spec.Issue == childKey && call.Spec.Tree == targetKey {
+			t.Errorf("the target tree launched %s while the child waits on %s; want no new launch", call.Spec.Claim, blockerKey)
 		}
 	}
 }

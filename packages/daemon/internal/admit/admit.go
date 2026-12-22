@@ -27,11 +27,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// Admission assigns root issues and orphans to the configured number of architect slots.
+// Admission opens trees and assigns issues to slots.
 // All work occurs in the transaction supplied by intake or daemon boot reconciliation.
 type Admission struct {
 	store   record.Store
@@ -335,21 +334,8 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 		waitsLogged: make(map[string][]string)}
 }
 
-// Apply records root and orphan todo observations of issues handed to Legion and every newer
-// observation of a recorded issue, queues the todo of an unrecorded root in triage whose legion
-// label a person set (queuePersonHandover) and wakes the controller for one whose label a session
-// set (a controller notice, not a record), and promotes the waiting line while capacity remains,
-// releasing the slot of every issue that no longer needs one on the way (promoteHolds) and waking
-// the controller when a slot it released is still free after that (wakeForFreeSlot), in the pass
-// the pass rule below gives each fact, its own or the owed pass (intake.OwedPass). The workflow
-// handler runs first: it records every live-tree child, leaving admission to record only a
-// still-unrecorded root or orphan, and admission refuses no fact. A Dispatch issue fact's Reread is
-// written first (applyReread), before anything of the fact itself is recorded or promoted. The entry
-// sweep (intake.EntrySweep) promotes nothing: it converges the phase entries and does no more
-// (convergeEntries). Every fact, the sweep included, ends at endPass: the project's admission
-// block, judged where the block rule below has it and written where it moved, the owed todo wake
-// and the free-slot wake of a pass that ran, and the tick's own wake, all from one judgement of
-// the project after the fact's last write.
+// Apply runs after the workflow handler, which records children of live trees. The entry sweep
+// settles entries but does not promote, since it runs independently of admission passes.
 //
 // The pass rule, which every other comment of this package refers to. A fact the rule gives a
 // pass only because its transaction wrote a record admission reads (record.RecordsWritten), or
@@ -663,8 +649,6 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	}
 
 	if read, ok := fact.(intake.MergeRead); ok {
-		// The merge read's answer places a root, an orphan and a child of a tree that does not run
-		// (applyMergeRead), after the workflow saved the merge and placed a child of a live tree.
 		if err := a.applyMergeRead(ctx, tx, read); err != nil {
 			return nil, err
 		}
@@ -826,7 +810,7 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 		// as the pass rule (Apply) has it.
 		return a.issuePass(ctx, tx, reparents)
 	}
-	if err := a.putNewRoot(ctx, tx, observation, true); err != nil {
+	if err := a.recordHandover(ctx, tx, observation, true); err != nil {
 		return nil, err
 	}
 	return a.issuePass(ctx, tx, reparents || observation.Parent != "")
@@ -1652,7 +1636,7 @@ func parentsFirst(summaries []intake.DispatchIssue) []intake.DispatchIssue {
 	return ordered
 }
 
-// putNewRoot records an unrecorded root or orphan handed to Legion in todo, on the repository its
+// putNewRoot records an unrecorded issue handed to Legion in todo, on the repository its
 // observation resolves to and that repository's default branch (workflow's
 // ResolveIssueRepository, which takes the refusal the observation's own preparation read from
 // GitHub when it carries one). One whose repository resolves to none, or one GitHub does not
@@ -1719,6 +1703,17 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 	return nil
 }
 
+func (a *Admission) recordHandover(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue, logOrphan bool) error {
+	placed, err := a.engine.RecordLabelledChild(ctx, tx, fact)
+	if err != nil {
+		return fmt.Errorf("record labelled child %s: %w", fact.Key, err)
+	}
+	if placed {
+		return nil
+	}
+	return a.putNewRoot(ctx, tx, fact, logOrphan)
+}
+
 // drawExperiments draws every experiment the project declares over unit (UseExperiments) and
 // records the answers against key, in the caller's transaction (experiment.DrawAndRecord), with
 // the engine's random source: the tree-unit experiments of a tree against its root's key when the
@@ -1726,17 +1721,6 @@ func (a *Admission) putNewRoot(ctx context.Context, tx pgx.Tx, observation intak
 // against its own key when the daemon first records it (putNewRoot).
 func (a *Admission) drawExperiments(ctx context.Context, tx pgx.Tx, key string, unit config.ExperimentUnit) error {
 	return experiment.DrawAndRecord(ctx, tx, a.store, key, a.experiments, unit, a.engine.ExperimentSource(), a.now())
-}
-
-// declaredAssignments is one entry per experiment the project declares now, carrying its name and
-// its unit: what a child leaving its tree is settled at for an experiment the tree it left holds no
-// answer for (record.Store.CarryAssignments, readmit).
-func (a *Admission) declaredAssignments() []record.DeclaredExperiment {
-	settled := make([]record.DeclaredExperiment, 0, len(a.experiments))
-	for _, declared := range a.experiments {
-		settled = append(settled, record.DeclaredExperiment{Experiment: declared.Name, Unit: string(declared.Unit)})
-	}
-	return settled
 }
 
 // applySummary applies one Dispatch boot-listing summary to admission's own record of the issue
@@ -1849,20 +1833,8 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 		if summary.UnprovenChildTodo() {
 			return a.engine.TellUnprovenChildTodo(ctx, tx, summary)
 		}
-		// An unrecorded todo child of a live tree is the workflow's to record, as its own todo event
-		// would (the engine's recordChildUnderLiveTree, which runs before admission on every live
-		// event), from the parent the listing shows now. Without this, a child no event of it ever
-		// recorded stays unrecorded under its running tree, and no later event of it need come:
-		// Dispatch already shows it todo, so nothing writes that status again. Two ways that
-		// happens — an event the daemon never received (a durable consumer created fresh takes only
-		// what is published after it, and the notification stream drops a message 72 hours old
-		// whether or not anyone read it), and one it received while the child's parent had no
-		// record or its tree was not live, where the workflow records nothing. It runs before the
-		// root path, so a labelled child of a live tree is recorded as that tree's member, never as
-		// a root of its own that the line then adopts (adoptQueuedRoots). A child the workflow does
-		// not record here — its tree is not live, or its parent has no record — is left to the root
-		// path below, as an orphan handed to Legion is: one whose Dispatch chain reaches a live root
-		// waits in the line under that tree's unstarted child (its Ancestry).
+		// Give the workflow first use of the listing, including a todo whose event arrived
+		// before its parent was recorded.
 		if summary.Parent != "" {
 			if _, err := a.engine.Apply(ctx, tx, summary); err != nil {
 				return fmt.Errorf("record %s under its parent's tree: %w", summary.Key, err)
@@ -1879,7 +1851,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 			a.log.Debug("admission: not handed to Legion", "issue", summary.Key, "label", dispatch.LegionLabel)
 			return nil
 		}
-		return a.putNewRoot(ctx, tx, summary, false)
+		return a.recordHandover(ctx, tx, summary, false)
 	}
 	if stored.Outdates(record.ReadSeq, summary.Seq) {
 		return nil
@@ -2036,47 +2008,10 @@ func (a *Admission) applyObservation(ctx context.Context, tx pgx.Tx, stored reco
 	if observation.Status == "todo" && handed && stored.Readmittable() {
 		return a.readmitRequest(ctx, tx, stored, o, workflow.RequestOf(observation))
 	}
-	orphan, err := a.orphan(ctx, tx, stored, observation.Status, handed)
-	if err != nil {
-		return err
-	}
-	if orphan {
-		// An orphan that started a phase carries its phase, gate and pull request into the root of
-		// its own it becomes, whoever handed it to Legion (record.Issue.CarriesRun). One in
-		// verifying is the exception: its work merged, so the todo is a request for new work, and
-		// its next change starts as a root of its own (readmitOrphan). A request its door kept
-		// while it stood todo is the change's (requestOn).
-		pg.OnCommit(ctx, func() { a.log.Info("admission orphan", "issue", stored.Key, "parent", observation.Parent) })
-		return a.readmitOrphan(ctx, tx, stored, o, requestOn(stored, observation))
-	}
 	if err := a.strandedRequest(ctx, tx, stored, observation.Status, workflow.RequestOf(observation)); err != nil {
 		return err
 	}
 	return a.recordObservation(ctx, tx, stored, o)
-}
-
-// orphan says whether an observation makes a recorded child an orphan, admitted as a root of its
-// own: the child is todo and handed to Legion, and its tree is not live. Only a change hands it
-// over — its move into todo, or the label reaching it while it is todo — so a later edit of a child
-// that was both already is none. The tree is read either way: the workflow handler, which runs
-// first, re-enters a live tree's child moved into todo, but not one the label reaches while it
-// waits in its live tree, where the label changes nothing.
-func (a *Admission) orphan(ctx context.Context, tx pgx.Tx, stored record.Issue, status string, handed bool) (bool, error) {
-	if status != "todo" || !handed || claim.IsTreeRoot(stored.Key, stored.Tree) || (stored.Status == "todo" && stored.HandedOver) {
-		return false, nil
-	}
-	root, err := a.store.Issue(ctx, tx, stored.Tree)
-	if err != nil {
-		return false, fmt.Errorf("read the tree root of %s: %w", stored.Key, err)
-	}
-	if root == nil {
-		return true, nil
-	}
-	live, err := record.TreeLive(ctx, a.store, tx, *root, a.engine.GatedSteps())
-	if err != nil {
-		return false, fmt.Errorf("read whether %s's tree is live: %w", stored.Key, err)
-	}
-	return !live, nil
 }
 
 // observed is what one Dispatch observation of an issue says about it, from a live event or from
@@ -2132,126 +2067,30 @@ func (a *Admission) recordObservation(ctx context.Context, tx pgx.Tx, stored rec
 	return nil
 }
 
-// readmit records a closed root's todo, or an orphan's, as a new generation waiting for a slot,
-// taking o's title, parent, rank, priority, Dispatch chain (as the engine's Ancestry
-// takes it; a root that left another tree takes none) and sequence. A root starts a fresh
-// generation: its facts clear across its whole tree, as do those of an orphan readmitted without
-// carry. An orphan readmitted with carry (one that started a phase) is the same work moving from a
-// finished root to a root of its own, so its phase, phase rows, gate and pull request (with its
-// observed head) carry into the new generation, and its promotion starts both its architect and the
-// role of that carried phase. A merged pull request is never observed as merged again, and a review
-// or an acceptance would otherwise rerun work already decided or landed.
-//
-// An issue leaving another tree, an orphan carried or not, records that tree
-// (record.Issue.HandedOverFrom) and stays a tree of its own from then on: re-admitting or reopening
-// the root it left never takes it back (workflow's RanAsRoot), nor does any other tree's release.
-//
-// The record's record.Issue.TakenBack is the workflow's mark that the issue has stood in a phase of
-// its own (workflow.Engine.transition writes it), and promotion exempts a root carrying it as a tree
-// Legion takes back (blockers.Exempt). Only the issue's own tree coming back is that: so a root
-// whose tree ran keeps the mark here and starts again whatever its links say, while a child
-// arriving from another tree's run without its run loses it — what it ran was that tree's work, and
-// the root of its own it becomes has run nothing — and is checked like any other root, as is a
-// waiting root that only left the line and returned, which never earned one. An orphan carrying its
-// run keeps its mark with the run: that run is its new tree's from here on, and the tree it roots
-// has run when it is taken back. Nothing here writes the mark: a run is earned by running, never by
-// arriving.
-//
-// An open production check of the issue stays open through the re-admission, and the task of its
-// current look ends here (workflow.Engine.RetireOpenLook): the issue runs again, so that look no
-// longer holds (record.LookHolds), and the new run's worker on the checking role's claim is never
-// sent it.
-//
-// A re-admission is a todo, and it ends the issue's open retro after its close as stopped, with no
-// rating (workflow's EndOpenRetro), as a child's re-entry does; a carried orphan's run goes on in
-// the tree it roots, so the record of that run's start and its retro goes with it to the new
-// generation (record.Store.CarryRunRetro). The end comes once the re-admitted record is written,
-// since it stops what the tree the retro ran in kept for its retros as that tree's own state says:
-// a root's own todo then finds its tree back in the workflow (the root at admitted and todo) and
-// stops nothing of it, while a child's leaves the tree it moved out of to stop and close
-// as a report's end would.
-//
-// A re-admission that runs the issue again, every one but a carried orphan's, is the rerun a
-// request takes as today where the work never merged, so the new generation carries each open
-// request of the issue, whatever earlier run carried it (workflow's CarryOpenRequests): the rerun's
-// merge ends them, and the judge of its close starts no change for them. A carried orphan's run goes on where
-// it stood, past its merge where it waits in verifying, so a request kept on it stays a reason the
-// judge of that close takes.
-func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed, carry bool) error {
+// A root's rerun clears the old tree generation. It keeps open requests so the rerun's merge
+// can resolve them, but retires the current production-check task so it cannot reach a new worker.
+func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue, o observed) error {
 	if stored.Generation == ^uint64(0) {
 		return fmt.Errorf("re-admit %s: generation overflows", stored.Key)
 	}
-	orphan := carry && !claim.IsTreeRoot(stored.Key, stored.Tree)
-	oldTree, oldGeneration := stored.Tree, stored.Generation
-	oldBinding := stored.LiveSlotBinding()
-	var gates map[record.DesignStep]record.DesignGate
-	var pulls []record.PullRequest
-	var err error
-	// A member leaving another tree is suspended there and records the tree it left.
-	if orphan {
-		if err := a.engine.PrepareCarriedReviewHistory(ctx, tx, stored); err != nil {
-			return fmt.Errorf("preserve review history of re-admitted orphan %s: %w", stored.Key, err)
-		}
-	}
-	if oldTree != stored.Key {
-		if gates, err = a.leaveTree(ctx, tx, &stored, orphan); err != nil {
-			return err
-		}
-	}
-	if orphan {
-		pulls, err = a.store.TaskPullRequests(ctx, tx, stored.Key)
-		if err != nil {
-			return fmt.Errorf("read the pull requests of re-admitted orphan %s: %w", stored.Key, err)
-		}
-	}
+	oldGeneration := stored.Generation
 	stored.Project = a.project
 	stored.Title = o.Title
 	stored.HandedOver = true
 	stored.Parent = record.ParentOf(o.Parent)
-	stored.Tree = stored.Key
-	// A root that left another tree, a carried orphan with its run's mark (record.Issue.TakenBack)
-	// among them, stays its own tree (workflow's RanAsRoot) and records no chain to be held under.
-	stored.Ancestry = nil
-	// The wait on open children holds the start of a task of the generation this leaves, owner and
-	// all (record.Issue.ChildrenWait): it goes with that generation on every re-admission, a carried
-	// orphan's among them, whose plan the carry below copies to the new generation with each task
-	// where it stood, so no task of the new generation takes that wait. A carried parent that
-	// waited meets the same admission guard again at the carry, after its new plan and tree
-	// are written: any new wait belongs to its carried task at the new generation.
-	carriedWait := stored.ChildrenWait
 	stored.SetChildrenWait(nil)
-	if !orphan {
-		// A new generation starts at admitted with nothing held, as the hold and the wait on a
-		// person go. Its first phase waits on its open children under the children-first rule, as
-		// any re-admitted root's does. A task held with the issue at the generation it leaves runs
-		// again where it stands (workflow's ReleaseHeldTasks).
-		if err := a.engine.ReleaseHeldTasks(ctx, tx, stored); err != nil {
-			return fmt.Errorf("release the held tasks of re-admitted %s: %w", stored.Key, err)
-		}
-		stored.OwnState, stored.Awaiting = record.IssueAdmitted, nil
-		// Another tree's work arriving without its run: the run it had was that tree's.
-		if !claim.IsTreeRoot(stored.Key, oldTree) {
-			stored.TakenBack = false
-		}
-		// Read once the mark and the tree it left are settled: only a root re-admitting itself that
-		// never ran and never left another tree keeps a chain.
-		if stored.Ancestry, err = a.engine.Ancestry(ctx, tx, stored, o.Ancestry); err != nil {
-			return fmt.Errorf("read whether re-admitted %s ran as a tree of its own: %w", stored.Key, err)
-		}
+	if err := a.engine.ReleaseHeldTasks(ctx, tx, stored); err != nil {
+		return fmt.Errorf("release the held tasks of re-admitted %s: %w", stored.Key, err)
 	}
-	// Every re-admission opens a new run of the tree the issue roots from here on: a root's own
-	// comes back through ClearTreeGeneration below, and a member that leaves its tree starts its
-	// own tree's run at its new generation (record.Postgres.PutStanding). The copy says so too. A next
-	// change the issue was on is of the generation this leaves, and so is the merger's completion
-	// that change waited for, so both go with it: NextChange names a generation no merge of the new
-	// one can end, and MergerCompletionOwed, which carries no generation, would let the merger
-	// report in verifying for a merge that is not this generation's.
+	stored.OwnState, stored.Awaiting = record.IssueAdmitted, nil
+	ancestry, err := a.engine.Ancestry(ctx, tx, stored, o.Ancestry)
+	if err != nil {
+		return fmt.Errorf("read whether re-admitted %s ran as a tree of its own: %w", stored.Key, err)
+	}
+	stored.Ancestry = ancestry
 	stored.Generation++
 	stored.TreeGeneration = stored.Generation
-	// The generation this opens, and the sequence of the move in the issue's Dispatch event log,
-	// are the re-admission's own (record.Issue.Readmitted): every start it produces names it — the
-	// promotion's starts, the return of the tree's members and the first phase of the root — and
-	// each claim those starts reach starts the hour of its failed launches over once for it.
+	// A start resets a claim's launch-failure window only once per Dispatch move.
 	stored.ReadmittedGeneration, stored.ReadmittedSeq = stored.Generation, o.Seq
 	stored.NextChange, stored.MergerCompletionOwed = 0, false
 	stored.Status, stored.DispatchStatus = "todo", "todo"
@@ -2259,265 +2098,46 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 	stored.Priority = o.Priority
 	stored.Resolved = o.Resolved
 	stored.LastDispatchSeq = o.Seq
-	// The carried run goes on at the step it stood at, so its plan goes with it, each task where it
-	// stood; an orphan that ran before plans has none, and the carry writes nothing. It is carried
-	// before the issue is written at its new generation, because that write reads where the issue
-	// stands from that generation's plan rows (workflow's derivedStanding): with none yet, it would
-	// put the carried run at admitted beside the start its open children hold. The write takes the
-	// copy at its new generation as unheld, so a carried plan with no one task that merges holds the
-	// issue anew there, whose hold begins there, and tells the architect of the tree it is in now
-	// (workflow's putStanding, which begins the plan-sinks hold).
-	written := stored
-	if orphan {
-		if err := a.store.CarryPlan(ctx, tx, stored.Key, oldGeneration, stored.Generation, true); err != nil {
-			return fmt.Errorf("carry the plan to re-admitted orphan %s: %w", stored.Key, err)
-		}
-		if err := a.engine.EnterCarriedVerification(ctx, tx, &written); err != nil {
-			return fmt.Errorf("enter carried verification of re-admitted orphan %s: %w", stored.Key, err)
-		}
-		written.Phase, written.Hold = phase.Admitted, nil
-	}
-	if err := a.engine.WriteIssue(ctx, tx, written); err != nil {
+	if err := a.engine.WriteIssue(ctx, tx, stored); err != nil {
 		return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
+	}
+	if stored.TreeReopenedEpoch != 0 {
+		if err := a.store.MarkTreeReopened(ctx, tx, stored.Key, 0); err != nil {
+			return fmt.Errorf("clear the reopened tree of re-admitted %s: %w", stored.Key, err)
+		}
+		stored.TreeReopenedEpoch = 0
 	}
 	if err := a.engine.EndOpenRetro(ctx, tx, stored, record.RetroEndTodo); err != nil {
 		return fmt.Errorf("end the open retro of re-admitted %s: %w", stored.Key, err)
 	}
-	if !orphan {
-		if err := a.engine.CarryOpenRequests(ctx, tx, stored.Key, stored.Generation); err != nil {
-			return fmt.Errorf("carry the open requests of re-admitted %s: %w", stored.Key, err)
-		}
+	if err := a.engine.CarryOpenRequests(ctx, tx, stored.Key, stored.Generation); err != nil {
+		return fmt.Errorf("carry the open requests of re-admitted %s: %w", stored.Key, err)
 	}
-	// The re-admission is a new generation of the tree: this write changes the generation, the
-	// phase, the status and, below, the facts of every issue under the root, which is news of
-	// the issue and so a movement (record.Store.MarkIssueMoved, the rule in workflow's
-	// dispatchIssue). A person's live todo is marked by the engine's own handler as well, and
-	// the mark is written forwards alone, so the second write of the same fact changes nothing;
-	// the boot listing's re-admission reaches no such mark, and the generation this opens is news
-	// whichever of the two brought it. That is what parts it from the listing's plain
-	// observation, which the rule leaves unmarked because it tells the daemon what it already
-	// knows.
 	if err := a.store.MarkIssueMoved(ctx, tx, stored.Key, a.now()); err != nil {
 		return err
 	}
-	// The task of the open production check's look ends with the old run (above).
 	if err := a.engine.RetireOpenLook(ctx, tx, stored.Key); err != nil {
 		return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
 	}
-	// The members this generation leaves mid-phase, and those reopened at done, come back the
-	// first time its tree runs: at the promotion that opens it, or at the pass that finds it
-	// running first, its design gate opened before the root's promotion from the waiting line
-	// (returnMembersOfRunningTrees). The mark is what makes either of them bring the members back
-	// once in the generation (record.Issue.MembersOwed, dispatch://INFRA-5471).
+	// A gate approval can make the tree live before promotion, so either path must return its
+	// members once.
 	if err := a.store.OweMembers(ctx, tx, stored.Key); err != nil {
 		return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
 	}
-	// A generation that ended takes what its architect handed back with it: the re-admission is a
-	// handout, so an ask.opened or a hand-back of the old run, delivered late, at or below what the
-	// record holds now, declares nothing in this one. Its catch-up cursor starts again too, so the
-	// next boot reads from this handout rather than replaying the old generation's tail, whose
-	// changes requests the new generation would tell again.
+	// Late hand-backs belong to the old generation, not to this handout.
 	if err := a.store.StartHandout(ctx, tx, stored.Key); err != nil {
 		return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
 	}
 	if err := a.store.RestartCaughtUp(ctx, tx, stored.Key); err != nil {
 		return fmt.Errorf("record re-admission %s: %w", stored.Key, err)
 	}
-	// A child leaving its old tree, carried or fresh, settles its experiments here and not at its
-	// own first open: it takes the answers of the tree it leaves, each verbatim with the time it
-	// was drawn, so the work goes on
-	// running under the arms it has been running under. Every experiment declared at this moment
-	// is passed as settled, so one the old tree holds no answer for is settled here at no variant
-	// and is never drawn for later — a tree first opened before that experiment was declared,
-	// which nothing draws for. A child out of a tree nothing ever opened has run under nothing, so
-	// the carry writes it nothing and its own first promotion draws it, which the carry decides
-	// from the old tree's lifecycle row. tree_lifecycles is keyed by the normalized project token,
-	// so the carry is handed that token, as promoteHolds reads it (carryLeftTree).
-	if oldTree != stored.Key {
-		if err := a.carryLeftTree(ctx, tx, stored.Key, oldTree); err != nil {
-			return err
-		}
-	}
-	if orphan {
-		for _, pr := range pulls {
-			// The carried pull request keeps its CI settlement fence: its Generation is the
-			// listener's generation of the settlement that stands, not the issue's, so a settlement
-			// of its head from before the carry, delivered late or replayed, is as stale after it as
-			// it was before. Its head run goes, as with a new generation
-			// (record.Store.ClearGeneration), since its replay would put the old fence back; the write
-			// deletes the run's own memory.
-			pr.Run = nil
-			if err := a.store.PutPullRequest(ctx, tx, pr); err != nil {
-				return fmt.Errorf("carry pull request #%d on %s to re-admitted orphan %s: %w", pr.Number, pr.Branch, stored.Key, err)
-			}
-		}
-		// Keep all production checks with the carried run without changing their opening times.
-		if err := a.store.CarryProductionChecks(ctx, tx, stored.Key, stored.Tree, oldGeneration, stored.Generation); err != nil {
-			return fmt.Errorf("carry the production checks to re-admitted orphan %s: %w", stored.Key, err)
-		}
-		if oldBinding != nil {
-			moved := *oldBinding
-			moved.Tree, moved.Generation = stored.Tree, stored.Generation
-			if err := a.store.BindSlot(ctx, tx, stored.Key, moved); err != nil {
-				return err
-			}
-			stored.SlotBinding = &moved
-		}
-		// The record of the carried run's start and its retro goes with it, so the orphan's close
-		// reads that run as started, and as having had its retro where it had one.
-		if err := a.store.CarryRunRetro(ctx, tx, stored.Key, oldGeneration, stored.Generation, stored.Tree); err != nil {
-			return fmt.Errorf("carry the run record to re-admitted orphan %s: %w", stored.Key, err)
-		}
-		// The carried run keeps the phase it ran in, past admitted (record.Issue.CarriesRun), so it
-		// never leaves admitted, where a run's plan is written otherwise: its new generation's plan
-		// node is written here (WritePlan), after the carry, so it names the plan the run carries.
-		if err := a.engine.WritePlan(ctx, tx, stored); err != nil {
-			return fmt.Errorf("write the plan of re-admitted orphan %s: %w", stored.Key, err)
-		}
-		// Every root a carry created is recorded as a hand-over row of its generation
-		// (record.HandedOverRoot), so its architect's catch-up says it was handed over and
-		// decomposes nothing anew; it is marked as carrying a gate when its old root had one, and
-		// its architect then registers, on this issue's own document, each step the carry brought
-		// no row for. The carry takes every step's row, each keeping its own step, so a tree gated
-		// on several steps arrives approved on each of them as the old root was; only a step that
-		// rests on an ancestor's approval can arrive otherwise (carriedGate). A root re-admitted
-		// after its close has its gate cleared with the generation, so a child a person labels out
-		// of its next close carries none: such a child keeps its phase and pull request, and its
-		// architect registers its spec as a fresh root's does, the gate every member of its tree
-		// starts behind.
-		//
-		// An old root that recorded no gate is the common case, and there the carry writes nothing:
-		// the orphan's own pairs stand as the carry left them, so neither the read of them nor
-		// the comparison against them is made. The carry writes no view fact either: the old root's
-		// (record.Issue.ViewOf) is what its own spec registration read of its own documents, and
-		// this issue's stands as it is until its own architect registers its spec.
-		//
-		// What the orphan's holders took of the approved design (record.DesignTold) stays with the
-		// gate it was taken from, as the copy does: the carry clears no generation, so its holder
-		// row stands as its last holder left it, at versions of the very documents the carried rows
-		// name. The phase the promotion starts again inherits it rather than taking a new baseline
-		// (workflow's Engine.enter), and is owed whatever the old root's gate approved since. Only
-		// the generation clear of a tree the orphan still belongs to takes the row away, with that
-		// tree's gate.
-		//
-		// The carried gate is the new tree's, and the new tree's architect starts from it: the carry
-		// takes its architect's baseline at the versions the carried rows stand approved at
-		// (record.Store.BaselineTold, which leaves a row already there as it stands), as a tree's
-		// first opening takes its own (workflow's putGateTold). Its architect never saw the versions
-		// the old root's gate approved before, so it is owed no summary of them, and is owed what a
-		// later approval of the carried documents changes (carryGateTo).
-		if err := a.carryGateTo(ctx, tx, stored, gates); err != nil {
-			return err
-		}
-		if carriedWait != nil {
-			carried, err := a.store.Issue(ctx, tx, stored.Key)
-			if err != nil {
-				return err
-			}
-			if carried == nil {
-				return fmt.Errorf("hold the carried start of %s: its new generation is not recorded", stored.Key)
-			}
-			scope, role, err := a.engine.TaskStepScope(ctx, tx, *carried, carriedWait.Owner.String())
-			if err != nil {
-				return err
-			}
-			_, err = a.engine.HoldPromotedStart(ctx, tx, scope, role, carriedWait.Task, carriedWait.TaskPull, false, carried.Readmitted())
-			if err != nil {
-				return fmt.Errorf("hold the carried start of %s at generation %d on its open children: %w", stored.Key, stored.Generation, err)
-			}
-		}
-		// The carry ends each wait of a step for its agent with the generation that opened it, so the
-		// start each such wait kept goes on to the new generation here, whole, for the workflow core to
-		// decide again. The issue is read after the hold above, whose new wait on open children may
-		// hold one of those starts.
-		resumed, err := a.store.Issue(ctx, tx, stored.Key)
-		if err != nil {
-			return err
-		}
-		if resumed == nil {
-			return fmt.Errorf("start the carried waits for agents of %s: its new generation is not recorded", stored.Key)
-		}
-		if err := a.engine.StartCarriedAgentWaits(ctx, tx, *resumed, oldGeneration); err != nil {
-			return fmt.Errorf("start the carried waits for agents of re-admitted orphan %s at generation %d: %w", stored.Key, stored.Generation, err)
-		}
-		return nil
-	}
-	// Only the old tree's own root coming back frees its tree's slots (endTreeGeneration); an
-	// orphan of that tree leaves them standing.
-	if claim.IsTreeRoot(stored.Key, oldTree) {
-		if err := a.endTreeGeneration(ctx, tx, oldTree, oldGeneration); err != nil {
-			return err
-		}
+	if err := a.endTreeGeneration(ctx, tx, stored.Tree, oldGeneration); err != nil {
+		return err
 	}
 	if err := a.keepStaleApproval(ctx, tx, stored.Key); err != nil {
 		return err
 	}
-	// A root set back to todo is a new generation of the whole tree, so the old generation's pull
-	// request, gate and handoffs go for every issue of it, not only the root's. The root's record
-	// holds its next generation already, so the clear is told the one it leaves, oldGeneration.
 	return a.engine.ClearTreeGeneration(ctx, tx, stored.Tree, oldGeneration, a.now())
-}
-
-// carriedGate is gate, a step of the old root's gate, as the carry writes it onto key, the orphan
-// that becomes a root of its own, or nil where the carry brings no row for that step
-// (dispatch://INFRA-3320, R2 and R8):
-//
-//   - A step an ancestor's approval opened (record.DesignGate.OnBasis) arrives with its basis, the
-//     person's approval it keeps apart, and the ancestor it rests on, so key reads the step as open
-//     on that basis, and the ancestor's sign-off waits for key as it waited for the old root. A
-//     basis is only on an ancestor that is not accepted (R1), so where the ancestor is done or
-//     accepted (record.BasisAcceptance), no row comes: key's catch-up reports the step
-//     unregistered, and its architect registers key's own document for it.
-//   - A step that waits on an ancestor's open approval request (PendingOnBasis) arrives closed and
-//     registered on the old root's document with no basis (record.EndPendingBasis): the wait was
-//     the old root's registration on one request, and key's architect registers again.
-//   - Every other step arrives as the old root held it, open on a person's approval or closed.
-//
-// key rests on each ancestor the old root rested on from then on (record.DesignGate.RestsOn): the
-// old root rests on every ancestor a basis opened the step on until its generation ends, open or
-// closed later, and so does the step it carries, but only on each that is neither done nor
-// accepted. A rest on an ancestor that is either does not come with the step, which still comes
-// as above.
-//
-// Each step that comes keeps Dispatch's verdict as the old root's row held it (Verdict and
-// ApprovedDigest, dispatch://INFRA-6065 R5) and the standing the daemon last told of it
-// (ToldOpen), so key reads it open or closed, and tells it, by the rule the old root's row read.
-// It is marked a copy (record.DesignGate.Carried): its document is the old root's, whose facts
-// arrive keyed by that root and reach the copy only where they open it (workflow's copyTakes), and
-// the outbox reads no Dispatch for it before a start.
-func (a *Admission) carriedGate(ctx context.Context, tx pgx.Tx, key string, gate record.DesignGate) (*record.DesignGate, error) {
-	gate.Issue, gate.Carried = key, true
-	standing := ""
-	if gate.OnBasis() {
-		standing = gate.Basis.Issue
-		accepted, _, err := record.BasisAcceptance(ctx, a.store, tx, standing)
-		if err != nil {
-			return nil, err
-		}
-		if accepted != "" {
-			a.log.Info("admission carry: no row for a step whose basis is on an accepted ancestor", "issue", key,
-				"step", gate.Step.OrSpec(), "ancestor", standing, "accepted", accepted)
-			return nil, nil
-		}
-	}
-	gate = record.EndPendingBasis(gate)
-	var rests []string
-	for _, ancestor := range gate.RestsOn {
-		if ancestor != standing {
-			accepted, _, err := record.BasisAcceptance(ctx, a.store, tx, ancestor)
-			if err != nil {
-				return nil, err
-			}
-			if accepted != "" {
-				a.log.Info("admission carry: no rest on an accepted ancestor", "issue", key, "step", gate.Step.OrSpec(),
-					"ancestor", ancestor, "accepted", accepted)
-				continue
-			}
-		}
-		rests = append(rests, ancestor)
-	}
-	gate.RestsOn = rests
-	return &gate, nil
 }
 
 // releaseTreeSlots frees every slot an issue of tree holds and clears the mark of a release for a
@@ -3519,35 +3139,23 @@ func (a *operation) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				}
 			}
 			if candidate.Kind == record.LineQueuedRoot {
-				// Claims, tree lifecycles and the runtime key a tree by the normalized project
-				// token, not the Dispatch project key the issue record carries.
 				project, err := claim.ProjectToken(a.project)
 				if err != nil {
 					return admitted, released, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
 				}
 				lifecycle, err := a.store.OpenTreeLifecycle(ctx, tx, project, issue.Tree, treelifecycle.AuthorityWorkflow)
-				if err != nil {
-					if errors.Is(err, treelifecycle.ErrCleanupReserved) {
-						a.log.Info("admission waits for tree cleanup", "issue", issue.Key, "tree", issue.Tree)
-						moves.pass(candidate, place, record.PassedTreeCleanup)
-						continue
-					}
-					// The operator opened a tree under this root's key: this root waits until
-					// that tree's cleanup confirms, and the candidates behind it go on.
-					if errors.Is(err, treelifecycle.ErrAuthorityHeld) {
-						a.log.Warn("admission waits for its tree's other authority", "issue", issue.Key, "tree", issue.Tree, "error", err)
-						moves.pass(candidate, place, record.PassedTreeCleanup)
-						continue
-					}
+				switch {
+				case errors.Is(err, treelifecycle.ErrCleanupReserved):
+					a.log.Info("admission waits for tree cleanup", "issue", issue.Key, "tree", issue.Tree)
+					moves.pass(candidate, place, record.PassedTreeCleanup)
+					continue
+				case errors.Is(err, treelifecycle.ErrAuthorityHeld):
+					a.log.Warn("admission waits for its tree's other authority", "issue", issue.Key, "tree", issue.Tree, "error", err)
+					moves.pass(candidate, place, record.PassedTreeCleanup)
+					continue
+				case err != nil:
 					return admitted, released, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
 				}
-				// The tree's row was created by this call, so this is the one moment the tree-unit
-				// experiments the project declares are drawn for it, in the fact's own
-				// transaction: a crash before the commit leaves neither the lifecycle nor the
-				// draws. Every later open of the tree — its next epoch after a cleanup, and every
-				// re-admission — creates nothing and draws nothing, and each answer is itself
-				// written once (record.Store.PutAssignments). The answers are recorded against
-				// the tree's root issue key, which is what a tree's unit is read by.
 				if lifecycle.Created {
 					if err := a.drawExperiments(ctx, tx, issue.Tree, config.ExperimentTree); err != nil {
 						return admitted, released, err
@@ -4448,23 +4056,8 @@ func promotedByEarlierRelease(root record.Issue, holds bool) bool {
 	return holds || root.ReleasedForWaitAt != nil || (root.HandedOverFrom == "" && record.StandsAt(root) != phase.Admitted)
 }
 
-// startMidPhaseMembers brings back the roles that have run of every member of a re-admitted tree at
-// its first run (returnOwedMembers, its one caller), and gives the one role whose phase the member
-// stands in the task
-// that carries that phase on. An orphan's carry turns a child into that root while preserving its
-// phase, so its phase role needs the same resume start ordinary mid-phase children receive
-// (workflow's Engine.ResumeTask, which says to carry the phase's work on and names no head, since a
-// merger reads the head it merges on GitHub). A root promoted held, which only a carry leaves
-// (every other re-admission starts its root at admitted), starts no worker. The hold's first
-// notice was routed in the tree the root was handed over from, where it reached the root's own
-// architect only if that claim held its role then, and else an architect above it, so its
-// architect is told of the hold again as a root's (workflow.HeldNotice), whether or not it carried
-// a gate. Promotion already queued the root's branch; each other member queues its own before
-// starting.
-// Unless open children hold the start, each member stays in the phase it carried. A child of a
-// re-admitted tree and a root a carry created come back in merging where they stood in it.
-// Their new tree's merger ends the phase: the old tree's stop at its root's close suspended the
-// merger that had not made the merge (workflow's stopTree).
+// A legacy root can still carry a phase or a hold when it reaches promotion. Its old hold
+// notice went to the former tree, so the new tree's architect also needs that notice.
 //
 // It brings back a member's other roles beside the phase's own, because the admission cap counts
 // the issues the daemon has started now: the one start that waits for a slot is the phase
@@ -5558,22 +5151,7 @@ func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
 	return true
 }
 
-// reenterStrandedChildren re-enters, at the first run of candidate's tree, every tree member
-// admission left recorded todo with its previous run's phase at done: a reopen admission declined
-// to re-enter for want of the label while the tree was not live, which recordObservation otherwise
-// records with the phase untouched. That first run (returnOwedMembers, its one caller) is what
-// makes the tree live for these, since nothing else reaches them afterward: Engine.ReenterChild only
-// re-enters a live tree's reopened child on its own live event, and a later todo observation of
-// one already todo changes nothing. The synthetic fact carries the child's own already-recorded
-// fields: no live event reopened it, so there is nothing newer to apply, only its own next
-// generation to start.
-//
-// A stranded child's accepted todo is a request for new work (D17): it is routed by the record's
-// decision (workflow's RouteRequest) with the request its record shows (workflow.RecordedRequest).
-// Its work merged: one next change of it starts in place, with no re-entry. That change carries
-// the request its door kept with who asked where one did (strandedRequest, applyMergeRead,
-// workflow's KeepRequest), and otherwise a person's request that names no person. Its request waits
-// for its merge read: it stays as it stands. Otherwise it is re-entered as today.
+// The kept request carries the original asker, even when no Dispatch event reaches this pass.
 //
 // What a child waits on is deliberately not read here either: this re-enters a child whose
 // previous run finished (phase.Done), and Engine.ReenterChild's own entry withholds the start of

@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -129,7 +130,7 @@ func TestArchitectSweepReachReadsTheRecordAlone(t *testing.T) {
 			}
 			if tc.handedOver != 0 {
 				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return store.PutHandedOverRoot(t.Context(), tx, record.HandedOverRoot{Issue: tc.issue.Key, Generation: tc.handedOver})
+					return recordtest.SeedHandedOverRoot(t.Context(), tx, record.HandedOverRoot{Issue: tc.issue.Key, Generation: tc.handedOver})
 				})
 			}
 			var run record.RoleRun

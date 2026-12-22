@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Breaking: Issue views from `GET /legion/v1/state` no longer include `lingerUntil`.
+  Use `treeRuns` on the root issue to check whether the tree is running.
+time: 2026-12-22T05:25:25Z
+custom:
+  Issue: INFRA-3570

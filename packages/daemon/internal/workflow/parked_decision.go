@@ -106,10 +106,8 @@ func treeRootOf(ctx context.Context, tx pgx.Tx, store record.Store, key string) 
 // (KeptDecisionsTask).
 //
 // What it may name is what root's tree is owed now: every row whose issue stands in that tree and
-// that no counting claim or hold holds (Store.UnclaimedKept). A claim or a hold an issue left
-// behind in another tree counts for nothing, so a child handed over, a parked child orphaned, a
-// grandchild handed over beside its parent and a queued root adopted each bring what was decided
-// on them to this task with nothing moved, in whatever order their admissions run.
+// that no counting claim or hold holds. A claim in a former tree cannot settle the issue's
+// decision on behalf of its current architect.
 //
 // The text names no generation: a start's task waits on its claim and is prompted whenever that
 // claim is next ready, which can be generations later, and the one architect session of the root

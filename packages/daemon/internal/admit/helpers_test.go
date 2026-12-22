@@ -577,22 +577,3 @@ func architectStarts(t *testing.T, pool *pgxpool.Pool, key string) int {
 	}
 	return starts
 }
-
-// seedClosedTree records root closed at generation 1 and each of children under it in planning.
-func seedClosedTree(t *testing.T, pool *pgxpool.Pool, root string, children ...string) {
-	t.Helper()
-	parent := root
-	inTx(t, pool, func(tx pgx.Tx) {
-		records := record.NewStore()
-		if err := seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-			Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}); err != nil {
-			t.Fatalf("seed root: %v", err)
-		}
-		for _, child := range children {
-			if err := seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
-				Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1}); err != nil {
-				t.Fatalf("seed child: %v", err)
-			}
-		}
-	})
-}

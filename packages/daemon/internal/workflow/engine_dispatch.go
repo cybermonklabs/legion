@@ -294,11 +294,7 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 		}
 		return intake.Result{}, e.leave(ctx, tx, *issue, fact.Status, movedBy(fact))
 	}
-	// A todo on an issue in verifying or at done is a request for new work (D17). Where its change
-	// starts in place (RequestInPlace: a root in verifying, or a child of a live tree), the
-	// engine's door decides and places it (requestDoor), and today's path below takes what it
-	// leaves. A root at done and a child of a tree that is not live or has no root record are
-	// admission's, which runs after this handler.
+	// A closed root's own todo belongs to admission; a child can reopen its closed tree.
 	if fact.Status == "todo" && (issue.Phase == phase.Verifying || issue.Phase == phase.Done) {
 		if placed, err := e.requestDoor(ctx, tx, *issue, fact); err != nil || placed {
 			return intake.Result{}, err

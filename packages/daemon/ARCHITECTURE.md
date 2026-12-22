@@ -82,7 +82,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 
 - A session's status write on a running root that Dispatch did not authorize, and that is not the controller's, is set back (`foreignRootStatusWrite`, `internal/workflow/engine_dispatch.go`); the root's architect is told when the session holds no claim in the tree.
 
-- Legion admits a root, or an orphan as a root of its own, only when it carries the `legion` label, so it can share a Dispatch project with people and other agents; a child runs under its tree without the label.
+- The `legion` label hands an issue to Legion without taking over the rest of its Dispatch project.
+  A labelled issue under a recorded ancestor joins the nearest recorded ancestor's tree, even if its immediate parent is unrecorded.
+  A request on a recorded child stays in its tree, whether or not the child carries the label.
+  If its root closed, Dispatch reopens the necessary ancestors and the daemon opens the tree after cleanup, without rerunning the root's tasks.
+  If its root is parked, the request waits for the root's own `todo`.
   `admission_cap` caps the counted slot holders, roots and children alike; under the main admission rule, P0 issues hold slots outside it, under a bound of their own.
 
 - The design gate is the tree root's, and decisions are nodes of the spec.

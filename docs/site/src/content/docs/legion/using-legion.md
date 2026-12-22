@@ -186,15 +186,15 @@ Where the issue's task has the architect's acceptance step, the architect accept
 After the merge the role your project's `production_check` names — the tester, unless the setting is `off` — checks the change in production and records what it saw as results of the issue's checks that run after the merge; `dispatch results --issue <KEY>`, which the pull request's `Checks` line names, shows them.
 Each look that finds the deploy missing says when it wants to look again.
 The named time, the check's bound and the retry of an unreported look start looks.
-The checking session stays reachable between looks, including after the issue closes or its tree starts lingering.
+The checking session stays reachable between looks while the check is open, even if the issue or its root has closed.
 Role-topic messages, direct Envoy messages and human comments or answers routed by Dispatch reach that session.
 After ordinary idle release frees its unused pod, a message resumes the same saved session without a controller resume.
 It changes no look, next-look time, bound or verdict.
 On its last look a requirement still unobserved is `pending`, which closes the check as not run and leaves the issue open; after that, each result recorded for a check without a pass brings it back once more.
-After the close the tree lingers for three days (`linger_hours`, 72 by default) in case the work
-resumes: its sessions are kept, and under Kubernetes its pods and their disks go at the close, and
-a re-admission makes them afresh.
-An issue whose retro after the close is open keeps its pod past the close, until the retro ends.
+Closing the root stops its tree and queues cleanup. A production check the close waits for or a
+[retro after a close](/legion/legion/concepts/#the-retro-after-a-close) delays cleanup.
+Legion keeps the sessions and the work pushed to each issue's branch. Under Kubernetes, cleanup
+removes the Sandboxes and their disks, and a later launch makes them afresh.
 An open production check keeps its session and schedule, not otherwise-unused compute.
 Normal workspace checks, other active roles, project pause and independent holds still apply.
 When its last check closes, the issue's ordinary close removes any remaining pod.
@@ -202,9 +202,9 @@ When its last check closes, the issue's ordinary close removes any remaining pod
 ## Stop, park or rerun
 
 - **To stop Legion working an issue**, move it to `backlog` (or `icebox`) from the Dispatch
-  dashboard. A person's move takes the tree out at once and the slots its issues held go to the next issues in line; its
-  agents stop, each once the turn it is in ends, however long that takes, so a turn already under
-  way finishes what it was doing. To keep Legion off it for good, also take the `legion` label off.
+  dashboard. Moving a child stops that issue. Moving the root stops and closes the whole tree
+  and releases its slots. An open check or retro can postpone the cleanup as described above.
+  To keep Legion off the issue for good, also take the `legion` label off.
   Taking the label off alone does not stop a tree at work, but a root that waits on a person then
   leaves the workflow (`phase: done`).
 - **To run it again**, set it back to `todo` with the label on, or approve its spec: a person's

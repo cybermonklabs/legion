@@ -284,43 +284,22 @@ func TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds(t *testing.
 		})
 	})
 
-	t.Run("an orphan keeps only the approval of a carried task", func(t *testing.T) {
-		t.Run("the task carries", func(t *testing.T) {
-			pool, admission, binding, _ := setup(t, false, true)
-			signOffForKeptSlot(t, pool, admission, work)
-			runStart(t, pool, work)
-			pwApplied(t, pool, admission, "dispatch", "close-source-tree", status(pathsRoot, "done", 2))
-			pwApplied(t, pool, admission, "timer", "source-tree-close", intake.TreeCloseDue{Issue: pathsRoot, Generation: 1})
-			labelled := status(work, "todo", 2)
-			labelled.Parent = pathsRoot
-			pwApplied(t, pool, admission, "dispatch", "carry-orphan", labelled)
-			assertCarriedOrphan(t, pool, phase.Retro, nil)
-			binding.Tree, binding.Generation = work, 2
-			assertLiveApproval(t, pool, work, binding)
-			assertSlots(t, pool, []record.Slot{{Issue: competitor, Index: 0, AdmittedAt: fixedNow}})
-			assertBindingEndsStart(t, pool, competitor, phase.Implementing, true)
-			pwApplied(t, pool, admission, "dispatch", "competitor-leaves", status(competitor, "backlog", 2))
-			assertSlots(t, pool, []record.Slot{{Issue: work, Index: 0, AdmittedAt: fixedNow}})
-			runBranchRows(t, pool, work)
-			assertBindingEndsStart(t, pool, work, phase.Retro, true)
-		})
-		t.Run("the old tree's slot approval cannot cover the new tree", func(t *testing.T) {
-			pool, admission, binding, _ := setup(t, false, true)
-			pwApplied(t, pool, admission, "dispatch", "close-source-tree", status(pathsRoot, "done", 2))
-			pwApplied(t, pool, admission, "timer", "source-tree-close", intake.TreeCloseDue{Issue: pathsRoot, Generation: 1})
-			// The release only takes members that stand at admitted in the closed tree.
-			child := issue(t, pool, work)
-			child.Phase, child.Status, child.DispatchStatus = phase.Admitted, "backlog", "backlog"
-			putIssue(t, pool, child)
-			assertLiveApproval(t, pool, work, binding)
-			const target = "LEGION-400"
-			slotlessRoot(t, pool, target, phase.Accepting, "needs_review", "A")
-			observeParent(t, pool, admission, work, target)
-			if got := issue(t, pool, work); got.Tree != target || got.Generation != 1 || got.Status != "backlog" || got.LiveSlotBinding() != nil {
-				t.Fatalf("adopted member used a different generation or its old tree's live binding: %+v", got)
-			}
-			takesSlot(t, pool)
-		})
+	t.Run("the old tree's slot approval cannot cover the new tree", func(t *testing.T) {
+		pool, admission, binding, _ := setup(t, false, true)
+		pwApplied(t, pool, admission, "dispatch", "close-source-tree", status(pathsRoot, "done", 2))
+		pwApplied(t, pool, admission, "timer", "source-tree-close", intake.TreeCloseDue{Issue: pathsRoot, Generation: 1})
+		// The release only takes members that stand at admitted in the closed tree.
+		child := issue(t, pool, work)
+		child.Phase, child.Status, child.DispatchStatus = phase.Admitted, "backlog", "backlog"
+		putIssue(t, pool, child)
+		assertLiveApproval(t, pool, work, binding)
+		const target = "LEGION-400"
+		slotlessRoot(t, pool, target, phase.Accepting, "needs_review", "A")
+		observeParent(t, pool, admission, work, target)
+		if got := issue(t, pool, work); got.Tree != target || got.Generation != 1 || got.Status != "backlog" || got.LiveSlotBinding() != nil {
+			t.Fatalf("adopted member used a different generation or its old tree's live binding: %+v", got)
+		}
+		takesSlot(t, pool)
 	})
 }
 

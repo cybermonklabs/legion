@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // The lead of a tree nobody has architected, shared by every pinning of that shape.
@@ -453,9 +454,7 @@ func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 // whatever its gate rows say; a carried root that never left admitted has no phase of its own to
 // take up, so it reads as any other root standing there; a root whose gate rows open its gate
 // reads apart from one whose rows stand part way, since the daemon starts its first phase itself;
-// and a root whose open next change a request started is told the request first, with the
-// hand-over's lines beside it where a hand-over carried it in past admitted, as one carries a child
-// that a request made a root of its own (admit's carryGateTo), and with no hand-over otherwise.
+// and a root's request instruction precedes the lines for any legacy hand-over.
 func TestTheArchitectTaskShapeRule(t *testing.T) {
 	t.Parallel()
 	registered := registeredSpec()
@@ -770,7 +769,7 @@ func TestTheArchitectTaskOfACarriedRootInMergingReadsWhetherItsPullRequestMerged
 			root.Phase, root.Generation, root.Status = phase.Merging, 2, "retro"
 			seedAt(t, pool, root, root.Phase)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation})
+				return recordtest.SeedHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key, Generation: root.Generation})
 			})
 			pr := record.PullRequest{State: tc.state, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 				Branch: "legion/" + root.Key, HeadSHA: "head", Failing: []string{}}
@@ -844,7 +843,7 @@ func TestTheArchitectTaskOfACarriedRootNamesThePhaseItStandsInAndItsGate(t *test
 			root.Phase, root.Generation = tc.stands, 2
 			seedIssue(t, pool, root)
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				return record.NewStore().PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key,
+				return recordtest.SeedHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: root.Key,
 					Generation: root.Generation, GateCarried: tc.gateCarried})
 			})
 			var start ArchitectStart

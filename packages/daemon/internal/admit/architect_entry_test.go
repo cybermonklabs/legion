@@ -203,52 +203,6 @@ func TestAReadmittedQueuedRootRaisesItsArchitectEntryAgain(t *testing.T) {
 	}
 }
 
-// A person's labelled todo carries an orphan of a closed tree into a tree of its own at the phase it
-// ran in there, and its promotion hands that architect the work of taking that phase up: the entry
-// is raised and the start carries it, for a root standing past admitted exactly as for one standing
-// at it.
-//
-// The carry runs as it does in production: the labelled todo re-admits the orphan carrying its
-// run, and the same pass promotes it. So what says the root was carried is what the record holds
-// at that promotion, and the one reader of it, the hand-over row of the root's generation
-// (workflow.ArchitectStartOf), reads the row that re-admission wrote in that pass, while the
-// promotion's own write clears the mark on the issue. The derived task keeps no wait a resume
-// answered, so a send of that entry again derives it once more.
-func TestACarriedOrphanRaisesItsArchitectEntryAtThePhaseItCarries(t *testing.T) {
-	t.Parallel()
-	pool := migratedPool(t)
-	admission := quiet(t, 4)
-	const oldRoot, root = "LEGION-700", "LEGION-301"
-	parent := oldRoot
-	putIssue(t, pool, record.Issue{Key: oldRoot, Tree: oldRoot, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: testProject, Title: "the closed root", Phase: phase.Done,
-		Generation: 1, Status: "done"})
-	putIssue(t, pool, record.Issue{Key: root, Tree: oldRoot, Parent: &parent, Repo: "acme/widgets", DefaultBranch: "main",
-		GitHubRepo: "acme/widgets", Project: testProject, Title: "a carried root to promote", Phase: phase.Accepting,
-		Generation: 1, Status: "needs_review", Rank: "A", LastDispatchSeq: 1})
-
-	apply(t, pool, admission, "person-labels", intake.DispatchIssue{Key: root, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: root, Parent: oldRoot, Rank: "A", HandedOver: true}, admission.engine)
-
-	stands := issue(t, pool, root)
-	if stands.Tree != root || stands.Generation != 2 || stands.Phase != phase.Accepting || stands.Status != "in_progress" || stands.HandedOverFrom != "" {
-		t.Fatalf("the carried root after the labelled todo = %#v, want a tree of its own at generation 2, promoted in accepting with its mark cleared", stands)
-	}
-	inTx(t, pool, func(tx pgx.Tx) {
-		handed, err := record.NewStore().HandedOverRoot(context.Background(), tx, root)
-		if err != nil || handed == nil || handed.Generation != 2 {
-			t.Fatalf("the hand-over row of %s = %#v, %v; want the one the re-admission wrote at generation 2: the case's premise", root, handed, err)
-		}
-	})
-	start := assertArchitectEntry(t, pool, root, 1)
-	if !strings.Contains(start.Task, workflow.ArchitectCarriedPhaseLabel) {
-		t.Fatalf("the carried root's architect task = %q, want the take-the-phase-up instruction the derivation writes for it", start.Task)
-	}
-	if row := architectRow(t, pool, root); row.EntryAwaiting != nil {
-		t.Fatalf("the carried root's architect row keeps the wait %+v beside %q, want none: its task is derived again", row.EntryAwaiting, row.EntryTask)
-	}
-}
-
 // The promotion of a root a person answered resumes its architect through ResumeAwaitedRoot, so
 // that resume raises the architect's entry and writes the resume task as the work of it, and the
 // start the promotion writes carries that number. The answer is then a fact of the record: a

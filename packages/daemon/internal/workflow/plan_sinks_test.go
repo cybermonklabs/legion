@@ -268,9 +268,7 @@ func TestTheBootHoldsAPlanOfTwoSinks(t *testing.T) {
 }
 
 // Whichever write first puts an issue in the hold of its plan's tasks that no task needs begins it:
-// a write of the issue that is no load, boot or first step (the aggregate write, WriteIssue, as
-// admission's re-admission of an orphan with a carried plan and the engine's moves of a task make
-// it) holds the issue of TestAPlanOfTwoSinksHoldsItsIssueWhereItsStateIsLoaded's earlier rule, tells
+// A write of the issue outside a load, boot or first step also applies the plan's hold. It tells
 // its architect once and logs one line of the hold's beginning; a second write finds it held and
 // does neither again. Before, only the check of the load, the boot and the first step began the
 // hold, so a hold another write derived first was written with no notice and no line.

@@ -91,7 +91,7 @@ func TestNoRunTheEndRuleHoldsOverOrNoStartBeganIsOpenedOrRecorded(t *testing.T) 
 				seedTreeLifecycle(t, pool, "LEGION-300")
 				seedRecord(t, pool, func(tx pgx.Tx) error {
 					store := record.NewStore()
-					if err := store.PutHandedOverRoot(t.Context(), tx, record.HandedOverRoot{Issue: "LEGION-300", Generation: 2}); err != nil {
+					if err := recordtest.SeedHandedOverRoot(t.Context(), tx, record.HandedOverRoot{Issue: "LEGION-300", Generation: 2}); err != nil {
 						return err
 					}
 					if !tc.slotted {

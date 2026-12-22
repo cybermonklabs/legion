@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // An admitted root's architect is launched with the start admission queues, which carries its
@@ -98,7 +99,7 @@ func TestACatchUpMarksAHandedOverRootInEveryPhase(t *testing.T) {
 				root := record.Issue{Key: "LEGION-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Root", Phase: at, Generation: 2, Status: "in_progress", Rank: "U"}
 				seedAt(t, pool, root, at)
 				if err := pgx.BeginFunc(context.Background(), pool, func(tx pgx.Tx) error {
-					return record.NewStore().PutHandedOverRoot(context.Background(), tx, record.HandedOverRoot{Issue: root.Key, Generation: 2, GateCarried: gateCarried})
+					return recordtest.SeedHandedOverRoot(t.Context(), tx, record.HandedOverRoot{Issue: root.Key, Generation: 2, GateCarried: gateCarried})
 				}); err != nil {
 					t.Fatalf("seed handed-over root: %v", err)
 				}

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -10,9 +11,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 // RequestInstructionLabel is in each text that tells an owner that a request for new work started
@@ -137,6 +140,10 @@ const (
 // moves no issue: the doors place the issue, and StartNextChange's one guard decides whether a
 // change may start. It decides alone, so every door asks one rule.
 func (e *Engine) RouteRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, req Request) (RequestRoute, error) {
+	return e.routeRequest(ctx, tx, issue, req, true)
+}
+
+func (e *Engine) routeRequest(ctx context.Context, tx pgx.Tx, issue record.Issue, req Request, canStart bool) (RequestRoute, error) {
 	switch issue.Phase {
 	case phase.Verifying:
 		return RequestStartsChange, nil
@@ -165,6 +172,12 @@ func (e *Engine) RouteRequest(ctx context.Context, tx pgx.Tx, issue record.Issue
 		return RequestRunsToday, err
 	}
 	if confirmed || !answered && !record.ClosedHistory(issue, pending) {
+		// A cleanup wait does not spend the person's proof that the old run never merged.
+		if confirmed && !canStart {
+			if err := e.store.ConfirmNeverMerged(ctx, tx, issue.Key); err != nil {
+				return RequestRunsToday, err
+			}
+		}
 		if err := e.endPendingRead(ctx, tx, issue, req, pending); err != nil {
 			return RequestRunsToday, err
 		}
@@ -235,38 +248,137 @@ func (e *Engine) requestObserved(ctx context.Context, tx pgx.Tx, issue record.Is
 	return observed, nil
 }
 
-// RequestInPlace says whether a request for new work on issue, in verifying or at done, starts its
-// change where the issue stands, by the engine's doors (requestDoor, mergeRead), or is admission's
-// to place. It is the one statement of that placement, which the engine's doors and admission's
-// (admit's strandedRequest and applyMergeRead) all ask.
-//
-// A root in verifying starts its change in place. A closed root at done is admission's to
-// re-admit (record.Issue.Readmittable). A child, in verifying or at
-// done, starts its change in place only in a tree that is live (record.TreeLive). In a tree that is
-// not live it is admission's: a labelled child becomes a root of its own (admit's orphan), and an
-// unlabelled one keeps its request until its change starts (KeepRequest). A child whose root has
-// no record is admission's too: no tree runs, so nothing can start a change in place.
+// RequestInPlace opens a closed child's tree if cleanup permits it. A parked root needs its
+// own todo; a closed root's own request still belongs to admission.
 func (e *Engine) RequestInPlace(ctx context.Context, tx pgx.Tx, issue record.Issue) (bool, error) {
 	if claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return !issue.Readmittable(), nil
 	}
-	root, err := e.liveRoot(ctx, tx, issue.Tree)
-	return root != nil, err
+	place, root, err := e.ChildRequestPlace(ctx, tx, issue)
+	if err != nil || place != coreworkflow.ChildRequestReopensTree {
+		return place == coreworkflow.ChildRequestInTree, err
+	}
+	return e.reopenChildTree(ctx, tx, *root)
 }
 
-// requestDoor is the engine's door of a request for new work (D17): a todo on an issue in
-// verifying or at done whose change starts where it stands (RequestInPlace). It decides by
-// RouteRequest and places the issue there: a change starts in place, a request that waits records
-// the observation with the status todo, and today's path is the caller's (ReenterChild). Every
-// other such issue is admission's to place, so it answers false for it.
+func (e *Engine) reopenChildTree(ctx context.Context, tx pgx.Tx, root record.Issue) (bool, error) {
+	project, err := claim.ProjectToken(e.cfg.Project)
+	if err != nil {
+		return false, err
+	}
+	prior, found, err := e.store.TreeLifecycle(ctx, tx, project, root.Tree)
+	if err != nil {
+		return false, err
+	}
+	// An open retro or check can still be using the resources of the closing epoch.
+	if !found || !prior.CleanupStarted {
+		return false, nil
+	}
+	lifecycle, err := e.store.OpenTreeLifecycle(ctx, tx, project, root.Tree, treelifecycle.AuthorityWorkflow)
+	switch {
+	case errors.Is(err, treelifecycle.ErrCleanupReserved), errors.Is(err, treelifecycle.ErrAuthorityHeld):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("reopen the tree of %s: %w", root.Key, err)
+	}
+	if err := e.store.MarkTreeReopened(ctx, tx, root.Key, lifecycle.Epoch); err != nil {
+		return false, err
+	}
+	e.logOnCommit(ctx, "workflow: reopen the tree for a child's request", "tree", root.Tree, "epoch", lifecycle.Epoch)
+	return true, nil
+}
+
+// ResumeRequestsAfterCleanup runs inside the transaction that confirmed the old epoch's cleanup.
+// Only a pending member request can open a new epoch; a parked root must get its own todo.
+func (e *Engine) ResumeRequestsAfterCleanup(ctx context.Context, tx pgx.Tx, tree string) error {
+	root, err := e.store.Issue(ctx, tx, tree)
+	if err != nil || root == nil || !record.ClosedRoot(*root) {
+		return err
+	}
+	members, err := e.store.TreeIssues(ctx, tx, tree)
+	if err != nil {
+		return err
+	}
+	opened := false
+	for _, child := range members {
+		if child.Key == tree || child.Status != "todo" {
+			continue
+		}
+		switch child.Phase {
+		case phase.Admitted, phase.Done, phase.Verifying:
+		default:
+			continue
+		}
+		reasons, err := e.store.OpenDefects(ctx, tx, child.Key)
+		if err != nil {
+			return err
+		}
+		kept := slices.IndexFunc(reasons, keptRequest)
+		if kept < 0 {
+			continue
+		}
+		if !opened {
+			place, _, err := e.ChildRequestPlace(ctx, tx, child)
+			if err != nil || place != coreworkflow.ChildRequestReopensTree {
+				return err
+			}
+			opened, err = e.reopenChildTree(ctx, tx, *root)
+			if err != nil || !opened {
+				return err
+			}
+		}
+		if child.Phase == phase.Admitted {
+			if err := e.CarryOpenRequests(ctx, tx, child.Key, child.Generation); err != nil {
+				return err
+			}
+			continue
+		}
+		req := RecordedRequest(child)
+		route, err := e.RouteRequest(ctx, tx, child, req)
+		if err != nil {
+			return err
+		}
+		switch route {
+		case RequestRunsToday:
+			fact := RecordedFact(child)
+			fact.Requester = reasons[kept].Role
+			if err := e.ReenterChild(ctx, tx, child, fact); err != nil {
+				return err
+			}
+		case RequestStartsChange:
+			if _, err := e.StartRequestedChange(ctx, tx, child.Key, req, ChangeInPlace(child)); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// ChildRequestPlace is where a request on child, a member of a tree, starts its work, as the
+// workflow core decides it (coreworkflow.ChildRequestOf) from whether the tree is live
+// (record.TreeLive) and whether its root closed (record.ClosedRoot), with the root's record, nil
+// where the record holds none, which waits as a parked root's tree does.
+func (e *Engine) ChildRequestPlace(ctx context.Context, tx pgx.Tx, child record.Issue) (coreworkflow.ChildRequest, *record.Issue, error) {
+	root, err := e.store.Issue(ctx, tx, child.Tree)
+	if err != nil || root == nil {
+		return coreworkflow.ChildRequestWaitsForRoot, nil, err
+	}
+	live, err := record.TreeLive(ctx, e.store, tx, *root, e.cfg.Steps)
+	if err != nil {
+		return coreworkflow.ChildRequestWaitsForRoot, nil, err
+	}
+	return coreworkflow.ChildRequestOf(live, record.ClosedRoot(*root)), root, nil
+}
+
+// A child that cannot start keeps the request and its Dispatch observation together.
 func (e *Engine) requestDoor(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
 	inPlace, err := e.RequestInPlace(ctx, tx, issue)
-	if err != nil || !inPlace {
+	if err != nil || !inPlace && claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, err
 	}
 	req := RequestOf(fact)
-	route, err := e.RouteRequest(ctx, tx, issue, req)
-	if err != nil || route == RequestRunsToday {
+	route, err := e.routeRequest(ctx, tx, issue, req, inPlace)
+	if err != nil || inPlace && route == RequestRunsToday {
 		return false, err
 	}
 	observed, err := e.requestObserved(ctx, tx, issue, fact)
@@ -278,6 +390,9 @@ func (e *Engine) requestDoor(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	if route == RequestWaits {
 		return true, nil
+	}
+	if !inPlace {
+		return true, e.KeepRequest(ctx, tx, observed, req)
 	}
 	_, err = e.StartRequestedChange(ctx, tx, observed.Key, req, ChangeInPlace(observed))
 	return true, err
@@ -603,13 +718,7 @@ func requestOfRead(read record.MergeRead) Request {
 	return Request{Requester: read.Requester, Text: read.Request, Person: read.Person}
 }
 
-// mergeRead applies the merge read's answer (intake.MergeRead) under the fact lock, where its
-// request still stands (MergeReadRequest): it saves the merge through the snapshot's one writer
-// (record.Store.PutMergeSnapshot), which keeps a later merge that stands already, and places the
-// issue where its change starts in place (RequestInPlace), a child of a live tree: its change
-// starts there with the request as the row stands now, and the row ends. Admission, which runs
-// after this handler, places every other issue from the same row: a root, an orphan and a child of
-// a tree that does not run.
+// Admission reads the pending answer after this handler only for a root at done.
 func (e *Engine) mergeRead(ctx context.Context, tx pgx.Tx, fact intake.MergeRead) (intake.Result, error) {
 	issue, req, standing, err := e.MergeReadRequest(ctx, tx, fact)
 	if err != nil || !standing {
@@ -621,11 +730,14 @@ func (e *Engine) mergeRead(ctx context.Context, tx pgx.Tx, fact intake.MergeRead
 	e.logOnCommit(ctx, "workflow: the merge read found the merge of a closed issue", "issue", issue.Key, "number", fact.Merge.Number,
 		"requester", req.Requester)
 	inPlace, err := e.RequestInPlace(ctx, tx, issue)
-	if err != nil || !inPlace {
+	if err != nil || !inPlace && claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return intake.Result{}, err
 	}
 	if err := e.store.CancelMergeRead(ctx, tx, issue.Key); err != nil {
 		return intake.Result{}, err
+	}
+	if !inPlace {
+		return intake.Result{}, e.KeepRequest(ctx, tx, issue, req)
 	}
 	_, err = e.StartRequestedChange(ctx, tx, issue.Key, req, ChangeInPlace(issue))
 	return intake.Result{}, err

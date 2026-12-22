@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -34,14 +35,8 @@ const (
 // could hear them, and the claim's write of the delivery that task is queued as takes those rows
 // from the start row and holds them: they stand where they always stood, under the issue each was
 // decided on, and the delivery's confirmation is what tells them. Such a task waits on the claim,
-// unsent, while its root is parked, closed or waiting for its slot (supervise's Deps.RootHears),
-// and a person's labelled todo can carry a child of that tree into a tree of its own meanwhile
-// (admission's orphan carry). The child is a tree of its own from then on, so a hold of a claim of
-// the tree it left counts for nothing and the child's own architect names what was decided on it;
-// the old architect's task must stop naming it, or the next run of the tree the child left is told
-// a decision it is owed nothing of. The task is re-read where the machine owns it, as it is about
-// to be sent (supervise's Deps.RootTask, the daemon's rootTask), and what the record still shows
-// in this root's tree is what goes.
+// unsent while the architect cannot hear it. The send must read the persisted tree again:
+// a legacy hand-over may have left a decision owed to the child's architect instead.
 func TestAHeldTaskIsSentWithoutTheDecisionsACarryGaveToTheChild(t *testing.T) {
 	t.Parallel()
 	rig := newHeldTaskRig(t)
@@ -146,7 +141,7 @@ func TestTheHeldTaskOfARootAHandOverCarriedInKeepsItsPhaseWhenADecisionLeaves(t 
 		GitHubRepo: "acme/widgets", Project: heldTaskProject, Tree: key, Title: "Carried", Phase: phase.Implementing,
 		Generation: 2, Status: "in_progress", Rank: "A", LastDispatchSeq: 1})
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: key, Generation: 2})
+		return recordtest.SeedHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: key, Generation: 2})
 	}); err != nil {
 		t.Fatalf("record %s as a carried root at generation 2: %v", key, err)
 	}
@@ -317,9 +312,6 @@ func newHeldTaskRig(t *testing.T, options ...heldTaskOption) *heldTaskRig {
 		root: record.Issue{Key: heldTaskRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: heldTaskProject, Tree: heldTaskRoot, Title: "Root", Phase: phase.Admitted, Generation: 1,
 			Status: "in_progress", Rank: "A", LastDispatchSeq: 1},
-		// The child stands in the root's tree in a phase of its own, which is what makes it work
-		// a person's labelled todo carries into a tree of its own with its run
-		// (record.Issue.CarriesRun).
 		child: record.Issue{Key: heldTaskChild, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: heldTaskProject, Tree: heldTaskRoot, Parent: &parent, Title: "Child", Phase: phase.Planning,
 			Generation: 1, Status: "in_progress", Rank: "B", LastDispatchSeq: 1},
@@ -482,18 +474,20 @@ func (r *heldTaskRig) runRow(id int64) {
 	}
 }
 
-// carry is a person's labelled todo on the child while its tree is closed, which admission
-// re-admits as an orphan carrying its run and promotes into a tree of its own.
+// Preserve the delivery race for a legacy root already written by an older daemon.
 func (r *heldTaskRig) carry() {
 	r.t.Helper()
-	seq := r.child.LastDispatchSeq + 1
-	applyFact(r.t, r.pool, "dispatch", fmt.Sprintf("carry:%s:%d", heldTaskChild, seq),
-		intake.DispatchIssue{Key: heldTaskChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated",
-			Status: "todo", Title: r.child.Title, Parent: heldTaskRoot, Rank: r.child.Rank, HandedOver: true},
-		r.engine, r.admission)
+	legacy := r.child
+	legacy.Tree, legacy.HandedOverFrom = heldTaskChild, heldTaskRoot
+	legacy.Generation++
+	legacy.TreeGeneration = legacy.Generation
+	legacy.Status, legacy.DispatchStatus, legacy.HandedOver = "todo", "todo", true
+	legacy.LastDispatchSeq++
+	putOutboxIssue(r.t, r.pool, r.records, legacy)
+	applyFact(r.t, r.pool, "controller", "promote-legacy-root", intake.ControllerTick{}, r.engine, r.admission)
 	carried := readIssue(r.t, r.pool, heldTaskChild)
 	if carried == nil || carried.Tree != heldTaskChild {
-		r.t.Fatalf("the carried child = %+v, want a tree of its own", carried)
+		r.t.Fatalf("legacy root %s = %+v, want its own tree", heldTaskChild, carried)
 	}
 	r.child = *carried
 }

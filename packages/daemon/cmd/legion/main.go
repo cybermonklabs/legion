@@ -1013,12 +1013,8 @@ const waitingLineNamedCap = 10
 // rows and its own issue-unit rows: a tree row is the whole tree's answer, which every issue of
 // the tree is shown (internal/projection's assignmentViews). So one count, of issues, serves an
 // experiment of either unit. A count of trees, read off api.Issue.Tree, would fit a tree
-// experiment alone, and even there it would not count draws. A child handed over as a tree of its
-// own becomes the root of its own tree (internal/admit's readmit sets its Tree to its own key),
-// and it carries its old tree's tree-unit rows verbatim — the arm, the mode and the instant alike
-// (record.Postgres.CarryAssignments) — so two trees hold one draw. It names no issue either: the
-// per-issue answers are in `legion state --json`, where a line per issue would print hundreds on
-// a live deployment.
+// experiment alone. A legacy assignment can appear on several trees, so tree count is not
+// draw count either. For issue-level answers, use `legion state --json`.
 //
 // Every project declares at least the memory experiment, so there is always a line: a project
 // whose settings carry no `memory` block and no experiment of its own declares that one at mode

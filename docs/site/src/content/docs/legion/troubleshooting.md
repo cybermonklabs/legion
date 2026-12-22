@@ -620,8 +620,8 @@ version that `basis` names; `basis.askId` is the open approval request, so read 
 ancestor, not an approval request on the root. A root that leaves the workflow ends the wait. The
 daemon then drops the read of the request it had queued, and a read that runs after the wait ended
 reads nothing of Dispatch. On a root, `treeRuns` says whether its tree runs:
-`false` on a root that lingers, or that waits in the line for its tree to open after a
-re-admission, whatever its architect's claim reads.
+`false` if the tree has closed and has not reopened or if the root is waiting for admission,
+whatever its architect's claim reads.
 
 <a id="an-approval-that-opened-no-gate"></a>**An approval that opened no gate.** A gate opens only
 on an approval that Dispatch records as a person's, or on Dispatch's carry of one
@@ -749,10 +749,6 @@ JSON log names the issue and the root on each of these lines but one, which the 
   is told that one and not this one. The line names the reference and the version.
 - `outbox parked decision not relayed: it names no person`: the gate opened on a deployment that
   gates no step, so no person made the decision.
-- `outbox parked decision not relayed: its root is not parked` or `workflow: a decision on a
-  lingering root someone moved back into the workflow is not relayed`: someone moved the
-  lingering root back to a status of the workflow (`in_progress` and the like), so it is nobody's
-  parked tree.
 - `outbox parked decision not relayed: its tree hears it` or `outbox parked decision not relayed:
   its root has no record`: the tree runs and its architect hears the decision, or the daemon keeps
   no record of the root.
@@ -763,17 +759,16 @@ JSON log names the issue and the root on each of these lines but one, which the 
   person's decision on a tree waiting for its slot is kept for its architect's start`: the root was
   set to `todo` already, so no controller is told, and its architect's start names the decision.
   The daemon keeps the decision under the issue it was made on, so the architect it is owed to is
-  the one of the tree that issue stands in now: a child handed over into a tree of its own, an
-  orphaned child, a queued root adopted into a live tree, and a member of a closed or a parked
-  tree that a release adopts (a parked tree's member with every issue of that tree beneath it)
-  each take what was decided on them with them. It is kept until the one start or catch-up that
+  the one of the tree that issue stands in now. A queued root or a parked or closed member
+  adopted into another tree takes what was decided on it. A request for new work does not move
+  the recorded child to another tree. A decision is kept until the one start or catch-up that
   names it has told an architect of that tree — a catch-up at its publish, a start's task at the
   moment the turn that takes it starts — and one that reaches no architect hands it to a fresh
   catch-up of that tree's current architect (`outbox start finished without giving its claim the
   task; the decisions it named are handed over`), or leaves it for the next start while the tree
   is parked.
 - `supervise: the root of this task's tree has no architect to hear it; the task stays pending`: a
-  root architect's start task met a parked, lingering or waiting tree. It is sent when the tree's
+  root architect's start task met a parked, closed or waiting tree. It is sent when the root's
   next start runs; nothing to do.
 - `supervise: this held task is written again as the record stands at this send, without any item
   that is no longer this tree's to tell now`, or `supervise: nothing this held task named is this
@@ -1123,12 +1118,12 @@ that failed holds nothing and wakes no controller: the architect above it is tol
 `worker-died` and takes the child's notices, and the child's next phase start starts it again.
 What brings a root's architect back depends on where its tree stands:
 
-- **Its tree runs and does not linger:** `legion state`'s `claims nothing will wake` line
+- **Its tree runs:** `legion state`'s `claims nothing will wake` line
   names the architect under `failed, retry`. Retry it, as [A tree does not move after a
   restart](#a-tree-does-not-move-after-a-restart) shows: the daemon relaunches it on the session
   it kept, or on a new one once supervise's `forgetSession` has dropped that, with fresh budgets,
   and the tree carries on at the generation and phase it stands at.
-- **Its root is parked or lingers, or the controller restarted the tree** (`backlog`, then `todo`
+- **Its tree is closed, its root is parked, or the controller restarted it** (`backlog`, then `todo`
   once the root's claims have stopped, in that turn or at a later walk of the parked roots):
   leave the claim as it is. The tree's re-admission retries
   it at a new generation; a retry by hand would run it outside the admission cap, and it would be
@@ -1158,8 +1153,8 @@ phase worker is api's `retryStart` to decide (through the issue's phase by `rest
 where that phase is the worker's). Every other state is refused and named: a queued claim is
 spawned rather than
 retried, a suspended claim is resumed, and the daemon's own controller is its keeper's to retry,
-which the refusal says. A retry that leaves the issue held, as a lingering tree's does, is
-refused naming the issue.
+which the refusal says. If the workflow would leave the issue held, the daemon refuses the retry
+and names the issue.
 `legion claims retry --failed` asks the same of every failed claim the daemon holds, in turn,
 prints each one it retried, and exits 1 naming each it refused: run it once the cause of a run of
 failed launches is gone (a host moved onto tmux, a broken key replaced). It passes over a stopped
@@ -1170,7 +1165,7 @@ To release a held root, set it to `todo` in Dispatch. From a shell, run
 sequence from the latest read of that issue. The issue returns to the phase `heldFrom` names,
 that phase's worker starts with its task, and the generation, the review rounds, the pod and
 the issue's place in the admission line stay as they were. A held child set to `todo` comes back at a new generation
-of its own, and a root whose tree lingers or stands at `phase: done` is re-admitted. Where its work
+of its own, and a root at `phase: done` is re-admitted. Where its work
 merged, that is one next change of it. Where it was parked and its record shows no merge, it is a
 new generation of its tree. A closed root whose record shows no merge waits for its merge read
 instead. To confirm that its work never merged, a person sets it to `backlog`, then `todo`, in the
@@ -1243,9 +1238,9 @@ claim is started by running the same command again, and a claim the refusal left
 state, such as `launching` with its launch tried again at the probe interval, starts by itself.
 What a refusal does on its own, before any of this, is in the paragraphs above and in
 [Starting fresh when a session is lost or wedged](https://github.com/sjawhar/legion/blob/main/docs/kubernetes/starting-fresh-when-a-session-is-lost-or-wedged.md#starting-fresh-when-a-session-is-lost-or-wedged).
-When the workflow refused that phase's restart — a lingering tree, whose members stay where they
-stood, is the usual cause — the command prints a second line under the claim's own, saying the
-claim is back in a new session owing no task and why nothing restarted its phase, and the
+When the workflow refuses to restart the phase — for example, because the tree has closed —
+the command prints a second line under the claim's own. It says the claim is back in a new session
+owing no task and why the phase did not restart. The
 controller's `fresh_session` answers that same sentence as `phaseNotRestarted` rather than an
 empty answer: the claim is running with no work, so clear what the line names and run the
 command again to hand the claim its phase's task. `phaseNotRestarted` carries at most one
@@ -1602,8 +1597,8 @@ comes, a parked tree's claims wait for its re-admission, and an issue whose star
 slot has that start queued already. A root in
 `awaiting_person` is different: its architect stays live while it waits for the person's answer,
 and the answer's task is delivered on the pass that reads the answer, which takes no slot for it. Never resume or retry by hand a
-claim of a lingering tree or of an issue parked out of the workflow; re-admission or the issue's
-return to `todo` starts it.
+claim of a closed tree or of an issue parked out of the workflow; the workflow starts it when
+the work runs again.
 The list never names a child's own architect: while that architect does not hold its role, the
 architect above it takes the child's notices, and a later start of the role brings it back, as the
 daemon's supervise table decides for the state the claim stands in. The workflow's own starts of
@@ -2028,8 +2023,7 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   starts at the recorded head once its pull request is recorded; the first message waits in Envoy's
   keep meanwhile, and its sender gets a dead letter when the keep ends first. When the issue leaves
   the workflow, the claim's suspension is held, as any launching claim's is, and the next try
-  suspends the claim instead of launching it; when the issue is its tree's root and the tree's
-  cleanup runs first (at once where the tree lingers for no time), the cleanup retires the claim.
+  suspends the claim instead of launching it. If tree cleanup runs first, it retires the claim.
   Nothing to do.
 - **`first-message start released: its message's keep has ended and no turn started from it, so
   the claim's later starts run`** (INFO) means a role started by its first message (the start row
@@ -2422,8 +2416,8 @@ These arrive as messages on the Dispatch issue:
   recorded it from the reviewer's `submit_review` under the reviewer's claim), the reviewer's phase
   row holds the task of an entry, and the entry the daemon recorded with the review, the claim's
   entry when it was submitted, is the entry on that row. A review recorded at another entry, such
-  as a review of a round before a new generation or a carried hand-over's promotion entered the
-  reviewer again, decides its round as any other and leaves the commit where it stands; so does a
+  as a review submitted before a new generation entered the reviewer again, decides its round
+  as any other and leaves the commit where it stands; so does a
   person's review. The next round then reads from an older commit, or the whole change where none
   stands, and a new generation clears the commit, so its first round reads the whole change. The
   `submittedReviews` that `read_record` lists show the entry and head of each review of the
@@ -2667,7 +2661,6 @@ The record follows that resolution.
 A change of it moves the record onto the new repository in the next pass that reads the
 resolution:
 an event of the issue from Dispatch,
-the hand-over that completes a child handed to Legion,
 or the pass over every recorded issue that the daemon makes once a boot is over.
 When GitHub does not answer that pass's reads of the repository (a failure, its rate limit, or no
 answer in time), the issue is told nothing and nothing waits on the record:
@@ -2679,8 +2672,7 @@ otherwise, and after each read GitHub still does not answer, it comes at the lat
 run of one backoff all owed reads share, 30 s doubling to 10 min, which starts again at 30 s only
 once no read is owed.
 A pass that read the record before another pass moved it moves nothing either, since two reads of
-Dispatch at one sequence cannot be ordered (a hand-over, or an event that arrives late, after a
-pass over the listing):
+Dispatch at one sequence cannot be ordered (for example, a late event after a pass over the listing):
 the daemon owes that issue the same read of Dispatch's listing and GitHub, and the record ends on
 what Dispatch resolves then.
 The move sends nothing to the backlog, reruns nothing and starts no new generation, so the issue keeps its phase
@@ -3121,7 +3113,7 @@ Each failed attempt is logged.
 Once the reads succeed, the prepared listing goes through the same admission and status-source rules as the boot's listing, including a hold while the consumer catches up.
 A successful retry pass keeps an obligation only for an issue it leaves out again.
 It drops an obligation if the record disappears, the listing no longer returns the issue, or the record reaches or passes the omitted summary's sequence.
-It also drops the obligation if the issue was in the workflow when omitted and has since left it other than by a close, such as a park or a hand-over; an issue already out of the workflow when omitted can still need its history retried.
+It also drops the obligation if the issue was in the workflow when omitted and has since left it other than by a close, for example by being parked. An issue already out of the workflow when omitted can still need its history retried.
 A close moves no sequence, so an issue at phase `done` with status `done` stays owed while its record trails the omitted summary's sequence: the retry reads its history, applies a person's move that only the history holds, and keeps the close over the daemon's own status echo.
 A failure of the whole retry listing leaves every obligation owed for the next attempt.
 
@@ -3304,8 +3296,7 @@ tells nothing: that completion decides the issue.
   of four things:
   - The daemon applied it, and the line it would tell is the line it already told for that head,
     so it tells nobody again. The earlier `CI settled` message of that head stands for it.
-  - The daemon applied it on a tree that lingers after its root left the workflow, where the
-    daemon tells nobody.
+  - The daemon applied it on a tree that is not running, so it told nobody.
   - The daemon applied it and woke the released worker of the issue's open phase, with a task that
     names the settlement: `wake: a released pod is coming back`, kind `checks`, whose `detail`
     starts with the head's first 12 characters. For an issue in `accepting` it woke instead the
@@ -3446,8 +3437,8 @@ tells nothing: that completion decides the issue.
   Dispatch's issues refused the older reading by its own sequence checks; the workflow still
   retired the status set-backs the event supersedes and took its cue for the steps that wait on
   the issue; admission still observed it for the rank (at most one more rank read) and applied
-  the preparation's fresh re-reads of queued roots' chains. Neither recorded a child or a root,
-  queued a handover or woke anybody. A view reached no handler. The message was acknowledged or,
+  the preparation's fresh re-reads of queued roots' chains. Neither recorded a child or a root
+  or woke anybody. A view reached no handler. The message was acknowledged or,
   on a replay, the give-up closed as applied. This can follow a JetStream redelivery or a replay
   of a give-up after the daemon applied a newer event. The line asks nothing of an operator. An
   answer, comment, ask, claim or result of the issue is no issue event and never writes it. An

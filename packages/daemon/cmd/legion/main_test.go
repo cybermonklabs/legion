@@ -3161,9 +3161,7 @@ func TestTheShippedWordsNameTheWaitingLineBlock(t *testing.T) {
 // holds. It counts issues rather than trees because the state shows every draw on the issues it
 // applies to: each issue's `assignments` holds its tree's tree-unit rows and its own issue-unit
 // rows (internal/projection's assignmentViews), so one count serves an experiment of either unit.
-// A count of trees would fit a tree experiment alone, and even there it would not count draws: a
-// child handed over as a tree of its own becomes the root of its own tree and carries its old
-// tree's tree-unit rows verbatim (record.Postgres.CarryAssignments), so two trees hold one draw.
+// Several trees can show the same legacy draw, so the tree count is not the draw count.
 // The lines name no issue: the keys stay in `--json`, where a line per issue would print hundreds
 // on a live deployment.
 func TestPlainStateCountsTheIssuesInEachDeclaredExperimentsArms(t *testing.T) {

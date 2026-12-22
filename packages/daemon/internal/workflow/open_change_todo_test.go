@@ -191,12 +191,7 @@ func TestAnAuthorizedPersonTodoReentersARunningChildButAnArchitectTodoDoesNot(t 
 	}
 }
 
-// A todo on a child whose next change runs while the child's tree is not live leaves the record to
-// admission, as before: under a root a close or a park took out of the workflow, and under a root
-// the record does not hold, the child is an orphan that admission's orphan door takes (admit's orphan). The
-// workflow writes nothing for it: no observation, whose sequence would stop admission at its fence,
-// no re-assertion and no re-entry, so its generation, its change and its request stand as they
-// were. The live tree's keep is TestATodoOnAChildWhoseNextChangeRunsKeepsThatChange.
+// A workflow observation would spend the event sequence before admission could record the todo.
 func TestATodoOnARunningNextChangeOfATreeThatIsNotLiveIsLeftToAdmission(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

@@ -375,6 +375,18 @@ func (s *Postgres) ClearMembersOwed(ctx context.Context, tx pgx.Tx, key string) 
 	return nil
 }
 
+// MarkTreeReopened is the one writer of tree_reopened_epoch (Issue.TreeReopenedEpoch): PutStanding
+// names the column nowhere. Epoch 0 clears the mark. A key with no record matches no row and
+// writes nothing.
+func (s *Postgres) MarkTreeReopened(ctx context.Context, tx pgx.Tx, root string, epoch uint64) error {
+	tag, err := tx.Exec(ctx, "update issues set tree_reopened_epoch = nullif($2::bigint, 0) where key = $1", root, int64(epoch))
+	if err != nil {
+		return fmt.Errorf("mark the tree of %s reopened at epoch %d: %w", root, epoch, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
 // RecordClaimLeft is the one writer of claim_left: PutStanding names the column nowhere, so a copy
 // of the issue read before a claim release wrote its entry never writes it away or writes an older
 // one back. A nil entry writes null, which clears it. The statement matches the row only where it

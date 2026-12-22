@@ -31,9 +31,9 @@ const (
 	// issue with no plan rows its plan of one task and stamps its phases rows with that task's steps:
 	// the store is seeded as the release before that one left it, and that migration converts it.
 	legacyStepRunsVersion = 20261207052831
-	// noLingerVersion is the version of 20261219224228_no_linger, which drops issues.linger_until,
+	// noLingerVersion is the version of 20261222045915_no_linger, which drops issues.linger_until,
 	// which this migration reads: a rollback past it undoes it first.
-	noLingerVersion = 20261219224228
+	noLingerVersion = 20261222045915
 )
 
 // legacyReviewNow is the instant the state is read at and a start is made at.

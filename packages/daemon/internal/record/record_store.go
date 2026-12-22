@@ -534,9 +534,6 @@ type Store interface {
 	// OpenProductionChecksOfIssue reads the issue's open checks across generations, oldest first.
 	OpenProductionChecksOfIssue(ctx context.Context, tx pgx.Tx, issue string) ([]ProductionCheck, error)
 	PutProductionCheck(ctx context.Context, tx pgx.Tx, check ProductionCheck) error
-	// CarryProductionChecks moves every check of the carried run, open or closed, to its
-	// new generation and tree. Its opening, outcome, look and queued work do not change.
-	CarryProductionChecks(ctx context.Context, tx pgx.Tx, issue, tree string, from, to uint64) error
 	// OpenProductionChecks is every open check, oldest opened first, then by issue;
 	// OpenProductionChecksOfTree those of tree's issues, in the same order.
 	OpenProductionChecks(ctx context.Context, tx pgx.Tx) ([]ProductionCheck, error)
@@ -579,9 +576,6 @@ type Store interface {
 	// retro after a close of tree's issues that ended at since or later, by its end.
 	TreeTakesRetroWake(ctx context.Context, tx pgx.Tx, tree string, now time.Time) (bool, error)
 	RetrosOfTreeEndedSince(ctx context.Context, tx pgx.Tx, tree string, since time.Time) ([]RunRetro, error)
-	// CarryRunRetro copies the run's start and its retro's start from generation fromGen to toGen
-	// of the same issue, in toTree, for an orphan carried into a tree of its own.
-	CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error
 	// SessionClaimsTree says whether the agent session holds a claim in the tree.
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	// SessionOfTree says whether a claim of the tree recorded the agent session: as its session now,
@@ -1431,23 +1425,6 @@ type Store interface {
 	// it has been running under, and nothing ever updates a row. Writing nothing is no error, and
 	// an issue the daemon holds no record of takes no row at all.
 	PutAssignments(ctx context.Context, tx pgx.Tx, issue string, rows []Assignment) (int, error)
-	// CarryAssignments settles the assignments of key, a child handed over as a tree of its own,
-	// from the tree it left: every tree-unit assignment of from's root copied verbatim — its arm,
-	// its mode and the instant it was drawn — and then each experiment of settled, the experiments
-	// declared at the hand-over, written at no variant, no mode and no instant for the experiments
-	// the copy left unwritten. Every row is marked carried, and every write is the write-once one,
-	// so an experiment the old tree held a tree row for keeps the copy, one it held none for is
-	// settled at no variant and is never drawn for later, and a row key already holds stands. It
-	// reports how many rows it wrote.
-	//
-	// An issue-unit row of the old root is left where it is: it is that one issue's own answer,
-	// shown to no other issue of the tree and read back under its own key alone, so the child
-	// ran in no arm of that experiment before the hand-over and is settled at none by it.
-	//
-	// project is the normalized runtime token tree_lifecycles is keyed by, whose row for from is
-	// the fact that the old tree was opened at all: a child out of a tree the daemon never opened
-	// carries nothing, and its own first draw answers for it.
-	CarryAssignments(ctx context.Context, tx pgx.Tx, project, key, from string, settled []DeclaredExperiment) (int, error)
 	// AssignmentsFor is the assignments of each of issues, by issue and then experiment, in one
 	// read; an issue with no assignment has no entry, and an empty list reads nothing. It is the
 	// read of the one or two keys a launch asks for.
@@ -1486,6 +1463,8 @@ type Store interface {
 	// ClearMembersOwed sets Issue.MembersOwed back to false on the root key: its members came back
 	// with its promotion, or with the pass that found its tree running first.
 	ClearMembersOwed(ctx context.Context, tx pgx.Tx, key string) error
+	// MarkTreeReopened records the epoch a child reopened; zero clears it.
+	MarkTreeReopened(ctx context.Context, tx pgx.Tx, root string, epoch uint64) error
 	// RecordClaimLeft writes Issue.ClaimLeft of key, nil clearing it: a claim release's entry of why
 	// it left the issue's claim, and its only writer. A key with no record writes nothing and is
 	// no error, since the release runs for an issue the daemon may not record.
@@ -1749,10 +1728,8 @@ type Store interface {
 	// SweepStatusWrites deletes each identity of project's issues whose outbox row is gone and
 	// whose read sequence is below its issue's record's, and answers how many it deleted.
 	SweepStatusWrites(ctx context.Context, tx pgx.Tx, project string) (int64, error)
-	// HandedOverRoot is issue's record as a root a hand-over created, nil for none;
-	// PutHandedOverRoot records it.
+	// HandedOverRoot reads a legacy hand-over, or nil when none was recorded.
 	HandedOverRoot(ctx context.Context, tx pgx.Tx, issue string) (*HandedOverRoot, error)
-	PutHandedOverRoot(ctx context.Context, tx pgx.Tx, root HandedOverRoot) error
 	// WaitingNotices is every notice row of project's issues not yet due at now, oldest first.
 	WaitingNotices(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]OutboxRow, error)
 	// ExpediteOutbox makes row due at now if it was due later, returning whether it moved the row.

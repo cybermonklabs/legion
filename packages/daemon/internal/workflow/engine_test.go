@@ -913,8 +913,8 @@ func sameStrings(got, want []string) bool {
 // and the outbox's ancestry read, so the runs they walk are legacy-mode runs, which production
 // still runs for every run that started before this release: migration 20261206214137 writes
 // false on each row it finds, record.Postgres.MarkRunStarted writes false for a run whose retro
-// step starts with no row (the workflow's markRunStartedAtRetro) and keeps a row's mode, and
-// CarryRunRetro carries it. A test of task attestation takes attestationPool.
+// step starts with no row (the workflow's markRunStartedAtRetro) and keeps a row's mode.
+// A test of task attestation takes attestationPool.
 func migratedPool(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	pool := testpg.ClonePool(t, "legion_workflow_test")

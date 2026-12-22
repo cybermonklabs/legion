@@ -148,17 +148,12 @@ func populatedRecord(s *seeding) {
 	child.Parent = new("LEGION-208")
 
 	// LEGION-210: held from implementing when its architect escalated the failed implementer
-	// (workflow's retryOrEscalate). A person's labelled todo carried it out of LEGION-200's tree as
-	// a root of its own (admit's orphan carry), and its promotion cleared the carry's mark (admit's
-	// promotion). It was recorded on
-	// acme/widgets, which the correction below moves it off.
+	// (workflow's retryOrEscalate). Its legacy hand-over mark has been cleared by promotion.
+	// The correction below moves it off acme/widgets.
 	escalated := issue("LEGION-210", "LEGION-210", phase.Held, "in_progress", "acme/widgets", 1, 6)
 	escalated.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
 
-	// LEGION-211: a root a person's labelled todo carried out of LEGION-200's tree with the phase
-	// it ran there (admit's orphan carry, HandedOverFrom). Its own tree has not been opened. Dispatch shows it at
-	// P1, which the record keeps from the observation that carried its rank (admit's
-	// recordObservation).
+	// LEGION-211 is a legacy root awaiting promotion at the phase it held in its former tree.
 	handed := issue("LEGION-211", "LEGION-211", phase.Implementing, "todo", "acme/widgets", 2, 7)
 	handed.Rank, handed.HandedOverFrom, handed.Priority = "00011", "LEGION-200", record.P1
 	// Dispatch resolves LEGION-211 to its own P1, so the resolution names no issue it comes from.
@@ -313,10 +308,9 @@ func populatedRecord(s *seeding) {
 			Pending: "acme/gadgets", Reason: "the review App is not installed on acme/gadgets",
 		})
 	})
-	// LEGION-211 is the root a hand-over created at its generation (admit's hand-over,
-	// record.Store.PutHandedOverRoot), carrying its old root's gate.
+	// LEGION-211 is a legacy root that kept the old tree's gate.
 	s.in("the hand-over of LEGION-211", func(ctx context.Context, tx pgx.Tx) error {
-		return s.records.PutHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: "LEGION-211", Generation: 2, GateCarried: true})
+		return recordtest.SeedHandedOverRoot(ctx, tx, record.HandedOverRoot{Issue: "LEGION-211", Generation: 2, GateCarried: true})
 	})
 
 	// The issues the daemon has started hold the cap's slots (admit's promotion, record.Store.PutSlot):
@@ -343,11 +337,10 @@ func populatedRecord(s *seeding) {
 	// over; its lifecycle stands open while a claim of it does.
 	_, err := s.st.OpenOperatorTreeLifecycle(s.ctx, "legion", "LEGION-200", func(context.Context, pgx.Tx) error { return nil })
 	s.must("LEGION-200's operator tree", err)
-	// LEGION-210's hand-over settled it at no arm of `plan-length`, the issue experiment the
-	// project declared then and LEGION-200's tree held no row of (record.Store.CarryAssignments).
+	// The projected state must still read a legacy assignment that carries no arm.
 	s.in("LEGION-210's hand-over answers", func(ctx context.Context, tx pgx.Tx) error {
-		_, err := s.records.CarryAssignments(ctx, tx, "legion", "LEGION-210", "LEGION-200",
-			[]record.DeclaredExperiment{{Experiment: "plan-length", Unit: string(config.ExperimentIssue)}})
+		_, err := s.records.PutAssignments(ctx, tx, "LEGION-210",
+			[]record.Assignment{{Experiment: "plan-length", Unit: string(config.ExperimentIssue), Carried: true}})
 		return err
 	})
 	// LEGION-208's tree was drawn into the memory group when it was opened, a tree experiment every

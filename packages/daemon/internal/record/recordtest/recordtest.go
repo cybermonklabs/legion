@@ -36,6 +36,13 @@ type Pool interface {
 	BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, error)
 }
 
+func SeedHandedOverRoot(ctx context.Context, tx pgx.Tx, root record.HandedOverRoot) error {
+	_, err := tx.Exec(ctx, `insert into handed_over_roots (issue, generation, gate_carried) values ($1, $2, $3)
+		on conflict (issue) do update set generation = excluded.generation, gate_carried = excluded.gate_carried`,
+		root.Issue, int64(root.Generation), root.GateCarried)
+	return err
+}
+
 // Seed is SeedAt through the record's own store (record.NewStore), in a transaction of its own on
 // pool, for a test that seeds an issue beside no other write; it fails t where SeedAt refuses.
 func Seed(t testing.TB, pool Pool, issue record.Issue, at phase.Phase) record.Issue {

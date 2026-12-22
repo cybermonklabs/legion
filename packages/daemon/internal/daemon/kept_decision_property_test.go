@@ -59,14 +59,8 @@ const (
 	keptQuiesceBound = 400
 	// keptRoot is the root every run opens with.
 	keptRoot = "LEGION-1"
-	// keptChild is the root's one child: an issue of the root's tree a person can decide on while
-	// nobody in that tree hears, and which a person's labelled todo carries into a tree of its own
-	// once the root is out of the workflow (admission's orphan carry), where it becomes a root
-	// with an architect of its own.
-	keptChild = "LEGION-2"
-	// keptGrandchild is the child's own child, which a person's labelled todo carries into a tree
-	// of its own too, before or after its parent, in whichever order the seed chooses: what a
-	// person decided on it is its own architect's to be told, not its parent's.
+	// Kept decisions follow the tree in which their issue is recorded.
+	keptChild      = "LEGION-2"
 	keptGrandchild = "LEGION-3"
 	// keptQueued is a second root of the project, waiting in `todo` for an admission slot
 	// (record.WaitsForSlot) behind an issue Dispatch has not finished, which is where a person's
@@ -791,18 +785,6 @@ type keptRun struct {
 	closed   map[uint64]bool
 	publishd int
 	counts   keptCounts
-	// seekHeldMove makes the drive take the carry inside a held task (moveInsideAHeldTask)
-	// whenever it is enabled while that task names kept decisions, until one has counted
-	// (keptCounts.movedBeforeConfirm), rather than leave it to the generator's pick among the
-	// enabled steps. Until then it also keeps the child and the grandchild in the root's tree for
-	// that step: no other step carries them out or closes the tree (reservesMembers). Until then,
-	// too, it steers the drive into that window and holds it open. A step that runs rows runs a
-	// start of the root that names kept decisions whenever a lane could claim one, which is what
-	// puts such a task on the root's claim: runRow runs it, and runTogether claims it first
-	// (soughtStart). And while the root's task names kept decisions and is not confirmed, the
-	// drive leaves out every step that would confirm it (holdsTheWindowOpen), so the window stays
-	// open until the carry is enabled (TestADecisionHeldInTheOldArchitectsTaskAtACarryReachesTheChild).
-	seekHeldMove bool
 	// crashed is the lease each crash the run simulated left on a row, by row (noteCrash), as it
 	// stands now: live until the run lapses it, and lapsed from then on (lapseCrashes). Its token
 	// is the one heldNoStaleLease lets stand at the end of a step while no run holds it.
@@ -845,12 +827,7 @@ type keptRun struct {
 }
 
 // A person's decision on a tree nobody in it can hear reaches an architect of that tree exactly
-// once, whatever order the machinery runs in and whatever runs beside it. The test drives random
-// interleavings of the real parts — record.RelayParkedDecision for the keeping,
-// workflow.Engine.ParkedDecisionTask and EnqueueNaming for the naming, the outbox runner for the
-// delivery and the forget, the supervisor's machines for the architects, admit.Admission for the
-// carry of a member into a tree of its own, and intake.ApplyFact for the ready — over a real
-// PostgreSQL, and holds each run to the invariant after every step:
+// once, across interleavings of the real workflow, outbox, supervisor and PostgreSQL store.
 //
 //   - no decision is told twice (a start task prompt or a published catch-up naming it again),
 //     save for a task the machine itself took back from its confirmation and sent again, which its
@@ -872,12 +849,9 @@ type keptRun struct {
 // issue stands in, and every time that issue moves into another tree while the decision is still
 // owed inside the tree it leaves — kept there, claimed or not, or named by the unconfirmed task
 // held on that tree's architect's claim (owedRefs) — the debt moves with it, and only the new
-// tree's architect pays it (owedTree, pays). An issue moves three ways here, each the real
-// machinery's: a person's labelled todo that carries the child of a tree its root took out of the
-// workflow into a tree of its own (admission's orphan carry), the same todo on the grandchild,
-// before or after its parent, and admission's adoption of a queued root into a live tree
-// (adoptQueuedRoots), which makes that root a member and its decisions that tree's architect's.
-// Closing a tree does not move its members.
+// tree's architect pays it (owedTree, pays). A queued root can join a live tree through adoption;
+// a fixture can place a legacy handed-over child between composition and delivery. Closing a
+// tree does not move its members.
 // A decision told before its issue moved was told to the architect that owed the person an answer
 // then, and that pays it: the move carries only what is still owed. A telling to an architect that
 // was owed nothing is no telling of any debt, and is reported with the debt it left unpaid.
@@ -1263,11 +1237,10 @@ func (r *keptRun) enabled() []func() {
 	if r.parkedOrWaiting() {
 		ops = append(ops, r.readmit)
 	}
-	reserved := r.reservesMembers()
-	if !reserved && r.orphanEnabled(r.child) {
+	if r.orphanEnabled(r.child) {
 		ops = append(ops, r.orphanChild)
 	}
-	if !reserved && r.orphanEnabled(r.grandchild) {
+	if r.orphanEnabled(r.grandchild) {
 		ops = append(ops, r.orphanGrandchild)
 	}
 	if !r.queued.handed {
@@ -1275,7 +1248,7 @@ func (r *keptRun) enabled() []func() {
 			ops = append(ops, r.adoptQueued)
 		}
 	}
-	if !reserved && r.closeEnabled() {
+	if r.closeEnabled() {
 		ops = append(ops, r.closeTree)
 	}
 	due := r.claimable()
@@ -1296,9 +1269,6 @@ func (r *keptRun) enabled() []func() {
 		if _, _, told := r.readyFactEnabled(tree); told {
 			ops = append(ops, func() { r.readyFact(tree) })
 		}
-		if r.holdsTheWindowOpen(tree) {
-			continue
-		}
 		if r.turnEnabled(tree) {
 			ops = append(ops, func() { r.turn(tree) })
 		}
@@ -1317,50 +1287,9 @@ func (r *keptRun) enabled() []func() {
 	}
 	if len(moves) > 0 && r.awaitingConfirmation(r.root) {
 		move := func() { r.moveInsideAHeldTask(moves[r.rng.IntN(len(moves))]) }
-		if r.reservesMembers() && r.namesKeptDecisions(r.root) {
-			return []func(){move}
-		}
 		ops = append(ops, move)
 	}
 	return ops
-}
-
-// reservesMembers is whether the drive keeps the root's members in its tree for the carry inside
-// a held task (seekHeldMove): no other step moves them out until one has counted.
-func (r *keptRun) reservesMembers() bool {
-	return r.seekHeldMove && r.counts.movedBeforeConfirm == 0
-}
-
-// holdsTheWindowOpen is whether the drive leaves out every step that would confirm the task
-// tree's architect holds, which it does for the root's while it seeks the carry inside a held
-// task (reservesMembers) and that task names kept decisions and is not confirmed: the turn on
-// it, a foreign turn, a restart that meets the agent streaming, the busy refusal and the late one
-// after a confirmation, and the death of the process in the task's turn. The window between the
-// held task's queue and its confirmation then stays open until the carry inside it is enabled,
-// which the seek takes.
-func (r *keptRun) holdsTheWindowOpen(tree *keptTree) bool {
-	return tree == r.root && r.reservesMembers() && r.awaitingConfirmation(tree) && r.namesKeptDecisions(tree)
-}
-
-// soughtStart is the index in rows of the first start of the root that names kept decisions,
-// while the drive seeks the carry inside a held task (reservesMembers), and -1 for none or
-// when it does not seek: running that start puts a task naming kept decisions on the root's
-// claim, which opens the window the seek is for.
-func (r *keptRun) soughtStart(rows []record.OutboxRow) int {
-	if !r.reservesMembers() {
-		return -1
-	}
-	return slices.IndexFunc(rows, func(row record.OutboxRow) bool {
-		if row.Issue != keptRoot || row.Kind != record.OutboxKindSupervise {
-			return false
-		}
-		payload, err := record.DecodeOutboxPayload(row)
-		if err != nil {
-			return false
-		}
-		request, ok := payload.(record.SuperviseRequest)
-		return ok && request.Op == "start" && keptCount(request.Kept) > 0
-	})
 }
 
 // trackedIssues is every issue this run records decisions on, which is where a move can carry a
@@ -1468,9 +1397,7 @@ func (r *keptRun) parkedOrWaiting() bool {
 	return r.root.issue.Status != "in_progress"
 }
 
-// rootLeft is whether a person has taken the root out of the workflow, parked in the backlog or
-// closed, so nobody runs its tree: a decision on a member is kept under it, and a person's
-// labelled todo carries a member into a tree of its own (admission's orphan).
+// A decision on a member is kept when the root has left the workflow.
 func (r *keptRun) rootLeft() bool {
 	return record.OutOfWorkflow(r.root.issue.Status)
 }
@@ -1719,10 +1646,7 @@ type keptMove struct {
 	run  func() error
 }
 
-// moves is every carry the model state allows now: the child's, and the grandchild's. They are
-// what the two interleaving steps need — an issue that leaves its tree inside another operation's
-// window — so each is offered as an operation of its own rather than only as a step the generator
-// picks on its own.
+// The interleaving cases place a legacy handed-over record between composition and delivery.
 func (r *keptRun) moves() []keptMove {
 	var ops []keptMove
 	if r.orphanEnabled(r.child) {
@@ -1736,11 +1660,7 @@ func (r *keptRun) moves() []keptMove {
 	return ops
 }
 
-// orphanEnabled is whether a person can carry member into a tree of its own now: it still stands
-// in the root's tree and nobody runs that tree — a person took the root out of the workflow —
-// which is what makes a labelled todo on a member of it an orphan's admission rather than a
-// re-entry (admit.Admission.orphan). The grandchild is carried while its parent still stands in
-// the root's tree, so the tree its parent stands in is one nobody runs too.
+// A legacy hand-over starts with a member of a tree that is not running.
 func (r *keptRun) orphanEnabled(member *keptTree) bool {
 	if member.handed || !r.rootLeft() {
 		return false
@@ -1748,38 +1668,34 @@ func (r *keptRun) orphanEnabled(member *keptTree) bool {
 	return member != r.grandchild || !r.child.handed
 }
 
-// orphanChild is a person parking the child of a tree nobody runs and setting it back to todo
-// with the label (orphanMember).
+// orphanChild seeds legacy placement for the child.
 func (r *keptRun) orphanChild() {
 	if err := r.orphanMemberErr(r.child, keptRoot); err != nil {
 		r.fatalf("%v", err)
 	}
 }
 
-// orphanGrandchild is the same for the grandchild below the child (orphanMember).
+// orphanGrandchild seeds legacy placement for the grandchild.
 func (r *keptRun) orphanGrandchild() {
 	if err := r.orphanMemberErr(r.grandchild, keptChild); err != nil {
 		r.fatalf("%v", err)
 	}
 }
 
-// orphanMemberErr is a person setting member, a parked issue under parent in a tree nobody runs,
-// back to todo with the label: the member is at done, so it carries no run, and admission admits
-// it as a root of its own (readmit without carry). What a person decided on it while that tree
-// was nobody's to hear is owed to the architect of the root it becomes. It returns its failure
-// rather than end the test, for the steps that run it inside another operation's window (raceRow,
-// moveInsideAHeldTask).
 func (r *keptRun) orphanMemberErr(member *keptTree, parent string) error {
-	member.issue.Phase, member.issue.Status = phase.Done, "backlog"
-	if err := r.putIssueErr(member.issue); err != nil {
-		return fmt.Errorf("record the parked member %s: %w", member.key, err)
+	legacy := member.issue
+	legacy.Tree, legacy.HandedOverFrom, legacy.Parent = member.key, keptRoot, &parent
+	legacy.Generation++
+	legacy.TreeGeneration = legacy.Generation
+	legacy.Phase, legacy.OwnState = phase.Admitted, record.IssueAdmitted
+	legacy.Status, legacy.DispatchStatus, legacy.HandedOver = "todo", "todo", true
+	legacy.LastDispatchSeq++
+	if err := r.putIssueErr(legacy); err != nil {
+		return fmt.Errorf("seed the legacy root %s: %w", member.key, err)
 	}
-	seq := member.issue.LastDispatchSeq + 1
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("orphan:%s:%d", member.key, seq),
-		intake.DispatchIssue{Key: member.key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
-			Title: member.issue.Title, Parent: parent, Rank: member.issue.Rank, HandedOver: true},
-		r.engine, r.admission); err != nil {
-		return fmt.Errorf("apply the person's todo that carries %s into a tree of its own: %w", member.key, err)
+	if _, err := intake.ApplyFact(r.ctx, r.pool, "controller", fmt.Sprintf("legacy:%s:%d", member.key, legacy.LastDispatchSeq),
+		intake.ControllerTick{}, r.engine, r.admission); err != nil {
+		return fmt.Errorf("admit the legacy root %s: %w", member.key, err)
 	}
 	if err := r.readRank(); err != nil {
 		return err
@@ -1917,16 +1833,10 @@ func (r *keptRun) owedOfTheClosingTree(trees map[string]string) []string {
 // the claim's lease, as a crashed daemon's row keeps it until it lapses (outboxLease), and
 // noteCrash records the lease it left. The run lapses it keptCrashLapseSteps drive steps later
 // (lapseCrashes), and the row runs again at a later step under a fresh claim. A row whose run
-// failed is settled as its lane settles it (runOne). While the drive seeks the carry inside a
-// held task, a start of the root that names kept decisions is the row it runs (soughtStart); while
-// a fault seek needs a row run, it is that row (soughtRow), and the finish is lost to a crash where
-// that seek needs it (crashesForTheDrop).
+// failed is settled as its lane settles it (runOne).
 func (r *keptRun) runRow() {
 	due := r.claimable()
-	pick := r.soughtStart(due)
-	if pick < 0 {
-		pick = r.soughtRow(due)
-	}
+	pick := r.soughtRow(due)
 	if pick < 0 {
 		pick = r.rng.IntN(len(due))
 	}
@@ -1963,9 +1873,7 @@ func (r *keptRun) runRow() {
 // rows, draws how many to run, and claims them in the shuffled order until it holds that many or
 // the list ends. A row whose claim takes nothing, as a lifecycle row of an issue whose lifecycle
 // lane a row claimed before it now holds (outboxLaneFree), runs nothing and is passed over, as a
-// lane passes over a row another lane took. While the drive seeks the carry inside a held
-// task, a start of the root that names kept decisions is claimed first (soughtStart). A row whose
-// run returned nothing is finished and one whose run failed is settled as its lane settles it
+// lane passes over a row another lane took. A failed row is settled as its lane settles it
 // (retryRow). What a step in this mode did is read once every goroutine is done, so a failure it
 // finds is reported with its seed and its trace, which replay may not reproduce exactly.
 func (r *keptRun) runTogether() {
@@ -1974,9 +1882,6 @@ func (r *keptRun) runTogether() {
 	count := 2
 	if most := min(len(due), keptTogether); most > 2 {
 		count = 2 + r.rng.IntN(most-1)
-	}
-	if sought := r.soughtStart(due); sought > 0 {
-		due[0], due[sought] = due[sought], due[0]
 	}
 	before := r.claimStates()
 	answered := r.publisher.answers()
@@ -2163,10 +2068,8 @@ func (r *keptRun) raceOps(publishing int64) []keptRaceOp {
 	if r.parkedOrWaiting() {
 		ops = append(ops, keptRaceOp{kind: "readmit", what: fmt.Sprintf("the re-admission of %s", keptRoot)})
 	}
-	if !r.reservesMembers() {
-		for _, move := range r.moves() {
-			ops = append(ops, keptRaceOp{kind: "move", move: move, what: move.what})
-		}
+	for _, move := range r.moves() {
+		ops = append(ops, keptRaceOp{kind: "move", move: move, what: move.what})
 	}
 	return ops
 }
@@ -4029,9 +3932,7 @@ func (r *keptRun) fatalf(format string, args ...any) {
 // -run is a cacheable flag and the cache keys on the files and the environment rather than on
 // what Postgres holds, so a second identical run would print `ok … (cached)` and run nothing;
 // and -race, which is how CI runs this package (.github/workflows/ci.yaml) and where the
-// schedules that fail come from. A seed driver hard-codes its seeds
-// (kept_decision_carry_seeds_test.go, kept_decision_regression_seeds_test.go) and reads
-// LEGION_KEPT_PROPERTY_SEED not at all, so -run alone names its subtest; under
+// schedules that fail come from. The regression seed driver hard-codes its seeds, so -run alone names its subtest; under
 // TestKeptDecisionsReachTheCurrentArchitectOnce the subtests are the seeds that variable or
 // LEGION_KEPT_PROPERTY_RUNS makes (keptPropertySeeds), so the seed is named with it or -run
 // matches nothing and the command passes having run no test at all, and the step count goes with

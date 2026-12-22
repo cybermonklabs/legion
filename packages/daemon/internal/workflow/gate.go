@@ -924,8 +924,7 @@ func (e *Engine) gateRequestFound(ctx context.Context, tx pgx.Tx, fact intake.Ga
 
 // dispatchArtifact applies an artifact event to the gates registered on that document: the root
 // that owns it, by whose key Dispatch sends its events, takes every event (applyArtifact), and each
-// copy a hand-over carried to a child of its tree, now a root of its own (admit's readmit), takes
-// only an approval, or a verdict of Dispatch, that opens it or keeps it open (copyTakes).
+// legacy copy takes only an approval or a verdict that opens it or keeps it open (copyTakes).
 // register_gate refuses a document of another issue, so no other gate names it as its own. Every
 // kind of event goes the same way: a review, a version, Dispatch's verdict on a version
 // (artifact.digest, intake.DispatchArtifactDigest) and the gate seed's read of Dispatch, with the
@@ -2059,12 +2058,8 @@ func gateClosedSentence(tree string, step record.DesignStep, document string, ve
 // merging under a document nobody had approved, or waiting for an opening it was never told of
 // (dispatch://INFRA-714/spec R5).
 //
-// Two writes of a gate row stay outside it, each because its tree has nobody to tell: the record
-// of a person's approval on a parked root (recordHandover), whose roles are suspended and whose
-// decision goes to the controller instead, and the carry of a gate onto a re-admitted orphan
-// (admit's own write), which is a tree that has not started. The clearing of a told changes
-// request (untellUnresumedChanges) writes a row that cannot move the standing gate at all, since
-// that record is no part of whether a gate is open.
+// A parked root's approval goes to the controller instead of suspended agents. Clearing a
+// told changes request does not change whether the gate is open.
 //
 // version and the row's own document are what the message names, so a reader is sent to the
 // document that moved rather than to the spec. An opening names the person's approval the row

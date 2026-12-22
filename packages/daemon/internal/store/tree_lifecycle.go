@@ -192,8 +192,9 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 			return err
 		}
 		var started, confirmed bool
-		err := tx.QueryRow(ctx, `select cleanup_started, cleanup_confirmed_at is not null from tree_lifecycles
-			where project = $1 and tree = $2 for update`, project, tree).Scan(&started, &confirmed)
+		var epoch int64
+		err := tx.QueryRow(ctx, `select cleanup_started, cleanup_confirmed_at is not null, epoch from tree_lifecycles
+			where project = $1 and tree = $2 for update`, project, tree).Scan(&started, &confirmed, &epoch)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -215,9 +216,10 @@ func (s *Store) ReserveWorkflowTreeCleanup(ctx context.Context, project, tree st
 		var closed, retroOpen bool
 		// Issue keys are unique across projects; the issue row carries the Dispatch project key while
 		// project here is the normalized runtime project, so the key alone names the root.
-		if err := tx.QueryRow(ctx, `select generation, phase = 'done',
+		// A delayed close names the old generation even after a child reopens its tree.
+		if err := tx.QueryRow(ctx, `select generation, phase = 'done' and tree_reopened_epoch is distinct from $2,
 			exists (select 1 from run_retros where tree = $1 and opened_at is not null and ended_at is null)
-			from issues where key = $1 for update`, tree).Scan(&generation, &closed, &retroOpen); err != nil {
+			from issues where key = $1 for update`, tree, epoch).Scan(&generation, &closed, &retroOpen); err != nil {
 			return fmt.Errorf("read workflow tree %s: %w", tree, err)
 		}
 		if uint64(generation) != rootGeneration || !closed || retroOpen {
@@ -303,18 +305,11 @@ type releasingTree struct{ project, tree string }
 // the tree's next epoch. A caller whose reservation is no longer current releases nothing. A retry
 // after a failed release runs it again: releasing what is already gone succeeds.
 //
-// One caller runs a tree's cleanup at a time. Every close row of a workflow tree drives its one
-// reservation (the outbox's reservedTreeClose), and the rows come due together when the tree's
-// linger ends, so a cleanup of a tree another caller is running is a wait and releases nothing.
-// One whose reservation another caller has confirmed meanwhile releases nothing and answers
-// treelifecycle.ErrLifecycleClosed, so the tree is released once.
-//
-// The release deletes every pod of the tree, so the transaction that confirms it also ends the
-// pause's hold of each of them (endTreePausePodHoldsTx, decision 13 of dispatch://INFRA-3759): a
-// hold of a deleted pod would hold nothing, and a project release would name a pod that is gone.
-// The confirmation goes first, since it takes treelifecycle.Serialize, which every writer of a
-// pod hold takes before the issue's lock (LockIssueForPause).
-func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser TreeReleaser) error {
+// The reservation and the per-tree release guard let only one caller release the resources.
+// The confirmation ends the old pods' holds before resuming any requested work, since the
+// release deleted those pods. It takes the lifecycle lock before any issue's lock.
+func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser TreeReleaser,
+	afterConfirm ...func(context.Context, pgx.Tx, string) error) error {
 	running := releasingTree{project: project, tree: tree}
 	if _, taken := s.releasing.LoadOrStore(running, struct{}{}); taken {
 		return wait.Errorf("cleanup of tree %s waits for another caller's cleanup of it to end", tree)
@@ -343,7 +338,15 @@ func (s *Store) CleanupReservedTree(ctx context.Context, project, tree string, e
 		if err := treelifecycle.ConfirmCleanup(ctx, tx, project, tree, epoch); err != nil {
 			return err
 		}
-		return endTreePausePodHoldsTx(ctx, tx, project, tree, time.Now().UTC())
+		if err := endTreePausePodHoldsTx(ctx, tx, project, tree, time.Now().UTC()); err != nil {
+			return err
+		}
+		for _, resume := range afterConfirm {
+			if err := resume(ctx, tx, tree); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 }
 

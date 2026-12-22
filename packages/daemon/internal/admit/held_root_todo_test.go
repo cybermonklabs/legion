@@ -1,7 +1,6 @@
 package admit
 
 import (
-	"context"
 	"io"
 	"log/slog"
 	"reflect"
@@ -10,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -33,16 +31,7 @@ import (
 // back into its tree at phase admitted on a generation of its own, which is the non-goal the spec
 // protects.
 //
-// A held child a person labels out of a closed tree becomes a root of its own, still held
-// (admission's readmit with carry), and waits in the line at todo with the tree it left recorded
-// (record.Issue.HandedOverFrom), which is what makes it a queued root (record.QueuedRoot). Its
-// promotion opens its tree, writes it in_progress, clears that mark and tells its architect of the
-// hold (startMidPhaseMembers, workflow.HeldNotice). From then on it is a held root like any other:
-// once Dispatch shows the in_progress the promotion wrote, a person's todo releases it into the
-// phase the hold is from. While it waits in the line it reads todo already, so a todo event is
-// no status change and releases nothing, and the promotion that a freed slot makes is what starts
-// it. No writer leaves a root held at todo in a tree that opened: the record reads todo only while
-// the carried root waits, and its promotion is the write that opens the tree.
+// A legacy handed-over root may still be queued at a held phase before its tree opens.
 func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 	t.Parallel()
 	const root, child = "LEGION-208", "LEGION-209"
@@ -121,28 +110,13 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		assertSlots(t, pool, []record.Slot{{Issue: root, Index: 0, AdmittedAt: fixedNow}})
 	})
 
-	// carryHeldOrphan is a person's labelled todo of child, held from testing, out of root's closed
-	// tree, seeded as the store holds such a child (TestACarriedRootResumesFromTheApprovedHeadAndTheHold).
-	// It answers the hold the child carries.
-	carryHeldOrphan := func(t *testing.T, pool *pgxpool.Pool, admission *Admission, engine *workflow.Engine) record.Hold {
+	seedHeldRoot := func(t *testing.T, pool *pgxpool.Pool, admission *Admission) record.Hold {
 		t.Helper()
-		parent := root
 		hold := record.Hold{From: phase.Testing, Reason: record.HoldEscalated}
-		inTx(t, pool, func(tx pgx.Tx) {
-			records := record.NewStore()
-			for _, put := range []error{
-				seedPut(context.Background(), tx, records, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-					Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done"}),
-				seedPut(context.Background(), tx, records, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
-					Project: testProject, Title: child, Parent: &parent, Phase: phase.Held, Hold: &hold, Generation: 1, Status: "testing", Rank: "B", LastDispatchSeq: 1}),
-			} {
-				if put != nil {
-					t.Fatalf("seed: %v", put)
-				}
-			}
-		})
-		apply(t, pool, admission, "person-labels", intake.DispatchIssue{Key: child, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated", Status: "todo",
-			Title: child, Parent: root, Rank: "B", HandedOver: true}, engine)
+		stored := queuedRoot(child, root, "B", 2)
+		stored.Phase, stored.Hold, stored.Generation, stored.HandedOverFrom = phase.Held, &hold, 2, root
+		putIssue(t, pool, stored)
+		tick(t, pool, admission, "legacy-root")
 		return hold
 	}
 	// childEvent is a Dispatch event of the carried child at seq, written by a person, or by the
@@ -174,10 +148,10 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		}
 	}
 
-	t.Run("a held root a labelled todo carries is released by a person's todo once its tree opened", func(t *testing.T) {
+	t.Run("a legacy held root is released by a person's todo once its tree opened", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission, engine := newAdmission(t, 1, quiet), newEngine()
-		hold := carryHeldOrphan(t, pool, admission, engine)
+		hold := seedHeldRoot(t, pool, admission)
 		assertPromoted(t, pool, hold)
 		assertSlots(t, pool, []record.Slot{{Issue: child, Index: 0, AdmittedAt: fixedNow}})
 
@@ -207,7 +181,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		pool := migratedPool(t)
 		seedSlotted(t, pool, other, "Z")
 		admission, engine := newAdmission(t, 1, quiet), newEngine()
-		hold := carryHeldOrphan(t, pool, admission, engine)
+		hold := seedHeldRoot(t, pool, admission)
 		assertQueued := func(t *testing.T, when string, seq int64) {
 			t.Helper()
 			queued := issue(t, pool, child)
@@ -248,7 +222,7 @@ func TestATodoOnAHeldRootReleasesTheHold(t *testing.T) {
 		pool := migratedPool(t)
 		seedSlotted(t, pool, other, "Z")
 		admission, engine := newAdmission(t, 1, quiet), newEngine()
-		carryHeldOrphan(t, pool, admission, engine)
+		seedHeldRoot(t, pool, admission)
 
 		toldOf := func() []record.ControllerNotice {
 			var told []record.ControllerNotice

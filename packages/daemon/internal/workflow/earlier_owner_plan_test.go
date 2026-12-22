@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The owner of an issue changes where an orphan is admitted again as a root of its own, and a plan
+// The owner of an issue can change when it joins another tree, and a plan
 // that an earlier owner gave is then passed over at the issue's first step (StartFirstPhase's
 // gateOpened), never in silence: one log line for each version passed over, naming the issue, the
 // generation, the version, its document, its giver and the plan the first step runs; one

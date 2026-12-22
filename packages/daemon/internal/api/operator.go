@@ -690,7 +690,10 @@ func (s *server) closeTree(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cleanup {
-		if err := s.trees.CleanupReservedTree(ctx, s.project, c.Tree, lifecycle.Epoch, s.releaser); err != nil {
+		if err := s.trees.CleanupReservedTree(ctx, s.project, c.Tree, lifecycle.Epoch, s.releaser,
+			func(ctx context.Context, tx pgx.Tx, tree string) error {
+				return intake.ResumeAfterCleanup(ctx, tx, tree, s.handlers...)
+			}); err != nil {
 			s.logFailure("api: cleanup an operator-closed tree", "tree", c.Tree, "error", err)
 			s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf("closed %s's claims, but durable resource cleanup is pending: %v. Retry legion claims close after the reported cleanup error is resolved", c.Tree, err))
 			return

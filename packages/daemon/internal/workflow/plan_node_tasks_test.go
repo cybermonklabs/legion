@@ -1,11 +1,8 @@
 package workflow
 
 import (
-	"context"
 	"reflect"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -34,8 +31,7 @@ func seededNode(key string, generation uint64, version int, tasks ...record.Plan
 // of two tasks, b needing a, the one node written holds a and b, b needing a. A later version taken
 // after the work started, which adds c needing b, writes the node again, whole, holding a, b and c.
 // At the gate's opening of the plan of tasks a to e, which starts a and b, the one node holds each
-// of the five with its needs. The node a hand-over's carry writes (WritePlan) of a run of two tasks
-// holds both.
+// of the five with its needs.
 //
 // The fault it catches is a node that names one task of a plan of several, so a need of another
 // task names a task the node does not hold (its control: planNode filling in the first walk alone,
@@ -82,27 +78,6 @@ func TestThePlanNodeHoldsEachTask(t *testing.T) {
 			nodeTask("c", []string{"reviewer:c"}, "b"), nodeTask("d", []string{"tester:d"}, "a", "c"), nodeTask("e", []string{"implementer:e"}, "d"))
 		if got := planWrites(t, pool, root.Key); !reflect.DeepEqual(got, []record.PlanRecord{want}) {
 			t.Fatalf("the plan nodes of %s at its gate's opening = %+v, want the one node holding a to e with their needs: %+v", root.Key, got, want)
-		}
-	})
-
-	// A hand-over's carry re-admits an orphan at a new generation in the phase it ran in, so its
-	// run never leaves admitted and its node is written at the carry (WritePlan).
-	t.Run("a carried run of two tasks", func(t *testing.T) {
-		t.Parallel()
-		pool := migratedPool(t)
-		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Implementing)
-		seedTasks(t, pool, root.Key, root.Generation,
-			planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
-			planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, needs: []string{"a"}, state: record.TaskWaiting})
-
-		onStored(t, pool, engine, root.Key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			return engine.WritePlan(ctx, tx, issue)
-		})
-
-		want := seededNode(root.Key, root.Generation, 1, nodeTask("a", []string{"implementer:a"}), nodeTask("b", []string{"implementer:b"}, "a"))
-		if got := planWrites(t, pool, root.Key); !reflect.DeepEqual(got, []record.PlanRecord{want}) {
-			t.Fatalf("the plan nodes of the carried %s = %+v, want the one node holding a and b, b needing a: %+v", root.Key, got, want)
 		}
 	})
 }

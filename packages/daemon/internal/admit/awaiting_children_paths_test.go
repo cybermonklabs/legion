@@ -258,11 +258,8 @@ func TestARootSetBackToTodoFromTheBacklogWaitsInTheLineAndHoldsItsSlotUntilItsGa
 	}
 }
 
-// The re-admission's own clear of the held start, read where it is written (readmit's non-orphan
-// branch): a root whose record still stands in awaiting_children when its todo re-admits it — a
-// row no departure of this release leaves, since the leave writes the phase done and takes the
-// held start with it — starts its new generation at admitted with nothing held, rather than
-// failing the record's shape, which refuses a held start beside any other phase.
+// Simulate an older record whose parked root still owns a held start. The new generation must
+// not keep that old task's wait.
 func TestAReadmissionClearsTheHeldStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -295,6 +295,8 @@ var IssueRecordFields = []RecordFieldDecision{
 		Reason: "when the parent last waited on its children, which the late-completion guard compares a phase entry against after the return: the daemon's own mark, reaching no surface"},
 	{Field: "MembersOwed", Column: ColumnWithheld,
 		Reason: "the mark that a re-admission still owes its tree's members their return, which the root's promotion or the pass that finds its tree running clears in the same transaction that brings them back: it is the daemon's own record of a return still to make, and a reader acts on what it causes, the members' starts and their places in `admission.waiting`"},
+	{Field: "TreeReopenedEpoch", Column: ColumnWithheld,
+		Reason: "the epoch at which admission opened a closed root's tree again for its members' work, the fence that lets that tree run while the root stays done: a reader acts on the members' own runs and places in `admission.waiting`, never on the fence itself"},
 	{Field: "TreeGeneration", Column: ColumnWithheld,
 		Reason: "the tree's run, the fence of each member's queued idle release, suspension and design-news credit and of the run of the tree's architect: it parts from the root's `generation` only at the root's next change, which leaves the members and the architect running, so a reader acts on their work and their claims and never on the fence itself"},
 	{Field: "ReadmittedGeneration", Column: ColumnWithheld,

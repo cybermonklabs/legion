@@ -732,7 +732,7 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			StatusRights: issue.StatusRights, PersonScoped: issue.PersonScoped, Requester: statusRequester(actorSession, issue.StatusRole),
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown, Links: links, LinksKnown: linksKnown,
 			WriteID: issue.WriteID, WriteSeq: writeSeq, StatusChanged: statusChanged(event.Type, issue.Changed),
-			CloseAncestors: issue.Ancestors, ParentChanged: slices.Contains(issue.Changed, "parent"),
+			CloseAncestors: issue.Ancestors,
 			ParentReopened: dispatch.Actor(event.Actor).ParentStatusReopen()}, nil
 	}
 	switch event.Type {

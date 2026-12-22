@@ -988,7 +988,7 @@ func TestAStatusRowOfAnUnknownKindFailsNamingItsKind(t *testing.T) {
 // Migration 20261102003600 gives it the kind its marks named, and this is what the outbox then
 // makes of such a row: it decodes, it carries the kind the marks named, and it is judged by the
 // rule of that kind rather than by the ordinary one, which for a marked row would read backwards.
-// A hand-over row, the third mark's, is deleted by migration 20261219224228, which drops the
+// A hand-over row, the third mark's, is deleted by migration 20261222045915, which drops the
 // hand-over. The rows are queued in the old shape and the migration's own statement is applied to
 // them, since this package's pool is migrated to the head before a test can write a row of the
 // old shape; the migration's place in the order, at the schema before it, is held by the store's

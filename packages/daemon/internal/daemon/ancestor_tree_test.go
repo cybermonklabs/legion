@@ -199,10 +199,8 @@ func TestPrepareReadsTheDispatchChainAboveAParent(t *testing.T) {
 	}
 }
 
-// The boot read keeps the same issue out of admission's line: a labelled todo issue whose parent is
-// a backlog child of a running tree is recorded as a root of its own and takes no slot or architect
-// with one free. The boot walks the chain as its listing shows it, so a listed ancestor costs no
-// read of Dispatch.
+// The boot listing can find the nearest recorded ancestor without reading each listed parent
+// again. The child joins the tree but waits for its design gate.
 func TestBootReconcileHoldsATodoUnderABacklogChildOfALiveTree(t *testing.T) {
 	t.Parallel()
 	const tree, parent, child = "CAPTURE-168", "CAPTURE-169", "CAPTURE-214"
@@ -289,14 +287,14 @@ func TestBootReconcileHoldsATodoUnderABacklogChildOfALiveTree(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("read the records: %v", err)
 	}
-	if got == nil || got.Tree != child || got.Status != "todo" {
-		t.Fatalf("%s = %#v, want it recorded todo as a root of its own", child, got)
+	if got == nil || got.Tree != tree || intake.ParentKey(got.Parent) != parent || got.Status != "todo" || got.Phase != phase.Admitted {
+		t.Fatalf("%s = %#v, want an admitted todo in %s with Dispatch parent %s", child, got, tree, parent)
 	}
 	if len(waiting) != 0 || len(slotted) != 1 || slotted[0] != tree {
 		t.Fatalf("waiting %q, slots %q; want nothing waiting and only %s slotted", waiting, slotted, tree)
 	}
 	var starts int
-	if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = $1 and payload->>'tree' = $2`,
+	if err := pool.QueryRow(ctx, `select count(*) from outbox where kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = $1 and issue = $2`,
 		string(claim.RoleArchitect), child).Scan(&starts); err != nil {
 		t.Fatalf("count architect starts: %v", err)
 	}
@@ -359,7 +357,7 @@ func TestATodoHeldUnderAnUnrecordedParentQueuesOnceTheParentLeavesTheLiveTree(t 
 		return slotted
 	}
 
-	deliver(intake.DispatchIssue{Key: child, Seq: 2, Type: "issue.updated", Status: "todo", Title: child, Parent: parent, Rank: "B", HandedOver: true, ResolvedRepo: "acme/widgets"})
+	putOutboxIssue(t, pool, records, queuedUnder(child, parent, tree))
 	if slotOf(child) {
 		t.Fatalf("%s took a slot while its parent %s is an unreleased child of %s", child, parent, tree)
 	}
@@ -453,6 +451,14 @@ func (l *ancestryLine) slotted(key string) (bool, *record.Issue) {
 	return slotted, issue
 }
 
+// An already queued root can hold an ancestry chain read after the root was recorded.
+func queuedUnder(key string, chain ...string) record.Issue {
+	issue := recordedOn(key, key, "todo")
+	issue.Phase, issue.DispatchStatus, issue.Rank, issue.LastDispatchSeq = phase.Admitted, "todo", "B", 2
+	issue.Parent, issue.Ancestry = record.ParentOf(chain[0]), chain
+	return issue
+}
+
 // waiting is whether key waits in admission's line (record.Waiting), held by no live root.
 func (l *ancestryLine) waiting(key string) bool {
 	l.t.Helper()
@@ -485,7 +491,7 @@ func TestAnAncestryHeldRootQueuesOnceARecordedAncestorLeavesTheLiveTree(t *testi
 	line.client.issues[member] = shownUnder(member, "backlog", tree, false)
 	line.client.issues[parent] = shownUnder(parent, "backlog", member, false)
 
-	line.queue(child, parent)
+	putOutboxIssue(t, line.pool, line.records, queuedUnder(child, parent, member, tree))
 	if slotted, issue := line.slotted(child); slotted || issue == nil || !slices.Equal(issue.Ancestry, []string{parent, member, tree}) {
 		t.Fatalf("%s slotted %v, recorded %#v; want it held under %s, the root its chain reaches through %s", child, slotted, issue, tree, member)
 	}
@@ -507,8 +513,8 @@ func TestARereadSkipsARootWhoseChainItCannotRead(t *testing.T) {
 	line.client.issues[shared] = shownUnder(shared, "backlog", tree, false)
 	line.client.issues[stuckParent] = shownUnder(stuckParent, "backlog", shared, false)
 	line.client.issues[movedParent] = shownUnder(movedParent, "backlog", shared, false)
-	line.queue(stuck, stuckParent)
-	line.queue(moved, movedParent)
+	putOutboxIssue(t, line.pool, line.records, queuedUnder(stuck, stuckParent, shared, tree))
+	putOutboxIssue(t, line.pool, line.records, queuedUnder(moved, movedParent, shared, tree))
 	for _, key := range []string{stuck, moved} {
 		if slotted, issue := line.slotted(key); slotted || issue == nil || !slices.Contains(issue.Ancestry, tree) {
 			t.Fatalf("%s slotted %v, recorded %#v; want it held under %s", key, slotted, issue, tree)
@@ -526,11 +532,8 @@ func TestARereadSkipsARootWhoseChainItCannotRead(t *testing.T) {
 	}
 }
 
-// A labelled todo issue whose Dispatch chain reaches a running tree past a recorded root parked out
-// of the workflow (INFRA-214's state: a once-queued root a person moved under the tree and did not
-// release) is held under the running tree, whose release would reach it: the parked root, not
-// live, is passed over rather than ending the chain, whether it is the issue's parent or further up.
-func TestARootHeldPastAParkedRootOnItsChainTakesNoSlot(t *testing.T) {
+// A parked ancestor owns the new child even if another tree runs above it.
+func TestALabelledChildWaitsForItsNearestParkedRoot(t *testing.T) {
 	t.Parallel()
 	const tree, parked, parent, child = "LEGION-168", "LEGION-180", "LEGION-169", "LEGION-214"
 	for _, tc := range []struct {
@@ -547,9 +550,13 @@ func TestARootHeldPastAParkedRootOnItsChainTakesNoSlot(t *testing.T) {
 			line.client.issues[parked] = shownUnder(parked, "backlog", tree, false)
 			line.client.issues[parent] = shownUnder(parent, "backlog", parked, false)
 
-			line.queue(child, tc.under)
-			if slotted, issue := line.slotted(child); slotted || issue == nil || issue.Status != "todo" || !slices.Equal(issue.Ancestry, tc.want) || line.waiting(child) {
-				t.Fatalf("%s slotted %v, waiting %v, recorded %#v; want it held out of the line with chain %v, under %s past %s", child, slotted, line.waiting(child), issue, tc.want, tree, parked)
+			if got := line.queue(child, tc.under).Ancestry; !slices.Equal(got, tc.want) {
+				t.Fatalf("prepared chain = %v, want %v", got, tc.want)
+			}
+			if slotted, issue := line.slotted(child); slotted || issue == nil || issue.Status != "todo" || issue.Tree != parked ||
+				intake.ParentKey(issue.Parent) != tc.under || line.waiting(child) {
+				t.Fatalf("%s slotted %v, waiting %v, recorded %#v; want it in %s under %s, waiting for its parked tree",
+					child, slotted, line.waiting(child), issue, parked, tc.under)
 			}
 		})
 	}
@@ -564,8 +571,8 @@ func TestARereadReadsOnlyTheRootsWhoseChainHoldsTheEventsIssue(t *testing.T) {
 	line := newAncestryLine(t, tree)
 	line.client.issues[movedParent] = shownUnder(movedParent, "backlog", tree, false)
 	line.client.issues[keptParent] = shownUnder(keptParent, "backlog", tree, false)
-	line.queue(moved, movedParent)
-	line.queue(kept, keptParent)
+	putOutboxIssue(t, line.pool, line.records, queuedUnder(moved, movedParent, tree))
+	putOutboxIssue(t, line.pool, line.records, queuedUnder(kept, keptParent, tree))
 
 	line.client.reads = nil
 	prepared, err := line.w.prepareRepository(ctx, intake.DispatchIssue{Key: unrelated, Seq: 4, Type: "issue.updated", Status: "backlog", Title: unrelated, Parent: tree, Rank: "C", ResolvedRepo: "acme/widgets"})
@@ -607,7 +614,7 @@ func TestAStaleEventOfAMovedAncestorBringsBackNoAncestryHold(t *testing.T) {
 	}
 	line.client.issues[member] = shownUnder(member, "backlog", tree, false)
 	line.client.issues[parent] = shownUnder(parent, "backlog", member, false)
-	line.queue(child, parent)
+	putOutboxIssue(t, line.pool, line.records, queuedUnder(child, parent, member, tree))
 	if _, issue := line.slotted(child); issue == nil || !slices.Contains(issue.Ancestry, tree) || line.waiting(child) {
 		t.Fatalf("%s recorded %#v; want it held under %s", child, issue, tree)
 	}

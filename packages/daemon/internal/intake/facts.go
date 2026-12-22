@@ -97,7 +97,6 @@ type DispatchIssue struct {
 	ParentReopened bool
 	// CloseAncestors is the chain in the event itself, independent of admission's ancestry read.
 	CloseAncestors []string
-	ParentChanged  bool
 	// PersonActor is the person who asked for the state the event shows: a Dispatch user actor's
 	// nonempty id as decoded, or the name a route's own write through the operator's grant gives
 	// (api's recordOwnStatusWrite). A later request of either, or of a person through a bearer

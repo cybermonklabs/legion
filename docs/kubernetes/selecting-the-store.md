@@ -265,7 +265,7 @@ Neither `workspace-init` looks for a session file, and neither is told to expect
 A launch that creates the issue's pod provisions its workspace from the issue's pushed branch and continues its own session from the table;
 a role launched into the pod already running provisions nothing and continues its session in the workspace the roles before it left.
 Which launch is which, and what goes with a pod, is stated once in [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), and for a kept volume in [A kept volume on a microVM pod](a-kept-volume-on-a-microvm-pod.md#a-kept-volume-on-a-microvm-pod).
-A child issue re-admitted as a root of its own keeps its roles' sessions the same way (`Machine.Retree`): they are rows, so no session file is carried into the new tree (a kept volume, where the Sandbox has one, stays with the relabelled Sandbox).
+When a closed child's next change starts in its tree, its roles can resume their recorded sessions even if cleanup deleted the old Sandbox.
 
 An agent whose workspace is newer than its session is told so before its next turn.
 Provisioning records when it created a workspace, in the workspace's own `.jj/legion-created`, which jj never snapshots (`workspace.RecordCreated`).
