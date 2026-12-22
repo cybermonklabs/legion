@@ -16,10 +16,12 @@ type githubClient struct {
 	base   string
 	token  string
 	client *http.Client
+	// wait sleeps for d or until ctx ends, while GitHub's rate limit holds a read back (doWaiting).
+	wait func(ctx context.Context, d time.Duration) error
 }
 
 func newGitHubClient(base, token string, transport http.RoundTripper) githubClient {
-	return githubClient{base: base, token: token, client: &http.Client{
+	return githubClient{base: base, token: token, wait: sleepContext, client: &http.Client{
 		Transport: transport,
 		Timeout:   time.Minute,
 		CheckRedirect: func(next *http.Request, via []*http.Request) error {
@@ -145,7 +147,7 @@ func (g githubClient) get(ctx context.Context, address string, into any) (string
 	if g.token != "" {
 		req.Header.Set("Authorization", "Bearer "+g.token)
 	}
-	resp, err := g.client.Do(req)
+	resp, err := g.doWaiting(ctx, req)
 	if err != nil {
 		return "", err
 	}
