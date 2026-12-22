@@ -255,8 +255,8 @@ type Task struct {
 	// passed head at another head than the one the loader read PassedHeadOnMain at drops the fact
 	// and sets it (passedAt: a pass, passAttested, or the end of a hold as work on main,
 	// applyOnMain). Nothing clears it, since main only grows; the record keeps it on the task's row
-	// (record.PlanTask.WasOnMain). Only the return rule reads it (neverReturns, R7): no move back and
-	// no failure returns work that was on main.
+	// (record.PlanTask.WasOnMain). Only the return rule reads it (neverReturns, R7): no move back, no
+	// failure and no settle's return sends back work that was on main.
 	WasOnMain bool
 }
 
