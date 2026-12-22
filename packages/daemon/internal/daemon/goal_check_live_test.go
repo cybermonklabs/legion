@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -607,9 +608,12 @@ func (r *goalLive) configureGH(repo *archRepo, number int, head, evidenceFile, w
 	t := r.t
 	bin := t.TempDir()
 	path := filepath.Join(bin, "gh")
-	help, err := exec.LookPath("gh")
-	if err != nil {
-		t.Fatal(err)
+	help := os.Getenv("LEGION_E2E_GH_HELP_PATH")
+	if help == "" {
+		help = lookpath.CompiledOn(os.Getenv("PATH"), "gh")
+	}
+	if _, native, err := lookpath.Kind(help); !filepath.IsAbs(help) || err != nil || !native {
+		t.Fatal("set LEGION_E2E_GH_HELP_PATH to the native GitHub CLI executable used to read command help")
 	}
 	pullPath := fmt.Sprintf("repos/%s/pulls/%d", repo.full(), number)
 	comparePath := "repos/" + repo.full() + "/compare/main..." + head
@@ -671,7 +675,7 @@ exec curl --fail-with-body --silent --show-error --max-time 15 %q/"$path"
 		fmt.Sprintf("https://github.com/%s/pull/%d", repo.full(), number)+
 		" --json state,statusCheckRollup,reviewDecision,reviews`. The scratch GitHub returns the raw pull-request metadata including its head."+
 		"\nRead the changed files separately with `gh api "+pullPath+"/files`.\n")
-	wrong, err := runGH("pr", "view", fmt.Sprint(number+1))
+	wrong, err := runGH("pr", "view", fmt.Sprintf("https://github.com/%s/pull/%d", repo.full(), number+1))
 	if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 2 || !strings.Contains(string(wrong), "has no pull request") {
 		t.Fatalf("fixture gh did not refuse a different pull request: %s (%v)", wrong, err)
 	}
