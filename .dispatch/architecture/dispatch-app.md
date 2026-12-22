@@ -1,7 +1,7 @@
 ---
 title: Dispatch application assembly
 parent: dispatch-server
-depends_on: [dispatch-lib, dispatch-platform, dispatch-projects, dispatch-identity, dispatch-github, dispatch-graph, dispatch-issues, dispatch-documents, dispatch-architecture, dispatch-priorities, dispatch-deploys, dispatch-delivery, dispatch-store, dispatch-legion, dispatch-asks, dispatch-posts, dispatch-checks, dispatch-agents, dispatch-search, dispatch-going, dispatch-usecases, dispatch-api, dispatch-model, envoy-listener, clock, contracts, weborigin, dispatch-web, envoy, envoy-ci-evidence, dispatch-refs, dispatch-versions, release-engineering, dispatch-telemetry]
+depends_on: [dispatch-lib, dispatch-platform, dispatch-projects, dispatch-identity, dispatch-github, dispatch-graph, dispatch-issues, dispatch-documents, dispatch-architecture, dispatch-priorities, dispatch-deploys, dispatch-delivery, dispatch-store, dispatch-legion, dispatch-asks, dispatch-posts, dispatch-checks, dispatch-agents, dispatch-search, dispatch-going, dispatch-usecases, dispatch-api, dispatch-model, envoy-listener, clock, contracts, weborigin, dispatch-web, envoy, envoy-ci-evidence, dispatch-refs, dispatch-versions, dispatch-telemetry]
 paths:
   - packages/envoy/cmd/dispatch
   - packages/envoy/cmd/dispatch-migrate
