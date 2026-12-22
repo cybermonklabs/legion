@@ -290,7 +290,8 @@ export function applyCodes(
   };
   for (const ask of asks) {
     if (!isStandaloneQuestion(ask)) continue;
-    totals[codes[ask.id] ?? "uncoded"] += 1;
+    const code = codes[ask.id];
+    if (code !== undefined) totals[code] += 1;
   }
   return totals;
 }
