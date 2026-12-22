@@ -20,9 +20,9 @@ control.
   Other moves out of the workflow do not ask for this match.
 - A next change may keep waiting before it opens its own pull request, even while held.
   Where only an older carried person request holds the wait, it does not name that person.
-- An authorized controller's backlog or icebox parks the issue without ending the wait. An
-  authorized todo resumes verifying in the same generation, or restarts a parked next change in a
-  new generation carrying the reasons that still stand.
+- A marked status write from a verified managing architect can park or resume its own child.
+  An authorized todo resumes verifying in the same generation, or restarts a parked next change
+  in a new generation carrying the reasons that still stand.
 - Other non-person moves out of the workflow, including a controller's done, are set back and
   judged. The judge closes on the checks only where its wait is done.
 - A person's todo goes to the request or reentry path; it need not start another change.
@@ -42,13 +42,15 @@ open Close
 /-- Who writes a status in Dispatch. `person` is a Dispatch user's own event or the operator's;
 `owningArchitect` a session that holds the architect claim that owns the issue; `treeSession`
 another session that holds a claim of the issue's tree; `outsideSession` a session that holds none;
-`controller` the controller session's `set_status`. -/
+`controller` the controller session's `set_status`; `managingArchitect` a marked status write after
+the engine has verified the parent's authority over its own child. -/
 inductive Writer where
   | person
   | owningArchitect
   | treeSession
   | outsideSession
   | controller
+  | managingArchitect
   deriving DecidableEq, Repr
 
 /-- A non-daemon Dispatch status move, delivered live or recovered from the event log.
@@ -147,8 +149,8 @@ inductive Door where
   | merge (lingers : Bool)
   /-- The close's judge (`judgeClose`), which every event that changes an input of the wait calls. -/
   | judge
-  /-- An authorized todo that resumes a controller's park, after validating the parked issue. -/
-  | resumeParked
+  /-- A todo after validating the parked issue. The writer must be authorized to resume it. -/
+  | resumeParked (writer : Writer)
   /-- The common standing writer after a task completion, including the core adapter's move. -/
   | taskCompletion (completion : TaskCompletion)
   deriving DecidableEq, Repr
@@ -188,10 +190,17 @@ inductive DoneBy where
   | atMerge
   deriving DecidableEq, Repr
 
+/-- Go's authority to park or resume verification (`workflow/engine_dispatch.go:407–409,444–475`).
+`managingArchitect` requires a marked, non-daemon write on the architect's child, not a root; it grants no authority to write done. -/
+def verificationStatusAuthorized (writer : Writer) (status : String) : Bool :=
+  (writer == .controller && (status == "backlog" || status == "icebox" || status == "todo")) ||
+  (writer == .managingArchitect && (status == "backlog" || status == "todo")) ||
+  (writer == .person && status == "todo")
+
 private def decideStatus (writer : Writer) (s : String) (personMayClose : Bool) : Action :=
   if outOfWorkflow s then
     if personMayClose then .personsClose
-    else if writer == .controller && (s == "backlog" || s == "icebox") then .parkWait
+    else if verificationStatusAuthorized writer s then .parkWait
     else .setBackAndJudge
   else if writer == .person && s == "todo" then .request else .setBack
 
@@ -206,7 +215,7 @@ def decide : Door → Action
       decideStatus writer event.status false
   | .merge _ => .enterVerifying
   | .judge => .judgeClose
-  | .resumeParked => .resumeWait
+  | .resumeParked writer => if verificationStatusAuthorized writer "todo" then .resumeWait else .setBack
   | .taskCompletion c =>
     if c.wouldStandDone && c.inWorkflow && c.phase != "verifying" then
       if c.worksOpenChange then .judgeOpenChange
@@ -383,19 +392,36 @@ theorem controller_park_keeps_wait (w : WaitRecord) (s : String)
   have hs : outOfWorkflow s = true := by
     simp only [Bool.or_eq_true] at h
     rcases h with hs | hs <;> simp [outOfWorkflow, hs]
-  simp [decide, decideStatus, waitAfter, h, hs]
+  have hw : verificationStatusAuthorized .controller s = true := by
+    simp only [Bool.or_eq_true] at h
+    rcases h with hs | hs <;> simp [verificationStatusAuthorized, hs]
+  simp [decide, decideStatus, waitAfter, hw, hs]
 
 theorem controller_resume_keeps_wait (w : WaitRecord) (h : w.place = .verifying) :
-    waitAfter (decide .resumeParked) (.parked w) = .active w := by
-  simp [decide, waitAfter, h]
+    waitAfter (decide (.resumeParked .controller)) (.parked w) = .active w := by
+  simp [decide, verificationStatusAuthorized, waitAfter, h]
 
 theorem controller_resume_restarts_change (w : WaitRecord) (h : w.place = .nextChange) :
-    waitAfter (decide .resumeParked) (.parked w) =
+    waitAfter (decide (.resumeParked .controller)) (.parked w) =
       .restartingChange (w.generation + 1) w.openReasons := by
-  simp [decide, waitAfter, h]
+  simp [decide, verificationStatusAuthorized, waitAfter, h]
 
 theorem controller_done_goes_to_judge :
     decide (.status .controller "done") = .setBackAndJudge := rfl
+
+example (w : WaitRecord) (h : w.place = .verifying) :
+    waitAfter (decide (.statusEvent ⟨.managingArchitect, "architect", false, "backlog"⟩ .unnamed))
+      (.active w) = .parked w ∧
+    waitAfter (decide (.resumeParked .managingArchitect)) (.parked w) = .active w := by
+  change waitAfter .parkWait (.active w) = .parked w ∧ waitAfter .resumeWait (.parked w) = .active w
+  simp [waitAfter, h]
+
+example :
+    decide (.statusEvent ⟨.owningArchitect, "architect", false, "backlog"⟩ .unnamed) = .setBackAndJudge ∧
+    decide (.resumeParked .owningArchitect) = .setBack ∧
+    decide (.statusEvent ⟨.managingArchitect, "architect", false, "done"⟩ .unnamed) = .setBackAndJudge ∧
+    decide (.statusEvent ⟨.managingArchitect, "architect", false, "icebox"⟩ .unnamed) = .setBackAndJudge := by
+  decide
 
 /-- A status door permitted to end the wait as a person's act. A raw event must carry
 an accepted person identity, and a named wait restricts only done. -/
@@ -443,7 +469,7 @@ theorem doors_sound : DoorsSound decide := by
   | judge =>
     simp only [decide, writesDone] at h
     split at h <;> simp_all
-  | resumeParked => simp [decide, writesDone] at h
+  | resumeParked writer => simp only [decide] at h; split at h <;> simp [writesDone] at h
   | taskCompletion c =>
     simp only [decide] at h
     split at h <;> (try split at h) <;> (try split at h) <;> simp [writesDone] at h
