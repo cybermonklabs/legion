@@ -426,8 +426,8 @@ theorem GateFrame.emit {a b : Stepping} (h : GateFrame a b) (e : Effect) : GateF
 theorem GateFrame.tasks {a b : Stepping} (h : GateFrame a b) (l : List Task) : GateFrame a { b with s.tasks := l } :=
   h.trans ⟨l, b.s.told, b.s.lastEffect, rfl⟩
 
-theorem queueAttestationRead_gate (st : Stepping) (s : State) (T : Task) :
-    GateFrame st (queueAttestationRead st s T) := by
+theorem queueAttestationRead_gate (st : Stepping) (s : State) (T : Task) (scoped : Bool := false) :
+    GateFrame st (queueAttestationRead st s T scoped) := by
   unfold queueAttestationRead
   dsimp only
   repeat' split
@@ -484,8 +484,8 @@ theorem mergeAttested_fixed (st : Stepping) (ti : Nat) :
     rw [SettleAttest.mergeAttested_reads]
     dsimp only
     split
+    · exact (finishRounds_gate _ st).trans (queueAttestationRead_gate _ _ _ true)
     · exact finishRounds_gate _ st
-    · exact (finishRounds_gate _ st).trans (queueAttestationRead_gate _ _ _)
   obtain ⟨tasks, told, L, e⟩ := h
   rw [e]
   exact ⟨rfl, rfl, rfl, rfl⟩

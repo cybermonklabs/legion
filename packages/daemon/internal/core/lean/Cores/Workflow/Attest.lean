@@ -836,6 +836,17 @@ def gateAttestationsCovered (s : State) (merger : Task) : Bool :=
       !isStepPlace attester place || (attestedInputs s attester place).all fun id =>
         !reads s.tasks merger.id id || attestationCovered s attester place id
 
+/-- A passed, non-merging input with a head can proceed at this gate before its own
+co-read attestation closes (`workflow/attest.go`, `gateInputReady`). -/
+def gateInputReady (t : Task) : Bool :=
+  inputDone t || (t.state == TaskPassed && t.passedHead != "" && !merges t)
+
+def gateInputsReady (tasks : List Task) (t : Task) : Bool :=
+  !tasks.any (fun u => u.id != t.id && !gateInputReady u && reads tasks t.id u.id)
+
+def readInputsReady (s : State) (t : Task) : Bool :=
+  if waitsAtMergeGate t then gateInputsReady s.tasks t else inputsDone s.tasks t
+
 def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
   let inputs := implementationInputs s.tasks t
   for a in s.evidence do
@@ -906,7 +917,7 @@ change, so no read of it says otherwise: the settle returns `t` to its last impl
 `Step.lean`), unless it stands as on main (LEGION's decision of 2026-12-16 22:36Z, INFRA-3570; main's
 `workflow/attestation.go:216-229` at 22fa0ba1). -/
 def readLacksInput (s : State) (t : Task) : Bool :=
-  implements t && inputsDone s.tasks t && readStands s t &&
+  implements t && readInputsReady s t && readStands s t &&
     (!joinedCurrent s.tasks t || !containsAttestationHeads s t)
 
 /-- Go's `unreadable`, main's (`workflow/attestation.go:1037-1054` at 22fa0ba1): the read of `t`'s head is due but can
@@ -920,15 +931,15 @@ through the ordinary start (LEGION's decisions of 2026-12-17 06:33Z and 08:05Z),
 implements nothing, passed or waiting at the gate (`rejoinAttester`, 08:05Z; main's `:800-804`), unless it stands as on
 main (`returnLacking`, `Step.lean`). INFRA-3570. -/
 def unreadable (s : State) (t : Task) : Bool :=
-  inputsDone s.tasks t && (readInputs s t).2 && !readStands s t && !(latestRunAt s.runs t.id t.«at»).2
+  readInputsReady s t && (readInputs s t).2 && !readStands s t && !(latestRunAt s.runs t.id t.«at»).2
 
 /-- Go's `queueAttestationRead`, main's (`workflow/attestation.go:1003-1027` at 22fa0ba1): the ancestry read of `t`'s
 head, asked where its needs are done and no read of its own current head stands for the inputs it needs now
 (`readStands`), once in a step. A head is read once for those inputs: a read that stands answers for them, whether it
 found every one or lacks one (`readLacksInput`). The read names the entry of `t`'s run at its place; where the current
 generation holds none, no read is asked (`unreadable`). -/
-def queueAttestationRead (st : Stepping) (s : State) (t : Task) : Stepping :=
-  if !inputsDone s.tasks t || readStands s t then st
+def queueAttestationRead (st : Stepping) (s : State) (t : Task) (scoped : Bool := false) : Stepping :=
+  if !scoped && !inputsDone s.tasks t || readStands s t then st
   else
     let (run, ok) := latestRunAt s.runs t.id t.«at»
     if !ok then st
@@ -936,6 +947,9 @@ def queueAttestationRead (st : Stepping) (s : State) (t : Task) : Stepping :=
       let read : ReadInputs := { task := t.id, attempt := t.joinAttempt, position := t.«at», entry := run.entry }
       if st.effects.any (fun e => e.kind == EffectReadInputs && e.inputs == read) then st
       else (emit st { (default : Effect) with kind := EffectReadInputs, inputs := read }).2
+
+def queueGateAttestationRead (st : Stepping) (s : State) (t : Task) : Stepping :=
+  queueAttestationRead st s t true
 
 def doneTasks (tasks : List Task) : Nat := Id.run do
   let mut n := 0
@@ -991,16 +1005,24 @@ def finishAttested (st : Stepping) : Stepping :=
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone
 
-/-- The merge gate (`workflow/attest.go:888–909`): finish attested tasks, ask for the
-merger's ancestry read if it is not on main, and check only the tasks it reads. -/
+/-- The merge gate and whether its ancestry read is due (`workflow/attest.go`,
+`MergeGateJudgement`). Direct inputs can allow a read before transitive inputs are ready. -/
+def mergeGateJudgement (s : State) (id : String) : Bool × Bool :=
+  let (t, found) := taskOf s.tasks id
+  if !found || !merges t then (false, false)
+  else
+    let ready := gateInputsReady s.tasks t
+    let merged := onMain t
+    let read := !merged && !readStands s t && (ready || inputsDone s.tasks t)
+    (ready && !auxiliaryPending s t.id 0 && (merged ||
+      (passedHeadCurrent s t && joinedCurrent s.tasks t &&
+        gateAttestationsCovered s t && containsAttestationHeads s t)), read)
+
 def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping :=
   let finished := finishAttested st
   let t := finished.s.tasks.getD ti default
-  let st := if onMain t then finished else queueAttestationRead finished finished.s t
-  let waiting := st.s.tasks.any fun u => u.id != t.id && !inputDone u && reads st.s.tasks t.id u.id
-  (!waiting && !auxiliaryPending st.s t.id 0 && (onMain t ||
-    (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
-      gateAttestationsCovered st.s t && containsAttestationHeads st.s t)), st)
+  let (ready, read) := mergeGateJudgement finished.s t.id
+  (ready, if read then queueGateAttestationRead finished finished.s t else finished)
 
 /-- Go's `waitAttestation`: the task waits for its attestation. It withdraws the starts still owed at its place and
 role (entry superseded), as `enter`'s busy branch and `awaitAgent` do before a wait, since a wait's release owes a

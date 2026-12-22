@@ -370,7 +370,8 @@ theorem frame_waitAgent (st : Stepping) (t : Task) (step : LineStep) (start : Ow
   · exact hM.2.2.1
   · exact (hM.trans (same_emit _ _)).2.2.2
 
-theorem same_queue (st : Stepping) (s : State) (T : Task) : Same st (queueAttestationRead st s T) := by
+theorem same_queue (st : Stepping) (s : State) (T : Task) (scoped : Bool := false) :
+    Same st (queueAttestationRead st s T scoped) := by
   unfold queueAttestationRead
   dsimp only
   repeat' split
@@ -530,12 +531,12 @@ theorem whole_finishRounds : ∀ (fuel : Nat) (st : Stepping), Whole st (finishR
 
 theorem whole_finishAttested (st : Stepping) : Whole st (finishAttested st) := whole_finishRounds _ st
 
-/-- The gate's read (`mergeAttested`): none for a task whose work is on main, else `queueAttestationRead`. -/
+/-- The gate's ancestry read, when its judgement asks for one, changes no task. -/
 theorem same_gateQueue (F : Stepping) (t : Task) :
-    Same F (if onMain t = true then F else queueAttestationRead F F.s t) := by
+    Same F (if (mergeGateJudgement F.s t.id).2 then queueGateAttestationRead F F.s t else F) := by
   split
+  · exact same_queue _ _ _ true
   · exact Same.refl _
-  · exact same_queue _ _ _
 
 theorem whole_mergeAttested (st : Stepping) (ti : Nat) : Whole st (mergeAttested st ti).2 := by
   exact (whole_finishAttested st).trans

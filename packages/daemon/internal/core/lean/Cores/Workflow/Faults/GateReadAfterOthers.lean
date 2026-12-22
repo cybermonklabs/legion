@@ -1,19 +1,12 @@
 import Cores.Workflow.Faults.SettleGateFaults
 
 /-!
-# GateReadAfterOthers: the merge's gate asks the ancestry read only where every other task is done
+# A merge's ancestry read ignores unrelated tasks
 
-The copy's `mergeAttested` before LEGION's ruling of 2026-12-15 (22:33Z): after the rounds it returned the gate shut at
-the first other task not done, before `queueAttestationRead`, so a gate that another task keeps shut asked no read.
-doc.go:569-574 reads "before it is read, each task whose attestation is complete is made done, and the ancestry read T's
-attestation waits for is asked (read_attestations), once in a step", wherever the gate is read, and LEGION ruled that
-the code follows doc.go. `SettleAttest.mergeAttested_reads` states it of the copy.
-
-`gateReadCase` is `SettleAttest.gateCase` (`m` waits for attestation at its last step before its merge, `o` is not
-done) with a run of `m`'s implementer at its place, so that `m`'s read can be asked (`case_facts`). `refutes`: there
-the planted gate asks no read, and the gate's stepping that `mergeAttested_reads` states asks `m`'s. `control`: the
-copy's settle on the same input asks `m`'s read and leaves `m` waiting for attestation; the planted settle,
-`settleAttestations` with the planted gate (`brokenSettle`), asks no read.
+The plant checks every other task before it considers the read. The core instead reads
+on a non-main unread head when the scoped gate inputs are ready or the direct inputs are done.
+On `gateReadCase`, the running task `o` is unrelated; only the copy asks the read.
+The same run with `o` as a direct need does not ask a read.
 -/
 
 namespace Workflow.Faults.GateReadAfterOthers
@@ -101,13 +94,11 @@ theorem case_facts :
     ReadDue gateReadCase.s { gateReadCase.s.tasks.getD 0 default with state := TaskPassed } := by
   decide +kernel
 
-/-- The planted gate is not the gate's stepping doc.go:569-574 states (`mergeAttested_reads`, which asks no read of a
-task whose work is on main, main's 22fa0ba1): on `gateReadCase`, `m` not on main, the rounds then `m`'s ancestry read
-ask `m`'s read, and the planted gate, which `o` shuts before the read, asks none. -/
+/-- The plant suppresses an ancestry read that the scoped judgement asks for. -/
 theorem refutes :
     ¬ ∀ (st : Stepping) (ti : Nat), (oldMergeAttested st ti).2 =
       (let F := finishAttested st; let t := F.s.tasks.getD ti default;
-        if onMain t then F else queueAttestationRead F F.s t) := by
+        if (mergeGateJudgement F.s t.id).2 then queueGateAttestationRead F F.s t else F) := by
   intro h
   have := congrArg (fun x : Stepping => x.effects.any (fun f => f.kind == EffectReadInputs && f.inputs.task == "m"))
     (h gateReadCase 0)
@@ -122,6 +113,13 @@ theorem control :
       ((settleAttestations gateReadCase).s.tasks.getD 0 default).wait = WaitAttestation ∧
       (brokenSettle gateReadCase).effects.any (fun f => f.kind == EffectReadInputs) = false ∧
       ((brokenSettle gateReadCase).s.tasks.getD 0 default).wait = WaitAttestation := by
+  decide +kernel
+
+/-- A running direct need really does hold the read, unlike the unrelated task above. -/
+example :
+    let m := { gateReadCase.s.tasks.getD 0 default with needs := ["o"] }
+    let st := { gateReadCase with s.tasks := gateReadCase.s.tasks.set 0 m }
+    (mergeAttested st 0).2.effects.any (·.kind == EffectReadInputs) = false := by
   decide +kernel
 
 /--
