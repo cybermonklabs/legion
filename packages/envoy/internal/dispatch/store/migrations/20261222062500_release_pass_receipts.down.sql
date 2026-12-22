@@ -1,4 +1,4 @@
--- 20261203123505_release_pass_receipts.down.sql
+-- 20261222062500_release_pass_receipts.down.sql
 --
 -- An image rollback leaves the receipts in place. An operator can undo the migration by hand
 -- only before any receipt has been written and with no process of this release running. The
@@ -10,8 +10,8 @@ begin
     if exists (select 1 from release_pass_receipts) then
         raise exception using
             errcode = 'object_not_in_prerequisite_state',
-            message = '20261203123505_release_pass_receipts.down.sql refuses: release_pass_receipts holds completion records. Nothing was changed; roll back with the image alone.';
+            message = '20261222062500_release_pass_receipts.down.sql refuses: release_pass_receipts holds completion records. Nothing was changed; roll back with the image alone.';
     end if;
     drop table release_pass_receipts;
-    delete from schema_migrations where version = 20261203123505;
+    delete from schema_migrations where version = 20261222062500;
 end $$;
