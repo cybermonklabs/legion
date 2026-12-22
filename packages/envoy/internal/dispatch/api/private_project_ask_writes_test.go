@@ -85,7 +85,9 @@ func askWrites() []askWrite {
 	return []askWrite{
 		{route: "GET /api/v1/asks/{id}", path: "/api/v1/asks/{id}", answered: true},
 		{route: "GET /api/v1/asks/{id}/followers", path: "/api/v1/asks/{id}/followers", followed: true},
+		{route: "GET /api/v1/asks/{id}/rewrites/stream", path: "/api/v1/asks/{id}/rewrites/stream"},
 		{route: "GET /api/v2/asks/{id}", path: "/api/v2/asks/{id}?include=thread", answered: true},
+		{route: "GET /api/v2/asks/{id}/rewrites/stream", path: "/api/v2/asks/{id}/rewrites/stream"},
 		{route: "GET /api/v2/me/marks/{kind}/{id}", path: "/api/v2/me/marks/ask/{id}", snoozed: true},
 		{route: "GET /api/v2/me/marks/{kind}/{id}", path: "/api/v2/me/marks/thread/{id}", replied: true},
 		{route: "PATCH /api/v1/asks/{id}", path: "/api/v1/asks/{id}", body: reword},
