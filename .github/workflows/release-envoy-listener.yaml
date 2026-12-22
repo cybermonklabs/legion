@@ -1183,7 +1183,9 @@ jobs:
   # Run dependency code only after publication, in a separate read-only job.
   compare_previous_release:
     needs: release_publish
-    if: ${{ !cancelled() && needs.release_publish.outputs.published == 'true' }}
+    if: >-
+      always() && !cancelled() && needs.release_publish.result != 'skipped' &&
+      needs.release_publish.outputs.published == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
@@ -1217,3 +1219,6 @@ jobs:
         run: |
           bazel test --config=ci --repo_env="TWO_BUILDS_PREVIOUS=$PREVIOUS" \
             //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test
+      - name: Check that no release credential reached this job
+        if: always()
+        run: .github/scripts/release-push.sh no-credential

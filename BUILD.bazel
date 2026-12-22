@@ -47,6 +47,8 @@ tool_harness_test(
     data = [
         ".github/actions/private-names-packed-plugin/action.yml",
         ".github/actions/private-names-release-notes/action.yml",
+        ".github/actions/remote-cache-drain/action.yml",
+        ".github/actions/setup-bazel/action.yml",
         ".github/scripts/shell_commands.py",
         ".github/scripts/workflow_conditions.py",
         ".github/workflows/release.yaml",
@@ -67,6 +69,8 @@ tool_harness_test(
         ".github/actions/install-changie/action.yml",
         ".github/actions/private-names-packed-plugin/action.yml",
         ".github/actions/private-names-release-notes/action.yml",
+        ".github/actions/remote-cache-drain/action.yml",
+        ".github/actions/setup-bazel/action.yml",
         ".github/actions/setup-bun/action.yml",
         ".github/scripts/workflow_paths.py",
         ".github/workflows/frontdoor-tailscale-image.yaml",
