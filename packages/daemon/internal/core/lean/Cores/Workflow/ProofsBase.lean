@@ -1299,14 +1299,14 @@ theorem report_later {s : State} {t : Core.Time} {r : Report} (hJ : Judged s r) 
     have rh := hhead
     simp only [Case.reviewBasis, Case.decidesReview, Case.late, fc, Bool.true_and, Bool.and_true] at rh
     by_cases hAt : AttestationRefused s r
-    · have hAt' := (attestationRefused_copy.mp hAt)
+    · have hAt' := (attestationRefused_copy s r).mp hAt
       simp only [Case.attestingRow, Case.attestingPlace, Case.decidesReview, Case.late, fc,
         Bool.true_and, Bool.and_true, ← bne_iff_ne] at hAt'
       navigate [↓ite_serves hJ.1.1.1, ↓ite_entry fe, ↓ite_return hw, f0, g1, g2, g3, fwk, hPlace, fc, hl', hg, hF', rh, hAt']
       exact Or.inr ⟨_, _, _, rfl⟩
     have hAt' : ((attestationOfAt s (Case.task s r) (Case.attestingRow s r) (Case.entry s r) r
         (Case.attestingPlace s r) (Case.current s r) (Case.late s r)).2.1 != "") = false :=
-      bne_eq_false_iff_eq.mpr (Classical.not_not.mp (mt attestationRefused_copy.mpr hAt))
+      bne_eq_false_iff_eq.mpr (Classical.not_not.mp (mt (attestationRefused_copy s r).mpr hAt))
     simp only [Case.attestingRow, Case.attestingPlace, Case.decidesReview, Case.late, fc,
       Bool.true_and, Bool.and_true] at hAt'
     by_cases hB : BodyMismatch s r

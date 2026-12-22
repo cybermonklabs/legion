@@ -438,6 +438,9 @@ theorem carryLegacyApproval_tasks (st : Stepping) (ti : Nat) (head : String) (di
     · exact Or.inl rfl
     split
     · right
+      have hplace : (legacyReviewPlace (st.s.tasks.getD ti default) (mergePlace (st.s.tasks.getD ti default))).1 =
+          rolePlace (st.s.tasks.getD ti default) Reviewer := congrArg Prod.fst hp
+      rw [hplace]
       let reset := { st with s.pullRequest.resetWhy := missingPriorApproval }
       change (rerunAgain reset ti missingPriorApproval [rolePlace t Reviewer] false).s.tasks =
         putTask st.s.tasks ti { t with reruns := joinReruns t [rolePlace t Reviewer] }
