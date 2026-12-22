@@ -60,8 +60,9 @@ The entry identifies the constraint, trigger or unsupported column type it handl
 
 `TestEveryMigrationFileIsEmbedded` checks the files on disk against the `all:` embedding, and `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` runs `pgmigrate.Load` on the embedded set.
 The [package documentation of `internal/pgmigrate`](../../pgmigrate/doc.go) describes the loaders, version identities and verbatim refusals, retry and lock rules, and migration execution modes.
-`laneDatabase` in `cmd/dispatch/twobuild_harness_test.go` and the browser harness in `packages/dispatch/e2e/harness-listeners.ts` put the previous release first on an empty database before migrating it forward.
-Between those migrations the two-build tests' previous release writes rows through its own API (a project, two issues, the second's spec citing the first issue and that issue's spec, comments by a person and a session, an ask with a follower, a project document with a comment and a status change: `seedThroughTheEarlierBuild`, `cmd/dispatch/twobuild_seed_test.go`, which logs each table's added rows as `seeded rows: <table> <count>` and fails when a table those writes fill gained none), so this tree migrates forward over those rows.
+The two-build rollout harness (`cmd/dispatch/twobuild_harness_test.go`) and the browser harness (`packages/dispatch/e2e/harness-listeners.ts`) use a starting schema the earlier executable migrated from empty.
+Before the later executable migrates forward, the two-build harness seeds through the earlier executable's own API (`seedThroughTheEarlierBuild`).
+The seed logs growth in logical tables as `seeded rows: <table> <count>` and requires growth in each of the twelve tables its writes must fill.
 `TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShippedMigration` checks that order for an intentional edit with a replaces line, and its control checks that the earlier build refuses the applied edit on a database the newer build migrated from empty.
 A migration that cannot run over the rows production holds, such as a `not null` column with no default on a table the seed fills, fails the lane.
 
@@ -118,7 +119,7 @@ With it, a failure rolls the whole file back.
 The exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with `psql -v ON_ERROR_STOP=1 -f <file>`.
 Each such file is that one `drop index concurrently if exists` statement, and, run in `packages/envoy`, `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` lists them.
 Such a file keeps its version row, so no boot builds the index again; its `.up.sql` statement, run by hand with `psql -v ON_ERROR_STOP=1 -f <file>` outside a transaction, does.
-The other exception is a file that holds its own `begin` and `commit`, as the rollback scripts of `20261222023300`, `20261222023301`, `20261222023302`, `20261222023306`, `20261222023307` and `20261222023308` do: it is one transaction already, so run it with `psql -v ON_ERROR_STOP=1 -f <file>`; psql's documentation says `--single-transaction` does not have the desired effect on a file that holds its own `BEGIN` and `COMMIT`.
+The other exception is a file that holds its own `begin` and `commit`, as the rollback scripts of `20261222073000`, `20261222073001`, `20261222073002`, `20261222073006`, `20261222073007` and `20261222073008` do: it is one transaction already, so run it with `psql -v ON_ERROR_STOP=1 -f <file>`; psql's documentation says `--single-transaction` does not have the desired effect on a file that holds its own `BEGIN` and `COMMIT`.
 With `ON_ERROR_STOP`, psql stops at the failed statement and the file's open transaction ends with the session, so nothing of it stays.
 
 **A cold migration of the whole set stays under 20 s.**
@@ -131,6 +132,12 @@ Past the bound, a baseline schema replaces a prefix of the set only when each de
 See [Lock waits and retries](../../pgmigrate/doc.go) for the shared runner mechanism: transactional per-statement bounds, a migration's `SET LOCAL statement_timeout` override, and a non-transactional session's `statement_timeout`, which `PinSession` and a concurrent drop leave as they find it, and which a concurrent build sets to 0 with `transaction_timeout` and gives back on return.
 That section also owns the shared retry budget and selective lock-watch semantics, including why the budget is not a whole-boot deadline.
 The [operating-limits reference](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) owns registered values; [`pgmigrate/lock.go`](../../pgmigrate/lock.go) owns other bounds, including `MigrationStatementTimeout`.
+
+`Store.applyMigrationOnce` assigns the migration transaction's xid with `select pg_current_xact_id()` after the applied recheck and its early return, and before `Locking.Exec` takes any first-table lock or runs a migration statement.
+An already-applied migration takes no xid at that recheck.
+Recording the version already needs an xid, so this assigns it earlier rather than consuming another.
+The xid remains visible through the first-table locks and statements of each attempt, including lock-timeout retries, so the event horizon (`events.Horizon`) cannot use its fast path while that attempt runs.
+Older observers remain correct: the migration takes its xid before an event default can draw an id.
 
 A release repairs existing rows with an idempotent pass at boot and again on a later path that reaches them, so an earlier build still serving during a roll cannot undo the repair.
 [`docs.Service.RestoreDecidedWordings`](../docs/decided_wording.go) is one such repair: it runs at boot, and each document's settlement, a write, runs it again on that document's asks (`restoreDocumentDecidedWordings`).
@@ -444,7 +451,7 @@ Both put their words through `SearchNameWords`, which writes them in lower case 
 A row holds no issue status, no issue `updated_at` and no visibility, so a status change, and a change of who may see an item, write nothing to it.
 A row's vector is the vector today's arm of its kind matches, copied as it stands: an issue's, a comment's, an ask's and a message's is the item's own `search` column, and a document's is its `document_search` vector, so a document's name and slug are in its text and its name and not in its vector.
 A trigger on `issues`, `artifacts`, `document_search`, `comments`, `asks` and `messages` writes at most one queue row inside the person's transaction; a message with no issue, which no arm searches, writes none.
-A statement that queued a row notifies `dispatch_events` with the empty payload at its commit (migration `20261222023301_search_items_queue_notify`), the notification every event insert sends, which Postgres folds into one per transaction; the worker (`api.RunSearchItemsWorker`) wakes on it, at most once a second.
+A statement that queued a row notifies `dispatch_events` with the empty payload at its commit (migration `20261222073001_search_items_queue_notify`), the notification every event insert sends, which Postgres folds into one per transaction; the worker (`api.RunSearchItemsWorker`) wakes on it, at most once a second.
 The worker's batch (`Store.DrainSearchItemsQueue`) takes the oldest queue rows, reads each item's current row from the live tables, and writes the row, or deletes it where no arm searches the item any more, so an item's row follows its write within a second or two.
 The fill (`Store.FillSearchItems`) writes the rows of the items stored before those triggers, once: it walks the five kinds in key order in committed batches, resumes from the cursor in `search_items_fill`, and records the fill done with `completed_at` after the message kind.
 The migration records the fill done itself on a database that holds no searchable item.

@@ -45,7 +45,7 @@ const Subject = "notifications.dispatch.server.started"
 const Source = "dispatch"
 
 // AnnouncedChannel is the Postgres channel a statement that inserted an announcement notifies at
-// its commit, whichever build wrote it (migration 20261222023302_build_announcements_notify): with
+// its commit, whichever build wrote it (migration 20261222073002_build_announcements_notify): with
 // processes.MembershipChannel, the wake of every process's announcer (Run), so a process whose bus
 // answers publishes what a process whose bus was down announced, and every process's FleetCommit
 // reads the new announcement.
@@ -58,12 +58,28 @@ const AnnouncedChannel = "dispatch_build_announced"
 const fleetRead = "dispatch: read whether every live server process serves one build"
 
 // Payload holds the commit every live server process serves and when the database clock
-// showed the fleet serving it (announced_at), in UTC to the second. The server.started
-// envelope uses started_at for that time, as DispatchServerStartedPayload defines in
+// showed the fleet serving it (announced_at), in UTC to the second, and the build's lists
+// (BuildLists): the event kinds it publishes for the Legion daemon's step and plan writes and the
+// fields it adds to events that existed before it. A list the row holds as null, a build of an
+// earlier release's, is left out; an empty one is written as []. The server.started envelope uses
+// started_at for that time, as DispatchServerStartedPayload defines in
 // packages/contracts/src/dispatch-api-events.ts.
 type Payload struct {
 	Commit    string    `json:"commit"`
 	StartedAt time.Time `json:"started_at"`
+	BuildLists
+}
+
+// BuildLists is what an announced build says it emits, each list as its row of
+// server_build_announcements holds it, nil for a row that holds none. Emits is the event kinds the
+// build publishes for the Legion daemon's step and plan writes (step.recorded and plan.recorded
+// for a build that publishes them); EmitsFields the fields it adds to events that existed before
+// it, each `<event type>:<field>` (`result.recorded:observed`, say). A nil list means none, and so
+// does an empty one; a build that knows the list writes it even when empty, so a reader tells it
+// from a build of an earlier release, which writes none.
+type BuildLists struct {
+	Emits       []string `json:"emits,omitzero"`
+	EmitsFields []string `json:"emits_fields,omitzero"`
 }
 
 // announceRetry is how long Run waits before its next pass after a pass that left something it
@@ -136,6 +152,13 @@ type Deps struct {
 	// and at the due times its passes ask for alone.
 	MembershipWake <-chan struct{}
 	AnnouncedWake  <-chan struct{}
+	// Lists is what this build emits (model.RecordEventTypes and model.RecordEventFields). The
+	// announcement stores each list in the statement that inserts its row, as emits and
+	// emits_fields, and its envelope carries both, so a reader that copies the Legion daemon's
+	// records learns from server_build_announcements which builds wrote them with an event, and
+	// which fields each build added; a build of the release before this one inserts neither list,
+	// and its announcement lists none, which is true of it.
+	Lists BuildLists
 	// Agreed, when set, runs in the announcing transaction of every pass that holds announceLock
 	// and finds every live process serving one stamped commit that is Commit (announce), before
 	// the announcement such a pass inserts, and whether or not it inserts one: at the moment the
@@ -262,7 +285,7 @@ func (a *Announcer) pass(ctx context.Context) time.Time {
 // lapseRead is the one statement of a pass at a lapse: whether a heartbeat later than the cutoff
 // the last whole pass read the live processes by ($1) has lapsed since, the database's now(), and
 // the earliest heartbeat of a live process. Each is a range of server_processes_heartbeat_at
-// (migration 20261222023310_server_processes_heartbeat_at), whatever else the registry holds.
+// (migration 20261222073010_server_processes_heartbeat_at), whatever else the registry holds.
 const lapseRead = `
 	select exists (select from server_processes
 			where heartbeat_at > $1 and heartbeat_at <= now() - make_interval(secs => $2)),
@@ -357,8 +380,8 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 			}
 			if latest == nil || *latest != commit {
 				var seq int64
-				if err := tx.QueryRow(ctx, `insert into server_build_announcements (commit, tuple_kinds) values ($1, $2) returning seq`,
-					commit, a.deps.TupleKinds()).Scan(&seq); err != nil {
+				if err := tx.QueryRow(ctx, `insert into server_build_announcements (commit, tuple_kinds, emits, emits_fields) values ($1, $2, $3, $4) returning seq`,
+					commit, a.deps.TupleKinds(), a.deps.Lists.Emits, a.deps.Lists.EmitsFields).Scan(&seq); err != nil {
 					return announced{}, fmt.Errorf("insert the announcement of %s: %w", commit, err)
 				}
 				slog.Info("dispatch: every live server process serves one build; announced it", "commit", commit, "seq", seq, "processes", len(live))
@@ -383,10 +406,10 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 
 // passRead is a whole pass's read: the commit of the announcement with the highest seq, through the
 // primary key; whether any announcement is unpublished, through the partial index of the
-// unpublished rows (migration 20261222023303_build_announcements_unpublished), since one row a
+// unpublished rows (migration 20261222073003_build_announcements_unpublished), since one row a
 // release is added and none is deleted; the database's now(); and the earliest heartbeat of a live
 // process, through server_processes_heartbeat_at (migration
-// 20261222023310_server_processes_heartbeat_at).
+// 20261222073010_server_processes_heartbeat_at).
 const passRead = `
 	select (select commit from server_build_announcements order by seq desc limit 1),
 		exists (select from server_build_announcements where published_at is null),
@@ -412,6 +435,7 @@ type pending struct {
 	seq         int64
 	commit      string
 	announcedAt time.Time
+	lists       BuildLists
 }
 
 // publish publishes every announcement whose published_at is null, oldest first, and sets
@@ -439,7 +463,7 @@ func (a *Announcer) publish(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	rows, err := tx.Query(ctx, `
-		select seq, commit, announced_at from server_build_announcements
+		select seq, commit, announced_at, emits, emits_fields from server_build_announcements
 		where published_at is null
 		order by seq`)
 	if err != nil {
@@ -447,7 +471,7 @@ func (a *Announcer) publish(ctx context.Context) (bool, error) {
 	}
 	unpublished, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (pending, error) {
 		var p pending
-		err := row.Scan(&p.seq, &p.commit, &p.announcedAt)
+		err := row.Scan(&p.seq, &p.commit, &p.announcedAt, &p.lists.Emits, &p.lists.EmitsFields)
 		return p, err
 	})
 	if err != nil {
@@ -455,7 +479,7 @@ func (a *Announcer) publish(ctx context.Context) (bool, error) {
 	}
 	var failed error
 	for _, p := range unpublished {
-		item, err := Envelope(p.commit, p.seq, p.announcedAt)
+		item, err := Envelope(p.commit, p.seq, p.announcedAt, p.lists)
 		if err != nil {
 			failed = err
 			break
@@ -480,16 +504,16 @@ func (a *Announcer) publish(ctx context.Context) (bool, error) {
 }
 
 // Envelope is the server.started envelope of announcement seq, which found every live process
-// serving commit at announcedAt: its event id, source event id and dedupe key
-// dispatch-server-started-<commit>-<seq>, source dispatch, topic Subject, issued at announcedAt,
-// the summary `dispatch serves <sha7> on every server process`, the event id as its trace id (as
-// the outbox's envelopes carry theirs), and Payload as JSON text. Every field is a function of the
-// announcement's row, so every process builds the same envelope for it, and a second publish is
-// the same message the stream already holds. Every field the daemon's envelope check requires is
-// set; Validate holds it to the contract.
-func Envelope(commit string, seq int64, announcedAt time.Time) (contracts.Envelope, error) {
+// serving commit at announcedAt, whose build says lists: its event
+// id, source event id and dedupe key dispatch-server-started-<commit>-<seq>, source dispatch,
+// topic Subject, issued at announcedAt, the summary `dispatch serves <sha7> on every server
+// process`, the event id as its trace id (as the outbox's envelopes carry theirs), and Payload as
+// JSON text. Every field is a function of the announcement's row, so every process builds the
+// same envelope for it, and a second publish is the same message the stream already holds. Every
+// field the daemon's envelope check requires is set; Validate holds it to the contract.
+func Envelope(commit string, seq int64, announcedAt time.Time, lists BuildLists) (contracts.Envelope, error) {
 	announcedAt = announcedAt.UTC().Truncate(time.Second)
-	payload, err := json.Marshal(Payload{Commit: commit, StartedAt: announcedAt})
+	payload, err := json.Marshal(Payload{Commit: commit, StartedAt: announcedAt, BuildLists: lists})
 	if err != nil {
 		return contracts.Envelope{}, fmt.Errorf("encode server.started payload: %w", err)
 	}

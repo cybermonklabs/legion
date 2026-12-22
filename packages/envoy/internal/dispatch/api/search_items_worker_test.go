@@ -469,9 +469,9 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 //
 // Negative control: a worker that drains only every 5 s, woken by nothing else, fails the
 // latency, its p95 near 5 s.
+//
+//nolint:paralleltest // the latency is the two seconds at p95 the worker is held to, and a parallel test's load would be in it.
 func TestTheSearchWorkerBringsEachWriteToTheTableWithinItsLatency(t *testing.T) {
-	// Not parallel: the latency is the two seconds at p95 the worker is held to, and a parallel
-	// test's load would be in it.
 	database := storetest.Open(t)
 	seedSearchItemsParent(t, database)
 	startSearchItemsWorker(t, database)

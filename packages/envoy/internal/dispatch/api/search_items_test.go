@@ -392,8 +392,9 @@ func holdSearchItemsFillLease(t *testing.T, database *store.Store, caller string
 //
 // Negative control: a loop that does not read store.ErrSearchItemsFillGone as the record gone
 // (runSearchItemsFillOn's gone set to nil) arms its wait for another try; seen failing so.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
 func TestSearchTableFillStopsWhenItsRecordRowIsGone(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
 	searchItemsFillStopsWhenItsRecordIsGone(t, "delete from search_items_fill")
 }
 
@@ -402,8 +403,9 @@ func TestSearchTableFillStopsWhenItsRecordRowIsGone(t *testing.T) {
 // sentinel (store.ErrSearchItemsFillGone).
 //
 // Negative control: as the row's above; seen failing so.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
 func TestSearchTableFillStopsWhenItsRecordTableIsGone(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault, searchItemsFillStopsWhenItsRecordIsGone).
 	searchItemsFillStopsWhenItsRecordIsGone(t, "drop table search_items_fill")
 }
 
