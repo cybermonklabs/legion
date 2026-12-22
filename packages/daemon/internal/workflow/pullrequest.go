@@ -2455,6 +2455,10 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 	if err != nil {
 		return nil, nil, "", err
 	}
+	runs, err := store.OpenRuns(ctx, tx, []string{key})
+	if err != nil {
+		return nil, nil, "", err
+	}
 	repo := repoOf(issue.GitHubRepo)
 	names := func(pr *record.PullRequest) bool {
 		return pr != nil && pr.Number == number && strings.EqualFold(pr.Repo, repo)
@@ -2469,23 +2473,46 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 			return nil, nil, "", err
 		}
 		if linked != nil && linked.Issue == key && linked.Linked {
-			pr = linked
+			merges, err := linkedOfTheMerge(ctx, store, tx, *issue, *linked)
+			if err != nil {
+				return nil, nil, "", err
+			}
+			if merges {
+				pr = linked
+			}
 		}
 	}
-	return issue, pr, leftMergingAt(*issue, lingers, pr, repo, number, head), nil
+	return issue, pr, leftMergingAt(*issue, runs, lingers, pr, repo, number, head), nil
+}
+
+// linkedOfTheMerge says whether linked, a pull request issue links, is merged by the task that
+// merges: its task is that one (pullRequestScopeIn), as it is for each link no task's branch holds.
+// A link on the branch of a task another task needs is that task's, and borrows no merge.
+func linkedOfTheMerge(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, linked record.PullRequest) (bool, error) {
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return err == nil, err
+	}
+	s, err := pullRequestScopeIn(issue, stored, linked)
+	if err != nil {
+		return false, err
+	}
+	return s.walk.Merges, nil
 }
 
 // leftMergingAt says why the workflow no longer works issue's merging phase at head of pull
-// request number of repo, or "" while it does. The issue works it while a running task of it
-// stands at its merge (mergeStands): in merging, and beside another task that works an earlier
-// phase, which the issue's phase names instead. A merging task whose run a stop ended no longer
-// works it, though the issue's phase still reads merging.
-func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, repo string, number int, head string) string {
+// request number of repo, or "" while it does, runs being issue's open runs. The issue works it
+// while a running task of it works its merge on an open run (mergeStands): in merging, and beside
+// another task that works an earlier phase, which the issue's phase names instead. A merge whose
+// run ended, by a stop of its task or with its task still standing there, is worked by nobody,
+// though the issue's phase still reads merging and the pull request it judges is the one that run
+// names (record.Store.MergeRunPullRequestRow reads the latest run, open or ended).
+func leftMergingAt(issue record.Issue, runs []record.Run, lingers bool, pr *record.PullRequest, repo string, number int, head string) string {
 	switch {
-	case !mergeStands(issue) && issue.Phase != phase.Merging:
+	case !mergeStands(issue, runs) && issue.Phase != phase.Merging:
 		return fmt.Sprintf("the issue stands in %s, not merging", issue.Phase)
-	case !mergeStands(issue):
-		return "no running task of the issue stands at its merge"
+	case !mergeStands(issue, runs):
+		return "no task of the issue works its merge on an open run"
 	case record.OutOfWorkflow(issue.Status):
 		return fmt.Sprintf("the issue is out of the workflow at status %s", issue.Status)
 	case lingers:
@@ -2503,10 +2530,19 @@ func leftMergingAt(issue record.Issue, lingers bool, pr *record.PullRequest, rep
 }
 
 // mergeStands says whether a running task of issue stands at its merge (record.Issue.Running), as
-// the task that merges does while another task of the issue works an earlier phase.
-func mergeStands(issue record.Issue) bool {
+// the task that merges does while another task of the issue works an earlier phase, on an open run
+// of that merge at the issue's generation among runs, the issue's open runs: the run whose pull
+// request MergingAt judges, while it is open.
+func mergeStands(issue record.Issue, runs []record.Run) bool {
 	return slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool {
-		return step.Place.Kind == record.PlaceMerge && !step.Held
+		if step.Place.Kind != record.PlaceMerge || step.Held {
+			return false
+		}
+		place := step.Place.StepPlace(step.Task)
+		return slices.ContainsFunc(runs, func(run record.Run) bool {
+			return run.Mark == record.RunOpen && run.Ref.Issue() == issue.Key &&
+				run.Ref.Generation() == issue.Generation && run.Ref.Place() == place
+		})
 	})
 }
 

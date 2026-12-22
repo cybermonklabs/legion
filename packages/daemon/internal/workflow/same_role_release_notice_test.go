@@ -136,12 +136,13 @@ func TestConflictRowsStayWithTheirOwnSameRoleRun(t *testing.T) {
 func TestMergeQueueReadDoneNeedsThePullRequestsOwnOpenMerge(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name                                            string
-		otherTaskWorks, endMerge, otherPull, wantNotice bool
+		name                                                     string
+		otherTaskWorks, endMerge, runEnds, otherPull, wantNotice bool
 	}{
 		{name: "own open merge", wantNotice: true},
 		{name: "own open merge beside another task's implementation", otherTaskWorks: true, wantNotice: true},
 		{name: "same pull request after its run ended", endMerge: true},
+		{name: "same pull request after its run ended with b still at its merge", runEnds: true},
 		{name: "other task's linked pull request does not borrow b's merge", otherPull: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -174,8 +175,15 @@ func TestMergeQueueReadDoneNeedsThePullRequestsOwnOpenMerge(t *testing.T) {
 			}
 			pr := m.b
 			if tc.otherPull {
-				pr = record.PullRequest{Issue: key, Repo: m.b.Repo, Number: 43, Branch: claim.IssueBranch(key),
-					Linked: true, State: record.PullRequestOpen, HeadSHA: "head-b", Failing: []string{}}
+				// A pull request the issue links, open at #45's head, on a's branch, the issue's own: a
+				// new number, since a write onto #43, a's merged pull request, writes nothing
+				// (record.Store.PutPullRequest), and the link is the issue's (pull_request_links), never a
+				// field of the row's write.
+				pr = record.PullRequest{Issue: key, Repo: m.b.Repo, Number: 47, Branch: claim.IssueBranch(key),
+					State: record.PullRequestOpen, HeadSHA: m.b.HeadSHA, Failing: []string{}}
+				seedRecord(t, m.pool, func(tx pgx.Tx) error {
+					return m.engine.store.ReplacePullRequestLinks(t.Context(), tx, key, []record.PullRequestLink{{Repo: pr.Repo, Number: pr.Number}})
+				})
 				seedPR(t, m.pool, pr)
 			}
 			if tc.endMerge {
@@ -186,7 +194,45 @@ func TestMergeQueueReadDoneNeedsThePullRequestsOwnOpenMerge(t *testing.T) {
 					return m.engine.store.StopTask(ctx, tx, run.Ref.Task(), "cancelled while the merge-queue read was pending")
 				})
 			}
-			m.on(t, func(ctx context.Context, tx pgx.Tx, _, _ record.Issue) error {
+			if tc.runEnds {
+				// b's merge run ends with no stop, written as the store held it before the daemon booted
+				// (seedRecord, no fact's settle, which could owe the merger again): b still stands
+				// running at its merge, on no open run of it, and the run that names #45 is over.
+				seedRecord(t, m.pool, func(tx pgx.Tx) error {
+					_, ended, err := m.engine.store.EndRun(t.Context(), tx, run.Ref, "")
+					if err == nil && !ended {
+						t.Fatalf("premise: b's merge run %+v was not open to end", run.Ref)
+					}
+					return err
+				})
+				seedRecord(t, m.pool, func(tx pgx.Tx) error {
+					child, err := m.engine.store.Issue(t.Context(), tx, key)
+					if err != nil {
+						return err
+					}
+					runs, err := m.engine.store.OpenRuns(t.Context(), tx, []string{key})
+					if err != nil {
+						return err
+					}
+					atMerge := false
+					for _, step := range child.Running {
+						atMerge = atMerge || step.Task == "b" && step.Place.Kind == record.PlaceMerge && !step.Held
+					}
+					for _, open := range runs {
+						if open.Ref.Kind() == record.PlaceMerge {
+							t.Fatalf("premise: %s has the open merge run %+v after b's ended; want none", key, open.Ref)
+						}
+					}
+					if !atMerge {
+						t.Fatalf("premise: %s runs %+v; want task b still running at its merge", key, child.Running)
+					}
+					return nil
+				})
+			}
+			m.on(t, func(ctx context.Context, tx pgx.Tx, _, child record.Issue) error {
+				if tc.otherPull {
+					otherPullPremises(t, tx, m, child, pr, run)
+				}
 				// Judge the same record the outbox rereads, independently of whether the producer queues a row.
 				_, _, left, err := MergingAt(ctx, m.engine.store, tx, key, func(string) string { return pr.Repo }, pr.Number, pr.HeadSHA)
 				if err != nil {
@@ -208,6 +254,43 @@ func TestMergeQueueReadDoneNeedsThePullRequestsOwnOpenMerge(t *testing.T) {
 				t.Errorf("producer queued %d merge-queue removal rows of #%d; want one row: %t", rows, pr.Number, tc.wantNotice)
 			}
 		})
+	}
+}
+
+// otherPullPremises fails unless pr, the pull request the linked arm judges, is what that arm needs
+// for MergingAt's read of a pull request the merging task's run does not name to decide the arm, read
+// in tx on child: the row of pr's number (record.Store.PullRequestRowByNumber) is the child's, linked,
+// open and at the head of b's own #45; its branch is task a's (record.StoredPlan.TaskOfBranch); and
+// the one open merge run of the child is merge, task b's. A premise that does not hold leaves the arm
+// judging no linked pull request at all.
+func otherPullPremises(t *testing.T, tx pgx.Tx, m mergingIssue, child record.Issue, pr record.PullRequest, merge record.Run) {
+	t.Helper()
+	row, err := m.engine.store.PullRequestRowByNumber(t.Context(), tx, pr.Repo, pr.Number)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row == nil || row.Issue != child.Key || !row.Linked || row.State != record.PullRequestOpen || row.HeadSHA != m.b.HeadSHA {
+		t.Fatalf("premise: the row of #%d = %+v; want %s's, linked, open at #%d's head %s", pr.Number, row, child.Key, m.b.Number, m.b.HeadSHA)
+	}
+	stored, err := m.engine.store.Plan(t.Context(), tx, child.Key, child.Generation)
+	if err != nil || stored == nil {
+		t.Fatalf("premise: the plan of %s at generation %d = %v, %v", child.Key, child.Generation, stored, err)
+	}
+	if task, ok := stored.TaskOfBranch(child, row.Repo, row.Branch); !ok || task != "a" {
+		t.Fatalf("premise: #%d's branch %s is task %q's (%t); want task a's", pr.Number, row.Branch, task, ok)
+	}
+	runs, err := m.engine.store.OpenRuns(t.Context(), tx, []string{child.Key})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var merges []record.StepRef
+	for _, open := range runs {
+		if open.Ref.Kind() == record.PlaceMerge {
+			merges = append(merges, open.Ref)
+		}
+	}
+	if len(merges) != 1 || merges[0] != merge.Ref || merge.Ref.Task().String() != "b" {
+		t.Fatalf("premise: the open merge runs of %s = %+v; want task b's run %+v alone", child.Key, merges, merge.Ref)
 	}
 }
 
