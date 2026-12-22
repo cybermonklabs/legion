@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/checknames"
 )
 
 // QueueCaps is each repository's queue cap, by the repository's name as the window's repository
@@ -45,11 +47,11 @@ func ParseQueueCaps(raw string, repos []string) (QueueCaps, error) {
 	return caps, nil
 }
 
-// Apply is s with its repository's cap only while its required checks name CheckRunName. It is
+// Apply is s with its repository's cap only while its required checks name merge-window. It is
 // the one place a cap enters a snapshot, so the evaluator and tail removal read the setting alike.
 func (caps QueueCaps) Apply(s Snapshot) Snapshot {
 	s.QueueCap = 0
-	if slices.Contains(s.RequiredChecks, CheckRunName) {
+	if slices.Contains(s.RequiredChecks, checknames.MergeWindowCheck) {
 		s.QueueCap = caps[s.Repo]
 	}
 	return s
