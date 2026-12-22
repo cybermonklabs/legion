@@ -114,7 +114,13 @@ func TestParentRuleDaemonCheck(t *testing.T) {
 	r.awaitProcessed("github", r.publishPull(doneByChecksSecondPull, "opened"))
 	r.walkImplementing(doneByChecksSecondHead)
 	r.walkTesting(doneByChecksSecondHead)
-	r.walkReviewToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
+	r.walkReview(doneByChecksSecondPull, doneByChecksSecondHead)
+	architect := r.worker(claim.RoleArchitect)
+	if lastLaunch(t, r.rt, architect.token).BootToken != architect.bootToken {
+		r.relaunched(architect)
+	}
+	r.walkSignOff()
+	r.walkRetro(doneByChecksSecondHead)
 	parentRuleCheckMerge(r, doneByChecksSecondPull, doneByChecksSecondMerge)
 	b.assert(r, false)
 	a.assert(r, false)
@@ -167,7 +173,8 @@ func parentRuleCheckWaiting(child string, done, total int) func(doneByChecksRead
 
 func parentRuleCheckPass(r *doneByChecksRig, commit string, after int64) doneByChecksEvent {
 	r.t.Helper()
-	result := r.record("pass", commit)
+	check := fmt.Sprintf("dispatch://%s/artifact/verification-md#b-%s", r.key, doneByChecksCheck)
+	result := r.recordCheck(check, "pass", commit)
 	r.awaitCloseReadApplied(r.key, "its own pass", r.awaitResultFact(result), eachPasses(doneByChecksCheck))
 	awaitParentBoardStatus(r, "done")
 	passed, found, err := r.eventOf(r.key, resultRecorded(result))

@@ -10,8 +10,8 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"net/http/httputil"
 	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"slices"
 	"strings"
@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
@@ -341,13 +342,25 @@ func TestCloseRacesWithChildWrites(t *testing.T) {
 				planner := r.workerOf(child, claim.RolePlanner)
 				r.taskOf(planner)
 				draft := createUnhandedIssue(t, r.dispatch.base, r.cfg.Project, "Draft a replacement enclosure")
+				const draftName = "enclosure-draft.md"
+				const draftText = "# Enclosure\n\nKeep the cable clear of the enclosure."
+				var upload struct {
+					Artifact struct {
+						ID   string `json:"id"`
+						Slug string `json:"slug"`
+					} `json:"artifact"`
+				}
 				r.person(http.MethodPost, "/api/v1/issues/"+draft+"/artifacts",
-					map[string]string{"name": "spec.md", "content": "# Enclosure\n\nKeep the cable clear of the enclosure."}, http.StatusCreated, nil)
-				if id, versions, err := r.documentListing(draft, "spec-md"); err != nil || id == "" || !slices.Equal(versions, []int{1}) {
-					t.Fatalf("Dispatch did not open the unrelated draft: artifact=%s versions=%v error=%v", id, versions, err)
+					map[string]string{"name": draftName, "content": draftText}, http.StatusCreated, &upload)
+				id, versions, err := r.documentListing(draft, upload.Artifact.Slug)
+				if err != nil || id == "" || id != upload.Artifact.ID || !slices.Equal(versions, []int{1}) {
+					t.Fatalf("Dispatch did not open the unrelated draft: uploaded %+v, listed artifact=%s versions=%v error=%v", upload.Artifact, id, versions, err)
+				}
+				if text, err := r.versionMarkdown(id, 1); err != nil || strings.TrimSpace(text) != draftText {
+					t.Fatalf("Dispatch draft %s version 1 reads %q, error %v; want %q", id, text, err, draftText)
 				}
 				const draftPull = 743
-				r.standIn.open(draftPull, "unrelated-enclosure-draft", doneByChecksBranchLaterCommit)
+				r.standIn.open(draftPull, claim.IssueBranch(draft), doneByChecksBranchLaterCommit)
 				pull, _ := r.standIn.pullRequest(draftPull)
 				subject, payload := rigPullEvent(t, pull.rigGitHubPull, "Sketch a new enclosure", "", "opened")
 				var event map[string]string
@@ -730,6 +743,21 @@ func putCloseRacePartialCIRecord(t *testing.T, r *doneByChecksRig, unit closeRac
 	}
 }
 
+// delayCloseRaceRead leaves a scheduled read which only an event can make due during the test.
+func delayCloseRaceRead(r *doneByChecksRig) time.Time {
+	t := r.t
+	t.Helper()
+	awaitParentStatusRows(r)
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the first close read to finish", func() bool {
+		var idle bool
+		err := r.st.Pool().QueryRow(t.Context(), `select not exists (select from outbox where issue = $1 and kind = 'close_read')`, r.key).Scan(&idle)
+		return err == nil && idle
+	})
+	retry := time.Now().Add(time.Hour)
+	enqueueOutbox(t, r.st.Pool(), r.records, mustOutboxRow(t, r.key, record.CloseRead{Generation: r.issueRow(r.key).Generation}, retry))
+	return retry
+}
+
 func TestACIMergedHeadWakesCloseBeforeRetry(t *testing.T) {
 	t.Parallel()
 	t.Run("settlement", func(t *testing.T) { mergedHeadWakesCloseBeforeRetry(t, false) })
@@ -772,14 +800,7 @@ func mergedHeadWakesCloseBeforeRetry(t *testing.T, fromRecord bool) {
 	r.awaitCloseRead(r.key, "the merge without CI evidence", merged, func(read doneByChecksRead) error {
 		return closeRaceCIAnswer(read, closeRaceUnitCheck, dispatch.PassStandsNo, 0)
 	})
-	awaitParentStatusRows(r)
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the first close read to finish", func() bool {
-		var idle bool
-		err := r.st.Pool().QueryRow(t.Context(), `select not exists (select from outbox where issue = $1 and kind = 'close_read')`, r.key).Scan(&idle)
-		return err == nil && idle
-	})
-	retry := time.Now().Add(time.Hour)
-	enqueueOutbox(t, r.st.Pool(), r.records, mustOutboxRow(t, r.key, record.CloseRead{Generation: r.issueRow(r.key).Generation}, retry))
+	retry := delayCloseRaceRead(r)
 
 	if !fromRecord {
 		r.publishSettlementOf(doneByChecksPull, doneByChecksBranchLaterCommit, 1, []string{closeRaceUnit}, nil)
@@ -823,12 +844,21 @@ func TestCloseRacesCIEvidence(t *testing.T) {
 			var armed atomic.Pointer[closeRaceReadGate]
 			var published atomic.Pointer[[]closeRaceRun]
 			var reads atomic.Int64
+			var settlementOnly atomic.Bool
 			var listener *testenvoy.Listener
 			verification := "# Verification\n\n" + closeRaceCICheck(closeRaceUnitCheck, closeRaceUnit)
 			if tc.active {
 				verification += "\n" + closeRaceCICheck(closeRaceLintCheck, closeRaceLint)
 			}
 			options := closeRaceOptions(t, &armed, verification)
+			tune := options.tune
+			options.tune = func(o *overrides) {
+				tune(o)
+				o.dropConsumedEvent = func(fact intake.Fact) bool {
+					state, ok := fact.(intake.DispatchCheckState)
+					return ok && state.Key == doneByChecksIssue && settlementOnly.Load()
+				}
+			}
 			if !tc.active {
 				options.issues[0].head = doneByChecksBranchLaterCommit
 			}
@@ -923,6 +953,11 @@ func TestCloseRacesCIEvidence(t *testing.T) {
 					}
 					closeRaceAssertOpen(r, r.key, "a passing event at the wrong repository or head")
 				}
+				// For the first correct settlement, keep the webhook and its CI record in
+				// Dispatch but exclude the alternate check-state wake from the daemon.
+				// The retry is not due, so the settlement must move the scheduled read to now.
+				settlementOnly.Store(true)
+				delayCloseRaceRead(r)
 				failed := armCloseRaceRead(&armed, false)
 				at := time.Now()
 				postCloseRaceRun(t, listener, liveRepo, stepRecordsHead, unit, true)
@@ -943,6 +978,7 @@ func TestCloseRacesCIEvidence(t *testing.T) {
 					return err == nil && strings.Contains(reason, closeRaceReadFailure)
 				})
 				closeRaceAssertOpen(r, r.key, "an unavailable authoritative answer")
+				settlementOnly.Store(false)
 				unit.ID++
 			}
 

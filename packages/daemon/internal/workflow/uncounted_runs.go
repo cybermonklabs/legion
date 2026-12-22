@@ -59,6 +59,7 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 		}
 	}
 	read := func(key string) (*record.Issue, error) { return e.store.Issue(ctx, tx, key) }
+	reopened := map[string]bool{}
 	opened := 0
 	for _, issue := range issues {
 		// Moving a parked member into a live tree preserves its task position, not an open run.
@@ -94,7 +95,7 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 			if refused {
 				continue
 			}
-			_, open, err := e.uncountedRunOpen(ctx, tx, s, read)
+			_, open, err := e.uncountedRunOpen(ctx, tx, s, read, reopened)
 			if err != nil {
 				return 0, err
 			}

@@ -725,7 +725,7 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, run runAt, now *record.
 
 // GitHub may still report a merge it already made. Leave the awaiting merge open to take that
 // fact even when the tree's root has left.
-// reopened caches the lifecycle decision per root for a settle that visits several runs.
+// reopened caches the lifecycle decision per root in a pass over runs.
 func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, run runAt, now record.Issue, stored *record.StoredPlan, read issueReader, reopened map[string]bool) (bool, error) {
 	if now.Generation != run.generation {
 		return true, nil
@@ -757,9 +757,7 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, run runAt, no
 		if err != nil {
 			return false, err
 		}
-		if reopened != nil {
-			reopened[root.Key] = running
-		}
+		reopened[root.Key] = running
 	}
 	return !running, nil
 }
@@ -769,14 +767,14 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, run runAt, no
 // in a step whose runs are recorded on its walk (standingStep), the end rule does not hold that run
 // over (runOver, on s's plan), its tree is not the operator's, which runs no step of the workflow
 // (record.OperatorHoldsTree), and its generation started a run (generationStarted).
-func (e *Engine) uncountedRunOpen(ctx context.Context, tx pgx.Tx, s TaskScope, read issueReader) (runAt, bool, error) {
+func (e *Engine) uncountedRunOpen(ctx context.Context, tx pgx.Tx, s TaskScope, read issueReader, reopened map[string]bool) (runAt, bool, error) {
 	issue := s.issue
 	step, ok := standingStep(s)
 	if !ok {
 		return runAt{}, false, nil
 	}
 	run := runAt{issue: issue.Key, generation: issue.Generation, place: step.place}
-	over, err := e.runOver(ctx, tx, run, &issue, s.plan, read, nil)
+	over, err := e.runOver(ctx, tx, run, &issue, s.plan, read, reopened)
 	if err != nil || over {
 		return run, false, err
 	}
