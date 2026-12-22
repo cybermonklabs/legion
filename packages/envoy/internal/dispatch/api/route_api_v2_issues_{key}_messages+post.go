@@ -20,7 +20,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Handler:  s.createIssueMessageV2,
 		Resource: "messages", Kind: kindCollection, Key: "{id}",
 		Body:  requestBody{Kind: bodyJSON, Type: createMessageInput{}},
-		Shape: routeShape{Status: http.StatusCreated, Response: shapedMessage{}, Advice: writeAdvice{}},
+		Shape: routeShape{Status: http.StatusCreated, Response: issueMessageResponse{}, Advice: writeAdvice{}},
 		Scope: scopeProject, ProjectOf: projectPathIssue,
 		Replay:   replayRecovered(s, s.replayIssueMessage),
 		Refusals: messageWriteRefusals(issueMissingRefusal),
