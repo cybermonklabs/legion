@@ -587,7 +587,7 @@ type CallRequest struct {
 	// ParkPlan, when present on a private Do plan call, parks the new waiting
 	// plan in the same transaction. It carries only the worker's own usage.
 	ParkPlan *Budget `json:"park_plan,omitempty"`
-	Asked    []int         `json:"asked,omitempty"`
+	Asked    []int   `json:"asked,omitempty"`
 	// Repository and Path are a GitHub read's: the repository as owner/name, and the path of the
 	// read under the repository's API path, such as "pulls/12".
 	Repository string `json:"repository,omitempty"`
