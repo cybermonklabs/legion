@@ -1735,7 +1735,7 @@ def roundAfter (st : Stepping) (ti : Nat) (by_ : String) : Stepping := Id.run do
       let (ended, worked) := endingOf st.s { t with «at» := place } Reviewing row entry
       st := settleRound st ti row (summaryOf by_) st.«at»
         { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-          verdict := row.verdict, summary := row.summary, body := row.report } ended worked
+          verdict := row.verdict, summary := row.summary, body := row.report, record := "" } ended worked
   return endRound st ti
 
 /-- The widened `pull_request` event (S3; Go `roundEvent`, `core/workflow/approval.go:709-750` at 08819779). The expiry
