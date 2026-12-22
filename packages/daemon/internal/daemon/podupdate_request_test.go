@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -410,16 +411,12 @@ func (r *heldActRuntime) ReadAct(ctx context.Context, issue string, act runtime.
 
 func (r *heldActRuntime) letGo() { r.letOnce.Do(func() { close(r.release) }) }
 
-// The controller's request opens no round over an issue whose standing replacement record is being
-// finished. Here a launch's own replacement of the issue's Sandbox and its volume left its record,
-// of no round, and the scheduler's finish of it waits on the read of its act: the request is
-// refused 409 POD_CHANGING and no claim records a round until that finish ends, and then the same
-// request opens the round.
-//
-// The negative control is the request without its refusal of an issue with an operation in flight
-// (requestPodUpdate's podOperationActive case): it opens the round while the read still waits.
-func TestPodUpdateTheControllerAsksForIsRefusedWhileTheIssuesStandingRecordIsFinished(t *testing.T) {
-	t.Parallel()
+// heldStandingFinish is a rig whose issue's implementer is ready in its pod, with a launch's own
+// replacement of the issue's Sandbox and its volume left standing as a record of no round, and the
+// scheduler running, whose finish of that record waits on the read of its act until held.letGo.
+// bound, where not zero, is the controller's request's bound (roundRecordBound).
+func heldStandingFinish(t *testing.T, bound time.Duration) (*podUpdateRig, *heldActRuntime, *podUpdateRoute) {
+	t.Helper()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 	if err := rig.s.recordLaunchTakes(rig.ctx, volumeResetTaken(rig, "launch-reset-1", podUpdatePod)); err != nil {
 		t.Fatalf("record the launch's replacement of the Sandbox and its volume: %v", err)
@@ -427,27 +424,133 @@ func TestPodUpdateTheControllerAsksForIsRefusedWhileTheIssuesStandingRecordIsFin
 	held := &heldActRuntime{Runtime: rig.rt, issue: podUpdateIssue, entered: make(chan struct{}), release: make(chan struct{})}
 	rig.s.runtime = held
 	rig.s.plan.orphanSweep = time.Second
+	rig.s.podRoundRecordBound = bound
 	ctx, cancel := context.WithCancel(context.Background())
 	rig.s.wg.Add(1)
 	go func() { defer rig.s.wg.Done(); rig.s.schedulePodUpdates(pg.Worker(ctx, pg.ClassSupervise)) }()
 	t.Cleanup(func() { cancel(); held.letGo(); rig.s.wg.Wait() })
 	testwait.Receive(t, "the scheduler's finish of the launch's record to read its act", held.entered)
+	return rig, held, newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
+}
 
-	route := newPodUpdateRoute(t, rig.s, rig.sup, quietLogger())
-	if refusal := route.refused(podUpdateIssue, http.StatusConflict, "POD_CHANGING"); !strings.Contains(refusal, "is in flight") {
-		t.Errorf("the refusal says %q, want it to name the operation in flight", refusal)
-	}
-	rig.settle(claim.RoleImplementer)
-	if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
-		t.Fatalf("the implementer records round %q while the issue's record is being finished, want none", c.UpdateRound)
-	}
+// podUpdateWaitLine is the line the daemon writes when the controller's request waits for an
+// operation in flight on the issue's pod (postRequestedPodUpdate).
+const podUpdateWaitLine = "supervise: the project's controller asked for the replacement of this issue's pod while an operation on it is in flight; the request waits for that operation's end"
 
-	held.letGo()
-	testwait.Eventually(t, "the finish to forget the launch's record and end", func() bool {
-		return rig.replacementRecords() == 0 && !rig.s.podOperationActive(podUpdateIssue)
+// The controller's request opens no round over an issue whose standing replacement record is being
+// finished: it waits for the finish, within its bound, and then reads the issue afresh. Here the
+// finish of a launch's record waits on the read of its act. Where the finish ends within the
+// bound, no claim records a round and the request answers nothing while the finish runs, and once
+// it ends the waiting request opens the round, once. Where another operation of the issue starts
+// between the finish's end and the request's next turn, the request waits for that one too. Where
+// the finish outlasts the bound, the request is refused 503 POD_UPDATE_BUSY, naming the operation
+// in flight, and nothing is opened.
+//
+// The negative control is the request without its wait (decideRequestedPodUpdate's podOperationEnd
+// case): it opens the round while the read still waits, so the first two cases find the request
+// answered during the finish and the last finds it answered 200. A request that checks for an
+// operation only before its first wait fails the second case alone: it opens the round beside the
+// second operation.
+func TestPodUpdateTheControllerAsksForWaitsForTheIssuesStandingRecordsFinish(t *testing.T) {
+	t.Parallel()
+	// waitingRequest sends the request on a goroutine of its own and returns once the request
+	// waits for the issue's operation (podUpdateWaitLine), or fails the test where it answered
+	// first.
+	waitingRequest := func(t *testing.T, rig *podUpdateRig, route *podUpdateRoute) <-chan podUpdateAnswer {
+		t.Helper()
+		answered := make(chan podUpdateAnswer, 1)
+		go func() {
+			status, body := route.ask(podUpdateIssue)
+			answered <- podUpdateAnswer{status, body}
+		}()
+		awaitWait(t, rig, answered, 1)
+		return answered
+	}
+	opened := func(t *testing.T, rig *podUpdateRig, answered <-chan podUpdateAnswer) {
+		t.Helper()
+		got := testwait.Receive(t, "the waiting request's answer once the issue's operations end", answered)
+		var round api.PodUpdateResponse
+		if err := json.Unmarshal(got.body, &round); got.status != http.StatusOK || err != nil || round != requestedRound {
+			t.Fatalf("the request answered %d %s once the issue's operations ended, want 200 %+v", got.status, got.body, requestedRound)
+		}
+		rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+		if posted := loggedLines(t, rig.logs.String(), `"msg":"`+podUpdatePostedLine+`"`); len(posted) != 1 {
+			t.Errorf("lines %q = %d, want one: the round opens once", podUpdatePostedLine, len(posted))
+		}
+	}
+	noRound := func(t *testing.T, rig *podUpdateRig, answered <-chan podUpdateAnswer, while string) {
+		t.Helper()
+		select {
+		case got := <-answered:
+			t.Fatalf("the request answered %d %s while %s, want it to wait", got.status, got.body, while)
+		default:
+		}
+		rig.settle(claim.RoleImplementer)
+		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
+			t.Fatalf("the implementer records round %q while %s, want none", c.UpdateRound, while)
+		}
+	}
+	t.Run("the finish ends within the bound", func(t *testing.T) {
+		t.Parallel()
+		rig, held, route := heldStandingFinish(t, 0)
+		answered := waitingRequest(t, rig, route)
+		noRound(t, rig, answered, "the issue's record is being finished")
+		held.letGo()
+		opened(t, rig, answered)
 	})
-	route.answered(podUpdateIssue, requestedRound)
-	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+	t.Run("another operation starts before the request's next turn", func(t *testing.T) {
+		t.Parallel()
+		rig, held, route := heldStandingFinish(t, 0)
+		answered := waitingRequest(t, rig, route)
+		turn := rig.s.podUpdateWalkTurn()
+		turn <- struct{}{}
+		held.letGo()
+		testwait.Eventually(t, "the finish of the launch's record to end", func() bool {
+			_, active := rig.s.podOperationEnd(podUpdateIssue)
+			return !active
+		})
+		if registered := rig.s.beginPodOperations([]podOperation{{issue: podUpdateIssue}}, nil); len(registered) != 1 {
+			t.Fatalf("registered %d operations of %s, want the second one", len(registered), podUpdateIssue)
+		}
+		<-turn
+		awaitWait(t, rig, answered, 2)
+		noRound(t, rig, answered, "a second operation of the issue is in flight")
+		rig.s.endPodOperation(podUpdateIssue, false)
+		opened(t, rig, answered)
+	})
+	t.Run("the finish outlasts the bound", func(t *testing.T) {
+		t.Parallel()
+		rig, _, route := heldStandingFinish(t, 2*time.Second)
+		if refusal := route.refused(podUpdateIssue, http.StatusServiceUnavailable, "POD_UPDATE_BUSY"); !strings.Contains(refusal, "was in flight") {
+			t.Errorf("the refusal says %q, want it to name the operation in flight", refusal)
+		}
+		rig.settle(claim.RoleImplementer)
+		if c := rig.claimOf(claim.RoleImplementer); c.UpdateRound != "" {
+			t.Fatalf("the implementer records round %q after the refusal, want none", c.UpdateRound)
+		}
+		if _, active := rig.s.podOperationEnd(podUpdateIssue); !active {
+			t.Fatal("the finish of the issue's record ended before the refusal, want it in flight past the bound")
+		}
+	})
+}
+
+// podUpdateAnswer is the status and the body the route answered a controller's request.
+type podUpdateAnswer struct {
+	status int
+	body   []byte
+}
+
+// awaitWait returns once the daemon has logged waits lines of the controller's request waiting for
+// an operation on the issue's pod (podUpdateWaitLine), or fails the test where the request answered
+// first.
+func awaitWait(t *testing.T, rig *podUpdateRig, answered <-chan podUpdateAnswer, waits int) {
+	t.Helper()
+	testwait.Eventually(t, fmt.Sprintf("the request to wait for the issue's operation %d times, or to answer", waits), func() bool {
+		return len(answered) > 0 || len(loggedLines(t, rig.logs.String(), `"msg":"`+podUpdateWaitLine+`"`)) >= waits
+	})
+	if len(answered) > 0 {
+		t.Fatalf("the request answered before its wait %d for the issue's operation, want it to wait", waits)
+	}
 }
 
 // podUpdatePostedLine is the line the daemon writes for a round the controller's request opened

@@ -5,10 +5,10 @@ body: |-
   opening pace, with a half-minute ask-only pass for late-ready claims. Workspace reads, runtime
   replacements and the finish of replacement records a call or a daemon left standing run on
   supervised per-issue goroutines, so a slow API server delays no other issue; while an issue's
-  records are being finished the walk decides nothing of it and the controller's request opens no
-  round over it: `issues/pod-update` answers 409 POD_CHANGING then, where it used to wait for the
-  walk and could answer 503 POD_UPDATE_BUSY (daemon API contract entry 20261219102541,
-  pod-changing-while-records-finish). Only the record of an issue's open round, while it stands,
+  records are being finished the walk decides nothing of it, and the controller's request opens no
+  round over it: `issues/pod-update` waits for that finish or replacement without holding the
+  walk's turn, within its 30-second bound, and past it answers 503 POD_UPDATE_BUSY as before.
+  Only the record of an issue's open round, while it stands,
   holds that round; a launch's record, a record of a round that is over, and a record the walk
   ends itself keep no round from opening or being decided at its bound. A finish after which no
   record it left standing holds its issue has the scheduler walk again at once, so a round whose

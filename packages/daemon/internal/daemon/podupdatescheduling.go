@@ -242,27 +242,31 @@ func (s *supervision) beginPodOperations(operations []podOperation, marked map[s
 		delete(s.podUpdateFinished, issue)
 	}
 	if s.podUpdateActive == nil {
-		s.podUpdateActive = make(map[string]bool)
+		s.podUpdateActive = make(map[string]chan struct{})
 	}
 	registered := operations[:0:0]
 	for _, op := range operations {
-		if s.podUpdateActive[op.issue] {
+		if _, active := s.podUpdateActive[op.issue]; active {
 			s.log.Error("supervise: an operation on this issue's pod is in flight already; the walk leaves this one to a later walk",
 				"issue", op.issue, "replacement", op.replace != nil)
 			continue
 		}
-		s.podUpdateActive[op.issue] = true
+		s.podUpdateActive[op.issue] = make(chan struct{})
 		registered = append(registered, op)
 	}
 	return registered
 }
 
-// endPodOperation ends the registration of the issue's operation (beginPodOperations), and marks
-// the issue for the next walk where mark is set (runPodOperation), in one step.
+// endPodOperation ends the registration of the issue's operation (beginPodOperations), wakes each
+// request waiting for that end (podOperationEnd), and marks the issue for the next walk where mark
+// is set (runPodOperation), in one step.
 func (s *supervision) endPodOperation(issue string, mark bool) {
 	s.podUpdateActiveMu.Lock()
 	defer s.podUpdateActiveMu.Unlock()
-	delete(s.podUpdateActive, issue)
+	if end, active := s.podUpdateActive[issue]; active {
+		close(end)
+		delete(s.podUpdateActive, issue)
+	}
 	if mark {
 		if s.podUpdateFinished == nil {
 			s.podUpdateFinished = make(map[string]bool)
@@ -271,11 +275,13 @@ func (s *supervision) endPodOperation(issue string, mark bool) {
 	}
 }
 
-// podOperationActive is whether an operation on the issue's pod is registered active.
-func (s *supervision) podOperationActive(issue string) bool {
+// podOperationEnd is whether an operation on the issue's pod is registered active, and the channel
+// its end closes (endPodOperation), so a caller can wait for that end without polling.
+func (s *supervision) podOperationEnd(issue string) (<-chan struct{}, bool) {
 	s.podUpdateActiveMu.Lock()
 	defer s.podUpdateActiveMu.Unlock()
-	return s.podUpdateActive[issue]
+	end, active := s.podUpdateActive[issue]
+	return end, active
 }
 
 // podOperationMarks answers, in one read, the issues with an operation in flight and the issues a
@@ -283,11 +289,11 @@ func (s *supervision) podOperationActive(issue string) bool {
 func (s *supervision) podOperationMarks() (active, marked map[string]bool) {
 	s.podUpdateActiveMu.Lock()
 	defer s.podUpdateActiveMu.Unlock()
-	active, marked = maps.Clone(s.podUpdateActive), maps.Clone(s.podUpdateFinished)
-	if active == nil {
-		active = map[string]bool{}
+	active = make(map[string]bool, len(s.podUpdateActive))
+	for issue := range s.podUpdateActive {
+		active[issue] = true
 	}
-	return active, marked
+	return active, maps.Clone(s.podUpdateFinished)
 }
 
 func (s *supervision) podOperationCount() int {

@@ -286,7 +286,7 @@ func TestPodUpdateSchedulerDoesNotWaitForOrphansOrAnotherReplacement(t *testing.
 	for _, record := range standing {
 		found = found || record.Issue == fleetIssueA
 	}
-	if !found || !rig.s.podOperationActive(fleetIssueA) {
+	if _, active := rig.s.podOperationEnd(fleetIssueA); !found || !active {
 		t.Fatalf("the blocked operation lost its active record: %+v", standing)
 	}
 }
@@ -370,9 +370,9 @@ func TestPodUpdateSchedulerDoesNotWaitForAnotherRoundsStandingRecord(t *testing.
 	for _, record := range standing {
 		found = found || record.Issue == fleetIssueA
 	}
-	if !found || !rig.s.podOperationActive(fleetIssueA) {
+	if _, active := rig.s.podOperationEnd(fleetIssueA); !found || !active {
 		t.Fatalf("the issue whose record is being finished is active %t with records %+v, want it active with its record standing",
-			rig.s.podOperationActive(fleetIssueA), standing)
+			active, standing)
 	}
 }
 

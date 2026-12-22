@@ -2970,9 +2970,8 @@ export const LegionAgentActionResponse = z.object({
  * fails, the round keeps the pod and ends with no replacement. It takes a controller
  * grant alone (`CONTROLLER_REQUIRED`). An issue of another project, or one with no claim the daemon
  * supervises, is `NO_CLAIM`; one whose claims run no worker in a pod is `NO_POD`; one whose pod is
- * being replaced already, or whose standing replacement records the daemon is still finishing
- * (daemon API entry 20261219102541), is `POD_CHANGING`; an opening a limit of the project holds
- * back is `POD_UPDATE_LIMITED`, whose message names the limit; and a round no claim records within the
+ * being replaced already is `POD_CHANGING`; an opening a limit of the project holds back is
+ * `POD_UPDATE_LIMITED`, whose message names the limit; and a round no claim records within the
  * daemon's wait is `POD_UPDATE_NOT_RECORDED` (503), since a 200 is only ever a round a claim
  * records in the daemon's store, which the daemon's sweeps carry across a restart. A request that
  * waits more than the daemon's bound (30 s) for a sweep's walk over the project's issues, or ends
