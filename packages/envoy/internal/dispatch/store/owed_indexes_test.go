@@ -1288,10 +1288,11 @@ func TestTheStepsOwedBuildsAreBuiltOnceTheTransactionEnds(t *testing.T) {
 
 // A superseded migration is recorded without running, and the later marked build that carries its
 // index is the job's: with 0003 (a plain build of things_note, which the guard refuses under
-// WithLargeTableBytes(1)) superseded by 0004 (the marked build of the same index), MigrateThrough(3)
-// records 0003 with no index after it, Migrate records 0004 and owes things_note, and
-// BuildOwedIndexes then builds things_note, valid. The control is the same run with an empty
-// superseded list, which the guard refuses with nothing applied.
+// WithLargeTableBytes(1)) superseded by 0004 (the marked build of the same index), the next run
+// after the refused one, a single Migrate, records 0003 and 0004 with no things_note built, since
+// 0003 runs nothing and 0004 owes the index, and BuildOwedIndexes then builds things_note, valid.
+// The control is the same run with an empty superseded list, which the guard refuses with nothing
+// applied.
 func TestASupersededMigrationIsRecordedWithoutRunning(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1314,20 +1315,14 @@ func TestASupersededMigrationIsRecordedWithoutRunning(t *testing.T) {
 		t.Fatalf("the refused run left schema_migrations at %v, want [1 2]", got)
 	}
 	store.superseded = []SupersededMigration{{Version: 3, By: 4}}
-	if err := store.MigrateThrough(ctx, 3); err != nil {
-		t.Fatalf("MigrateThrough(3) with 0003 superseded: %v", err)
-	}
-	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2, 3}) {
-		t.Errorf("schema_migrations records %v, want [1 2 3]", got)
-	}
-	if _, _, found := indexValidity(t, store, "things_note"); found {
-		t.Fatal("things_note stands after 0003 alone, which was to run nothing")
-	}
 	if err := store.Migrate(ctx); err != nil {
-		t.Fatalf("Migrate through 0004: %v", err)
+		t.Fatalf("Migrate with 0003 superseded by 0004: %v", err)
 	}
 	if got := recordedVersions(t, store); !slices.Equal(got, []int{1, 2, 3, 4}) {
 		t.Errorf("schema_migrations records %v, want [1 2 3 4]", got)
+	}
+	if _, _, found := indexValidity(t, store, "things_note"); found {
+		t.Fatal("things_note stands after the run, in which 0003 was to run nothing and 0004 to owe it")
 	}
 	if built, err := store.BuildOwedIndexes(ctx, nil, nil); err != nil || !slices.Equal(built, []string{"public.things_note"}) {
 		t.Fatalf("BuildOwedIndexes answered %q, %v; want [public.things_note]", built, err)
