@@ -303,9 +303,7 @@
 //     otherwise, and the row's Version, Role, Session, Commit as Head, Verdict, Summary and Report as
 //     Body; Reason, the move's reason the task names: a request for changes' Body; and, owed for an
 //     input an attestation returned, Failed: the attesting Task and the Place of its step, the Input
-//     and the Head it failed at, and the review's head and body. A merger's start at a move into
-//     merging carries Merge, the pull request the task's run selected (Repo, Number; the zero key
-//     for a recorded absence).
+//     and the Head it failed at, and the review's head and body.
 //   - owe_entry: the task of the entry the reporting claim is behind, the run's own given task, is
 //     owed to that claim again: Owe names the run (Role, Task, Place, Phase, Entry, MovedBack) and
 //     carries no Report; Resent marks one Owed still holds, which opens no wait.
@@ -390,12 +388,18 @@
 //     or nothing while this process's boot has not taken the links. It opens no wait.
 //   - take_merge: the runner takes, at T's move into merging or at the merge place where T stands,
 //     the merge GitHub already made of Merge, the pull request T's run selected (Repo, Number), as
-//     the issue's own: the merge step's record written whole on Step (Task, Place, Role and Claim of
-//     the merge; at a merge place T stands at, the Claim, Entry and Generation of the merge run the
-//     record holds open there, where one is), and what the engine's take of the merge writes beside
-//     the move (its merge snapshot, the change it ends, the stored wait, the merge forward cleared,
-//     the row that writes close-wait.md, the first read of the checks and the close-waits notice).
-//     It opens no wait.
+//     T's own, as the core chose it (the engine's Engine.TakeMerge, which ends in takeCarried, and
+//     in takeLingering where the tree lingers): the merge step's record written whole on Step
+//     (Task, Place, Role and Claim of the merge; at a merge place T stands at, the Claim, Entry and
+//     Generation of the merge run the record holds open there, where one is), with the retro beside
+//     the merge where the move or a handed entry gives it; the issue's merge snapshot; the
+//     production check of that merge, where the project runs them; the merger's completion T's
+//     merge owes, kept on T; and T done at its merge. A take that leaves another task unfinished
+//     ends T's task alone: the issue goes on running its other tasks, and those T's merge made
+//     ready start. Only the issue-final take (T verifying, lastToFinish) moves the issue into
+//     verifying with what that move writes: the change it ends, the stored wait, the merge forward
+//     cleared, the row that writes close-wait.md, the first read of the checks and the close-waits
+//     notice. It opens no wait.
 //
 // Within one step the effects come in this order: closes; then a move's moots; then what it owes,
 // each owe with its open; then the move's phase-finished notice (a held
@@ -740,9 +744,9 @@
 // PullRequest holds. It takes a merge already made where that pull request is named (a repository
 // and a positive number) and merged to main, unless CloseHeld holds the take that would leave no
 // other task unfinished (lastToFinish; s5-plan.md:58-60,66: a link or boot hold holds only the
-// issue-final take) (the engine's mergeClosesAtMove; where CloseHeld holds it, the merger is owed
-// as at any place, and after the move's phase-finished notice tell_close_holds has the runner tell
-// the owner what holds the close, as the engine's closeMerged does through tellHolds): its role's
+// issue-final take) (takesMergeAtMove; where CloseHeld holds it, the merger is owed as at any
+// place, and after the move's phase-finished notice tell_close_holds has the runner tell the owner
+// what holds the close, through the engine's tellHolds): its role's
 // row there loses its completion; no entry rises and no task is owed; every task still owed for
 // that place and role is mooted as entry superseded; T stands done at its merge, in verifying where
 // no other task is unfinished (lastToFinish), and keeps that pull request as TakenMerge; T's merge
@@ -752,7 +756,12 @@
 // merging place starts no merger and takes nothing (the engine's startStandingStep): the row loses
 // its completion, a task still owed there is mooted, T stands running at its merge with no entry
 // raised and no task owed, and the move's phase-finished notice follows. Any other merging place
-// owes the merger as any place does, owe_task carrying that pull request's key as Merge.
+// owes the merger as any place does, but the merger's one agent works one merge at a time (D4):
+// the move waits for that agent, as a step place waits for its own, where another task stands at
+// its merge with its merger at work (running or held there, waiting for nothing, on a selected
+// pull request that starts a merger) or already waits for it. A merge whose selected pull request
+// starts no merger (taken, or merged into another issue's branch: startsNoMerger) neither waits
+// for that agent nor holds it.
 // A move holds the start of the place it reaches, entering nothing, in two cases, where from is the
 // phase T stood at:
 //   - The place is T's retro, or its merge on the line of the retro beside the merge, which holds
