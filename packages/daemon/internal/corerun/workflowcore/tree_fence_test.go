@@ -73,11 +73,13 @@ func TestCoreEffectOfAnotherTreeIsRefusedBeforeRetry(t *testing.T) {
 	}
 }
 
-// A first apply of a project under its own tree's key commits in its one attempt: it creates the
-// project's outage row and its issue's table, and reads no other issue's events, since a point is
-// keyed by its obligation, not by an id above every id the project spent. The other tree's spent
-// point key of the release before (point:LEGION:40) is no key of this release's points.
-func TestComposedProjectBootstrapCommitsUnderItsTreeKey(t *testing.T) {
+// A first apply of a project under its own tree's key creates the project's outage row and its
+// issue's table and reads no other issue's events, since a point is keyed by its obligation, not by
+// an id above every id the project spent: the other tree's spent point key of the release before
+// (point:LEGION:40) is no key of this release's points. Its lock of the composition passes under
+// the tree's key; the attempt's one refusal is its load's, whose fresh workflow event reads the
+// roots of other trees, and the exclusive attempt after it commits.
+func TestComposedProjectBootstrapReadsNoOtherIssue(t *testing.T) {
 	t.Parallel()
 	r, report := planned(t)
 	seedOtherTree(t, r)
@@ -92,8 +94,9 @@ func TestComposedProjectBootstrapCommitsUnderItsTreeKey(t *testing.T) {
 		attempts = append(attempts, err)
 		return err
 	})
-	if err != nil || len(attempts) != 1 {
-		t.Fatalf("the project's first apply returned %v from attempts %v; want one attempt under its tree key", err, attempts)
+	if err != nil || len(attempts) != 2 || !errors.Is(attempts[0], treelock.ErrNeedsExclusive) ||
+		!strings.Contains(attempts[0].Error(), "load the state") || attempts[1] != nil {
+		t.Fatalf("the project's first apply returned %v from attempts %v; want the load's project-read refusal, then an exclusive commit", err, attempts)
 	}
 	if outage, tables := r.count(`select count(*) from core_obligation_tables where core = $1 and project = 'LEGION'`, workflowcore.Name),
 		r.count(`select count(*) from core_issue_tables where core = $1 and project = 'LEGION' and issue = $2`, workflowcore.Name, issueKey); outage != 1 || tables != 1 {
