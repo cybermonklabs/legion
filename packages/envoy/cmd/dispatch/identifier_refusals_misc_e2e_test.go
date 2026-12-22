@@ -2062,7 +2062,7 @@ var famMiscPriorSides = [2]string{"B-own", "B-shared"}
 // (famMiscReadCensus): the table, the statement's file:line in B's tree, and its rule. A keyed site
 // (famMiscReadKeyed) names the key columns its constraints bind to parameters or to another table's
 // columns, the Prefix columns it reads by a prefix of a value (an id prefix's range, uuidRange at
-// refs/prefix.go:667), and with Match the constants its constraints set other columns to; a matched
+// refs/prefix.go:652 at B), and with Match the constants its constraints set other columns to; a matched
 // site (famMiscReadMatched) names only such constants; a conflict site (famMiscReadConflict), an
 // INSERT's ON CONFLICT with no target, names the value inserted into each column, which the check
 // meets on every unique index of the table; and any other read is of the whole table: one the
@@ -2655,7 +2655,7 @@ func famMiscKeysHeld(row map[string]string, keys []string, values map[string]boo
 
 // famMiscPrefixHeld reports whether every one of cols, in a row whose scalars are row, starts,
 // lowercased, with a value of lowered, the closure's values lowercased: the rows an id prefix's
-// range reads (uuidRange lowercases its prefix, refs/prefix.go:667-699).
+// range reads (uuidRange lowercases its prefix, refs/prefix.go:652-684 at B).
 func famMiscPrefixHeld(row map[string]string, cols []string, lowered map[string]bool) bool {
 	for _, col := range cols {
 		v, ok := row[col]
