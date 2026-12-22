@@ -1661,7 +1661,7 @@ func TestLiveGoingRunShapeSerializesWithRegistration(t *testing.T) {
 	conn.Release()
 	registered := make(chan error, 1)
 	go func() {
-		refusal, err := tryRegister(ctx, inactive.pool, "00000000-0000-0000-0000-000000000002", instance)
+		refusal, err := tryRegister(ctx, inactive.pool, "00000000-0000-0000-0000-000000000002", instance, nil)
 		registered <- errors.Join(refusal, err)
 	}()
 	if err, returned := storetest.WaitForQueuedBehind(t, recovery, pid, registered); returned {
