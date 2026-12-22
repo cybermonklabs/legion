@@ -307,7 +307,7 @@ func requireNoNatscredGoroutine(t *testing.T, when string) {
 // until its token's renewal, and the row fails on it as soon as the client's Close has returned
 // (requireNoNatscredGoroutine), not when a span runs out.
 //
-//nolint:paralleltest // it changes something the whole process shares: it calls t.Setenv (the two seed variables, in unsetNkeyEnvironment).
+//nolint:paralleltest // it changes something the whole process shares: it calls t.Setenv (the two seed variables, in unsetNkeyEnvironment) and pairs the process's replacement dials (bus.PairReplacementDials).
 func TestADiscardedReplacementConnectionLeavesNoKeeperRunning(t *testing.T) {
 	unsetNkeyEnvironment(t)
 	requireNoNatscredGoroutine(t, "before the test, left by an earlier one")

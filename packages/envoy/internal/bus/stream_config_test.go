@@ -166,11 +166,13 @@ func TestConnectWithContextDoesNotPoisonAutomaticReconnect(t *testing.T) {
 	// drops the connection does not poison automatic reconnect; cancel it explicitly instead of
 	// racing a short dial deadline against the freshly started server.
 	// It has no span of its own either: the dial can be answered late on a loaded machine with
-	// nothing wrong.
+	// nothing wrong. Nor do its tries: each try's dial and handshake wait the time left to the
+	// test's give-up (nats.Timeout as the connect's settings, which apply after the bus's own five
+	// seconds, connectTimeout), so the connect's tries and their waits bound nothing it waits for.
 	connectCtx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	reconnected := make(chan struct{}, 1)
-	conn, err := connectWithContext(connectCtx, newCallbackLines(slog.Default(), "reconnect-dialer-test"), "reconnect-dialer-test", []string{uri}, nil, nil, clock.Real(), connectCallbacks{
+	conn, err := connectWithContext(connectCtx, newCallbackLines(slog.Default(), "reconnect-dialer-test"), "reconnect-dialer-test", []string{uri}, nats.Timeout(testwait.UntilGiveUp(t)), nil, clock.Real(), connectCallbacks{
 		reconnected: func(*nats.Conn) { reconnected <- struct{}{} },
 	}, nil)
 	if err != nil {

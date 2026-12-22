@@ -24,10 +24,59 @@ func proxiedLookup(address string) func(string) (string, bool) {
 	}
 }
 
+// firstCallDeadline is a context whose deadline is fixed at the first call of any of its methods
+// (Deadline, Done or Err), within after that call, and is the same for every call from then on:
+// Done is closed and Err answers context.DeadlineExceeded once that deadline passes, and Value is
+// the parent's. A connect reads its context before it dials (connectTrying reads Err, then
+// Deadline), so the deadline it cuts into its dial cannot pass before the dial starts, however
+// slowly a loaded runner gets there.
+type firstCallDeadline struct {
+	context.Context
+	within   time.Duration
+	once     sync.Once
+	deadline time.Time
+	done     chan struct{}
+	timer    *time.Timer
+}
+
+func newFirstCallDeadline(parent context.Context, within time.Duration) *firstCallDeadline {
+	return &firstCallDeadline{Context: parent, within: within, done: make(chan struct{})}
+}
+
+func (c *firstCallDeadline) fix() {
+	c.once.Do(func() {
+		c.deadline = time.Now().Add(c.within)
+		c.timer = time.AfterFunc(c.within, func() { close(c.done) })
+	})
+}
+
+func (c *firstCallDeadline) Deadline() (time.Time, bool) {
+	c.fix()
+	return c.deadline, true
+}
+
+func (c *firstCallDeadline) Done() <-chan struct{} {
+	c.fix()
+	return c.done
+}
+
+func (c *firstCallDeadline) Err() error {
+	c.fix()
+	select {
+	case <-c.done:
+		return context.DeadlineExceeded
+	default:
+		return nil
+	}
+}
+
 // A proxied dial ends when the connect's deadline does, as a direct dial does (nats.go applies a
 // connect's shortened timeout only to its own dialer). A proxy that accepts the connection and
-// never answers the SOCKS5 greeting holds the dial open: the client closes it at the connect's
-// one-second deadline, not at the bus's five-second connect timeout.
+// never answers the SOCKS5 greeting holds the dial open. The dialer's own timeout, the bus's
+// five-second connect timeout, is set past the test binary's deadline, so only the connect's
+// one-second deadline, which the connect cuts into the proxied dial (socks5Dialer.bounded), can let
+// the proxy's connection go before the test's give-up. That deadline is fixed when the connect
+// first reads its context (firstCallDeadline).
 func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 	t.Parallel()
 	listener, err := testport.ListenLoopback()
@@ -35,7 +84,7 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 		t.Fatalf("listen for the silent proxy: %v", err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	closed := make(chan time.Time, 16)
+	closed := make(chan struct{}, 16)
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -48,7 +97,7 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 				buf := make([]byte, 1<<10)
 				for {
 					if _, err := conn.Read(buf); err != nil {
-						closed <- time.Now()
+						closed <- struct{}{}
 						return
 					}
 				}
@@ -59,20 +108,15 @@ func TestAProxiedDialEndsAtTheConnectsDeadline(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the proxy setting: %v", err)
 	}
+	dialer.timeout = testwait.UntilGiveUp(t) + time.Hour
 
-	started := time.Now()
-	// The bound under test, not a wait: the dial must end at this one-second deadline, which the
-	// row tells from the bus's five-second connect timeout (above).
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-	defer cancel()
+	ctx := newFirstCallDeadline(context.Background(), time.Second)
 	conn, err := connectWithContext(ctx, newCallbackLines(slog.Default(), "deadline-test"), "deadline-test", []string{"nats://nats.example.test:4222"}, nil, dialer, clock.Real(), connectCallbacks{}, nil)
 	if err == nil {
 		conn.Close()
 		t.Fatal("a connect through a proxy that never answers succeeded")
 	}
-	if held := testwait.Receive(t, "the proxied dial to let the proxy's connection go", closed).Sub(started); held > 2500*time.Millisecond {
-		t.Fatalf("the proxied dial held the proxy's connection %s, past the connect's one-second deadline", held)
-	}
+	testwait.Receive(t, "the proxied dial, cut at the connect's deadline, to let the proxy's connection go", closed)
 }
 
 // Two connects through one dialer at once record their dial errors in the one record and read it

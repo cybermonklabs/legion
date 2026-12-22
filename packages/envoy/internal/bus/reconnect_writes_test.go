@@ -31,9 +31,11 @@ import (
 //
 // A KV write whose caller holds a deadline waits for the connection within it (bus.BoundedOn); the
 // listener's TestAWriteThroughANATSReconnectWaitsOrFailsByName drives that through its routes.
-//
-//nolint:paralleltest // the KV write's failure has a wall-clock bound of 1 s.
+// Every bound of the client is the test's give-up (bustest.Answered,
+// bus.AcknowledgementsUntilTheGiveUp), and the server stays away while the KV write is made, so a
+// write that answers while the client still reconnects waited for no connection.
 func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
+	t.Parallel()
 	const (
 		reconnecting    = "NATS is reconnecting"
 		key             = "written-while-reconnecting"
@@ -72,8 +74,13 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	})
 
 	t.Run("a KV write while reconnecting fails at once by name", func(t *testing.T) {
-		began := time.Now()
-		_, err := kv.Put(key, []byte("never sent"))
+		err := testnats.Answers(t, "the KV write while reconnecting", func() error {
+			_, err := kv.Put(key, []byte("never sent"))
+			return err
+		})[0]
+		if !client.Conn.IsReconnecting() {
+			t.Fatalf("the client had stopped reconnecting by the time the KV write answered %v: the write may have waited for the connection", err)
+		}
 		if err == nil {
 			t.Fatal("a KV write while the server was away reported success")
 		}
@@ -82,9 +89,6 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 		}
 		if !errors.Is(err, natsgo.ErrReconnectBufExceeded) {
 			t.Errorf("a KV write while reconnecting failed with %q, which does not carry nats.go's refusal %q", err, bufferRefusal)
-		}
-		if took := time.Since(began); took > time.Second {
-			t.Errorf("a KV write while reconnecting took %s to fail; with no deadline to wait within it fails at once", took)
 		}
 	})
 

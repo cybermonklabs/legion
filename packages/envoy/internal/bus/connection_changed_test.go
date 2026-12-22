@@ -82,15 +82,18 @@ func TestAPublishWaitingForAReconnectWakesOnTheReconnect(t *testing.T) {
 // can wait behind a slow callback queued before it, here the disconnect's, held until the test
 // ends. A publish waiting for the reconnect still returns once the connection is connected: its
 // wait reads the connection's own status again every reconnectRecheck, with the event still queued.
-// That re-read runs on the client's own clock, so the row leaves that clock real, and holds the
-// publish's bound (publishBound) on the publish-bound clock (publishBoundClock), a fake that stands
-// still until the test's give-up (movedAtTheGiveUp): on the real clock, a server restart and
-// reconnect slower than that bound on a loaded machine would end the publish before the row's
-// give-up, and the row reads only whether the publish returns once the connection is back.
+// That re-read runs on the client's own clock (WithClock), a fake here: the row waits until the
+// publish has armed the re-read on it, starts the server, finds the publish still waiting once the
+// connection is back, requires the re-read to be the only timer of that clock due by its moment,
+// and only then moves the clock there. The publish's bound (publishBound) runs on the
+// publish-bound clock (publishBoundClock), a fake that stands still until the test's give-up
+// (movedAtTheGiveUp), so the publish returns only at the re-read.
 func TestAPublishWaitingForAReconnectWhoseEventIsDelayedStillReturns(t *testing.T) {
 	t.Parallel()
 	server, url := testnats.Start(t)
-	client, err := Connect([]string{url}, answered(t)...)
+	start := time.Now()
+	fake := clocktest.New(start)
+	client, err := Connect([]string{url}, answered(t, WithClock(fake))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -122,14 +125,23 @@ func TestAPublishWaitingForAReconnectWhoseEventIsDelayedStillReturns(t *testing.
 		item := contracts.Envelope{EventID: "evt-reconnect-delayed", Topic: "notifications.role.reconnect-delayed"}
 		published <- client.PublishCoreContext(context.Background(), item.Topic, item)
 	}()
+	recheck := start.Add(reconnectRecheck)
+	fake.AwaitArmedAt(t, "the publish's re-read of its connection's status", recheck)
 	server.Start(t)
 
 	testwait.Receive(t, "the client to reconnect once its server started again", reconnected)
-	reconnectedAt := time.Now()
-	if err := testwait.Receive(t, "the publish waiting through the reconnect whose event was held to return", published); err != nil {
-		t.Fatalf("the publish waiting through the reconnect answered %v, want nil", err)
+	requireNothingYet(t, published, "the publish waiting through the reconnect whose event was held")
+	var due []time.Time
+	for _, at := range fake.Armed() {
+		if !at.After(recheck) {
+			due = append(due, at)
+		}
 	}
-	if lag := time.Since(reconnectedAt); lag > reconnectRecheck+500*time.Millisecond {
-		t.Fatalf("the publish returned %s after the reconnect, want within %s", lag, reconnectRecheck+500*time.Millisecond)
+	if len(due) != 1 || !due[0].Equal(recheck) {
+		t.Fatalf("the client's clock holds %v due by the publish's re-read at %s, want that re-read alone", due, recheck)
+	}
+	fake.Set(recheck)
+	if err := testwait.Receive(t, "the publish waiting through the reconnect whose event was held to return at its re-read", published); err != nil {
+		t.Fatalf("the publish waiting through the reconnect answered %v, want nil", err)
 	}
 }

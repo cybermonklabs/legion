@@ -1,14 +1,18 @@
 package bus
 
 import (
+	"context"
 	"reflect"
 	"runtime"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // ReconnectRecheck is reconnectRecheck, the longest a send waiting for a reconnect
@@ -27,6 +31,14 @@ const (
 	ConnectRetryWait     = connectRetryWait
 	RecoveryFirstBackoff = recoveryFirstBackoff
 	RecoveryMaxBackoff   = recoveryMaxBackoff
+)
+
+// SilentCutPingInterval and SilentCutMaxPingsOut are silentCutPingInterval and
+// silentCutMaxPingsOut, the pings WithSilentCutDetection gives each connection, for a test outside
+// the package that reads them on a connection rather than timing how soon a silent cut is noticed.
+const (
+	SilentCutPingInterval = silentCutPingInterval
+	SilentCutMaxPingsOut  = silentCutMaxPingsOut
 )
 
 // RunEventWorkName is the runtime symbol name of (*Client).runEventWork, derived from the method
@@ -121,6 +133,47 @@ func WithReconnectWaitTick(tick func()) ConnectOption {
 	return clientOption(func(o *connectOpts) { o.reconnectWaitTick = tick })
 }
 
+// WithRefusalReportClock has the report of a refused credential before the client's or Dial's
+// background connection first connects (reportRefusalsUntilConnected) read the connection once
+// each second of c, not of the real clock, so a test that holds c moves the report from one
+// reading to the next and knows how many it has made. It is compiled into the package's tests
+// only; no production connect can set it.
+func WithRefusalReportClock(c clock.Clock) DialOption {
+	return func(o *connectOpts) { o.refusalReportClock = c }
+}
+
+// PairReplacementDials has every replacement dial that connects until t ends (connectWithContext,
+// replacementDialHook) wait, before it returns its connection, until a second one has connected
+// beside it, or until its ctx or the test's give-up ends: the publish and the recovery a close
+// starts each dial one, so both connect before either installs, and the second to install
+// discards its own. The hook is the process's, so a test that sets it runs alone. It is compiled
+// into the package's tests only.
+func PairReplacementDials(t *testing.T) {
+	t.Helper()
+	giveUp := testwait.Context(t)
+	var mu sync.Mutex
+	var waiting chan struct{}
+	hook := func(ctx context.Context) {
+		mu.Lock()
+		if waiting != nil {
+			close(waiting)
+			waiting = nil
+			mu.Unlock()
+			return
+		}
+		paired := make(chan struct{})
+		waiting = paired
+		mu.Unlock()
+		select {
+		case <-paired:
+		case <-ctx.Done():
+		case <-giveUp.Done():
+		}
+	}
+	previous := replacementDialHook.Swap(&hook)
+	t.Cleanup(func() { replacementDialHook.Store(previous) })
+}
+
 // ReconnectWorkDone reports whether the client has worked through every connection event its
 // callbacks handed it (queueReconnect): nothing is queued and no goroutine of the client's is
 // working one. It is compiled into the package's tests only.
@@ -163,6 +216,17 @@ func WithBeforeRequestWait(before func(loss <-chan struct{})) ConnectOption {
 // with it, so the client hears of the loss first. It is compiled into the package's tests only.
 func BeforeReportEndsLife(conn *nats.Conn, before func()) {
 	lifeOf(conn).reportTaken.Store(&before)
+}
+
+// ReportWatcherStops has every KeyWatcher.Stop until t ends call report with its answer as it
+// returns (watcherStopHook), so a test outside the package reads how the stop of a caller that
+// drops its stop's error ended. report runs on the stopping goroutine, so it must not wait. The
+// hook is the process's, so a test that sets it runs alone. It is compiled into the package's tests
+// only.
+func ReportWatcherStops(t *testing.T, report func(error)) {
+	t.Helper()
+	previous := watcherStopHook.Swap(&report)
+	t.Cleanup(func() { watcherStopHook.Store(previous) })
 }
 
 // WithBeforeCoreSendFlush runs before on the goroutine of a send of the core subscription

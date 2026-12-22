@@ -1417,16 +1417,18 @@ func TestJetStreamPublishRetainsLegionIssueNotices(t *testing.T) {
 //
 // The discarded connection closes without its callbacks. Its ClosedCB would log a second
 // `envoy nats connection closed` and start a recovery, and its DisconnectedErrCB would log a second
-// `envoy nats disconnected`, so each round's close logs each of those once and starts one
-// recovery. Not every close races (the publish can find the recovery's connection already
-// installed), so the test closes again until one does, and the discard's own line shows it did.
+// `envoy nats disconnected`, so the close logs each of those once and starts one recovery. A close
+// races only where each caller dials before the other installs (the publish can find the
+// recovery's connection already installed), so the row pairs the two dials
+// (bus.PairReplacementDials): each that connects waits for the other before either installs, and
+// the discard's own line shows the race.
 //
 // It runs directly and through a SOCKS5 proxy (ENVOY_NATS_SOCKS5_PROXY). Through the proxy, every
 // connection goes through it: the first, and at least the two the raced close dials, each handed
 // the server's address as the URL spells it. Each client reads an environment of its own
 // (WithEnvironment), one that names nothing directly, whatever the shell running the test set.
 //
-//nolint:paralleltest // its rows read every goroutine of the process (callbackDispatchersIdle).
+//nolint:paralleltest // its rows read every goroutine of the process (callbackDispatchersIdle) and pair the process's replacement dials (bus.PairReplacementDials).
 func TestAClosedConnectionIsReplacedOnceAndCloseLeavesNoneOpen(t *testing.T) {
 	t.Run("direct", func(t *testing.T) {
 		closedConnectionIsReplacedOnce(t, nil)
@@ -1511,43 +1513,38 @@ func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus
 	}
 	publishOnce(t, client, "before-the-close")
 
-	const maxRounds = 5
-	rounds := 0
-	for logs.count(name, "envoy nats discarded a second replacement connection") == 0 {
-		if rounds == maxRounds {
-			t.Fatalf("in %d closes the publish never raced the recovery to replace the connection", maxRounds)
-		}
-		rounds++
-		key := fmt.Sprintf("after-close-%d", rounds)
-		client.Conn.Close()
-		publishOnce(t, client, key)
-		waitFor(t, "the publish after the close to reach the observer", func() bool { return arrivals(key) > 0 })
-		// The close's recovery ends once it has a connection it serves with, the one it dialled or
-		// the publish's, and has run the hooks on it; a replacement it dialled second it has
-		// discarded by then, and said so.
-		waitFor(t, fmt.Sprintf("the recovery close %d started to end", rounds), func() bool {
-			return logs.count(name, "envoy nats recovery successful") == rounds
-		})
-		// A second copy would come on another connection of the client's. The server reads a
-		// connection to its end before it drops it, and delivers what it read to the observer ahead
-		// of its answer to the observer's next round trip: once the server holds the client's one
-		// connection and that round trip has returned, a second copy has arrived.
-		settle(1, "once the publish and the recovery have replaced the closed one")
-		if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
-			t.Fatalf("observer flush: %v", err)
-		}
-		if got := arrivals(key); got != 1 {
-			t.Fatalf("the publish after close %d arrived %d times, want 1", rounds, got)
-		}
+	bus.PairReplacementDials(t)
+	const key = "after-the-close"
+	client.Conn.Close()
+	publishOnce(t, client, key)
+	waitFor(t, "the publish after the close to reach the observer", func() bool { return arrivals(key) > 0 })
+	// The close's recovery ends once it has a connection it serves with, the one it dialled or
+	// the publish's, and has run the hooks on it; a replacement it dialled second it has
+	// discarded by then, and said so.
+	waitFor(t, "the recovery the close started to end", func() bool {
+		return logs.count(name, "envoy nats recovery successful") == 1
+	})
+	// A second copy would come on another connection of the client's. The server reads a
+	// connection to its end before it drops it, and delivers what it read to the observer ahead
+	// of its answer to the observer's next round trip: once the server holds the client's one
+	// connection and that round trip has returned, a second copy has arrived.
+	settle(1, "once the publish and the recovery have replaced the closed one")
+	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("observer flush: %v", err)
 	}
-	t.Logf("close %d raced: the publish and the recovery each replaced the closed connection", rounds)
+	if got := arrivals(key); got != 1 {
+		t.Fatalf("the publish after the close arrived %d times, want 1", got)
+	}
+	if got := logs.count(name, "envoy nats discarded a second replacement connection"); got != 1 {
+		t.Fatalf("%d %q records, want 1: the publish and the recovery did not each replace the closed connection", got, "envoy nats discarded a second replacement connection")
+	}
 	// The discarded connection's callbacks, had its close queued any, would run on its own
 	// dispatcher, which runs every callback its connection's close queued and then returns: once
 	// every dispatcher in the process waits for a callback, every line they logged is in.
 	waitFor(t, "every nats.go callback dispatcher to have run what it was handed", callbackDispatchersIdle)
 	for _, msg := range []string{"envoy nats connection closed", "envoy nats disconnected", "envoy nats recovery attempt"} {
-		if got := logs.count(name, msg); got != rounds {
-			t.Errorf("%d %q records after %d close(s), want one each: the discarded connection's callbacks ran", got, msg, rounds)
+		if got := logs.count(name, msg); got != 1 {
+			t.Errorf("%d %q records after the close, want one each: the discarded connection's callbacks ran", got, msg)
 		}
 	}
 	if got := logs.count(name, "envoy nats recovery: already healthy"); got != 0 {

@@ -18,15 +18,13 @@ import (
 // `replaced` the client severs it and dials its replacement (Client.Sever), and the answer comes
 // before the client's report of the replacement, which the frozen proxy holds until the
 // answer is in; in the row `closed` the connection is closed
-// under the running client, and the answer comes within 100 ms of nats.go's report of the close,
-// read from a status listener registered before it, and before the client has a replacement. Each
-// row logs the time from the event for diagnosis alone.
+// under the running client, and the answer comes while the frozen proxy still holds the client's
+// replacement, so at the close. Each row logs the time from the event for diagnosis alone.
 //
 // A Rooms.Request whose wait had no exit at a replacement or a close would wait out its deadline,
 // the shared wait's (testwait.Context), and the row would fail at the shared give-up.
-//
-//nolint:paralleltest // each row bounds the bus's answer to 100 ms after an event's report.
 func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T) {
+	t.Parallel()
 	for _, row := range []string{"replaced", "closed"} {
 		t.Run(row, func(t *testing.T) {
 			rig := roomConnection(t, nil)
@@ -59,7 +57,6 @@ func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T
 			t.Cleanup(rig.proxy.Restore)
 			require.NoError(t, query.Respond(bus.SealRoomForTest(rig.rooms, query.Reply, []byte("the withheld reply"))))
 			flushRoomConnection(t, rig.admin)
-			closedAt := statusReportOf(t, old, nats.CLOSED)
 
 			var got answer
 			event := time.Now()
@@ -75,11 +72,9 @@ func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T
 				require.ErrorIs(t, got.err, bus.ErrRequestLostWithConnection, "the request whose connection the client replaced")
 			case "closed":
 				old.Close()
-				got = testwait.Receive(t, "the request's answer after the close", end)
-				afterClose := got.at.Sub(testwait.Receive(t, "nats.go's report of the close", closedAt))
-				t.Logf("answer %s after the close, %s after nats.go reported it: %v", got.at.Sub(event), afterClose, got.err)
+				got = testwait.Receive(t, "the request whose connection was closed to answer while the frozen proxy holds its replacement", end)
+				t.Logf("answer %s after the close: %v", got.at.Sub(event), got.err)
 				require.ErrorIs(t, got.err, bus.ErrRequestLostWithConnection, "the request whose connection was closed under its running client")
-				require.LessOrEqual(t, afterClose, 100*time.Millisecond, "the loss answered too long after nats.go reported the close")
 				if conn := rig.client.ConnectedConn(); conn != nil && conn != old {
 					t.Errorf("the request answered %v only once the client had replaced the closed connection, want it before the replacement", got.err)
 				}
@@ -89,22 +84,6 @@ func TestARoomRequestWhoseConnectionIsReplacedOrClosedEndsAtTheLoss(t *testing.T
 			require.Zero(t, got.replies.Read)
 		})
 	}
-}
-
-// statusReportOf returns where the time comes at which nats.go reports status on conn, to a status
-// listener registered before statusReportOf returns, as a goroutine parked on it reads the report.
-// The listener is removed at the test's end.
-func statusReportOf(t *testing.T, conn *nats.Conn, status nats.Status) <-chan time.Time {
-	t.Helper()
-	reports := conn.StatusChanged(status)
-	t.Cleanup(func() { conn.RemoveStatusListener(reports) })
-	at := make(chan time.Time, 1)
-	go func() {
-		if _, open := <-reports; open {
-			at <- time.Now()
-		}
-	}()
-	return at
 }
 
 // replacementOf returns where the time comes at which client reports, by a connection event, a

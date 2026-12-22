@@ -4,7 +4,6 @@ import (
 	"context"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -12,22 +11,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// connectedClearedWithin is how long Connected may go on reading up after the link was cut while
-// a run of the reconnect hooks is under way. The clear is one atomic store from the connection's
-// own disconnect callback, so this is scheduling alone. A flag that reads up for as long as a
-// hook runs reports a cut link as live to its readers (/healthz, the keeper's pass,
-// dispatch/outbox's lease) for as long again.
-const connectedClearedWithin = time.Second
-
 // A cut must not wait behind the reconnect hooks. nats.go runs every callback of a connection one
 // at a time on that connection's own dispatcher goroutine, so a reconnect callback that ran the
 // hooks there - restoring the subscriptions and making the hooks' real requests - held the next
 // disconnect callback behind it: the client read connected for as long as the hooks ran, which a
 // deep review saw last 12.19 s after a cut. The client runs the hooks on a goroutine of its own
 // instead, so the callback returns at once and the cut's clear lands on the dispatcher behind it.
-//
-//nolint:paralleltest // Connected must read down within connectedClearedWithin (1 s) of the cut, a wall-clock bound.
+// The row holds the hooks' first run until the client has read the cut, so a clear that waited
+// behind the hooks would never come before the test's give-up.
 func TestConnectedReadsDownAtACutWhileTheReconnectHooksRun(t *testing.T) {
+	t.Parallel()
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
 	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithName(t.Name()))...)
@@ -67,22 +60,18 @@ func TestConnectedReadsDownAtACutWhileTheReconnectHooksRun(t *testing.T) {
 
 	// Every connection from here is held before the proxy dials the server, so the reconnect that
 	// follows the cut cannot put the flag back up while the row reads it.
-	proxy.delay.Store(int64(time.Minute))
-	cut := time.Now()
+	proxy.hold()
 	proxy.drop()
-	for client.Connected() {
-		if took := time.Since(cut); took > connectedClearedWithin {
-			t.Fatalf("the client still reads connected %s after the link was cut while its reconnect hooks run, want the cut read within %s", took.Round(time.Millisecond), connectedClearedWithin)
-		}
-		time.Sleep(5 * time.Millisecond)
+	waitFor(t, "the client to read the cut while its reconnect hooks' first run is held", func() bool { return !client.Connected() })
+	if got := runs.Load(); got != 1 {
+		t.Fatalf("the reconnect hooks ran %d times by the time the client read the cut, want only the first run, still held", got)
 	}
-	t.Logf("the client read the cut %s after it, with the reconnect hooks still running", time.Since(cut).Round(time.Millisecond))
 
 	// The hooks end and the link comes back: the flag is kept by the callbacks throughout, so the
 	// client reads connected again.
 	if ended.CompareAndSwap(false, true) {
 		close(finish)
 	}
-	proxy.delay.Store(0)
+	proxy.open()
 	waitFor(t, "the client to read connected again once its link is back", client.Connected)
 }

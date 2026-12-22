@@ -416,7 +416,7 @@ func TestALateReconnectCallbackDoesNotCutAReleasedAttemptsDrain(t *testing.T) {
 	// The watch wakes at the event the callback reported; this gives it the time to act on it
 	// before the handler is let go. A watch slower than this could let a cut drain pass here,
 	// never fail one that is kept.
-	time.Sleep(200 * time.Millisecond)
+	testwait.Span(t, 200*time.Millisecond, "no state reaches the watch's choice: a watch that keeps the released attempt's drain at the reconnect's wake changes nothing a test can read; no later action does, since any later connection event wakes the same watch; synctest.Wait does not, since the client does real network I/O with a NATS server, which a bubble does not wait for")
 	let()
 	for _, which := range []string{"first", "second"} {
 		if got := testwait.Receive(t, "the "+which+" of the 2 messages the new server delivered to the attempt to reach the handler (a drain the late callback of the reconnect it began after ended hands it none)", handled); got != topic {

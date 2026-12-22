@@ -59,6 +59,7 @@ type connectOpts struct {
 	copiedBucketNoGrantBackoff  time.Duration
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
+	refusalReportClock          clock.Clock
 	windowClock                 clock.Clock
 	environment                 func(string) (string, bool)
 	streamSubjectsRefresh       time.Duration
@@ -1204,7 +1205,7 @@ func Dial(name string, urls []string, environment func(string) (string, bool), o
 		return connectTrying(ctx, tries, connectRetryWait, opts.dialClock, lines, name, dialled, allOf(settings, first), dialer, connectCallbacks{}, opts.reconnectErrClock)
 	}
 	if opts.background {
-		return connectFirstInBackground(lines, name, dialled, opts.reconnectErrClock, dial, nil, nil)
+		return connectFirstInBackground(lines, name, dialled, opts.reconnectErrClock, opts.refusalReportClock, dial, nil, nil)
 	}
 	return dial(nil)
 }
@@ -1457,7 +1458,7 @@ func startClient(ctx context.Context, urls []string, ownsStream bool, opts conne
 			}
 			return nil
 		}
-		if _, err := connectFirstInBackground(lines, c.name, urls, c.reconnectErrClock, dial, c.onConnect, install); err != nil {
+		if _, err := connectFirstInBackground(lines, c.name, urls, c.reconnectErrClock, opts.refusalReportClock, dial, c.onConnect, install); err != nil {
 			return nil, stepInstall, err
 		}
 		go c.followDeployedSubjects(opts.streamSubjectsRefresh)

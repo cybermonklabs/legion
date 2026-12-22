@@ -210,15 +210,15 @@ func connectInBackground(lines *callbackLines, name string, urls []string, refus
 // ReconnectErrCB too (doReconnect, nats-io/nats.go#2229), which logs a failed reconnect attempt at
 // WARN by its class, not a refusal of the credential. nats.go keeps the refusal as the
 // connection's last error until its next attempt, a reconnect wait later, so a read each second
-// sees every run of refusals.
-func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name string, urls []string, refusals *reconnectErrThrottle) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
+// sees every run of refusals. The second between two reads runs on judgments, the clock of the
+// client or Dial that made nc (WithRefusalReportClock), the real clock unless a test sets its own,
+// so the test can tell how many reads the report has made.
+func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name string, urls []string, refusals *reconnectErrThrottle, judgments clock.Clock) {
 	for !nc.IsConnected() && !nc.IsClosed() {
 		if err := nc.LastError(); authorizationRefusal(err) && refusals.allow() {
 			logRefusal(logger, name, urls, err)
 		}
-		<-ticker.C
+		<-judgments.After(time.Second)
 	}
 }
 
@@ -226,7 +226,8 @@ func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name strin
 // dial connects with the option it is handed added to the constructor's own settings, and here
 // that option is connectInBackground, so nats.go dials alone until the connection first connects.
 // The refusals of the credential before then are logged by reportRefusalsUntilConnected, on the
-// throttle connectInBackground logs the later ones on, a throttle on now (newReconnectErrThrottle).
+// throttle connectInBackground logs the later ones on, a throttle on now (newReconnectErrThrottle),
+// reading the connection each second of judgments, clock.Real when it is nil.
 // lines is the writer of the connection's lines, the one dial's connect gives options' callbacks
 // (connectTrying): connectInBackground's callbacks hand their lines to it too, and
 // reportRefusalsUntilConnected, which runs on a goroutine of its own rather than on nats.go's
@@ -236,7 +237,7 @@ func reportRefusalsUntilConnected(logger *slog.Logger, nc *nats.Conn, name strin
 // connection and is returned. connected, when not nil, runs on the first connection, and never
 // before install has returned: nats.go can connect the connection as soon as dial returns, and
 // connected may read what install records.
-func connectFirstInBackground(lines *callbackLines, name string, urls []string, now func() time.Time, dial func(nats.Option) (*nats.Conn, error), connected func(*nats.Conn), install func(*nats.Conn) error) (*nats.Conn, error) {
+func connectFirstInBackground(lines *callbackLines, name string, urls []string, now func() time.Time, judgments clock.Clock, dial func(nats.Option) (*nats.Conn, error), connected func(*nats.Conn), install func(*nats.Conn) error) (*nats.Conn, error) {
 	refusals := newReconnectErrThrottle(now)
 	installed := make(chan struct{})
 	defer close(installed)
@@ -256,7 +257,10 @@ func connectFirstInBackground(lines *callbackLines, name string, urls []string, 
 			return nil, err
 		}
 	}
-	go reportRefusalsUntilConnected(lines.logger, nc, name, urls, refusals)
+	if judgments == nil {
+		judgments = clock.Real()
+	}
+	go reportRefusalsUntilConnected(lines.logger, nc, name, urls, refusals, judgments)
 	return nc, nil
 }
 
@@ -597,9 +601,10 @@ const (
 // connectRetryWait on dialClock, the dial clock of the dialling client or Dial (WithDialClock),
 // after each dial that fails, the last one included, whatever each dial failed on, a refusal of
 // the credential included, and returns the first connection that connects (connectTrying). A
-// replacement dial (ensureConnWithContext) is one, within its caller's ctx. lines is the writer of
-// the connection's lines, which the caller builds for this connect alone (newCallbackLines) and
-// every attempt of it shares (connectTrying).
+// replacement dial (ensureConnWithContext) is one, within its caller's ctx; one that connected
+// waits, before it returns its connection, for a test's hook (replacementDialHook) when a test has
+// set one. lines is the writer of the connection's lines, which the caller builds for this connect
+// alone (newCallbackLines) and every attempt of it shares (connectTrying).
 //
 // A failed connect through a proxy names the setting and proxy address, whether its attempts
 // ran out, its credential was refused, or ctx ended first. nats.go returns only ErrNoServers
@@ -610,7 +615,11 @@ const (
 // credentials. natsconn.ConnectionError prints the failure as its class alone: a dial error can
 // name a server host that holds a credential (refuseRemoteNATS).
 func connectWithContext(ctx context.Context, lines *callbackLines, name string, urls []string, settings nats.Option, dialer *socks5Dialer, dialClock clock.Clock, callbacks connectCallbacks, now func() time.Time) (*nats.Conn, error) {
-	return connectTrying(ctx, connectTries, connectRetryWait, dialClock, lines, name, urls, settings, dialer, callbacks, now)
+	nc, err := connectTrying(ctx, connectTries, connectRetryWait, dialClock, lines, name, urls, settings, dialer, callbacks, now)
+	if hook := replacementDialHook.Load(); hook != nil && err == nil {
+		(*hook)(ctx)
+	}
+	return nc, err
 }
 
 // connectTrying is connectWithContext dialling up to tries times in place of connectTries, and

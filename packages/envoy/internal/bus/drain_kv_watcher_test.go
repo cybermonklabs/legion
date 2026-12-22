@@ -79,12 +79,16 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 			}
 
 			watcher.Stop()
-			if err := client.Drain(10 * time.Second); err != nil {
+			if err := client.Drain(testwait.UntilGiveUp(t)); err != nil {
 				t.Fatalf("drain: %v", err)
 			}
 			// nats.go runs an async error report after the drain's close only if it queued it before
-			// closing its callback queue; the wait gives one queued in time the moment to log.
-			time.Sleep(200 * time.Millisecond)
+			// closing its callback queue, and then runs it before the close's own callback, whose
+			// line the connection's writer writes after every line handed to it before: once the
+			// close's line is in, so is any such report's.
+			waitFor(t, "the connection's close line, written after every line its callbacks handed the writer before it", func() bool {
+				return logs.count(name, "envoy nats connection closed") > 0
+			})
 			want, replaced := test.want, hold != nil && hold.Replaced(t)
 			if replaced {
 				// A stall past a whole heartbeat check let nats.go replace the lost consumer, which
@@ -148,7 +152,7 @@ func TestDrainRunsItsHooksWhileTheConnectionCarriesRequests(t *testing.T) {
 			flush:     client.Conn.FlushWithContext(ctx),
 		}
 	})
-	if err := client.Drain(5 * time.Second); err != nil {
+	if err := client.Drain(testwait.UntilGiveUp(t)); err != nil {
 		t.Fatalf("drain: %v", err)
 	}
 	close(ran)

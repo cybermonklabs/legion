@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,13 +26,15 @@ import (
 // Each row is one path a stop is made on: the stop itself, KeyValue.firstDelivery (ReadHistory),
 // and the three direct callers, cistore's Writer.ReadRequests, kvwatch's scan (drainScan, whose
 // stop its caller joins through kvwatch.ScanStops, since the scan returns before it) and
-// kvwatch's End (subscription.stop). Each must answer within 100 ms of nats.go's report of the
-// drop, while the client is still disconnected: the stop with ErrRequestLostWithConnection, and
-// every caller with the answer it gives once its stop has returned, which none of them reads as a
-// failure. At the base each stop waits out the delete's own bound, the 5 s of the legacy JetStream
-// context nats.go sends it through, and its caller with it.
+// kvwatch's End (subscription.stop). Each answers while the cut refuses every reconnect: the stop
+// with ErrRequestLostWithConnection, and every caller with the answer it gives once its stop has
+// returned, which none of them reads as a failure, its stop having answered the loss
+// (bus.ReportWatcherStops). The delete's own bound, the 5 s of the legacy JetStream context
+// nats.go sends it through, answers nats.go's timeout and not the loss, so the loss tells a stop
+// that ended at the drop from one that waited out that bound; the call's own bound and the
+// client's waits are the test's give-up.
 //
-//nolint:paralleltest // each row bounds its caller's answer to 100 ms after nats.go reports the drop.
+//nolint:paralleltest // it sets the process's report of each watcher stop (bus.ReportWatcherStops).
 func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
 	const bucket, key = "envoy_watcher_stop", "key"
 	quiet := slog.New(slog.DiscardHandler)
@@ -113,62 +117,50 @@ func TestAWatchersStopEndsAtTheDrop(t *testing.T) {
 				t.Fatalf("write the key: %v", err)
 			}
 			call := row.prepare(t, client, kv)
-			// The call's bound is the shared wait's (testwait.Context), not ten seconds of the row's
-			// own: the row waits for the hold before it cuts, which a loaded machine can delay, and a
-			// call whose bound ended first would answer that end rather than its stop's.
-			ctx := testwait.Context(t)
+			var mu sync.Mutex
+			var stops []error
+			bus.ReportWatcherStops(t, func(err error) {
+				mu.Lock()
+				defer mu.Unlock()
+				stops = append(stops, err)
+			})
 			held := hold.Hold("$JS.API.CONSUMER.DELETE.KV_" + row.bucket + ".")
-			type answer struct {
-				err error
-				at  time.Time
-			}
-			answered := make(chan answer, 1)
-			go func() {
-				err := call(ctx)
-				answered <- answer{err: err, at: time.Now()}
-			}()
-			select {
-			case <-held.Withheld():
-			case got := <-answered:
-				t.Fatalf("the call answered %v before the hold withheld its consumer delete's reply", got.err)
-			case <-testwait.Context(t).Done():
-				t.Fatal("gave up waiting for the hold to withhold the consumer delete's reply")
-			}
-			reported := dropReportedAt(t, client.Connection())
-			cut := time.Now()
+			// The call's bound is the shared wait's (testnats.AnswerOn), not a span of the row's own:
+			// the row waits for the hold before it cuts, which a loaded machine can delay, and a call
+			// whose bound ended first would answer that end rather than its stop's.
+			answers := testnats.AnswerOn(t, client.Connection(), call, nil)
+			testwait.UntilBeforeAnswer(t, "the hold to withhold the consumer delete's reply", "the call", answers, func() (struct{}, bool) {
+				select {
+				case <-held.Withheld():
+					return struct{}{}, true
+				default:
+					return struct{}{}, false
+				}
+			})
 			hold.Cut()
 			t.Cleanup(hold.Restore)
-			got := testwait.Receive(t, "the call's answer after the cut", answered)
-			afterReport := got.at.Sub(testwait.Receive(t, "nats.go's report of the connection's drop", reported))
-			t.Logf("answer %s after the cut and %s after nats.go reported the drop: %v", got.at.Sub(cut), afterReport, got.err)
-			switch {
-			case row.stopsAnswer && !errors.Is(got.err, bus.ErrRequestLostWithConnection):
-				t.Fatalf("the stop the drop cut off answered %v, want ErrRequestLostWithConnection", got.err)
-			case !row.stopsAnswer && got.err != nil:
-				t.Fatalf("the call whose stop the drop cut off answered %v, want its own answer", got.err)
+			got := testwait.Receive(t, "the call whose stop's consumer delete the cut lost to answer while the hold refuses every reconnect", answers)
+			if row.stopsAnswer {
+				testnats.RequireLostAnswer(t, "the stop the drop cut off", got, bus.ErrRequestLostWithConnection)
+			} else {
+				if got.Err != nil {
+					t.Fatalf("the call whose stop the drop cut off answered %v, want its own answer", got.Err)
+				}
+				if got.Connected {
+					t.Fatal("the call answered only after the connection was back, want it still down")
+				}
 			}
-			if afterReport > 100*time.Millisecond {
-				t.Errorf("the call answered %s after nats.go reported the drop, want within 100 ms", afterReport)
+			mu.Lock()
+			reported := slices.Clone(stops)
+			mu.Unlock()
+			if len(reported) == 0 {
+				t.Fatal("the call answered before any watcher stop did")
 			}
-			if client.Connection().Status() == natsgo.CONNECTED {
-				t.Error("the call answered only after the connection was back, want it still down")
+			for _, err := range reported {
+				if !errors.Is(err, bus.ErrRequestLostWithConnection) {
+					t.Fatalf("a watcher stop the drop cut off answered %v, want ErrRequestLostWithConnection: the stop waited out its consumer delete's own bound", err)
+				}
 			}
 		})
 	}
-}
-
-// dropReportedAt is when nats.go reports conn's drop (reconnecting, disconnected or closed) to a
-// status listener registered now, as a goroutine parked on that listener reads it, removed at the
-// test's end.
-func dropReportedAt(t *testing.T, conn *natsgo.Conn) <-chan time.Time {
-	t.Helper()
-	reports := conn.StatusChanged(natsgo.RECONNECTING, natsgo.DISCONNECTED, natsgo.CLOSED)
-	t.Cleanup(func() { conn.RemoveStatusListener(reports) })
-	at := make(chan time.Time, 1)
-	go func() {
-		if _, open := <-reports; open {
-			at <- time.Now()
-		}
-	}()
-	return at
 }

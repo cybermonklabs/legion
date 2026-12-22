@@ -3,6 +3,8 @@ package bus_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -143,24 +145,19 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	})
 }
 
-// shortAcknowledgementClock bounds a publish's wait to its own duration, so a test sees the
-// deadline pass without waiting out the five seconds a publish has.
-type shortAcknowledgementClock time.Duration
-
-func (c shortAcknowledgementClock) WithTimeout(parent context.Context, _ time.Duration) (context.Context, context.CancelFunc) {
-	// The bound under test, not a wait: c is the publish's own deadline, which the row makes pass
-	// (300 ms) to show the publish ends within it rather than waiting for a connection.
-	return context.WithTimeout(parent, time.Duration(c))
-}
-
 // A publish before the client's first connection waits within its own deadline and then fails, as
-// one does while the client reconnects; the same client publishes once its server answers.
+// one does while the client reconnects; the same client publishes once its server answers. The
+// deadline runs on the client's acknowledgement clock, a fake the row moves only once the publish
+// has armed its deadline there, and holds still until the test's give-up otherwise
+// (bus.MovedAtTheGiveUp): the publish must still be waiting just before that deadline and end at
+// it.
 func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
+	acknowledgements := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
 	client, err := bus.ConnectOwningStream([]string{uri},
 		bus.WithConnectInBackground(),
-		bus.WithPublishAcknowledgementClock(shortAcknowledgementClock(300*time.Millisecond)))
+		bus.WithPublishAcknowledgementClock(acknowledgements))
 	if err != nil {
 		t.Fatalf("connect while the server is down: %v", err)
 	}
@@ -170,14 +167,15 @@ func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T)
 		Topic:     "notifications.github.acme.widgets.push.branch.main",
 		DedupeKey: "publish-before-connect", IssuedAt: contracts.NowMillis(),
 	}
-	started := time.Now()
-	err = client.Publish(envelope)
-	elapsed := time.Since(started)
-	if !errors.Is(err, context.DeadlineExceeded) {
+	deadline := acknowledgements.Now().Add(bus.PublishBound)
+	published := make(chan error, 1)
+	go func() { published <- client.Publish(envelope) }()
+	testwait.UntilBeforeAnswer(t, "the publish to arm its deadline on the acknowledgement clock", "the publish before the first connection", published, func() ([]time.Time, bool) {
+		armed := acknowledgements.Armed()
+		return armed, slices.ContainsFunc(armed, deadline.Equal)
+	})
+	if err := bus.EndsOnlyAt(t, acknowledgements, deadline, "the publish before the first connection", published); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a publish before the first connection = %v, want its deadline passed", err)
-	}
-	if elapsed > 2*time.Second {
-		t.Fatalf("a publish before the first connection took %s, past its 300ms deadline", elapsed)
 	}
 
 	srv.Start(t)
@@ -278,7 +276,9 @@ func TestConfigurationErrorsStillFailTheConstructorInTheBackground(t *testing.T)
 // otherwise does on a second refusal, and logs the refusal at ERROR once a minute, not once an
 // attempt. Before a connection has first connected, nats.go v1.55.0 reported no refusal, and
 // since v1.56.0 it hands each to ReconnectErrCB, which the bus logs at WARN among the failed
-// reconnect attempts; the client's own report is what logs the refusal at ERROR.
+// reconnect attempts; the client's own report is what logs the refusal at ERROR. That report reads
+// the connection once each second of its own clock (bus.WithRefusalReportClock), which the row
+// moves one reading at a time, so it knows how many refusals the report read after its line.
 //
 //nolint:paralleltest // it changes something the whole process shares: it calls t.Setenv (the two seed variables, in unsetNkeyEnvironment).
 func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
@@ -289,24 +289,44 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 	logs := captureBusLogs()
 	const refusal = "envoy nats authorization refused"
 	clock := &reconnectErrClock{now: time.Now()}
+	judgments := clocktest.New(time.Now())
 	name := "refusal-test-" + t.Name()
 	client, err := bus.Connect([]string{uri},
 		bus.WithName(name),
 		bus.WithEnvironment(lookupOf(map[string]string{"NATS_NKEY_SEED": refused})),
 		bus.WithReconnectErrClock(clock.Now),
+		bus.WithRefusalReportClock(judgments),
 		bus.WithConnectInBackground(),
 		bus.WithLogger(logs.logger))
 	if err != nil {
 		t.Fatalf("connect with a refused credential: %v", err)
 	}
 	t.Cleanup(client.Close)
+	// judged moves the report's clock to its next reading of the connection and waits until that
+	// reading is made: the report arms its wait for the reading after once it has read the
+	// connection and written any line it was going to.
+	judged := func(what string) {
+		t.Helper()
+		next := judgments.Now().Add(time.Second)
+		judgments.AwaitArmedAt(t, "the report of the refusals to wait for its next reading", next)
+		judgments.Set(next)
+		judgments.AwaitArmedAt(t, what, next.Add(time.Second))
+	}
 
-	waitFor(t, "the refusal's line", func() bool { return logs.count(name, refusal) > 0 })
+	waitFor(t, "nats.go to hold the server's refusal as the connection's last error", func() bool {
+		err := client.Connection().LastError()
+		return err != nil && strings.Contains(strings.ToLower(err.Error()), "authorization violation")
+	})
+	judged("the report to read the refusal")
 	if line := logs.lineAt("ERROR", refusal); line == "" || !strings.Contains(strings.ToLower(line), "authorization violation") {
 		t.Fatalf("the refusal is not an ERROR naming the server's answer:\n%s", logs.String())
 	}
-	// nats.go retries about once a second: three more attempts, and still one line.
-	time.Sleep(3500 * time.Millisecond)
+	// nats.go keeps the refusal as the connection's last error until its next attempt, which the
+	// server refuses again, so each reading finds a refusal: five more, and still one line.
+	for n := 1; n <= 5; n++ {
+		judged(fmt.Sprintf("the report's reading %d after the refusal's line", n))
+	}
+	waitFor(t, "the connection's writer to have written the lines its callbacks handed it", callbackLinesWritten)
 	if got := logs.count(name, refusal); got != 1 {
 		t.Fatalf("%d refusal lines within a minute, want 1:\n%s", got, logs.String())
 	}
@@ -314,6 +334,7 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 		t.Fatal("the client gave its connection up over a refused credential")
 	}
 	clock.Advance(time.Minute)
+	judged("the report's reading once a minute has passed")
 	waitFor(t, "the next minute's refusal line", func() bool { return logs.count(name, refusal) == 2 })
 	if client.Connected() {
 		t.Fatal("a client whose credential is refused reports itself connected")
@@ -323,7 +344,10 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 // A connection whose server stops answering without closing it (packets dropped, no reset) is
 // declared lost within seconds with WithSilentCutDetection, and reconnects once the traffic
 // moves again. With nats.go's defaults (a ping every two minutes, two outstanding) the client
-// would read connected for minutes into the cut.
+// would read connected for minutes into the cut. How soon the cut is noticed is the connection's
+// ping setting, which the row reads against the option's own (bus.SilentCutPingInterval,
+// bus.SilentCutMaxPingsOut), and not a time it measures: a client that never set up the detection
+// would still notice the cut before the row's give-up.
 func TestASilentCutIsNoticedWithinSecondsAndHealsWhenTrafficResumes(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
@@ -333,18 +357,14 @@ func TestASilentCutIsNoticedWithinSecondsAndHealsWhenTrafficResumes(t *testing.T
 	}
 	t.Cleanup(client.Close)
 	waitFor(t, "the client's connection", client.Connected)
+	if conn := client.Connection(); conn.Opts.PingInterval != bus.SilentCutPingInterval || conn.Opts.MaxPingsOut != bus.SilentCutMaxPingsOut {
+		t.Fatalf("the connection pings every %s with %d out at most, want WithSilentCutDetection's %s and %d", conn.Opts.PingInterval, conn.Opts.MaxPingsOut, bus.SilentCutPingInterval, bus.SilentCutMaxPingsOut)
+	}
 
 	thaw := srv.Freeze(t)
 	// Cleanups run last-in first-out, so this thaw precedes the server's shutdown.
 	t.Cleanup(thaw)
-	cut := time.Now()
-	for client.Connected() {
-		if time.Since(cut) > 5*time.Second {
-			t.Fatalf("the client still reads connected %s into a silent cut", time.Since(cut))
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Logf("the cut was noticed %s after it began", time.Since(cut))
+	waitFor(t, "the client to read its connection lost in the silent cut", func() bool { return !client.Connected() })
 
 	thaw()
 	waitFor(t, "the client to reconnect once the traffic moves again", client.Connected)

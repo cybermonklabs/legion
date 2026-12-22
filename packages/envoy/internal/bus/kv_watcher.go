@@ -37,5 +37,8 @@ func (w *KeyWatcher) Stop() error {
 	_, err := watchedOn(context.Background(), w.owner, w.conn, func() (struct{}, error) {
 		return struct{}{}, w.KeyWatcher.Stop()
 	})
+	if report := watcherStopHook.Load(); report != nil {
+		(*report)(err)
+	}
 	return err
 }
