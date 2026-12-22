@@ -340,8 +340,9 @@ func keyOf(t *testing.T, h *rigHub, name string) string {
 // one consumer, and the key its value. Each aim has its answered twin: the same read on the
 // reader's own inbox is answered with its stream's info. Each aim's target acts where an account
 // reaches it: the store side's same read aimed at the captured subject is stored and aimed at the
-// key changes it, JETSTREAM's request on the alias is answered by STORE about the epoch consumer,
-// and the store side's consumer create, purge and delete of the stream each act.
+// key changes it, the store side's info of the stream's consumer is answered with that consumer's
+// info, JETSTREAM's request on the alias is answered by STORE about the epoch consumer, and the
+// store side's consumer create, purge and delete of the stream each act.
 //
 // No layout can make the aimed rows fail: nats-server v2.15.4 refuses at publish a client's request
 // whose reply subject begins with $JS. (client.go:4636-4638, by isReservedReply,
@@ -482,8 +483,8 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 				require.Equal(t, stream, streamInfoName(t, aimed.Data))
 				answered(t, aimed.Subject)
 
-				consumerCreate, purge, del := "$JS.API.CONSUMER.CREATE."+stream+".aimed", "$JS.API.STREAM.PURGE."+stream, "$JS.API.STREAM.DELETE."+stream
-				for _, target := range []string{"$JS.API.CONSUMER.INFO." + stream + ".layout-reader", contextInfoRow.Local, consumerCreate, purge, del} {
+				consumerInfo, consumerCreate, purge, del := "$JS.API.CONSUMER.INFO."+stream+".layout-reader", "$JS.API.CONSUMER.CREATE."+stream+".aimed", "$JS.API.STREAM.PURGE."+stream, "$JS.API.STREAM.DELETE."+stream
+				for _, target := range []string{consumerInfo, contextInfoRow.Local, consumerCreate, purge, del} {
 					requireReplySubjectRefused(t, reader, info, target)
 					answered(t, target)
 				}
@@ -513,6 +514,12 @@ func TestEachReaderAccountReadsItsStoreAccountOnly(t *testing.T) {
 					return entry, entry.Revision() > kept.Revision()
 				})
 				require.Equal(t, stream, streamInfoName(t, changed.Value()), "the value the store side's aimed read put on %s", key)
+				var consumer struct {
+					Stream string `json:"stream_name"`
+					Name   string `json:"name"`
+				}
+				require.NoError(t, json.Unmarshal(requireAPIAnswer(t, side.Conn, consumerInfo, nil).Data, &consumer))
+				require.Equal(t, [2]string{stream, "layout-reader"}, [2]string{consumer.Stream, consumer.Name}, "the store side's %s", consumerInfo)
 				requireTheExportersAnswer(t, requireAPIAnswer(t, sides[natslayout.JetStreamAccount].Conn, contextInfoRow.Local, nil))
 				requireAPIAnswer(t, side.Conn, consumerCreate, []byte(`{"stream_name":"`+stream+`","config":{"durable_name":"aimed","ack_policy":"explicit"}}`))
 				require.True(t, consumerExists(t, streams[a.Name], "aimed"), "the store side's %s made no consumer", consumerCreate)

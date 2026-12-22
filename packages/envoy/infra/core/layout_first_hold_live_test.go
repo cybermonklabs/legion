@@ -1102,6 +1102,43 @@ func requireElsewhereRefused(t *testing.T, c, admin *natsgo.Conn, operation, sub
 	}
 }
 
+// requireElsewhereAckRefused requires c's acknowledgement of a message that elsewhereConsumer, a
+// pull consumer admin's account makes on s, delivered to admin, to come back as the server's
+// no-responders status, the consumer's acknowledgement floor and pending count as they were, while
+// admin's same acknowledgement is answered and moves the floor. The call makes the consumer where s
+// holds none and removes it once the row ends.
+func requireElsewhereAckRefused(t *testing.T, c, admin *natsgo.Conn, s jetstream.Stream, sample string) {
+	t.Helper()
+	name := s.CachedInfo().Config.Name
+	if !consumerExists(t, s, elsewhereConsumer) {
+		_, err := rigJetStream(t, admin).CreateOrUpdateConsumer(rigContext(t), name, jetstream.ConsumerConfig{Durable: elsewhereConsumer, AckPolicy: jetstream.AckExplicitPolicy})
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			err := rigJetStream(t, admin).DeleteConsumer(context.Background(), name, elsewhereConsumer)
+			if !errors.Is(err, jetstream.ErrConsumerNotFound) {
+				require.NoError(t, err, "the store side's delete of %s.%s", name, elsewhereConsumer)
+			}
+		})
+	}
+	storeOn(t, admin, sample, "elsewhere")
+	delivered := requireAPIAnswer(t, admin, "$JS.API.CONSUMER.MSG.NEXT."+name+"."+elsewhereConsumer, []byte(`{"batch":1,"no_wait":true}`))
+	require.True(t, strings.HasPrefix(delivered.Reply, "$JS.ACK."+name+"."+elsewhereConsumer+"."), "%s's pull delivered %s (reply %s)", elsewhereConsumer, delivered.Subject, delivered.Reply)
+	acks := func(t *testing.T) [2]uint64 {
+		t.Helper()
+		consumer, err := s.Consumer(rigContext(t), elsewhereConsumer)
+		require.NoError(t, err)
+		info := consumer.CachedInfo()
+		return [2]uint64{info.AckFloor.Consumer, uint64(info.NumAckPending)}
+	}
+	before := acks(t)
+	require.EqualValues(t, 1, before[1], "%s holds no delivered message to acknowledge", elsewhereConsumer)
+	requireRefusedBeside(t, c, delivered.Reply, []byte("+ACK"), natsgo.ErrNoResponders, func(t *testing.T) {
+		require.Equal(t, before, acks(t), "an acknowledgement on %s moved %s's floor or pending count", delivered.Reply, elsewhereConsumer)
+	})
+	requireAPIAnswer(t, admin, delivered.Reply, []byte("+ACK"))
+	require.Equal(t, [2]uint64{before[0] + 1, 0}, acks(t), "the store side's acknowledgement on %s", delivered.Reply)
+}
+
 // requireStepDownAnswer requires conn's leader step-down request on subject to be answered by
 // JetStream: a single server answers natsserver.JSClusterRequiredErr, the one API error an
 // import's own request may draw, before it reads the account, so the answer shows only that the
@@ -1130,8 +1167,10 @@ func requireStepDownAnswer(t *testing.T, conn *natsgo.Conn, subject string) {
 // LAYOUT_ELSEWHERE, a fixture stream of the same exporter that no import names, and where it names
 // its consumer, the same request on another consumer of its stream, each comes back as the server's
 // no-responders status, what it could change as it was, while the store side's same request is
-// answered; a reader account's reads name any stream and any consumer, and CLIENTS' any consumer,
-// so those take no such row (anyTarget). On each stream an account's imports name, each of
+// answered; so does, for each import of a stream's acknowledgements, the account's acknowledgement
+// of another consumer's delivery on that stream, while the store side's same acknowledgement moves
+// the consumer's floor. A reader account's reads name any stream and any consumer, and CLIENTS' any
+// consumer, so those take no such row (anyTarget). On each stream an account's imports name, each of
 // beyondOperations the account may not send there (declaredMutation) comes back as the server's
 // no-responders status, its sentinel read first, while the store side's own same request changes
 // it. A JetStream answer aimed at a route-exclusion subject, which a fixture stream captures in the
@@ -1167,7 +1206,7 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 			probes := map[string]*rigStatic{}
 			for _, a := range l.Accounts {
 				if a.JetStream == nil {
-					probes[a.Name] = &rigStatic{name: "fixture-import-probe-" + strings.ToLower(a.Name), account: a.Name, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>"}, Subscribe: []string{"_INBOX.>"}}}
+					probes[a.Name] = &rigStatic{name: "fixture-import-probe-" + strings.ToLower(a.Name), account: a.Name, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>", "$JS.ACK.>"}, Subscribe: []string{"_INBOX.>"}}}
 					added = append(added, probes[a.Name])
 				}
 			}
@@ -1218,6 +1257,14 @@ func TestEachImportCarriesOnlyItsDeclaredOperation(t *testing.T) {
 					subject := string(imp.Subject)
 					if imp.LocalSubject != "" {
 						subject = string(imp.LocalSubject)
+					}
+					if _, anyConsumer := anyTarget(account, "ACK"); imp.Type == jwt.Service && strings.HasPrefix(subject, "$JS.ACK.") && !anyConsumer {
+						if stream := strings.Split(subject, ".")[2]; stream != "*" && stream != ">" {
+							t.Run(strings.ToLower(account)+"/elsewhere/"+stream+"/ack/another-consumer", func(t *testing.T) {
+								requireElsewhereAckRefused(t, c.Conn, admins[holderOf(t, l, stream)].Conn, streams[stream], samples[stream])
+							})
+						}
+						continue
 					}
 					if imp.Type != jwt.Service || !strings.HasPrefix(subject, "$JS.API.") || subject == "$JS.API.>" {
 						continue

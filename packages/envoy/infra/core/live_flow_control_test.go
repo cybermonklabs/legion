@@ -280,9 +280,15 @@ func TestAClientFlowControlPublishMovesNoSourceFloor(t *testing.T) {
 // which reaches STORE, and nothing the client published came before it.
 func TestAServerFlowControlReplyCrossesOnce(t *testing.T) {
 	t.Parallel()
-	pairs := declaredStep(t, natslayout.StepContainment, contextInputs()).Disjoint
-	require.Len(t, pairs, 1, "the fixture rows list one flow-control pair")
-	pair := pairs[0]
+	// The pair the fixture rows list, written out by hand.
+	pair := natslayout.DisjointPair{
+		Account:    natslayout.JetStreamAccount,
+		First:      "$JS.FC.KV_envoy_context_records.>",
+		Second:     "$JS.FC.*.*.KV_envoy_context_records.>",
+		FirstForm:  "$JS.FC.KV_envoy_context_records.*.*",
+		SecondForm: "$JS.FC._.*.KV_envoy_context_records.*.*",
+		ClientDeny: contextFlowForms,
+	}
 	for _, row := range flagRows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -292,7 +298,7 @@ func TestAServerFlowControlReplyCrossesOnce(t *testing.T) {
 			client := &rigStatic{name: "fixture-notifications-flow-control-client", account: natslayout.JetStreamAccount,
 				grant: natsgrant.Permissions{Publish: []string{"$JS.FC.>"}, PublishDeny: pair.ClientDeny, Subscribe: []string{"_INBOX.>"}}}
 			l, s := startContextRig(t, nil, row.on, store, twin, observer, client)
-			require.Equal(t, pairs, l.Disjoint)
+			require.Equal(t, []natslayout.DisjointPair{pair}, l.Disjoint, "the flow-control pair the containment render with the fixture rows lists")
 			watching := static(t, s.url, observer.name, observer.seed)
 			replies, err := watching.SubscribeSync("$JS.FC.>")
 			require.NoError(t, err)
@@ -488,8 +494,12 @@ func TestAnotherBucketsWatcherKeepsItsFlowControl(t *testing.T) {
 			require.GreaterOrEqual(t, i, 0)
 			grant := h.auth.Users[i].Publish
 			require.Contains(t, grant.Allow, "$JS.FC."+kvStream(bus.InterestBucket)+".>")
-			for _, form := range contextFlowForms {
-				require.NotContains(t, grant.Deny, form, "the listener grant denies a context-bucket flow-control form for its interests-bucket allow")
+			// Read after the watcher's drive, so a deny that stalls the watcher fails at the stall.
+			deniesNoContextForm := func(t *testing.T) {
+				t.Helper()
+				for _, form := range contextFlowForms {
+					require.NotContains(t, grant.Deny, form, "the listener grant denies a context-bucket flow-control form for its interests-bucket allow")
+				}
 			}
 
 			interests, err := rigJetStream(t, static(t, s.url, store.name, store.seed).Conn).CreateKeyValue(rigContext(t),
@@ -541,6 +551,7 @@ func TestAnotherBucketsWatcherKeepsItsFlowControl(t *testing.T) {
 				testwait.Span(t, noAnswer, "a refused reply comes with no answer, so the test listens for the wait before it reads what reached the bucket's account")
 				require.Zero(t, crossed(), "a flow-control reply of the watcher reached %s", holder)
 				require.True(t, refused(), "the server refused no flow-control reply of the watcher on %s; its connection's errors: %s", secondForm, listener.errs.String())
+				deniesNoContextForm(t)
 				return
 			}
 			testwait.Until(t, "the watcher receives every value past the flow-control window", func() (int64, bool) {
@@ -550,6 +561,7 @@ func TestAnotherBucketsWatcherKeepsItsFlowControl(t *testing.T) {
 			_, err = answered.NextMsg(testwait.UntilGiveUp(t))
 			require.NoError(t, err, "no flow-control reply of the watcher reached %s", holder)
 			require.NotContains(t, listener.errs.String(), "Permissions Violation", "the watcher's connection was refused a publish")
+			deniesNoContextForm(t)
 		})
 	}
 }
