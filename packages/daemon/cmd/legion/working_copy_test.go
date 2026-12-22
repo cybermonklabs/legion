@@ -367,6 +367,73 @@ func TestWorkingCopyRefusesToLeaveWorkBehind(t *testing.T) {
 	}
 }
 
+// The way out the refusal names works: a role whose workspace holds work no bookmark holds runs
+// the next change's start, which refuses and leaves the work where it was; it then runs the
+// `jj bookmark create` the refusal printed, as printed but for the name it chooses in place of
+// `<name>`, in its workspace with its own environment; and it runs the same start again, which
+// exits 0 and stands the workspace on the branch's head after the merge. The bookmark holds the
+// work: the file reads as it was written, and its commit's parent is the head the workspace stood
+// on before. A third run changes neither.
+//
+// The fault it catches is a refusal whose command does not save the work: a bookmark on another
+// revision (`-r @-` in place of `-r @`) leaves the work unheld, so the second start refuses
+// again; a command that runs in another repository, or names no bookmark, leaves the work unheld
+// too, or reads back no left.txt at the saved revision.
+func TestWorkingCopyStartsOnceTheRefusalsBookmarkSavesTheWork(t *testing.T) {
+	t.Parallel()
+	v, ws, head := mergedIssue(t)
+	const written, name = "work no bookmark holds\n", "saved_work"
+	if err := os.WriteFile(filepath.Join(ws, "left.txt"), []byte(written), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	start := []string{"--branch", "legion/" + workingCopyIssue, "--base", "main", "--merged-head", head}
+	merged := v.remoteCommit(t, "refs/heads/legion/"+workingCopyIssue)
+
+	code, stdout, stderr := v.workingCopy(start...)
+	work := v.commitAt(t, ws, "@")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, work) {
+		t.Fatalf("legion working-copy over work left behind = exit %d, stdout %q, stderr %q; want exit 1 and a refusal naming the work %s", code, stdout, stderr, work)
+	}
+	if parent := v.commitAt(t, ws, "@-"); parent != head {
+		t.Fatalf("the refused start moved the working copy onto %s, want it left on %s", parent, head)
+	}
+	if body, err := os.ReadFile(filepath.Join(ws, "left.txt")); err != nil || string(body) != written {
+		t.Fatalf("the work left behind reads %q, %v after the refusal, want it as it was written", body, err)
+	}
+	_, rest, found := strings.Cut(stderr, "`jj bookmark create ")
+	remedy, _, closed := strings.Cut(rest, "`")
+	if !found || !closed || !strings.Contains(remedy, "'<name>'") {
+		t.Fatalf("the refusal %q names no `jj bookmark create '<name>' …` to save the work", stderr)
+	}
+	save := exec.Command("sh", "-c", "jj bookmark create "+strings.Replace(remedy, "'<name>'", name, 1))
+	save.Dir, save.Env = ws, v.process().environ
+	if out, err := save.CombinedOutput(); err != nil {
+		t.Fatalf("the refusal's command `jj bookmark create %s` with the name %s = %v (%s), want the work saved", remedy, name, err, out)
+	}
+
+	holds := func(round string) {
+		t.Helper()
+		if parent := v.commitAt(t, ws, "@-"); parent != merged {
+			t.Fatalf("after the %s start the workspace stands on %s, want the branch's head after the merge, %s", round, parent, merged)
+		}
+		if saved := v.commitAt(t, ws, name); saved != work {
+			t.Fatalf("after the %s start bookmark %s stands on %s, want the work %s", round, name, saved, work)
+		}
+		if body := v.runner(t).Out(v.root, v.realJJ, "file", "show", "-r", name, "left.txt", "--ignore-working-copy", "-R", ws); body != written {
+			t.Fatalf("after the %s start left.txt at bookmark %s reads %q, want %q as it was written", round, name, body, written)
+		}
+		if parent := v.commitAt(t, ws, name+"-"); parent != head {
+			t.Fatalf("after the %s start the saved work's parent is %s, want %s, the head the workspace stood on", round, parent, head)
+		}
+	}
+	for _, round := range []string{"second", "third"} {
+		if code, stdout, stderr := v.workingCopy(start...); code != 0 || stdout != ws+"\n" {
+			t.Fatalf("the %s legion working-copy, with the work saved = exit %d, stdout %q, stderr %q; want exit 0 and the workspace %s", round, code, stdout, stderr, ws)
+		}
+		holds(round)
+	}
+}
+
 // Each call the command cannot act on is refused before any jj runs: no --branch, --base without
 // --merged-head, --base with a task's branch, a branch of another issue, and a role with no
 // LEGION_WORKSPACE. The first two are usage refusals.
