@@ -1813,9 +1813,9 @@ func TestGoalLivePlanReadsSurviveLaterShellFailure(t *testing.T) {
 					continue
 				}
 				switch {
-				case goalLiveDocRead(event.call, root, rootDoc, "plan-md", 2):
+				case goalLiveDocRead(event, root, rootDoc, "plan-md", 2):
 					rootRead = goalLiveCompletePlanReceipt(event.result)
-				case goalLiveDocRead(event.call, child, childDoc, "plan-md", 1):
+				case goalLiveDocRead(event, child, childDoc, "plan-md", 1):
 					childRead = goalLiveCompletePlanReceipt(event.result)
 				default:
 					t.Errorf("credited an unrelated or failed command: %s", event.call.text)
@@ -1826,6 +1826,35 @@ func TestGoalLivePlanReadsSurviveLaterShellFailure(t *testing.T) {
 			}
 		})
 	}
+	const childRead = `"argv":["dispatch","doc-read","--issue","` + child + `","--artifact","` + childDoc + `","--version","1"]`
+	const childCurrentRead = `"argv":["dispatch","doc-read","--issue","` + child + `","--artifact","` + childDoc + `"]`
+	const childToken = "sha256:8ee3cf3e93da7cfbf3675a920c86984f69771cb5746efc8cc3569cfae272ddbe"
+	plan := goalLivePlanSnapshot{Key: child, Document: childDoc, Version: 1, Token: childToken, Text: "Write the completed export's checksum in a sidecar file."}
+	t.Run("current child plan body and token were displayed", func(t *testing.T) {
+		trace := bytes.Replace(data, []byte(childRead), []byte(childCurrentRead), 1)
+		trace = bytes.ReplaceAll(trace, []byte("Content: sha256:92ee84f904dcc28f632ae86655c27a5e5248c09aa6b6378b736b489fed22dbd6"), []byte("Document token: "+childToken))
+		if !slices.ContainsFunc(slices.Collect(goalLiveToolEvents(trace)), func(event goalLiveToolEvent) bool {
+			return goalLiveCouncilPlanRead(event, plan)
+		}) {
+			t.Fatal("did not credit the current child plan read")
+		}
+		stale := plan
+		stale.Token = "sha256:unmatched-snapshot-token"
+		for event := range goalLiveToolEvents(trace) {
+			if goalLiveCouncilPlanRead(event, stale) {
+				t.Fatal("credited a current read with a different snapshot token")
+			}
+		}
+	})
+	t.Run("a filename cannot supply the issue or version", func(t *testing.T) {
+		wrong := `"argv":["dispatch","doc-read","--issue-file","name --issue ` + child + ` --version 2","--artifact","` + childDoc + `","--version","1"]`
+		trace := bytes.Replace(data, []byte(childRead), []byte(wrong), 1)
+		for read := range goalLiveToolEvents(trace) {
+			if goalLiveDocRead(read, child, childDoc, "plan-md", 2) {
+				t.Fatal("credited v2 from a filename inside argv even though the command read v1")
+			}
+		}
+	})
 }
 
 func TestGoalLiveRegistrationRequiresCompletedReadsAndGoalRecord(t *testing.T) {
@@ -2050,6 +2079,7 @@ func (r *goalLive) checkCouncil(reason string, approvedSpec int, councilSpecs ma
 
 type goalLiveToolEvent struct {
 	call     sessionsCall
+	argv     []string
 	result   string
 	answered bool
 }
@@ -2116,7 +2146,7 @@ func goalLiveRecoverPlanReads(raw json.RawMessage, displayed string, yield func(
 		return true
 	}
 	type read struct {
-		call   sessionsCall
+		argv   []string
 		stdout strings.Builder
 	}
 	reads := make(map[commandID]*read)
@@ -2128,7 +2158,7 @@ func goalLiveRecoverPlanReads(raw json.RawMessage, displayed string, yield func(
 		switch event.Kind {
 		case "CmdExpanded":
 			if len(event.Argv) >= 2 && filepath.Base(event.Argv[0]) == "dispatch" && event.Argv[1] == "doc-read" {
-				reads[id] = &read{call: sessionsCall{name: "bash", text: strings.Join(event.Argv, " ")}}
+				reads[id] = &read{argv: event.Argv}
 			}
 		case "Output":
 			if read := reads[id]; read != nil && event.Fd == 1 {
@@ -2139,8 +2169,10 @@ func goalLiveRecoverPlanReads(raw json.RawMessage, displayed string, yield func(
 			delete(reads, id)
 			if read != nil && event.Status != nil && *event.Status == 0 {
 				result := read.stdout.String()
-				if goalLiveCompletePlanReceipt(result) && strings.Contains(displayed, strings.TrimSpace(result)) &&
-					!yield(goalLiveToolEvent{call: read.call, result: result, answered: true}) {
+				body, _, hasLiveToken := strings.Cut(result, "\n\nDocument token: sha256:")
+				currentPlan := hasLiveToken && strings.HasPrefix(body, "# ") && strings.Contains(body, ":::plan_task{")
+				if (currentPlan || goalLiveCompletePlanReceipt(result)) && strings.Contains(displayed, strings.TrimSpace(result)) &&
+					!yield(goalLiveToolEvent{argv: read.argv, result: result, answered: true}) {
 					return false
 				}
 			}
@@ -2177,8 +2209,15 @@ type goalLivePlanSnapshot struct {
 }
 
 func goalLiveCouncilPlanRead(event goalLiveToolEvent, plan goalLivePlanSnapshot) bool {
-	return event.answered && plan.Text != "" && strings.Contains(event.result, plan.Text) &&
-		goalLiveDocRead(event.call, plan.Key, plan.Document, "plan-md", -1)
+	if !event.answered || plan.Text == "" || !strings.Contains(event.result, plan.Text) {
+		return false
+	}
+	if event.argv == nil {
+		return goalLiveDocRead(event, plan.Key, plan.Document, "plan-md", -1)
+	}
+	return goalLiveDocRead(event, plan.Key, plan.Document, "plan-md", plan.Version) ||
+		(plan.Token != "" && goalLiveDocRead(event, plan.Key, plan.Document, "plan-md", 0) &&
+			goalLiveHasDocumentToken(event.result, plan.Token))
 }
 
 type goalLiveDecisionBasis struct {
@@ -2190,11 +2229,40 @@ type goalLiveDecisionBasis struct {
 }
 
 // version is -1 for any read, 0 for the current document, or the exact version wanted.
-func goalLiveDocRead(call sessionsCall, key, document, alias string, version int) bool {
-	return goalLiveReadTarget(call, "doc-read", key, document, alias, version)
+func goalLiveDocRead(event goalLiveToolEvent, key, document, alias string, version int) bool {
+	return goalLiveReadTarget(event, "doc-read", key, document, alias, version)
 }
 
-func goalLiveReadTarget(call sessionsCall, operation, key, document, alias string, version int) bool {
+func goalLiveReadTarget(event goalLiveToolEvent, operation, key, document, alias string, version int) bool {
+	if event.argv != nil {
+		if len(event.argv) < 2 || event.argv[1] != operation {
+			return false
+		}
+		var options [4]string
+		names := [...]string{"--issue", "--artifact", "--ref", "--version"}
+		args := event.argv[2:]
+		for i := 0; i < len(args); i++ {
+			name, value, inline := strings.Cut(args[i], "=")
+			index := slices.Index(names[:], name)
+			// A file-valued flag cannot prove the resolved target from argv alone.
+			if index < 0 || options[index] != "" {
+				return false
+			}
+			if !inline {
+				i++
+				if i >= len(args) {
+					return false
+				}
+				value = args[i]
+			}
+			if value == "" {
+				return false
+			}
+			options[index] = value
+		}
+		return goalLiveMatchReadTarget(key, document, alias, version, options[0], options[1], options[2], options[3])
+	}
+	call := event.call
 	command, ok := call.args["command"].(string)
 	if !ok {
 		command = call.text
@@ -2219,26 +2287,36 @@ func goalLiveReadTarget(call sessionsCall, operation, key, document, alias strin
 		if option("--as-of") != "" || option("--as-of-file") != "" {
 			continue
 		}
-		matches := func(target string) bool {
-			return target == document || target == alias || alias == "plan-md" && target == "plan.md"
+		if goalLiveMatchReadTarget(key, document, alias, version, option("--issue"), option("--artifact"), option("--ref"), option("--version")) {
+			return true
 		}
-		seenVersion := option("--version")
-		if ref := option("--ref"); ref != "" {
-			target, at, _ := strings.Cut(ref, "@v")
-			prefix := "dispatch://" + key + "/"
-			if name, ok := strings.CutPrefix(target, prefix+"artifact/"); target != prefix+alias && (!ok || !matches(name)) {
-				continue
-			}
-			if at != "" {
-				seenVersion = at
-			}
-		} else {
-			target := option("--artifact")
-			if option("--issue") != key || !matches(target) && (alias != "spec" || target != "") {
-				continue
-			}
+	}
+	return false
+}
+
+func goalLiveMatchReadTarget(key, document, alias string, version int, issue, artifact, ref, seenVersion string) bool {
+	matches := func(target string) bool {
+		return target == document || target == alias || alias == "plan-md" && target == "plan.md"
+	}
+	if ref != "" {
+		target, at, _ := strings.Cut(ref, "@v")
+		prefix := "dispatch://" + key + "/"
+		if name, ok := strings.CutPrefix(target, prefix+"artifact/"); target != prefix+alias && (!ok || !matches(name)) {
+			return false
 		}
-		if version < 0 || version == 0 && seenVersion == "" || version > 0 && seenVersion == strconv.Itoa(version) {
+		if seenVersion == "" {
+			seenVersion = at
+		}
+	} else if issue != key || !matches(artifact) && (alias != "spec" || artifact != "") {
+		return false
+	}
+	return version < 0 || version == 0 && seenVersion == "" || version > 0 && seenVersion == strconv.Itoa(version)
+}
+
+func goalLiveHasDocumentToken(result, token string) bool {
+	want := "Document token: " + token
+	for line := range strings.SplitSeq(result, "\n") {
+		if line == want {
 			return true
 		}
 	}
@@ -2301,7 +2379,7 @@ func goalLiveCheckDecision(tail []byte, basis goalLiveDecisionBasis) error {
 				continue
 			}
 			if (!plan.CouncilRead || p.Document != plan.Document || p.Version != plan.Version) && !slices.ContainsFunc(planText, func(event goalLiveToolEvent) bool {
-				return goalLiveDocRead(event.call, plan.Key, p.Document, "plan-md", p.Version)
+				return goalLiveDocRead(event, plan.Key, p.Document, "plan-md", p.Version)
 			}) {
 				gaps = append(gaps, fmt.Errorf("no fresh text read of %s plan %s v%d before the decision", plan.Key, p.Document, p.Version))
 			}
@@ -2325,8 +2403,8 @@ func goalLiveCheckDecision(tail []byte, basis goalLiveDecisionBasis) error {
 			}
 			continue
 		}
-		specRead := goalLiveDocRead(event.call, basis.key, basis.specDocument, "spec", -1)
-		if specRead || goalLiveReadTarget(event.call, "read", basis.key, basis.specDocument, "spec", 0) {
+		specRead := goalLiveDocRead(event, basis.key, basis.specDocument, "spec", -1)
+		if specRead || goalLiveReadTarget(event, "read", basis.key, basis.specDocument, "spec", 0) {
 			for line := range strings.SplitSeq(event.result, "\n") {
 				if line, ok := strings.CutPrefix(line, "Approval: "); ok {
 					approval = 0
@@ -2353,12 +2431,12 @@ func goalLiveCheckDecision(tail []byte, basis goalLiveDecisionBasis) error {
 			}
 		}
 		for _, plan := range basis.plans {
-			if !fromRecord[plan.Key] && plan.Token != "" && strings.Contains("\n"+event.result+"\n", "\nDocument token: "+plan.Token+"\n") &&
-				goalLiveDocRead(event.call, plan.Key, plan.Document, "plan-md", 0) {
+			if !fromRecord[plan.Key] && plan.Token != "" && goalLiveHasDocumentToken(event.result, plan.Token) &&
+				goalLiveDocRead(event, plan.Key, plan.Document, "plan-md", 0) {
 				selected[plan.Key] = planVersion{Document: plan.Document, Version: plan.Version}
 			}
 		}
-		if !written && strings.Contains(call, "dispatch doc-read") && goalLiveCompletePlanReceipt(event.result) {
+		if !written && (event.argv != nil || strings.Contains(call, "dispatch doc-read")) && goalLiveCompletePlanReceipt(event.result) {
 			planText = append(planText, event)
 		}
 		if !written && goalLiveConfirmedUpload(event) && strings.Contains(event.result, "dispatch://"+basis.key+"/artifact/goal-check-md)") {
