@@ -4,8 +4,7 @@ body: |-
   metrics and the delivery measures are gone, and the board, Delivery and Pipeline numbers come
   from the event store's views alone. The routes `GET /api/v1|v2/delivery/measures` and
   `GET /api/v1|v2/delivery/pipeline` are removed, the delivery timeline no longer carries
-  `measures`, the live socket no longer serves the `measures` and `pipeline` views, and the Legion
-  board no longer carries the stored per-issue facts. Each server process opens one connection
+  `measures`, and the live socket no longer serves the `measures` and `pipeline` views. Each server process opens one connection
   fewer to Postgres, since the facts consumer's lease is gone.
   The Legion state intake keeps no history: each state event and whole read upserts
   `legion_current`, one row per issue and field, setting `changed_at` only where the value moved,
@@ -17,4 +16,4 @@ body: |-
   history the intake recorded up to this release's deploy; it goes with the table.
 time: 2026-12-22T06:50:10Z
 custom:
-  Issue: dispatch-engines-delete
+    Issue: pr11966

@@ -1,0 +1,9 @@
+kind: Removed
+body: |-
+  `DeliveryMeasuresResponse`, `DeliveryPipelineResponse` and the measures' types go with the
+  routes `GET /api/v{1,2}/delivery/measures` and `/delivery/pipeline`; the timeline's type is
+  `DeliveryTimelineResponse`, with no `measures`, and `DeliveryLiveView` has no `measures` or
+  `pipeline` kind.
+time: 2026-12-22T08:21:49Z
+custom:
+    Issue: pr11966
