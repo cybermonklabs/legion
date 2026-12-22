@@ -39,9 +39,9 @@ and (20) of 16:54Z: a settle's rejoin is no return): the settle's rejoin of an a
 its own work is on main: where its join went stale (20:16Z), and where it waits for its attestation and its work was
 rejected or its join is stale (LEGION 2026-12-19 02:28:59Z, main's `workflow/attestation.go:719` at 6ad3bb3e). It runs
 the task's attesting step again: back at its first attesting place, running, waiting for the join of its next attempt,
-its count raised, its owed reruns and its round left behind (`rejoinedTask`). A task that implements nothing holds no
-work of its own to send back: the rejoin keeps its id, its own pull request's merge (`pullState`,
-`pullMergedIntoIssueBase`), the loader's fact `passedHeadOnMain` and its passed head (`passedHead`).
+its count raised (`rejoinedTask`). A task that implements nothing holds no work of its own to send back: the rejoin
+keeps its id, its own pull request's merge (`pullState`, `pullMergedIntoIssueBase`), the loader's fact
+`passedHeadOnMain` and its passed head (`passedHead`).
 `NoneSentBack` reads each task on main in a step's input as not sent back (`NotSentBack`), or, where it implements
 nothing, as not sent back from its rejoin (`RejoinedNotBack`); a task on main that implements anything keeps its count,
 place and pass as before.

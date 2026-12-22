@@ -30,6 +30,8 @@ func TestAPullRequestEventMovesATaskOnlyOnItsOwnStepsRow(t *testing.T) {
 	builderRow := Row{Task: "z", Place: 2, Role: "builder", Claim: "b", Commit: "h2", Completed: 120}
 	pullRequest := func(state, head string) PullRequest { return PullRequest{State: state, Head: head, Task: "z"} }
 	openAtH2 := pullRequest(PullRequestOpen, "h2")
+	// Each state holds pr as its PullRequest, so the core takes the event as the task's own
+	// (State.OwnsPullRequest: INFRA-3570 S3 removed the event's Own).
 	event := func(pr PullRequest) Event {
 		return NewPullRequest(250, PullRequestEvent{Task: "z", PullRequest: pr})
 	}

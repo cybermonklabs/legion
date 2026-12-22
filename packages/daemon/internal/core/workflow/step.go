@@ -101,16 +101,16 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	ti := site.Task
 	t := s.Tasks[ti]
 	place, row, entry, ran := site.Place, site.Row, site.Entry, site.Ran
-	rerun := rerunWaits(t, place) && ran && entry.Given
+	rerun := rerunWaits(t, place)
+	if rerun && (!rerunStanding(t) || !ran || !entry.Given || r.Entry != entry.Entry || !rerunEntryRaised(s, t, place, entry)) {
+		return st.refuse(409, "HANDOFF_STALE_ENTRY", "this completion is not of the stale step's current run")
+	}
 	if t.State == TaskPassed && !rerun {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", passedWords(t.ID, s.Issue))
 	}
 	stands := standing(t)
 	if r.Role == Merger && stands == Merging && len(t.Reruns) != 0 {
 		return st.refuse(409, "STALE_STEPS_PENDING", "The merge waits for the stale steps of this task to pass again.")
-	}
-	if rerun && r.Entry != entry.Entry {
-		return st.refuse(409, "HANDOFF_STALE_ENTRY", "this completion is not of the stale step's current run")
 	}
 	step, foundStep := stepAt(t, place)
 	reviews := r.Role == Reviewer || step.Type == TypeReview || entry.ReviewType
@@ -506,6 +506,8 @@ func returnPlace(t Task, returnTo int64) int64 {
 // each row of that place and role, a sign-off of an earlier visit, whether or not the move holds
 // the start, so no settle reads it as this visit's (SignedOff). It clears every row of that key, as
 // rejoinedRow's round does, so it reads no order of the rows.
+// A task that enters its merge is bound to its own open pull request there, where it is
+// bound to none (bindMergePull), whether or not its merger's start is held.
 func (st *stepping) enter(t Task, movedBack bool, carried Handoff, reason string, ended Notice) {
 	st.enterFresh(t, movedBack, carried, reason, ended, false)
 }
@@ -525,6 +527,10 @@ func (st *stepping) enterFresh(t Task, movedBack bool, carried Handoff, reason s
 				st.s.Rows[i].Completed = 0
 			}
 		}
+	}
+	if ti, ok := taskIndex(st.s.Tasks, t.ID); ok {
+		st.bindMergePull(ti)
+		t = st.s.Tasks[ti]
 	}
 	if st.holdsStart(t, movedBack, carried, reason, ended) {
 		st.rememberHeldRetroAgent(t.ID)
@@ -661,9 +667,11 @@ func takesMergeAtMove(s State, t Task) bool {
 // task's own pull request merged to main and no close is held (takesMergeAtMove). Since S3 it waits
 // while a stale step of t still has to pass again (t.Reruns): the merge holds until every owed rerun
 // passed (A8; R24's "in order, so that no step starts before the steps before it passed again";
-// LEGION 2026-12-18 16:27Z).
+// LEGION 2026-12-18 16:27Z). Nor is a merge taken of a replacement the task's merge is not bound to
+// yet (ReplacedAtMerge): the merge taken is the one its merge stands on (Task.MergePull), and a
+// replacement's is taken once its reset's stale steps passed (resetForReplacement).
 func takesMergeNow(s State, t Task) bool {
-	return takesMergeAtMove(s, t) && len(t.Reruns) == 0
+	return takesMergeAtMove(s, t) && len(t.Reruns) == 0 && !ReplacedAtMerge(t)
 }
 
 // takeMerge takes, at t's move into its merge, the merge GitHub already made of t's own pull request:

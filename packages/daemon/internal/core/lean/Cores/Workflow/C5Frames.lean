@@ -29,13 +29,11 @@ def RunEntryNamesRun (s : State) : Prop :=
   ∀ r₁ ∈ s.openRuns, ∀ r₂ ∈ s.openRuns, 0 < r₁.entry → r₁.task = r₂.task → r₁.role = r₂.role →
     r₁.entry = r₂.entry → r₁ = r₂
 
-/-- S3: `p` is a step of an input task of id `id` whose pass an ended approval makes stale, with the testing steps
-(`stalePlaces`, read on the input state `s`: no step changes a plan's attests or its tasks before an approval ends). -/
+/-- A step of an input task whose pass an ended approval makes stale, including testing steps. -/
 def StaleIn (s : State) (id : String) (p : Int64) : Prop :=
   ∃ original ∈ s.tasks, original.id = id ∧ p ∈ stalePlaces s original true
 
-/-- S3: each rerun of `t` is one of `original`'s, or a stale step of an input task of its id (`StaleIn`): an ended
-approval adds the stale steps, a pass drops the first, a fail or a return clears them. -/
+/-- Each rerun is still owed from the original task, or became stale in this step. -/
 def RerunsFrom (s : State) (original t : Task) : Prop :=
   ∀ p ∈ t.reruns, p ∈ original.reruns ∨ StaleIn s original.id p
 
@@ -153,8 +151,7 @@ theorem linked_reruns {s : State} {t u : Task} (h : Linked s t) (hid : u.id = t.
     · exact hrr p hp
     · exact Or.inr (by rw [hi]; exact hp)
 
-/-- A task written from a linked one with its id and line, its reruns as they were or left behind (a return out of the
-merge, Q2). -/
+/-- A task written from a linked one with its id and line, its reruns as they were or left behind. -/
 theorem linked_of_fields {s : State} {t u : Task} (h : Linked s t)
     (hid : u.id = t.id) (hline : u.line = t.line)
     (hrr : u.reruns = t.reruns ∨ u.reruns = [] := by first | exact Or.inl rfl | exact Or.inr rfl)
@@ -356,14 +353,8 @@ theorem rerunEntry_of_linked {s : State} {t : Task} {p : Int64} (h : Linked s t)
       · exact ⟨o, ho', hid'.trans hi, Or.inr hp⟩
   · exact ⟨o, ho, hid, Or.inr hp⟩
 
-/-- S3 (INFRA-3570 spec v109, R27; the plan's 1.4 row 3; LEGION, 2026-12-17 23:31Z, points 1-3): the widened
-`pull_request` event (`cause` not `""`) settles the round of the task it names (`roundAfter`), after the review's own
-move (`reviewOn`'s return at the merge, which may return the task's failed inputs, the task among them), and the
-round's settle may move that task again from wherever the review put it: on, back to a return target, or its step
-again. So the event may enter the task it names at any place of its line. A moot still needs its cause in the step's
-own effects (an owe, an `await_agent` or a `take_merge` of that task, place and role, or the merge-base cause), and that
-per-effect cause is what keeps each moot tied to an entry this step made. The restatement INFRA-6532 S3's owner
-approved on 2026-12-18. -/
+/-- An entry candidate for a pull request event with a round cause. This bounds which task its technical facts can
+affect; it does not decide a review. A moot still needs the entry and its cause in the step's effects. -/
 def RoundEntry (s : State) (p : PullRequestEvent) (task : String) (_place : Int64) : Prop :=
   let selected := taskIndex s.tasks p.task
   let source := s.tasks.getD selected.1 default

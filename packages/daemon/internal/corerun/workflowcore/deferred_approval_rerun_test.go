@@ -50,8 +50,9 @@ func TestDeferredApprovalRerunIsStoredOnlyAtMergeEntry(t *testing.T) {
 		t.Errorf("merge entry owed %d reviewer starts, want one", reviewStarts)
 	}
 	atMerge := r.load(workflow.Event{})
-	if task := atMerge.Tasks[0]; task.Line[task.At-1].Phase != workflow.Merging || !slices.Equal(task.Reruns, []int64{reviewer}) {
-		t.Fatalf("the reloaded task after merge entry = %+v; want the reviewer rerun persisted at the merge", task)
+	if task := atMerge.Tasks[0]; task.Line[task.At-1].Phase != workflow.Merging ||
+		!slices.Equal(task.Reruns, []int64{reviewer}) || task.RerunWhy != "no recorded approval names the prior head" {
+		t.Fatalf("the reloaded task after merge entry = %+v; want the reviewer rerun and its approval reset reason persisted at the merge", task)
 	}
 	var current workflow.Run
 	for _, run := range atMerge.Runs {
@@ -82,7 +83,7 @@ func TestDeferredApprovalRerunIsStoredOnlyAtMergeEntry(t *testing.T) {
 	}) {
 		t.Fatalf("the reviewer did not complete the persisted rerun: %+v", workflowEffects(result.Effects))
 	}
-	if task := r.load(workflow.Event{}).Tasks[0]; len(task.Reruns) != 0 {
-		t.Errorf("the completed rerun is still stored: %v", task.Reruns)
+	if task := r.load(workflow.Event{}).Tasks[0]; len(task.Reruns) != 0 || task.RerunWhy != "" {
+		t.Errorf("the completed rerun is still stored: %v owed for %q", task.Reruns, task.RerunWhy)
 	}
 }

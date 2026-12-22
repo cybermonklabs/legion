@@ -1176,7 +1176,7 @@ func TestALateGitHubReviewDoesNotOverwriteAStoredReviewRevisionOrDecideTheNextRu
 			assertWaits(t, tasksOf(t, pool, engine, key), "b", stepPlace(3), record.StepWaitAgent)
 			assertSeen("after completion")
 
-			apply("review-in-the-wait", late)
+			mustTake(t, "the late GitHub review", apply("review-in-the-wait", late))
 			assertWaits(t, tasksOf(t, pool, engine, key), "b", stepPlace(3), record.StepWaitAgent)
 			row, _ := record.StepRowOf(issuePhases(t, pool, key), claim.RoleReviewer, "b", 2)
 			if row.Decision == nil || row.Decision.State != "approved" || row.Decision.Head != pr.HeadSHA {
@@ -1197,6 +1197,13 @@ func TestALateGitHubReviewDoesNotOverwriteAStoredReviewRevisionOrDecideTheNextRu
 				t.Fatalf("B's next review starts at entry %d with decision %+v, want entry 2 without a decision", restarted.Entry.Entry, row.Decision)
 			}
 			assertSeen("after the next review starts")
+
+			mustTake(t, "the same GitHub review delivered in the next round", apply("review-in-round-2", late))
+			assertWaits(t, tasksOf(t, pool, engine, key), "b", stepPlace(2), record.StepWaitNone)
+			if row, _ := record.StepRowOf(issuePhases(t, pool, key), claim.RoleReviewer, "b", 2); row.Decision != nil {
+				t.Fatalf("redelivery decided B's next review: %+v", row.Decision)
+			}
+			assertSeen("after redelivery in the next round")
 		})
 	}
 }

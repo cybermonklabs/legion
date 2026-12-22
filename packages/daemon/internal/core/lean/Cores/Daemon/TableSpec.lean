@@ -43,7 +43,7 @@ def PermittedEnd (x : Entry) (e : TableEvent) : Prop :=
     (e.kind = "moot" ∧ mootID e.moot = x.id ∧ withdrawing e.moot.by_ = true)
 
 /-- `notice_discharge`: a held notice obligation leaves the table only at a Moot naming it by one of
-the shared leaf's withdrawals (`LeafWithdrawal`, `core.go:81-100`). R7's notice row closes it when
+the shared leaf's withdrawals (`LeafWithdrawal`, `core.go:90-109`). R7's notice row closes it when
 "the work that the notice asks for happens", and "A turn that reads the notice closes nothing"; R7
 "Discharge" adds the withdrawals ("closed as moot when the event that created it is undone by a
 named withdrawing event of its producer"). No event of this slice does a notice's work or carries
@@ -66,7 +66,7 @@ moot when the event that created it is undone by a named withdrawing event of it
 
 - a Close naming it with one of its kind's work outcomes, `R7Outcome` (`TableRules.lean`), which
   names none for a notice (no event of this slice does its work) and none for a kind no core opens;
-- a Moot naming it by one of the shared leaf's withdrawals, `LeafWithdrawal` (`core.go:81-100`: "The
+- a Moot naming it by one of the shared leaf's withdrawals, `LeafWithdrawal` (`core.go:90-109`: "The
   composed step ends a Moot's entry by it, so each core maps its own reasons onto these words and on
   no other").
 

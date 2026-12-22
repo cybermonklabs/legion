@@ -32,7 +32,8 @@ import (
 // open runs of every generation (OpenRuns), whether its tree runs nothing yet for a cause other
 // than its linger (TreeWaits, read from the tree's root at each Load, never kept), its waits for an
 // agent (AgentWaiters), and, for a settle, the pull request of its task at its merge's gate, else of
-// its task held before its retro (settleSubject); and,
+// its task held before its retro, else of its task whose merge a replacement pull request took
+// (settleSubject); and,
 // from what the runner keeps, the tasks still owed and the last effect id minted. Applied is left
 // empty: the runner
 // answers every spent key before the step, so the key of the event it loads for is never one the
@@ -331,7 +332,9 @@ func mergeContract(tasks []workflow.Task) error {
 // task that waits at its merge's gate (workflow.WaitsAtMergeGate), so that the move into its merge
 // takes a merge already made and owes no merger start (the copy's MergedGate.GatePullLoaded); else
 // a task held for its children; else a task signed off at its owner's acceptance
-// (workflow.SignedOff, the core's own reading), whose move enters the step after the acceptance.
+// (workflow.SignedOff), whose move enters the step after the acceptance; else a task whose merge
+// a replacement pull request took (workflow.ReplacedAtMerge), so its reset writes the replacement's
+// approval and tells its merger. Other carried reruns use the task's own reason (Task.RerunWhy).
 func settleSubject(s workflow.State) (string, bool) {
 	if i := slices.IndexFunc(s.Tasks, workflow.WaitsAtMergeGate); i >= 0 {
 		return s.Tasks[i].ID, true
@@ -340,6 +343,9 @@ func settleSubject(s workflow.State) (string, bool) {
 		return s.Tasks[i].ID, true
 	}
 	if i := slices.IndexFunc(s.Tasks, func(t workflow.Task) bool { return workflow.SignedOff(s, t) }); i >= 0 {
+		return s.Tasks[i].ID, true
+	}
+	if i := slices.IndexFunc(s.Tasks, workflow.ReplacedAtMerge); i >= 0 {
 		return s.Tasks[i].ID, true
 	}
 	return "", false
@@ -390,13 +396,13 @@ func reportTask(s workflow.State, r workflow.Report) string {
 }
 
 // task is l's task as the core reads it: its line, place and standing, its counts of returns, the
-// owner's retro and the holds of its retro already told, its needs, heads and joins, whether a need
-// carried from an ended change did not merge there (EndedUnmerged), what its step waits for, whether
-// a running task's join wait has no task_branch row of the issue's generation and the task's attempt
-// to make it (JoinUnqueued, record.Store.TaskBranchQueued), and the state and head of its own pull
-// request, and whether it merged into another issue's branch (record.PullRequest.MergedIntoIssueBase,
-// which the engine decides when it records the merge). Its own pull request merged as the issue's
-// work is one of the facts its standing in verifying reads (line.verifiesOver).
+// owner's retro and the holds of its retro already told, its needs, heads and joins, whether work
+// carried from an ended change did not merge there (EndedUnmerged), and what its step waits for.
+// It reads the stale steps and why they run again (Reruns, RerunWhy), the bound merge pull request
+// and its head (mergePullOf), and whether a running join wait has a task_branch row of the issue's
+// generation and the task's attempt (JoinUnqueued). It also reads its own pull request, including
+// whether it merged into another issue's branch and the observation of its forward merge. A merge
+// as the issue's own work is one of the facts its standing in verifying reads (line.verifiesOver).
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
@@ -416,6 +422,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.JoinAttempt, t.Wait = int64(l.task.JoinAttempt), string(l.task.StepWait)
+	t.MergePull = int64(l.task.MergePull)
 	// The record's wait of a task at its merge whose first rerun waits for its agent is that rerun's
 	// wait (rerunWait, agentWaiters): the task itself waits for nothing (CHECK's runner contract:
 	// the task stays at its merge, running, wait "").
@@ -434,6 +441,9 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
 		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
 		t.Forward = forwardOf(pr.ForwardRead)
+		if err := c.mergePullOf(ctx, tx, *pr, &t); err != nil {
+			return workflow.Task{}, err
+		}
 	}
 	held := t.State == workflow.TaskHeldForChildren
 	if t.RetroHeldTold, err = c.retroHeldTold(ctx, tx, issue, l, held); err != nil {
@@ -515,20 +525,21 @@ func (c Core) retroHeldTold(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	return told, nil
 }
 
-// subjectOf reads what the core reads of task, the task the event names: its pull request, the
-// issue's linked pull requests beside it, and the claim of its implementer. Only a review round
-// can take its observed, non-linked pull request when no own row was read for the task. The
-// completion and implementing gate need the run's explicit absence, not a substitute row.
+// subjectOf reads the pull request of the task the event names, the issue's linked pull requests,
+// and the claim of its implementer. The issue may have moved to another repository since the
+// run began, so neither the run's pull request nor the deferred review's observed pull request
+// is read if the issue left it behind. Only a deferred review may use the observed row when no
+// own row stands: a completion or the implementing gate needs the run's explicit absence.
 func (c Core) subjectOf(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, reviewFallback *record.PullRequest, s *workflow.State) error {
 	pr, err := c.pullRequestRow(ctx, tx, issue.Key, stored, task)
 	if err != nil {
 		return err
 	}
-	if pr == nil {
-		pr = reviewFallback
-	}
 	if pr != nil && c.flow.LeftBehind(&issue, pr) {
 		pr = nil
+	}
+	if pr == nil && reviewFallback != nil && !c.flow.LeftBehind(&issue, reviewFallback) {
+		pr = reviewFallback
 	}
 	if pr != nil {
 		s.PullRequest = c.pullRequestOf(issue, *pr)
@@ -939,7 +950,12 @@ func raisedAt(run record.Run) core.Time {
 
 // pullRequestRow is the pull request of task as the engine's completion reads it: the one the
 // latest run of the task's place names, where that place has a run (none where the run names
-// none), else the task's own; the issue's merge pull request for a run with no plan rows.
+// none), else the task's own; the issue's merge pull request for a run with no plan rows. At the
+// merge of a task bound to a pull request no run decides (record.PlanTask.MergeBound): the task's
+// own is the one its merge stands on, the bound one while it stands open or merged as the issue's
+// own, else a replacement the record ranks first, whose reset the core then makes
+// (resetForReplacement), so every read of the task at its merge reads the pull request the core
+// bound it to, whatever an ended run of the merge names (record's mergeStandsOn, boundMergeRun).
 func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, stored *record.StoredPlan, task string) (*record.PullRequest, error) {
 	row, ok := stored.TaskOf(task)
 	switch {
@@ -953,6 +969,26 @@ func (c Core) pullRequestRow(ctx context.Context, tx pgx.Tx, issue string, store
 		pr, err = c.store.PullRequestRowOfTask(ctx, tx, row.ID)
 	}
 	return pr, err
+}
+
+// mergePullOf reads into t, whose own pull request is own, the head of the pull request its merge
+// stands on (Task.MergePull, MergePullHead) as the record holds that row, in own's repository: own's
+// where it is own; none where the record holds no such row.
+func (c Core) mergePullOf(ctx context.Context, tx pgx.Tx, own record.PullRequest, t *workflow.Task) error {
+	if t.MergePull == 0 {
+		return nil
+	}
+	bound := &own
+	if t.MergePull != int64(own.Number) {
+		var err error
+		if bound, err = c.store.PullRequestRowByNumber(ctx, tx, own.Repo, int(t.MergePull)); err != nil {
+			return err
+		}
+	}
+	if bound != nil {
+		t.MergePullHead = bound.HeadSHA
+	}
+	return nil
 }
 
 // pullRequestOf is pr as the core reads it: its state, head and draft flag, its name, task and

@@ -73,6 +73,8 @@ go_test(
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
+        "//packages/daemon/internal/core/daemon",
+        "//packages/daemon/internal/corerun/workflowcore",
         "//packages/daemon/internal/ghrepo",
         "//packages/daemon/internal/phase",
         "//packages/daemon/internal/plan",
@@ -88,6 +90,8 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
         "//packages/daemon/internal/wakepace",
+        "//packages/daemon/internal/workflow",
+        "//packages/daemon/internal/workflow/workflowtest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

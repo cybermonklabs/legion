@@ -9,7 +9,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Production refuses joins (plan.Supported) because the workflow core cannot settle them.
+// Stored joins share their first step's place and head. Production rejects new joins because
+// the workflow core cannot settle them (plan.Supported).
 
 // joinAt is the place of each step that stands at place on w's task: the step at place and each
 // step after it that the plan joins to it (record.PlanStep.Together), up to the place plan.JoinEnd

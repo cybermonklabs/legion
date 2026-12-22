@@ -14,7 +14,7 @@ import (
 // conclusion must be the ones of that run and never a mixture of two runs'. What they answer is
 // which names are red (classify.ApplySettlement derives Failing and Cancelled from them), which
 // names are green on the pull request's current head (classify.GreenContexts), and whether GitHub
-// has reported a check run on that head itself (classify.ChecksConcludedOnHead). A skipped run
+// has reported a check run on that head itself (classify.HeadRuns). A skipped run
 // answers the last two exactly as a succeeded one does (RunConclusion says why); for the first, a
 // run GitHub concluded skipped by its word says nothing, and its name comes to what Verdict says
 // (RanNothing).

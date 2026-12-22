@@ -104,7 +104,7 @@ instance : Wire StuckTold where
 instance : Wire ReviewDecision where
   put x rest := Wire.put x.state <| Wire.put x.head <| Wire.put x.body <| Wire.put x.person <|
     Wire.put x.refused <| Wire.put x.deferred <| Wire.put x.toldHead <| Wire.put x.toldState <|
-    Wire.put x.told <| Wire.put x.review <| Wire.put x.entry <| Wire.put x.base <| Wire.put x.stuck rest
+    Wire.put x.told rest
   get bs := do
     let (state, bs) ← Wire.get (α := String) bs
     let (head, bs) ← Wire.get (α := String) bs
@@ -137,9 +137,7 @@ instance : Wire PullRequest where
     Wire.put x.headChecks <| Wire.put x.checks <| Wire.put x.reviewRequests <|
     Wire.put x.reviewRequestsRead <| Wire.put x.nullMergeableReads <| Wire.put x.nullMergeableSince <|
     Wire.put x.stateReadAt <| Wire.put x.evidenceReadAt <| Wire.put x.conflictRead <|
-    Wire.put x.conflictingHead <| Wire.put x.decision <| Wire.put x.base <| Wire.put x.seenAt <|
-    Wire.put x.seenId <| Wire.put x.approval <| Wire.put x.resetWhy <| Wire.put x.mergerTold <|
-    Wire.put x.commentReviews rest
+    Wire.put x.conflictingHead <| Wire.put x.decision <| Wire.put x.commentReviews rest
   get bs := do
     let (state, bs) ← Wire.get (α := String) bs
     let (head, bs) ← Wire.get (α := String) bs
@@ -165,17 +163,11 @@ instance : Wire PullRequest where
     let (conflictRead, bs) ← Wire.get (α := String) bs
     let (conflictingHead, bs) ← Wire.get (α := String) bs
     let (decision, bs) ← Wire.get (α := ReviewDecision) bs
-    let (base, bs) ← Wire.get (α := String) bs
-    let (seenAt, bs) ← Wire.get (α := Core.Time) bs
-    let (seenId, bs) ← Wire.get (α := Int64) bs
-    let (approval, bs) ← Wire.get (α := Approval) bs
-    let (resetWhy, bs) ← Wire.get (α := String) bs
-    let (mergerTold, bs) ← Wire.get (α := String) bs
     let (commentReviews, bs) ← Wire.get (α := Bool) bs
     pure (⟨state, head, draft, repo, number, task, branch, mergedIntoIssueBase, workingCopy, mergeForward,
       pushes, mergeState, mergeability, headChecks, checks, reviewRequests, reviewRequestsRead,
       nullMergeableReads, nullMergeableSince, stateReadAt, evidenceReadAt, conflictRead,
-      conflictingHead, decision, base, seenAt, seenId, approval, resetWhy, mergerTold, commentReviews⟩, bs)
+      conflictingHead, decision, commentReviews⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire ChildrenWait where
@@ -666,9 +658,9 @@ instance : Wire WorkPoint where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Review where
-  put x rest := Wire.put x.repo <| Wire.put x.number <| Wire.put x.id <| Wire.put x.state <| Wire.put x.head <|
-    Wire.put x.base <| Wire.put x.author <| Wire.put x.canWrite <| Wire.put x.byApp <| Wire.put x.claim <|
-    Wire.put x.entry <| Wire.put x.submitted <| Wire.put x.body rest
+  put x rest := Wire.put x.repo <| Wire.put x.number <| Wire.put x.id <| Wire.put x.state <|
+    Wire.put x.head <| Wire.put x.base <| Wire.put x.author <| Wire.put x.canWrite <| Wire.put x.byApp <|
+    Wire.put x.claim <| Wire.put x.entry <| Wire.put x.submitted <| Wire.put x.body rest
   get bs := do
     let (repo, bs) ← Wire.get (α := String) bs
     let (number, bs) ← Wire.get (α := Int64) bs
@@ -1114,9 +1106,7 @@ instance : Mark PullRequest where
     Mark.mark (p + 18) x.nullMergeableReads, Mark.mark (p + 19) x.nullMergeableSince,
     Mark.mark (p + 20) x.stateReadAt, Mark.mark (p + 21) x.evidenceReadAt,
     Mark.mark (p + 22) x.conflictRead, Mark.mark (p + 23) x.conflictingHead,
-    Mark.mark (p + 24) x.decision, Mark.mark (p + 25) x.base, Mark.mark (p + 26) x.seenAt,
-    Mark.mark (p + 27) x.seenId, Mark.mark (p + 28) x.approval, Mark.mark (p + 29) x.resetWhy,
-    Mark.mark (p + 30) x.mergerTold, Mark.mark (p + 31) x.commentReviews⟩
+    Mark.mark (p + 24) x.decision, Mark.mark (p + 25) x.commentReviews⟩
 
 instance : Mark ChildrenWait where
   mark p x := ⟨Mark.mark (p + 1) x.owner, Mark.mark (p + 2) x.start, Mark.mark (p + 3) x.reason,

@@ -183,8 +183,7 @@ theorem not_entered (s : State) (ha : s.attests = false) (hb : (Case.task s audi
   · exact absurd hk (by decide)
   · exact absurd hk (by decide)
 
-/-- Task `a` of the audit states (`auditState`, and `auditStateTake`, whose task `a`'s own pull request merged to main)
-runs no stale step again at any place: it has no reruns and no step before its merge, on a plan that attests or not. -/
+/-- Neither audit state gives task `a` a stale step to rerun. -/
 theorem audit_no_rerun (s : State) (hs : s.tasks = auditState.tasks ∨ s.tasks = auditStateTake.tasks)
     (place : Int64) : ¬ C5Frames.RerunEntry s "a" place := by
   rintro ⟨t, ht, hid, hp⟩
@@ -216,7 +215,7 @@ theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : s
       g.owe.place = 1 ∧ g.owe.role = Merger) ∨ g.kind = EffectJoin ∧ g.join.task = "a"))
     (hso : ¬ C5Frames.SignOffEntry st "a" auditOwed.place ∧ ¬ C5Frames.SignOffEntry st "a" (auditOwed.place + 1)) :
     ¬ MootOK st auditEvent effs f := by
-  rintro (⟨o, ho, hm, hc⟩ | ⟨hk, -⟩ | ⟨hk, -⟩)
+  rintro (⟨o, ho, hm, hc⟩ | ⟨hk, -⟩)
   · have hoe : o.effect = auditOwed.effect := (congrArg Core.Moot.episode hm).symm.trans hep
     have ho' : o = auditOwed := by
       rcases ho with ho | ⟨g, hg, hk, -, hid, -⟩
@@ -230,7 +229,6 @@ theorem fabricated_not_ok (st : State) (effs : List Effect) (f : Effect) (hs : s
     · exact not_entered st ha hb _ hso.2 (hre _) (hen hd)
     · rw [hby] at h1; exact absurd h1 (by decide)
     · rw [hby] at h1; exact absurd h1 (by decide)
-  · rw [hkind] at hk; exact absurd hk (by decide)
   · rw [hkind] at hk; exact absurd hk (by decide)
 
 /-- The mutant that moots task `a`'s merger entry after the pull request merged into the issue base,

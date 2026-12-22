@@ -372,8 +372,8 @@ func TestStallProducerApprovalWaitsForDecisiveSameHeadRead(t *testing.T) {
 				t.Fatalf("the completion did not record the review of %s: %+v", conflictHead, reviewer)
 			}
 			assertPhase(t, pool, phase.Reviewing)
-			if outcome := classify.MergeOutcomeOf(pr, read.ReadAt); outcome != classify.MergeWaitsQuietly {
-				t.Fatalf("approval gate after newer %s = %v, want a quiet wait", tc.name, outcome)
+			if !waitsOnGitHub(t, pool) {
+				t.Fatalf("approval gate after newer %s: the core's round does not wait on GitHub's merge state", tc.name)
 			}
 			if decision := reviewerDecision(t, pool); decision == nil || decision.Head != conflictHead || decision.State != "approved" {
 				t.Fatalf("approval = %+v, want the completion's approval waiting on the read", decision)

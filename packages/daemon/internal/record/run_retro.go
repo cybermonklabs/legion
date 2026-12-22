@@ -37,8 +37,9 @@ const (
 	RetroEndReport RetroEndCause = "report"
 	RetroEndBound  RetroEndCause = "bound"
 	RetroEndTodo   RetroEndCause = "todo"
-	// RetroEndReturn is the end of a retro beside the merge at the merger's move of the issue back
-	// out of merging into its steps (workflow's transition).
+	// RetroEndReturn is the end of a retro beside the merge at a move of the issue back out of
+	// merging into its steps: the merger's (workflow's transition), or the workflow core's return of
+	// its task when a stale step that ran again at the merge fails (workflow's RecordPass).
 	RetroEndReturn RetroEndCause = "return"
 	// RetroEndRestart is the end of a retro beside the merge when its task, stopped at its merge,
 	// starts again at its first step, or waits at no act for a need, at a person's todo or a later

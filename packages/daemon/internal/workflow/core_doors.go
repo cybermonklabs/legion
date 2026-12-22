@@ -598,12 +598,32 @@ func (e *Engine) AwaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 
 // RecordPass counts the core's move of task back from from to to as a move back does (recordPass):
 // the task's pass and the move's pair, unless an open merge forward of the head excuses it, and
-// each deployment hook that counts it fires, unless waiting, the move's start held by an open
-// child.
+// each deployment hook that counts it fires unless an open child holds the start. A failed in-place
+// rerun that takes the task out of merging ends that task's retro; an explicit move back keeps it.
 func (e *Engine) RecordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, waiting bool) error {
 	s, err := e.scopeOf(ctx, tx, issue, task)
 	if err != nil {
 		return err
+	}
+	if from == phase.Merging && to != phase.Merging {
+		task, _ := s.plan.TaskOf(s.walk.Task)
+		if len(task.Reruns) > 0 {
+			position := int(task.Reruns[0])
+			role := record.StepRoleAt(s.walk.Steps, record.TaskPlace{Kind: record.PlaceStep, Position: position})
+			rows, err := e.store.Phases(ctx, tx, issue.Key)
+			if err != nil {
+				return err
+			}
+			// The adapter saves the rerun's verdict before counting the return, and clears the
+			// queued reruns after it. A merger's explicit return may also abandon a queued rerun,
+			// but does not record a failing verdict on that rerun's row.
+			row, found := record.StepRowOf(rows, role, task.Task, position)
+			if found == record.RowOfTheStep && row.Completed() && row.Verdict == coreworkflow.VerdictFail {
+				if err := e.endRetroBesideMerge(ctx, tx, s.issue, retroKeyOf(s), record.RetroEndReturn); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
 	if err != nil {

@@ -82,9 +82,7 @@ func TestDeferredReviewExpiryNamesTheTasksOwnReviewer(t *testing.T) {
 			kind := string(record.OutboxKindRoleMessage)
 			beforeMessages := len(issueOutboxOf(t, pool, key, kind))
 			for range 2 {
-				factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-					return engine.expireDeferredReviews(ctx, tx)
-				})
+				factTx(t, pool, engine, engine.expireDeferredReviews)
 			}
 			if deferredReviewDue(t, pool, engine.store, engine.cfg.Project, engine.now()) {
 				t.Fatal("the expired wait is still due")

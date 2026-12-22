@@ -70,6 +70,7 @@
       "Cores.Workflow.Faults.HandOffOpensRun",
       "Cores.Workflow.SettleRerun",
       "Cores.Workflow.Faults.RerunWithdrawsOwe",
+      "Cores.Workflow.StepKeepsMerge",
       "Cores.Workflow.SupersedingRules",
       "Cores.Workflow.Faults.OweLeavesPlace",
       "Cores.Workflow.Faults.OtherPlaceReport",

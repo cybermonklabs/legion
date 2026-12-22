@@ -154,7 +154,7 @@ func rGap(round int64, d ReviewDecision) State {
 		Tasks: []Task{
 			{ID: "a", At: 1, State: TaskPassed, PassedHead: "h1",
 				Line: []LineStep{{Phase: Implementing, Role: Implementer, Claim: cImplementer, Implements: true}}},
-			{ID: "d", At: 1, State: TaskRunning, Needs: []string{"a"}, Round: round,
+			{ID: "d", At: 1, State: TaskRunning, Needs: []string{"a"}, AttestationTargets: []string{"a"}, Round: round,
 				Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}},
 		},
 		Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: cImplementer, Entry: 1, Given: true},
@@ -187,7 +187,7 @@ func rRejecting(joined string) State {
 			{ID: "a", Line: implementing(cImplA), At: 1, State: TaskPassed, PassedHead: "a1", JoinedHead: "a1",
 				JoinedInputs: []Input{{Key: "head:a", Head: "a1"}}},
 			{ID: "c", Line: []LineStep{{Phase: Reviewing, Role: Reviewer, Claim: cReviewer, Attests: true}}, At: 1,
-				State: TaskRunning, Needs: []string{"a"}, JoinedHead: joined, JoinedInputs: []Input{{Key: "a", Head: "a1"}},
+				State: TaskRunning, Needs: []string{"a"}, AttestationTargets: []string{"a"}, JoinedHead: joined, JoinedInputs: []Input{{Key: "a", Head: "a1"}},
 				JoinAttempt: 1, PullState: PullRequestOpen, PullHead: "c2", Round: 1},
 		},
 		Runs: []Run{{Task: "a", Place: 1, Role: Implementer, Claim: cImplA, Entry: 1, Given: true},

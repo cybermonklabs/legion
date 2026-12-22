@@ -1174,6 +1174,8 @@ func TestAnAskOfTheImplementerThatHasNotLandedKeepsItsMergeIntoMerging(t *testin
 	})
 }
 
+// The reviewer completes before sign-off. The merger, not the implementer, then brings the base
+// forward. A verified merge of the base keeps the approval and needs no new review.
 func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 	t.Parallel()
 	every := &record.BaseRules{Required: []string{"ci", "pr-title"}}
@@ -1473,11 +1475,16 @@ func TestAConflictInImplementingIsToldOnlyWhenNeeded(t *testing.T) {
 }
 
 // landsMergeForward is GitHub's synchronize of #42 from conflictHead to forwardHead: the merge
-// forward landing, three minutes after the first conflicting read.
+// forward landing, three minutes after the first conflicting read. It carries the read the daemon
+// makes of that move before it applies it (daemon's recordedHeadCommits): forwardHead merges main
+// into conflictHead, so the read finds no new work, and an approval of conflictHead holds at
+// forwardHead (the hosted proof's forward merge, TestAConflictPastTheReviewIsTheMergersLive). A
+// synchronize that carries no read is new work (newWorkOf).
 func landsMergeForward(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	applyRefusingNothing(t, pool, readsAfter(3*time.Minute), intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
-		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]"})
+		Branch: "legion/LEGION-208", Base: "main", HeadSHA: forwardHead, Before: conflictHead, Sender: "legion-implementer[bot]",
+		Commits: &intake.HeadCommits{From: conflictHead, To: forwardHead}})
 }
 
 // askedBeforeTheMerger is a pull request settled green on lint at conflictHead whose record holds
@@ -1690,14 +1697,21 @@ func TestAMergeOutsideMergingKeepsTheLandedMergeForwardFence(t *testing.T) {
 	}
 }
 
+// A late completion of an ended review records its handoff at the head the review run named.
+// It cannot decide another round or change what the merge-forward recorded.
 func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) {
 	t.Parallel()
+	// approved is #42 in merging as the reviewer's approval left it. With no approval at the merge,
+	// the forward merge would owe the reviewer a review of the new head (the workflow core's
+	// carryLegacyApproval), and the completion would be that rerun's report at the replaced head.
+	approved := settledGreen("lint")
+	approved.Approval = &record.Approval{Yes: true, Head: conflictHead}
 	for _, tc := range []struct {
 		at     phase.Phase
 		status string
 		pr     record.PullRequest
 	}{
-		{phase.Merging, "retro", settledGreen("lint")},
+		{phase.Merging, "retro", approved},
 		{phase.Accepting, "needs_review", askedBeforeTheMerger(phase.Accepting)},
 	} {
 		t.Run(string(tc.at), func(t *testing.T) {
@@ -1714,8 +1728,11 @@ func TestAConflictKeepsPhaseAndRecordsALateCompletionOfALeftPhase(t *testing.T) 
 			if asked := before.MergeForward; asked == nil || asked.Head != conflictHead || asked.Landed != forwardHead {
 				t.Fatalf("the record's merge forward = %+v, want head landed as %s", asked, forwardHead)
 			}
-			if before.HeadSHA != forwardHead || before.Approval != nil && before.Approval.Yes {
-				t.Fatalf("after the forward merge the head = %s, approval = %+v, want %s with no approval", before.HeadSHA, before.Approval, forwardHead)
+			wantStandingApproval := tc.at == phase.Merging
+			if before.HeadSHA != forwardHead || (before.Approval != nil && before.Approval.Yes) != wantStandingApproval ||
+				wantStandingApproval && before.Approval.Head != conflictHead {
+				t.Fatalf("after the forward merge the head = %s, approval = %+v, want head %s and approval standing at %s: %t",
+					before.HeadSHA, before.Approval, forwardHead, conflictHead, wantStandingApproval)
 			}
 
 			report := reviewCompletionOfRun("LEGION-208", run, conflictHead, "pass")

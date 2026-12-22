@@ -200,12 +200,14 @@ func msImplementerReport() Report {
 
 // msWaitingAt: site 1's second and third clauses, Go only. Task id, its line, waits for attestation at
 // place at, its own pull request merged at head pullHead, and row is the completed row of its step there.
+// The run of that step read the task's own pull request, the one a review's approval binds (the
+// settle binds the pull request its run names, and a run that names none binds nothing).
 func msWaitingAt(id string, line []LineStep, at int64, pullHead string, row Row) State {
 	s := msBase()
 	s.PullRequest = msOwnPull(PullRequestMerged, id, pullHead)
 	s.Tasks = []Task{{ID: id, Line: line, At: at, State: TaskRunning, Wait: WaitAttestation, PassedHead: "x1", JoinedHead: "x1",
 		PullState: PullRequestMerged, PullHead: pullHead}}
-	s.Runs = []Run{{Task: id, Place: at, Role: row.Role, Claim: row.Claim, Entry: 1, Given: true}}
+	s.Runs = []Run{{Task: id, Place: at, Role: row.Role, Claim: row.Claim, Entry: 1, Given: true, PullRequest: s.PullRequest.Number}}
 	s.Rows = []Row{row}
 	return s
 }
@@ -253,6 +255,11 @@ func mergedStandsDump(s State, effects []Effect) []string {
 			line = string(e.Kind)
 			if e.Open.Kind == "round" {
 				line = fmt.Sprintf("open round subject=%s", e.Open.Subject)
+			}
+		case EffectClose:
+			line = string(e.Kind)
+			if e.Close.Kind == "round" {
+				line = fmt.Sprintf("close round subject=%s outcome=%s", e.Close.Subject, e.Close.Outcome)
 			}
 		default:
 			line = string(e.Kind)
@@ -377,8 +384,8 @@ func TestMergedStandsTable(t *testing.T) {
 			want:  []string{"task x: at=1 state=running wait=join pass=1 pull=merged joinAttempt=1", "effect join task=x attempt=1"}},
 		// Go only: site 1's third clause (the copy's Step.lean): x implements and waits for
 		// attestation at its review, approved at another head than its merged pull request's: its wait is not
-		// held for the review, and it moves on. The settle's next pass finds x passed and asks the ancestry
-		// read of its head (finishAttested).
+		// held for the review, and it moves on, binding the approval (msBindX). The settle's next pass finds
+		// x passed and asks the ancestry read of its head (finishAttested).
 		{name: "site1_go_only_review_hold_merged",
 			start: msWaitingReview(implReview),
 			event: NewSettle(300),
@@ -434,7 +441,8 @@ func TestMergedStandsTable(t *testing.T) {
 		{name: "site5_passed_not_at_end_merged", start: msPassedAt(PullRequestMerged, []LineStep{msImplStep("i"), msRetroStep}),
 			event: msPullEvent(msPassedAt(PullRequestMerged, nil)),
 			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=merged joinAttempt=0"}},
-		// A passed task's own open pull request changes neither its place nor its effects.
+		// A passed task holds no completion, on main or not (the review of cybermonklabs/legion#11055,
+		// F1): its own pull request open at its passed head moves and tells nothing either.
 		{name: "site5_passed_open_moves_nothing", start: msPassedAt(PullRequestOpen, []LineStep{msImplStep("i"), msRetroStep}),
 			event: msPullEvent(msPassedAt(PullRequestOpen, nil)),
 			want:  []string{"task b: at=1 state=passed wait= pass=0 pull=open joinAttempt=0"}},

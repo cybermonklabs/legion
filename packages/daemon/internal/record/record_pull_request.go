@@ -139,22 +139,15 @@ type PullRequest struct {
 	// replayed at each step and each push (classify.ApplyPush). Nil when no head waits for a push,
 	// and once a run is cut to its bound with none left waiting.
 	Run *HeadRun
-	// ReviewSeen is the newest deciding review (changes requested or approved, from the review App
-	// or an account with write access to the repository) GitHub reported for the pull request: a
-	// deciding review not after it was submitted before one already processed, and records nothing.
-	// A comment, or anyone else's review, decides nothing and leaves it as it is. It lasts as long
-	// as the pull request's record: across rounds, a reopen, and a new generation while the pull
-	// request is open; a new generation deletes one that is not.
+	// ReviewSeen is the latest GitHub review order recorded for the pull request. It remains on
+	// the record across rounds, reopens and generations that keep the pull request, and does not
+	// decide the round.
 	ReviewSeen ReviewOrder
-	// ReviewDecision is the newest deciding review of the review round for this pull request, at
-	// its head, in the shape of the reviewer's decision (PhaseRow.Decision), nil while none decided:
-	// a round over several open pull requests judges each of them by its own. The store keeps it as
-	// the jsonb of pull_requests.review_decision (migration 20261204192929), and a new generation
-	// clears it (Store.ClearGeneration), as it clears the reviewer's decision.
+	// ReviewDecision holds the decision of this pull request when it is linked to the issue.
+	// The store clears it on a new generation, as it clears the reviewer's phase decision.
 	ReviewDecision *ReviewDecision
-	// Approval is the approval of this pull request as the task's own, which the workflow core
-	// writes (record.Approval; INFRA-3570 S3), nil for none. The core alone writes it, through
-	// Store.SetPullRequestReview; a fact handler's PutPullRequest writes it back as it read it.
+	// Approval is the workflow core's approval of this pull request as the task's own
+	// (record.Approval), nil for none. A fact handler's PutPullRequest preserves it.
 	Approval *Approval
 	State    PullRequestState
 	// Mergeability is GitHub's lazily computed verdict for whether this head can be merged into
@@ -182,7 +175,7 @@ type PullRequest struct {
 	// a row written before migration 20261124130001, a head no read has answered for, or a GraphQL
 	// answer that left the count null or named it in an error. It speaks of the read at
 	// EvidenceReadAt alone. A review GitHub asked for and that is not given yet is the one cause of
-	// a `blocked` head the daemon can read without a ruleset (classify.MergeOutcomeOf). GitHub does
+	// a `blocked` head the daemon can read without a ruleset (the workflow core's mergeOutcomeOf). GitHub does
 	// not ask again after it dismisses an approval, so 0 does not say that no review is required;
 	// the merger's merge names any review still required.
 	ReviewsRequested *int
@@ -190,7 +183,7 @@ type PullRequest struct {
 	// read that recorded MergeState was made: GitHub's `statusCheckRollup` of the head commit,
 	// counted by state, which that read carries (a base's GraphQL batch asks for it beside the
 	// merge state, and a REST read that answers `blocked` and MERGEABLE takes its whole answer from
-	// the same query). It is current evidence, where the head's settlement (ChecksConcludedOnHead)
+	// the same query). It is current evidence, where the head's settlement (classify.HeadRuns)
 	// is only the last one the daemon applied: a check re-run on the same head, a workflow queued
 	// before it makes a run and a commit status set back to pending leave that settlement standing
 	// while GitHub holds the head `blocked`. The unread value is a row written before migration
@@ -204,7 +197,7 @@ type PullRequest struct {
 	// classify.NullMergeableFloor, read to read, which is routine after a push, and tells the
 	// architect once a null read of the run comes at least that long after its first, or once the
 	// first is classify.NullMergeableTellAfter old by the clock, whichever comes first
-	// (classify.MergeOutcomeOf). A computed answer (MERGEABLE or CONFLICTING), another head, or a
+	// (the workflow core's mergeOutcomeOf). A computed answer (MERGEABLE or CONFLICTING), another head, or a
 	// reopen, sets both back to zero.
 	NullMergeableReads int
 	NullMergeableSince time.Time

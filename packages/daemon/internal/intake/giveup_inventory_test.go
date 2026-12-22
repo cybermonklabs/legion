@@ -48,7 +48,10 @@ func githubEventEnvelope(t *testing.T, id string, fields map[string]any) []byte 
 	return envelopeJSON(t, "github-inventory-"+id, "github", string(payload))
 }
 
-// A checks settlement needs a recorded pull request so it reaches the failing handler.
+// Each decoded fact and the undecodable message reach the give-up bound. A checks settlement
+// needs a recorded pull request to reach the failing handler.
+// The count checks this table, not decode.go; new fact types need an entry and an updated count.
+//
 // Project and watched foreign-issue rank events have separate read-back tests (rank_readback_test.go)
 // and are not part of this inventory.
 func TestEveryFactTypeTheDecoderReturnsIsGivenUpAtTheBound(t *testing.T) {

@@ -324,9 +324,13 @@ func TestASubmittedApprovalRecordsAReceiptWithoutDecidingItsRound(t *testing.T) 
 	}
 }
 
-func TestASubmittedReviewKeepsTheEntryOfAnUnconfirmedRerunAtTheMerge(t *testing.T) {
+// reviewerRerunAtTheMerge records LEGION-208 at its merge with #42 approved at headSHA, moves #42 to
+// pushedSHA with new work, which makes the tester's and the reviewer's steps run again in place, and
+// passes the tester's rerun (oweReviewerRerunAfterHeadMove). It answers the reviewer's queued rerun
+// start with its outbox row, and the reviewer's claim, launched and ready with no task.
+func reviewerRerunAtTheMerge(t *testing.T, h *harness, engine *workflow.Engine) (int64, record.SuperviseRequest, liveClaim) {
+	t.Helper()
 	const key = "LEGION-208"
-	h, engine, _ := newReviewHarness(t)
 	seedIssueAt(t, h, key, phase.Merging)
 	recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 		return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "acme/widgets",
@@ -337,7 +341,13 @@ func TestASubmittedReviewKeepsTheEntryOfAnUnconfirmedRerunAtTheMerge(t *testing.
 	if start.Phase != phase.Reviewing || start.Entry == 0 {
 		t.Fatalf("a stale head queued %+v, want a reviewing entry while the task stays at its merge", start)
 	}
-	reviewer := untaskedClaim(t, h, key, claim.RoleReviewer)
+	return row, start, untaskedClaim(t, h, key, claim.RoleReviewer)
+}
+
+func TestASubmittedReviewKeepsTheEntryOfAnUnconfirmedRerunAtTheMerge(t *testing.T) {
+	const key = "LEGION-208"
+	h, engine, _ := newReviewHarness(t)
+	row, start, reviewer := reviewerRerunAtTheMerge(t, h, engine)
 	deliverPhaseTask(t, h, reviewer.token, fmt.Sprintf("outbox:%d", row), start.Task, start.Phase, start.Entry, start.Generation)
 	c := h.stored(reviewer.token)
 	if p := c.Pending; c.ServingGeneration != 0 || p == nil || p.Entry != start.Entry || !p.DeliveredAt.IsZero() || !p.ConfirmedAt.IsZero() {
@@ -364,6 +374,75 @@ func TestASubmittedReviewKeepsTheEntryOfAnUnconfirmedRerunAtTheMerge(t *testing.
 	})
 }
 
+// An undelivered rerun or another entry cannot post or claim a GitHub review. The matching
+// unconfirmed delivery is enough to record a receipt, but not a workflow verdict.
+func TestASubmittedReviewOfARerunItsClaimServesNoEntryOfIsRefused(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		deliver bool
+		offset  int64
+	}{
+		{name: "no delivery"},
+		{name: "a delivery of another entry", deliver: true, offset: 1},
+		{name: "control: the rerun's own delivery", deliver: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const key = "LEGION-208"
+			h, engine, github := newReviewHarness(t)
+			row, start, reviewer := reviewerRerunAtTheMerge(t, h, engine)
+			if tc.deliver {
+				deliverPhaseTask(t, h, reviewer.token, fmt.Sprintf("outbox:%d", row), start.Task, start.Phase, start.Entry+tc.offset, start.Generation)
+			}
+			posts := tc.deliver && tc.offset == 0
+			before := github.calls()
+			response := submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "I reviewed the rerun."})
+
+			var answer submittedAnswer
+			want := 0
+			if posts {
+				answer = submitted(t, response)
+				want = 1
+			} else {
+				refused(t, response, http.StatusConflict, "REVIEW_RERUN_ENTRY_NOT_SERVED")
+				if got := github.calls() - before; got != 0 {
+					t.Errorf("refused rerun made %d GitHub calls, want zero", got)
+				}
+			}
+			if creates := github.creates(); len(creates) != want {
+				t.Errorf("GitHub was asked to create %+v, want %d reviews", creates, want)
+			}
+			recordWrite(t, h.store.Pool(), func(ctx context.Context, tx pgx.Tx, records record.Store) error {
+				recorded, err := records.SubmittedReviewsOf(ctx, tx, []string{key})
+				if err != nil {
+					return err
+				}
+				reviews := recorded[key]
+				if len(reviews) != want {
+					t.Errorf("the record holds the submissions %+v, want %d", reviews, want)
+				} else if posts {
+					got := reviews[0]
+					if got.ReviewID != answer.ReviewID || got.Entry != start.Entry || got.Claim != reviewer.token ||
+						got.Session != reviewer.session || got.Head != pushedSHA {
+						t.Errorf("rerun submission = %+v, want review %d of claim %s, session %s, entry %d and head %s",
+							got, answer.ReviewID, reviewer.token, reviewer.session, start.Entry, pushedSHA)
+					}
+				}
+				pr, err := records.PullRequestRowByNumber(ctx, tx, "acme/widgets", 42)
+				if err != nil {
+					return err
+				}
+				if pr == nil {
+					t.Fatal("the rerun has no pull request row")
+				}
+				if pr.Approval != nil && pr.Approval.Yes && pr.Approval.Head == pushedSHA {
+					t.Errorf("posting approved #42 at the rerun's head %s without a completion", pushedSHA)
+				}
+				return nil
+			})
+		})
+	}
+}
+
 func TestALegacyRequestForChangesPostsFindingsWithoutDecidingItsRound(t *testing.T) {
 	h, _, github := newReviewHarness(t)
 	reviewer := inReview(t, h)
@@ -383,6 +462,11 @@ func TestALegacyRequestForChangesPostsFindingsWithoutDecidingItsRound(t *testing
 	if decision := reviewerDecision(t, h); decision != nil {
 		t.Fatalf("posting findings set the round's decision to %+v, want no decision before completion", decision)
 	}
+
+	changed := completionOf(t, reviewer, "review", headSHA, 1)
+	changed.Verdict = "changes"
+	completion(t, h.complete(changed))
+	assertIssuePhase(t, h, phase.Implementing)
 }
 
 // A review the review App submitted whose Legion footer names the reviewer's session, its head
@@ -452,8 +536,8 @@ func TestARetryOfASubmissionPostsOnce(t *testing.T) {
 	}
 }
 
-// A review submitted at the head the record held, whose pull request moved to another head before
-// the review was judged, decides nothing: the review read code the pull request has left.
+// If a pull request moves while GitHub takes a review, the receipt still names the head the
+// reviewer read. Posting does not change the workflow verdict.
 func TestAReviewSubmittedAtAHeadThePullRequestLeftDecidesNothing(t *testing.T) {
 	h, engine, github := newReviewHarness(t)
 	reviewer := inReview(t, h)
@@ -714,8 +798,7 @@ func TestASideReviewReceiptDoesNotDecideWhenThePullRequestIsRecorded(t *testing.
 		recorded = *owned
 		return nil
 	})
-	review := intake.PullRequestReview{Repo: "acme/widgets", Number: 77, ID: answer.ReviewID, SubmittedAt: recorded.SubmittedAt,
-		State: "approved", CommitID: assignedSideHead, HeadSHA: assignedSideHead, Author: owedReviewApp, Body: "The side change reads well."}
+	review := intake.PullRequestReviewRequests{Repo: "acme/widgets", Number: 77, HeadSHA: assignedSideHead}
 	now := time.Now().UTC()
 	stream := intake.StreamPoint{Created: now.Add(-time.Hour), Seq: 10}
 	ctx := intake.WithStreamPositionForTests(t.Context(), testProject, stream, now)
@@ -741,10 +824,10 @@ func TestASideReviewReceiptDoesNotDecideWhenThePullRequestIsRecorded(t *testing.
 		}
 		return nil
 	})
-	assertSubmittedWebhookDoesNothing(t, h, engine, review)
+	assertSubmittedWebhookDoesNothing(t, h, engine, recorded.ReviewID, review)
 }
 
-func assertSubmittedWebhookDoesNothing(t *testing.T, h *harness, engine *workflow.Engine, review intake.PullRequestReview) {
+func assertSubmittedWebhookDoesNothing(t *testing.T, h *harness, engine *workflow.Engine, id int64, review intake.PullRequestReviewRequests) {
 	t.Helper()
 	var before, after int
 	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox`).Scan(&before); err != nil {
@@ -757,8 +840,7 @@ func assertSubmittedWebhookDoesNothing(t *testing.T, h *harness, engine *workflo
 		prior, err = records.PullRequestRowByNumber(ctx, tx, review.Repo, review.Number)
 		return err
 	})
-	review.Body = "A duplicate webhook must not replace the recorded decision."
-	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "github", fmt.Sprintf("duplicate-submitted-review-%d", review.ID), review, engine); err != nil {
+	if _, err := intake.ApplyFact(t.Context(), h.store.Pool(), "github", fmt.Sprintf("duplicate-submitted-review-%d", id), review, engine); err != nil {
 		t.Fatal(err)
 	}
 	if err := h.store.Pool().QueryRow(t.Context(), `select count(*) from outbox`).Scan(&after); err != nil {
@@ -796,8 +878,8 @@ func TestASubmittedReviewsDuplicateWebhookDoesNothing(t *testing.T) {
 	if recorded == nil {
 		t.Fatal("no submitted review was recorded")
 	}
-	assertSubmittedWebhookDoesNothing(t, h, engine, intake.PullRequestReview{Repo: "acme/widgets", Number: 42, ID: answer.ReviewID,
-		SubmittedAt: recorded.SubmittedAt, State: "approved", CommitID: headSHA, HeadSHA: headSHA, Author: owedReviewApp, Body: "Ship it."})
+	assertSubmittedWebhookDoesNothing(t, h, engine, recorded.ReviewID,
+		intake.PullRequestReviewRequests{Repo: "acme/widgets", Number: 42, HeadSHA: headSHA})
 }
 
 func TestAReviewRetryAfterADefiniteRefusalPostsAgain(t *testing.T) {

@@ -67,6 +67,7 @@ func approvesConflictHead(t *testing.T, pool *pgxpool.Pool) {
 	approvesAsTheReviewer(t, pool, readsAfter(-time.Minute), conflictHead)
 }
 
+// waitingOnTheMergeState has green CI but no merge-state answer for its head.
 func waitingOnTheMergeState() record.PullRequest {
 	pr := settledGreen("ci")
 	pr.MergeState = record.MergeStateUnknown

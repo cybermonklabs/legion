@@ -110,24 +110,16 @@ def CodeOnItsWay (pr : PullRequest) : Prop :=
 
 instance (pr : PullRequest) : Decidable (CodeOnItsWay pr) := by unfold CodeOnItsWay; infer_instance
 
-/-- INFRA-3570 spec v117, R13 (the owner's answer to D7): the approval of the task's own pull request reads yes. -/
-def Reads (pr : PullRequest) : Prop := pr.approval.yes = true
+/-- doc.go lines 717-718: an approval of `head` stands where `head` is the pull request's head and no code is on its
+way. -/
+def Stands (pr : PullRequest) (head : String) : Prop := head ≠ "" ∧ head = pr.head ∧ ¬ CodeOnItsWay pr
 
-/-- doc.go lines 717-718, with R13's approval (spec v117; R27: "A forward merge of main (R13) is no change of the
-task's work ... and no testing or review round starts again for it"): an approval of `head` stands where `head` is the
-pull request's head, or on the task's own pull request (`own`) its approval reads yes, and no code is on its way. -/
-def Stands (pr : PullRequest) (own : Bool) (head : String) : Prop :=
-  head ≠ "" ∧ (head = pr.head ∨ own = true ∧ Reads pr) ∧ ¬ CodeOnItsWay pr
-
-instance (pr : PullRequest) (own : Bool) (head : String) : Decidable (Stands pr own head) := by
-  unfold Stands Reads; infer_instance
+instance (pr : PullRequest) (head : String) : Decidable (Stands pr head) := by unfold Stands; infer_instance
 
 /-- doc.go line 725: an approval of `head` is set aside where it does not stand and no code is on its way. -/
-def SetAside (pr : PullRequest) (own : Bool) (head : String) : Prop :=
-  head ≠ "" ∧ ¬ Stands pr own head ∧ ¬ CodeOnItsWay pr
+def SetAside (pr : PullRequest) (head : String) : Prop := head ≠ "" ∧ ¬ Stands pr head ∧ ¬ CodeOnItsWay pr
 
-instance (pr : PullRequest) (own : Bool) (head : String) : Decidable (SetAside pr own head) := by
-  unfold SetAside; infer_instance
+instance (pr : PullRequest) (head : String) : Decidable (SetAside pr head) := by unfold SetAside; infer_instance
 
 /-- doc.go line 722: a confirmed conflict, the conflicting head the pull request's head. -/
 def ConflictConfirmed (pr : PullRequest) : Prop := pr.conflictingHead ≠ "" ∧ pr.conflictingHead = pr.head
@@ -136,11 +128,11 @@ instance (pr : PullRequest) : Decidable (ConflictConfirmed pr) := by unfold Conf
 
 /-- doc.go lines 720-722: an open pull request's standing approval waits on GitHub's merge state, read at StateReadAt,
 where that state does not end the round and no conflict is confirmed. -/
-def WaitsOnMergeState (d : ReviewDecision) (pr : PullRequest) (own : Bool) : Prop :=
-  pr.state = PullRequestOpen ∧ d.state = DecisionApproved ∧ Stands pr own d.head ∧
+def WaitsOnMergeState (d : ReviewDecision) (pr : PullRequest) : Prop :=
+  pr.state = PullRequestOpen ∧ d.state = DecisionApproved ∧ Stands pr d.head ∧
     mergeAt pr pr.stateReadAt ≠ .mergeEndsRound ∧ ¬ ConflictConfirmed pr
 
-instance (d : ReviewDecision) (pr : PullRequest) (own : Bool) : Decidable (WaitsOnMergeState d pr own) := by
+instance (d : ReviewDecision) (pr : PullRequest) : Decidable (WaitsOnMergeState d pr) := by
   unfold WaitsOnMergeState; infer_instance
 
 /-- doc.go lines 714-725, one pull request's round at time `t` on the reviewer's row `row`, with decision `d`; `own`
@@ -151,37 +143,35 @@ def pullRule (t : Core.Time) (row : Row) (d : ReviewDecision) (pr? : Option Pull
   else match pr? with
   | none => (.roundOpen, .stuckNone)
   | some pr =>
-    if d.state = DecisionApproved ∧ Stands pr own d.head then
+    if d.state = DecisionApproved ∧ Stands pr d.head then
       if d.person = true ∧ ¬ Completed row then (.roundOpen, .stuckNone)
       else if d.person = true ∧ own = true ∧ row.commit ≠ d.head then (.roundStuck, .stuckApprovedOtherCode)
       else if pr.state = PullRequestClosed then (.roundOpen, .stuckNone)
       else if pr.state = PullRequestMerged then (.roundApproved, .stuckNone)
-      else if ¬ WaitsOnMergeState d pr own then (.roundApproved, .stuckNone)
+      else if ¬ WaitsOnMergeState d pr then (.roundApproved, .stuckNone)
       else if (mergeAt pr t).told = true then (.roundStuck, .stuckMergeState)
       else (.roundOpen, .stuckNone)
     else if ¬ Completed row then (.roundOpen, .stuckNone)
     else if d.state = "" then (.roundStuck, .stuckUndecided)
-    else if SetAside pr own d.head then (.roundStuck, .stuckApprovedOtherCode)
+    else if SetAside pr d.head then (.roundStuck, .stuckApprovedOtherCode)
     else (.roundOpen, .stuckNone)
 
 theorem codeOnItsWay_iff (pr : PullRequest) : codeOnItsWay pr = true ↔ CodeOnItsWay pr := by
   unfold codeOnItsWay CodeOnItsWay
   simp [List.any_eq_true, Bool.and_eq_true, bne_iff_ne, Bool.or_eq_true, beq_iff_eq]
 
-theorem approvalStands_iff (pr : PullRequest) (own : Bool) (h : String) :
-    approvalStands pr own h = true ↔ Stands pr own h := by
-  unfold approvalStands Stands Reads
+theorem approvalStands_iff (pr : PullRequest) (h : String) : approvalStands pr h = true ↔ Stands pr h := by
+  unfold approvalStands Stands
   rw [← codeOnItsWay_iff]
-  simp [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, and_assoc, Bool.or_eq_true]
+  simp [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, and_assoc]
 
-theorem approvalSetAside_iff (pr : PullRequest) (own : Bool) (h : String) :
-    approvalSetAside pr own h = true ↔ SetAside pr own h := by
+theorem approvalSetAside_iff (pr : PullRequest) (h : String) : approvalSetAside pr h = true ↔ SetAside pr h := by
   unfold approvalSetAside SetAside
   rw [← codeOnItsWay_iff, ← approvalStands_iff]
   simp [Bool.and_eq_true, bne_iff_ne, and_assoc]
 
-theorem roundWaits_iff (d : ReviewDecision) (pr : PullRequest) (own : Bool) :
-    roundWaitsOnMergeState d pr own = true ↔ WaitsOnMergeState d pr own := by
+theorem roundWaits_iff (d : ReviewDecision) (pr : PullRequest) :
+    roundWaitsOnMergeState d pr = true ↔ WaitsOnMergeState d pr := by
   unfold roundWaitsOnMergeState WaitsOnMergeState conflictRound ConflictConfirmed
   rw [mergeOutcomeOf_eq, ← approvalStands_iff]
   simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, Bool.not_eq_true', Bool.or_eq_true, ne_eq, and_assoc,
@@ -208,22 +198,22 @@ theorem pullRound_rule (t : Core.Time) (row : Row) (d : ReviewDecision) (pr? : O
   | none => rfl
   | some pr =>
     dsimp only
-    have hA : (d.state == DecisionApproved && approvalStands pr own d.head) = true ↔
-        (d.state = DecisionApproved ∧ Stands pr own d.head) := by
+    have hA : (d.state == DecisionApproved && approvalStands pr d.head) = true ↔
+        (d.state = DecisionApproved ∧ Stands pr d.head) := by
       rw [Bool.and_eq_true, beq_iff_eq, approvalStands_iff]
     have hC : (!(row.commit != "" || row.record != "")) = true ↔ ¬ Completed row := by
       unfold Completed; simp
     have hO : (own && row.commit != d.head) = true ↔ (own = true ∧ row.commit ≠ d.head) := by simp
-    have hW : (!roundWaitsOnMergeState d pr own) = true ↔ ¬ WaitsOnMergeState d pr own := by
+    have hW : (!roundWaitsOnMergeState d pr) = true ↔ ¬ WaitsOnMergeState d pr := by
       rw [← roundWaits_iff]; simp
     have hT : (!(mergeOutcomeOf pr t).told) = true ↔ ¬ (mergeAt pr t).told = true := by
       rw [mergeOutcomeOf_eq]; simp
-    have hS : approvalSetAside pr own d.head = true ↔ SetAside pr own d.head := approvalSetAside_iff pr own d.head
+    have hS : approvalSetAside pr d.head = true ↔ SetAside pr d.head := approvalSetAside_iff pr d.head
     have hE : (d.state == "") = true ↔ d.state = "" := beq_iff_eq
     have hCl : (pr.state == PullRequestClosed) = true ↔ pr.state = PullRequestClosed := beq_iff_eq
     have hM : (pr.state == PullRequestMerged) = true ↔ pr.state = PullRequestMerged := beq_iff_eq
     simp only [hA, hC, hO, hW, hT, hS, hE, hCl, hM]
-    by_cases a : d.state = DecisionApproved ∧ Stands pr own d.head
+    by_cases a : d.state = DecisionApproved ∧ Stands pr d.head
     · rw [ite_t a, ite_t a]
       by_cases p : d.person = true
       · simp only [p, true_and, ite_true]
@@ -290,21 +280,10 @@ def pick (xs : List Judged) : Judged :=
       | some x => x
       | none => (.roundApproved, .stuckNone, 0)
 
-/-- doc.go lines 708-713, the round of `T` at time `t` on the reviewer's row `row`: open unless `T`'s round stands,
-else picked from the rounds of its pull requests, with the cause and pull request it takes it from. Since S3 the round
-stands at the review step, or at its rerun while the task waits at its merge (LEGION, 2026-12-17 23:31Z, point 2:
-"a rerun with no deciding review is stuck, told once"). -/
-def RoundStands (T : Task) : Prop :=
-  standing T = Reviewing ∨ standing T = Merging ∧ T.reruns.head? = some (rolePlace T Reviewer)
-
-instance (T : Task) : Decidable (RoundStands T) := by unfold RoundStands; infer_instance
-
-theorem roundStands_iff (T : Task) : roundStands T = true ↔ RoundStands T := by
-  unfold roundStands reviewRerun RoundStands
-  simp [Bool.or_eq_true, Bool.and_eq_true, beq_iff_eq]
-
+/-- doc.go lines 708-713, the round of `T` at time `t` on the reviewer's row `row`: open unless `T` stands at
+reviewing, else picked from the rounds of its pull requests, with the cause and pull request it takes it from. -/
 def roundRule (s : State) (T : Task) (row : Row) (t : Core.Time) : Judged :=
-  if ¬ RoundStands T then (.roundOpen, .stuckNone, 0) else pick (pullRounds s T row t)
+  if standing T ≠ Reviewing then (.roundOpen, .stuckNone, 0) else pick (pullRounds s T row t)
 
 /-- The copy's loop keeps a running round and takes a pull request's in its place where it is stuck and the running one
 is not, or open and the running one approved. -/
@@ -515,14 +494,11 @@ theorem reviewRound_rule (s : State) (T : Task) (row : Row) (t : Core.Time) :
     judged (reviewRound s T row t) = roundRule s T row t := by
   unfold reviewRound roundRule pullRounds
   simp only [Id.run, pure, bind_id, bne_iff_ne, ne_eq]
-  by_cases hs : RoundStands T
+  by_cases hs : standing T = Reviewing
   rotate_left
-  · have hb : (!roundStands T) = true := by
-      simpa using (show roundStands T ≠ true from fun h => hs ((roundStands_iff T).mp h))
-    simp only [hb, hs, not_false_eq_true, ite_true]
+  · simp only [hs, not_false_eq_true, ite_true]
     rfl
-  have hb : (!roundStands T) = false := by simpa [roundStands_iff] using hs
-  simp only [hb, hs, not_true_eq_false, ite_false, Bool.false_eq_true]
+  simp only [hs, not_true_eq_false, ite_false]
   obtain ⟨O, hO⟩ : ∃ O : Option PullRequest,
       (if ¬ s.pullRequest.state = "" then some s.pullRequest else none) = O := ⟨_, rfl⟩
   by_cases hp : s.pullRequest.state = "" <;>

@@ -38,10 +38,12 @@ import (
 // runtime's wait, or after GitHub's Retry-After when that is longer (readAgainAfter), as the
 // merge-queue read reads again, up to mergeStateLadderReads attempts in all; the last attempt
 // applies its failure in the fact (Unread) beside what the other branches showed, so the close is
-// told whatever GitHub does. The fact is applied under an event id that names the row, so a row run
-// again after its finish was lost applies it once. The list and the wait are the runtime's, which
-// attach gives the outbox: an outbox a test builds by hand has neither, and the row fails with an
-// error that names the missing read rather than reading nothing.
+// told whatever GitHub does; a listed pull request whose head GitHub could not compare with the
+// recorded one is no failure there, but an open pull request with no commits (an unread move). The
+// fact is applied under an event id that names the row, so a row run again after its finish was
+// lost applies it once. The list and the wait are the runtime's, which attach gives the outbox: an
+// outbox a test builds by hand has neither, and the row fails with an error that names the missing
+// read rather than reading nothing.
 func (r *outbox) pullRequestBranchRead(ctx context.Context, row record.OutboxRow, payload record.PullRequestBranchRead) error {
 	if r.openPullRequestsOn == nil || r.heardSpelling == nil || r.mergeStateWait == nil {
 		return errors.New("branch read executor has no read of a branch's open pull requests from GitHub")
@@ -89,11 +91,21 @@ func (r *outbox) pullRequestBranchRead(ctx context.Context, row record.OutboxRow
 				"row", row.ID, "issue", row.Issue, "closed", closed, "repo", repo, "pullRequest", pull.Number, "branch", branch, "head", pull.Head.SHA)
 			opened := intake.OpenedOn(repo, branch, pull)
 			// A pull request the record holds at another head is a reopen whose move the workflow
-			// core classifies from the commits it brought (recordedHeadCommits; R13 v117).
+			// core classifies from the commits it brought (recordedHeadCommits; R13 v117). A
+			// comparison GitHub could not answer (intake.HeadComparisonError) fails the attempt as
+			// a failed list does; on the last attempt the pull request stays in the fact with no
+			// commits, an unread move that the core counts as new work, as intake applies such a
+			// move, so the close is never decided on the absence of a pull request GitHub lists open.
 			if r.recordedHeadCommits != nil {
 				if opened.Commits, err = r.recordedHeadCommits(ctx, repo, pull.Number, pull.Head.SHA); err != nil {
-					failed, lastErr = append(failed, fmt.Sprintf("%s: the commits of #%d: %v", branch, pull.Number, err)), err
-					continue
+					var compare *intake.HeadComparisonError
+					if !errors.As(err, &compare) || attempt < mergeStateLadderReads {
+						failed, lastErr = append(failed, fmt.Sprintf("%s: the commits of #%d: %v", branch, pull.Number, err)), err
+						continue
+					}
+					r.log.Warn("outbox branch read: the last attempt could not compare the head GitHub lists with the recorded one; the pull request is read as an unread move",
+						"row", row.ID, "issue", row.Issue, "closed", closed, "repo", repo, "pullRequest", pull.Number, "branch", branch, "head", pull.Head.SHA, "error", err)
+					opened.Commits = nil
 				}
 			}
 			open = append(open, opened)

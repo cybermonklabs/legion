@@ -91,8 +91,11 @@ type githubReviewCreate struct {
 	Comments []ReviewComment `json:"comments,omitempty"`
 }
 
-// A retry only recovers an exact, unowned review outside the persisted pre-create list. Serializing
-// submissions on one pull request keeps them from mistaking another in-flight create for their own.
+// submitReview posts a GitHub review and records the claim, session, head, and entry that
+// submitted it. Only handoff completion reports a verdict. A stale-step rerun must serve
+// its own entry before it can post (rerunEntryRefusal).
+// A retry only recovers an exact, unowned review outside the persisted pre-create list.
+// Serializing submissions on one pull request prevents them from recovering each other's reviews.
 func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	var req ReviewSubmitRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}) {
@@ -158,6 +161,10 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, entry := position.servingWork(c, role)
+	if refusal := rerunEntryRefusal(position, role, entry); refusal != nil {
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+		return
+	}
 	submitted := record.SubmittedReview{Issue: grant.Issue, Repo: target.Repo, Number: target.Number, Head: target.HeadSHA, Event: req.Event,
 		Claim: grant.Claim, Session: c.Session, Entry: entry, RecordedAt: s.now().UTC()}
 	submitted.Request = reviewRequestKey(submitted, req)
@@ -211,6 +218,22 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.writeAnswer(w, r, AnswerReviewSubmit, http.StatusOK, ReviewSubmitResponse{ReviewID: review.ID, Head: submitted.Head})
+}
+
+// rerunEntryRefusal prevents a GitHub receipt from being recorded against entry 0 or another entry
+// when the claim's current work is a rerun.
+func rerunEntryRefusal(position completionPosition, role claim.Role, entry int64) *intake.Refusal {
+	rerun := position.run.Entry.Entry
+	if !position.rerun || entry == rerun {
+		return nil
+	}
+	served := "no entry"
+	if entry != 0 {
+		served = fmt.Sprintf("entry %d", entry)
+	}
+	return &intake.Refusal{Status: http.StatusConflict, Code: "REVIEW_RERUN_ENTRY_NOT_SERVED", Message: fmt.Sprintf(
+		"the %s's step of %s runs again on entry %d, and this claim serves %s; nothing was posted or recorded. Take the task of entry %d, then submit the review again",
+		role, position.issue.Key, rerun, served, rerun)}
 }
 
 // reviewRequestRefusal is the refusal of a request whose event, body or inline findings no review

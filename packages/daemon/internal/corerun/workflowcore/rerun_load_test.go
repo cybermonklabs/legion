@@ -55,7 +55,7 @@ func TestATaskAtItsMergeLoadsItsRerunsWaitAndAgent(t *testing.T) {
 			}
 			r.write(func(ctx context.Context, tx pgx.Tx) error {
 				store := record.NewStore()
-				if err := store.SetTaskReruns(ctx, tx, issueKey, 7, "default", []int64{reviewer}); err != nil {
+				if err := store.SetTaskReruns(ctx, tx, issueKey, 7, "default", []int64{reviewer}, ""); err != nil {
 					return err
 				}
 				since := epoch
@@ -122,7 +122,7 @@ func TestABusyRerunWaitsInPlaceAndStartsThereOnItsAgentsRelease(t *testing.T) {
 		t.Fatalf("the default task stands at %d with the reviewer at %d, want both", at, reviewer)
 	}
 	r.write(func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().SetTaskReruns(ctx, tx, issueKey, 7, "default", []int64{reviewer})
+		return record.NewStore().SetTaskReruns(ctx, tx, issueKey, 7, "default", []int64{reviewer}, "")
 	})
 	const reason = "Task default waits at its merge, and its approval was reset: a review was dismissed."
 	owe := workflow.Owe{Claim: "legion-legion-legion-208-reviewer", Role: "reviewer", Task: "default", Place: reviewer, Phase: workflow.Reviewing,
@@ -194,7 +194,7 @@ func TestSettleEndsOrdinaryRerunWhenMergeCannotLand(t *testing.T) {
 				if err := standTask(ctx, tx, "default", record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning); err != nil {
 					return err
 				}
-				if err := records.SetTaskReruns(ctx, tx, issueKey, 7, "default", []int64{reviewer}); err != nil {
+				if err := records.SetTaskReruns(ctx, tx, issueKey, 7, "default", []int64{reviewer}, ""); err != nil {
 					return err
 				}
 				root, err := records.Issue(ctx, tx, issueKey)
@@ -233,10 +233,18 @@ func TestSettleEndsOrdinaryRerunWhenMergeCannotLand(t *testing.T) {
 			result := r.apply("settle-reviewer-rerun", event)
 			after := r.load(event)
 			var ended []workflow.StepRecord
+			var owed []workflow.Owe
 			for _, effect := range workflowEffects(result.Effects) {
-				if effect.Kind == workflow.EffectEndStep {
+				switch effect.Kind {
+				case workflow.EffectEndStep:
 					ended = append(ended, effect.Step)
+				case workflow.EffectOweTask:
+					owed = append(owed, effect.Owe)
 				}
+			}
+			// A lingering tree starts no rerun (oweCarriedReruns): the run's end owes no new start.
+			if len(owed) != 0 {
+				t.Fatalf("settle owed %+v, want no start owed while the tree lingers", owed)
 			}
 			if tc.cannotLand {
 				wantEnd := workflow.StepRecord{Task: wantRun.Task, Place: wantRun.Place, Role: wantRun.Role, Claim: wantRun.Claim,

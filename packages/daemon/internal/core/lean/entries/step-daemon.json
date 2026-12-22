@@ -19,6 +19,7 @@
       "Cores.Daemon.Faults.AcceptCloseNeverOpened",
       "Cores.Daemon.Faults.AcceptInvalidOpen",
       "Cores.Daemon.Faults.AcceptInvalidOutcome",
+      "Cores.Daemon.Faults.DropAlert",
       "Cores.Daemon.Faults.DropOnRestart",
       "Cores.Daemon.Faults.DropOutageJoin",
       "Cores.Daemon.Faults.DropOwnerNotice",
@@ -64,16 +65,13 @@
       "Cores.Acceptance.Daemon.TableDoNothing",
       "Cores.Daemon.WorkflowOnce",
       "Cores.Daemon.WorkflowWitnesses",
+      "Cores.Daemon.Faults.RouteDropAlert",
       "Cores.Daemon.Faults.LateOutagePointInt64",
       "Cores.Daemon.Faults.RouteLaterInt64",
       "Cores.Daemon.Faults.RouteTellTwice",
       "Cores.Acceptance.Daemon.RouteEffectIds",
       "Cores.Acceptance.Daemon.RouteReuseItem",
       "Cores.Acceptance.Daemon.RouteTellAgain",
-      "Cores.Daemon.WorkflowRound",
-      "Cores.Daemon.Faults.RouteRound",
-      "Cores.Daemon.Faults.DropAlert",
-      "Cores.Daemon.Faults.RouteDropAlert",
       "Cores.Acceptance.Daemon.AlertUnfaulted",
       "Cores.Daemon.Faults.TellControllerAtAlert",
       "Cores.Daemon.Faults.AlertTwice",
@@ -314,6 +312,11 @@
       "test": "TestLean_deadline_met_int64"
     },
     {
+      "name": "Daemon.alert_once",
+      "module": "Cores.Daemon.TableProofs",
+      "test": "TestLean_alert_once"
+    },
+    {
       "name": "Daemon.Witness.itemThenNew_reached",
       "module": "Cores.Daemon.TableWitnesses",
       "test": "TestLean_itemThenNew_reached"
@@ -334,54 +337,14 @@
       "test": "TestLean_wrapped_ask_outside_bound"
     },
     {
+      "name": "Daemon.workflow_alerted",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_alerted"
+    },
+    {
       "name": "Daemon.workflow_forwards",
       "module": "Cores.Daemon.WorkflowProofs",
       "test": "TestLean_workflow_forwards"
-    },
-    {
-      "name": "Daemon.workflow_round_opens",
-      "module": "Cores.Daemon.WorkflowRound",
-      "test": "TestLean_workflow_round_opens"
-    },
-    {
-      "name": "Daemon.workflow_round_ends",
-      "module": "Cores.Daemon.WorkflowRound",
-      "test": "TestLean_workflow_round_ends"
-    },
-    {
-      "name": "Daemon.workflow_round_report",
-      "module": "Cores.Daemon.WorkflowRound",
-      "test": "TestLean_workflow_round_report"
-    },
-    {
-      "name": "Daemon.workflow_round_github",
-      "module": "Cores.Daemon.WorkflowRound",
-      "test": "TestLean_workflow_round_github"
-    },
-    {
-      "name": "Daemon.workflow_round_settle",
-      "module": "Cores.Daemon.WorkflowRound",
-      "test": "TestLean_workflow_round_settle"
-    },
-    {
-      "name": "Daemon.round_opens_entry",
-      "module": "Cores.Daemon.WorkflowRound",
-      "test": "TestLean_round_opens_entry"
-    },
-    {
-      "name": "Daemon.reviewer_gone_told",
-      "module": "Cores.Daemon.WorkflowRound",
-      "test": "TestLean_reviewer_gone_told"
-    },
-    {
-      "name": "Daemon.reviewer_answers_in_time",
-      "module": "Cores.Daemon.WorkflowRound",
-      "test": "TestLean_reviewer_answers_in_time"
-    },
-    {
-      "name": "Daemon.github_ends_by_moot",
-      "module": "Cores.Daemon.WorkflowRound",
-      "test": "TestLean_github_ends_by_moot"
     },
     {
       "name": "Daemon.workflow_deadline_met",
@@ -402,6 +365,11 @@
       "name": "Daemon.workflow_obligation_created_points_coverage",
       "module": "Cores.Daemon.WorkflowProofs",
       "test": "TestLean_workflow_obligation_created_points_coverage"
+    },
+    {
+      "name": "Daemon.workflow_alerted_coverage",
+      "module": "Cores.Daemon.WorkflowProofs",
+      "test": "TestLean_workflow_alerted_coverage"
     },
     {
       "name": "Daemon.workflow_outage_item_holds_effects_coverage",
@@ -527,21 +495,6 @@
       "name": "Daemon.WorkflowWitness.workflow_outage_new_item_coverage",
       "module": "Cores.Daemon.WorkflowWitnesses",
       "test": "TestLean_workflow_outage_new_item_coverage"
-    },
-    {
-      "name": "Daemon.alert_once",
-      "module": "Cores.Daemon.TableProofs",
-      "test": "TestLean_alert_once"
-    },
-    {
-      "name": "Daemon.workflow_alerted",
-      "module": "Cores.Daemon.WorkflowProofs",
-      "test": "TestLean_workflow_alerted"
-    },
-    {
-      "name": "Daemon.workflow_alerted_coverage",
-      "module": "Cores.Daemon.WorkflowProofs",
-      "test": "TestLean_workflow_alerted_coverage"
     }
   ],
   "faults": [
@@ -606,16 +559,40 @@
       "valid_test": "TestLean_notice_faults_valid"
     },
     {
+      "id": "go-codec-swapped-fields",
+      "kind": "go",
+      "test": "TestCodecAgreesWithLean_PlantedFault/swapped_fields",
+      "refutes": "TestCodecAgreesWithLean"
+    },
+    {
+      "id": "go-codec-reversed-list",
+      "kind": "go",
+      "test": "TestCodecAgreesWithLean_PlantedFault/reversed_list",
+      "refutes": "TestCodecAgreesWithLean"
+    },
+    {
       "id": "go-codec-big-endian-int64",
       "kind": "go",
       "test": "TestCodecAgreesWithLean_PlantedFault/big_endian_int64",
       "refutes": "TestCodecAgreesWithLean"
     },
     {
+      "id": "go-start-owner-before-core",
+      "kind": "go",
+      "test": "TestWorkflowStartWorkPointFaultControls/owner_before_core",
+      "refutes": "TestWorkflowStartWorkPoint"
+    },
+    {
       "id": "go-start-close-without-owe",
       "kind": "go",
       "test": "TestWorkflowStartWorkPointFaultControls/close_without_owe",
       "refutes": "TestWorkflowStartWorkPoint"
+    },
+    {
+      "id": "go-composed-start-owner-before-core",
+      "kind": "go",
+      "test": "TestWorkflowStepAgreesWithLean_PlantedFault/start_work_point_faults/owner_before_core",
+      "refutes": "TestWorkflowStepAgreesWithLean"
     },
     {
       "id": "go-composed-start-close-without-owe",
@@ -726,46 +703,6 @@
       "test": "TestLean_open_notice_breaks_workflow_obligation_created",
       "valid": "Daemon.Faults.RouteOpenNotice.open_notice_control",
       "valid_test": "TestLean_open_notice_control"
-    },
-    {
-      "id": "route-drops-round",
-      "kind": "lean",
-      "module": "Cores.Daemon.Faults.RouteRound",
-      "refutes": "Daemon.workflow_round_opens",
-      "witness": "Daemon.Faults.RouteRound.drop_breaks_workflow_round_opens",
-      "test": "TestLean_drop_round_breaks_workflow_round_opens",
-      "valid": "Daemon.Faults.RouteRound.drop_control",
-      "valid_test": "TestLean_drop_round_control"
-    },
-    {
-      "id": "route-drops-round-created",
-      "kind": "lean",
-      "module": "Cores.Daemon.Faults.RouteRound",
-      "refutes": "Daemon.workflow_obligation_created",
-      "witness": "Daemon.Faults.RouteRound.drop_breaks_workflow_obligation_created",
-      "test": "TestLean_drop_round_breaks_workflow_obligation_created",
-      "valid": "Daemon.Faults.RouteRound.drop_control",
-      "valid_test": "TestLean_drop_round_control"
-    },
-    {
-      "id": "route-keeps-answered-round",
-      "kind": "lean",
-      "module": "Cores.Daemon.Faults.RouteRound",
-      "refutes": "Daemon.workflow_round_ends",
-      "witness": "Daemon.Faults.RouteRound.keep_answered_breaks_workflow_round_ends",
-      "test": "TestLean_keep_answered_breaks_workflow_round_ends",
-      "valid": "Daemon.Faults.RouteRound.keep_answered_control",
-      "valid_test": "TestLean_keep_answered_control"
-    },
-    {
-      "id": "route-passes-round-moot",
-      "kind": "lean",
-      "module": "Cores.Daemon.Faults.RouteRound",
-      "refutes": "Daemon.workflow_round_ends",
-      "witness": "Daemon.Faults.RouteRound.moot_passed_breaks_workflow_round_ends",
-      "test": "TestLean_round_moot_passed_breaks_workflow_round_ends",
-      "valid": "Daemon.Faults.RouteRound.moot_passed_control",
-      "valid_test": "TestLean_round_moot_passed_control"
     },
     {
       "id": "drop-on-restart",
@@ -890,6 +827,14 @@
       "test": "TestLean_drop_owner_notice_breaks_effects_emitted"
     },
     {
+      "id": "drop-alert",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.DropAlert",
+      "refutes": "Daemon.effects_emitted",
+      "witness": "Daemon.Faults.drop_alert_breaks_effects_emitted",
+      "test": "TestLean_drop_alert_breaks_effects_emitted"
+    },
+    {
       "id": "drop-outage-join",
       "kind": "lean",
       "module": "Cores.Daemon.Faults.DropOutageJoin",
@@ -904,6 +849,60 @@
       "refutes": "Daemon.obligation_kept",
       "witness": "Daemon.Faults.ignore_bad_moot_breaks_obligation_kept",
       "test": "TestLean_ignore_bad_moot_breaks_obligation_kept"
+    },
+    {
+      "id": "go-restart-drops-an-entry",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean/a_restart_drops_an_entry",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-work-point-moves-the-deadline",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean/a_work_point_moves_the_deadline_of_its_entry",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-moot-by-no-withdrawing-event",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean/a_moot_by_no_withdrawing_event_ends_its_entry",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-open-of-no-work-limit",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean/an_open_of_no_work_limit_makes_an_entry",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-close-never-opened-ignored",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean/a_close_of_an_episode_never_opened_is_ignored",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-tell-owner-before-the-core",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean/the_work_point_tells_the_owner_before_the_step_of_its_core",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-outage-count-wraps-to-zero",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean/the_outage_item_count_wraps_to_0",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-empty-list-not-nil",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean/the_step_answers_no_effects_as_an_empty_list_that_is_not_nil",
+      "refutes": "TestStepAgreesWithLean"
+    },
+    {
+      "id": "go-outage-count-stops-at-max",
+      "kind": "go",
+      "test": "TestStepAgreesWithLean/the_outage_item_count_stops_at_the_last_int64",
+      "refutes": "TestStepAgreesWithLean"
     },
     {
       "id": "go-moot-ignored-in-silence",
@@ -1102,6 +1101,26 @@
       "valid_test": "TestLean_Acc_RouteTellAgain_tell_again_control"
     },
     {
+      "id": "route-drop-alert",
+      "kind": "lean",
+      "module": "Cores.Daemon.Faults.RouteDropAlert",
+      "refutes": "Daemon.workflow_alerted",
+      "witness": "Daemon.Faults.RouteDropAlert.drop_alert_breaks_workflow_alerted",
+      "test": "TestLean_drop_alert_breaks_workflow_alerted",
+      "valid": "Daemon.Faults.RouteDropAlert.drop_alert_control",
+      "valid_test": "TestLean_drop_alert_control"
+    },
+    {
+      "id": "acc-drop-alert-ids",
+      "kind": "lean",
+      "module": "Cores.Acceptance.Daemon.AlertUnfaulted",
+      "refutes": "Daemon.workflow_effect_ids",
+      "witness": "AcceptDaemon.AlertUnfaulted.drop_rejected_ids",
+      "test": "TestLean_Acc_AlertUnfaulted_drop_rejected_ids",
+      "valid": "Daemon.Faults.RouteDropAlert.drop_alert_control",
+      "valid_test": "TestLean_drop_alert_control"
+    },
+    {
       "id": "late-outage-point-int64",
       "kind": "lean",
       "module": "Cores.Daemon.Faults.LateOutagePointInt64",
@@ -1130,34 +1149,6 @@
       "test": "TestLean_tell_twice_breaks_workflow_acts_once",
       "valid": "Daemon.Faults.RouteTellTwice.tell_twice_control",
       "valid_test": "TestLean_tell_twice_control"
-    },
-    {
-      "id": "drop-alert",
-      "kind": "lean",
-      "module": "Cores.Daemon.Faults.DropAlert",
-      "refutes": "Daemon.effects_emitted",
-      "witness": "Daemon.Faults.drop_alert_breaks_effects_emitted",
-      "test": "TestLean_drop_alert_breaks_effects_emitted"
-    },
-    {
-      "id": "route-drop-alert",
-      "kind": "lean",
-      "module": "Cores.Daemon.Faults.RouteDropAlert",
-      "refutes": "Daemon.workflow_alerted",
-      "witness": "Daemon.Faults.RouteDropAlert.drop_alert_breaks_workflow_alerted",
-      "test": "TestLean_drop_alert_breaks_workflow_alerted",
-      "valid": "Daemon.Faults.RouteDropAlert.drop_alert_control",
-      "valid_test": "TestLean_drop_alert_control"
-    },
-    {
-      "id": "acc-drop-alert-ids",
-      "kind": "lean",
-      "module": "Cores.Acceptance.Daemon.AlertUnfaulted",
-      "refutes": "Daemon.workflow_effect_ids",
-      "witness": "AcceptDaemon.AlertUnfaulted.drop_rejected_ids",
-      "test": "TestLean_Acc_AlertUnfaulted_drop_rejected_ids",
-      "valid": "Daemon.Faults.RouteDropAlert.drop_alert_control",
-      "valid_test": "TestLean_drop_alert_control"
     },
     {
       "id": "tell-controller-at-alert",

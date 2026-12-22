@@ -2,13 +2,25 @@ package daemon
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -30,6 +42,120 @@ func (r *replayRig) linkRead(read, branch, head string, point intake.StreamPoint
 	return err
 }
 
+// A review already stored by an older daemon must not hold up a boot's pull request reads.
+// The boot replays the review as a refresh and still applies a second pull request's settlement.
+func TestRuntimeABootReplaysALegacyReviewAsARefresh(t *testing.T) {
+	t.Parallel()
+	r := newKindRig(t, "settlement")
+	ctx := t.Context()
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return record.KeepPullRequestFact(ctx, tx, record.KeptPullRequestFact{
+			Project: "CAPTURE", Repo: "acme/widgets", Number: 86, Kind: "review", Source: "github", EventID: "legacy-review-86",
+			StreamCreated: keptStream, StreamSeq: 5, KeptAt: time.Now().UTC(),
+			Fact: []byte(`{"Repo":"acme/widgets","Number":86,"HeadSHA":"` + captureHead + `","State":"approved","Author":"a-writer"}`),
+		}, record.IntakeMessage{Consumer: "legion-go-CAPTURE-github", Subject: "notifications.github.acme.widgets.pr.86.review", StoredAt: keptStream})
+	}); err != nil {
+		t.Fatalf("store the legacy review: %v", err)
+	}
+	checks := intake.PullRequestChecks{Repo: "acme/widgets", Number: 87, HeadSHA: captureHead,
+		Generation: 1, Snapshot: "head-settled", CheckRuns: []record.AttemptRun{{Name: "ci", ID: 17}}}
+	if err := r.deliver(6, "checks-87", checks); err != nil {
+		t.Fatalf("keep the settlement: %v", err)
+	}
+	for _, number := range []int{86, 87} {
+		if got := keptOf(t, r.pool, number); got != 1 {
+			t.Fatalf("before boot, #%d holds %d kept facts, want one", number, got)
+		}
+	}
+	boot := intake.DaemonBooted{Boot: 1, Links: &intake.BootLinks{
+		Issues: map[string]intake.IssueLinks{"CAPTURE-1": {Links: []intake.PullRequestLink{{Repo: "acme/widgets", Number: 86}, {Repo: "acme/widgets", Number: 87}}}},
+		Reads:  []intake.PullRequestLinkReadDone{bootLinkRead(86, "legion/CAPTURE-1"), bootLinkRead(87, "contrib/widgets-87")},
+	}}
+	if err := r.w.applyBoot(ctx, boot); err != nil {
+		t.Fatalf("boot with two link reads and a legacy review: %v", err)
+	}
+	for _, number := range []int{86, 87} {
+		if got := keptOf(t, r.pool, number); got != 0 {
+			t.Errorf("after boot, #%d holds %d kept facts, want none", number, got)
+		}
+	}
+	pr := linkedRow(t, r.pool, "acme/widgets", 86)
+	if pr == nil || pr.ReviewDecision != nil || pr.ReviewSeen != (record.ReviewOrder{}) {
+		t.Errorf("#86 after boot = %+v, want it recorded without a verdict from its stored review", pr)
+	}
+	pr = linkedRow(t, r.pool, "acme/widgets", 87)
+	if pr == nil || pr.CheckedHead != captureHead || pr.Snapshot != checks.Snapshot {
+		t.Errorf("#87 after boot = %+v, want its kept settlement at %s", pr, captureHead)
+	}
+	if got := r.applies(); len(got) != 2 || !slices.Contains(got, "review requests changed") ||
+		!slices.Contains(got, "settlement of "+captureHead[:7]) {
+		t.Errorf("boot applied %q, want the review refresh and settlement", got)
+	}
+}
+
+// A checks settlement that fails inside a recording transaction remains kept until its bound.
+// Once expired, the same recording succeeds without applying the deleted settlement.
+func TestRuntimeAFailedKeptSettlementIsDeletedAndCountedAtTheBound(t *testing.T) {
+	t.Parallel()
+	r := newKindRig(t, "settlement")
+	ctx := t.Context()
+	kept := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	clock := clocktest.New(kept)
+	var logs syncBuffer
+	js := testnats.JetStream(t)
+	testnats.CreateStream(t, js, jetstream.StreamConfig{
+		Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.>"}, MaxAge: 72 * time.Hour,
+	})
+	consumers, err := intake.OpenConsumers(ctx, js, r.pool, intake.ConsumerSpec{
+		Project: "CAPTURE", Repositories: []ghrepo.Repository{ghrepo.MustParse("acme/widgets")}, AckWait: 10 * time.Second, NakDelay: time.Second,
+		Logger: slog.New(slog.NewTextHandler(&logs, nil)), Clock: clock,
+		ReadDispatchEvent:        dispatchtest.NoStoredEventsReader(t, "the bound test's consumers"),
+		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the bound test's consumers"),
+	})
+	if err != nil {
+		t.Fatalf("open the bound test's consumers: %v", err)
+	}
+	delivered := intake.WithStreamPositionForTests(ctx, "CAPTURE", intake.StreamPoint{Created: keptStream, Seq: 5}, kept)
+	if _, err := intake.ApplyFact(delivered, r.pool, "github", "checks-86", replayFact("settlement"), r.w.handlers...); err != nil {
+		t.Fatalf("keep the settlement: %v", err)
+	}
+	rejected := errors.New("cannot apply the kept settlement")
+	r.w.handlers = append(r.w.handlers, applyFunc(func(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+		if _, ok := fact.(intake.PullRequestChecks); ok {
+			return intake.Result{}, rejected
+		}
+		return intake.Result{}, nil
+	}))
+	at := intake.StreamPoint{Created: keptStream, Seq: 11}
+	for _, hours := range []int{1, 24, 71} {
+		clock.Set(kept.Add(time.Duration(hours) * time.Hour))
+		if err := r.linkRead(fmt.Sprintf("failing-%d", hours), "legion/CAPTURE-1", captureHead, at); !errors.Is(err, rejected) {
+			t.Fatalf("link read after %d hours: %v, want the settlement's failure", hours, err)
+		}
+		if pr, n := linkedRow(t, r.pool, "acme/widgets", 86), keptOf(t, r.pool, 86); pr != nil || n != 1 {
+			t.Fatalf("after %d hours, #86 = %+v with %d kept facts, want no row and one kept settlement", hours, pr, n)
+		}
+		if deleted, err := consumers.DeleteExpiredKeptFacts(ctx); err != nil || deleted != 0 {
+			t.Fatalf("deletion pass after %d hours: %d, %v; want none", hours, deleted, err)
+		}
+	}
+	clock.Set(kept.Add(72 * time.Hour))
+	if deleted, err := consumers.DeleteExpiredKeptFacts(ctx); err != nil || deleted != 1 {
+		t.Fatalf("deletion pass at the bound: %d, %v; want one expired settlement", deleted, err)
+	}
+	if log := logs.String(); !strings.Contains(log, intake.KeptFactsDeletedLine) || !strings.Contains(log, "deleted=1") {
+		t.Fatalf("deletion log = %q, want one counted deletion", log)
+	}
+	if err := r.linkRead("after-the-bound", "legion/CAPTURE-1", captureHead, at); err != nil {
+		t.Fatalf("link read after the bound: %v", err)
+	}
+	if pr := linkedRow(t, r.pool, "acme/widgets", 86); pr == nil || pr.CheckedHead != "" {
+		t.Fatalf("#86 after the bound = %+v, want it recorded without the expired settlement", pr)
+	}
+}
+
+// The daemon's own synchronize has no stream position. It must still wait for the recorder
+// to replay an earlier settlement under the same pull request identity lock.
 func TestRuntimeAFollowHeadSynchronizeWaitsBehindAKeptSettlement(t *testing.T) {
 	// Not parallel: intake.UseTestHooks sets the process's hooks.
 	order := newKindRig(t, "settlement")

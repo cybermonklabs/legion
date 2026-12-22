@@ -641,17 +641,17 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 //     synchronize of acme/deploy#7001, delivered then, is decoded as an event of the link, as an
 //     event of a boot's read or of a read the outbox runs again is before its fact lands.
 //   - After the read that records the pull request under the link's name, GitHub intake hears
-//     acme/deploy: the approval is processed without deciding the round, a CI settlement records
-//     its check run, a push of fix/renamed records the head on its way, and the merge moves it to merged.
+//     acme/deploy: the review asks for a fresh merge-state read, a CI settlement records its check
+//     run, a push of fix/renamed records the head on its way, and the merge moves it to merged.
 //   - CAPTURE-2, recorded on acme/deploy, has its own pull request acme/deploy#7002 on
 //     legion/CAPTURE-2 and links it by its old URL, acme/deploy-legacy#7002. After the read of that
-//     link, a person's approval of acme/deploy#7002 reaches the task's own row.
+//     link, a review of acme/deploy#7002 still names the task's own row.
 //
 // The faults it catches: a read that hears only another case spelling of the link's repository,
 // under which no event of acme/deploy reaches the daemon; a decoder's index that knows the pull
 // request by the link's name alone, under which an event of its branch, which no issue's name
 // gives, decodes to nothing; a fact that names acme/deploy, under which the workflow finds no row:
-// a review or a settlement is then dropped before any transaction, and a push is taken as a push
+// the review refresh names no recorded row, a settlement is kept, and a push is taken as a push
 // onto a base; a decoder that takes the answered name only once a read's fact has committed,
 // under which an event delivered between the hearing and that commit is acknowledged as nobody's
 // and never delivered again; and an answered name taken for a task's own pull request, under which
@@ -694,7 +694,17 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	}
 	run, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- consumers.Run(run, rig.w.handlers...) }()
+	var refreshes []intake.PullRequestReviewRequests
+	var refreshMu sync.Mutex
+	observe := applyFunc(func(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+		if refresh, ok := fact.(intake.PullRequestReviewRequests); ok {
+			refreshMu.Lock()
+			refreshes = append(refreshes, refresh)
+			refreshMu.Unlock()
+		}
+		return intake.Result{}, nil
+	})
+	go func() { done <- consumers.Run(run, append(rig.w.handlers, observe)...) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {
@@ -781,14 +791,24 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 		return row != nil && row.State == record.PullRequestMerged
 	})
 	requireDaemonGrantAcknowledged(t, stream, "legion-go-CAPTURE-github")
+	refreshMu.Lock()
+	got := slices.Clone(refreshes)
+	refreshMu.Unlock()
+	want := []intake.PullRequestReviewRequests{
+		{Repo: linkedDeploy, Number: 7002, HeadSHA: "own-head"},
+		{Repo: legacy, Number: 7001, HeadSHA: renamedHead},
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("review refreshes = %+v, want %+v in stream order", got, want)
+	}
 	for _, event := range []string{"own-7002-review", "renamed-7001-review"} {
 		var applied bool
 		if err := pool.QueryRow(ctx, `select exists(select 1 from processed_events where source = 'github' and event_id = $1)`, event).Scan(&applied); err != nil || !applied {
 			t.Fatalf("review event %s processed = %t, %v, want true", event, applied, err)
 		}
 	}
-	if row.ReviewSeen.ID != 0 {
-		t.Errorf("the row of %s#7001 recorded a deciding review %+v from GitHub", legacy, row.ReviewSeen)
+	if row.ReviewDecision != nil || row.ReviewSeen != (record.ReviewOrder{}) {
+		t.Errorf("the row of %s#7001 recorded a review verdict from GitHub: decision %+v, seen %+v", legacy, row.ReviewDecision, row.ReviewSeen)
 	}
 	if !slices.ContainsFunc(row.CheckRuns, func(run record.AttemptRun) bool { return run.Name == "deploy-ci" && run.ID == 7 }) {
 		t.Errorf("the row of %s#7001 holds the check runs %+v, want deploy-ci 7 of the settlement of acme/deploy#7001", legacy, row.CheckRuns)
@@ -800,8 +820,8 @@ func TestALinkUnderAnOldRepositoryNameTakesItsPullRequestsEventsUnderTheNewName(
 	if own == nil {
 		t.Fatalf("the record holds no row of CAPTURE-2's own pull request %s#7002", linkedDeploy)
 	}
-	if own.ReviewSeen.ID != 0 {
-		t.Errorf("CAPTURE-2's own pull request %s#7002 recorded a deciding review %+v from GitHub", linkedDeploy, own.ReviewSeen)
+	if own.ReviewDecision != nil || own.ReviewSeen != (record.ReviewOrder{}) {
+		t.Errorf("CAPTURE-2's own pull request %s#7002 recorded a review verdict from GitHub: decision %+v, seen %+v", linkedDeploy, own.ReviewDecision, own.ReviewSeen)
 	}
 }
 

@@ -363,3 +363,16 @@ func reviewerRunAt(t *testing.T, r *retroRig, key string, place int64) string {
 	}
 	return run
 }
+
+// reviewerRunsAt is how many runs of the reviewer of key's task a at place the record's step starts
+// hold that a start raised an entry for (entry > 0), ended or open: a run the boot opened for a step
+// no start counted raises none.
+func reviewerRunsAt(t *testing.T, r *retroRig, key string, place int64) int {
+	t.Helper()
+	var runs int
+	if err := r.pool.QueryRow(context.Background(), `select count(*) from step_starts where issue = $1 and kind = 'step' and role = 'reviewer'
+		and task = 'a' and place = $2 and entry > 0`, key, place).Scan(&runs); err != nil {
+		t.Fatalf("count the reviewer's runs of %s at place %d: %v", key, place, err)
+	}
+	return runs
+}

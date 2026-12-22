@@ -67,7 +67,9 @@ func (l line) inputTask(issue record.Issue, merged bool) workflow.Task {
 		t.AttestationTargets = l.task.Attests
 		t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
 		t.JoinedInputs, t.ReadCompared, t.ReadComparedKnown = LoadedRead(l.task.JoinedInputs, l.task.Task)
-		t.Reruns = slices.Clone(l.task.Reruns)
+		if len(l.task.Reruns) > 0 {
+			t.Reruns, t.RerunWhy = slices.Clone(l.task.Reruns), l.task.RerunWhy
+		}
 		t.EndedUnmerged = l.task.EndedUnmerged
 	}
 	return t

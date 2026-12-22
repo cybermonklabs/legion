@@ -138,6 +138,8 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	log := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	repository := ghrepo.MustParse(drainRepo)
 	records, _, _, handlers := daemonHandlers(drainProject, drainRunning, log)
+	var refreshes drainReviewRefreshes
+	handlers = append(handlers, &refreshes)
 	consumers, err := intake.OpenConsumers(requests, js, testpg.Counted(pool), intake.ConsumerSpec{
 		Project: drainProject, Repositories: []ghrepo.Repository{repository},
 		AckWait: testwait.Remaining(t), NakDelay: time.Second, Logger: log,
@@ -277,7 +279,32 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	if got := gitHubEventIDs(t, direct, "kept_pull_request_facts"); !slices.Equal(got, kept) {
 		t.Errorf("kept facts = %v, want only the checks settlements of other pull requests %v", got, kept)
 	}
+	var wantRefreshes []intake.PullRequestReviewRequests
+	for j := range drainOthers {
+		number := 1000 + j
+		switch j % drainStride {
+		case 2:
+			wantRefreshes = append(wantRefreshes, intake.PullRequestReviewRequests{Repo: drainRepo, Number: number, HeadSHA: fmt.Sprintf("other-%d-a", number)})
+		case 4:
+			k := j / drainStride
+			if i := k % drainLegionIssues; k/drainLegionIssues == drainLegionSteps-1 {
+				wantRefreshes = append(wantRefreshes, intake.PullRequestReviewRequests{Repo: drainRepo, Number: 100 + i, HeadSHA: drainHead(i, 3)})
+			}
+		}
+	}
+	if !slices.Equal(refreshes, wantRefreshes) {
+		t.Errorf("review refreshes = %+v, want %+v in stream order", refreshes, wantRefreshes)
+	}
 	assertDrainedPullRequests(t, direct, records)
+}
+
+type drainReviewRefreshes []intake.PullRequestReviewRequests
+
+func (r *drainReviewRefreshes) Apply(_ context.Context, _ pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	if refresh, ok := fact.(intake.PullRequestReviewRequests); ok {
+		*r = append(*r, refresh)
+	}
+	return intake.Result{}, nil
 }
 
 // drainEvent is one message of the backlog: its subject and envelope, the id its fact is applied
@@ -469,7 +496,8 @@ func gitHubEventIDs(t *testing.T, pool *pgxpool.Pool, table string) []string {
 }
 
 // assertDrainedPullRequests checks that each Legion pull request is recorded on its issue at its
-// last head and settled green there, and that no other pull request is recorded.
+// last head and settled green there, that no review verdict was recorded from GitHub, and
+// that no other pull request is recorded.
 func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.Store) {
 	t.Helper()
 	var recorded int
@@ -492,6 +520,8 @@ func assertDrainedPullRequests(t *testing.T, pool *pgxpool.Pool, records record.
 			case pr.Issue != drainChild(i) || pr.HeadSHA != head || pr.CheckedHead != head || pr.Snapshot != drainSnapshot(head):
 				t.Errorf("%s#%d is recorded on %s at head %s, settled at %s (%s); want %s at %s, settled there (%s)",
 					drainRepo, 100+i, pr.Issue, pr.HeadSHA, pr.CheckedHead, pr.Snapshot, drainChild(i), head, drainSnapshot(head))
+			case pr.ReviewDecision != nil || pr.ReviewSeen != (record.ReviewOrder{}):
+				t.Errorf("%s#%d recorded a review verdict from GitHub: decision %+v, seen %+v", drainRepo, 100+i, pr.ReviewDecision, pr.ReviewSeen)
 			}
 		}
 		return nil
