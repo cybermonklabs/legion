@@ -191,7 +191,7 @@ db="dispatch_tcr_$(date +%s)"
 createdb -h 127.0.0.1 -p "$port" -U legion_vlf "$db"
 export DATABASE_URL="$pg_url/$db?sslmode=disable"
 vlf_step install bun install --cwd "$work/src" --frozen-lockfile
-vlf_step build go -C "$work/src/packages/envoy" build -o "$work/dispatch-e2e" ./cmd/dispatch
+vlf_step build go -C "$work/src/packages/envoy" build -tags testhooks -o "$work/dispatch-e2e" ./cmd/dispatch
 [ "$FAILED" = 0 ] || fail "setup: a step failed; see $OUT/statuses"
 cd "$work/src/packages/dispatch"
 export DISPATCH_E2E_SERVER_BIN="$work/dispatch-e2e" DISPATCH_E2E_REAL_BROKER=0
