@@ -773,11 +773,11 @@ def runsAt (s : State) (p : Phase) (role : String) : Bool := Id.run do
       return true
   return false
 
-/-- Go's `ReportPlaced` (rule 9a): `r` is of an active place of `t` and of `t`'s own current run there: `rolePlace` gives
-`r.role` such a place, `t` runs its step there (`runsStep`: a task that waits for its agent has no current run, whatever
-another task runs), and `r`'s own run of `r.role`, where one is found, ran at an active place of `t`. A task whose own
-place is no active place (it stands at no place of its line) is outside rule 9a, and the rules after it answer its
-report as before. -/
+/-- Go's `ReportPlaced` (rule 9a): `r` is of an active place of `t` and of `t`'s own current run there: `place`, where
+`report` judges `r` (`reportPlace`), is such a place, `t` runs its step there (`runsStep`: a task that waits for its agent
+has no current run, whatever another task runs), and `r`'s own run of `r.role`, where one is found, ran at an active
+place of `t`. A task whose own place is no active place (it stands at no place of its line) is outside rule 9a, and the
+rules after it answer its report as before. -/
 def reportPlaced (s : State) (t : Task) (place : Int64) (r : Report) : Bool :=
   !activePlace t t.id t.«at» ||
     (activePlace t t.id place && (!(stepAt t place).2 || runsStep s t place (stepAt t place).1) &&
@@ -825,7 +825,7 @@ def reportBy (placeZeroRun : State → Report → String → Run × Bool) (s : S
   if t.state == TaskPassed then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
   let stands := standing t
-  let place := rolePlace t r.role
+  let place := reportPlace s t r
   let mut row := rowAt s.rows t.id place r.role
   let (entry, ran) := entryRun s.runs t.id place r.role
   -- A run of the role can start between the route's read of `r` and this step, so where `t` gives the role no place
@@ -870,9 +870,11 @@ def reportBy (placeZeroRun : State → Report → String → Run × Bool) (s : S
   -- of `t`'s own current run there.
   if reported == stands && !reportPlaced s t place r then
     return refuse st 409 "HANDOFF_NOT_CURRENT_STEP" (notCurrentStepWords r.role t.id s.issue t.«at» stands)
-  let current := reported == stands
+  let ofStanding := place == rolePlace t r.role
+  let current := ofStanding && reported == stands
   if !current && !leftItsPhase s t row entry r then
-    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
+    return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE"
+      (if ofStanding then notCurrentPhaseWords r.role stands s.issue else leftStepWords r.role place t.id s.issue t.«at»)
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if r.returnTo > 0 then
@@ -1387,7 +1389,8 @@ def keepLost (st : Stepping) : Option LostWorker → Stepping
 
 /-- Go's `restartOut`: what a retry's or a lost worker's decision does. A start held again is held as a hand-off of a
 busy agent's start holds it (`awaitAgent`): the task's owes at its place and role withdrawn, its running agent
-forgotten, and the start waiting for its agent (`waitAgent`), whose earlier wait it ends. A lost worker's re-owe and
+forgotten, and the start waiting for its agent (`waitAgent`), whose earlier wait it ends. A retry held for open
+children also forgets the running agent: the task no longer reserves it while it waits. A lost worker's re-owe and
 stop keep its point first. -/
 def restartOut (s : State) («at» : Core.Time) : Restart → State × List Effect
   | .refused status code words => refuse { s, effects := [], «at» } status code words
@@ -1421,7 +1424,8 @@ def restartOut (s : State) («at» : Core.Time) : Restart → State × List Effe
   | .awaitChildren ti reason =>
     let t := s.tasks.getD ti default
     let step := (stepAt t t.«at»).1
-    let st := Workflow.awaitChildren { s, effects := [], «at» } ti t false default
+    let st := forgetRunningAgent { s, effects := [], «at» } t.id
+    let st := Workflow.awaitChildren st ti t false default
       { (default : Notice) with phase := step.phase, role := step.role, why := reason } reason
     (st.s, st.effects)
 

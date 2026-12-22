@@ -189,6 +189,34 @@ def rolePlace (t : Task) (role : String) : Int64 := Id.run do
     p := p + 1
   return 0
 
+/-- Go's `runAtEntry`: the first run, in `runs`' order, of `r`'s claim and role at its entry, where `r` names a claim
+and an entry above 0. Go's loop returns at the first match, which `List.find?` is. -/
+def runAtEntry (runs : List Run) (r : Report) : Run × Bool :=
+  if r.claim == "" || r.entry <= 0 then (default, false)
+  else
+    match runs.find? fun run => run.claim == r.claim && run.role == r.role && run.entry == r.entry with
+    | some run => (run, true)
+    | none => (default, false)
+
+/-- Go's first test in `reportPlace`: `r` names `t`, and the step the route resolved for `r` (`r.place`, the step of the
+run whose start raised the entry `r`'s claim serves) is a step place of `t` (`isStepPlace`) whose role is `r`'s. -/
+def routePlace (t : Task) (r : Report) : Bool :=
+  let (step, ok) := stepAt t r.place
+  r.task == t.id && ok && step.phase != Retro && step.phase != Merging && step.role == r.role
+
+/-- Go's `reportPlace` past its first test: the place of `r`'s run at its entry (`runAtEntry`) where that run is of `t`
+at another place whose role is `r`'s, else `rolePlace t r.role`. -/
+def entryPlace (s : State) (t : Task) (r : Report) : Int64 :=
+  let own := runAtEntry s.runs r
+  if own.2 && own.1.task == t.id && own.1.place != rolePlace t r.role && (stepAt t own.1.place).2 &&
+      (stepAt t own.1.place).1.role == r.role then own.1.place
+  else rolePlace t r.role
+
+/-- Go's `reportPlace`: the place `r` is judged at on `t`, the step the route resolved for `r` where `routePlace` holds,
+else `entryPlace`. -/
+def reportPlace (s : State) (t : Task) (r : Report) : Int64 :=
+  if routePlace t r then r.place else entryPlace s t r
+
 def stepOfRole (t : Task) (role : String) : Int64 := Id.run do
   let mut p : Int64 := 1
   for step in t.line do

@@ -1300,7 +1300,7 @@ theorem phR_restartOut (s : State) (at_ : Core.Time) (d : Restart) (h : PassRead
   | stopped o lost limit =>
     rw [S6Judge.restartOut_stopped_eq]
     exact phR_mk (ph_emit (Ph.keepLost (ph_init s at_ h)))
-  | awaitChildren ti reason => exact phR_mk (Ph.awaitChildren (ph_init s at_ h))
+  | awaitChildren ti reason => exact phR_mk (Ph.awaitChildren (Ph.forgetRunningAgent (ph_init s at_ h)))
 
 /-- **Every core event keeps `PassReadHead`**, whatever the state and the event. -/
 theorem step_passReadHead (s : State) (e : Event) (h : PassReadHead s) : PassReadHead (step s e).1 := by
