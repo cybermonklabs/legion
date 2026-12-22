@@ -56,6 +56,7 @@ go_test(
         "world_test.go",
     ],
     data = [
+        "testdata/route-d-6530bfbe-repair.go",
         "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
     ],
     embed = [":ci-repair-sim_lib"],

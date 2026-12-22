@@ -153,33 +153,34 @@ func TestEachWithheldKindIsWithheldAtItsShare(t *testing.T) {
 // every delivery after it is withheld, recorded under the head's reason.
 func TestAQuietHeadKeepsOnlyWhatCameBeforeItsFirstCheckRun(t *testing.T) {
 	w := runWorld(t)
-	seen := 0
+	cuts := make(map[*Head]bool)
 	for _, h := range w.Heads {
-		if h.Quiet == "" {
+		if h.Quiet != "" {
+			cuts[h] = false
+		}
+	}
+	for _, d := range w.Deliveries {
+		h := d.Head
+		if _, quiet := cuts[h]; !quiet {
 			continue
 		}
-		seen++
-		firstCreated := false
-		for _, d := range w.Deliveries {
-			if d.Head != h {
-				continue
-			}
-			after := d.At.After(h.Cut)
-			if after && d.Withheld != h.Quiet {
-				t.Errorf("head %s (%s): %s %s at %s, after the cut at %s, is withheld as %q", h.SHA, h.Quiet, d.Kind, d.Action, d.At, h.Cut, d.Withheld)
-			}
-			if !after && d.Withheld == h.Quiet {
-				t.Errorf("head %s (%s): %s %s at %s, before the cut, is withheld", h.SHA, h.Quiet, d.Kind, d.Action, d.At)
-			}
-			if d.At.Equal(h.Cut) && d.Kind == KindCheckRun && d.Action == "created" && d.Withheld == "" {
-				firstCreated = true
-			}
+		after := d.At.After(h.Cut)
+		if after && d.Withheld != h.Quiet {
+			t.Errorf("head %s (%s): %s %s at %s, after the cut at %s, is withheld as %q", h.SHA, h.Quiet, d.Kind, d.Action, d.At, h.Cut, d.Withheld)
 		}
+		if !after && d.Withheld == h.Quiet {
+			t.Errorf("head %s (%s): %s %s at %s, before the cut, is withheld", h.SHA, h.Quiet, d.Kind, d.Action, d.At)
+		}
+		if d.At.Equal(h.Cut) && d.Kind == KindCheckRun && d.Action == "created" && d.Withheld == "" {
+			cuts[h] = true
+		}
+	}
+	for h, firstCreated := range cuts {
 		if !firstCreated {
 			t.Errorf("head %s (%s): its first check run's created delivery is not the delivered cut", h.SHA, h.Quiet)
 		}
 	}
-	if seen == 0 {
+	if len(cuts) == 0 {
 		t.Fatal("the run has no quiet head, so nothing was checked")
 	}
 }
@@ -190,6 +191,12 @@ func TestAQuietHeadKeepsOnlyWhatCameBeforeItsFirstCheckRun(t *testing.T) {
 // suite completion counts attempt 2's runs.
 func TestReRunsHaveTheBriefsShapes(t *testing.T) {
 	w := runWorld(t)
+	attemptTwoJobs := make(map[*WorkflowRun]int)
+	for _, d := range w.Deliveries {
+		if d.Attempt == 2 && d.Kind == KindWorkflowJob {
+			attemptTwoJobs[d.Run]++
+		}
+	}
 	couldBeFewer := 0
 	runs, reruns, partial, fed, fewer := 0, 0, 0, 0, 0
 	for _, run := range w.Runs {
@@ -241,12 +248,7 @@ func TestReRunsHaveTheBriefsShapes(t *testing.T) {
 		if run.ReRun.Partial && carried == len(second.Jobs) {
 			t.Errorf("run %d: a partial re-run runs none of its jobs again", run.ID)
 		}
-		jobs := 0
-		for _, d := range w.Deliveries {
-			if d.Run == run && d.Attempt == 2 && d.Kind == KindWorkflowJob {
-				jobs++
-			}
-		}
+		jobs := attemptTwoJobs[run]
 		if run.ReRun.Fed != (jobs > 0) {
 			t.Errorf("run %d: fed %t, yet attempt 2 sends %d workflow_job deliveries", run.ID, run.ReRun.Fed, jobs)
 		}
