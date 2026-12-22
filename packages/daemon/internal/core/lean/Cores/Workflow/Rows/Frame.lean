@@ -402,7 +402,7 @@ theorem enterReady_tasks_eq (st : Stepping) (t : Task) (step : LineStep) (claim 
 
 /-! ## A group's entry -/
 
-private theorem enterMember_tasks_fresh (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff)
+theorem enterMember_tasks_fresh (st : Stepping) (t : Task) (p : Int64) (mb : Bool) (c : Handoff)
     (reason : String) (told : Notice) (fa : Bool) (fd : FailedInput) (fresh : Bool) (hp : isStepPlace t p = true) :
     (enterMember st t p mb c reason told fa fd fresh).s.tasks = st.s.tasks := by
   have hm := (isStepPlace_eq_true hp).2.2
