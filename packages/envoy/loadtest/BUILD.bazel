@@ -207,6 +207,15 @@ filegroup(
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )
 
+# Exercise the event markers produced for one run and read by the commit trigger.
+# gazelle:exclude marker_test.go
+# keep
+go_test(
+    name = "loadtest_marker_test",
+    srcs = ["marker_test.go"],
+    embed = [":loadtest_lib"],
+)
+
 # Job test-x86_64: cluster.sh's seven parts (fakes kubectl, gh and curl; no cluster): harness.sh
 # runs each part that --parts prints, spread over four shards, and hands the parts of a shard one
 # deadline, LEGION_PROOF_DEADLINE_MS, the shard's own timeout less 30 s. Part open-docs reads the
