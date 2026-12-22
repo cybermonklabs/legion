@@ -3,7 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
+	wirebinary "encoding/binary"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -109,7 +109,7 @@ func assertProfilerLoopbackListeners(t *testing.T, port string) {
 		}
 	}
 
-	found := false
+	count := 0
 	for _, path := range []string{"/proc/self/net/tcp", "/proc/self/net/tcp6"} {
 		data, err := os.ReadFile(path)
 		if err != nil {
@@ -145,16 +145,16 @@ func assertProfilerLoopbackListeners(t *testing.T, port string) {
 			// Procfs prints each 32-bit address word in host byte order.
 			for i := 0; i < len(raw); i += 4 {
 				word := raw[i : i+4]
-				binary.NativeEndian.PutUint32(word, binary.BigEndian.Uint32(word))
+				wirebinary.NativeEndian.PutUint32(word, wirebinary.BigEndian.Uint32(word))
 			}
-			found = true
-			if ip := net.IP(raw).String(); ip != "127.0.0.1" {
+			count++
+			if ip := net.IP(raw).String(); len(raw) != net.IPv4len || ip != "127.0.0.1" {
 				t.Fatalf("profiler listener %s is not bound to 127.0.0.1", net.JoinHostPort(ip, port))
 			}
 		}
 	}
-	if !found {
-		t.Fatalf("no TCP listeners owned by the test process on profiler port %s", port)
+	if count != 1 {
+		t.Fatalf("found %d TCP listeners owned by the test process on profiler port %s, want one", count, port)
 	}
 }
 

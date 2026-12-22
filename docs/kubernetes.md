@@ -18,10 +18,9 @@ The first four GitHub installation IDs observed in one daemon run keep their own
 Metrics keep at most eight role names, including built-in and configured roles; the daemon logs each additional dropped name.
 Rate gauges omit installations labelled `other`, while request counters still include them.
 
-The profiler listens only on `127.0.0.1`, on `profiler_port` (the API `port` plus 2 by default).
-An explicitly configured profiler port must be in the TCP port range and differ from the API and worker-stream ports.
-If the default port is invalid or matches the worker-stream port, or the profiler cannot bind, the daemon logs one error and continues without the profiler.
-To reach it on a daemon pod, forward the configured port, then open `http://127.0.0.1:13372/debug/pprof/`:
+The profiler is disabled by default. To enable it, set `profiler_port` to a port from 1 to 65535 that differs from `port` and `worker_stream_port`.
+It listens only on `127.0.0.1`. If the profiler cannot bind, the daemon logs an error and continues without it.
+To reach it on a daemon pod, forward the configured port. For example, with `profiler_port: 13372`, run this command, then open `http://127.0.0.1:13372/debug/pprof/`:
 
 ```sh
 kubectl -n <namespace> port-forward pod/<daemon-pod> 13372:13372

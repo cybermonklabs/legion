@@ -200,7 +200,7 @@ type Config struct {
 	// WorkerStreamPort is the worker stream listener's TCP port under a runtime that dials it by
 	// TCP; Port + 1 unless the file names another.
 	WorkerStreamPort int
-	// ProfilerPort is the loopback profiler's TCP port, Port + 2 unless the file names another.
+	// ProfilerPort is the loopback profiler's TCP port, or zero when the profiler is disabled.
 	ProfilerPort int
 
 	WorkerBootTimeout time.Duration
@@ -2120,8 +2120,7 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 		return fmt.Errorf("worker_stream_port must differ from port (both %d)", cfg.Port)
 	}
 
-	switch {
-	case file.ProfilerPort != nil:
+	if file.ProfilerPort != nil {
 		port := *file.ProfilerPort
 		if port <= 0 {
 			return errors.New("profiler_port must be a positive integer")
@@ -2136,8 +2135,6 @@ func resolveStage2(file fileConfig, configDir string, cfg *Config) error {
 			return fmt.Errorf("profiler_port must differ from worker_stream_port (both %d)", cfg.WorkerStreamPort)
 		}
 		cfg.ProfilerPort = port
-	default:
-		cfg.ProfilerPort = cfg.Port + 2
 	}
 
 	// Every positive-integer key, each onto the field its own row names (keytable.go's

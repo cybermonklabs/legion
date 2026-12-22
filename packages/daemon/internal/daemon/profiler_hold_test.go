@@ -3,26 +3,77 @@ package daemon
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+func TestOmittedProfilerPortLeavesAnotherDaemonsAPIPortAvailable(t *testing.T) {
+	t.Parallel()
+	// The daemon fixture holds the API socket until a caller takes it. The
+	// profiler and the API use that same socket if the old default returns.
+	const host = "127.0.0.1"
+	apiPort := holdPortOn(t, host)
+	apiAddress := net.JoinHostPort(host, strconv.Itoa(apiPort))
+	path := filepath.Join(t.TempDir(), "legion.yaml")
+	yaml := fmt.Sprintf(`project: DEMO
+state_dir: ./state
+port: %d
+postgres_dsn: postgres://legion@127.0.0.1:5432/legion
+dispatch_url: http://127.0.0.1:8080
+dispatch_token_file: ./dispatch-token
+projects:
+  DEMO: {}
+gates:
+  design: root-issues
+github_apps:
+  implement: {app_id: "1", private_key: implement-test-key}
+  review: {app_id: "2", private_key: review-test-key}
+nats_urls: [nats://127.0.0.1:4222]
+`, apiPort-2)
+	if err := os.WriteFile(path, []byte(yaml), 0o600); err != nil {
+		t.Fatalf("write legion.yaml: %v", err)
+	}
+	cfg, err := config.Load(path, func(string) string { return "" })
+	if err != nil {
+		t.Fatalf("load legion.yaml: %v", err)
+	}
+	_, stop := startConfiguredProfiler(t.Context(), cfg.ProfilerPort, cfg.WorkerStreamPort, quietLogger(),
+		func(network, address string) (net.Listener, error) {
+			if address != apiAddress {
+				t.Errorf("profiler tried to listen on %s %s with profiler_port omitted", network, address)
+			}
+			return heldListen(network, address)
+		})
+	defer stop()
+
+	api, err := heldListen("tcp", apiAddress)
+	if err != nil {
+		t.Fatalf("profiler took the other daemon's API socket at %s: %v", apiAddress, err)
+	}
+	defer api.Close()
+}
+
 func TestProfilerStartsOnlyAfterProjectHold(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	cfg.ProfilerPort = holdPortOn(t, "127.0.0.1")
 	addresses := make(chan string, 1)
 	first := fakeRuntime(fake.NewRuntime(), &built{})
-	first.profilerListen = func(network, _ string) (net.Listener, error) {
-		listener, err := net.Listen(network, "127.0.0.1:0")
+	first.profilerListen = func(network, address string) (net.Listener, error) {
+		listener, err := heldListen(network, address)
 		if err == nil {
 			addresses <- listener.Addr().String()
 		}
@@ -76,11 +127,12 @@ func (l *closeObservedListener) Close() error {
 func TestProfilerStopsBeforeProjectHoldRelease(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
+	cfg.ProfilerPort = holdPortOn(t, "127.0.0.1")
 	var bound, closed atomic.Bool
 	releaseResult := make(chan bool, 1)
 	o := fakeRuntime(fake.NewRuntime(), &built{})
-	o.profilerListen = func(network, _ string) (net.Listener, error) {
-		listener, err := net.Listen(network, "127.0.0.1:0")
+	o.profilerListen = func(network, address string) (net.Listener, error) {
+		listener, err := heldListen(network, address)
 		if err != nil {
 			return nil, err
 		}
@@ -116,7 +168,7 @@ func TestProfilerStopsBeforeProjectHoldRelease(t *testing.T) {
 	}
 }
 
-func TestDaemonServesWithDefaultProfilerCollision(t *testing.T) {
+func TestDaemonServesWithProfilerWorkerPortCollision(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
 	cfg.WorkerStreamPort = 12345

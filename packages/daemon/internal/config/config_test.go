@@ -218,7 +218,6 @@ func defaultsFor(port int) Config {
 		DaemonURL:                               fmt.Sprintf("http://127.0.0.1:%d", port),
 		OmpInvocation:                           "",
 		WorkerStreamPort:                        port + 1,
-		ProfilerPort:                            port + 2,
 		WorkerBootTimeout:                       120 * time.Second,
 		WorkerBootRegistrationDeadlineIntervals: 3,
 		WorkerRPCTimeout:                        5 * time.Second,
@@ -1681,13 +1680,24 @@ func TestWorkerStreamPortDefaultsToOnePastPort(t *testing.T) {
 	}
 }
 
-func TestProfilerPortDefaultsToTwoPastPort(t *testing.T) {
-	cfg, err := Load(writeConfigFile(t, minimalFile+"port: 20000\n"), noEnv)
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.ProfilerPort != 20002 {
-		t.Errorf("ProfilerPort = %d, want 20002", cfg.ProfilerPort)
+func TestProfilerPortIsDisabledWhenOmitted(t *testing.T) {
+	for _, tc := range []struct {
+		name, config string
+	}{
+		{"default API port", ""},
+		{"custom API port", "port: 20000\n"},
+		{"worker stream two ports after API", "worker_stream_port: 13372\n"},
+		{"API near port limit", "port: 65534\nworker_stream_port: 65533\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Load(writeConfigFile(t, minimalFile+tc.config), noEnv)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.ProfilerPort != 0 {
+				t.Errorf("ProfilerPort = %d, want 0 (disabled)", cfg.ProfilerPort)
+			}
+		})
 	}
 }
 
@@ -1711,26 +1721,6 @@ func TestProfilerPortValidation(t *testing.T) {
 	cfg, err := Load(writeConfigFile(t, minimalFile+"port: 65534\nworker_stream_port: 65533\nprofiler_port: 65535\n"), noEnv)
 	if err != nil || cfg.ProfilerPort != 65535 {
 		t.Fatalf("explicit maximum port: cfg = %+v, err = %v", cfg, err)
-	}
-}
-
-func TestDefaultProfilerConflictDoesNotRefuseConfig(t *testing.T) {
-	for _, tc := range []struct {
-		name, config string
-		want         int
-	}{
-		{"stream", "worker_stream_port: 13372\n", 13372},
-		{"overflow", "port: 65534\nworker_stream_port: 65533\n", 65536},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := Load(writeConfigFile(t, minimalFile+tc.config), noEnv)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if cfg.ProfilerPort != tc.want {
-				t.Fatalf("ProfilerPort = %d, want %d", cfg.ProfilerPort, tc.want)
-			}
-		})
 	}
 }
 
