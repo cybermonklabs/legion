@@ -1,0 +1,46 @@
+# Goal check live proof
+
+`goal-check-live.sh` starts scratch Dispatch, Envoy and Legion services and runs the root architect in Oh My Pi.
+It uses the checkout's role prompts, plugins and council agent.
+The live run needs a checkout that contains the goal timer, the goal context, the council skill and the architect operations prompt.
+It does not write to a deployed Dispatch or to GitHub.
+
+## Run
+
+Install the checkout's packages with `bun install --frozen-lockfile`.
+Set `LEGION_TEST_PG_DSN` to a loopback PostgreSQL server with pgvector and permission to create test databases.
+Set `LEGION_OMP_PATH` to the pinned Oh My Pi executable itself, not a launcher shim.
+For a live run set `LEGION_E2E_MODEL_BASE_URL` to the model gateway.
+Set `LEGION_E2E_MODEL_KEY_FILE` to its key file or use `LEGION_E2E_MODEL_KEY_COMMAND` to print a short-lived key when Oh My Pi calls the gateway.
+If neither is set, the script uses the Legion pod's mounted key at `/var/run/model-gateway-key/key`.
+The script uses the [live rig](lib/live-rig.md) for the rest of its prerequisites.
+The pull-request reads use `curl` and `jq` against the scratch GitHub service.
+
+```sh
+bash scripts/e2e/goal-check-live.sh --stage-only
+bash scripts/e2e/goal-check-live.sh
+bash scripts/e2e/goal-check-live.sh --part role
+bash scripts/e2e/goal-check-live.sh --control suppressed
+bash scripts/e2e/goal-check-live.sh --control summary-only
+bash scripts/e2e/goal-check-live.sh --control false-link
+bash scripts/e2e/goal-check-live.sh --part role --control role
+```
+
+`--stage-only` checks both sets of fixtures without launching a pane or calling a model.
+The live check waits for the production timer's ten-minute interval on each root.
+It reads the receipt at the listener, the architect's turn, the council transcripts and the new `goal-check.md` version.
+The first root starts with a faulty plan.
+During the council, the driver approves the next spec version, which replaces CSV export with newline-delimited JSON.
+A fresh reader compares that approval with the plans Legion ran before and after the check.
+The second root starts with a clean plan, which must stay unchanged.
+The faulty run checks the document's first creation: one ordinary issue event that does not wake a session or enter the person's Inbox.
+The clean run updates an existing document and checks that the owner-topic event is quiet and reaches no recipients.
+
+The role run replaces the repository's architect prompt.
+Its control removes the goal-check operation from the prompt the same launch would use, but sends the same notice.
+The other controls test a held delivery, findings based on a summary without tool access, and a plan that preserves a false link while dropping the link to work a child still delivers.
+A control passes only when it detects the planted fault.
+
+`GOAL_CHECK_EVIDENCE_DIR` names a parent directory that gets a fresh evidence subdirectory per invocation.
+Leave it unset to keep a fresh directory under `TMPDIR`.
+It holds the scratch services' logs, the stored timer notice, the architect and council transcripts, the Dispatch document and its recipients line, and the fresh reader's input and verdict where the arm uses it.
