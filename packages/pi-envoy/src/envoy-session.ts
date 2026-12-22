@@ -21,6 +21,7 @@ export interface SubagentTopicRelay {
     readonly refused: string[];
   }>;
   directAddress(target: SubagentTopicTarget, childID: string): Promise<string | undefined>;
+  confirmsLegacyReplyAddress(): boolean;
   attachDirect(target: SubagentTopicTarget, childID: string): void;
   detachDirect(target: SubagentTopicTarget, childID: string): Promise<void>;
   unsubscribe(target: SubagentTopicTarget, topics: readonly string[]): Promise<string[]>;
@@ -108,10 +109,23 @@ export function recordEnvoySession(entry: {
  * worse than a subagent that admits it has no reply address.
  */
 export function resolveEnvoySession(sessionFile: string | undefined): string {
+  return resolveEnvoySessionRecord(sessionFile)?.sessionID ?? "";
+}
+
+// An absent record has no address. A known parent without capability evidence is not legacy.
+export function resolveLegacyReplyAddress(sessionFile: string | undefined): string | undefined {
+  const parent = resolveEnvoySessionRecord(sessionFile);
+  if (!parent?.sessionID) return "";
+  return parent.topicRelay?.confirmsLegacyReplyAddress() ? parent.sessionID : undefined;
+}
+
+function resolveEnvoySessionRecord(
+  sessionFile: string | undefined
+): EnvoySessionRecord | undefined {
   const direct = transcriptParent(sessionFile);
-  if (direct !== undefined) return direct.sessionID;
+  if (direct !== undefined) return direct;
   const sessions = recordedSessions();
-  return sessions.size === 1 ? (sessions.values().next().value?.sessionID ?? "") : "";
+  return sessions.size === 1 ? sessions.values().next().value : undefined;
 }
 
 export function resolveSubagentTopicRelay(

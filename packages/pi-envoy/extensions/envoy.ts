@@ -305,6 +305,7 @@ import { sessionDispatchClient } from "../src/dispatch-session";
 import {
   recordEnvoySession,
   resolveEnvoySession,
+  resolveLegacyReplyAddress,
   resolveSubagentTopicRelay,
   type SubagentTopicRelay,
   type SubagentTopicTarget,
@@ -4133,7 +4134,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     // Per delivery attempt, not per message id: a retry must not replace a pending claim.
     readonly pendingInputs: Map<DeliveryClaim, PendingDispatchInput>;
     subscription: InboundSubscription | undefined;
-    subagentDirect: boolean;
+    subagentDirect: boolean | undefined;
     /** Why the last open of the relay subject failed, or why its subscription ended, in words a
      *  notice may hold (`natsFailureReason`): a registration sent while the subject is missing
      *  names it, whoever sends it. */
@@ -4346,7 +4347,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       pendingCommands: new Map(),
       pendingInputs: new Map(),
       subscription: undefined,
-      subagentDirect: false,
+      subagentDirect: undefined,
       missing: undefined,
     };
   };
@@ -7637,13 +7638,20 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     });
   };
 
+  const directAddressError = "Envoy could not register the task subagent's direct reply address";
+
   const makeSubagentTopicRelay = (parentID: string): SubagentTopicRelay => ({
+    confirmsLegacyReplyAddress: () =>
+      !shuttingDown && sessionOpen(parentID) && relay?.subagentDirect === false,
     directAddress: async (target, childID) => {
-      if (!relay?.subagentDirect || !target.open() || !ledgerOpen() || !sessionOpen(parentID)) {
-        return undefined;
+      if (shuttingDown || parentID === "" || !sessionOpen(parentID)) return undefined;
+      if (!target.open()) throw new Error(directAddressError);
+      if (relay?.subagentDirect === false) return parentID;
+      if (!relay?.subagentDirect || !ledgerOpen()) {
+        throw new Error(directAddressError);
       }
       const address = taskSubagentAddress(parentID, childID);
-      if (address === undefined) return undefined;
+      if (address === undefined) throw new Error(directAddressError);
       const topic = legacyAgentSubject(address);
       const existing = directSubagents.get(topic);
       if (existing !== undefined) {
@@ -7661,10 +7669,12 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       child.opening = inTopicTurns(
         [topic],
         async () => {
+          let legacy = false;
           try {
             await ledgerFollowedChanged();
             if (target.open() && sessionOpen(parentID)) {
               const answer = await registerSession();
+              legacy = answer.subagentDirect !== true;
               if (
                 answer.subagentDirect &&
                 answer.topics.includes(topic) &&
@@ -7685,7 +7695,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               error: messageFor(error),
             })
           );
-          return undefined;
+          if (legacy && sessionOpen(parentID) && target.open()) return parentID;
+          throw new Error(directAddressError);
         },
         sharedInterestTurns
       ).finally(() => {
@@ -7902,7 +7913,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     if (!(subagent ?? (await isSubagent(context)))) return liveSessionID;
     const address = await parentTopicRelay?.directAddress(subagentTopicTarget, subagentID);
     if (address !== undefined) return address;
-    return resolveEnvoySession(context.sessionManager.getSessionFile());
+    const legacy = resolveLegacyReplyAddress(context.sessionManager.getSessionFile());
+    if (legacy === undefined) throw new Error(directAddressError);
+    return legacy;
   };
 
   pi.on("session_start", async (_event, context) => {

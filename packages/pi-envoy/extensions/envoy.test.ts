@@ -24994,7 +24994,7 @@ describe("envoy OMP extension", () => {
     }
   });
 
-  test.each(["supported", "old", "rejected"] as const)(
+  test.each(["supported", "old", "rejected", "unavailable"] as const)(
     "a task subagent advertises a shared direct address only after listener acceptance (%s)",
     async (mode) => {
       const fixture = transcriptFixture();
@@ -25017,6 +25017,9 @@ describe("envoy OMP extension", () => {
         if (url.pathname !== "/v1/interests/subscribe") return result;
         registrations.push(JSON.parse(init?.body?.toString() ?? "{}"));
         if (mode === "old") return result;
+        if (mode === "unavailable" && registrations.at(-1)?.topics.includes(directTopic)) {
+          return Response.json({ error: "registration unavailable" }, { status: 503 });
+        }
         const answer = await result.json();
         return response({
           ...answer,
@@ -25040,21 +25043,36 @@ describe("envoy OMP extension", () => {
         try {
           const id = mode === "supported" ? alias : "ses_parent";
           const whoami = child.tools.find((tool) => tool.name === "envoy_whoami");
-          expect(
-            (await whoami?.execute("identity", {}, undefined, undefined, child.context))?.details
-          ).toMatchObject({ sessionID: id });
+          const identity = await whoami?.execute(
+            "identity",
+            {},
+            undefined,
+            undefined,
+            child.context
+          );
           const send = child.tools.find((tool) => tool.name === "envoy_send");
-          await send?.execute(
+          const sent = await send?.execute(
             "send",
             { session_id: "ses_peer", message: "work?", expects_reply: "required" },
             undefined,
             undefined,
             child.context
           );
-          expect(posted).toMatchObject([
-            { path: "/v1/messages/send", body: { source_session: id } },
-          ]);
-          expect(senders).toEqual(["ses_parent"]);
+          if (mode === "rejected" || mode === "unavailable") {
+            expect(identity?.isError).toBe(true);
+            expect(sent?.isError).toBe(true);
+            expect(sent?.content[0]?.text).toContain(
+              "Envoy could not register the task subagent's direct reply address"
+            );
+            expect(posted).toEqual([]);
+            expect(senders).toEqual([]);
+          } else {
+            expect(identity?.details).toMatchObject({ sessionID: id });
+            expect(posted).toMatchObject([
+              { path: "/v1/messages/send", body: { source_session: id } },
+            ]);
+            expect(senders).toEqual(["ses_parent"]);
+          }
           expect([...new Set(registrations.map((entry) => entry.session_id))]).toEqual([
             "ses_parent",
           ]);

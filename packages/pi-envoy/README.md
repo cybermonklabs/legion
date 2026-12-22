@@ -404,7 +404,8 @@ The subagent's subscriptions end when its session shuts down.
 On a listener with direct subagent support, `envoy_whoami` and `envoy_send` register the subagent's private address on the parent's relay.
 The reply hint names the subagent, and direct replies do not appear in the parent's `envoy_inbox`.
 The parent can revive a parked subagent to deliver a reply.
-When the listener does not support direct subagent addresses, the tools continue to use the parent's address.
+When the listener confirms it does not support direct subagent addresses, the tools continue to use the parent's address.
+If a listener supports direct addresses but cannot register the child, the tools return an error instead of using the parent's address.
 
 `envoy_publish` still uses the parent's session as the source when it can find the parent.
 The listener forwards a role message to no holder that is the message's own source, so a
