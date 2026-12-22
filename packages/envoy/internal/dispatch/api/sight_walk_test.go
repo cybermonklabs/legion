@@ -250,24 +250,35 @@ func (f *sightFixture) rowQueries(route apiRoute, of projectFixture) []string {
 		// The day seedHiddenDesignGateChange records a change of HIDDEN's issue on, at every
 		// project's values, as the route reads no project from its query.
 		return []string{"day=" + sightDesignGateDay}
+	case strings.HasSuffix(pattern, "/workflow-changes"):
+		// The day seedHiddenWorkflowChange records a write of a plan of HIDDEN's issue on, at every
+		// project's values, as the route reads no project from its query.
+		return []string{"day=" + sightDesignGateDay}
 	}
 	return nil
 }
 
 // serve is call sent as login at a browser: a read with no body, and a write with its route's probe
-// body and a key of its own.
+// body and a key of its own. A keyed write's answer echoes that key, which differs from request to
+// request whatever row it names, so an echo of the request's own key is written as one placeholder,
+// as sightNormalized writes a value the call sent; any other key in the answer stands as it is.
 func (f *sightFixture) serve(route apiRoute, call sightCall, login string) *httptest.ResponseRecorder {
 	var request *http.Request
+	key := ""
 	if route.Method == http.MethodGet {
 		request = httptest.NewRequest(route.Method, call.target, nil)
 	} else {
+		key = uuid.NewString()
 		request = httptest.NewRequest(route.Method, call.target, strings.NewReader(routeProbeBody(route)))
 		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	}
 	request.Header.Set("X-Dispatch-User", login)
 	response := httptest.NewRecorder()
 	f.rig.handler.ServeHTTP(response, request)
+	if echoed := response.Header().Values(contracts.IdempotencyKeyHeader); key != "" && len(echoed) == 1 && echoed[0] == key {
+		response.Header().Set(contracts.IdempotencyKeyHeader, "<the request's own key>")
+	}
 	return response
 }
 

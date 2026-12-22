@@ -121,12 +121,15 @@ func TestAgentUnreadCountsOnlyDirectRepliesWithPrivateProjects(t *testing.T) {
 		}, login)
 		issueRoots = append(issueRoots, root.ID)
 	}
-	makeMessageProjectPrivate(t, deps)
+	// The session replies with the shared agent token, which sees the public projects alone
+	// (access.Resolve), and the sight gate holds the reply to that, so it replies while VAULT is
+	// still public; what is read below is read after VAULT turned private.
 	for _, id := range issueRoots {
 		if response := replyTo(t, handler, id, "Seen."); response.Code != http.StatusCreated {
 			t.Fatalf("reply to the issue message: %d %s", response.Code, response.Body.String())
 		}
 	}
+	makeMessageProjectPrivate(t, deps)
 	t.Run("issue replies alone", func(t *testing.T) {
 		assertAgentMessagePage(t, handler, "alice", "", 2, []string{issueRoots[1], issueRoots[0]})
 		assertAgentMessagePage(t, handler, "bob", "", 0, nil)
