@@ -3,7 +3,6 @@ package daemon
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -57,7 +56,7 @@ import (
 //     of each merge of the issue's set, naming each passed head no merged head holds
 //     (readUnmergedHeads), which the close never closes over;
 //   - where the issue is a child whose own merge went into another issue's branch
-//     (record.StackedOwnMerge) and its stored wait keeps no proof of that merge, GitHub's comparison
+//     (workflow.StackedMergeToProve) and its stored wait keeps no proof of that merge, GitHub's comparison
 //     of each hop of each recorded path that could carry it on (record.CarrierPaths): the final
 //     head of each pull request with the merge commit before it, proving the first path that holds
 //     it all the way (readCarriers), which the close waits for (record.PullRequestHoldUncarried).
@@ -380,10 +379,9 @@ type closeHeads struct {
 	candidates  []record.UnmergedHead
 	carried     []record.UnmergedHead
 	mergedHeads []string
-	// stacked is the issue's own merge into another issue's branch (record.StackedOwnMerge, the
-	// reader the workflow's close shares), and paths the recorded merges that could carry it on;
-	// both empty where the issue has none, or its stored wait kept a proof of that merge.
-	stacked *record.PullRequest
+	// stacked is the child's own stacked merge that still needs proof, and paths are the
+	// recorded merges that could carry it on. Both are empty if no proof is needed.
+	stacked *record.WaitMerge
 	paths   []record.CarrierPath
 }
 
@@ -454,25 +452,16 @@ func (r *outbox) closeHeadsOf(ctx context.Context, issue record.Issue) (closeHea
 				keepHead(pulls[i].MergeSnapshot())
 			}
 		}
-		stacked, err := record.StackedOwnMerge(ctx, r.records, tx, issue)
+		stacked, err := workflow.StackedMergeToProve(ctx, tx, r.records, issue)
 		if err != nil || stacked == nil {
 			return err
-		}
-		var stored record.StoredWait
-		if len(issue.CloseWait) > 0 {
-			if err := json.Unmarshal(issue.CloseWait, &stored); err != nil {
-				return fmt.Errorf("read the stored wait of %s: %w", issue.Key, err)
-			}
-		}
-		if stored.Carried != nil && stored.Carried.Carries(stacked.MergeSHA) {
-			return nil
 		}
 		var renames ghrepo.Renames
 		if r.repositories != nil {
 			renames = r.repositories.renames
 		}
 		heads.stacked = stacked
-		heads.paths, err = record.CarrierPaths(ctx, r.records, renames, tx, stacked.MergeSnapshot())
+		heads.paths, err = record.CarrierPaths(ctx, r.records, renames, tx, stacked.Merge())
 		return err
 	})
 	return heads, err
@@ -554,7 +543,7 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 	if answer.Unmerged, answer.HeldCarriedHeads, err = r.readUnmergedHeads(ctx, issue, heads); err != nil {
 		return record.CheckReadAnswer{Results: results}, err
 	}
-	if answer.Carriers, err = r.readCarriers(ctx, heads); err != nil {
+	if answer.Carried, err = r.readCarriers(ctx, heads); err != nil {
 		return record.CheckReadAnswer{Results: results}, err
 	}
 	return answer, nil
@@ -568,13 +557,13 @@ func (r *outbox) readCloseChecks(ctx context.Context, issue record.Issue, heads 
 // while the pull request's final head holds everything it landed (as readUnmergedHeads reads it).
 // A later merge of the same branch may omit the change, so only GitHub's answers prove a carrier.
 // A comparison that fails fails the read, which the outbox reads again.
-func (r *outbox) readCarriers(ctx context.Context, heads closeHeads) ([]record.CarrierProof, error) {
+func (r *outbox) readCarriers(ctx context.Context, heads closeHeads) (*record.WaitCarried, error) {
 	stacked := heads.stacked
 	if stacked == nil || len(heads.paths) == 0 {
 		return nil, nil
 	}
-	if !commitid.Valid(stacked.MergeSHA) {
-		return nil, fmt.Errorf("compare the carriers of %s#%d: its merge commit %q is not a GitHub commit ID", stacked.Repo, stacked.Number, stacked.MergeSHA)
+	if !commitid.Valid(stacked.SHA) {
+		return nil, fmt.Errorf("compare the carriers of %s#%d: its merge commit %q is not a GitHub commit ID", stacked.Repo, stacked.Number, stacked.SHA)
 	}
 	reading, cancel := context.WithTimeout(ctx, branchRowTimeout)
 	defer cancel()
@@ -582,9 +571,10 @@ func (r *outbox) readCarriers(ctx context.Context, heads closeHeads) ([]record.C
 	if err != nil {
 		return nil, err
 	}
+	compared := make(map[[3]string]bool)
 	for _, path := range heads.paths {
 		carries := true
-		held := stacked.MergeSHA
+		held := stacked.SHA
 		for _, hop := range path {
 			tip := cmp.Or(hop.HeadSHA, hop.MergeSHA)
 			if !commitid.Valid(tip) || !commitid.Valid(hop.MergeSHA) {
@@ -594,9 +584,14 @@ func (r *outbox) readCarriers(ctx context.Context, heads closeHeads) ([]record.C
 			if err != nil {
 				return nil, err
 			}
-			holds, err := ghbranch.Holds(reading, github, repository, tip, held)
-			if err != nil {
-				return nil, err
+			key := [3]string{strings.ToLower(repository.String()), strings.ToLower(tip), strings.ToLower(held)}
+			holds, seen := compared[key]
+			if !seen {
+				holds, err = ghbranch.Holds(reading, github, repository, tip, held)
+				if err != nil {
+					return nil, err
+				}
+				compared[key] = holds
 			}
 			if !holds {
 				carries = false
@@ -605,8 +600,7 @@ func (r *outbox) readCarriers(ctx context.Context, heads closeHeads) ([]record.C
 			held = hop.MergeSHA
 		}
 		if carries {
-			carrier := path.Carrier()
-			return []record.CarrierProof{{Repo: carrier.Repo, Merge: stacked.MergeSHA, Number: carrier.Number, Carrier: carrier.MergeSHA}}, nil
+			return &record.WaitCarried{WaitMerge: record.WaitMerge(path.Carrier().MergeSnapshot()), Holds: stacked.SHA}, nil
 		}
 	}
 	return nil, nil
@@ -665,18 +659,15 @@ func (r *outbox) readUnmergedHeads(ctx context.Context, issue record.Issue, head
 		held := slices.Contains(heads.mergedHeads, candidate.Head)
 		if !held && len(heads.mergedHeads) > 0 {
 			if reading == nil {
-				if r.tokens == nil {
-					return nil, nil, errors.New("the outbox has no GitHub App token manager")
-				}
-				recorded, err := ghrepo.Parse("the repository of "+issue.Key, issue.Repo)
-				if err != nil {
-					return nil, nil, err
-				}
-				repository = r.repositories.serving(recorded)
 				var cancel context.CancelFunc
 				reading, cancel = context.WithTimeout(ctx, branchRowTimeout)
 				defer cancel()
-				if github, err = implementClient(reading, r.tokens, r.githubAPI, repository); err != nil {
+				clients, err := r.newGitHubClients(reading)
+				if err != nil {
+					return nil, nil, err
+				}
+				github, repository, err = clients.of("the repository of "+issue.Key, issue.Repo)
+				if err != nil {
 					return nil, nil, err
 				}
 			}

@@ -77,8 +77,8 @@ type CloseFacts struct {
 	// head of the issue's set, in plan order, as the loader reads it (workflow's closeWaitFrom).
 	Unmerged []UnmergedHead
 	// Carried is the merge out of other issues' branches that a read proved holds Merge, where
-	// Merge is a child's own merge into another issue's branch (workflow's carrierOf,
-	// CarrierProof): the merge that carried the change on, which the production term reads in
+	// Merge is a child's own merge into another issue's branch (workflow's stackedCarryOf):
+	// the merge that carried the change on, which the production term reads in
 	// Merge's place. Zero otherwise; while no read proved one, Merge's pull request holds the close
 	// (PullRequestHoldUncarried).
 	Carried Merge
@@ -209,7 +209,7 @@ type HeldPullRequest struct {
 // `pr-holds-close` notice's: remove the link, have the pull request merged, or give Legion what it
 // lacks there. A child's own pull request that merged into another issue's branch holds it as
 // uncarried while no read proved a merge out of other issues' branches that contains its merge
-// commit (CarrierProof); the way out is that branch's merge, which carries it on.
+// commit; the way out is that branch's merge, which carries it on.
 type PullRequestHold string
 
 // The holds of a pull request of an issue's set.
@@ -220,6 +220,11 @@ const (
 	PullRequestHoldUnreadable PullRequestHold = PullRequestHold(LinkRefusedUnreadable)
 	PullRequestHoldUncarried  PullRequestHold = "uncarried"
 )
+
+// IsLink says whether this hold comes from a link of the issue's set, not from its own merge.
+func (h PullRequestHold) IsLink() bool {
+	return h != PullRequestHoldUncarried
+}
 
 // The values of CloseWait.Production. ProductionAwaitingChange is an open next change with no
 // production check of its generation yet: no earlier generation's outcome shows as a current
@@ -278,9 +283,8 @@ type CheckWait struct {
 // selected after_merge basis. Unmerged is each passed or carried head that no merged head of
 // the issue's set holds, once per commit, by GitHub's compare (daemon's readUnmergedHeads).
 // HeldCarriedHeads is the carried heads the same read found in a merge. Only a read that counts
-// can make a missing head a reason for a change or retire a carried reason it proved. Carriers is
-// each proof that a merge out of other issues' branches holds the issue's own merge into another
-// issue's branch, by GitHub's compare (daemon's readCarriers).
+// can make a missing head a reason for a change or retire a carried reason it proved. Carried is
+// the merge that GitHub's comparisons proved contains the issue's own stacked merge.
 type CheckReadAnswer struct {
 	Results          dispatch.IssueResults  `json:"results"`
 	AtMergeHead      *dispatch.IssueResults `json:"at_merge_head,omitempty"`
@@ -289,7 +293,7 @@ type CheckReadAnswer struct {
 	MergeAncestry    []MergeAncestry        `json:"merge_ancestry,omitempty"`
 	Unmerged         []UnmergedHead         `json:"unmerged,omitempty"`
 	HeldCarriedHeads []string               `json:"held_carried_heads,omitempty"`
-	Carriers         []CarrierProof         `json:"carriers,omitempty"`
+	Carried          *WaitCarried           `json:"carried,omitempty"`
 }
 
 // MergeAncestry proves that BasisMerge contains RecordedMerge in Repo on the recorded Base.

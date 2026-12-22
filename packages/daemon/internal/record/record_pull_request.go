@@ -447,7 +447,7 @@ func LetsImplementationMove(pr *PullRequest) bool {
 // IssueMerged reports whether pr records a merge to the issue's base: merged, and not into another
 // issue's branch (MergedIntoIssueBase). It is nil-safe: no pull request recorded is no merge. It
 // answers where the work is on that base, not whether a task's merge takes: a child's own merge
-// into another issue's branch takes too (workflow's ownMergeTakes, StackedOwnMerge), and the
+// into another issue's branch takes too (workflow's ownMergeTakes), and the
 // readers of a take ask that rule. Three readers hold no PullRequest and spell this rule over
 // their own fields: the merge evidence over a MergeEvidencePullRequest's State and
 // MergedIntoIssueBase (mergeEvidenceOf), and the store over the state and merged_into_issue_base

@@ -75,35 +75,36 @@ type StoredWait struct {
 	// document asks a read only where the document is known (workflow's verificationChanged); a
 	// read that answers names it itself, and the wait drops it. close-wait.md does not render it.
 	VerificationArtifactID string `json:"verificationArtifactId,omitempty"`
-	// Carried is the merge a read proved carries the issue's own merge into another issue's branch
-	// on (CarrierProof), kept from the read that proved it: a carrier's row can go (a root's next
-	// change clears its merged rows), and the proof stands for the merge it names (WaitCarried.Holds)
-	// whatever the rows hold later. close-wait.md does not render it.
+	// Stacked keeps the child's own merge into another issue's branch. A next change can
+	// clear that merge's row without replacing the merge that still needs proof.
+	Stacked *WaitMerge `json:"stacked,omitempty"`
+	// Carried keeps the merge a read proved carries the child's own stacked merge, even if
+	// the carrier's row is cleared later. close-wait.md does not render it.
 	Carried *WaitCarried `json:"carried,omitempty"`
 }
 
-// WaitCarried is a proven carrier of an issue's own merge into another issue's branch: the
-// carrier's repository, number, final head, merge commit, base and merge time, the issue's own
-// merge commit it holds, and since when it stands.
-type WaitCarried struct {
-	Repo     string    `json:"repo"`
+// WaitMerge is a merge snapshot stored with an issue's wait or its close read.
+type WaitMerge struct {
 	Number   int       `json:"number"`
 	Head     string    `json:"head,omitempty"`
 	SHA      string    `json:"merge"`
 	Base     string    `json:"base"`
+	Repo     string    `json:"repo"`
 	MergedAt time.Time `json:"mergedAt"`
-	Holds    string    `json:"holds"`
-	Since    time.Time `json:"since"`
 }
 
-// Merge is c as the merge the close's production term reads (CloseFacts.Carried).
-func (c WaitCarried) Merge() Merge {
-	return Merge{Number: c.Number, Head: c.Head, SHA: c.SHA, Base: c.Base, Repo: c.Repo, MergedAt: c.MergedAt}
+func (m WaitMerge) Merge() Merge { return Merge(m) }
+
+// WaitCarried names a merge that a read proved contains the child's stacked merge.
+// Since is set when the workflow first keeps the proof.
+type WaitCarried struct {
+	WaitMerge
+	Holds string    `json:"holds"`
+	Since time.Time `json:"since,omitzero"`
 }
 
-// PullRequest is c as the merged pull request it names, for a reader of a carrier's row, which can
-// be gone since its proof.
-func (c WaitCarried) PullRequest() PullRequest {
+// PullRequest is the merged pull request this snapshot names, even if its row has been cleared.
+func (c WaitMerge) PullRequest() PullRequest {
 	return PullRequest{Repo: c.Repo, Number: c.Number, HeadSHA: c.Head, MergeSHA: c.SHA, Base: c.Base, MergedAt: c.MergedAt,
 		State: PullRequestMerged}
 }
@@ -111,7 +112,7 @@ func (c WaitCarried) PullRequest() PullRequest {
 // Carries says whether c is the proof for merge, an issue's own merge commit: a stored proof of an
 // earlier merge of the issue carries no later one.
 func (c WaitCarried) Carries(merge string) bool {
-	return sameCommit(c.Holds, merge)
+	return c.Number > 0 && sameCommit(c.Holds, merge)
 }
 
 // ProductionHolds lists the displayed production terms. The singular term carries OpenedAt

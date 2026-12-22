@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -72,7 +73,7 @@ func onRootsBranch(block dispatch.CheckBlock) dispatch.CheckBlock {
 // A child's own merge into its parent's branch keeps its close waiting for a carrier when a later
 // merge of its set, a linked pull request's merge into main, becomes its merge snapshot
 // (judgeVerifyingSet, keepMergeOfRun): the wait reads the child's own merge row
-// (record.StackedOwnMerge), not the snapshot, so a read whose checks pass leaves it in verifying.
+// (stackedCarryOf), not the snapshot, so a read whose checks pass leaves it in verifying.
 //
 // The fault it catches is a carrier wait keyed on the merge snapshot, under which the later merge
 // drops the wait and the child closes while its own merge is only on its parent's branch.
@@ -108,7 +109,8 @@ func TestAStackedChildsProvenCarrierOutlivesTheCarriersRow(t *testing.T) {
 	rig := stackedChildRig(t)
 	rig.mergeRoot()
 	proved := answerOf(waitChild, nil, onRootsBranch(noResult("c-child", waitChildMerge)))
-	proved.Carriers = []record.CarrierProof{{Repo: waitRepo, Merge: waitChildMerge, Number: waitRootNumber, Carrier: waitRootMerge}}
+	proved.Carried = &record.WaitCarried{WaitMerge: record.WaitMerge{Repo: waitRepo, Number: waitRootNumber, SHA: waitRootMerge,
+		Head: headOne, Base: "main", MergedAt: rig.now}, Holds: waitChildMerge}
 	rig.read(waitChild, proved)
 	rig.stands(waitChild, phase.Verifying, "testing")
 	rig.holdsUncarried("after the read that proves #42 carries it on", false)
@@ -135,5 +137,42 @@ func TestAStackedChildsProvenCarrierOutlivesTheCarriersRow(t *testing.T) {
 	}
 	if kept := stored.Carried; kept == nil || kept.Number != waitRootNumber || kept.SHA != waitRootMerge || kept.Holds != waitChildMerge {
 		t.Fatalf("%s's kept carrier = %+v, want #%d at %s holding %s", waitChild, kept, waitRootNumber, waitRootMerge, waitChildMerge)
+	}
+}
+
+// A next change without a pull request does not replace the child's stacked merge. It must still
+// wait for a merge that contains its work, even when starting the next change clears its old row.
+func TestAStackedChildKeepsWaitingAfterItsOwnNextChange(t *testing.T) {
+	t.Parallel()
+	rig := stackedChildRig(t)
+	rig.engine.cfg.ProductionCheckRole = claim.RoleTester
+	defect := rig.seedDefect(waitChild, "The page was blank after a save.")
+	answer := answerOf(waitChild, nil, onRootsBranch(passing("c-child", waitChildMerge)))
+	rig.read(waitChild, answer)
+	rig.started(waitChild, changeGeneration, 1)
+	if pr := storedPullRequest(t, rig.pool, waitRepo, waitChildNumber); pr != nil {
+		t.Fatalf("premise: #%d after the child's change starts = %+v, want its row cleared", waitChildNumber, pr)
+	}
+
+	rig.withdraw(waitChild, defect, "The test fixture was empty.")
+	rig.readAt(waitChild, changeGeneration, answer)
+	if ended := rig.stored(waitChild).Ended; ended == nil || ended.Generation != changeGeneration || ended.PullRequest != 0 {
+		t.Fatalf("the stored wait's end = %+v, want change %d ended without a pull request", ended, changeGeneration)
+	}
+	if check := productionCheck(t, rig.pool, waitChild); check != nil {
+		t.Errorf("production check after the next change = %+v, want none until a merge carries #%d", check, waitChildNumber)
+	}
+	rig.stands(waitChild, phase.Verifying, "testing")
+	rig.holdsUncarried("after its next change ended without a pull request", true)
+	rig.readAt(waitChild, changeGeneration, answer)
+	rig.stands(waitChild, phase.Verifying, "testing")
+
+	rig.mergeRoot()
+	answer.Carried = &record.WaitCarried{WaitMerge: record.WaitMerge{Repo: waitRepo, Number: waitRootNumber,
+		SHA: waitRootMerge, Head: headOne, Base: "main", MergedAt: rig.now}, Holds: waitChildMerge}
+	rig.readAt(waitChild, changeGeneration, answer)
+	rig.holdsUncarried("after the read proves the carrier of the cleared merge", false)
+	if check := productionCheck(t, rig.pool, waitChild); check == nil || !check.Open() || check.Number != waitRootNumber || check.MergeSHA != waitRootMerge {
+		t.Errorf("production check after the proof = %+v, want it open on #%d at %s", check, waitRootNumber, waitRootMerge)
 	}
 }

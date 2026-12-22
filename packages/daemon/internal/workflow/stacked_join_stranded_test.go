@@ -161,11 +161,18 @@ func TestAMergeIntoAnotherIssuesJoinBranchIsStrandedThere(t *testing.T) {
 			assertWaitOf(t, pool, child, "", time.Time{})
 			notices := noticesOf(t, pool, child, record.PRMergedIntoBaseNotice)
 			stranded := slices.IndexFunc(notices, func(notice record.Notice) bool {
+				if tc.into == join {
+					return strings.Contains(notice.Reason, tc.stranded) &&
+						strings.Contains(notice.Reason, "A join run must first carry the change from `"+join+"` to `"+base+"`") &&
+						strings.Contains(notice.Reason, "Its production check opens on that merge.") &&
+						!strings.Contains(notice.Reason, "No production check opens or waits")
+				}
 				return strings.Contains(notice.Reason, "is on `"+join+"`") && strings.Contains(notice.Reason, tc.stranded) &&
 					strings.Contains(notice.Reason, "No production check opens or waits")
 			})
 			if stranded < 0 {
-				t.Errorf("%s's %s notices = %+v, want one saying the change is on %s, naming %s, with no production check", child, record.PRMergedIntoBaseNotice, notices, join, tc.stranded)
+				t.Errorf("%s's %s notices = %+v, want one that names %s and explains how the change reaches %s",
+					child, record.PRMergedIntoBaseNotice, notices, tc.stranded, base)
 			}
 			for _, notice := range notices {
 				for _, said := range []string{"only with the merge of `" + join + "`", "waits for `" + base + "`", "waits for `" + join + "`"} {

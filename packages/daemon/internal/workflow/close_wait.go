@@ -35,19 +35,16 @@ type closeView struct {
 	carry    stackedCarry
 }
 
-// stackedCarry is a child's own merge into another issue's branch (record.StackedOwnMerge), nil
-// where the issue has none, and the merge a read proved carries it on (carried), zero while none
-// has: what the close reads in that merge's place (record.CloseFacts.Carried), and what the stored
-// wait keeps (record.StoredWait.Carried).
+// stackedCarry holds the child's own stacked merge and the proof that carries it, if any.
 type stackedCarry struct {
-	own     *record.PullRequest
-	carried record.Merge
+	own   *record.WaitMerge
+	proof *record.WaitCarried
 }
 
 // uncarried says whether c's merge still waits for a read that proves its carrier, which holds the
 // close (record.PullRequestHoldUncarried).
 func (c stackedCarry) uncarried() bool {
-	return c.own != nil && !c.carried.Merged()
+	return c.own != nil && c.proof == nil
 }
 
 // closeWait is the one reader of the predicate's inputs: it reads each of them for issue in tx and
@@ -71,7 +68,7 @@ func (e *Engine) closeWait(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 // (dispatch://INFRA-5910 D4); a move into verifying reads none, since closeMerged makes it only
 // where none holds. A child's own merge into another issue's branch holds it too while no read
 // proved its carrier, and the carrier a read proved is the merge the production term reads
-// (carrierOf). The production term reads every check of the generation and leaves out
+// (stackedCarryOf). The production term reads every check of the generation and leaves out
 // replaced assessments in the judge. The unmerged heads come from the newest read that counts; a
 // stale read cannot start a change.
 func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issue, stored record.StoredWait) (closeView, error) {
@@ -123,11 +120,14 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 			}
 		}
 	}
-	carry, err := e.carrierOf(ctx, tx, issue, view.answer, stored)
+	carry, err := stackedCarryOf(ctx, tx, e.store, issue, stored, view.answer)
 	if err != nil {
 		return closeView{}, err
 	}
-	view.carry, view.facts.Carried = carry, carry.carried
+	view.carry = carry
+	if carry.proof != nil {
+		view.facts.Carried = carry.proof.Merge()
+	}
 	if carry.uncarried() {
 		view.facts.PullRequests = append(view.facts.PullRequests,
 			record.HeldPullRequest{Repo: carry.own.Repo, Number: carry.own.Number, Hold: record.PullRequestHoldUncarried})
@@ -136,29 +136,45 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return view, nil
 }
 
-// carrierOf reads, for issue, a child whose own merge went into another issue's branch
-// (record.StackedOwnMerge, the one reader the daemon's close read shares), what carries that merge
-// on: the carrier the stored wait kept for that merge commit (record.StoredWait.Carried), since a
-// carrier's row can go after its proof, else the carrier of the earliest path that answer, the
-// newest read's, proves (provenCarrier), as the merge the production check looks at (carriedMerge).
-// While neither stands, the close waits for that merge (stackedCarry.uncarried). Any other issue
-// answers no merge.
-func (e *Engine) carrierOf(ctx context.Context, tx pgx.Tx, issue record.Issue, answer *record.CheckReadAnswer, stored record.StoredWait) (stackedCarry, error) {
-	own, err := record.StackedOwnMerge(ctx, e.store, tx, issue)
-	if err != nil || own == nil {
+// stackedCarryOf reads the own merge independently of the current snapshot, which a later
+// linked merge can replace. If a next change clears the merge row without replacing it,
+// the stored wait still names what needs a carrier. A kept proof outlives the carrier's row.
+func stackedCarryOf(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue, stored record.StoredWait, answer *record.CheckReadAnswer) (stackedCarry, error) {
+	row, err := records.MergePullRequestRow(ctx, tx, issue.Key)
+	if err != nil {
 		return stackedCarry{}, err
 	}
+	own := stored.Stacked
+	if row != nil && row.Issue == issue.Key && ownMergeTakes(issue, row) {
+		own = nil
+		if row.MergedIntoIssueBase {
+			snapshot := record.WaitMerge(row.MergeSnapshot())
+			own = &snapshot
+		}
+	}
+	if own == nil {
+		return stackedCarry{}, nil
+	}
 	carry := stackedCarry{own: own}
-	if kept := stored.Carried; kept != nil && kept.Carries(own.MergeSHA) {
-		carry.carried = kept.Merge()
-		return carry, nil
+	if kept := stored.Carried; kept != nil && kept.Carries(own.SHA) {
+		carry.proof = kept
+	} else if answer != nil && answer.Carried != nil && answer.Carried.Carries(own.SHA) {
+		carry.proof = answer.Carried
 	}
-	carrier, err := e.provenCarrier(ctx, tx, own, answer)
-	if err != nil || carrier == nil {
-		return carry, err
-	}
-	carry.carried = e.carriedMerge(issue, *carrier)
 	return carry, nil
+}
+
+// StackedMergeToProve is the child's own stacked merge, if it still needs a GitHub comparison.
+func StackedMergeToProve(ctx context.Context, tx pgx.Tx, records record.Store, issue record.Issue) (*record.WaitMerge, error) {
+	stored, err := storedWaitOf(issue)
+	if err != nil {
+		return nil, err
+	}
+	carry, err := stackedCarryOf(ctx, tx, records, issue, stored, nil)
+	if err != nil || !carry.uncarried() {
+		return nil, err
+	}
+	return carry.own, nil
 }
 
 // openChildren is each child of the read's Dispatch issue that the children-first rule reads as
@@ -240,9 +256,8 @@ func putStoredWait(issue *record.Issue, stored record.StoredWait) error {
 // (record.Store.ClearWaitShown), so a write of the wait between the end and that upload loses no
 // end of a change from the document.
 //
-// Carried is the carrier view's read proved, or the stored wait kept, for a child's own merge into
-// another issue's branch (stackedCarry), with old's since where old kept the same proof, so the
-// proof outlives the carrier's row.
+// Stacked and Carried keep the child's own stacked merge and the proof if known. The next
+// change can clear the child's merge row, and the carrier's next change can clear its row.
 func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWait, now time.Time) record.StoredWait {
 	wait := view.wait
 	stored := record.StoredWait{Entered: old.Entered, EnteredGeneration: old.EnteredGeneration, UnlistedTold: wait.Told, Ended: old.Ended,
@@ -250,13 +265,15 @@ func (e *Engine) waitOf(issue record.Issue, view closeView, old record.StoredWai
 	if view.answer == nil {
 		stored.VerificationArtifactID = old.VerificationArtifactID
 	}
-	if carried := view.carry.carried; view.carry.own != nil && carried.Merged() {
-		kept := record.WaitCarried{Repo: carried.Repo, Number: carried.Number, Head: carried.Head, SHA: carried.SHA, Base: carried.Base,
-			MergedAt: carried.MergedAt, Holds: view.carry.own.MergeSHA, Since: now}
-		if was := old.Carried; was != nil && was.Carries(kept.Holds) && was.Number == kept.Number && strings.EqualFold(was.SHA, kept.SHA) {
-			kept.Since = was.Since
+	stored.Stacked = view.carry.own
+	if proof := view.carry.proof; proof != nil {
+		if !proof.Since.IsZero() {
+			stored.Carried = proof
+		} else {
+			kept := *proof
+			kept.Since = now
+			stored.Carried = &kept
 		}
-		stored.Carried = &kept
 	}
 	var keeps bool
 	stored.Failed, keeps = failedRead(view, old)
@@ -984,10 +1001,10 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 	checks := view.assessed
 	own := view.carry.own
 	var merges []record.Merge
-	if carried := view.carry.carried; carried.Merged() {
+	if carried := view.facts.Carried; carried.Merged() {
 		merges = append(merges, carried)
 	}
-	if own == nil || issue.Merge.Number != own.Number || !e.sameRepository(issue.Merge.Repo, own.Repo) {
+	if own == nil || !e.snapshotNames(issue, own.Repo, own.Number) {
 		merges = append(merges, issue.Merge)
 	}
 	for _, pr := range runs {
@@ -1525,8 +1542,7 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 }
 
 // writeWait writes the stored wait where its JSON changed. Only a change of the terms
-// close-wait.md renders queues its row: a change of Failed or of VerificationArtifactID alone
-// writes no version.
+// close-wait.md renders queues its row. Internal read state and carrier proof alone queue no version.
 func (e *Engine) writeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, old, stored record.StoredWait) error {
 	same, after, err := sameStoredWait(old, stored)
 	if err != nil || same {
@@ -1538,6 +1554,8 @@ func (e *Engine) writeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, o
 	}
 	old.Failed, stored.Failed = nil, nil
 	old.VerificationArtifactID, stored.VerificationArtifactID = "", ""
+	old.Stacked, stored.Stacked = nil, nil
+	old.Carried, stored.Carried = nil, nil
 	if shownSame, _, err := sameStoredWait(old, stored); err != nil || shownSame {
 		return err
 	}

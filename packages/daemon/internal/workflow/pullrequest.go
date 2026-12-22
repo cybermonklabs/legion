@@ -1508,7 +1508,7 @@ func (e *Engine) openStackedChecks(ctx context.Context, tx pgx.Tx, project strin
 // issue's branch carries nothing on.
 //
 // On the same walk it asks a read of the checks of each child in verifying whose own merge into
-// another issue's branch is such a merge (record.StackedOwnMerge, askCloseRead), which waits for a
+// another issue's branch is such a merge (StackedMergeToProve, askCloseRead), which waits for a
 // merge that carries it on (record.PullRequestHoldUncarried). The read compares the merges on
 // GitHub (daemon's readCarriers), so GitHub's answers, not the merges' times, prove the carrier.
 func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged *record.PullRequest) error {
@@ -1523,7 +1523,7 @@ func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged
 	for frontier := []string{merged.Branch}; len(frontier) > 0; {
 		base := frontier[0]
 		frontier = frontier[1:]
-		if join := base + claim.JoinBranchSuffix; claim.JoinedBranch(base) == base && claim.JoinedBranch(join) == base && !seen[join] {
+		if join := claim.JoinBranchOf(base); join != "" && !seen[join] {
 			seen[join] = true
 			frontier = append(frontier, join)
 		}
@@ -1546,11 +1546,11 @@ func (e *Engine) closeOtherTasksCarriedBy(ctx context.Context, tx pgx.Tx, merged
 					continue
 				}
 				if issue.Phase == phase.Verifying {
-					own, err := record.StackedOwnMerge(ctx, e.store, tx, *issue)
+					own, err := StackedMergeToProve(ctx, tx, e.store, *issue)
 					if err != nil {
 						return err
 					}
-					if own != nil && own.Number == pr.Number && e.sameRepository(own.Repo, pr.Repo) {
+					if own != nil && e.samePullRequest(own.PullRequest(), *pr) {
 						if err := e.askCloseRead(ctx, tx, *issue); err != nil {
 							return err
 						}
@@ -1635,13 +1635,10 @@ func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stack
 	if takes && issue.Phase != phase.Done {
 		reason := fmt.Sprintf("Pull request #%d merged into `%s`. It is the merge of %s: it ends its task, and the close of %s waits for its checks and for a merge out of other issues' branches, into the default branch `%s` or another base that is no issue's branch, that carries its merge commit %s on, which GitHub's comparisons prove.",
 			pr.Number, pr.Base, issue.Key, issue.Key, issue.DefaultBranch, pr.MergeSHA)
-		switch {
-		case join:
-			reason += stackedJoinClause(issue.DefaultBranch, pr)
-			if checksProduction {
-				reason += strandedCheckWords
-			}
-		case checksProduction:
+		if join {
+			reason += fmt.Sprintf(" A join run must first carry the change from `%s` to `%s`.", pr.Base, claim.JoinedBranch(pr.Base))
+		}
+		if checksProduction {
 			reason += " Its production check opens on that merge."
 		}
 		return reason + fmt.Sprintf(" Write no status on %s: its checks close it, or a person does.", issue.Key)

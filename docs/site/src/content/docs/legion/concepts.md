@@ -166,7 +166,7 @@ Dispatch shows it `in_progress`, and no role of it works: the architect's `sign_
 under it is open, it goes back by itself to the phase it held, a held test, review or acceptance
 as the first step of its plan after the implementer's (`testing` on the default steps) unless its
 pull request merged during the wait, with a task that names the children that merged during
-the wait. A merge into another issue's branch is no merge of the parent or of a child here. The
+the wait. A merge into another issue's branch is not a merge of the parent here. The
 return asks for no merge of the base into its branch, which takes its base under the
 rules of any other pull request.
 Parent checking uses the pushed parent head merged with the needed base tip in the tester's or reviewer's private checkout.
@@ -900,13 +900,10 @@ person closes the root. The merge that carries the change to the default branch 
 is not another issue's closes the open pull requests of the issue's other tasks, with `Merged in
 #<n>.`, and the production check, where the project runs one, opens on it. Where no read proved a
 carrier, as for a root, or a child a person closed first, the check waits for that merge by the
-merges' times. A path into another issue's join branch ([another issue's
-branch](/legion/legion/running-legion/#the-github-apps)), directly or through another base, opens
-no production check by those times, records no wait and closes no other task's pull request, and
-the `pr-merged-into-base` notice tells the architect why: the change does not reach its task's
-branch on its own, since nothing Legion records merges the join into that branch again unless the
-task's join row runs again (a retry, a repair or a later join). A child's read can still prove such
-a path once a join run carried the change on.
+merges' times. That fallback opens no production check, records no wait and closes no other task's
+pull request for a path that reaches another issue's [join branch](/legion/legion/running-legion/#the-github-apps).
+A join branch does not carry the change to its task's branch until the task's join runs again.
+A child's close read can prove the path after that join. The merge notice names what still has to happen.
 
 A conflict with the base, and a check the base's newer code breaks, are the merger's to resolve,
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its

@@ -269,7 +269,7 @@ func TestAChildsMergeIntoAnotherIssuesBranchWithNoPullRequestIsItsMerge(t *testi
 //
 // The fault it catches is a child's merge into another issue's branch that moves nothing (its
 // control: ownMergeTakes reading such a merge as none, under which the child stays in merging), and
-// a carrier taken from a merge time (its control: carrierOf proving the earliest later merge of the
+// a carrier taken from a merge time (its control: stackedCarryOf taking the earliest later merge of the
 // base, under which the base's merge opens the child's production check).
 func TestAChildsMergeIntoAStackedBaseWaitsForItsCarrier(t *testing.T) {
 	t.Parallel()
