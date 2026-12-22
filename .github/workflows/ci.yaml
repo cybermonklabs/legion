@@ -123,6 +123,7 @@ jobs:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     permissions:
       contents: read
+      actions: read # the live test times (select.sh)
     outputs:
       # By `<job>-<leg>`: each test job's legs and their limits (no if: reads them), then each leg's
       # test step limit and, on a run that owes the daily pair, its daily step's.
@@ -196,21 +197,14 @@ jobs:
           cache-r2-bucket: ${{ secrets.LEGION_CACHE_R2_BUCKET }}
           cache-r2-access-key-id: ${{ secrets.LEGION_CACHE_R2_ACCESS_KEY_ID }}
           cache-r2-secret-access-key: ${{ secrets.LEGION_CACHE_R2_SECRET_ACCESS_KEY }}
+      # why: .github/ci-notes/ci-job-targets.md#the-live-test-times
       - name: Select each leg's tests from the graph
         id: select
         env:
           CI_JOB: ${{ inputs.job }}
           CI_LEG_FRESH: ${{ inputs.fresh }}
-        run: |
-          route=$(cat "$RUNNER_TEMP/route")
-          impacted=()
-          if [ "$route" = pull_request ]; then
-            base=$(cat "$RUNNER_TEMP/ci-targets/base.txt")
-            .github/scripts/ci-targets/impacted.sh "$base" "$RUNNER_TEMP/ci-targets/impacted.txt"
-            impacted=(--impacted "$RUNNER_TEMP/ci-targets/impacted.txt" --base "$base")
-          fi
-          bazel run //tools/bazelci/cmd/ci-executed -- --workspace "$GITHUB_WORKSPACE" > "$RUNNER_TEMP/ci-targets/ci-executed.json"
-          .github/scripts/ci-targets/targets.py select --route "$route" --job "$CI_JOB" --execution "$RUNNER_TEMP/ci-targets/ci-executed.json" "${impacted[@]}" --out "$RUNNER_TEMP/ci-targets"
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/ci-targets/select.sh
       # overwrite: a re-run of targets replaces the earlier attempt's artifact, which
       # upload-artifact would otherwise refuse.
       - name: Keep the selection for the legs and ci-ok
@@ -835,7 +829,7 @@ jobs:
       # The module cache made writable, then go-envoy-test, as on the arm64 legs.
       - *writable-go-modules
       - *restore-go-envoy-test
-      # go-envoy-infra, as on the arm64 legs, for host_pulumilive_test's build of the provider.
+      # go-envoy-infra, as on the arm64 legs, for host_pulumilive_test's host-go build of the SDK.
       - *writable-go-modules-infra
       - *restore-go-envoy-infra
       # go-envoy-darwin-vet, where the part holds //packages/envoy:go_vet_darwin: that vet's own
@@ -916,6 +910,18 @@ jobs:
           driver-opts: |
             provenance-add-gha=false
             image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+      # Restore only on the leg that declares this cache, never on the cold comparison.
+      # why: .github/ci-notes/ci-job-worker-image.md#how-ci-reuses-the-tar-compile
+      - id: worker-tar-cache
+        if: steps.restores.outputs.worker-tar-cache == 'true' && !inputs.fresh && env.CI_DAILY_PAIR != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/worker-tar-cache
+          key: worker-tar-v1-${{ runner.arch }}-${{ hashFiles('packages/daemon/docker/worker.Dockerfile', 'packages/daemon/docker/tar/apply-patches.sh', 'packages/daemon/docker/tar/patches/**', '.dockerignore') }}
+          restore-keys: worker-tar-v1-${{ runner.arch }}-
+      - name: Give the worker image build its restored tar cache
+        if: steps.worker-tar-cache.outputs.cache-matched-key != ''
+        run: echo "LEGION_WORKER_TAR_CACHE=$RUNNER_TEMP/worker-tar-cache" >> "$GITHUB_ENV"
       - name: Pull the test container images
         if: steps.restores.outputs.empty != 'true'
         uses: ./.github/actions/pull-test-images

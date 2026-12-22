@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/goroutinetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/procgroup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -408,6 +409,9 @@ func Start(t testing.TB, name string, cmd *exec.Cmd) *Process {
 // StartThen is Start with afterExit, which runs once cmd.Wait has returned and before Exited is
 // closed, in the goroutine that waits on the process. So whoever sees Exited closed sees what
 // afterExit did. afterExit never runs for a process that did not start, and nil runs nothing.
+// The test's end waits for Exited after its kill for stopWait, and after a second kill for
+// secondKillWait; then it fails the test with Errorf, naming the process's pid and command, with
+// every goroutine's stack, and returns while the process's wait goes on.
 func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Process {
 	t.Helper()
 	exited := make(chan struct{})
@@ -457,15 +461,56 @@ func StartThen(t testing.TB, name string, cmd *exec.Cmd, afterExit func()) *Proc
 		t.Fatalf("start %s: %v", name, err)
 	}
 	t.Cleanup(func() {
-		mu.Lock()
-		if !released {
-			procgroup.Kill(cmd.Process.Pid)
+		// kill reports whether it also killed the process group the process leads.
+		kill := func() (group bool) {
+			mu.Lock()
+			if !released {
+				procgroup.Kill(cmd.Process.Pid)
+				group = true
+			}
+			mu.Unlock()
+			_ = cmd.Process.Kill()
+			return group
 		}
-		mu.Unlock()
-		_ = cmd.Process.Kill()
-		<-exited
+		kill()
+		if exitedWithin(exited, stopWait) {
+			return
+		}
+		secondKill := "a second kill of it"
+		if kill() {
+			secondKill += " and of the process group it leads"
+		}
+		if exitedWithin(exited, secondKillWait) {
+			return
+		}
+		t.Errorf("%s (pid %d, %s) was still not reported exited %s after the test's end killed it and %s after %s: a child it left may hold its output, which its wait reads to the end, or afterExit has not returned; every goroutine:\n%s",
+			name, cmd.Process.Pid, cmd, stopWait, secondKillWait, secondKill, strings.Join(goroutinetest.Traces(), "\n\n"))
 	})
 	return process
+}
+
+// stopWait is how long the end of a test waits for a process StartThen started to be reported
+// exited (Exited) once it has killed it, before it kills it again: testwait.CleanupShare, the
+// share of the margin before go test's alarm that a cleanup may wait for what it has just ended.
+const stopWait = testwait.CleanupShare
+
+// secondKillWait is how long the end of a test waits after its second kill of a process before it
+// fails the test naming the process. A SIGKILL ends a process at once, so what still holds Exited
+// then is no process of its group: a child that left the group holding the process's output, or
+// afterExit.
+const secondKillWait = 2 * time.Second
+
+// exitedWithin reports whether exited is closed within d on the wall clock, which a process's exit
+// is measured on, and not on the step clock a child test's waits read (testwait.SetUpDone).
+func exitedWithin(exited <-chan struct{}, d time.Duration) bool {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-exited:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 // CloseExtraFiles closes the test's copy of every file in cmd.ExtraFiles. Call it once cmd.Start

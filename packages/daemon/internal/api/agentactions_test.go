@@ -32,6 +32,24 @@ func askAgentAction(t *testing.T, h *harness, route, issue string, role claim.Ro
 	return h.request(http.MethodPost, route, ClaimRequest{GrantID: controllerGrant(t, h).GrantID, Issue: issue, Role: string(role)}, nil)
 }
 
+func TestAgentDoorReleasesItsClaimPin(t *testing.T) {
+	h := freshSessionHarness(t, &phaseRestarter{})
+	readyImplementer(t, h)
+	grant := controllerGrant(t, h)
+	released := 0
+	h.supervisor.mu.Lock()
+	h.supervisor.onRelease = func() { released++ }
+	h.supervisor.mu.Unlock()
+	recorder := h.request(http.MethodPost, "/legion/v1/agents/stop",
+		ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("stop = %d; body %s", recorder.Code, recorder.Body)
+	}
+	if released != 1 {
+		t.Errorf("the agent request released %d pins, want one", released)
+	}
+}
+
 // wantAgentActionAnswer holds a success of the controller's agent actions to its status and
 // its body: the claim's state after the request.
 func wantAgentActionAnswer(t *testing.T, recorder *httptest.ResponseRecorder, status int, want AgentActionResponse) {

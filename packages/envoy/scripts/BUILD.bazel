@@ -138,8 +138,8 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# Job test-x86_64: the corpus copy's launch and stopped-container refusal, with stand-in storage and
-# Docker commands.
+# Job test-x86_64: the restore source and migration tests for corpus-copy.sh, the copy run's restore
+# of the evaluation export (fakes curl, gunzip and psql; no network or Postgres).
 harness_test(
     name = "corpus_copy_test",
     src = "corpus-copy.test.sh",
@@ -288,11 +288,14 @@ harness_test(
 )
 
 # Job test-x86_64: the isolation test for project-secrets-check.sh (fakes the stack, curl,
-# agent-secrets, bun and psql).
+# agent-secrets, bun and psql), with the host-tools.sh the script sources.
 harness_test(
     name = "project_secrets_check_test",
     src = "project-secrets-check.test.sh",
-    data = [":files"],
+    data = [
+        ":files",
+        "//scripts/e2e/lib:reads_envoy_scripts",
+    ],
     deadline = 900,
     tags = ["x86_64"],
 )
@@ -302,16 +305,6 @@ harness_test(
 harness_test(
     name = "proxy_chain_check_test",
     src = "proxy-chain-check.test.sh",
-    data = [":files"],
-    deadline = 900,
-    tags = ["x86_64"],
-)
-
-# Job test-x86_64: the password test for restore-dispatch-dump.sh (fakes psql and pg_restore; no
-# real Postgres).
-harness_test(
-    name = "restore_dispatch_dump_test",
-    src = "restore-dispatch-dump.test.sh",
     data = [":files"],
     deadline = 900,
     tags = ["x86_64"],
@@ -499,12 +492,15 @@ harness_test(
 )
 
 # The programs e2e-refill.sh runs, in one directory under the names it runs them by: the refill
-# rig, fixturebuckets, the listener, the NATS server and loopbackhost, each built with cgo off.
+# rig, fixturebuckets, the listener, the listener the interrupt(stop) phase starts (a test build
+# whose session registry ends a read that delivers nothing for 2 s as timed out and reads the
+# bucket again 500 ms later), the NATS server and loopbackhost, each built with cgo off.
 # keep
 static_binaries(
     name = "e2e_refill_binaries",
     binaries = {
         "//packages/envoy/cmd/listener": "listener",
+        "//packages/envoy/cmd/listener:listener_test_quick_reread": "listener-quick-reread",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/loopbackhost": "loopbackhost",
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
@@ -558,7 +554,13 @@ filegroup(
 
 filegroup(
     name = "reads_scripts_search_measure",
-    srcs = ["fixtures/pg-url.json"],
+    srcs = [
+        # copy_run_job.py reads the tables corpus-copy.sh restores when it is imported, so every
+        # module of //scripts/search-measure:unittest_test that imports it needs the list.
+        "corpus-copy-tables.txt",
+        # pg_test.py reads its corpus.
+        "fixtures/pg-url.json",
+    ],
     visibility = ["//scripts/search-measure:__pkg__"],
 )
 
@@ -624,6 +626,7 @@ exports_files(
         "//packages/envoy/internal/cipher/proxyrules:__pkg__",
         "//tests/models:__pkg__",
         "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
     ],
 )
 
@@ -954,7 +957,7 @@ bun_script_test(
     ],
 )
 
-# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
 
 # The historical web builder //packages/dispatch:e2e_data reads build-dispatch-build.sh, and the

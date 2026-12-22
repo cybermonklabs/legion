@@ -698,7 +698,7 @@ func assertStartRefused(t *testing.T, pool *pgxpool.Pool, engine *Engine, key st
 	if starts := roleStartsOf(t, pool, key, role); len(starts) != previousStarts {
 		t.Fatalf("the %s has %d queued starts, want %d: the deployment no longer lists its model", role, len(starts), previousStarts)
 	}
-	if task := taskOf(t, pool, engine, key); task.State != record.TaskRunning || task.Place != stepPlace(place) || task.StoppedReason != "" {
+	if task, found := tasksOf(t, pool, engine, key)["a"]; !found || task.State != record.TaskRunning || task.Place != stepPlace(place) || task.StoppedReason != "" {
 		t.Fatalf("task a = %s at %+v stopped for %q, want it running at step %d and stopped for nothing", task.State, task.Place, task.StoppedReason, place)
 	}
 	if issue := issueOf(t, pool, engine, key); issue.Phase == phase.Held || issue.Hold != nil {

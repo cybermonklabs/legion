@@ -319,7 +319,7 @@ func ConflictNotice(pr *PullRequest) string {
 // every row a release before Checks queued does, gives the reason without the names. A row is
 // decoded strictly (DecodeOutboxPayload, DisallowUnknownFields), so a release before Checks
 // refuses a row that carries `checks`, and its rollback takes that key off the queued
-// merge_forward rows first (docs/kubernetes.md, "Rolling back the release that names the checks a
+// merge_forward rows first (docs/rollbacks/sections/rolling-back-the-release-that-names-the-checks-a-merge-forward-waits-on.md, "Rolling back the release that names the checks a
 // merge forward waits on").
 //
 // SentLaunch is carried by an ask the workflow sent again at a launch of the asked role's claim
@@ -332,7 +332,7 @@ func ConflictNotice(pr *PullRequest) string {
 // credited to the launch the daemon read before the publish. Every other row carries none.
 // A release before the key refuses a row that carries it
 // (DecodeOutboxPayload, DisallowUnknownFields), so its rollback takes the key off such rows first,
-// leaving a plain ask (docs/kubernetes.md, "Rolling back the release that holds every worker while
+// leaving a plain ask (docs/rollbacks/sections/rolling-back-the-release-that-holds-every-worker-while-a-merge-forward-is-owed.md, "Rolling back the release that holds every worker while
 // a merge forward is owed").
 //
 // It is a row of its own kind rather than a RoleMessage, because a RoleMessage ends undelivered on

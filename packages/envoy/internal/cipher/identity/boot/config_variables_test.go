@@ -249,20 +249,20 @@ func TestEachProviderLoadsItsVariablesAsConfigDid(t *testing.T) {
 			refusal: "BROKER_EXCHANGE_JOB_ACCOUNTS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present",
 		},
 		{
-			variable: "BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS",
+			variable: "BROKER_EXCHANGE_ISSUE_CREATE_PODS",
 			good: cluster(map[string]string{
-				"BROKER_EXCHANGE_K8S_AUDIENCE":          varExchangeAud,
-				"BROKER_EXCHANGE_ACCOUNTS":              varAccount + "=" + varProject + "=" + varPerson,
-				"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS": varAccount,
+				"BROKER_EXCHANGE_K8S_AUDIENCE":      varExchangeAud,
+				"BROKER_EXCHANGE_ACCOUNTS":          varAccount + "=" + varProject + "=" + varPerson,
+				"BROKER_EXCHANGE_ISSUE_CREATE_PODS": varAccount + "=example-project-controller",
 			}),
 			read: func(t *testing.T, cfg config.Config) {
 				pods, _ := boot.ConfigOf[kubernetes.Config](cfg.Identity, kubernetes.Kind)
-				if len(pods.Accounts) != 1 || pods.Accounts[0].Account != varAccount || !pods.Accounts[0].IssueCreate {
-					t.Errorf("the pod provider's accounts = %+v, want %s marked IssueCreate", pods.Accounts, varAccount)
+				if len(pods.Accounts) != 1 || pods.Accounts[0].Account != varAccount || pods.Accounts[0].IssueCreatePod != "example-project-controller" {
+					t.Errorf("the pod provider's accounts = %+v, want %s naming the issue-create pod example-project-controller", pods.Accounts, varAccount)
 				}
 			},
-			bad:     map[string]string{"BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS": varAccount},
-			refusal: "BROKER_EXCHANGE_ISSUE_CREATE_ACCOUNTS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present",
+			bad:     map[string]string{"BROKER_EXCHANGE_ISSUE_CREATE_PODS": varAccount + "=example-project-controller"},
+			refusal: "BROKER_EXCHANGE_ISSUE_CREATE_PODS needs BROKER_K8S_OIDC_ISSUER and BROKER_EXCHANGE_K8S_AUDIENCE, whose tokens its pods present",
 		},
 		{
 			variable: "BROKER_NATS_K8S_AUDIENCE",

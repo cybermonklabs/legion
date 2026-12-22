@@ -85,6 +85,8 @@
       "Cores.Workflow.Faults.MergeTakenOffMain",
       "Cores.Workflow.Witnesses.DoneUnattested",
       "Cores.Workflow.Faults.FirstStartRejoin",
+      "Cores.Workflow.Faults.FinishDoneUnpassed",
+      "Cores.Workflow.Faults.PassLosesWitness",
       "Cores.Workflow.Faults.OnMainStaleJoinSkips",
       "Cores.Workflow.Faults.OnMainWaitingPasses",
       "Cores.Workflow.HeldRelease",
@@ -96,6 +98,7 @@
       "Cores.Workflow.Faults.ProgressLinkedRejection",
       "Cores.Workflow.Faults.ProgressMergedGateWaits",
       "Cores.Workflow.Faults.ProgressUnreadWaits",
+      "Cores.Workflow.Faults.ReleaseForgotten",
       "Cores.Workflow.Progress",
       "Cores.Workflow.ProgressAttestPass",
       "Cores.Workflow.ProgressAvailable",
@@ -109,6 +112,7 @@
       "Cores.Workflow.ProgressCloseRead",
       "Cores.Workflow.ProgressCloseRoute",
       "Cores.Workflow.ProgressCloseSettle",
+      "Cores.Workflow.ProgressCloseVerifying",
       "Cores.Workflow.ProgressCloseWhole",
       "Cores.Workflow.ProgressEntry",
       "Cores.Workflow.ProgressEntryAttest",
@@ -837,9 +841,9 @@
       "test": "TestLean_Witnesses_RevokeInputs_done_input_revoked"
     },
     {
-      "name": "Workflow.Witnesses.RevokeInputs.verifying_input_revoked",
+      "name": "Workflow.Witnesses.RevokeInputs.verifying_input_held",
       "module": "Cores.Workflow.Witnesses.RevokeInputs",
-      "test": "TestLean_Witnesses_RevokeInputs_verifying_input_revoked"
+      "test": "TestLean_Witnesses_RevokeInputs_verifying_input_held"
     },
     {
       "name": "Workflow.Witnesses.RevokeInputs.on_main_input_skipped",
@@ -860,6 +864,31 @@
       "name": "Workflow.Witnesses.RevokeInputs.done_again_through_finishAttested",
       "module": "Cores.Workflow.Witnesses.RevokeInputs",
       "test": "TestLean_Witnesses_RevokeInputs_done_again_through_finishAttested"
+    },
+    {
+      "name": "Workflow.Witnesses.ReviewHold.rejection_holds_passed_input",
+      "module": "Cores.Workflow.Witnesses.ReviewHold",
+      "test": "TestLean_Witnesses_ReviewHold_rejection_holds_passed_input"
+    },
+    {
+      "name": "Workflow.Witnesses.ReviewHold.rejection_returns_without_verifier",
+      "module": "Cores.Workflow.Witnesses.ReviewHold",
+      "test": "TestLean_Witnesses_ReviewHold_rejection_returns_without_verifier"
+    },
+    {
+      "name": "Workflow.Witnesses.ReviewHold.held_reviewer_does_not_decide",
+      "module": "Cores.Workflow.Witnesses.ReviewHold",
+      "test": "TestLean_Witnesses_ReviewHold_held_reviewer_does_not_decide"
+    },
+    {
+      "name": "Workflow.Witnesses.ReviewHold.held_reviewer_does_not_settle",
+      "module": "Cores.Workflow.Witnesses.ReviewHold",
+      "test": "TestLean_Witnesses_ReviewHold_held_reviewer_does_not_settle"
+    },
+    {
+      "name": "Workflow.Witnesses.ReviewHold.unheld_reviewer_settles",
+      "module": "Cores.Workflow.Witnesses.ReviewHold",
+      "test": "TestLean_Witnesses_ReviewHold_unheld_reviewer_settles"
     },
     {
       "name": "Workflow.DoneOnly.attested_of_taskAttested",
@@ -960,6 +989,16 @@
       "name": "Workflow.LackingRules.returnLacking_returns",
       "module": "Cores.Workflow.LackingRules",
       "test": "TestLean_LackingRules_returnLacking_returns"
+    },
+    {
+      "name": "Workflow.LackingRules.returnLacking_holds",
+      "module": "Cores.Workflow.LackingRules",
+      "test": "TestLean_LackingRules_returnLacking_holds"
+    },
+    {
+      "name": "Workflow.LackingRules.rejoinAttester_records",
+      "module": "Cores.Workflow.LackingRules",
+      "test": "TestLean_LackingRules_rejoinAttester_records"
     },
     {
       "name": "Workflow.LackingRules.gate_shut_on_lacking",
@@ -1735,6 +1774,26 @@
       "name": "Workflow.returnAttested_input_trace",
       "module": "Cores.Workflow.ProofsReturn",
       "test": "TestLean_returnAttested_input_trace"
+    },
+    {
+      "name": "Workflow.returnAttested_held_trace",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_returnAttested_held_trace"
+    },
+    {
+      "name": "Workflow.holdInputs_frame",
+      "module": "Cores.Workflow.ProofsReturn",
+      "test": "TestLean_holdInputs_frame"
+    },
+    {
+      "name": "Workflow.revoke_holds",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_revoke_holds"
+    },
+    {
+      "name": "Workflow.revoke_returns_or_holds",
+      "module": "Cores.Workflow.Proofs",
+      "test": "TestLean_revoke_returns_or_holds"
     },
     {
       "name": "Workflow.returnInputTrace_inputs",
@@ -7642,6 +7701,11 @@
       "test": "TestLean_Progress_engineMove_releases"
     },
     {
+      "name": "Workflow.Progress.heldByVerifying_releases",
+      "module": "Cores.Workflow.ProgressRelease",
+      "test": "TestLean_Progress_heldByVerifying_releases"
+    },
+    {
       "name": "Workflow.Progress.held_releases",
       "module": "Cores.Workflow.ProgressRelease2",
       "test": "TestLean_Progress_held_releases"
@@ -7950,6 +8014,21 @@
       "name": "Workflow.Progress.factsOKL_of",
       "module": "Cores.Workflow.ProgressStated",
       "test": "TestLean_Progress_factsOKL_of"
+    },
+    {
+      "name": "Workflow.Progress.oneSink_refutes_two_sinks",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_oneSink_refutes_two_sinks"
+    },
+    {
+      "name": "Workflow.Progress.oneSink_one_sink",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_oneSink_one_sink"
+    },
+    {
+      "name": "Workflow.Progress.oneSink_two_sinks_at_merge",
+      "module": "Cores.Workflow.ProgressStated",
+      "test": "TestLean_Progress_oneSink_two_sinks_at_merge"
     },
     {
       "name": "Workflow.Progress.allEventsKeep_step",
@@ -9498,6 +9577,56 @@
       "valid_test": "TestLean_Faults_GateWaits_control"
     },
     {
+      "id": "held-without-wait-pass",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HeldWithoutWait",
+      "refutes": "Workflow.LackingRules.returnLacking_holds",
+      "witness": "Workflow.Faults.HeldWithoutWait.refutes_pass",
+      "test": "TestLean_Faults_HeldWithoutWait_refutes_pass",
+      "valid": "Workflow.Faults.HeldWithoutWait.control_pass",
+      "valid_test": "TestLean_Faults_HeldWithoutWait_control_pass"
+    },
+    {
+      "id": "held-without-wait-rejoin",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.HeldWithoutWait",
+      "refutes": "Workflow.LackingRules.rejoinAttester_records",
+      "witness": "Workflow.Faults.HeldWithoutWait.refutes_rejoin",
+      "test": "TestLean_Faults_HeldWithoutWait_refutes_rejoin",
+      "valid": "Workflow.Faults.HeldWithoutWait.control_rejoin",
+      "valid_test": "TestLean_Faults_HeldWithoutWait_control_rejoin"
+    },
+    {
+      "id": "release-forgotten-close-verifying",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.ReleaseForgotten",
+      "refutes": "Workflow.Progress.Close.close_verifying",
+      "witness": "Workflow.Faults.ReleaseForgotten.refutes",
+      "test": "TestLean_Faults_ReleaseForgotten_refutes",
+      "valid": "Workflow.Faults.ReleaseForgotten.control",
+      "valid_test": "TestLean_Faults_ReleaseForgotten_control"
+    },
+    {
+      "id": "pass-loses-witness",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.PassLosesWitness",
+      "refutes": "Workflow.settle_soFar",
+      "witness": "Workflow.Faults.PassLosesWitness.refutes",
+      "test": "TestLean_Faults_PassLosesWitness_refutes",
+      "valid": "Workflow.Faults.PassLosesWitness.control",
+      "valid_test": "TestLean_Faults_PassLosesWitness_control"
+    },
+    {
+      "id": "finish-done-unpassed",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.FinishDoneUnpassed",
+      "refutes": "Workflow.finishAttested_tasks",
+      "witness": "Workflow.Faults.FinishDoneUnpassed.refutes",
+      "test": "TestLean_Faults_FinishDoneUnpassed_refutes",
+      "valid": "Workflow.Faults.FinishDoneUnpassed.control",
+      "valid_test": "TestLean_Faults_FinishDoneUnpassed_control"
+    },
+    {
       "id": "on-main-holds",
       "kind": "lean",
       "module": "Cores.Workflow.Faults.OnMainHolds",
@@ -10426,6 +10555,16 @@
       "test": "TestLean_Faults_MergedInputTold_refutes",
       "valid": "Workflow.Faults.MergedInputTold.control",
       "valid_test": "TestLean_Faults_MergedInputTold_control"
+    },
+    {
+      "id": "revoke-while-verifying",
+      "kind": "lean",
+      "module": "Cores.Workflow.Faults.RevokeWhileVerifying",
+      "refutes": "Workflow.revoke_holds",
+      "witness": "Workflow.Faults.RevokeWhileVerifying.refutes",
+      "test": "TestLean_Faults_RevokeWhileVerifying_refutes",
+      "valid": "Workflow.Faults.RevokeWhileVerifying.control",
+      "valid_test": "TestLean_Faults_RevokeWhileVerifying_control"
     },
     {
       "id": "drops-undone-tasks",

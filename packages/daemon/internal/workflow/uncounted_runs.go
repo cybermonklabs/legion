@@ -29,8 +29,12 @@ import (
 // a boot that runs again opens nothing. A step whose model the deployment does not list has
 // no run: the engine refused its start. This pass must also leave a previously refused start
 // alone when its model comes back: the boot fact reuses the original obligation
-// (handBackRefusedStarts). It answers how many runs it opened. The daemon runs it at each
-// boot, before any fact applies (internal/daemon's openUncountedRuns).
+// (handBackRefusedStarts). No step of an issue held for its plan's tasks that no task needs
+// gets a run either (record.SinksHold): the version that ends the hold starts each task it
+// leaves standing at a step with no open run (endSinksHold), the starts the hold deferred among
+// them, and a step the release before started, which then starts again at its next entry. It
+// answers how many runs it opened. The daemon runs it at each boot, before any fact applies
+// (internal/daemon's openUncountedRuns).
 func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) {
 	issues, err := e.store.LiveIssues(ctx, tx, e.cfg.Project)
 	if err != nil {
@@ -58,6 +62,13 @@ func (e *Engine) OpenUncountedRuns(ctx context.Context, tx pgx.Tx) (int, error) 
 		stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 		if err != nil {
 			return 0, err
+		}
+		// An issue held for its plan's unrecorded needs gets no run: a step of it with no
+		// run may be a start a fact made during the hold, which the core refused and the version
+		// that ends the hold makes (giveStarts, endSinksHold), and an open run there would read as
+		// that start made, so the version would start nothing and the start would be lost.
+		if _, held := record.SinksHold(issue, stored); held {
+			continue
 		}
 		// The issue's experiment variant is read once, at the first run of it opened here.
 		var drawn *record.StepExperiment

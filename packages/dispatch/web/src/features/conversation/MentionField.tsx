@@ -612,10 +612,11 @@ export function MentionField({
   // An inline box is fitted on input. Text it is handed otherwise - a draft restored as it
   // mounts, a host's write - is fitted here as it lands, so a restored draft's second line is not
   // cut off until the next key; typed text, which the input fitted, is not fitted again.
+  // Fit an empty box on mount too, so its first key can grow it without resetting it to auto.
   useLayoutEffect(() => {
     const node = element.current;
     if (!inline || look !== undefined || node === null) return;
-    if (node.value !== inlineFit.current.text) fitInline(node);
+    if (inlineFit.current.minimum === 0 || node.value !== inlineFit.current.text) fitInline(node);
   }, [body, fitInline, inline, look]);
 
   return (
