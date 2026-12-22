@@ -2,6 +2,7 @@ import {
   AGENT_TOPIC_PREFIX,
   LEGION_NOTICE_TOPIC_PREFIX,
   legacyTwin,
+  normalizeSubscriptionTopic,
   ROLE_TOPIC_PREFIX,
   uncapturedTopicWarning,
 } from "@legion/contracts";
@@ -28,6 +29,62 @@ export const STORED_TOPIC_KINDS: readonly string[] = [
   "whatsapp",
   "team",
 ] as const;
+
+/** Raw keys are not follows, but a named removal must still reach the exact key the row holds. */
+export function registrySubscriptionTopics(registered: readonly string[] | undefined): {
+  topics: string[];
+  shortKeys: Map<string, string> | undefined;
+} {
+  const topics: string[] = [];
+  let shortKeys: Map<string, string> | undefined;
+  for (const key of registered ?? []) {
+    if (key.startsWith("notifications.")) {
+      topics.push(key);
+      continue;
+    }
+    const canonical = normalizeSubscriptionTopic(key);
+    if (canonical !== key) {
+      shortKeys ??= new Map();
+      shortKeys.set(canonical, key);
+    }
+  }
+  return { topics, shortKeys };
+}
+
+/** A named unsubscribe can remove a stored short key without subscribing to its full name. */
+export function namedShortRegistryRemovals(
+  named: readonly string[] | undefined,
+  removed: readonly string[],
+  observed: ReadonlyMap<string, string> | undefined
+): ReadonlyMap<string, string> | undefined {
+  if (named === undefined || observed === undefined) return undefined;
+  let exact: Map<string, string> | undefined;
+  for (const topic of named) {
+    const key = observed.get(topic);
+    if (key === undefined || isInboxOrRoleTopic(topic) || removed.includes(topic)) {
+      continue;
+    }
+    exact ??= new Map();
+    exact.set(topic, key);
+  }
+  return exact;
+}
+
+function isInboxOrRoleTopic(topic: string): boolean {
+  return topic.startsWith(AGENT_TOPIC_PREFIX) || topic.startsWith(ROLE_TOPIC_PREFIX);
+}
+
+/** Only retry an exact key that a fresh read of this session's row still shows. */
+export function shortKeysForRetry(
+  pending: readonly string[] | undefined,
+  observed: ReadonlyMap<string, string> | undefined
+): readonly string[] {
+  if (pending === undefined || observed === undefined) return [];
+  return pending.filter((key) => {
+    const full = normalizeSubscriptionTopic(key);
+    return !isInboxOrRoleTopic(full) && observed.get(full) === key;
+  });
+}
 
 /**
  * The stream subjects whose topics carry one agent session's private payload, or the listener's
@@ -178,11 +235,12 @@ export function warningsForNamedTopics(
   answer: Pick<Interest, "session_id" | "warnings">,
   named: readonly string[]
 ): string[] {
+  const canonical = new Set(named.map(normalizeSubscriptionTopic));
   return (answer.warnings ?? []).filter((warning) => {
     const space = warning.indexOf(" ");
     if (space <= 0) return true;
     const topic = warning.slice(0, space);
-    return named.includes(topic) || warning !== uncapturedTopicWarning(topic, answer.session_id);
+    return canonical.has(topic) || warning !== uncapturedTopicWarning(topic, answer.session_id);
   });
 }
 
@@ -219,7 +277,5 @@ export function replayFollowedSubjects(
  * `releasedOnResume`'s rule (`./delivery-ledger`).
  */
 export function rememberedTopics(topics: readonly string[] | undefined): string[] {
-  return (topics ?? []).filter(
-    (topic) => !topic.startsWith(AGENT_TOPIC_PREFIX) && !topic.startsWith(ROLE_TOPIC_PREFIX)
-  );
+  return (topics ?? []).filter((topic) => !isInboxOrRoleTopic(normalizeSubscriptionTopic(topic)));
 }
