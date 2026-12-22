@@ -157,7 +157,7 @@ _BUILD_INPUTS_TEST = "tests/build-inputs.test.ts"
 # removes it, fails where it is, rather than passing while the runner deletes what it left.
 bun_test(
     name = "bun_test",
-    timeout = "long",
+    size = "medium",
     srcs = glob(
         ["**/*.test.ts"],
         # codex-shared-real.test.ts runs by hand alone (scripts/check-codex-shared.sh sets its
@@ -255,9 +255,10 @@ bun_script_test(
 # The stall suite starts its own loopback stack from the Bazel-built binaries.
 bun_test(
     name = "bun_test_stall",
+    size = "medium",
     srcs = ["tests/envoy-channel-stall.test.ts"],
     data = _TEST_DATA + ["//packages/envoy:envoy_stack_binaries"],
-    deadline = 900,
+    deadline = 300,
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
         "LEGION_E2E_DISPATCH_STACK": "1",

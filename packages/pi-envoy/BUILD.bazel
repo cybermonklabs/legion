@@ -77,7 +77,7 @@ _DELIVERY_OMP = [
 # leg's `ci-leg: machine` line at 08:29:33Z), with a tenth more (INFRA-6469).
 bun_test(
     name = "bun_test",
-    timeout = "long",
+    size = "medium",
     srcs = glob(
         ["**/*.test.ts"],
         exclude = _ANSWERS_OMP + _DELIVERY_OMP,
@@ -174,6 +174,7 @@ _STALL_ENV = {
 # route-answers, so the copy holds the API document, as for bun_test (API_GENERATED).
 bun_test(
     name = "bun_test_stall",
+    size = "medium",
     srcs = ["extensions/envoy.test.ts"],
     bun_args = [
         "extensions/envoy.test.ts",
@@ -183,7 +184,7 @@ bun_test(
         "310000",
     ],
     data = _STALL_DATA,
-    deadline = 900,
+    deadline = 300,
     env = _STALL_ENV,
     overlay = API_GENERATED,
     script = "test:main",
@@ -194,10 +195,11 @@ bun_test(
 # extensions/role-topics.test.ts, as bun_test_stall runs envoy.test.ts).
 bun_test(
     name = "bun_test_role_topics",
+    size = "medium",
     srcs = ["extensions/role-topics.test.ts"],
     bun_args = ["extensions/role-topics.test.ts"],
     data = _STALL_DATA,
-    deadline = 900,
+    deadline = 300,
     env = _STALL_ENV,
     script = "test:main",
     tools = ["envoy_stack"],
@@ -211,6 +213,7 @@ bun_test(
 # it uses Bun, the declared jq executable, and curl for local HTTP requests.
 bun_script_test(
     name = "smoke_role_takeover",
+    size = "medium",
     command = [
         "bash",
         "packages/pi-envoy/scripts/smoke-role-takeover.sh",
@@ -219,7 +222,7 @@ bun_script_test(
         "//packages/claude-envoy:channel_server",
         "//packages/contracts:daemon_api_fixtures",
     ],
-    deadline = 900,
+    deadline = 300,
     directory = "",
     env = {
         "BUN_RUNNER_RUNFILE_ONLY_ENVOY_STACK_BINARIES": "$(rlocationpath //packages/envoy:envoy_stack_binaries)",
