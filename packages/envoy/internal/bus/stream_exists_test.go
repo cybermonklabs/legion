@@ -76,8 +76,9 @@ func TestStreamExistsAnswersByWhatTheServerSays(t *testing.T) {
 
 // The read hands back the context's error before JS() can take the client's mutex. It can still
 // read the stream after the mutex is released and a fresh call has a live context.
+//
+//nolint:paralleltest // it sets streamReadStepHook, which both bounded bus reads call.
 func TestStreamExistsAnswersAtItsContextsEndWhileTheClientsMutexIsHeld(t *testing.T) {
-	// Not parallel: it sets streamReadStepHook, which both bounded bus reads call.
 	_, url := testnats.Start(t)
 	client := connectForStreamRead(t, url)
 	provisionStreamForRead(t, client)
@@ -173,8 +174,9 @@ const (
 // replaced, gets no report, and is the loss too. The stopped client's rows guard the rule against
 // naming a stopped client's close a loss. A forced reconnect is what the bus's credential keeper
 // does at each renewal (natscred).
+//
+//nolint:paralleltest // it sets streamReadStepHook, which both bounded bus reads call.
 func TestAStreamReadCutOffByAForcedReconnectOrACloseAnswersTheLoss(t *testing.T) {
-	// Not parallel: it sets streamReadStepHook, which both bounded bus reads call.
 	forced := func(t *testing.T, client *Client) {
 		if err := client.Connection().ForceReconnect(); err != nil {
 			t.Fatalf("force the connection to reconnect: %v", err)
@@ -290,8 +292,9 @@ func holdStreamReadArm(t *testing.T, ctx context.Context, client *Client, arm st
 
 // Both locks AwaitConnected reads can outlast its context. Raising readFloor past the binary's
 // deadline makes a wait through readWithin fail the row even if the floor would usually be short.
+//
+//nolint:paralleltest // it changes readFloor and sets the process-wide streamReadStepHook.
 func TestAwaitConnectedAnswersFalseWhenItsContextEnds(t *testing.T) {
-	// Not parallel: it changes readFloor and sets the process-wide streamReadStepHook.
 	floor := readFloor.Swap(math.MaxInt64)
 	t.Cleanup(func() { readFloor.Store(floor) })
 
