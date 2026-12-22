@@ -58,7 +58,7 @@ const tables = [
   // foreign key reaches it, since a mark takes no lock on its issue's row, so the closure below
   // does not find it: a mark a row left would settle the next row's issue that takes the same key.
   "check_states_owed",
-  // The issues owed their task count (migration 20261222073004_task_progress_owed), appended rows
+  // The issues owed their task count (migration 20261222114404_task_progress_owed), appended rows
   // that no foreign key ties to an issue, so the closure below does not find it: a row a scenario
   // left would owe the next scenario's issue that takes the same key.
   "task_progress_owed",
@@ -333,6 +333,13 @@ const tablesIfPresent = [
   "merge_bot_tree_claims",
   "merge_bot_tree_checks",
   "merge_bot_stagings",
+  // The merge-bot runner's event log and durable positions (migration 20261222054128): no
+  // foreign key reaches them, and an event or position a scenario left would be read by the next
+  // scenario's runner. Optional, since an older server schema has none of them.
+  "merge_bot_runner_event_failures",
+  "merge_bot_runner_events_parked",
+  "merge_bot_runner_events",
+  "merge_bot_runner_event_positions",
 ];
 
 // `tables`, `rowLocked` and `kept` also cover older server builds. A version in
@@ -856,7 +863,10 @@ ${rewrites
  * at generation 0, so their cookies authenticate again and e2e/api.ts keeps those two
  * (`forgetSessions`, which also forgets every other login's and every browser sign-in since the
  * last reset); a context signing in as one of them carries the kept cookie instead of minting
- * (e2e/users.ts).
+ * (e2e/users.ts). That puts a generation back, which no server does, and each server process keeps
+ * the generation it last read for a few seconds (its identity cache), which would refuse the next
+ * row's cookie as older than its own: so once the delete has committed, the quiesce hook runs again,
+ * and its action on each process drops that process's identity cache.
  *
  * The two sides are the timing fixture's parts `reset-sql` and `reset-fakes` (e2e/measure.ts):
  * the fakes are one part, settled together so one failing still lets the others finish.
@@ -872,7 +882,11 @@ export async function resetDatabase(): Promise<void> {
     await restoreProcesses();
   }
   const resets = await Promise.allSettled([
-    measured("reset-sql", () => quiesceDocuments().then(resetDatabaseOnce)),
+    measured("reset-sql", () =>
+      quiesceDocuments()
+        .then(resetDatabaseOnce)
+        .then(() => quiesceDocuments())
+    ),
     measured("reset-fakes", async () => {
       const fakes = await Promise.allSettled([
         resetFakeEnvoy(),

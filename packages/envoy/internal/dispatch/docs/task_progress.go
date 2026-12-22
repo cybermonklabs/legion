@@ -27,7 +27,7 @@ import (
 const TaskProgressRule = "paragraph-task-markers-v1"
 
 // TaskProgressOwedChannel is the Postgres channel that the deferred triggers on artifact_versions
-// and issues (their function task_progress_owe, migrations 20261222073006 to 20261222073008)
+// and issues (their function task_progress_owe, migrations 20261222114406 to 20261222114408)
 // notify at the commit of a transaction that owed an issue its count in task_progress_owed, which
 // wakes the task progress loop of every process (RunTaskProgressReconciliation).
 const TaskProgressOwedChannel = "dispatch_task_progress_owed"
@@ -38,7 +38,7 @@ const TaskProgressOwedChannel = "dispatch_task_progress_owed"
 // which the caller has written already, and stamps that version and TaskProgressRule beside them
 // (recordTaskProgressStatement); so the issue read and list answer progress without parsing a
 // document, and the version's trigger, which runs at the commit, finds the count current and owes
-// the issue nothing (migration 20261222073006). It runs in the transaction that writes the
+// the issue nothing (migration 20261222114406). It runs in the transaction that writes the
 // version, so the version, the counts and the stamp commit together or not at all; a project
 // document or a non-primary artifact owns no issue row and records nothing. The caller holds the
 // issue's owner lock already (lockArtifactOwner, requireOpenOwner), and every writer of the row
@@ -91,7 +91,7 @@ const stampTaskProgress = `
 // stopped at its first row. A max() over a join of the two tables would read every version of the
 // document, since Postgres reads a min or max through an index only of one table. The drift
 // predicate, the reconciliation's snapshot and its publish all read it, so they never disagree on
-// which version a count names; the owing trigger function (migration 20261222073006) spells the
+// which version a count names; the owing trigger function (migration 20261222114406) spells the
 // same read.
 const latestPrimaryVersion = `coalesce((
 	select v.number from artifact_versions v
@@ -137,13 +137,13 @@ const (
 // issue task_progress_owed holds whose stored task count is not this build's count of its latest
 // version (TaskProgressDrift), in batches (ReconcileTaskProgress). It is a woken loop
 // (duty.RunWoken) with no lease: one pass at start, which counts what is owed however it came to
-// be owed - the drift the migration that made the table owed (20261222073009), a notification no
+// be owed - the drift the migration that made the table owed (20261222114409), a notification no
 // process heard - then a pass on each wake, and one at each due time a pass asks for. Its two
 // wakes are registered on the process's listener hub before the hub runs (cmd/dispatch's
 // configureWakes), which signals each of them after each LISTEN too, so what was owed while the
 // hub had no connection is counted then: owed, on TaskProgressOwedChannel, which the deferred
 // triggers notify when the commit of a version or of an issue left the issue's count behind its
-// latest version (migration 20261222073006), and membership, on processes.MembershipChannel. With
+// latest version (migration 20261222114406), and membership, on processes.MembershipChannel. With
 // nothing owed and nothing due it holds no timer and makes no statement.
 //
 // A trigger cannot judge a count read by another rule, since the rule is this build's label
@@ -223,7 +223,7 @@ const taskProgressOweBatch = 1000
 // The statement of one page of the step that owes the stamps of another rule: the stamps whose rule
 // is in one range of rules beside TaskProgressRule, below it (taskProgressOweBelow) or above it
 // (taskProgressOweAbove), after the stamp ($1, $2) in (rule, issue_key) order, at most $3 of them,
-// which the index of the stamps by rule and key (migration 20261222073005) reads in that order and
+// which the index of the stamps by rule and key (migration 20261222114405) reads in that order and
 // stops at. Of those candidates it owes each whose issue exists and that no row of task_progress_owed
 // owes already; a stamp has no foreign key, so its issue may be gone. It answers how many stamps it
 // read, the rule and key of the last, or the empty texts, and how many issues it owed. The page is

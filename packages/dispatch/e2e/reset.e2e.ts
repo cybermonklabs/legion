@@ -36,7 +36,7 @@ import { expect, test } from "./test";
 // table has to hold no row. It then writes the same issue key with the same spec version again,
 // with a count an earlier reading rule took of it and no stamp, in one transaction, as an earlier
 // build writes a version and its count: the commit owes the issue its count
-// (`task_progress_owed`, migration 20261222073004) and wakes the server's task progress loop,
+// (`task_progress_owed`, migration 20261222114404) and wakes the server's task progress loop,
 // which has to count that version again and stamp it, which it would never do were a stamp the
 // reset left still vouching for the count. Written in one transaction, the loop the commit wakes
 // reads the count the row wrote, not the issue as one of its statements left it.

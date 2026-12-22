@@ -100,7 +100,7 @@ const pruneLease = "server-processes"
 
 // MembershipChannel is the Postgres channel the registry notifies at the commit of each change of
 // its members: a registration, a deregistration and a prune that found a row (migration
-// 20261222073000_server_processes_membership_notify), and the rejoin of a lapsed process (renew).
+// 20261222114400_server_processes_membership_notify), and the rejoin of a lapsed process (renew).
 // The heartbeat of a live process changes no member and notifies nothing. It is the wake of a loop
 // that reads who the members are (internal/dispatch/startup's announcer).
 const MembershipChannel = "dispatch_server_processes"
@@ -753,7 +753,7 @@ func (r *Registration) renew(ctx context.Context) (refusal error, err error) {
 		return fmt.Errorf("this server process's heartbeat lapsed, and it cannot count as live again: %w", refusal), nil
 	}
 	// A lapsed row rejoins through admit's upsert, which inserts no row, so the insert trigger of
-	// migration 20261222073000_server_processes_membership_notify sends nothing; a gone row's insert
+	// migration 20261222114400_server_processes_membership_notify sends nothing; a gone row's insert
 	// sends it there.
 	if !gone {
 		if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, MembershipChannel); err != nil {

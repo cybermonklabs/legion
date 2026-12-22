@@ -233,7 +233,7 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 }
 
 // taskProgressOwedSettled deletes every row of task_progress_owed whose issue's count is current
-// (docs.TaskProgressDrift), or whose issue is gone: the issue inserts' trigger (20261222073008) owes
+// (docs.TaskProgressDrift), or whose issue is gone: the issue inserts' trigger (20261222114408) owes
 // each issue the seed writes, since its spec comes in a later transaction, and the spec's writer then
 // records the count and its stamp, which leaves the issue owed and its count current. A server's
 // loop would read each such issue's spec once and delete its rows, however many owe it. A row whose

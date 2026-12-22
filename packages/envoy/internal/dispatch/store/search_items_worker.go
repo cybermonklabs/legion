@@ -16,7 +16,7 @@ const searchItemsQueuedQuery = `select exists (select from search_items_queue)`
 // opens no transaction block: the worker's read before it drains (api.RunSearchItemsWorker). The
 // worker wakes on every commit that appends an event, and many of those queue nothing, so a pass
 // that finds the queue empty costs this read alone. A row committed after the read comes with its
-// own notification (migration 20261222073001_search_items_queue_notify), which earns the worker
+// own notification (migration 20261222114401_search_items_queue_notify), which earns the worker
 // another pass.
 func (s *Store) SearchItemsQueued(ctx context.Context) (bool, error) {
 	var queued bool

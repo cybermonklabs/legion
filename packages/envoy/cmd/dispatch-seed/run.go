@@ -71,7 +71,7 @@ type seedRun struct {
 	// counts no seeded issue again (docs.RecordTaskProgress), and one without it with the
 	// statement of the releases before it, which writes the three count columns alone, at the
 	// document's latest version (writeDocument, recordTaskProgressBeforeRules). taskProgressOwed is
-	// whether it carries task_progress_owed (20261222073004), read the same way: the issue inserts'
+	// whether it carries task_progress_owed (20261222114404), read the same way: the issue inserts'
 	// trigger owes each issue the seed writes before its spec, so the settle step deletes each
 	// owed row whose issue's count is current, and refuses a data set that leaves one owed
 	// (settleOwedWork, checkNoOwedWork).

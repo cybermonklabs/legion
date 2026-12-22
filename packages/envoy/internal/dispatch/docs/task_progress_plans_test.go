@@ -425,7 +425,7 @@ func TestAPassReadsTheOwedRowsAPageAtATime(t *testing.T) {
 }
 
 // The step that owes the stamps of another rule reads them a page at a time through the index of
-// the stamps by rule and key (issue_task_progress_rules_rule, migration 20261222073005): each page
+// the stamps by rule and key (issue_task_progress_rules_rule, migration 20261222114405): each page
 // reads at most a batch of stamps, whether their issues are owed already or not, and never the
 // whole table, in each plan Postgres can run it with: the custom plan, made for the cursor and the
 // batch a call binds, and the generic plan, made for no value. Of two thousand counted issues, four

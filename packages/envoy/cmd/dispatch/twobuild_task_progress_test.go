@@ -111,7 +111,7 @@ func TestTaskProgressRuleUpgradeFromCapturedMain(t *testing.T) {
 // old process's count while the old process still serves. That round serves the old process's
 // registration too, so it does not show which wake ran it: the registration's insert into
 // server_processes notified the registry's membership (processes.MembershipChannel, migration
-// 20261222073000) while the worker was paused, and a membership signal earns a round as an owed
+// 20261222114400) while the worker was paused, and a membership signal earns a round as an owed
 // one does. Once that round has run, a second uncounted version, stored while the worker is paused
 // again and the old process still serves, owes the issue again, and only its owed notification can
 // run the round that counts it: no membership change is pending, and the last round left no drift,

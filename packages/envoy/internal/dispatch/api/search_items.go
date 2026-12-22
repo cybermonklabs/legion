@@ -28,7 +28,7 @@ const (
 // it drains the queue 20261201082432's triggers fill (store.DrainSearchItemsQueue) once at start,
 // then on each signal of wake, a wake on EventsChannel, at most once each searchItemsWorkerGap, and
 // drains again at once while a batch comes back full, until ctx ends. A statement that queued a row
-// notifies that channel at its commit (migration 20261222073001_search_items_queue_notify), as
+// notifies that channel at its commit (migration 20261222114401_search_items_queue_notify), as
 // every commit that appends an event does, so the worker also wakes on events that queued nothing:
 // each pass first reads whether the queue holds a row (store.SearchItemsQueued), which takes no
 // lock, and drains only where it does. Between passes it sends no statement. The boot registers

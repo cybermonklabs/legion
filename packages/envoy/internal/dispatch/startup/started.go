@@ -45,7 +45,7 @@ const Subject = "notifications.dispatch.server.started"
 const Source = "dispatch"
 
 // AnnouncedChannel is the Postgres channel a statement that inserted an announcement notifies at
-// its commit, whichever build wrote it (migration 20261222073002_build_announcements_notify): with
+// its commit, whichever build wrote it (migration 20261222114402_build_announcements_notify): with
 // processes.MembershipChannel, the wake of every process's announcer (Run), so a process whose bus
 // answers publishes what a process whose bus was down announced, and every process's FleetCommit
 // reads the new announcement.
@@ -285,7 +285,7 @@ func (a *Announcer) pass(ctx context.Context) time.Time {
 // lapseRead is the one statement of a pass at a lapse: whether a heartbeat later than the cutoff
 // the last whole pass read the live processes by ($1) has lapsed since, the database's now(), and
 // the earliest heartbeat of a live process. Each is a range of server_processes_heartbeat_at
-// (migration 20261222073010_server_processes_heartbeat_at), whatever else the registry holds.
+// (migration 20261222114410_server_processes_heartbeat_at), whatever else the registry holds.
 const lapseRead = `
 	select exists (select from server_processes
 			where heartbeat_at > $1 and heartbeat_at <= now() - make_interval(secs => $2)),
@@ -406,10 +406,10 @@ func (a *Announcer) announce(ctx context.Context) (announced, error) {
 
 // passRead is a whole pass's read: the commit of the announcement with the highest seq, through the
 // primary key; whether any announcement is unpublished, through the partial index of the
-// unpublished rows (migration 20261222073003_build_announcements_unpublished), since one row a
+// unpublished rows (migration 20261222114403_build_announcements_unpublished), since one row a
 // release is added and none is deleted; the database's now(); and the earliest heartbeat of a live
 // process, through server_processes_heartbeat_at (migration
-// 20261222073010_server_processes_heartbeat_at).
+// 20261222114410_server_processes_heartbeat_at).
 const passRead = `
 	select (select commit from server_build_announcements order by seq desc limit 1),
 		exists (select from server_build_announcements where published_at is null),

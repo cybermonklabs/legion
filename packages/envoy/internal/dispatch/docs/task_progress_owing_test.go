@@ -184,7 +184,7 @@ func TestAStampOfAnotherRuleIsOwedAtBoot(t *testing.T) {
 // twice and come to rest, the test writes the stamp. With no change of membership the stamp stays
 // unowed: the loop rests with no timer armed for a later moment, and over an hour of its clock it
 // owes nothing. Only the deregistration then owes it. The delete of a registry row notifies
-// processes.MembershipChannel at its commit (migration 20261222073000).
+// processes.MembershipChannel at its commit (migration 20261222114400).
 //
 // Control: owing the other rules' stamps at the boot alone fails at the deregistration; owing them
 // on a timer arms a wait for a later moment, and the test fails at the rest.
