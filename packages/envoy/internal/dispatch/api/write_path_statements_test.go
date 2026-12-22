@@ -50,7 +50,10 @@ type writePathCount struct {
 // transaction's first round trip, which takes each key again at transaction level and gives the
 // session's hold back. A close also counts the reads of its documents that it prepares before its
 // transaction (docs.Preparation), every document's in one snapshot of two statements, and the one
-// read inside its transaction that brings every prepared document to the store's state.
+// read inside its transaction that brings every prepared document to the store's state. A close
+// that settles a loaded room reads the reply lists that name its asks' parts twice, one statement
+// each: before its transaction, to hold their rows there, and inside it, to find a list the hold
+// missed (docs' replyListsOf, settlementHold and checkReplyLists).
 func TestWritePathStatementCounts(t *testing.T) {
 	t.Parallel()
 	want := map[string]writePathCount{
@@ -67,9 +70,9 @@ func TestWritePathStatementCounts(t *testing.T) {
 		"thread-read":    {12, 17},
 		"issue-state":    {10, 15},
 		"document-read":  {6, 8},
-		"close-asks-0":   {84, 107},
-		"close-asks-5":   {96, 145},
-		"close-asks-20":  {111, 235},
+		"close-asks-0":   {86, 109},
+		"close-asks-5":   {98, 147},
+		"close-asks-20":  {113, 237},
 		"close-docs-10":  {96, 175},
 		"close-docs-50":  {256, 615},
 	}
