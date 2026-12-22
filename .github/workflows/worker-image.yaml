@@ -214,7 +214,8 @@ jobs:
           # The OMP fork release ships linux-x64 (and darwin-arm64) only.
           platforms: linux/amd64
           provenance: false
-          push: ${{ inputs.publish }}
+          push: false
+          load: true
           # A branch can restore trusted layers but cannot replace main's cache.
           cache-from: type=gha,scope=worker-image
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
@@ -230,6 +231,26 @@ jobs:
             LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ inputs.pi_legion_version }}
             PI_ENVOY_VERSION=${{ inputs.pi_envoy_version }}
+
+      - name: Compare old and new worker tar bytes
+        env:
+          LOCAL_IMAGE: ${{ steps.meta.outputs.tags }}
+          BASE: 562100a3e202983b1dff1a2b14b928baa4e573f4
+          BASE_TOOLCHAIN: ghcr.io/cybermonklabs/legion/ci@sha256:50cf277aa7cece98e4b857322b723a7f6d258da610edadb5cc8d65dc67c38ec5
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          git fetch --no-tags --depth=1 origin "$BASE"
+          git diff --exit-code "$BASE" -- packages/daemon/docker/tar
+          git show "$BASE:packages/daemon/docker/worker.Dockerfile" > "$work/old-worker.Dockerfile"
+          grep -Fx "FROM $BASE_TOOLCHAIN AS tar" "$work/old-worker.Dockerfile"
+          docker buildx build --file "$work/old-worker.Dockerfile" --target tar \
+            --platform linux/amd64 --output "type=local,dest=$work/old" .
+          old=$(sha256sum "$work/old/out/tar")
+          new=$(docker run --rm --network none --entrypoint sha256sum "$LOCAL_IMAGE" /usr/bin/tar)
+          printf 'Old tar stage: %s\nNew worker: %s\n' "$old" "$new"
+          [[ ${old%% *} == "${new%% *}" ]]
 
       - name: Record digest
         id: record
