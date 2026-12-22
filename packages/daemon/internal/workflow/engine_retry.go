@@ -91,6 +91,22 @@ func (e *Engine) releaseHeldRoot(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
+	if sinks, held := record.SinksHold(released, stored); held {
+		// A root held for its plan's unrecorded needs keeps that hold: no task of such a
+		// plan merges, nothing of it starts again here, and the one thing that ends it is the
+		// version its architect registers (record.PlanSinksWords). The observation is kept, as a
+		// todo on a root held before its retro keeps it, and the record's own status goes back over
+		// the todo with those words beside it, so the person who set it reads why the board went
+		// back. No task of such a plan stands held, so its scope is none of theirs: the release
+		// below would read the task that merges, which the plan has not got.
+		if err := e.WriteIssue(ctx, tx, released); err != nil {
+			return err
+		}
+		e.logOnCommit(ctx, planSinksTodoLine, "issue", released.Key, "generation", released.Generation,
+			"version", stored.Version.Version, "sinks", sinks)
+		return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(issue.Status, fact.Status,
+			record.PlanSinksWords(released.Key, stored, sinks)))
+	}
 	var holds []TaskScope
 	for _, s := range scopesOn(released, stored) {
 		if standsHeld(s) {
@@ -316,12 +332,25 @@ func (e *Engine) stepMovedRefusal(ctx context.Context, tx pgx.Tx, s TaskScope, r
 // (PHASE_NOT_RESTARTED), a parent held before its retro (HELD_FOR_CHILDREN), a lingering tree
 // (TREE_LINGERING), and a retry of one claim where another works the step now (PHASE_NOT_RESTARTED).
 // A task held by a failure is no restart's: the operator's retry of it is the architect's retry of
-// its hold (api's restartWorkedPhase, intake.RetryOrEscalate). An issue the record does not hold
-// changes nothing.
+// its hold (api's restartWorkedPhase, intake.RetryOrEscalate). An issue held for its plan's
+// unrecorded needs is refused PLAN_SINKS_HELD with the hold's words before the core is asked
+// (record.SinksHold, intake.RetryOfPlanSinksHold), whatever role is named. An issue the record does
+// not hold changes nothing.
 func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.RestartPhase) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
+	}
+	// An issue held for its plan's unrecorded needs is answered by that hold before the core is
+	// asked: no task of such a plan merges, the core steps no event of it (workflowcore's
+	// Core.Load), and a restart of any role of it would start work the core steps nothing of.
+	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if sinks, held := record.SinksHold(*issue, stored); held {
+		e.logOnCommit(ctx, sinksCallRefusedLine, "call", "restart", "issue", issue.Key, "generation", issue.Generation, "version", stored.Version.Version)
+		return intake.Result{Refusal: intake.RetryOfPlanSinksHold(record.PlanSinksHeldCode, record.PlanSinksWords(issue.Key, stored, sinks))}, nil
 	}
 	return e.coreEvents.Request(ctx, tx, issue.Key, "", coreworkflow.NewRetry(0, coreworkflow.Retry{Role: string(fact.Role),
 		Claim: string(fact.Claim), Fresh: fact.FreshSession, Reason: operatorRetryReason}))

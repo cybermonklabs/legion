@@ -460,7 +460,10 @@ theorem Lw.waitVerifying {st : Stepping} {ti : Nat} (h : Lw W st) : Lw W (waitVe
   ok_unfold [Workflow.waitVerifying]
   repeat' lw_step
 
-theorem Lw.rejoinAttester {st : Stepping} {ti : Nat} (h : Lw W st) : Lw W (rejoinAttester st ti) := by
+/-- The rejoin of an attester, carried or not (`rejoinAttester`'s `carried`: the settle's pass of a task whose own
+work is unread carries it, `Step.lean:599`), writes the tasks and their rows alone. -/
+theorem Lw.rejoinAttester {st : Stepping} {ti : Nat} {carried : Bool} (h : Lw W st) :
+    Lw W (rejoinAttester st ti carried) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' lw_step
 
