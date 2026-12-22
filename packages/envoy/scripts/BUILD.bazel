@@ -624,8 +624,10 @@ filegroup(
         "//packages/envoy/cmd/listener:__pkg__",
         "//packages/envoy/githubbody:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/cievents:__pkg__",
         "//packages/envoy/internal/intake/intaketest:__pkg__",
         "//packages/envoy/internal/webhook:__pkg__",
+        "//packages/envoy/loadtest/cmd/ci-webhook-replay:__pkg__",
         "//packages/envoy/loadtest/cmd/webhook-corpus:__pkg__",
     ],
 )
