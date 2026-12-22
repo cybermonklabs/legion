@@ -175,7 +175,6 @@ go_library(
 # The plain memory tests cannot run under the race detector.
 # keep
 _NORACE_TESTS = [
-    "TestADocumentReadWeighsAboutTheHeapItHolds",
     "TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound",
     "TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound",
     "TestUploadsToARoomInUseKeepMemoryWithinTheBound",

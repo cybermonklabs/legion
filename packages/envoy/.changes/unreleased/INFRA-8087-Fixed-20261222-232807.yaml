@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  `TestADocumentReadWeighsAboutTheHeapItHolds` (`internal/dispatch/docs`) no longer fails when
+  another goroutine of the test binary allocates while it weighs a read. It divided the read's
+  weight by the whole process's `HeapAlloc` across each build, so bytes that anything else
+  allocated in that window counted as bytes the read holds, and a CI run failed at 0.96. It now
+  counts the heap a read holds from the read's own object graph: every object that the read's
+  pointers, strings, slices and interfaces reach, each byte once, and each map at the most slots
+  that Go's map gives its entries. The ratio of weight to that count keeps its 0.97 to 1.25
+  bounds. The test now runs beside the package's other tests in `docs_test`, under the race
+  detector, in place of the plain `docs_norace_test`.
+time: 2026-12-22T23:28:07Z
+custom:
+  Issue: INFRA-8087
