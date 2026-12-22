@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -575,7 +576,7 @@ func (s *server) describeAsk(
 ) (commentThreadTarget, error) {
 	target := commentThreadTarget{AskID: askID}
 	err := tx.QueryRow(ctx, `
-		select a.question, `+asks.NodeStateOf("a")+`, a.state = '`+asks.StateOpen+`', `+approvalMoved+`,
+		select a.question, `+asks.NodeStateOf("a")+`, a.state = '`+asks.StateOpen+`', `+inboxsql.ApprovalMoved+`,
 		       case when a.author->>'kind' = 'session' then a.author->>'id' end
 		from asks a
 		where a.id = $1
@@ -1166,7 +1167,7 @@ func (s *server) writeComment(w http.ResponseWriter, r *http.Request, owner owne
 			b.Queue("", `
 				insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, resolve_error, state, claimed_at)
 				values ($1, $2, 1, $3, $4, $5, 'pending', now())
-				returning `+commentDeliveryColumns+`, claimed_at`,
+				returning `+inboxsql.CommentDeliveryColumns+`, claimed_at`,
 				comment.ID, mention.Target, mention.Delivery, mention.SessionID, resolveError,
 			).QueryRow(func(row pgx.Row) error {
 				attempt, err := scanCommentDelivery(row, &claims[index])

@@ -43,7 +43,7 @@ func (startup *startupState) configureWakes() {
 		},
 	}
 	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
-	var gitHubAuthorityWake <-chan struct{}
+	var gitHubAuthorityWake, privateProjectsWake <-chan struct{}
 	if embedder != nil {
 		embeddingsWake = listenerHub.Wake(embedqueue.WakeChannel)
 	}
@@ -71,6 +71,9 @@ func (startup *startupState) configureWakes() {
 	}
 	if natsClient != nil {
 		legionSettingsWake = listenerHub.Wake(legion.SettingsChannel)
+		// The private-projects bucket's writer (startPrivateProjects) wakes on every event commit,
+		// whose project.access_changed events include each switch of a project's visibility.
+		privateProjectsWake = listenerHub.Wake(api.EventsChannel)
 	}
 	if appCfg != nil {
 		gitHubReadsWake = listenerHub.Wake(githubreads.Channel)
@@ -132,6 +135,7 @@ func (startup *startupState) configureWakes() {
 		deployFanOut:         deployFanOutWake,
 		textVersionsEvents:   textVersionsEventsWake,
 		textVersionsReleased: textVersionsReleasedWake,
+		privateProjects:      privateProjectsWake,
 		keptCounts:           keptCountsWake,
 	}
 }
