@@ -141,7 +141,8 @@ func TestAVersionsBlocksCarryATasksPullRequest(t *testing.T) {
 	testcleanup.Add(t, restoreOlder)
 	older, _ := versionBlocksProcess(t, database)
 	expectRefusal(t, "earlier reader", dispatchRequest(t, older, http.MethodGet, versions+"1?blocks=true", nil, "alice"),
-		http.StatusConflict, "DOC_NEWER_CONTENT", "pull_request")
+		http.StatusConflict, "DOC_NEWER_CONTENT",
+		fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", attribute.Since, attribute.Since-1))
 	requireTaskAttribute(t, "earlier reader's existing plan", readVersionBlocks(t, older, "/api/v1/artifacts/"+notes.ID+"/versions/1?blocks=true"),
 		"pull_request", pmdoc.BlockAttributeString, map[string]string{"task": ""})
 }
@@ -202,7 +203,8 @@ func TestAVersionsBlocksCarryATasksAttestationTargets(t *testing.T) {
 	testcleanup.Add(t, restoreOlder)
 	older, _ := versionBlocksProcess(t, database)
 	expectRefusal(t, "earlier reader", dispatchRequest(t, older, http.MethodGet, versions+"1?blocks=true", nil, "alice"),
-		http.StatusConflict, "DOC_NEWER_CONTENT", "attests")
+		http.StatusConflict, "DOC_NEWER_CONTENT",
+		fmt.Sprintf("the version declares schema version %d, and this build reads schema version %d and below", attribute.Since, attribute.Since-1))
 	requireTaskAttribute(t, "earlier reader's existing plan", readVersionBlocks(t, older, notesVersions+"1?blocks=true"),
 		"attests", pmdoc.BlockAttributeBlockList, map[string]string{"build": "", "verify": ""})
 }
