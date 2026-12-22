@@ -56,10 +56,9 @@ set -eu
 printf 'remove\n' >>"$TEST_TRACE"
 case $TEST_REMOVAL in
   slow)
-    for ((i=0; i<50; i++)); do
-      [[ -e $TEST_TRACE ]] || exit 0
-      sleep 0.1
-    done
+    # The test owns the release: old synchronous cleanup cannot finish
+    # before the command's outer deadline. Normal test cleanup removes the flag.
+    while [[ -e $TEST_TRACE && $SECONDS -lt 75 ]]; do sleep 0.25; done
     exit 29 ;;
   error) exit 29 ;;
   retry)
@@ -70,7 +69,11 @@ exit 98
 `), 0o700); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+			removeWait := "30"
+			if row.removal == "slow" {
+				removeWait = "8"
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 			defer cancel()
 			cmd := exec.CommandContext(ctx, bash, "-c", `
 set -euo pipefail
@@ -78,7 +81,7 @@ root=$1
 . "$root/scripts/e2e/lib/live-rig.sh"
 work=$TEST_WORK evidence=$2 sweep=$3
 export LEGION_E2E_RUN="$work"
-started=$SECONDS proof_label=offline check=proof live_rig_remove_wait=1
+started=$SECONDS proof_label=offline check=proof live_rig_remove_wait=$5
 stop_marked_processes() {
   [[ $1 = "$TEST_WORK" ]] || exit 98
   printf 'sweep\n' >>"$TEST_TRACE"
@@ -87,7 +90,7 @@ stop_marked_processes() {
 trap live_rig_cleanup EXIT
 [[ $4 = 0 ]] || exit "$4"
 run_end
-`, "live-rig-cleanup", root, dir, row.sweep, row.proof)
+`, "live-rig-cleanup", root, dir, row.sweep, row.proof, removeWait)
 			cmd.Env = []string{"PATH=" + dir + string(os.PathListSeparator) + os.Getenv("PATH"),
 				"TEST_WORK=" + work, "TEST_TRACE=" + trace, "TEST_RM=" + rm, "TEST_REMOVAL=" + row.removal}
 			cmd.WaitDelay = time.Second
