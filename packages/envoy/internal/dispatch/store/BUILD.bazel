@@ -69,6 +69,7 @@ go_library(
         "word_questions.go",
         "writebatch.go",
         "writing_check_events.go",
+        "zz_phases.go",
     ],
     # The migrations by the package's own //go:embed pattern (all:migrations: every file of the
     # directory), so a new migration needs no line here. `# keep`: Gazelle leaves the glob as it is.
