@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -109,7 +110,7 @@ func waitForCommentDeliveries(
 	ctx := testwait.ReadingContext(t)
 	return testwait.Until(t, fmt.Sprintf("comment %s's attempts to be %s", commentID, want), func() (reading, bool) {
 		rows, err := database.Pool.Query(ctx, `
-			select `+commentDeliveryColumns+` from comment_deliveries where comment_id = $1 order by target, attempt
+			select `+inboxsql.CommentDeliveryColumns+` from comment_deliveries where comment_id = $1 order by target, attempt
 		`, commentID)
 		if err != nil {
 			return reading{Err: fmt.Errorf("read comment %s attempts: %w", commentID, err)}, false

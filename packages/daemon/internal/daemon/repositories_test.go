@@ -1201,7 +1201,7 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 	w.recovering = map[string]bool{repo: true}
 	taken := maps.Clone(w.releaseWaits[repo])
 	w.recoveringMu.Unlock()
-	held := <-answered
+	held := testwait.Receive(t, "the in-flight release wait's answer", answered)
 
 	if _, told := taken[filed]; !told {
 		t.Fatalf("the pass took the waits %v, want %s, filed before the answer, among them to tell", taken, filed)
