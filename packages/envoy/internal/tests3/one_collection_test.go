@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -165,6 +166,9 @@ var storeCases = []storeCase{{
 
 func startCollectionServer(t *testing.T) server {
 	t.Helper()
+	if os.Getenv("TEST_SRCDIR") == "" && os.Getenv("GITHUB_ACTIONS") != "true" {
+		t.Skip("the one-collection cases need the pinned weed and wget: run bazel test //packages/envoy/internal/tests3:tests3_containers_test")
+	}
 	wget := runfilesTool(t, "TESTS3_WGET")
 	s := startWeedServer(t)
 	s.wgetDir = filepath.Dir(wget)

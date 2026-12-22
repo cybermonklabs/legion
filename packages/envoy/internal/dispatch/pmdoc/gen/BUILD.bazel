@@ -85,6 +85,7 @@ harness_test(
 # group, and that base's modules need not be in the declared module proxy.
 step_test(
     name = "differential",
+    size = "medium",
     command = [
         "bash",
         "gen/differential.sh",
@@ -106,7 +107,6 @@ step_test(
     directory = "packages/envoy/internal/dispatch/pmdoc",
     env_inherit = ["LEGION_BASE_SHA"],
     go_program = True,
-    size = "medium",
     tags = [
         "no-sandbox",
         "requires-network",
