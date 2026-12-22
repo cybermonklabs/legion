@@ -578,7 +578,7 @@ go_test_part(
 
 # BOARD_TELEMETRY on api_test's race binary (shared) and Postgres (its postgres service, which a
 # part inherits), with the event store's ClickHouse, NATS server and reader started from the
-# images of .github/ci-images.yaml loaded under the tags bazel/images/tags.bzl gives them, through
+# declared image inputs loaded under the tags bazel/images/tags.bzl gives them, through
 # telemetrytest's image helper (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER names;
 # telemetrytest.EnvOptions), as the telemetry package's container parts start them. Its data adds
 # the helper to api_test's. Its memory is api_no_database_test's for the race binary and the

@@ -622,7 +622,7 @@ filegroup(
 # (the release script tests).
 exports_files(
     [".changie.yaml"],
-    visibility = ["//visibility:private"],
+    visibility = ["//:__pkg__"],
 )
 
 # Inputs to the skill-scenario rig.

@@ -168,7 +168,7 @@
 # whatever its log lines show.
 #
 # Run from anywhere: .github/scripts/release-push.test.sh
-# CI runs it as //.github/scripts:release_push_test, in a test leg of ci.yaml.
+# CI runs it as //:release_push_test.
 set -euo pipefail
 # Hermetic: the developer's global/system git config (commit.gpgsign,
 # core.hooksPath, rerere, rebase.*) must not reach the seed repos or the script

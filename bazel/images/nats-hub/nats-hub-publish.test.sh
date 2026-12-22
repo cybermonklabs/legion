@@ -660,7 +660,7 @@ while IFS='~' read -r why record; do
   run_once
   report "$why: the run pushes and attests" "0|true|true"
 done <<EOF
-another workflow of the repository signed it, which only --cert-identity refuses~$(attestation "https://github.com/$repo/.github/workflows/ci-image-build.yaml@refs/heads/main")
+another workflow of the repository signed it, which only --cert-identity refuses~$(attestation "https://github.com/$repo/.github/workflows/other-image.yaml@refs/heads/main")
 a dispatch of this workflow from a branch signed it~$(attestation "$signer@refs/heads/feature" refs/heads/feature)
 its source ref is a branch, which only --source-ref refuses~$(attestation "$signer@refs/heads/main" refs/heads/feature)
 a self-hosted runner made it, which only --deny-self-hosted-runners refuses~$(attestation "$signer@refs/heads/main" refs/heads/main self-hosted)

@@ -12,7 +12,7 @@ var production = slot{group: "release-production", capacity: 1}
 
 func TestProductionSlotCoversAllPublishersBeforeAnyBuild(t *testing.T) {
 	w := loadWorkflows(t)
-	s, finalCtx := w.productionSlot(t, finalPush, nil)
+	s, _ := w.productionSlot(t, finalPush, nil)
 	gates, packageBuilds, calls := w.releaseJobs(t)
 	files := slices.Sorted(maps.Values(calls))
 	want(t, "release.yaml production concurrency", s, production)

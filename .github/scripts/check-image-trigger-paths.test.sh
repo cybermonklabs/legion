@@ -13,6 +13,13 @@
 set -euo pipefail
 shopt -s inherit_errexit
 
+part=${1:-all}
+case $part in
+  --parts) printf '%s\n' path-rules build-commands workflow-graph; exit 0 ;;
+  all|path-rules|build-commands|workflow-graph) ;;
+  *) printf 'Unknown image trigger test part: %s\n' "$part" >&2; exit 2 ;;
+esac
+
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 check_script="$script_dir/check-image-trigger-paths.sh"
 work=$(mktemp -d)
@@ -149,6 +156,37 @@ image_data() {
   printf '//:%s\n' "$@" > "$root/.standin/data/${label//[\/:]/_}"
 }
 
+# Use a synthetic path so these generic caller cases do not claim a production workflow's pinned gates.
+callers() {
+  local root=$1
+  sed -i 's|^  workflow_dispatch:$|  workflow_call:|; /^  push:$/,/^  workflow_call:$/{/^  workflow_call:$/!d}' \
+    "$root/.github/workflows/image.yaml"
+  cat > "$root/.github/workflows/caller.yaml" <<YAML
+name: Caller
+on:
+  push:
+    branches: [main]
+    paths:
+      - "**"
+  workflow_dispatch:
+jobs:
+  image:
+    uses: ./.github/workflows/image.yaml
+YAML
+}
+run_step() {
+  local root=$1 body=$2
+  python3 - "$root/.github/workflows/image.yaml" "$body" <<'PYEOF'
+import sys
+path, body = sys.argv[1], sys.argv[2]
+indented = "\n".join("          " + line for line in body.replace("\\n", "\n").splitlines())
+text = open(path).read()
+head, _, _ = text.partition("      - uses: docker/build-push-action@v6")
+open(path, "w").write(f"{head}      - name: Build\n        run: |\n{indented}\n")
+PYEOF
+}
+
+if [[ $part == all || $part == path-rules ]]; then
 echo "case: every input is covered"
 root=$(fixture green)
 run_check "$root"
@@ -456,24 +494,6 @@ check "no image build at all fails" "$(is "$status" 1)"
 check "says it proves nothing" "$(contains "$out" 'proves nothing')"
 
 echo "case: a called workflow is covered by its caller's trigger and the gates of the call"
-# Use a synthetic path so these generic caller cases do not claim a production workflow's pinned gates.
-callers() {
-  local root=$1
-  sed -i 's|^  workflow_dispatch:$|  workflow_call:|; /^  push:$/,/^  workflow_call:$/{/^  workflow_call:$/!d}' \
-    "$root/.github/workflows/image.yaml"
-  cat > "$root/.github/workflows/caller.yaml" <<YAML
-name: Caller
-on:
-  push:
-    branches: [main]
-    paths:
-      - "**"
-  workflow_dispatch:
-jobs:
-  image:
-    uses: ./.github/workflows/image.yaml
-YAML
-}
 
 root=$(fixture called-green)
 callers "$root"
@@ -1022,17 +1042,6 @@ draft_on draft-types-string-other "on:
 check "a string types: opened is refused" "$(is "$status" 1)"
 check "  and names on.pull_request" "$(contains "$out" 'image.yaml on.pull_request, which runs it, does not list ready_for_review')"
 
-run_step() {
-  local root=$1 body=$2
-  python3 - "$root/.github/workflows/image.yaml" "$body" <<'PYEOF'
-import sys
-path, body = sys.argv[1], sys.argv[2]
-indented = "\n".join("          " + line for line in body.replace("\\n", "\n").splitlines())
-text = open(path).read()
-head, _, _ = text.partition("      - uses: docker/build-push-action@v6")
-open(path, "w").write(f"{head}      - name: Build\n        run: |\n{indented}\n")
-PYEOF
-}
 
 echo "case: a build step's own if: is a gate too, and is allowlisted the same way"
 step_if() {
@@ -1338,6 +1347,7 @@ root=$(fixture tripwire-not-a-build)
 run_step "$root" 'docker pull debian:trixie-slim'
 run_check "$root"
 check "a run step that does not build is not flagged" "$(contains "$out" 'this check covered 0 image builds')"
+fi
 
 extra_step() {
   local root=$1 body=$2
@@ -1394,6 +1404,7 @@ allowlist() {
 # building only.
 plumbing_reason="the fixture pins it as plumbing of the image build"
 
+if [[ $part == all || $part == build-commands ]]; then
 echo "case: every build shape is refused, and only a listed step is excused"
 # A table, not single literals: every row is a real invocation, asserting the refusal, that the
 # step is named and that the matched text is printed, so no row can pass on the zero-build
@@ -2030,7 +2041,9 @@ root=$(fixture compose-exec-run)
 extra_step "$root" "docker compose exec app go run ./cmd/x"
 run_check "$root"
 check "compose exec running a go program is not a build" "$(is "$status" 0)"
+fi
 
+if [[ $part == all || $part == workflow-graph ]]; then
 echo "case: a local action is read, not trusted"
 local_action() {
   local root=$1 body=$2
@@ -2715,5 +2728,6 @@ root=$(fixture image-target-none)
 run_check "$root"
 check "no image target fails" "$(is "$status" 1)"
 check "  saying it proves nothing of them" "$(contains "$out" 'this check read 0 image targets, so it proves nothing of them')"
+fi
 
 summary "check-image-trigger-paths.sh"

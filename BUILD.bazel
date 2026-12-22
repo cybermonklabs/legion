@@ -107,7 +107,9 @@ tool_harness_test(
 tool_harness_test(
     name = "check_image_trigger_paths_test",
     size = "small",
+    shard_count = 3,
     src = ".github/scripts/check-image-trigger-paths.test.sh",
+    parts = "--parts",
     data = [
         ".github/scripts/check-image-trigger-paths.sh",
         ".github/scripts/workflow_paths.py",
