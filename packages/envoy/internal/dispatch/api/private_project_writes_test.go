@@ -43,8 +43,10 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 )
 
 // TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken: a token that names its
@@ -859,5 +861,146 @@ func TestAnAcceptanceWriteLeavesOutAPrivateProjectsOpenChild(t *testing.T) {
 				t.Errorf("the refusal's message %q does not name the child %s", refusal.Error, child)
 			}
 		})
+	}
+}
+
+func TestAWriteAnswerDoesNotDisclosePrivateArchitects(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		privateParent bool
+	}{
+		{"event belongs to the private parent", true},
+		{"event belongs to a public parent beneath a private root", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+			claims := controllerFeedClaims{}
+			deps := outbox.Deps{Store: rig.database, RoleClaims: claims, Sessions: claims}
+			rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+				return outbox.SelectWriteDestinations(ctx, deps, ids)
+			}
+			role := func(project string) string {
+				return "role:" + contracts.ControllerRoleToken(strings.ToLower(project))
+			}
+			root := rig.issue(t, privateTestProject, "Root", nil)
+			parent := root
+			parentProject := privateTestProject
+			if !tc.privateParent {
+				parent = rig.issue(t, brokerTestProject, "Public parent", map[string]any{"parent": root})
+				parentProject = brokerTestProject
+			}
+			child := rig.issue(t, brokerTestProject, "Public child", map[string]any{"parent": parent})
+			requireTaken(t, "route the parent to the controller", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+parent, map[string]any{
+				"route": role(parentProject),
+			}), http.StatusOK)
+			const architect = "ses_private_architect"
+			seedExec(t, rig.database, "private architect",
+				`insert into issue_role_holders (issue_key, role, session) values ($1, 'architect', $2)`, root, architect)
+			rig.makePrivate(t)
+
+			namesArchitect := func(items []model.WriteRecipient) bool {
+				return slices.ContainsFunc(items, func(item model.WriteRecipient) bool { return item.ID == architect })
+			}
+			check := func(response *httptest.ResponseRecorder, from int64, maySeeArchitect, maySeeEvent bool) {
+				t.Helper()
+				requireTaken(t, "change the public child's status", response, http.StatusOK)
+				var eventID int64
+				if err := rig.database.Pool.QueryRow(t.Context(), `
+					select id from events where id > $1 and issue_key = $2 and type = 'child.status'
+					and payload->>'child_key' = $3
+				`, from, parent, child).Scan(&eventID); err != nil {
+					t.Fatalf("the parent event was not recorded: %v", err)
+				}
+				raw, err := outbox.SelectWriteDestinations(t.Context(), deps, []int64{eventID})
+				if err != nil || len(raw) != 1 || !namesArchitect(raw[0].Items) {
+					t.Fatalf("the routing control must select the architect even for a restricted writer: %+v, %v", raw, err)
+				}
+				audience := decodeBody[writeRecipientFields](t, response).Recipients
+				if audience == nil {
+					t.Fatalf("write returned no audience: %s", response.Body.String())
+				}
+				if got := namesArchitect(audience.Items); got != maySeeArchitect {
+					t.Errorf("write reply disclosed architect = %v, want %v", got, maySeeArchitect)
+				}
+				if got := slices.Contains(audience.EventIDs, eventID); got != maySeeEvent {
+					t.Errorf("write reply disclosed parent event = %v, want %v", got, maySeeEvent)
+				}
+			}
+			path := "/api/v1/issues/" + child
+			from := lastEventID(t, rig.database)
+			check(rig.send(t, scopedToken, http.MethodPatch, path, map[string]any{"status": "in_progress"}), from, false, !tc.privateParent)
+			from = lastEventID(t, rig.database)
+			check(rig.asPerson(t, http.MethodPatch, path, map[string]any{"status": "testing"}), from, true, true)
+		})
+	}
+}
+
+func TestACommentWriteAnswerOmitsAPrivateAncestorForAWriterWithoutAccess(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+	deps := outbox.Deps{Store: rig.database}
+	rig.served.deps.ResolveWriteDestinations = func(ctx context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+		return outbox.SelectWriteDestinations(ctx, deps, ids)
+	}
+	root := rig.issue(t, privateTestProject, "Root", nil)
+	child := rig.issue(t, brokerTestProject, "Public child", map[string]any{"parent": root, "spec": "# Child spec"})
+	const controller = "ses_public_controller"
+	const architect = "ses_private_architect"
+	const writer = "bob@example.com"
+	seedExec(t, rig.database, "private architect",
+		`insert into issue_role_holders (issue_key, role, session) values ($1, 'architect', $2)`, root, architect)
+	seedExec(t, rig.database, "controller credited on the child's spec",
+		`update artifacts set created_by = jsonb_build_object('kind', 'session', 'id', $2::text)
+		 where issue_key = $1 and is_primary`, child, controller)
+	seedExec(t, rig.database, "controller binding",
+		`insert into project_controllers (project_key, session) values ($1, $2)`, brokerTestProject, controller)
+	seedExec(t, rig.database, "second person",
+		`insert into people (email, member_kind) values ($1, 'full')`, writer)
+	rig.makePrivate(t)
+
+	for _, tc := range []struct {
+		login string
+		see   bool
+	}{{writer, false}, {brokerTestPerson, true}} {
+		from := lastEventID(t, rig.database)
+		request := brokerRequest(t, http.MethodPost, "/api/v1/issues/"+child+"/comments", map[string]any{
+			"body": "Please update the spec.",
+		}, "", "")
+		response := rig.serve(withPerson(request, tc.login))
+		requireTaken(t, "comment on the public issue", response, http.StatusCreated)
+		var eventID int64
+		if err := rig.database.Pool.QueryRow(t.Context(), `
+			select id from events where id > $1 and type = 'comment.created' and issue_key = $2
+		`, from, child).Scan(&eventID); err != nil {
+			t.Fatal(err)
+		}
+		selected, err := outbox.SelectWriteDestinations(t.Context(), deps, []int64{eventID})
+		if err != nil || len(selected) != 1 || !slices.ContainsFunc(selected[0].Items, func(item model.WriteRecipient) bool {
+			return item.ID == architect
+		}) {
+			t.Fatalf("the routing control did not find the hidden architect: %+v, %v", selected, err)
+		}
+		reply := decodeBody[struct {
+			Recipients struct {
+				Items    []map[string]any `json:"items"`
+				EventIDs []int64          `json:"event_ids"`
+			} `json:"write_recipients"`
+		}](t, response).Recipients
+		if !slices.Contains(reply.EventIDs, eventID) {
+			t.Errorf("the reply omitted public event %d: %s", eventID, response.Body.String())
+		}
+		architectIndex := slices.IndexFunc(reply.Items, func(item map[string]any) bool { return item["id"] == architect })
+		if got := architectIndex >= 0; got != tc.see {
+			t.Errorf("comment reply disclosed architect = %v, want %v", got, tc.see)
+		} else if tc.see {
+			if item := reply.Items[architectIndex]; len(item) != 3 || item["kind"] != "session" || item["state"] != "routed" {
+				t.Errorf("the architect recipient exposed more than its session, kind, and state: %+v", item)
+			}
+		}
+		if !slices.ContainsFunc(reply.Items, func(item map[string]any) bool { return item["id"] == controller }) {
+			t.Errorf("the reply omitted the public controller's credit: %s", response.Body.String())
+		}
 	}
 }

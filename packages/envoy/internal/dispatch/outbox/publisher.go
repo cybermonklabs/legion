@@ -1152,6 +1152,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) (
 	}); err != nil {
 		return nil, err
 	}
+	found.readControllerClaims(ctx, deps)
 	// What the attempts that name no session yet hold back, which the destinations below read
 	// of every session they would send a copy to (unpinnedRoleMentions, mentionHolds).
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
@@ -1175,6 +1176,7 @@ type destinations struct {
 	delivered      map[string]struct{}
 	mentions       mentionDeliveries
 	mentionPending bool
+	fallback       architectFallback
 }
 
 func (d *destinations) add(subject, label, id string) {
@@ -1210,9 +1212,9 @@ func (d *destinations) addDestination(dest destination) {
 // pass that publishes it reads from the attempts as they stand then (destinations.leftTo,
 // publishFallbackCopies). What reaches this keying is a session whose mentions have settled, or
 // one no attempt of the comment names, which is published to under the event's own key.
-func (d *destinations) addSession(sessionID, label, id string) {
+func (d *destinations) addSession(sessionID, label, id string) bool {
 	if d.leftToMention(sessionID) {
-		return
+		return false
 	}
 	d.addDestination(destination{
 		subject:   contracts.LegacyAgentSubject(sessionID),
@@ -1220,6 +1222,13 @@ func (d *destinations) addSession(sessionID, label, id string) {
 		id:        id,
 		dedupeKey: d.mentions.fallbackKeys[sessionID],
 	})
+	return true
+}
+
+func (d *destinations) addCreditSession(sessionID, label string, leave threadLeave) {
+	if d.addSession(sessionID, label, sessionID) && leave.keeps(d.fallback.session) {
+		d.fallback.checkController(sessionID)
+	}
 }
 
 // addWorkingSession adds the subject of a session the owner's own work names - the session its
@@ -1248,17 +1257,18 @@ func (d *destinations) addSession(sessionID, label, id string) {
 // unnamedForwardBound, two leases from the attempt's creation: past it the copy is held as a
 // row of the role's own topic, so the holder's later events flow again and the comment reaches
 // it once, by that row (holdsTheForwardAsARow, unnamedForwardBound).
-func (d *destinations) addWorkingSession(sessionID, label, id string) {
+func (d *destinations) addWorkingSession(sessionID, label, id, visibilityProject string) {
 	hold := d.workingSessionHold(sessionID)
 	if hold == copyLeftToTheMention {
 		return
 	}
 	d.addDestination(destination{
-		subject:   contracts.LegacyAgentSubject(sessionID),
-		label:     label,
-		id:        id,
-		dedupeKey: d.mentions.fallbackKeys[sessionID],
-		waiting:   hold == copyWaitsForAnUnnamedMention,
+		subject:           contracts.LegacyAgentSubject(sessionID),
+		label:             label,
+		id:                id,
+		dedupeKey:         d.mentions.fallbackKeys[sessionID],
+		visibilityProject: visibilityProject,
+		waiting:           hold == copyWaitsForAnUnnamedMention,
 	})
 }
 
@@ -1358,11 +1368,14 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	targeted := (event.Type == "message.created" || event.Type == "message.answered") &&
 		payloadString(event.Payload, "target") != ""
 	if event.Notify && !targeted {
+		var selectedRoute *string
 		if !suppressesCurrentRoute(event.Payload, routing.route, d) {
 			if err := addRoute(d, routing.route); err != nil {
 				return d, err
 			}
+			selectedRoute = routing.route
 		}
+		d.fallback = fallbackForEvent(event, selectedRoute, look)
 		addClaimantRoute(event, routing.claimant, d)
 		if err := addPrimaryDocumentAuthors(event, routing, look, d); err != nil {
 			return d, err
@@ -1376,7 +1389,7 @@ func selectEventDestinations(item *batchEvent, look lookup) (*destinations, erro
 	}
 	addAnswerParties(event, d)
 	addPreviousClaimant(event, d)
-	return d, nil
+	return d, d.fallback.add(d)
 }
 
 // addRoute adds the owner's route: a session route is the session's own subject, and a role route
@@ -1403,7 +1416,7 @@ func addRoute(d *destinations, route *string) error {
 	case "role":
 		d.addRole(parsed.ID, "publish route", *route)
 	case "session":
-		d.addWorkingSession(parsed.ID, "publish route", *route)
+		d.addWorkingSession(parsed.ID, "publish route", *route, "")
 	default:
 		return fmt.Errorf("unsupported route %q", *route)
 	}
@@ -1437,7 +1450,7 @@ func addClaimantRoute(event model.Event, claimant string, d *destinations) {
 	if !takesClaimantRoute(event, claimant) {
 		return
 	}
-	d.addWorkingSession(claimant, "publish claimant route to", claimant)
+	d.addWorkingSession(claimant, "publish claimant route to", claimant, "")
 }
 
 // addPreviousClaimant tells a session that lost an issue's claim, on its own topic: a takeover
@@ -1586,13 +1599,11 @@ func addPrimaryDocumentAuthors(event model.Event, routing routing, look lookup, 
 		return err
 	}
 	filter := newRecipientFilter(event)
-	var targets []string
 	for _, sessionID := range authors {
 		if leave.keeps(sessionID) && filter.keep(sessionID) {
-			targets = append(targets, sessionID)
+			d.addCreditSession(sessionID, "publish primary document author route to", leave)
 		}
 	}
-	d.addSessions(targets, "publish primary document author route to")
 	return nil
 }
 
@@ -1739,10 +1750,9 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 	// two arms that read credits ask it: no other event type leaves a session out.
 	var claimed bool
 	var failedMentions map[string]string
-	var targets []string
 	consider := func(sessionID string) {
 		if filter.keep(sessionID) {
-			targets = append(targets, sessionID)
+			d.addSession(sessionID, "publish author route to", sessionID)
 		}
 	}
 	considerLoaded := func(author model.Actor, found bool, err error) error {
@@ -1793,18 +1803,12 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 	}
 	// considerCredit adds a session a document credits, unless the claim leaves it out and no
 	// mention of the comment decides its copy.
-	considerCredit := func(sessionID string) {
+	considerCredit := func(sessionID string, leave threadLeave) {
 		if claimed && !mentionDecides(sessionID) {
 			return
 		}
-		consider(sessionID)
-	}
-	// addEach hands every session of a read's answer to add: a document's credits under a comment
-	// go to considerCredit, which the claim can leave out, and the same read's answer for a
-	// person's edit of the document itself goes to consider, which it cannot.
-	addEach := func(sessionIDs []string, add func(string)) {
-		for _, sessionID := range sessionIDs {
-			add(sessionID)
+		if filter.keep(sessionID) {
+			d.addCreditSession(sessionID, "publish author route to", leave)
 		}
 	}
 
@@ -1837,7 +1841,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				case recipient.fromThread:
 					consider(recipient.sessionID)
 				default:
-					considerCredit(recipient.sessionID)
+					considerCredit(recipient.sessionID, leave)
 				}
 			}
 		default:
@@ -1856,11 +1860,11 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				if err != nil {
 					return err
 				}
-				addEach(credited, func(sessionID string) {
+				for _, sessionID := range credited {
 					if leave.keeps(sessionID) {
-						considerCredit(sessionID)
+						considerCredit(sessionID, leave)
 					}
-				})
+				}
 			}
 		}
 	case "comment.resolved", "comment.reopened":
@@ -1899,13 +1903,16 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			if err != nil {
 				return err
 			}
-			addEach(authors, consider)
+			for _, sessionID := range authors {
+				if filter.keep(sessionID) {
+					d.addCreditSession(sessionID, "publish author route to", threadLeave{})
+				}
+			}
 		}
 	default:
 		return nil
 	}
 
-	d.addSessions(targets, "publish author route to")
 	return nil
 }
 

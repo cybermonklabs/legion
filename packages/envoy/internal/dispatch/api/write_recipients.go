@@ -299,18 +299,27 @@ func (s *server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 		answer.EventIDs = s.visibleCommittedWriteIDs(ctx, ids, readViewer)
 		return answer
 	}
-	// A feed-producing write may also append issue events in hidden descendant projects.
-	// This limits the answer, not the committed events or their delivery.
+	// The reply can disclose neither a hidden event owner nor an architect on a hidden ancestor.
+	// Delivery does not use the writer's visibility.
 	var hidden map[int64]bool
+	var viewer model.Viewer
+	var viewerErr error
+	canRead := func(project string) bool {
+		return project == "" || (viewerErr == nil && viewerReads(viewer, project))
+	}
 	if slices.ContainsFunc(selected, func(event model.WriteEventDestinations) bool {
-		return event.Event.Type == model.ControllerFeedEventType
+		switch event.Event.Type {
+		case model.ControllerFeedEventType, "child.added", "child.removed", "child.status":
+			return true
+		}
+		return slices.ContainsFunc(event.Items, func(item model.WriteRecipient) bool { return item.VisibilityProject != "" })
 	}) {
-		viewer, err := readViewer()
-		if err != nil {
+		viewer, viewerErr = readViewer()
+		if viewerErr != nil {
 			answer.Known = false
 		}
 		for _, event := range selected {
-			if project := event.Event.Project; project != "" && (err != nil || !viewerReads(viewer, project)) {
+			if !canRead(event.Event.Project) {
 				if hidden == nil {
 					hidden = make(map[int64]bool)
 				}
@@ -346,7 +355,9 @@ func (s *server) writeRecipientAudience(ctx context.Context, ids []int64, readVi
 			continue
 		}
 		for _, item := range event.Items {
-			add(item)
+			if canRead(item.VisibilityProject) {
+				add(item)
+			}
 		}
 		for _, subject := range event.Subjects {
 			if s.deps.Envoy == nil {

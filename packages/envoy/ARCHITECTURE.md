@@ -62,6 +62,12 @@ The three share one module, which pins their dependency versions, and one image;
   The outbox keeps the copy for the next holder if the role is unclaimed. It retries if the holder is unresponsive.
   If the keep expires for the last time, Dispatch records the failure on the project without sending another notice.
 
+- Dispatch gives the nearest architect a copy of a comment or document edit selected for a controller by document credit.
+  It also sends the architect a child event selected by the parent issue's controller route.
+  Dispatch reads the daemon's published issue roles, starting at the event's own issue and then walking up its ancestors.
+  For a private issue, an ancestor outside its project cannot receive the copy.
+  A controller's current role claim or Dispatch's controller records identify direct copies.
+
 - An ask waits on its explicit recipient, else its issue's assignee, else the project's default assignee, until someone hands it to another person.
 
 - Where `DISPATCH_CLICKHOUSE_URL` is set, Dispatch applies Legion's event store schema to that ClickHouse at boot (`internal/dispatch/telemetry`, whose `REFERENCE.md` lists each table), in the background and under a Postgres advisory key of its own, so a ClickHouse that is down holds neither the boot nor the Postgres migrations.

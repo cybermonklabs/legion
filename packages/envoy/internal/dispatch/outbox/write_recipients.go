@@ -76,6 +76,7 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 	if err != nil {
 		return nil, err
 	}
+	found.readControllerClaims(ctx, deps)
 	resolved := resolveUnpinnedRoleMentions(ctx, deps, found.readings()...)
 	if resolved == nil {
 		resolved = map[string]roleResolution{}
@@ -99,7 +100,9 @@ func SelectWriteDestinations(ctx context.Context, deps Deps, ids []int64) ([]mod
 			}
 			if dest.role == "" {
 				if id, ok := strings.CutPrefix(dest.subject, contracts.AgentTopicPrefix); ok {
-					answer.Items = append(answer.Items, model.WriteRecipient{Kind: "session", ID: id, State: "routed"})
+					answer.Items = append(answer.Items, model.WriteRecipient{
+						Kind: "session", ID: id, State: "routed", VisibilityProject: dest.visibilityProject,
+					})
 				}
 				continue
 			}

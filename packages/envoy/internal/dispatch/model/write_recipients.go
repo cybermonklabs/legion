@@ -16,6 +16,9 @@ type WriteRecipient struct {
 	State     string                  `json:"state"`
 	SessionID *string                 `json:"session_id,omitempty"`
 	Attempts  []WriteRecipientAttempt `json:"attempts,omitempty"`
+	// An architect can hold a role in an ancestor outside the event's own project.
+	// Read access to that project is required to disclose the recipient, not to deliver the copy.
+	VisibilityProject string `json:"-"`
 }
 
 type WriteRecipientAttempt struct {

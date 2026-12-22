@@ -60,18 +60,19 @@ import (
 // earlier events and in that pass's own time, so the owner's later events can reach the holder
 // before it (planChains, publishFallbackCopies, copyHolder).
 type destination struct {
-	subject       string
-	label         string
-	id            string
-	role          string
-	dedupeKey     string
-	mentionKeys   map[string]string
-	settledKeys   map[string]string
-	mentionStates mentionHolds
-	liveMention   bool
-	waiting       bool
-	heldAsARow    bool
-	forward       *roleForward
+	subject           string
+	label             string
+	id                string
+	role              string
+	dedupeKey         string
+	mentionKeys       map[string]string
+	settledKeys       map[string]string
+	mentionStates     mentionHolds
+	liveMention       bool
+	waiting           bool
+	heldAsARow        bool
+	forward           *roleForward
+	visibilityProject string
 }
 
 const ownerTopicKey = "owner"

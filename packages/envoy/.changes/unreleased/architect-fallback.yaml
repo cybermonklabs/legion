@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch sends the nearest Legion architect a copy when a comment, document edit, or child update would otherwise go to the controller.
+time: 2026-12-22T08:36:52Z
+custom:
+  Issue: INFRA-9487

@@ -43,6 +43,8 @@ type lookup interface {
 	// threadLeaves answers the sessions whose leave of the thread commentID is in stands
 	// (loadThreadLeaves), which every route a reply reaches a session by asks (threadLeave).
 	threadLeaves(commentID string) ([]string, error)
+	architectOf(issueKey string) (architectRecipient, error)
+	controllerSessions(project string) ([]string, error)
 }
 
 // wanted is the lookup a batch's first pass over its events runs: it answers nothing and records
@@ -53,6 +55,7 @@ type lookup interface {
 // (lookups.editOnly).
 type wanted struct {
 	asks, comments, messages, documents, threads, issues, mentions, editMentions, leaves map[string]struct{}
+	architects, controllerProjects                                                       map[string]struct{}
 }
 
 func newWanted() *wanted {
@@ -109,6 +112,22 @@ func (w *wanted) threadLeaves(commentID string) ([]string, error) {
 	return nil, nil
 }
 
+func (w *wanted) architectOf(issueKey string) (architectRecipient, error) {
+	if w.architects == nil {
+		w.architects = make(map[string]struct{})
+	}
+	w.architects[issueKey] = struct{}{}
+	return architectRecipient{}, nil
+}
+
+func (w *wanted) controllerSessions(project string) ([]string, error) {
+	if w.controllerProjects == nil {
+		w.controllerProjects = make(map[string]struct{})
+	}
+	w.controllerProjects[project] = struct{}{}
+	return nil, nil
+}
+
 // unansweredRecipients is a recipient read - the sessions a reply under a comment reaches, the
 // sessions an issue's primary document credits, the sessions a document credits - that an event's
 // destinations needed and whose read of its id failed (loadRecipients). The event's list ends
@@ -128,14 +147,17 @@ func (e *unansweredRecipients) Unwrap() error { return e.err }
 // or an id whose recipient read failed (loadRecipients) - keyed by its kind and that same key,
 // with the error the event's destinations then report.
 type lookups struct {
-	asks      map[string][]string
-	roots     map[string]json.RawMessage
-	messages  map[string]json.RawMessage
-	documents map[string][]string
-	threads   map[string][]threadRecipient
-	primaries map[string][]string
-	mentions  map[string]mentionDeliveries
-	leaves    map[string][]string
+	asks               map[string][]string
+	roots              map[string]json.RawMessage
+	messages           map[string]json.RawMessage
+	documents          map[string][]string
+	threads            map[string][]threadRecipient
+	primaries          map[string][]string
+	mentions           map[string]mentionDeliveries
+	leaves             map[string][]string
+	architects         map[string][]architectRecipient
+	controllers        map[string][]string
+	controllerProjects map[string]struct{}
 	// editOnly names each comment only an edit asked for (wanted.editMentions): its reading is
 	// read and kept whole like every other, and readings leaves it out.
 	editOnly map[string]struct{}
@@ -221,6 +243,20 @@ func (l *lookups) threadLeaves(commentID string) ([]string, error) {
 	return l.leaves[id], nil
 }
 
+func (l *lookups) architectOf(issueKey string) (architectRecipient, error) {
+	if err := l.failed["architect:"+issueKey]; err != nil {
+		return architectRecipient{}, err
+	}
+	if sessions := l.architects[issueKey]; len(sessions) != 0 {
+		return sessions[0], nil
+	}
+	return architectRecipient{}, nil
+}
+
+func (l *lookups) controllerSessions(project string) ([]string, error) {
+	return l.controllers[project], errors.Join(l.failed["controller:"+project], l.failed["controller-role:"+project])
+}
+
 // readings is what the batch read of each comment's mentions, in no order: what the holders of
 // the roles their unpinned attempts target are resolved for (resolveUnpinnedRoleMentions). The
 // reading of a comment only an edit asked for is left out (editOnly): the edit asks which of its
@@ -247,11 +283,11 @@ func decodeAuthor(raw []byte, kind, id string) (model.Actor, bool, error) {
 }
 
 // loadLookups reads what want asks for, one statement per kind that asks anything, so a batch costs
-// at most nine reads however many events it holds: ask followers, thread root authors, message
+// at most eleven statements, however many events it holds: ask followers, thread root authors, message
 // authors, document credits (loadDocumentSessionAuthors), mention deliveries and the fallback
 // copies that own a destination of one (loadMentionDeliveries, two statements), comment recipients
 // (loadCommentRecipients), primary document authors (loadPrimaryDocumentAuthors) and the leaves of
-// the batch's threads (loadThreadLeaves). Each read is
+// the batch's threads (loadThreadLeaves), architects and the projects' controller identities. Each read is
 // the per-id read the outbox made before, over a set of ids: the same rows, in the same order for
 // each id. Every kind but the issues' is a uuid, read and answered in its canonical form
 // (validIDs, canonicalID); an id that is no uuid is never sent to Postgres, which would refuse the
@@ -310,6 +346,7 @@ func loadLookups(ctx context.Context, db store.Queryer, want *wanted) (*lookups,
 	_ = loadRecipients(ctx, db, loadThreadLeaves, leaves, "leave", found.leaves, found.failed)
 	_ = loadRecipients(ctx, db, loadCommentRecipients, threads, "thread", found.threads, found.failed)
 	_ = loadRecipients(ctx, db, loadPrimaryDocumentAuthors, issues, "issue", found.primaries, found.failed)
+	found.loadArchitectFallbacks(ctx, db, want)
 	return found, nil
 }
 

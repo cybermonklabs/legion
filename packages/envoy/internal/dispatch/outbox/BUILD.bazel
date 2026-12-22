@@ -24,6 +24,7 @@ EXPECTS_REPLY = ["TestNoDispatchServerPathWritesExpectsReplyFalse"]
 go_library(
     name = "outbox",
     srcs = [
+        "architect_fallback.go",
         "batch.go",
         "batch_read.go",
         "delivered_graph.go",
@@ -113,6 +114,7 @@ go_test(
         "publisher_credit_mention_states_test.go",
         "publisher_document_authors_test.go",
         "publisher_expects_reply_test.go",
+        "publisher_fallback_test.go",
         "publisher_mentions_test.go",
         "publisher_test.go",
         "publisher_thread_follows_test.go",
