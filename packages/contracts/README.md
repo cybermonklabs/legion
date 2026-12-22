@@ -97,12 +97,14 @@ TypeScript accepts wire ids as `Uint8Array` as well as strings, and refuses lone
 
 `decodeDeadLetter` and `encodeDeadLetter` share the session, role and inherited forms with Go's `DeadLetter` codec.
 Every record carries `form`, `identity`, `recipient`, `mailbox_stream_id`, `reason` and `sender_routing`, never the refused payload.
+A role-form record also carries the holder pair of its refusal, `holder` (a session id of the native path), `holder_generation` and `holder_epoch`, each required; a session-form or inherited-form record that carries any of them is refused.
 `identity` names `mailbox_subject` and `mailbox_seq`, plus the refusing `context` for session and inherited forms.
-A session or inherited recipient names `session_id` and `context`; a role recipient names `project` and `role`.
+A session or inherited recipient names `session_id` and `context`; a role recipient names `project` and `role`, which both codecs hold to `roleDeadLetterSubject` (`notifications.envoy.deadletter.r.<project>.<role>`).
 `reason.kind` is the refusal reason, with a required `case` for `agent_input_refused` and no case for other reasons.
 Sender routing names `session_id` and the concrete notification `subject` on which to tell that sender.
-`deadLetterIdentity` and `DeadLetterIdentity` return the canonical JSON identity, excluding the mailbox stream incarnation.
-Two predecessor mailboxes at one sequence therefore remain distinct, while a repeated report retains its identity.
+`deadLetterIdentity` and `DeadLetterIdentity` return the canonical JSON identity of the refused copy.
+A session or inherited form's is the refusing context with `mailbox_subject` and `mailbox_seq`, so two predecessor mailboxes at one sequence remain distinct, while a repeated report retains its identity.
+A role form's is `mailbox_stream_id`, `mailbox_subject` and `mailbox_seq`, with no part of the holder pair, so a record stored after a holder change names the same copy, and a reused subject and sequence under another stream identity names another.
 
 Every decoder of a native record's body in `src/envoy-native-*.ts` (presence, positions, transfer states and topics, dead letters, role receipt answers, the catch-up forms and the context operation's JSON forms) reads it with one reader, `RecordReader` in `src/envoy-native-record-reader.ts`, the twin of Go's `readRecord` in `listenerwire/native/records.go`.
 Each takes the body's bytes, which it decodes strictly, or a string, which it refuses when it holds a lone surrogate, and refuses a body that is not UTF-8, as Go does, where a lenient decoder would read U+FFFD in place of the bytes.
