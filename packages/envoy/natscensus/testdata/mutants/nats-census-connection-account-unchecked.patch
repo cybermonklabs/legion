@@ -1,0 +1,15 @@
+# nats-census-connection-account-unchecked: a connection in an account its server's account list does not name is read as any other, so an account a reload adds goes unjudged.
+# package: ./natscensus/
+# must fail: TestAConnectionInAnUnlistedAccountRestartsThePass
+# must fail: TestAnUnlistedAccountThatStaysRefuses
+--- a/packages/envoy/natscensus/census.go
++++ b/packages/envoy/natscensus/census.go
+@@ -313,7 +313,7 @@
+ 				ErrPartial, server, offset, len(p.connections), p.count, p.total)
+ 		}
+ 		for _, c := range p.connections {
+-			if !slices.Contains(accounts, c.Account) {
++			if false && !slices.Contains(accounts, c.Account) {
+ 				return nil, fmt.Errorf("%w: %q holds connection %d in the account %q, which its account list does not name", errRestarted, server, c.CID, c.Account)
+ 			}
+ 			if !seen[c.CID] {

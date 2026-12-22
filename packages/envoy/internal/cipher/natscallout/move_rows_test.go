@@ -26,19 +26,20 @@ func declaredLayout(t testing.TB, step natslayout.Step) natslayout.Layout {
 
 // noTagOperatorGrant is the grant the operator's user service is answered with in phase from a
 // server with no step tag: the phase's grant, and while held, as its one addition, the source rows
-// of the first hold's moves out of the global account that Operator(held) lacks.
+// of every declared step's moves out of the global account that Operator(held) lacks
+// (globalSourceAdditions).
 func noTagOperatorGrant(t testing.TB, phase natsgrant.OperatorPhase) natsgrant.Permissions {
 	t.Helper()
 	grant := natsgrant.Operator(phase)
 	if phase != natsgrant.OperatorPhaseHeld {
 		return grant
 	}
-	return with(grant, natsgrant.GlobalSourceMoveRows(declaredLayout(t, natslayout.StepFirstHold).GlobalSourceStores()), nil)
+	return with(grant, globalSourceAdditions(t), nil)
 }
 
 // globalSourceAdditions are the source rows of every declared step's moves out of the global
 // account, each once, less the entries Operator(held) holds, read from the moves themselves.
-func globalSourceAdditions(t *testing.T) []string {
+func globalSourceAdditions(t testing.TB) []string {
 	t.Helper()
 	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish
 	var rows []string

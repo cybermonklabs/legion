@@ -180,6 +180,22 @@ func (c *cluster) restart(t *testing.T, m *member, config string) {
 	c.awaitMesh(t)
 }
 
+// reload writes config in place of m's accounts and users and reloads m from it, which keeps its
+// listeners, its routes, its server_id and each connection the new configuration still admits, and
+// returns once every running member answers the observer.
+func (c *cluster) reload(t *testing.T, m *member, config string) {
+	t.Helper()
+	path := filepath.Join(c.dir, m.name+".conf")
+	text, err := os.ReadFile(path)
+	require.NoError(t, err)
+	head, ok := strings.CutSuffix(string(text), m.config)
+	require.True(t, ok, "%s's configuration does not end with its accounts", m.name)
+	require.NoError(t, os.WriteFile(path, []byte(head+config), 0o600))
+	m.config = config
+	require.NoError(t, m.srv.Reload(), "reload %s", m.name)
+	c.awaitMesh(t)
+}
+
 // awaitMesh waits until a PING the observer sends to every server is answered by each running
 // member: each is then routed to the first, and the first and it hold the interest of each other's
 // system account subscriptions, which every census request and its answers cross.
@@ -357,6 +373,12 @@ func censusConfig(alphaExtra, extraAccounts string) string {
 `, censusUser, fixturePassword, permissionsOf(natsgrant.HoldCensus()), observerUser, fixturePassword,
 		alpha, strings.ToLower(alpha), fixturePassword, beta, beta, alphaExtra,
 		beta, strings.ToLower(beta), fixturePassword, extraAccounts)
+}
+
+// userAccount is account as censusConfig's extraAccounts takes it, holding one user, its name
+// lowered, under the fixture password, as censusCluster.client connects.
+func userAccount(account string) string {
+	return fmt.Sprintf("\n  %s { users = [ { user: %q, password: %q } ] }", account, strings.ToLower(account), fixturePassword)
 }
 
 // permissionsOf is p as a user's permissions block.
@@ -668,6 +690,78 @@ func TestARestartedServerWithANewAccountRefuses(t *testing.T) {
 	requirePartial(t, err, "n-2", "GAMMA")
 }
 
+// n-2 reloads before its first CONNZ page with GAMMA, an account the census declares, and a client
+// of GAMMA connects to it. A reload keeps n-2's server_id, so the one sign of it is the client's
+// account, which the account list n-2's pass began with does not name: the pass starts again, from
+// n-2's account list, which names GAMMA, and the census holds the client and GAMMA's graph on n-2.
+func TestAConnectionInAnUnlistedAccountRestartsThePass(t *testing.T) {
+	t.Parallel()
+	const gamma = "GAMMA"
+	c := startCensusCluster(t, nil)
+	reloaded := c.member("n-2")
+	restarts := map[string]int{}
+	acted := false
+	o := c.options()
+	o.Accounts = append(o.Accounts, gamma)
+	o = natscensus.WithSeam(o, natscensus.Seam{
+		BeforePage: func(server string, page int, _ []natscensus.Connection) {
+			if server != reloaded.name || page != 0 || acted {
+				return
+			}
+			acted = true
+			c.reload(t, reloaded, censusConfig("", userAccount(gamma)))
+			c.client(t, reloaded, gamma, "gamma-client")
+		},
+		Restarted: func(server string) { restarts[server]++ },
+	})
+	census, err := natscensus.Read(testwait.Context(t), c.census, o)
+	require.NoError(t, err)
+	require.True(t, acted, "n-2's first page was never asked")
+	require.Equal(t, map[string]int{reloaded.name: 1}, restarts)
+	require.Equal(t, gamma, one(t, census, reloaded.name, "gamma-client").Account)
+	var read []string
+	for _, graph := range census.Accounts {
+		if graph.Server == reloaded.name {
+			read = append(read, graph.Account)
+		}
+	}
+	require.ElementsMatch(t, []string{"$G", "$SYS", alpha, beta, gamma}, read, "the accounts read on n-2")
+	require.Equal(t, c.own(t), census.Connections)
+}
+
+// Before the first CONNZ page of each of its first three passes, n-2 reloads with one more account
+// the census declares, and a client of it connects: every pass meets a connection in an account the
+// account list it began with does not name, so the mismatch never clears, and the third restart
+// refuses the census.
+func TestAnUnlistedAccountThatStaysRefuses(t *testing.T) {
+	t.Parallel()
+	c := startCensusCluster(t, nil)
+	reloaded := c.member("n-2")
+	restarts := map[string]int{}
+	o := c.options()
+	for i := range 3 {
+		o.Accounts = append(o.Accounts, fmt.Sprintf("GAMMA%d", i))
+	}
+	added, accounts := 0, ""
+	o = natscensus.WithSeam(o, natscensus.Seam{
+		BeforePage: func(server string, page int, _ []natscensus.Connection) {
+			if server != reloaded.name || page != 0 || added == 3 {
+				return
+			}
+			account := fmt.Sprintf("GAMMA%d", added)
+			added++
+			accounts += userAccount(account)
+			c.reload(t, reloaded, censusConfig("", accounts))
+			c.client(t, reloaded, account, strings.ToLower(account)+"-client")
+		},
+		Restarted: func(server string) { restarts[server]++ },
+	})
+	_, err := natscensus.Read(testwait.Context(t), c.census, o)
+	require.ErrorIs(t, err, natscensus.ErrPartial)
+	require.Equal(t, 3, added, "n-2's passes that met a new account")
+	require.Equal(t, map[string]int{reloaded.name: 3}, restarts)
+}
+
 // n-10 is stopped: the census of the three declared servers refuses, naming the servers that
 // answered its first ACCOUNTZ and the one that did not.
 func TestAMissingDeclaredServerRefuses(t *testing.T) {
@@ -676,6 +770,37 @@ func TestAMissingDeclaredServerRefuses(t *testing.T) {
 	c.stop(t, c.member("n-10"))
 	_, err := natscensus.Read(testwait.Context(t), c.census, c.options())
 	requirePartial(t, err, "n-1", "n-2", "n-10")
+}
+
+// A census that declares no server owes no answer, so one that heard none would read as complete:
+// Read refuses Options that name no server, before it sends anything. The reader here is a client
+// of a lone server's global account, from which no server answers a census request, and a watcher
+// subscribed to every subject of that account sees each request the reader sends.
+func TestNoDeclaredServerRefuses(t *testing.T) {
+	t.Parallel()
+	lone := &member{name: "lone", host: testport.LoopbackIP().String()}
+	srv, err := server.NewServer(&server.Options{Host: lone.host, Port: server.RANDOM_PORT, NoLog: true, NoSigs: true})
+	require.NoError(t, err)
+	go srv.Start()
+	t.Cleanup(func() {
+		srv.Shutdown()
+		srv.WaitForShutdown()
+	})
+	require.True(t, srv.ReadyForConnections(untilGiveUp(t)), "%s did not start", lone.name)
+	lone.srv, lone.port = srv, srv.Addr().(*net.TCPAddr).Port
+	reader := connect(t, lone, nats.Name("reader"))
+	watcher := connect(t, lone, nats.Name("watcher"))
+	seen := make(chan *nats.Msg, 16)
+	_, err = watcher.ChanSubscribe(">", seen)
+	require.NoError(t, err)
+	require.NoError(t, watcher.Flush())
+	census, err := natscensus.Read(testwait.Context(t), reader, natscensus.Options{Accounts: []string{alpha, beta}, Wait: wait})
+	require.Error(t, err)
+	require.NotErrorIs(t, err, natscensus.ErrPartial)
+	require.Equal(t, natscensus.Census{}, census)
+	require.NoError(t, reader.Flush())
+	require.NoError(t, watcher.Flush())
+	require.Empty(t, seen, "the requests the reader sent")
 }
 
 // The census declares n-1, n-2 and n-4, and n-1, n-2 and n-10 answer: three answers for three

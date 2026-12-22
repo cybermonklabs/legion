@@ -47,9 +47,9 @@ const restartLimit = 3
 
 // Options are what a census reads, and how.
 type Options struct {
-	// Servers are the names of the servers the cluster declares: each must answer, and no other
-	// server may. Accounts are the accounts it declares, beside which a server may list only $SYS
-	// and $G.
+	// Servers are the names of the servers the cluster declares, at least one: each must answer, and
+	// no other server may. Accounts are the accounts it declares, beside which a server may list only
+	// $SYS and $G.
 	Servers, Accounts []string
 	// PageSize is how many connections each CONNZ page asks for, 1024 where it is 0, and at least 2.
 	// Overlap is how many entries at the end of a page the next page asks again, 16 where it is 0,
@@ -118,14 +118,15 @@ var ErrPartial = errors.New("natscensus: the census is partial")
 
 // errRestarted is an answer after which a server's pass starts again: one whose server_id is not
 // the one the pass began with, from a server that restarted and whose connection ids began again,
-// or a page without the last connection of the page before it, from a list that shifted under the
-// pass.
+// a page without the last connection of the page before it, from a list that shifted under the
+// pass, or a connection in an account the account list the pass began with does not name, from a
+// reload that added the account and kept the server_id.
 var errRestarted = errors.New("the pass starts again")
 
 // Read is the census of the servers o declares, read on nc, a connection in the system account
 // whose inbox prefix is natsgrant.HoldCensusInbox, under natsgrant.HoldCensus. It sends only
-// natsgrant.HoldCensusAccountz and natsgrant.HoldCensusConnz, and refuses options it cannot page by
-// before it sends anything.
+// natsgrant.HoldCensusAccountz and natsgrant.HoldCensusConnz, and refuses options that declare no
+// server, or that it cannot page by, before it sends anything.
 //
 // It asks every server's account list first, once: each declared server must answer it once, and
 // no other server. Then, for each declared server in turn, its pass: its CONNZ, asked of it by name
@@ -134,8 +135,9 @@ var errRestarted = errors.New("the pass starts again")
 // rising connection id that each begin Overlap entries before the page before them ended, until a
 // page ends at the total; then the graph of each account the server listed, which must be a
 // declared account, $SYS or $G. An answer whose server_id is not the one the pass began with, from
-// a server that restarted, or a page without the last connection of the page before it, starts the
-// server's pass again, from its account list, so an account it gained on a restart is judged too.
+// a server that restarted, a page without the last connection of the page before it, or a
+// connection in an account the server's account list did not name, starts the server's pass again,
+// from its account list, so an account it gained on a restart or a reload is judged too.
 func Read(ctx context.Context, nc *nats.Conn, o Options) (Census, error) {
 	o, err := o.withDefaults()
 	if err != nil {
@@ -169,6 +171,8 @@ func (o Options) withDefaults() (Options, error) {
 		o.Wait = bus.RequestTimeout
 	}
 	switch {
+	case len(o.Servers) == 0:
+		return o, errors.New("natscensus: no server is declared, so a census that heard no answer would read as complete")
 	case o.PageSize < 2:
 		return o, fmt.Errorf("natscensus: a page of %d connections cannot repeat the last of the page before and move on", o.PageSize)
 	case o.Overlap < 1 || o.Overlap >= o.PageSize:
@@ -239,7 +243,7 @@ func (r reader) accountLists(ctx context.Context) (map[string]pass, error) {
 // each errRestarted answer.
 func (r reader) server(ctx context.Context, server string, p pass) ([]Connection, []AccountGraph, error) {
 	for restarts := 0; ; {
-		connections, err := r.connections(ctx, server, p.id)
+		connections, err := r.connections(ctx, server, p.id, p.accounts)
 		var graphs []AccountGraph
 		if err == nil {
 			graphs, err = r.accounts(ctx, server, p)
@@ -278,8 +282,10 @@ func (r reader) accountList(ctx context.Context, server string) (pass, error) {
 // connections is server's CONNZ, in pages, each answered by the server whose server_id is id. A
 // page lists from offset on, so a connection that closes before the page is read shifts the
 // connections after it toward the page before, past which they would go unread: a page that does
-// not hold the last connection of the page before it starts the pass again.
-func (r reader) connections(ctx context.Context, server, id string) ([]Connection, error) {
+// not hold the last connection of the page before it starts the pass again. A reload that adds an
+// account keeps the server_id, so a connection in an account outside accounts, the server's account
+// list the pass began with, starts the pass again too, and the list asked again judges the account.
+func (r reader) connections(ctx context.Context, server, id string, accounts []string) ([]Connection, error) {
 	var listed, previous []Connection
 	seen := map[uint64]bool{}
 	for page, offset := 0, 0; ; page++ {
@@ -307,6 +313,9 @@ func (r reader) connections(ctx context.Context, server, id string) ([]Connectio
 				ErrPartial, server, offset, len(p.connections), p.count, p.total)
 		}
 		for _, c := range p.connections {
+			if !slices.Contains(accounts, c.Account) {
+				return nil, fmt.Errorf("%w: %q holds connection %d in the account %q, which its account list does not name", errRestarted, server, c.CID, c.Account)
+			}
 			if !seen[c.CID] {
 				seen[c.CID] = true
 				listed = append(listed, c)

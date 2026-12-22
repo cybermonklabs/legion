@@ -3,13 +3,13 @@
 # must fail: TestTheCensusKeepsAConnectionStillAuthenticating
 --- a/packages/envoy/natscensus/census.go
 +++ b/packages/envoy/natscensus/census.go
-@@ -307,6 +307,9 @@
+@@ -313,6 +313,9 @@
  				ErrPartial, server, offset, len(p.connections), p.count, p.total)
  		}
  		for _, c := range p.connections {
 +			if c.Account == globalAccount && (c.AuthorizedUser == "" || c.AuthorizedUser == "[REDACTED]" || c.AuthorizedUser == "service") {
 +				continue
 +			}
- 			if !seen[c.CID] {
- 				seen[c.CID] = true
- 				listed = append(listed, c)
+ 			if !slices.Contains(accounts, c.Account) {
+ 				return nil, fmt.Errorf("%w: %q holds connection %d in the account %q, which its account list does not name", errRestarted, server, c.CID, c.Account)
+ 			}
