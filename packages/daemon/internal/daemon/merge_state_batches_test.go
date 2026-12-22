@@ -48,6 +48,8 @@ type batchRequest struct {
 	Variables struct {
 		Owner string `json:"owner"`
 		Name  string `json:"name"`
+		Head  string `json:"head"`
+		After string `json:"after"`
 	} `json:"variables"`
 }
 
@@ -59,6 +61,11 @@ var askedAlias = regexp.MustCompile(`(\w+): pullRequest\(number: (\d+)\)`)
 // endpoint, and answers the numbers it asks for, in order.
 func readBatchRequest(t *testing.T, r *http.Request) []int {
 	t.Helper()
+	return readMergeQuery(t, r, nil)
+}
+
+func readMergeQuery(t *testing.T, r *http.Request, headPage func(batchRequest)) []int {
+	t.Helper()
 	var request batchRequest
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		t.Errorf("decode the GraphQL request: %v", err)
@@ -68,6 +75,10 @@ func readBatchRequest(t *testing.T, r *http.Request) []int {
 		request.Variables.Owner != "acme" || request.Variables.Name != "widgets" || strings.Contains(request.Query, "pullRequests(") {
 		t.Errorf("GraphQL was sent %s %+v with %q, want acme/widgets's pull requests by number under the implement App's token",
 			r.Method, request.Variables, r.Header.Get("Authorization"))
+	}
+	if headPage != nil && request.Variables.Head != "" {
+		headPage(request)
+		return nil
 	}
 	var numbers []int
 	for _, match := range askedAlias.FindAllStringSubmatch(request.Query, -1) {
@@ -211,7 +222,7 @@ type batchRig struct {
 	asked   [][]int
 }
 
-func newBatchRig(t *testing.T, pool *store.Pool, answer func(query int32, asked []int, header http.Header) (int, string)) *batchRig {
+func newBatchRig(t *testing.T, pool *store.Pool, answer func(query int32, asked []int, header http.Header) (int, string), contexts ...headContextAnswer) *batchRig {
 	t.Helper()
 	rig := &batchRig{logs: &syncBuffer{}}
 	api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -220,7 +231,10 @@ func newBatchRig(t *testing.T, pool *store.Pool, answer func(query int32, asked 
 			http.NotFound(w, r)
 			return
 		}
-		asked := readBatchRequest(t, r)
+		asked, handled := readMergeQueryWithContexts(t, w, r, contexts)
+		if handled {
+			return
+		}
 		rig.mu.Lock()
 		rig.asked = append(rig.asked, asked)
 		rig.mu.Unlock()
@@ -646,6 +660,93 @@ func TestARateLimitedBatchReadWaitsWhatGitHubAsks(t *testing.T) {
 	}
 }
 
+func TestAContextReadStopKeepsBatchAnswersAndLeavesLaterQueriesOwed(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		retrySeconds int
+		wantContexts int32
+	}{
+		{name: "GitHub rate limit", retrySeconds: 60, wantContexts: 1},
+		{name: "token mint failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := isolatedOutboxPool(t)
+			seedOnMain(t, pool, "CAPTURE-1", 86, phase.Testing, "testing", "U")
+			seedOnMain(t, pool, "CAPTURE-2", 87, phase.Testing, "testing", "V")
+			seedOnMain(t, pool, "CAPTURE-3", 88, phase.Testing, "testing", "W")
+			armed := &armedFailure{}
+			var counts, contexts atomic.Int32
+			api := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				asked := readMergeQuery(t, r, func(request batchRequest) {
+					contexts.Add(1)
+					if tc.retrySeconds == 0 || request.Variables.Head != "head-86" {
+						t.Errorf("unexpected context read of %q", request.Variables.Head)
+						http.Error(w, "unexpected context read", http.StatusBadRequest)
+						return
+					}
+					w.Header().Set("Retry-After", strconv.Itoa(tc.retrySeconds))
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = io.WriteString(w, `{"message":"You have exceeded a secondary rate limit."}`)
+				})
+				if len(asked) == 0 {
+					return
+				}
+				if counts.Add(1) == 1 && tc.retrySeconds == 0 {
+					armed.on.Store(true)
+				}
+				if !slices.Equal(asked, []int{86, 87}) {
+					t.Errorf("count query asked for %v, want only the first chunk [86 87]", asked)
+				}
+				_, _ = io.WriteString(w, eachAsked(t, asked, func(n int) map[string]any {
+					head := fmt.Sprintf("head-%d", n)
+					node := batchNode(n, head, "MERGEABLE", "BLOCKED")
+					node["commits"] = rollupOf(head, "PENDING")
+					return node
+				}))
+			}})
+			w := readRuntime(pool, api, quietLogger())
+			w.tokens = failingTokens{Tokens: w.tokens, armed: armed}
+			w.baseChunk = 2
+			w.mergeStateRetry = readRigWait
+			clock := clocktest.New(time.Now().UTC())
+			w.mergeStateClock = clock
+			repo := ghrepo.MustParse("acme/widgets")
+			key := baseReadKey(repo, "main")
+			w.queueBaseReads(repo, "main", []baseRequest{{pull: ownWork("CAPTURE-1")}, {pull: ownWork("CAPTURE-2")}, {pull: ownWork("CAPTURE-3")}}, false)
+			clock.Advance(2 * w.mergeStateWait())
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			w.readBase(ctx, key)
+			if ctx.Err() != nil {
+				t.Errorf("the base read waited on the installation hold instead of returning: %v", ctx.Err())
+			}
+			if counts.Load() != 1 || contexts.Load() != tc.wantContexts {
+				t.Errorf("made %d count reads and %d context reads, want one count read and %d context reads", counts.Load(), contexts.Load(), tc.wantContexts)
+			}
+			for _, issue := range []string{"CAPTURE-1", "CAPTURE-2"} {
+				pr := recordedPull(t, pool, issue)
+				if pr.MergeState != record.MergeStateBlocked || pr.HeadChecks != record.HeadChecksUnread || pr.ReviewsRequested == nil {
+					t.Errorf("%s: merge state = %s, checks = %q, review count = %v; want blocked with unread checks and the review count intact",
+						issue, pr.MergeState, pr.HeadChecks, pr.ReviewsRequested)
+				}
+			}
+			if pr := recordedPull(t, pool, "CAPTURE-3"); pr.MergeState != record.MergeStateClean {
+				t.Errorf("the later chunk changed the third pull request to %s; want clean from its previous read", pr.MergeState)
+			}
+			wantDue := clock.Now().Add(max(4*w.mergeStateWait(), time.Duration(tc.retrySeconds)*time.Second))
+			for _, issue := range []string{"CAPTURE-1", "CAPTURE-2", "CAPTURE-3"} {
+				place, owed := w.baseReads[key].owed[ownWork(issue)]
+				if !owed || place.attempt != 1 || !place.due.Equal(wantDue) {
+					t.Errorf("%s: owed = %t, attempt = %d, due = %s; want one attempt and next read due %s",
+						issue, owed, place.attempt, place.due, wantDue)
+				}
+			}
+		})
+	}
+}
+
 // A pull request owed one read (baseOwed.once, a base push's for an issue in merging, or a failed
 // start read's) leaves the batch after a read of it, whatever GitHub answered, but a query that
 // read nothing of it - one that fails, a 502 here, or one GitHub's rate limit refuses - made no read
@@ -993,7 +1094,7 @@ func TestAMoveDecidedOnAnOlderReadKeepsTheNewerHeadHandedOver(t *testing.T) {
 			handOver()
 		}()
 		close(start)
-		both.Wait()
+		testwait.Returns(t, "the raced move and handover to end", both.Wait)
 		if held, head := followed(); held != to || head != "newer" {
 			t.Fatalf("round %d: with the older move and the newer handover raced, CAPTURE-1 is followed by %q at %q; want release's batch at newer", round, held, head)
 		}
