@@ -76,12 +76,15 @@ var mergeLabels = []string{"non-task"}
 // among those. A merge publishes two envelopes. Unacked counts each envelope the stream did not
 // acknowledge: one it refused, one whose publish failed, one of a merge the fake could not be told
 // of, which is not published and no merge of Merges, and one whose acknowledgement had not come
-// within mergeAckWait of the last merge, or before the run ended.
+// within mergeAckWait of the last merge, or before the run ended. SettingsGiven says the delivery
+// settings the merges named are those pr-heads gave the copy (mergesSettingsActor), which are not
+// production's.
 type mergesRecord struct {
 	PerDay        float64 `json:"merges_per_day"`
 	Seed          uint64  `json:"seed"`
 	Repo          string  `json:"repo"`
 	WorkflowPath  string  `json:"workflow_path"`
+	SettingsGiven bool    `json:"settings_given,omitempty"`
 	OpenHeads     int     `json:"open_heads"`
 	Views         int     `json:"views"`
 	ViewsAnswered int64   `json:"views_answered"`
@@ -216,16 +219,17 @@ func (m mergeMessage) natsMsg() (*nats.Msg, error) {
 // k's head of the same source head (replicas, aligned as webhookReplicas aligns them), each copy a
 // merge of its own, with its own delivery, workflow run and message ids.
 type mergesDriver struct {
-	perDay       float64
-	seed         uint64
-	workflowPath string
-	heads        []prHead
-	authors      []string
-	tell         func(context.Context, githubfake.Merge) error
-	copies       int
-	replicas     [][]prHead
-	publish      func(*nats.Msg) (nats.PubAckFuture, error)
-	ackWait      time.Duration
+	perDay        float64
+	seed          uint64
+	workflowPath  string
+	settingsGiven bool
+	heads         []prHead
+	authors       []string
+	tell          func(context.Context, githubfake.Merge) error
+	copies        int
+	replicas      [][]prHead
+	publish       func(*nats.Msg) (nats.PubAckFuture, error)
+	ackWait       time.Duration
 }
 
 // mergesOf are the merges of the n-th arrival at at: one in a window, each copy in the phase.
@@ -244,7 +248,7 @@ func (d *mergesDriver) mergesOf(n int, at time.Time, run int64) []mergeOf {
 // arrival and the fake has been told of it, and answers what it published and what the stream
 // acknowledged. A sleep that ends early (the run's end) ends the publishing.
 func (d *mergesDriver) run(ctx context.Context, from, to time.Time, sleep func(context.Context, time.Time) bool) mergesRecord {
-	rec := mergesRecord{PerDay: d.perDay, Seed: d.seed, WorkflowPath: d.workflowPath, OpenHeads: len(d.heads), Copies: d.copies}
+	rec := mergesRecord{PerDay: d.perDay, Seed: d.seed, WorkflowPath: d.workflowPath, SettingsGiven: d.settingsGiven, OpenHeads: len(d.heads), Copies: d.copies}
 	if len(d.heads) > 0 {
 		rec.Repo = d.heads[0].Repo
 	}
@@ -351,12 +355,21 @@ func openHeadsOf(heads []prHead, repo string) []prHead {
 }
 
 // deliverySettings is what the driver's merges and workflow runs name of the copy's delivery
-// settings (GET /api/v1/settings/delivery): the deploy repository and workflow path, and the
-// population's authors, whose merges intake completes.
+// settings (GET /api/v1/settings/delivery): the deploy repository and workflow path, the
+// population's authors, whose merges intake completes, and the actor that wrote them.
 type deliverySettings struct {
 	DeployRepo         string   `json:"deploy_repo"`
 	DeployWorkflowPath string   `json:"deploy_workflow_path"`
 	PopulationAuthors  []string `json:"population_authors"`
+	UpdatedBy          struct {
+		Kind string `json:"kind"`
+		ID   string `json:"id"`
+	} `json:"updated_by"`
+}
+
+// givenByTheLoadTest says pr-heads wrote the settings (mergesSettingsActor): the copy held none.
+func (s deliverySettings) givenByTheLoadTest() bool {
+	return s.UpdatedBy.Kind == mergesSettingsActor.Kind && s.UpdatedBy.ID == mergesSettingsActor.ID
 }
 
 // deliverySettingsOf reads the copy's delivery settings, and refuses settings with no deploy
@@ -511,8 +524,8 @@ func (st *step) startMerges(ctx context.Context, a *api) (*mergesRun, error) {
 		return githubfake.TellMerge(ctx, shortClient, fake, m)
 	}
 	driver := &mergesDriver{
-		perDay: cfg.perDay, seed: uint64(st.cfg.rngSeed), workflowPath: settings.DeployWorkflowPath, heads: heads,
-		authors: settings.PopulationAuthors, tell: tell, publish: publish, ackWait: mergeAckWait,
+		perDay: cfg.perDay, seed: uint64(st.cfg.rngSeed), workflowPath: settings.DeployWorkflowPath, settingsGiven: settings.givenByTheLoadTest(),
+		heads: heads, authors: settings.PopulationAuthors, tell: tell, publish: publish, ackWait: mergeAckWait,
 	}
 	if st.mix != nil && st.mix.setup.opt.phaseCopies > 0 {
 		copies := st.mix.setup.opt.phaseCopies

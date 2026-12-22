@@ -385,7 +385,7 @@ On the cluster copy, `cluster.sh up --github-fake sample|0 --github-fake-image <
 With it, the copy also runs production's merge window for the repositories it holds, whose conflict questions `loadgen stub-merge-window` answers, and the copy's listener runs production's GitHub route with `ENVOY_CI_VERIFY=on` and a throwaway webhook secret kept in state.json.
 
 `loadgen pr-heads` writes each replica issue's heads into `pull_request_heads`, with the source issue's heads and the fake's shas; *seeded-heads.json* lists those heads and their checks.
-On the copy of a seed, which holds none, `-seed-repos` first gives each clone issue one, and the copy delivery settings that deploy theorem-labs/agent-infra.
+On the copy of a seed, which holds none, `-seed-repos` first gives each clone issue one.
 The fake (`-pg-file`) reads open, closed and merged heads from the copy's database, lists open heads, answers closed heads closed, and finds merged heads in searches.
 With `--ci-revisions-seed`, `loadgen ci-revisions-seed` then publishes each head's CI revision with the check runs the fake answers, waits until Dispatch has taken every one, and reads the results of a sample of the heads' issues back.
 
@@ -505,6 +505,7 @@ The browser typing command, `natsmem` and `webhook-corpus` can be built and run 
 
 - With `--github-fake`, the copy's GitHub is the fake: it answers at a sample's delays and does not hold GitHub's facts, only the shapes Dispatch decodes.
   Without it, the copy has no GitHub App, no fake and no seeded pull request heads.
+  `--merges-per-day` gives a copy lacking delivery settings agent-infra's.
 
 - Outside services are stand-ins, never production endpoints. Rewrite returns its input and Define a fixed sentence. Sampled service timings exclude recorded database waits; they remain upper bounds on service time.
   `--file-store-sample` uses request lines of routes that can call storage, which do not distinguish stored bytes from database-held bytes.

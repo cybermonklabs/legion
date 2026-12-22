@@ -8935,11 +8935,12 @@ run_cluster tenfold "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_a
   --merges-per-day 1450 --merge-views 20 --merge-window-sample "$mw_sample" --webhook-no-record "the test's day holds no delivery"
 ((RC == 0)) || fail "tenfold --github-fake exited $RC: $(cat "$tmp/out")"
 # The heads seed ran in the runner on the copy's DSN, writing the list the fake's -repos is read from,
-# and naming production's merge window repositories for a seed's clone heads.
+# naming production's merge window repositories for a seed's clone heads, and, since the run
+# publishes merges, giving a copy that holds no delivery settings those the merges driver reads.
 # shellcheck disable=SC2016 # "$f" is the runner's own shell variable, matched as written.
 { grep -q '^pr-heads sh -c' "$fake/runner-starts" &&
-  grep -qF '/work/loadgen pr-heads -pg-file "$f" -copy /work/copy/copy.json -out /work/copy/seeded-heads.json -seed-repos cybermonklabs/legion,theorem-labs/agent-infra' "$fake/runner-starts"; } ||
-  fail "tenfold ran no loadgen pr-heads on the copy naming the merge window repositories: $(grep -- /work/loadgen "$fake/runner-starts")"
+  grep -qF '/work/loadgen pr-heads -pg-file "$f" -copy /work/copy/copy.json -out /work/copy/seeded-heads.json -seed-repos cybermonklabs/legion,theorem-labs/agent-infra -delivery-settings' "$fake/runner-starts"; } ||
+  fail "tenfold --merges-per-day ran no loadgen pr-heads -delivery-settings on the copy naming the merge window repositories: $(grep -- /work/loadgen "$fake/runner-starts")"
 # The fake is the loadtest image's loadgen github-fake, at the sampled delay, serving the heads'
 # repositories and reading the copy's open and merged heads from the copy's database (-pg-file),
 # whose DSN its pod composes from the run's address and login; no ConfigMap carries the heads.
@@ -9025,7 +9026,10 @@ FAKE_SEEDED_HEADS_EMPTY=1 run_cluster tenfold "${up_args[@]}" --dispatch-commit 
   --webhook-no-record "the test's day holds no delivery"
 { ((RC != 0)) && grep -q 'name no repository the fake can serve' "$tmp/out"; } || fail "tenfold went on with a copy that holds no head: exit $RC"
 ! grep -q 'scale deployment dispatch --replicas 1' "$fake/kubectl.log" || fail "tenfold started the copy's Dispatch with no fake to answer it"
-pass "tenfold --github-fake writes the copy's heads (loadgen pr-heads) and rolls out the fake on their repositories, then loadgen stub-merge-window drawing from the run's --merge-window-sample (ConfigMap stub-merge-window-sample), and renders the copy's Dispatch with production's merge window for the repositories of it the fake serves, the stand-in as its worker and production's bot settings, before Dispatch starts; it seeds the copy of intake's record once Dispatch serves, and replays with the fake's counts, the mix change and the merges driver on the seeded heads, its stand-ins.json naming the sample's answer time; a malformed change and a copy with no head stop it"
+# A run that publishes no merges gives the copy no delivery settings.
+{ grep -q '^pr-heads sh -c' "$fake/runner-starts" && ! grep -qF -- '-delivery-settings' "$fake/runner-starts"; } ||
+  fail "tenfold with no --merges-per-day ran no loadgen pr-heads, or gave the copy delivery settings: $(grep -- /work/loadgen "$fake/runner-starts")"
+pass "tenfold --github-fake writes the copy's heads (loadgen pr-heads) and rolls out the fake on their repositories, then loadgen stub-merge-window drawing from the run's --merge-window-sample (ConfigMap stub-merge-window-sample), and renders the copy's Dispatch with production's merge window for the repositories of it the fake serves, the stand-in as its worker and production's bot settings, before Dispatch starts; it seeds the copy of intake's record once Dispatch serves, and replays with the fake's counts, the mix change and the merges driver on the seeded heads, its stand-ins.json naming the sample's answer time; pr-heads gives the copy delivery settings only for a run with --merges-per-day; a malformed change and a copy with no head stop it"
 }
 
 # github_fake_reads_the_database FILE IMAGE REPOS: FILE, the applied github-fake.yaml of a run on

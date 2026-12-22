@@ -136,7 +136,10 @@
 #       --ci-revisions-seed, once Dispatch serves, loadgen ci-revisions-seed fills the copy of
 #       intake's CI record for every head through Dispatch's own reader. replay-mix then reads the
 #       fake's counts at the window's start and end (loadgen run -github-fake), and with
-#       --merges-per-day merges those heads, telling the fake of each merge first. A run without
+#       --merges-per-day merges those heads, telling the fake of each merge first; a tenfold with
+#       --merges-per-day has pr-heads give a copy that holds no delivery settings those of
+#       theorem-labs/agent-infra, which the merges driver reads (-delivery-settings), and the
+#       report's hub.views line says the copy was given them. A run without
 #       --github-fake has no App, no fake and no heads seed. With the fake, production's merge
 #       window runs for its repositories the copy holds under their names, asking loadgen
 #       stub-merge-window (Deployment and Service stub-merge-window) in place of its worker, and

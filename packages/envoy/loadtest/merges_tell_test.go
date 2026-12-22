@@ -147,13 +147,15 @@ func TestAMergeTheDriverPublishesIsOneTheServersIntakeCompletes(t *testing.T) {
 	}
 }
 
-// The merges driver starts on a copy of the seed as tenfold --seed's pre-window phase starts it,
-// once loadgen pr-heads has written the copy's heads as github_fake_start writes them: the copy's
-// delivery settings name a deploy repository whose open heads seeded-heads.json lists and the fake
-// serves, each source head with its replica's for the phase's copies, the delivery views are each
-// answered their snapshot, and a merge the driver tells the fake of, by an author of the settings'
-// population, is one the server's intake completes. Before pr-heads the copy holds no delivery
-// settings, and the driver is refused, naming them.
+// The merges driver starts on a copy of the seed as tenfold --seed --merges-per-day's pre-window
+// phase starts it, once loadgen pr-heads -delivery-settings has written the copy's heads and
+// settings as github_fake_start writes them: the copy's delivery settings name a deploy repository
+// whose open heads seeded-heads.json lists and the fake serves, each source head with its
+// replica's for the phase's copies, the driver reads them as the load test's (merges.json's
+// settings_given), the delivery views are each answered their snapshot, and a merge the driver
+// tells the fake of, by an author of the settings' population, is one the server's intake
+// completes. Before pr-heads the copy holds no delivery settings, and the driver is refused,
+// naming them.
 func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
 	database, handler, start, end := seedTestDatabase(t)
 	ctx := context.Background()
@@ -181,8 +183,8 @@ func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
 	pg := isolatedTestDatabaseURL(t, ctx, database)
 	st.cfg.merges.headsPath = filepath.Join(dir, "seeded-heads.json")
 	if err := runPRHeads([]string{"-pg-file", writeSecretFile(t, dir, "pg-url", []byte(pg)), "-copy", filepath.Join(dir, copyRecordFile),
-		"-out", st.cfg.merges.headsPath, "-seed-repos", "cybermonklabs/legion,theorem-labs/agent-infra"}); err != nil {
-		t.Fatalf("pr-heads on the seed's copy: %v", err)
+		"-out", st.cfg.merges.headsPath, "-seed-repos", "cybermonklabs/legion,theorem-labs/agent-infra", "-delivery-settings"}); err != nil {
+		t.Fatalf("pr-heads -delivery-settings on the seed's copy: %v", err)
 	}
 	if st.cfg.merges.heads, err = readMergeHeads(st.cfg.merges.headsPath); err != nil {
 		t.Fatal(err)
@@ -210,6 +212,9 @@ func TestTheMergesDriverStartsOnACopyOfTheSeed(t *testing.T) {
 		t.Fatalf("the merges driver did not start on the seed's copy: %v", err)
 	}
 	t.Cleanup(run.stop)
+	if !run.driver.settingsGiven {
+		t.Error("the merges driver read the settings pr-heads gave the copy as the copy's own; want them read as given, which merges.json records")
+	}
 	testwait.Until(t, "each delivery view to be answered its snapshot", func() (int64, bool) {
 		answered := run.views.answered.Load()
 		return answered, answered == views

@@ -399,7 +399,9 @@ stub_legion_tokens_apply() {
 # first call to GitHub reaches the fake: the copy's pull request heads at its multiple (loadgen
 # pr-heads in the runner, which lists every head in seeded-heads.json and writes none twice, and
 # on the copy of a seed, which holds none, first writes one for each clone issue in production's
-# merge window repositories, so the window below has them), then
+# merge window repositories, so the window below has them; for a run that publishes merges,
+# --merges-per-day, it also gives a copy that holds no delivery settings those the merges driver
+# reads, -delivery-settings), then
 # the fake's Deployment and Service, serving an installation for each owner of those heads'
 # repositories, and reading the copy's open and merged heads from the copy's database at its start
 # (-pg-file, the DSN its pod composes from the run's address and login), from which it answers each
@@ -411,10 +413,11 @@ stub_legion_tokens_apply() {
 # window, before dispatch_start, which its callers run next, starts any.
 github_fake_start() {
   [ -n "$(state '.github_fake // empty | .latency')" ] || return 0
-  local script repos heads=$RUN_DIR/tmp/seeded-heads.json r e window="" modes="" sizes=""
-  note "github fake: writing the copy's pull request heads at its multiple (loadgen pr-heads)"
+  local script repos heads=$RUN_DIR/tmp/seeded-heads.json r e window="" modes="" sizes="" settings=""
+  [ -z "${OPT[merges-per-day]:-}" ] || settings=" -delivery-settings"
+  note "github fake: writing the copy's pull request heads at its multiple (loadgen pr-heads$settings)"
   # shellcheck disable=SC2016 # $f is the runner's sh variable
-  script=$(printf '# pr-heads\n%s\n/work/loadgen pr-heads -pg-file "$f" -copy %s -out %s -seed-repos %s\n' "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/copy.json" "$COPY_DIR/seeded-heads.json" "$(IFS=,; echo "${MERGE_WINDOW_REPOS_PRODUCTION[*]}")")
+  script=$(printf '# pr-heads\n%s\n/work/loadgen pr-heads -pg-file "$f" -copy %s -out %s -seed-repos %s%s\n' "$COPY_DSN_ENV_PREFIX" "$COPY_DIR/copy.json" "$COPY_DIR/seeded-heads.json" "$(IFS=,; echo "${MERGE_WINDOW_REPOS_PRODUCTION[*]}")" "$settings")
   copy_detached pr-heads 7200 "loadgen pr-heads" "$script"
   mkdir -p -- "$RUN_DIR/tmp"
   runner_exec cat "$COPY_DIR/seeded-heads.json" >"$heads" || die "github fake: could not read the runner's $COPY_DIR/seeded-heads.json"

@@ -1029,8 +1029,9 @@ func recomputeTimes(delta map[string]float64, seconds ...float64) {
 // of 4 s and a mean of 0.4 s among them; the recompute's p95 and p99 pass at 0.3 s and 1 s and fail
 // one observation above them; each is unmeasured under 100 observations, naming the count;
 // hub.merges.unacked fails at 1, and is unmeasured for a record of no merge, whose stream was asked
-// to acknowledge nothing; the GitHub requests of each changed head are reported ungated; and a run
-// that published no merge has no hub line.
+// to acknowledge nothing; the GitHub requests of each changed head are reported ungated; hub.views
+// says so where the load test gave the copy its delivery settings, which are not production's;
+// and a run that published no merge has no hub line.
 func TestTheHubMeasuresJudgeTheirLimitsAndAreUnmeasuredUnderOneHundredObservations(t *testing.T) {
 	merges := &mergesRecord{Merges: 60, Envelopes: 120, Acked: 120, Views: 200, ViewsAnswered: 200}
 	window := func(dirty, recompute []float64) judgeInput {
@@ -1099,8 +1100,13 @@ func TestTheHubMeasuresJudgeTheirLimitsAndAreUnmeasuredUnderOneHundredObservatio
 	if m := measureByID(t, runJudgeMeasures(withFake), measureHubGitHubPerHead); m.Gated || m.Value == nil || *m.Value != 0.5 {
 		t.Errorf("30 requests of the fake over 60 merges: %+v, want 0.5 reported and not gated", m)
 	}
-	if m := measureByID(t, at, measureHubViews); m.Gated || m.Value == nil || *m.Value != 200 {
-		t.Errorf("hub.views is %+v, want the run's 200 views reported", m)
+	if m := measureByID(t, at, measureHubViews); m.Gated || m.Value == nil || *m.Value != 200 || strings.Contains(m.Reason, "delivery settings") {
+		t.Errorf("hub.views is %+v, want the run's 200 views reported, naming no delivery settings of the copy's own", m)
+	}
+	given := window(atDirty, atRecompute)
+	given.Merges = &mergesRecord{Merges: 60, Envelopes: 120, Acked: 120, Views: 200, ViewsAnswered: 200, SettingsGiven: true}
+	if m := measureByID(t, runJudgeMeasures(given), measureHubViews); !strings.Contains(m.Reason, "delivery settings") || !strings.Contains(m.Reason, "not production's") {
+		t.Errorf("hub.views of a run on settings the load test gave is %+v, want it to say the copy was given delivery settings that are not production's", m)
 	}
 	noMerges := window(atDirty, atRecompute)
 	noMerges.Merges = nil
