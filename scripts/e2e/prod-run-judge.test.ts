@@ -121,15 +121,6 @@ test("the overlap and working-copy checks reject a boundary touch and a shared c
   rejects("run-1", shared, "independent implementation steps share one working copy");
 });
 
-test("the joined review and test must use the same head and actually overlap", () => {
-  const wrongHead = joined();
-  wrongHead.steps.tasks[2].steps[1].end_commit = sha("f");
-  rejects("run-1", wrongHead, "joined tester and reviewer used different heads");
-  const serial = joined();
-  serial.steps.tasks[2].steps[1].started_at = at(11);
-  rejects("run-1", serial, "joined test and review do not overlap");
-});
-
 test("an issue that closed before a planned step ended is refused, also within one millisecond", () => {
   const late = joined();
   late.steps.tasks[2].steps[2].ended_at = at(22);
@@ -149,8 +140,6 @@ function several() {
   };
   const first = run("early", 1, "implementer", 1, 4, sha("a"));
   const last = run("finish", 1, "implementer", 10, 13, sha("c"));
-  last.session = first.session;
-  last.agent = first.agent;
   const end = (task: string, start: number, end: number, pull: number, merge: string) => [
     { ...run(task, 0, "architect", start, end - 1, sha("a"), "retro"), pull_request: pull },
     { ...run(task, 0, "merger", start, end, merge, "merge"), pull_request: pull },

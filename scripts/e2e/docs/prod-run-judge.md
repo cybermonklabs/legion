@@ -26,8 +26,6 @@ Times are read to the nanosecond ([`lib/dispatch-time.ts`](lib/dispatch-time.md)
 
 - `left`'s and `right`'s implementer steps ran in different sessions and agents, overlapped in time, and used separate working copies.
 
-- `joined`'s tester and reviewer each started after both inputs passed, read the same head, and overlapped; its acceptance started after both passed.
-
 - The one merge is `joined`'s.
 
 ## run-2
@@ -38,9 +36,9 @@ Times are read to the nanosecond ([`lib/dispatch-time.ts`](lib/dispatch-time.md)
 
 - `finish` started after the daemon applied `early`'s merge and after GitHub merged it.
 
-- `early`'s and `finish`'s keyed implementer step kept one agent session.
-
 - `finish` started after the cross-issue need was satisfied.
+
+The judge keeps no rule of joined tester-and-reviewer steps or of a step that keeps its agent session through a key: main ships neither, and no check of the Verification document takes its evidence from such a rule.
 
 ## Controls
 

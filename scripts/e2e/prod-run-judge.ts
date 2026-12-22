@@ -173,30 +173,6 @@ function verifyJoined(e: Evidence, steps: Step[], merges: Map<string, Merge>) {
     e.copies.left !== e.copies.right,
     "independent implementation steps share one working copy"
   );
-  const tester = findStep(steps, "joined", 1);
-  const reviewer = findStep(steps, "joined", 2);
-  for (const worker of [tester, reviewer]) {
-    requireValue(
-      clock(left.ended_at) <= clock(worker.started_at) &&
-        clock(right.ended_at) <= clock(worker.started_at),
-      `joined ${worker.role} started before both inputs passed`
-    );
-  }
-  requireValue(
-    tester.end_commit && tester.end_commit === reviewer.end_commit,
-    "joined tester and reviewer used different heads"
-  );
-  requireValue(
-    clock(tester.started_at) < clock(reviewer.ended_at) &&
-      clock(reviewer.started_at) < clock(tester.ended_at),
-    "joined test and review do not overlap"
-  );
-  const acceptance = findStep(steps, "joined", 3);
-  requireValue(
-    clock(tester.ended_at) <= clock(acceptance.started_at) &&
-      clock(reviewer.ended_at) <= clock(acceptance.started_at),
-    "acceptance started before both joined steps passed"
-  );
   requireValue(merges.has("joined"), "the only merge was not the joined task's");
 }
 
@@ -215,7 +191,6 @@ function verifySeveral(e: Evidence, steps: Step[], merges: Map<string, Merge>) {
     finish.paths.length === 2 && [...finish.paths].sort().join(" ") === "finish input",
     "finish merge does not hold exactly finish and input work"
   );
-  const first = findStep(steps, "early", 1);
   const last = findStep(steps, "finish", 1);
   if (!early.appliedAt)
     throw new Unknown("missing daemon application timestamp for the early merge");
@@ -223,13 +198,6 @@ function verifySeveral(e: Evidence, steps: Step[], merges: Map<string, Merge>) {
     clock(early.appliedAt) < clock(last.started_at) &&
       clock(early.mergedAt) < clock(last.started_at),
     "finish started before the early merge was applied"
-  );
-  requireValue(
-    first.session === last.session &&
-      first.agent === last.agent &&
-      e.plan.early?.[0] === "implementer:delivery" &&
-      e.plan.finish?.[0] === "implementer:delivery",
-    "same keyed step did not keep its agent session"
   );
   const cross = e.crossNeed;
   if (!cross?.ref || !cross.satisfied) throw new Unknown("missing cross-issue need evidence");
