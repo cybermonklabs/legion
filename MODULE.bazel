@@ -45,6 +45,9 @@ single_version_override(
 # below, which `bazel mod tidy` adds.
 bazel_dep(name = "rules_oci", version = "2.3.5")
 
+# The tar rule that makes the nats-hub image's layer (//bazel/images/nats-hub).
+bazel_dep(name = "tar.bzl", version = "0.7.0")
+
 oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 
 # The pgvector-textsearch row: testpg.Image, which //packages/envoy/internal/testpg:testpg_test
@@ -98,7 +101,7 @@ oci.pull(
 )
 
 # The nats-2.15.4-alpine row: testnats.HubImage, the NATS server the event store's container tests
-# start.
+# start, and the base of the nats-hub image (//bazel/images/nats-hub).
 oci.pull(
     name = "ci_nats_2_15_4_alpine",
     digest = "sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523",
@@ -774,6 +777,27 @@ http_archive(
     build_file_content = 'exports_files(["weed"], visibility = ["//visibility:public"])',
     sha256 = "e82e23057f9d1a917cb3a41464f6e6b5ca65c7095d11df0b287626b399471931",
     urls = ["https://github.com/seaweedfs/seaweedfs/releases/download/3.97/linux_arm64.tar.gz"],
+)
+
+# The nats-server of the nats-hub image (//bazel/images/nats-hub), one archive for each CPU type:
+# the nats-server fork's release release/v2.15/2026-12-21.1 (sjawhar/nats-server 9e6ca93e), built
+# with go1.27.5, -trimpath and CGO_ENABLED=0, which announces version 2.15.4 and git commit 9e6ca93.
+# Each sha256 is the one the release's SHA256SUMS gives for its archive. The commit is the one
+# packages/envoy/go.mod's nats-server replace pins, and the image's test holds the two together.
+http_archive(
+    name = "nats_hub_server_linux_amd64",
+    build_file_content = 'exports_files(["nats-server"], visibility = ["//bazel/images/nats-hub:__pkg__"])',
+    sha256 = "1a0a9f398d8d77f21866555c144acecce7a14abafe29ff27323182ad631748d3",
+    strip_prefix = "nats-server-v2.15.4-9e6ca93-linux-amd64",
+    urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-21.1/nats-server-v2.15.4-9e6ca93-linux-amd64.tar.gz"],
+)
+
+http_archive(
+    name = "nats_hub_server_linux_arm64",
+    build_file_content = 'exports_files(["nats-server"], visibility = ["//bazel/images/nats-hub:__pkg__"])',
+    sha256 = "e023f21a01d5caec612753751e1fbbd8c53513917ec7c5c1f6b46b06043f916f",
+    strip_prefix = "nats-server-v2.15.4-9e6ca93-linux-arm64",
+    urls = ["https://github.com/sjawhar/nats-server/releases/download/release-v2.15-2026-12-21.1/nats-server-v2.15.4-9e6ca93-linux-arm64.tar.gz"],
 )
 
 # Playwright's Chromium for Playwright 1.64.1, bun.lock's, as `playwright install chromium` lays it

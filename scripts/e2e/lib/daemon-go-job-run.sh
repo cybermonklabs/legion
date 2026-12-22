@@ -56,8 +56,8 @@ daemon_go_nats_server() {
 # packages/envoy/go.mod of the checkout in the current directory names:
 # github.com/nats-io/nats-server/v2 at the module and version its replace gives where it has one,
 # else at the version its require gives, raised to the stock release v2.15.4 where that require is
-# older or missing. So the Job runs the server REF's own module pins: the nats-server fork that the
-# nats-hub image (.github/nats-hub/nats-hub.Dockerfile) is built from, where REF's go.mod replaces
+# older or missing. So the Job runs the server REF's own module pins: the nats-server fork whose
+# release the nats-hub image (//bazel/images/nats-hub) runs, where REF's go.mod replaces
 # nats-server with it, and otherwise the release its require names, or v2.15.4, the daemon
 # testnats Release, where that release is older or go.mod requires none: an older unreplaced
 # require can be below the oldest server the daemon's testnats pool accepts (oldestServer), and
