@@ -1265,9 +1265,10 @@ func TestTheRoleHolderRevisionFollowsEveryChangeOfTheSet(t *testing.T) {
 			})
 
 			t.Run("a write that changes the answered fold where its stored copy does not move raises it by one", func(t *testing.T) {
-				// The state a roll leaves (TestRoleHolderV2ChecksRepairADriftedFold builds it through
-				// the routes): a session in the by-session set with no row in issue_role_holders, so
-				// the fold the routes answer names it and the copy the triggers count does not.
+				// The state a roll leaves (TestRoleHolderV2ChecksRepairADriftedFold builds it with a
+				// by-session publication and then the release before's delete of the fold's winner):
+				// a session in the by-session set with no row in issue_role_holders, so the fold the
+				// routes answer names it and the copy the triggers count does not.
 				issue := rig.issue(t, nil, "", "")
 				execInOneTransaction(t, rig.database, issue, `
 					insert into issue_role_session_holders (issue_key, role, session, claim, works_step, recorded_at)

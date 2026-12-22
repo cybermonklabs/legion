@@ -162,13 +162,15 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 	// another isolation level than read committed, where the step cannot hold, is the server's own
 	// fault: 500. The step logs each refusal, the stale epoch through the count the API hands it
 	// (legion.TransactionStep, judgedTransaction), so nothing read out of err, whose text a
-	// caller's input can reach, is logged here. A document room that another write's refused
-	// commit failed hands that refusal to the next transaction of any caller as the cause of
-	// docs.ErrServiceUnavailable (docs.failStarted, awaitRoomRecovery): that request's own write
-	// was not refused, so it answers the room's 503 DOC_SERVICE_UNAVAILABLE below.
+	// caller's input can reach, is logged here. A refused commit can fail a document room (the
+	// ledger's failStarted, a settlement's abandon), which then hands that refusal to the next
+	// transaction that meets the room as the cause of docs.ErrServiceUnavailable
+	// (awaitRoomRecovery): such a request answers the room's 503 DOC_SERVICE_UNAVAILABLE below, but
+	// where the refusal names the request's own project and epoch (staleAtOwnEpoch), as one of its
+	// own settlements can, the fence stands above the request's epoch too, and it answers 409.
 	roomFailed := errors.Is(err, docs.ErrServiceUnavailable)
 	var staleEpoch *legion.StaleEpochError
-	if !roomFailed && errors.As(err, &staleEpoch) {
+	if errors.As(err, &staleEpoch) && (!roomFailed || staleAtOwnEpoch(r, staleEpoch)) {
 		writeError(w, r, apicode.StaleEpoch, staleEpoch.Error()+"; this write's transaction rolled back")
 		return
 	}

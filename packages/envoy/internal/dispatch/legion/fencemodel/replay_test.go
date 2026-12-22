@@ -164,7 +164,8 @@ type write struct {
 // raise is a raise as the code ran it: RaiseFence started at the model's ask, held by its hooks
 // before its first lock (queued, proceed) until the model's gateRaise, and between the gate and
 // its commit (reached, release) until the model's commitRaise. cancel ends a raise the trace left
-// before its first lock. proceed and release are nil once closed.
+// before its first lock. proceed and release are nil once closed, or once the raise answered at
+// once and holds no hook.
 type raise struct {
 	state   string
 	queued  chan struct{}
@@ -463,9 +464,13 @@ func (r *replay) raiseStep(state modelreplay.State, epoch int64) error {
 			rs.state = "waiting"
 			return nil
 		}
+		committed, err := r.fence()
+		if err != nil {
+			return err
+		}
 		fence := out.result.Fence.Epoch
-		if out.err != nil || out.result.Raised || fence < epoch {
-			return fmt.Errorf("RaiseFence to %d answered %+v, %v at once: want the fence it read, at or above its epoch, and nothing raised", epoch, out.result, out.err)
+		if out.err != nil || out.result.Raised || fence < epoch || fence != committed {
+			return fmt.Errorf("RaiseFence to %d answered %+v, %v at once over the committed fence %d: want that fence, at or above its epoch, and nothing raised", epoch, out.result, out.err, committed)
 		}
 		rs.state, rs.proceed, rs.release = "returned", nil, nil
 		r.returned = max(r.returned, epoch)
@@ -479,6 +484,7 @@ func (r *replay) raiseStep(state modelreplay.State, epoch int64) error {
 		rs.proceed = nil
 		held, out := reachedOrDone(r.t, fmt.Sprintf("the raise to %d to hold the gate", epoch), rs.reached, rs.done)
 		if !held {
+			rs.state = "answered"
 			return fmt.Errorf("the model grants the raise to %d the gate, and RaiseFence answered %+v, %v before it held it", epoch, out.result, out.err)
 		}
 		rs.state = "holding"

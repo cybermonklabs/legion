@@ -179,11 +179,11 @@ var Allowed = []Exception{
 	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.refuseClosedIssueAppend"}, Reason: "closes a closed issue's room after a refused append that changed nothing"},
 	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.refuseDeletedDocumentAppend"}, Reason: "removes a deleted document's room after a refused append that changed nothing"},
 	// A timer's settlement of a room: it stores the room's updates not yet stored, a browser's among
-	// them (flushThrough), and saves a version of what the room holds. Each update of a daemon's
-	// write in the room was committed by that write's own transaction under the fence's step, and a
-	// browser's update is no daemon's write, so it adds no change of a daemon's write that its fence
-	// check did not pass.
-	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.settleRoom"}, Reason: "a timer's settlement: a daemon's updates it saves were committed by fenced writes of their own, and the rest are browsers'"},
+	// them (flushThrough), its own repairs of the room (storeRepair), and a version of what the room
+	// holds. Each update of a daemon's write in the room was committed by that write's own
+	// transaction under the fence's step, and a browser's update and the settlement's repairs are no
+	// daemon's write, so it adds no change of a daemon's write that its fence check did not pass.
+	{Function: Function{File: "internal/dispatch/docs/service.go", Name: "Service.settleRoom"}, Reason: "a timer's settlement: a daemon's updates it saves were committed by fenced writes of their own; the rest are browsers' and its own repairs"},
 	// The claim of a comment's queued mention delivery, which a keyed repeat of a comment POST makes
 	// in its Replay (replayComment): delivery bookkeeping that completes a write that was fenced and
 	// committed, by a repeat that passed the fence's first check itself.

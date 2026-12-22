@@ -20,6 +20,7 @@ package api
 //     project, since anyone who reaches the port reads /metrics.
 
 import (
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
@@ -206,7 +207,8 @@ func daemonSessionProject(actor model.Actor) (string, bool) {
 // (ratelimit.Store.Record) among them: a
 // raise that lands while it runs refuses its later transactions, an unfenced write's included, and
 // the step's count (judgedTransaction, made once for the route) logs that refusal as the first
-// check logs its own, with check="transaction".
+// check logs its own, with check="transaction". Its request also names the write's project and
+// epoch (withFencedWrite), which writeHandlerError reads.
 // afterFenceCheck, a test's barrier, runs then, before the handler.
 //
 // The raise rows (routeRow.RaisesFence) are passed over, since a raise's epoch is the value the
@@ -258,13 +260,38 @@ func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) htt
 			s.writeHandlerError(w, r, refusal)
 			return
 		}
-		fenced := r.WithContext(store.WithFenceStep(r.Context(),
-			legion.TransactionStep(project, epoch, judgedTransaction, s.afterFenceGate)))
+		fenced := r.WithContext(withFencedWrite(store.WithFenceStep(r.Context(),
+			legion.TransactionStep(project, epoch, judgedTransaction, s.afterFenceGate)), project, epoch))
 		if s.afterFenceCheck != nil {
 			s.afterFenceCheck()
 		}
 		handler(w, fenced)
 	}
+}
+
+// fencedWriteKey carries, on the request of a daemon write that passed the fence's first check,
+// the write's project and epoch (fencedWrite).
+type fencedWriteKey struct{}
+
+type fencedWrite struct {
+	project string
+	epoch   int64
+}
+
+// withFencedWrite is ctx naming a daemon write of project at epoch, 0 for one that names none.
+func withFencedWrite(ctx context.Context, project string, epoch int64) context.Context {
+	return context.WithValue(ctx, fencedWriteKey{}, fencedWrite{project: project, epoch: epoch})
+}
+
+// staleAtOwnEpoch reports whether stale refuses a write of r's own project at r's own epoch, r a
+// daemon write that passed the fence's first check: the fence stands above that epoch, whichever
+// write of it the refusal was of. A nil r is no such write.
+func staleAtOwnEpoch(r *http.Request, stale *legion.StaleEpochError) bool {
+	if r == nil {
+		return false
+	}
+	own, ok := r.Context().Value(fencedWriteKey{}).(fencedWrite)
+	return ok && own.project == stale.Project && own.epoch == stale.Epoch
 }
 
 // judgeLegionEpoch is the first check's verdict on a write of project's daemon at epoch, named
@@ -410,8 +437,8 @@ const (
 // a server process of a build that does not check the fence may still serve. Neither 503 changes the
 // fence, and the raise keeps no failure in the keyed layer (keepKeyedFailure), so a repeat of
 // either runs again. Each raise that gets one of those answers is logged with the project, the
-// epoch and the fence the raise read, and counted; one whose read of the fence or of its caller
-// fails is answered that failure alone.
+// epoch and the fence (the one the raise leaves, and for a 503 the one it read at first), and
+// counted; one whose read of the fence or of its caller fails is answered that failure alone.
 func (s *server) putLegionFence(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("key")
 	epoch := int64(v2Body[putLegionFenceInput](r).Epoch)
