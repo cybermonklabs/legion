@@ -72,6 +72,7 @@ go_test(
         "evaluator_test.go",
         "export_test.go",
         "head_checks_test.go",
+        "issue_key_answer_test.go",
         "journal_prune_test.go",
         "main_test.go",
         "mint_backoff_replicas_test.go",
