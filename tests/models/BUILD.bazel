@@ -19,6 +19,7 @@ ci_tools_excerpt(
 # airlock axioms script, the tool installer and the excerpt of the Quint row the validation reads
 # (:quint_pin_row). The stall-notice-envoy model's code paths are held by their packages' all_files.
 _MANIFEST_READS = [
+    ":dispatch_fence_manifest_paths",
     ":quint_pin_row",
     ":tree",
     "//.github/actions/install-model-tools:all_files",
@@ -27,8 +28,6 @@ _MANIFEST_READS = [
     "//packages/envoy/cmd/listener:all_files",
     "//packages/envoy/internal/cipher/proxyrules:tree",
     "//packages/envoy/internal/dispatch/githubapp:all_files",
-    "//packages/envoy/internal/dispatch/legion:fence.go",
-    "//packages/envoy/internal/dispatch/legion/fencemodel:all_files",
     "//packages/envoy/internal/fold:all_files",
     "//packages/envoy/internal/mergestate:all_files",
     "//packages/envoy/internal/webhook:all_files",
@@ -166,6 +165,22 @@ exports_files(
 
 # This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
 all_files()
+
+# The files of the dispatch-fence model that loading the manifest reads (its dir, README, code and
+# faults), for a target that loads the whole manifest in a tree of its declared files.
+# keep
+filegroup(
+    name = "dispatch_fence_manifest_paths",
+    srcs = [
+        "//packages/envoy/internal/dispatch/legion:fence.go",
+        "//packages/envoy/internal/dispatch/legion/fencemodel:all_files",
+    ],
+    visibility = [
+        "//packages/envoy/internal/cipher/proxyrules:__pkg__",
+        "//tools/models/internal/manifest:__pkg__",
+        "//tools/models/internal/runner:__pkg__",
+    ],
+)
 
 # The models command reads the Quint models and their patches, as well as the
 # manifest, when the runner tests it inside a copied tree.

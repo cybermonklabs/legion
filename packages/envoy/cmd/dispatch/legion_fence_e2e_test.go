@@ -381,7 +381,7 @@ type servedDaemonWrite struct {
 // outcome="passed" for each transaction of a passed daemon write that wrote, and by nothing else; a
 // raise moves it by nothing.
 //
-//nolint:paralleltest // filestest.ServeS3 points the process's AWS SDK at its bucket with t.Setenv.
+//nolint:paralleltest // it sets environment variables for the whole process (filestest.ServeS3).
 func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 	served := startServedFence(t, filestest.ServeS3(t, servedFenceBucket))
 	process := served.process
