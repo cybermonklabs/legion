@@ -170,24 +170,27 @@ func TestADocumentSocketReadsWhatItsTokenSeesNotItsPersonsBrowser(t *testing.T) 
 // sign-in still read it, and their sockets stay open through that check and the next. GET
 // /api/v1/artifacts/{id} of the document then answers the token listing no project 404 and the one
 // listing the project 200: the check holds each token to the API's reading of it. The checks are
-// on the server's clock, a fake the row moves one check at a time (driveHeartbeats), as
+// on the server's clock, a fake the row moves one check at a time, each once every socket's check
+// of the one before has returned (checkedOneAtATime), as
 // TestAnOpenDocumentSocketClosesOnceItsPersonNoLongerReadsTheProject moves a sign-in's. They are
 // AffirmativeCacheTTL apart, and the verifier reads the same fake, so each check falls where the
-// verifier's kept answer ends and no token's socket wakes between the row's steps.
+// verifier's kept answer ends and no token's socket wakes between the row's steps. The project
+// reads run beside the checks, so the row waits for the reads of the check after the change to
+// answer (server.roomReadsAnswered) before it reads the sockets.
 //
-// Controls: a heartbeat that asks a token only whether the broker still holds it live
-// (brokerTokenHeartbeat alone, as the live socket's callerStillResolves asks), or that reads a
-// token's room as the browser of the token's person, who owns the project, leaves the first two
-// sockets open, and the row fails waiting for their close. A heartbeat that closes the socket with
-// a close frame (errCredentialExpired's) fails at the frame. A heartbeat that closes the socket of
-// every token of a private project, its list unread, closes the third token's socket, and one that
-// reads a sign-in's room as nobody closes the sign-in's: the row fails requiring each open.
+// Controls: a check that asks a token only whether the broker still holds it live (brokerTokenCheck
+// alone, as the live socket's callerStillResolves asks), or that reads a token's room as the
+// browser of the token's person, who owns the project, leaves the first two sockets open, and the
+// row fails waiting for their close. A check that closes the socket with a close frame
+// (errCredentialExpired's) fails at the frame. A check that closes the socket of every token of a
+// private project, its list unread, closes the third token's socket, and one that reads a
+// sign-in's room as nobody closes the sign-in's: the row fails requiring each open.
 func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *testing.T) {
 	t.Parallel()
-	const heartbeat = ciphertoken.AffirmativeCacheTTL
+	const check = ciphertoken.AffirmativeCacheTTL
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
-	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: heartbeat},
+	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: check},
 		func(o *ciphertoken.Options) { o.Now = fake.Now })
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
@@ -211,11 +214,10 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 		{"the socket of the token listing the public project", byToken(listsPublic, "the token listing the public project")},
 		{"the socket of the sign-in", openRigRoom(t, server, document, http.Header{"X-Dispatch-User": {brokerTestPerson}}, brokerTestPerson)},
 	}
-	// Each socket arming the check after the ones moved through has had the check two before it
-	// return with the socket open (driveHeartbeats). The check after them is the first that reads
-	// the project again.
-	next := driveHeartbeats(t, fake, opened.Add(heartbeat), int(roomReadInterval/heartbeat)-1, heartbeat, 4)
-	awaitArmedCountAt(t, fake, "the four sockets' heartbeat", next, 4)
+	// Each socket's checks before the first that reads the project again have returned with the
+	// socket open (checkedOneAtATime).
+	next := checkedOneAtATime(t, rig.served, fake, opened.Add(check), int(roomReadInterval/check)-1, check, 4)
+	awaitArmedCountAt(t, fake, "the four sockets' check", next, 4)
 	for _, open := range slices.Concat(closing, staying) {
 		requireRoomOpen(t, open.what+", while the public project is public", open.peer)
 	}
@@ -229,15 +231,17 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 		_, _, err := access.SetVisibility(ctx, tx, rig.deps.Events, brokerTestProject, model.ProjectPrivate, by)
 		return err
 	})
-	fake.Set(next)
+	answered := rig.served.roomReadsAnswered.Load()
+	after := checkedThrough(t, rig.served, fake, next, 1, check, 4)
+	waitUntil(t, "the four sockets' project reads at the first check after the change to answer", func() bool {
+		return rig.served.roomReadsAnswered.Load() >= answered+4
+	})
 	for _, ended := range closing {
-		awaitRoomDropped(t, ended.what+" at the heartbeat after the public project went private outside its list", ended.peer)
+		awaitRoomDropped(t, ended.what+" at the check after the public project went private outside its list", ended.peer)
 	}
-	// The two open sockets arming the heartbeat after next.Add(heartbeat) have had the check of
-	// next, the first heartbeat after the change, return with the socket open, and arming the one
-	// after that, the check of the heartbeat after next.
-	after := driveHeartbeats(t, fake, next.Add(heartbeat), 2, heartbeat, 2)
-	awaitArmedCountAt(t, fake, "the two open sockets' heartbeat", after, 2)
+	// The two open sockets' checks of the two after that one have returned with them open.
+	after = checkedOneAtATime(t, rig.served, fake, after, 2, check, 2)
+	awaitArmedCountAt(t, fake, "the two open sockets' check", after, 2)
 	for _, open := range staying {
 		requireRoomOpen(t, open.what+", once the public project went private", open.peer)
 	}
@@ -250,7 +254,7 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 		{"the token listing the public project", listsPublic, http.StatusOK},
 	} {
 		if answer := rig.send(t, token.token, http.MethodGet, "/api/v1/artifacts/"+document, nil); answer.Code != token.want {
-			t.Errorf("GET /api/v1/artifacts/%s with %s, once the public project went private, answered %d %s, want %d: the heartbeat and the API read the token apart",
+			t.Errorf("GET /api/v1/artifacts/%s with %s, once the public project went private, answered %d %s, want %d: the check and the API read the token apart",
 				document, token.name, answer.Code, cutBody(answer.Body.String()), token.want)
 		}
 	}
@@ -259,36 +263,38 @@ func TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList(t *tes
 // TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves (c-ds-private): the listed
 // person's broker-issued token that lists the private project, and the owner's that lists it too,
 // open the socket of the private project's document, and GET /api/v1/artifacts/{id} of it answers
-// the listed person's token 200. Both sockets stay open through the checks the row moves through
-// before the first that reads the project again, a roomReadInterval after the upgrade
-// (paceRoomReads). Then the owner takes the listed person off the project's access list through
-// the access package's write, and by that check, the first after, the listed person's token's
-// socket has closed with no close frame, while the owner's token's socket stays open through that
-// check and the next. The same GET with the listed person's token then answers 404. The checks are
-// moved as TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList moves them.
+// the listed person's token 200. After the first check, the owner takes the listed person off the
+// project's access list through the access package's write. The checks before the first that
+// reads the project again, a roomReadInterval after the upgrade (paceRoomReads), start no project
+// read (server.roomReadsStarted), and both sockets stay open through them. By that check the
+// listed person's token's socket has closed with no close frame, while the owner's token's socket
+// stays open through that check and the next. The same GET with the listed person's token then
+// answers 404. The checks are moved as
+// TestADocumentSocketClosesWhenAProjectGoesPrivateOutsideItsTokensList moves them.
 //
 // That is the access rule for a token that lists a private project: its list decides which
 // private projects it may reach, and its person's sight bounds that reach. access.Resolve reads a
 // project as seen where the person sees it (accessrule.PersonSeesProjectSQL in VisibleProjectsSQL) and the
 // credential's list covers it (access.CredentialCovers; access.Credential.Sees is the rule in Go),
 // so a token that lists a private project stops reading it once its person no longer may, and the
-// socket's heartbeat (documentSocketStillResolves, roomReadBy) holds it to that.
+// socket's project read (documentSocketStillReadsRoom, roomReadBy) holds it to that.
 //
-// Controls: a heartbeat that reads a token's room by its list alone (CredentialCovers, its
-// person's sight unread), or that asks a token only whether the broker still holds it live
-// (brokerTokenHeartbeat alone), keeps the listed person's socket open after the removal, and the
-// row fails waiting for its close. A heartbeat that reads the token's room under a caller other
-// than the one the upgrade decided - the browser of the session the token names, or the token's
-// caller without its list - closes both sockets at the first heartbeat, and the row fails requiring
-// them open before the removal; an admission that reads the room so refuses the upgrade 404, and
-// the row fails opening the socket. A heartbeat that closes every token socket of a project whose
-// list changed closes the owner's, and the row fails requiring it open.
+// Controls: a project read that reads a token's room by its list alone (CredentialCovers, its
+// person's sight unread), or a check that asks a token only whether the broker still holds it live
+// (brokerTokenCheck alone), keeps the listed person's socket open after the removal, and the row
+// fails waiting for its close. A project read under a caller other than the one the upgrade
+// decided - the browser of the session the token names, or the token's caller without its list -
+// closes both sockets at the first read, and the row fails requiring the owner's open; an
+// admission that reads the room so refuses the upgrade 404, and the row fails opening the socket.
+// A project read that closes every token socket of a project whose list changed closes the
+// owner's, and the row fails requiring it open. A token's socket that reads its project at every
+// check starts a read before roomReadInterval, and the row fails at its count of reads started.
 func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testing.T) {
 	t.Parallel()
-	const heartbeat = ciphertoken.AffirmativeCacheTTL
+	const check = ciphertoken.AffirmativeCacheTTL
 	fake := clocktest.New(time.Now())
 	opened := fake.Now()
-	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: heartbeat},
+	rig := newPrivateDocumentRig(t, testServerOptions{documentSocket: true, clock: fake, credentialCheck: check},
 		func(o *ciphertoken.Options) { o.Now = fake.Now })
 	server := httptest.NewServer(rig.handler)
 	testcleanup.Add(t, server.Close)
@@ -304,27 +310,35 @@ func TestATokenListingAPrivateProjectKeepsItsSocketUntilItsPersonLeaves(t *testi
 	}
 	byListed := openRigRoom(t, server, document, presentingAt(t, rig.caller, document, listed), "the listed person's token")
 	byOwner := openRigRoom(t, server, document, presentingAt(t, rig.caller, document, owner), "the owner's token")
-	// Both sockets arming the check after the ones moved through have had the checks two or more
-	// before it return with the socket open (driveHeartbeats). The check after them is the first
-	// that reads the project again.
-	next := driveHeartbeats(t, fake, opened.Add(heartbeat), int(roomReadInterval/heartbeat)-1, heartbeat, 2)
-	awaitArmedCountAt(t, fake, "both sockets' heartbeat", next, 2)
-	requireRoomOpen(t, "the listed person's token's socket, while the list names its person", byListed)
-	requireRoomOpen(t, "the owner's token's socket, while the list names the listed person", byOwner)
+	next := checkedThrough(t, rig.served, fake, opened.Add(check), 1, check, 2)
+	started := rig.served.roomReadsStarted.Load()
 
 	by := model.Actor{Kind: "user", ID: brokerTestPerson}
 	accessWrite(t, rig.database, "take the listed person off the private project's list", func(tx pgx.Tx) error {
 		_, _, err := access.RemovePrincipal(context.Background(), tx, rig.deps.Events, privateTestProject, access.PrincipalPerson, listedPerson, by)
 		return err
 	})
-	fake.Set(next)
-	awaitRoomDropped(t, "the listed person's token's socket at the heartbeat after its person left the list", byListed)
-	// The owner's socket arming the heartbeat after next.Add(heartbeat) has had the check of next,
-	// the first heartbeat after the removal, return with the socket open.
-	driveHeartbeats(t, fake, next.Add(heartbeat), 2, heartbeat, 1)
+	// The checks after the removal and before the first that reads the project again start no
+	// project read, and both sockets stay open through them.
+	next = checkedOneAtATime(t, rig.served, fake, next, int(roomReadInterval/check)-2, check, 2)
+	if reads := rig.served.roomReadsStarted.Load() - started; reads != 0 {
+		t.Fatalf("the checks before %s had passed since the upgrade started %d project reads, want none: a token's socket reads its project once each roomReadInterval", roomReadInterval, reads)
+	}
+	awaitArmedCountAt(t, fake, "both sockets' check", next, 2)
+	requireRoomOpen(t, "the listed person's token's socket, before the first project read after its person left the list", byListed)
+	requireRoomOpen(t, "the owner's token's socket, while the list names the listed person", byOwner)
+
+	answered := rig.served.roomReadsAnswered.Load()
+	next = checkedThrough(t, rig.served, fake, next, 1, check, 2)
+	waitUntil(t, "both sockets' project reads at the first check from roomReadInterval on to answer", func() bool {
+		return rig.served.roomReadsAnswered.Load() >= answered+2
+	})
+	awaitRoomDropped(t, "the listed person's token's socket at the first project read after its person left the list", byListed)
+	// The owner's socket's checks of the two after that one have returned with it open.
+	checkedOneAtATime(t, rig.served, fake, next, 2, check, 1)
 	requireRoomOpen(t, "the owner's token's socket, once the listed person left the list", byOwner)
 	if answer := read(); answer.Code != http.StatusNotFound {
-		t.Errorf("GET /api/v1/artifacts/%s with the listed person's token, once its person left the list, answered %d %s, want 404: the heartbeat and the API read the token apart",
+		t.Errorf("GET /api/v1/artifacts/%s with the listed person's token, once its person left the list, answered %d %s, want 404: the project read and the API read the token apart",
 			document, answer.Code, cutBody(answer.Body.String()))
 	}
 }

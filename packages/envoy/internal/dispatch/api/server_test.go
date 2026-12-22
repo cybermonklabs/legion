@@ -918,8 +918,8 @@ func waitBackgroundOf(t testing.TB, served *server) {
 // may retry its record on that lifetime, which nothing here cancels.
 func directServer(deps Deps) *server {
 	served := &server{deps: deps, lifetime: context.Background()}
-	// The one broker-token check of both sockets' heartbeats, as register sets it.
-	served.brokerTokenHeartbeat = served.brokerTokenStillLive
+	// The one broker-token check of both sockets' checks, as register sets it.
+	served.brokerTokenCheck = served.brokerTokenStillLive
 	return served
 }
 

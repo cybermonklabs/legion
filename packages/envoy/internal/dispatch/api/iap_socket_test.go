@@ -478,7 +478,7 @@ func TestOnlyAnExpiredCredentialRotatesASocket(t *testing.T) {
 			_, _, deps := newTestServer(t, testServerOptions{clock: fake})
 			served := directServer(deps)
 			cause := make(chan error, 1)
-			handler := served.whileCallerResolves(func(*http.Request) error { return tc.err }, func(w http.ResponseWriter, r *http.Request) {
+			handler := served.whileCallerResolves(func(*http.Request) error { return tc.err }, nil, func(w http.ResponseWriter, r *http.Request) {
 				<-r.Context().Done()
 				cause <- context.Cause(r.Context())
 			})
@@ -526,7 +526,7 @@ func TestASocketHeartbeatTakesAPoolMarkOfItsOwn(t *testing.T) {
 		default:
 		}
 		return nil
-	}, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	}, nil, func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
 	go handler(httptest.NewRecorder(), httptest.NewRequestWithContext(requestContext, http.MethodGet, poolMarkSocketPath, nil))
 	first := opened.Add(deps.CredentialCheck)
 	fake.AwaitArmedAt(t, "the socket's first check", first)

@@ -1395,7 +1395,7 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 		defer resolved.Add(1)
 		return served.callerStillResolves(r)
 	}
-	socket := accesslog.HandlerOn("/ws/live", served.whileCallerResolves(stillResolves, func(w http.ResponseWriter, r *http.Request) {
+	socket := accesslog.HandlerOn("/ws/live", served.whileCallerResolves(stillResolves, nil, func(w http.ResponseWriter, r *http.Request) {
 		accesslog.Note(r.Context(), accesslog.KindSharedToken, "")
 		accesslog.Note(r.Context(), accesslog.KindSession, "session-0123456789abcdef")
 		// The socket arms its next check as each one fires, before it resolves its caller again,

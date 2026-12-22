@@ -490,7 +490,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 	t.Run("a broker token's document socket, revoked at the broker", func(t *testing.T) {
 		t.Parallel()
 		document := "/ws/doc/" + issue.PrimaryArtifactID
-		brokerRow(t, "a broker token's revoke", "document socket", func(token string, key *ecdsa.PrivateKey) *revokeSocket {
+		brokerRow(t, "a broker token's doc revoke", "document socket", func(token string, key *ecdsa.PrivateKey) *revokeSocket {
 			return openDocumentOn(t, b, issue.PrimaryArtifactID, brokerHeaders(t, key, token, http.MethodGet, document))
 		})
 	})

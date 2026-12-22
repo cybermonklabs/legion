@@ -40,11 +40,18 @@ const (
 // keeps it: the token's row, with Scopes already the ones its credential acts under (a read-only
 // token's without read), and whether the row was revoked or past its expires_at when the
 // database read it. A revoked or expired answer is kept too, since neither changes back.
+//
+// ExpiresBy is the moment, on the cache's clock, when the time the database said was left to
+// ExpiresAt runs out, counted from the read's start (Read.After): an answer that reaches a caller
+// after it, a joined one that waited on its lookup's last statement included, is expired whatever
+// Expired says (Cache.Reached). It is the zero time from a nil cache, whose every request reads the
+// database's own judgement.
 type KeptToken struct {
 	ID, Name, Owner string
 	Scopes          []string
 	ReadOnly        bool
 	ExpiresAt       time.Time
+	ExpiresBy       time.Time
 	Revoked         bool
 	Expired         bool
 }
@@ -75,6 +82,8 @@ type KeptToken struct {
 // first requests runs each identity statement once and writes a token's use once. Only the callers
 // that joined a read share its answer: a refusal, which no entry keeps, reaches no request that
 // comes after the read, and a caller that comes after a drop joins no read that began before it.
+// A joined answer stands no longer than a kept one: a read that ends IdentityCacheTTL or more after
+// it began hands its answer to no caller, who reads once more (join).
 //
 // At most identityCacheEntries entries are held, the least recently used dropped first. Every
 // method takes the cache's lock, so one cache serves every goroutine of a process. A nil *Cache
@@ -133,6 +142,24 @@ type cacheEntry struct {
 type Read struct {
 	at    time.Time
 	drops uint64
+}
+
+// After is the moment d after the read began, on the cache's clock, and the zero time for a read
+// of a nil cache, which no clock started.
+func (r Read) After(d time.Duration) time.Time {
+	if r.at.IsZero() {
+		return time.Time{}
+	}
+	return r.at.Add(d)
+}
+
+// Reached reports whether the cache's clock has reached at: never for the zero time, nor on a nil
+// cache.
+func (c *Cache) Reached(at time.Time) bool {
+	if c == nil || at.IsZero() {
+		return false
+	}
+	return !c.clock.Now().Before(at)
 }
 
 // NewCache is an empty cache on c, clock.Real() when c is nil.
@@ -311,6 +338,14 @@ func (c *Cache) ForgetAll() {
 // own once that one has ended. The key holds the drops the cache had made when the caller came,
 // so a caller that comes after a drop joins no read that began before it.
 //
+// An answer is no caller's once it is as old as an entry may stand: where read answers
+// IdentityCacheTTL or more after its Read, on the cache's clock, each caller that waited on it
+// reads once more, joining a read another such caller already runs, so a read that stalled across
+// a revocation another process wrote passes its answer from before it to no caller past the time
+// an entry of it would have stood (keep refuses that entry for the same reason). The second answer
+// is the caller's whatever its age, since its read began after the first one ended; the caller's
+// own context bounds how long it waits for it.
+//
 // A panic in read is its error: singleflight panics again a panic of a call that has waiters on a
 // goroutine of its own, which no request's recovery reaches. Each error join makes, that one and
 // a read past identityReadTimeout, is logged once there, at error through the cache's logger: the
@@ -322,32 +357,44 @@ func (c *Cache) join(ctx context.Context, key cacheKey, generation int64, read f
 	if c == nil {
 		return read(ctx, Read{})
 	}
-	start := c.startRead()
-	answers := c.flights.DoChan(flightKey(key, generation, start.drops), func() (answer any, err error) {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				stack := debug.Stack()
-				c.logger().Error("identity: a joined identity read panicked",
-					"panic", fmt.Sprint(recovered), "stack", string(stack))
-				err = fmt.Errorf("identity read panicked: %v\n%s", recovered, stack)
+	for again := false; ; again = true {
+		start := c.startRead()
+		answers := c.flights.DoChan(flightKey(key, generation, start.drops), func() (joined any, err error) {
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					stack := debug.Stack()
+					c.logger().Error("identity: a joined identity read panicked",
+						"panic", fmt.Sprint(recovered), "stack", string(stack))
+					err = fmt.Errorf("identity read panicked: %v\n%s", recovered, stack)
+				}
+			}()
+			readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), identityReadTimeout)
+			defer cancel()
+			answer, err := read(readCtx, start)
+			if err != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded) {
+				c.logger().Error("identity: a joined identity read ran past its bound",
+					"bound", identityReadTimeout, "error", err)
+				err = fmt.Errorf("identity read past its %s bound: %w", identityReadTimeout, err)
 			}
-		}()
-		readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), identityReadTimeout)
-		defer cancel()
-		answer, err = read(readCtx, start)
-		if err != nil && errors.Is(readCtx.Err(), context.DeadlineExceeded) {
-			c.logger().Error("identity: a joined identity read ran past its bound",
-				"bound", identityReadTimeout, "error", err)
-			err = fmt.Errorf("identity read past its %s bound: %w", identityReadTimeout, err)
+			return flight{answer: answer, read: start}, err
+		})
+		select {
+		case joined := <-answers:
+			answered, _ := joined.Val.(flight)
+			if joined.Err == nil && !again && c.Reached(answered.read.After(IdentityCacheTTL)) {
+				continue
+			}
+			return answered.answer, joined.Err
+		case <-ctx.Done():
+			return nil, ctx.Err()
 		}
-		return answer, err
-	})
-	select {
-	case joined := <-answers:
-		return joined.Val, joined.Err
-	case <-ctx.Done():
-		return nil, ctx.Err()
 	}
+}
+
+// flight is what one joined read answers: read's answer and the Read it ran from.
+type flight struct {
+	answer any
+	read   Read
 }
 
 // flightKey is the key of a read in Cache.flights: key's kind, generation, drops and key's hash at

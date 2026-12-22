@@ -49,10 +49,11 @@ const docSocketCredentialRefusal = "the document socket takes a sign-in, or an a
 //   - the end of the upgrade's authentication (observeUpgradeAuth), which observes its time once
 //     the caller is decided, since the upgraded request runs for the socket's whole life;
 //   - the checks (whileCallerResolves), which ask each CredentialCheck, a second, whether the
-//     credential that admitted the socket still resolves and still reads the project of the
-//     socket's room (documentSocketStillResolves), waking at a broker token's kept answer's end.
-//     They sit inside the credential rule and the caller's decision, so the request they copy
-//     carries the caller they decided (documentSocketReaderKey);
+//     credential that admitted the socket still resolves (documentSocketStillResolves), waking at
+//     a broker token's kept answer's end, and once each roomReadInterval, beside them, whether it
+//     still reads the project of the socket's room (documentSocketStillReadsRoom). They sit inside
+//     the credential rule and the caller's decision, so the request they copy carries the caller
+//     they decided (documentSocketReaderKey);
 //   - the project check (seenDocumentSocket), which hands the socket to the document service
 //     only where the credential reads the room's project.
 //
@@ -67,7 +68,7 @@ func (s *server) documentSocketHandler(socket documentSocket) http.Handler {
 	return accesslog.HandlerOn(documentSocketPattern, nameDocumentSocketProcess(process, s.paceRoomReads(
 		s.trackBrokerSocketKept(s.timeAuth(s.decideBrokerToken(s.seedBrokerSocketKept(trackTransactions(
 			s.refuseDocumentSocketCredential(s.refuseUnstorableParameters(documentSocketPattern,
-				s.decideDocumentSocketCaller(observeUpgradeAuth(s.whileCallerResolves(s.documentSocketStillResolves,
+				s.decideDocumentSocketCaller(observeUpgradeAuth(s.whileCallerResolves(s.documentSocketStillResolves, s.documentSocketStillReadsRoom,
 					s.seenDocumentSocket(socket))))))))))))), s.clock(), s.deps.Logger)
 }
 
@@ -84,27 +85,40 @@ func withDocumentSocketCaller(ctx context.Context, caller docs.SocketCaller, rea
 // again of the credential that admitted the socket, and of nothing the request carries beside it:
 //
 //   - A broker-issued token (ciphertoken.Presented) is asked what the live socket's check asks
-//     of one (brokerTokenHeartbeat), the one check both sockets call, so a check added to it holds
-//     here too. Then the token's caller as the upgrade decided it (documentSocketReaderKey, which
-//     decideDocumentSocketCaller put on the request the check copies) is asked whether it still
-//     reads the project of the socket's room (roomReadBy), the rule the socket was opened by
-//     (seenDocumentSocket), at most once each roomReadInterval (roomReadDue): a room it no longer
-//     reads closes the socket as a sign-in's socket is closed then, with no close frame. A token
-//     request that reaches the check with no decided caller, which the mounted chain never
-//     sends, closes the same way.
+//     of one (brokerTokenCheck), the one check both sockets call, so a check added to it holds
+//     here too. A token request that reaches the check with no caller decided for it
+//     (documentSocketReaderKey), which the mounted chain never sends, closes the socket as a room
+//     its caller no longer reads does, with no close frame.
 //   - Any other request was admitted by its sign-in (refuseDocumentSocketCredential), which is
-//     asked again, with whether the person it names still reads the room's project
-//     (signInStillReadsRoom). A bearer sent beside the cookie is never read, so it never keeps the
-//     socket open once the sign-in has ended.
+//     resolved again (signInLogin). A bearer sent beside the cookie is never read, so it never
+//     keeps the socket open once the sign-in has ended.
 func (s *server) documentSocketStillResolves(r *http.Request) error {
+	if _, presented := ciphertoken.Presented(r); !presented {
+		_, err := s.signInLogin(r)
+		return err
+	}
+	if err := s.brokerTokenCheck(r); err != nil {
+		return err
+	}
+	if _, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor); !judged {
+		return errorf(apicode.ArtifactNotFound, "the token's session no longer reads the project of document %s", r.PathValue("room"))
+	}
+	return nil
+}
+
+// documentSocketStillReadsRoom is the document socket's project read (whileCallerResolves), which
+// runs once each roomReadInterval beside its checks: whether the credential that admitted the
+// socket still reads the project of the socket's room (roomReadBy), the rule the socket was
+// opened by (seenDocumentSocket). A broker-issued token's is the token's caller as the upgrade
+// decided it (documentSocketReaderKey, which decideDocumentSocketCaller put on the request the
+// read copies); a sign-in's is the person it names, as that person's browser
+// (signInStillReadsRoom). A room it no longer reads closes the socket with no close frame.
+func (s *server) documentSocketStillReadsRoom(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); !presented {
 		return s.signInStillReadsRoom(r)
 	}
-	if err := s.brokerTokenHeartbeat(r); err != nil {
-		return err
-	}
-	reader, judged := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
-	if !judged || (s.roomReadDue(r) && !s.roomReadBy(r, reader)) {
+	reader, _ := r.Context().Value(documentSocketReaderKey{}).(model.Actor)
+	if !s.roomReadBy(r, reader) {
 		return errorf(apicode.ArtifactNotFound, "the token's session %s no longer reads the project of document %s", reader.ID, r.PathValue("room"))
 	}
 	return nil

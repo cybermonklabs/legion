@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -489,6 +490,70 @@ func TestARequestAfterADropJoinsNoReadThatBeganBeforeIt(t *testing.T) {
 		}
 		if reads := len(sessions.readsEnded()); reads != 2 {
 			t.Fatalf("the generation was read %d times across the three requests, want twice: the second read kept", reads)
+		}
+	})
+}
+
+// snapshotSessionStore is testSessionStore whose first read of a generation takes it as it comes,
+// as a statement reads its snapshot, signals entered and answers it once release is closed, or its
+// context's error once that context ends first; every later read answers at once.
+type snapshotSessionStore struct {
+	*testSessionStore
+	entered chan struct{}
+	release chan struct{}
+	reads   atomic.Int64
+}
+
+func (s *snapshotSessionStore) CurrentSessionGeneration(ctx context.Context, login string) (int64, bool, error) {
+	generation, found, err := s.testSessionStore.CurrentSessionGeneration(ctx, login)
+	if s.reads.Add(1) == 1 {
+		s.entered <- struct{}{}
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return 0, false, ctx.Err()
+		}
+	}
+	return generation, found, err
+}
+
+// A joined answer stands no longer than a kept one: a cookie's read takes its generation and is
+// held, and the sign-in then ends on another process (the generation moves on, and no drop reaches
+// this cache). With the cache's clock IdentityCacheTTL past the read's start, a second request on
+// the cookie joins the held read. Once the read answers, its generation from before the sign-out
+// is no caller's: both requests read the generation again and are refused, as an entry of that
+// read would have run out by then.
+//
+// Control: join handing each caller the flight's answer whatever its read's age answers both
+// requests the person, and the row fails.
+func TestAJoinedAnswerOlderThanAnEntryStandsIsReadAgain(t *testing.T) {
+	const email = "a.b+c@d.example"
+	requests := []*http.Request{cookieRequest(t, email, 1), cookieRequest(t, email, 1)}
+	testwait.Bubble(t, func(t testing.TB) {
+		sessions := &snapshotSessionStore{
+			testSessionStore: &testSessionStore{generations: map[string]int64{email: 1}},
+			entered:          make(chan struct{}, 1),
+			release:          make(chan struct{}),
+		}
+		fake := clocktest.New(cacheStart)
+		cookies := CookieIdentity{SigningKey: testSigningKey, Sessions: sessions, Cache: NewCache(fake)}
+		answers := []<-chan loginAnswer{loginOn(cookies, requests[0])}
+		testwait.Receive(t, "the first request's read of the generation", sessions.entered)
+		if err := sessions.RevokeSessions(context.Background(), email); err != nil {
+			t.Fatalf("end the sign-in: %v", err)
+		}
+		fake.Advance(IdentityCacheTTL)
+		answers = append(answers, loginOn(cookies, requests[1]))
+		synctest.Wait()
+		close(sessions.release)
+		for n, answer := range answers {
+			if got := testwait.Receive(t, fmt.Sprintf("request %d's answer", n+1), answer); got.err == nil {
+				t.Fatalf("request %d, answered by a read that began %s before it reached the request and before the sign-in ended, resolved %q, want refused",
+					n+1, IdentityCacheTTL, got.login)
+			}
+		}
+		if reads := sessions.reads.Load(); reads < 2 || reads > 3 {
+			t.Fatalf("the generation was read %d times, want the held read and one more for each request at most", reads)
 		}
 	})
 }

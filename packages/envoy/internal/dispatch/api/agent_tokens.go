@@ -468,7 +468,10 @@ func (s *server) revokeAgentTokenOf(ctx context.Context, id, owner string) (bool
 // The answer comes from the process's identity cache (Deps.IdentityCache) while it holds one for
 // the token, with no statement, and otherwise from one lookup (lookUpPersonalToken), which every
 // request that misses on the token while it runs shares (identity.Cache.JoinToken). Either way
-// the credential names the same token, scopes and expiry.
+// the credential names the same token, scopes and expiry. The expiry is the database's: the token
+// is expired where its lookup read it so, and from the moment the time the database said was left
+// runs out on the cache's clock (KeptToken.ExpiresBy), so a request that joined a lookup that
+// began before the expiry and answered after it is refused too.
 func (s *server) personalTokenActor(ctx context.Context, plaintext string) (model.Actor, error) {
 	hash := sha256.Sum256([]byte(plaintext))
 	token, held := s.deps.IdentityCache.Token(hash)
@@ -482,7 +485,7 @@ func (s *server) personalTokenActor(ctx context.Context, plaintext string) (mode
 	if token.Revoked {
 		return model.Actor{}, errorf(apicode.TokenRevoked, "agent token has been revoked")
 	}
-	if token.Expired {
+	if token.Expired || s.deps.IdentityCache.Reached(token.ExpiresBy) {
 		return model.Actor{}, errorf(apicode.TokenExpired,
 			"agent token expired at %s; its owner mints a new one in Settings", token.ExpiresAt.Format(time.RFC3339Nano))
 	}
@@ -536,6 +539,7 @@ func (s *server) lookUpPersonalToken(ctx context.Context, hash [sha256.Size]byte
 		return identity.KeptToken{}, false, fmt.Errorf("look up agent token: %w", err)
 	}
 	token.Expired = left <= 0
+	token.ExpiresBy = read.After(left)
 	if token.ReadOnly {
 		token.Scopes = slices.DeleteFunc(token.Scopes, func(scope string) bool { return scope == model.ScopeRead })
 	}

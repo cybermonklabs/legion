@@ -136,12 +136,12 @@ func (s *server) seedBrokerSocketKept(handler http.HandlerFunc) http.HandlerFunc
 // proof that opened the connection, and that proof is spent: checking it again would be the
 // replay it looks like and would close a sound socket at its first check. It authenticated the
 // upgrade, so what is left to ask is whether the broker still holds the token live, which is the
-// one check both sockets ask of a token (server.brokerTokenHeartbeat, brokerTokenStillLive), so a
+// one check both sockets ask of a token (server.brokerTokenCheck, brokerTokenStillLive), so a
 // check added to it holds on the document socket too. Nothing is admitted through this, only
 // kept.
 func (s *server) callerStillResolves(r *http.Request) error {
 	if _, presented := ciphertoken.Presented(r); presented {
-		return s.brokerTokenHeartbeat(r)
+		return s.brokerTokenCheck(r)
 	}
 	_, _, err := s.optionalActor(r)
 	return err
@@ -154,7 +154,7 @@ func (s *server) callerStillResolves(r *http.Request) error {
 // source address's introspection bucket: the upgrade spent it, and a check each second would
 // otherwise spend it at each kept answer's end, so a stranger who empties the bucket of an address
 // that every client behind one load balancer shares would close every socket opened from it.
-// register sets server.brokerTokenHeartbeat to it.
+// register sets server.brokerTokenCheck to it.
 //
 // The check bounds its wait on the server's clock at CredentialCheck after the verifier's last
 // kept answer ended (read from the socket's brokerSocketKept on r's context, falling back to

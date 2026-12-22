@@ -98,6 +98,9 @@ type checkProcess struct {
 	handler   http.Handler
 	server    *httptest.Server
 	sockets   *servedSockets
+	// served is the server register mounted, whose socketCheckBound a row sets before the
+	// process takes a socket.
+	served *server
 }
 
 func newCheckProcess(t *testing.T, database *store.Store, check time.Duration) *checkProcess {
@@ -132,7 +135,7 @@ func newCheckProcess(t *testing.T, database *store.Store, check time.Duration) *
 	testcleanup.Add(t, server.Close)
 	return &checkProcess{
 		database: traced, counter: counter, sessions: sessions, people: people, cache: cache, clock: fake, reads: reads,
-		documents: documents, handler: mux, server: server, sockets: sockets,
+		documents: documents, handler: mux, server: server, sockets: sockets, served: served,
 	}
 }
 
@@ -443,6 +446,46 @@ func ended(done <-chan struct{}) bool {
 		return true
 	default:
 		return false
+	}
+}
+
+// A check that cannot answer within its bound closes its socket for a reopen: on B, a personal
+// token of checkPerson's opens a live socket, and A revokes the token, which B's identity cache
+// does not hear of. Both token tables are then held under an ACCESS EXCLUSIVE lock, and B's clock
+// moves, a check at a time, to the first check at or past the end of B's entry for the token: that
+// check misses the entry, and its lookup waits on the lock past the bound B holds a check to
+// (socketCheckBound, short here). The socket closes with 4001, on which the page opens it again,
+// while the lock still holds the lookup; the reopened upgrade would read the revocation.
+//
+// Control: a check with no bound (whileCallerResolves calling stillResolves itself) waits on the
+// lookup, and the row fails at its wait for the close.
+func TestASocketCheckPastItsBoundClosesTheSocketForAReopen(t *testing.T) {
+	t.Parallel()
+	const check = time.Second
+	pair := newCheckPair(t, check)
+	pair.b.served.socketCheckBound = 200 * time.Millisecond
+	id, secret := pair.mint(t, map[string]any{"name": "a token checked past the bound", "scopes": []string{model.ScopePerson}})
+	opened := pair.b.clock.Now()
+	client := pair.b.openLive(t, http.Header{"Authorization": {"Bearer " + secret}})
+	if response := pair.a.serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.cookie); response.Code != http.StatusNoContent {
+		t.Fatalf("revoke the token on A: status=%d body=%s", response.Code, response.Body.String())
+	}
+	lock, err := pair.database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the lock: %v", err)
+	}
+	defer func() { _ = lock.Rollback(context.Background()) }()
+	if _, err := lock.Exec(context.Background(), `lock table agent_tokens, agent_read_tokens in access exclusive mode`); err != nil {
+		t.Fatalf("lock the token tables: %v", err)
+	}
+	next := opened.Add(check)
+	for next.Before(opened.Add(identity.IdentityCacheTTL)) {
+		next = checkedThrough(t, pair.b.served, pair.b.clock, next, 1, check, 1)
+	}
+	awaitArmedAt(t, pair.b.clock, "B's check at the end of its entry for the token", next)
+	pair.b.clock.Set(next)
+	if code, _ := client.closeCode(t); code != contracts.LiveSocketMaxAgeClose {
+		t.Fatalf("the live socket whose check waited on a held lookup past its bound closed with %d, want %d, on which the page reopens it", code, contracts.LiveSocketMaxAgeClose)
 	}
 }
 

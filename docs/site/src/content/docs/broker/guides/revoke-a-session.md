@@ -385,9 +385,10 @@ within seconds; and the machine login that sign-in held, so every session it enr
 seconds: it asks the broker whether a token is live and reuses that answer for five seconds
 (`AffirmativeCacheTTL`, `packages/envoy/internal/ciphertoken/brokertoken.go`) rather than asking
 once per request. The five seconds start when the answer arrives, which can be five seconds after
-Dispatch asked (`introspectTimeout`). A live socket (`/ws/live`) the token already opened is
-checked every second (`defaultCredentialCheck`, `packages/envoy/internal/dispatch/api/server.go`)
-against the answer Dispatch reuses for requests. When that answer runs out, the check asks the
+Dispatch asked (`introspectTimeout`). A live socket (`/ws/live`) or a document socket
+(`/ws/doc/{room}`) the token already opened is checked every second (`defaultCredentialCheck`,
+`packages/envoy/internal/dispatch/api/server.go`) against the answer Dispatch reuses for requests.
+When that answer runs out, the check asks the
 broker again and waits at most one second more for it: if the broker says the token is no longer
 live, the socket closes as revoked, and if the broker has not answered by then, the socket closes
 with the code on which its client reopens it at once, and Dispatch asks the broker afresh when it

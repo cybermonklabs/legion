@@ -18,21 +18,27 @@ body: |-
   Open `/ws/live` and `/ws/doc/{room}` sockets now re-resolve their caller every 1 s
   (`api.Deps.CredentialCheck`, overridable under `DISPATCH_TEST_HOOKS=1` via
   `DISPATCH_TEST_CREDENTIAL_CHECK`), apart from the live socket's 15 s ping and heartbeat frame
-  (`defaultStreamHeartbeat`), using `ciphertoken.Verifier.LiveKeptUntil` for broker tokens without
-  spending the source address's rate bucket and writing no frame after the cancel. A broker
-  token's check waits for the broker at most one check past the verifier's kept answer: a
-  not-live answer closes the socket `1008`, and no answer by then closes it `4001`, on which the
-  client reopens it. Concurrent introspections of one broker token share one that runs on a
-  context of its own (`ciphertoken.Verifier.known`, bounded at 5 s), so a caller that gives up
-  ends only its own wait: a request joined to a socket check's introspection gets the broker's
-  answer, and the answer is kept. A panic in that shared introspection no longer stops Dispatch
-  or the Envoy listener: each caller waiting on it gets the broker-unreachable answer (a `503`,
-  or a socket close for a reopen), and the panic is logged once, with its value and stack
-  (`ciphertoken.Options.Logger`, the listener's own logger there). `LiveUntil` and
-  `LiveKeptUntil` no longer answer `ErrRateLimited` when they joined a request's introspection
-  that the address bucket refused: they ask the broker again, spending nothing, so a stranger who
-  empties the bucket of a socket's address no longer closes the listener's relay socket (`1013`)
-  or Dispatch's `/ws/live` (`1008`).
+  (`defaultStreamHeartbeat`). A broker-issued token, on either socket, is checked through
+  `ciphertoken.Verifier.LiveKeptUntil` without spending the source address's rate bucket, and no
+  frame is written after the cancel. A broker token's check waits for the broker at most one
+  check past the verifier's kept answer: a not-live answer closes `/ws/live` `1008` and
+  `/ws/doc/{room}` with no close frame, and no answer by then closes them `4001` and `4412`, on
+  which the client reopens them. A check with no answer within 3 s, whatever it waits on, closes
+  its socket for a reopen the same way, and a document socket's read of its project, once each
+  15 s, runs beside the checks under the same bound, so it delays no check. A joined identity
+  read whose answer comes 5 s or more after the read began is read again rather than handed on,
+  and a personal token whose time left, as the database measured it, has run out by the time its
+  lookup's answer is used is refused `401 TOKEN_EXPIRED`. Concurrent introspections of one broker
+  token share one that runs on a context of its own (`ciphertoken.Verifier.known`, bounded at
+  5 s), so a caller that gives up ends only its own wait: a request joined to a socket check's
+  introspection gets the broker's answer, and the answer is kept. A panic in that shared
+  introspection no longer stops Dispatch or the Envoy listener: each caller waiting on it gets the
+  broker-unreachable answer (a `503`, or a socket close for a reopen), and the panic is logged
+  once, with its value and stack (`ciphertoken.Options.Logger`, the listener's own logger there).
+  `LiveUntil` and `LiveKeptUntil` no longer answer `ErrRateLimited` when they joined a request's
+  introspection that the address bucket refused: they ask the broker again, spending nothing, so a
+  stranger who empties the bucket of a socket's address no longer closes the listener's relay
+  socket (`1013`) or Dispatch's sockets.
 
   `dpopreplay.DPoPProofs.CheckAndSetDPoPProofUsed` now bounds its spend statement at 2 s
   (`proofSpendTimeout`), and a proof-store failure answers `503 PROOF_STORE_UNAVAILABLE` with

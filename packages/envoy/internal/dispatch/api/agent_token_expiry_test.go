@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -17,10 +18,13 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // agentTokenType is a personal token as an answer carries it.
@@ -512,17 +516,19 @@ func TestAMintRefusesAnExpiryNotInTheFutureOrPast366Days(t *testing.T) {
 // a read-only one, each with its expiry moved by SQL to an hour ahead, answer GET
 // /api/v1/whoami 200 a microsecond before it, and 401 TOKEN_EXPIRED at it and a minute after it,
 // with a message that names the expiry. Each moment is read through a server of its own, on a
-// store whose now() stands at that moment (databaseClockAt), so no server answers from an earlier
-// read of the token, and the database's clock decides. A token that is revoked keeps its 401
-// TOKEN_REVOKED once its expiry has passed too.
+// store whose now() stands at that moment (databaseClockAt) and an identity cache whose clock
+// stands too, so no server answers from an earlier read of the token, and the database's clock
+// decides: the time it says is left runs out on the cache's clock no sooner than the clock moves
+// (KeptToken.ExpiresBy). A token that is revoked keeps its 401 TOKEN_REVOKED once its expiry has
+// passed too.
 func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	// whoamiAt is GET /api/v1/whoami with token through a fresh server whose database clock
-	// stands at at.
+	// stands at at, and whose identity cache's clock stands.
 	whoamiAt := func(t *testing.T, token string, at time.Time) *httptest.ResponseRecorder {
 		t.Helper()
-		reader, _, _ := newTestServer(t, testServerOptions{store: databaseClockAt(t, database, at)})
+		reader, _, _ := newTestServer(t, testServerOptions{store: databaseClockAt(t, database, at), identityCache: identity.NewCache(clocktest.New(at))})
 		return agentRequest(t, reader, http.MethodGet, "/api/v1/whoami", nil, token)
 	}
 	for _, kind := range tokenKinds {
@@ -566,6 +572,82 @@ func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 			t.Errorf("whoami of a revoked token past its expiry answered %d %s, want 401 TOKEN_REVOKED", response.Code, response.Body.String())
 		}
 	})
+}
+
+// A request that joins a token's lookup after the token's expiry is refused too, though the
+// lookup read the token live: on a store whose now() stands still (databaseClockAt), so the
+// database never sees the expiry come, a token is three seconds from its expiry, its use due. The
+// first request's lookup reads it live and three seconds left, and its write of the token's use
+// waits on a row lock the row holds. The identity cache's clock then moves past those three
+// seconds, and inside the time an entry stands (identity.IdentityCacheTTL), so the answer is not
+// too old to hand on. A second request joins the lookup (identity.Cache.JoinToken), and once the
+// lock is let go both requests are answered 401 TOKEN_EXPIRED: the lookup's deadline on the
+// cache's clock (KeptToken.ExpiresBy) has passed, whatever the read said. It runs alone, not in
+// parallel, since it waits for the two requests by the goroutines waiting in the cache's join.
+//
+// Control: personalTokenActor reading Expired alone answers both requests 200.
+func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
+	_, database := newTestHandlerWithStore(t)
+	at := databaseNow(t, database.Pool).Add(time.Minute)
+	fake := clocktest.New(time.Now())
+	handler, _, _ := newTestServer(t, testServerOptions{store: databaseClockAt(t, database, at), identityCache: identity.NewCache(fake)})
+	kind := tokenKinds[0]
+	minted := mintTokenAt(t, handler, "/api/v1/me/agent-tokens", tokenExpiryLogin, "joined past its expiry", kind.scopes, nil)
+	const left = 3 * time.Second
+	setTokenExpiry(t, database, kind, minted.ID, at.Add(left))
+
+	lock, err := database.Pool.Begin(context.Background())
+	if err != nil {
+		t.Fatalf("begin the row lock: %v", err)
+	}
+	defer func() { _ = lock.Rollback(context.Background()) }()
+	if _, err := lock.Exec(context.Background(), `select 1 from `+kind.table+` where id = $1 for update`, minted.ID); err != nil {
+		t.Fatalf("lock the token's row: %v", err)
+	}
+	whoami := func() <-chan *httptest.ResponseRecorder {
+		answer := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answer <- agentRequest(t, handler, http.MethodGet, "/api/v1/whoami", nil, minted.Token) }()
+		return answer
+	}
+	answers := []<-chan *httptest.ResponseRecorder{whoami()}
+	waitUntil(t, "the first request's write of the token's use to wait on the row lock", func() bool {
+		var waiting int
+		err := database.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
+			where wait_event_type = 'Lock' and query like 'update `+kind.table+` set last_used_at%'`).Scan(&waiting)
+		return err == nil && waiting > 0
+	})
+	fake.Advance(left + time.Second)
+	answers = append(answers, whoami())
+	waitUntil(t, "the second request to join the first one's lookup", func() bool { return goroutinesIn("identity.(*Cache).join(") == 2 })
+	if err := lock.Rollback(context.Background()); err != nil {
+		t.Fatalf("let the row lock go: %v", err)
+	}
+	for n, answer := range answers {
+		response := testwait.Receive(t, fmt.Sprintf("request %d's answer", n+1), answer)
+		if code, _ := refusalOf(t, response); response.Code != http.StatusUnauthorized || code != apicode.TokenExpired.V1Name() {
+			t.Errorf("request %d, answered after the lookup's deadline on the cache's clock, got %d %s, want 401 TOKEN_EXPIRED", n+1, response.Code, response.Body.String())
+		}
+	}
+}
+
+// goroutinesIn counts the goroutines whose stack holds frame.
+func goroutinesIn(frame string) int {
+	stacks := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(stacks, true)
+		if n < len(stacks) {
+			stacks = stacks[:n]
+			break
+		}
+		stacks = make([]byte, 2*len(stacks))
+	}
+	count := 0
+	for _, stack := range strings.Split(string(stacks), "\n\n") {
+		if strings.Contains(stack, frame) {
+			count++
+		}
+	}
+	return count
 }
 
 // A change of a token's scopes keeps its expiry: the scope patch of each version, of a token

@@ -240,8 +240,8 @@ func TestDocumentSocketClosesOnceItsPersonNoLongerResolves(t *testing.T) {
 // documentSocketRig is the server main serves a person signed in through a sign-in pool: cookie
 // identity confirming membership with the pool, and the API and document socket Register mounts.
 // logins is the API's Identity, which the api package asks of a socket the sign-in opens at its
-// upgrade (refuseDocumentSocketCredential) and at each of its heartbeats
-// (documentSocketStillResolves, signInStillReadsRoom), so the upgrade's lookup is counted too; the
+// upgrade (refuseDocumentSocketCredential), at each of its checks (documentSocketStillResolves)
+// and at each of its project reads (signInStillReadsRoom), so the upgrade's lookup is counted too; the
 // mounted socket never asks the document service's own identity, which keeps the bare one. The
 // API's own requests are counted as well.
 type documentSocketRig struct {
