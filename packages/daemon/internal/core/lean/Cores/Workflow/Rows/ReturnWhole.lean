@@ -298,6 +298,7 @@ macro "opens_since" : tactic =>
     | with_reducible refine opensSince_mootAgentMember _ _ _ _ ?_
     | with_reducible refine opensSince_waitAgent _ _ _ _ _ ?_
     | with_reducible refine opensSince_waitMember _ _ _ _ _ _ ?_
+    | with_reducible refine opensSince_forget _ _ ?_
     | with_reducible refine opensSince_remember _ _ _ _ ?_
     | with_reducible refine opensSince_rememberHeld _ _ ?_
     | dsimp only))
@@ -365,12 +366,35 @@ theorem opensSince_enterMembers {issue owner : String} {pre : List Effect} (t : 
     exact opensSince_enterMembers t mb c reason ps _ default
       (opensSince_enterMember st t p mb c reason told false default h)
 
+private theorem opensSince_endGroupEntryRuns {issue owner : String} {pre : List Effect} (st : Stepping)
+    (t : Task) (last : Int64) (h : OpensSince issue owner pre st) :
+    OpensSince issue owner pre (endGroupEntryRuns st t last) := by
+  have walk : ∀ (rs : List OpenRun) (x : Stepping), OpensSince issue owner pre x →
+      OpensSince issue owner pre (rs.foldl (endUnnamedGroupRun st.effects.length) x) := by
+    intro rs
+    induction rs with
+    | nil => exact fun _ hx => hx
+    | cons r rs ih =>
+      intro x hx
+      apply ih
+      unfold endUnnamedGroupRun
+      split
+      · exact hx
+      · unfold endRunStopped
+        dsimp only
+        refine opensSince_emit _ _ (by simp [EffectEndStep, EffectOweTask, EffectAwaitAgent]) ?_
+        split
+        · exact opensSince_mootOwed _ _ _ hx
+        · exact hx
+  exact walk _ st h
+
 theorem opensSince_enterGroup {issue owner : String} {pre : List Effect} (st : Stepping) (t : Task) (mb : Bool)
     (c : Handoff) (reason : String) (ended : Notice) (h : OpensSince issue owner pre st) :
     OpensSince issue owner pre (enterGroup st t mb c reason ended) := by
   unfold enterGroup
   dsimp only
-  exact opensSince_enterMembers _ mb c reason _ _ _ (opensSince_mootAgentTask _ _ _ h)
+  exact opensSince_enterMembers _ mb c reason _ _ _
+    (opensSince_mootAgentTask _ _ _ (opensSince_endGroupEntryRuns st t _ h))
 
 /-- Entering a task keeps the issue, its Owner and the effects before it, and opens each start it adds as doc.go
 words it. -/
@@ -480,7 +504,11 @@ theorem return_exact : ReturnExact returnWork := by
   let st1 : Stepping := { L with s.tasks := putTask L.s.tasks ti T2 }
   let E := enter st1 T2 true c reason ended
   let endE : Effect := { (default : Effect) with kind := EffectEndStep, step := w }
-  have hout : returnWork st ti rt c reason ended worked = (emit E endE).2 := heq'
+  have hG2 : grouped T2 = false := by
+    rw [grouped_congr (u := T2) (t := { T with «at» := P }) rfl rfl]; exact hG
+  have hout : returnWork st ti rt c reason ended worked = (emit E endE).2 := by
+    change returnWork st ti rt c reason ended worked = tailOf L ti T2 c reason ended w at heq'
+    simpa only [tailOf, hG2, Bool.and_false, Bool.false_eq_true, ↓reduceIte] using heq'
   rw [hout]
   have hwd : Working T P := working_dest T rt P hsteps hN hw hwrt hspec
   have hs : stepAt T2 T2.«at» = stepAt T P := rfl
@@ -495,8 +523,6 @@ theorem return_exact : ReturnExact returnWork := by
   have ha : (stepAt T2 T2.«at»).1.phase ≠ Accepting := by rw [hs]; exact hwd.1
   have hr : (stepAt T2 T2.«at»).1.phase ≠ Retro := by rw [hs]; exact hwd.2.1
   have hm : (stepAt T2 T2.«at»).1.phase ≠ Merging := by rw [hs]; exact hwd.2.2
-  have hG2 : grouped T2 = false := by
-    rw [grouped_congr (u := T2) (t := { T with «at» := P }) rfl rfl]; exact hG
   -- the destination the output names
   have hframe := enter_frame st1 T2 true c reason ended hk
   rw [hidx] at hframe
