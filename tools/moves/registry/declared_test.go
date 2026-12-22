@@ -20,16 +20,16 @@ import (
 // A comparison has only the registry directory and changed-path facts the immutability check
 // reads. A new directory also needs the two complete trees and the raw Git map-ordering logs.
 type comparison struct {
-	Base       string
-	Head       string
-	Main       string
-	BaseIDs    []byte `json:"base_ids"`
-	HeadIDs    []byte `json:"head_ids"`
-	MainIDs    []byte `json:"main_ids"`
-	Changed    []byte
-	BaseTree   string `json:"base_tree"`
-	HeadTree   string `json:"head_tree"`
-	Logs       map[string][]byte
+	Base     string
+	Head     string
+	Main     string
+	BaseIDs  []byte `json:"base_ids"`
+	HeadIDs  []byte `json:"head_ids"`
+	MainIDs  []byte `json:"main_ids"`
+	Changed  []byte
+	BaseTree string `json:"base_tree"`
+	HeadTree string `json:"head_tree"`
+	Logs     map[string][]byte
 }
 
 type declaredComparison struct {
