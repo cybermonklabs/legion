@@ -135,7 +135,7 @@ func TestAHandoffCompletionReadsThatIssuesPullRequestAlone(t *testing.T) {
 	}()
 	defer func() {
 		cancel()
-		<-stopped
+		testwait.Receive(t, "the handed-off reader to stop", stopped)
 	}()
 
 	w.handoffCompleted("CAPTURE-1", "")

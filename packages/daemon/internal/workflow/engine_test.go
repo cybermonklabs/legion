@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -233,9 +234,45 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 					t.Fatalf("ApplyFact pull request: %v", err)
 				}
 			}
+			assertReadHeld := func(queued record.HeldPullRequestRead, want bool) {
+				t.Helper()
+				if err := store.TransactWith(ctx, testpg.ForProject(pool), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+					issue, err := engine.store.Issue(ctx, tx, "LEGION-208")
+					if err != nil {
+						return err
+					}
+					if issue == nil {
+						return fmt.Errorf("the implementation's issue is missing")
+					}
+					read, held, err := engine.HeldPullRequestReadAt(ctx, tx, *issue, queued.Task)
+					if err != nil {
+						return err
+					}
+					if held != want || held && read != queued {
+						return fmt.Errorf("read = %+v, held = %t; want held = %t for queued read %+v", read, held, want, queued)
+					}
+					return nil
+				}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if handoffFirst {
 				handoff()
+				var payload []byte
+				if err := pool.QueryRow(ctx, `select payload from outbox where issue = $1 and kind = $2`,
+					"LEGION-208", record.OutboxKindHeldPullRequestRead).Scan(&payload); err != nil {
+					t.Fatalf("read the queued handoff read: %v", err)
+				}
+				var queued record.HeldPullRequestRead
+				if err := json.Unmarshal(payload, &queued); err != nil {
+					t.Fatalf("decode the queued handoff read: %v", err)
+				}
+				if queued.Generation != 1 || queued.Commit != "head" || queued.Record != "implement-1" || queued.Version != 1 {
+					t.Fatalf("queued read = %+v; want the implementing report at head", queued)
+				}
+				assertReadHeld(queued, true)
 				pullRequest()
+				assertReadHeld(queued, false)
 			} else {
 				pullRequest()
 				handoff()
@@ -247,7 +284,13 @@ func TestImplementationReachesTestingWhenHandoffAndPullRequestArriveInEitherOrde
 			if gotPhase != string(phase.Testing) {
 				t.Fatalf("issue phase = %q, want testing", gotPhase)
 			}
-			assertOutboxKinds(t, pool, []string{"dispatch_status", "supervise", "notice"})
+			want := []string{"dispatch_status", "supervise", "notice"}
+			if handoffFirst {
+				// The opener releases the report but leaves the durable read for the
+				// outbox worker, which discards it once the report is no longer held.
+				want = append([]string{string(record.OutboxKindHeldPullRequestRead)}, want...)
+			}
+			assertOutboxKinds(t, pool, want)
 		})
 	}
 }
@@ -874,7 +917,7 @@ func startConsume(t *testing.T, js jetstream.JetStream, pool *pgxpool.Pool, engi
 	go func() { done <- consumers.Run(ctx, engine, admissionStub{}) }()
 	return func() {
 		cancel()
-		if err := <-done; err != nil {
+		if err := testwait.Receive(t, "the consumers' Run to end", done); err != nil {
 			t.Errorf("Run: %v", err)
 		}
 	}

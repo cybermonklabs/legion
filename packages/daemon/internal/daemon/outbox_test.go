@@ -4979,7 +4979,7 @@ func TestAReopenedIssueStartsItsRolesAfterTheirMachinesWereEvicted(t *testing.T)
 	if got := machine.Claim().State; got != supervise.StateRetired || removed != 1 {
 		t.Fatalf("after linger expiry the architect is %s with %d workspace removals, want retired and one", got, removed)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the architect's machine's decisions in flight to end", machine.Wait)
 	if _, held := sup.Machine(token); held {
 		t.Fatalf("the retired architect %s still has a machine", token)
 	}

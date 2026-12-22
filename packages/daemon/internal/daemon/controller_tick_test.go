@@ -83,7 +83,7 @@ func TestTheControllerTickQueuesOneWakeWhileASlotIsFree(t *testing.T) {
 	go func() { w.tickController(ctx); close(done) }()
 	testwait.Eventually(t, "three ticks applied", func() bool { return processed() >= 3 })
 	cancel()
-	<-done
+	testwait.Receive(t, "the controller tick loop to return after its cancel", done)
 	if rows, issue := ticks(); rows != 1 || issue != "CAPTURE" {
 		t.Fatalf("tick notices = %d on %q; want one, named by the project", rows, issue)
 	}
@@ -115,7 +115,7 @@ func TestTheControllerTickComesShortlyAfterTheRuntimeStarts(t *testing.T) {
 	go func() { w.tickController(ctx); close(done) }()
 	testwait.Eventually(t, "the first tick, an hour before the interval's", processed)
 	cancel()
-	<-done
+	testwait.Receive(t, "the controller tick loop to return after its cancel", done)
 }
 
 // The tick of a daemon that booted carries the silent list, because the boot registers the
