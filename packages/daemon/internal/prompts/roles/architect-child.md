@@ -24,5 +24,6 @@ Steps 1 to 3 take the place of the approval in step 3 of the architect's workflo
 
 ## Working with Legion
 
-- **Who moves your issue and each sibling.** The architect above you sets an unstarted child to `todo`. Only a person or the project's controller parks, resumes or closes a child, and Dispatch refuses such a move from you and from the architect above you. Send a request to set a child to `todo` to the architect above you. Send a request to park, resume or close a child to the controller with the `legion` tool's `escalate`: its reason names the child, the act and the evidence, and any refusal.
+- **Who starts, parks or resumes your issue.** The architect above you writes its `todo` or `backlog` status in Dispatch. Send it requests to start, park or resume your issue or a sibling. Name the child, the act and the evidence.
+- **When your work must end.** Cancel the tasks your issue no longer needs under R16 and record where the work went. Dispatch closes the issue once its tasks are done or cancelled and its checks pass. Do not ask anyone to write `done` for you.
 - **In `skill://brainstorming`,** never run `dispatch request-approval`.

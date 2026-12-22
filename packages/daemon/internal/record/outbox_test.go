@@ -1926,6 +1926,7 @@ func TestAPublishedNoticeIsStillAValidOutboxPayload(t *testing.T) {
 		{Kind: "awaiting-children", Role: claim.RoleArchitect, Phase: phase.Testing, Summary: "Tests passed", Verdict: "pass",
 			Reason: "LEGION-208 is in awaiting_children, holding the start of reviewing: the tester completed testing"},
 		{Kind: "child-release-stalled", Role: claim.RoleArchitect, Reason: "LEGION-209 is todo but its parent is not recorded."},
+		{Kind: TreeMemberMovedNotice, Role: claim.RoleArchitect, Reason: "LEGION-209 joined the tree of LEGION-208. No paused work started."},
 		{Kind: "child-not-recorded", Role: claim.RoleArchitect, Reason: "LEGION-209 was not recorded under your tree: the review App is not installed on acme/gadgets. Set a repository both Legion Apps are installed on (dispatch issue-update --repo owner/name); Legion will read the issue again."},
 		{Kind: "catch-up", Role: claim.RoleArchitect, PacedAt: paced, PacedFrom: answered, PacedTurns: 3,
 			PacedDue: paced.Add(-time.Second), PacedPassedBy: 2, PacedLeftAhead: 1, PacedLate: time.Second,

@@ -904,12 +904,10 @@ const coreAgentWaitVersion = 20261217084907
 // reads an issue through record applies it first (applyVersion).
 const designNewsPlacementVersion = 20261221122153
 
-// The way back of 20261221122153_design_news_placement is the rollback of the release that adds it,
-// which also queues two controller notices the release before refuses at every attempt:
-// child-release-stalled and tree-member-moved. The way back deletes each unsent one, and keeps the
-// architect's child-release-stalled notice, which the release before reads, and every other
-// controller notice. A second run deletes nothing more.
-func TestTheDesignNewsPlacementWayBackDeletesTheControllerNoticesTheReleaseBeforeRefuses(t *testing.T) {
+// The way back removes the new architect's placement notice and the two obsolete
+// controller notices the preceding release cannot read. It keeps an architect's
+// stalled-release notice and every other controller notice.
+func TestTheDesignNewsPlacementWayBackDeletesTheNoticesTheReleaseBeforeRefuses(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	st := migratedStore(t)
@@ -917,10 +915,11 @@ func TestTheDesignNewsPlacementWayBackDeletesTheControllerNoticesTheReleaseBefor
 		('controller_notice', 'LEGION-1', '{"kind":"child-release-stalled","reason":"LEGION-1 is todo, but it started nothing"}', 0, now(), '', ''),
 		('controller_notice', 'LEGION-2', '{"kind":"tree-member-moved","reason":"LEGION-2 moved under LEGION-9"}', 0, now(), '', ''),
 		('notice', 'LEGION-3', '{"kind":"child-release-stalled","role":"architect","reason":"LEGION-4 is todo, but it started nothing"}', 0, now(), '', ''),
+		('notice', 'LEGION-4', '{"kind":"tree-member-moved","role":"architect","reason":"LEGION-2 moved under LEGION-4"}', 0, now(), '', ''),
 		('controller_notice', 'LEGION-5', '{"kind":"merge-unread","reason":"LEGION-5 waits for its merge read"}', 0, now(), '', '')`)
 	const queued = `select kind || ' ' || issue || ' ' || (payload->>'kind') from outbox order by id`
-	if got := rowsAsText(t, st, queued); len(got) != 4 {
-		t.Fatalf("the queued notices before the way back = %q, want the four the fixture wrote", got)
+	if got := rowsAsText(t, st, queued); len(got) != 5 {
+		t.Fatalf("the queued notices before the way back = %q, want the five the fixture wrote", got)
 	}
 	block := wayBackOf(t, designNewsPlacementVersion, "the release that moves a parked member with its records")
 	want := []string{"notice LEGION-3 child-release-stalled", "controller_notice LEGION-5 merge-unread"}

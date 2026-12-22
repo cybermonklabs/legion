@@ -68,10 +68,10 @@ func OutOfWorkflow(status string) bool {
 	return slices.Contains(OutOfWorkflowStatuses, status)
 }
 
-const ChildStatusRule = "Set an eligible unstarted child to todo in Dispatch: dispatch issue-update --issue <KEY> --status todo. " +
-	"Only a person or the project's controller can park, resume a paused child, or close it by hand: ask the controller with escalate."
+const ChildCloseRule = "To end a child, ask its own architect to cancel its tasks under R16. Dispatch closes it when its tasks are done or cancelled and its checks pass."
 
-const ChildCloseRule = "A person or the project's controller closes the child issue: ask the controller with escalate."
+const ChildStatusRule = "From the managing architect's proven Dispatch session, set a child to backlog to park it or todo to start or resume it: " +
+	"dispatch issue-update --issue <KEY> --status <status>. " + ChildCloseRule
 
 const StatusNotTakenYet = "Read the child in Dispatch for its status, and its Legion record (read_record) for why a todo child has not started."
 

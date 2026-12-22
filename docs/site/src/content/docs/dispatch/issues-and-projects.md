@@ -85,10 +85,10 @@ it, at any depth and in any project. The deployment lists those projects
 A parent can stay in Triage, Icebox or Backlog while its children are in work.
 
 In a listed project, a child runs in Legion if it or a same-project ancestor carries the `legion` label.
-The managing architect can move an unstarted, unpaused child from Triage to Todo using the broker credential for its current session.
+From its proven session, the managing architect can start an unstarted child with Todo, park its child in Backlog, or resume it with Todo.
 Repeating Todo on a child already in Todo does not start another run.
-Dispatch refuses other agent moves, whether they target one child or include children in a cascade.
-Only a person or the project's controller can park a Legion child, or move a Legion root to Backlog.
+Dispatch refuses other agent moves, including a managing architect's manual close, whether they target one child or include children in a cascade.
+Only a person or the project's controller can move a Legion root to Backlog.
 The controller can do this without permission to set priority P0.
 The daemon still records the work and its completion, but cannot start or resume a child in Triage, Icebox or Backlog.
 Only a person or the issue's proven Legion daemon can close an issue in a listed project or below an issue in a listed project while the daemon reports that its close waits.

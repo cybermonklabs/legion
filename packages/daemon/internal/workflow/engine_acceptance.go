@@ -38,7 +38,7 @@ const joinMergeWords = "This change is on no base of the issue, so do not end th
 type mergeEnding int
 
 const (
-	// endChild: a person or the project's controller closes the child (record.ChildCloseRule).
+	// endChild: the child's own architect handles cancellation (record.ChildCloseRule).
 	endChild mergeEnding = iota
 	// endRoot: a person closes the root (endRootWords).
 	endRoot

@@ -13,11 +13,10 @@
 -- 20261204000400_tree_run wrote them, drops the five-argument design_news_current and the column,
 -- and deletes this migration's schema_version row, so the roll forward applies this file again.
 -- After it, a member moved between trees at the same run number can be told an item of design news
--- again, since the release before cannot tell its two placements apart. It also deletes each
--- unsent controller notice of the kinds child-release-stalled and tree-member-moved, which this
--- release queues for the controller and the release before refuses at every attempt; the
--- architect's child-release-stalled notices stay, since that release reads them. Each statement
--- runs again with no error.
+-- again, since the release before cannot tell its two placements apart. It deletes unsent
+-- tree-member-moved notices and the obsolete controller forms that the release before cannot
+-- read. The architect's child-release-stalled notice stays. Each statement runs again without
+-- error.
 --
 -- begin;
 -- create or replace function design_news_credits(carried jsonb)
@@ -43,6 +42,7 @@
 -- drop function if exists design_news_current(text, text, bigint, bigint, bigint);
 -- alter table issues drop column if exists design_news_placement;
 -- delete from outbox where kind = 'controller_notice' and payload->>'kind' in ('child-release-stalled', 'tree-member-moved');
+-- delete from outbox where kind = 'notice' and payload->>'kind' = 'tree-member-moved';
 -- delete from schema_version where version = 20261221122153;
 -- commit;
 alter table issues add column design_news_placement bigint not null default 0;

@@ -95,11 +95,10 @@ func reconcileListed(t *testing.T, pool *pgxpool.Pool, admission *Admission, tar
 	drainRank(t, pool, admission)
 }
 
-// A session's todo on a child that Dispatch did not mark authorized starts nothing, and is told
-// once, to whoever can act on the wait: the architect that owns the child's recorded parent in a
-// live tree, the controller for a child handed over to Legion that no live tree holds, and nobody
-// for a person's subtask outside Legion. A listing that shows the same todo again, sourced from the
-// same status change, tells nobody a second time. The control is a drop that told nobody.
+// A session's todo that Dispatch did not mark authorized starts no child. The child's
+// managing architect hears it once. When no live architect manages the child, neither
+// an architect nor the controller is notified. A listing of the same write does not
+// repeat the notice.
 func TestAnUnprovenChildTodoIsToldOnce(t *testing.T) {
 	t.Parallel()
 	const session = "ses-architect"
@@ -140,28 +139,29 @@ func TestAnUnprovenChildTodoIsToldOnce(t *testing.T) {
 	})
 
 	t.Run("an unrecorded child under a live tree, told to its parent's architect, at its event or at a boot alone", func(t *testing.T) {
-		const unrecorded = "LEGION-705"
+		const parent, unrecorded = "LEGION-704", "LEGION-705"
 		for _, byEvent := range []bool{true, false} {
 			pool := migratedPool(t)
 			admission := quiet(t, 4)
 			seedSlottedInPhase(t, pool, testProject, mnwRoot, "A", phase.Implementing, func(root *record.Issue) { root.LastDispatchSeq = mnwSeq })
+			putIssue(t, pool, mnwIssue(parent, mnwRoot, new(mnwRoot), phase.Implementing, "in_progress", 1))
 			if byEvent {
-				apply(t, pool, admission, "unproven-todo", unproven(unrecorded, mnwRoot, 3, false), admission.engine)
+				apply(t, pool, admission, "unproven-todo", unproven(unrecorded, parent, 3, false), admission.engine)
 			}
-			reconcileListed(t, pool, admission, 4, listed(unrecorded, mnwRoot, 4, 3, false))
-			reconcileListed(t, pool, admission, 4, listed(unrecorded, mnwRoot, 4, 3, false))
+			reconcileListed(t, pool, admission, 4, listed(unrecorded, parent, 4, 3, false))
+			reconcileListed(t, pool, admission, 4, listed(unrecorded, parent, 4, 3, false))
 			if got := maybeIssue(t, pool, unrecorded); got != nil {
 				t.Fatalf("%s = %#v after its unproven todo, want it unrecorded", unrecorded, got)
 			}
 			architect, controller := unprovenTold(t, pool)
-			toldOnce(t, architect, mnwRoot, unrecorded)
-			if len(controller) != 0 {
-				t.Fatalf("the controller was told %q, want nothing: the parent's architect owns the wait", controller)
+			toldOnce(t, architect, parent, unrecorded)
+			if len(architect) != 1 || len(controller) != 0 {
+				t.Fatalf("notices apart from the one for %s's architect: architects %q, controller %q", parent, architect, controller)
 			}
 		}
 	})
 
-	t.Run("a child handed over under no live tree, told to the controller", func(t *testing.T) {
+	t.Run("a child handed over under no live tree, no relay to the controller", func(t *testing.T) {
 		const orphan, parent = "LEGION-706", "LEGION-999"
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
@@ -169,10 +169,8 @@ func TestAnUnprovenChildTodoIsToldOnce(t *testing.T) {
 		if got := maybeIssue(t, pool, orphan); got != nil {
 			t.Fatalf("%s = %#v after its unproven todo, want it admitted as no root", orphan, got)
 		}
-		architect, controller := unprovenTold(t, pool)
-		toldOnce(t, controller, orphan, orphan)
-		if len(architect) != 0 {
-			t.Fatalf("an architect was told %q, want nobody: no live tree holds the child", architect)
+		if architect, controller := unprovenTold(t, pool); len(architect) != 0 || len(controller) != 0 {
+			t.Fatalf("an unowned child's stalled release sent notices to architects %q or to the controller %q, want neither", architect, controller)
 		}
 	})
 

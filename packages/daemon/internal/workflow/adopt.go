@@ -405,23 +405,16 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	if err := e.catchUpOnWhatTheTreeIsOwed(ctx, tx, *root); err != nil {
 		return false, err
 	}
-	from := "the closed tree of " + source.Key
-	if parked {
-		from = "the parked tree of " + source.Key
-	}
-	notice := joinedTheTree(member.Key, root.Key, from)
-	if err := e.notice(ctx, tx, member.Key, notice); err != nil {
-		return false, err
-	}
 	if !parked {
-		return true, nil
+		return true, e.notice(ctx, tx, member.Key, joinedTheTree(member.Key, root.Key, "the closed tree of "+source.Key))
 	}
-	reason := notice.Reason + ". No paused work started." + moverOf(fact)
-	return true, e.enqueue(ctx, tx, member.Key, record.ControllerNotice{Kind: record.TreeMemberMovedNotice, Reason: reason})
+	reason := joinedTheTree(member.Key, root.Key, "the parked tree of "+source.Key).Reason +
+		". No paused work started." + moverOf(fact)
+	return true, e.notice(ctx, tx, parent.Key, record.Notice{Kind: record.TreeMemberMovedNotice, Role: claim.RoleArchitect, Reason: reason})
 }
 
-// moverOf is what the controller's notice of a parked tree's move says of who moved the member,
-// where fact is the member's own event, or nil for a move that waited (FollowOwedMoves).
+// moverOf identifies who moved the parked member to the new parent's architect.
+// A move whose event did not reach this door may have no known writer.
 func moverOf(fact *intake.DispatchIssue) string {
 	switch {
 	case fact == nil:

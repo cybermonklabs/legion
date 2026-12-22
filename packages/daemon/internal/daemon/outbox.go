@@ -1185,11 +1185,9 @@ func (e *statusWriteFailure) Unwrap() error { return e.err }
 // Each outcome leaves the architect something else to do. A reason refused beside a status that
 // is set leaves the daemon's only word on why the issue ended on no issue, so the notice says how
 // long that reason was and how it began, and the architect posts what a person still needs
-// itself. A status Dispatch refused leaves the issue at the status it had while the daemon's own
-// record reads the one the row wrote. Only a person or the project's controller moves the issue
-// then: where they paused it, the pause is theirs to end and the architect leaves it, and
-// otherwise the architect asks the controller. The reason beside it may be posted already, which
-// nobody should post a second time.
+// itself. A status Dispatch refused leaves the issue at the status it had while the daemon's
+// record reads the one the row wrote. The notice distinguishes a pause that should stay from
+// other disagreements and does not ask anyone to repeat the refused write.
 func statusWriteRefused(issue string, payload record.StatusWrite, cause error, outcome statusWriteOutcome) record.Notice {
 	var closed *closeSetBackRefusal
 	if errors.As(cause, &closed) {
@@ -1202,10 +1200,10 @@ func statusWriteRefused(issue string, payload record.StatusWrite, cause error, o
 	case outcome.status:
 		told += fmt.Sprintf(" The status %s was set on the issue all the same.", payload.Status)
 	case dispatch.Parked(outcome.statusAtRefusal):
-		told += fmt.Sprintf(" The status %s is not set: the issue stands at %s, where a person or the project's controller paused it, while the daemon's own record reads %s. Leave it as it stands: whoever paused it resumes it.",
+		told += fmt.Sprintf(" The status %s is not set: Dispatch still shows the issue parked at %s while the daemon's record reads %s. Do not undo the pause as a retry of this write.",
 			payload.Status, outcome.statusAtRefusal, payload.Status)
 	default:
-		told += fmt.Sprintf(" The status %s is not set, so the issue keeps the status it has while the daemon's own record reads %s: the two disagree, and only a person or the project's controller can set the status. Ask the controller with escalate.",
+		told += fmt.Sprintf(" The status %s is not set: the issue keeps its Dispatch status while the daemon's record reads %s. Read the issue and follow Dispatch's status rules for any new action.",
 			payload.Status, payload.Status)
 	}
 	if payload.Reason != "" {

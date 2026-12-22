@@ -222,12 +222,12 @@ When its last check closes, the issue's ordinary close removes any remaining pod
 - **To close it without a change**, tell the architect at the design gate that no change is needed;
   it closes the issue with that reason. You can also close the issue yourself from the dashboard.
 
-Dispatch decides who can write a child's status. The child's managing architect sets an eligible
-unstarted child to `todo`; for example, `dispatch issue-update --issue WIDGETS-13 --status todo`
-from the architect's session. Only a person or the project's controller can park a child, resume
-a paused child, or close it by hand, and an architect asks the controller for those with the
-`legion` tool's `escalate`. Dispatch refuses such a write from any other session. For a `todo`
-child that has not started, Dispatch's issue read names what it waits for: `start_wait` in
+Dispatch decides who can write a child's status. From its proven session, the managing architect
+sets the child to `backlog` to park it or `todo` to start or resume it. For example, run
+`dispatch issue-update --issue WIDGETS-13 --status todo`. To end a child, ask its own architect
+to cancel its tasks. The child closes once its tasks are done or cancelled and its checks pass.
+Dispatch refuses a managing architect's manual `done`. For a `todo` child that has not started,
+Dispatch's issue read names what it waits for: `start_wait` in
 `GET /api/v2/issues/WIDGETS-13?include=legion`, read with your own Dispatch credential.
 
 The daemon sets back a status that an agent session other than the project's controller writes

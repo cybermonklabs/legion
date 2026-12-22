@@ -2565,11 +2565,10 @@ moment of the move, which `legion state --json` also shows on the issue as `repo
 
 ## A status change did not stick
 
-Dispatch decides who can write a child's status. The child's managing architect sets an eligible
-unstarted child to `todo` (`dispatch issue-update --issue <KEY> --status todo`). Only a person or
-the project's controller can park a child, resume a paused child, or close it by hand, and an
-architect asks the controller for those with the `legion` tool's `escalate`. Dispatch refuses such
-a write from any other session (`403 STATUS_WRITE_NOT_PERMITTED`), and the status stays as it was.
+From its proven session, the managing architect sets a child to `backlog` to park it or `todo`
+to start or resume it. Other architect sessions, and an architect's manual `done`, receive
+`403 STATUS_WRITE_NOT_PERMITTED`. To end the work, ask the child's architect to cancel its tasks.
+The child closes once its tasks are done or cancelled and its checks pass.
 
 The daemon owns a running root's status. A status that an agent session other than the
 project's controller writes on a running root is set back, and where that session is not one of

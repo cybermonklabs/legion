@@ -139,16 +139,15 @@ func TestAParkedTreesMemberAPersonMovesUnderALiveTreeJoinsItWithTheRecordsBeneat
 		}
 	}
 	r.handled(r.publish(move))
-	if notice := placementNotice(t, r, member); !strings.Contains(notice, "operator moved it") {
-		t.Fatalf("the controller was not told this was a person's move: %s", notice)
+	if notice := placementNotice(t, r, live, member); !strings.Contains(notice, "operator moved it") {
+		t.Fatalf("the new parent's architect was not told this was a person's move: %s", notice)
 	}
 }
 
-// TestParkedMemberPlacementRecognizesASessionAndCatchesUpAfterRestart: the controller's notice of a
-// parked member's move names who moved it. A session's request asks the controller to decide on
-// the paused work. A person's move through a person-scoped token, whose event names the token's
-// session and carries by_person, is a person's, as the operator's is above. A move whose event the
-// stream lost names no mover.
+// The placement notice tells the new parent's architect who moved the member.
+// A session's request asks the architect to decide on paused work. A person's move
+// through a person-scoped token is still a person's. A catch-up after a lost event
+// names no mover.
 func TestParkedMemberPlacementRecognizesASessionAndCatchesUpAfterRestart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -175,6 +174,7 @@ func TestParkedMemberPlacementRecognizesASessionAndCatchesUpAfterRestart(t *test
 				r.board.place(key, "backlog", parent, issue.HandedOver)
 				putOutboxIssue(t, r.st.Pool(), r.records, issue)
 			}
+			recordOutboxWrites(t, r.st.Pool())
 			r.boot()
 			if tc.missed {
 				r.restart(func() {
@@ -193,8 +193,8 @@ func TestParkedMemberPlacementRecognizesASessionAndCatchesUpAfterRestart(t *test
 			if got := r.recorded(member); got.Tree != live || got.Generation != 1 || got.Status != "backlog" {
 				t.Fatalf("the parent link left %s at %+v, want it parked in %s at its original generation", member, got, live)
 			}
-			if notice := placementNotice(t, r, member); !strings.Contains(notice, tc.want) || !strings.Contains(notice, tc.then) {
-				t.Fatalf("the controller did not receive the %s notice: %s", tc.name, notice)
+			if notice := placementNotice(t, r, live, member); !strings.Contains(notice, tc.want) || !strings.Contains(notice, tc.then) {
+				t.Fatalf("the new parent's architect did not receive the %s notice: %s", tc.name, notice)
 			}
 		})
 	}
@@ -208,13 +208,21 @@ func parentLinkEvent(r *busRig, member, parent, status, kind, actor string) busE
 	})
 }
 
-func placementNotice(t *testing.T, r *busRig, member string) string {
+func placementNotice(t *testing.T, r *busRig, parent, member string) string {
 	t.Helper()
-	var notice string
-	if err := r.st.Pool().QueryRow(t.Context(), `select max(payload->>'reason') from outbox
-		where issue = $1 and kind = $2 and payload->>'kind' = $3 having count(*) = 1`,
-		member, string(record.OutboxKindControllerNotice), string(record.TreeMemberMovedNotice)).Scan(&notice); err != nil {
-		t.Fatalf("read the controller notice of %s: %v", member, err)
+	var architect, controller, total int
+	var reason string
+	if err := r.st.Pool().QueryRow(t.Context(), `select
+		count(*) filter (where issue = $1 and kind = 'notice' and payload->>'role' = 'architect'),
+		count(*) filter (where kind = 'controller_notice'),
+		count(*), coalesce(max(payload->>'reason'), '')
+		from outbox_written where payload->>'kind' = $2`,
+		parent, string(record.TreeMemberMovedNotice)).Scan(&architect, &controller, &total, &reason); err != nil {
+		t.Fatalf("read the placement notice of %s: %v", member, err)
 	}
-	return notice
+	if architect != 1 || controller != 0 || total != 1 || !strings.Contains(reason, member) {
+		t.Fatalf("placement of %s: %d notices to the architect of %s, %d to the controller, %d total; want 1, 0, 1 with the member named: %q",
+			member, architect, parent, controller, total, reason)
+	}
+	return reason
 }

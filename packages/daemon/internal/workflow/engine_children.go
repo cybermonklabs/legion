@@ -86,19 +86,14 @@ func (e *Engine) RecordLabelledChild(ctx context.Context, tx pgx.Tx, fact intake
 
 const unprovenTodoTold = "unproven-child-todo-told"
 
-// TellUnprovenChildTodo tells who manages the child fact shows, where fact is a session's todo
-// that Dispatch did not mark authorized (intake.DispatchIssue.UnprovenChildTodo), that the todo
-// started nothing, and logs it at Warn: Dispatch marks a child's status write only in a project its
-// parent-status rule lists, so in any other project every todo of an architect or the controller
-// lands here, and nothing else shows that the child waits.
-//
-// A child of no live tree that Legion neither records nor was handed is a person's subtask outside
-// Legion, and nobody is told of it.
+// TellUnprovenChildTodo tells the child's managing architect that a session's todo
+// started nothing because Dispatch did not mark it authorized. If no live architect
+// manages the child, there is no recipient.
 func (e *Engine) TellUnprovenChildTodo(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) error {
 	if !fact.UnprovenChildTodo() {
 		return nil
 	}
-	on, architect, err := e.unprovenTodoOwner(ctx, tx, fact)
+	on, err := e.unprovenTodoOwner(ctx, tx, fact)
 	if err != nil || on == "" {
 		return err
 	}
@@ -112,53 +107,43 @@ func (e *Engine) TellUnprovenChildTodo(ctx context.Context, tx pgx.Tx, fact inta
 	}
 	project := claim.ProjectOfKey(fact.Key)
 	reason := fmt.Sprintf("%s is todo, but it started nothing: session %s set it at Dispatch sequence %d, and Dispatch did not mark the change authorized. "+
-		"A person's todo starts it. Its managing architect's or the controller's todo starts it only once the operator lists project %s in "+
+		"A person's todo starts it. The managing architect can start it from its proven session once the operator lists project %s in "+
 		"Dispatch's parent-status rule (DISPATCH_PARENT_STATUS_RULE_PROJECTS).", fact.Key, fact.ActorSession, seq, project)
-	told := "controller"
-	if architect {
-		told = "architect of " + on
-	}
 	e.warnOnCommit(ctx, "workflow: a session's todo on a child started nothing: Dispatch did not mark it authorized",
-		"issue", fact.Key, "session", fact.ActorSession, "sequence", seq, "told", told)
-	if architect {
-		return e.notice(ctx, tx, on, record.Notice{Kind: record.ChildReleaseStalledNotice, Role: claim.RoleArchitect, Reason: reason})
-	}
-	return e.enqueue(ctx, tx, on, record.ControllerNotice{Kind: record.ChildReleaseStalledNotice, Reason: reason})
+		"issue", fact.Key, "session", fact.ActorSession, "sequence", seq, "told", "architect of "+on)
+	return e.notice(ctx, tx, on, record.Notice{Kind: record.ChildReleaseStalledNotice, Role: claim.RoleArchitect, Reason: reason})
 }
 
 // unprovenTodoOwner puts an architect's notice on the child's parent rather than the child, so the
 // owner walk starts at the architect that manages the child.
-func (e *Engine) unprovenTodoOwner(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (string, bool, error) {
+func (e *Engine) unprovenTodoOwner(ctx context.Context, tx pgx.Tx, fact intake.DispatchIssue) (string, error) {
 	parent, err := e.store.Issue(ctx, tx, fact.Parent)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	if parent != nil {
 		root, err := e.liveRoot(ctx, tx, parent.Tree)
 		if err != nil {
-			return "", false, err
+			return "", err
 		}
 		if root != nil {
-			return parent.Key, true, nil
+			return parent.Key, nil
 		}
 	}
 	child, err := e.store.Issue(ctx, tx, fact.Key)
 	if err != nil {
-		return "", false, err
+		return "", err
 	}
 	if child != nil {
 		root, err := e.liveRoot(ctx, tx, child.Tree)
 		if err != nil {
-			return "", false, err
+			return "", err
 		}
 		if root != nil {
-			return child.Tree, true, nil
+			return child.Tree, nil
 		}
 	}
-	if child != nil || fact.HandedOver {
-		return fact.Key, false, nil
-	}
-	return "", false, nil
+	return "", nil
 }
 
 func (e *Engine) liveRoot(ctx context.Context, tx pgx.Tx, tree string) (*record.Issue, error) {
