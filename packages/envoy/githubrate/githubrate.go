@@ -379,10 +379,10 @@ func (t countingTransport) RoundTrip(request *http.Request) (*http.Response, err
 	if refusal && digest.present {
 		// The hold uses the registration before the body peek; count resolves it again.
 		var whole bool
-		kind, whole = t.counter.noteSecondary(digest.sum, response, span.quota != nil)
+		kind, whole = t.counter.noteSecondary(digest.sum, response)
 		span.incomplete = span.incomplete || !whole
 	}
-	if counted && (paid || (span.quota != nil && kind != NoLimit)) {
+	if counted && (paid || span.quota != nil && refusal) {
 		t.counter.count(request, response, took, span, paid, kind, digest)
 	}
 	return response, nil
@@ -462,26 +462,26 @@ func (c *Counter) captureQuotaArrival(span *callSpan, request *http.Request) {
 // read.
 const limitPeek = 64 << 10
 
-// noteSecondary records a secondary hold only for a registered installation token. It also
-// reports the refusal class for quota telemetry and whether the body peek read a whole answer.
-func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response, observe bool) (LimitKind, bool) {
+// noteSecondary records a local hold for a registered installation and tells the route ledger
+// whether the refusal was complete. Quota observation classifies its own evidence separately.
+func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response) (LimitKind, bool) {
 	c.mu.Lock()
 	held, registered := c.tokens[hash]
 	at := c.now()
 	c.mu.Unlock()
-	live := registered && held.credential == "" && at.Sub(held.at) <= tokenLife
-	if !live && !observe {
+	if !registered || held.credential != "" || at.Sub(held.at) > tokenLife {
 		return NoLimit, true
 	}
-	var body []byte
+	kind := classifyRefusal(response)
 	whole := true
-	// This 429 is secondary regardless of its body and cannot teach a route.
-	if response.StatusCode != http.StatusTooManyRequests || response.Header.Get("X-RateLimit-Remaining") == "0" {
-		body, whole = peekBodyWithCompleteness(response)
+	if refusalNeedsBody(response) && response.Body != nil {
+		whole = false
+		if body, ok := response.Body.(quotaBodySnapshotter); ok {
+			_, whole = body.QuotaBodySnapshot()
+		}
 	}
-	kind, wait := ClassifyLimit(response.StatusCode, response.Header, body, at)
-	if live && kind == SecondaryLimit {
-		until := at.Add(wait)
+	if kind == SecondaryLimit {
+		until := at.Add(LimitWait(response.Header, at))
 		c.mu.Lock()
 		if until.After(c.secondary[held.installation]) {
 			c.secondary[held.installation] = until
@@ -491,21 +491,15 @@ func (c *Counter) noteSecondary(hash [sha256.Size]byte, response *http.Response,
 	return kind, whole
 }
 
-// peekBody reads refusal wording for quota telemetry, which does not learn routes.
+// peekBody reads a bounded refusal prefix and retains the bytes, completeness and any read
+// error for quota observation and the caller's own body read.
 func peekBody(response *http.Response) []byte {
-	body, _ := peekBodyWithCompleteness(response)
-	return body
-}
-
-// peekBodyWithCompleteness uses an already buffered answer or reads a bounded prefix, restoring
-// the bytes and any read error for the caller. A transport that buffered a partial answer marks
-// it separately (Incomplete).
-func peekBodyWithCompleteness(response *http.Response) ([]byte, bool) {
-	if body, ok := response.Body.(interface{ Bytes() []byte }); ok {
-		return body.Bytes(), true
+	if body, ok := response.Body.(quotaBodySnapshotter); ok {
+		head, _ := body.QuotaBodySnapshot()
+		return head
 	}
 	if response.Body == nil {
-		return nil, true
+		return nil
 	}
 	// Read one byte past the peek bound to distinguish EOF at the bound from a cut.
 	head, err := io.ReadAll(io.LimitReader(response.Body, limitPeek+1))
@@ -515,18 +509,25 @@ func peekBodyWithCompleteness(response *http.Response) ([]byte, bool) {
 		// received and their price beside that same error.
 		rest = peekReadError{err}
 	}
-	response.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(bytes.NewReader(head), rest), response.Body}
+	prefix := head[:min(len(head), limitPeek)]
 	if err != nil {
-		return nil, false
+		prefix = nil
 	}
-	if len(head) > limitPeek {
-		return head[:limitPeek], false
+	response.Body = &peekedRefusalBody{
+		Reader: io.MultiReader(bytes.NewReader(head), rest), Closer: response.Body,
+		head: prefix, complete: err == nil && len(head) <= limitPeek,
 	}
-	return head, true
+	return prefix
 }
+
+type peekedRefusalBody struct {
+	io.Reader
+	io.Closer
+	head     []byte
+	complete bool
+}
+
+func (b *peekedRefusalBody) QuotaBodySnapshot() ([]byte, bool) { return b.head, b.complete }
 
 type peekReadError struct{ err error }
 
@@ -611,7 +612,7 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		}
 	}
 	if observe {
-		span.quota.observeCounterRefusal(request, response, source, kind, span.quotaAt)
+		span.quota.observeCounterRefusal(request, response, source, span.quotaAt)
 	}
 }
 
@@ -707,7 +708,7 @@ func (c *Counter) AppJWT() map[string]int {
 }
 
 // Bucket is one counter of one installation as a reading reads it: GitHub's used count, limit and
-// reset, and the program's own calls on it by caller kind (Counter.Own).
+// reset, and the program's own calls by caller kind summed across its live windows.
 type Bucket struct {
 	Used, Limit int
 	Reset       time.Time

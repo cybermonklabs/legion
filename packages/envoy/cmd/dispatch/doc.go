@@ -380,9 +380,11 @@
 // resource, source and class (primary or secondary), independent of the window slots. The
 // installation label is omitted when unknown, and an unknown resource is labelled unknown.
 // Each refusal also writes a github_quota_refusal record without request or response contents.
-// A GraphQL HTTP 200 needs rate-limit wording or a typed error in the already-read GitHub
-// error envelope; a successful last point is not a refusal. A client that supplies no such
-// body does not observe those HTTP 200 refusals. A local hold does not produce an observation.
+// A GraphQL HTTP 200 needs a typed error or affirmative wording in the complete error
+// envelope. A GraphQL HTTP 403 or 429 can carry that envelope or a REST error message.
+// A successful reply or an existing hold is not a refusal.
+// github_quota_inspection_gap records response identity and time when the body cannot be
+// classified. The observation still retains independently valid header evidence.
 // A new process has no refusal timestamp until it sees one, not a zero series.
 //
 // envoy_dispatch_http_request_duration_seconds{method, route, code} is the server's time for each

@@ -142,6 +142,11 @@ func rateStandIn(t *testing.T, installations ...rateInstallation) *rateGitHub {
 // their order. Installation ids are GitHub's, one per installation of every App.
 func rateStandInFor(t *testing.T, listed map[string][]rateInstallation) *rateGitHub {
 	t.Helper()
+	return rateStandInWithAnswer(t, listed, nil)
+}
+
+func rateStandInWithAnswer(t *testing.T, listed map[string][]rateInstallation, answer func(http.ResponseWriter, *http.Request, rateInstallation, time.Time) bool) *rateGitHub {
+	t.Helper()
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
@@ -241,7 +246,9 @@ func rateStandInFor(t *testing.T, listed map[string][]rateInstallation) *rateGit
 				githubtest.Unexpected(t, w, r)
 				return
 			}
-			github.answer(t, w, r, installation)
+			if answer == nil || !answer(w, r, installation, github.coreReset(installation)) {
+				github.answer(t, w, r, installation)
+			}
 		}
 	}})
 	return github
@@ -1667,7 +1674,7 @@ func TestDaemonRateReadingNamesTheOtherWindowItAnswered(t *testing.T) {
 	for _, resource := range []string{githubrate.Core, githubrate.GraphQL} {
 		t.Run(resource, func(t *testing.T) {
 			installation := rateInstallation{id: "77", owner: "acme", repository: "acme/widgets", coreAhead: 15 * time.Minute}
-			rawUsed, rawAhead := 5477, 70*time.Minute
+			rawUsed, rawAhead := 4685, 70*time.Minute
 			passCount, addedCoreCalls := 3, 1
 			if resource == githubrate.GraphQL {
 				installation.coreAhead = 2 * time.Hour

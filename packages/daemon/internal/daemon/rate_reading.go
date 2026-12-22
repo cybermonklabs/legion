@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"os"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/githubrate/quotametrics"
 	"github.com/sjawhar/envoy/tlstimeout"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -131,6 +133,39 @@ func countingTokens(apps config.GitHubApps, githubAPI string, log *slog.Logger) 
 	githubrest.SetTransport(counter.Transport(githubrest.APIRoot(githubAPI), tlstimeout.Transport(clientBase, tlsTimeouts)))
 	tokens := appauth.New(apps, appauth.Options{BaseURL: githubAPI, Log: log, HTTPClient: githubrest.HTTPClient(), Counter: counter})
 	return tokens, counter
+}
+
+const gitHubQuotaListenAddrVariable = "LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR"
+
+type gitHubQuotaListener struct {
+	listener net.Listener
+	server   http.Server
+}
+
+func listenGitHubQuota(address string) (*gitHubQuotaListener, error) {
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		return nil, fmt.Errorf("%s: listen on %s: %w", gitHubQuotaListenAddrVariable, address, err)
+	}
+	return &gitHubQuotaListener{
+		listener: listener,
+		server: http.Server{
+			ReadHeaderTimeout: 2 * time.Second,
+			ReadTimeout:       5 * time.Second,
+			WriteTimeout:      5 * time.Second,
+			IdleTimeout:       15 * time.Second,
+		},
+	}, nil
+}
+
+func (q *gitHubQuotaListener) observe(counter *githubrate.Counter) {
+	q.server.Handler = quotametrics.Handler(counter.EnableQuotaObservation())
+}
+
+func (q *gitHubQuotaListener) close() {
+	_ = q.server.Close()
+	// Before Serve starts, the server does not own the bound listener.
+	_ = q.listener.Close()
 }
 
 // rateApps is the installation list and read lease the rate reader needs. The daemon's Manager

@@ -70,6 +70,16 @@ func credential(lookup func(string) (string, bool)) (nats.Option, error) {
 	return nkeyCredential(lookup)
 }
 
+// ConnectsAsStaticUser reports whether a process whose environment lookup reads connects to NATS as
+// an nkey user (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED) and with no service token: a user whose grant
+// is the hub's own configuration, not the auth service's answer (internal/cipher/natscallout). Such
+// a grant holds no call the auth service alone grants, PrivateProjectsBucket's among them, so a
+// caller that would make one asks nothing: the server would refuse it.
+func ConnectsAsStaticUser(lookup func(string) (string, bool)) bool {
+	set := func(name string) bool { _, ok := lookup(name); return ok }
+	return (set(nkeySeedFileVariable) || set(NkeySeedEnvVar)) && !set(ServiceTokenFileEnvVar) && !set(ServiceGoogleAudienceEnvVar)
+}
+
 // keptService is a service's credential read through reader, with its keeper beside each
 // connection.
 func keptService(reader natscred.TokenReader) nats.Option {

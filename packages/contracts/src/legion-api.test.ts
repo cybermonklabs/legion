@@ -5773,6 +5773,8 @@ function stateMessage() {
             new: null,
           },
           { field: "claim", role: "implementer", old: null, new: "launching" },
+          { field: "generation", old: null, new: 1 },
+          { field: "designGate", step: "spec", old: null, new: "closed" },
         ],
       },
       { seq: 42, kind: "admission", admission: state.admission },
@@ -5805,6 +5807,37 @@ test("a state message carries a change, an admission block and a boot", () => {
   }
 });
 
+test("state responses and boot events accept an optional boolean blocker_merge_ends_wait", () => {
+  for (const [name, schema] of [
+    ["state.json", LegionStateResponse],
+    ["observed-state.json", LegionObservedStateResponse],
+  ] as const) {
+    const state = fixture(name) as { settings: Record<string, unknown> };
+    expect(schema.parse(state).settings?.blocker_merge_ends_wait, name).toBeUndefined();
+    for (const enabled of [true, false]) {
+      state.settings.blocker_merge_ends_wait = enabled;
+      expect(schema.parse(state).settings?.blocker_merge_ends_wait, name).toBe(enabled);
+    }
+    state.settings.blocker_merge_ends_wait = "true";
+    expect(schema.safeParse(state).success, name).toBeFalse();
+  }
+
+  const boot = {
+    seq: 1,
+    kind: "boot",
+    schemaVersion: 1,
+    settings: { blocker_merge_ends_wait: true },
+  };
+  const message = { ...stateMessage(), firstSeq: 1, seq: 1, events: [boot] };
+  expect<unknown>(legionStateMessage.parse(message)).toEqual(message);
+  expect(
+    legionStateMessage.safeParse({
+      ...message,
+      events: [{ ...boot, settings: { blocker_merge_ends_wait: "true" } }],
+    }).success
+  ).toBeFalse();
+});
+
 // A claim's change names its role, since an issue has one claim per role, and no other change
 // names one; a field the state route does not serve at an issue, and a value that is not one of
 // its field's, are refused.
@@ -5831,6 +5864,17 @@ test("a state change names a role exactly for a claim, and a value of its own fi
     legionStateMessage.safeParse(changeMessage({ field: "phase", old: null, new: "planning" }))
       .success
   ).toBeTrue();
+});
+
+test("a state change carries the issue generation as a positive integer", () => {
+  const message = changeMessage({ field: "generation", old: 1, new: 2 });
+  expect<unknown>(legionStateMessage.parse(message)).toEqual(message);
+  for (const value of [0, -1, 1.5, "2", "open"]) {
+    expect(
+      legionStateMessage.safeParse(changeMessage({ field: "generation", old: 1, new: value }))
+        .success
+    ).toBeFalse();
+  }
 });
 
 // A move between two steps of roles the deployment defines moves no phase, so the step role is the

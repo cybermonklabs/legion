@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"reflect"
 	"slices"
@@ -529,9 +530,14 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	if err := json.Unmarshal([]byte(warnings.String()), &warning); err != nil {
 		t.Fatalf("decode the untagged GitHub warning as one JSON record: %v: %q", err, warnings.String())
 	}
+	// The fake's URL has a path of its own (githubtest.Serve), which the query's path starts with.
+	fake, err := url.Parse(base)
+	if err != nil {
+		t.Fatalf("parse the fake GitHub's URL: %v", err)
+	}
 	if warning.Level != "WARN" || warning.Message != githubrate.UntaggedMsg || warning.Method != http.MethodPost ||
-		warning.Path != "/graphql" || warning.Installation != "101" || len(warning.Stack) == 0 {
-		t.Fatalf("untagged GitHub warning did not identify the query: %+v", warning)
+		warning.Path != fake.Path+"/graphql" || warning.Installation != "101" || len(warning.Stack) == 0 {
+		t.Fatalf("untagged GitHub warning did not identify the query at %s/graphql: %+v", fake.Path, warning)
 	}
 
 	client := rateReadingClient(t, base, githubapp.WithRateCounter(counter))
