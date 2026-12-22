@@ -1611,6 +1611,7 @@ test("a move back may go to step and name the place it returns to", () => {
 
 test("the held words include the older daemon's accepted_ancestor reason", () => {
   expect(LEGION_HELD_REASONS).toEqual([
+    "root_merge_read",
     "tree_closed",
     "tree_parked",
     "label_off",
@@ -5603,6 +5604,8 @@ function stateMessage() {
             new: null,
           },
           { field: "claim", role: "implementer", old: null, new: "launching" },
+          { field: "generation", old: null, new: 1 },
+          { field: "designGate", step: "spec", old: null, new: "closed" },
         ],
       },
       { seq: 42, kind: "admission", admission: state.admission },
@@ -5694,6 +5697,17 @@ test("a state change names a role exactly for a claim, and a value of its own fi
   ).toBeTrue();
 });
 
+test("a state change carries the issue generation as a positive integer", () => {
+  const message = changeMessage({ field: "generation", old: 1, new: 2 });
+  expect<unknown>(legionStateMessage.parse(message)).toEqual(message);
+  for (const value of [0, -1, 1.5, "2", "open"]) {
+    expect(
+      legionStateMessage.safeParse(changeMessage({ field: "generation", old: 1, new: value }))
+        .success
+    ).toBeFalse();
+  }
+});
+
 // A move between two steps of roles the deployment defines moves no phase, so the step role is the
 // field its change names, from one role to the other, and the move out of the step names it going to
 // null. A claim of such a role names it as the claim's role. A step role is a name of the step
@@ -5723,6 +5737,34 @@ test("a state change carries the step role and a claim of a role the deployment 
       changeMessage({ field: "claim", role: "controller", old: null, new: "working" })
     ).success
   ).toBeFalse();
+});
+
+// A design gate's answer at one step moves as a change of `designGate`, which names the step, one
+// of the design gate's own, and goes between `open`, `closed` and `null`: the step's first
+// registration and the clear of its row. No other change names a step, and a value other than the
+// two answers is refused.
+test("a state change carries one step's design-gate answer and names that step", () => {
+  for (const change of [
+    { field: "designGate", step: "spec", old: null, new: "closed" },
+    { field: "designGate", step: "criteria", old: "closed", new: "open" },
+    { field: "designGate", step: "spec", old: "open", new: null },
+  ]) {
+    const message = changeMessage(change);
+    expect(legionStateMessage.safeParse(message).error?.issues ?? [], change.step).toEqual([]);
+    expect<unknown>(legionStateMessage.parse(message)).toEqual(message);
+  }
+  for (const change of [
+    { field: "designGate", old: "closed", new: "open" },
+    { field: "designGate", step: "decisions", old: "closed", new: "open" },
+    { field: "designGate", step: "spec", old: "closed", new: "approved" },
+    { field: "designGate", step: "spec", role: "architect", old: "closed", new: "open" },
+    { field: "phase", step: "spec", old: "planning", new: "implementing" },
+  ]) {
+    expect(
+      legionStateMessage.safeParse(changeMessage(change)).success,
+      JSON.stringify(change)
+    ).toBeFalse();
+  }
 });
 
 // A reader applies a message whose `firstSeq` follows the sequence it holds and reads a later one

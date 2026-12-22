@@ -145,13 +145,12 @@ const RoleTopicPrefix = "notifications.role."
 // packages/contracts/src/subject.ts). The daemon publishes there the events of each transaction it
 // committed that queued state events, in sequence order, in one message or, past the message bound,
 // in several (legionStateMessage, packages/contracts/src/legion-api.ts; the outbox's stateEvents
-// executor splits them): each change of what Dispatch observes of an issue (its phase, generation,
-// tree, slot, waitingOn, stepRole or a role's claim; a move from one step of the deployment to another
-// moves stepRole and no phase), each change of the admission block, and the boot event that opens
-// each run. Dispatch reads it from a durable of its own and writes its observations from it. token
-// is the project token panes are told as LEGION_PROJECT
-// (packages/pi-legion/src/controller-session.ts), never the Dispatch project key, which each
-// message carries itself.
+// executor splits them): changes to an issue's phase, generation, tree, slot, waitingOn, stepRole
+// and role claims, which Dispatch observes; changes to a step's designGate answer, which Dispatch
+// does not observe; changes to the admission block; and the boot event that opens each run.
+// Dispatch reads the topic from its own durable consumer. Panes get the project token as
+// LEGION_PROJECT (packages/pi-legion/src/controller-session.ts); each message carries the Dispatch
+// project key instead.
 func StateTopic(token string) string {
 	return "notifications.legion." + token + ".state"
 }

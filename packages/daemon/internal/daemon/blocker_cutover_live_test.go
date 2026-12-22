@@ -141,23 +141,11 @@ func TestBlockerMergePublishedMergeStepStartsDependentLive(t *testing.T) {
 	r.github.open(number, blocker, r.dispatchTime(t))
 	started := r.dispatchTime(t)
 	step := record.StepRecord{ID: uuid.NewString(), Task: "ship", Kind: record.PlaceMerge,
-		Role: "merger", Agent: "legion-test-merger", Generation: 1, StartedAt: &started}
-	row := mustOutboxRow(t, blocker, step, r.clock.Now())
-	ctx := cutoverContext(t)
-	err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `
-			insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at,
-				run, record, entry, branch, pr_repo, pr_number, role)
-			values ($1, 1, 'ship', 'merge', 0, 1, $2, $3,
-				'open', $4, 1, $5, 'acme/widgets', $6, 'merger')
-		`, blocker, step.Agent, started, row.Payload, "legion/"+blocker, number); err != nil {
-			return err
-		}
-		return record.NewStore().Enqueue(ctx, tx, row)
-	})
-	if err != nil {
-		t.Fatalf("queue %s's merge start: %v", blocker, err)
-	}
+		Role: "merger", Agent: "legion-test-merger", Generation: 1, StartedAt: &started,
+		EndedAt: &started, Result: new("passed"),
+		StepPullRequest: &record.StepPullRequest{Repo: "acme/widgets", Number: number}}
+	enqueueOutbox(t, r.st.Pool(), record.NewStore(), mustOutboxRow(t, blocker, step, r.clock.Now()))
+
 	r.boot(true)
 	testwait.WithinPolling(t, blockerCutoverWait, testwait.Poll, "the daemon's merge step in Dispatch", func() bool {
 		status, body := dispatchAnswerAs(t, r.base, http.MethodGet, "/api/v1/issues/"+blocker+"/steps", nil, asPerson)
@@ -690,7 +678,7 @@ func (r *blockerCutoverLive) bindMerge(t *testing.T, blocker string, number int)
 	r.github.open(number, "selected-"+blocker, at)
 	err := r.client().PutStep(cutoverContext(t), blocker, uuid.NewString(), dispatch.StepWrite{
 		Task: "ship", Kind: "merge", Role: "merger", Agent: "legion-test-merger", Generation: 1,
-		Repo: "acme/widgets", PullRequest: number, StartedAt: &at,
+		StepPullRequest: &dispatch.StepPullRequest{Repo: "acme/widgets", Number: number}, StartedAt: &at,
 	})
 	if err != nil {
 		t.Fatal(err)

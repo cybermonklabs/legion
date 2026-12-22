@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
-	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
@@ -151,6 +150,18 @@ type PullRequestSnapshot struct {
 // case, as pullRequestOfRunSQL compares it; a nil r, a run that names none, names nothing.
 func (r *RunPullRequest) Names(repo string, number int) bool {
 	return r != nil && r.Number == number && strings.EqualFold(r.Repo, repo)
+}
+
+// RunPullRequestOf selects the pull request for the run's end record. The pull request the run
+// names can change while it is open, so it takes precedence over the saved selection.
+func RunPullRequestOf(run Run) *StepPullRequest {
+	if own := run.PullRequest; own != nil {
+		return (*StepPullRequest)(own)
+	}
+	if given := run.Entry.GivenPull; given.Known && given.Repo != "" && given.Number > 0 {
+		return &StepPullRequest{Repo: given.Repo, Number: given.Number}
+	}
+	return nil
 }
 
 // PullRequestOfRunIn is the row of prs, each of an issue's pull requests as one read of them gave
@@ -661,23 +672,6 @@ func (s *Postgres) Run(ctx context.Context, tx pgx.Tx, ref StepRef) (Run, bool, 
 		return Run{}, false, fmt.Errorf("read %s: %w", ref.describe(), err)
 	}
 	return run, found, nil
-}
-
-// MergePullRequestOfStep reads the pull request of the exact merge run named by a step record.
-// It stays out of the queued payload so a previous daemon can still decode the row.
-func MergePullRequestOfStep(ctx context.Context, q pg.Querier, issue string, w *StepRecord) (RunPullRequest, error) {
-	if w.Kind != PlaceMerge {
-		return RunPullRequest{}, nil
-	}
-	var pull RunPullRequest
-	err := q.QueryRow(ctx, `select pr_repo, pr_number from step_starts
-		where issue = $1 and generation = $2 and task = $3 and kind = 'merge' and place = 0
-			and record->>'id' = $4 and pr_repo <> '' and pr_number > 0`,
-		issue, int64(w.Generation), w.Task, w.ID).Scan(&pull.Repo, &pull.Number)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return RunPullRequest{}, nil
-	}
-	return pull, err
 }
 
 // RunOfNotice resolves an owner-step notice against the issue's current generation.
