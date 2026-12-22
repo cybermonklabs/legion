@@ -577,16 +577,15 @@ func (h *mergeBotRuntime) pullFile(number int) string {
 	return runtimePullFile(number)
 }
 
-// recordCI writes each pull request's CI at its head. Into the listener's CI record (ci) it writes
-// them as the listener writes GitHub's webhooks: ci-ok, pr-title and, on main, private-names, with
-// no App or suite, each a success but a title the scenario fails (FailedTitle); then each of its
-// CIRuns as a check_run delivery with its App and suite, which the GitHub stand-in lists too. Into
-// Dispatch's CI record in the test's database, which the merge window and the merge bot's gate
-// read, it writes the same checks as the CI-lane intake applies GitHub's deliveries, through one
-// cieventstest Writer for the whole test: ci-ok, pr-title and private-names as GitHub Actions runs
-// of one completed suite, and each of the CIRuns, then each suite completed, counting its runs, a
-// GitHub Actions suite with the one attempt of its workflow run, started a second before the
-// suite's last run, unless the suite's first run says NoWorkflowRun (runtimeCIRun). It writes
+// recordCI writes each pull request's CI at its head. Into the listener's CI record (ci), which the
+// merge window reads, it writes them as the listener writes GitHub's webhooks: ci-ok, pr-title and,
+// on main, private-names, with no App or suite, each a success but a title the scenario fails
+// (FailedTitle); then each of its CIRuns as a check_run delivery with its App and suite, which the
+// GitHub stand-in lists too. Into Dispatch's CI record in the test's database, which the merge bot's
+// gate reads, it writes each pull request's CIRuns as the CI-lane intake applies GitHub's deliveries,
+// through one cieventstest Writer for the whole test: the runs, then each suite completed, counting
+// its runs, a GitHub Actions suite with the one attempt of its workflow run, started a second before
+// the suite's last run, unless the suite's first run says NoWorkflowRun (runtimeCIRun). It writes
 // nothing there of a pull request the scenario names in NoRecordRow.
 func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 	t := h.t
@@ -608,18 +607,7 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 			}
 		}
 		var runs []cieventstest.Run
-		checksStarted := time.Now().UTC().Add(-10 * time.Minute).Truncate(time.Second)
-		checksSuite := cieventstest.Suite{Repo: h.repo(), SHA: p.Head, ID: int64(p.Number * 1000), AppID: runtimeActionsApp, RunID: int64(p.Number * 1000),
-			Count: len(checks), StartedAt: checksStarted.Add(-time.Second)}
-		for i, check := range checks {
-			conclusion := "success"
-			if check == "pr-title" && p.Number == h.scenario.FailedTitle {
-				conclusion = "failure"
-			}
-			runs = append(runs, cieventstest.Run{Repo: h.repo(), SHA: p.Head, Name: check, ID: int64(p.Number*10 + i), SuiteID: checksSuite.ID,
-				AppID: runtimeActionsApp, Conclusion: conclusion, StartedAt: checksStarted, CompletedAt: checksStarted.Add(30 * time.Second)})
-		}
-		suites := []cieventstest.Suite{checksSuite}
+		var suites []cieventstest.Suite
 		var started time.Time
 		for i, run := range h.scenario.CIRuns[p.Number] {
 			id := int64(p.Number*10 + len(checks) + i)
@@ -628,7 +616,7 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 				app = runtimeActionsApp
 			}
 			switch {
-			case run.Rerun && len(suites) == 1:
+			case run.Rerun && len(suites) == 0:
 				t.Fatalf("#%d's first CI run is a Rerun, which needs a run before it", p.Number)
 			case run.Rerun:
 				started = started.Add(2 * time.Minute)
@@ -651,7 +639,7 @@ func (h *mergeBotRuntime) recordCI(ci *cistore.Store) {
 			runs = append(runs, cieventstest.Run{Repo: h.repo(), SHA: p.Head, Name: run.Name, ID: id, SuiteID: suite.ID, AppID: app,
 				Conclusion: run.Conclusion, StartedAt: started, CompletedAt: completed})
 		}
-		if slices.Contains(h.scenario.NoRecordRow, p.Number) {
+		if len(runs) == 0 || slices.Contains(h.scenario.NoRecordRow, p.Number) {
 			continue
 		}
 		record.Runs(runs...)
@@ -696,7 +684,7 @@ func (h *mergeBotRuntime) seedInactiveIntents() {
 	}
 }
 func (h *mergeBotRuntime) startServer() {
-	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": h.repo(), "DISPATCH_MERGE_BOT_MODES": h.repo() + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": h.repo() + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s",
+	env := map[string]string{"DISPATCH_APP_CLIENT_ID": "Iv1.merge-bot-runtime", "DISPATCH_APP_ID": "1", "DISPATCH_APP_PEM_B64": h.pem, "DISPATCH_GITHUB_API_BASE": h.githubURL, "DISPATCH_MERGE_WINDOW_REPOS": h.repo(), "DISPATCH_MERGE_BOT_MODES": h.repo() + "=" + h.mode, "DISPATCH_MERGE_BOT_GROUP_SIZES": h.repo() + "=4", "DISPATCH_MERGE_WINDOW_WORKER_URL": h.workerURL, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": "1s", "DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
 		"DISPATCH_BROKER_URL": h.broker.BrokerURL, "DISPATCH_BROKER_PROXY_URL": h.broker.ProxyURL, "DISPATCH_BROKER_CA_FILE": h.broker.CAFile,
 		"DISPATCH_TEST_BROKER_IAM_URL": h.broker.IAMURL, "GCE_METADATA_HOST": h.broker.MetadataHost, "DISPATCH_TEST_MERGE_BOT_FAST": "1"}
 	env["GOMAXPROCS"] = "4"

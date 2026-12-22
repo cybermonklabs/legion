@@ -14,14 +14,12 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"testing"
 	"time"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]any {
@@ -326,10 +324,6 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
-	case path == runtimeCIResultsListing("ci-results.yaml") || path == runtimeCIResultsListing("ci-results-push.yaml"):
-		// The delivery reconcile's CI-results repair lists the CI-results workflows' runs each pass,
-		// with or without delivery settings; the merge bot's runs are of ci.yaml, so it lists none.
-		return encode(map[string]any{"total_count": 0, "workflow_runs": []any{}})
 	case path == runtimeRepoPath+"/actions/workflows/ci.yaml/runs":
 		h.startPushRuns()
 		runs := []any{}
@@ -761,28 +755,4 @@ func (h *mergeBotRuntime) stackMergeStatus(top int, id string) (int, []byte) {
 	}
 	b, _ := json.Marshal(map[string]any{"status": m.Status, "details": details})
 	return http.StatusOK, b
-}
-
-// runtimeCIResultsListing is the path of the listing of workflow file's runs in the runtime
-// repository, as the delivery reconcile's CI-results repair asks it.
-func runtimeCIResultsListing(file string) string {
-	return runtimeRepoPath + "/actions/workflows/.github/workflows/" + file + "/runs"
-}
-
-// awaitCIResultsRepairListed waits until the fake has answered the CI-results repair's listing of
-// each CI-results workflow with 200: the repair, which W2-D runs in the delivery reconcile before
-// its settings gate, ran in this process and read the fake's answer.
-func (h *mergeBotRuntime) awaitCIResultsRepairListed(t *testing.T) {
-	t.Helper()
-	testwait.Until(t, "the CI-results repair to list both CI-results workflows", func() (string, bool) {
-		answered := map[string]bool{}
-		for _, request := range h.recorder.all() {
-			path, _, _ := strings.Cut(request.URL, "?")
-			if request.Method == http.MethodGet && request.Status == http.StatusOK {
-				answered[path] = true
-			}
-		}
-		want := []string{runtimeCIResultsListing("ci-results.yaml"), runtimeCIResultsListing("ci-results-push.yaml")}
-		return fmt.Sprintf("%s answered %t, %s answered %t", want[0], answered[want[0]], want[1], answered[want[1]]), answered[want[0]] && answered[want[1]]
-	})
 }

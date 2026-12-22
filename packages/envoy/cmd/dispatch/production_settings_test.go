@@ -26,7 +26,7 @@ const approvalCheckFile = "testdata/infra-4843-approval-check.env"
 
 // gitHubLoopGroupAnchors each name one row of the settings table, and the whole settings group
 // that declares it holds GitHub loop settings: the GitHub App's group (the App each loop runs as,
-// the merge window's verdict App and the redelivery sweep's hook), the merge window's (the window,
+// the CI reconcile's verdict App and the redelivery sweep's hook), the merge window's (the window,
 // its bot, the merge-group cancel and the delivery reconcile's close step) and the merge bot's
 // broker's.
 var gitHubLoopGroupAnchors = []string{"DISPATCH_APP_ID", "DISPATCH_MERGE_WINDOW_REPOS", "DISPATCH_BROKER_URL"}
@@ -51,9 +51,9 @@ var testSuppliedSettings = map[string]string{
 
 // TestTheProductionSettingsNameEveryGitHubLoopSetting holds productionGitHubLoopsFile and
 // approvalCheckFile to the server's settings table, so a test that boots the server with them runs
-// each GitHub loop as production does: the delivery reconcile with its CI-results repair and CI
-// repair step, the webhook redelivery sweep, the merge window and its bot, the merge-group cancel,
-// the architecture import and the rate reading.
+// each GitHub loop as production does: the CI reconcile, the delivery reconcile, the webhook
+// redelivery sweep, the merge window and its bot, the merge-group cancel, the architecture import
+// and the rate reading.
 //
 // The table marks no row as a GitHub loop's, so the test derives the loops' settings from how the
 // table is declared. Each feature declares its rows in a settings group of its own

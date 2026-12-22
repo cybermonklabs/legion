@@ -128,7 +128,6 @@ func TestMergeBotPersonOrderRuntime(t *testing.T) {
 				err := h.database.Pool.QueryRow(t.Context(), `select conclusion,title from merge_window_verdicts where repo=$1 and head_sha=$2`, personOrderRepo, h.pulls[1].Head).Scan(&conclusion, &title)
 				return fmt.Sprintf("conclusion=%s title=%s err=%v", conclusion, title, err), err == nil && conclusion == "failure" && strings.Contains(title, "Held by #1")
 			})
-			h.awaitCIResultsRepairListed(t)
 			if !tc.follow {
 				testwait.Until(t, "the higher-ranked head to finish staging", func() (withOutput[string], bool) {
 					rows := h.stagings()

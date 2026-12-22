@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
@@ -188,9 +189,12 @@ func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	for higher, lower := range gateLowerOf {
 		scenario.Issues[lower], scenario.SameFile[lower] = gateLowerIssue, higher
 	}
-	// Before any pull request is published, so before any read of a head: the map in force.
+	// Before any pull request is published, so before any read of a head: the map in force, and the
+	// lease of the CI reconcile, the loop that lists a head's check runs at GitHub, so that every
+	// listing the stand-in counts at the issues' heads would be the gate's.
 	scenario.BeforePublish = func(h *mergeBotRuntime) {
 		storeRuntimeCIChecksMap(h)
+		holdRuntimeLease(h, cireconcile.Lease)
 	}
 	h := startMergeBotRuntime(t, "print", scenario)
 	records := mergebotstore.New(h.database.Pool)

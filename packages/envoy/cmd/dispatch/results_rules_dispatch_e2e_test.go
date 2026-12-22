@@ -327,7 +327,8 @@ func (s *rulesServer) openPullRequest(t *testing.T, issue, repo string, number i
 // (publishGitHubEvent), once Dispatch's delivery intake holds its durable, and waits for the head
 // row the intake writes from it, attributed to issue, whose event_at is updatedAt to the second.
 // Dispatch serves no webhook route of its own: a pull request's head reaches it as this event,
-// through NATS.
+// through NATS. A test whose CI reconcile pass takes the head up dates it back past
+// cireconcile.UnreadGrace.
 func (s *rulesServer) openPullRequestAt(t *testing.T, issue, repo string, number int, head string, updatedAt time.Time) {
 	t.Helper()
 	s.publishPullRequest(t, issue, repo, number, head, updatedAt, map[string]string{"action": "opened", "merged": "false", "state": "open"})

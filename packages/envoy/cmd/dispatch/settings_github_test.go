@@ -18,10 +18,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -146,33 +148,82 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 				own, primary, ownErr, primaryErr, stdout.String(), stderr.String())
 		}
 	},
+	"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
+		boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": " 05341243 "})
+		if boot.VerdictAppID != "5341243" {
+			t.Errorf("legacy VerdictAppID = %q, want %q", boot.VerdictAppID, "5341243")
+		}
+		logged := &logtest.Recorder{}
+		logtest.SetDefault(t, logged)
+		for _, value := range []string{"x", "0", "-1", "5341243x", "5 341 243"} {
+			start := len(logged.Records())
+			if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != value {
+				t.Errorf("legacy %q: VerdictAppID = %q, want an unmatched value", value, boot.VerdictAppID)
+			}
+			// The default logger also carries records unrelated to this setting.
+			slog.Warn("dispatch: unrelated setting warning", "value", value)
+			records := logged.Records()[start:]
+			// Count every record that names the setting before checking its fields, so a second
+			// diagnostic with a wrong level or value fails rather than being skipped.
+			matches := 0
+			for _, record := range records {
+				if !strings.Contains(record.Message, "DISPATCH_REVIEWER_APP_ID") {
+					continue
+				}
+				matches++
+				var got slog.Value
+				record.Attrs(func(attribute slog.Attr) bool {
+					if attribute.Key == "value" {
+						got = attribute.Value
+						return false
+					}
+					return true
+				})
+				if record.Level != slog.LevelWarn || !got.Equal(slog.StringValue(value)) {
+					t.Errorf("invalid legacy value %q: record level = %v, value = %v, want %v and %q", value, record.Level, got, slog.LevelWarn, value)
+				}
+			}
+			if matches != 1 {
+				t.Errorf("invalid legacy value %q: got %d matching records in %v, want exactly one", value, matches, records)
+			}
+		}
+		// The former setting supplies the same verdict App ID as the current setting.
+		_, url := testnats.Start(t)
+		_, pemText := githubtest.Key(t)
+		reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
+			&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
+		if err != nil || reconciler == nil {
+			t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
+		}
+		if reconciler.VerdictAppID != "5341243" {
+			t.Errorf("the pass's VerdictAppID = %q, want %q", reconciler.VerdictAppID, "5341243")
+		}
+	},
 	"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
 		if boot := resolveWith(t, nil); boot.VerdictAppID != "" {
-			t.Errorf("unset: VerdictAppID = %q, want empty, which trusts no tester or architect run", boot.VerdictAppID)
+			t.Errorf("unset: VerdictAppID = %q, want empty, which leaves no verdict App's suites out by name", boot.VerdictAppID)
 		}
 		if boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "  "}); boot.VerdictAppID != "" {
 			t.Errorf("blank: VerdictAppID = %q, want empty", boot.VerdictAppID)
 		}
-		if boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": " 05341240 "}); boot.VerdictAppID != "5341240" {
+		boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": " 5341240 ", "DISPATCH_REVIEWER_APP_ID": "5341243"})
+		if boot.VerdictAppID != "5341240" {
 			t.Errorf("VerdictAppID = %q, want %q", boot.VerdictAppID, "5341240")
 		}
 		for _, value := range []string{"x", "0", "-1", "5341240x", "5 341 240"} {
 			refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": value}, "DISPATCH_VERDICT_APP_ID")
 		}
-		// The former name is retired: it is warned about and supplies no verdict App.
-		logged := &logtest.Recorder{}
-		logtest.SetDefault(t, logged)
-		if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": "5341243"}); boot.VerdictAppID != "" {
-			t.Errorf("DISPATCH_REVIEWER_APP_ID alone: VerdictAppID = %q, want empty", boot.VerdictAppID)
+		refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
+		// Its reader: the pass main starts, which leaves that App's suites out of the record.
+		_, url := testnats.Start(t)
+		_, pemText := githubtest.Key(t)
+		reconciler, err := ciReconciler(connectSettingsBus(t, url), &store.Store{},
+			&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
+		if err != nil || reconciler == nil {
+			t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 		}
-		warned := 0
-		for _, record := range logged.Records() {
-			if record.Level == slog.LevelWarn && strings.Contains(record.Message, "DISPATCH_REVIEWER_APP_ID is no longer read") {
-				warned++
-			}
-		}
-		if warned != 1 {
-			t.Errorf("DISPATCH_REVIEWER_APP_ID set: %d warnings that it is no longer read in %v, want one", warned, logged.Records())
+		if reconciler.VerdictAppID != "5341240" {
+			t.Errorf("the pass's VerdictAppID = %q, want %q", reconciler.VerdictAppID, "5341240")
 		}
 	},
 	"DISPATCH_APP_SLUG": func(t *testing.T) {

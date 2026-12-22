@@ -19,12 +19,14 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -55,7 +57,7 @@ import (
 //
 // The rows cover every call site of the GitHub client that a path of the server reaches, as
 //
-//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitOnBranch|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DefaultBranch|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GitCommit|GraphQL|HasCommit|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergePullRequestAsync|MergeRequestStatus|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|SquashMergePullRequest|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
+//	git grep -n -E '\b(client|github|GitHub)\.(AppIdentity|ArtifactZip|Branch|BranchRuleChecks|CheckRun|CheckRunAnnotationMessages|CheckRunsAt|CheckSource|ClosePullRequest|CommitCheckRuns|CommitCheckSuites|CommitOnBranch|CommitStatuses|CommitTree|CompleteCheckRun|CreateCheckRun|CreateIssueComment|DefaultBranch|DeliveryPage|DeliveryPermissions|Dir|DirFiles|File|FileAtRefs|ForceCancel|GitCommit|GraphQL|HasCommit|HeadWorkflowRuns|Installation|Installed|ListCommitPullRequests|ListInstallationRepositoriesByID|ListInstallations|ListIssueCommentsSince|ListPullRequestFiles|ListRepositoryArtifacts|ListWorkflowRunArtifacts|ListWorkflowRunAttemptJobs|ListWorkflowRunJobs|ListWorkflowRuns|ListWorkflowRunsAtHead|MergePullRequestAsync|MergeRequestStatus|NewestIssueCloseEventSince|PullRequestCommitMessages|Read|ReadConditionalWithin|ReadInstallations|ReadListPages|ReadPastHold|ReadToken|ReadWithin|Redeliver|Ref|RepositoryAuthority|RepositoryAuthorityREST|RepositoryChecksToken|RepositoryContentsToken|RepositoryInstallation|RepositoryPullRequestsToken|RepositoryToken|RepositoryTokenWithStatuses|SquashMergePullRequest|Token|UpdateCheckRunOutput|WriteToken)\b' -- 'packages/envoy/internal/dispatch/*.go' 'packages/envoy/cmd/dispatch/*.go' ':!*_test.go' ':!packages/envoy/internal/dispatch/githubapp/*'
 //
 // finds them, and a path of the server reaches every call site it finds but one: the token mint
 // of delivery.SearchMergedPullRequests (github_prs.go), which only tests call.
@@ -63,7 +65,8 @@ import (
 // token cache (mergewindow/evaluator.go), and the cancel client's ReadToken and WriteToken, which
 // the cancel worker's pass hands takeToken (mergewindow/cancel/modes.go, readToken and
 // writeToken). Two matching lines are comments (delivery/github_prs.go and redeliver/doc.go), and
-// no line names go-github's type github.CheckRun, which shares the CheckRun method's name. The
+// nine name go-github's type github.CheckRun, which shares the CheckRun method's name
+// (cireconcile/heads.go and cireconcile/verify.go). The
 // methods include every exported githubapp.Client method that sends a request: each
 // `func (c *Client)` of the package but RequestDeadline, TokenScope, RateBucket, OwnCalls,
 // AppJWTCalls and SecondaryUntil, which read the client's own state. ReadToken, WriteToken, Read,
@@ -101,21 +104,23 @@ import (
 //   - delivery_reconcile: delivery/reconcile.go, the delivery reads it shares with the intakes,
 //     and prclose/close.go and records.go, the close of stale pull requests that a pass runs on
 //     its own context after its head refresh (delivery.Reconcile.ClosePullRequests), which the
-//     row leaves off, as it leaves off the CI-results repair, which a row of its own drives.
+//     row leaves off.
 //   - parent_pull_requests: delivery/parent_pull_requests.go, the step of the delivery reconcile's
 //     pass that moves a fork's parent's pull request to the parent's key and reads each such open
 //     row on its timer (delivery.Reconcile.ReadParentPullRequests), with the refresh it reads
 //     through (pull_request_heads.go), on a context the step tags itself. The row drives the step
 //     alone, since the pass around it makes delivery_reconcile calls of its own.
-//   - ci_results_repair: delivery/ci_results_repair_apps.go (its check of the App's
-//     installations, ListInstallations and ListInstallationRepositoriesByID), with
-//     delivery/ci_results.go, github_runs.go (ListWorkflowRuns and ReadArtifactFile among them)
-//     and the spec files' reader (specresults), from the CI-results repair that the delivery
-//     reconcile's leased pass runs before its settings gate (delivery.Reconcile.WithCIResults,
-//     delivery.CIResultsRepair). Its row runs that pass on a database of its own, with no
-//     delivery settings row and no head row, so the pass reads GitHub only through the repair,
-//     which reads a scheduled CI-results run no event brought as far as its report's download
-//     (ReadArtifactFile's RepositoryToken and ArtifactZip).
+//   - ci_reconcile: cireconcile/pass.go, start.go, apps.go and heads.go (a head's whole read, its
+//     listing of the head's workflow runs, HeadWorkflowRuns, among it), from the leased pass,
+//     start.go's from the start read of a process's first pass (readStart), whose query of the
+//     CI rollups of the heads it takes up (askRollups's RepositoryToken, queryRollups's GraphQL)
+//     the row makes it send with a second head that has no record; and delivery/ci_results.go,
+//     github_runs.go (ReadArtifactFile among them) and the spec files' reader (specresults),
+//     from the pass's reads of the CI-results runs an event missed (readCIResultsRuns), whose row
+//     reads a scheduled run as far as its report's download (ReadArtifactFile's RepositoryToken
+//     and ArtifactZip).
+//   - ci_verify: cireconcile/verify.go and heads.go (the whole read, HeadWorkflowRuns among it),
+//     from the verify loop's answers to a verify request and to a read request.
 //   - ci_repair: cievents/repair.go and repair_readers.go and lanerepair/lanerepair.go and
 //     publisher.go, from the delivery reconcile's CI repair step as startup_delivery.go builds it
 //     (ciRepairStep, with its own client), whose row seeds one need of each reader so its pass
@@ -167,6 +172,7 @@ import (
 func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	seedCIReconcileHead(t, database)
 	seedDeliverySettings(t, database)
 	started := time.Now().Add(-time.Minute).UTC().Truncate(time.Second)
 	if err := delivery.UpsertRun(t.Context(), database.Pool, delivery.DeliveryRun{
@@ -177,8 +183,8 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	}
 	// The project of the results read's issue, the architecture source both architecture imports
 	// read, an approval no writers-only read has answered, which the merge window's refresh reads,
-	// and the project whose default repository's CI-results runs the GitHub intake reads
-	// (ciResultsGitHub).
+	// and the project whose default repository's CI-results runs the GitHub intake and the CI
+	// reconcile pass read (ciResultsGitHub).
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('CALL', 'CALL', 'alice'), ('ARCH', 'ARCH', 'alice');
 		insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', '`+ciResultsRepo+`');
@@ -208,9 +214,11 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		defer fake.mu.Unlock()
 		return fake.coreReset
 	})
-	// checkRunListings counts the listings of a commit's check runs, which neither the results
-	// routes nor the merge bot's results read makes any of.
-	var answered, checkRunListings atomic.Int64
+	// rollupQueries counts the GraphQL queries the fake was sent, so the CI reconcile row shows
+	// that its pass's start read asked for the CI rollups (cireconcile.readRollups), and
+	// checkRunListings the listings of a commit's check runs, which neither the results routes
+	// nor the merge bot's results read makes any of.
+	var answered, rollupQueries, checkRunListings atomic.Int64
 	// repair holds the reads the fake was sent of the CI repair row's repository (ciRepairCensus).
 	var repair ciRepairCensus
 	// paths counts the requests the fake was sent by path, for a row that asserts which of its
@@ -230,6 +238,9 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		// GET /rate_limit costs nothing, and the Counter records no call to it.
 		if r.URL.Path != "/rate_limit" {
 			answered.Add(1)
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/graphql" {
+			rollupQueries.Add(1)
 		}
 		pathsMu.Lock()
 		paths[r.URL.Path]++
@@ -372,7 +383,7 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 	intakeCtx, stopIntakeCtx := context.WithCancel(t.Context())
 	stopIntakes, err := delivery.StartIntakes(intakeCtx, func(name string) (*bus.Client, error) {
 		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, nil, nil)
+	}, database.Pool, intakeLeasesOf(t, database.Pool), appCtx.GitHub(), broker, nil, appCtx.Architecture(), attributor, nil, nil, nil)
 	if err != nil {
 		t.Fatalf("start the intakes: %v", err)
 	}
@@ -423,7 +434,30 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 		cancel()
 		testwait.Receive(t, what+" to stop", done)
 	}
-	window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cievents.StoreReader{Queryer: database.Pool}, []string{"acme/window"}, nil).
+	ciReconcilerFor := func(t *testing.T) *cireconcile.Reconciler {
+		t.Helper()
+		requests := newCIVerifyWatch()
+		t.Cleanup(func() { endCIVerifyWatch(requests.End, time.Time{}) })
+		reconciler, err := ciReconciler(natsClient, database, app, server.URL, "", time.Minute, &registeredInstance{}, counter, requests)
+		if err != nil || reconciler == nil {
+			t.Fatalf("build the CI reconcile: %v, %v", reconciler, err)
+		}
+		return reconciler
+	}
+	// verifyAnswer writes the request key holds, value, to the CI bucket, as the listener writes
+	// one, and runs the verify loop until a pass answered it with a call to GitHub.
+	verifyAnswer := func(t *testing.T, key, value string) {
+		t.Helper()
+		reconciler := ciReconcilerFor(t)
+		if _, err := ciStateBucket(t, natsURL).Create(key, []byte(value)); err != nil {
+			t.Fatalf("write %s: %v", key, err)
+		}
+		testwait.Eventually(t, "a verify pass that answers "+key, func() bool {
+			reconciler.Verify(t.Context())
+			return kinds.rowTotal() > 0
+		})
+	}
+	window := delivery.NewWindowReconcile(database.Pool, appCtx.GitHub(), cistore.NewClientReader(natsClient), []string{"acme/window"}, nil).
 		WithHeads(attributor, broker)
 	// Each merge_bot row but the first reads a repository no other row reads, so the client's
 	// repository cache holds none of it and the row's first read of it is a call the fake answers.
@@ -612,32 +646,37 @@ func TestEveryGitHubCallerCountsUnderItsOwnKind(t *testing.T) {
 				t.Fatalf("the step sent GitHub no installation lookup of %s or no read of %s#7", fork, parent)
 			}
 		}},
-		{"ci_results_repair", "the CI-results repair of the delivery reconcile's leased pass with no delivery settings row (delivery.Reconcile.WithCIResults): its check of the App's installations and its read of the CI-results run an event missed (delivery.CIResults.Read)", delivery.CIResultsRepairCaller, func(t *testing.T) {
-			// A database of the row's own holds no delivery settings row and no head row, so the pass
-			// returns at the settings gate after the repair and reads GitHub through the repair alone.
-			// Its one project defaults to ciResultsRepo, whose scheduled run it holds no record of.
-			repairDatabase := storetest.Open(t)
-			if _, err := repairDatabase.Pool.Exec(t.Context(), `
-				insert into projects (key, name, default_assignee, default_repo) values ('CIR', 'CIR', 'alice', $1)`, ciResultsRepo); err != nil {
-				t.Fatalf("seed the project whose default repository the repair reads: %v", err)
+		{"ci_reconcile", "the CI reconcile's leased pass (cireconcile.Reconciler.Pass): its start read's query of the CI rollups (readStart), its heads, and its read of the CI-results run an event missed (delivery.CIResults.Read)", "ci_reconcile", func(t *testing.T) {
+			// A second head with no record beside seedCIReconcileHead's: the start read asks for no
+			// rollup of a lone head with no record, which the pass reads whatever its rollup says,
+			// and asks for the rollups of two (cireconcile.readRollups).
+			eventAt, read := time.Now().Add(-time.Hour), time.Now()
+			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, nil, delivery.PullRequestHead{
+				Repo: ciReconcileRepository, Number: 8, HeadSHA: fmt.Sprintf("%040d", 8), HeadRef: "second", BaseRef: "main",
+				State: "open", AttributionSource: "none", AttributionComplete: true, Title: "the second work",
+				URL: "https://github.com/" + ciReconcileRepository + "/pull/8", EventAt: &eventAt, CheckedAt: &read,
+			}); err != nil {
+				t.Fatalf("store the head row of %s#8: %v", ciReconcileRepository, err)
 			}
-			repairCallers, err := repairDatabase.Pool.Leases()
-			if err != nil {
-				t.Fatalf("open the lease pool of the row's database: %v", err)
+			queries := rollupQueries.Load()
+			ciReconcilerFor(t).Pass(t.Context())
+			if rollupQueries.Load() == queries {
+				t.Fatal("the pass's start read sent no query of the CI rollups (cireconcile.readRollups), so the row reaches neither call of cireconcile/start.go")
 			}
-			repairLeases, err := repairCallers.For("delivery reconcile")
-			if err != nil {
-				t.Fatalf("reserve the lease pool for the delivery reconcile: %v", err)
-			}
-			leasedPass(t, "the delivery reconcile with the CI-results repair", func(ctx context.Context, record githubreads.Recorder) {
-				delivery.NewReconcile(repairDatabase.Pool, appCtx.GitHub(), broker, attributor).
-					WithCIResults(delivery.NewCIResultsRepair(repairDatabase.Pool, appCtx.GitHub())).
-					RecordGitHubReads(record).FirstPassAtStart().Run(ctx, repairLeases)
-			})
 			download := fmt.Sprintf("/repos/%s/actions/artifacts/%d/zip", ciResultsRepo, ciResultsArtifact)
 			if !ciResults.saw(download) {
-				t.Fatalf("the repair's read of CI-results run %d asked for no download of its report (%s)", ciResultsScheduledRun, download)
+				t.Fatalf("the pass's read of CI-results run %d asked for no download of its report (%s)", ciResultsScheduledRun, download)
 			}
+		}},
+		{"ci_verify_request", "the verify loop's answer to a verify request (cireconcile.Reconciler.Verify)", "ci_verify", func(t *testing.T) {
+			sha := fmt.Sprintf("%040d", 11)
+			verifyAnswer(t, "verify."+cistore.Key("acme", "verified", "11", sha),
+				fmt.Sprintf(`{"kind":"verify","owner":"acme","repo":"verified","number":"11","sha":%q,"generation":1}`, sha))
+		}},
+		{"ci_verify_read_request", "the verify loop's answer to a read request (cireconcile.Reconciler.Verify)", "ci_verify", func(t *testing.T) {
+			sha := fmt.Sprintf("%040d", 12)
+			verifyAnswer(t, "read."+cistore.Key("acme", "requested", "12", sha),
+				fmt.Sprintf(`{"kind":"read","owner":"acme","repo":"requested","number":"12","sha":%q}`, sha))
 		}},
 		{"ci_repair", "the CI repair step's pass (cievents.RepairStep.Run), built as startup_delivery.go builds it (ciRepairStep)", cievents.RepairCaller, func(t *testing.T) {
 			repair.drive(t, natsClient, database, app, server.URL, counter)
@@ -842,7 +881,7 @@ func (censusGrants) Grant(_ context.Context, profile string) (brokertokens.Grant
 // The CI-results runs of the rows that drive the reader of CI-results runs (delivery.CIResults):
 // ciResultsRepo is the default repository of the seeded project CIR, ciResultsPushRun the completed
 // push run of ci-results-push.yaml the GitHub intake reads, ciResultsScheduledRun the completed
-// scheduled run of ci-results.yaml, the one run the CI-results repair lists, both at ciResultsHead,
+// scheduled run of ci-results.yaml, the one run the CI reconcile pass lists, both at ciResultsHead,
 // and ciResultsJob and ciResultsArtifact the scheduled run's go-checks job and its report.
 const (
 	ciResultsRepo         = "acme/ciresults"
@@ -893,7 +932,7 @@ failing_example:
 // ci-results-push.yaml (none), the scheduled run's jobs and its report's listing, and the spec
 // files at ciResultsHead. Every other path of the repository is a 404, the push run's caller file
 // and the report's download among them, so the GitHub intake's read of the push run ends at the
-// caller's file (CIResults.readCaller) and the CI-results repair's read of the scheduled run at the
+// caller's file (CIResults.readCaller) and the CI reconcile pass's read of the scheduled run at the
 // report's download (delivery.ReadArtifactFile). It also answers stagingRepo's staging run (the
 // merge_bot_staging_readiness row): its listing, its first attempt and that attempt's jobs. It
 // records each path it is asked for.

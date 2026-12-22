@@ -49,12 +49,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // rulesOwner and rulesName make rulesRepo, the repository whose branch main the architecture
@@ -94,11 +96,12 @@ const rulesNegativeControl = "Broke the check's command and watched its run fail
 const rulesEmptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 // rulesBackgroundLeases are the leases of the background loops that call GitHub (the architecture
-// import, the delivery and merge window reconciles and the webhook redelivery sweep). Each test
-// holds them from before its first process starts, so the loopback GitHub serves no request a test
-// did not make, and an import runs only where a test runs `dispatch architecture-sync`.
+// import, the CI reconcile and verify loops, the delivery and merge window reconciles and the
+// webhook redelivery sweep). Each test holds them from before its first process starts, so the
+// loopback GitHub serves no request a test did not make, and an import runs only where a test
+// runs `dispatch architecture-sync`.
 var rulesBackgroundLeases = []string{
-	"architecture-import", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
+	"architecture-import", "ci-reconcile", "ci-verify", "delivery-reconcile", "merge-window-reconcile", "webhook-redelivery",
 }
 
 // rulesServer is the envoy-dispatch process of a test, its database, which holds Dispatch's CI
@@ -161,9 +164,11 @@ func rulesBaseBinaries(t *testing.T) (dispatch, listener string) {
 // CI intake, which needs NATS and no GitHub App, applies each CI copy the listener publishes to
 // Dispatch's CI record in the database, and marks owed the check states of each head a copy
 // changed: the record is all a results read, the check states settler and the merge bot's gate
-// read of a head's CI, and the listener's own record does not write it. The database records the
-// CI lane active since long before any time a test delivers (cieventstest.ActivateLongAgo), so the
-// record reads a head whole from the deliveries alone.
+// read of a head's CI, and neither the listener's own record nor the CI reconcile writes it. The
+// database records the CI lane active since long before any time a test delivers
+// (cieventstest.ActivateLongAgo), so the record reads a head whole from the deliveries alone. The
+// CI reconcile loop ticks each second and a pass of it ends at the test's give-up, so a pass that
+// the test lets run (reconcileOnce) starts at once and reads every head it takes up.
 //
 // This checkout's build runs on a clone of its own migrated template (storetest.Open). Another
 // build runs on an empty database that it migrates at its boot (storetest.Empty): the template
@@ -191,6 +196,8 @@ func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *ru
 	bustest.ProvisionURL(t, natsURL, 1)
 	env := githubAppEnv(t, githubURL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
+	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
+	env["DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
 	process := startDispatchProcessWith(t, databaseURL, dispatchOptions{NATSURL: natsURL, Env: env, Binary: dispatchBinary, SigningKey: rulesSigningKey})
 	logOutputOnFailure(t, "envoy-dispatch", process)
 	process.waitHealthy(t)
@@ -213,6 +220,39 @@ func startRulesServerOn(t *testing.T, dispatchBinary, listenerBinary string) *ru
 		process: process, database: database, github: github, listener: listener, natsURL: natsURL,
 		publisher: publisher, leases: leases, env: env, bun: bun, cli: cli,
 	}
+}
+
+// reconcileOnce lets the CI reconcile run one pass: it gives back the lease ci-reconcile, waits
+// for the loop's next tick, within the second, to take it, and asks for the lease again at once,
+// which Postgres grants as that pass gives the lease back, so no second pass runs. It answers the
+// pass's `msg="ci reconcile pass"` line, once the process has logged it.
+func (s *rulesServer) reconcileOnce(t *testing.T) string {
+	t.Helper()
+	const passLine = `msg="ci reconcile pass"`
+	before := len(s.process.logLines(passLine))
+	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, blockIndexLeaseNamespace, "ci-reconcile"); err != nil {
+		t.Fatalf("give back the lease ci-reconcile: %v", err)
+	}
+	testwait.Eventually(t, "the CI reconcile loop to take its lease", func() bool {
+		var taken bool
+		// pg_locks lists the locks of every database of the server, and a test running beside this
+		// one holds a lease of the same name on a database of its own.
+		err := s.database.Pool.QueryRow(t.Context(), `select exists (select 1 from pg_locks
+			where locktype = 'advisory' and granted and objsubid = 2 and classid = $1::int4::oid and objid = hashtext($2)::oid
+			and database = (select oid from pg_database where datname = current_database()))`,
+			blockIndexLeaseNamespace, "ci-reconcile").Scan(&taken)
+		return err == nil && taken || len(s.process.logLines(passLine)) > before
+	})
+	if _, err := s.leases.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, blockIndexLeaseNamespace, "ci-reconcile"); err != nil {
+		t.Fatalf("take the lease ci-reconcile again: %v", err)
+	}
+	var lines []string
+	testwait.Eventually(t, "the CI reconcile pass to log its line", func() bool {
+		lines = s.process.logLines(passLine)
+		return len(lines) > before
+	})
+	t.Logf("the CI reconcile pass: %s", lines[before])
+	return lines[before]
 }
 
 // startAnother starts a second envoy-dispatch on the server's database, with the same GitHub App

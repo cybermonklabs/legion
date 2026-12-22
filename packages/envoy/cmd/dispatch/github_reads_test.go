@@ -105,13 +105,10 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 		t.Fatalf("cause %q is %d bytes, valid UTF-8 %t; want at most %d bytes of valid UTF-8 starting %q and ending %q",
 			cause, len(cause), utf8.ValidString(cause), githubreads.CauseLimit, prefix, marker)
 	}
-	for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile} {
+	for _, read := range []githubreads.Read{githubreads.ArchitectureImport, githubreads.DeliveryReconcile, githubreads.CIReconcile} {
 		if entry := failed.reads[string(read)]; entry.State != "no_attempt" || entry.At != nil || entry.Cause != nil {
 			t.Errorf("%s of a read that sent nothing is not no_attempt with at and cause null: %s", read, failed.body)
 		}
-	}
-	if entry := failed.reads[string(githubreads.CIReconcile)]; entry.State != "off" {
-		t.Errorf("%s, which no process runs, is not off: %s", githubreads.CIReconcile, failed.body)
 	}
 
 	failure.Store(nil)
@@ -138,20 +135,20 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	}
 }
 
-// startup_github_loops.go and startup_delivery.go give each of the three loops that read GitHub
-// under a lease its recorder, and each its own read's name: the real binary, with NATS, the App's
-// settings and a loopback GitHub that answers every request 503, and a database holding what makes
-// each loop send a request (the delivery settings and one enabled architecture source), names all
-// three failed, each with a cause that names a request of its own loop, and the CI reconcile's
-// read, which no process runs, off. A loop left without its recorder leaves its entry no_attempt,
-// and two loops given each other's names put a cause under the wrong key; either fails naming the
-// entry.
+// startup_github_loops.go and startup_delivery.go give each of the four loops that read GitHub under a lease its recorder, and each its
+// own read's name: the real binary, with NATS, the App's settings and a loopback GitHub that
+// answers every request 503, and a database holding what makes each loop send a request (an open
+// pull request's head no CI pass has taken up and the CI state bucket, the delivery settings, and
+// one enabled architecture source), names all four failed, each with a cause that names a request
+// of its own loop. A loop left without its recorder leaves its entry no_attempt, and two loops
+// given each other's names put a cause under the wrong key; either fails naming the entry.
 //
-// The test settings shorten the sweep's interval and make the delivery reconcile and the
-// architecture import tick at startup.
+// The test settings shorten the sweep's and CI reconcile's intervals and make the CI reconcile,
+// delivery reconcile and architecture import tick at startup.
 func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
+	seedCIReconcileHead(t, database)
 	seedDeliverySettings(t, database)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into projects (key, name, default_assignee) values ('ARCH', 'ARCH', 'alice');
@@ -161,6 +158,7 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 		t.Fatalf("seed the architecture source: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
+	makeCIStateBucket(t, natsURL)
 	github := githubtest.Serve(t, githubtest.Spec{Handle: func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(w, `{"message":"Service Unavailable"}`)
@@ -169,6 +167,8 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	env := githubAppEnv(t, github.URL)
 	env["DISPATCH_TEST_HOOKS"] = "1"
 	env["DISPATCH_TEST_REDELIVERY_INTERVAL"] = "1s"
+	env["DISPATCH_TEST_CI_RECONCILE_INTERVAL"] = "1s"
+	env["DISPATCH_TEST_CI_RECONCILE_AT_START"] = "1"
 	env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
 	env["DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START"] = "1"
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, Env: env})
@@ -177,12 +177,6 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	answer := process.waitForGitHubReads(t, func(answer healthzAnswer) string {
 		var missing []string
 		for _, read := range githubreads.Reads() {
-			if read == githubreads.CIReconcile {
-				if entry := answer.reads[string(read)]; entry.State != "off" {
-					missing = append(missing, fmt.Sprintf("%s is %q, not off", read, entry.State))
-				}
-				continue
-			}
 			if lack := failedOn503(answer, read); lack != "" {
 				missing = append(missing, lack)
 			}
@@ -193,18 +187,19 @@ func TestHealthzNamesEachGitHubReadThroughTheServersWiring(t *testing.T) {
 	if answer.status != http.StatusOK || !answer.OK {
 		t.Fatalf("/healthz with every GitHub read failed = %d %s, want 200 with ok true", answer.status, answer.body)
 	}
-	// What a request of each loop names: the sweep's listing, the delivery reconcile's deploy
-	// repository or its CI-results repair's App check, and the architecture source's repository or
-	// its installation's token mint, whichever the import's resolve sends first.
+	// What a request of each loop names: the sweep's listing, the repository of the CI reconcile's
+	// unread head, the delivery settings' deploy repository, and the architecture source's
+	// repository or its installation's token mint, whichever the import's resolve sends first.
 	names := map[githubreads.Read][]string{
 		githubreads.WebhookRedelivery:  {"/app/hook/deliveries"},
 		githubreads.ArchitectureImport: {"acme/arch", "/app/installations/1/access_tokens"},
-		githubreads.DeliveryReconcile:  {"acme/deploy", "/app/installations"},
+		githubreads.DeliveryReconcile:  {"acme/deploy"},
+		githubreads.CIReconcile:        {ciReconcileRepository},
 	}
-	for read, want := range names {
+	for _, read := range githubreads.Reads() {
 		cause := *answer.reads[string(read)].Cause
-		if !slices.ContainsFunc(want, func(name string) bool { return strings.Contains(strings.ToLower(cause), strings.ToLower(name)) }) {
-			t.Errorf("%s's cause names no request of its own loop, want one naming any of %q: %s", read, want, cause)
+		if !slices.ContainsFunc(names[read], func(name string) bool { return strings.Contains(strings.ToLower(cause), strings.ToLower(name)) }) {
+			t.Errorf("%s's cause names no request of its own loop, want one naming any of %q: %s", read, names[read], cause)
 		}
 	}
 }

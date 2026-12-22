@@ -136,6 +136,9 @@ func startWindowOffRun(t *testing.T, enabled bool) (*dispatchProcess, *windowOff
 		"DISPATCH_APP_PEM_B64":                      pemText,
 		"DISPATCH_GITHUB_API_BASE":                  base,
 		"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL": windowOffDeliveryReconcileInterval.String(),
+		// The CI bucket lets the window read CI state, but the separate CI reconcile's
+		// first tick is well outside the test, so it cannot account for any of these calls.
+		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": "1h",
 		// The profiler serves the goroutine stacks windowLoops reads.
 		"DISPATCH_PPROF_PORT": "0",
 	}
