@@ -67,10 +67,9 @@ func (r *bootSweepToItsBudget) ReconcileOrphans(ctx context.Context, known []run
 // context supervision's start runs on, has no deadline, so the call's is its own bound. It never
 // reads how long the call took, so the seconds a loaded machine spends on the boot's steps before
 // the call move nothing it reads.
+//
+//nolint:paralleltest // it holds the reconciliation to be given its whole bound less at most 3 s, the real time its boot spends on the steps before the call, which the load of the package's parallel tests could stretch.
 func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *testing.T) {
-	// Not parallel: it holds the reconciliation to be given its whole bound less at most 3 s, the
-	// real time its boot spends on the steps before the call, which the load of the package's
-	// parallel tests could stretch.
 	cfg := workflowConfig(t, workflowNATS(t))
 	ctx := context.Background()
 	st, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
@@ -156,8 +155,8 @@ func (r *cacheSweepingRuntime) noted() []string {
 	return slices.Clone(r.calls)
 }
 
+//nolint:paralleltest // the second row must observe HTTP readiness and restoration within the cache pass's 5 s wall-clock bound.
 func TestTheOrphanSweepPassesOverTheRepositoryCachesBesideTheClaims(t *testing.T) {
-	// Not parallel: the second row must observe HTTP readiness and restoration within the cache pass's 5 s wall-clock bound.
 	t.Run("first pass and periodic order", func(t *testing.T) {
 		rt := &cacheSweepingRuntime{Runtime: fake.NewRuntime()}
 		o := fakeRuntime(rt, &built{})

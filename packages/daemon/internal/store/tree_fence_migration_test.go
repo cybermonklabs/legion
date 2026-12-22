@@ -18,7 +18,7 @@ import (
 const (
 	treeFenceVersion    = 20261222035058
 	treeFenceLockBudget = 15 * time.Second
-	treeFenceTriggers   = 83
+	treeFenceTriggers   = 84
 )
 
 // fenceWriterStore is a store of a database of its own, migrated through every migration before

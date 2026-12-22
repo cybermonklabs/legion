@@ -665,6 +665,11 @@ const signOffTimeMigration = 20261217084900
 // runs; the release before writes those columns.
 const noRoundCountMigration = 20261217084908
 
+// ownerPlanSelectionMigration reads each run's generation and plan version, columns the step runs
+// add to step_starts (20261221115720_experiment_owner_plan_selections), so it applies only after
+// the step runs.
+const ownerPlanSelectionMigration = 20261221115720
+
 // A database the release before wrote, filled by plain SQL in the columns of that release, holds
 // one issue at accepting on the default steps and another at retro, each with its open run that
 // an earlier release started with no agent. It boots on this release (Store.Migrate applies the
@@ -687,14 +692,14 @@ func TestTheOwnersAcceptanceUpgradeGoesOn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
-	// Boot must create step_sign_offs before installing its tree fence trigger.
-	// Keep the later scope and lock migrations pending too: tree_locks replaces fence triggers.
+	// Boot creates the sign-off and selection tables before installing their fence, then
+	// applies the scope and lock migrations that use its triggers.
 	applyMigrationsByHand(t, st, slices.DeleteFunc(slices.Clone(all), func(migration migrations.Migration) bool {
 		return migration.Version == ownerToldMigration || migration.Version == stepRunsMigration ||
 			migration.Version == legacyReviewerRunsMigration || migration.Version == generationBoundsMigration ||
 			migration.Version == signOffTimeMigration || migration.Version == noRoundCountMigration ||
-			migration.Version == treeFenceMigration || migration.Version == treeScopeHeadsMigration ||
-			migration.Version == treeLocksMigration
+			migration.Version == ownerPlanSelectionMigration || migration.Version == treeFenceMigration ||
+			migration.Version == treeScopeHeadsMigration || migration.Version == treeLocksMigration
 	}))
 	pool := st.Pool()
 	records := record.NewStore()
