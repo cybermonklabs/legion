@@ -1059,6 +1059,9 @@ type Store interface {
 	PutRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, token claim.Token, wait RunWait) error
 	EndRunWait(ctx context.Context, tx pgx.Tx, ref StepRef, id, cause, by string, at time.Time) (bool, error)
 	RunOfWait(ctx context.Context, tx pgx.Tx, issue, id string) (Run, bool, error)
+	// RunOfClaimWait is the run of issue whose claim is token and whose wait id is id, the whole
+	// id: a news report reads its wait by both, so it never reads another claim's.
+	RunOfClaimWait(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, id string) (Run, bool, error)
 	WaitingRuns(ctx context.Context, tx pgx.Tx, project string) ([]Run, error)
 	// RunOfNotice resolves the wire notice at the issue's current generation.
 	RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, step NoticeStep) (Run, bool, error)
