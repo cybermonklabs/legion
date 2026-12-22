@@ -787,6 +787,20 @@ The refused calls, apart from the calls to GitHub: for each row of `events.githu
 
 The figures of `events.github_use_hourly` at an instant and over a window its caller gives, read as `events.github_use_hourly_at(at = …, first_hour = …)`: `at`, a `DateTime64(9, 'UTC')`, stands for the current time (the window's last hour and the ten-minute timeout of `incomplete`), and `first_hour`, a `DateTime('UTC')`, is the window's first hour. It reads no clock. ClickHouse reads the clock once for each view of a query, in an order it does not fix, so `events.github_use_hourly` and `events.github_refused_hourly` each read the clock and the newest hour of `events.github_rate_hour_callers` of no project or of a project marked public once and give both to this view; the hours of `events.github_refused_hourly` and its refused calls then come from one instant. Its columns are those of `events.github_use_hourly`; ClickHouse lists none for a parameterized view. `legion_dispatch_reader` reads it; `legion_reader` reads it through those two views alone.
 
+Its columns are those of `events.github_use_hourly`, at the instant `at` and over the window from `first_hour`:
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `hour` | `DateTime('UTC')` | The hour, by the messages' `read_at`. |
+| `scope_kind` | `LowCardinality(String)` | `installation`, `app` (the calls under the App's own key) or `none`. |
+| `scope_id` | `String` | The installation id, the App id, or the program for `none`. |
+| `program` | `LowCardinality(String)` | `dispatch`, `legion-daemon` or `broker`. |
+| `caller` | `String` | A caller kind of the program's list. |
+| `resource` | `String` | The rate resource; empty for a caller with no call, and in a row `not collected`. |
+| `status_class` | `String` | `2xx`, `304`, `3xx`, `4xx`, `5xx` or `error` (no answer); empty where `resource` is. |
+| `calls` | `Nullable(UInt64)` | The observed calls in the hour; 0 for a caller listed with no call; null where the hour is `not collected`. An `incomplete` figure can be a lower bound. |
+| `state` | `String` | `collected`, `incomplete`, or `not collected`, at `at`. |
+
 ### events.github_quota
 
 The quota: each installation's and App's rate windows at each reading of each process, of no project or of a project marked public, read from `events.github_rate_readings`, whose key begins with the scope and then the reading's time: a read of one scope over a time range reads that range of that scope.
