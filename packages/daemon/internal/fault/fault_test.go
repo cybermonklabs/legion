@@ -91,6 +91,7 @@ func TestEveryPolicyOperationNamesItsRecipient(t *testing.T) {
 		fault.ClaimWrite:                  {fault.PostgresBoundary, fault.Architect},
 		fault.SchemaProbe:                 {fault.PostgresBoundary, fault.Controller},
 		fault.SessionStoreRepair:          {fault.PostgresBoundary, fault.Controller},
+		fault.TreeLockFallback:            {fault.PostgresBoundary, fault.Controller},
 		fault.ProcRead:                    {fault.ProcBoundary, fault.Log},
 		fault.ProcScan:                    {fault.ProcBoundary, fault.Log},
 		fault.ProcAlive:                   {fault.ProcBoundary, fault.Log},
