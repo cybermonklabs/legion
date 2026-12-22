@@ -785,6 +785,8 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			scoped = append(scoped, check)
 			if _, valid := checkapply.RepoScope(check.CIRepo); valid {
 				ciChecks = append(ciChecks, check)
+			} else {
+				delete(unproven, check.BlockID)
 			}
 		}
 		reads[index].checks, reads[index].unproven = scoped, unproven
@@ -841,9 +843,9 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 // subject's run at the commit derived (derivedThere) among them, and a commit where they meet is
 // unknown for pass_and_fail naming the newest of each, whichever subject's run derived it.
 // unproven is whether a pull request of the subject that check applies to is unproven, and makes
-// the state unknown for read_failed instead, whatever its results; a pull request check does not
-// apply to is no subject of check in the results route (headBases), so its proof leaves check's
-// state alone.
+// the state unknown for read_failed instead, whatever its results. A pull request check does not
+// apply to is no subject of check in the results route (headBases), and nor is any pull request
+// where check's ci_repo is not a repository, so its proof leaves check's state alone.
 func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, unproven bool, read checkStateCI, proved bool, derivedThere []displaymodel.CheckResult) checkStateAt {
 	met := check
 	met.Results = append(slices.Clone(check.Results), derivedThere...)
