@@ -2860,8 +2860,8 @@ const (
 	wtobRefillingText     = "The agent list is refilling. Try again in a moment."
 )
 
-// The 404, ACTOR_KIND and new-route texts are checked inside the rules of WB-12b, WB-11a, WB-14a,
-// WB-14b and WB-9a, which own those answers whole; this builder owns the one refusal no route entry
+// The 404, ACTOR_KIND and new-route texts are checked inside the rules of WB-12b, WB-11a, WB-14a
+// and WB-9a, which own those answers whole; this builder owns the one refusal no route entry
 // answers: another session's subscription removed without the person scope.
 func wtobWB12cAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	if c.Shape != wtobShapeRefusal && c.Shape != wtobShapeRefusedWrite || c.Origin != wtobReplayNone && c.Origin != wtobReplayFresh {
@@ -2895,19 +2895,6 @@ func wtobWB12cObservation(c *identifierWToBObservationCase, out *identifierWToBR
 
 // ---- WB-14a: documents gain a restore route ----
 
-// wtobRestoredObject holds B's restored document to B's rows of it: model.Artifact read with its
-// versions and approval after the restore cleared the deletion mark (api/artifact_removal.go:302-303,
-// 326-328); a mark the rows still hold is a gap, as wtobExpectedArtifact gives it.
-func wtobRestoredObject(c *identifierWToBCase) (func(map[string]any) error, error) {
-	want, err := wtobExpectedArtifact(c, wtobPathSegment(c, 1), false)
-	if err != nil {
-		return nil, fmt.Errorf("WB-14a binds the restored document: %w", err)
-	}
-	return func(obj map[string]any) error {
-		return wtobMatchObject("WB-14a", obj, want, map[string]func(any) error{"write_recipients": wtobContractChecked})
-	}, nil
-}
-
 // wtobRestoreCaller reports whether the case's caller is one of WB-14a's two, from its recorded
 // credential kind: a shared-agent or personal-read credential whose body actor is a session, or a
 // personal-person credential whose body names no writer, which alone B gives the person actor
@@ -2927,6 +2914,9 @@ func wtobRestoreCaller(c *identifierWToBCase) (bool, error) {
 }
 
 func wtobWB14aAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
+	if wtobOnRoutes(c, identifierWB14aRoutes) && wtobFxSucceeded(c.B) {
+		return fmt.Errorf("WB-14a: B answers the restore %d, which WB-14a does not predict: B refuses every restore 409 RESTORE_NOT_AVAILABLE", c.B.Status)
+	}
 	if c.Shape != wtobShapeRefusedWrite || !wtobOnRoutes(c, identifierWB14aRoutes) || !identifierWToBRouterNotFound(c.W) {
 		return nil
 	}
@@ -2943,22 +2933,6 @@ func wtobWB14aAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 	switch {
 	case c.B.Status == http.StatusBadRequest && wtobActorEmpty(c):
 		rule = wtobActorKindRule("WB-14a", c.W.Status, wBody)
-	case c.B.Status == http.StatusOK && !wtobActorEmpty(c):
-		want, _, err := wtobContractWant(c, wtobCensus10Patterns)
-		if errors.Is(err, errWtobGap) {
-			return nil
-		}
-		if err != nil {
-			return fmt.Errorf("WB-14a positive contract: %w", err)
-		}
-		object, err := wtobRestoredObject(c)
-		if errors.Is(err, errWtobGap) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		rule = wtobRefusedWriteRule("WB-14a", c, wBody, object, want)
 	case c.B.Status == http.StatusConflict && !wtobActorEmpty(c):
 		want, err := wtobWB14aRefusal(c)
 		if err != nil {
@@ -2992,33 +2966,6 @@ func wtobWB14aAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
 }
 
 func wtobWB14aObservation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
-	return nil
-}
-
-// ---- WB-14b: agents and people delete documents without the person scope ----
-
-// wtobWB14bAnswer permits an unkeyed delete. List v2 marks a keyed delete's answer, Vary and stored
-// row a gap.
-func wtobWB14bAnswer(c *identifierWToBCase, out *identifierWToBRules) error {
-	if c.Shape != wtobShapeRefusedWrite || !wtobOnRoutes(c, identifierWB14bRoutes) || !identifierWToBScopeRefusal(c.W) || c.Origin != wtobReplayNone {
-		return nil
-	}
-	wBody := func(left any) error { return wtobScopeRefusalBody("WB-14b", left) }
-	var rule identifierCompatibilityRule
-	switch {
-	case c.B.Status == http.StatusNoContent && !wtobActorEmpty(c):
-		rule = wtobEmptyAnswerRule("WB-14b", c, wBody)
-	case c.B.Status == http.StatusBadRequest && wtobActorEmpty(c):
-		rule = wtobActorKindRule("WB-14b", c.W.Status, wBody)
-	default:
-		return nil
-	}
-	rule.HeaderChecks["Www-Authenticate"] = wtobHeader("WB-14b", "Www-Authenticate", []string{wtobScopeChallenge}, nil)
-	out.Answer = append(out.Answer, rule)
-	return nil
-}
-
-func wtobWB14bObservation(c *identifierWToBObservationCase, out *identifierWToBRules) error {
 	return nil
 }
 

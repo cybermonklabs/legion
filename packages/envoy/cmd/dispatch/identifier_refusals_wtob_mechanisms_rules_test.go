@@ -105,7 +105,7 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 	t.Run("registry/holds-each-entry-once-in-the-list's-order", func(t *testing.T) {
 		want := []string{"WB-1", "WB-2", "WB-3", "WB-4a", "WB-4b", "WB-4c", "WB-4d", "WB-5", "WB-6a", "WB-6b", "WB-6c", "WB-6d", "WB-6f", "WB-6e",
 			"WB-7", "WB-8", "WB-9a", "WB-9b", "WB-9c", "WB-9d", "WB-10a", "WB-10b", "WB-10c", "WB-11a", "WB-11b", "WB-11c", "WB-11d",
-			"WB-12a", "WB-12b", "WB-12c", "WB-12d", "WB-13", "WB-14a", "WB-14b", "WB-14c", "WB-15", "WB-16", "WB-17", "WB-18", "WB-19",
+			"WB-12a", "WB-12b", "WB-12c", "WB-12d", "WB-13", "WB-14a", "WB-14c", "WB-15", "WB-16", "WB-17", "WB-18", "WB-19",
 			"WB-20", "WB-21", "WB-23", "WB-24", "WB-25", "WB-26", "WB-27", "WB-29", "WB-30", "WB-31", "WB-32", "WB-33", "WB-34", "WB-35", "WB-36", "WB-37", "WB-38", "WB-39", "WB-40", "WB-41", "WB-42", "WB-43", "WB-44", "WB-45",
 			"WB-48", "WB-49", "WB-50", "WB-51", "WB-52", "WB-53"}
 		var got []string
@@ -365,13 +365,14 @@ func TestIdentifierWToBListV2Mechanisms(t *testing.T) {
 			{name: "row-3/a-keyed-actor-kind-restore-wins-over-row-1", request: withRequest(restore, func(r *identifierWToBRequest) { r.IdempotencyKey = "k" }),
 				w: restoreW, b: refusal(rWin, http.StatusBadRequest, "ACTOR_KIND"), shape: wtobShapeGap, origin: wtobReplayFresh},
 			{name: "row-1/the-same-actor-kind-restore-unkeyed", request: restore, w: restoreW, b: refusal(rWin, http.StatusBadRequest, "ACTOR_KIND"), shape: wtobShapeRefusedWrite},
-			{name: "row-3/a-keyed-actor-kind-delete", request: withRequest(docDelete, func(r *identifierWToBRequest) { r.IdempotencyKey = "k" }),
-				w: scopeRefusal(lWin, http.MethodDelete), b: refusal(rWin, http.StatusBadRequest, "ACTOR_KIND"), shape: wtobShapeGap, origin: wtobReplayFresh},
+			{name: "the-keyed-delete-both-gates-refuse-is-a-refusal", request: withRequest(docDelete, func(r *identifierWToBRequest) { r.IdempotencyKey = "k" }),
+				w: scopeRefusal(lWin, http.MethodDelete), b: scopeRefusal(rWin, http.MethodDelete), shape: wtobShapeRefusal, origin: wtobReplayFresh},
+			{name: "b's-204-to-a-delete-w's-gate-refused-is-in-no-row", request: docDelete, w: scopeRefusal(lWin, http.MethodDelete), b: noContent(rWin), shape: wtobShapeGap},
 			{name: "row-3-leaves-wb-12b's-keyed-actor-kind-to-row-1", request: withRequest(ownRemoval, func(r *identifierWToBRequest) { r.IdempotencyKey = "k" }),
 				w: scopeRefusal(lWin, http.MethodDelete), b: refusal(rWin, http.StatusBadRequest, "ACTOR_KIND"), shape: wtobShapeRefusedWrite, origin: wtobReplayFresh},
 			{name: "row-1-needs-no-key-or-a-fresh-one", request: withRequest(rename, func(r *identifierWToBRequest) { r.IdempotencyKey, r.Replay = "k", wtobReplayBCreated }),
 				w: scopeRefusal(lWin, http.MethodPatch), b: object(rWin), shape: wtobShapeGap, origin: wtobReplayBCreated},
-			{name: "a-refusal-both-builds-give-on-a-wb-14b-route", request: docDelete,
+			{name: "a-refusal-both-builds-give-on-the-document-delete-route", request: docDelete,
 				w: refusal(lWin, http.StatusNotFound, "NOT_FOUND"), b: refusal(rWin, http.StatusNotFound, "NOT_FOUND"), shape: wtobShapeRefusal},
 			{name: "the-scope-refusal-both-builds-give", request: rename, w: scopeRefusal(lWin, http.MethodPatch), b: scopeRefusal(rWin, http.MethodPatch), shape: wtobShapeRefusal},
 			{name: "w's-gate-on-another-route-is-a-gap", request: identifierWToBRequest{Method: http.MethodPost, Pattern: "/api/v1/issues/{key}/comments", Credential: credSharedAgent},
