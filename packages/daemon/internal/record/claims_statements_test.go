@@ -22,9 +22,8 @@ import (
 // recordSeed is the rows the record's plan rows read beside pgplan.ClaimsFixture: the slot of
 // the first planned issue and a queued start of its merger, which no claim holds (the slot holders); a name
 // that issue's architect left behind, which claim_sessions holds (the left arm of SessionOfTree);
-// and the plans of three issues at their generation 1, the first an admission mints, whose steps
-// name agents of the fixture's claims, the claims each read of plan steps probes by token
-// (pods.AgentRoleSQL). The first, filled with its repository and its GitHub spelling, runs task a at
+// and three plans whose step identities need no role lookup in claims.
+// The first, filled with its repository and its GitHub spelling, runs task a at
 // its tester's step and task b at its implementer's, whose handoff no pull request holds. The second,
 // filled with its repository but not its GitHub spelling, runs task b at its implementer's step,
 // and its task a stopped at its reviewer's. In both plans the implementer, the tester and the
@@ -108,6 +107,7 @@ func recordFixture(t *testing.T) *store.Store {
 // recordRow is one row of the record's plan rows: the inventory lines its call holds, in the order
 // it sends their statements, and the bound of each.
 type recordRow struct {
+	name   string
 	keys   []string
 	call   func(ctx context.Context, tx pgx.Tx) error
 	bounds []pgplan.Bound
@@ -115,6 +115,10 @@ type recordRow struct {
 
 func recordOne(key string, bound pgplan.Bound, call func(ctx context.Context, tx pgx.Tx) error) recordRow {
 	return recordRow{keys: []string{key}, call: call, bounds: []pgplan.Bound{bound}}
+}
+
+func recordWithoutClaims(name string, call func(context.Context, pgx.Tx) error) recordRow {
+	return recordRow{name: name, call: call}
 }
 
 func scansOf(s ...pgplan.Scan) pgplan.Bound { return pgplan.Bound{Scans: s} }
@@ -140,17 +144,6 @@ var (
 		return pgplan.Scan{Index: "claims_architect", Key: []string{"tree"}, Rows: rows}
 	}
 )
-
-// agentTokens is the token kind's bound of a read of plan steps that resolves the own role of each
-// distinct named agent those steps name (pods.AgentRolesSQL, pods.AgentRoleSQL): claims_pkey, one
-// probe for each of the n distinct agent tokens, its loops summed, and one row for each. Every
-// agent token the fixture's plans name has its claim, so a read that probes a token again, for
-// another step that names it, reads that claim twice and exceeds the bound.
-func agentTokens(n int64) pgplan.Bound {
-	scan := tokenScan
-	scan.Rows = n
-	return scansOf(scan)
-}
 
 // recordInventory is the internal/record lines of claims-statements.txt.
 func recordInventory(t *testing.T) []string {
@@ -290,106 +283,94 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 				return readRoleClaims(ctx, tx, []string{string(recordToken), "legion-legion-legion-8-implementer"},
 					func(claim.Token, *RoleClaim) {})
 			}),
-		// The reads of plan steps resolve the own role of each distinct named agent of the steps
-		// they reach (pods.AgentRolesSQL), one probe of claims_pkey for each, on the plans of
-		// recordSeed among the fixture's 10,000 retired claims of other issues, each bounded by the
-		// distinct agent tokens those steps name (agentTokens). The running steps of an issue
-		// (pods.RunningColumn) are the first issue's tester and implementer, the second's implementer, and
-		// the third's implementer and implementer-2: its task b waits for its implementer, and so is
-		// no running step.
-		recordOne("internal/record Postgres.Issue 1", agentTokens(2), func(ctx context.Context, tx pgx.Tx) error {
+		// Step identity comes from the plan or the saved run, not a role lookup in claims.
+		// Keep executing these readers so an accidental claims lookup fails the count check.
+		recordWithoutClaims("Postgres.Issue", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.Issue(ctx, tx, "LEGION-7")
 			return err
 		}),
-		recordOne("internal/record Postgres.Issues 1", agentTokens(5), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.Issues", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.Issues(ctx, tx)
 			return err
 		}),
-		recordOne("internal/record Postgres.IssuesByKey 1", agentTokens(3), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.IssuesByKey", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.IssuesByKey(ctx, tx, []string{"LEGION-7", "LEGION-8"})
 			return err
 		}),
-		recordOne("internal/record Postgres.IssuesOf 1", agentTokens(4), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.IssuesOf", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.IssuesOf(ctx, tx, "legion", []string{"LEGION-7", "LEGION-41"})
 			return err
 		}),
-		// Each arm of the union reads the running steps in a scan of its own: the first those of the
-		// three planned issues, the second those of a done issue that holds a slot, of which there is
-		// none.
-		recordOne("internal/record Postgres.LiveIssues 1", agentTokens(5), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.LiveIssues", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.LiveIssues(ctx, tx, "legion")
 			return err
 		}),
-		recordOne("internal/record Postgres.PublicationIssues 1", agentTokens(5), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.PublicationIssues", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.PublicationIssues(ctx, tx, "legion")
 			return err
 		}),
-		recordOne("internal/record Postgres.AncestorsOf 1", agentTokens(3), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.AncestorsOf", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.AncestorsOf(ctx, tx, "legion", []string{"LEGION-8", "LEGION-41"})
 			return err
 		}),
-		recordOne("internal/record Postgres.QueuedRootsUnder 1", agentTokens(2), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.QueuedRootsUnder", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.QueuedRootsUnder(ctx, tx, "LEGION-5")
 			return err
 		}),
-		recordOne("internal/record Postgres.SlottedIssues 1", agentTokens(2), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.SlottedIssues", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.SlottedIssues(ctx, tx, "legion")
 			return err
 		}),
-		recordOne("internal/record Postgres.TreeIssues 1", agentTokens(3), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.TreeIssues", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.TreeIssues(ctx, tx, "LEGION-5")
 			return err
 		}),
-		recordOne("internal/record Postgres.UnfilledIssues 1", agentTokens(2), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.UnfilledIssues", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.UnfilledIssues(ctx, tx, "legion")
 			return err
 		}),
-		recordOne("internal/record Postgres.UnnamedIssues 1", agentTokens(1), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.UnnamedIssues", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.UnnamedIssues(ctx, tx, "legion")
 			return err
 		}),
-		recordOne("internal/record Postgres.RunningSteps 1", agentTokens(2), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.RunningSteps", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.RunningSteps(ctx, tx, Issue{Key: "LEGION-7"}, PhaseCopy{Phase: phase.Implementing})
 			return err
 		}),
-		// The step the second issue's stopped task a stands at is its reviewer's.
-		recordOne("internal/record Postgres.StoppedStep 1", agentTokens(1), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.StoppedStep", func(ctx context.Context, tx pgx.Tx) error {
 			_, _, err := s.StoppedStep(ctx, tx, Issue{Key: "LEGION-8"}, "a")
 			return err
 		}),
-		// The one step that waits for its agent is the third issue's task b's, its implementer's.
-		recordOne("internal/record Postgres.AgentWaiters 1", agentTokens(1), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.AgentWaiters", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.AgentWaiters(ctx, tx, "LEGION-41", 1)
 			return err
 		}),
-		recordOne("internal/record Postgres.IssuesWithAgentWaiters 1", agentTokens(1), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.IssuesWithAgentWaiters", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.IssuesWithAgentWaiters(ctx, tx, []string{"LEGION-7", "LEGION-41"})
 			return err
 		}),
-		// Each task at an act: the first issue's tester and implementer, the second's reviewer and implementer,
-		// and the third's implementer, the agent of tasks a and b, and implementer-2.
-		recordOne("internal/record Postgres.TaskActsOf 1", agentTokens(6), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.TaskActsOf", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.TaskActsOf(ctx, tx, "legion")
 			return err
 		}),
-		// Each distinct agent of a plan's steps but the owner's: the first issue's implementer, tester and
-		// reviewer, each the agent of a step of both its tasks, and the third's implementer, of
-		// tasks a and b, and implementer-2.
-		recordOne("internal/record Postgres.Plan 1", agentTokens(3), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.Plan", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.Plan(ctx, tx, "LEGION-7", 1)
 			return err
 		}),
-		recordOne("internal/record Postgres.PlansOf 1", agentTokens(5), func(ctx context.Context, tx pgx.Tx) error {
+		recordWithoutClaims("Postgres.PlansOf", func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.PlansOf(ctx, tx, []string{"LEGION-7", "LEGION-41"})
 			return err
 		}),
-		// The record's running steps are the first issue's tester and implementer. Its handed-off task
-		// needs only its ordered roles and keys, so it reads no agent claim of its own.
-		recordOne("internal/record Postgres.HandedOffWithoutOpenOrMergedPullRequest 1", agentTokens(2),
-			func(ctx context.Context, tx pgx.Tx) error {
-				_, err := s.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, "legion")
-				return err
-			}),
+		recordWithoutClaims("Postgres.HandedOffWithoutOpenOrMergedPullRequest", func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.HandedOffWithoutOpenOrMergedPullRequest(ctx, tx, "legion")
+			return err
+		}),
+		// Allocation must consider already recorded claim names, including retired claims.
+		recordOne("internal/record Postgres.ReserveIndependentAttester 1", scansOf(issueAloneScan(5)), func(ctx context.Context, tx pgx.Tx) error {
+			_, err := s.ReserveIndependentAttester(ctx, tx, PlanStep{Issue: "LEGION-7", Generation: 1, Task: "a", Position: 2,
+				Role: "tester", AgentKey: "test"})
+			return err
+		}),
 		recordOne("internal/record Postgres.SuspendedClaims 1", scansOf(liveScan(pgplan.FixtureLive)), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.SuspendedClaims(ctx, tx, "legion", supervise.SuspendedByProjectRelease)
 			return err
@@ -416,7 +397,11 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 	var keys []string
 	for _, row := range rows {
 		keys = append(keys, row.keys...)
-		t.Run(strings.Join(row.keys, ", "), func(t *testing.T) {
+		name := row.name
+		if name == "" {
+			name = strings.Join(row.keys, ", ")
+		}
+		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			meter := pgplan.New(t, "claims")
 			tx, err := st.Pool().BeginTx(ctx, pgx.TxOptions{})

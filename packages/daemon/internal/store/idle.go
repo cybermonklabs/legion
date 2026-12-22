@@ -1238,12 +1238,8 @@ func (s *Store) idleRecordsOf() IdleRecords {
 
 // idleIssueSQL is readIdleView's read of the issue and its tree root. The root's generation it
 // reads is the tree's run, root.tree_generation, which fences the release and the close it decides:
-// a root's next change raises the root's own generation and ends no member's pod. The materialized
-// claims relation scopes RunningColumn's recorded agent-role lookups to this issue and project
-// once, through claims_issue, instead of probing the token index for every plan step.
-var idleIssueSQL = builtSQL(`with claims as materialized (
-		select token, role from claims where issue = $1 and project = $2)
-	select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
+// a root's next change raises the root's own generation and ends no member's pod.
+var idleIssueSQL = builtSQL(`select i.tree, i.phase, coalesce(i.held_from, ''), i.status, i.generation, i.linger_until,
 		root.phase, root.status, root.tree_generation, root.linger_until,
 		root.phase = 'awaiting_person', root.awaiting_answered_at is not null, ` + string(retroHoldsPod) + `, ` + checkHoldsPod + `, ` + pods.RunningColumn("i.key", "i.generation") + `
 		from issues i join issues root on root.key = i.tree where i.key = $1 and lower(i.project) = $2`)

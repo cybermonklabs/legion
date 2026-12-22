@@ -207,6 +207,7 @@ type planBound struct {
 // planRow is one row of the store's plan rows: the inventory lines its call holds, in the order the
 // call sends their statements, and the bound of each statement.
 type planRow struct {
+	name   string
 	keys   []string
 	call   func(ctx context.Context, f *planFixture) error
 	bounds []planBound
@@ -261,7 +262,11 @@ func runPlanRows(t *testing.T, f *planFixture, rows []planRow) []string {
 	var keys []string
 	for _, row := range rows {
 		keys = append(keys, row.keys...)
-		t.Run(strings.Join(row.keys, ", "), func(t *testing.T) {
+		name := row.name
+		if name == "" {
+			name = strings.Join(row.keys, ", ")
+		}
+		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			f.meter.Reset()
 			if err := row.call(ctx, f); err != nil {
@@ -662,24 +667,22 @@ func fixtureRows(t *testing.T) []planRow {
 				return err
 			})),
 		{
-			keys: []string{"internal/store readIdleView 1", "internal/store readIdleView 2", "internal/store readIdleView 3",
-				"internal/store readIdleView 4"},
-			bounds: []planBound{{Bound: byIssue(5)}, {Bound: byIssue(5)}, {Bound: scans(byTokenScan(), byIssueScan(5))}, {Bound: scans(byIssueScan(5), byTokenScan())}},
+			keys:   []string{"internal/store readIdleView 1", "internal/store readIdleView 2", "internal/store readIdleView 3"},
+			bounds: []planBound{{Bound: byIssue(5)}, {Bound: scans(byTokenScan(), byIssueScan(5))}, {Bound: scans(byIssueScan(5), byTokenScan())}},
 			call: tx(func(ctx context.Context, tx pgx.Tx, _ *planFixture) error {
 				_, err := readIdleView(ctx, tx, "legion", planIssue, nil)
 				return err
 			}),
 		},
-		// The reads of planSeed's plan steps, which resolve the own role of each distinct named
-		// agent of the steps they reach (pods.AgentRolesSQL), among the fixture's 10,000 retired
-		// claims of other issues: the keep of its pod reads its running steps, its implementer's
-		// (task a) and implementer-2's (task c), since task b waits for its implementer; PlanAgents
-		// reads every step, whose agents are the same two, the implementer the agent of tasks a and
-		// b, while the key owner's steps name none.
-		one("internal/store Store.PodKeepOf 1", byAgentTokens(2), func(ctx context.Context, f *planFixture) error {
-			_, err := f.st.PodKeepOf(ctx, "legion", "LEGION-41")
-			return err
-		}),
+		{
+			name: "Store.PodKeepOf uses no claims statement for running steps",
+			call: func(ctx context.Context, f *planFixture) error {
+				_, err := f.st.PodKeepOf(ctx, "legion", "LEGION-41")
+				return err
+			},
+		},
+		// PlanAgents resolves the roles of the two distinct named agents in the plan:
+		// the implementer of tasks a and b and implementer-2 of task c.
 		one("internal/store Store.PlanAgents 1", byAgentTokens(2), func(ctx context.Context, f *planFixture) error {
 			_, err := f.st.PlanAgents(ctx, "legion", "LEGION-41")
 			return err
