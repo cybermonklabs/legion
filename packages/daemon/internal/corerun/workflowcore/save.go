@@ -122,7 +122,8 @@ func (c Core) Save(ctx context.Context, tx pgx.Tx, subject string, was, next wor
 // (INFRA-3570 S3: the core alone decides the round, as the engine's review handler did before)
 // names ownPull, the task's own pull request it was decided on. The words still count beside the
 // identity: a review GitHub gave no id (Review 0) can decide (reviewFresh) and has no identity to
-// tell it from another.
+// tell it from another. Each decision written is kept for the apply's carriers (keepDecision): the
+// end of a step the same apply decided names the pull request of the decision written here.
 func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []line, was, next []workflow.Row, ownPull workflow.PullRequest) error {
 	var phases []record.PhaseRow
 	for _, row := range next {
@@ -176,6 +177,7 @@ func (c Core) saveRows(ctx context.Context, tx pgx.Tx, issue string, lines []lin
 		if err := c.store.PutPhase(ctx, tx, written); err != nil {
 			return err
 		}
+		keepDecision(ctx, row, written.Decision)
 	}
 	return nil
 }

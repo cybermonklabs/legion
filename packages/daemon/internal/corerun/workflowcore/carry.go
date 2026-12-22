@@ -782,20 +782,17 @@ func (c Core) endStep(ctx context.Context, tx pgx.Tx, subject string, s workflow
 		returnedTo = &position
 	}
 	// The end of a step a review decision ended names the pull request the decision read at the
-	// end's commit (#11049), first from the row as the load read it: Save can clear a decision when
-	// the review returns to its own step. A decision this apply wrote, which the core decides and
-	// ends in one apply, is only in the row Save left.
+	// end's commit (#11049): first the decision this apply wrote to the step's row (keepDecision),
+	// since the core decides a round and ends its step in one apply, and the row the load read can
+	// still hold an older decision at the same commit, of the pull request a replacement replaced;
+	// else the row as the load read it, since Save can clear a decision when the review returns to
+	// its own step.
 	var pull *record.StepPullRequest
 	if q, ok := ctx.Value(startsKey{}).(*starts); ok && s.Commit != "" &&
 		s.Place >= 1 && s.Place <= int64(len(on.line.phases)) && on.line.phases[s.Place-1] == phase.Reviewing {
-		task, place := on.line.rowKey(s.Place)
-		row, _ := record.StepRowOf(q.phaseRows, claim.Role(s.Role), task, place)
-		if pull = row.Decision.PullRequestAt(s.Commit); pull == nil {
-			saved, err := c.store.Phases(ctx, tx, on.issue.Key)
-			if err != nil {
-				return err
-			}
-			row, _ = record.StepRowOf(saved, claim.Role(s.Role), task, place)
+		if pull = q.decided[rowOf{task: s.Task, place: s.Place, role: s.Role}].PullRequestAt(s.Commit); pull == nil {
+			task, place := on.line.rowKey(s.Place)
+			row, _ := record.StepRowOf(q.phaseRows, claim.Role(s.Role), task, place)
 			pull = row.Decision.PullRequestAt(s.Commit)
 		}
 	}
@@ -991,10 +988,11 @@ type startsKey struct{}
 // starts is an apply's queue: each owed task's start the move that owes it has not yet named the
 // end of the run it left for, and each message told after it; each move of a task into a running
 // step Save left to the owe_task carrier that enters it, by task; each move of a task past its
-// last step, whose ready tasks start at the apply's settle (runReady); and the report the apply's
-// step applied, with where the core read it (keepReport). owns says the apply opened the engine's
-// fact it settles. Its entries are data the adapter runs by its own methods, not functions, so each
-// write they reach is a call a reader of the code can follow.
+// last step, whose ready tasks start at the apply's settle (runReady); the report the apply's
+// step applied, with where the core read it (keepReport); and the review decision Save wrote to
+// each row of the core's it wrote (keepDecision). owns says the apply opened the engine's fact it
+// settles. Its entries are data the adapter runs by its own methods, not functions, so each write
+// they reach is a call a reader of the code can follow.
 type starts struct {
 	owns            bool
 	queued          []queued
@@ -1002,8 +1000,30 @@ type starts struct {
 	ready           []passed
 	report          *applied
 	phaseRows       []record.PhaseRow
+	decided         map[rowOf]*record.ReviewDecision
 	identities      map[core.EffectID]owedIdentity
 	requireIdentity bool
+}
+
+// rowOf is a row of the core's state by its task, place and role (workflow.Row), as a step record
+// names the step it ends (workflow.StepRecord).
+type rowOf struct {
+	task  string
+	place int64
+	role  string
+}
+
+// keepDecision keeps decision, the review decision Save wrote to the core's row row, nil for none,
+// for the apply's carriers (endStep).
+func keepDecision(ctx context.Context, row workflow.Row, decision *record.ReviewDecision) {
+	q, ok := ctx.Value(startsKey{}).(*starts)
+	if !ok {
+		return
+	}
+	if q.decided == nil {
+		q.decided = map[rowOf]*record.ReviewDecision{}
+	}
+	q.decided[rowOf{task: row.Task, place: row.Place, role: row.Role}] = decision
 }
 
 // applied is the report an apply's step applied to the issue subject, at the step's time, and where
