@@ -53,12 +53,13 @@
 #                 v2-{spec,verification}-reject-suggestion     PUT /api/v2/comments/{id}/state (rejected)
 #                 spec-inventory                               every row in the explicit spec route
 #                                                              inventory passed in this run
-#   tree        c-tree: six rows on a fresh labelled tree as `ses-other`:
+#   tree        c-tree: seven rows on fresh labelled trees, with both callers on the label fixture:
 #                 create-under-root                     POST /api/v1/issues and POST /api/v2/issues under root
 #                 move-unlabelled-under-root            PATCH /api/v1/issues/{u} parent -> root
 #                 move-child-under-sibling              PATCH /api/v1/issues/{c1} parent -> c2
 #                 move-child-to-root                    PATCH /api/v1/issues/{c} parent -> null
-#                 remove-legion-label                   PATCH /api/v1/issues/{root} labels -> []
+#                 refuse-legion-label-removal           ses-other cannot remove the root's legion label
+#                 person-remove-legion-label            the signed-in owner removes that same label
 #                 close-root-unlink-children            POST /api/v1/issues/{root}/status-change unlink_children
 #   person-scope
 #               c-person-scope: each row from its own starting state on a fresh unmarked tree; the
@@ -1605,15 +1606,49 @@ run_tree() {
     row_pass "$row"
   fi
 
-  # 5. take the label `legion` off the root
-  row="remove-legion-label"
+  # 5. Refuse the session's label removal, then let the signed-in owner remove it.
+  row="refuse-legion-label-removal"
   make_tree 1
+  get "/api/v1/issues/${tree_root}"
+  fixture_want_status 200 "read ${tree_root} before label removal"
+  local before_seq
+  before_seq="$(jq -er '.last_seq | numbers' "$work/body")" ||
+    fixture_fail "read ${tree_root} sequence" "$(body)"
   send PATCH "/api/v1/issues/${tree_root}" "$(jq -cn --argjson a "$(actor_json)" \
     '{labels: [], actor: $a}')"
+  if [[ "$status" != "403" || "$(api_code)" != "LEGION_LABEL_NOT_PERMITTED" ]]; then
+    row_fail "$row" "$status" "$(api_code)" "expected 403 LEGION_LABEL_NOT_PERMITTED: $(api_error)"
+  else
+    get "/api/v1/issues/${tree_root}"
+    if [[ "$status" != "200" ]]; then
+      row_fail_http "$row"
+    elif jq -e --argjson seq "$before_seq" '(.labels // []) == ["legion"] and .last_seq == $seq' "$work/body" >/dev/null; then
+      row_pass "$row"
+    else
+      row_fail "$row" "$status" "ASSERT_LABELS" "${tree_root} must keep its label and sequence ${before_seq}: $(body)"
+    fi
+  fi
+
+  row="person-remove-legion-label"
+  person_send PATCH "/api/v1/issues/${tree_root}" '{"labels":[]}'
   if [[ "$status" != "200" ]]; then
     row_fail_http "$row"
-  elif check_issue_fields "$row" "$tree_root" "" '[]' "triage"; then
-    row_pass "$row"
+  else
+    get "/api/v1/issues/${tree_root}"
+    if [[ "$status" != "200" ]]; then
+      row_fail_http "$row"
+    elif ! jq -e '(.labels // []) == []' "$work/body" >/dev/null; then
+      row_fail "$row" "$status" "ASSERT_LABELS" "${tree_root} must have no labels: $(body)"
+    else
+      get "/api/v1/issues/${tree_root}/events?after=${before_seq}&limit=20"
+      if [[ "$status" != "200" ]]; then
+        row_fail_http "$row"
+      elif jq -e --arg login "$dev_login" 'any(.[]; .type == "issue.updated" and .actor.kind == "user" and .actor.id == $login)' "$work/body" >/dev/null; then
+        row_pass "$row"
+      else
+        row_fail "$row" "$status" "ASSERT_ACTOR" "${tree_root} must record the owner's label removal: $(body)"
+      fi
+    fi
   fi
 
   # 6. close the root with unlink_children, taking its open child out from under it
