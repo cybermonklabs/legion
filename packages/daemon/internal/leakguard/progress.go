@@ -312,11 +312,11 @@ func packsArriving(proc, packs string, bound time.Duration) func(progressed time
 			if !strings.HasPrefix(entry.Name(), "tmp_pack_") {
 				continue
 			}
-			info, err := entry.Info()
-			switch {
-			case errors.Is(err, fs.ErrNotExist):
+			info, there := packEntryInfo(entry)
+			if !there {
 				continue
-			case err != nil:
+			}
+			if info == nil {
 				// A file whose time cannot be read counts as there, written at no time.
 				written[entry.Name()] = packFile{}
 				continue
@@ -347,6 +347,17 @@ func packsArriving(proc, packs string, bound time.Duration) func(progressed time
 		}
 		return remembered.arriving(time.Now(), progressed, written, every)
 	}
+}
+
+// packEntryInfo is the FileInfo of a pack directory entry, and whether it is still there: a file
+// gone between the directory's read and its own is not there. A file whose time cannot be read
+// counts as there with a nil info.
+func packEntryInfo(entry fs.DirEntry) (os.FileInfo, bool) {
+	info, err := entry.Info()
+	if err != nil {
+		return nil, !errors.Is(err, fs.ErrNotExist)
+	}
+	return info, true
 }
 
 // packFile is a tmp_pack_* file as a sample finds it: when it was last written, and whether a
