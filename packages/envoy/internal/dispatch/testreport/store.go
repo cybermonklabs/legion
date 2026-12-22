@@ -23,6 +23,7 @@ type Report struct {
 	RunID         int64
 	RunAttempt    int
 	RunKind       string
+	DispatchMode  string
 	Branch        string
 	PayloadSHA256 string
 	Receipt       []byte
@@ -40,14 +41,14 @@ type Binding struct {
 
 const insertReport = `
 with added as (
-    insert into test_reports (project, repository, repository_id, commit_sha, run_id, run_attempt, run_kind, branch, payload_sha256, receipt)
-    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce($10::jsonb, '{}'::jsonb))
+    insert into test_reports (project, repository, repository_id, commit_sha, run_id, run_attempt, run_kind, branch, payload_sha256, receipt, dispatch_mode)
+    values ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce($10::jsonb, '{}'::jsonb), nullif($11::text, ''))
     on conflict (project, lower(repository), run_id, run_attempt, payload_sha256) do nothing
     returning id
 ), bindings as (
     insert into test_report_bindings (report_id, issue_key, block_id, revision, test_id, outcome, branch)
     select added.id, binding.*
-    from added cross join unnest($11::text[], $12::text[], $13::integer[], $14::text[], $15::text[], $16::text[]) as binding
+    from added cross join unnest($12::text[], $13::text[], $14::integer[], $15::text[], $16::text[], $17::text[]) as binding
 )
 select id from added`
 
@@ -61,7 +62,7 @@ func Insert(ctx context.Context, q Querier, report Report, bindings []Binding) (
 		tests[i], outcomes[i], branches[i] = binding.TestID, binding.Outcome, binding.Branch
 	}
 	err = q.QueryRow(ctx, insertReport, report.Project, report.Repository, report.RepositoryID, report.Commit,
-		report.RunID, report.RunAttempt, report.RunKind, report.Branch, report.PayloadSHA256, report.Receipt,
+		report.RunID, report.RunAttempt, report.RunKind, report.Branch, report.PayloadSHA256, report.Receipt, report.DispatchMode,
 		issues, blocks, revisions, tests, outcomes, branches).Scan(&id)
 	if err == nil {
 		return id, true, nil

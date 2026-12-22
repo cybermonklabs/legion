@@ -44,10 +44,17 @@ func TestCheckStatesResultGrantFixture(t *testing.T) {
 	}
 	path := "/api/v2/projects/" + projectKey + "/test-reports"
 	const workflow = ".github/workflows/ci.yaml"
+	const daemonAccount = "system:serviceaccount:example-ns:check-states-daemon"
 	e := newResultsEnvironment(t,
 		"BROKER_EXCHANGE_RESULT_WORKFLOWS="+repo+"="+workflow+"=refs/heads/main=refs/pull/*/merge="+projectKey+"="+person,
 		"BROKER_PROFILES_FILE="+profilesFile(t, fmt.Sprintf(`{"profiles":[{"name":"DISPATCH_RESULTS_TOKEN","proxy":{"hosts":[%q],"headers":["Authorization"],"allow":[{"method":"POST","pathPrefix":%q}],"kind":"dpop"}}]}`, resultsBoundHost, path)),
 	)
+	for i, setting := range e.env {
+		if strings.HasPrefix(setting, "BROKER_EXCHANGE_ACCOUNTS=") {
+			e.env[i] += " " + daemonAccount + "=" + projectKey + "=" + person + "=legion-daemon:" + projectKey
+			break
+		}
+	}
 	var target atomic.Pointer[url.URL]
 	proxy := &httputil.ReverseProxy{Rewrite: func(p *httputil.ProxyRequest) {
 		p.SetURL(target.Load())
@@ -69,6 +76,10 @@ func TestCheckStatesResultGrantFixture(t *testing.T) {
 		}
 	})
 	if err := os.WriteFile(filepath.Join(dir, "account-token"), []byte(e.apiToken), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	token := mintPodToken(t, e.cluster, e.clusterKey, daemonAccount, exchangeAudience, "check-states-daemon")
+	if err := os.WriteFile(filepath.Join(dir, "daemon-token"), []byte(token), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(reply)

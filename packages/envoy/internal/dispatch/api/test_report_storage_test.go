@@ -134,6 +134,76 @@ func TestAnEvidenceChangeAtAnOpenHeadAppendsTheIssuesEvent(t *testing.T) {
 	requireReportEvents(t, r, want)
 }
 
+func TestAnOpenHeadReportEventComparesOnlyScopedDecidingEvidence(t *testing.T) {
+	t.Parallel()
+	r, marks := testReportStorageRig(t, 1)
+	const issue = "ACME-1"
+	testReportVerification(t, r, issue, checkStatesBlock("k1", ciCheckOrdinary+` branches="feature/report"`, "The scoped branch passes its test."))
+	marks.head(t, "acme/widgets", 70, testReportCommit, "open", issue)
+	marks.head(t, "acme/widgets", 71, testReportCommit, "open", issue)
+	marks.exec(t, `update pull_request_heads set head_ref = case number when 70 then 'feature/report' else 'feature/other' end`)
+
+	pull := storageFixture("pull_request")
+	stale := reportTest("one", issue, "k1")
+	stale.Checks[0].Revision = 2
+	recorded := requireTestReport(t, r, pull, stale)
+	if len(recorded.Stale) != 1 || len(recorded.Refused) != 0 {
+		t.Fatalf("expected an accepted stale declaration: %+v", recorded)
+	}
+	want := []string{fmt.Sprintf("%s:%d:%s:100:1:pull_request", issue, recorded.ReportID, testReportCommit)}
+	requireReportEvents(t, r, want)
+
+	group := storageFixture("group")
+	group.RunID, group.Branch = 101, "automation/merge-bot/report-test/1"
+	r.seedStaging(t, group, 70, 71)
+	// This accepted inventory predates the branch restriction. Its other-branch failure remains
+	// in history, but is not in the active declaration list.
+	if _, inserted, err := testreport.Insert(t.Context(), r.db.Pool, testreport.Report{
+		Project: "ACME", Repository: "acme/widgets", RepositoryID: 44,
+		Commit: group.Commit, RunID: group.RunID, RunAttempt: group.RunAttempt, RunKind: group.RunKind,
+		Branch: group.Branch, PayloadSHA256: "older-scoped-fixture",
+	}, []testreport.Binding{
+		{Issue: issue, Block: "k1", Revision: 2, TestID: "//p:one", Outcome: "pass", Branch: "feature/report"},
+		{Issue: issue, Block: "k1", Revision: 1, TestID: "//p:outside", Outcome: "fail", Branch: "feature/other"},
+	}); err != nil || !inserted {
+		t.Fatalf("seed the old inventory: inserted %v, error %v", inserted, err)
+	}
+	group.RunAttempt = 2
+	requireTestReport(t, r, group, stale)
+	requireReportEvents(t, r, want)
+	check := checkOf(t, readResults(t, r.handler, issue), "k1")
+	if check.PassStands.Answer != "no" || check.Report == nil || check.Report.RunID != pull.RunID ||
+		len(check.Report.Tests) != 1 || check.Report.Tests[0].Freshness != "stale" {
+		t.Fatalf("the stale pull request result stopped deciding the head: %+v, report %+v", check.PassStands, check.Report)
+	}
+
+	group.RunAttempt = 3
+	changed := requireTestReport(t, r, group, stale, reportTest("extra", issue, "k1"))
+	want = append(want, fmt.Sprintf("%s:%d:%s:101:3:group", issue, changed.ReportID, testReportCommit))
+	requireReportEvents(t, r, want)
+}
+
+func TestAnOpenHeadRerunCannotAdvanceAnAfterMergeCheck(t *testing.T) {
+	t.Parallel()
+	r, marks := testReportStorageRig(t, 1)
+	const issue = "ACME-1"
+	testReportVerification(t, r, issue, checkStatesBlock("k1", ciCheckOrdinary+` when="after_merge"`, "The merged code passes."))
+	marks.head(t, "acme/widgets", 70, testReportCommit, "open", issue)
+	run := storageFixture("pull_request")
+	test := reportTest("one", issue, "k1")
+	first := requireTestReport(t, r, run, test)
+	want := []string{fmt.Sprintf("%s:%d:%s:100:1:pull_request", issue, first.ReportID, testReportCommit)}
+	requireReportEvents(t, r, want)
+
+	run.RunAttempt++
+	requireTestReport(t, r, run, test)
+	requireReportEvents(t, r, want)
+	check := checkOf(t, readResults(t, r.handler, issue), "k1")
+	if check.Report == nil || check.Report.RunID != 0 || check.PassStands.Answer == "yes" {
+		t.Fatalf("the open head settled an after_merge check: %+v, report %+v", check.PassStands, check.Report)
+	}
+}
+
 func TestAReportMarksTheScopedBranchWhenTwoPullRequestsShareAHead(t *testing.T) {
 	t.Parallel()
 	r, marks := testReportStorageRig(t, 1)

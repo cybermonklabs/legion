@@ -195,7 +195,7 @@ func TestAStaleBindingWithholdsThePassBesideAPassingSibling(t *testing.T) {
 func TestTheDeclarationListFollowsTheMergeThenGroupThenNewestHead(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
-	basis := []Basis{MainAt(repo, merge), StagingDeclarations(repo, group, 40), PullRequestHead(repo, head), PullRequestHead(repo, oldHead)}
+	basis := []Basis{MainAt(repo, merge), Staging(repo, group, 40, 2), PullRequestHead(repo, head), PullRequestHead(repo, oldHead)}
 	want := func(testIDs ...string) {
 		t.Helper()
 		declarations, err := SelectDeclarations(t.Context(), db.Pool, issue, basis)
@@ -213,6 +213,8 @@ func TestTheDeclarationListFollowsTheMergeThenGroupThenNewestHead(t *testing.T) 
 	insert(t, db, report(group, "group", 40, 2), binding(testA, "pass", revision))
 	want(testA)
 	insert(t, db, report(group, "group", 40, 1), binding(testB, "pass", revision))
+	want(testA)
+	insert(t, db, report(group, "group", 40, 3), binding(testB, "pass", revision))
 	want(testA)
 	insert(t, db, report(group, "group", 41, 1), binding(testB, "pass", revision))
 	want(testA)
@@ -382,4 +384,37 @@ func TestReplayReturnsTheOriginalReceipt(t *testing.T) {
 	replay(id, `{"refused": 1}`)
 	r.Project = "PRIVATE"
 	replay(0, "")
+}
+
+func TestAManualLabelsReportCannotAuthorizeMainButItsFailureCanVeto(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	basis := MainAt(repo, merge)
+	labels := report(merge, "main", 30, 1)
+	labels.DispatchMode = "labels"
+	insert(t, db, labels, binding(testB, "pass", revision))
+	answer := wantState(t, db, basis, "none")
+	if len(answer.Observations) != 1 || answer.Observations[0].State != "pass" || !answer.Observations[0].Applicable {
+		t.Fatalf("observations = %+v; want the applicable labels-only test shown without authorizing the check", answer.Observations)
+	}
+
+	full := report(merge, "main", 20, 1)
+	full.DispatchMode = "full"
+	insert(t, db, full, binding(testA, "pass", revision))
+	answer = wantState(t, db, basis, "pass")
+	if answer.RunID != 20 || len(answer.Tests) != 1 || answer.Tests[0].TestID != testA {
+		t.Fatalf("answer = %+v; want the full report, not the newer labels-only report", answer)
+	}
+	inventory, err := SelectDeclarations(t.Context(), db.Pool, issue, []Basis{basis})
+	if err != nil || !slices.Equal(inventory[block], []string{testA}) {
+		t.Fatalf("declarations = %v, %v; want the full report's test", inventory, err)
+	}
+
+	labels.RunAttempt++
+	labels.PayloadSHA256 = strings.Repeat("c", 64)
+	insert(t, db, labels, binding(testB, "fail", revision))
+	answer = wantState(t, db, basis, "unknown")
+	if answer.RunID != 20 || len(answer.Observations) != 3 || answer.Observations[0].State != "fail" {
+		t.Fatalf("answer = %+v; want the full report vetoed by the labels-only failure", answer)
+	}
 }

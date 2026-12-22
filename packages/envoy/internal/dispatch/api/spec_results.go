@@ -62,6 +62,20 @@ type specCheckResults struct {
 	RunReads []model.SpecCheckRunRead `json:"run_reads" nullable:"false"`
 }
 
+func (s *server) requireResultsCredential(w http.ResponseWriter, r *http.Request, refusal string) *model.Credential {
+	actor, _, err := s.optionalActor(r)
+	if err != nil {
+		s.writeAuthenticationError(w, r, err)
+		return nil
+	}
+	credential := actor.Credential
+	if credential == nil || !credential.ResultsOnly || credential.CI == nil {
+		writeError(w, r, apicode.ResultsScopeRequired, refusal)
+		return nil
+	}
+	return credential
+}
+
 // recordSpecCheckResult is POST /api/v1/projects/{key}/results. The checks run in this order,
 // each before anything is read of GitHub that it does not need: the credential is a results
 // token; the body names the four fields alone, well formed; its commit is the run's; the run's
@@ -74,17 +88,11 @@ type specCheckResults struct {
 // again (githubUnanswered). The project check of the path is withinProjectScope's, which register
 // puts in front of this handler.
 func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
+	credential := s.requireResultsCredential(w, r, "only a CI job's results token writes the result of a spec check, and this request's credential is not one")
+	if credential == nil {
 		return
 	}
-	if actor.Credential == nil || !actor.Credential.ResultsOnly || actor.Credential.CI == nil {
-		writeError(w, r, apicode.ResultsScopeRequired,
-			"only a CI job's results token writes the result of a spec check, and this request's credential is not one")
-		return
-	}
-	run := *actor.Credential.CI
+	run := *credential.CI
 	var input specCheckResultInput
 	body, err := readJSONBody(r, &input, maxJSONRequestBytes, errJSONTooLarge)
 	if err != nil {
@@ -159,7 +167,7 @@ func (s *server) recordSpecCheckResult(w http.ResponseWriter, r *http.Request) {
 		// The principal is the broker's own spelling of the run's workflow (oauthwire.ResultPrincipal),
 		// so the identity on a result is the one the broker authenticated.
 		Recorder: model.SpecCheckRecorder{
-			Session: actor.Credential.Session, Principal: oauthwire.ResultPrincipal(run.Repository, run.Workflow),
+			Session: credential.Session, Principal: oauthwire.ResultPrincipal(run.Repository, run.Workflow),
 		},
 	}
 	tx, err := s.begin(ctx)

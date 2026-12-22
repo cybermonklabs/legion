@@ -150,7 +150,6 @@ func loadTestReportHeads(ctx context.Context, q queryer, heads []delivery.Attrib
 
 func compareTestReportCandidates(a, b testReportCandidate) int {
 	if a.kind != b.kind {
-		// Merge, staging, then pull request.
 		if a.kind == "main" || b.kind == "pull_request" {
 			return -1
 		}
@@ -198,15 +197,6 @@ func testReportHeadsForIssue(ctx context.Context, q queryer, issue string, heads
 	}
 	candidates, err := loadTestReportHeads(ctx, q, heads, project)
 	return candidates, project, err
-}
-
-func lookupTestReportDeclaration(ctx context.Context, q queryer, issue string, heads []delivery.AttributedHead) (map[string][]string, error) {
-	candidates, project, err := testReportHeadsForIssue(ctx, q, issue, heads)
-	if err != nil {
-		return nil, err
-	}
-	_, declared, err := candidates.declarations(ctx, q, issue, project, nil, nil)
-	return declared, err
 }
 
 // The predicate limits candidate heads, not whether the accepted list needs to mention a check.

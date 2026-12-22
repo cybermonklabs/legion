@@ -53,7 +53,7 @@ func setupTestReportTour(t *testing.T, tour *routeTour) tourRequest {
 	if response := dispatchRequest(t, tour.handler, http.MethodPut, "/api/v1/projects/"+project+"/default-repository", map[string]string{"repo": "acme/widgets"}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("set %s's default repository: %d %s", project, response.Code, response.Body.String())
 	}
-	run := testReportRunFixture{Commit: testReportHead, RunID: 78, RunAttempt: 3, RunKind: "pull_request", Branch: "topic"}
+	run := testReportRunFixture{Commit: testReportHead, RunID: 78, RunAttempt: 3, RunKind: "pull_request", Branch: "topic", checkRunID: 97}
 	github := &testReportGitHub{}
 	github.run.Store(&run)
 	mux := github.mux(t)

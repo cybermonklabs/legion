@@ -38,6 +38,7 @@ type reportTarget struct {
 	exactFormer   bool
 	exactEvidence bool
 	merged        bool
+	open          bool
 }
 
 func (r testReportRead) declared(ctx context.Context, q queryer, check displaymodel.CheckBlock, target reportTarget) (testReportCandidate, []string, error) {
@@ -82,10 +83,10 @@ func (r testReportRead) decide(ctx context.Context, q queryer, check displaymode
 	}
 	basis := candidate.basis()
 	switch {
+	case check.When != docs.CheckWhenBeforeMerge && (target.open || candidate.headOpen || candidate.kind == "pull_request"):
+		return testReportEvidence{declared: declared, answer: testreport.Answer{Reason: "No report has tested the merge."}}, nil
 	case target.commit != "" && !target.exactEvidence && (!target.merged || candidate.kind == "pull_request"):
 		basis = testreport.PullRequestHead(candidate.repo, target.commit)
-	case check.When != docs.CheckWhenBeforeMerge && (candidate.headOpen || candidate.kind == "pull_request"):
-		return testReportEvidence{declared: declared, answer: testreport.Answer{Reason: "No report has tested the merge."}}, nil
 	}
 	answer, err := testreport.Decide(ctx, q, check.IssueKey, check.BlockID, check.Version,
 		basis.WithProject(r.project).WithBranchScope(testReportBranchScope(r.doc, check.BlockID, candidate.repo)))

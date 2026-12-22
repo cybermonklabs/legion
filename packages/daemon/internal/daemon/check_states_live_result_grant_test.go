@@ -22,11 +22,12 @@ func init() {
 }
 
 type statesResultGrant struct {
-	input   *json.Encoder
-	output  *json.Decoder
-	replies *os.File
-	log     *syncBuffer
-	nextRun int64
+	input                   *json.Encoder
+	output                  *json.Decoder
+	replies                 *os.File
+	log                     *syncBuffer
+	nextRun                 int64
+	broker, daemonTokenFile string
 }
 
 func (r *statesProof) startResultGrant() {
@@ -108,10 +109,23 @@ func (r *statesProof) startResultGrant() {
 	if configured.Broker == "" || configured.Origin == "" {
 		t.Fatal("the result grant fixture did not provide its broker URL and proof origin")
 	}
+	r.reportGrant.broker = configured.Broker
+	r.reportGrant.daemonTokenFile = filepath.Join(dir, "daemon-token")
 	r.dispatchEnv = append(r.dispatchEnv,
 		"DISPATCH_AGENT_SECRETS_URL="+configured.Broker,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+filepath.Join(dir, "account-token"),
 		"DISPATCH_PROOF_ORIGINS="+configured.Origin,
+	)
+}
+
+func (g *statesResultGrant) daemonIdentity(environ []string) []string {
+	kept := slices.DeleteFunc(slices.Clone(environ), func(entry string) bool {
+		return strings.HasPrefix(entry, "AGENT_SECRETS_")
+	})
+	return append(kept,
+		"AGENT_SECRETS_URL="+g.broker,
+		"AGENT_SECRETS_MACHINE_IDENTITY=kubernetes",
+		"AGENT_SECRETS_MACHINE_TOKEN_FILE="+g.daemonTokenFile,
 	)
 }
 

@@ -20,7 +20,8 @@ The `commit` is the exact commit the job checked out:
 - `pull_request`: the verified pull request head, not GitHub's temporary merge commit.
 - `group`: the commit and run in the merge train's staging record; a branch name alone is not proof.
 - `main`: the commit tested by a push or manual run of the CI workflow on `main`.
-  A manual run publishes its `event-fields` receipt before sending the report so Dispatch can verify the checkout input.
+  A manual run publishes an `event-fields-<attempt>` receipt so Dispatch can verify the run, attempt, checkout input and test selection mode.
+  Only a manual `full` run can decide a check for the merged tree. A failure from a manual `labels` run can still conflict with a pass at the same commit.
 
 Each test row names `test_id`, `outcome` (`pass`, `fail` or `not_run`) and `checks`.
 Each entry in `checks` names the check's `issue`, `block` and `revision`.

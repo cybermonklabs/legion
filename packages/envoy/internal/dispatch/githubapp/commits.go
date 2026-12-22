@@ -40,6 +40,16 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 	return body, status, nil
 }
 
+// ReadRepositoryObject decodes a successful repository read into dst using the supplied
+// installation token.
+func (c *Client) ReadRepositoryObject(ctx context.Context, token, repoFull, path string, dst any) error {
+	body, _, err := c.readRepositoryJSON(ctx, token, path, repoFull)
+	if err != nil {
+		return err
+	}
+	return json.Unmarshal(body, dst)
+}
+
 // PollResponseLimit bounds polled GitHub reads, including each page of the check and
 // status listings, in place of the generic responseLimit (1 MiB).
 // A page is 100 objects, and a check run carries both an output.summary and an output.text,

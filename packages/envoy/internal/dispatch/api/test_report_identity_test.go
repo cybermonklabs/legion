@@ -35,9 +35,13 @@ type testReportRunFixture struct {
 	manual, unreadable, expired          bool
 	noEventArtifact                      bool
 	checkout                             string
+	mode, artifactName                   string
+	artifactRun                          int64
+	artifactAttempt                      int
 	attemptRepository, headRepository    int64
 	attemptRun, jobRun                   int64
 	attemptNumber, jobAttempt            int
+	checkRunID                           int64
 	workflow, tokenWorkflow, checkRunURL string
 }
 
@@ -124,17 +128,19 @@ func TestATestReportIsTakenOnlyFromItsVerifiedRun(t *testing.T) {
 			run.RunKind, run.Branch, input.RunKind = "main", "main", "main"
 			run.manual, run.noEventArtifact = true, true
 		}, 503, "CHECK_RUN_UNREADABLE"},
-		{"manual main without a checkout override", func(run *testReportRunFixture, input *testReportInput) {
+		{"manual main without the required checkout", func(run *testReportRunFixture, input *testReportInput) {
 			run.RunKind, run.Branch, input.RunKind = "main", "main", "main"
-			run.manual = true
-		}, 201, ""},
+			run.manual, run.mode = true, "full"
+		}, 403, "COMMIT_NOT_THE_RUNS"},
 		{"manual main checkout", func(run *testReportRunFixture, input *testReportInput) {
 			run.RunKind, run.Branch, input.RunKind = "main", "main", "main"
 			run.manual, run.checkout, input.Commit = true, testReportMerge, testReportMerge
+			run.mode = "full"
 		}, 201, ""},
 		{"manual main rejects the run commit in place of its checkout", func(run *testReportRunFixture, input *testReportInput) {
 			run.RunKind, run.Branch, input.RunKind = "main", "main", "main"
 			run.manual, run.checkout = true, testReportMerge
+			run.mode = "full"
 		}, 403, "COMMIT_NOT_THE_RUNS"},
 		{"GitHub unreadable", func(run *testReportRunFixture, _ *testReportInput) { run.unreadable = true }, 503, "CHECK_RUN_UNREADABLE"},
 	} {
@@ -210,6 +216,48 @@ func TestATestReportRefusesUndeclaredMembersAndNormalizesTestIDs(t *testing.T) {
 	}
 }
 
+func TestAManualReportReadsOnlyItsAttemptsEventFields(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, artifactName, mode string
+		artifactRun              int64
+		artifactAttempt, status  int
+		code                     string
+	}{
+		{name: "earlier attempt alone", artifactName: "event-fields-1", artifactAttempt: 1, mode: "full", status: 503, code: "CHECK_RUN_UNREADABLE"},
+		{name: "run-level artifact alone", artifactName: "event-fields", artifactAttempt: 1, mode: "full", status: 503, code: "CHECK_RUN_UNREADABLE"},
+		{name: "artifact body names the earlier attempt", artifactAttempt: 1, mode: "full", status: 403, code: "COMMIT_NOT_THE_RUNS"},
+		{name: "artifact body names another run", artifactRun: 77, mode: "full", status: 403, code: "COMMIT_NOT_THE_RUNS"},
+		{name: "artifact body names no accepted mode", mode: "unknown", status: 403, code: "COMMIT_NOT_THE_RUNS"},
+		{name: "matching full artifact", mode: "full", status: 201},
+		{name: "matching labels artifact", mode: "labels", status: 201},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newTestReportRig(t)
+			run := testReportRunFixture{Commit: testReportHead, RunID: 78, RunAttempt: 2, RunKind: "main", Branch: "main",
+				manual: true, checkout: testReportMerge, mode: row.mode, artifactName: row.artifactName,
+				artifactRun: row.artifactRun, artifactAttempt: row.artifactAttempt}
+			response := rig.postInput(t, run, testReportInput{Repository: "acme/widgets", Commit: testReportMerge,
+				RunID: 78, RunAttempt: 2, RunKind: "main", Tests: []testReportTest{}})
+			if response.Code != row.status || (row.code != "" && gateRefusalOf(response).Code != row.code) {
+				t.Fatalf("POST = %d %s, want %d %s", response.Code, response.Body.String(), row.status, row.code)
+			}
+			var count int
+			var mode string
+			if err := rig.db.Pool.QueryRow(t.Context(), `select count(*), coalesce(max(dispatch_mode), '') from test_reports`).Scan(&count, &mode); err != nil {
+				t.Fatal(err)
+			}
+			if row.status != http.StatusCreated {
+				if count != 0 {
+					t.Fatalf("a refused report stored %d rows", count)
+				}
+			} else if count != 1 || mode != row.mode {
+				t.Fatalf("stored %d reports with mode %q, want one with mode %q", count, mode, row.mode)
+			}
+		})
+	}
+}
+
 func TestAGroupTestReportRequiresTheExactStagingBinding(t *testing.T) {
 	t.Parallel()
 	rig := newTestReportRig(t)
@@ -255,8 +303,10 @@ func (run testReportRunFixture) event() (event, ref, sha string) {
 
 func (rig *testReportRig) postInput(t *testing.T, run testReportRunFixture, input any) *httptest.ResponseRecorder {
 	t.Helper()
-	rig.github.run.Store(&run)
 	rig.tokens++
+	// Check-run IDs identify immutable GitHub answers, even across reports of the same checkout.
+	run.checkRunID = 96 + int64(rig.tokens)
+	rig.github.run.Store(&run)
 	token := fmt.Sprintf("test-report-%d", rig.tokens)
 	rig.broker.Says(token, run.token(rig.caller.jkt, "ACME"))
 	return rig.serve(rig.caller.presenting(t, http.MethodPost, testReportRoute, token, input))
@@ -280,6 +330,7 @@ func (run testReportRunFixture) token(jkt, project string) ciphertoken.Introspec
 	answer.CI.JobWorkflowSHA = testReportHead
 	answer.CI.RunID = strconv.FormatInt(run.RunID, 10)
 	answer.CI.RunAttempt = strconv.Itoa(run.RunAttempt)
+	answer.CI.CheckRunID = strconv.FormatInt(run.checkRunID, 10)
 	return answer
 }
 
@@ -323,32 +374,45 @@ func (g *testReportGitHub) mux(t *testing.T) *http.ServeMux {
 			testReportFixtureValue(run.attemptRun, run.RunID), testReportFixtureValue(run.attemptNumber, run.RunAttempt), event, workflow, run.Branch, run.Commit,
 			testReportFixtureValue(run.attemptRepository, 44), testReportFixtureValue(run.headRepository, 44))
 	})
-	mux.HandleFunc("GET "+repo+"/check-runs/97", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+repo+"/check-runs/{check}", func(w http.ResponseWriter, r *http.Request) {
 		run := g.run.Load()
-		fmt.Fprintf(w, `{"id":97,"name":"report","head_sha":%q,"status":"in_progress"}`, run.Commit)
-	})
-	mux.HandleFunc("GET "+repo+"/actions/jobs/97", func(w http.ResponseWriter, r *http.Request) {
-		run := g.run.Load()
-		checkRunURL := run.checkRunURL
-		if checkRunURL == "" {
-			checkRunURL = "https://api.github.test" + repo + "/check-runs/97"
-		}
-		fmt.Fprintf(w, `{"id":97,"run_id":%d,"run_attempt":%d,"name":"report","head_sha":%q,"check_run_url":%q}`,
-			testReportFixtureValue(run.jobRun, run.RunID), testReportFixtureValue(run.jobAttempt, run.RunAttempt), run.Commit, checkRunURL)
-	})
-	mux.HandleFunc("GET "+repo+"/actions/runs/{id}/artifacts", func(w http.ResponseWriter, r *http.Request) {
-		run := g.run.Load()
-		if r.PathValue("id") != strconv.FormatInt(run.RunID, 10) || r.URL.Query().Get("name") != "event-fields" {
+		if run == nil || r.PathValue("check") != strconv.FormatInt(run.checkRunID, 10) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		if run.noEventArtifact {
+		fmt.Fprintf(w, `{"id":%d,"name":"report","head_sha":%q,"status":"in_progress"}`, run.checkRunID, run.Commit)
+	})
+	mux.HandleFunc("GET "+repo+"/actions/jobs/{check}", func(w http.ResponseWriter, r *http.Request) {
+		run := g.run.Load()
+		if run == nil || r.PathValue("check") != strconv.FormatInt(run.checkRunID, 10) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		checkRunURL := run.checkRunURL
+		if checkRunURL == "" {
+			checkRunURL = "https://api.github.test" + repo + "/check-runs/" + r.PathValue("check")
+		}
+		fmt.Fprintf(w, `{"id":%d,"run_id":%d,"run_attempt":%d,"name":"report","head_sha":%q,"check_run_url":%q}`,
+			run.checkRunID, testReportFixtureValue(run.jobRun, run.RunID), testReportFixtureValue(run.jobAttempt, run.RunAttempt), run.Commit, checkRunURL)
+	})
+	mux.HandleFunc("GET "+repo+"/actions/runs/{id}/artifacts", func(w http.ResponseWriter, r *http.Request) {
+		run := g.run.Load()
+		if r.PathValue("id") != strconv.FormatInt(run.RunID, 10) {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		artifactName := run.artifactName
+		if artifactName == "" {
+			artifactName = fmt.Sprintf("event-fields-%d", run.RunAttempt)
+		}
+		filter := r.URL.Query().Get("name")
+		if run.noEventArtifact || (filter != "" && filter != artifactName) {
 			fmt.Fprintln(w, `{"total_count":0,"artifacts":[]}`)
 			return
 		}
 		zipped := testReportEventArtifact(t, run)
-		fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":91,"name":"event-fields","size_in_bytes":%d,"digest":"sha256:%x","workflow_run":{"id":%d}}]}`,
-			len(zipped), sha256.Sum256(zipped), run.RunID)
+		fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":91,"name":%q,"size_in_bytes":%d,"digest":"sha256:%x","workflow_run":{"id":%d}}]}`,
+			artifactName, len(zipped), sha256.Sum256(zipped), run.RunID)
 	})
 	mux.HandleFunc("GET "+repo+"/actions/artifacts/91/zip", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, githubtest.URL(r, "/storage/91"), http.StatusFound)
@@ -366,7 +430,9 @@ func testReportEventArtifact(t *testing.T, run *testReportRunFixture) []byte {
 	writer := zip.NewWriter(&buffer)
 	entry, err := writer.Create("event-fields.json")
 	if err == nil {
-		_, err = fmt.Fprintf(entry, `{"event_name":%q,"ref":%q,"sha":%q,"inputs":{"commit":%q}}`, event, ref, sha, run.checkout)
+		_, err = fmt.Fprintf(entry, `{"run_id":%d,"run_attempt":%d,"event":%q,"ref":%q,"sha":%q,"commit":%q,"mode":%q}`,
+			testReportFixtureValue(run.artifactRun, run.RunID), testReportFixtureValue(run.artifactAttempt, run.RunAttempt),
+			event, ref, sha, run.checkout, run.mode)
 	}
 	if err != nil {
 		t.Error(err)

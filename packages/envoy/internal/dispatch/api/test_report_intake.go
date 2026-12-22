@@ -53,14 +53,8 @@ type testReportStale struct {
 }
 
 func (s *server) postTestReport(w http.ResponseWriter, r *http.Request) {
-	actor, _, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
-	}
-	credential := actor.Credential
-	if credential == nil || !credential.ResultsOnly || credential.CI == nil {
-		writeError(w, r, apicode.ResultsScopeRequired, "only a CI job's results token writes test reports")
+	credential := s.requireResultsCredential(w, r, "only a CI job's results token writes test reports")
+	if credential == nil {
 		return
 	}
 	input := v2Body[testReportInput](r)

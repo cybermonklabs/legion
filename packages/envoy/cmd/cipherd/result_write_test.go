@@ -97,6 +97,8 @@ func (d *resultsDispatch) tokens(t *testing.T) []string {
 type resultsEnvironment struct {
 	databaseURL string
 	env         []string
+	cluster     *oidctest.Issuer
+	clusterKey  *oidctest.Key
 	github      *oidctest.Issuer
 	githubKey   *oidctest.Key
 	apiToken    string
@@ -112,6 +114,7 @@ func newResultsEnvironment(t *testing.T, extra ...string) *resultsEnvironment {
 	env := append(resultsExchangeEnv(t, databaseURL, cluster, github, longAccessSeconds), dispatch.env()...)
 	return &resultsEnvironment{
 		databaseURL: databaseURL, env: append(env, extra...), github: github,
+		cluster: cluster, clusterKey: clusterKey,
 		githubKey: github.PublishKey(t, "github-key"), apiToken: accountToken(t, cluster, clusterKey, apiAccount), dispatch: dispatch,
 	}
 }

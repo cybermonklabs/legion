@@ -8,6 +8,7 @@ create table test_reports (
     run_id bigint not null,
     run_attempt integer not null,
     run_kind text not null check (run_kind in ('pull_request', 'group', 'main')),
+    dispatch_mode text check (dispatch_mode in ('full', 'labels')),
     branch text not null default '',
     payload_sha256 text not null,
     receipt jsonb not null default '{}'::jsonb,

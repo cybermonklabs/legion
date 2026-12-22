@@ -12,14 +12,15 @@ with held as (
     select id, run_id, run_attempt
     from test_reports
     where lower(repository) = lower($1) and commit_sha = $2 and run_kind = $3
-      and ($3 <> 'group' or (run_id = $4 and ($6 or run_attempt = $5)))
-      and ($8 = '' or project = $8)
+      and ($3 <> 'group' or (run_id = $4 and run_attempt = $5))
+      and ($7 = '' or project = $7)
+      and ($3 <> 'main' or dispatch_mode is distinct from 'labels')
 ), newest as (
     select run_id, run_attempt from held order by run_id desc, run_attempt desc limit 1
 )
 select b.block_id, b.test_id, b.branch
 from held join newest using (run_id, run_attempt)
-left join test_report_bindings b on b.report_id = held.id and b.issue_key = $7
+left join test_report_bindings b on b.report_id = held.id and b.issue_key = $6
 order by b.block_id, b.test_id, b.branch`
 
 // SelectDeclarations reads the newest attempt at the first candidate that has a report. The
@@ -41,7 +42,7 @@ func SelectDeclarations(ctx context.Context, q Querier, issueKey string, candida
 
 func readDeclarations(ctx context.Context, q Querier, issueKey string, basis Basis) (map[string][]string, error) {
 	rows, err := q.Query(ctx, declarationInventory, basis.repository, basis.commit, basis.kind,
-		basis.runID, basis.attempt, basis.declarationOnly, issueKey, basis.project)
+		basis.runID, basis.attempt, issueKey, basis.project)
 	if err != nil {
 		return nil, err
 	}

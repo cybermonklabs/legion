@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/dispatch/api/test_report_storage.go b/packages/envoy/internal/dispatch/api/test_report_storage.go
 --- a/packages/envoy/internal/dispatch/api/test_report_storage.go
 +++ b/packages/envoy/internal/dispatch/api/test_report_storage.go
-@@ -119,8 +119,8 @@
+@@ -139,8 +139,8 @@
  		if !inserted {
  			return nil
  		}
@@ -11,4 +11,4 @@ diff --git a/packages/envoy/internal/dispatch/api/test_report_storage.go b/packa
 +			from unnest($2::integer[]) as target(number) where false`, report.Repository, numbers); err != nil {
  			return err
  		}
- 		after, err := readTestReportEvidence(ctx, tx, subjects, checks)
+ 		after, err := readTestReportEvidence(ctx, tx, subjects, checks, heads)

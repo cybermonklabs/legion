@@ -65,7 +65,7 @@ func (s *server) storeTestReport(ctx context.Context, project string, identity t
 	report := testreport.Report{
 		Project: project, Repository: identity.Repository, RepositoryID: identity.RepositoryID,
 		Commit: identity.Commit, RunID: identity.RunID, RunAttempt: identity.RunAttempt, RunKind: identity.RunKind,
-		Branch: identity.Branch, PayloadSHA256: fmt.Sprintf("%x", sha256.Sum256(payload)),
+		DispatchMode: identity.DispatchMode, Branch: identity.Branch, PayloadSHA256: fmt.Sprintf("%x", sha256.Sum256(payload)),
 	}
 	answer := testReportReceipt{Refused: []testReportRefusal{}}
 	err = pgx.BeginFunc(ctx, s.deps.Store.Pool, func(tx pgx.Tx) error {
@@ -119,7 +119,11 @@ func (s *server) storeTestReport(ctx context.Context, project string, identity t
 		if err != nil {
 			return err
 		}
-		before, err := readTestReportEvidence(ctx, tx, subjects, checks)
+		heads, err := testReportAttribution(ctx, tx, s.deps.Attributor, subjects, checks)
+		if err != nil {
+			return err
+		}
+		before, err := readTestReportEvidence(ctx, tx, subjects, checks, heads)
 		if err != nil {
 			return err
 		}
@@ -139,7 +143,7 @@ func (s *server) storeTestReport(ctx context.Context, project string, identity t
 			from unnest($2::integer[]) as target(number)`, report.Repository, numbers); err != nil {
 			return err
 		}
-		after, err := readTestReportEvidence(ctx, tx, subjects, checks)
+		after, err := readTestReportEvidence(ctx, tx, subjects, checks, heads)
 		if err != nil {
 			return err
 		}
@@ -170,15 +174,14 @@ func (s *server) storeTestReport(ctx context.Context, project string, identity t
 
 func testReportConsumers(ctx context.Context, q queryer, identity testReportIdentity) ([]int, []testReportSubject, []string, error) {
 	rows, err := q.Query(ctx, `
-		select distinct h.number, h.head_sha, coalesce(h.head_ref, ''), coalesce(holder.issue, ''),
-			pull_request_head_in_repo(h.repo, h.number)
+		select distinct h.number, h.head_sha, coalesce(holder.issue, '')
 		from pull_request_heads h
 		left join lateral check_states_head_holders(check_states_repo_spellings($1), h.number, true) as holder(issue) on true
 		where lower(h.repo) = any(check_states_repo_spellings($1)) and h.state = 'open'
 		and (h.head_sha = $2 or h.number = any($3::integer[]) or exists (
 			select 1 from pull_request_former_heads f
 			where lower(f.repo) = lower(h.repo) and f.number = h.number and f.head_sha = $2))
-		order by 1, 2, 3, 4`, identity.Repository, identity.Commit, identity.Members)
+		order by 1, 2, 3`, identity.Repository, identity.Commit, identity.Members)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -187,10 +190,10 @@ func testReportConsumers(ctx context.Context, q queryer, identity testReportIden
 	var subjects []testReportSubject
 	for rows.Next() {
 		var row testReportSubject
-		if err := rows.Scan(&row.head.Number, &row.head.HeadSHA, &row.head.HeadRef, &row.issue, &row.head.InRepo); err != nil {
+		if err := rows.Scan(&row.head.Number, &row.head.HeadSHA, &row.issue); err != nil {
 			return nil, nil, nil, err
 		}
-		row.head.Repo, row.head.Open = identity.Repository, true
+		row.head.Repo = identity.Repository
 		numbers = append(numbers, row.head.Number)
 		if row.issue != "" {
 			subjects = append(subjects, row)
@@ -277,7 +280,7 @@ func testReportChecks(ctx context.Context, q queryer, issue, project string) (te
 			return testReportCheckSet{}, err
 		}
 		if block, ok := blocks[id]; ok {
-			block.Version = revision
+			block.IssueKey, block.Version = issue, revision
 			indexed[id] = block
 		}
 	}
@@ -360,33 +363,72 @@ func (s *server) testReportBranches(ctx context.Context, q queryer, identity tes
 	return slices.Compact(branches), nil
 }
 
-func readTestReportEvidence(ctx context.Context, q queryer, subjects []testReportSubject, checks map[string]testReportCheckSet) ([]testReportSnapshot, error) {
-	out := make([]testReportSnapshot, len(subjects))
-	for i, subject := range subjects {
-		set := checks[subject.issue]
-		if len(set.blocks) == 0 {
+func testReportAttribution(ctx context.Context, q queryer, attributor *delivery.Attributor, subjects []testReportSubject, checks map[string]testReportCheckSet) (map[string][]delivery.AttributedHead, error) {
+	heads := make(map[string][]delivery.AttributedHead)
+	for _, subject := range subjects {
+		if _, held := heads[subject.issue]; held {
 			continue
 		}
-		head := subject.head
-		declared, err := lookupTestReportDeclaration(ctx, q, subject.issue, []delivery.AttributedHead{head})
-		if err != nil {
-			return nil, err
-		}
-		out[i] = testReportSnapshot{declarations: map[string][]string{}, answers: map[string]testreport.Answer{}}
-		for blockID, tests := range declared {
-			block, ok := set.blocks[blockID]
-			applies := testReportBranchScope(set.scope, blockID, head.Repo)
-			if !ok || readsTheLiveDeploy(block) || docs.CarriesCICheck(docs.CheckAttributesOfBlock(block)) || !applies(head.ApplicabilityBranch()) {
+		heads[subject.issue] = nil
+		for _, block := range checks[subject.issue].blocks {
+			if !mayUseTestReports(block) {
 				continue
 			}
-			basis := testreport.PullRequestHead(head.Repo, head.HeadSHA).WithBranchScope(applies).WithProject(set.project)
-			answer, err := testreport.Decide(ctx, q, subject.issue, blockID, block.Version, basis)
+			// Both reads must use the same attribution, including every pull request that
+			// shares this head, whether or not this report named that pull request.
+			attributed, err := attributor.HeadsAttributedTo(ctx, q, subject.issue, delivery.HeadAnswers{})
 			if err != nil {
 				return nil, err
 			}
-			out[i].declarations[blockID] = tests
-			answer.Observations = nil
-			out[i].answers[blockID] = answer
+			heads[subject.issue] = attributed
+			break
+		}
+	}
+	return heads, nil
+}
+
+func readTestReportEvidence(ctx context.Context, q queryer, subjects []testReportSubject, checks map[string]testReportCheckSet,
+	heads map[string][]delivery.AttributedHead,
+) ([]testReportSnapshot, error) {
+	out := make([]testReportSnapshot, len(subjects))
+	readers := make(map[string]testReportRead)
+	seen := make(map[[2]string]int)
+	for i, subject := range subjects {
+		key := [2]string{subject.issue, subject.head.HeadSHA}
+		if previous, held := seen[key]; held {
+			out[i] = out[previous]
+			continue
+		}
+		seen[key] = i
+		set := checks[subject.issue]
+		read, held := readers[subject.issue]
+		if !held {
+			attributed := heads[subject.issue]
+			candidates, err := loadTestReportHeads(ctx, q, attributed, set.project)
+			if err != nil {
+				return nil, err
+			}
+			read = testReportRead{heads: attributed, candidates: candidates, doc: set.scope, project: set.project}
+			readers[subject.issue] = read
+		}
+		if len(read.candidates) == 0 {
+			continue
+		}
+		target := reportTarget{repo: subject.head.Repo, commit: subject.head.HeadSHA, open: true}
+		for id, block := range set.blocks {
+			evidence, err := read.decide(ctx, q, block, target)
+			if err != nil {
+				return nil, err
+			}
+			if len(evidence.declared) == 0 {
+				continue
+			}
+			if out[i].declarations == nil {
+				out[i] = testReportSnapshot{declarations: map[string][]string{}, answers: map[string]testreport.Answer{}}
+			}
+			out[i].declarations[id] = evidence.declared
+			evidence.answer.Observations = nil
+			out[i].answers[id] = evidence.answer
 		}
 	}
 	return out, nil

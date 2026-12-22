@@ -10,7 +10,6 @@ type Basis struct {
 	repository, commit, kind, project string
 	runID                             int64
 	attempt                           int
-	declarationOnly                   bool
 	branchApplies                     func(string) bool
 }
 
@@ -24,12 +23,6 @@ func Staging(repository, commit string, runID int64, attempt int) Basis {
 
 func MainAt(repository, commit string) Basis {
 	return Basis{repository: repository, commit: commit, kind: "main"}
-}
-
-// StagingDeclarations selects the newest recorded attempt of one staging run for its inventory.
-// A caller needs the exact attempt, via Staging, to use the run as evidence in Decide.
-func StagingDeclarations(repository, commit string, runID int64) Basis {
-	return Basis{repository: repository, commit: commit, kind: "group", runID: runID, declarationOnly: true}
 }
 
 // WithBranchScope restricts accepted bindings to the check's current scope. The caller resolves
@@ -47,7 +40,8 @@ func (basis Basis) WithProject(project string) Basis {
 }
 
 func (basis Basis) matches(o Observation) bool {
-	return !basis.declarationOnly && o.RunKind == basis.kind &&
+	return o.RunKind == basis.kind &&
+		(basis.kind != "main" || o.DispatchMode == "" || o.DispatchMode == "full") &&
 		(basis.kind != "group" || (o.RunID == basis.runID && o.RunAttempt == basis.attempt))
 }
 
@@ -75,6 +69,7 @@ type Observation struct {
 	RunID           int64
 	RunAttempt      int
 	RunKind         string
+	DispatchMode    string
 	Branch          string
 	State           string
 	Tests           []Test
@@ -85,7 +80,7 @@ type Observation struct {
 // The attempt probe ranges over the report headers, so a payload that omits the check or falls
 // outside its current scope can still contradict a payload that binds it.
 const observationsAt = `
-select r.id, r.run_id, r.run_attempt, r.run_kind, r.branch, r.project, lower(r.repository),
+select r.id, r.run_id, r.run_attempt, r.run_kind, coalesce(r.dispatch_mode, ''), r.branch, r.project, lower(r.repository),
        exists (select 1 from test_reports other
                where other.project = r.project and lower(other.repository) = lower(r.repository)
                  and other.run_id = r.run_id and other.run_attempt = r.run_attempt
@@ -122,7 +117,7 @@ func readObservations(ctx context.Context, q Querier, issueKey, checkID string, 
 		var project, repository string
 		var testID, outcome, branch *string
 		var taggedRevision *int
-		if err := rows.Scan(&header.ReportID, &header.RunID, &header.RunAttempt, &header.RunKind, &header.Branch, &project, &repository,
+		if err := rows.Scan(&header.ReportID, &header.RunID, &header.RunAttempt, &header.RunKind, &header.DispatchMode, &header.Branch, &project, &repository,
 			&header.AttemptConflict, &testID, &outcome, &taggedRevision, &branch); err != nil {
 			return nil, err
 		}
