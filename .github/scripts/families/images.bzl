@@ -3,8 +3,8 @@ lock, the Go workspace sums, the testcontainers links, the worker image and the 
 
 Each is a target of //.github/scripts: its BUILD.bazel calls images_targets()."""
 
-load("//bazel/sh:defs.bzl", "harness_test", "step_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
+load("//bazel/sh:defs.bzl", "harness_test")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
 
 # The targets whose run reads YAML with PyYAML (a check, or the harness of a script that does) run
 # under the declared pyyaml tool, which puts it on PYTHONPATH (bazel/tools/defs.bzl), so no host
@@ -20,12 +20,15 @@ _PYYAML = ["pyyaml"]
 _CI_IMAGES_REACH = [
     "dispatch-browser-visual-suite.sh",
     "dispatch-e2e-prepare.sh",
+    "//:.github/ci-tools/ci-tools.Dockerfile",
     "//:MODULE.bazel",
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/dispatch:e2e/visual-run.sh",
     "//packages/envoy:docker/Dockerfile",
     "//packages/envoy:docker/merge-window.Dockerfile",
     "//packages/envoy-client:test/nats-server.ts",
+    "//packages/envoy/deploy/scripts:compose-2.12.2_test.sh",
+    "//packages/envoy/infra:frontdoor-tailscale/frontdoor-tailscale.Dockerfile",
     "//packages/envoy/infra/host/heldportwrapper:Dockerfile",
     "//packages/envoy/internal/eventstoreimage:main.go",
     "//packages/envoy/internal/testnats:nats.go",
@@ -129,8 +132,7 @@ def images_targets():
         ],
     )
 
-    # Job test-arm64: the image trigger path check. Its fixtures link the two files the check reads
-    # its context trees from, bazel/tree-aggregates.sh and bazel/go/defs.bzl.
+    # Job test-arm64: the image trigger path check.
     tool_harness_test(
         name = "check_image_trigger_paths_test",
         src = "check-image-trigger-paths.test.sh",
@@ -139,8 +141,6 @@ def images_targets():
             "test-lib.sh",
             "workflow_paths.py",
             "//bazel:bazel_patterns.py",
-            "//bazel:tree-aggregates.sh",
-            "//bazel/go:defs.bzl",
         ],
         tools = _PYYAML,
     )
@@ -193,8 +193,7 @@ def images_targets():
     )
 
     # Job test-arm64: the tool fetch helper. A stand-in origin on 127.0.0.1 serves the fetches; a
-    # case reads this repository's own tool list. ci-tools.sh takes a member out of an archive with
-    # the declared tar.
+    # case reads this repository's own tool list.
     tool_harness_test(
         name = "ci_tools_test",
         src = "ci-tools.test.sh",
@@ -203,12 +202,12 @@ def images_targets():
             "test-lib.sh",
             "//:.github/ci-tools.yaml",
         ],
-        tools = _PYYAML + ["tar"],
+        tools = _PYYAML,
     )
 
     # Job test-arm64: the fetch of a row's executable for scripts and tests outside
     # .github/actions. A file:// directory serves the releases; a case reads this repository's own
-    # tool list. ci_tools_extract takes a member out of an archive with the declared tar.
+    # tool list.
     tool_harness_test(
         name = "fetch_ci_tool_test",
         src = "fetch-ci-tool.test.sh",
@@ -218,11 +217,10 @@ def images_targets():
             "test-lib.sh",
             "//:.github/ci-tools.yaml",
         ],
-        tools = _PYYAML + ["tar"],
+        tools = _PYYAML,
     )
 
-    # Job test-arm64: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies, which
-    # ci-tools.sh reads with the declared tar.
+    # Job test-arm64: the tool copy filler. A stand-in registry on 127.0.0.1 takes the copies.
     tool_harness_test(
         name = "mirror_ci_tools_test",
         src = "mirror-ci-tools.test.sh",
@@ -231,7 +229,7 @@ def images_targets():
             "mirror-ci-tools.sh",
             "test-lib.sh",
         ],
-        tools = _PYYAML + ["tar"],
+        tools = _PYYAML,
     )
 
     # Job test-arm64: the tool manifest check. Cases link the model tools' installer into their
@@ -331,9 +329,9 @@ def images_targets():
     )
 
     # Job test-arm64: the testcontainers link check. The check runs go list over fixture modules
-    # with the declared go (bazel/tools/defs.bzl), GOPROXY=off and GOWORK=off, whose build cache is
-    # the test's own.
-    tool_harness_test(
+    # with the host go, GOPROXY=off and GOWORK=off, which writes the job's build cache (GOCACHE):
+    # the sandbox mounts that read-only, so no-sandbox.
+    harness_test(
         name = "testcontainers_links_test",
         src = "testcontainers_links.test.sh",
         data = [
@@ -341,12 +339,12 @@ def images_targets():
             "test-lib.sh",
             "testcontainers_links.py",
         ],
-        tools = ["go"],
+        tags = ["no-sandbox"],
     )
 
-    # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The declared
-    # go, the one go.work selects, fetches from a file:// proxy of the harness's own. Each fixture
-    # holds the check's two Python readers, as the checkout does.
+    # Job test-arm64: the go.work.sum check over fixture workspaces and a file proxy. The host go,
+    # which the job installs from the daemon's go.mod, fetches from a file:// proxy of the harness's
+    # own. Each fixture holds the check's two Python readers, as the checkout does.
     tool_harness_test(
         name = "check_go_work_sum_test",
         src = "check-go-work-sum.test.sh",
@@ -357,7 +355,7 @@ def images_targets():
             "workflow_paths.py",
             "//packages/daemon:go.mod",
         ],
-        tools = ["go"] + _PYYAML,
+        tools = _PYYAML,
     )
 
     # Job test-arm64: the check that every checksum a root workspace download needs is committed,
@@ -401,57 +399,62 @@ def images_targets():
     # of that row's Dockerfile directory (.github/docker for the browser image,
     # .github/pgvector-textsearch for the pgvector-textsearch image, .github/tar-build for the
     # tar-build image) and .github/workflows/ci-image-build.yaml, the build workflow. Every
-    # workflow, action and file of REACH is in its data, so a change to any pin selects it. The
-    # copies into the package run outside Bazel, in .github/workflows/image-publish.yaml.
+    # workflow, action and file of REACH is in its data, so a change to any pin selects it. Rule 10
+    # admits a row only main builds at the digest the change base pins, which it reads from
+    # @ci_images_base (MODULE.bazel), keyed on LEGION_BASE_SHA. The copies into the package run
+    # outside Bazel, in .github/workflows/image-publish.yaml.
     tool_harness_test(
         name = "check_ci_images_package",
         src = "check-ci-images.sh",
         args = ["package"],
-        data = _CI_IMAGES_PACKAGE_DATA,
+        data = _CI_IMAGES_PACKAGE_DATA + ["@ci_images_base//:base"],
+        env = {"CI_IMAGES_BASE_STATE": "$(rlocationpath @ci_images_base//:base)"},
+        # Its subject is the package's state, which changes under a run that changes none of its
+        # data (a row deleted or never copied there): requires-network, so it runs on every run
+        # and its result is never reused from the cache.
         tags = ["requires-network"],
         tools = _PYYAML,
     )
 
     # Job test-arm64: no command or self-starting test binary links testcontainers-go, by go list
-    # over the envoy and daemon modules with the declared go, whose one module source is the
-    # declared module tree (bazel/tools/defs.bzl), in source_tree's copy of the declared files, from
-    # which the script finds the repository by its own path. Not testcontainers_links_test, which is
-    # its harness's target.
-    with_tools_test(
+    # over the envoy and daemon modules of the checkout (the script finds the repository from its
+    # own path), with the module cache go fills as it needs, so it runs in the checkout. Not
+    # testcontainers_links_test, which is its harness's target.
+    harness_test(
         name = "testcontainers_links",
-        args = [".github/scripts/testcontainers_links.py"],
+        src = "testcontainers_links.py",
+        checkout = True,
         data = [
             "go_build_tags.py",
-            "testcontainers_links.py",
-            "//:bazel_pins",
             "//:go_work",
             "//packages/daemon:tree",
             "//packages/envoy:tree",
-        ],
-        test = "//bazel/sh:checkout.sh",
-        tools = [
-            "go",
-            "source_tree",
-        ],
-    )
-
-    # The cold and warm frozen installs, with only the community skill packages seeded, behind the
-    # proxy that refuses the proof SDK's old GitHub route. Both installs and the proxy-log verdict
-    # are part of this test; its workspace and cache are private.
-    step_test(
-        name = "proof_sdk_offline",
-        timeout = "long",
-        command = [
-            "bash",
-            ".github/scripts/proof-sdk-offline.sh",
-        ],
-        data = [
-            "ci-fault-proxy.py",
-            "proof-sdk-offline.sh",
-            "//:bun_install_inputs",
         ],
         tags = [
             "no-sandbox",
             "requires-network",
         ],
+    )
+
+    # The cold and warm frozen installs, with only the community skill packages seeded, behind the
+    # proxy that refuses the proof SDK's old GitHub route (proof-sdk-offline.sh says how). The cold
+    # install that fills the cache from the package registry is a build action's,
+    # @proof_sdk_offline_fetch (proof_sdk_offline.bzl), keyed on the install's inputs; this test
+    # reads that install's exit and proxy log, then installs cold and warm again from a copy of its
+    # cache, in the sandbox with no network, so a package the cache lacks fails the install. Its
+    # workspace and cache are private. It runs in about 9 s on the build cluster, so it keeps the
+    # default moderate timeout, and a pull request's run (short and moderate tests) runs it.
+    tool_harness_test(
+        name = "proof_sdk_offline",
+        src = "proof-sdk-offline.sh",
+        args = [
+            "check",
+            "$(rlocationpath @proof_sdk_offline_fetch//:fetch)",
+        ],
+        data = [
+            "ci-fault-proxy.py",
+            "@proof_sdk_offline_fetch//:fetch",
+            "//:bun_install_inputs",
+        ],
+        tools = ["bun"],
     )

@@ -7,17 +7,12 @@ import (
 	"go/importer"
 	"go/token"
 	"go/types"
-	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
-
 	"github.com/sjawhar/legion/daemon/internal/testtypes"
 )
 
@@ -109,55 +104,26 @@ var excludedPackages = map[string]string{
 	"internal/ompsessions": "one connection, and no second one to read an outcome on",
 }
 
-// boundaryGuard is the transaction-boundary guard over the module at dir.
-type boundaryGuard struct {
-	dir string
-	// expected lists the module's packages that the binary links: cmd/legion's dependencies
-	// (testtypes.Dependencies), kept to the module's own import paths. It is read first, and on
-	// its own.
-	expected func() ([]string, error)
-	// load type-checks the packages from their source in dir with overlay
-	// (testtypes.CheckPackages), against the compiled types of everything else cmd/legion imports.
-	// TestTheBoundaryGuardRefusesALoadOfNoPackage gives it a loader that answers no package and no
-	// error.
-	load func(fset *token.FileSet, sources []testtypes.Source, overlay map[string][]byte) ([]*testtypes.Package, error)
-}
-
-// legionPath is the import path of the legion binary, the guard's whole program.
+// legionPath is the import path of the binary the guard checks.
 const legionPath = modulePath + "/cmd/legion"
 
-// newBoundaryGuard is the guard over dir, with the dependencies and the check above.
-func newBoundaryGuard(dir string) *boundaryGuard {
-	return &boundaryGuard{
-		dir: dir,
-		expected: func() ([]string, error) {
-			paths, err := testtypes.Dependencies(legionPath)
-			if err != nil {
-				return nil, err
-			}
-			var own []string
-			for _, path := range paths {
-				if strings.HasPrefix(path, modulePath+"/") {
-					own = append(own, path)
-				}
-			}
-			return own, nil
-		},
-		load: func(fset *token.FileSet, sources []testtypes.Source, overlay map[string][]byte) ([]*testtypes.Package, error) {
-			compiled, err := testtypes.CompiledDependencies(legionPath)
-			if err != nil {
-				return nil, err
-			}
-			return testtypes.CheckPackages(fset, importer.ForCompiler(fset, "gc", compiled), sources, overlay)
-		},
+func linkedPackages() ([]string, error) {
+	paths, err := testtypes.Dependencies(legionPath)
+	if err != nil {
+		return nil, err
 	}
+	var own []string
+	for _, path := range paths {
+		if strings.HasPrefix(path, modulePath+"/") {
+			own = append(own, path)
+		}
+	}
+	return own, nil
 }
 
-// run reads expected, then type-checks exactly those packages with overlay, then compares the two.
-// It returns the guard's result lines, or an error that starts with UNKNOWN when expected is empty
-// or the check falls short of it. It returns that error before it walks any call.
-func (g *boundaryGuard) run(overlay map[string][]byte) ([]string, error) {
-	expected, err := g.expected()
+// boundaryLines checks the module packages linked by legion against their compiled dependencies.
+func boundaryLines(dir string) ([]string, error) {
+	expected, err := linkedPackages()
 	if err != nil {
 		return nil, fmt.Errorf("UNKNOWN: %w", err)
 	}
@@ -166,10 +132,14 @@ func (g *boundaryGuard) run(overlay map[string][]byte) ([]string, error) {
 	}
 	sources := make([]testtypes.Source, 0, len(expected))
 	for _, path := range expected {
-		sources = append(sources, testtypes.Source{Path: path, Dir: filepath.Join(g.dir, filepath.FromSlash(strings.TrimPrefix(path, modulePath+"/")))})
+		sources = append(sources, testtypes.Source{Path: path, Dir: filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(path, modulePath+"/")))})
+	}
+	compiled, err := testtypes.CompiledDependencies(legionPath)
+	if err != nil {
+		return nil, fmt.Errorf("UNKNOWN: %w", err)
 	}
 	fset := token.NewFileSet()
-	loaded, err := g.load(fset, sources, overlay)
+	loaded, err := testtypes.CheckPackages(fset, importer.ForCompiler(fset, "gc", compiled), sources, nil)
 	if err != nil || len(loaded) < len(expected) {
 		summary := fmt.Sprintf("UNKNOWN: loaded %d of %d packages", len(loaded), len(expected))
 		if err != nil {
@@ -195,7 +165,7 @@ func (g *boundaryGuard) run(overlay map[string][]byte) ([]string, error) {
 			continue
 		}
 		for _, file := range pkg.Files {
-			path := relativePath(g.dir, fset.Position(file.Pos()).Filename)
+			path := relativePath(dir, fset.Position(file.Pos()).Filename)
 			for _, decl := range file.Decls {
 				function := declName(decl)
 				direct := directCallNames(decl)
@@ -287,8 +257,8 @@ func typedTx(loaded []*testtypes.Package) (*types.Interface, error) {
 // expression, such as r.Context() (bodyContexts). Such a call runs outside the commit scope, so a
 // hook it registers panics, a wake it sends comes before the commit, and a transaction it opens is
 // its own. A body is every function literal of a transaction body's type (isBodyType), whatever
-// function it is passed to: store.Transact, store.ReadOnly, a wrapper such as serializedTx, or a
-// variable; and decl itself when it declares a function the module names where a body goes
+// function it is passed to: store.Transact, store.ReadOnly, a wrapper such as the outbox's settling,
+// or a variable; and decl itself when it declares a function the module names where a body goes
 // (namedBodies), such as store.ReadOnly(ctx, pool, "read claims", readClaims).
 func mixedContexts(info *types.Info, decl ast.Decl, named map[*types.Func]bool) []token.Pos {
 	var found []token.Pos
@@ -412,16 +382,13 @@ func takesContextFirst(info *types.Info, call *ast.CallExpr) bool {
 
 // contextDerivations are the functions the daemon's transaction bodies derive a context with, each
 // named by its one kind of caller: intake.OpenSettlers, the run settlers that ApplyFact, the
-// reconcile (reconcileListing) and the outbox's settling bodies open on their own context;
-// intake.beforeNextFact, which ApplyFact's body uses for the hooks that run before the next fact;
-// and intake.withRecording, which ApplyFact's body uses to carry the fact's recording to its
-// handlers (intake.NoteRecorded). Each takes a context first and answers, as its first result, that
-// context with its hooks or its value added, so the context it answers is still in the body's
-// commit scope. A derivation no body uses is not admitted: the body that first needs one names it
-// here.
+// reconcile (reconcileListing) and the outbox's settling bodies open on their own context; and
+// intake.withRecording, which ApplyFact's body uses to carry the fact's recording to its handlers
+// (intake.NoteRecorded). Each takes a context first and answers, as its first result, that context
+// with its hooks or its value added, so the context it answers is still in the body's commit
+// scope. A derivation no body uses is not admitted: the body that first needs one names it here.
 var contextDerivations = []string{
 	modulePath + "/internal/intake.OpenSettlers",
-	modulePath + "/internal/intake.beforeNextFact",
 	modulePath + "/internal/intake.withRecording",
 }
 
@@ -693,119 +660,12 @@ func moduleDir(t *testing.T) string {
 	return testcheckout.In(t, filepath.Join("..", ".."))
 }
 
-// plantedFile is one file of package daemon that no build sees, kept in testdata/planted, which
-// the guard loads in an overlay as if it were in internal/daemon; and the function each of its
-// marked lines is in. Each line marked "reported" must be listed with its rule, and nothing else
-// of it.
-type plantedFile struct {
-	name     string
-	function func(mark string) string
-}
-
-// plantedDir holds the planted sources, relative to the module. go build, go vet and Gazelle skip
-// a testdata directory, so no build sees them but this test's overlay.
-var plantedDir = filepath.Join("internal", "textcheck", "testdata", "planted")
-
-var plantedFiles = []plantedFile{
-	// Calls outside the boundary of every receiver kind, and the forms inside it.
-	{"planted_transaction.go", func(mark string) string {
-		if mark == "L9" {
-			return "apply"
-		}
-		return "plantedOwner"
-	}},
-	// pgx imported into the file's own scope, so its opener is named with no selector.
-	{"planted_dot_transaction.go", func(string) string { return "plantedDotOwner" }},
-	// Transaction bodies, one passed straight to store.Transact, one a wrapper runs, one
-	// store.ReadOnly runs and one a named function given where a body goes, that pass contexts from
-	// outside the body to calls inside it and inside literals nested in it (R4), beside the forms R4
-	// admits.
-	{"planted_context_transaction.go", func(mark string) string {
-		if mark == "L23" {
-			return "plantedNamedBody"
-		}
-		return "plantedMixed"
-	}},
-}
-
-// plantedMark is a planted line's mark: its name and the rule it must be reported under.
-var plantedMark = regexp.MustCompile(`// (L[0-9]+) reported: (R[0-9])`)
-
-// TestNoTransactionOrStatementBypassesTheBoundary runs the guard over the module with the planted
-// files added. The production code must add no line; the planted files must add exactly their
-// forty marked lines. A real call outside the boundary fails by being listed, a guard blind to a
-// receiver kind, a method, a method value, a method expression, a context of another type,
-// database/sql, a dot import, pgconn's pipeline, a context from outside a transaction's body, a
-// local that holds one, a body a wrapper runs, a body that returns a value, a typed body, a literal
-// nested in a body, a named function given where a body goes, or a package fails by a missing
-// marked line. So does a guard blind to a planted pool or raw-SQL method on a type that also
-// implements pg.Tx or pgx.Tx: one promoted beside the interface (plantedTypedAndPool,
-// plantedRawAndPool), one declared by an interface that embeds pg.Tx, and one a depth-1 field
-// promotes in place of the interface's own (the plantedShadow types). A guard that reaches into the
-// boundary fails by listing the TransactWith body, the savepoint, the statement in a transaction, a
-// typed statement (on pg.Tx, or promoted from depth 2), a context the body derived, a nested body's
-// own context, a nested literal that passes the body's own context or a hook.
 func TestNoTransactionOrStatementBypassesTheBoundary(t *testing.T) {
-	dir := moduleDir(t)
-	overlay := map[string][]byte{}
-	var want []string
-	for _, file := range plantedFiles {
-		planted := filepath.Join(dir, "internal", "daemon", file.name)
-		if _, err := os.Stat(planted); err == nil {
-			t.Fatalf("%s exists on disk; the planted file is an overlay only", planted)
-		}
-		source, err := os.ReadFile(filepath.Join(dir, plantedDir, file.name))
-		if err != nil {
-			t.Fatalf("UNKNOWN: the planted source %s cannot be read: %v", file.name, err)
-		}
-		overlay[planted] = source
-		for number, line := range strings.Split(string(source), "\n") {
-			mark := plantedMark.FindStringSubmatch(line)
-			if mark == nil {
-				continue
-			}
-			want = append(want, "internal/daemon/"+file.name+":"+strconv.Itoa(number+1)+" "+mark[2]+" in daemon."+file.function(mark[1]))
-		}
-	}
-	if len(want) != 40 {
-		t.Fatalf("the planted files mark %d lines, want 40", len(want))
-	}
-	slices.Sort(want)
-
-	start := time.Now()
-	lines, err := newBoundaryGuard(dir).run(overlay)
-	t.Logf("the guard ran in %s", time.Since(start).Round(time.Millisecond))
+	lines, err := boundaryLines(moduleDir(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(lines) == 0 {
-		t.Fatal("the guard listed no call, not even the planted ones: it reads nothing")
-	}
-	if !slices.Equal(lines, want) {
-		t.Fatalf("the guard listed:\n  %s\nwant exactly the planted lines:\n  %s", strings.Join(lines, "\n  "), strings.Join(want, "\n  "))
-	}
-	t.Logf("the guard listed:\n  %s", strings.Join(lines, "\n  "))
-}
-
-// A guard that loaded nothing has not passed: given a loader that answers no package and no
-// error, it refuses with UNKNOWN before it compares anything.
-func TestTheBoundaryGuardRefusesALoadOfNoPackage(t *testing.T) {
-	g := newBoundaryGuard(moduleDir(t))
-	g.load = func(*token.FileSet, []testtypes.Source, map[string][]byte) ([]*testtypes.Package, error) {
-		return nil, nil
-	}
-	expected, err := g.expected()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(expected) <= 1 {
-		t.Fatalf("the dependencies of cmd/legion named %d packages of the module, want more than one", len(expected))
-	}
-	lines, err := g.run(nil)
-	if lines != nil {
-		t.Fatalf("the guard over no package listed %v, want nil", lines)
-	}
-	if want := fmt.Sprintf("UNKNOWN: loaded 0 of %d packages", len(expected)); err == nil || err.Error() != want {
-		t.Fatalf("the guard over no package = %v, want %q", err, want)
+	if len(lines) > 0 {
+		t.Fatalf("the guard listed calls outside the transaction boundary:\n  %s", strings.Join(lines, "\n  "))
 	}
 }

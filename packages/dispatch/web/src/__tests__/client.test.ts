@@ -1876,6 +1876,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
       last_activity: "2026-12-01T00:00:00Z",
       last_seen: 1_700_000_000_900,
       machine_id: "listener-r",
+      machine_label: "example-devpods",
       open_asks: 2,
       roles: ["legion-reviewer"],
       session_id: "reviewer-session",
@@ -1945,6 +1946,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
       host: "box-r",
       last_seen: 1_700_000_000_900,
       machine_id: "listener-r",
+      machine_label: "example-devpods",
       roles: ["legion-reviewer"],
       session_id: "reviewer-session",
       state: "unresponsive",
@@ -2285,10 +2287,12 @@ test("every write method of the client goes through the one keyed path", async (
           ? [prepared, anything]
           : name === "getAgentStreamHistory"
             ? [anything, anything, new AbortController().signal]
-            : // The read modules' one read takes its route's pattern and that route's params.
-              name === "get"
-              ? ["/api/v1/issues/{key}", { key: "CORE-1" }]
-              : Array.from({ length: Math.max(call.length, 4) }, () => anything);
+            : name === "getComment"
+              ? ["comment-1", undefined, new AbortController().signal]
+              : // The read modules' one read takes its route's pattern and that route's params.
+                name === "get"
+                ? ["/api/v1/issues/{key}", { key: "CORE-1" }]
+                : Array.from({ length: Math.max(call.length, 4) }, () => anything);
       await call.apply(api, args);
     } catch {
       // A read the census's answer does not fit; only the requests it made are judged.

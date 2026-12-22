@@ -35,7 +35,9 @@
 #  11. where WORKER_IMAGE_CACHE_DIGEST is anything else, a tag among them, it runs the command
 #      unchanged and prints one line naming the value;
 #  12. where GITHUB_REPOSITORY is unset, or holds a character buildx's --cache-from list would read
-#      (`,` `=` `@`), it runs the command unchanged and prints one line saying so.
+#      (`,` `=` `@`), it runs the command unchanged and prints one line saying so;
+#  13. the build imports a restored local BuildKit cache, with or without a registry cache,
+#      and omits the local import when no restored index is present.
 # In each failing case the command does not run.
 #
 # It prints a PASS: or FAIL: line per property and then `worker-image.test.sh: passed` or
@@ -54,7 +56,8 @@ export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
 export GIT_AUTHOR_NAME='Image test' GIT_AUTHOR_EMAIL=image-test@example.invalid
 export GIT_COMMITTER_NAME='Image test' GIT_COMMITTER_EMAIL=image-test@example.invalid
 export GIT_CEILING_DIRECTORIES="$work"
-unset LEGION_REVISION LEGION_CONTRACT_ORDER PI_LEGION_VERSION PI_ENVOY_VERSION WORKER_IMAGE_CACHE_DIGEST GITHUB_REPOSITORY
+unset LEGION_REVISION LEGION_CONTRACT_ORDER PI_LEGION_VERSION PI_ENVOY_VERSION \
+  WORKER_IMAGE_CACHE_DIGEST GITHUB_REPOSITORY LEGION_WORKER_TAR_CACHE
 
 passed=0
 failed=0
@@ -169,7 +172,7 @@ check "it prints both plugin versions, empty" \
   "$(is "$(printed whole 'worker-image.sh: PI_LEGION_VERSION=') $(printed whole 'worker-image.sh: PI_ENVOY_VERSION=')" "true true")" \
   "stdout $out"
 check "it prints that no registry cache is read, and why" \
-  "$(printed whole "worker-image.sh: no registry cache, so every step builds: WORKER_IMAGE_CACHE_DIGEST is empty (a CI leg sets it from the digest main's worker-image.yaml build saved)")" \
+  "$(printed whole "worker-image.sh: no registry cache: WORKER_IMAGE_CACHE_DIGEST is empty (a CI leg sets it from the digest main's worker-image.yaml build saved)")" \
   "stdout $out"
 
 echo "case 2: the command's failure is the script's"
@@ -268,7 +271,7 @@ for value in main "ghcr.io/cybermonklabs/legion/worker-image-cache:main" "sha256
     "$(is "$(cat "$work/tagged.log" 2>/dev/null)" "$(printf '%s\n' "${build[@]:1}")")" \
     "docker got $(tr '\n' ' ' <"$work/tagged.log" 2>/dev/null)"
   check "it prints one line naming '$value'" \
-    "$(printed tagged "worker-image.sh: no registry cache, so every step builds: WORKER_IMAGE_CACHE_DIGEST is '$value', not sha256:<64 hex digits>")" \
+    "$(printed tagged "worker-image.sh: no registry cache: WORKER_IMAGE_CACHE_DIGEST is '$value', not sha256:<64 hex digits>")" \
     "stdout $out"
 done
 # Two digests on two lines: the anchors hold the whole value, so neither line passes alone.
@@ -284,15 +287,34 @@ check "the command runs unchanged" \
   "$(is "$(cat "$work/norepo.log" 2>/dev/null)" "$(printf '%s\n' "${build[@]:1}")")" \
   "docker got $(tr '\n' ' ' <"$work/norepo.log" 2>/dev/null)"
 check "it prints one line saying why" \
-  "$(printed norepo "worker-image.sh: no registry cache, so every step builds: GITHUB_REPOSITORY is '', not <owner>/<name>")" \
+  "$(printed norepo "worker-image.sh: no registry cache: GITHUB_REPOSITORY is '', not <owner>/<name>")" \
   "stdout $out"
 run csvrepo "$work/whole" WORKER_IMAGE_CACHE_DIGEST="$digest" GITHUB_REPOSITORY='o/n@sha256:x,k=v' -- "${build[@]}"
 check "a repository name holding @ , = : the command runs unchanged" \
   "$(is "$(cat "$work/csvrepo.log" 2>/dev/null)" "$(printf '%s\n' "${build[@]:1}")")" \
   "docker got $(tr '\n' ' ' <"$work/csvrepo.log" 2>/dev/null)"
 check "it prints one line naming that value" \
-  "$(printed csvrepo "worker-image.sh: no registry cache, so every step builds: GITHUB_REPOSITORY is 'o/n@sha256:x,k=v', not <owner>/<name>")" \
+  "$(printed csvrepo "worker-image.sh: no registry cache: GITHUB_REPOSITORY is 'o/n@sha256:x,k=v', not <owner>/<name>")" \
   "stdout $out"
+
+echo "case 13: restore only a local BuildKit cache that is present"
+mkdir -p "$work/tar cache"
+printf '{"schemaVersion":2,"manifests":[]}\n' >"$work/tar cache/index.json"
+run warm "$work/whole" "LEGION_WORKER_TAR_CACHE=$work/tar cache" -- "${build[@]}"
+check "the build imports the local cache and keeps its build arguments and context" \
+  "$(is "$(cat "$work/warm.log" 2>/dev/null)" "$(printf '%s\n' buildx build --cache-from \
+    "type=local,src=$work/tar cache" "${build[@]:3}")")" "docker got $(cat "$work/warm.log" 2>/dev/null)"
+run both "$work/whole" "LEGION_WORKER_TAR_CACHE=$work/tar cache" \
+  WORKER_IMAGE_CACHE_DIGEST="$digest" GITHUB_REPOSITORY=cybermonklabs/legion -- "${build[@]}"
+check "the build imports both caches when both are present" \
+  "$(is "$(cat "$work/both.log" 2>/dev/null)" "$(printf '%s\n' buildx build --cache-from \
+    "type=local,src=$work/tar cache" "${build[@]:3}" --cache-from \
+    "type=registry,ref=ghcr.io/cybermonklabs/legion/worker-image-cache@$digest")")" \
+  "docker got $(cat "$work/both.log" 2>/dev/null)"
+run missing "$work/whole" "LEGION_WORKER_TAR_CACHE=$work/missing" -- "${build[@]}"
+check "the build still runs without an import on a cache miss" \
+  "$(is "$(cat "$work/missing.log" 2>/dev/null)" "$(printf '%s\n' "${build[@]:1}")")" \
+  "docker got $(cat "$work/missing.log" 2>/dev/null)"
 
 if [ "$failed" -eq 0 ]; then
   echo "worker-image.test.sh: passed"

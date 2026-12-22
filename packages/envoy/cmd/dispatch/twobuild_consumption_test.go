@@ -27,7 +27,8 @@ import (
 // receipt are its build link. This tree's server and CLI are built inside this test spawn, or,
 // where a Bazel target declares them (twoBuildCurrentSource), are that target's runfiles, so their
 // link is the current-build receipt the same spawn writes as it builds or opens each one
-// (twoBuildCurrentBuild), read against the GITHUB_SHA in that spawn's environment.
+// (twoBuildCurrentBuild), read against the GITHUB_SHA in that spawn's environment, or against the
+// commit the target declares.
 // Neither link shows which sources the compiler read. Controls describe their different inputs
 // rather than claiming an ordinary build.
 type twoBuildInput struct {
@@ -53,7 +54,7 @@ func (b previousBuild) executable() twoBuildExecutable {
 func currentTwoBuildExecutable(t *testing.T) twoBuildExecutable {
 	t.Helper()
 	dir, commit := twoBuildCurrentSource(t)
-	path := cmdtest.BuildStamped(t, "envoy-dispatch", commit)
+	path := cmdtest.BuildStamped(t, "envoy-dispatch", commit, serverTag)
 	keepTwoBuildCurrentBuild(t, "envoy-dispatch", path, twoBuildServerBuilder("cmdtest.BuildStamped"), dir, commit)
 	return twoBuildExecutable{path: path, stamp: commit,
 		input: twoBuildInput{Directory: dir, CheckoutCommit: commit}}
@@ -62,7 +63,7 @@ func currentTwoBuildExecutable(t *testing.T) twoBuildExecutable {
 func unstampedTwoBuildExecutable(t *testing.T, control string) twoBuildExecutable {
 	t.Helper()
 	dir, commit := twoBuildCurrentSource(t)
-	return twoBuildExecutable{path: cmdtest.Build(t, "envoy-dispatch"), input: twoBuildInput{
+	return twoBuildExecutable{path: cmdtest.Build(t, "envoy-dispatch", serverTag), input: twoBuildInput{
 		Directory: dir, CheckoutCommit: commit, Control: control,
 	}}
 }
@@ -377,10 +378,10 @@ func keepTwoBuildConsumption(t *testing.T, record twoBuildConsumption) {
 // holds the commit the checkout showed and its tree status, which are what the checkout showed, not
 // a requirement: a changed checkout still builds and runs, its receipt records a non-empty status,
 // and the reader compares commit with the GITHUB_SHA in the spawn's environment, which Bazel's
-// execution log records (env_inherit in BUILD.bazel), and refuses a receipt with a status. A
-// declared receipt (builder bazel, declared true) names the runfile and the commit the target
-// declares (currentCommitVariable): it reads no checkout, so it has no tree status, and the sources
-// it was built from are the target's inputs, which Bazel's key for the target holds.
+// execution log records (env_inherit in BUILD.bazel; no test reads it), and refuses a receipt with
+// a status. A declared receipt (builder bazel, declared true) names the runfile and the commit the
+// target declares (currentCommitVariable): it reads no checkout, so it has no tree status, and the
+// sources it was built from are the target's inputs, which Bazel's key for the target holds.
 type twoBuildCurrentBuild struct {
 	Schema           int    `json:"schema"`
 	Kind             string `json:"kind"`

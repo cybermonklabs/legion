@@ -12,7 +12,7 @@ go_binary(
     name = "nextrelease",
     embed = [":nextrelease_lib"],
     visibility = [
-        "//packages/envoy:__pkg__",  # //packages/envoy:go_tree_srcs lists it
+        "//packages/envoy:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )

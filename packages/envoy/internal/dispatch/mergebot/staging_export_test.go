@@ -185,21 +185,18 @@ func TestJudgeRunReadsTheStagingGates(t *testing.T) {
 
 func TestStagingSetupRecognizesGraphCIStepIdentities(t *testing.T) {
 	for _, name := range []string{
-		"Download the targets job's checkout", "Check out this run's commit from the targets job's checkout",
-		"Download this run's selection", "Pull the test container images", "Wait for the test container images",
+		"Download this run's selection", "Pull the test container images",
 		"Run ./.github/actions/install-model-tools",
-		"Set up Go for the graph checks", "Set up Bazel for the graph checks",
 		"Run ./.github/actions/install-tmux", "Run ./.github/actions/install-zsh",
 		"Run docker/setup-buildx-action",
-		"Set up Bazel and bazel-diff", "Generate en_US.UTF-8 where the runner lacks it",
-		"Lay out Oh My Pi from Bazel's repository",
+		"Give the worker image build its restored tar cache",
+		"Set up Bazel", "Generate en_US.UTF-8 where the runner lacks it",
 	} {
 		if !StagingSetupStep(name) {
 			t.Errorf("setup identity %q not recognized", name)
 		}
 	}
-	for _, name := range []string{"Validate this leg's selection", "Prepare this leg's tests", "Run this leg's ordinary bazel test", "Judge this leg",
-		"Check the graph, its inputs, the image triggers and the Go test name lists"} {
+	for _, name := range []string{"Validate this leg's selection", "Prepare this leg's tests", "Run this leg's ordinary bazel test", "Judge this leg"} {
 		if StagingSetupStep(name) {
 			t.Errorf("member-controlled step %q recognized as setup", name)
 		}

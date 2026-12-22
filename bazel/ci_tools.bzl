@@ -15,9 +15,6 @@ pinned_release_archive: an asset that a pin file of its own names and a Dockerfi
   digest of (Oh My Pi: .omp-pin and ARG OMP_SHA256), whose one source is the release.
 npm_pinned_tarball: an npm package at the version a pin file names (Claude Code's .claude-code-pin,
   Codex's .codex-pin), held to its registry integrity.
-source_manifest_archive: a source archive a JSON manifest names by URL and SHA-256, kept whole and
-  unextracted, for a build action that checks and builds it (the leak guard's push recorder:
-  .github/actions/install-strace/source.json, which install.sh reads too, so it stays the one pin).
 
 Each repository writes ci_tools_row.txt at its root, one line naming what it holds: a tool entry
 (bazel/tools/defs.bzl) names that file where it needs the repository's own directory (QUINT_HOME).
@@ -26,10 +23,11 @@ Each repository writes ci_tools_row.txt at its root, one line naming what it hol
 def ci_tools_row(text, name):
     """The fields of the row `name` under tools: in .github/ci-tools.yaml, as strings.
 
-    A row starts at a `  - ` line under `tools:` and holds flat `key: value` lines indented four
-    spaces; its `name:` may sit on the dash line or below it, as the manifest's first row, which
-    opens with a comment, has it. Starlark has no YAML reader, and a row of another shape fails its
-    caller's fetch by name.
+    A row starts at a `  -` line under `tools:`, alone or with a first key or a comment after it,
+    and holds flat `key: value` lines indented four spaces; its `name:` may sit on the dash line or
+    below it, as the manifest's first row, which opens with a comment, has it. Starlark has no YAML
+    reader, and a row of another shape fails its caller's fetch by name. ci_tools_excerpt
+    (bazel/ci_tools_excerpt.bzl) reads a row in this shape too.
     """
     rows = []
     in_tools = False
@@ -41,7 +39,7 @@ def ci_tools_row(text, name):
             continue
         if line and not line.startswith(" ") and not line.startswith("#"):
             break
-        if line.startswith("  - "):
+        if line.startswith("  - ") or line.rstrip() == "  -":
             rows.append({})
             line = "    " + line[len("  - "):]
         if not rows:
@@ -76,7 +74,7 @@ _ARCHIVES = (".tar.gz", ".tgz", ".tar.xz", ".txz", ".tar.zst", ".tzst", ".zip", 
 
 # The sources a row reads at an address it writes out: its primary (`primary`, with
 # `primary_member`), or a second source (`second_url`, with `second_member`).
-_URL_SOURCES = ("github-release", "pypi", "pulumi-releases", "helm-releases", "nodejs-dist")
+_URL_SOURCES = ("github-release", "pypi", "pulumi-releases", "helm-releases")
 
 def _base_name(url):
     return url.rpartition("/")[2]
@@ -332,36 +330,4 @@ npm_pinned_tarball = repository_rule(
         "version": attr.string(default = "{version}", doc = "The package version, {version} being the pin's: Codex publishes each platform as <version>-<platform>."),
     },
     doc = "An npm package's tarball at the version a pin file names, held to its sha512 integrity.",
-)
-
-def _source_manifest_archive_impl(rctx):
-    manifest = json.decode(rctx.read(rctx.attr.manifest))
-    for field in ("version", "archive_url", "archive_sha256"):
-        if not manifest.get(field):
-            fail("source_manifest_archive: %s holds no %s" % (rctx.attr.manifest, field))
-    url, digest, version = manifest["archive_url"], manifest["archive_sha256"], manifest["version"]
-    if not url.startswith("https://"):
-        fail("source_manifest_archive: %s names %s, which is no https:// address" % (rctx.attr.manifest, url))
-    archive = _base_name(url)
-
-    # One source, held to the manifest's digest; the repository cache holds it after the first
-    # fetch, so a fetch whose cache holds it downloads nothing. The size the manifest also names is
-    # the build's own check (install.sh --archive), as the digest is.
-    if not rctx.download(url = url, output = archive, sha256 = digest, allow_fail = True).success:
-        fail("source_manifest_archive: %s, which %s names, did not download with the sha256 %s it pins" % (url, rctx.attr.manifest, digest))
-    rctx.file("ci_tools_row.txt", "%s %s %s\n" % (rctx.attr.row, version, digest))
-    rctx.file("BUILD.bazel", """filegroup(
-    name = "archive",
-    srcs = [%s],
-    visibility = ["//visibility:public"],
-)
-""" % json.encode(archive) + _ROW_EXPORT)
-
-source_manifest_archive = repository_rule(
-    implementation = _source_manifest_archive_impl,
-    attrs = {
-        "manifest": attr.label(allow_single_file = True, mandatory = True, doc = "The JSON manifest: version, archive_url and archive_sha256, as install-strace's source.json holds them."),
-        "row": attr.string(mandatory = True, doc = "The name ci_tools_row.txt gives what the repository holds."),
-    },
-    doc = "A source archive a JSON manifest names by URL and SHA-256, as :archive, unextracted.",
 )

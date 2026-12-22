@@ -1,19 +1,32 @@
 # Notes for the checks the lint job ran
 
 The lint job and its workflow are gone: each of its checks is a Bazel test, which a test leg of
-`.github/workflows/ci.yaml` runs wherever a change reaches it, or a step of the `targets` job of
+`.github/workflows/ci.yaml` runs wherever the run's selection holds it, or a step of the `targets` job of
 ci.yaml where it asks Bazel about the whole graph
 ([whole-graph checks](ci-job-targets.md#whole-graph-checks-and-other-targets-steps)).
-The quality report runs in its own job, `quality`; the sections here describe checks that outlived the lint job.
+The quality report runs in `pr-title`; the sections here describe checks that outlived the lint job.
 
 ## Where each check runs now
 
 Each lint check is a Bazel test selected by the build graph.
-Pull requests run every check their changes reach, except a check tagged `slow` (one measured above 600 s uncached in `.github/ci/test-times.json`); merge groups run reached checks and Bazel's cache answers unchanged inputs.
-The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:check_daemon_api_contract`), changed-file ShellCheck (`//.github/scripts:shellcheck_changed`), whole-tree Biome (`//.github/scripts:check_biome_tree`), the TypeScript tests' sleep rule (`//.github/scripts:check_biome_sleeps`) and release notices (`//.github/scripts:go_release_notices`) run as targets.
+On a pull request the legs run the reached checks that are sandboxed and whose timeout is short or moderate, and `pr-title` runs Biome itself ([lint that decides](#lint-that-decides)); a merge group requests every check, and Bazel's cache answers each one whose inputs did not change.
+The Gazelle diff (`//:gazelle_test`), daemon API contract (`//.github/scripts:check_daemon_api_contract`), whole-tree ShellCheck (`//.github/scripts:shellcheck_tree`, one cached ShellCheck action for each shell file, `bazel/shellcheck.bzl`), whole-tree Biome (`//.github/scripts:check_biome_tree`), the TypeScript tests' sleep rule (`//.github/scripts:check_biome_sleeps`) and release notices (`//.github/scripts:go_release_notices`) run as targets.
 Go formatting runs through the `gofmt` targets named in `.github/scripts/gofmt-check.sh`, which check the daemon, tools, skill-scenario and e2e-library Go files.
 The code rules of `packages/envoy/internal/lint` run as `//packages/envoy:code_rules_vet` ([the code-rule vet](#the-code-rule-vet)).
 The test inventory is a whole-graph check in the `targets` job or a test leg.
+
+## Lint that decides
+
+On a pull request that is not a draft, lint decides `ci-ok` in two places.
+`pr-title` runs one step after its text check, which fails the job, and so `ci-ok`: "Check the whole tree with Biome" (`.github/scripts/check-biome-tree.sh`, the Biome that `bun.lock` pins over the whole tree).
+A draft's `pr-title` does not run it.
+Its Bazel target, `//.github/scripts:check_biome_tree`, is `external`, so a pull request's legs leave it out ([the pull-request selection](ci-job-targets.md#the-pull-request-selection)) and the merge group or the train runs it.
+
+The legs run each lint target the change reaches that is sandboxed and whose timeout is short or moderate, as they run any reached test: `//:gazelle_test`, the `gofmt` targets, the tree checks of `_TREE_CHECKS` in `.github/scripts/families/tree_checks.bzl` such as `//.github/scripts:quality_class_census`, `//.github/scripts:check_azure_cli_lock`, the whole-tree ShellCheck `//.github/scripts:shellcheck_tree` (every change reaches it through `//:tree`, and Bazel's cache answers each file it did not change), and the analyzers' own `go_analysis_test` targets.
+The lint targets that are `external` or whose timeout is long run in the merge group or the train alone: `//.github/scripts:check_daemon_api_contract` (external), `//packages/envoy:code_rules_vet`, `//.github/scripts:go_release_notices` and `//.github/scripts:dispatch_boundary` (each with a long timeout).
+
+golangci-lint's full rule set and knip run in no CI job and decide nothing until main passes them, since a check of either would fail every pull request: measured on 2026-12-20 from the base commits of main's quality reports, knip found 789 issues at main, and golangci-lint 4,169 findings in the 132 packages those changes touched.
+The quality report decides nothing ([the quality report](#the-quality-report)), and the repository variable `QUALITY_REPORT` is `off`, so `pr-title` builds and runs no report.
 
 ## The sleep rule of the TypeScript tests
 
@@ -71,13 +84,15 @@ Its log starts with `code-rules help`, which names every analyzer, and names eac
 The target reads the tag sets from the script at run time, so a new tag needs no edit of a BUILD file.
 It holds every file of the module, the script and `.github/scripts/go-vet-tool.sh` in its data (`//packages/envoy:tree`, `//.github/scripts:go_build_tags.py`, `//.github/scripts:go-vet-tool.sh`), so a change to any of them reaches it, and Bazel reuses its result only for an unchanged tree.
 The analyzers' own tests are the `go_test` targets of the packages under `internal/lint`, of the kind `go_analysis_test`, which Gazelle writes there and which run analysistest with the declared go.
+A census test among them, which stats each module file or package directory its analyzer's data names (`linttest.RequireFiles`, `RequirePackages`), holds in its data the `go_files` of each package that holds one (storewriters holds the `test_files`, since it lists each driver's directory for a `_test.go` file), not the whole module, so an edit to a package of `packages/envoy` that is neither in its data nor among its Go dependencies reruns none of them: an entry in a package the data does not hold fails as a file missing from the module, and the fix is that package's `go_files` in the test's `BUILD.bazel`.
 
 The vet starts from an empty Go build cache, the one the declared go keeps under the test's own `TEST_TMPDIR` (`bazel/tools/with-tools.sh`), and it must.
 go vet keys a package's vet result on the package's compile, which hashes only the files the build compiles, with the vet tool, its flags and the facts of the packages it imports.
 Some analyzers also read the files the build leaves out (`pass.IgnoredFiles`), so a cache that held an earlier tree's results could pass a new finding in such a file.
-The tag sets share that one cache within the run, and `code-rules` runs through `go-vet-tool.sh`, which keeps the multichecker's `-tags` flag out of each package's vet key (that script says why), so a package that two sets build alike is compiled and vetted once.
+The tag sets share that one cache within the run, and `code-rules` runs through `go-vet-tool.sh`, as the darwin vet does, which keeps the multichecker's `-tags` flag out of each package's vet key (that script says why), so a package that two sets build alike is compiled and vetted once.
 
-The target is tagged `exclusive`: its go vet compiles several of the module's packages at once, including the dispatch API's, so Bazel runs it alone, after the leg's other tests.
+The target is tagged `exclusive-if-local`: its go vet compiles several of the module's packages at once, the dispatch API's among them, as the darwin vet does, whose compiles held 11.5 GB at once in a test-x86_64 leg (`packages/envoy/BUILD.bazel`, `go_vet_darwin`).
+So Bazel runs it alone, after the leg's other tests.
 
 ## Why every buildx step skips the builder's teardown
 
@@ -129,38 +144,38 @@ The fix is `bazel run //:gazelle` from the repository root, followed by committi
 
 ## The quality report
 
-`pr-title` checks the pull request's text: no draft or schedule.
+`pr-title` checks the pull request's text, then runs its quality report.
+The text check keeps its own admission: no draft or schedule.
+The report runs on every pull request, a draft too, after the text check whatever its result, and nothing it does decides the job's result.
 A dispatch (a named job, a release comparison, the train or main) starts no `pr-title`: none of its steps checks anything there, so such a run starts only its route's jobs.
 Its name keeps the dispatch's own, so no check run of a dispatch carries the plain `pr-title` whether GitHub names the skipped job or not.
-A run of another label's event than `merge-window:held` starts neither `pr-title` nor `quality` ([the pull-request gate](ci-job-targets.md#the-pull-request-gate)).
 
-On every pull request, including a draft, the `quality` job runs the quality report independently of `targets` and of `pr-title`.
-No job needs it: `ci-ok` and the required `pr-title`, which checks the pull request's text alone, finish without waiting for the report.
-When the report ran in `pr-title`, that job's 90th percentile on the passing pull-request runs of 2026-12-17 was 14.18 minutes, mostly the report's wait, and `ci-ok` waited for it.
-Every report step uses `!cancelled()` and `continue-on-error`, so a report or setup failure fails no job and no check; the report's verdict is the `quality-report` check below.
-Cancellation still stops the report's wait; the job runs on no event but a pull request.
+On every pull request, including a draft, `pr-title` runs the quality report independently of `targets`.
+The text check still runs first, only on a ready pull request or a merge group, never on a draft, dispatch or schedule.
+Its failure does not suppress the report: every report step uses `!cancelled()` and `continue-on-error`, so a report or setup failure cannot fail an otherwise valid title check.
+Cancellation still stops the report's wait; non-pull-request runs do no report work.
 
 The job checks out the full pull-request merge tree, fetches HEAD's and main's history without their files ([the comparison base](ci-job-targets.md#the-comparison-base)), and resolves its base with `.github/scripts/edited-migrations-base.sh`, the same base writer `targets` uses.
-A failed fetch loses the report alone, since the base writer then refuses the shallow checkout.
+A failed fetch loses the report alone on a pull request, since the base writer then refuses the shallow checkout; on a merge group it fails the job before the text check reads the group's range.
 It restores the native `go-envoy` cache filled by `ci-caches.yaml`, installs the dependencies, builds tools/quality/cmd/quality and starts `quality report` in its own harness pool.
 The report compares that base with a worktree of the checked-out merge head, using the head's tools and the base's configuration.
 The worktree keeps the tools' installs and build outputs out of the checkout holding the report binary and scripts.
 All eight tools and the base/head original/twin comparisons are unchanged.
-The pool retains its 15-minute bound and the report its 14-minute deadline; its wait, provenance and upload stay together in `quality`.
-The repository variable `QUALITY_REPORT=off` disables the build and report, and `quality` then uploads no `quality-report` artifact, so quality-report-post.yaml posts no check; deleting the variable enables them.
+The pool retains its 15-minute bound and the report its 14-minute deadline; its wait, provenance and upload stay together in `pr-title`.
+The repository variable `QUALITY_REPORT=off` disables the build and report, and `pr-title` then uploads no `quality-report` artifact, so quality-report-post.yaml starts no posting job; deleting the variable enables them.
 
-The job has a provisional 25-minute ceiling, also passed as `JOB_TIMEOUT_MINUTES`.
-The known bounds total 20 minutes: the history fetch's 2, the base writer's 1, the report's 14-minute deadline and the 3 minutes the report leaves for the steps after it.
-The other 5 minutes allow for the checkout and the report setup, whose individual steps have no existing bounds.
+The job has a provisional 35-minute ceiling, also passed as `JOB_TIMEOUT_MINUTES`.
+The known bounds total 30 minutes: the old title/checkout allowance of 10, the base writer's 3, the report's 14-minute deadline and the 3 minutes the report leaves for the steps after it.
+The other 5 minutes allow for report setup, whose individual steps have no existing bounds.
 This ceiling is unmeasured: it is not a ten-minute-job exception or a measured timing pass.
-Setup that takes longer can still narrow the report's deadline, which the report records.
+Setup that takes longer can still narrow the report's deadline, which the report records; the resulting job and graph still need their required timing measurements.
 
 Inside the report's deadline, each tool's plan and each of its two sides have a deadline of their own: 9 minutes for golangci-lint and 6 minutes for every other tool (`GolangciDeadline` and `DefaultDeadline` in `tools/quality/internal/run/env.go`).
 A side that its deadline ends is a FAILED row that names the deadline and compares nothing, and the report's conclusion is then failure.
 golangci-lint's base side runs first: it builds golangci-lint, and analyses every package the change's packages import while golangci-lint's own cache is empty.
 On the merge of a change to six packages of `packages/envoy/internal/dispatch` (merge tree 91cb99c1b97e), with the per-side deadline lifted, the three legs of scratch run 49746656861 measured that base side at 5m21s, 6m51s and 7m01s, the head side at 3m38s to 4m38s, and the whole golangci-lint row at 8m59s to 11m39s.
 The longest base side times 1.15 is 8m04s, rounded up to 9 minutes.
-With 9 minutes, the report over that merge, run as `pr-title` ran it then, finished in 658.0 s and 615.1 s (scratch runs 49751228376 and 49752447649), its golangci-lint row in 10m53s and 10m10s.
+With 9 minutes, the report over that merge, run as `pr-title` runs it, finished in 658.0 s and 615.1 s (scratch runs 49751228376 and 49752447649), its golangci-lint row in 10m53s and 10m10s.
 At 6 minutes, golangci-lint's base side failed 30 of the 113 reports that the 150 latest pull-request runs of ci.yaml (created 2026-12-16 04:59Z to 07:46Z) left.
 The tools still run one after another under the report's 14 minutes: the longest row times 1.15, 13m24s, fits, but a change that selects both golangci-lint and tsc can now reach the report's deadline in tsc, which then fails tsc and each selected tool after it, each a FAILED row.
 Of the 40 reports in that sample that selected both, 8 had golangci-lint stop at 6 minutes and tsc then complete: those are the reports where the report's deadline can now end tsc instead.
@@ -182,7 +197,7 @@ No type-check result or previous report is reused: both sides still run the stri
 
 The artifact `quality-report` holds report.json, the conclusion, check-summary.md and provenance.json for 30 days.
 Provenance identifies the run, attempt and pull-request head, distinct from the merge head the report compares.
-After CI finishes, main's quality-report-post.yaml checks that provenance and posts the nonrequired `quality-report` check on a same-repository pull request's head.
+After a CI run that was not skipped, while `QUALITY_REPORT` is not `off`, main's quality-report-post.yaml checks that provenance and can post the nonrequired `quality-report` check on a same-repository pull request's head.
 A fork gets the job summary but no published check.
 No CI job needs `checks: write` for this follow-up.
 The report gives `GH_TOKEN` only to its read of the job's record and removes it before starting tools, git or Docker.

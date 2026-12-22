@@ -49,7 +49,6 @@ go_test(
     name = "admit_test",
     timeout = "eternal",  # keep
     srcs = [
-        "accepted_ancestor_line_test.go",
         "admission_block_test.go",
         "admit_test.go",
         "adopt_test.go",
@@ -125,6 +124,7 @@ go_test(
         "main_test.go",
         "member_claims_test.go",
         "memory_test.go",
+        "merge_read_held_word_test.go",
         "merged_new_work_test.go",
         "next_change_start_test.go",
         "next_change_write_test.go",
@@ -199,8 +199,8 @@ go_test(
         "stopped_before_work_test.go",
         "stopped_worker_test.go",
         "tick_slots_test.go",
-        "todo_wake_restart_test.go",
         "todo_wake_test.go",
+        "tree_clear_merge_test.go",
         "tree_lifecycle_test.go",
         "tree_quiet_test.go",
         "tree_run_reads_test.go",
@@ -231,12 +231,10 @@ go_test(
     env = {
         "LEGION_TEST_GO_EXPORT_DATA": "$(rlocationpath :record_export_data)",
     },  # keep
-    # Its tests use servers of the target's own (services): the nats_jetstream service, not the
-    # job's NATS, which is core-only nats 2.15.1, and a Postgres server. They run no go command:
-    # held_reasons_test.go type-checks the record package's source against the compiled types
-    # record_export_data holds (testtypes.CompiledDependencies). So it runs in the sandbox under
-    # block-network, reaches no server a job runs, and its passes are cached.
-    # admit_operation_race_test takes its servers.
+    # The target starts its own NATS JetStream and Postgres servers and does not use the job's
+    # services. Both held-reason tests type-check the record package's source against the compiled
+    # types in record_export_data (testtypes.CompiledDependencies), so neither needs host Go.
+    # admit_operation_race_test starts the same services.
     services = [
         "nats_jetstream",
         "postgres",
@@ -277,9 +275,9 @@ go_test(
         "//packages/daemon/internal/testtypes",
         "//packages/daemon/internal/testwait",
         "//packages/daemon/internal/treelifecycle",
+        "//packages/daemon/internal/treelock",
         "//packages/daemon/internal/workflow",
         "//packages/daemon/internal/workflow/workflowtest",
-        "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -297,26 +295,12 @@ go_test_part(
         anchored(OPERATION_RACE_TESTS),
     ],
     deadline = 900,
-    job_services = [],
     race = "on",
     services = [
         "nats_jetstream",
         "postgres",
     ],
     tags = ["x86_64"],
-)
-
-# Files the tests of other packages read, each named in the data of that test.
-# keep
-exports_files(
-    [
-        "admit.go",
-        "awaiting_person_test.go",
-        "hold_test.go",
-    ],
-    visibility = [
-        "//packages/daemon/internal/workflow:__pkg__",
-    ],
 )
 
 # The compiled types of the record package and of everything it imports, which held_reasons_test.go

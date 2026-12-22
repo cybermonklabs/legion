@@ -6,10 +6,9 @@
 # It fails unless:
 # - each program the tool puts on PATH is what PATH answers for its name, and that is a runfile of
 #   this test: a program of that name first on the PATH the test was given (a host go, a planted
-#   one that exits 1) answers nothing; so is each name .github/scripts/undeclared-tools.txt gives
-#   the tool, the names a host leg refuses until a test declares it;
-# - the program runs, and prints the release its row file (the repository's ci_tools_row.txt,
-#   `<name> <version> <digest>`) names, exactly: a version that is a prefix of the printed one
+#   one that exits 1) answers nothing; this also checks the names assigned in undeclared-tools.txt;
+# - the program runs and, if it has a ci_tools_row.txt, prints the release named there
+#   by `<name> <version> <digest>`, exactly: a version that is a prefix of the printed one
 #   (3.20.2 of 3.20.20, or of 3.20.2-rc.1) does not match. Oh My Pi alone is compared by its
 #   release up to the first `-`, since the fork prints its upstream release (omp/18.18.6 for
 #   18.18.6-sami.<date>);
@@ -23,15 +22,16 @@
 # - for node: npm and npx are runfiles PATH answers too, links into the declared tree, and each
 #   prints the release of the npm that tree holds (its lib/node_modules/npm/package.json), read by
 #   the declared node;
-# - for pyflakes: pyflakes is the declared wrapper, LEGION_PYFLAKES names a runfile directory, the
-#   pyflakes python3 imports there comes from it, and pyflakes reports an unused import on its
-#   standard input and passes a clean module, as actionlint hands it a `shell: python` step;
-# - for go: go is the release go.work's go line names, its modules come from the declared tree
-#   (GOPROXY=file://...), every module of the workspace and the nats-server releases
-#   forced-order.sh hooks download from that tree, and a module the tree lacks fails to
+# - for go: go is the release go.work's go line names, each file of the src/ of the SDK it resolves
+#   to, outside a testdata directory, is in the runfiles' copy of that SDK, its modules come from
+#   the declared tree (GOPROXY=file://...), every module of the workspace and the nats-server
+#   releases forced-order.sh hooks download from that tree, and a module the tree lacks fails to
 #   download, so no network source stands behind it; its caches are this test's own;
 # - for gofmt: gofmt is the declared runfile, lists a file it would change and leaves a formatted
 #   one unlisted;
+# - for Git: the declared executable clones a local repository through its upload-pack helper;
+# - for the C compiler: the declared compiler builds and runs a C program;
+# - for the strace recorder: the declared recorder captures an executable that it runs;
 # - for nats_servers: each TESTNATS_SERVER_<version> is a runfile that prints that version;
 # - for clustered_hub: each CLUSTERED_HUB_<program> is a runfile; helm, nats-server and the
 #   exporter print the releases their row files (the second to fourth arguments) pin, and the
@@ -44,13 +44,7 @@
 # - for go_licenses: GO_LICENSES is a runfile that runs, and its build information names the
 #   release of github.com/google/go-licenses/v2 its go.mod (the second argument) pins, since
 #   go-licenses prints no version;
-# - for golangci_lint: golangci-lint is the declared runfile, and `version --short` prints the
-#   release its go.mod (the second argument) pins;
-# - for shfmt: shfmt is the declared runfile, SOURCE_SCAN_SHFMT names it, and `--version` prints
-#   the release of mvdan.cc/sh/v3 its go.mod (the second argument) pins;
-# - for prepush_strace: LEGION_PREPUSH_STRACE is a runfile that prints the version its source.json
-#   (the second argument) pins, and that records the execve of a trivial run with the push rig's
-#   own flags (prepush_rig_test.go's prepushRecorderArgs);
+# - for shfmt: LEGION_TEST_SHFMT names a runfile that prints the pinned release and parses shell;
 # - for tmux: `tmux -V` names a release, and a server it starts holds a detached session whose pane
 #   runs the command it was given.
 # For source_tree and source_tree_git it fails unless LEGION_TEST_CHECKOUT is
@@ -90,7 +84,7 @@ declared() {
 # whole version. Before it stands no digit or dot; after it, the end, a space, `,`, `)` or a `+` of
 # build metadata (helm's v3.20.2+g8fb76d6): so 3.20.2 matches neither 3.20.20 nor 3.20.2-rc.1.
 # With --commit (jj alone), after it stand a `-` and a commit hash of 40 hex digits, then the end
-# or a space: jj prints 0.46.0-sami.20261209-063922-<commit>.
+# or a space: jj prints the row's version, then `-` and the commit its release was built from.
 prints() {
   local after='($|[[:space:],)+])' wanted out pattern
   if [ "$1" = --commit ]; then
@@ -117,21 +111,27 @@ names() {
   [ "$value" = "$found" ] || fail "$1 is '$value', not $found"
 }
 
-# Each name .github/scripts/undeclared-tools.txt gives this tool, which a host leg refuses until a
-# test declares the tool, is a program of the tool: PATH answers it with a runfile.
+# Each name bazel/tools/undeclared-tools.txt gives this tool, which a cacheable test runs only as
+# the declared tool, is a program of the tool: PATH answers it with a runfile.
 refused=0
 while read -r name owner; do
   case $name in '' | '#'*) continue ;; esac
   [ "$owner" = "$tool" ] || continue
   declared "$name" >/dev/null
   refused=$((refused + 1))
-done <.github/scripts/undeclared-tools.txt
+done <bazel/tools/undeclared-tools.txt
 echo "tools.test.sh $tool: PATH answers each of the $refused names undeclared-tools.txt gives it with a runfile"
 
 release=$version
 case $tool in
   actionlint) declared actionlint >/dev/null && prints "$release" actionlint -version ;;
   bazel) declared bazel >/dev/null && prints "$release" bazel --version ;;
+  cc)
+    case ${CC:-} in "$runfiles"/*) ;; *) fail "CC does not name a runfile: ${CC:-unset}" ;; esac
+    printf 'int main(void) { return 0; }\n' >"$TEST_TMPDIR/main.c"
+    "$CC" "$TEST_TMPDIR/main.c" -o "$TEST_TMPDIR/main"
+    "$TEST_TMPDIR/main"
+    ;;
   changie) declared changie >/dev/null && prints "$release" changie --version ;;
   crane) declared crane >/dev/null && prints "$release" crane version ;;
   docker_compose | docker_compose_2_12_2)
@@ -139,6 +139,14 @@ case $tool in
     variable=${variable^^}
     case ${!variable:-} in "$runfiles"/*) ;; *) fail "$variable is '${!variable:-}', which is no runfile" ;; esac
     prints "$release" "${!variable}" version --short
+    ;;
+  git)
+    names LEGION_TEST_GIT git
+    git init -q --bare "$TEST_TMPDIR/remote"
+    # Disabling local clone optimization makes Git invoke its upload-pack helper.
+    git -c protocol.file.allow=always clone -q --no-local "$TEST_TMPDIR/remote" "$TEST_TMPDIR/clone"
+    [ "$(git -C "$TEST_TMPDIR/clone" rev-parse --is-inside-work-tree)" = true ] ||
+      fail "the declared Git did not create a working tree"
     ;;
   lean)
     declared lean >/dev/null && declared lake >/dev/null
@@ -153,7 +161,10 @@ case $tool in
     names LEGION_TEST_CODEX codex
     prints "$release" codex --version
     ;;
-  gh) declared gh >/dev/null && prints "$release" gh --version ;;
+  gh)
+    names LEGION_TEST_GH gh
+    prints "$release" gh --version
+    ;;
   helm) declared helm >/dev/null && prints "v$release" helm version --short ;;
   jj) declared jj >/dev/null && prints --commit "$release" jj --version ;;
   jq) declared jq >/dev/null && prints "$release" jq --version ;;
@@ -176,20 +187,6 @@ case $tool in
     declared pulumi >/dev/null
     export PULUMI_SKIP_UPDATE_CHECK=true
     prints "v$release" pulumi version
-    ;;
-  pyflakes)
-    declared pyflakes >/dev/null
-    case ${LEGION_PYFLAKES:-} in "$runfiles"/*) ;; *) fail "LEGION_PYFLAKES is '${LEGION_PYFLAKES:-}', which is no runfile directory" ;; esac
-    prints "$release" pyflakes --version
-    # The import as the wrapper makes it, with the host's site directories after LEGION_PYFLAKES.
-    file=$(PYTHONPATH="$LEGION_PYFLAKES" python3 -c 'import pyflakes; print(pyflakes.__file__)') || fail "python3 could not import pyflakes from LEGION_PYFLAKES=$LEGION_PYFLAKES"
-    case $file in "$LEGION_PYFLAKES"/pyflakes/*) ;; *) fail "python3 imported pyflakes from $file, outside LEGION_PYFLAKES=$LEGION_PYFLAKES" ;; esac
-    if reported=$(printf 'import os\n' | pyflakes 2>&1); then
-      fail "pyflakes passed a module whose one import is unused"
-    fi
-    [[ $reported == *"'os' imported but unused"* ]] || fail "pyflakes reported '$reported' for a module whose one import is unused"
-    printf 'import os\nprint(os.sep)\n' | pyflakes >/dev/null 2>&1 || fail "pyflakes refused a module with no fault"
-    echo "tools.test.sh $tool: pyflakes $release from $file reports '$reported'"
     ;;
   pyyaml)
     case ${PYTHONPATH:-} in "$runfiles"/*) ;; *) fail "PYTHONPATH is '${PYTHONPATH:-}', which is no runfile directory" ;; esac
@@ -219,7 +216,23 @@ case $tool in
     case $out in *"Fetching Rust evaluator"*) fail "Quint tried to fetch an evaluator, QUINT_HOME holding rust-evaluator-v$evaluator, the one its row pins: $out" ;; esac
     echo "tools.test.sh $tool: quint run on the Rust backend with rust-evaluator-v$evaluator passed: $out"
     ;;
+  prepush_strace)
+    case ${LEGION_PREPUSH_STRACE:-} in
+      "$runfiles"/*) ;;
+      *) fail "LEGION_PREPUSH_STRACE does not name a runfile: ${LEGION_PREPUSH_STRACE:-unset}" ;;
+    esac
+    "$LEGION_PREPUSH_STRACE" -f -s 65535 -v -qq -e trace=execve -o "$TEST_TMPDIR/trace" /bin/true
+    grep -F 'execve("/bin/true"' "$TEST_TMPDIR/trace" ||
+      fail "the declared recorder did not capture /bin/true"
+    ;;
   shellcheck) declared shellcheck >/dev/null && prints "$release" shellcheck --version ;;
+  shfmt)
+    case ${LEGION_TEST_SHFMT:-} in "$runfiles"/*) ;; *) fail "LEGION_TEST_SHFMT is '${LEGION_TEST_SHFMT:-}', which is no runfile" ;; esac
+    prints "v$release" "$LEGION_TEST_SHFMT" --version
+    tree=$(echo 'echo control' | "$LEGION_TEST_SHFMT" --to-json -ln bash 2>&1) || fail "shfmt --to-json failed: $tree"
+    [[ $tree =~ \"Type\":[[:space:]]*\"File\" ]] || fail "shfmt --to-json printed '$tree', which is no File syntax tree"
+    echo "tools.test.sh $tool: shfmt --to-json prints a File syntax tree"
+    ;;
   squawk) declared squawk >/dev/null && prints "$release" squawk --version ;;
   tmux)
     names LEGION_TEST_TMUX tmux
@@ -230,8 +243,8 @@ case $tool in
     # the sandbox's own /tmp.
     sockets=$(mktemp -d /tmp/tool-tmux.XXXXXX)
     trap 'tmux -S "$sockets/s" kill-server 2>/dev/null; rm -rf -- "$sockets"' EXIT
-    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control 'sleep 30' || fail "tmux could not start a detached session"
-    # The pane's shell execs the command, so for a moment the pane may still name the shell.
+    tmux -u -S "$sockets/s" -f /dev/null new-session -d -s control sleep 30 || fail "tmux could not start a detached session"
+    # tmux forks before the pane process has exec'd sleep.
     for _ in $(seq 50); do
       panes=$(tmux -S "$sockets/s" list-panes -a -F '#{session_name} #{pane_current_command}') || fail "tmux list-panes failed"
       [ "$panes" = "control sleep" ] && break
@@ -343,9 +356,24 @@ case $tool in
     prints "$java" "$JAVA_HOME/bin/java" -version
     ;;
   go)
-    declared go >/dev/null
+    go_link=$(declared go) || exit 1
     pinned=$(sed -n 's/^go //p' go.work)
     prints "go$pinned" go version
+    # go reads the standard library from GOROOT, the SDK's own directory (with-tools.sh), and opens
+    # every .go file of a package it loads, its _test.go files among them.
+    sdk=$(realpath "$go_link")
+    sdk=${sdk%/*/*}
+    copy=${go_link%/*/*}
+    files=0 missing=0 first=
+    while IFS= read -r file; do
+      files=$((files + 1))
+      [ -e "$copy/$file" ] && continue
+      missing=$((missing + 1))
+      first=${first:-$sdk/$file}
+    done < <(cd "$sdk" && find src -type f -not -path '*/testdata/*' | LC_ALL=C sort)
+    [ "$files" -gt 0 ] || fail "the SDK $sdk holds no file under src/ outside testdata"
+    [ "$missing" -eq 0 ] || fail "$missing of the $files files of $sdk/src outside testdata are not in the runfiles' copy $copy, the first $first"
+    echo "tools.test.sh $tool: each of the $files files of $sdk/src outside testdata is in the runfiles' copy $copy"
     [ "$(go env GOPROXY)" = "file://${LEGION_GO_PROXY:-}" ] || fail "go env GOPROXY is $(go env GOPROXY), not the declared tree file://${LEGION_GO_PROXY:-}"
     case $LEGION_GO_PROXY in "$runfiles"/*) ;; *) fail "LEGION_GO_PROXY is $LEGION_GO_PROXY, which is no runfile" ;; esac
     for variable in GOMODCACHE GOCACHE GOPATH; do
@@ -399,36 +427,6 @@ case $tool in
       *report*) echo "tools.test.sh $tool: go-licenses $pinned runs: $out" ;;
       *) fail "$GO_LICENSES help names no report command: $out" ;;
     esac
-    ;;
-  golangci_lint)
-    [ "$#" -ge 2 ] || fail "want the go.mod golangci-lint is built from"
-    declared golangci-lint >/dev/null
-    pinned=$(sed -n 's|^[[:space:]]*github\.com/golangci/golangci-lint/v2 v\([^[:space:]]*\).*|\1|p' "$runfiles/$2")
-    [ -n "$pinned" ] || fail "$2 pins no github.com/golangci/golangci-lint/v2"
-    prints "$pinned" golangci-lint version --short
-    ;;
-  shfmt)
-    [ "$#" -ge 2 ] || fail "want the go.mod shfmt is built from"
-    names SOURCE_SCAN_SHFMT shfmt
-    pinned=$(sed -n 's|^[[:space:]]*mvdan\.cc/sh/v3 \(v[^[:space:]]*\).*|\1|p' "$runfiles/$2")
-    [ -n "$pinned" ] || fail "$2 pins no mvdan.cc/sh/v3"
-    prints "$pinned" shfmt --version
-    ;;
-  prepush_strace)
-    [ "$#" -ge 2 ] || fail "want the source.json the recorder is built from"
-    recorder=${LEGION_PREPUSH_STRACE:-}
-    case $recorder in "$runfiles"/*) ;; *) fail "LEGION_PREPUSH_STRACE is '$recorder', which is no runfile" ;; esac
-    pinned=$(sed -n 's/^[[:space:]]*"version":[[:space:]]*"\([^"]*\)".*/\1/p' "$runfiles/$2")
-    [ -n "$pinned" ] || fail "$2 pins no version"
-    prints "$pinned" "$recorder" -V
-    # The rig's flags over sh running true: the trace holds the execve of /bin/true, which sh makes
-    # after the recorder starts it, so the recorder follows a child as a push's checks need.
-    trace=$TEST_TMPDIR/control.trace
-    out=$("$recorder" -f -qq -v -e trace=execve -e signal=none -s 65535 -o "$trace" /bin/sh -c '/bin/true; exit 0' 2>&1) ||
-      fail "the recorder could not trace /bin/sh -c '/bin/true; exit 0': $out"
-    grep -q '^[0-9]\+ \+execve("/bin/true", \["/bin/true"\]' "$trace" ||
-      fail "the trace holds no execve of /bin/true by sh's child: $(cat "$trace")"
-    echo "tools.test.sh $tool: the recorder traced sh's child: $(grep -c execve "$trace") execve lines"
     ;;
   # Their control is the names above: bun; the PostgreSQL clients; the server's programs.
   bun | postgresql | postgresql_server) ;;

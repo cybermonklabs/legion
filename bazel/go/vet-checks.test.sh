@@ -91,12 +91,13 @@ check "no derived set fails" "$(is "$status" 1)"
 
 echo "case: tree_aggregates.py, the go_vet lists"
 root=$work/agg
-mkdir -p "$root/mod/a" "$root/mod/cmd/tool" "$root/mod/a/testdata" "$root/mod/_ignored"
-for file in mod/a/a.go mod/a/a_test.go mod/cmd/tool/main.go mod/a/testdata/fixture.go mod/_ignored/old.go; do
+mkdir -p "$root/mod/a" "$root/mod/cmd/tool" "$root/mod/a/testdata" "$root/mod/_ignored" "$root/mod/nested"
+for file in mod/a/a.go mod/a/a_test.go mod/cmd/tool/main.go mod/a/testdata/fixture.go mod/_ignored/old.go mod/nested/nested_test.go; do
   printf 'package x\n' > "$root/$file"
 done
+# A Go module of its own below the tree, which go's ./... from the tree does not reach.
+printf 'module example.invalid/nested\n' > "$root/mod/nested/go.mod"
 printf 'mod\nmod/a\nmod/cmd/tool\n' > "$root/packages"
-: > "$root/go-targets"
 printf '%s\n' 'go_library rule //mod/a:a' 'go_test rule //mod/a:a_test' 'go_test rule //mod/a:a_test_vet' \
   'go_test rule //mod/a:b_test_vet' 'go_library rule //mod/cmd/tool:tool_lib' 'go_binary rule //mod/cmd/tool:tool' \
   'go_binary rule //mod/cmd/tool:other' > "$root/vet-targets"
@@ -139,7 +140,7 @@ go_vet(
 '
 aggregate() {
   status=0
-  out=$(cd "$root" && python3 "$aggregates" "$1" packages go-targets vet-targets vet-visible binaries race-or-tagged sources -- -- -- mod 2>&1) || status=$?
+  out=$(cd "$root" && python3 "$aggregates" "$1" packages vet-targets vet-visible binaries race-or-tagged sources mod 2>&1) || status=$?
 }
 without() { python3 -c 'import sys; s = sys.stdin.read(); assert sys.argv[1] in s; sys.stdout.write(s.replace(sys.argv[1], "", 1))' "$1"; }
 printf '%s' "$written" > "$root/mod/BUILD.bazel"
@@ -170,7 +171,7 @@ printf '//go:build newtag\n\npackage a\n' > "$root/mod/a/new.go"
 aggregate check
 check "a .go file no Go target compiles fails" "$(is "$status" 1)"
 check "and the failure names the file and the gazelle:build_tags line" "$(contains "$out" 'mod/a/new.go is in no Go target.s srcs.*gazelle:build_tags')"
-check "testdata and directories go ignores are not asked for" "$(is "$(contains "$out" 'fixture.go\|old.go')" false)"
+check "testdata, directories go ignores and a module of its own below the tree are not asked for" "$(is "$(contains "$out" 'fixture.go\|old.go\|nested_test.go')" false)"
 rm "$root/mod/a/new.go"
 aggregate check
 check "without it, the check passes again" "$(is "$status" 0)"

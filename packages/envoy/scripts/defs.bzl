@@ -2,13 +2,14 @@
 
 dispatch_build_test: one scenario as a test of its own. A scenario runs some tests of one Go
 package, compiled with a build tag (twobuild, basebuild), against earlier builds of Dispatch: the
-previous release, the first-rollout build, the base release, the keyed-write rollback build, the
-rank-first build or this tree's own. Each build is either a Bazel output the target holds (a label:
-dispatch_release_build's or dispatch_tree_build's directory), which the test reads from its
-runfiles, or one the test prepares itself from git history
-(packages/envoy/scripts/dispatch-build-prepare.sh), which takes the checkout and so the tag
-no-sandbox. Four scenarios ran on one go_test under four flag sets in CI's dispatch-two-builds job,
-which one target cannot carry; each is a target of this macro, and several share one inner test.
+previous release, a build dispatch-build-pins.txt pins by its commit (the first-rollout build, the
+base release, the keyed-write rollback build, the rank-first build) or this tree's own. Each build
+is either a Bazel output the target holds (a label: dispatch_release_build's or
+dispatch_tree_build's directory), which the test reads from its runfiles, or one the test prepares
+itself from git history (packages/envoy/scripts/dispatch-build-prepare.sh), which takes the
+checkout and so the tag no-sandbox. Four scenarios ran on one go_test under four flag sets in CI's
+dispatch-two-builds job, which one target cannot carry; each is a target of this macro, and
+several share one inner test.
 
 The public test runs packages/envoy/scripts/dispatch-build-test.sh, which names each held build by
 its runfiles path and prepares each other build into a directory of the test's own under
@@ -126,15 +127,16 @@ def dispatch_build_test(
       test: run the one top-level test of this name, and fail unless it passed, alone, in the
         run's own events. Exactly one of tag and test.
       deadline: seconds the whole test, preparation included, may take (deadline_test); the
-        inner's Go timeout is what is left of it once the builds are prepared, which
-        bazel/go/wrapper.sh gives the inner as TEST_TIMEOUT.
+        inner's Go timeout is what is left of deadline.sh's budget, the deadline less 5 s, once
+        the builds are prepared, which bazel/go/wrapper.sh gives the inner as TEST_TIMEOUT.
       data: files the tests read beyond the inner test's own data.
       declare: each variable the tests read a file of the target's from, mapped to the file: a
         label, or a pair of a label of a directory and a path in it. The runner exports each as
         its absolute path in the runfiles.
       args: the inner's arguments after the filter.
-      env_inherit: variables the tests read from the leg, beyond the ones the preparation reads
-        (LEGION_BASE_SHA, DISPATCH_BUILD_CACHE, and TWO_BUILDS_PREVIOUS for the previous release).
+      env_inherit: variables the tests read from the leg, beyond the ones the preparation of a
+        build from git history reads (LEGION_BASE_SHA, DISPATCH_BUILD_CACHE, and
+        TWO_BUILDS_PREVIOUS for the previous release).
       services: the servers the target starts before the tests (bazel/go/services.bzl).
       tags: the target's tags; no-sandbox among them where the runner prepares a build.
       **kwargs: passed to sh_test (timeout, size and env among them).
@@ -186,9 +188,9 @@ def dispatch_build_test(
     runner_args += ["$(rootpath %s)" % inner] + inner_args + list(args)
 
     inherited = list(env_inherit)
-    if "LEGION_BASE_SHA" not in inherited:
-        inherited.append("LEGION_BASE_SHA")
     if prepared:
+        if "LEGION_BASE_SHA" not in inherited:
+            inherited.append("LEGION_BASE_SHA")
         inherited += ["DISPATCH_BUILD_CACHE", "TWO_BUILDS_PREVIOUS"]
 
     # The public test holds every file its inner holds, as bazel/test-inventory.sh holds a wrapper
@@ -279,8 +281,13 @@ git -C "$work/history" merge-base --is-ancestor "$floor" "$commit" ||
 git -C "$work/repo" archive --format=tar "$commit" > "$out/source.tar"
 git -C "$work/repo" archive "$commit" | tar -x -C "$work/src"
 # The commit's install, each node_modules directory at its path from the root, which the build
-# extracts in place of `bun install` (build-dispatch-build.sh --node-modules).
-(cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts >&2)
+# extracts in place of `bun install` (build-dispatch-build.sh --node-modules). Without the
+# workspaces no part of a release reads: the agent plugins (pi-envoy, pi-legion, pi-shared,
+# claude-envoy, whose native Oh My Pi build alone is 366 MB) and the docs site. The whole install
+# was 1.5 GB. The root and every workspace the build reads stay, so the root's own dependencies
+# (spdx-expression-parse, prosemirror-model) resolve as before, and so does scripts/, whose
+# third-party-notices the web build's vite config imports (with its zod, since #10528).
+(cd "$work/src" && BUN_INSTALL_CACHE_DIR="$work/bun-cache" bun install --frozen-lockfile --ignore-scripts --filter '!./packages/pi-envoy' --filter '!./packages/pi-legion' --filter '!./packages/pi-shared' --filter '!./packages/claude-envoy' --filter '!./docs/site' >&2)
 (cd "$work/src" && find . -name node_modules -type d -prune -print | LC_ALL=C sort) > "$work/installs"
 tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -cf "$out/node_modules.tar" -C "$work/src" -T "$work/installs"
 # The commit's Go modules, through this repository's one downloader (bazel/go/module-proxy.sh),
@@ -430,7 +437,7 @@ for set in "$@"; do
     cp -- "$edited" "$out/$set/$name"
   done
   (cd "$work/src/packages/envoy" &&
-    "$go" build -trimpath -buildvcs=false -ldflags "-X main.buildCommit=$stamp" -o "$out/$set/envoy-dispatch" ./cmd/dispatch)
+    "$go" build -tags testhooks -trimpath -buildvcs=false -ldflags "-X main.buildCommit=$stamp" -o "$out/$set/envoy-dispatch" ./cmd/dispatch)
 done
 """
 

@@ -184,7 +184,7 @@ func TestReportRefusesAHeadWithOneParentWithoutBase(t *testing.T) {
 }
 
 // TestReportRefusesABaseTheCloneLacksAndFetchesNothing holds the report to the history its clone
-// holds. The quality job's history step leaves the base in its checkout, and a fetch by the
+// holds. The pr-title job's history step leaves the base in its checkout, and a fetch by the
 // report would make a developer's whole clone shallow (with a depth) or hide a job whose history
 // step did not run (without one). The origin holds every commit each case names: a one-commit
 // clone of the merge lacks its first parent, the default base; a whole clone of main lacks a
@@ -327,7 +327,6 @@ func TestReportWritesJSONAndSummary(t *testing.T) {
 // TestReportWritesBoundedCheckSummaryAndFullStepSummary: summary.md, the job summary, keeps every
 // finding, and check-summary.md, the check run's, fits GitHub's limit: the same text for a report
 // that fits it, and for one that does not the findings that fit and how many it left out.
-// TestSummaryTruncatesAtTheLimitAndSaysHowMany holds the whole lines and the closed <details>.
 func TestReportWritesBoundedCheckSummaryAndFullStepSummary(t *testing.T) {
 	// GitHub refuses a check run's summary longer than this many characters; a summary of no more
 	// bytes is within it.

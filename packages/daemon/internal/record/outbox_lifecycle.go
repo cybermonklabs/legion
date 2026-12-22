@@ -3,7 +3,6 @@ package record
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -189,7 +188,7 @@ func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
 // again with a read of its own. Every other suspension carries none: nil is no fence, and the
 // zero moment is a fence that any turn passes. A release before this field refuses a row that
 // carries it (DisallowUnknownFields), so a rollback waits for such rows to run
-// (docs/kubernetes.md, "Rolling back the release that keeps no saved workspace").
+// (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the release that keeps no saved workspace").
 //
 // PodUID, on the suspension a left pod's close queues after its check, is the pod that check's
 // read named, else the pod the check was queued over (IssueWorkspaceCheck.PodUID): the pod a clean
@@ -197,7 +196,7 @@ func (LingerClose) OutboxKind() OutboxKind { return OutboxKindLingerClose }
 // let go where no path of it could read the workspace (internal/daemon's checkLeftPodWorkspace).
 // The suspension takes that pod or nothing, read under the runtime's pod lock (internal/daemon's
 // suspendIssue). "" binds no pod. A release before this field refuses a row that carries it
-// (DisallowUnknownFields), so a rollback waits for such rows to run too (docs/kubernetes.md,
+// (DisallowUnknownFields), so a rollback waits for such rows to run too (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md,
 // "Rolling back the release that keeps no saved workspace").
 type IssueSuspend struct {
 	Tree           string     `json:"tree"`
@@ -246,7 +245,7 @@ func (IssueSuspend) OutboxKind() OutboxKind { return OutboxKindIssueSuspend }
 // Sandbox suspension alone, fenced on TurnStart. Such a row names no Role, since no role's shim
 // reads it; a decline it records tells the issue's architect (workspace-kept, WorkspaceKeptNotice).
 // A release before these two fields refuses a row that carries either (DisallowUnknownFields), so
-// a rollback waits for such rows to run (docs/kubernetes.md, "Rolling back the release that keeps
+// a rollback waits for such rows to run (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back the release that keeps
 // no saved workspace").
 //
 // PodUID, on a launcher's row and on a role's row alike, is the pod the pass read the runtime
@@ -278,7 +277,7 @@ type IssueWorkspaceCheck struct {
 	// the launcher's reply affirms that scope (shimwire.WorkspaceWorkResult.AllHeads): a launcher
 	// that cannot make it keeps the pod and its hold. A release before this field refuses a row
 	// that carries it (DisallowUnknownFields), so a rollback waits for such rows to run
-	// (docs/kubernetes.md, "Rolling back the release that reads every head of a held pod").
+	// (docs/rollbacks/20261129151407_pod_replacement_pause_hold.md, "Rolling back the release that reads every head of a held pod").
 	AllHeads bool `json:"allHeads,omitempty"`
 }
 
@@ -310,7 +309,7 @@ func (IssueWorkspaceCheck) OutboxKind() OutboxKind { return OutboxKindIssueBundl
 // person's confirmation of a pod no path can read let it through, and a pod that took its place
 // since cancels the release (internal/daemon's releaseIssue). "" binds no pod. A release before
 // this field refuses a row that carries it (DisallowUnknownFields), so a rollback waits for such
-// rows to run, an issue_release row behind its check among them (docs/kubernetes.md, "Rolling back
+// rows to run, an issue_release row behind its check among them (docs/rollbacks/20261123050533_idle_release_keeps_no_workspace.md, "Rolling back
 // the release that keeps no saved workspace").
 type IssueRelease struct {
 	Tree           string `json:"tree"`
@@ -421,27 +420,22 @@ type TaskBranch struct {
 	AttestationEntry    int64 `json:"attestationEntry,omitempty"`
 	// Heads is the full commit id each need's branch stood at when the row first read it, by
 	// branch, kept on the row under its lease before its first merge (store.CheckpointTaskBranch):
-	// each merge of a need sends that commit as its head. GitHub's merge API takes no idempotency
-	// key, so a retry after an answer that was lost merges what the first attempt merged, never a
-	// commit pushed to the need since. Nil until the row's first run reads them, and again once a
-	// newer row of the task is queued (supersedeTaskBranchHeads), so the row then joins the needs
-	// as they stand. A release before this field refuses a row that carries it
-	// (DisallowUnknownFields), so a rollback past this field first takes it off every row:
+	// each merge of a need sends that commit as its head. Under task attestations a need's head is
+	// the commit the plan records, kept by itself once the join branch's head is kept beside it.
+	// Under the join branch's name it holds the commit the join branch stood at once the needs were
+	// merged into it, kept before the join branch's merge into the task's branch, which sends that
+	// commit while the needs the row joins are the ones kept beside it. GitHub's merge API takes no
+	// idempotency key, so a retry after an answer that was lost merges what the first attempt
+	// merged, never a commit pushed to a need or the join branch since. Nil until the row's first
+	// run reads them, and again once a newer row of the task is queued (supersedeTaskBranchHeads),
+	// so the row then joins the needs as they stand.
+	// A release before this field refuses a row that carries it (DisallowUnknownFields), so a
+	// rollback past this field first takes it off every row:
 	// update outbox set payload = payload - 'heads' where kind = 'task_branch'.
 	Heads map[string]string `json:"heads,omitempty"`
 }
 
 func (TaskBranch) OutboxKind() OutboxKind { return OutboxKindTaskBranch }
-
-// IsCommitID says whether id is a full commit id as GitHub writes one: 40 lower-case hex digits
-// of a SHA-1 repository, or 64 of a SHA-256 one. It is the rule the decoder holds each of
-// TaskBranch.Heads to, so a writer of those heads refuses what it refuses, and the rule intake
-// holds the head of Dispatch's check.state_changed to. leakguard's isObjectID is the same check,
-// kept twice: an import either way would pull the other package's dependencies into this one for
-// one line.
-func IsCommitID(id string) bool {
-	return (len(id) == 40 || len(id) == 64) && strings.Trim(id, "0123456789abcdef") == ""
-}
 
 // CheckWakeDue is the one row that can start a production check's next look beside the check's
 // own bound (CheckBound): the wake the checking agent named for itself on a pending report

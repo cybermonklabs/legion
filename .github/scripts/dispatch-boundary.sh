@@ -3,48 +3,43 @@
 # (//.github/scripts:dispatch_boundary, in a test leg of ci.yaml), in packages/envoy.
 #
 # Dispatch's server reaches Envoy only through the module's public packages, and each Dispatch
-# package imports only what its module note allows: golangci-lint, at the release
-# `tools/quality/internal/tools/golangci.go#GolangciVersion` pins, with
-# packages/envoy/.golangci-boundaries.yml, over the packages of
-# packages/envoy/internal/dispatch/tables/lint-packages.txt, refuses a new import of a package
-# under packages/envoy/internal, a new use of the bus client's raw NATS handles and a new import
-# that the module order refuses. Before that lint, dispatch-modules holds the committed rules, list
-# and baseline to the module notes (`check`, or `check --exact` where DISPATCH_MODULES_MODE is
-# exact) and proves each rule's refusals with the same golangci-lint (`prove`), which refuses one
-# of another release than the pin. It records each of those commands' statuses and fails at its
-# end when any failed; no dispatch-modules, no golangci-lint on PATH, or a DISPATCH_MODULES_MODE
-# other than check or exact fails it at once.
+# package imports only what its module note allows: golangci-lint, at the version
+# `tools/quality/internal/tools/golangci.go#GolangciVersion` pins, over the packages whose patterns
+# the markers of packages/envoy/internal/dispatch/tables/lint-packages hold, refuses a new import of
+# a package under packages/envoy/internal, a new use of the bus client's raw NATS handles and a new
+# import that the module order refuses. `dispatch-modules lint` runs that lint, the command a
+# local run takes too: it runs `check` (`check --exact` where .github/scripts/dispatch-modules-mode.sh
+# chooses it), which holds the committed markers and baseline to the module notes and the committed
+# file's generated sections empty, then fills a copy of packages/envoy/.golangci-boundaries.yml,
+# whose committed form holds nothing between the markers of its module rules and its baseline
+# exclusions, and runs golangci-lint with it. dispatch-modules also proves each rule's refusals
+# with the same golangci-lint (`prove`). The script records each command's status and fails at its
+# end when any failed; the build and the mode script fail it at once.
 #
-# DISPATCH_MODULES_MODE is check or exact. ci-leg.sh's prepare sets it in the leg that runs the
-# target, from .github/scripts/dispatch-modules-mode.sh, which reads the change's history in the
-# leg's checkout (exact for its `check --exact`), and the target inherits it, so the choice is in
-# the test's key and its tree needs no history. Unset, the check is `check`, the choice of every
-# run but a pull request's change to an output. golangci-lint is the first on PATH (the target's
-# golangci_lint tool), with its cache in this run's own scratch directory.
+# The target runs this script through .github/scripts/with-legion-base.sh, which sets
+# DISPATCH_MODULES_BASE to the run's change base (LEGION_BASE_SHA, which the target inherits) once
+# the checkout holds it, or passes the no-base fact CI_COMPARISON_KIND=none through. The mode
+# script reads the trees of that base and of HEAD from the checkout, which the leg's step "Fetch
+# HEAD's and main's history, without their files" filled; it reads no event and fetches nothing.
 #
-# Run from anywhere in the checkout, with golangci-lint on PATH:
-#   .github/scripts/dispatch-boundary.sh <dispatch-modules>
-# where <dispatch-modules> is the command packages/envoy/cmd/dispatch-modules builds.
+# Run from anywhere in the checkout, with the base:
+#   DISPATCH_MODULES_BASE=<commit> .github/scripts/dispatch-boundary.sh
 set -euo pipefail
 
-dispatch_modules=${1:?usage: dispatch-boundary.sh <the command packages/envoy/cmd/dispatch-modules builds>}
-[ -x "$dispatch_modules" ] || { echo "::error::dispatch-boundary.sh: $dispatch_modules is no executable dispatch-modules"; exit 1; }
-golangci=$(command -v golangci-lint) || { echo "::error::dispatch-boundary.sh: no golangci-lint on PATH (the target's golangci_lint tool)"; exit 1; }
-case ${DISPATCH_MODULES_MODE:-check} in
-  check) mode=(check) ;;
-  exact) mode=(check --exact) ;;
-  *) echo "::error::dispatch-boundary.sh: DISPATCH_MODULES_MODE is '$DISPATCH_MODULES_MODE', neither check nor exact"; exit 1 ;;
-esac
-echo "dispatch-boundary.sh: dispatch-modules ${mode[*]} (DISPATCH_MODULES_MODE ${DISPATCH_MODULES_MODE:-unset}), golangci-lint $golangci"
-
 cd "$(dirname "$0")/../../packages/envoy"
-scratch=$(mktemp -d)
-trap 'rm -rf "$scratch"' EXIT
-export GOLANGCI_LINT_CACHE="$scratch/golangci-lint-cache"
+
+quality_cache=$(mktemp -d)
+trap 'rm -rf "$quality_cache"' EXIT
+golangci="$quality_cache/golangci-lint"
+go run ./cmd/dispatch-modules build-golangci-lint "$golangci"
+mode=$(../../.github/scripts/dispatch-modules-mode.sh)
+case $mode in
+  'check --exact') exact=--exact ;;
+  check) exact= ;;
+  *) echo "::error file=.github/scripts/dispatch-modules-mode.sh::it printed '$mode', and the check takes check or check --exact"; exit 1 ;;
+esac
 status=0
-"$dispatch_modules" "${mode[@]}" || status=1
-"$dispatch_modules" prove --golangci-lint "$golangci" || status=1
-patterns=$("$dispatch_modules" patterns) || status=1
-# shellcheck disable=SC2086 # the patterns are words, split on purpose
-if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
+# shellcheck disable=SC2086 # exact is --exact or nothing, split on purpose
+go run ./cmd/dispatch-modules lint $exact --golangci-lint "$golangci" || status=1
+go run ./cmd/dispatch-modules prove --golangci-lint "$golangci" || status=1
 exit "$status"

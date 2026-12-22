@@ -43,6 +43,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/hosttool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -55,6 +56,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -92,8 +94,9 @@ const (
 	// loadSleepPatchEnv is the sha256 of that patch as the script applied it to both arms' trees.
 	loadSleepPatchEnv = "ADMISSION_LOAD_SLEEP_PATCH"
 	// loadTurnPatchEnv is the sha256 of the temporary rig-only patch that logs each fact holding the
-	// fact turn long, as the script applied it to this arm's tree after the sleeps (LOAD_TURN_PATCH),
-	// or none where this arm runs without it.
+	// fact turn long, as the script applied it to this arm's tree after the sleeps (the arm's own
+	// scripts/e2e/admission-pass-load-turn-holder.patch, or LOAD_TURN_PATCH), or none where this arm
+	// runs without it.
 	loadTurnPatchEnv = "ADMISSION_LOAD_TURN_PATCH"
 	// loadTurnHoldLongEnv is how long a fact holds the turn before the turn patch logs it, a Go
 	// duration: 5 s, and 50 ms in a smoke, which the driver hands the daemon as
@@ -828,7 +831,7 @@ func (r *loadRig) seedBootWork() {
 		t.Fatalf("load the arm's configuration %s: %v", r.config, err)
 	}
 	engine := workflow.New(record.NewStore(), engineConfig(cfg, "", nil), quietLogger(), workflowtest.Core)
-	st, err := store.Open(ctx, r.dsnFor(r.in.adminDSN, ""))
+	st, err := testpg.OpenStore(ctx, r.dsnFor(r.in.adminDSN, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -898,7 +901,7 @@ func (r *loadRig) step(name string, body func()) {
 }
 
 // openDatabase creates the arm's database on the PostgreSQL LEGION_TEST_PG_DSN names, by file copy
-// and with JIT off as production's Cloud SQL database has it (docs/testing.md, "A database a Go
+// and with JIT off as production's Cloud SQL database has it (docs/testing/a-database-a-go-test-creates.md, "A database a Go
 // test creates"; the rig's server runs with jit=off too), migrates it with this build's
 // migrations, and opens the delay in front of it for the daemon.
 func (r *loadRig) openDatabase() {
@@ -921,7 +924,7 @@ func (r *loadRig) openDatabase() {
 		t.Fatal(err)
 	}
 	direct := r.dsnFor(r.in.adminDSN, "")
-	st, err := store.Open(ctx, direct)
+	st, err := testpg.OpenStore(ctx, direct)
 	if err != nil {
 		t.Fatalf("open the arm's database: %v", err)
 	}
@@ -1060,7 +1063,7 @@ func (r *loadRig) seedRecords() {
 	if err := os.MkdirAll(filepath.Join(r.stateDir, "prompts"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	st, err := store.Open(ctx, r.dsnFor(r.in.adminDSN, ""))
+	st, err := testpg.OpenStore(ctx, r.dsnFor(r.in.adminDSN, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1168,9 +1171,8 @@ func (r *loadRig) seedRecords() {
 		}
 		// Each completion root's planner and each reviewer stand in a launch the previous daemon did
 		// not finish, which the boot launches again: the load completes the planners and approves
-		// each reviewer's pull request with the session its stand-in registers. An operator-suspended
-		// claim is one nothing wakes (Job admission-pass-load-d9rnd: no reviewer stand-in registered
-		// within 5 minutes on either arm).
+		// each reviewer's pull request with the session its stand-in registers, and nothing wakes an
+		// operator-suspended claim, so its stand-in would never register.
 		if i.completion || i.role == claim.RoleReviewer {
 			held.State, held.SuspendedBy, held.Session, held.SessionFile = supervise.StateLaunching, "", "", ""
 			held.BootTokenHash = supervise.HashBootToken("interrupted-" + i.key)
@@ -1286,7 +1288,8 @@ github_apps:
 	if err := os.WriteFile(r.config, []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.env = append(archivedDaemonEnv(r.home, r.stateDir, r.in.legion, wrapper, proxy, ca),
+	tmuxLinkDir, tmuxPath := hosttool.LinkDir(t, "tmux")
+	r.env = append(archivedDaemonEnv(r.home, r.stateDir, tmuxLinkDir, r.in.legion, wrapper, proxy, ca),
 		loadLiveIssuesSleepDaemonEnv+"="+r.in.liveIssuesSleep.String(), loadPassReadSleepDaemonEnv+"="+r.in.passReadSleep.String(),
 		loadTurnHoldLongDaemonEnv+"="+r.in.turnHoldLong.String(), loadBurstStartDaemonEnv+"="+r.loadBurstStartFile())
 	if broker != "" {
@@ -1295,7 +1298,7 @@ github_apps:
 	r.note("the %s arm's legion %s: dispatch_token_broker %t", r.in.arm, r.in.legion, broker != "")
 	r.logPath = filepath.Join(r.in.out, "daemon.log")
 	t.Cleanup(func() {
-		cleanup := exec.Command("tmux", "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
+		cleanup := exec.Command(tmuxPath, "-L", "legion-"+strings.ToLower(loadProject), "kill-server")
 		cleanup.Env = r.env
 		_ = cleanup.Run()
 	})

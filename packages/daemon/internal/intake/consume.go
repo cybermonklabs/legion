@@ -21,9 +21,11 @@ import (
 	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/consumernames/pgstore"
 	"github.com/sjawhar/envoy/natsversion"
+	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -85,9 +87,9 @@ const WindowsPerLimit = boundedReadsPerFact + 1
 // So the bounded reads never take more than two thirds of the limit.
 //
 // That one window of headroom is a judgement, and what it is a judgement about is the lock wait:
-// ApplyFact's wait on pg_advisory_xact_lock(hashtext('legion.apply_fact')) cannot be derived from
-// the window at all, because Run works three durable consumers at once and the daemon's own
-// lifecycle writes take the same lock, so what a fact waits for is what else is applying, not how
+// ApplyFact's wait on the project barrier (treelock) cannot be derived from the window at all,
+// because Run works three durable consumers at once and the daemon's own lifecycle writes take the
+// same barrier, so what a fact waits for is what else is applying, not how
 // long a read is given. The limit therefore states a share — a third of it left for the
 // unbounded part — instead of a duration.
 //
@@ -235,9 +237,10 @@ type ConsumerSpec struct {
 	//     server/consumer.go).
 	HandlerLimit time.Duration
 	Logger       *slog.Logger
-	// Now is the clock Consumers reads when it records a consumer opened or a message handled,
-	// and when Lag measures a stall and the oldest waiting message's age; nil is time.Now.
-	Now func() time.Time
+	// Clock is the consumers' clock: the time they record and judge lag and expiry by, and the
+	// clock their lag and position reads are bounded on, so a test can move both by hand. Nil is
+	// clock.Real.
+	Clock Clock
 	// ReviewPermission answers whether review's author has write access or higher to its
 	// repository, which is what lets a review decide a review round
 	// (PullRequestReview.AuthorCanWrite). The workflow decides inside a transaction and performs no
@@ -294,7 +297,7 @@ type ConsumerSpec struct {
 	ReadDispatchProjectEvent func(ctx context.Context, project string, id int64) (json.RawMessage, bool, error)
 	// KeptSweepTicks, when not nil, is the moments the deletion pass of kept facts runs at, one pass
 	// for each moment received and none else (sweepKeptFacts), in place of its ticker: a
-	// whole-daemon test sends one to run one pass when it chooses, on the daemon's clock (Now). With
+	// whole-daemon test sends one to run one pass when it chooses, on the daemon's clock (Clock). With
 	// an unbuffered channel, a send returns once the pass before it has ended. nil, in production,
 	// is the ticker.
 	KeptSweepTicks <-chan time.Time
@@ -492,7 +495,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err != nil {
 		return nil, fmt.Errorf("open the listener wake durable consumer: %w", err)
 	}
-	now := spec.Now()
+	now := spec.Clock.Now()
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: now}
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: now}
 	consumers.progress.wake = &consumerProgress{name: WakeConsumerName(spec.Project), opened: now}
@@ -821,7 +824,7 @@ func (c *Consumers) DispatchTarget(ctx context.Context) (int64, error) {
 // instead (unconfirmed), so the keys a listing shows behind their log stay held until the poller
 // releases them.
 func (c *Consumers) DispatchPosition(ctx context.Context) (DispatchConsumerPosition, error) {
-	position, unconfirmed, err := c.dispatchPosition(ctx)
+	position, _, _, unconfirmed, err := c.consumerPosition(ctx, dispatchConsumerName(c.spec.Project), "Dispatch")
 	if err != nil {
 		return DispatchConsumerPosition{}, err
 	}
@@ -835,7 +838,7 @@ func (c *Consumers) DispatchPosition(ctx context.Context) (DispatchConsumerPosit
 // ReconcilePosition is DispatchPosition for a reconcile, which decides on the reading at once:
 // a counted idle the store could not confirm reads as not idle.
 func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosition, error) {
-	position, unconfirmed, err := c.dispatchPosition(ctx)
+	position, _, _, unconfirmed, err := c.consumerPosition(ctx, dispatchConsumerName(c.spec.Project), "Dispatch")
 	if err != nil {
 		return DispatchConsumerPosition{}, err
 	}
@@ -847,32 +850,82 @@ func (c *Consumers) ReconcilePosition(ctx context.Context) (DispatchConsumerPosi
 	return position, nil
 }
 
-// dispatchPosition is the reading DispatchPosition and ReconcilePosition share: the position, and
-// the store read's error when the counts said idle and the store could not confirm it
-// (unconfirmed, in which case position.Idle is the counts').
-func (c *Consumers) dispatchPosition(ctx context.Context) (position DispatchConsumerPosition, unconfirmed, err error) {
-	info, err := c.consumerInfo(ctx, dispatchConsumerName(c.spec.Project))
+// GitHubCatchUp is the GitHub consumer's reading against a position of the notification stream
+// (GitHubCaughtUp): whether it has applied every message the stream held at that position on its
+// filter subjects (CaughtUp), and how many messages on them wait for it (Waiting: not yet
+// delivered, and delivered and not yet acknowledged, which a message in its handler is).
+type GitHubCatchUp struct {
+	CaughtUp bool
+	Waiting  uint64
+}
+
+// GitHubCaughtUp reads the GitHub consumer against through, a last sequence of the notification
+// stream (DispatchTarget): caught up once it has acknowledged every message on its filter subjects
+// up to through. That holds once its ack floor reaches through, or nothing on its filter subjects
+// waits for it, as DispatchConsumerPosition.Reached judges the Dispatch consumer, or else once the
+// first message on its filter subjects after its ack floor (firstStoredAfter, as oldestWaiting
+// reads it) is past through: through is almost never a GitHub message, since the stream carries
+// Dispatch traffic the consumer does not take, so a GitHub message published after it, delivered
+// and naked for a retry, holds the ack floor below through while nothing the start read waits for
+// remains. A message at or before through delivered and still in its handler awaits its
+// acknowledgement, so it holds the consumer behind. It reads through a handle of its own, as
+// DispatchPosition does; an idle count the store could not confirm reads as not idle, and a store
+// read that fails is answered as an error with the counts read, which the daemon's start read logs
+// once its bound passes (the daemon's awaitGitHubBacklog).
+func (c *Consumers) GitHubCaughtUp(ctx context.Context, through int64) (GitHubCatchUp, error) {
+	position, waiting, info, unconfirmed, err := c.consumerPosition(ctx, githubConsumerName(c.spec.Project), "GitHub")
 	if err != nil {
-		return DispatchConsumerPosition{}, nil, fmt.Errorf("read Dispatch consumer info: %w", err)
+		return GitHubCatchUp{}, err
 	}
-	position = DispatchConsumerPosition{
-		AckFloorStream: int64(info.AckFloor.Stream),
-		Idle:           info.NumPending == 0 && info.NumAckPending == 0,
+	if unconfirmed != nil {
+		position.Idle = false
 	}
-	if !position.Idle {
-		return position, nil, nil
+	if position.Reached(through) {
+		return GitHubCatchUp{CaughtUp: true, Waiting: waiting}, nil
 	}
 	read, cancel := context.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
-	waiting, err := c.firstStoredAfter(read, info, info.Delivered.Stream)
+	first, err := c.firstStoredAfter(read, info, info.AckFloor.Stream)
+	if err != nil {
+		return GitHubCatchUp{Waiting: waiting}, fmt.Errorf("read the GitHub consumer's first message after its ack floor: %w", err)
+	}
+	return GitHubCatchUp{CaughtUp: first == nil || int64(first.Sequence) > through, Waiting: waiting}, nil
+}
+
+// consumerPosition is the reading DispatchPosition, ReconcilePosition and GitHubCaughtUp share, of
+// the durable consumer named, which label names in its errors: the position, the messages on its
+// filter subjects that wait for it as its counts read (JetStream's NumPending, not yet delivered,
+// plus NumAckPending, delivered and not yet acknowledged), the consumer's info those counts came
+// from, and the store read's error when the counts said idle and the store could not confirm it
+// (unconfirmed, in which case position.Idle is the counts').
+func (c *Consumers) consumerPosition(ctx context.Context, name, label string) (position DispatchConsumerPosition, waiting uint64, info *jetstream.ConsumerInfo, unconfirmed, err error) {
+	info, err = c.consumerInfo(ctx, name)
+	if err != nil {
+		return DispatchConsumerPosition{}, 0, nil, nil, fmt.Errorf("read %s consumer info: %w", label, err)
+	}
+	waiting = info.NumPending + uint64(info.NumAckPending)
+	position = DispatchConsumerPosition{AckFloorStream: int64(info.AckFloor.Stream), Idle: waiting == 0}
+	if !position.Idle {
+		return position, waiting, info, nil, nil
+	}
+	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
+	defer cancel()
+	stored, err := c.firstStoredAfter(read, info, info.Delivered.Stream)
 	if err != nil {
 		if ctx.Err() != nil {
-			return DispatchConsumerPosition{}, nil, fmt.Errorf("read the Dispatch consumer's next stored message: %w", err)
+			return DispatchConsumerPosition{}, 0, nil, nil, fmt.Errorf("read the %s consumer's next stored message: %w", label, err)
 		}
-		return position, err, nil
+		return position, waiting, info, err, nil
 	}
-	position.Idle = waiting == nil
-	return position, nil, nil
+	position.Idle = stored == nil
+	return position, waiting, info, nil, nil
+}
+
+// Clock is the time Consumers reads, and the clock Lag's reads and the Dispatch position's store
+// read are bounded on (ConsumerSpec.Clock): a narrowing of clock.Clock.
+type Clock interface {
+	Now() time.Time
+	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 const (
@@ -886,6 +939,11 @@ const (
 	// for never answers and waits this bound out; it ends within consumerLagBound, so the waiting
 	// count and stalled flag the info gave are still the consumer's answer.
 	consumerOldestBound = time.Second
+	// consumerOldestReads is how many of one consumer's STREAM.MSG.GET run at once
+	// (firstStoredAfter): the GitHub consumer has two filters for each kind of each repository it
+	// hears, so its reads are bounded, and enough of them run at once that one which does not
+	// answer leaves the others their time within consumerOldestBound.
+	consumerOldestReads = 8
 	// consumerStallAfter is how long a consumer with messages waiting may go without handling one
 	// before Lag calls it stalled: a healthy consumer handles a message in well under a second. A
 	// stalled consumer is stuck in a handler, or every message it has waiting keeps failing: a
@@ -949,8 +1007,8 @@ func (p *consumerProgress) lastHandled() time.Time {
 // that order (ConsumerLag), read fresh from JetStream: per consumer one CONSUMER.INFO and, while
 // messages wait, one STREAM.MSG.GET per filter subject for the first message at or after the
 // sequence above its ack floor on that subject, the smallest sequence's time being the oldest; a
-// message at that sequence ends the reads, since no filter can give an older one. The consumers
-// the same time, each within consumerLagBound of its own, and each consumer's gets within
+// message at that sequence ends the reads, since no filter can give an older one. The consumers are
+// read at the same time, each within consumerLagBound of its own, and each consumer's gets within
 // consumerOldestBound of their own, so a read that does not answer costs only its own consumer
 // its answer: never another consumer's info, nor its own consumer's waiting count.
 // Each consumer's info is read through a handle of its own, as DispatchPosition reads, so nothing
@@ -970,7 +1028,7 @@ func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
 // lagOf reads one consumer's lag (Lag) within consumerLagBound, its oldest waiting message within
 // consumerOldestBound of the info's answer.
 func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) ConsumerLag {
-	ctx, cancel := context.WithTimeout(ctx, consumerLagBound)
+	ctx, cancel := c.spec.Clock.WithTimeout(ctx, consumerLagBound)
 	defer cancel()
 	handled := progress.lastHandled()
 	lag := ConsumerLag{Name: progress.name, LastHandledAt: handled}
@@ -983,13 +1041,13 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 	if lag.Waiting == 0 {
 		return lag
 	}
-	now := c.spec.Now()
+	now := c.spec.Clock.Now()
 	since := handled
 	if since.IsZero() {
 		since = progress.opened
 	}
 	lag.Stalled = now.Sub(since) >= consumerStallAfter
-	read, cancelRead := context.WithTimeout(ctx, consumerOldestBound)
+	read, cancelRead := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
 	defer cancelRead()
 	oldest, err := c.oldestWaiting(read, info)
 	if err != nil {
@@ -1014,32 +1072,62 @@ func (c *Consumers) oldestWaiting(ctx context.Context, info *jetstream.ConsumerI
 }
 
 // firstStoredAfter is the first message the stream stores after sequence after on any of info's
-// consumer's filter subjects, one STREAM.MSG.GET per filter, or nil when it stores none. A message
-// at the sequence right after is the first any filter can give, so the filters after it are not
-// read.
+// consumer's filter subjects, or nil when it stores none. The filters are read consumerOldestReads
+// at a time, one STREAM.MSG.GET each within ctx, the caller's one bound for them all
+// (consumerOldestBound): read one after another, a filter whose read did not answer would spend
+// the bound of every filter after it. A message at the sequence right after is the first any
+// filter can give, so it is the answer as soon as one filter gives it, whatever the reads not yet
+// answered do, and they are cancelled. Otherwise the answer is the first of every filter's, and a
+// read that failed is the error, since the message it did not give could be the first.
 func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.ConsumerInfo, after uint64) (*jetstream.RawStreamMsg, error) {
 	filters := slices.Clone(info.Config.FilterSubjects)
 	if info.Config.FilterSubject != "" {
 		filters = append(filters, info.Config.FilterSubject)
 	}
-	var first *jetstream.RawStreamMsg
+	var (
+		mu     sync.Mutex
+		first  *jetstream.RawStreamMsg
+		failed error
+	)
+	stream := c.stream
+	group, reading := errgroup.WithContext(ctx)
+	group.SetLimit(consumerOldestReads)
 	for _, filter := range filters {
-		message, err := c.stream.GetMsg(ctx, after+1, jetstream.WithGetMsgSubject(filter))
-		if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if first == nil || message.Sequence < first.Sequence {
-			first = message
-		}
-		if first.Sequence == after+1 {
-			break
-		}
+		group.Go(func() error {
+			message, err := stream.GetMsg(reading, after+1, jetstream.WithGetMsgSubject(filter))
+			if fault.NATS(fault.NATSMessageGet, err).Class == fault.Gone {
+				return nil
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err != nil:
+				if failed == nil {
+					failed = err
+				}
+			case first == nil || message.Sequence < first.Sequence:
+				first = message
+			}
+			if first != nil && first.Sequence == after+1 {
+				// Ends the reads still running, whose answers cannot come before this one.
+				return errFirstStoredFound
+			}
+			return nil
+		})
+	}
+	_ = group.Wait()
+	switch {
+	case first != nil && first.Sequence == after+1:
+		return first, nil
+	case failed != nil:
+		return nil, failed
 	}
 	return first, nil
 }
+
+// errFirstStoredFound ends firstStoredAfter's reads once one filter gave the message right after
+// its sequence; firstStoredAfter answers that message, never this error.
+var errFirstStoredFound = errors.New("the first stored message was found")
 
 // Run consumes the three durable consumers until ctx ends, and returns the error of the one that
 // stops first. Every decoded fact enters ApplyFact on the consumers' pool; a committed transaction
@@ -1081,11 +1169,11 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 // consumeConsumer works through one durable consumer's messages, asking JetStream for
 // consumerFetchBatch of them at a time (jetstream.PullMaxMessages), which is what leaves each
 // message's acknowledgement window to that message's own work; the constant says why. Each
-// message handled is recorded in progress at spec.Now. A message's metadata is parsed once here,
-// for the lag watch and the handling both: the parse tokenizes the acknowledgement subject and
-// allocates.
+// message handled is recorded in progress at spec.Clock's time, and the lag watch reads that
+// clock too. A message's metadata is parsed once here, for the lag watch and the handling both:
+// the parse tokenizes the acknowledgement subject and allocates.
 func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, handlers []Handler) error {
-	lag := &lagWatch{consumer: progress.name, logger: c.spec.Logger, now: time.Now}
+	lag := &lagWatch{consumer: progress.name, logger: c.spec.Logger, now: c.spec.Clock.Now}
 	names := &issueNames{}
 	refused := NewRecentKeys[string](DroppedSettlementsKept)
 	applied := newAppliedEvents()
@@ -1098,7 +1186,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), links: c.links, pool: c.pool, maxAge: c.maxAge, created: c.created, names: names,
 			remade: c.remade, refused: refused, applied: applied}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
-			progress.handle(c.spec.Now())
+			progress.handle(c.spec.Clock.Now())
 		}
 	}, jetstream.PullMaxMessages(consumerFetchBatch))
 	if err != nil {
@@ -1349,7 +1437,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// (watchedFolds.end), so the workflow's next failed run alerts anew.
 	completed, watched := spec.watched.completedRun(message.Subject(), message.Data())
 	if watched && completed.Conclusion == "success" {
-		spec.watched.folds.end(completed, spec.Now)
+		spec.watched.folds.end(completed, spec.Clock.Now)
 	}
 	if watched && completed.failed() {
 		work, cancel := context.WithTimeout(ctx, spec.HandlerLimit)
@@ -1395,7 +1483,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 			"event_id", decoded.EventID, "branch", foreign.branch, "head_repo", foreign.headRepo)
 	}
 	if decoded.LegacyName {
-		if count, due := run.names.legacyRead(spec.Now()); due {
+		if count, due := run.names.legacyRead(spec.Clock.Now()); due {
 			logMessage(spec.Logger, slog.LevelInfo, "an issue event named in the old form", message, "legacy_count", count)
 		}
 	}
@@ -2004,8 +2092,8 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 	if spec.Logger == nil {
 		spec.Logger = slog.Default()
 	}
-	if spec.Now == nil {
-		spec.Now = time.Now
+	if spec.Clock == nil {
+		spec.Clock = clock.Real()
 	}
 	spec.watched = newWatchedRuns(spec.WatchedWorkflows)
 	if spec.Alerts == nil {
@@ -2031,13 +2119,17 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 // no filter would hear every subject of the stream.
 const githubHearsNoRepository = "notifications.github.-.-"
 
+// githubFilters are the GitHub consumer's filters of repositories: for each, every kind of GitHub's
+// lane under the repository's prefix but the copies of CI deliveries
+// (subjectforms.GithubFiltersWithoutCI), which carry each CI delivery's body whole and of which no
+// fact of the daemon reads one.
 func githubFilters(repositories []ghrepo.Repository) []string {
 	if len(repositories) == 0 {
 		return []string{githubHearsNoRepository}
 	}
-	filters := make([]string, 0, len(repositories))
+	var filters []string
 	for _, repo := range repositories {
-		filters = append(filters, GitHubRepositoryPrefix(repo)+".>")
+		filters = append(filters, subjectforms.GithubFiltersWithoutCI(GitHubRepositoryPrefix(repo))...)
 	}
 	return filters
 }

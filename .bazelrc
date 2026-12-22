@@ -3,9 +3,10 @@
 # environment, arguments, inputs or configuration), which Bazel keys, so no hash of these files is
 # in every test's key; a test that reads one holds it as data. An option that changes how a test
 # runs but not its action (a sandbox or strategy option) goes in
-# .github/actions/setup-bazel/sandbox.bazelrc, whose option lines LEGION_TEST_SANDBOX keys. A pull
-# request that changes an option line here or in a file under bazel/rc/ runs every test
-# (.github/scripts/ci-targets/targets.py), so import only files under bazel/rc/.
+# .github/actions/setup-bazel/sandbox.bazelrc, whose option lines LEGION_TEST_SANDBOX keys. Import
+# only files under bazel/rc/. A pull request's selection (.github/scripts/ci-targets/targets.py)
+# widens to every test on a changed option line of this file alone, so a change under bazel/rc/
+# reaches on a pull request only the tests bazel-diff finds; a merge group runs every test.
 #
 # `bazel test <target>` runs a test as a developer runs it, and `bazel test --config=ci <target>`
 # as CI runs it. What a test needs beyond that is an attribute of its target: race = "on" for the
@@ -18,3 +19,4 @@ import %workspace%/bazel/rc/test.bazelrc
 import %workspace%/bazel/rc/ci.bazelrc
 import %workspace%/bazel/rc/ci-test-env.bazelrc
 import %workspace%/bazel/rc/go.bazelrc
+import %workspace%/bazel/rc/remote.bazelrc

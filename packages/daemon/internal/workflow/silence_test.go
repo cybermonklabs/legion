@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The issue every case of this file stands on, the role that works its phase, and the phase
@@ -56,7 +57,6 @@ type silenceRecord struct {
 	// phase entry, zero for a row that carries none (record.PhaseRow.CompletedAt).
 	completedAt time.Time
 	state       supervise.ClaimState
-	updateRound string
 	// stepped is the moment the claim's agent last stepped as the record holds it, zero for the
 	// silenceStep() every fact of these cases names: the moment the sweep read.
 	stepped time.Time
@@ -151,8 +151,8 @@ func seedSilence(t *testing.T, pool *pgxpool.Pool, rec silenceRecord) record.Iss
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, update_round, step_at, activity_at, activity_background, activity_background_since, given_entry,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)
-		values ($1, $2, $3, $3, 'tester', $4, 'ses', '/sessions/ses.jsonl', $5, $6, $7, $8, $9, $10, $11, 0, 0, 0, 0)`,
-		string(token), "legion", silenceIssue, int64(rec.generation), string(rec.state), rec.updateRound, stepped,
+		values ($1, $2, $3, $3, 'tester', $4, 'ses', '/sessions/ses.jsonl', $5, '', $6, $7, $8, $9, $10, 0, 0, 0, 0)`,
+		string(token), "legion", silenceIssue, int64(rec.generation), string(rec.state), stepped,
 		reported, rec.background, since, rec.given); err != nil {
 		t.Fatalf("seed the tester's claim of %s: %v", silenceIssue, err)
 	}
@@ -192,7 +192,7 @@ func silenceStep() time.Time { return silenceClock().Add(-2 * time.Hour) }
 // moment of the last step are the fact's identity.
 func applySilence(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.WorkerSilent) error {
 	t.Helper()
-	_, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", silenceEventID(t, fact), fact, engine)
+	_, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", silenceEventID(t, fact), fact, engine)
 	return err
 }
 
@@ -230,7 +230,7 @@ func aStalledTester() silenceRecord {
 // and the moment that stretch began are the fact's identity.
 func applyBackground(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.WorkerBackgroundStalled) error {
 	t.Helper()
-	_, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", backgroundEventID(t, fact), fact, engine)
+	_, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", backgroundEventID(t, fact), fact, engine)
 	return err
 }
 
@@ -338,8 +338,8 @@ func TestASilentWorkerIsSentItsPhasesTaskAgainOnTheEntryItsRowNames(t *testing.T
 
 // Every reading that says there is nothing to do leaves the record exactly as it stood: no
 // supervise row of the handler's and no notice at all. Each row changes one term of the told
-// case above, and together they are R6 of dispatch://INFRA-3163, the workers the daemon must
-// not prompt.
+// case above; the claim's state and its update round are the rule's own rows in
+// silent_phase_worker_test.go.
 func TestASilenceTheRecordAnswersForChangesNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -389,11 +389,6 @@ func TestASilenceTheRecordAnswersForChangesNothing(t *testing.T) {
 			rec.queuedStart = true
 			return rec
 		}()},
-		{name: "the claim is in an update round", rec: func() silenceRecord {
-			rec := aSilentTester()
-			rec.updateRound = "round-1"
-			return rec
-		}()},
 		{name: "the issue is accepting", rec: func() silenceRecord {
 			rec := aSilentTester()
 			rec.phase = phase.Accepting
@@ -407,21 +402,6 @@ func TestASilenceTheRecordAnswersForChangesNothing(t *testing.T) {
 		{name: "the role does not work the issue's phase", rec: func() silenceRecord {
 			rec := aSilentTester()
 			rec.phase = phase.Implementing
-			return rec
-		}()},
-		{name: "the claim is suspended", rec: func() silenceRecord {
-			rec := aSilentTester()
-			rec.state = supervise.StateSuspended
-			return rec
-		}()},
-		{name: "the claim has failed", rec: func() silenceRecord {
-			rec := aSilentTester()
-			rec.state = supervise.StateFailed
-			return rec
-		}()},
-		{name: "the claim is retired", rec: func() silenceRecord {
-			rec := aSilentTester()
-			rec.state = supervise.StateRetired
 			return rec
 		}()},
 		{name: "the tree lingers", rec: func() silenceRecord {
@@ -755,7 +735,7 @@ func TestARefusedBackgroundStretchIsJudgedAgainUnderItsOwnID(t *testing.T) {
 			id := backgroundEventID(t, fact)
 			apply := func(id string) {
 				t.Helper()
-				if _, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", id, fact, engine); err != nil {
+				if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", id, fact, engine); err != nil {
 					t.Fatalf("apply the stretch under %s: %v", id, err)
 				}
 			}
@@ -839,7 +819,7 @@ func giveTheSlotBack(t *testing.T, pool *pgxpool.Pool, key string, at time.Time)
 // the moment of the last step are its identity, under an id of its own beside the repair's.
 func applyWaitNotice(t *testing.T, pool *pgxpool.Pool, engine *Engine, fact intake.WorkerSilent) error {
 	t.Helper()
-	_, err := intake.ApplyFact(t.Context(), countedFixturePool(pool), "supervise", waitNoticeEventID(t, fact), fact, engine)
+	_, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "supervise", waitNoticeEventID(t, fact), fact, engine)
 	return err
 }
 

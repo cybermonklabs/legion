@@ -1,3 +1,4 @@
+load("//bazel:ci_tools_excerpt.bzl", "ci_tools_excerpt")
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
@@ -21,10 +22,38 @@ go_test(
     ],
     tags = ["block-network"],  # keep
     tools = ["quint"],  # keep
+    visibility = ["//tools/models/internal/runner:__pkg__"],  # keep
     deps = [
         ":fixturelock",
         "//packages/envoy/modelreplay",
     ],
+)
+
+# The rows of .github/ci-tools.yaml that the two models targets below and stall-notice-envoy's two
+# (packages/envoy/internal/mergestate) read, with the manifest's registry: line. Each runs
+# .github/actions/install-model-tools/install.sh, which reads Quint, its evaluator and, with Java,
+# the Temurin JRE, each from the row of the machine it runs on (the -aarch64 row on arm64), checks
+# the release pairing of both machines' Quint and evaluator rows with Apalache's, reads Apalache
+# with Java, and takes the registry as the package of a row's ghcr-mirror copy; the models command
+# reads Apalache's version too, and the replays' go tests the Quint rows. Each reads the checkout's
+# whole manifest, or a scratch tree's copy of it, as a step does: no program reads this excerpt.
+# The targets hold it, beside the helper the install sources (.github/scripts/ci-tools.sh), so
+# that their keys cover those rows, and an edit to any other row, or to a comment line, re-keys
+# none of them.
+ci_tools_excerpt(
+    name = "model_tools_rows",
+    ci_tools = "//:.github/ci-tools.yaml",
+    registry = True,
+    rows = [
+        "quint",
+        "quint-aarch64",
+        "quint-evaluator",
+        "quint-evaluator-aarch64",
+        "apalache",
+        "temurin-jre",
+        "temurin-jre-aarch64",
+    ],
+    visibility = ["//packages/envoy/internal/mergestate:__pkg__"],
 )
 
 # Job test-arm64: the fixture model's run as tests/models/matrix-leg.sh runs it: `models run fixture
@@ -35,8 +64,8 @@ go_test(
 # proxy with caches of the test's own (the go tool), and Quint, its evaluator, Apalache and Java
 # (the model_tools tool), which the models command reads in place of running its installer. So it
 # reads no network and no runner cache, and runs in the sandbox. Its data are
-# //tests/models:model_reads and the models command; exclusive, so it runs alone, with a 25-minute
-# deadline.
+# //tests/models:model_reads and the models command. It runs alone on a local runner, with a
+# 25-minute deadline.
 # keep
 with_tools_test(
     name = "formal_model_fixture",
@@ -53,7 +82,10 @@ with_tools_test(
         "//tools/models/cmd/models",
     ],
     deadline = 1500,
-    tags = ["exclusive"],
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
     test = "//bazel/sh:checkout.sh",
     tools = [
         "go",
@@ -108,16 +140,4 @@ go_srcs(
     testonly = True,
     visibility = ["//tests/models:__pkg__"],
     deps = [":fixturelock_test"],
-)
-
-# The all_files of every package under this directory, for the tests that read the whole tree:
-# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages
-# under this directory.
-# keep
-filegroup(
-    name = "tree",
-    srcs = [
-        ":all_files",
-    ],
-    visibility = ["//visibility:public"],
 )

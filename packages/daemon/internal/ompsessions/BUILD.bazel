@@ -72,14 +72,12 @@ go_test(
         "LEGION_TEST_POSTGRES16": "$(rlocationpath //bazel/postgres:bin_postgres16)",
         "LEGION_TEST_POSTGRES18": "$(rlocationpath //bazel/postgres:bin_postgres)",
     },  # keep
-    # Its tests use a Postgres server of the target's own (services), the declared go (tools) and
-    # the pinned servers above: statements_test.go's type checks run go list -deps -export over this
-    # package and store, in the tree of its declared files (source_tree), where ompsessions_go_srcs
-    # puts their sources; TestEveryPoolPinsItsSearchPath puts the pinned PgBouncer in front of the
-    # target's own server; the owned-server opening tests start their servers on unix sockets in
-    # directories of their own. So it runs in the sandbox under block-network, reaches no server a
-    # job runs, and its passes are cached.
-    services = ["postgres"],
+    # The database tests read LEGION_TEST_PG_DSN from their own PostgreSQL service.
+    # TestEveryPoolPinsItsSearchPath also starts the pinned PgBouncer in front of that service;
+    # the owned-server opening tests start their servers on Unix sockets in their own directories.
+    # The statement check runs the declared Go tool and module proxy in the source tree made
+    # from ompsessions_go_srcs and the Go workspace and module files (//:go_work).
+    services = ["postgres"],  # keep
     tags = ["x86_64"],  # keep
     tools = [
         "go",
@@ -111,14 +109,24 @@ go_test_part(
         anchored(_LEFT_SETTINGS),
         "-test.v",
     ],
+    # Only the pinned servers: this part does not run the statement check that uses
+    # ompsessions_go_srcs.
+    data = [
+        "//bazel/postgres",
+        "//bazel/postgres:bin_pgbouncer",
+        "//bazel/postgres:bin_postgres",
+        "//bazel/postgres:bin_postgres16",
+        "//bazel/postgres:pgbouncer",
+        "//bazel/postgres:postgres16",
+    ],
     deadline = 900,
     services = [],
     tags = ["x86_64"],
 )
 
-# The sources of this package and of store, and of every package of this repository either
-# imports, which the declared go reads when statements_test.go's type checks run go list -deps
-# -export over them (testtypes.CompiledDependencies).
+# The repository packages and their dependencies whose sources the statement check reads with
+# go list -deps -export (testtypes.CompiledDependencies). The Go tool supplies database/sql,
+# and its module proxy supplies pgxpool. This target compiles nothing.
 # keep
 go_srcs(
     name = "ompsessions_go_srcs",

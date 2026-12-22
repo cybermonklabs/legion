@@ -1,13 +1,8 @@
-"""The program of bazel/tree-aggregates.sh, whose header says what each aggregate holds and why.
+"""Write or check the lists of libraries and test twins in go_vet targets.
 
-It runs from the repository's root, and takes the mode (write or check), the file of the packages
-`bazel query --output=package //...` printed, the file of the go_library and go_binary targets
-under the GO_TREES directories and the file of the go_library, go_test and go_binary targets under
-the VET_TREES directories, each as `bazel query --output=label_kind` printed them, the file of
-each VET_TREES directory and a go_library or go_binary it sees, the file of those go_binary targets
-as `--output=streamed_jsonproto` printed them, the file of the labels of the race and tagged go_test
-targets under them, the file of the labels of those Go targets' source files, and then the TREES,
-the GO_TREES, the CONTEXT_TREES and the VET_TREES directories, each list ended by a -- but the last.
+The inputs from bazel/tree-aggregates.sh are the mode, the query outputs for
+packages, Go targets, visibility, binaries, race or tagged tests and Go
+sources, and the directories whose BUILD.bazel files declare go_vet.
 """
 
 import ast
@@ -16,46 +11,6 @@ import os
 import sys
 from pathlib import Path
 from typing import NamedTuple
-
-HEADER = (
-    "# The all_files of every package under this directory, for the tests that read the whole tree:\n"
-    "# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the packages\n"
-    "# under this directory.\n"
-    "# keep\n"
-)
-CONTEXT_HEADER = (
-    "# The context_files of every package under this directory, for the image targets whose builds copy\n"
-    "# it whole: bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to the\n"
-    "# packages under this directory.\n"
-    "# keep\n"
-)
-GO_HEADER = (
-    "# The go_files (bazel/go/defs.bzl) of every package under this directory outside a Go module of\n"
-    "# its own below it, and go_tree_srcs, for the steps that read or type-check the directory's\n"
-    "# packages: bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to\n"
-    "# those packages.\n"
-    "# keep\n"
-)
-GO_SRCS_HEADER = (
-    "# What go_tree's globs miss: the files the Go packages under this directory outside a Go module\n"
-    "# of its own below it embed, and the sources of every package of this repository they import.\n"
-    "# bazel/tree-aggregates.sh writes the list, and bazel/test-inventory.sh holds it to those\n"
-    "# packages' go_library targets.\n"
-    "# keep\n"
-)
-GO_SRCS_LOAD = 'load("//bazel/go:srcs.bzl", "go_srcs")  # keep\n'
-
-
-class Block(NamedTuple):
-    """One aggregate of a BUILD.bazel: its rule and name, the labels it lists, the block as this
-    program writes it, and what the labels are, for a message."""
-
-    rule: str
-    name: str
-    labels: list[str]
-    written: str
-    what: str
-
 
 def order(label):
     """buildifier's order of a list of labels: this package's first, then by package and name."""
@@ -69,16 +24,6 @@ def under(directory, names):
 
 def items(labels):
     return "".join(f'        "{label}",\n' for label in sorted(labels, key=order))
-
-
-def tree_labels(tree, names, files="all_files"):
-    """The all_files, or the files named, of each package names lists that is under tree."""
-    return [f":{files}" if p == tree else f"//{p}:{files}" for p in under(tree, names)]
-
-
-def block(labels, header=HEADER, name="tree"):
-    return (header + f'filegroup(\n    name = "{name}",\n    srcs = [\n' + items(labels) + "    ],\n"
-            '    visibility = ["//visibility:public"],\n)\n')
 
 
 def nested(directory, package):
@@ -96,69 +41,6 @@ def nested(directory, package):
 def module_packages(directory, packages):
     """Every package of packages under directory outside a Go module of its own below it."""
     return [p for p in under(directory, packages) if not nested(directory, p)]
-
-
-def go_srcs_labels(directory, names, go_targets):
-    """The go_library of each Go package names lists, a main package's go_binary in place of its
-    library."""
-    labels = []
-    for package in names:
-        if package not in go_targets:
-            continue
-        kinds = go_targets[package]
-        for name in sorted(kinds.get("go_binary") or kinds.get("go_library", [])):
-            if package == directory:
-                labels.append(f":{name}")
-            elif package.rsplit("/", 1)[-1] == name:
-                labels.append(f"//{package}")
-            else:
-                labels.append(f"//{package}:{name}")
-    return labels
-
-
-def go_srcs_block(labels):
-    return (GO_SRCS_HEADER + 'go_srcs(\n    name = "go_tree_srcs",\n'
-            "    deps = [\n" + items(labels) + "    ],\n)\n")
-
-
-def find(lines, rule, name):
-    """(start, end) of the block of rule named name, its comment lines above included, or None."""
-    for at in range(len(lines) - 1):
-        if lines[at] == f"{rule}(\n" and lines[at + 1] == f'    name = "{name}",\n':
-            start = at
-            while start > 0 and lines[start - 1].startswith("#"):
-                start -= 1
-            end = next(i for i in range(at, len(lines)) if lines[i] == ")\n") + 1
-            return start, end
-    return None
-
-
-def held(text, rule, name):
-    """The quoted labels the block of rule named name holds now, or an empty set without one."""
-    lines = text.splitlines(keepends=True)
-    found = find(lines, rule, name)
-    if found is None:
-        return set()
-    return {line.strip().strip(",").strip('"') for line in lines[found[0]:found[1]] if line.startswith('        "')}
-
-
-def splice(text, new, rule, name):
-    """text with its block of rule named name replaced by new, or new appended when it has none."""
-    lines = text.splitlines(keepends=True)
-    found = find(lines, rule, name)
-    if found is not None:
-        return "".join(lines[:found[0]]) + new + "".join(lines[found[1]:])
-    return text.rstrip("\n") + "\n\n" + new
-
-
-def with_load(text):
-    """text with go_srcs loaded: after its last load line, or first when it has none."""
-    lines = text.splitlines(keepends=True)
-    if any(line.startswith("load(") and '"go_srcs"' in line for line in lines):
-        return text
-    loads = [i for i, line in enumerate(lines) if line.startswith("load(")]
-    at = loads[-1] + 1 if loads else 0
-    return "".join(lines[:at]) + GO_SRCS_LOAD + ("" if loads else "\n") + "".join(lines[at:])
 
 
 def differs(want, have):
@@ -291,36 +173,25 @@ def vet_lists(directory, path, text, packages, vet_targets, visible, embeds, unp
 
 
 def undeclared_go_files(vet_trees, sources):
-    """The .go files under the VET_TREES directories, testdata and the directories go ignores (a
-    name that starts with . or _) left out, that are no source of a Go target there: sources holds
-    the labels of those targets' source files."""
+    """The .go files under the VET_TREES directories, testdata, the directories go ignores (a name
+    that starts with . or _) and each Go module of its own below a tree (a directory with a go.mod,
+    which go's ./... from the tree does not reach; VET_TREES names such a module itself where nogo
+    vets it) left out, that are no source of a Go target there: sources holds the labels of those
+    targets' source files."""
     declared = {label[2:].replace(":", "/", 1) for label in sources}
     undeclared = set()
     for tree in vet_trees:
         for root, dirs, files in os.walk(tree):
-            dirs[:] = [d for d in dirs if d != "testdata" and not d.startswith((".", "_"))]
+            dirs[:] = [d for d in dirs if d != "testdata" and not d.startswith((".", "_"))
+                       and not os.path.isfile(os.path.join(root, d, "go.mod"))]
             undeclared.update(f"{root}/{name}" for name in files if name.endswith(".go") and f"{root}/{name}" not in declared)
     return sorted(undeclared)
 
 
 def main(argv):
-    mode, packages_file, go_targets_file, vet_targets_file, vet_visible_file, embeds_file, unplain_file, sources_file = argv[:8]
-    rest = argv[8:]
-    split = rest.index("--")
-    trees, rest = rest[:split], rest[split + 1:]
-    split = rest.index("--")
-    go_trees, rest = rest[:split], rest[split + 1:]
-    split = rest.index("--")
-    context_trees, vet_trees = rest[:split], rest[split + 1:]
+    mode, packages_file, vet_targets_file, vet_visible_file, embeds_file, unplain_file, sources_file = argv[:7]
+    vet_trees = argv[7:]
     packages = sorted({line.strip() for line in Path(packages_file).read_text().splitlines() if not line.startswith("@")})
-
-    # `<kind> rule //<package>:<name>` for each go_library and go_binary under a GO_TREES directory.
-    go_targets = {}
-    for line in Path(go_targets_file).read_text().splitlines():
-        kind, _, label = line.split(" ")
-        if kind in ("go_library", "go_binary"):
-            package, _, name = label[2:].partition(":")
-            go_targets.setdefault(package, {}).setdefault(kind, []).append(name)
 
     # `<kind> rule //<package>:<name>` for each go_library, go_test and go_binary under a VET_TREES
     # directory; `<directory> //<package>:<name>` for each go_library and go_binary visible to that
@@ -352,53 +223,6 @@ def main(argv):
         return 1
 
     failed = False
-    for kind, names, directories in (("tree", "TREES", trees), ("context_tree", "CONTEXT_TREES", context_trees),
-                                     ("go_tree", "GO_TREES", go_trees)):
-        for directory in directories:
-            if directory not in packages:
-                print(f"::error::{directory or '//'} is no Bazel package, so it holds no {kind}: give it a BUILD.bazel, or take it out of {names} in bazel/tree-aggregates.sh")
-                failed = True
-                continue
-            path = Path(directory, "BUILD.bazel") if directory else Path("BUILD.bazel")
-            text = path.read_text()
-            where = directory or "the repository"
-            if kind == "tree":
-                labels = tree_labels(directory, packages)
-                blocks = [Block("filegroup", kind, labels, block(labels), f"the all_files of every package under {where}")]
-            elif kind == "context_tree":
-                labels = tree_labels(directory, packages, "context_files")
-                blocks = [Block("filegroup", kind, labels, block(labels, CONTEXT_HEADER, kind),
-                                f"the context_files of every package under {where}")]
-            else:
-                outside = f"under {where} outside a Go module of its own below it"
-                in_module = module_packages(directory, packages)
-                srcs = go_srcs_labels(directory, in_module, go_targets)
-                files = [":go_tree_srcs"] + tree_labels(directory, in_module, "go_files")
-                blocks = [Block("go_srcs", "go_tree_srcs", srcs, go_srcs_block(srcs),
-                                f"the go_library targets of every Go package {outside}"),
-                          Block("filegroup", kind, files, block(files, GO_HEADER, kind),
-                                f"go_tree_srcs and the go_files of every package {outside}")]
-            wanted = text
-            for each in blocks:
-                wanted = splice(wanted, each.written, each.rule, each.name)
-            if kind == "go_tree":
-                wanted = with_load(wanted)
-            if wanted == text:
-                continue
-            if mode == "write":
-                path.write_text(wanted)
-                print("wrote " + " and ".join(f"//{directory}:{each.name}" for each in blocks))
-                continue
-            for each in blocks:
-                difference = differs(set(each.labels), held(text, each.rule, each.name))
-                if difference is not None:
-                    print(f"::error file={path}:://{directory}:{each.name} is not {each.what} ({difference}): run bazel/tree-aggregates.sh")
-                elif splice(text, each.written, each.rule, each.name) != text:
-                    print(f"::error file={path}:://{directory}:{each.name} holds {each.what}, "
-                          f"but not in the form this script writes (its comment or its attributes): run bazel/tree-aggregates.sh")
-            if kind == "go_tree" and with_load(text) != text:
-                print(f"::error file={path}::{path} does not load go_srcs, the rule of //{directory}:go_tree_srcs: run bazel/tree-aggregates.sh")
-            failed = True
     for directory in vet_trees:
         path = Path(directory, "BUILD.bazel")
         if directory not in packages or not path.is_file():
@@ -425,8 +249,10 @@ def main(argv):
         failed = True
     for file in undeclared_go_files(vet_trees, sources):
         print(f"::error file={file}::{file} is in no Go target's srcs, so nogo vets nothing of it: if its //go:build line "
-              "needs a tag that the root BUILD.bazel's `# gazelle:build_tags` line does not name, add the tag there and run "
-              "`bazel run //:gazelle`, then bazel/tree-aggregates.sh")
+              "needs a tag that no `# gazelle:build_tags` line of its package's BUILD.bazel or of one above it declares, "
+              "add that line to its package's BUILD.bazel "
+              "(docs/testing/a-go-change-commits-the-build-files-gazelle-writes.md) and run `bazel run //:gazelle`, then "
+              "bazel/tree-aggregates.sh")
         failed = True
     return 1 if failed else 0
 

@@ -742,6 +742,10 @@ theorem Ph.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ph 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' ph_step
 
+theorem Ph.readForward {st : Stepping} {t : Task} {head : String} (h : Ph st) : Ph (readForward st t head) := by
+  ok_unfold [Workflow.readForward]
+  repeat' ph_step
+
 /-- A report's evidence keeps the rule where each row it keeps does. -/
 theorem Ph.keepAttestations {st : Stepping} {ti : Nat} {r : Report} {kept : List Attestation}
     (hk : ∀ a ∈ kept, Good a) (h : Ph st) : Ph (keepAttestations st ti r kept) := by
@@ -896,7 +900,11 @@ theorem Ph.clearRejoinedRound {st : Stepping} {t : Task} {place : Int64} {step :
   rw [Workflow.clearRejoinedRound_eq]
   exact h
 
-theorem Ph.rejoinAttester {st : Stepping} {ti : Nat} (h : Ph st) : Ph (rejoinAttester st ti) := by
+theorem Ph.waitVerifying {st : Stepping} {ti : Nat} (h : Ph st) : Ph (waitVerifying st ti) := by
+  ok_unfold [Workflow.waitVerifying]
+  repeat' ph_step
+
+theorem Ph.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Ph st) : Ph (rejoinAttester st ti c) := by
   ok_unfold [Workflow.rejoinAttester]
   repeat' ph_step
 
@@ -930,6 +938,14 @@ theorem Ph.returnInputs {st : Stepping} {ids : List String} {base : FailedInput}
     (h : Ph st) : Ph (returnInputs st ids base c) := by
   ok_unfold [Workflow.returnInputs]
   repeat' ph_step
+
+/-- The hold of the inputs while a task verifies holds one task at a time (`waitVerifying`). -/
+theorem Ph.holdInputs {st : Stepping} {ids : List String} (h : Ph st) : Ph (Workflow.holdInputs st ids) := by
+  induction ids generalizing st with
+  | nil => exact h
+  | cons id ids ih =>
+    unfold Workflow.holdInputs
+    exact ih (by split <;> first | exact h | exact Ph.waitVerifying h)
 
 theorem Ph.returnAttested {st : Stepping} {ti : Nat} {c : Handoff} (h : Ph st) :
     Ph (returnAttested st ti c).2 := by
@@ -1067,6 +1083,13 @@ theorem Ph.engineMoveOn {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) : Opt
   dsimp only
   opt_ph [optPh_gate]
 
+/-- The hold's marks of the review path's failed inputs write waits alone (`markHeld`, `Ph.waitVerifying`). -/
+theorem Ph.markHeld : ∀ (ids : List String) {st : Stepping}, Ph st → Ph (Workflow.markHeld st ids)
+  | [], _, h => h
+  | id :: ids, st, h => by
+    show Ph (Workflow.markHeld (Workflow.waitVerifying st (taskIndex st.s.tasks id).1) ids)
+    exact Ph.markHeld ids (Ph.waitVerifying h)
+
 theorem Ph.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ph st) :
     Opt Ph (engineReturnAttested st ti row) := by
   unfold Workflow.engineReturnAttested
@@ -1075,6 +1098,10 @@ theorem Ph.engineReturnAttested {st : Stepping} {ti : Nat} {row : Row} (h : Ph s
   · exact opt_failure_bind
   refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph (Ph.engineWait h) fun id _ b hb =>
     opt_pure (Ph.keepCore (Ph.tellInputHead hb))) fun y hy => ?_
+  split
+  · split
+    · exact opt_pure hy
+    · exact opt_pure (Ph.waitVerifying (Ph.markHeld _ hy))
   refine opt_bind (J := Ph) (opt_forIn _ _ _ Ph hy fun id _ b hb => ?_) fun z hz => ?_
   · opt_ph
   · exact opt_pure hz
@@ -1110,10 +1137,15 @@ theorem Ph.settleRound {st : Stepping} {ti : Nat} {row : Row} {before : Round} {
   ok_unfold [Workflow.settleRound]
   repeat' ph_step
 
-/-- The settle of the attestations: the finish, then a rejoin (`rejoinAttester`) or a move (`moveOn`) of each task. -/
-theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestations st) := by
-  ok_unfold [Workflow.settleAttestations]
+/-- One pass of the settle of the attestations: the finish, then a rejoin (`rejoinAttester`) or a move (`moveOn`) of
+each task. -/
+theorem Ph.settlePass {st : Stepping} (h : Ph st) : Ph (settlePass st) := by
+  ok_unfold [Workflow.settlePass]
   repeat' ph_step
+
+/-- The settle of the attestations: its pass, again until a pass is quiet. -/
+theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestations st) :=
+  SettleRepeat.settle_inv Ph (fun _ hx => Ph.settlePass hx) st h
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/
 theorem Ph.endOverRuns {st : Stepping} {p : Option StartPlace} (h : Ph st) : Ph (endOverRuns st p) := by
@@ -1130,7 +1162,12 @@ theorem Ph.joinCarried {st : Stepping} (h : Ph st) : Ph (joinCarried st) := by
   ok_unfold [Workflow.joinCarried, Std.Legacy.Range.forIn_eq_forIn_range']
   repeat' ph_step
 
-/-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`. -/
+theorem Ph.releaseVerifying {st : Stepping} (h : Ph st) : Ph (releaseVerifying st) := by
+  ok_unfold [Workflow.releaseVerifying, Std.Legacy.Range.forIn_eq_forIn_range']
+  repeat' ph_step
+
+/-- The settle's last pass returns tasks through `returnInput` and rejoins them through `rejoinAttester`, or, while a
+task verifies, holds them (`waitVerifying`). -/
 theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := by
   rw [returnLacking_eq]
   split
@@ -1138,11 +1175,15 @@ theorem Ph.returnLacking {st : Stepping} (h : Ph st) : Ph (returnLacking st) := 
   · refine ph_run (ph_forIn h fun t _ y hy => phStep_yield ?_)
     unfold lackingStep
     split
-    · rw [← returnInput_moved]
-      exact Ph.returnInput hy
+    · split
+      · exact Ph.waitVerifying hy
+      · rw [← returnInput_moved]
+        exact Ph.returnInput hy
     · split
       · exact Ph.rejoinAttester hy
-      · exact hy
+      · split
+        · exact Ph.readForward hy
+        · exact hy
 
 /-! ## Every event keeps the rule -/
 
@@ -1191,7 +1232,8 @@ theorem phR_awaitAgent (s : State) (at_ : Core.Time) (start : Owe) (h : PassRead
   · exact Ph.waitAgent (Ph.forgetRunningAgent (Ph.mootOwed (st := { s, effects := [], «at» := at_ }) h))
 
 theorem phR_settle (s : State) (at_ : Core.Time) (h : PassReadHead s) : PhR (settle s at_) :=
-  Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns (Ph.settleAttestations (ph_init s at_ h)))))
+  Ph.returnLacking (Ph.joinCarried (Ph.releaseHeldRetro (Ph.endOverRuns
+    (Ph.settleAttestations (Ph.releaseVerifying (ph_init s at_ h))))))
 
 theorem phR_settleStart (s : State) (at_ : Core.Time) (p : StartPlace) (h : PassReadHead s) :
     PhR (settleStart s at_ p) :=

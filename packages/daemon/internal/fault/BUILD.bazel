@@ -31,6 +31,7 @@ go_library(
 
 go_test(
     name = "fault_test",
+    size = "medium",  # keep
     srcs = [
         "boundary_reads_flow_test.go",
         "boundary_reads_forms_r3_test.go",

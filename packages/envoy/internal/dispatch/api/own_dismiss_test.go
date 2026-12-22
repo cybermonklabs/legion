@@ -20,8 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
-// The I1 inventory's walk reads only each row's site, route and name, so it opens no database and
-// runs with the module's source scans (MODULE_SOURCE_GUARDS in BUILD.bazel).
+// The I1 inventory's walk reads only each row's site, route and name against threadwrites.Sites,
+// so it opens no database, runs no command and reads no checkout: it runs in
+// api_no_database_test (NO_DATABASE in test_groups.bzl).
 func TestEveryWriteIntoAThreadIsListedWithTheRouteThatReachesIt(t *testing.T) {
 	t.Parallel()
 	requireEveryWriteIntoAThreadIsListed(t, ownDismissInventory(&ownDismissFixture{}))
@@ -93,7 +94,7 @@ func newOwnDismissFixture(t *testing.T) *ownDismissFixture {
 	listener := sessionListener(t, &live, &sent)
 	testcleanup.Add(t, listener.Close)
 	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.URL, parentStatusRule: true,
+		envoyURL: listener.URL, parentStatusRuleProjects: []string{"OWND"},
 	})
 	issue := createInteractionIssue(t, handler, "OWND", "Own answers and replies", "A spec")
 	assignIssue(t, handler, issue.Key, "bob")

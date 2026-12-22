@@ -8,15 +8,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -111,9 +112,8 @@ func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) 
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
-	var elapsed atomic.Int64
-	opened := time.Date(2026, 11, 16, 3, 0, 0, 0, time.UTC)
-	spec.Now = func() time.Time { return opened.Add(time.Duration(elapsed.Load())) }
+	clock := clocktest.New(time.Date(2026, 11, 16, 3, 0, 0, 0, time.UTC))
+	spec.Clock = clock
 	stop := startConsume(t, js, spec, pool, writeHandler("applied", nil))
 	defer stop()
 	dispatch := dispatchConsumerName(spec.Project)
@@ -141,7 +141,7 @@ func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) 
 	if got := strings.Count(logs.String(), oldFormLine); got != 1 {
 		t.Fatalf("%d old-form lines inside one minute, want 1:\n%s", got, logs)
 	}
-	elapsed.Store(int64(time.Minute))
+	clock.Advance(time.Minute)
 	last = publish(t, js, "notifications.dispatch.issue.LEGION-8.issue.updated", capturedIssueUpdatedEnvelope(t))
 	assertAcknowledgedThrough(t, stream, dispatch, last)
 	requireLogLine(t, logs, oldFormLine, "subject=notifications.dispatch.issue.LEGION-8.issue.updated", "legacy_count=3")
@@ -165,29 +165,29 @@ func TestTheDispatchDurableReadsBothFormsAndRefusesANameInNeither(t *testing.T) 
 
 // Through the Dispatch durable: one issue event published under both forms of its name, as
 // Dispatch publishes each one, is prepared once and applied once, and its second copy is
-// acknowledged while the test holds the pool's fact turn (store.Pool.FactTurn) and the fact lock
-// (SerializeFacts), as a fact applying at that moment holds them. The copy that comes first is
-// handled as every event is. The second carries the fact the consumer applied from the first,
-// which the store holds as applied, so consumeMessage drops it before handleMessage
-// (consumerRun.appliedCopy): its position is recorded in a transaction that takes neither the turn
-// nor the lock, and the duplicate line is written as ApplyFact's duplicate's is. Without that
-// check the copy reaches readDispatchFact, which also finds it applied before any preparation but
-// records it through recordDuplicate, and recordDuplicate waits for the turn the test holds, so
-// the copy is not acknowledged before the test's deadline. The control is an event whose handler
-// leaves it unspent, so the store no longer holds it as applied: its second copy, published once
-// the turn and the lock are free, is prepared and applied again, as any delivery of it would be.
-func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactTurnOrLock(t *testing.T) {
+// acknowledged while the test holds the pool's fact gate (store.Pool.FactGate) and the project
+// barrier, as a fact applying at that moment holds them. The copy that comes first is handled as
+// every event is. The second carries the fact the consumer applied from the first, which the store
+// holds as applied, so consumeMessage drops it before handleMessage (consumerRun.appliedCopy): its
+// position is recorded in a transaction that takes neither the gate nor the barrier, and the
+// duplicate line is written as ApplyFact's duplicate's is. Without that check the copy reaches
+// readDispatchFact, which also finds it applied before any preparation but records it through
+// recordDuplicate, and recordDuplicate waits for the gate the test holds, so the copy is not
+// acknowledged before the test's deadline. The control is an event whose handler leaves it
+// unspent, so the store no longer holds it as applied: its second copy, published once the gate
+// and the barrier are free, is prepared and applied again, as any delivery of it would be.
+func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactGateOrBarrier(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	raw := migratedPool(t)
 	createWrites(t, raw)
-	pool := store.NewPool(raw)
+	pool := testpg.ForProject(raw).(*store.Pool)
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
 	spec := consumerSpec(logs)
 	// A hang guard, not the subject: a copy delivered again while it is handled is prepared
-	// again, which would miscount the row, so the window is what is left of the test binary's
-	// deadline less 30 s (testwait.Remaining), and no handling here comes near it.
+	// again, which would miscount the row, so the window is testwait.Remaining, and no handling
+	// here comes near it.
 	spec.AckWait = testwait.Remaining(t)
 	var mu sync.Mutex
 	prepared := map[string]int{}
@@ -216,18 +216,18 @@ func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactTurnOrLock(t *testing.T) {
 
 	first := publish(t, js, "notifications.dispatch.issue.CAPTURE-4.issue.created", capturedIssueCreatedEnvelope(t))
 	assertAcknowledgedThrough(t, stream, dispatch, first)
-	turn, err := pool.FactTurn(ctx)
+	gate, err := pool.FactGate(ctx, true)
 	if err != nil {
-		t.Fatalf("take the pool's fact turn: %v", err)
+		t.Fatalf("take the pool's fact gate: %v", err)
 	}
-	defer turn()
+	defer gate()
 	locker, err := pool.BeginTx(pg.InClass(ctx, pg.ClassFacts), pgx.TxOptions{})
 	if err != nil {
-		t.Fatalf("begin the transaction that holds the fact lock: %v", err)
+		t.Fatalf("begin the transaction that holds the project barrier: %v", err)
 	}
 	defer func() { _ = locker.Rollback(context.Background()) }()
-	if err := SerializeFacts(ctx, locker); err != nil {
-		t.Fatalf("take the fact lock: %v", err)
+	if err := testpg.TakeExclusive(ctx, locker); err != nil {
+		t.Fatalf("take the project barrier: %v", err)
 	}
 	second := publish(t, js, "notifications.dispatch.issue.CAPTURE.CAPTURE-4.issue.created", projectFormIssueCreatedEnvelope(t))
 	assertAcknowledgedThrough(t, stream, dispatch, second)
@@ -246,9 +246,9 @@ func TestTheSecondCopyOfAnAppliedIssueEventTakesNoFactTurnOrLock(t *testing.T) {
 	if position != int64(second.Sequence) {
 		t.Fatalf("%s's position = stream sequence %d, want %d: the copy it dropped is behind it", dispatch, position, second.Sequence)
 	}
-	turn()
+	gate()
 	if err := locker.Rollback(ctx); err != nil {
-		t.Fatalf("release the fact lock: %v", err)
+		t.Fatalf("release the project barrier: %v", err)
 	}
 
 	publish(t, js, "notifications.dispatch.issue.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t))

@@ -55,10 +55,15 @@ const (
 		"branch, never a group run."
 	pullRequestOnlyReason = "Not needed: its if: admits only a pull request, and it has " +
 		"continue-on-error, so no group run owes it."
+	pullRequestLintReason = "Not needed: its if: admits only a pull request that is not a draft, " +
+		"so no group run runs it; the pull request's own run decides it (INFRA-6469 R4), and the " +
+		"group runs the same check as its Bazel target among the selection's tests."
 	otherRouteGraphReason = "Not needed: its if: admits only the release and named routes; on " +
 		"the group route test-arm64 leg 1 runs the graph checks (the graph-checks entry)."
 	dailyReason = "Not needed: it runs only on the schedule and a daily-comparison dispatch, never " +
 		"on a group run; the runner's daily pair is plan task t-re-daily's."
+	workerTarCacheReason = "Not needed as a check: a native runner without the GitHub archive " +
+		"builds and checks the same worker image from source."
 )
 
 // recorded is the runner's own record of a check it runs as a script or as part of its run: a
@@ -84,36 +89,34 @@ func owed(id, job, step string, failsGroup bool, runner func(RunnerEvidence) Out
 	return Check{ID: id, Job: job, Step: step, FailsGroup: failsGroup, Runner: runner}
 }
 
-// legChecks are the steps every test leg runs after its setup, in ci.yaml's order. A host leg
-// (test-arm64, test-x86_64) also runs the test Docker's canary and the Postgres service's two
-// checks before its tests, and warns when its evidence upload failed.
+// legChecks are the steps every test leg runs once Bazel is set up, in ci.yaml's order. The build
+// graph that a graph-reading test reads (bazel/staged_graph.bzl) is of the staging's commit, so no
+// image holds it: the runner owes it as it owes each preparation. A host leg (test-arm64,
+// test-x86_64) also runs the test Docker's canary and the Postgres service's two checks before its
+// tests, and its evidence upload continues on error, so a failed upload warns in the step after it
+// and fails no group; test-browser's upload fails its leg.
 func legChecks(job string, host bool) []Check {
-	var checks []Check
+	checks := []Check{
+		setup(job, "Read whether this leg runs a test that reads the build graph"),
+		owed("prepare", job, "Write the build graph for this leg's tests that read it", true, runnerPrepare),
+	}
 	if host {
 		checks = append(checks,
 			owed("ci-step", job, "Check the test Docker's contract", true, runnerCIStep),
 			owed("service-settings", job, "Read the service's settings back", true, runnerServiceSettings),
 			owed("service-settings", job, "Check the service allows the tests' Dispatch processes", true, runnerServiceSettings))
 	}
-	if host {
-		checks = append(checks, setup(job, "Pull the test container images"))
-	}
-	checks = append(checks, owed("validate", job, "Validate this leg's selection", true, recorded("validate")))
-	if job == "test-x86_64" {
-		checks = append(checks, setup(job, "Lay out Oh My Pi from Bazel's repository"))
-	}
 	checks = append(checks,
+		owed("validate", job, "Validate this leg's selection", true, recorded("validate")),
 		owed("prepare", job, "Prepare this leg's tests", true, runnerPrepare),
-		owed("service", job, "Write and freeze this leg's runtime.bazelrc", true, recorded("service")))
-	if host {
-		checks = append(checks, setup(job, "Wait for the test container images"))
-	}
-	checks = append(checks,
+		owed("service", job, "Write and freeze this leg's runtime.bazelrc", true, recorded("service")),
 		notNeeded("held", job, "Start no tests for a group the queue no longer holds", heldReason, true),
 		owed("tests", job, "Run this leg's ordinary bazel test", true, runnerTests),
 		owed("evidence", job, "Keep the ordinary run's evidence", true, recorded("evidence")),
-		notNeeded("daily", job, "Run the daily pair from nothing and compare it", dailyReason, true),
-		setup(job, "Keep this leg's evidence"))
+		notNeeded("daily", job, "Run the daily pair from nothing and compare it", dailyReason, true))
+	upload := setup(job, "Keep this leg's evidence")
+	upload.FailsGroup = !host
+	checks = append(checks, upload)
 	if host {
 		checks = append(checks, setup(job, "Warn that this leg's evidence was not kept"))
 	}
@@ -126,8 +129,7 @@ func legChecks(job string, host bool) []Check {
 // what the part needs.
 func legSetup(job string) []Check {
 	return []Check{
-		setup(job, "Download the targets job's checkout"),
-		setup(job, "Check out this run's commit from the targets job's checkout"),
+		setup(job, "uses actions/checkout"),
 		notNeeded("held", job, "Stop when the queue no longer holds this run's group", heldReason, true),
 		setup(job, "Fetch HEAD's and main's history, without their files"),
 		setup(job, "Download this run's selection"),
@@ -146,11 +148,9 @@ var RequiredChecks = func() []Check {
 		notNeeded("setup", "targets", "Record dispatch inputs", dispatchOnlyReason, true),
 		notNeeded("setup", "targets", "Keep dispatch inputs", dispatchOnlyReason, true),
 		notNeeded("held", "targets", "Stop when the queue no longer holds this run's group", heldReason, true),
-		setup("targets", "Pack this checkout's repository for the legs"),
-		setup("targets", "Keep this checkout's repository for the legs"),
 		owed("base", "targets", "Find the commit this run's change is measured against", true, recorded("base")),
 		notNeeded("changelog", "targets", "Warn about added changelog fragments", pullRequestOnlyReason, false),
-		setup("targets", "Set up Bazel and bazel-diff"),
+		setup("targets", "Set up Bazel"),
 		owed("selection", "targets", "Select each leg's tests from the graph", true, recorded("selection")),
 		setup("targets", "Keep the selection for the legs and ci-ok"),
 		notNeeded("graph-checks", "targets", "Check the graph, its inputs, the image triggers and the Go test name lists", otherRouteGraphReason, false),
@@ -159,6 +159,7 @@ var RequiredChecks = func() []Check {
 		notNeeded("held", "pr-title", "Stop when the queue no longer holds this run's group", prTitleReason, true),
 		notNeeded("setup", "pr-title", "Fetch HEAD's and main's history, without their files", prTitleReason, true),
 		notNeeded("pr-title", "pr-title", "Check the pull request's title, body, branch name, commits, comments and reviews", prTitleReason, true),
+		notNeeded("lint", "pr-title", "Check the whole tree with Biome", pullRequestLintReason, false),
 
 		notNeeded("private-names", "private-names", "uses actions/checkout", privateNamesReason, true),
 		notNeeded("private-names", "private-names", "Stop when the queue no longer holds this run's group", privateNamesReason, true),
@@ -168,6 +169,11 @@ var RequiredChecks = func() []Check {
 	checks = append(checks, legSetup("test-arm64")...)
 	for _, step := range []string{
 		"Read the Go version go.work names",
+		"uses actions/cache/restore go-daemon-",
+		"Make the module cache writable for the go-envoy-test restore",
+		"uses actions/cache/restore go-envoy-test-",
+		"Make the module cache writable for the go-envoy-race restore",
+		"uses actions/cache/restore go-envoy-race-",
 		"Make the module cache writable for the go-envoy-infra restore",
 		"uses actions/cache/restore go-envoy-infra-",
 		"uses actions/cache/restore elan-",
@@ -178,10 +184,8 @@ var RequiredChecks = func() []Check {
 		"uses ./.github/actions/install-crane",
 		"uses ./.github/actions/install-elan",
 		"uses ./.github/actions/install-model-tools",
-		"Shadow the runner's copies of the declared tools for cacheable tests",
+		"Pull the test container images",
 		"Set up Bazel",
-		"Read whether this leg runs a test that reads the build graph",
-		"Write the build graph for this leg's tests that read it",
 	} {
 		checks = append(checks, setup("test-arm64", step))
 	}
@@ -192,13 +196,14 @@ var RequiredChecks = func() []Check {
 
 	checks = append(checks, legSetup("test-x86_64")...)
 	for _, step := range []string{
-		"uses ./.github/actions/worker-image-cache",
 		"Read the Go version go.work names",
 		"uses actions/cache/restore go-daemon-",
 		"Make the module cache writable for the go-envoy-test restore",
 		"uses actions/cache/restore go-envoy-test-",
 		"Make the module cache writable for the go-envoy-infra restore",
 		"uses actions/cache/restore go-envoy-infra-",
+		"uses actions/cache/restore go-envoy-darwin-vet-",
+		"Point the darwin vet at its build cache",
 	} {
 		checks = append(checks, setup("test-x86_64", step))
 	}
@@ -213,15 +218,22 @@ var RequiredChecks = func() []Check {
 		"uses ./.github/actions/install-tmux",
 		"uses ./.github/actions/install-uv",
 		"uses ./.github/actions/install-changie",
+		"uses ./.github/actions/install-helm",
 		"uses ./.github/actions/install-pulumi",
 		"uses ./.github/actions/install-docker-plugin #docker-plugin",
 		"Hand the live tests the docker provider plugin",
 		"Generate en_US.UTF-8 where the runner lacks it",
 		"uses docker/setup-buildx-action",
-		"Shadow the runner's copies of the declared tools for cacheable tests",
+	} {
+		checks = append(checks, setup("test-x86_64", step))
+	}
+	checks = append(checks,
+		notNeeded("setup", "test-x86_64", "uses actions/cache/restore worker-tar-v1- #worker-tar-cache", workerTarCacheReason, true),
+		notNeeded("setup", "test-x86_64", "Give the worker image build its restored tar cache", workerTarCacheReason, true))
+	for _, step := range []string{
+		"Pull the test container images",
+		"Install the prepush strace recorder",
 		"Set up Bazel",
-		"Read whether this leg runs a test that reads the build graph",
-		"Write the build graph for this leg's tests that read it",
 	} {
 		checks = append(checks, setup("test-x86_64", step))
 	}
@@ -230,9 +242,7 @@ var RequiredChecks = func() []Check {
 	checks = append(checks, legSetup("test-browser")...)
 	checks = append(checks,
 		setup("test-browser", "uses ./.github/actions/setup-bun"),
-		setup("test-browser", "Set up Bazel"),
-		setup("test-browser", "Read whether this leg runs a test that reads the build graph"),
-		setup("test-browser", "Write the build graph for this leg's tests that read it"))
+		setup("test-browser", "Set up Bazel"))
 	checks = append(checks, legChecks("test-browser", false)...)
 
 	return append(checks,

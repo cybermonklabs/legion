@@ -274,7 +274,7 @@ release_history() {
 
 # known_build <build>: refuses a build name the commands do not know.
 known_build() {
-  case "$1" in previous | first-rollout | base | retry-rollback | rank-first | same) ;; *) usage ;; esac
+  case "$1" in previous | first-rollout) ;; *) usage ;; esac
 }
 
 resolve() {

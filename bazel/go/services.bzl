@@ -13,8 +13,8 @@ load("//bazel/seaweedfs:collection.bzl", "FILER_COLLECTION")
 _POSTGRES_URL = "postgres://postgres:ci@127.0.0.1:$${@@%s}/postgres?sslmode=disable"
 
 # The itest_services of //bazel/nats's nats_jetstream_pool group, one server each, which
-# bazel/nats/BUILD.bazel defines from this list: as many as the daemon's test binaries run pool
-# tests at once (-test.parallel=8, packages/daemon/internal/daemon's daemon_test).
+# bazel/nats/BUILD.bazel defines from this list: at least as many as the daemon's test binaries run
+# pool tests at once (four, the -test.parallel internal/daemon's and internal/intake's TestMain set).
 NATS_JETSTREAM_POOL = ["server_jetstream_%d" % i for i in range(1, 9)]
 
 def _nats_urls(servers):
@@ -27,7 +27,7 @@ def _nats_urls(servers):
     }
 
 # The services a test may name: each one's itest_service, the variables it gives the test, the
-# names the repository's tests already read for that server (docs/testing.md, "The server
+# names the repository's tests already read for that server (docs/testing/the-server-legion_test_pg_dsn-names.md, "The server
 # `LEGION_TEST_PG_DSN` names"), and the files it adds to the test's data for them. On Linux, svcinit
 # holds each port it assigns a service that is not so_reuseport_aware until svcinit exits
 # (bazel/patches' rules_itest-hold-service-ports.patch), so the service's listener must set
@@ -63,8 +63,7 @@ SERVICES = {
     # nats-server 2.15.4 with no JetStream and no users, as CI's jobs run their NATS service for the
     # Bun suites that read LEGION_TEST_NATS_URL (bazel/nats/nats_server.sh): its client URL, and
     # its monitoring endpoint's base URL, the pair a test that reads one reads beside the other
-    # (JOB_URLS). //bazel/nats:server_test and //bazel/bun:service_test check what a test that names
-    # it sees.
+    # (JOB_URLS).
     "nats": struct(
         label = "//bazel/nats:server",
         env = {
@@ -83,8 +82,8 @@ SERVICES = {
         data = [],
     ),
     # The same pool of eight such servers (NATS_JETSTREAM_POOL), for a target whose tests hold
-    # servers at once: each test still holds one server alone, and eight run together, as
-    # daemon_test and its group parts run them (-test.parallel=8).
+    # servers at once: each test still holds one server alone, and as many run together as the
+    # target's TestMain runs tests at once (four in internal/daemon and internal/intake).
     "nats_jetstream_pool": struct(
         label = "//bazel/nats:server_jetstream_pool",
         env = _nats_urls(NATS_JETSTREAM_POOL),
@@ -109,12 +108,13 @@ SERVICES = {
     ),
 }
 
-# The tags that take a test out of the sandbox or let it reach the network. A target with services
-# runs in the sandbox under block-network: linux-sandbox gives it a network namespace of its own,
-# and its servers answer on its own loopback. Where no linux-sandbox runs (processwrapper-sandbox),
-# svcinit on Linux still holds each port it assigned until the server binds it (bazel/patches'
-# rules_itest-hold-service-ports.patch), so no other test's bind of port 0 or connect() gets it.
+# A service owner uses block-network unless it starts Docker containers or opts out of the
+# sandbox. Without a private loopback, svcinit holds each port until the server binds it.
 SANDBOX_EXITS = ["no-sandbox", "requires-network", "local"]
+
+# The tag of a test that starts containers (bazel/sh/defs.bzl's REQUIRES_DOCKER, which loads this
+# file, so it cannot be loaded from there).
+_REQUIRES_DOCKER = "requires-docker"
 
 def without(tags, dropped):
     """tags, each once, less those of dropped."""
@@ -126,10 +126,9 @@ def without(tags, dropped):
 
 # The URLs of the servers a CI job runs, and the directory of its Postgres's test connection budget
 # (testdb.TakeSlots), which every test that reads that server shares so that their slots bound it
-# together. No configuration passes them to every test: the Go, shell and Bun macros add them to a
-# test's env_inherit, every one for an external test (EXTERNAL_INHERIT) and those of its
-# job_services for a service owner (job_service_inherit), so a test whose result may be reused
-# reads no job's server.
+# together. No configuration passes them to every test. The Go, shell and Bun macros add them with
+# the job's PATH (EXTERNAL_INHERIT) to external tests that start no services. A Go test tagged
+# no-test-services takes no job URLs.
 JOB_URLS = [
     "BROKER_TEST_DATABASE_URL",
     "DISPATCH_TEST_DATABASE_URL",
@@ -140,24 +139,13 @@ JOB_URLS = [
     "LEGION_TEST_PG_DSN",
 ]
 
-# What an external test inherits from the job besides the variables it names: the job's server
-# URLs, and the job's PATH, which holds every tool the job's steps installed. A test whose result
-# may be reused takes neither: under --config=ci its PATH is one constant (.bazelrc), so it runs a
-# declared tool's program only as that declared tool (bazel/tools/defs.bzl).
+# Job URLs and PATH that external tests can request through env_inherit. CI still passes PATH
+# through its test configuration; with-tools.sh puts the declared tool copies first.
 EXTERNAL_INHERIT = JOB_URLS + ["PATH"]
 
 def with_job_urls(env_inherit, urls):
     """env_inherit, with each of urls it does not name added."""
     return list(env_inherit) + [key for key in urls if key not in env_inherit]
-
-def job_service_urls(job_services):
-    """The variables the services job_services names give a test, which an owner inherits from the job."""
-    return [key for service in job_services for key in SERVICES[service].env]
-
-def job_service_inherit(job_services):
-    """What an owner of job_services inherits from the job: their URLs, and, since such an owner is
-    external, the job's PATH (EXTERNAL_INHERIT)."""
-    return job_service_urls(job_services) + (["PATH"] if job_services else [])
 
 def service_env(target, services, env):
     """The variables services give the test of target, a label for a refusal's text: each URL of
@@ -194,35 +182,22 @@ def service_data(services, data):
                 data = data + [label]
     return data
 
-# The prefix of the tag that names each retained job service an owner's service_test reads
-# (job_services), from which go_test_part gives a part the same job_services.
-JOB_SERVICE_TAG = "job-service="
-
-def service_test_tags(tags, job_services):
+def service_test_tags(tags):
     """The tags of an owner's service_test: test_tags' tags of the target, less the sandbox exits,
     which the owner runs without.
 
     A sandbox exit says the target's tests read what no input of its key holds (the checkout, the
     host's tools), and linux-sandbox mounts the host's files read-only, so the owner's sandbox does
-    not stop such a read: the external test_tags gave the target for it stays. An owner that reads
-    no job's server runs under block-network, so its tests reach nothing but the servers it
-    starts. One that also reads a job's server (job_services) needs requires-network to reach it,
-    and that server's state is an input of no key, so it stays external: cacheable does not lift
-    it. Such an owner also carries a JOB_SERVICE_TAG tag for each."""
-    kept = [tag for tag in without(tags, SANDBOX_EXITS + ["block-network"]) if not tag.startswith(JOB_SERVICE_TAG)]
-    if job_services:
-        return kept + ([] if "external" in kept else ["external"]) + ["requires-network"] + [JOB_SERVICE_TAG + service for service in job_services]
-    return kept + ["block-network"]
+    not stop such a read: the external test_tags gave the target for it stays. An owner runs under
+    block-network unless it is tagged requires-docker. Those tests need the runner's network
+    namespace so Docker answers and publishes its containers' ports. Their images are declared
+    inputs, and CI restricts the network to Docker and loopback.
 
-def job_services_error(target, services, job_services):
-    """The refusal of an invalid mixed-ownership declaration of target (the macro and its label,
-    as service_env names it), or an empty string: job_services needs services of the target's own,
-    and no service is both."""
-    if not job_services:
-        return ""
-    if not services:
-        return "%s: job_services requires non-empty services" % target
-    for service in job_services:
-        if service in services:
-            return "%s: %s is in both services and job_services" % (target, service)
-    return ""
+    A service owner that explicitly opts out of the sandbox keeps no-sandbox and remains
+    external. Its own servers bind to ports reserved by svcinit."""
+    kept = without(tags, SANDBOX_EXITS + ["block-network"])
+    if "no-sandbox" in tags:
+        return kept + ([] if "external" in kept else ["external"]) + ["no-sandbox"]
+    if _REQUIRES_DOCKER in tags:
+        return kept + ["requires-network"]
+    return kept + ["block-network"]

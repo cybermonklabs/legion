@@ -490,9 +490,9 @@ const (
 // hour's start and end, the reading's high and low and the time of the high, the counter's high
 // and low and the largest process, the agent; the next hour's line carries that hour's readings
 // alone.
+//
+//nolint:paralleltest // it writes the package variable containerInit (useContainerInit), which every launcher reads to tell whether it is the container's first process.
 func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
-	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
-	// launcher reads to tell whether it is the container's first process.
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skipf("no python3 to start the agent's Python kernel with: %v", err)
@@ -735,7 +735,7 @@ func argumentParts(args []string) []string {
 func controllerHelperPids(t *testing.T, dir string, log *lockedBuffer) map[string]int {
 	t.Helper()
 	var body []byte
-	if !testwait.Holds(beforeDeadline(t), testwait.Poll, func() bool {
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
 		var err error
 		body, err = os.ReadFile(filepath.Join(dir, "pids"))
 		return err == nil
@@ -899,9 +899,9 @@ func untilStdinEnds() {
 // stand-in (actAsPreload), under the real role-init in a stage of its own PID namespace
 // (inMicroVMStage), and the watch reads the stage's /proc with the launcher's own classifier and
 // writes each score itself; the hour's line counts the child's one raise and no failed write.
+//
+//nolint:paralleltest // it writes the package variable roleHome (useRoleLayout, through startPeerGeneration), which parallel tests read (roleCoverFlags).
 func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
-	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
-	// startPeerGeneration), which parallel tests read (roleCoverFlags).
 	if !inMicroVMStage(t) {
 		return
 	}

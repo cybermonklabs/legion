@@ -27,9 +27,9 @@ import (
 )
 
 // noOwnedServers is what the owned-server tests say where LEGION_TEST_POSTGRES16,
-// LEGION_TEST_POSTGRES18 or LEGION_TEST_PGBOUNCER names no pinned program (program): a skip outside
-// CI, and a failure on GitHub Actions.
-const noOwnedServers = "the test cannot start its owned PostgreSQL servers and the PgBouncer in front of each. " +
+// LEGION_TEST_POSTGRES18 or LEGION_TEST_PGBOUNCER names no pinned program (program). That fails
+// under Bazel or on GitHub Actions and skips otherwise.
+const noOwnedServers = "the test cannot start a pinned PostgreSQL or PgBouncer. " +
 	"It runs as a Bazel test target of this package (the left-setting matrix as ompsessions_left_settings_test, " +
 	"the other four tests in ompsessions_test), whose env names the pinned PostgreSQL 16.16, PostgreSQL 18.7 and " +
 	"PgBouncer 1.25.2 of //bazel/postgres in its runfiles."
@@ -117,21 +117,13 @@ var (
 	postgres18 = postgresFixture{"18.7", postgres18Env}
 )
 
-// startLeftServers starts the PostgreSQL of each of fixtures, the pinned tree its variable names
-// (program), as a child process of the test (startOwned), as startPool starts the pool: the test's
-// own user, and a unix socket alone, in a directory of the test's own (testtmp.Dir), with no TCP
-// address at all. The initdb beside each postgres makes its cluster first: trust for every
-// connection, since the socket's directory is the test's alone, mode 0700; UTF8 and the C locale
-// whatever the machine's is; UTC, which TZ gives initdb so that it reads no zone of the machine's;
-// and nothing synced to disk (--no-sync). Each server takes leftLogSettings, and fsync and
-// full_page_writes off: its data directory is the test's own (t.TempDir), gone with it, so the two
-// spare it the flushes of each commit and of the checkpoints that each database's creation with
-// strategy file_copy takes (prepareLeftServer); both are parameters of context sighup, which no
-// client can leave, and each opening of the client still sets synchronous_commit (open.go). The
-// initdbs run side by side, and each server starts once its own initdb has ended, without waiting
-// for another server to answer. It then waits for each server to answer, makes its logins and
-// databases (prepareLeftServer) and holds it to its fixture's version, and answers the servers in
-// fixtures' order. startLeftPool starts PgBouncer in front of one.
+// startLeftServers starts each pinned PostgreSQL as a child process (startOwned).
+// Each server listens only on a Unix socket in the test's own directory, so initdb can trust
+// every connection. The clusters initialize side by side with UTF8, the C locale and TZ=UTC.
+// Their data is disposable, so initdb skips syncing and the servers run with fsync and
+// full_page_writes off. After each server starts, the test waits for it to answer, makes its
+// logins and databases (prepareLeftServer), and checks the version before returning the
+// servers in fixture order.
 func startLeftServers(t *testing.T, fixtures ...postgresFixture) []leftServer {
 	t.Helper()
 	postgres := make([]string, len(fixtures))
@@ -142,8 +134,12 @@ func startLeftServers(t *testing.T, fixtures ...postgresFixture) []leftServer {
 		t.Fatal(err)
 	}
 	port := strconv.Itoa(leftServerPort)
-	servers, data := make([]leftServer, len(fixtures)), make([]string, len(fixtures))
-	initdbs, initdbOutputs := make([]*exec.Cmd, len(fixtures)), make([]bytes.Buffer, len(fixtures))
+	servers := make([]leftServer, len(fixtures))
+	startup := make([]struct {
+		initdb  *ownedServer
+		command *exec.Cmd
+		running *ownedServer
+	}, len(fixtures))
 	for i, fixture := range fixtures {
 		dir := testtmp.Dir(t, ".s.PGSQL."+port)
 		direct := func(login, database string) string {
@@ -160,38 +156,27 @@ func startLeftServers(t *testing.T, fixtures ...postgresFixture) []leftServer {
 			clientRO: direct(names.client, names.readOnly), lockedOut: direct(names.lockedOut, names.database),
 			log: filepath.Join(dir, "log", "server.json"), psql: filepath.Join(bin, "psql"), socketDir: dir,
 		}
-		data[i] = filepath.Join(t.TempDir(), "data")
-		initdb := exec.Command(filepath.Join(bin, "initdb"), "--pgdata="+data[i], "--username=postgres", "--auth=trust", "--encoding=UTF8",
+		data := filepath.Join(t.TempDir(), "data")
+		initdb := exec.Command(filepath.Join(bin, "initdb"), "--pgdata="+data, "--username=postgres", "--auth=trust", "--encoding=UTF8",
 			"--no-locale", "--no-sync", "--no-instructions")
 		initdb.Env = append(os.Environ(), "TZ=UTC")
-		initdb.Stdout, initdb.Stderr = &initdbOutputs[i], &initdbOutputs[i]
-		if err := initdb.Start(); err != nil {
-			t.Fatalf("start initdb of PostgreSQL %s: %v", fixture.version, err)
-		}
-		initdbs[i] = initdb
-		// A test that ends before it waited for this initdb waits for it here, so that the removal of
-		// its t.TempDir, a cleanup registered before this one and so run after it, finds no initdb
-		// still writing there.
-		t.Cleanup(func() {
-			if initdb.ProcessState == nil {
-				_ = initdb.Wait()
-			}
-		})
+		startup[i].initdb = startOwned(t, "initdb of PostgreSQL "+fixture.version, syscall.SIGINT, initdb)
+		startup[i].command = exec.Command(postgres[i], append([]string{
+			"-D", data, "-p", port, "-c", "listen_addresses=", "-c", "unix_socket_directories=" + dir,
+			"-c", "fsync=off", "-c", "full_page_writes=off",
+		}, leftLogSettings(dir)...)...)
 	}
-	owned := make([]*ownedServer, len(fixtures))
 	for i, fixture := range fixtures {
-		what := "PostgreSQL " + fixture.version
-		if err := initdbs[i].Wait(); err != nil {
-			t.Fatalf("initdb of %s: %v\n%s", what, err, initdbOutputs[i].Bytes())
+		initdb := startup[i].initdb
+		testwait.Receive(t, initdb.what+" to finish", initdb.exited)
+		if initdb.exit != nil {
+			t.Fatalf("%s exited with %v; its log:\n%s", initdb.what, initdb.exit, initdb.output())
 		}
-		dir := servers[i].socketDir
-		cmd := exec.Command(postgres[i], append([]string{"-D", data[i], "-p", port, "-c", "listen_addresses=", "-c", "unix_socket_directories=" + dir,
-			"-c", "fsync=off", "-c", "full_page_writes=off"}, leftLogSettings(dir)...)...)
-		owned[i] = startOwned(t, what, syscall.SIGINT, cmd)
+		startup[i].running = startOwned(t, "PostgreSQL "+fixture.version, syscall.SIGINT, startup[i].command)
 	}
 	for i, fixture := range fixtures {
 		server := servers[i]
-		awaitConnection(t, owned[i], server.maintenance)
+		awaitConnection(t, startup[i].running, server.maintenance)
 		prepareLeftServer(t, server)
 		if version := postgresVersion(t, connectFor(t, server.maintenance)); version != fixture.version {
 			t.Fatalf("the pinned server reported PostgreSQL %s, want %s", version, fixture.version)
@@ -252,7 +237,7 @@ var readOnlyAt = time.Date(2026, 11, 27, 11, 0, 0, 0, time.UTC).UnixMilli()
 
 // prepareLeftServer makes, as the test's superuser, what the cases need: the client's login, to
 // which the role without rights (noRightsRole) is granted, so that SET ROLE of it is allowed; the
-// login locked out of every table; and the two databases, each made as docs/testing.md asks
+// login locked out of every table; and the two databases, each made as docs/testing/a-database-a-go-test-creates.md asks
 // (strategy file_copy, then testdb.WithoutJIT). In each, public grants nothing to PUBLIC and USAGE
 // and CREATE to the client's login, so that the client makes and owns the tables in names.database,
 // as a pod's agent login may, and neither the login locked out nor the role without rights reaches a
@@ -744,10 +729,8 @@ type leftRun struct {
 
 // start starts the run's own server for fixture (startLeftServers), with PgBouncer in front of it
 // where the run is pooled (startLeftPool), so that no backend, log line or table of one run is
-// another's, and each server serves one run's statements at a time, as it did when the runs took
-// turns on one. It opens the run's own connections, reads the server's version and PgBouncer's, and
-// answers the server's parameters of context user and those of them whose value is a duration
-// (userSettings).
+// another's. It opens the run's own connections, reads the server's version and PgBouncer's, and
+// answers the server's parameters of context user and those whose value is a duration (userSettings).
 func (r *leftRun) start(t *testing.T, fixture postgresFixture) (has, timed map[string]bool) {
 	t.Helper()
 	r.server = startLeftServers(t, fixture)[0]
@@ -1494,11 +1477,11 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 
 // The client holds under each setting another client can leave on a server connection of the
 // session database's pool, on PostgreSQL 16.16 and 18.7 directly and through PgBouncer 1.25.2
-// in transaction mode, each run on a server the test starts for it alone, a pinned tree run as a
-// child process of the test's own (leftRun.start), so the four runs go side by side. Each run has
-// one case for each entry of LeftSettings the server has, role and each temporary table included,
-// which the server's own parameters of context user must not outgrow (userSettings); the pooled run
-// leaves out the six parameters PgBouncer resets for each client (poolerResets). Each case leaves
+// in transaction mode. Each run starts its own servers from pinned trees (leftRun.start), so the
+// four runs go side by side. Each run has one case for each entry of LeftSettings the server has,
+// role and each temporary table included, which the server's own parameters of context user
+// must not outgrow (userSettings). The pooled run leaves out the six parameters PgBouncer resets
+// for each client (poolerResets). Each case leaves
 // its entry with the entry's session-level statement on the server connection the client then gets
 // and runs the client's operations on it (operate): Written with the tables missing, in whose
 // transaction a timed case waits leftPause after the BEGIN and again before the ROLLBACK,
@@ -1516,9 +1499,8 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 // run of the test records.
 //
 // It reads no server's URL: it makes the servers it runs on, from the pinned programs
-// LEGION_TEST_POSTGRES16, LEGION_TEST_POSTGRES18 and LEGION_TEST_PGBOUNCER name in its runfiles. A
-// run outside Bazel names none, so there the test skips, saying so; under GITHUB_ACTIONS=true it
-// fails instead (program).
+// LEGION_TEST_POSTGRES16, LEGION_TEST_POSTGRES18 and LEGION_TEST_PGBOUNCER name in its runfiles.
+// Without a pinned program, it fails under Bazel or on GitHub Actions and skips otherwise (program).
 func TestTheClientHoldsUnderEveryLeftSetting(t *testing.T) {
 	t.Parallel()
 	// Each run reads its programs again (startLeftServers, startLeftPool); this skips or fails the
