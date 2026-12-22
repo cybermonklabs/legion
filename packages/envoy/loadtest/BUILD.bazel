@@ -583,10 +583,14 @@ harness_test(
     tags = ["x86_64"],
 )
 
-# cluster.sh, which stored_order_export_delta_test.go of //packages/envoy/internal/dispatch/store
-# sources.
+# cluster.sh and the two files of its own directory it sources, which
+# stored_order_export_delta_test.go of //packages/envoy/internal/dispatch/store sources.
 # keep
 exports_files(
-    ["cluster/cluster.sh"],
+    [
+        "cluster/cluster.sh",
+        "cluster/prewindow.sh",
+        "cluster/standins.sh",
+    ],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
 )

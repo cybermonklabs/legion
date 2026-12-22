@@ -306,8 +306,20 @@ var ItemRowWriters = map[string]map[string]string{
 		"shiftTableTimes":  copyScratchException,
 		"writeDeferred":    copyScratchException,
 	},
+	"loadtest/copy_private_ids.go": {
+		"dropOldKeyRows": copyScratchException,
+		"rewriteRows":    copyScratchException,
+	},
+	"loadtest/copy_private_text.go": {
+		"scrubPrivateNodeAttributes": copyScratchException,
+		"scrubPrivateValueTuples":    copyScratchException,
+	},
+	"loadtest/copy_rename.go": {
+		"renameWholeNames": copyScratchException,
+	},
 	"loadtest/copy_scrub.go": {
-		"scrubTableTextCols": copyScratchException,
+		"reseedOneDocumentRoomTx": copyScratchException,
+		"scrubTableTextCols":      copyScratchException,
 	},
 }
 
@@ -384,11 +396,12 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 
 // copyScratchException is why the load test's copy writers are on the census with no lock. The
 // copy writes item rows - a replica's comment, ask and message, their shifted times, the foreign
-// keys deferred past a cycle, and the scrubbed text of private and author-visibility rows - into
-// a scratch database no Dispatch process serves, so there is no second writer for an owner lock
-// to serialise them against: cluster.sh copy keeps the copy's Dispatch at 0 replicas through the
-// multiply and scales it up only afterwards, and loadgen copy migrates with no server loop,
-// scrubs, then multiplies (copy_cmd.go's copyDatabase).
+// keys deferred past a cycle, the scrubbed text and values of private and author-visibility rows,
+// the private ids and repository names it replaces with the old keys' rows it drops, and a
+// reseeded document's room rows - into a scratch database no Dispatch process serves, so there is
+// no second writer for an owner lock to serialise them against: cluster.sh copy keeps the copy's
+// Dispatch at 0 replicas through the multiply and scales it up only afterwards, and loadgen copy
+// migrates with no server loop, scrubs, then multiplies (copy_cmd.go's copyDatabase).
 const copyScratchException = "none, and none to take: the load test's copy writes these item " +
 	"rows into a scratch database no Dispatch process serves while its Dispatch runs no replica, " +
 	"so no second writer exists for an owner lock to serialise these against; run against a " +
