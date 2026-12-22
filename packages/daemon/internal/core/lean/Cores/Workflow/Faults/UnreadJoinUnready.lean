@@ -21,7 +21,7 @@ open Workflow Workflow.Main9982Rules Workflow.Rows Workflow.Witnesses.Main9982
 
 /-- The copy's `unreadable` before main's join-ready check. -/
 def oldUnreadable (s : State) (t : Task) : Bool :=
-  inputsDone s.tasks t && !readStands s t && !(latestRunAt s.runs t.id t.«at»).2
+  inputsDone s t && !readStands s t && !(latestRunAt s.runs t.id t.«at»).2
 
 /-- The settle's last pass whose return case reads `oldUnreadable`. -/
 def directNeedsPass (st : Stepping) : Stepping := Id.run do

@@ -317,17 +317,17 @@ def readOf (s : State) (t : Task) : ReadInputs :=
 /-- The read of `t`'s head on `s` is asked in `effects` where it is due: its needs done, no read of its own head
 standing for the inputs it needs now (`readStands`, main's `ReadStands`), a run of it at its place. -/
 def ReadAsked (effects : List Effect) (s : State) (t : Task) : Prop :=
-  inputsDone s.tasks t = true → readStands s t = false → (latestRunAt s.runs t.id t.«at»).2 = true →
+  inputsDone s t = true → readStands s t = false → (latestRunAt s.runs t.id t.«at»).2 = true →
     effects.any (fun e => e.kind == EffectReadInputs && e.inputs == readOf s t) = true
 
 theorem queue_noop {st : Stepping} {s : State} {t : Task} (h : ReadAsked st.effects s t) :
     queueAttestationRead st s t = st := by
   unfold queueAttestationRead
-  by_cases h1 : (!inputsDone s.tasks t || readStands s t) = true
+  by_cases h1 : (!inputsDone s t || readStands s t) = true
   · rw [if_pos h1]
   · rw [if_neg h1]
-    have hd : inputsDone s.tasks t = true := by
-      cases hh : inputsDone s.tasks t <;> simp_all
+    have hd : inputsDone s t = true := by
+      cases hh : inputsDone s t <;> simp_all
     have ho : readStands s t = false := by
       cases hh : readStands s t <;> simp_all
     dsimp only
@@ -367,8 +367,8 @@ theorem readStands_congr {s s' : State} {t : Task} (ht : s'.tasks = s.tasks) (he
   rw [ht, he]
 
 theorem ReadAsked.mono {e e' : List Effect} {s s' : State} {t : Task} (h : ReadAsked e s t) (he : ∃ l, e' = e ++ l)
-    (hr : s'.runs = s.runs) (hd : inputsDone s'.tasks t = true → inputsDone s.tasks t = true)
-    (hs : inputsDone s'.tasks t = true → readStands s' t = false → readStands s t = false) : ReadAsked e' s' t := by
+    (hr : s'.runs = s.runs) (hd : inputsDone s' t = true → inputsDone s t = true)
+    (hs : inputsDone s' t = true → readStands s' t = false → readStands s t = false) : ReadAsked e' s' t := by
   intro h1 h2 h3
   rw [hr] at h3
   have := h (hd h1) (hs h1 h2) h3

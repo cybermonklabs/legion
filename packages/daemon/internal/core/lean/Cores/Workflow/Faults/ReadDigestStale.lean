@@ -27,7 +27,7 @@ def oldCompletionInputs (s : State) (t : Task) (place : Int64) : List Input × B
       if !("attestation:".toList.isPrefixOf «in».key.toList) && !("head:".toList.isPrefixOf «in».key.toList) then
         inputs := inputs ++ [«in»]
   else
-    let (joined, ready) := joinInputs s.tasks t
+    let (joined, ready) := joinInputs s t
     inputs := joined
     if !ready then
       return ([], false)

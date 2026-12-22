@@ -56,7 +56,7 @@ theorem refutes : ¬ AttestRule attestedInputsUnfiltered := by
 /-- **Green**: the copy's `t` attests nothing of `a`, its join is ready at the base, and its coverage passes with no
 evidence. -/
 theorem probe_green :
-    attestedInputs carriedState tester 1 = [] ∧ joinInputs carriedState.tasks tester = ([], true) ∧
+    attestedInputs carriedState tester 1 = [] ∧ joinInputs carriedState tester = ([], true) ∧
       attesterCovered carriedState tester = true := by
   refine ⟨?_, ?_, ?_⟩ <;> decide +kernel
 

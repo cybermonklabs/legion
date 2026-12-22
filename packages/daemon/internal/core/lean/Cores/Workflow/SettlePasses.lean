@@ -763,11 +763,11 @@ theorem neededAttestationHeads_of_noInputs {s : State} {t : Task} (h : implement
 /-- For a task that reads no implementation input, a read of its own head stands for the inputs it needs now where it
 covered the joined head and compared the inputs its join takes now, which are ready. -/
 theorem readStands_of_noInputs {s : State} {t : Task} (h : implementationInputs s.tasks t = [])
-    (hc : ownHeadCovered t = true) (hk : t.readComparedKnown = true) (hj : (joinInputs s.tasks t).2 = true)
-    (he : t.readCompared = (joinInputs s.tasks t).1) : readStands s t = true := by
+    (hc : ownHeadCovered t = true) (hk : t.readComparedKnown = true) (hj : (joinInputs s t).2 = true)
+    (he : t.readCompared = (joinInputs s t).1) : readStands s t = true := by
   unfold readStands readInputs
   rw [neededAttestationHeads_of_noInputs h]
-  generalize joinInputs s.tasks t = p at hj he ⊢
+  generalize joinInputs s t = p at hj he ⊢
   obtain ⟨i, r⟩ := p
   dsimp only at hj he
   subst hj
@@ -779,7 +779,7 @@ input neither back nor to a rejoin: its read lacks nothing, and it can be read. 
 2026-12-17 06:33Z and 08:05Z, which return or rejoin a task no read of whose head stands where its read is due and
 cannot be asked. -/
 theorem returnsLacking_read {s : State} {t : Task} (hc : readStands s t = true)
-    (hj : joinedCurrent s.tasks t = true) (hi : implementationInputs s.tasks t = []) :
+    (hj : joinedCurrent s t = true) (hi : implementationInputs s.tasks t = []) :
     returnsLacking s t = false ∧ rejoinsUnread s t = false := by
   have hl : readLacksInput s t = false := by
     unfold readLacksInput
@@ -808,16 +808,16 @@ covered the joined head and compared the inputs the task's join takes now, main'
 is current and it reads no implementation input, or it neither passed nor waits for attestation. -/
 theorem returnLacking_read {st : Stepping}
     (h : ∀ t ∈ st.s.tasks, (ownHeadCovered t = true ∧ t.readComparedKnown = true ∧
-      t.readCompared = (joinInputs st.s.tasks t).1 ∧ joinedCurrent st.s.tasks t = true ∧
+      t.readCompared = (joinInputs st.s t).1 ∧ joinedCurrent st.s t = true ∧
       implementationInputs st.s.tasks t = []) ∨
       t.state ≠ TaskPassed ∧ (t.state ≠ TaskRunning ∨ t.wait ≠ WaitAttestation)) :
     returnLacking st = st := by
   refine returnLacking_none fun t ht => ?_
   rcases h t ht with ⟨hc, hk, he, hj, hi⟩ | ⟨hp, hw⟩
-  · have hready : (joinInputs st.s.tasks t).2 = true := by
+  · have hready : (joinInputs st.s t).2 = true := by
       have hj' := hj
       unfold joinedCurrent at hj'
-      generalize joinInputs st.s.tasks t = p at hj' ⊢
+      generalize joinInputs st.s t = p at hj' ⊢
       obtain ⟨i, r⟩ := p
       cases r
       · simp at hj'

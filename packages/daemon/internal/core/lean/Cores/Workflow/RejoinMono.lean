@@ -335,9 +335,9 @@ theorem implementationInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task)
   exact forIn_congr_ids h.ids _ _ fun u v r huv => by simp only [huv]
 
 /-- Where the join of `t` is ready, each task it reads passed. -/
-theorem joinIds_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
+theorem joinIds_passed (tasks : List Task) (t : Task) (hr : (joinLocalInputs tasks t).2 = true) :
     ∀ id ∈ joinIds tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
-  unfold joinInputs at hr
+  unfold joinLocalInputs at hr
   simp only [Id.run_bind] at hr
   revert hr
   generalize joinIds tasks t = L
@@ -364,7 +364,7 @@ theorem joinIds_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t)
 
 /-- Where the join of `t` is ready, each task it joins passed: one the join reads by `joinIds_passed`, and a carried
 need it skips (`carriedUnmerged`) because the carried case reads only a passed need. -/
-theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
+theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinLocalInputs tasks t).2 = true) :
     ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
   intro id hid
   by_cases hc : carriedUnmerged (Workflow.taskOf tasks id).1 = true
@@ -378,7 +378,7 @@ theorem joinInputs_same {a b : List Task} (t : Task) (hi : implementationInputs 
       (Workflow.taskOf b id).2 = (Workflow.taskOf a id).2 ∧
         ((Workflow.taskOf b id).1 = (Workflow.taskOf a id).1 ∨
           (Workflow.taskOf b id).1 = Waited (Workflow.taskOf a id).1)) :
-    joinInputs b t = joinInputs a t := by
+    joinLocalInputs b t = joinLocalInputs a t := by
   have hids : joinIds b t = joinIds a t := by
     unfold joinIds
     rw [hi]
@@ -391,7 +391,7 @@ theorem joinInputs_same {a b : List Task} (t : Task) (hi : implementationInputs 
     dsimp only at hok hv ⊢
     subst hok
     rcases hv with rfl | rfl <;> rfl
-  unfold joinInputs
+  unfold joinLocalInputs
   rw [hids]
   dsimp only
   congr 2
@@ -407,24 +407,28 @@ theorem joinInputs_same {a b : List Task} (t : Task) (hi : implementationInputs 
   rcases hv with rfl | rfl <;> rfl
 
 /-- Where the join of `t` is ready on `b`, it is the same join on `a`. -/
-theorem joinInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
-    joinInputs b t = joinInputs a t := by
+theorem joinInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hr : (joinLocalInputs b t).2 = true) :
+    joinLocalInputs b t = joinLocalInputs a t := by
   have hp := joinInputs_passed b t hr
   rw [implementationInputs_rej h t] at hp
   exact joinInputs_same t (implementationInputs_rej h t) fun id hid => h.taskOf_passed id (hp id hid)
 
-theorem joinedCurrent_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
-    joinedCurrent b t = joinedCurrent a t := by
+theorem fullJoin_rej {a b : State} (h : RejoinLe a.tasks b.tasks) (hq : b.qualified = a.qualified)
+    (t : Task) (hr : (joinInputs b t).2 = true) : joinInputs b t = joinInputs a t :=
+  joinInputs_congr_of_parts (joinInputs_rej h t ((joinInputs_ready_iff b t).mp hr).1) hq rfl
+
+theorem joinedCurrent_rej {a b : State} (h : RejoinLe a.tasks b.tasks) (hq : b.qualified = a.qualified)
+    (t : Task) (hr : (joinInputs b t).2 = true) : joinedCurrent b t = joinedCurrent a t := by
   unfold joinedCurrent
-  rw [joinInputs_rej h t hr]
+  rw [fullJoin_rej h hq t hr]
 
-theorem joinReady_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hr : (joinInputs b t).2 = true) :
-    (joinInputs a t).2 = true := by
-  rw [← joinInputs_rej h t hr]; exact hr
+theorem joinReady_rej {a b : State} (h : RejoinLe a.tasks b.tasks) (hq : b.qualified = a.qualified)
+    (t : Task) (hr : (joinInputs b t).2 = true) : (joinInputs a t).2 = true := by
+  rw [← fullJoin_rej h hq t hr]; exact hr
 
-theorem inputsDone_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hd : inputsDone b t = true) :
-    inputsDone a t = true := by
-  unfold inputsDone at hd ⊢
+theorem localInputsDone_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hd : localInputsDone b t = true) :
+    localInputsDone a t = true := by
+  unfold localInputsDone at hd ⊢
   rw [List.all_eq_true] at hd ⊢
   intro id hid
   have hb := hd id hid
@@ -437,6 +441,11 @@ theorem inputsDone_rej {a b : List Task} (h : RejoinLe a b) (t : Task) (hd : inp
     rw [← hok]
     exact hb
 
+theorem inputsDone_rej {a b : State} (h : RejoinLe a.tasks b.tasks) (hq : b.qualified = a.qualified)
+    (t : Task) (hd : inputsDone b t = true) : inputsDone a t = true := by
+  simp only [inputsDone, Bool.and_eq_true, qualifiedOf, hq] at hd ⊢
+  exact ⟨localInputsDone_rej h t hd.1, hd.2⟩
+
 /-! ## What the attesters' coverage reads -/
 
 /-- A state `sb` is `sa` with some tasks rejoined or held waiting for a verifying, as the attestation readers read
@@ -445,6 +454,7 @@ structure Rej (sa sb : State) : Prop where
   tasks : RejoinLe sa.tasks sb.tasks
   attests : sb.attests = sa.attests
   evidence : sb.evidence = sa.evidence
+  qualified : sb.qualified = sa.qualified
 
 /-- A task `sa` holds unmarked, `sb` holds unmarked: a rejoin or a hold sets no carried mark (`RejoinLe.marked`). -/
 theorem Rej.unmarked {sa sb : State} (h : Rej sa sb) (id : String)
@@ -684,11 +694,11 @@ theorem neededAttestationHeads_rej {sa sb : State} (h : Rej sa sb) (t : Task) :
 
 /-- Where the join of `t` is ready on `sb`, a read of `t`'s own head stands on `sb` exactly where it stands on `sa`: a
 rejoin keeps every input's passed head and the evidence (`readInputs`, main's `ReadStands`). -/
-theorem readStands_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hr : (joinInputs sb.tasks t).2 = true) :
+theorem readStands_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hr : (joinInputs sb t).2 = true) :
     readStands sb t = readStands sa t := by
   have hi : readInputs sb t = readInputs sa t := by
     unfold readInputs
-    rw [joinInputs_rej h.tasks t hr, neededAttestationHeads_rej h t]
+    rw [fullJoin_rej h.tasks h.qualified t hr, neededAttestationHeads_rej h t]
   unfold readStands
   rw [hi]
 
@@ -774,7 +784,7 @@ stands on `sb` exactly where it stands on `sa`: a rejoin takes no need of `t` (a
 changes only a wait, and neither takes an implementation input (each implements). -/
 theorem readStands_rej_done {sa sb : State} (h : Rej sa sb)
     (himp : ∀ i, sb.tasks.getD i default ≠ sa.tasks.getD i default → implements (sa.tasks.getD i default) = false)
-    (t : Task) (hd : inputsDone sb.tasks t = true) : readStands sb t = readStands sa t := by
+    (t : Task) (hd : inputsDone sb t = true) : readStands sb t = readStands sa t := by
   have hsame : ∀ id ∈ t.needs ++ implementationInputs sa.tasks t,
       (Workflow.taskOf sb.tasks id).2 = (Workflow.taskOf sa.tasks id).2 ∧
       ((Workflow.taskOf sb.tasks id).1 = (Workflow.taskOf sa.tasks id).1 ∨
@@ -785,16 +795,17 @@ theorem readStands_rej_done {sa sb : State} (h : Rej sa sb)
       rcases hv with hv | hv | hv
       · exact ⟨hok, Or.inl hv⟩
       · exfalso
-        unfold inputsDone at hd
-        rw [List.all_eq_true] at hd
-        have hb := hd id hn
+        have hdLocal : localInputsDone sb.tasks t = true := (Bool.and_eq_true.mp hd).1
+        unfold localInputsDone at hdLocal
+        rw [List.all_eq_true] at hdLocal
+        have hb := hdLocal id hn
         rw [hv, rejoined_inputDone] at hb
         simp at hb
       · exact ⟨hok, Or.inr hv⟩
     · rw [h.tasks.taskOf_implements himp id (mem_implementationInputs_implements hm)]
       exact ⟨rfl, Or.inl rfl⟩
-  have hj : joinInputs sb.tasks t = joinInputs sa.tasks t :=
-    joinInputs_same t (implementationInputs_rej h.tasks t) hsame
+  have hj : joinInputs sb t = joinInputs sa t :=
+    joinInputs_congr_of_parts (joinInputs_same t (implementationInputs_rej h.tasks t) hsame) h.qualified rfl
   have hi : readInputs sb t = readInputs sa t := by
     unfold readInputs
     rw [hj, neededAttestationHeads_rej h t]
@@ -906,11 +917,11 @@ theorem taskAttested_rej {sa sb : State} (h : Rej sa sb) (task : String) (ht : t
   rw [h.tasks.1]
   exact growAttested_rej h _ _ ht
 
-theorem joinedCurrent_ready (tasks : List Task) (t : Task) (h : joinedCurrent tasks t = true) :
-    (joinInputs tasks t).2 = true := by
+theorem joinedCurrent_ready (s : State) (t : Task) (h : joinedCurrent s t = true) :
+    (joinInputs s t).2 = true := by
   unfold joinedCurrent at h
   revert h
-  generalize joinInputs tasks t = p
+  generalize joinInputs s t = p
   obtain ⟨inputs, ready⟩ := p
   cases ready
   · simp
@@ -921,8 +932,8 @@ theorem complete_rej {sa sb : State} (h : Rej sa sb) (t : Task) (hc : Attestatio
     AttestationComplete sa t := by
   obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hc
   have hr := joinedCurrent_ready _ _ h2
-  refine ⟨inputsDone_rej h.tasks t h1, ?_, taskAttested_rej h t.id h3, attesterCovered_rej h t h4, ?_, ?_⟩
-  · rw [← joinedCurrent_rej h.tasks t hr]; exact h2
+  refine ⟨inputsDone_rej h.tasks h.qualified t h1, ?_, taskAttested_rej h t.id h3, attesterCovered_rej h t h4, ?_, ?_⟩
+  · rw [← joinedCurrent_rej h.tasks h.qualified t hr]; exact h2
   · rw [← containsAttestationHeads_rej h t]; exact h5
   · unfold passedHeadCurrent at h6 ⊢
     rw [← readStands_rej h t hr]; exact h6

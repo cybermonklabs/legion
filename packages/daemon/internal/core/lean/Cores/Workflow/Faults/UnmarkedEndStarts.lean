@@ -54,7 +54,7 @@ theorem plant_starts_x :
       takeWith writtenSinkMoved { s := keptUnmarked, inForce := 2, inPlace := false } version3 =
         .written startedUnmarked ∧
       startedUnmarked.generation = 4 ∧ xStarted.«at» = 1 ∧ xStarted.wait = WaitJoin ∧
-      joinInputs startedUnmarked.tasks xStarted = ([], false) := by
+      joinInputs startedUnmarked xStarted = ([], false) := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- `gap_rule`'s statement refuses the plant. -/

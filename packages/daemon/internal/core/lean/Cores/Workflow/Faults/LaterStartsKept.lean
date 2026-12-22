@@ -49,7 +49,7 @@ step at generation 4, the generation that ended, waiting for a join that is neve
 theorem plant_starts_x :
     takeUnheld keptGiven version3 = .written unheldState ∧ unheldState.generation = 4 ∧
       aTaskVerifies keptState.tasks = true ∧ xUnheld.«at» = 1 ∧ xUnheld.wait = WaitJoin ∧
-      joinInputs unheldState.tasks xUnheld = ([], false) := by
+      joinInputs unheldState xUnheld = ([], false) := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- `later_rule`'s statement refuses the plant. -/
@@ -69,7 +69,7 @@ theorem probe_green :
     take keptGiven version3 = .written keptLater ∧ unstarted (keptLater.tasks.getD 1 default) = true ∧
       judgeStart keptLater = openChange keptState keptLater.tasks ∧ (judgeStart keptLater).generation = 5 ∧
       ((judgeStart keptLater).tasks.getD 1 default).line = [implStep, reviewStep, mergeStep] ∧
-      joinInputs (gate (judgeStart keptLater)).tasks ((gate (judgeStart keptLater)).tasks.getD 1 default) = ([], true) := by
+      joinInputs (gate (judgeStart keptLater)) ((gate (judgeStart keptLater)).tasks.getD 1 default) = ([], true) := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
 
 def workingGiven : Given := { s := working, inForce := 2 }

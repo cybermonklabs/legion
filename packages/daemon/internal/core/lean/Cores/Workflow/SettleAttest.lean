@@ -124,8 +124,8 @@ theorem joinIds_view {a b : List Task} (h : a.map view = b.map view) (t : Task) 
   rw [carriedUnmerged_view (taskOf_view h id).2]
 
 theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
-    joinInputs a t = joinInputs b t := by
-  unfold joinInputs
+    joinLocalInputs a t = joinLocalInputs b t := by
+  unfold joinLocalInputs
   rw [joinIds_view h t]
   dsimp only
   congr 1
@@ -142,10 +142,11 @@ theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Tas
   obtain ⟨-, -, -, hp, hj, hs, -⟩ := view_eq hv
   rw [hp, hj, hs]
 
-theorem joinedCurrent_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
+theorem joinedCurrent_view {a b : State} (h : a.tasks.map view = b.tasks.map view)
+    (hq : a.qualified = b.qualified) (t : Task) :
     joinedCurrent a t = joinedCurrent b t := by
   unfold joinedCurrent
-  rw [joinInputs_view h t]
+  rw [joinInputs_congr_of_parts (joinInputs_view h t) hq rfl]
 
 /-! ## A task whose attestation is complete -/
 
@@ -157,7 +158,7 @@ theorem view_finished (s : State) (T : Task) : view (finished s T) = view T := b
   · rfl
 
 theorem incomplete_iff (s : State) (t : Task) :
-    (!inputsDone s.tasks t || !joinedCurrent s.tasks t || !taskAttested s t.id || !attesterCovered s t ||
+    (!inputsDone s t || !joinedCurrent s t || !taskAttested s t.id || !attesterCovered s t ||
       !containsAttestationHeads s t || !passedHeadCurrent s t) = true ↔ ¬ AttestationComplete s t := by
   unfold AttestationComplete
   simp only [Bool.or_eq_true, Bool.not_eq_true']
@@ -334,7 +335,7 @@ theorem reads_loop (s : State) : ∀ (L : List Task) (st : Stepping) (i : Nat),
     ∃ ts, (forIn (m := Id) L (st, i) fun t r =>
       if (t.state != TaskPassed) = true then pure (ForInStep.yield (r.fst, r.snd + 1))
       else
-        if (!inputsDone s.tasks t || !joinedCurrent s.tasks t || !taskAttested s t.id || !attesterCovered s t ||
+        if (!inputsDone s t || !joinedCurrent s t || !taskAttested s t.id || !attesterCovered s t ||
             !containsAttestationHeads s t || !passedHeadCurrent s t) = true then
           pure (ForInStep.yield (queueAttestationRead r.fst s t, r.snd + 1))
         else
@@ -419,20 +420,54 @@ theorem finishAttested_done (st : Stepping) {j : Nat} (hj : j < st.s.tasks.lengt
   · exact h1
   · exact finishRounds_inv _ hd _ _ h1
 
+theorem queueAttestationRead_qualified (st : Stepping) (s : State) (t : Task) :
+    (queueAttestationRead st s t).s.qualified = st.s.qualified := by
+  unfold queueAttestationRead
+  dsimp only
+  repeat' split
+  all_goals rfl
+
+theorem finishPass_qualified (st : Stepping) : (finishPass st).s.qualified = st.s.qualified := by
+  unfold finishPass
+  show (Id.run (forIn (m := Id) st.s.tasks (Id.run (forIn (m := Id) st.s.tasks st _), 0) _)).1.s.qualified = _
+  refine forIn_yields (fun x : Stepping × Nat => x.1.s.qualified = st.s.qualified) _ ?_ _ _ ?_
+  · intro _ x hx
+    dsimp only at hx ⊢
+    split
+    · exact ⟨_, rfl, hx⟩
+    · split <;> exact ⟨_, rfl, (queueAttestationRead_qualified _ _ _).trans hx⟩
+  · show (Id.run (forIn (m := Id) st.s.tasks st _)).s.qualified = _
+    refine forIn_yields (fun x : Stepping => x.s.qualified = st.s.qualified) _ ?_ _ _ rfl
+    intro _ x hx
+    dsimp only
+    split
+    · exact ⟨_, rfl, hx⟩
+    · refine ⟨_, rfl, ?_⟩
+      refine forIn_yields (fun y : Stepping => y.s.qualified = st.s.qualified) _ ?_ _ _ hx
+      intro _ y hy
+      split
+      · obtain ⟨told, n, heq⟩ := (tellInputHead_state _ _ _ _ _).1
+        exact ⟨_, rfl, (congrArg State.qualified heq).trans hy⟩
+      · exact ⟨_, rfl, hy⟩
+
+theorem finishAttested_qualified (st : Stepping) : (finishAttested st).s.qualified = st.s.qualified :=
+  finishRounds_inv _ (fun x hx => (finishPass_qualified x).trans hx) _ _ rfl
+
 /-- A passed task whose join is not current is never made done. -/
 theorem finishAttested_keeps (st : Stepping) {j : Nat} (hj : j < st.s.tasks.length)
-    (hcur : joinedCurrent st.s.tasks (st.s.tasks.getD j default) = false) :
+    (hcur : joinedCurrent st.s (st.s.tasks.getD j default) = false) :
     (finishAttested st).s.tasks.getD j default = st.s.tasks.getD j default := by
   refine (finishRounds_inv (fun x => x.s.tasks.map view = st.s.tasks.map view ∧
-    x.s.tasks.getD j default = st.s.tasks.getD j default) ?_ _ _ ⟨rfl, rfl⟩).2
-  rintro x ⟨hv, hx⟩
+    x.s.qualified = st.s.qualified ∧ x.s.tasks.getD j default = st.s.tasks.getD j default)
+    ?_ _ _ ⟨rfl, rfl, rfl⟩).2.2
+  rintro x ⟨hv, hq, hx⟩
   obtain ⟨ht, -⟩ := finishPass_tasks x
   have hjx : j < x.s.tasks.length := by rw [length_of_ids (ids_of_view hv)]; exact hj
-  refine ⟨by rw [ht, map_view_finished, hv], ?_⟩
+  refine ⟨by rw [ht, map_view_finished, hv], (finishPass_qualified x).trans hq, ?_⟩
   rw [ht, getD_map_task _ _ hjx, hx]
   have hnc : ¬ AttestationComplete x.s (st.s.tasks.getD j default) := fun h => by
     have := h.2.1
-    rw [joinedCurrent_view hv, hcur] at this
+    rw [joinedCurrent_view hv hq, hcur] at this
     exact absurd this (by decide)
   simp only [finished, hnc, and_false, ↓reduceIte]
 
@@ -1716,9 +1751,9 @@ def SettleStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
   (¬ Rejoins st.s T → ¬ MovesOn st.s T → Y = X)
 
 theorem idle_c1 {s : State} {T : Task} (h : RejoinsIdle s T) :
-    (!implements T && (joinInputs s.tasks T).2 &&
+    (!implements T && (joinInputs s T).2 &&
       (T.state == TaskPassed || T.state == TaskRunning && T.wait == "" && !T.joinBlocked) &&
-      !joinedCurrent s.tasks T && T.«at» != 0) = true := by
+      !joinedCurrent s T && T.«at» != 0) = true := by
   obtain ⟨hi, hj, hc, hs, h0⟩ := h
   unfold JoinReady at hj
   simp only [hi, hj, hc, Bool.not_false, Bool.true_and, Bool.and_true]
@@ -1727,15 +1762,15 @@ theorem idle_c1 {s : State} {T : Task} (h : RejoinsIdle s T) :
   · simp [hs, hw, hb, h0]
 
 theorem waiting_c1 {s : State} {T : Task} (hr : T.state = TaskRunning) (hw : T.wait = WaitAttestation) :
-    (!implements T && (joinInputs s.tasks T).2 &&
+    (!implements T && (joinInputs s T).2 &&
       (T.state == TaskPassed || T.state == TaskRunning && T.wait == "" && !T.joinBlocked) &&
-      !joinedCurrent s.tasks T && T.«at» != 0) = false := by
+      !joinedCurrent s T && T.«at» != 0) = false := by
   have h1 : (TaskRunning == TaskPassed) = false := by decide
   have h2 : (WaitAttestation == "") = false := by decide
   simp [hr, hw, h1, h2]
 
 theorem settled_guard {s : State} {T : Task} (h : WaitsSettled s T) :
-    (T.state != TaskRunning || T.wait != WaitAttestation || !(joinInputs s.tasks T).2 || !(stepAt T T.«at»).2) =
+    (T.state != TaskRunning || T.wait != WaitAttestation || !(joinInputs s T).2 || !(stepAt T T.«at»).2) =
       false := by
   obtain ⟨hr, hw, hj, ho, -⟩ := h
   unfold JoinReady at hj
@@ -1751,7 +1786,7 @@ theorem stands_r1 {s : State} {T : Task} (h : WorkStandsDoc s T) :
 theorem waiting_r2 {s : State} {T : Task} (h : RejoinsWaiting s T) :
     (!implements T && ((stepRow s T).verdict == VerdictFail ||
       (stepRow s T).decision.state == DecisionChangesRequested || unreported (stepRow s T) ||
-      !joinedCurrent s.tasks T)) = true := by
+      !joinedCurrent s T)) = true := by
   obtain ⟨hi, -, hr⟩ := h
   unfold WorkRejected WorkUnreported at hr
   rcases hr with (h | h) | h | h <;> simp [hi, h]
@@ -1759,7 +1794,7 @@ theorem waiting_r2 {s : State} {T : Task} (h : RejoinsWaiting s T) :
 theorem moves_r2 {s : State} {T : Task} (h : MovesOn s T) :
     (!implements T && ((stepRow s T).verdict == VerdictFail ||
       (stepRow s T).decision.state == DecisionChangesRequested || unreported (stepRow s T) ||
-      !joinedCurrent s.tasks T)) = false := by
+      !joinedCurrent s T)) = false := by
   obtain ⟨-, hn, -⟩ := h
   unfold WorkRejected WorkUnreported at hn
   cases hi : implements T
@@ -1769,7 +1804,7 @@ theorem moves_r2 {s : State} {T : Task} (h : MovesOn s T) :
     · by_cases h2 : (stepRow s T).decision.state = DecisionChangesRequested
       · exact absurd ⟨hi, Or.inl (Or.inr h2)⟩ hn
       · cases h4 : unreported (stepRow s T)
-        · cases h3 : joinedCurrent s.tasks T
+        · cases h3 : joinedCurrent s T
           · exact absurd ⟨hi, Or.inr (Or.inr h3)⟩ hn
           · simp [h1, h2, h4]
         · exact absurd ⟨hi, Or.inr (Or.inl h4)⟩ hn
@@ -1791,9 +1826,9 @@ theorem moves_r3 {s : State} {T : Task} (h : MovesOn s T) :
   · simp [hp]
 
 theorem idle_of_c1 {s : State} {T : Task}
-    (h : (!implements T && (joinInputs s.tasks T).2 &&
+    (h : (!implements T && (joinInputs s T).2 &&
       (T.state == TaskPassed || T.state == TaskRunning && T.wait == "" && !T.joinBlocked) &&
-      !joinedCurrent s.tasks T && T.«at» != 0) = true) : RejoinsIdle s T := by
+      !joinedCurrent s T && T.«at» != 0) = true) : RejoinsIdle s T := by
   simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq, bne_iff_ne, ne_eq] at h
   obtain ⟨⟨⟨⟨hi, hj⟩, hs⟩, hc⟩, h0⟩ := h
   refine ⟨hi, hj, hc, ?_, h0⟩
@@ -1802,7 +1837,7 @@ theorem idle_of_c1 {s : State} {T : Task}
   · exact Or.inr ⟨hs, hw, hb⟩
 
 theorem guard_parts {s : State} {T : Task}
-    (h : (T.state != TaskRunning || T.wait != WaitAttestation || !(joinInputs s.tasks T).2 ||
+    (h : (T.state != TaskRunning || T.wait != WaitAttestation || !(joinInputs s T).2 ||
       !(stepAt T T.«at»).2) = false) :
     T.state = TaskRunning ∧ T.wait = WaitAttestation ∧ JoinReady s T ∧ (stepAt T T.«at»).2 = true := by
   simp only [Bool.or_eq_false_iff, bne_eq_false_iff_eq, Bool.not_eq_false'] at h
@@ -1836,7 +1871,7 @@ theorem lets_of_r3 {s : State} {T : Task}
 theorem waiting_of_r2 {s : State} {T : Task} (hw : WaitsSettled s T)
     (h : (!implements T && ((stepRow s T).verdict == VerdictFail ||
       (stepRow s T).decision.state == DecisionChangesRequested || unreported (stepRow s T) ||
-      !joinedCurrent s.tasks T)) = true) :
+      !joinedCurrent s T)) = true) :
     RejoinsWaiting s T := by
   simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', beq_iff_eq] at h
   obtain ⟨hi, hr⟩ := h
@@ -1850,7 +1885,7 @@ theorem waiting_of_r2 {s : State} {T : Task} (hw : WaitsSettled s T)
 theorem moves_of_r2 {s : State} {T : Task} (hw : WaitsSettled s T) (hl : ReviewLets s T)
     (h : (!implements T && ((stepRow s T).verdict == VerdictFail ||
       (stepRow s T).decision.state == DecisionChangesRequested || unreported (stepRow s T) ||
-      !joinedCurrent s.tasks T)) = false) :
+      !joinedCurrent s T)) = false) :
     MovesOn s T := by
   refine ⟨hw, fun ⟨hi, hr⟩ => ?_, hl⟩
   have := waiting_r2 ⟨hi, hw, hr⟩
@@ -1875,7 +1910,7 @@ theorem unjoined_u {s : State} {T : Task} (h : RejoinsUnjoined s T) :
 
 /-- ... and the pass's wait guard: it runs, waits for attestation, its join is ready and its place is on its line. -/
 theorem unjoined_guard {s : State} {T : Task} (h : RejoinsUnjoined s T) :
-    (T.state != TaskRunning || T.wait != WaitAttestation || !(joinInputs s.tasks T).2 || !(stepAt T T.«at»).2) =
+    (T.state != TaskRunning || T.wait != WaitAttestation || !(joinInputs s T).2 || !(stepAt T T.«at»).2) =
       false := by
   obtain ⟨-, -, hr, hw, hj, ho, -, -⟩ := h
   unfold JoinReady at hj
@@ -2198,12 +2233,13 @@ theorem settle_loop (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (ha : 
   dsimp only [Id.run, pure, bind] at hy
   rw [hti] at hy
   dsimp only at hy
-  rw [joinInputs_view hView, joinedCurrent_view hView, finishAttested_runs] at hy
+  rw [joinInputs_congr_of_parts (joinInputs_view hView _) (finishAttested_qualified _) rfl,
+    joinedCurrent_view hView (finishAttested_qualified _), finishAttested_runs] at hy
   have hTU : DoneOrSame (st.s.tasks.getD n default) ((finishAttested st).s.tasks.getD n default) := hW.2 n
   have hUx : DoneOrSame ((finishAttested st).s.tasks.getD n default) (x.s.tasks.getD n default) :=
     hQ.1.2 n (Nat.le_refl n)
   have hRx : RowsOf (st.s.tasks.getD n default).id st x := hQ.2.2.1 n (Nat.le_refl n) hnst
-  have hkeep : joinedCurrent st.s.tasks (st.s.tasks.getD n default) = false →
+  have hkeep : joinedCurrent st.s (st.s.tasks.getD n default) = false →
       (finishAttested st).s.tasks.getD n default = st.s.tasks.getD n default := finishAttested_keeps st hnst
   have hRk : ∀ k, n + 1 ≤ k → k < st.s.tasks.length → (x.s.tasks.getD n default).id ≠ (st.s.tasks.getD k default).id :=
     fun k hk hkl => by
@@ -2555,7 +2591,7 @@ theorem grows_queue (x : Stepping) (s : State) (T : Task) : Grows x (queueAttest
 theorem queue_reads (x : Stepping) (s : State) (T : Task) (h : ReadDue s T) :
     AsksRead s T (queueAttestationRead x s T).effects := by
   obtain ⟨h1, h2, h3⟩ := h
-  have hc : (!inputsDone s.tasks T || readStands s T) = false := by
+  have hc : (!inputsDone s T || readStands s T) = false := by
     simp only [h1, h2, Bool.not_true, Bool.or_self]
   unfold queueAttestationRead
   simp only [hc, Bool.false_eq_true, ↓reduceIte]

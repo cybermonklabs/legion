@@ -88,7 +88,7 @@ theorem answers_only_compared : AnswersOnlyCompared readLacksInput passedHeadCur
 run, the read of its head is due again (`ReadDue`): the rounds and the merge's gate ask it (`queue_reads`), where the
 copy before read the old answer as lacking an input and returned `t` (main's `queueAttestationRead`,
 `workflow/attestation.go:1009-1012`). -/
-theorem uncompared_read_due {s : State} {t : Task} (h : ¬ ComparedNow s t) (hd : inputsDone s.tasks t = true)
+theorem uncompared_read_due {s : State} {t : Task} (h : ¬ ComparedNow s t) (hd : inputsDone s t = true)
     (hr : (latestRunAt s.runs t.id t.«at»).2 = true) : ReadDue s t :=
   ⟨hd, readStands_false_of h, hr⟩
 

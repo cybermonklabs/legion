@@ -33,10 +33,10 @@ open Workflow Workflow.SettleAttest Workflow.OnMainRejoin
 first-start-guard 225183f7, the same at 9864f5a7 but for the skip). -/
 def bodySkip (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
-  let (_, ready) := joinInputs settled.tasks t
+  let (_, ready) := joinInputs settled t
   if !implements t && !onMain t && ready &&
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-      !joinedCurrent settled.tasks t && t.«at» != 0 then
+      !joinedCurrent settled t && t.«at» != 0 then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
@@ -45,7 +45,7 @@ def bodySkip (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Steppi
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && !onMain t && (rejected || !joinedCurrent settled.tasks t) then
+  if !implements t && !onMain t && (rejected || !joinedCurrent settled t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead) then

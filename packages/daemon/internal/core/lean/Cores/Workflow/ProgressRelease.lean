@@ -159,9 +159,11 @@ theorem report_releases (s : State) (t : Task) («at» : Core.Time) (r : Report)
 /-- The inputs a read of `t`'s head compares (`readInputs`) read of the tasks only their views (`SettleAttest.view`),
 the evidence, and `t`'s id and needs. -/
 theorem readInputs_view {a b : State} {t u : Task} (hv : a.tasks.map SettleAttest.view = b.tasks.map SettleAttest.view)
-    (he : a.evidence = b.evidence) (hid : t.id = u.id) (hn : t.needs = u.needs) : readInputs a t = readInputs b u := by
-  have hJ : joinInputs a.tasks t = joinInputs b.tasks u := by
+    (he : a.evidence = b.evidence) (hid : t.id = u.id) (hn : t.needs = u.needs)
+    (hq : a.qualified = b.qualified) (htq : t.qualified = u.qualified) : readInputs a t = readInputs b u := by
+  have hLocal : joinLocalInputs a.tasks t = joinLocalInputs b.tasks u := by
     rw [OwnHeadRead.joinInputs_needs hn, SettleAttest.joinInputs_view hv]
+  have hJ : joinInputs a t = joinInputs b u := joinInputs_congr_of_parts hLocal hq htq
   have hI : implementationInputs a.tasks t = implementationInputs b.tasks u := by
     rw [OwnHeadRead.implementationInputs_needs hn, SettleAttest.implementationInputs_view hv]
   have hR : ∀ x y, reads a.tasks x y = reads b.tasks x y := OwnHeadRead.reads_view hv
@@ -183,7 +185,7 @@ state the write leaves. -/
 theorem readInputs_answered (s : State) (i : Nat) (inputs : List Input) (digest compared : String) :
     readInputs (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest compared))
         (answeredTask s (s.tasks.getD i default) inputs digest compared) = readInputs s (s.tasks.getD i default) := by
-  refine readInputs_view ?_ rfl rfl rfl
+  refine readInputs_view ?_ rfl rfl rfl rfl rfl
   apply List.ext_getElem (by simp [withTask])
   intro k h1 h2
   simp only [withTask, List.getElem_map, List.getElem_set]

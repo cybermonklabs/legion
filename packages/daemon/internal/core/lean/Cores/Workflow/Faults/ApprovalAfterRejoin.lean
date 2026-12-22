@@ -68,10 +68,10 @@ def oldSettle (st : Stepping) : Stepping := Id.run do
   let settled := st.s
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
-    let (_, ready) := joinInputs settled.tasks t
+    let (_, ready) := joinInputs settled t
     if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        !joinedCurrent settled.tasks t && t.«at» != 0 then
+        !joinedCurrent settled t && t.«at» != 0 then
       st := oldRejoin st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -81,7 +81,7 @@ def oldSettle (st : Stepping) : Stepping := Id.run do
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && (rejected || !joinedCurrent settled.tasks t) then
+    if !implements t && (rejected || !joinedCurrent settled t) then
       st := oldRejoin st ti
       continue
     if step.phase == Reviewing && !onMain t &&
@@ -104,10 +104,10 @@ def stalledSettle (st : Stepping) : Stepping := Id.run do
   let settled := st.s
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
-    let (_, ready) := joinInputs settled.tasks t
+    let (_, ready) := joinInputs settled t
     if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        !joinedCurrent settled.tasks t && t.«at» != 0 then
+        !joinedCurrent settled t && t.«at» != 0 then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -117,7 +117,7 @@ def stalledSettle (st : Stepping) : Stepping := Id.run do
     if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && (rejected || !joinedCurrent settled.tasks t) then
+    if !implements t && (rejected || !joinedCurrent settled t) then
       st := rejoinAttester st ti
       continue
     if step.phase == Reviewing && !onMain t &&

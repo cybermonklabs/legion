@@ -97,7 +97,7 @@ theorem stopped_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hr :
     · exact hp ha
     · exact hr ha.1
   | join hs _ => exact hr hs
-  | waitsOn ha _ _ =>
+  | waitsOn ha _ _ | waitsOnQualified ha _ =>
     rcases ha with ha | ha
     · exact hp ha
     · exact hr ha.1
@@ -126,7 +126,7 @@ theorem idle_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Id
     · rw [hs] at ha; exact absurd ha (by decide)
     · rw [hw] at ha; exact absurd ha.2 (by decide)
   | join _ hw' => rw [hw] at hw'; exact absurd hw' (by decide)
-  | waitsOn ha _ _ =>
+  | waitsOn ha _ _ | waitsOnQualified ha _ =>
     rcases ha with ha | ha
     · rw [hs] at ha; exact absurd ha (by decide)
     · rw [hw] at ha; exact absurd ha.2 (by decide)
@@ -162,6 +162,7 @@ theorem held_free_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hs
   | read ha _ => exact hna ha
   | join _ hj => exact absurd (hw.symm.trans hj) (by decide)
   | waitsOn ha _ _ => exact hna ha
+  | waitsOnQualified ha _ => exact hna ha
   | needsWait hu' _ _ _ _ => exact hu hu'
   | notice _ hn _ => cases hn <;> exact hni ‹Idle t›
   | mergeQueued hm => exact hni hm.1

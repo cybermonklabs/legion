@@ -11,7 +11,7 @@ change joins only as what of it merged.
 
 - `CarriedJoinRule joinFn`: a join whose every need and implementation input is a carried need that did not merge takes
   the base: ready, with no input.
-- `carried_join_rule`: the copy's `joinInputs` meets it (`VersionRules.carried_unmerged_base`).
+- `carried_join_rule`: the copy's local loop meets it (`VersionRules.carried_unmerged_base`).
 - `probe_red`: the probe's case (`a` ended at an empty head): the plant's join is not ready. `unmerged_red`: the
   non-empty case (`a` passed at `h1` before the change ended, its work unmerged): the plant's join takes `h1`.
   `refutes`: `carried_join_rule`'s statement refuses the plant.
@@ -30,7 +30,7 @@ def CarriedJoinRule (joinFn : List Task → Task → List Input × Bool) : Prop 
     joinFn tasks t = ([], true)
 
 /-- The copy's join meets the carried-need case. -/
-theorem carried_join_rule : CarriedJoinRule joinInputs := carried_unmerged_base
+theorem carried_join_rule : CarriedJoinRule joinLocalInputs := carried_unmerged_base
 
 /-- **Red: the probe's case**: at the change's gate, the plant's join of `x` is never ready. -/
 theorem probe_red :
@@ -53,7 +53,7 @@ theorem refutes : ¬ CarriedJoinRule joinInputsUnfiltered := by
 /-- **Control: the in-change case**: `x` needing `a` of the running change joins `a`'s passed head under both. -/
 theorem control :
     joinInputsUnfiltered inChange (inChange.getD 1 default) = ([{ key := "a", head := "h1" }], true) ∧
-      joinInputs inChange (inChange.getD 1 default) = joinInputsUnfiltered inChange (inChange.getD 1 default) := by
+      joinLocalInputs inChange (inChange.getD 1 default) = joinInputsUnfiltered inChange (inChange.getD 1 default) := by
   refine ⟨?_, ?_⟩ <;> decide +kernel
 
 /--

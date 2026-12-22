@@ -55,7 +55,7 @@ def todayGate (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   for u in st.s.tasks do
     if u.id != t.id && !inputDone u then
       return (false, st)
-  return (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
+  return (passedHeadCurrent st.s t && inputsDone st.s t && joinedCurrent st.s t && taskAttested st.s t.id &&
     attesterCovered st.s t && containsAttestationHeads st.s t, st)
 
 /-- `passAttested` (`Attest.lean:986-1013`) over the gate `gate`. -/
@@ -144,10 +144,10 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
   let settled := st.s
   for t in settled.tasks do
     let (ti, _) := taskIndex st.s.tasks t.id
-    let (_, ready) := joinInputs settled.tasks t
+    let (_, ready) := joinInputs settled t
     if !implements t && ready &&
         (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-        !joinedCurrent settled.tasks t && t.«at» != 0 then
+        !joinedCurrent settled t && t.«at» != 0 then
       st := rejoinAttester st ti
       continue
     let (step, ok) := stepAt t t.«at»
@@ -159,7 +159,7 @@ def settlePassGate (gate : Stepping → Nat → Bool × Stepping) (st : Stepping
         st := rejoinAttester st ti true
       continue
     let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-    if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+    if !implements t && (rejected || unreported row || !joinedCurrent settled t) then
       st := rejoinAttester st ti
       continue
     if step.phase == Reviewing && !onMain t &&

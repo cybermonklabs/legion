@@ -37,7 +37,7 @@ attester of it and of each input they co-read covered its inputs, its join holds
 attested by an attester that does not read it, and its own head is current: a read of it stands for the inputs it needs
 now (`readStands`, main's `ReadStands` at cybermonklabs/legion#9982's 22fa0ba1). -/
 def AttestationComplete (s : State) (t : Task) : Prop :=
-  inputsDone s.tasks t = true ∧ joinedCurrent s.tasks t = true ∧ taskAttested s t.id = true ∧
+  inputsDone s t = true ∧ joinedCurrent s t = true ∧ taskAttested s t.id = true ∧
     attesterCovered s t = true ∧ containsAttestationHeads s t = true ∧ passedHeadCurrent s t = true
 
 instance (s : State) (t : Task) : Decidable (AttestationComplete s t) := by
@@ -188,10 +188,10 @@ def passedFrom (X : Stepping) (k : Nat) : Stepping :=
 `finishAttested` left, from the stepping `st`; `settlePass_eq` shows the copy runs it. -/
 def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
-  let (_, ready) := joinInputs settled.tasks t
+  let (_, ready) := joinInputs settled t
   if !implements t && ready &&
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
-      !joinedCurrent settled.tasks t && t.«at» != 0 then
+      !joinedCurrent settled t && t.«at» != 0 then
     return .yield (rejoinAttester st ti)
   let (step, ok) := stepAt t t.«at»
   if t.state != TaskRunning || t.wait != WaitAttestation || !ready || !ok then
@@ -202,7 +202,7 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
       return .yield (rejoinAttester st ti true)
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+  if !implements t && (rejected || unreported row || !joinedCurrent settled t) then
     return .yield (rejoinAttester st ti)
   if step.phase == Reviewing && !onMain t &&
       !(row.decision.state == DecisionApproved && row.decision.head == t.pullHead &&
@@ -230,7 +230,7 @@ def settleAt (st : Stepping) (j : Nat) : Stepping :=
 /-! ## The rule -/
 
 /-- doc.go line 652: its join is ready, each input it joins passed at a recorded head. -/
-def JoinReady (s : State) (t : Task) : Prop := (joinInputs s.tasks t).2 = true
+def JoinReady (s : State) (t : Task) : Prop := (joinInputs s t).2 = true
 
 /-- attest.go:851's guard before LEGION's `81211bb4`: a reviewer's step whose row is not completed stands only on the
 reviewer's own approval, and any other step stands. `Witnesses/WorkStandsGap.lean` records where it differed from
@@ -271,7 +271,7 @@ its merged work back (LEGION 2026-12-18 20:16Z, which replaced the skip of 2026-
 `MergedNeverBack.lean`). A task before its first step waits for its needs: its first start is the engine's
 (`workflow.startReady`), not a rejoin (LEGION's decision with CHECK, 2026-12-18 15:28Z). -/
 def RejoinsIdle (s : State) (t : Task) : Prop :=
-  implements t = false ∧ JoinReady s t ∧ joinedCurrent s.tasks t = false ∧
+  implements t = false ∧ JoinReady s t ∧ joinedCurrent s t = false ∧
     (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = "" ∧ t.joinBlocked = false) ∧ t.«at» ≠ 0
 
 /-- doc.go lines 652-653 and 657-658: a task running and waiting for attestation at a place of its line whose work
@@ -287,13 +287,13 @@ back (LEGION 2026-12-19 02:28:59Z, its 2026-12-18 20:16Z rule for this branch, w
 22:52Z here too; `MergedNeverBack.lean`). -/
 def RejoinsWaiting (s : State) (t : Task) : Prop :=
   implements t = false ∧ WaitsSettled s t ∧
-    (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)
+    (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s t = false)
 
 /-- doc.go lines 737-740: any other such task, at reviewing only on an approval of its pull request's head unless its
 own pull request merged to main. -/
 def MovesOn (s : State) (t : Task) : Prop :=
   WaitsSettled s t ∧
-    ¬ (implements t = false ∧ (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)) ∧
+    ¬ (implements t = false ∧ (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s t = false)) ∧
     ReviewLets s t
 
 /-- LEGION's ruling of 2026-12-19 11:30:16Z (option (a), INFRA-6532; ClassifyJoinWait's case (iii), ProgressProof's
@@ -365,7 +365,7 @@ read of its own current head stands for the inputs it needs now (`readStands`: a
 cybermonklabs/legion#9982; a head is read once for the inputs it compared, and again once they change, main's
 `ReadStands` at 22fa0ba1), and its step has run. -/
 def ReadDue (s : State) (t : Task) : Prop :=
-  inputsDone s.tasks t = true ∧ readStands s t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = true
+  inputsDone s t = true ∧ readStands s t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = true
 
 instance (s : State) (t : Task) : Decidable (ReadDue s t) := by unfold ReadDue; infer_instance
 
@@ -494,8 +494,8 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
       have := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
       simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
       exact this hne
-    have hconj : ∀ q : State, ((onMain t || (passedHeadCurrent q t && inputsDone q.tasks t &&
-        joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t)) = true ↔
+    have hconj : ∀ q : State, ((onMain t || (passedHeadCurrent q t && inputsDone q t &&
+        joinedCurrent q t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t)) = true ↔
         (onMain t = true ∨ AttestationComplete q t)) := by
       intro q
       unfold AttestationComplete

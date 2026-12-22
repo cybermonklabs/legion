@@ -199,10 +199,10 @@ review of the new head (the review step does not run while the task waits). Afte
 re-entry (`infra-6532/pull-moved-after-pass`). -/
 def ApprovalNotAtHead (s : State) : Prop :=
   ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
-    (joinInputs s.tasks t).2 = true ∧ ¬ WorkUnstood s t ∧
+    (joinInputs s t).2 = true ∧ ¬ WorkUnstood s t ∧
     ¬ (implements t = false ∧ ((rowHere s t).verdict = VerdictFail ∨
       (rowHere s t).decision.state = DecisionChangesRequested ∨ unreported (rowHere s t) = true ∨
-      joinedCurrent s.tasks t = false)) ∧
+      joinedCurrent s t = false)) ∧
     (stepAt t t.«at»).1.phase = Reviewing ∧ onMain t = false ∧
     ¬ ((rowHere s t).decision.state = DecisionApproved ∧ (rowHere s t).decision.head = t.pullHead ∧
       ((rowHere s t).decision.person = true → (rowHere s t).commit ≠ "" ∨ (rowHere s t).record ≠ ""))
@@ -237,7 +237,7 @@ as an engine write
 (`infra-6532/review-handler`, its unstood rejoin). -/
 def WorkNotStanding (s : State) : Prop :=
   ∃ t ∈ s.tasks, Finished t = false ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧
-    (joinInputs s.tasks t).2 = true ∧ WorkUnstood s t
+    (joinInputs s t).2 = true ∧ WorkUnstood s t
 
 /-- Every open attesting task reads its passed inputs and the inputs of its own attestation at a recorded head. Its
 negation, **a pass at no head**, is a **SHARED stall (row "Review handler: HANDOFF_HEAD_REQUIRED")**: `passAttested`
@@ -294,18 +294,19 @@ verifying. -/
 def VerifyingStands (s : State) : Prop :=
   ∀ t ∈ s.tasks, t.wait = WaitVerifying → ∃ u ∈ s.tasks, u.state = TaskVerifying
 
-/-- What the close leaves of each open task that passed or waits for its attestation: its read is due (M4), the
-verifying holds it, or it waits (`WaitsFor`) for a task that neither attests nor has yet to start, or for a need or
+/-- What the close leaves of each open task that passed or waits for its attestation: a qualified
+need that has not finished in its own issue, a read due (M4), a verifying that holds it, or a local
+wait (`WaitsFor`) for a task that neither attests nor has yet to start, or for a need or
 implementation input that has not passed, or, where it passed or merges, for a task that does not attest, for one lower
 than it (`DownEdge`), or for an attesting task whose own read is due or that waits for a task that does not attest or
 that waits for its attestation and does not merge. -/
 def AttestSettled (s : State) : Prop :=
   ∀ t ∈ s.tasks, Finished t = false → Attesting t →
-    ReadDue s t ∨ HeldByVerifying s t ∨ ∃ u, WaitsFor s t u ∧
+    WaitsForQualified s t ∨ ReadDue s t ∨ HeldByVerifying s t ∨ ∃ u, WaitsFor s t u ∧
       ((¬ Attesting u ∧ ¬ Unstarted u) ∨
         (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ u.state ≠ TaskPassed) ∨
         ((t.state = TaskPassed ∨ merges t = true) ∧
-          (¬ Attesting u ∨ DownEdge s t u ∨ ReadDue s u ∨ ∃ w, WaitsFor s u w ∧
+          (¬ Attesting u ∨ DownEdge s t u ∨ ReadDue s u ∨ WaitsForQualified s u ∨ ∃ w, WaitsFor s u w ∧
             (¬ Attesting w ∨ (w.state = TaskRunning ∧ w.wait = WaitAttestation ∧ merges w = false)))))
 
 /-! ## Reading the invariant -/
@@ -649,7 +650,8 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
           · exact absurd hm (hM.2 t ht u hu h)
         exact NextMove.needsWait hun hu hm hnd (lower u hu (hn ▸ hrank t ht _ hm) huF hnp hmu)
     · have ha : Attesting t := Or.inr ⟨hrun, hwt⟩
-      rcases hA t ht hF ha with hrd | ⟨hv, -⟩ | ⟨u, hw, hu⟩
+      rcases hA t ht hF ha with hq | hrd | ⟨hv, -⟩ | ⟨u, hw, hu⟩
+      · exact NextMove.waitsOnQualified ha hq
       · exact NextMove.read ha hrd
       · rw [hwt] at hv; exact absurd hv (by decide)
       · refine NextMove.waitsOn ha hw ?_
@@ -684,7 +686,8 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
     intro t ht hF ha ih
     by_cases hwn : t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = false
     · exact byRank_next hI hC hA hR hB hV t ht hF (Or.inr hwn)
-    rcases hA t ht hF ha with hr | ⟨hv, hu⟩ | ⟨u, hwu, hu⟩
+    rcases hA t ht hF ha with hq | hr | ⟨hv, hu⟩ | ⟨u, hwu, hu⟩
+    · exact NextMove.waitsOnQualified ha hq
     · exact NextMove.read ha hr
     · exact NextMove.heldByVerifying hv hu
     · have hum := hwu.mem
@@ -697,11 +700,12 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
         · exact ih u hum huF hau hmu hr
         · exact nonAtt u hum huF hau
       · by_cases hau : Attesting u
-        · rcases hu with hu | hd | hr | ⟨w, hw', hnw⟩
+        · rcases hu with hu | hd | hr | hq | ⟨w, hw', hnw⟩
           · exact absurd hau hu
           · obtain ⟨h1, h2⟩ := downEdge_lower hI hrank ht hum hd
             exact ih u hum huF hau h1 h2
           · exact NextMove.read hau hr
+          · exact NextMove.waitsOnQualified hau hq
           · refine NextMove.waitsOn hau hw' ?_
             rcases hnw with hnw | hbr
             · exact nonAtt w hw'.mem (waitsFor_open hw') hnw

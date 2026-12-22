@@ -27,7 +27,7 @@ settle makes `e` done and leaves `c` passed. -/
 theorem control :
     standsOnMain (dependent.tasks.getD 1 default) = true ∧
     oldInputsDone dependent.tasks (dependent.tasks.getD 2 default) = false ∧
-    inputsDone dependent.tasks (dependent.tasks.getD 2 default) = true ∧
+    inputsDone dependent (dependent.tasks.getD 2 default) = true ∧
     oldInputsDone (dependent.tasks.set 1 { dependent.tasks.getD 1 default with state := TaskDone })
       (dependent.tasks.getD 2 default) = true ∧
     ((step dependent (NewSettle 100)).1.tasks.getD 2 default).state = TaskDone ∧

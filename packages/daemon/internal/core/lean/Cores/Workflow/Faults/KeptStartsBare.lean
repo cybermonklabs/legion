@@ -56,7 +56,7 @@ theorem refutes : ¬ KeptRule judgeNoCarry := by
 /-- **Green: the copy's judge start is the probe's change**, where `x` joins the base at the gate. -/
 theorem probe_green :
     take keptGiven version2 = .kept keptState ∧ judgeStart keptState = changed (aEnded "") ∧
-      joinInputs (gate (judgeStart keptState)).tasks ((gate (judgeStart keptState)).tasks.getD 1 default) = ([], true) := by
+      joinInputs (gate (judgeStart keptState)) ((gate (judgeStart keptState)).tasks.getD 1 default) = ([], true) := by
   refine ⟨?_, ?_, ?_⟩ <;> decide +kernel
 
 /-- **Control**: a kept request over the ended plan, which holds no waiting task, starts alike under both. -/

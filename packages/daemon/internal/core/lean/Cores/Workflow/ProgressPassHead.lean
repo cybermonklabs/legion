@@ -572,7 +572,7 @@ theorem completionInputs_ne {s : State} {t : Task} {p : Int64} (hr : (completion
     · exact absurd hr (by decide)
     · rename_i hj
       simp only [hj, Bool.false_eq_true, ↓reduceIte, Id.run_bind] at hr ⊢
-      obtain ⟨h1, h2⟩ := tail (joinInputs s.tasks t).1
+      obtain ⟨h1, h2⟩ := tail (joinInputs s t).1
       rcases h1 with h1 | h1
       · simp only [h1, Id.run_pure] at hr ⊢
         exact h2 h1

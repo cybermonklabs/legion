@@ -38,7 +38,7 @@ that is never ready (`a` at an empty head); the copy's start writes nothing. -/
 theorem plant_starts :
     aTaskVerifies heldState.tasks = true ∧ ((startReadyUnguarded heldState).tasks.getD 1 default).«at» = 1 ∧
       ((startReadyUnguarded heldState).tasks.getD 1 default).wait = WaitJoin ∧
-      joinInputs (startReadyUnguarded heldState).tasks ((startReadyUnguarded heldState).tasks.getD 1 default) =
+      joinInputs (startReadyUnguarded heldState) ((startReadyUnguarded heldState).tasks.getD 1 default) =
         ([], false) ∧
       startReady heldState = heldState := by
   refine ⟨?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel

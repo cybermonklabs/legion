@@ -57,7 +57,7 @@ needs are done and its join is ready (its read would be due; main's `unreadable`
 main, and no task of `s` verifies (`aTaskVerifies`: nothing returns or re-attests while a task verifies, LEGION's
 rule). -/
 def Unread (s : State) (t : Task) : Prop :=
-  s.attests = true ∧ s.lingers = false ∧ inputsDone s.tasks t = true ∧ (readInputs s t).2 = true ∧
+  s.attests = true ∧ s.lingers = false ∧ inputsDone s t = true ∧ (readInputs s t).2 = true ∧
     readStands s t = false ∧ (latestRunAt s.runs t.id t.«at»).2 = false ∧ onMain t = false ∧
     aTaskVerifies s.tasks = false
 
@@ -255,8 +255,8 @@ theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj 
     (returnLacking st).s.tasks.getD j default = st.s.tasks.getD j default ∧
     ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone ∧
     inputDone (st.s.tasks.getD j default) = true ∧
-    ∀ u, inputsDone (st.s.tasks.set j { st.s.tasks.getD j default with state := TaskDone }) u =
-      inputsDone st.s.tasks u := by
+    ∀ u, inputsDone { st.s with tasks := st.s.tasks.set j { st.s.tasks.getD j default with state := TaskDone } } u =
+      inputsDone st.s u := by
   have hr : returnsLacking st.s (st.s.tasks.getD j default) = false := by
     unfold returnsLacking
     rw [hm]

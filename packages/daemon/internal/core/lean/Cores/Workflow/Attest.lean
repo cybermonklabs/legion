@@ -236,6 +236,48 @@ theorem joinInputs_of_local_ready (s : State) (t : Task) (h : (joinLocalInputs s
     simp only [j] at h
     simp [h]
 
+theorem qualifiedInputs_congr {a b : State} (h : a.qualified = b.qualified)
+    (refs : List TaskRef) (inputs : List Input) :
+    qualifiedInputs a refs inputs = qualifiedInputs b refs inputs := by
+  induction refs generalizing inputs with
+  | nil => rfl
+  | cons ref rest ih =>
+    have eq : qualifiedInput a ref = qualifiedInput b ref := by
+      simp only [qualifiedInput, qualifiedOf, h]
+    simp only [qualifiedInputs, eq]
+    split <;> simp [ih]
+
+theorem joinInputs_congr_of_parts {a b : State} {t u : Task}
+    (hl : joinLocalInputs a.tasks t = joinLocalInputs b.tasks u)
+    (hq : a.qualified = b.qualified) (ht : t.qualified = u.qualified) :
+    joinInputs a t = joinInputs b u := by
+  simp only [joinInputs, hl, ht]
+  cases joinLocalInputs b.tasks u with
+  | mk inputs ready => cases ready <;> simp [qualifiedInputs_congr hq]
+
+-- A missing occurrence blocks the full join even when the local loop has no work.
+example :
+    let ref : TaskRef := ⟨"LEG-8", "b1@1", "build"⟩
+    let t : Task := { default with qualified := [ref] }
+    let s : State := default
+    let need : QualifiedTask := ⟨ref, { default with state := TaskDone, passedHead := "h1" }, false, true, ""⟩
+    joinLocalInputs s.tasks t = ([], true) ∧
+      joinInputs s t = ([], false) ∧
+      joinInputs s { t with qualified := [] } = ([], true) ∧
+      joinInputs { s with qualified := [need] } t = ([{ key := "LEG-8/build", head := "h1" }], true) ∧
+      joinInputs { s with qualified := [{ need with sameRepository := false }] } t = ([], true) := by
+  decide +kernel
+
+example :
+    let ref : TaskRef := ⟨"LEG-8", "b1@1", "build"⟩
+    let t : Task := { default with qualified := [ref] }
+    let need : QualifiedTask :=
+      ⟨ref, { default with state := TaskDone, passedHead := "h1",
+        line := [{ default with phase := Merging }] }, false, true, "main"⟩
+    joinInputs { default with qualified := [need] } t = ([{ key := "LEG-8/build", head := "main" }], true) ∧
+      joinInputs { default with qualified := [{ need with mainRevision := "" }] } t = ([], false) := by
+  decide +kernel
+
 /-- Go's `completionInputs`: the inputs a completion of `t`'s step at `place` reads. A task that implements reads its
 joined inputs but the keys of what was read of them: an attestation head (`attestation:`), the head its own read covered
 (`head:`) and the digest of the inputs that read compared (`read:`), as main's `record.StoredPlan.CompletionInputs`

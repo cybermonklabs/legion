@@ -274,7 +274,7 @@ def engineFinishPass (st : Stepping) : Stepping := Id.run do
     if t.state != TaskPassed then
       i := i + 1
       continue
-    if !joinedCurrent round.tasks t || !taskAttested round t.id || !attesterCovered round t ||
+    if !joinedCurrent round t || !taskAttested round t.id || !attesterCovered round t ||
         !containsAttestationHeads round t || !engineInputsDone round.tasks t || !enginePassedHeadCurrent round t then
       i := i + 1
       continue
@@ -306,7 +306,7 @@ def engineMergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run 
       return (false, st)
   if onMainByOwnPullRequest t then
     return (true, st)
-  return (enginePassedHeadCurrent st.s t && joinedCurrent st.s.tasks t && taskAttested st.s t.id &&
+  return (enginePassedHeadCurrent st.s t && joinedCurrent st.s t && taskAttested st.s t.id &&
     attesterCovered st.s t && containsAttestationHeads st.s t, st)
 
 /-- The engine's `failureOnMain` (`attestation.go:465-471`; LEGION 2026-12-18 17:14Z (2)): the failure names tasks and
@@ -447,9 +447,10 @@ def engineEnter (st : Stepping) (ti : Nat) : Stepping := Id.run do
   if step.role == Reviewer then
     st := { st with s.linked := withoutLinkedDecisions st.s.linked }
   if step.phase == Merging && takesMergeAtMove st.s t then
-    let (entry, ran) := entryRun st.s.runs t.id t.«at» step.role
-    st := { st with s.mergerOwed := ran && entry.given,
-                    s.tasks := putTask st.s.tasks ti { t with state := TaskVerifying } }
+    let entry := entryRun st.s.runs t.id t.«at» step.role
+    let debt := mergerDebtAfterTake st.s.mergerOwed t.id entry
+    let state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone
+    st := { st with s.mergerOwed := debt, s.tasks := putTask st.s.tasks ti { t with state } }
   return st
 
 /-- `transition(TriggerReviewApproved)` (`engine_transition.go:47-49`, its body `transitionReporting` `:56-354`) on the

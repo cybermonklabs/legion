@@ -6840,6 +6840,50 @@ func TestStepAgreesWithLean_QualifiedNeeds(t *testing.T) {
 	}
 }
 
+func TestStepAgreesWithLean_QualifiedCompletion(t *testing.T) {
+	t.Parallel()
+	requireLean(t)
+	ref := workflow.TaskRef{Issue: "LEG-8", Block: "b1@1", Task: "build"}
+	line := []workflow.LineStep{{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true}}
+	for _, tc := range []struct {
+		name string
+		need workflow.QualifiedTask
+		head string
+		want workflow.TaskState
+	}{
+		{"passed on attesting plan", workflow.QualifiedTask{Ref: ref, Attests: true, SameRepository: true,
+			Task: workflow.Task{State: workflow.TaskPassed, PassedHead: "pass"}}, "pass", workflow.TaskPassed},
+		{"done in same repository", workflow.QualifiedTask{Ref: ref, SameRepository: true,
+			Task: workflow.Task{State: workflow.TaskDone, PassedHead: "pass"}}, "pass", workflow.TaskDone},
+		{"merged in same repository", workflow.QualifiedTask{Ref: ref, SameRepository: true, MainRevision: "main",
+			Task: workflow.Task{State: workflow.TaskDone, PassedHead: "pass", PullState: workflow.PullRequestMerged,
+				Line: []workflow.LineStep{{Phase: workflow.Merging}}}}, "main", workflow.TaskDone},
+		{"done in another repository", workflow.QualifiedTask{Ref: ref,
+			Task: workflow.Task{State: workflow.TaskDone, PassedHead: "pass"}}, "", workflow.TaskDone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := workflow.Task{ID: "d", At: 1, State: workflow.TaskPassed, Line: line,
+				PassedHead: "own", JoinedHead: "own", ReadComparedKnown: true, Qualified: []workflow.TaskRef{ref}}
+			if tc.head != "" {
+				d.ReadCompared = []workflow.Input{{Key: "LEG-8/build", Head: tc.head}}
+				d.JoinedInputs = slices.Clone(d.ReadCompared)
+			}
+			d.JoinedInputs = append(d.JoinedInputs, workflow.Input{Key: "head:d", Head: "own"})
+			s := workflow.State{Issue: "LEG-7", Generation: 3, Attests: true,
+				Tasks: []workflow.Task{d}, Qualified: []workflow.QualifiedTask{tc.need}}
+			events := []workflow.Event{workflow.NewSettle(100)}
+			after, _ := workflow.Step(s, events[0])
+			if got := after.Tasks[0].State; got != tc.want {
+				t.Fatalf("task d = %q, want %q", got, tc.want)
+			}
+			diff, err := compareWithLean(leancopy.Copy, goWorkflow, s, events, nil)
+			if err != nil || diff != nil {
+				t.Fatalf("qualified completion comparison: %v, %v", diff, err)
+			}
+		})
+	}
+}
+
 func TestStepAgreesWithLean(t *testing.T) {
 	t.Parallel()
 	requireLean(t)

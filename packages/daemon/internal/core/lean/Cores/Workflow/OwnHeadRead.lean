@@ -48,8 +48,8 @@ its key; and for each passed attestation of an implementation input of `T` by an
 the input's passed head, the head it read is `T`'s own or is held under its key. -/
 def ReadFound (s : State) (T : Task) : Prop :=
   T.joinedHead ≠ "" ∧ headOf T.joinedInputs (ownKey T) = T.joinedHead ∧
-    (joinInputs s.tasks T).2 = true ∧
-    (∀ i ∈ (joinInputs s.tasks T).1, T.joinedHead = i.head ∨ headOf T.joinedInputs i.key = i.head) ∧
+    (joinInputs s T).2 = true ∧
+    (∀ i ∈ (joinInputs s T).1, T.joinedHead = i.head ∨ headOf T.joinedInputs i.key = i.head) ∧
     ∀ a ∈ s.evidence, a.task ∈ implementationInputs s.tasks T → a.verdict = VerdictPass →
       reads s.tasks a.attester T.id = false → (taskOf s.tasks a.task).2 = true →
       (taskOf s.tasks a.task).1.passedHead = a.sourceHead →
@@ -110,11 +110,11 @@ theorem forIn_early {α : Type} (l : List α) (f : α → Option Bool × Unit �
     · simp only [↓reduceIte]
       exact Or.inl rfl
 
-theorem joinedCurrent_spec {tasks : List Task} {t : Task} (h : joinedCurrent tasks t = true) :
-    (joinInputs tasks t).2 = true ∧
-      ∀ i ∈ (joinInputs tasks t).1, t.joinedHead = i.head ∨ headOf t.joinedInputs i.key = i.head := by
+theorem joinedCurrent_spec {s : State} {t : Task} (h : joinedCurrent s t = true) :
+    (joinInputs s t).2 = true ∧
+      ∀ i ∈ (joinInputs s t).1, t.joinedHead = i.head ∨ headOf t.joinedInputs i.key = i.head := by
   unfold joinedCurrent at h
-  generalize joinInputs tasks t = p at h ⊢
+  generalize joinInputs s t = p at h ⊢
   obtain ⟨inputs, ready⟩ := p
   cases ready
   · simp at h
@@ -193,8 +193,8 @@ theorem implementationInputs_needs {ts : List Task} {t u : Task} (h : t.needs = 
   rw [h]
 
 theorem joinInputs_needs {ts : List Task} {t u : Task} (h : t.needs = u.needs) :
-    joinInputs ts t = joinInputs ts u := by
-  unfold joinInputs joinIds
+    joinLocalInputs ts t = joinLocalInputs ts u := by
+  unfold joinLocalInputs joinIds
   rw [implementationInputs_needs h, h]
 
 theorem visitReads_view {a b : List Task} (h : a.map view = b.map view) («to» : String) :
@@ -225,9 +225,12 @@ theorem reads_view {a b : List Task} (h : a.map view = b.map view) («from» «t
 
 /-- `ReadFound` reads the tasks' views, the evidence, and the id, needs and record of the task. -/
 theorem ReadFound.congr {a b : State} {T U : Task} (hv : a.tasks.map view = b.tasks.map view)
-    (he : a.evidence = b.evidence) (hid : T.id = U.id) (hn : T.needs = U.needs) (hj : T.joinedHead = U.joinedHead)
-    (hi : T.joinedInputs = U.joinedInputs) (h : ReadFound a T) : ReadFound b U := by
-  have hJ : joinInputs b.tasks U = joinInputs a.tasks T := by rw [← joinInputs_needs hn, joinInputs_view hv]
+    (he : a.evidence = b.evidence) (hq : a.qualified = b.qualified)
+    (hid : T.id = U.id) (hn : T.needs = U.needs) (htq : T.qualified = U.qualified)
+    (hj : T.joinedHead = U.joinedHead) (hi : T.joinedInputs = U.joinedInputs) (h : ReadFound a T) : ReadFound b U := by
+  have hLocal : joinLocalInputs b.tasks U = joinLocalInputs a.tasks T := by
+    rw [← joinInputs_needs hn, joinInputs_view hv]
+  have hJ : joinInputs b U = joinInputs a T := joinInputs_congr_of_parts hLocal hq.symm htq.symm
   have hI : implementationInputs b.tasks U = implementationInputs a.tasks T := by
     rw [← implementationInputs_needs hn, implementationInputs_view hv]
   obtain ⟨h1, h2, h3, h4, h5⟩ := h
@@ -245,9 +248,9 @@ theorem ReadFound.congr {a b : State} {T U : Task} (hv : a.tasks.map view = b.ta
 
 theorem finished_fields (s : State) (T : Task) :
     (finished s T).id = T.id ∧ (finished s T).needs = T.needs ∧ (finished s T).joinedHead = T.joinedHead ∧
-      (finished s T).joinedInputs = T.joinedInputs := by
+      (finished s T).joinedInputs = T.joinedInputs ∧ (finished s T).qualified = T.qualified := by
   unfold finished
-  split <;> exact ⟨rfl, rfl, rfl, rfl⟩
+  split <;> exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 /-! ## The finish and the merge's gate -/
 
@@ -271,9 +274,9 @@ theorem finishInv_finishPass (st x : Stepping) (hx : FinishInv st x) : FinishInv
       · rename_i hc
         exact readFound_of_complete hc.2
       · exact hx j hd hn
-    obtain ⟨f1, f2, f3, f4⟩ := finished_fields x.s (x.s.tasks.getD j default)
+    obtain ⟨f1, f2, f3, f4, fq⟩ := finished_fields x.s (x.s.tasks.getD j default)
     rw [ht, getD_map_task _ _ hj]
-    exact ReadFound.congr hview.symm hev.symm f1.symm f2.symm f3.symm f4.symm hT
+    exact ReadFound.congr hview.symm hev.symm (finishPass_qualified x).symm f1.symm f2.symm fq.symm f3.symm f4.symm hT
   · have hlen : (finishPass x).s.tasks.length = x.s.tasks.length := by rw [ht, List.length_map]
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (by omega)] at hd
     exact absurd hd (by decide)
