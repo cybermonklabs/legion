@@ -42,7 +42,7 @@ the two differ in that part, and the new relation refuses the changed one.
   children at the retro with no run kept and nothing owed, both under `OldSettled`. They differ in the tasks, runs,
   owed tasks, Beneath, last effect id and effects (`holdOut_writes`).
 
-The queued read and the two notices of a stall (INFRA-6532, `Step.lean:542-557`) came after the restatement, and the
+The queued read and the two notices of a stall (`Step.lean:542-557`) came after the restatement, and the
 record keeps the statement from before them. A waiting task that implements nothing, whose work neither failed nor
 requested changes nor is unreported, whose join is no longer current, and whose last join carried the snapshot its
 gate reads now is no longer rejoined in three cases, none of which moves a task:
@@ -59,8 +59,8 @@ Both relations hold a task for a verifier at its turn. Without a verifier, the o
 rejoins each of these three cases (`OldRejoinsWaiting`), or leaves it where the line has no attesting
 place (`oldStep_queue`, `oldStep_unread`, `oldStep_stall`). The new rule does not rejoin in these cases.
 The disjointness and refusal theorems therefore require an attesting place and no verifier at the
-task's turn. They compare one pass, not the repeated settle. Both relations use `rejoinedFrom` for
-the exact rejoin, including first-join carry and the gate reason, head and snapshot.
+task's turn. They compare one pass, not the repeated settle. Both relations use `rejoinedFrom` for the exact rejoin,
+including first-join carry and, where the gate asks the join, its reason and its snapshot, which names the joined head.
 
 Why the fields were free, and what fixes each now. In `OldMovedStep` the stepping `B` that a move starts from was tied
 to the stepping before it only by `AttestFrame`: runs, owed, applied, `MovedAt`, each task's place, and effects that
@@ -178,7 +178,7 @@ def OldMovedStep (st : Stepping) (k : Nat) (X Y : Stepping) : Prop :=
     (∃ M, AttestFrame X M ∧ Y = waitAttestation M k) ∧ (Y.s.tasks.getD k default).wait = WaitAttestation ∧
       (Y.s.tasks.getD k default).state ≠ TaskPassed ∧ OldHeldMove X k Y)
 
-/-- `RejoinsWaiting` before the queued read and the notices of a stall (INFRA-6532, `Step.lean:542-557`): such a task
+/-- `RejoinsWaiting` before the queued read and the notices of a stall (`Step.lean:542-557`): such a task
 that implements nothing, its work failed, requested changes or is unreported, or its join no longer current, whatever
 snapshot its last join carried. It is `RejoinsWaiting`, `QueuesRead`, `TellsUnreadStalled` or `TellsWorkStalled`
 (`oldWaiting_iff`). -/

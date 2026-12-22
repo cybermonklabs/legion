@@ -491,23 +491,24 @@ theorem Rf.rejoinAttester {st : Stepping} {ti : Nat} {c : Bool} (h : Rf X G st) 
   ok_unfold [Workflow.rejoinAttester]
   repeat' rf_step
 
-/-- The tell of a stall at the merge's gate (`tellGateStalled`, INFRA-6532) writes a told record and a notice alone,
-or nothing where that record stands. -/
-theorem Rf.tellGateStalled {st : Stepping} {t : Task} (h : Rf X G st) : Rf X G (tellGateStalled st t) := by
-  unfold Workflow.tellGateStalled
+/-- The tell of a stall at the merge's gate (`tellGateNotice`), whichever notice it is handed, writes a told record and
+that notice alone, or nothing where that record stands. -/
+theorem Rf.tellGateNotice {st : Stepping} {t : Task} {n : Notice} (h : Rf X G st) :
+    Rf X G (tellGateNotice st t n) := by
+  unfold Workflow.tellGateNotice
   dsimp only [Id.run, pure, bind]
   split
   · exact h
   · exact rf_emit h
 
-/-- The tell of the work a blocked join lacks (`tellGateWorkStalled`, INFRA-6532) writes a told record and a notice
-alone, or nothing where that record stands. -/
-theorem Rf.tellGateWorkStalled {st : Stepping} {t : Task} (h : Rf X G st) : Rf X G (tellGateWorkStalled st t) := by
-  unfold Workflow.tellGateWorkStalled
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact h
-  · exact rf_emit h
+/-- The tell of a stall at the merge's gate (`tellGateStalled`): `tellGateNotice` with the stall's notice. -/
+theorem Rf.tellGateStalled {st : Stepping} {t : Task} (h : Rf X G st) : Rf X G (tellGateStalled st t) :=
+  Rf.tellGateNotice h
+
+/-- The tell of the work a blocked join lacks (`tellGateWorkStalled`): `tellGateNotice` with the notice of that
+work. -/
+theorem Rf.tellGateWorkStalled {st : Stepping} {t : Task} (h : Rf X G st) : Rf X G (tellGateWorkStalled st t) :=
+  Rf.tellGateNotice h
 
 /-- The settle's read of a task's head at its run (`queueAttestationReadAtRun`): its stepping is the input, or the
 input with the read emitted. -/

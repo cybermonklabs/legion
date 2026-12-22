@@ -238,7 +238,7 @@ inductive ModelledWrite : State → State → Prop
   /-- An engine write to the state the join carrier's capture of the gate's inputs leaves
   (`EngineWrite.captureGateJoin`, `capturedGateTask`). `SelfCovered` reads nothing the capture writes, so the
   capture's premises are not copied here. -/
-  | captureGateJoin (s : State) (i : Nat) (head : String) (snapshot : List Input) :
+  | captureGateJoin (s : State) (i : Nat) (head : String) (snapshot : GateSnapshot) :
       EngineWrite s (withTask s i (capturedGateTask (s.tasks.getD i default) head snapshot)) [] [] →
       ModelledWrite s (withTask s i (capturedGateTask (s.tasks.getD i default) head snapshot))
   | joinAnswer (s : State) (i : Nat) (head : String) (inputs : List Input) (blocked : Bool) :

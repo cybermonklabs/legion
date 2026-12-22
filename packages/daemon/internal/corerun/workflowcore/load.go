@@ -7,7 +7,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -336,18 +335,23 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	return t, nil
 }
 
-func splitGateInputs(heads map[string]string) (inputs, snapshot []workflow.Input) {
-	for key, head := range heads {
-		in := workflow.Input{Key: key, Head: head}
-		if strings.HasPrefix(key, record.GateJoinPrefix) || strings.HasPrefix(key, record.GateNeedPrefix) {
-			snapshot = append(snapshot, in)
-		} else {
-			inputs = append(inputs, in)
-		}
+func splitGateInputs(heads map[string]string) ([]workflow.Input, workflow.GateSnapshot) {
+	coverage, snapshot := record.SplitGateSnapshot(heads)
+	return inputsOf(coverage), workflow.GateSnapshot{Present: snapshot.Present, Head: snapshot.Head,
+		Generation: snapshot.Generation, Compared: inputsOf(snapshot.Compared), Needed: inputsOf(snapshot.Needed)}
+}
+
+func recordGateSnapshot(snapshot workflow.GateSnapshot) (record.GateSnapshot, error) {
+	compared, err := uniqueHeadsOf(snapshot.Compared)
+	if err != nil {
+		return record.GateSnapshot{}, fmt.Errorf("gate snapshot compared inputs: %w", err)
 	}
-	slices.SortFunc(inputs, func(a, b workflow.Input) int { return cmp.Compare(a.Key, b.Key) })
-	slices.SortFunc(snapshot, func(a, b workflow.Input) int { return cmp.Compare(a.Key, b.Key) })
-	return inputs, snapshot
+	needed, err := uniqueHeadsOf(snapshot.Needed)
+	if err != nil {
+		return record.GateSnapshot{}, fmt.Errorf("gate snapshot needed inputs: %w", err)
+	}
+	return record.GateSnapshot{Present: snapshot.Present, Head: snapshot.Head, Generation: snapshot.Generation,
+		Compared: compared, Needed: needed}, nil
 }
 
 // retroHeldCodes are the holds of a retro (the engine's acceptance holds), whose telling the
@@ -490,7 +494,7 @@ func LoadedRead(joined map[string]string, task string) (inputs, compared []workf
 	return inputs, compared, known
 }
 
-func loadedRead(joined map[string]string, task string) (inputs, snapshot, compared []workflow.Input, known bool) {
+func loadedRead(joined map[string]string, task string) (inputs []workflow.Input, snapshot workflow.GateSnapshot, compared []workflow.Input, known bool) {
 	inputs, snapshot = splitGateInputs(joined)
 	if c, ok := record.ReadCompared(joined, task); ok {
 		return inputs, snapshot, inputsOf(c), true
@@ -865,6 +869,21 @@ func headsOf(inputs []workflow.Input) map[string]string {
 		heads[input.Key] = input.Head
 	}
 	return heads
+}
+
+// uniqueHeadsOf converts ordered inputs to the record's map without discarding duplicates.
+func uniqueHeadsOf(inputs []workflow.Input) (map[string]string, error) {
+	if len(inputs) == 0 {
+		return nil, nil
+	}
+	heads := make(map[string]string, len(inputs))
+	for _, input := range inputs {
+		if _, exists := heads[input.Key]; exists {
+			return nil, fmt.Errorf("duplicate input key %q", input.Key)
+		}
+		heads[input.Key] = input.Head
+	}
+	return heads, nil
 }
 
 // TimeOf is t as runner time, 0 for the zero time. The daemon gives an event the moment its source

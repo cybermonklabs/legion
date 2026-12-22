@@ -352,23 +352,19 @@ def answeredTask (s : State) (t : Task) (inputs : List Input) (digest compared :
              { key := readComparedKey t, head := compared },
            readCompared := (readInputs s t).1, readComparedKnown := true }
 
-def capturedGateTask (t : Task) (head : String) (snapshot : List Input) : Task :=
+def capturedGateTask (t : Task) (head : String) (snapshot : GateSnapshot) : Task :=
   { t with joinedHead := head, gateSnapshot := snapshot }
 
-def joinedTask (t : Task) (head : String) (inputs : List Input) (blocked : Bool) : Task := Id.run do
-  let mut snapshot := t.gateSnapshot
-  if t.gateSnapshot.any (fun «in» => «in».key == gateJoinHead) then
-    snapshot := putInput snapshot { key := gateJoinHead, head }
-  return { t with wait := "", joinedHead := head, joinedInputs := inputs, gateSnapshot := snapshot, joinBlocked := blocked }
+def joinedTask (t : Task) (head : String) (inputs : List Input) (blocked : Bool) : Task :=
+  { t with wait := "", joinedHead := head, joinedInputs := inputs, joinBlocked := blocked,
+    gateSnapshot := if t.gateSnapshot.present then { t.gateSnapshot with head := head } else t.gateSnapshot }
 
 theorem joinedTask_eq (t : Task) (head : String) (inputs : List Input) (blocked : Bool) :
     joinedTask t head inputs blocked =
       { t with
         wait := "", joinedHead := head, joinedInputs := inputs, joinBlocked := blocked,
-        gateSnapshot := if t.gateSnapshot.any (fun «in» => «in».key == gateJoinHead) then
-            putInput t.gateSnapshot { key := gateJoinHead, head } else t.gateSnapshot } := by
-  unfold joinedTask
-  cases t.gateSnapshot.any (fun «in» => «in».key == gateJoinHead) <;> rfl
+        gateSnapshot := if t.gateSnapshot.present then { t.gateSnapshot with head := head } else t.gateSnapshot } := by
+  rfl
 
 /-- The inputs a read's answer found, as the loader reads them of a task's joined inputs: every input whose key is
 neither the own-head read's nor a read's (`record.ReadCompared`'s fallback, `corerun/workflowcore.LoadedRead`). -/
@@ -502,12 +498,12 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
       Attesting (s.tasks.getD i default) → ReadDue s (s.tasks.getD i default) → ReadAnswerOK s i inputs →
       EngineWrite s (withTask s i (answeredTask s (s.tasks.getD i default) inputs digest compared)) [] []
   /-- The join carrier records the captured inputs before it enqueues the gate rejoin. -/
-  | captureGateJoin (s : State) (i : Nat) (head : String) (snapshot : List Input) :
+  | captureGateJoin (s : State) (i : Nat) (head : String) (snapshot : GateSnapshot) :
       (s.tasks.getD i default).wait = WaitJoin →
       (s.tasks.getD i default).joinedHead = head →
       (snapshot = (gateSnapshot s (s.tasks.getD i default)).gateSnapshot ∨
         snapshot = (s.tasks.getD i default).gateSnapshot) →
-      headOf snapshot gateJoinHead ≠ "" →
+      snapshot.present = true ∧ snapshot.head ≠ "" →
       EngineWrite s (withTask s i (capturedGateTask (s.tasks.getD i default) head snapshot)) [] []
   /-- The answer of a join the core asked (`join`): the task's joined head and inputs, its wait for the join ended, and
   its start given in the same fact (`workflow/task_copy.go:65-140` `taskJoined`: `SetJoinedHeads`, `SetJoinResult`,
@@ -718,12 +714,12 @@ inductive CloseAct : State → Act → Prop
   `pods/pods.go:389-391`): a task running at a step whose step waits for nothing. -/
   | snapshot (s : State) (ra : List AgentOccupant) : CloseAct s (.write { s with runningAgents := ra })
   /-- The join carrier records its captured inputs before enqueuing the join. -/
-  | captureGateJoin (s : State) (i : Nat) (head : String) (snapshot : List Input) :
+  | captureGateJoin (s : State) (i : Nat) (head : String) (snapshot : GateSnapshot) :
       (s.tasks.getD i default).wait = WaitJoin →
       (s.tasks.getD i default).joinedHead = head →
       (snapshot = (gateSnapshot s (s.tasks.getD i default)).gateSnapshot ∨
         snapshot = (s.tasks.getD i default).gateSnapshot) →
-      headOf snapshot gateJoinHead ≠ "" →
+      snapshot.present = true ∧ snapshot.head ≠ "" →
       CloseAct s (.write (withTask s i (capturedGateTask (s.tasks.getD i default) head snapshot)))
   /-- The start of a task its needs made ready, which needs no task and holds the issue's own branch, so waits for no
   join (`joinsNeeds`, `workflow/line.go:616-619`): `arrive` (`workflow/tasks.go:185`,

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -148,28 +149,26 @@ func joinedAfterCommit(r *rig) record.PlanTask {
 // transaction read inside Enqueue even if the final committed row is correct.
 func TestGateJoinPersistsSnapshotBeforeTaskBranchEnqueue(t *testing.T) {
 	t.Parallel()
-	// The join carries markers only; the carrier must retain the previously stored coverage.
+	// The join carries a snapshot only; the carrier must retain the previously stored coverage.
 	join := workflow.Join{
 		Task: "default", Attempt: 1, Role: "implementer", Place: 2,
 		Phase: workflow.Implementing, From: workflow.Testing, Reason: "input changed",
-		Head: joinTaskHead,
-		Snapshot: []workflow.Input{
-			{Key: "gate-join:@generation", Head: "7"},
-			{Key: "gate-join:@head", Head: joinTaskHead},
-			{Key: "gate-join:upstream", Head: joinWorkHead},
-			{Key: "gate-join:attestation:upstream:reviewer:1", Head: joinAttestationHead},
-			{Key: "gate-need:attestation:upstream:reviewer:1", Head: joinAttestationHead},
-			{Key: "gate-join:attestation:upstream:reviewer:2", Head: joinOtherAttestationHead},
-			{Key: "gate-need:attestation:upstream:reviewer:2", Head: joinOtherAttestationHead},
-		},
+		Snapshot: workflow.GateSnapshot{Present: true, Head: joinTaskHead, Generation: 7,
+			Compared: []workflow.Input{
+				{Key: "attestation:upstream:reviewer:1", Head: joinAttestationHead},
+				{Key: "attestation:upstream:reviewer:2", Head: joinOtherAttestationHead},
+				{Key: "upstream", Head: joinWorkHead}},
+			Needed: []workflow.Input{
+				{Key: "attestation:upstream:reviewer:1", Head: joinAttestationHead},
+				{Key: "attestation:upstream:reviewer:2", Head: joinOtherAttestationHead}}},
 	}
 	r, got := runObservedJoin(t, join)
 	wantInputs := map[string]string{
-		"head:default": joinOldHead,
-		"upstream": "old-covered-work",
+		"head:default":          joinOldHead,
+		"upstream":              "old-covered-work",
 		"gate-join:@generation": "7",
-		"gate-join:@head": joinTaskHead,
-		"gate-join:upstream": joinWorkHead,
+		"gate-join:@head":       joinTaskHead,
+		"gate-join:upstream":    joinWorkHead,
 		"gate-join:attestation:upstream:reviewer:1": joinAttestationHead,
 		"gate-need:attestation:upstream:reviewer:1": joinAttestationHead,
 		"gate-join:attestation:upstream:reviewer:2": joinOtherAttestationHead,
@@ -219,6 +218,65 @@ func TestJoinWithoutSnapshotLeavesJoinedHeadsUnchanged(t *testing.T) {
 	}
 }
 
+func TestGateCarrierRejectsStaleHeadAndDuplicateInputs(t *testing.T) {
+	join := workflow.Join{Task: "default", Attempt: 1, Role: "implementer", Place: 2, Phase: workflow.Implementing,
+		Snapshot: workflow.GateSnapshot{Present: true, Head: joinTaskHead, Generation: 7,
+			Compared: []workflow.Input{{Key: "attestation:upstream:reviewer:1", Head: joinAttestationHead},
+				{Key: "attestation:upstream:reviewer:2", Head: joinOtherAttestationHead}, {Key: "upstream", Head: joinWorkHead}},
+			Needed: []workflow.Input{{Key: "attestation:upstream:reviewer:1", Head: joinAttestationHead},
+				{Key: "attestation:upstream:reviewer:2", Head: joinOtherAttestationHead}}}}
+	r, _ := runObservedJoin(t, join)
+	before := joinedAfterCommit(r)
+	for _, tc := range []struct {
+		name   string
+		change func(*workflow.Join)
+		want   string
+	}{
+		{"stale head", func(j *workflow.Join) { j.Snapshot.Head = joinOldHead }, "no longer names its waiting task"},
+		{"duplicate compared", func(j *workflow.Join) { j.Snapshot.Compared = append(j.Snapshot.Compared, j.Snapshot.Compared[0]) }, "duplicate input key"},
+		{"duplicate needed", func(j *workflow.Join) { j.Snapshot.Needed = append(j.Snapshot.Needed, j.Snapshot.Needed[0]) }, "duplicate input key"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := join
+			bad.Snapshot.Compared = append([]workflow.Input(nil), join.Snapshot.Compared...)
+			bad.Snapshot.Needed = append([]workflow.Input(nil), join.Snapshot.Needed...)
+			tc.change(&bad)
+			tx, err := r.pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = r.adapter().Carry(t.Context(), tx, issueKey, 0, workflow.Effect{Kind: workflow.EffectJoin, Join: bad})
+			_ = tx.Rollback(context.Background())
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("carry = %v, want %q", err, tc.want)
+			}
+			after := joinedAfterCommit(r)
+			if after.JoinedHead != before.JoinedHead || !reflect.DeepEqual(after.JoinedInputs, before.JoinedInputs) {
+				t.Fatalf("refused carry changed joined state from %+v to %+v", before, after)
+			}
+		})
+	}
+}
+
+func TestDeployedJoinEffectReplaysFromCoreEvents(t *testing.T) {
+	r := newRig(t, phase.Implementing, nil)
+	const key = "old-join-effect"
+	const oldEffects = `[{"Part":"workflow","Issue":"LEGION-208","Workflow":{"ID":7,"Kind":"join","Join":{"Task":"default","Attempt":2,"Role":"tester","Place":3,"Phase":"testing","From":"implementing","Reason":"retry","Carried":false}}}]`
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `insert into core_events (core, subject, key, at, source_at, effects) values ($1,$2,$3,42,0,$4::jsonb)`,
+			workflowcore.Name, issueKey, key, oldEffects)
+		return err
+	})
+	result := r.apply(key, workflow.NewSettle(99))
+	effects := workflowEffects(result.Effects)
+	want := workflow.Join{Task: "default", Attempt: 2, Role: "tester", Place: 3, Phase: workflow.Testing,
+		From: workflow.Implementing, Reason: "retry"}
+	if !result.Repeat || result.At != 42 || len(effects) != 1 || effects[0].ID != 7 ||
+		effects[0].Kind != workflow.EffectJoin || !reflect.DeepEqual(effects[0].Join, want) {
+		t.Fatalf("replayed result = %+v, want old join %+v", result, want)
+	}
+}
+
 // joinedWriteObserver delegates to Postgres and counts actual joined-head writes made by Save.
 type joinedWriteObserver struct {
 	record.Store
@@ -244,6 +302,46 @@ func requireLoadedJoinInputs(t *testing.T, label string, got []workflow.Input, w
 	}
 }
 
+func requireGateSnapshot(t *testing.T, label string, got, want workflow.GateSnapshot) {
+	t.Helper()
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s = %#v, want %#v", label, got, want)
+	}
+}
+
+func TestSaveRejectsDuplicateGateInputKeys(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*workflow.Task)
+	}{
+		{"compared", func(task *workflow.Task) {
+			task.GateSnapshot = workflow.GateSnapshot{Present: true, Head: "head", Generation: 7,
+				Compared: []workflow.Input{{Key: "same", Head: "one"}, {Key: "same", Head: "two"}}}
+		}},
+		{"needed", func(task *workflow.Task) {
+			task.GateSnapshot = workflow.GateSnapshot{Present: true, Head: "head", Generation: 7,
+				Needed: []workflow.Input{{Key: "same", Head: "one"}, {Key: "same", Head: "two"}}}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newRig(t, phase.Implementing, nil)
+			records := record.NewStore()
+			observed := &joinedWriteObserver{Store: records}
+			flow := engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch }}, slog.New(slog.DiscardHandler), workflowtest.Core)
+			step := func(s workflow.State, _ workflow.Event) (workflow.State, []workflow.Effect) {
+				next := clone(t, s)
+				tc.change(&next.Tasks[0])
+				return next, nil
+			}
+			runner := workflowcore.ScriptedRunner(r.facts, workflowcore.New(observed, flow), step).WithClock(r.clock)
+			_, err := runner.Apply(t.Context(), issueKey, "duplicate-gate-input", workflowcore.Event(issueKey, workflow.Event{}))
+			if err == nil || !strings.Contains(err.Error(), "duplicate input key") || observed.writes != 0 {
+				t.Fatalf("save = %v, writes %d; want duplicate input refusal before a joined-head write", err, observed.writes)
+			}
+		})
+	}
+}
+
 func TestGateSnapshotLoadSaveRoundTrip(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -262,10 +360,10 @@ func TestGateSnapshotLoadSaveRoundTrip(t *testing.T) {
 			records := record.NewStore()
 			before := map[string]string{
 				"attestation:upstream:reviewer:1": joinAttestationHead,
-				"head:default":                   joinOldHead,
-				"read:default":                   digest,
-				"upstream":                       joinWorkHead,
-				"work:upstream":                  joinOtherAttestationHead,
+				"head:default":                    joinOldHead,
+				"read:default":                    digest,
+				"upstream":                        joinWorkHead,
+				"work:upstream":                   joinOtherAttestationHead,
 			}
 			if tc.markers {
 				before["gate-join:@generation"] = "7"
@@ -280,20 +378,17 @@ func TestGateSnapshotLoadSaveRoundTrip(t *testing.T) {
 
 			wantCoverage := map[string]string{
 				"attestation:upstream:reviewer:1": joinAttestationHead,
-				"head:default":                   joinOldHead,
-				"read:default":                   digest,
-				"upstream":                       joinWorkHead,
-				"work:upstream":                  joinOtherAttestationHead,
+				"head:default":                    joinOldHead,
+				"read:default":                    digest,
+				"upstream":                        joinWorkHead,
+				"work:upstream":                   joinOtherAttestationHead,
 			}
-			wantMarkers := map[string]string{}
+			wantSnapshot := workflow.GateSnapshot{}
 			if tc.markers {
-				wantMarkers = map[string]string{
-					"gate-join:@generation":                   "7",
-					"gate-join:@head":                         joinTaskHead,
-					"gate-join:upstream":                      joinWorkHead,
-					"gate-join:attestation:upstream:reviewer:1": joinAttestationHead,
-					"gate-need:attestation:upstream:reviewer:1": joinAttestationHead,
-				}
+				wantSnapshot = workflow.GateSnapshot{Present: true, Head: joinTaskHead, Generation: 7,
+					Compared: []workflow.Input{{Key: "attestation:upstream:reviewer:1", Head: joinAttestationHead},
+						{Key: "upstream", Head: joinWorkHead}},
+					Needed: []workflow.Input{{Key: "attestation:upstream:reviewer:1", Head: joinAttestationHead}}}
 			}
 			loaded := r.load(workflow.Event{})
 			if len(loaded.Tasks) != 1 || loaded.Tasks[0].ID != "default" {
@@ -303,7 +398,7 @@ func TestGateSnapshotLoadSaveRoundTrip(t *testing.T) {
 				t.Fatalf("loaded head = %q, want %q", loaded.Tasks[0].JoinedHead, joinTaskHead)
 			}
 			requireLoadedJoinInputs(t, "loaded coverage", loaded.Tasks[0].JoinedInputs, wantCoverage)
-			requireLoadedJoinInputs(t, "loaded gate snapshot", loaded.Tasks[0].GateSnapshot, wantMarkers)
+			requireGateSnapshot(t, "loaded gate snapshot", loaded.Tasks[0].GateSnapshot, wantSnapshot)
 
 			observed := &joinedWriteObserver{Store: records}
 			flow := engine.New(records, engine.Config{Project: "LEGION", Clock: func() time.Time { return epoch }}, slog.New(slog.DiscardHandler), workflowtest.Core)
@@ -335,10 +430,10 @@ func TestGateSnapshotLoadSaveRoundTrip(t *testing.T) {
 			}
 			wantStored := map[string]string{
 				"attestation:upstream:reviewer:1": joinAttestationHead,
-				"head:default":                   joinOldHead,
-				"read:default":                   digest,
-				"upstream":                       joinWorkHead,
-				"work:upstream":                  joinOtherAttestationHead,
+				"head:default":                    joinOldHead,
+				"read:default":                    digest,
+				"upstream":                        joinWorkHead,
+				"work:upstream":                   joinOtherAttestationHead,
 			}
 			if tc.changeCoverage {
 				wantStored["upstream"] = joinTaskHead
@@ -358,7 +453,7 @@ func TestGateSnapshotLoadSaveRoundTrip(t *testing.T) {
 				t.Fatalf("reloaded tasks = %+v, want only default", loaded.Tasks)
 			}
 			requireLoadedJoinInputs(t, "reloaded coverage", loaded.Tasks[0].JoinedInputs, wantCoverage)
-			requireLoadedJoinInputs(t, "reloaded gate snapshot", loaded.Tasks[0].GateSnapshot, wantMarkers)
+			requireGateSnapshot(t, "reloaded gate snapshot", loaded.Tasks[0].GateSnapshot, wantSnapshot)
 		})
 	}
 }

@@ -753,7 +753,7 @@ theorem KeepsStarts.queueAttestationRead {a x : Stepping} {s' : State} {t : Task
   ok_unfold [Workflow.queueAttestationRead]
   repeat' keeps_step
 
-/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`, INFRA-6532): its stepping
+/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`): its stepping
 emits a `read_inputs` at most. -/
 theorem KeepsStarts.queueAttestationReadAtRun {a x : Stepping} {s' : State} {t : Task} (h : KeepsStarts a x) :
     KeepsStarts a (queueAttestationReadAtRun x s' t).1 := by
@@ -812,18 +812,23 @@ theorem KeepsStarts.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : K
   ok_unfold [Workflow.rejoinAttester]
   repeat' keeps_step
 
-/-- The tell of a stall at the merge's gate (`tellGateStalled`, INFRA-6532) writes a told record and a notice alone. -/
-theorem KeepsStarts.tellGateStalled {a x : Stepping} {t : Task} (h : KeepsStarts a x) :
-    KeepsStarts a (tellGateStalled x t) := by
-  ok_unfold [Workflow.tellGateStalled]
+/-- The tell of a stall at the merge's gate (`tellGateNotice`), whichever notice it is handed, writes a told record and
+that notice alone. -/
+theorem KeepsStarts.tellGateNotice {a x : Stepping} {t : Task} {n : Notice} (h : KeepsStarts a x) :
+    KeepsStarts a (tellGateNotice x t n) := by
+  ok_unfold [Workflow.tellGateNotice]
   repeat' keeps_step
 
-/-- The tell of work a blocked join lacks at the merge's gate (`tellGateWorkStalled`, INFRA-6532) writes a told record
-and a notice alone. -/
+/-- The tell of a stall at the merge's gate (`tellGateStalled`): `tellGateNotice` with the stall's notice. -/
+theorem KeepsStarts.tellGateStalled {a x : Stepping} {t : Task} (h : KeepsStarts a x) :
+    KeepsStarts a (tellGateStalled x t) :=
+  KeepsStarts.tellGateNotice h
+
+/-- The tell of work a blocked join lacks at the merge's gate (`tellGateWorkStalled`): `tellGateNotice` with the
+notice of that work. -/
 theorem KeepsStarts.tellGateWorkStalled {a x : Stepping} {t : Task} (h : KeepsStarts a x) :
-    KeepsStarts a (tellGateWorkStalled x t) := by
-  ok_unfold [Workflow.tellGateWorkStalled]
-  repeat' keeps_step
+    KeepsStarts a (tellGateWorkStalled x t) :=
+  KeepsStarts.tellGateNotice h
 
 theorem KeepsStarts.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : KeepsStarts a x) : KeepsStarts a (moveOn x ti c n w) := by

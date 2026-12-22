@@ -31,11 +31,11 @@ not returned (`readLacksInput` needs a read that stands), and its read never ask
   now. Before, the pass rejoined only a passed task and left it waiting forever
   (`Faults/GateAttesterUnreadWaits.lean`). LEGION decided the same rule at 2026-12-18 08:34Z (#10082);
   `GateUnreadRules.lean` states it with what the rejoin leads to and that the pass is otherwise the pass of 08:05Z.
-- `gate_attester_unread_stalls` (INFRA-6532, the change note `pr11504`): such a task whose last join carried the
-  snapshot its gate reads now (`UnreadGateStallCase`, `gateSnapshotSame`) is not rejoined: the pass leaves it as it was,
-  and the told record of its stall stands after the pass; while it stands, a later tell of the stall at the same issue,
-  generation and join attempt changes nothing (`StallsIn`, `StalledBy`, `tellGateStalled_spec`). The stall keeps the
-  same failed join from repeating and leaves the next move to the architect.
+- `gate_attester_unread_stalls`: such a task whose last join carried the snapshot its gate reads now
+  (`UnreadGateStallCase`, `gateSnapshotSame`) is not rejoined: the pass leaves it as it was, and the told record of
+  its stall stands after the pass; while it stands, a later tell of the stall at the same issue, generation and join
+  attempt changes nothing (`StallsIn`, `StalledBy`, `tellGateStalled_spec`). The stall keeps the same failed join from
+  repeating and leaves the next move to the architect.
 - Every case holds no task verifying (`Unread`, `Unread.calm`): while a task verifies, the pass returns, rejoins and
   tells nothing, and holds each task it names for that verifying (LEGION's rule; `LackingRules.returnLacking_holds`,
   `SettleAttest.returnLacking_verifying`).
@@ -87,7 +87,7 @@ place is on its line (the place `rejoinAttester` sends it back to). -/
 def UnreadAttesterCase (s : State) (t : Task) : Prop :=
   Unread s t ∧ t.state = TaskPassed ∧ implements t = false ∧ (stepAt t (firstAttesting t)).2 = true
 
-/-- Main's case at 22fa0ba1 (`workflow/attestation.go:774`, `:800-804`), as INFRA-6532 leaves it to the rejoin: `t` is
+/-- Main's case at 22fa0ba1 (`workflow/attestation.go:774`, `:800-804`), where the pass still rejoins: `t` is
 `Unread`, implements nothing, merges, waits for attestation at the merge's gate (running, its wait `attestation`), its
 first attesting place is on its line, and the snapshot its last join carried is not the one its gate reads now
 (`gateSnapshotSame`). -/
@@ -95,7 +95,7 @@ def UnreadGateAttesterCase (s : State) (t : Task) : Prop :=
   Unread s t ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = true ∧ implements t = false ∧
     (stepAt t (firstAttesting t)).2 = true ∧ gateSnapshotSame s t = false
 
-/-- INFRA-6532's repeat of main's case: `t` is `Unread`, implements nothing, merges, waits for attestation at the
+/-- Main's case where the join would repeat: `t` is `Unread`, implements nothing, merges, waits for attestation at the
 merge's gate, and the snapshot its last join carried is the one its gate reads now (`gateSnapshotSame`): the pass tells
 its stall instead of rejoining it (`stallsAtGate`). -/
 def UnreadGateStallCase (s : State) (t : Task) : Prop :=
@@ -196,13 +196,13 @@ theorem attester_unread_rejoins : RejoinsIn UnreadAttesterCase returnLacking := 
 
 /-- The copy's settle rejoins each task that implements nothing, waits at its merge's gate, and that it cannot read,
 where its last join's snapshot is not the one its gate reads now (main's merged #9982 at 22fa0ba1,
-`workflow/attestation.go:774`, `:800-804`; INFRA-6532). -/
+`workflow/attestation.go:774`, `:800-804`). -/
 theorem gate_attester_unread_rejoins : RejoinsIn UnreadGateAttesterCase returnLacking := fun st hc j hj hu =>
   (((returnLacking_spec st hc).2.1 j hj).2.1 (rejoinsUnread_of_unreadGateAttesterCase hu) hu.1.calm
     ((stallsAtGate_running hu.2.1).trans hu.2.2.2.2.2.2)).1 hu.2.2.2.2.2.1
 
 /-- The copy's settle does not rejoin such a task whose last join's snapshot is the one its gate reads now: it leaves
-it as it was, the told record of its stall standing (INFRA-6532). `Unread` holds no task verifying: while one does, the
+it as it was, the told record of its stall standing. `Unread` holds no task verifying: while one does, the
 pass holds the task for it instead and tells no stall. -/
 theorem gate_attester_unread_stalls : StallsIn UnreadGateStallCase returnLacking := fun st hc j hj hu =>
   ((returnLacking_spec st hc).2.1 j hj).2.2.1 (rejoinsUnread_of_unreadGateStallCase hu) hu.1.calm

@@ -455,7 +455,7 @@ theorem AddsOwes.queueAttestationRead {a x : Stepping} {s' : State} {t : Task} (
   ok_unfold [Workflow.queueAttestationRead]
   repeat' adds_step
 
-/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`, INFRA-6532): its stepping
+/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`): its stepping
 emits a `read_inputs` at most, no run-end effect, and owes no task. -/
 theorem AddsOwes.queueAttestationReadAtRun {a x : Stepping} {s' : State} {t : Task} (h : AddsOwes a x) :
     AddsOwes a (queueAttestationReadAtRun x s' t).1 := by
@@ -510,19 +510,23 @@ theorem AddsOwes.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : Adds
   ok_unfold [Workflow.rejoinAttester]
   repeat' adds_step
 
-/-- The tell of a stall at the merge's gate (`tellGateStalled`, INFRA-6532) puts a told record and emits the
-architect's notice, no run-end effect, or changes nothing where that record stands; it owes no task. -/
-theorem AddsOwes.tellGateStalled {a x : Stepping} {t : Task} (h : AddsOwes a x) :
-    AddsOwes a (tellGateStalled x t) := by
-  ok_unfold [Workflow.tellGateStalled]
+/-- The tell of a stall at the merge's gate (`tellGateNotice`), whichever notice it is handed, puts a told record and
+emits that notice, no run-end effect, or changes nothing where that record stands; it owes no task. -/
+theorem AddsOwes.tellGateNotice {a x : Stepping} {t : Task} {n : Notice} (h : AddsOwes a x) :
+    AddsOwes a (tellGateNotice x t n) := by
+  ok_unfold [Workflow.tellGateNotice]
   repeat' adds_step
 
-/-- The tell of work a blocked join lacks at the merge's gate (`tellGateWorkStalled`, INFRA-6532) puts a told record
-and emits the architect's notice, no run-end effect, or changes nothing where that record stands; it owes no task. -/
+/-- The tell of a stall at the merge's gate (`tellGateStalled`): `tellGateNotice` with the stall's notice. -/
+theorem AddsOwes.tellGateStalled {a x : Stepping} {t : Task} (h : AddsOwes a x) :
+    AddsOwes a (tellGateStalled x t) :=
+  AddsOwes.tellGateNotice h
+
+/-- The tell of work a blocked join lacks at the merge's gate (`tellGateWorkStalled`): `tellGateNotice` with the
+notice of that work. -/
 theorem AddsOwes.tellGateWorkStalled {a x : Stepping} {t : Task} (h : AddsOwes a x) :
-    AddsOwes a (tellGateWorkStalled x t) := by
-  ok_unfold [Workflow.tellGateWorkStalled]
-  repeat' adds_step
+    AddsOwes a (tellGateWorkStalled x t) :=
+  AddsOwes.tellGateNotice h
 
 /-- No step record a step ends with is `stopped` (`NoStop`): `endingOf` ends a step passed, failed or unset. -/
 theorem endingOf_not_stopped (s : State) (t : Task) (stands : Phase) (row : Row) (entry : Run) :

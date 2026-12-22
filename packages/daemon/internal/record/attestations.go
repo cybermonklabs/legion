@@ -139,21 +139,116 @@ const GateJoinGeneration = GateJoinPrefix + "@generation"
 
 // GateJoinGenerationMatches says whether a captured join belongs to generation.
 func GateJoinGenerationMatches(joined map[string]string, generation uint64) bool {
-	return joined[GateJoinGeneration] == strconv.FormatUint(generation, 10)
+	_, capturedGeneration, present := gateSnapshotHeader(joined)
+	return present && uint64(capturedGeneration) == generation
 }
 
 // GateNeedPrefix identifies the heads the captured join must merge.
 const GateNeedPrefix = "gate-need:"
 
+// GateSnapshot is the record's decoded gate rejoin. Compared and Needed are keyed by input.
+type GateSnapshot struct {
+	Present    bool
+	Head       string
+	Generation int64
+	Compared   map[string]string
+	Needed     map[string]string
+}
+
+func gateSnapshotHeader(joined map[string]string) (string, int64, bool) {
+	head, present := joined[GateJoinHead]
+	text, hasGeneration := joined[GateJoinGeneration]
+	gen, err := strconv.ParseInt(text, 10, 64)
+	if !present || !hasGeneration || err != nil || gen < 0 || strconv.FormatInt(gen, 10) != text {
+		return "", 0, false
+	}
+	// Unknown @ keys are malformed here, including task IDs accepted by older plan readers.
+	for key, value := range joined {
+		if input, captured := strings.CutPrefix(key, GateJoinPrefix); captured &&
+			(input == "" || strings.HasPrefix(input, "@") && key != GateJoinHead && key != GateJoinGeneration) {
+			return "", 0, false
+		}
+		if input, needed := strings.CutPrefix(key, GateNeedPrefix); needed {
+			compared, ok := joined[GateJoinPrefix+input]
+			if !strings.HasPrefix(input, "attestation:") || !ok || compared != value {
+				return "", 0, false
+			}
+		}
+	}
+	return head, gen, true
+}
+
+// SplitGateSnapshot separates ordinary coverage from the captured gate rejoin. A malformed
+// capture is absent; its reserved markers are not coverage.
+func SplitGateSnapshot(joined map[string]string) (map[string]string, GateSnapshot) {
+	coverage := make(map[string]string, len(joined))
+	head, generation, present := gateSnapshotHeader(joined)
+	var snapshot GateSnapshot
+	if present {
+		snapshot = GateSnapshot{Present: true, Head: head, Generation: generation,
+			Compared: map[string]string{}, Needed: map[string]string{}}
+	}
+	for key, value := range joined {
+		switch {
+		case key == GateJoinHead || key == GateJoinGeneration:
+		case strings.HasPrefix(key, GateJoinPrefix):
+			if present {
+				snapshot.Compared[strings.TrimPrefix(key, GateJoinPrefix)] = value
+			}
+		case strings.HasPrefix(key, GateNeedPrefix):
+			if present {
+				snapshot.Needed[strings.TrimPrefix(key, GateNeedPrefix)] = value
+			}
+		default:
+			coverage[key] = value
+		}
+	}
+	return coverage, snapshot
+}
+
+// PutGateSnapshot replaces reserved markers while leaving coverage unchanged.
+func PutGateSnapshot(joined map[string]string, snapshot GateSnapshot) map[string]string {
+	out := maps.Clone(joined)
+	if out == nil {
+		out = map[string]string{}
+	}
+	for key := range out {
+		if strings.HasPrefix(key, GateJoinPrefix) || strings.HasPrefix(key, GateNeedPrefix) {
+			delete(out, key)
+		}
+	}
+	if snapshot.Present {
+		out[GateJoinHead] = snapshot.Head
+		out[GateJoinGeneration] = strconv.FormatInt(snapshot.Generation, 10)
+		for key, head := range snapshot.Compared {
+			out[GateJoinPrefix+key] = head
+		}
+		for key, head := range snapshot.Needed {
+			out[GateNeedPrefix+key] = head
+		}
+	}
+	return out
+}
+
+// MoveGateSnapshotHead retains a captured rejoin when its join advances the task's head.
+func MoveGateSnapshotHead(joined map[string]string, head string) {
+	if _, _, present := gateSnapshotHeader(joined); present {
+		joined[GateJoinHead] = head
+	}
+}
+
 // GateJoinHeads is the immutable attestation work the captured join can merge.
 func GateJoinHeads(joined map[string]string) map[string]string {
+	if _, _, present := gateSnapshotHeader(joined); !present {
+		return nil
+	}
 	var heads map[string]string
 	for key, head := range joined {
-		if strings.HasPrefix(key, GateNeedPrefix) && commitid.Valid(head) {
+		if input, needed := strings.CutPrefix(key, GateNeedPrefix); needed && commitid.Valid(head) {
 			if heads == nil {
 				heads = make(map[string]string)
 			}
-			heads[strings.TrimPrefix(key, GateNeedPrefix)] = head
+			heads[input] = head
 		}
 	}
 	return heads
@@ -166,9 +261,11 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 		return nil, false
 	}
 	row, _ := p.TaskOf(task)
-	for key, head := range row.JoinedInputs {
-		if strings.HasPrefix(key, GateNeedPrefix) {
-			inputs[strings.TrimPrefix(key, GateNeedPrefix)] = head
+	if _, _, present := gateSnapshotHeader(row.JoinedInputs); present {
+		for key, head := range row.JoinedInputs {
+			if input, needed := strings.CutPrefix(key, GateNeedPrefix); needed {
+				inputs[input] = head
+			}
 		}
 	}
 	return inputs, true
@@ -176,8 +273,8 @@ func (p *StoredPlan) JoinInputs(task string) (map[string]string, bool) {
 
 // GateJoinSnapshot reads a rejoin's captured inputs and its task head.
 func GateJoinSnapshot(joined map[string]string) (map[string]string, string, bool) {
-	head, exists := joined[GateJoinHead]
-	if !exists {
+	head, _, present := gateSnapshotHeader(joined)
+	if !present {
 		return nil, "", false
 	}
 	inputs := map[string]string{}
@@ -213,6 +310,9 @@ func SetGateJoinSnapshot(joined, inputs map[string]string, head string, generati
 
 // CopyGateJoinSnapshot retains the captured inputs when coverage is replaced.
 func CopyGateJoinSnapshot(dst, src map[string]string) {
+	if _, _, present := gateSnapshotHeader(src); !present {
+		return
+	}
 	for key, value := range src {
 		if strings.HasPrefix(key, GateJoinPrefix) || strings.HasPrefix(key, GateNeedPrefix) {
 			dst[key] = value

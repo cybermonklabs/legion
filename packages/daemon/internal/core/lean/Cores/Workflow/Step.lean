@@ -545,10 +545,9 @@ def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Steppi
     return st
   if aTaskVerifies st.s.tasks then
     return waitVerifying st ti
-  let hasGate := gateReadLacksHead st.s t || headOf t.gateSnapshot gateJoinHead != ""
+  let hasGate := gateReadLacksHead st.s t || (t.gateSnapshot.present && t.gateSnapshot.head != "")
   let reason := if hasGate then gateRejoinReason st.s t else rejoinReason
-  let snapshot := if hasGate then (gateSnapshot st.s t).gateSnapshot else []
-  let head := if hasGate then t.joinedHead else ""
+  let snapshot := if hasGate then (gateSnapshot st.s t).gateSnapshot else default
   let «from» := standing t
   st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
   t := { t with «at» := place, state := TaskRunning, wait := WaitJoin, pass := t.pass + 1, joinAttempt := t.joinAttempt + 1 }
@@ -558,7 +557,7 @@ def rejoinAttester (st : Stepping) (ti : Nat) (carried : Bool := false) : Steppi
     kind := EffectJoin
     join := { task := t.id, attempt := t.joinAttempt, role := step.role, place, phase := step.phase,
               «from» := if carried then "" else «from», reason := if carried then "" else reason,
-              carried, head, snapshot } }).2
+              carried, snapshot } }).2
   return st
 
 /-- Go's `settlePass` (`attest.go`), one whole pass of the settle of the attestations: the finish (`finishAttested`),
@@ -1143,16 +1142,16 @@ def joinCarried (st : Stepping) : Stepping := Id.run do
       continue
     let t := { t with joinUnqueued := false }
     st := { st with s.tasks := putTask st.s.tasks ti t }
-    let (snapshot, head) : List Input × String :=
-      if headOf t.gateSnapshot gateJoinHead != "" then
+    let snapshot : GateSnapshot :=
+      if t.gateSnapshot.present && t.gateSnapshot.head != "" then
         let (inputs, ready) := readInputs st.s t
-        if ready then ((gateSnapshotOf st.s t inputs).gateSnapshot, t.joinedHead) else ([], "")
-      else ([], "")
+        if ready then (gateSnapshotOf st.s t inputs).gateSnapshot else default
+      else default
     st := (emit st { (default : Effect) with
       kind := EffectJoin
       join := { (default : Join) with
         task := t.id, attempt := t.joinAttempt, role := step.role, place := t.«at», phase := step.phase,
-        carried := true, head, snapshot } }).2
+        carried := true, snapshot } }).2
   return st
 
 /-- Go's `returnsLacking`: the settle's last pass returns task `t` of `s`: the plan attests, the tree does not linger,

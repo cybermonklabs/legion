@@ -30,7 +30,7 @@ From an input that keeps the invariant the run end and the release keep every ta
 joins write only a task's `joinUnqueued` (`settleInput_fix`). Where no task verifies, the last pass returns, rejoins or
 keeps each task (it keeps a task of its rejoin case that stalls at its merge's gate, and tells the stall); while one
 does, it keeps each task or holds one it would return or rejoin for that verifying, and tells nothing
-(`returnLacking_tasks_verifying`, #11141). It keeps the generation, and writes the rows of the tasks it returns alone
+(`returnLacking_tasks_verifying`). It keeps the generation, and writes the rows of the tasks it returns alone
 (`returnLacking_tasks`); each act of the engine inside the close keeps
 each task, moves a running one to a state that is neither passed nor waiting for its attestation, of the same view, or
 writes the gate snapshot of a task waiting for its join (`MidMoved`), and writes the rows of no attesting task
@@ -547,7 +547,7 @@ theorem agentAvailable_midKeeps (X : State) (at_ : Core.Time) (g : Int64) (hN : 
 /-- **The close's result stands to the state its settle's last pass read** as `CloseRel` says, and keeps the rows of
 each of its attesting tasks. While a task verifies, the last pass only writes tasks, holding each task it would return
 or rejoin for that verifying; otherwise it writes rows only for a return or a rejoin into a step, and leaves a task of
-its rejoin case that stalls at its merge's gate as it was, telling the stall (INFRA-6532). The engine's acts and the
+its rejoin case that stalls at its merge's gate as it was, telling the stall. The engine's acts and the
 release of agents preserve the attesters' rows from the last pass's result (`MidKeeps`), and a task an act leaves
 waiting for its join runs on the close's result (`Carried`), so a capture of its gate's inputs is a move the close
 makes (`MidMoved.close`); every step keeps the generation. -/
@@ -628,7 +628,6 @@ theorem closeRel (s : State) («at» : Core.Time) (mid post : List Act) (hs : In
                 exact ⟨Or.inr (Or.inl ⟨hm.1, state_of_rejoinsUnread hru, hm.2⟩),
                   fun ha => absurd ha (not_attesting_of_running hm.2.1 hm.2.2)⟩
             · -- stalled at its merge's gate, no task verifying: the pass tells the stall and leaves the task as it was
-              -- (INFRA-6532)
               rw [hK hrl (fun _ => ⟨hv, hst⟩)]
               exact ⟨Or.inl rfl, fun _ _ => ⟨rfl, fun _ h => absurd (h rfl) (by decide)⟩⟩
         · have hm := lastPassMoved_of_returned (hR hrl hv)

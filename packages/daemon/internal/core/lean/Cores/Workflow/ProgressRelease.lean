@@ -60,7 +60,7 @@ it, and what it leaves of the task:
   finds no task verifying and gives the task back its wait: running, it waits for its attestation again; passed, for
   nothing (`releasedTask`), and the passes after it rejoin or return it as the verifying held back.
 - `pendingHold_releases`: the next `Settle` from the state leaves the task waiting for the verifying
-  (`Close.settle_holds_pending`, the hold before any tell, #11141), its case then `heldByVerifying` while a task
+  (`Close.settle_holds_pending`, the hold before any tell), its case then `heldByVerifying` while a task
   verifies (Go: `TestTheHoldWhileATaskVerifiesStandsTheIssueInVerifyingAndCloses`).
 
 `engineMove_releases` is the engine's move to finished that M7's `closeHeld`, M8 and an acceptance at the line's end
@@ -872,7 +872,7 @@ info: 'Workflow.Progress.heldByVerifying_releases' depends on axioms: [propext, 
 /-- **`pendingHold`**: a task whose stall at its merge's gate the settle would tell (`SettleAttest.TellsUnreadStalled`,
 `SettleAttest.TellsWorkStalled`) while a task verifies is held by the next settle: the core's `Settle` from `s` leaves
 the task as it was but waiting for the verifying (`Close.settle_holds_pending`: the settle holds it before any queued
-read or tell, #11141), and where a task of that result verifies, its case is `heldByVerifying`, whose release is
+read or tell), and where a task of that result verifies, its case is `heldByVerifying`, whose release is
 `heldByVerifying_releases`. Go: `TestTheHoldWhileATaskVerifiesStandsTheIssueInVerifyingAndCloses`
 (`workflow/verifying_split_record_test.go`): the hold while a task verifies moves no task, only the waits change. -/
 theorem pendingHold_releases (reaches : Notice → Prop) (s : State) («at» : Core.Time) (hI : Inv s)

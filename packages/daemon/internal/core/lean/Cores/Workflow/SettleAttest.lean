@@ -1531,21 +1531,21 @@ theorem attests_queue (x : Stepping) (s : State) (T : Task) :
     (queueAttestationRead x s T).s.attests = x.s.attests := by
   rcases queue_state x s T with h | h <;> rw [h]
 
-/-- The notice of work a blocked join lacks (`tellGateWorkStalled`, INFRA-6532) keeps whether the plan attests. -/
+/-- The notice of work a blocked join lacks (`tellGateWorkStalled`) keeps whether the plan attests. -/
 theorem attests_tellWork (x : Stepping) (T : Task) : (tellGateWorkStalled x T).s.attests = x.s.attests := by
-  unfold tellGateWorkStalled
+  unfold tellGateWorkStalled tellGateNotice
   dsimp only [Id.run, pure, bind]
   split <;> rfl
 
 /-- The notice of work a blocked join lacks keeps the rows. -/
 theorem rows_tellWork (x : Stepping) (T : Task) : (tellGateWorkStalled x T).s.rows = x.s.rows := by
-  unfold tellGateWorkStalled
+  unfold tellGateWorkStalled tellGateNotice
   dsimp only [Id.run, pure, bind]
   split <;> rfl
 
 /-- The notice of work a blocked join lacks moves no task: it writes a told record and adds an effect at most. -/
 theorem same_tellWork (x : Stepping) (T : Task) : SettleFrame.Same x (tellGateWorkStalled x T) := by
-  unfold tellGateWorkStalled
+  unfold tellGateWorkStalled tellGateNotice
   dsimp only [Id.run, pure, bind]
   split
   · exact SettleFrame.Same.refl _
@@ -1558,28 +1558,28 @@ theorem tellWork_effects (x : Stepping) (T : Task) :
     ∃ e, (tellGateWorkStalled x T).effects = x.effects ++ e ∧
       (x.s.told.contains (stallTold x.s T) = false →
         ∃ f ∈ e, f.kind = EffectNotice ∧ f.notice = gateWorkStalledNotice x.s T) := by
-  unfold tellGateWorkStalled
+  unfold tellGateWorkStalled tellGateNotice
   dsimp only [Id.run, pure, bind]
   split
   · rename_i hc
     exact ⟨[], by simp, fun h => absurd (h.symm.trans hc) Bool.false_ne_true⟩
   · exact ⟨[_], rfl, fun _ => ⟨_, List.mem_singleton_self _, rfl, rfl⟩⟩
 
-/-- The notice of a stall at the merge's gate (`tellGateStalled`, INFRA-6532) keeps whether the plan attests. -/
+/-- The notice of a stall at the merge's gate (`tellGateStalled`) keeps whether the plan attests. -/
 theorem attests_tellGate (x : Stepping) (T : Task) : (tellGateStalled x T).s.attests = x.s.attests := by
-  unfold tellGateStalled
+  unfold tellGateStalled tellGateNotice
   dsimp only [Id.run, pure, bind]
   split <;> rfl
 
 /-- The notice of a stall at the merge's gate keeps the rows. -/
 theorem rows_tellGate (x : Stepping) (T : Task) : (tellGateStalled x T).s.rows = x.s.rows := by
-  unfold tellGateStalled
+  unfold tellGateStalled tellGateNotice
   dsimp only [Id.run, pure, bind]
   split <;> rfl
 
 /-- The notice of a stall at the merge's gate moves no task: it writes a told record and adds an effect at most. -/
 theorem same_tellGate (x : Stepping) (T : Task) : SettleFrame.Same x (tellGateStalled x T) := by
-  unfold tellGateStalled
+  unfold tellGateStalled tellGateNotice
   dsimp only [Id.run, pure, bind]
   split
   · exact SettleFrame.Same.refl _
@@ -1591,7 +1591,7 @@ theorem tellGate_effects (x : Stepping) (T : Task) :
     ∃ e, (tellGateStalled x T).effects = x.effects ++ e ∧
       (x.s.told.contains (stallTold x.s T) = false →
         ∃ f ∈ e, f.kind = EffectNotice ∧ f.notice = gateStalledNotice x.s T) := by
-  unfold tellGateStalled
+  unfold tellGateStalled tellGateNotice
   dsimp only [Id.run, pure, bind]
   split
   · rename_i hc
@@ -1851,7 +1851,7 @@ def rejoinedFrom (X : Stepping) (k : Nat) (carried : Bool := false) : Stepping :
   let owedT := X.s.owed.filter fun o => o.task == T.id
   let L := lastAfter X.s.lastEffect owedT
   let step := (stepAt T (firstAttesting T)).1
-  let hasGate := gateReadLacksHead X.s T || headOf T.gateSnapshot gateJoinHead != ""
+  let hasGate := gateReadLacksHead X.s T || (T.gateSnapshot.present && T.gateSnapshot.head != "")
   { s := { X.s with
       tasks := X.s.tasks.set k (Rejoined T), owed := X.s.owed.filter (fun o => !(o.task == T.id)), lastEffect := L + 1,
       rows := X.s.rows.map (fun row => if row.task == T.id && row.place == firstAttesting T && row.role == step.role
@@ -1863,8 +1863,7 @@ def rejoinedFrom (X : Stepping) (k : Nat) (carried : Bool := false) : Stepping :
           join := { task := T.id, attempt := T.joinAttempt + 1, role := step.role, place := firstAttesting T,
                     phase := step.phase, «from» := if carried then "" else standing T,
                     reason := if carried then "" else if hasGate then gateRejoinReason X.s T else rejoinReason,
-                    head := if hasGate then T.joinedHead else "", carried,
-                    snapshot := if hasGate then (gateSnapshot X.s T).gateSnapshot else [] } }],
+                    carried, snapshot := if hasGate then (gateSnapshot X.s T).gateSnapshot else default } }],
     «at» := X.«at» }
 
 /-- While a task of `x` verifies, the rejoin of a task that implements nothing, whose first attesting place is on its
@@ -3543,8 +3542,8 @@ The fifth clause is the making done read whole: the rounds of lines 651-652 repe
 and 569-570: a passed task whose ancestry read is due has that read asked in the step. The seventh bounds the making
 done: a task done at the end and not in the input was made done where its attestation was complete by the rounds'
 reading, by its own move, or by the rounds the merge's gate runs at another task's move (`DoneOrigin`). The eighth to
-tenth replace a rejoin where the snapshot the task's last join carried is the one its gate reads now (INFRA-6532,
-`Step.lean:542-557`), the task implementing nothing, waiting at a step whose work stands, neither rejected nor
+tenth replace a rejoin where the snapshot the task's last join carried is the one its gate reads now
+(`Step.lean:542-557`), the task implementing nothing, waiting at a step whose work stands, neither rejected nor
 unreported, its join no longer current. Where its read can be queued (`QueuesRead`: no read of its head standing, its
 needs done on the tasks the rounds leave, a run of it at its place), it is left as it is and the ancestry read of its
 head is asked. Where a read stands and its join is blocked (`TellsWorkStalled`), it is left as it is, and where the

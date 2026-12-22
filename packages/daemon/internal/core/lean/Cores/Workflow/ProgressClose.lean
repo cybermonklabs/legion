@@ -33,7 +33,7 @@ branch a `sorry` with that comment, and `Excluded` is the conjunction of their n
   rank the needs lower (`NeedsAcyclic`): every need done gives its start (`startReady`), else it waits on a need that is
   not done, which has not passed and is lower (`needsWait`); a waiting task's read is due (M4), its stall at its gate is
   told (M7: `GateStalled`, or the settle's tells `SettleAttest.TellsUnreadStalled` and `SettleAttest.TellsWorkStalled`,
-  INFRA-6532; each only where no task verifies, since the settle holds the task for a verifying first), the settle's
+  each only where no task verifies, since the settle holds the task for a verifying first), the settle's
   hold for a verifying is pending (`pendingHold`: one of those tells' cases while a task verifies), or it waits (M6) for
   a task that neither attests nor has yet to start, or for a need or input that has not passed, which is lower.
 * A task that passed, or waits at the merge's gate (`attest_next`): its read is due (M4), its stall at its gate is told
@@ -300,8 +300,8 @@ def VerifyingStands (s : State) : Prop :=
 /-- What the close leaves of each open task that passed or waits for its attestation: its read is due (M4), its stall at
 its merge's gate is told (`GateStalled`, which holds only where no task verifies), or, no task verifying
 (`aTaskVerifies`), the settle tells the architect its stall (`SettleAttest.TellsUnreadStalled`,
-`SettleAttest.TellsWorkStalled`, INFRA-6532: M7); or the verifying holds it; or the settle would tell its stall but a
-task verifies, so the settle's hold for that verifying is pending (`pendingHold`, #11141: the hold comes before any
+`SettleAttest.TellsWorkStalled`: M7); or the verifying holds it; or the settle would tell its stall but a
+task verifies, so the settle's hold for that verifying is pending (`pendingHold`: the hold comes before any
 tell, and the next settle makes it, `Close.settle_holds_pending`, `pendingHold_releases`); or it waits (`WaitsFor`) for
 a task that neither attests nor has yet to start, or for a need or implementation input that has not passed, or, where
 it passed or merges, for a task that does not attest, for one lower than it (`DownEdge`), or for an attesting task whose

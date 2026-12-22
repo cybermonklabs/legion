@@ -54,7 +54,7 @@ func TestMergeMissingAttestationHeadRejoins(t *testing.T) {
 				t.Fatalf("missing attestation head: task = %+v; effects = %+v; want t rejoined at its tester", task, effects)
 			}
 			join := effects[slices.IndexFunc(effects, func(e Effect) bool { return e.Kind == EffectJoin && e.Join.Task == "t" })].Join
-			if headOf(join.Snapshot, gateNeedPrefix+"attestation:w:v:1") != "r" {
+			if headOf(join.Snapshot.Needed, "attestation:w:v:1") != "r" {
 				t.Fatalf("the queued rejoin does not capture the attestation head: %+v", join.Snapshot)
 			}
 			task.GateSnapshot = join.Snapshot
@@ -115,7 +115,7 @@ func TestARepeatedMissingGateHeadTellsTheOwnerUntilInputsChange(t *testing.T) {
 	nextGeneration.Generation++
 	_, generationEffects := Step(nextGeneration, NewSettle(9))
 	if !slices.ContainsFunc(generationEffects, func(e Effect) bool {
-		return e.Kind == EffectJoin && e.Join.Task == "t" && headOf(e.Join.Snapshot, gateJoinGeneration) == "4"
+		return e.Kind == EffectJoin && e.Join.Task == "t" && e.Join.Snapshot.Generation == 4
 	}) {
 		t.Fatalf("a new generation did not permit a fresh rejoin: %+v", generationEffects)
 	}
@@ -136,8 +136,8 @@ func TestChangedAttestationDoesNotRequireOldGateSnapshotCoverage(t *testing.T) {
 		State: TaskRunning, Wait: WaitAttestation, Needs: []string{"w", "v"}, JoinedHead: "h",
 		JoinedInputs: []Input{{Key: "attestation:w:v:1", Head: "new"}, {Key: "head:t", Head: "h"},
 			{Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
-		GateSnapshot: []Input{{Key: gateNeedPrefix + "attestation:w:v:1", Head: "old"}},
-		ReadCompared: []Input{{Key: "attestation:w:v:1", Head: "new"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
+		GateSnapshot:      GateSnapshot{Needed: []Input{{Key: "attestation:w:v:1", Head: "old"}}},
+		ReadCompared:      []Input{{Key: "attestation:w:v:1", Head: "new"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
 		ReadComparedKnown: true}
 	s := State{Attests: true, Tasks: []Task{
 		{ID: "w", Line: []LineStep{impl}, At: 1, State: TaskDone, PassedHead: "hw", JoinedHead: "hw"},
@@ -166,8 +166,7 @@ func TestAnUnreadableGateWithNoAttestationHeadsTellsTheOwner(t *testing.T) {
 			{ID: "t", Line: []LineStep{test, {Phase: Merging, Role: Merger}}, At: 1,
 				State: TaskRunning, Wait: WaitAttestation, Needs: []string{"w"}, JoinedHead: "h",
 				JoinedInputs: []Input{{Key: "w", Head: "hw"}},
-				GateSnapshot: []Input{{Key: gateJoinGeneration, Head: "3"}, {Key: gateJoinHead, Head: "h"},
-					{Key: gateJoinPrefix + "w", Head: "hw"}}},
+				GateSnapshot: GateSnapshot{Present: true, Head: "h", Generation: 3, Compared: []Input{{Key: "w", Head: "hw"}}}},
 		}}
 	if !unreadable(s, s.Tasks[1]) || !gateSnapshotSame(s, s.Tasks[1]) {
 		t.Fatal("fixture must be unreadable with the same captured inputs and no attestation heads")
@@ -208,15 +207,14 @@ func TestGateReadOfCurrentWorkHasANextMove(t *testing.T) {
 				State: TaskRunning, Wait: WaitAttestation, Needs: []string{"w"}, JoinedHead: "h", JoinBlocked: tc.blocked,
 				JoinedInputs: []Input{{Key: "head:t", Head: "h"}}, ReadComparedKnown: true,
 				ReadCompared: []Input{{Key: "w", Head: "hw"}},
-				GateSnapshot: []Input{{Key: gateJoinGeneration, Head: "3"}, {Key: gateJoinHead, Head: "h"},
-					{Key: gateJoinPrefix + "w", Head: head}}}
+				GateSnapshot: GateSnapshot{Present: true, Head: "h", Generation: 3, Compared: []Input{{Key: "w", Head: head}}}}
 			if tc.covered {
 				gate.JoinedInputs = append(gate.JoinedInputs, Input{Key: "w", Head: head})
 			}
 			s := State{Issue: "LEG-7", Generation: 3, Owner: "LEG-7/architect", Attests: true, RunningAgentsKnown: true,
 				Tasks: []Task{{ID: "w", Line: []LineStep{impl}, At: 1, State: TaskDone, PassedHead: head, JoinedHead: head}, gate},
-				Runs: []Run{{Task: "t", Place: 1, Role: Tester, Entry: 1}},
-				Rows: []Row{{Task: "t", Place: 1, Role: Tester, Commit: "h", Verdict: VerdictPass, Completed: 4}}}
+				Runs:  []Run{{Task: "t", Place: 1, Role: Tester, Entry: 1}},
+				Rows:  []Row{{Task: "t", Place: 1, Role: Tester, Commit: "h", Verdict: VerdictPass, Completed: 4}}}
 			if readStands(s, gate) == tc.moved || joinedCurrent(s.Tasks, gate) != tc.covered || !gateSnapshotSame(s, gate) {
 				t.Fatalf("invalid fixture: read stands %t, joined current %t, same snapshot %t", readStands(s, gate),
 					joinedCurrent(s.Tasks, gate), gateSnapshotSame(s, gate))
@@ -298,11 +296,10 @@ func TestGateReadThatCannotBeQueuedHasANextMove(t *testing.T) {
 			gate := Task{ID: "t", Line: []LineStep{test, {Phase: Merging, Role: Merger}}, At: 1,
 				State: TaskRunning, Wait: WaitAttestation, Needs: []string{"w"}, JoinedHead: "h", JoinBlocked: tc.blocked,
 				JoinedInputs: []Input{{Key: "head:t", Head: "h"}},
-				GateSnapshot: []Input{{Key: gateJoinGeneration, Head: "3"}, {Key: gateJoinHead, Head: "h"},
-					{Key: gateJoinPrefix + "w", Head: "hw"}}}
+				GateSnapshot: GateSnapshot{Present: true, Head: "h", Generation: 3, Compared: []Input{{Key: "w", Head: "hw"}}}}
 			s := State{Issue: "LEG-7", Generation: 3, Owner: "LEG-7/architect", Attests: true, RunningAgentsKnown: true,
 				Tasks: []Task{{ID: "w", Line: []LineStep{impl}, At: 1, State: needState, PassedHead: "hw", JoinedHead: "hw"}, gate},
-				Rows: []Row{{Task: "t", Place: 1, Role: Tester, Commit: "h", Verdict: VerdictPass, Completed: 4}}}
+				Rows:  []Row{{Task: "t", Place: 1, Role: Tester, Commit: "h", Verdict: VerdictPass, Completed: 4}}}
 			if tc.hasRun {
 				s.Runs = []Run{{Task: "t", Place: 1, Role: Tester, Entry: 1}}
 			}
@@ -372,16 +369,16 @@ func TestBlockedWorkAndAttestationStallsEmitOnlyTheWorkNotice(t *testing.T) {
 			{ID: "v", Line: []LineStep{test}, At: 1, State: TaskDone, Needs: []string{"w"}, PassedHead: "hv", JoinedHead: "hv"},
 			{ID: "t", Line: []LineStep{test, {Phase: Merging, Role: Merger}}, At: 1, State: TaskRunning,
 				Wait: WaitAttestation, Needs: []string{"w", "v"}, JoinedHead: "h", JoinBlocked: true,
-				JoinedInputs: []Input{{Key: "head:t", Head: "h"}, {Key: "v", Head: "hv"}},
-				ReadCompared: []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
+				JoinedInputs:      []Input{{Key: "head:t", Head: "h"}, {Key: "v", Head: "hv"}},
+				ReadCompared:      []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
 				ReadComparedKnown: true,
-				GateSnapshot: []Input{{Key: gateJoinGeneration, Head: "3"}, {Key: gateJoinHead, Head: "h"},
-					{Key: gateJoinPrefix + "attestation:w:v:1", Head: "r"}, {Key: gateJoinPrefix + "v", Head: "hv"},
-					{Key: gateJoinPrefix + "w", Head: "hw"}, {Key: gateNeedPrefix + "attestation:w:v:1", Head: "r"}}},
+				GateSnapshot: GateSnapshot{Present: true, Head: "h", Generation: 3,
+					Compared: []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
+					Needed:   []Input{{Key: "attestation:w:v:1", Head: "r"}}}},
 		},
 		Evidence: []Attestation{{Task: "w", Attester: "v", Position: 1, Entry: 1, SourceHead: "hw", ReadHead: "r", Verdict: VerdictPass}},
-		Runs: []Run{{Task: "t", Place: 1, Role: Tester, Entry: 1}},
-		Rows: []Row{{Task: "t", Place: 1, Role: Tester, Commit: "h", Verdict: VerdictPass, Completed: 4}}}
+		Runs:     []Run{{Task: "t", Place: 1, Role: Tester, Entry: 1}},
+		Rows:     []Row{{Task: "t", Place: 1, Role: Tester, Commit: "h", Verdict: VerdictPass, Completed: 4}}}
 	if !gateReadLacksHead(s, s.Tasks[2]) || joinedCurrent(s.Tasks, s.Tasks[2]) || !gateSnapshotSame(s, s.Tasks[2]) {
 		t.Fatal("fixture must have both blocked ordinary work and a missing attestation head on the same snapshot")
 	}
@@ -406,11 +403,11 @@ func TestGateRecoveryWaitsWhileAnotherTaskVerifies(t *testing.T) {
 	impl := LineStep{Phase: Implementing, Role: Implementer, Claim: "i", Implements: true}
 	test := LineStep{Phase: Testing, Role: Tester, Claim: "t", Attests: true}
 	for _, tc := range []struct {
-		name		string
-		standing	bool
-		blocked		bool
-		hasRun		bool
-		alreadyTold	bool
+		name        string
+		standing    bool
+		blocked     bool
+		hasRun      bool
+		alreadyTold bool
 	}{
 		{name: "read would be queued", hasRun: true},
 		{name: "unreadable blocked join", blocked: true},
@@ -423,8 +420,7 @@ func TestGateRecoveryWaitsWhileAnotherTaskVerifies(t *testing.T) {
 			gate := Task{ID: "t", Line: []LineStep{test, {Phase: Merging, Role: Merger}}, At: 1,
 				State: TaskRunning, Wait: WaitAttestation, Needs: []string{"w"}, JoinedHead: "h", JoinBlocked: tc.blocked,
 				JoinedInputs: []Input{{Key: "head:t", Head: "h"}},
-				GateSnapshot: []Input{{Key: gateJoinGeneration, Head: "3"}, {Key: gateJoinHead, Head: "h"},
-					{Key: gateJoinPrefix + "w", Head: "hw"}}}
+				GateSnapshot: GateSnapshot{Present: true, Head: "h", Generation: 3, Compared: []Input{{Key: "w", Head: "hw"}}}}
 			if tc.standing {
 				gate.ReadComparedKnown = true
 				gate.ReadCompared = []Input{{Key: "w", Head: "hw"}}
@@ -469,12 +465,12 @@ func TestMissingAttestationGateWaitsWhileAnotherTaskVerifies(t *testing.T) {
 	test := LineStep{Phase: Testing, Role: Tester, Claim: "t", Attests: true}
 	gate := Task{ID: "t", Line: []LineStep{test, {Phase: Merging, Role: Merger}}, At: 1,
 		State: TaskRunning, Wait: WaitAttestation, Needs: []string{"w", "v"}, JoinedHead: "h",
-		JoinedInputs: []Input{{Key: "head:t", Head: "h"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
-		ReadCompared: []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
+		JoinedInputs:      []Input{{Key: "head:t", Head: "h"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
+		ReadCompared:      []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
 		ReadComparedKnown: true,
-		GateSnapshot: []Input{{Key: gateJoinGeneration, Head: "3"}, {Key: gateJoinHead, Head: "h"},
-			{Key: gateJoinPrefix + "attestation:w:v:1", Head: "r"}, {Key: gateJoinPrefix + "v", Head: "hv"},
-			{Key: gateJoinPrefix + "w", Head: "hw"}, {Key: gateNeedPrefix + "attestation:w:v:1", Head: "r"}}}
+		GateSnapshot: GateSnapshot{Present: true, Head: "h", Generation: 3,
+			Compared: []Input{{Key: "attestation:w:v:1", Head: "r"}, {Key: "v", Head: "hv"}, {Key: "w", Head: "hw"}},
+			Needed:   []Input{{Key: "attestation:w:v:1", Head: "r"}}}}
 	s := State{Issue: "LEG-7", Generation: 3, Owner: "LEG-7/architect", Attests: true, RunningAgentsKnown: true,
 		Tasks: []Task{
 			{ID: "w", Line: []LineStep{impl}, At: 1, State: TaskDone, PassedHead: "hw", JoinedHead: "hw"},
@@ -483,7 +479,7 @@ func TestMissingAttestationGateWaitsWhileAnotherTaskVerifies(t *testing.T) {
 			{ID: "other", State: TaskVerifying},
 		},
 		Evidence: []Attestation{{Task: "w", Attester: "v", Position: 1, Entry: 1, SourceHead: "hw", ReadHead: "r", Verdict: VerdictPass}},
-		Rows: []Row{{Task: "t", Place: 1, Role: Tester, Commit: "h", Verdict: VerdictPass, Completed: 4}}}
+		Rows:     []Row{{Task: "t", Place: 1, Role: Tester, Commit: "h", Verdict: VerdictPass, Completed: 4}}}
 	if !gateReadLacksHead(s, gate) || !gateSnapshotSame(s, gate) {
 		t.Fatal("fixture must have a standing gate read that lacks the attestation head on the same snapshot")
 	}

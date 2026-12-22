@@ -9,8 +9,8 @@ No pass of a `Settle` writes the event's time, `OpenRuns`, `Generation`, `Linger
 attestation settle and of the release, so the run end reads the input's `OpenRuns` and the release writes the event's
 time; the proofs follow `Al` of Proofs.lean, one lemma per function, chosen by the head of the term (`kept_step`).
 
-`JoinedAgain` states doc.go's fourth pass (lines 693-695), each join naming the gate snapshot and head its task's gate
-reads on the state the pass has reached at it (`carriedGate`, `joinStateAt`; INFRA-6532), and `joinedAgain_joinCarried`
+`JoinedAgain` states doc.go's fourth pass (lines 693-695), each join naming the gate snapshot its task's gate
+reads on the state the pass has reached at it (`carriedGate`, `joinStateAt`), and `joinedAgain_joinCarried`
 proves the copy's `joinCarried` meets it.
 -/
 
@@ -423,18 +423,18 @@ theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : S
   kept_unfold [Workflow.moveOn]
   repeat' kept_step
 
-/-- The tell of a stall at the merge's gate (`tellGateStalled`, INFRA-6532) writes a told record and a notice alone. -/
+/-- The tell of a stall at the merge's gate (`tellGateStalled`) writes a told record and a notice alone. -/
 theorem Kept.tellGateStalled {st : Stepping} {t : Task} (h : Kept a st) : Kept a (tellGateStalled st t) := by
-  kept_unfold [Workflow.tellGateStalled]
+  kept_unfold [Workflow.tellGateStalled, Workflow.tellGateNotice]
   repeat' kept_step
 
-/-- The tell of work a blocked join lacks (`tellGateWorkStalled`, INFRA-6532) writes a told record and a notice
+/-- The tell of work a blocked join lacks (`tellGateWorkStalled`) writes a told record and a notice
 alone. -/
 theorem Kept.tellGateWorkStalled {st : Stepping} {t : Task} (h : Kept a st) : Kept a (tellGateWorkStalled st t) := by
-  kept_unfold [Workflow.tellGateWorkStalled]
+  kept_unfold [Workflow.tellGateWorkStalled, Workflow.tellGateNotice]
   repeat' kept_step
 
-/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`, INFRA-6532): its stepping is
+/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`): its stepping is
 the input, or the input with the read emitted. -/
 theorem Kept.queueAttestationReadAtRun {st : Stepping} {s' : State} {t : Task} (h : Kept a st) :
     Kept a (queueAttestationReadAtRun st s' t).1 := by
@@ -488,23 +488,21 @@ def joinedTask (t : Task) : Task := if JoinsAgain t then { t with joinUnqueued :
 def joinStateAt (s : State) (k : Nat) : State :=
   { s with tasks := (s.tasks.take (k + 1)).map joinedTask ++ s.tasks.drop (k + 1) }
 
-/-- The gate snapshot and head a carried join of `t` names, read on `s` (INFRA-6532): where `t`'s last gate join
-captured its joined head (`gateJoinHead`) and the inputs a read of its head compares are ready (`readInputs`), the gate
-snapshot of those inputs (`gateSnapshotOf`) and `t`'s joined head; otherwise none. -/
-def carriedGate (s : State) (t : Task) : List Input × String :=
-  if headOf t.gateSnapshot gateJoinHead != "" then
-    if (readInputs s t).2 then ((gateSnapshotOf s t (readInputs s t).1).gateSnapshot, t.joinedHead) else ([], "")
-  else ([], "")
+/-- The gate snapshot a carried join of `t` names, read on `s`: if its last capture has a nonempty head and the inputs
+of its head's read are ready, the capture of those inputs; otherwise an absent snapshot. -/
+def carriedGate (s : State) (t : Task) : GateSnapshot :=
+  if t.gateSnapshot.present && t.gateSnapshot.head != "" then
+    if (readInputs s t).2 then (gateSnapshotOf s t (readInputs s t).1).gateSnapshot else default
+  else default
 
 /-- doc.go: `t` joined again (join, Carried) at its JoinAttempt, with the Role, Place and Phase of its step at At, and
-the gate snapshot and head it reads on `s` (`carriedGate`). -/
+the gate snapshot it reads on `s` (`carriedGate`). -/
 def carriedJoin (s : State) (t : Task) : Effect :=
   { (default : Effect) with
     kind := EffectJoin
     join := { (default : Join) with
       task := t.id, attempt := t.joinAttempt, role := (stepAt t t.«at»).1.role, place := t.«at»,
-      phase := (stepAt t t.«at»).1.phase, carried := true, head := (carriedGate s t).2,
-      snapshot := (carriedGate s t).1 } }
+      phase := (stepAt t t.«at»).1.phase, carried := true, snapshot := carriedGate s t } }
 
 /-- The joins of the tasks of `s` before index `n`, in task order: each task that joins again, as the pass writes it,
 its gate read on the state the pass has reached at it (`joinStateAt`). -/
@@ -529,8 +527,8 @@ def lastOf : Core.EffectID → List Effect → Core.EffectID
   | last, _ :: es => lastOf (last + 1) es
 
 /-- doc.go's fourth pass from the stepping `C`: where Lingers is false, each task `JoinsAgain` names is joined again
-in task order, its JoinUnqueued becomes false, and its join names the gate snapshot and head its gate reads on the
-state the pass has reached at it (`carriedJoins`); where the tree lingers, nothing. -/
+in task order, its JoinUnqueued becomes false, and its join names the gate snapshot read on the state the pass has
+reached at it (`carriedJoins`); where the tree lingers, nothing. -/
 def JoinedAgain (C D : Stepping) : Prop :=
   (C.s.lingers = true → D = C) ∧
   (C.s.lingers = false →
@@ -579,12 +577,12 @@ theorem carriedGate_congr {a b : State} (ht : a.tasks = b.tasks) (he : a.evidenc
   unfold carriedGate
   rw [hr, hs]
 
-/-- A task whose last join captured no gate head names no gate snapshot or head: its carried join is the one before
-INFRA-6532. -/
-theorem carriedGate_uncaptured {s : State} {t : Task} (h : headOf t.gateSnapshot gateJoinHead = "") :
-    carriedGate s t = ([], "") := by
+/-- A task whose last join has no captured gate head names no gate snapshot. -/
+theorem carriedGate_uncaptured {s : State} {t : Task}
+    (h : t.gateSnapshot.present = false ∨ t.gateSnapshot.head = "") :
+    carriedGate s t = default := by
   unfold carriedGate
-  simp [h]
+  rcases h with h | h <;> simp [h]
 
 theorem carriedJoin_congr {a b : State} (ht : a.tasks = b.tasks) (he : a.evidence = b.evidence)
     (hg : a.generation = b.generation) (t : Task) : carriedJoin a t = carriedJoin b t := by

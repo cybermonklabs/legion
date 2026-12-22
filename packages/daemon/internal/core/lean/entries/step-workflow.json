@@ -6944,17 +6944,17 @@
     },
     {
       "name": "Workflow.Progress.Close.settleInput_contract",
-      "module": "Cores.Workflow.ProgressCloseLacking",
+      "module": "Cores.Workflow.ProgressCloseFix",
       "test": "TestLean_Progress_Close_settleInput_contract"
     },
     {
       "name": "Workflow.Progress.Close.closeFact_eq",
-      "module": "Cores.Workflow.ProgressCloseLacking",
+      "module": "Cores.Workflow.ProgressCloseFix",
       "test": "TestLean_Progress_Close_closeFact_eq"
     },
     {
       "name": "Workflow.Progress.Close.settleFix_fixpoint",
-      "module": "Cores.Workflow.ProgressCloseLacking",
+      "module": "Cores.Workflow.ProgressCloseFix",
       "test": "TestLean_Progress_Close_settleFix_fixpoint"
     },
     {

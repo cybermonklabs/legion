@@ -1521,20 +1521,24 @@ theorem Ok.queueAttestationRead {st : Stepping} {s' : State} {t : Task} (h : Ok 
   ok_unfold [Workflow.queueAttestationRead]
   repeat' ok_step
 
-/-- The tell of a stall at the merge's gate (`tellGateStalled`, INFRA-6532) puts a told record and emits the
-architect's notice, a quiet effect, or changes nothing where that record stands. -/
-theorem Ok.tellGateStalled {st : Stepping} {t : Task} (h : Ok s e A st) : Ok s e A (tellGateStalled st t) := by
-  ok_unfold [Workflow.tellGateStalled]
+/-- The tell of a stall at the merge's gate (`tellGateNotice`), whichever notice it is handed, puts a told record and
+emits that notice, a quiet effect, or changes nothing where that record stands. -/
+theorem Ok.tellGateNotice {st : Stepping} {t : Task} {n : Notice} (h : Ok s e A st) :
+    Ok s e A (tellGateNotice st t n) := by
+  ok_unfold [Workflow.tellGateNotice]
   repeat' ok_step
 
-/-- The tell of work a blocked join lacks at the merge's gate (`tellGateWorkStalled`, INFRA-6532) puts a told record
-and emits the architect's notice, a quiet effect, or changes nothing where that record stands. -/
+/-- The tell of a stall at the merge's gate (`tellGateStalled`): `tellGateNotice` with the stall's notice. -/
+theorem Ok.tellGateStalled {st : Stepping} {t : Task} (h : Ok s e A st) : Ok s e A (tellGateStalled st t) :=
+  Ok.tellGateNotice h
+
+/-- The tell of work a blocked join lacks at the merge's gate (`tellGateWorkStalled`): `tellGateNotice` with the
+notice of that work. -/
 theorem Ok.tellGateWorkStalled {st : Stepping} {t : Task} (h : Ok s e A st) :
-    Ok s e A (tellGateWorkStalled st t) := by
-  ok_unfold [Workflow.tellGateWorkStalled]
-  repeat' ok_step
+    Ok s e A (tellGateWorkStalled st t) :=
+  Ok.tellGateNotice h
 
-/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`, INFRA-6532): its stepping
+/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`): its stepping
 emits a quiet `read_inputs` at most. -/
 theorem Ok.queueAttestationReadAtRun {st : Stepping} {s' : State} {t : Task} (h : Ok s e A st) :
     Ok s e A (queueAttestationReadAtRun st s' t).1 := by
@@ -2662,7 +2666,7 @@ theorem Ok.returnMoved {p : Stepping} {id : String} {why : FailedInput} (h : Ok 
 
 /-- A `Settle`'s last pass: each task it returns enters at its last implementation (`InputReturnEntry`), each task
 it rejoins (LEGION's decision of 2026-12-17 08:05Z) is rejoined as the attestation settle rejoins a task, and each
-task stalled at its merge's gate is told, not rejoined (`tellGateStalled`, INFRA-6532). -/
+task stalled at its merge's gate is told, not rejoined (`tellGateStalled`). -/
 theorem Ok.returnLacking {st : Stepping} (h : Ok s e A st) (he : e.kind = EventSettle) :
     Ok s e A (returnLacking st) := by
   rw [returnLacking_eq]
@@ -2818,40 +2822,6 @@ def SettleOK (s : State) (e : Event) (st : Stepping) : Prop :=
     (st.s.attests = true → st.s.lingers = false → ∀ T ∈ st.s.tasks, T.state = TaskRunning →
       T.wait = WaitAttestation → C5Frames.EnteredByEvent s e T.id (T.«at» + 1))
 
-/-- The read the settle asks at the run of a task's place (`queueAttestationReadAtRun`) moves no task: it emits a
-read at most. -/
-private theorem settle_same_queueAtRun (x : Stepping) (s' : State) (t : Task) :
-    SettleFrame.Same x (queueAttestationReadAtRun x s' t).1 := by
-  unfold Workflow.queueAttestationReadAtRun
-  generalize latestRunAt s'.runs t.id t.«at» = p
-  obtain ⟨run, ok⟩ := p
-  cases ok
-  · exact SettleFrame.Same.refl _
-  · simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte]
-    split
-    · exact SettleFrame.Same.refl _
-    · exact SettleFrame.same_emit _ _
-
-/-- The tell of a stall at the merge's gate (`tellGateStalled`) moves no task: it writes a told record and adds an
-effect at most. -/
-private theorem settle_same_tellGateStalled (x : Stepping) (t : Task) :
-    SettleFrame.Same x (tellGateStalled x t) := by
-  unfold Workflow.tellGateStalled
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact SettleFrame.Same.refl _
-  · exact SettleFrame.Same.trans ⟨rfl, rfl, rfl, [], by simp⟩ (SettleFrame.same_emit _ _)
-
-/-- The tell of work a blocked join lacks (`tellGateWorkStalled`) moves no task: it writes a told record and adds an
-effect at most. -/
-private theorem settle_same_tellGateWorkStalled (x : Stepping) (t : Task) :
-    SettleFrame.Same x (tellGateWorkStalled x t) := by
-  unfold Workflow.tellGateWorkStalled
-  dsimp only [Id.run, pure, bind]
-  split
-  · exact SettleFrame.Same.refl _
-  · exact SettleFrame.Same.trans ⟨rfl, rfl, rfl, [], by simp⟩ (SettleFrame.same_emit _ _)
-
 set_option maxHeartbeats 1000000 in
 theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
     (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) :
@@ -2915,9 +2885,9 @@ theorem Ok.settlePass {st : Stepping} (h : Ok s e A st) (hset : SettleOK s e st)
       | with_reducible exact Ok.queueAttestationReadAtRun hx
       | with_reducible exact Ok.tellGateStalled hx
       | with_reducible exact Ok.tellGateWorkStalled hx
-      | with_reducible exact hxi'.same_step (settle_same_queueAtRun _ _ _)
-      | with_reducible exact hxi'.same_step (settle_same_tellGateStalled _ _)
-      | with_reducible exact hxi'.same_step (settle_same_tellGateWorkStalled _ _)
+      | with_reducible exact hxi'.same_step (SettleFrame.same_queueAtRun _ _ _)
+      | with_reducible exact hxi'.same_step (SettleFrame.same_tellGateStalled _ _)
+      | with_reducible exact hxi'.same_step (SettleFrame.same_tellGateWorkStalled _ _)
       | exact hx
       | exact Ok.rejoinAttester hx hev hsa hsl
       | exact Ok.moveOn hx hmv

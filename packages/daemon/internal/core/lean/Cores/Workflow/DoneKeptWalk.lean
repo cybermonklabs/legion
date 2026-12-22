@@ -585,7 +585,7 @@ theorem KeepsPast.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : Kee
 /-- A stalled gate's tell writes a told record and a notice alone (`tellGateStalled`). -/
 theorem KeepsPast.tellGateStalled {a x : Stepping} {t : Task} (h : KeepsPast a x) :
     KeepsPast a (tellGateStalled x t) := by
-  unfold Workflow.tellGateStalled
+  unfold Workflow.tellGateStalled Workflow.tellGateNotice
   dsimp only [Id.run, pure, bind]
   split
   · exact h
@@ -595,7 +595,7 @@ theorem KeepsPast.tellGateStalled {a x : Stepping} {t : Task} (h : KeepsPast a x
 (`tellGateWorkStalled`). -/
 theorem KeepsPast.tellGateWorkStalled {a x : Stepping} {t : Task} (h : KeepsPast a x) :
     KeepsPast a (tellGateWorkStalled x t) := by
-  unfold Workflow.tellGateWorkStalled
+  unfold Workflow.tellGateWorkStalled Workflow.tellGateNotice
   dsimp only [Id.run, pure, bind]
   split
   · exact h

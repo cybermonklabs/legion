@@ -72,8 +72,9 @@
 //     returns; and, from plan_tasks, what attestation reads: Needs, the tasks it needs; PassedHead,
 //     the head of its last own pass; JoinedHead and JoinedInputs (joined_head and joined_inputs,
 //     each key of that map with its head), the join its work stands on and the heads a read proved
-//     it holds; GateSnapshot, the task head, generation and inputs captured for its gate rejoin,
-//     loaded separately from coverage; JoinAttempt, the join it waits for; Wait, what its step
+//     it holds; GateSnapshot, whether a gate rejoin was captured, its task head and generation,
+//     the inputs compared and the attestation heads the join must merge. The record stores the
+//     capture alongside coverage; the core reads them separately. JoinAttempt, the join it waits for; Wait, what its step
 //     waits for ("" nothing,
 //     "join", "agent" or "attestation"), or, for a passed task or a running one that waited for
 //     its attestation, "verifying": the verifying of another task holds its rejoin or its return;
@@ -350,9 +351,9 @@
 //     Carried, at the task's own Attempt, and so is the rejoin of a task whose step never started,
 //     at its new Attempt: the start the task's row keeps stands, and the join names no From,
 //     MovedBack or Reason.
-//     A gate rejoin carries its Head and Snapshot. The carrier checks the generation, join attempt,
-//     task head and captured inputs and records the snapshot in the same transaction that queues
-//     the join.
+//     A gate rejoin carries its Snapshot, including the task head. The carrier checks the generation,
+//     join attempt, task head and compared inputs and records the snapshot in the transaction that
+//     queues the join.
 //   - end_step, report_step and rate_retro: Step asks for a write to the Dispatch step record of one
 //     run, named by its Task, Place, Role, Claim and Entry: end_step, the end a move gave the run
 //     (its Result, the place it ReturnedTo, its completion's Record and the Commit it ends at), or

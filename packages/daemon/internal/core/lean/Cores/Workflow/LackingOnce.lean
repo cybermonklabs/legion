@@ -470,7 +470,7 @@ theorem RunsAt.waitVerifying {st : Stepping} {ti : Nat} (h : RunsAt a st) : Runs
   repeat' runs_step
 
 theorem RunsAt.tellGateStalled {st : Stepping} {t : Task} (h : RunsAt a st) : RunsAt a (tellGateStalled st t) := by
-  unfold Workflow.tellGateStalled
+  unfold Workflow.tellGateStalled Workflow.tellGateNotice
   dsimp only [Id.run, pure, bind]
   split
   · exact h

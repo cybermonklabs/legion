@@ -293,8 +293,8 @@ def WaitsSettled (s : State) (t : Task) : Prop :=
 only the completion a rejoin kept (`WorkUnreported`, LEGION's ruling (A) of 2026-12-19 12:50:38Z, whatever a person
 decided), or its join no longer current where the snapshot its last join carried is not the one its gate reads now
 (`gateSnapshotSame`), or is and its join is not blocked while its read cannot be queued: a read of its head stands, a
-need is not done on the tasks the rounds leave (`finishedTasks`), or no run stands at its place (INFRA-6532,
-`Step.lean:542-557`: a join can still merge what is missing), whether or not its own work is on main: main's engine
+need is not done on the tasks the rounds leave (`finishedTasks`), or no run stands at its place
+(`Step.lean:542-557`: a join can still merge what is missing), whether or not its own work is on main: main's engine
 rejoins such a task whose own pull request merged (`workflow/attestation.go:719` at 6ad3bb3e), and the rejoin sends none
 of its merged work back (LEGION 2026-12-19 02:28:59Z, its 2026-12-18 20:16Z rule for this branch, which replaced the
 skip of 2026-12-17 22:52Z here too; `MergedNeverBack.lean`). Before `Step.lean:542-557` the third case was the join no
@@ -311,7 +311,7 @@ def RejoinsWaiting (s : State) (t : Task) : Prop :=
             (readStands s t = true ∨ inputsDone (finishedTasks s) t = false ∨
               (latestRunAt s.runs t.id t.«at»).2 = false)))
 
-/-- INFRA-6532, the settle's queued read (Go's and the copy's `settleAttestations`, `Step.lean:544-549`): such a task
+/-- The settle's queued read (Go's and the copy's `settleAttestations`, `Step.lean:544-549`): such a task
 that implements nothing, its work neither failed nor requested changes nor unreported, its join no longer current, the
 snapshot its last join carried the one its gate reads now (`gateSnapshotSame`), no read of its own head standing
 (`readStands`), its needs done on the tasks the rounds leave (`finishedTasks`, which the copy's guard reads), and a run
@@ -323,7 +323,7 @@ def QueuesRead (s : State) (t : Task) : Prop :=
     joinedCurrent s.tasks t = false ∧ gateSnapshotSame s t = true ∧ readStands s t = false ∧
     inputsDone (finishedTasks s) t = true ∧ (latestRunAt s.runs t.id t.«at»).2 = true
 
-/-- INFRA-6532, the settle's notice of a read it cannot queue for a blocked join (`Step.lean:550-552`): such a task that
+/-- The settle's notice of a read it cannot queue for a blocked join (`Step.lean:550-552`): such a task that
 implements nothing, its work neither failed nor requested changes nor unreported, its join no longer current, the
 snapshot its last join carried the one its gate reads now, no read of its own head standing, a need not done on the
 tasks the rounds leave or no run of it at its place (so no read can be asked), and its last join blocked. A rejoin
@@ -335,7 +335,7 @@ def TellsUnreadStalled (s : State) (t : Task) : Prop :=
     joinedCurrent s.tasks t = false ∧ gateSnapshotSame s t = true ∧ readStands s t = false ∧
     (inputsDone (finishedTasks s) t = false ∨ (latestRunAt s.runs t.id t.«at»).2 = false) ∧ t.joinBlocked = true
 
-/-- INFRA-6532, the settle's notice of work a blocked join lacks (`Step.lean:553-555`): such a task that implements
+/-- The settle's notice of work a blocked join lacks (`Step.lean:553-555`): such a task that implements
 nothing, its work neither failed nor requested changes nor unreported, its join no longer current, the snapshot its last
 join carried the one its gate reads now, a read of its own head standing, and its last join blocked (it conflicted or
 could not merge). A rejoin would ask that same blocked join again, so the settle tells the architect once, per issue,

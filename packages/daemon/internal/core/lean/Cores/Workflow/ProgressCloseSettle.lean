@@ -40,7 +40,7 @@ The proof reads each open attesting task `t`:
   (`TesterMissingAttestationHead`, `MergeMissingAttestationHead`), and the settle's next pass would make it done.
 * waiting at a step that does not merge: its work does not stand (`WorkNotStanding`), it waits for an input that has
   not passed, its review's approval is not at its pull request's head (`ApprovalNotAtHead`), or the settle's next pass
-  would rejoin it or move it on, or, where a rejoin would ask the same join again (INFRA-6532, `Step.lean:542-557`),
+  would rejoin it or move it on, or, where a rejoin would ask the same join again (`Step.lean:542-557`),
   queue its read or tell its stall: its read is then due on `S`, or `S` tells that stall (`settle_back`; the rounds
   make no task of `S` done, `finished_close`).
 * waiting at the merge's gate: another open task is a gate edge; else, on main its gate is open; off main, its read is
@@ -430,8 +430,7 @@ pass for a verifying (`CloseLeaves`: the carried joins, the last pass's returns,
 and the release), the evidence, the plan's attests, the tree's lingers, whether the issue is out of the workflow and the
 generation kept, the rows of each attesting task of `S` kept, and each run `Z` holds at a task's place held by `S`.
 Where no task of `Z` verifies, no task is held and none waits for a verifying (`unverified`). The generation is what
-`gateSnapshotSame` reads beside the inputs a read compares, and the run what the settle's queued read names
-(INFRA-6532). -/
+`gateSnapshotSame` reads beside the inputs a read compares, and the run what the settle's queued read names. -/
 structure FixRel (Z : Stepping) (S : State) : Prop where
   length : S.tasks.length = Z.s.tasks.length
   moved : ∀ j, CloseLeaves (Z.s.tasks.getD j default) (S.tasks.getD j default)
@@ -744,7 +743,7 @@ theorem FixRel.readStands_eq {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRe
   readStands_congr (hF.readInputs_eq hI hv hready)
 
 /-- Whether the snapshot a task's last join carried is the one its gate reads now (`gateSnapshotSame`), where its join
-is ready on `S`, reads alike on `Z`: it reads the generation and `readInputs` alone (INFRA-6532). -/
+is ready on `S`, reads alike on `Z`: it reads the generation and `readInputs` alone. -/
 theorem FixRel.gateSnapshotSame_eq {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S) {v : Task}
     (hv : v ∈ S.tasks) (hready : (joinInputs S.tasks v).2 = true) : gateSnapshotSame Z.s v = gateSnapshotSame S v :=
   gateSnapshotSame_congr hF.generation.symm (hF.readInputs_eq hI hv hready)
@@ -969,7 +968,7 @@ theorem finished_close {Z : Stepping} {S : State} (hI : Inv S) (hF : FixRel Z S)
 longer current, and that the settle does not rejoin (`RejoinsWaiting`), has its read queued (`QueuesRead`) or its stall
 told (`TellsUnreadStalled`, `TellsWorkStalled`): its work is reported and not rejected, its join is no longer current,
 the snapshot its last join carried is the one its gate reads now, and either its read does not stand and can be asked,
-or its join is blocked (INFRA-6532, `Step.lean:542-557`). -/
+or its join is blocked (`Step.lean:542-557`). -/
 theorem queues_or_tells {s : State} {t : Task} (hi : implements t = false) (hw : SettleAttest.WaitsSettled s t)
     (hr : SettleAttest.WorkRejected s t ∨ SettleAttest.WorkUnreported s t ∨ joinedCurrent s.tasks t = false)
     (hn : ¬ SettleAttest.RejoinsWaiting s t) :
@@ -998,7 +997,7 @@ theorem queues_or_tells {s : State} {t : Task} (hi : implements t = false) (hw :
       · exact Or.inr (Or.inr ⟨hi, hw, hrj, hun, hst, hg, hrs, hb⟩)
 
 /-- **The settle's outcome on `Z`, read on `S`**, for an attesting task of `S` whose join is ready on `S` and that the
-settle neither rejoins nor moves on (INFRA-6532, `Step.lean:542-557`): a read it queues is due on `S` (the needs read
+settle neither rejoins nor moves on (`Step.lean:542-557`): a read it queues is due on `S` (the needs read
 alike, done on the tasks the rounds leave, `fix_finished`, and the run stands on `S`); a stall it tells is the stall
 `S` tells, or the read became due on `S` (a run of the task stands there, and its needs are done on the tasks the
 rounds leave, which are `S`'s, `finished_close`). -/
@@ -1075,8 +1074,8 @@ implements, that is the gap `OwnAttestationStale` or `FailedAtHead`. Of one that
 it is the SHARED stall `StaleOwnEvidence`: #10082's settle has no rerun for it. One on main has not passed, so it waits
 at a step; its work stands (else `WorkNotStanding`), so the settle's next pass would move it on (`fix_rule`), unless its
 merge's gate is read and shut (on main that gate waits only for another task not done, the SHARED stall
-`MainGateWaits`), or the settle queues its read or tells its stall in place of a rejoin (INFRA-6532,
-`Step.lean:542-557`): then its read is due, or the stall is told, on `S` too (`settle_back`). Before the queued read
+`MainGateWaits`), or the settle queues its read or tells its stall in place of a rejoin
+(`Step.lean:542-557`): then its read is due, or the stall is told, on `S` too (`settle_back`). Before the queued read
 the conclusion was the input alone, and that last case was a rejoin `fix_rule` ruled out. -/
 theorem uncovered_input {Z : Stepping} {S : State} (hI : Inv S) (hP : PassReadHead S) (hX : Excluded S)
     (hF : FixRel Z S) {v : Task} (hv : OpenAttesting S v) (hcov : attesterCovered S v = false)
@@ -1190,9 +1189,9 @@ theorem at_ne_zero_of_passed {s : State} (hI : Inv s) {t : Task} (ht : t ∈ s.t
 and against the settle's stepping (`FixRel`), where one more pass of the settle leaves no finish, no rejoin and no move
 but at a shut gate or a hold already recorded (`fix_rule`), outside the stalls #10082's copy leaves (`Excluded`), and
 where each wait for a verifying has a task that verifies (`VerifyingStands`, what the close leaves). A task the settle
-sends back but does not rejoin, where a rejoin would ask the same join again, has its read queued or its stall told
-(INFRA-6532): its read is due on `S`, or `S` reads that stall (`settle_back`); where no task of `S` verifies the stall's
-notice is owed, and where one does the settle's hold for it is pending (`pendingHold`, #11141). -/
+sends back but does not rejoin, where a rejoin would ask the same join again, has its read queued or its stall told:
+its read is due on `S`, or `S` reads that stall (`settle_back`); where no task of `S` verifies the stall's notice is
+owed, and where one does the settle's hold for it is pending (`pendingHold`). -/
 theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : PassReadHead S) (hX : Excluded S)
     (hR : CloseRel A S) (hF : FixRel Z S) (hVS : VerifyingStands S) : AttestSettled S := by
   have hN := nodup_of_inv hI
@@ -1227,7 +1226,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
   have noRead : ¬ ReadDue S t := fun h => hno (Or.inl (Or.inl h))
   have noGate : ¬ GateStalled S t := fun h => hno (Or.inl (Or.inr (Or.inl h)))
   -- a stall the settle tells is a move of `t`: its notice where no task of `S` verifies, else the settle's pending hold
-  -- for that verifying (`pendingHold`, #11141)
+  -- for that verifying (`pendingHold`)
   have noTellU : ¬ SettleAttest.TellsUnreadStalled S t := fun h => by
     cases hv : aTaskVerifies S.tasks
     · exact hno (Or.inl (Or.inr (Or.inr (Or.inl ⟨h, hv⟩))))
@@ -1721,7 +1720,7 @@ theorem attestSettled_of_rel {Z : Stepping} {A S : State} (hI : Inv S) (hP : Pas
 /-! ## The settle's pending hold, made by the next settle -/
 
 /-- **The next `Settle` holds a task whose stall the settle would tell while a task verifies** (the transition of
-`NextMove.pendingHold`, #11141): where a task of `s` verifies, a task whose stall the settle of the attestations would
+`NextMove.pendingHold`): where a task of `s` verifies, a task whose stall the settle of the attestations would
 tell (`SettleAttest.TellsUnreadStalled`, `SettleAttest.TellsWorkStalled`) is, after the next `Settle`, that task
 waiting for the verifying (`WaitVerifying`), all else of it kept. The settle's first pass (`releaseVerifying`) changes
 nothing while a task verifies; the first pass of the settle of the attestations holds the task in place of the tell
