@@ -409,9 +409,10 @@ func TestGhRepoGitConfigRefusalNamesWhatHandsTheTokenOn(t *testing.T) {
 // Handed on by its path under the script's own PATH, a wrapper that takes the first other git on
 // PATH as the real one took the script, and the two ran each other until the read's timeout. The
 // PATH is written into the script, since the refusal runs git with only the names gh keeps
-// (ghChildEnviron). The read's bound, ghroute.GitReadBound, is this binary's deadline here
-// (boundByTheDeadline): at a box load of about 1,100 that script and the git it runs took past the
-// product's 30 s, which the rows read as a refusal.
+// (ghChildEnviron). The read's bound, ghroute.GitReadBound, is testwait.DefaultSpan here, or what is
+// left of this binary's deadline where that comes first (boundByTheDeadline): at a box load of
+// about 1,100 that script and the git it runs took past the product's 30 s, which the rows read as
+// a refusal.
 func TestGhRepoGitConfigRefusalWithNoGitOrAnOldGit(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	if _, err := exec.LookPath("git"); err != nil {

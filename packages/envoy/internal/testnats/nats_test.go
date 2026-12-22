@@ -214,7 +214,11 @@ func TestAHandOutLetsAClientPartWayThroughItsHandshakeFinishIt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("dial the server: %v", err)
 	}
-	defer conn.Close()
+	defer func() {
+		if err := conn.Close(); err != nil {
+			t.Errorf("close the raw client: %v", err)
+		}
+	}()
 	if end.bounded {
 		if err := conn.SetDeadline(end.end); err != nil {
 			t.Fatal(err)
@@ -492,6 +496,49 @@ func TestARefusedReloadAnswersWithTheServersReasonAndKeepsTheOldConfiguration(t 
 	}
 	if _, err := AwaitConnectSeed(t, uri, ""); !errors.Is(err, natsgo.ErrAuthorization) {
 		t.Fatalf("a client with no credential after the refused reload: %v, want %v", err, natsgo.ErrAuthorization)
+	}
+}
+
+//nolint:paralleltest // it holds flagsMu, which every server start and reload in the process waits for.
+func TestAReloadThatFailsAfterTakingTheFlagsLockLetsItGo(t *testing.T) {
+	server, uri := Start(t)
+	conn := Connect(t, uri)
+	defer conn.Close()
+	flagsMu.Lock()
+	unlock := sync.OnceFunc(flagsMu.Unlock)
+	t.Cleanup(unlock)
+	failed := &fatalRecorder{TB: t}
+	returned := false
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = server.reloadHeld(failed, server.natsServer(), nil, boundOf(t))
+		returned = true
+	}()
+	relay := server.relay
+	testwait.Until(t, "the Reload to release its first hold while the flags lock is taken", func() (bool, bool) {
+		relay.mu.Lock()
+		defer relay.mu.Unlock()
+		for join := range relay.joins {
+			if join.injected > 0 {
+				return relay.holds == 0, relay.holds == 0
+			}
+		}
+		return false, false
+	})
+	// Frozen while the Reload waits for flagsMu, the relay fails the Reload's next hold once it has
+	// the lock, before it reads the nil options.
+	thaw := server.Freeze(t)
+	defer thaw()
+	unlock()
+	testwait.Receive(t, "the Reload's next hold to fail on the frozen relay", done)
+	if !flagsMu.TryLock() {
+		flagsMu.Unlock()
+		t.Fatal("the failed Reload kept the flags lock")
+	}
+	flagsMu.Unlock()
+	if returned || !strings.Contains(failed.message, "the relay is frozen or holds the server's replies") {
+		t.Fatalf("the Reload returned (%t) with failure %q, want its next hold to fail on the frozen relay", returned, failed.message)
 	}
 }
 
