@@ -1572,9 +1572,10 @@ func (e *Engine) judgeEachOnChecks(ctx context.Context, tx pgx.Tx, issues []reco
 }
 
 // tellEachStanding tells the owning architect of each live issue of the project in verifying, once
-// each UTC day at the first controller tick of the day, each term other than an agreed check with
-// no pass that holds its close (close-wait-standing): the controller reads that wait from
-// close_waits. An issue with no such term is not told, and a term that stands no more is not named.
+// each UTC day at the first controller tick of the day, each term that holds its close
+// (close-wait-standing, architectStandingTerms). A wait that only an agreed check's result ends is
+// not told: the controller reads it from close_waits. An issue with no other term is not told, and
+// a term that stands no more is not named.
 func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []record.Issue) error {
 	now := e.now()
 	for _, live := range issues {
@@ -1628,6 +1629,10 @@ func (e *Engine) tellEachStanding(ctx context.Context, tx pgx.Tx, issues []recor
 	return nil
 }
 
+// architectStandingTerms is each term of stored that the daily notice names. While an agreed check
+// has no pass, a production check open, opening or closed not_run waits for that check's result
+// (the tester's looks report pending until it comes), so its term is left out; a defect stays,
+// since only a next change ends it. Every production term is named once the agreed checks pass.
 func architectStandingTerms(stored record.StoredWait) []string {
 	since := func(at time.Time) string { return at.UTC().Format(time.RFC3339) }
 	var terms []string
@@ -1650,8 +1655,7 @@ func architectStandingTerms(stored record.StoredWait) []string {
 		terms = append(terms, fmt.Sprintf("Its pull request %s holds it (%s) since %s.", prName(held.Repo, held.Number), held.Hold, since(held.Since)))
 	}
 	for _, production := range stored.ProductionHolds() {
-		// After a not_run close, a result for the agreed check is the way out: the controller's wait.
-		if production.Outcome == record.CheckNotRun && len(stored.Checks) > 0 {
+		if production.Outcome != record.CheckDefect && len(stored.Checks) > 0 {
 			continue
 		}
 		state := production.State
