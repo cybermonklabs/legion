@@ -37,7 +37,12 @@ test("issue events keep both takeover receipts and receipts from before takeover
     block_id: "task",
     tree: "ACME-1",
   };
-  const takeover = { ...original, kind: "takeover", revision: 2, issues: ["ACME-2", "ACME-3"] };
+  const takeover = {
+    ...original,
+    kind: "takeover" as const,
+    revision: 2,
+    issues: ["ACME-2", "ACME-3"],
+  };
   expect(IssueEventChangesSchema.parse({ taken_in: takeover }).taken_in).toEqual(takeover);
   expect(IssueEventPayloadSchema.parse({ taken_in: takeover }).taken_in).toEqual(takeover);
   expect(IssueEventChangesSchema.parse({ taken_in: original }).taken_in).toEqual(original);

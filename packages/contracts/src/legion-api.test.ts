@@ -3001,9 +3001,11 @@ test("every request the plugin sends parses and names its required fields", () =
 });
 
 test("take-in answers distinguish takeover from joining an unplanned child", () => {
-  const legacy = fixture("take-in.json") as Record<string, unknown>;
+  const legacy = z
+    .strictObject({ operation: z.string(), state: z.literal("pending") })
+    .parse(fixture("take-in.json"));
   expect(LegionTakeInResponse.parse(legacy)).toEqual(legacy);
-  for (const kind of ["take_in", "takeover"]) {
+  for (const kind of ["take_in", "takeover"] as const) {
     const answer = { ...legacy, kind };
     expect(LegionTakeInResponse.parse(answer)).toEqual(answer);
   }
@@ -3027,7 +3029,7 @@ test("a takeover acknowledgement requires a non-negative management revision", (
 test("an acknowledgement answer without a claim-ending warning still parses", () => {
   const answer = {
     operation: "f229c725-8f51-4293-815b-2174bda25122",
-    state: "acknowledged",
+    state: "acknowledged" as const,
   };
   expect(LegionAcknowledgeTakeoverResponse.parse(answer)).toEqual(answer);
 });
