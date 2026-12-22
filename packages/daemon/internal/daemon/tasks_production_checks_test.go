@@ -27,7 +27,7 @@ func TestTwoMergingTasksEachGetACheckBeforeTheIssueCloses(t *testing.T) {
 	proof := newLiveProofOn(t, workflowNATS(t))
 	r := newTasksPodRig(t, &proof, false)
 	r.ownerStepsRig = seededOwnerStepsRig(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1,
-		config.Project{}, nil)
+		config.Project{ProductionCheck: claim.RoleTester}, nil)
 	r.boot()
 	r.registerArchitects()
 	owner := r.worker(claim.RoleArchitect)
