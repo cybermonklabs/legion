@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -586,9 +585,9 @@ func TestATokenFromItsExpiryOnGets401TokenExpired(t *testing.T) {
 // cache's clock (KeptToken.ExpiresBy) has passed, whatever the read said.
 //
 // Control: personalTokenActor reading Expired alone answers both requests 200.
+//
+//nolint:paralleltest // it counts the requests waiting on a token's flight in the whole process (requestsWaitingOnATokenFlight), which would count every parallel test's too.
 func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
-	// Not parallel: it counts the requests waiting on a token's flight in the whole process
-	// (requestsWaitingOnATokenFlight), which would count every parallel test's too.
 	_, database := newTestHandlerWithStore(t)
 	at := databaseNow(t, database.Pool).Add(time.Minute)
 	fake := clocktest.New(time.Now())
@@ -612,12 +611,7 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 		return answer
 	}
 	answers := []<-chan *httptest.ResponseRecorder{whoami()}
-	waitUntil(t, "the first request's write of the token's use to wait on the row lock", func() bool {
-		var waiting int
-		err := database.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity
-			where datname = current_database() and wait_event_type = 'Lock' and query like 'update `+kind.table+` set last_used_at%'`).Scan(&waiting)
-		return err == nil && waiting > 0
-	})
+	waitUntil(t, "the first request's write of the token's use to wait on the row lock", func() bool { return lockWaiters(t, database) > 0 })
 	fake.Advance(left + time.Second)
 	answers = append(answers, whoami())
 	waitUntil(t, "both requests to wait on the first one's lookup", func() bool { return requestsWaitingOnATokenFlight() == 2 })
@@ -637,24 +631,7 @@ func TestARequestJoinedToALookupPastTheTokensExpiryIsRefused(t *testing.T) {
 // select on that path is the request's wait on the flight it opened or joined
 // (identity.Cache.joinOnce); the flight's read runs on a goroutine of its own, under no request.
 func requestsWaitingOnATokenFlight() int {
-	stacks := make([]byte, 1<<20)
-	for {
-		n := runtime.Stack(stacks, true)
-		if n < len(stacks) {
-			stacks = stacks[:n]
-			break
-		}
-		stacks = make([]byte, 2*len(stacks))
-	}
-	waiting := 0
-	for stack := range strings.SplitSeq(string(stacks), "\n\n") {
-		header, _, _ := strings.Cut(stack, "\n")
-		if strings.Contains(header, "[select") && strings.Contains(stack, "identity.(*Cache).joinOnce(") &&
-			strings.Contains(stack, "api.(*server).personalTokenActor(") {
-			waiting++
-		}
-	}
-	return waiting
+	return goroutinesParkedIn("select", "identity.(*Cache).joinOnce(", "api.(*server).personalTokenActor(")
 }
 
 // A request whose token's expiry comes while both of its lookups run late is refused 401

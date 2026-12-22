@@ -107,6 +107,12 @@ type socketClient struct {
 	database *store.Store
 }
 
+// newSocketClient is the page's side of conn, an upgraded live socket; it reads nothing until
+// read.
+func newSocketClient(conn *gws.Conn) *socketClient {
+	return &socketClient{conn: conn, frames: make(chan []byte, 4096), ended: make(chan struct{})}
+}
+
 // open dials the socket, failing the test unless the upgrade succeeds; it reads nothing until read.
 func (rig *liveSocketRig) open(t *testing.T, dialer *gws.Dialer, header http.Header) *socketClient {
 	t.Helper()
@@ -133,7 +139,7 @@ func openLiveSocketAt(t *testing.T, dialer *gws.Dialer, url string, header http.
 		t.Fatalf("open %s: %v (%s)", url, err, status)
 	}
 	testcleanup.Add(t, func() { _ = conn.Close() })
-	return &socketClient{conn: conn, frames: make(chan []byte, 4096), ended: make(chan struct{})}
+	return newSocketClient(conn)
 }
 
 // dialLive dials url with dialer and answers what the dial answered. The handshake ends on the

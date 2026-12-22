@@ -1028,8 +1028,9 @@ func requireProofStoreRefusal(t *testing.T, response *httptest.ResponseRecorder)
 // PROOF_STORE_UNAVAILABLE with Retry-After: 1, never as the broker's fault or as a
 // refusal of the token, and its one log line names the store and the failure's class alone: not
 // the broker, not the database's words and not the token.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestAProofStoreThatFailsGets503ProofStoreUnavailable(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	rig := newBrokerTokenRig(t, func(o *ciphertoken.Options) { o.Replay = failingProofStore{} })
 	caller := newBrokerCaller(t)
 	const access = "a-token-whose-proof-cannot-be-recorded"
@@ -1087,8 +1088,9 @@ func TestProofStoreFaultClassifiesCanceledBeforeTimeout(t *testing.T) {
 // A broker that cannot be reached is still the broker's fault, 503 BROKER_UNAVAILABLE, and its log
 // line names the broker: the proof store's refusal is only the residue the broker's check leaves,
 // and the store is never asked about a token the broker did not answer for.
+//
+//nolint:paralleltest // it swaps the default logger (captureLog, logtest.SetDefault).
 func TestABrokerThatCannotBeReachedStillGets503BrokerUnavailable(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	refused := "http://" + testport.Refused(t)
 	asked := &atomic.Int64{}
 	rig := newBrokerTokenRig(t, func(o *ciphertoken.Options) {

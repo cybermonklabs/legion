@@ -2,6 +2,7 @@ package api
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -131,6 +132,22 @@ func goroutinesStartedBy(parent uint64) []string {
 		}
 	}
 	return started
+}
+
+// goroutinesParkedIn counts the goroutines parked in state, the wait their trace's header names
+// ("select", "chan receive"), whose trace holds every one of frames, each a function's call as it
+// opens a stack frame (`<package>.<func>(`), read from one dump of every goroutine. It reads a
+// wait the code under test neither logs nor signals, and counts every test's goroutines that park
+// there, so a row that reads it runs alone.
+func goroutinesParkedIn(state string, frames ...string) int {
+	parked := 0
+	for _, trace := range goroutinetest.Traces() {
+		header, body, _ := strings.Cut(trace, "\n")
+		if strings.Contains(header, "["+state) && !slices.ContainsFunc(frames, func(frame string) bool { return !strings.Contains(body, frame) }) {
+			parked++
+		}
+	}
+	return parked
 }
 
 // pastTheRun is a span longer than any run of a test binary of this package: longer than the

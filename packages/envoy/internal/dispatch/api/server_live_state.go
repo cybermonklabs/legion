@@ -40,6 +40,11 @@ type serverLiveState struct {
 	// check before it checks its caller, so an armed check does not show that the one before has
 	// returned.
 	heartbeatChecks atomic.Int64
+	// liveChecksAwaitingUpgrade counts the live sockets whose checks have begun to wait for their
+	// upgrade's resolution of its caller (whileCallerResolves, liveUpgradeResolvedKey). Only a
+	// test reads it: a socket arms no check while it waits there, so no armed check shows that
+	// the wait has begun.
+	liveChecksAwaitingUpgrade atomic.Int64
 	// roomReadsStarted counts the document sockets' project reads that have started, each on its
 	// read timer, which fires before a check at its moment is counted in heartbeatChecks, and
 	// roomReadsAnswered those whose answer reached their socket's loop (whileCallerResolves). Only a

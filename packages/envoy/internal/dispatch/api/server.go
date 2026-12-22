@@ -1880,6 +1880,7 @@ func (s *server) whileCallerResolves(stillResolves, readsRoom func(*http.Request
 			// the caller is resolved again rather than shortening the interval.
 			kept, _ := check.Context().Value(brokerSocketKeptKey{}).(*brokerSocketKept)
 			if resolved, ok := check.Context().Value(liveUpgradeResolvedKey{}).(chan struct{}); ok {
+				s.liveChecksAwaitingUpgrade.Add(1)
 				select {
 				case <-ctx.Done():
 					return
