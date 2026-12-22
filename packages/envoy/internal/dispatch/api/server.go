@@ -1372,7 +1372,7 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 // judgeStep judges a step by the same rows.
 func (s *server) routeLayers(route apiRoute) http.HandlerFunc {
 	handler := route.Handler
-	for i := len(routeLayerTable) - 1; i >= 0; i-- {
+	for i := len(routeLayerTable) - 2; i >= 0; i-- {
 		layer := routeLayerTable[i]
 		if layer.applies(&route) {
 			handler = layer.wrap(s, route, handler)

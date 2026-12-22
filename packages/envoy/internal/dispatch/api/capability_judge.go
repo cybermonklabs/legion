@@ -258,6 +258,9 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 	}
 	unread := false
 	for _, layer := range routeLayerTable {
+		if route.Method == "" {
+			continue
+		}
 		if !layer.applies(route) {
 			continue
 		}
@@ -279,6 +282,9 @@ func (s *server) judgeStep(ctx context.Context, q queryer, r *http.Request, call
 			return atCallStep(judged.atCall), nil
 		case judged.marked != nil:
 			ctx = judged.marked
+		}
+		if route.Method == "" {
+			return allowedStep(), nil
 		}
 	}
 	atCall, err := judge(s, ctx, q, caller, step)
