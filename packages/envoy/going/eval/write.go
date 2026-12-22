@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
 // WriteSeed writes the seed into a migrated Dispatch database, in one transaction, as the rows a
@@ -447,8 +448,11 @@ func (w *seedWriter) writeArtifacts(ctx context.Context) error {
 
 // writeDocumentVersion writes version 1 of document id and indexes it as a version write does:
 // the markdown stored is the render of the seed's, with its blocks' ids and offsets, which is what
-// the block index reads; then the blocks, their windows, the document's references and their
-// excerpts, and for a spec its task progress, as cmd/dispatch-seed's writeDocument indexes one.
+// the block index reads, written through the accessor (versions.Insert) with its form row, which
+// records the schema version that reads the tree it rendered (pmdoc.DocumentSince); then the
+// blocks, their windows, the document's references and their excerpts, and for a spec its task
+// progress, as cmd/dispatch-seed's writeDocument indexes one. The database is migrated, so its
+// form is versions.HeadForm.
 func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown string, at time.Time, spec bool) error {
 	w.documents = append(w.documents, seededDocument{id: id, markdown: markdown})
 	tree, err := pmdoc.Parse(markdown)
@@ -463,16 +467,23 @@ func (w *seedWriter) writeDocumentVersion(ctx context.Context, id, markdown stri
 	for index, offset := range offsets {
 		blocks[index] = model.ArtifactBlock{ID: offset.ID, Type: offset.Type, From: offset.From, To: offset.To}
 	}
-	if _, err := w.tx.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown, authors, named, created_at)
-		values ($1, 1, $2, '[]', false, $3)
-	`, id, rendered, at); err != nil {
+	insert, args, err := versions.Insert(versions.InsertParams{
+		Columns:       "artifact_id, number, authors, named, created_at",
+		Values:        "$1, 1, '[]', false, $2",
+		Args:          []any{id, at},
+		Markdown:      rendered,
+		SchemaVersion: pmdoc.DocumentSince(tree),
+	})
+	if err != nil {
+		return fmt.Errorf("its version: %w", err)
+	}
+	if _, err := w.tx.Exec(ctx, insert, args...); err != nil {
 		return fmt.Errorf("its version: %w", err)
 	}
 	located := text.ExtractAt(rendered, text.Origins{})
 	// No block pointers and no typed facts, as cmd/dispatch-seed's writeDocument passes: the seed's
 	// documents hold no typed block (a decision, a reading or an ask), which is what both lists read.
-	_, _, blockWrite, err := refs.IndexBlocks(ctx, w.tx, id, 1, at, rendered, blocks, located, nil, text.Origins{}, refs.TypedFacts{})
+	_, _, blockWrite, err := refs.IndexBlocks(ctx, w.tx, versions.HeadForm, id, 1, at, rendered, blocks, located, nil, text.Origins{}, refs.TypedFacts{})
 	if err != nil {
 		return fmt.Errorf("index its blocks: %w", err)
 	}

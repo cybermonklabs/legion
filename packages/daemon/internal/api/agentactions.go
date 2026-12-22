@@ -31,6 +31,8 @@ type AgentActionResponse struct {
 	// still failed or retired after a retry of a phase worker, whose start the issue's phase
 	// queued and runs once that start comes (the 202 answer, retryStart).
 	State string `json:"state"`
+	// Claim is the token of the stopped claim, present on a stop answer.
+	Claim string `json:"claim,omitempty"`
 	// SuspendedBy is who suspended the agent while its claim is suspended — operator, controller,
 	// daemon, exit, released or unknown (supervise.SuspendSource) — and absent otherwise.
 	SuspendedBy string `json:"suspendedBy,omitempty"`
@@ -340,6 +342,9 @@ func (s *server) answerAgentAction(w http.ResponseWriter, r *http.Request, targe
 		SuspensionHeld:    view.SuspensionHeld,
 		SuspensionHeldBy:  string(view.SuspensionHeldBy),
 		PhaseNotRestarted: notRestarted,
+	}
+	if did == stopOp.did {
+		answer.Claim = string(target.token)
 	}
 	if view.State == supervise.StateSuspended {
 		answer.SuspendedBy = string(view.SuspendedBy)
