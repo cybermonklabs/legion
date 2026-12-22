@@ -145,7 +145,7 @@ export function IssueHeader({
   sidebarFolded = false,
   state,
 }: {
-  /** Conversation reads cached header facts; it does not open Dashboard or load GitHub. */
+  /** Views outside Dashboard use known or cached facts rather than starting its reads. */
   deferBackgroundReads?: boolean;
   documentArtifact: Artifact | undefined;
   isClosed: boolean;
@@ -385,7 +385,7 @@ export function IssueHeader({
   // Either way it is held (`aria-disabled`), never disabled: it keeps the focus the reader's pick
   // handed back to it, and a press of it opens nothing.
   const statusHeld = isClosed || statusBusy;
-  // On a cold Conversation visit, the route to Dashboard stays visible without a guessed count.
+  // Without Dashboard's reads, its link stays visible without a guessed count.
   const { agentsTurn, waitingOnYou } = useWhoseTurn(issue, !deferBackgroundReads);
   const whoseTurn =
     waitingOnYou === null

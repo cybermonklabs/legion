@@ -674,7 +674,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     // (`theBoxThatScrollsIt`).
     <section className="@container" ref={page}>
       <IssueHeader
-        deferBackgroundReads={activeTab === "conversation"}
+        deferBackgroundReads={activeTab !== "dashboard"}
         documentArtifact={spec}
         isClosed={isClosed}
         issue={issue.data}

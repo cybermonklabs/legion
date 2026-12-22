@@ -5,6 +5,7 @@ import { type ReactNode, useState } from "react";
 import { api, isFinalGitHubProxyError } from "../../api/client";
 import { GITHUB } from "../../api/queries";
 import type { ExternalLink } from "../../api/types";
+import { dsTextAction } from "../../components/design-controls";
 import { TruncatedText } from "../../components/TruncatedText";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { safeExternalHref } from "../../lib/external-href";
@@ -329,7 +330,7 @@ export function GitHubLink({
           <button
             aria-disabled={askedForDetails}
             aria-label={`${detailsLabel} for ${repository}${number}`}
-            className={`ds-control ml-2 rounded-md px-1 text-xs underline ${linkText} ${linkHoverText}`}
+            className={`${dsTextAction} ml-2 rounded-md px-1 underline`}
             onClick={askedForDetails ? undefined : () => setRequested(link.url)}
             type="button"
           >

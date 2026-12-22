@@ -1341,7 +1341,10 @@ test("a cold Conversation defers GitHub facts and reuses the exact Dashboard cou
   await page.goto(conversation(data));
   const request = page.locator("[data-header-pull-request]");
   const turn = page.getByTestId("issue-whose-turn");
-  const gitReads = () => getPaths(traffic).filter((path) => path.startsWith("/api/github/"));
+  const gitReads = () =>
+    traffic.requests
+      .filter(({ method, path }) => method === "GET" && path.startsWith("/api/github/"))
+      .map(({ path }) => path);
   await expectNothingLater(page, traffic, async () => {
     const address = request.getByRole("link");
     await expect(address).toHaveAttribute("href", pull.url);
