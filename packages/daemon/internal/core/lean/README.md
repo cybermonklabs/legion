@@ -46,13 +46,16 @@ bazel build //packages/daemon/internal/core/lean:Cores.Workflow.Step   # one mod
 Each module is a target of its own, named after it: `lake build <module>` in a project that holds its source, its imports' sources and their builds, so Lake builds that module alone, and Bazel's caches rebuild a changed module and its importers and nothing else.
 A broken proof or a `#guard_msgs` axioms line fails the module's build.
 An entry's `<id>_test` runs each Go test target `go_tests` names for it, built with the tag `leancopy` and linked with the archive of its `lean.archive` (`<id>_link`, through the label_flag `:link` every Go package that links Lean takes as `cdeps`), in a writable copy of their runfiles beside the project with the source and the build of each of the entry's modules and nothing else, so each `TestLean_` test's own `lake build` finds every module it names built and no test builds Lean.
-It fuzzes the entry's fuzz target for 60 s beside them, then holds each test the entry names to a pass, the targets' packages to `go.packages`, and the run to the entry's `limit`, the target's deadline.
-`harness_test` does the same for the harness every copy links.
+It runs the comparisons with fixed seeds and replays the entry's checked-in Go fuzz corpus without generating new inputs.
+The corpus lives in the Go test's `testdata/fuzz/<target>` or this package's `replay/<entry-id>`; the runner requires a passing replay for every file.
+If both directories contain a file with the same name, the runner fails rather than overwriting either input.
+It also requires each test the entry names to pass, the targets' packages to match `go.packages`, and the run to finish within the entry's `limit`.
+`harness_test` runs the harness's Go test packages and checks their verdicts; it has no fuzz target.
 `leancores` refuses a theorem name registered twice, whether the two registrations are in one step entry or in different step entries.
 A theorem or fault whose `module` the entry's `lean.modules` and `lean.archive` do not reach is refused by `leancores`: add that module to `lean.modules`.
 So is a module of `Cores` that no step entry, model entry or the harness reaches through its `lean.modules`, its `lean.archive` and their imports: a module's target builds only for a test that reaches it, and CI builds only the tests it selects, so CI would never check that module's proofs. Add it to the `lean.modules` of the entry, model entry or harness whose proofs it holds.
-Every fuzz run runs `<id>_fuzz_binary`: the fuzz package's test built with `-d=libfuzzer` on every package (rules_go's `gc_goopts` setting), the compiler flag `go test -fuzz` adds. Built without it, as rules_go builds a test, the binary warns that it "was not built with coverage instrumentation" and fuzzes blind.
-Each fuzz run names its workers: two beside the entry's tests, and four for `<id>_fuzz_compare` on any machine. Left to itself, the engine starts a worker for every CPU Go counts, each a process with the Lean runtime, which on a large machine is far too many: 288 workers filled 24 GiB and stalled a 30-minute run. `nproc` is no bound either: it reads 288 on a dev box with no CPU limit.
+
+`<id>_fuzz_compare` uses `<id>_fuzz_binary`, built with Go's coverage instrumentation (`-d=libfuzzer`), and four workers on every machine.
 
 The take-in rule (`workflow.Acquire` and `workflow.TakenInMayStart`, `Cores/Workflow/Acquire.lean`) is a stateless comparison, not an event step.
 `models_test` checks its proofs and refutes its planted rules (`Cores/Workflow/Faults/Acquire.lean`) through the model entry `entries/models/acquire.json`.
@@ -86,7 +89,7 @@ leancompare: target=<name> seeds=<n> differences=<k> first_seed=<s> last_seed=<e
 
 For a fresh-seed run, `first_seed` to `last_seed` is the range it compared, which `LEANCOPY_SEED=<s> LEANCOPY_COUNT=<n>` runs again; for a fuzz run, `seeds` counts the engine's executions and `first_seed` and `last_seed` are the failing seed, or `none`. Each failing seed is printed (`difference at seed <n>`) and kept in the outputs directory (`LEANCOMPARE_OUTPUTS`, or a new directory the run names): `failures.txt`, or the fuzz run's failing input. `LEANCOMPARE_PLANT=1` plants one difference, so a run that sets it must fail. `LEANCOPY_DURATION` and `LEANCOMPARE_FUZZTIME` shorten a run for a quick look.
 
-A failing seed becomes a fixed seed by a pull request that adds the file `<fuzz package>/testdata/fuzz/<fuzz target>/seed-<n>`, holding `go test fuzz v1` and `uint64(<n>)` (`cores.bzl` says why that is enough); the fixed-seed test and the entry test then compare it on every run.
+A failing seed becomes a fixed seed when you add a file named `seed-<n>` to either corpus directory above. The file holds `go test fuzz v1` and `uint64(<n>)` on separate lines, as in `replay/step-daemon/seed-6580`. The fixed-seed test and the entry test then compare it on every run.
 
 ### With Lake and go, without Bazel
 
