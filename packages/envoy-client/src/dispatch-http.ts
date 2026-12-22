@@ -3105,7 +3105,7 @@ export class DispatchClient {
    *  it names one: a pass must stand at every such open head, or with none open at the final head
    *  of the pull request that merged last. A branch result must hold its work's merge. The newest
    *  such result decides, unless a pass and a fail both count at that commit. A live check reads
-   *  its program's current deploy. `at` names one 40-hex commit and leaves today's deploy out. At
+   *  its program's current deploy. `at` names one whole commit and leaves today's deploy out. At
    *  a cut (`read`) the checks and results recorded by then, and whether a pass stands left out. */
   async issueResults(issue: string, at?: string, read: AsOfRead = {}): Promise<IssueCheckResults> {
     return this.#read(

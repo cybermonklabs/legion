@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -227,6 +228,160 @@ func audienceOf(t *testing.T, response *httptest.ResponseRecorder) model.WriteRe
 		t.Fatalf("write carries no recipients: %s", response.Body.String())
 	}
 	return *answer.Recipients
+}
+
+func TestAcceptedDirectRepliesReachTheirAuthorsInbox(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	root := f.write(t, "/api/v1/agents/recipient/messages", map[string]any{
+		"body": "What happened?", "delivery": "steer",
+	}, false)["id"].(string)
+	actor := model.Actor{Kind: "session", ID: "recipient"}
+	accepted := f.request(t, http.MethodPost, "/api/v1/messages/"+root+"/deliveries/1/accept",
+		map[string]any{"actor": actor}, true, "", false)
+	if accepted.Code != http.StatusOK {
+		t.Fatalf("accept direct message: %d %s", accepted.Code, accepted.Body.String())
+	}
+	var attempt struct {
+		AcceptedAs string `json:"accepted_as"`
+	}
+	if err := json.Unmarshal(accepted.Body.Bytes(), &attempt); err != nil || attempt.AcceptedAs != "user_turn" {
+		t.Fatalf("accept response = %s, error = %v; want accepted_as user_turn", accepted.Body.String(), err)
+	}
+	for _, body := range []string{"I am looking.", "Here is the answer."} {
+		response := f.request(t, http.MethodPost, "/api/v1/messages/"+root+"/reply?follow_up=true",
+			map[string]any{"actor": actor, "attempt": 1, "body": body}, true, "", false)
+		if response.Code != http.StatusCreated {
+			t.Fatalf("reply: %d %s", response.Code, response.Body.String())
+		}
+		var reply model.Message
+		if err := json.Unmarshal(response.Body.Bytes(), &reply); err != nil {
+			t.Fatal(err)
+		}
+		audience := audienceOf(t, response)
+		if !audience.Known || !slices.ContainsFunc(audience.Items, func(item model.WriteRecipient) bool {
+			return item.Kind == "person" && item.ID == "alice" && item.State == "inbox"
+		}) {
+			t.Errorf("reply %s audience = %#v, want alice in the Inbox", reply.ID, audience)
+		}
+		assertRecipientInboxRow(t, f, "alice", root, reply.ID, "agent")
+	}
+	assertRecipientInboxAbsent(t, f, "bob", root)
+}
+
+func TestAcceptedCommandReceiptsDoNotReachTheInbox(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, body string
+		accepted   bool
+		wantInbox  bool
+	}{
+		{"slash command", "/model example", true, false},
+		{"bang command", "!echo ok", true, false},
+		{"unaccepted command", "/model example", false, true},
+		{"ordinary message", "What happened?", true, true},
+		{"leading space", " /model example", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRecipientFixture(t)
+			root := f.write(t, "/api/v1/agents/recipient/messages", map[string]any{
+				"body": tc.body, "delivery": "steer",
+			}, false)["id"].(string)
+			actor := model.Actor{Kind: "session", ID: "recipient"}
+			if tc.accepted {
+				accepted := f.request(t, http.MethodPost, "/api/v1/messages/"+root+"/deliveries/1/accept",
+					map[string]any{"actor": actor}, true, "", false)
+				if accepted.Code != http.StatusOK {
+					t.Fatalf("accept: %d %s", accepted.Code, accepted.Body.String())
+				}
+			}
+			input := map[string]any{"actor": actor, "attempt": 1, "body": "Done."}
+			if tc.accepted && (strings.HasPrefix(tc.body, "/") || strings.HasPrefix(tc.body, "!")) {
+				input["command_outcome"] = "ran"
+			}
+			response := f.request(t, http.MethodPost, "/api/v1/messages/"+root+"/reply", input, true, "", false)
+			if response.Code != http.StatusCreated {
+				t.Fatalf("reply: %d %s", response.Code, response.Body.String())
+			}
+			audience := audienceOf(t, response)
+			hasPerson := slices.ContainsFunc(audience.Items, func(item model.WriteRecipient) bool {
+				return item.Kind == "person" && item.ID == "alice" && item.State == "inbox"
+			})
+			if !audience.Known || hasPerson != tc.wantInbox {
+				t.Errorf("audience = %#v, want alice in Inbox = %t", audience, tc.wantInbox)
+			}
+			for _, state := range []string{"unread", "inbox"} {
+				pageResponse := f.request(t, http.MethodGet, "/api/v1/me/replies?kind=agent&state="+state, nil, false, "", false)
+				if pageResponse.Code != http.StatusOK {
+					t.Fatalf("Inbox %s: %d %s", state, pageResponse.Code, pageResponse.Body.String())
+				}
+				var page displaymodel.MyRepliesResponse
+				if err := json.Unmarshal(pageResponse.Body.Bytes(), &page); err != nil {
+					t.Fatal(err)
+				}
+				hasRow := slices.ContainsFunc(page.Rows, func(row displaymodel.MyReplyRow) bool { return row.ThreadID == root })
+				if hasRow != tc.wantInbox {
+					t.Errorf("Inbox %s contains %s = %t, want %t", state, root, hasRow, tc.wantInbox)
+				}
+			}
+		})
+	}
+}
+
+func TestIssueMessageReplyStillReachesAuthorsInbox(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	path := "/api/v1/issues/" + f.issue + "/messages"
+	root := f.write(t, path, map[string]any{"body": "What is the issue status?"}, false)["id"].(string)
+	response := f.request(t, http.MethodPost, path, map[string]any{
+		"body": "It is ready.", "in_reply_to": root, "actor": model.Actor{Kind: "session", ID: "recipient"},
+	}, true, "", false)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("issue reply: %d %s", response.Code, response.Body.String())
+	}
+	var reply model.Message
+	if err := json.Unmarshal(response.Body.Bytes(), &reply); err != nil {
+		t.Fatal(err)
+	}
+	audience := audienceOf(t, response)
+	if !audience.Known || !slices.ContainsFunc(audience.Items, func(item model.WriteRecipient) bool {
+		return item.Kind == "person" && item.ID == "alice" && item.State == "inbox"
+	}) {
+		t.Errorf("issue reply audience = %#v, want alice in the Inbox", audience)
+	}
+	assertRecipientInboxRow(t, f, "alice", root, reply.ID, "message")
+	assertRecipientInboxAbsent(t, f, "bob", root)
+}
+
+func recipientInbox(t *testing.T, f *recipientFixture, login string) displaymodel.MyRepliesResponse {
+	t.Helper()
+	response := f.request(t, http.MethodGet, "/api/v1/me/replies?kind=reply,agent&state=inbox", nil, false, "", false, login)
+	if response.Code != http.StatusOK {
+		t.Fatalf("%s's Inbox: %d %s", login, response.Code, response.Body.String())
+	}
+	var page displaymodel.MyRepliesResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil {
+		t.Fatal(err)
+	}
+	return page
+}
+
+func assertRecipientInboxRow(t *testing.T, f *recipientFixture, login, root, reply, kind string) {
+	t.Helper()
+	page := recipientInbox(t, f, login)
+	if !slices.ContainsFunc(page.Rows, func(row displaymodel.MyReplyRow) bool {
+		return row.ThreadID == root && row.Kind == kind && row.Reply.ID == reply && row.Unread
+	}) {
+		t.Errorf("%s's Inbox = %#v, want unread %s thread %s with reply %s", login, page.Rows, kind, root, reply)
+	}
+}
+
+func assertRecipientInboxAbsent(t *testing.T, f *recipientFixture, login, root string) {
+	t.Helper()
+	page := recipientInbox(t, f, login)
+	if slices.ContainsFunc(page.Rows, func(row displaymodel.MyReplyRow) bool { return row.ThreadID == root }) {
+		t.Errorf("%s's Inbox exposes another person's thread %s", login, root)
+	}
 }
 
 // Each row drives the real v1 or v2 handler and then lets the publisher process the events. Each

@@ -176,9 +176,10 @@ func TestAResultsScopeBesideANamedProjectScopeIsRefused(t *testing.T) {
 // field of it, in the forms the broker mints, since what it may write is held to that run's
 // commit and job; one that carries none, a run missing a field, a run whose workflow_ref is not
 // its repository, a path and a branch (oauthwire.JobWorkflowPath), or a run whose commit or
-// workflow commit is not 40 lowercase hex or whose run, attempt or check run is not a positive
-// decimal, is no session's credential even to a verifier that serves results tokens. So is one
-// naming no project, two projects, no person, or a service, none of which a result entry mints,
+// workflow commit is no whole commit id (40 lowercase hex, or 64 in a SHA-256 repository) or
+// whose run, attempt or check run is not a positive decimal, is no session's credential even to a
+// verifier that serves results tokens. So is one naming no project, two projects, no person, or a
+// service, none of which a result entry mints,
 // and a run beside any token but a results token: a read-only token, a job's public and named
 // tokens, and an approve-only token.
 // The negative control is the whole results token on the same verifier, which it accepts.
