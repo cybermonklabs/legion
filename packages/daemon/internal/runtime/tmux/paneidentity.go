@@ -22,29 +22,36 @@ import (
 )
 
 // A pane's own Dispatch identity under dispatch_token_broker (Options.DispatchTokenBroker). Each Oh
-// My Pi pane's `dispatch` trades the box's machine identity at the secrets broker for a token of
-// the Oh My Pi session the pane runs, proved with a key of the pane's own, so Dispatch reads each
-// write as that role's proven session rather than as the shared bearer. The broker admits such a
-// trade only under a registration this daemon wrote (cipher.Client.RegisterPaneSession): the
-// launch makes the pane's key, chooses or reads the session the pane runs, and registers the two
-// at the launch's generation before the pane opens, under the launch lock and past the refusal of
-// a claim whose process still runs, so no registration of a live pane's session is written over.
-// A registration the broker refuses is a failed launch. The runtime writes the registration again
-// every cipher.RegistrationRenewal while the pane runs, takes it up again for a pane it adopts
-// after a restart from the record the launch left beside the key, and releases it at the pane's
-// end. A Claude Code pane is told the shared bearer, as before.
+// My Pi pane's `dispatch` trades at the secrets broker as the pane identity kind
+// (AGENT_SECRETS_MACHINE_IDENTITY=pane): it presents only the Oh My Pi session the pane runs, the
+// registrar that registered it (AGENT_SECRETS_PANE_REGISTRAR) and a proof of a key of the pane's
+// own, so Dispatch reads each write as that role's proven session rather than as the shared bearer.
+// The pane holds nothing of the box's machine identity: that token also trades for the daemon's own
+// entry, legion-daemon:<project>. The broker admits a pane's trade only under a registration this
+// daemon wrote with the box's machine identity (cipher.Client.RegisterPaneSession): the launch makes
+// the pane's key, chooses or reads the session the pane runs, and registers the two at the launch's
+// generation before the pane opens, under the launch lock and past the refusal of a claim whose
+// process still runs, so no registration of a live pane's session is written over. A registration
+// the broker refuses is a failed launch. The runtime writes the registration again every
+// cipher.RegistrationRenewal while the pane runs, takes it up again for a pane it adopts after a
+// restart from the record the launch left beside the key, and releases it at the pane's end. A
+// Claude Code pane is told the shared bearer, as before.
 
-// paneIdentityNames are the variables of the daemon's own environment that name the secrets broker
-// and the box's machine identity (envoy's cipherclient.MachineIdentity), which a pane inherits none
-// of (variablesTheRuntimeRemoves) and a broker pane is told explicitly, each the daemon has.
-var paneIdentityNames = []string{
-	cipherclient.BrokerURLVar, cipherclient.IdentityVar, cipherclient.MachineTokenFileVar,
-	cipherclient.MachineAudienceVar, cipherclient.PoolAudienceVar, cipherclient.PoolAccountVar,
+// The pane identity kind's variables: the kind a broker pane's AGENT_SECRETS_MACHINE_IDENTITY names,
+// and the variable that names the registrar, the machine the broker answered at the pane's own
+// registration, which the pane's trade names.
+const (
+	paneIdentityKind = "pane"
+	paneRegistrarVar = "AGENT_SECRETS_PANE_REGISTRAR"
+)
+
+// paneBrokerOwned are the variables that say how a pane trades at the secrets broker: those a broker
+// pane is told by the runtime, and those of the box's machine identity, which it is never told. No
+// operator's pane variable may name one under dispatch_token_broker (New).
+var paneBrokerOwned = []string{
+	cipherclient.BrokerURLVar, cipherclient.IdentityVar, paneRegistrarVar, cipherclient.KeyDirVar, shimwire.DispatchTokenBrokerVariable,
+	cipherclient.MachineTokenFileVar, cipherclient.MachineAudienceVar, cipherclient.PoolAudienceVar, cipherclient.PoolAccountVar,
 }
-
-// paneBrokerOwned are the variables a broker pane is told by the runtime, which no operator's pane
-// variable may name under dispatch_token_broker (New).
-var paneBrokerOwned = append([]string{cipherclient.KeyDirVar, shimwire.DispatchTokenBrokerVariable}, paneIdentityNames...)
 
 // paneCallBound bounds one registration write or release; paneRetryInitial and paneRetryMax bound
 // the wait after a renewal that failed for a reason a retry can change: the first wait is
@@ -61,11 +68,11 @@ const (
 const paneRegistrationFile = "registration.json"
 
 // paneBroker is the secrets broker a runtime under dispatch_token_broker registers its panes at,
-// under the box's machine identity, and pairs the -e pairs every broker pane is told beside its own
-// key directory: the broker, the box's machine identity and DISPATCH_TOKEN_BROKER=1.
+// under the box's machine identity, which only the daemon's own process holds, and url its address,
+// which every broker pane is told.
 type paneBroker struct {
 	client *cipher.Client
-	pairs  []string
+	url    string
 }
 
 // newPaneBroker is the pane broker of the daemon's environment environ: the broker
@@ -80,20 +87,22 @@ func newPaneBroker(environ []string, log *slog.Logger) (*paneBroker, error) {
 	if identity == nil {
 		return nil, fmt.Errorf("tmux runtime: dispatch_token_broker registers each Oh My Pi pane at the secrets broker under the box's machine identity, and %s names none", cipherclient.IdentityVar)
 	}
-	url := strings.TrimSpace(getenv(cipherclient.BrokerURLVar))
+	url := strings.TrimSuffix(strings.TrimSpace(getenv(cipherclient.BrokerURLVar)), "/")
 	if url == "" {
 		return nil, fmt.Errorf("tmux runtime: dispatch_token_broker registers each Oh My Pi pane at the secrets broker, and %s names none", cipherclient.BrokerURLVar)
 	}
-	var pairs []string
-	for _, name := range paneIdentityNames {
-		if value := strings.TrimSpace(getenv(name)); value != "" {
-			pairs = append(pairs, name+"="+value)
-		}
+	return &paneBroker{client: &cipher.Client{URL: url, HTTP: cipherclient.HTTPClient(), Machine: identity, Log: log}, url: url}, nil
+}
+
+// pairs are the -e pairs a broker pane is told in place of DISPATCH_TOKEN_FILE, NAME=value each: the
+// broker, the pane identity kind, registrar (the machine the broker answered at the pane's
+// registration), the pane's own key directory keyDir, and DISPATCH_TOKEN_BROKER=1. Nothing of the
+// box's machine identity is among them.
+func (b *paneBroker) pairs(registrar, keyDir string) []string {
+	return []string{
+		cipherclient.BrokerURLVar + "=" + b.url, cipherclient.IdentityVar + "=" + paneIdentityKind, paneRegistrarVar + "=" + registrar,
+		cipherclient.KeyDirVar + "=" + keyDir, shimwire.DispatchTokenBrokerVariable + "=1",
 	}
-	return &paneBroker{
-		client: &cipher.Client{URL: strings.TrimSuffix(url, "/"), HTTP: cipherclient.HTTPClient(), Machine: identity, Log: log},
-		pairs:  append(pairs, shimwire.DispatchTokenBrokerVariable+"=1"),
-	}, nil
 }
 
 // environValue reads environ, `os.Environ()` form, as os.Getenv reads the process's own: the first
@@ -167,33 +176,35 @@ func newPaneIdentity(spec runtime.SpawnSpec, byID string) (paneIdentity, error) 
 // agent-secrets directory (runtime.AgentSecretsDir) — the directory and both files at the mode and
 // in the group a pane reads them by (paneuser.Modes), owner-only with no pane user — and then
 // registers it at the broker, its caller holding the launch lock past the refusal of a live claim.
-// It answers the directory, the pane's AGENT_SECRETS_KEY_DIR.
-func (r *Runtime) registerPane(ctx context.Context, token claim.Token, identity paneIdentity) (string, error) {
+// It answers the directory, the pane's AGENT_SECRETS_KEY_DIR, and the machine the broker answered
+// as the registration's registrar, the pane's AGENT_SECRETS_PANE_REGISTRAR.
+func (r *Runtime) registerPane(ctx context.Context, token claim.Token, identity paneIdentity) (keyDir, registrar string, err error) {
 	dir := runtime.AgentSecretsDir(r.stateDir, token)
 	modes := r.pane.Modes()
 	if err := modes.MakeDir(dir, modes.Dir()); err != nil {
-		return "", fmt.Errorf("the pane's agent-secrets directory: %w", err)
+		return "", "", fmt.Errorf("the pane's agent-secrets directory: %w", err)
 	}
 	if err := modes.WriteFile(filepath.Join(dir, cipherclient.RoleKeyFile), modes.File(), string(identity.key)); err != nil {
-		return "", fmt.Errorf("write the pane's agent-secrets key: %w", err)
+		return "", "", fmt.Errorf("write the pane's agent-secrets key: %w", err)
 	}
 	record, err := json.Marshal(identity.registration)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	if err := modes.WriteFile(filepath.Join(dir, paneRegistrationFile), modes.File(), string(record)); err != nil {
-		return "", fmt.Errorf("write the record of the pane's registration: %w", err)
+		return "", "", fmt.Errorf("write the record of the pane's registration: %w", err)
 	}
-	if _, err := r.writePaneRegistration(ctx, identity.registration); err != nil {
-		return "", fmt.Errorf("register the pane's session %s at the secrets broker: %w", identity.registration.Session, err)
+	row, err := r.writePaneRegistration(ctx, identity.registration)
+	if err != nil {
+		return "", "", fmt.Errorf("register the pane's session %s at the secrets broker: %w", identity.registration.Session, err)
 	}
 	r.log.Info("tmux runtime: registered the pane's session at the secrets broker",
-		"claim", token, "session", identity.registration.Session, "generation", identity.registration.Generation)
-	return dir, nil
+		"claim", token, "session", identity.registration.Session, "generation", identity.registration.Generation, "registrar", row.Machine)
+	return dir, row.Machine, nil
 }
 
 // writePaneRegistration is one write of reg at the broker, bounded by paneCallBound.
-func (r *Runtime) writePaneRegistration(ctx context.Context, reg paneRegistration) (time.Time, error) {
+func (r *Runtime) writePaneRegistration(ctx context.Context, reg paneRegistration) (cipher.PaneSessionRow, error) {
 	ctx, cancel := context.WithTimeout(ctx, paneCallBound)
 	defer cancel()
 	return r.paneBroker.client.RegisterPaneSession(ctx, reg.Session, reg.Thumbprint, reg.Generation)
@@ -235,14 +246,14 @@ func (r *Runtime) keepPaneSession(token claim.Token, incarnation string, reg pan
 			if wait > 0 && r.clock.Sleep(ctx, wait) != nil {
 				return
 			}
-			expires, err := r.writePaneRegistration(ctx, reg)
+			row, err := r.writePaneRegistration(ctx, reg)
 			switch {
 			case ctx.Err() != nil:
 				return
 			case err == nil:
 				failed, wait = 0, cipher.RegistrationRenewal
 				log.Info("tmux runtime: wrote the pane's session registration at the secrets broker",
-					"expires_at", expires.UTC().Format(time.RFC3339), "next_write_in", wait.String())
+					"expires_at", row.ExpiresAt.UTC().Format(time.RFC3339), "next_write_in", wait.String())
 			case cipher.IsPermanent(err):
 				log.Error("tmux runtime: the secrets broker refused the pane's session registration for good; not writing it again", "error", err)
 				return
