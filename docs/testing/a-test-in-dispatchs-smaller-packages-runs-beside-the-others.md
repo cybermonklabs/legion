@@ -38,7 +38,7 @@ Every test of the package runs in parallel beside the others.
 
 Under Bazel, `cmd/dispatch` splits its default untagged tests among `dispatch_test` and `dispatch_test_shard_*`.
 Each shard owns its PostgreSQL server and runs up to eight tests at once unless the command sets `-test.parallel`.
-The serial tests that hold a wall-clock bound or need isolated transaction IDs run in `dispatch_alone_test` and `dispatch_autovacuum_test`.
+The wall-clock and transaction-ID checks run in `dispatch_alone_test`, `dispatch_autovacuum_test`, `dispatch_process_bounds_test`, and `dispatch_migrate_bounds_test`.
 A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
 `TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget` (`connection_budget_test.go`) stays serial and reserves all `testlimits.MaxProcessesAtOnce` slots before its shared `cmdtest.Build`, so no start sets `requireRunsAlone`'s environment marker and every start's memo lookup sees the environment of that build.
 

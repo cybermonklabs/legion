@@ -48,6 +48,20 @@ AUTOVACUUM = [
     "TestHNSWFreezeLetsPostgresCancelOrdinaryAutovacuum",
 ]
 
+# These cases spend their time on real deadlines or on the smallest supported connection
+# budget. Keep their serial work from accumulating in the ordinary shards.
+# keep
+PROCESS_BOUNDS = [
+    "TestDispatchShutdownEndsByTheExitDeadlineWhileALeasedPassWaitsOnTheStalledPublisher",
+    "TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget",
+]
+
+# keep
+MIGRATE_BOUNDS = [
+    "TestMigrateExitsNonZeroWhenARequiredPassFails",
+    "TestMigrateWaitTimesOutNamingEveryMissingPrerequisite",
+]
+
 # The rows that run builds of envoy-dispatch no go_binary stands for, which :checkout_builds makes
 # (checkout_builds.bzl): one with a Go overlay of a block schema a version ahead
 # (older_build_test.go), and one stamped with the commit of the files it is built from, whose
@@ -453,7 +467,7 @@ go_test(
     # tagged run's --test_filter still selects its tag's rows.
     args = [
         "-test.skip",
-        anchored(ALONE + AUTOVACUUM + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + MERGE_BOT_RECOVERY + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE + OPENAPI_DOCUMENT),
+        anchored(ALONE + AUTOVACUUM + PROCESS_BOUNDS + MIGRATE_BOUNDS + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + MERGE_BOT_RECOVERY + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE + OPENAPI_DOCUMENT),
     ],  # keep
     data = _DISPATCH_TEST_DATA,  # keep
     deadline = 300,  # keep
@@ -851,6 +865,42 @@ go_test_part(
     ],
     deadline = 300,
     services = ["postgres_autovacuum"],
+    shared = True,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "dispatch_process_bounds_test",
+    size = "medium",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(PROCESS_BOUNDS),
+        "-test.parallel=1",
+    ],
+    deadline = 300,
+    shared = True,
+    tags = [
+        "cpu:16",
+        "exclusive-if-local",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "dispatch_migrate_bounds_test",
+    size = "medium",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(MIGRATE_BOUNDS),
+        "-test.parallel=1",
+    ],
+    deadline = 300,
     shared = True,
     tags = [
         "cpu:16",
