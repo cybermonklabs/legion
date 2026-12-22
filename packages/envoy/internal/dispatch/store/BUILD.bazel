@@ -152,6 +152,7 @@ go_test(
         "github_read_attempts_test.go",
         "github_snippets_test.go",
         "github_token_seal_test.go",
+        "going_run_tables_migration_test.go",
         "graph_edges_block_ref_probe_test.go",
         "graph_edges_restatements_test.go",
         "graph_edges_test.go",
