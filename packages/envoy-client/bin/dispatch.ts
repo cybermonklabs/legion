@@ -3,6 +3,9 @@
 import { dispatchCommandUserAgent, runDispatchCli } from "../src/dispatch-cli";
 import { readFileText } from "../src/dispatch-file-text";
 import { exitProcess } from "../src/process-exit";
+// PLANTED FAULT (control, never to merge): the command refuses every call.
+process.stderr.write("planted fault: the dispatch command refuses every call\n");
+process.exit(3);
 
 // Every omp session reads this command through a pipe, and Bun's `process.exit` drops what a pipe
 // has not yet taken, so the process ends once stdout and stderr have taken every byte written to
