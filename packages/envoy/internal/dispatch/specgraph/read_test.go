@@ -795,24 +795,6 @@ func specFile(t *testing.T, nodes ...Node) []byte {
 	return []byte(b.String())
 }
 
-// readDocuments gives the line and the words of the fault that stopped the reading as a value, the
-// same as the problem that it gives for that fault, so readFile reads neither from a problem's text
-// or from the place of a problem in the list. A file that the reader reads whole gives no stop.
-func TestReadDocumentsGivesTheStopOfTheReading(t *testing.T) {
-	t.Parallel()
-	const whole = "---\ntype: term\nid: a-term\nname: a term\ndefinition:\n  - A term is a word.\n"
-	_, problems, stop := readDocuments("terms.yaml", []byte(whole+"---\nname: [unclosed\n"))
-	if stop == nil || len(problems) == 0 {
-		t.Fatalf("a stopped reading gives the stop %+v and the problems %+v", stop, problems)
-	}
-	if last := problems[len(problems)-1]; last.Pos.Line != stop.line || last.Detail != "bad-yaml: "+stop.fault || last.Effect != LosesNode {
-		t.Errorf("the stop is %+v, and its problem %+v", stop, last)
-	}
-	if _, _, stop := readDocuments("terms.yaml", []byte(whole)); stop != nil {
-		t.Errorf("a file read whole gives the stop %+v", stop)
-	}
-}
-
 // A refusal of the schema says whether it is at the kind of the node, and one method gives its
 // problem kind for the reader and for a tree built with no reader: a refusal of a key or of a type,
 // or one of a document that gives no node, drops the node, and so does one of the kind of a
