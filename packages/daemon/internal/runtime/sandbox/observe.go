@@ -10,11 +10,11 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -169,7 +169,7 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 // readSandbox is the Sandbox named name as the API server holds it now, or nil when it holds none.
 func (r *Runtime) readSandbox(ctx context.Context, name string) (*sandbox, error) {
 	u, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
+	if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 		return nil, nil
 	}
 	if err != nil {
@@ -563,6 +563,90 @@ func (r *Runtime) fetchCacheState(pod *corev1.Pod) string {
 	return state
 }
 
+// fillWait is how the attempt of an issue pod's workspace-init that is running stands to the
+// repository cache it fills the pod's clone from (fillWaitOf).
+type fillWait struct {
+	// waiting is whether the attempt can only be waiting for the cache still: the cache's pod has
+	// not been ready at any moment since before the attempt began, or, for an attempt the kubelet
+	// restarted, since before the pod's first began. workspace-init asks the cache every
+	// workspace.CachePoll and goes on at its first ready answer, so an attempt that began while the
+	// cache was ready, or that saw it ready since, may be past it, and a restarted one may hold the
+	// clone an earlier attempt filled.
+	waiting bool
+	// state is the cache's state from its pod (cachePodState), and since the moment from which
+	// that pod has not been ready: its Ready condition's last change, or its creation where the
+	// kubelet has written no Ready condition yet or wrote it False at its first status of the pod
+	// and has not changed it since (readyBornFalse).
+	state string
+	since time.Time
+}
+
+// readyBornWithin is how close to a pod's StartTime its Ready condition's last change must be for
+// that condition to be the one the kubelet wrote at its first status of the pod (readyBornFalse):
+// both moments come from the one call that writes that status, a second apart at most.
+const readyBornWithin = 2 * time.Second
+
+// readyBornFalse is whether pod's Ready condition, ready, is False as the kubelet wrote it at its
+// first status of the pod, so the pod has never been ready: the kubelet stamps the condition's
+// transition and the pod's StartTime at that status, and keeps the transition while the condition
+// does not change. A pod that was ready and then was not changed the condition long after it
+// started, its first fill taking minutes at the least.
+func readyBornFalse(pod *corev1.Pod, ready *corev1.PodCondition) bool {
+	return ready.Status != corev1.ConditionTrue && pod.Status.StartTime != nil &&
+		!ready.LastTransitionTime.After(pod.Status.StartTime.Add(readyBornWithin))
+}
+
+// fillWaitOf reads fillWait for pod from the stores alone: its workspace-init's status, the
+// repository that container names (fetchRepository), that repository's cache Sandbox as the
+// informer holds it, undecoded (storedObject), and the cache's pod. An attempt that is not
+// running, a repository with no cache the stores hold, a cache whose Sandbox owns no live pod, and
+// a cache whose pod says it is ready, or has not been not-ready since before the attempt began,
+// are no wait.
+func (r *Runtime) fillWaitOf(pod *corev1.Pod) fillWait {
+	status := initContainerStatus(pod, initContainer)
+	repo, named := fetchRepository(pod)
+	if status == nil || status.State.Running == nil || !named {
+		return fillWait{}
+	}
+	began := status.State.Running.StartedAt.Time
+	if status.RestartCount > 0 {
+		// A workspace-init the kubelet restarted keeps the clone an earlier attempt renamed into
+		// place and uses it without the cache (initRestartGrace, workspace's ensureRepoClone), so
+		// the cache must not have been ready since the pod's first attempt, which began no earlier
+		// than the pod's StartTime; a pod that shows none is no wait.
+		if pod.Status.StartTime == nil {
+			return fillWait{}
+		}
+		began = pod.Status.StartTime.Time
+	}
+	name := CacheSandboxName(r.project, repo)
+	u, err := r.storedObject(name)
+	if err != nil || u == nil || u.GetLabels()[labelCache] == "" {
+		return fillWait{}
+	}
+	if held, err := cacheRepository(u.GetAnnotations()); err != nil || !sameRepository(held, repo) {
+		return fillWait{}
+	}
+	cache := r.storedPod(name)
+	if !ownedBy(cache, u.GetUID()) || cache.DeletionTimestamp != nil {
+		return fillWait{}
+	}
+	since := cache.CreationTimestamp.Time
+	if ready := podCondition(cache, corev1.PodReady); ready != nil {
+		if ready.Status == corev1.ConditionTrue {
+			return fillWait{}
+		}
+		if !ready.LastTransitionTime.IsZero() && !readyBornFalse(cache, ready) {
+			since = ready.LastTransitionTime.Time
+		}
+	}
+	state, _ := cachePodState(cache, true)
+	if began.IsZero() || since.IsZero() || since.After(began) || state == cacheReady {
+		return fillWait{}
+	}
+	return fillWait{waiting: true, state: state, since: since}
+}
+
 // fetchRepository is the repository workspace-init names (--repo), which the runtime wrote there;
 // false for a pod whose workspace-init names none that parses.
 func fetchRepository(pod *corev1.Pod) (ghrepo.Repository, bool) {
@@ -808,8 +892,8 @@ func roleLines(log string, role claim.Role, n int) string {
 }
 
 // containerLines is the last n lines of an issue pod's one container's log that no role of roles
-// wrote (the runtime's issue roles, Legion's six and each role the deployment defines): every
-// role's output reaches the log behind its `<role>: ` prefix, so a line with none of them is the
+// wrote (roleLog's: the runtime's issue roles and the slots the pod was built with): every role's
+// output reaches the log behind its `<role>: ` prefix, so a line with none of them is the
 // launcher's own, PID 1's.
 func containerLines(log string, n int, roles []claim.Role) string {
 	var own []string

@@ -2,10 +2,8 @@ package docs
 
 import (
 	"context"
-	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/reearth/ygo/crdt"
 
@@ -77,178 +75,41 @@ func requireTaskSizes(t *testing.T, service *Service, artifactID, what string) {
 	}
 }
 
-// A settlement stamps a sized plan_task whose id repeats another's and keeps both sizes: the stamp
-// changes block ids alone and is judged against the tree it stamped (writeJudged), so the id it
-// mints names no size the write sets. The room stays up, and the settlement's version holds each
-// task with its size in the stored form.
-func TestASettlementStampsASizedTaskWhoseIDIsRepeated(t *testing.T) {
+// This build creates size (block schema 19), so a write refuses a size spelled with a unit only in
+// text the writer brings. A task that holds 90 minutes, a number in the live tree (a version-16
+// document's stored "90m" reads as one, and a page's Yjs update brings one), reads back as
+// size="90", so an upload of that text that changes only another paragraph is taken; an upload of
+// old text that spells the same 90 minutes as size="90m" or as size="1h30m" is refused, naming
+// size, and leaves the document as it was.
+func TestABuildThatCreatesSizeRefusesAUnitOnlyInTheTextAWriteBrings(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, sizedTasks)
-	repeatSizedTask(t, service, artifactID, new(float64(90)), 45)
-
-	settleCurrentGeneration(t, service, artifactID)
-	if err := service.roomFailure(artifactID); err != nil {
-		t.Fatalf("the settlement failed the room: %v", err)
-	}
-	requireTaskSizes(t, service, artifactID, "the settlement")
-	stored := latestVersionMarkdown(t, service, artifactID)
-	for _, want := range []string{":::plan_task{#a size=\"90m\"}\nFirst task.\n", " size=\"45m\"}\nSecond task.\n"} {
-		if !strings.Contains(stored, want) {
-			t.Errorf("the settlement's version reads %q, want it to hold %q", stored, want)
-		}
-	}
-}
-
-// An edit of a document whose sized plan_task repeats another's id, before a settlement stamps it,
-// is taken through both edit routes, with a precondition and without: the edit stamps the ids the
-// document lacks or repeats on the tree it starts from (stampAskBlockIDs), and its write is judged
-// against that stamped tree (finishBatch). Both sizes are kept. An edit that then changes a task's
-// size is taken too, as the version-16 build of the release before takes it, and the size is
-// written in the stored form.
-func TestAnEditBesideASizedTaskWhoseIDIsRepeatedKeepsTheSizes(t *testing.T) {
-	t.Parallel()
-	for _, conditional := range []bool{false, true} {
-		t.Run(fmt.Sprintf("with a precondition %t", conditional), func(t *testing.T) {
-			t.Parallel()
-			service, artifactID := newTestService(t)
-			service.settle = time.Hour
-			seedServiceText(t, service, artifactID, sizedTasks)
-			repeatSizedTask(t, service, artifactID, new(float64(90)), 45)
-			alice := model.Actor{Kind: "user", ID: "alice"}
-			edit := func(op model.EditOp) error {
-				t.Helper()
-				var precondition *model.EditPrecondition
-				if conditional {
-					var err error
-					if precondition, err = replacementPrecondition(context.Background(), service, artifactID); err != nil || precondition == nil {
-						t.Fatalf("read the document's token: %v", err)
-					}
-				}
-				_, err := joinedApplyOps(service, artifactID, []model.EditOp{op}, alice, precondition)
-				return err
-			}
-
-			if err := edit(model.EditOp{Op: "replace", Find: "Notes.", With: "More notes."}); err != nil {
-				t.Fatalf("the edit of another paragraph = %v, want it taken", err)
-			}
-			requireTaskSizes(t, service, artifactID, "the edit")
-			if text, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(text, "More notes.") {
-				t.Errorf("after the edit the document reads %q (%v), want the changed paragraph", text, err)
-			}
-			if err := edit(model.EditOp{Op: "retype", Block: "a", Type: "plan_task", Attributes: map[string]any{"size": float64(30)}}); err != nil {
-				t.Fatalf("the edit changing task a's size to 30 = %v, want it taken", err)
-			}
-			if text, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(text, `{#a size="30m"}`) || !strings.Contains(text, ` size="45m"}`) {
-				t.Errorf("after the retype the document reads %q (%v), want task a holding size=\"30m\" and the copy size=\"45m\"", text, err)
-			}
-		})
-	}
-}
-
-// Two plan_tasks share an id and hold different sizes, as a browser's copy of a sized task leaves
-// them once a page of the version-16 build that stored the form changes the copy's size, until a
-// settlement stamps the copy. A write judged against the document as it stands keeps the size each
-// holds: an accepted suggestion beside them (applySuggestion), and an upload of the document over
-// an open comment, which gives the copy an id of its own (ReplaceText's parse, its scratch copy and
-// its write). An upload that then changes both sizes is taken, as the version-16 build of the
-// release before takes it, and writes them in the stored form.
-func TestWritesBesideACopiedTaskOfAnotherSizeKeepBothSizes(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, sizedTasks)
-	repeatSizedTask(t, service, artifactID, new(float64(90)), 45)
+	seedServiceText(t, service, artifactID, ":::plan_task{#a}\nDraft the plan.\n:::\n\nNotes.\n")
+	setLiveAttribute(t, service, artifactID, "a", "size", float64(90))
 	alice := model.Actor{Kind: "user", ID: "alice"}
-
-	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkSuggestion, ID: "rep", By: model.Actor{Kind: "session", ID: "s1"}}, "Notes.", nil); err != nil {
-		t.Fatalf("mark the suggestion beside the copied task: %v", err)
-	}
-	if err := joinedAcceptSuggestion(service, artifactID, "rep", "Notes, accepted.", alice); err != nil {
-		t.Fatalf("the accept beside the copied task = %v, want it taken", err)
-	}
-	const markID, rowID, quote = "estimate", "00000000-0000-4000-8000-0000000000e2", "First task"
-	if _, err := joinedMarkQuote(service, artifactID, MarkSpec{Kind: MarkComment, ID: markID, By: alice}, quote, nil); err != nil {
-		t.Fatalf("mark %q: %v", quote, err)
-	}
-	insertAnchorRow(t, service, artifactID, "comment", rowID, markID, quote)
 	current, err := service.Text(context.Background(), artifactID)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || !strings.Contains(current, `{#a size="90"}`) {
+		t.Fatalf("the document reads %q (%v), want task a holding size=\"90\"", current, err)
 	}
-
-	if _, err := joinedReplaceText(service, artifactID, strings.Replace(current, "Notes, accepted.", "Notes, uploaded.", 1), alice); err != nil {
-		t.Fatalf("the upload repeating both sizes over an open comment = %v, want it taken", err)
+	if _, err := joinedReplaceText(service, artifactID, strings.Replace(current, "Notes.", "More notes.", 1), alice); err != nil {
+		t.Errorf("the upload changing only another paragraph = %v, want it taken", err)
 	}
-	requireTaskSizes(t, service, artifactID, "the upload")
-	uploaded, err := service.Text(context.Background(), artifactID)
-	if err != nil || !strings.Contains(uploaded, "Notes, uploaded.") {
-		t.Errorf("after the upload the document reads %q (%v), want the changed paragraph", uploaded, err)
-	}
-	if _, covered, found := pmdoc.FindMark(liveTree(t, service, artifactID), string(MarkComment), markID); !found || covered != quote {
-		t.Errorf("after the upload the comment's mark covers %q (found %t), want it marked again on %q", covered, found, quote)
-	}
-
-	changed := strings.NewReplacer(`{#a size="90m"}`, `{#a size="30m"}`, ` size="45m"}`, ` size="1h"}`).Replace(uploaded)
-	if changed == uploaded {
-		t.Fatalf("the document reads %q, which holds no sizes 90m and 45m to change", uploaded)
-	}
-	if _, err := joinedReplaceText(service, artifactID, changed, alice); err != nil {
-		t.Fatalf("the upload changing both sizes = %v, want it taken", err)
-	}
-	if after, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(after, `{#a size="30m"}`) || !strings.Contains(after, ` size="60m"}`) {
-		t.Errorf("after the upload changing both sizes the document reads %q (%v), want task a holding size=\"30m\" and the copy size=\"60m\"", after, err)
-	}
-}
-
-// Two plan_tasks share an id, the first holding no size and the copy 45. An upload giving the
-// first the copy's size is taken, as the version-16 build of the release before takes it: each
-// task holds 45, written in the stored form, and the copy has an id of its own.
-func TestAnUploadGivingACopysSizeToATaskThatHoldsNoneIsTaken(t *testing.T) {
-	t.Parallel()
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, sizedTasks)
-	repeatSizedTask(t, service, artifactID, nil, 45)
-	current, err := service.Text(context.Background(), artifactID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	changed := strings.Replace(current, "{#a}\n", `{#a size="45m"}`+"\n", 1)
-	if changed == current || strings.Count(changed, `{#a size="45m"}`) != 2 {
-		t.Fatalf("the document reads %q, want a first task holding no size beside a copy holding 45m", current)
-	}
-	if _, err := joinedReplaceText(service, artifactID, changed, model.Actor{Kind: "user", ID: "alice"}); err != nil {
-		t.Fatalf("the upload giving both tasks size 45m = %v, want it taken", err)
-	}
-	if after, err := service.Text(context.Background(), artifactID); err != nil || !strings.Contains(after, `{#a size="45m"}`) || strings.Count(after, ` size="45m"}`) != 2 {
-		t.Errorf("after the upload the document reads %q (%v), want task a and the copy each holding size=\"45m\"", after, err)
-	}
-}
-
-// An upload of a plan's own text beside a browser's copy of a sized task, which repeats the task's
-// id and size, is taken. The parse's id repair keeps the id for the first block in document order,
-// and the upload's write keeps the copy's size under the id it gives the copy (writeJudged).
-func TestAnUploadBesideASizedTasksCopyGivesTheCopyAnIDOfItsOwn(t *testing.T) {
-	// Not parallel: it sets pmdoc's block ID generator, which every parse in the process draws from
-	// (pmdoc.SetBlockIDGenerator in installCounterIDs).
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, sizedTasks)
-	repeatSizedTask(t, service, artifactID, new(float64(90)), 90)
 	before, err := service.Text(context.Background(), artifactID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Count(before, `{#a size="90m"}`) != 2 {
-		t.Fatalf("the live document's two tasks do not each open {#a size=\"90m\"}: %q", before)
+	for _, spelled := range []string{`size="90m"`, `size="1h30m"`} {
+		old := strings.Replace(before, `{#a size="90"}`, `{#a `+spelled+`}`, 1)
+		if old == before {
+			t.Fatalf("the document reads %q, want task a holding size=\"90\"", before)
+		}
+		if _, err := joinedReplaceText(service, artifactID, old, alice); err == nil || !strings.Contains(err.Error(), `attribute "size" must be a whole number of minutes from 1 to 10000`) {
+			t.Errorf("the upload of old text spelling the same size as %s = %v, want it refused naming size", spelled, err)
+		}
+		if after, err := service.Text(context.Background(), artifactID); err != nil || after != before {
+			t.Errorf("after the refused upload spelling %s the document reads %q (%v), want %q", spelled, after, err, before)
+		}
 	}
-	upload, uploaded := ownTextUpload("{#a ")
-	if err := upload(t, service, artifactID); err != nil {
-		t.Fatalf("the upload of the plan's own text beside the copy = %v, want it taken", err)
-	}
-	waitForDocumentText(t, service, artifactID, uploaded(before))
 }
 
 // splitPlan is a plan of one task, a, holding three paragraphs. A task holds paragraphs alone, so

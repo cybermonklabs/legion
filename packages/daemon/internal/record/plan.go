@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The plan of an issue is four tables (store migrations 20261117034837_issue_plans and
@@ -87,7 +88,8 @@ func (state TaskState) StepsPassed() bool { return state == TaskPassed || state 
 // StepWait is what the step at a running task's place waits for before its start is delivered
 // (PlanTask.StepWait): nothing, the join of its task's needs, or its agent, which runs a step of
 // another task of the issue. A step that waits is no running step (Issue.Running): nothing of it
-// has started.
+// has started. A passed task waits for nothing but the verifying of another task
+// (StepWaitVerifying), and a running task waits for that verifying in place of its attestation.
 type StepWait string
 
 const (
@@ -102,6 +104,11 @@ const (
 	// StepWaitAttestation releases the step's agent while failed inputs are corrected, or
 	// while the task's last pass waits for the run's final attestation barrier.
 	StepWaitAttestation StepWait = "attestation"
+	// StepWaitVerifying is a passed task, or a running task that waited for its attestation, whose
+	// rejoin or return the verifying of another task of its plan holds: nothing re-attests until
+	// that verifying ends. The core's releaseVerifying clears the wait of a passed task and
+	// restores the attestation wait of a running task so the attestation pass can rejoin it.
+	StepWaitVerifying StepWait = "verifying"
 )
 
 // The kinds of act a task stands at (TaskPlace.Kind), which are the kinds the count of starts keys
@@ -174,13 +181,9 @@ func GivenByOwner(ctx context.Context, store Store, tx pgx.Tx, version PlanVersi
 
 // GivenByEarlierOwners says whether version, the plan in force of a generation of issue, is one
 // that only earlier owners gave: an owner's version (PlanSourceOwner) of which no giver is an
-// architect of issue's tree now (GivenByOwner). The owner of an issue changes where an orphan is
-// admitted again as a root of its own and where an adoption moves a member to another tree, and a
-// version that only earlier owners gave is not the new owner's to run: the issue's first step
-// passes it over (PlansOfEarlierOwners, workflow's passOverEarlierOwners), so a give of a plan
-// before that step is judged as though the version were gone (workflow's versionRefusal), and a
-// plan given at generation 0 still waits there while the issue's own generation holds only such a
-// version (workflow's waitsAtZero).
+// architect of issue's tree now (GivenByOwner). Adoption and an orphan's re-admission can change
+// the owners without changing the plan's givers. The first-step selection separately checks
+// whether passing over that plan would omit work.
 func GivenByEarlierOwners(ctx context.Context, store Store, tx pgx.Tx, version PlanVersion, issue Issue) (bool, error) {
 	if version.Source != PlanSourceOwner {
 		return false, nil
@@ -217,7 +220,7 @@ func (p TaskPlace) Started() bool {
 // Rank orders the places of one task's line: no act first, then each step by its place, then the
 // retro, then the merge. A move back goes to a place of a lower rank, and a step that ran stands
 // at a lower rank than the place the task stands at, whatever phase each runs as: every step of a
-// role the deployment defines runs as step, so only the place tells two of them apart.
+// role the issue's plan defines runs as step, so only the place tells two of them apart.
 func (p TaskPlace) Rank() int {
 	switch p.Kind {
 	case PlaceStep:
@@ -260,12 +263,11 @@ func (p TaskPlace) valid() bool {
 }
 
 // ReturnCounts are the counts of returns of one task, which an issue with no plan rows keeps on its
-// implementer's phases row (PhaseRow's Pass, Rounds, ConflictRounds, BackwardMoves and CapTold, each
-// documented there). BackwardMoves is nil where no move back was counted.
+// implementer's phases row (PhaseRow's Pass and BackwardMoves, each documented there).
+// BackwardMoves is nil where no move back was counted.
 type ReturnCounts struct {
-	Pass, Rounds, ConflictRounds int
-	BackwardMoves                map[string]int
-	CapTold                      int
+	Pass          int
+	BackwardMoves map[string]int
 }
 
 // PlanTask is one task of a plan. PlanVersion is the version that wrote its text; BlockText, Needs,
@@ -273,7 +275,9 @@ type ReturnCounts struct {
 // parent and owner. The task row stores its runtime state, counts, branch and join results.
 // HoldOriginUnknown preserves a legacy hold whose origin was not recorded.
 // The issue alone stores a start held for open children (Issue.ChildrenWait).
-// StepWait and StepWaitSince describe a start waiting for its join or its agent.
+// StepWait and StepWaitSince describe a start waiting for its join or its agent, or a passed task,
+// or a running one that waited for its attestation, waiting for the verifying of another
+// (StepWaitVerifying).
 // JoinAttempt fences the result of that join. A move or stop ends the wait, but keeps its attempt.
 // WaitedStart stores the work that the waiting start must send when the join or agent is ready,
 // or the reason and re-admission a task at no act keeps for its first start (KeepStartAtNoAct).
@@ -319,6 +323,10 @@ type PlanTask struct {
 	HoldOriginUnknown bool
 	StepWait          StepWait
 	StepWaitSince     *time.Time
+	// AgentWaitEffect is plan_tasks.agent_wait_effect: positive where the workflow core owns the
+	// step's wait for its agent, zero for a legacy wait. A carry to a new generation does not copy
+	// it: the core withdraws the old generation's wait and owns the new one only once it marks it.
+	AgentWaitEffect int64
 	WaitedStart
 	// PassedHead is the last passed implementation SHA, or the last step's read head for a
 	// task that does not implement. JoinedHead and JoinedInputs hold trusted ancestry reads.
@@ -333,7 +341,7 @@ type PlanTask struct {
 // it waits for its join or its agent (KeepWaitedStart). The later start raises the entry and sends
 // that same work. StepWaitFrom and StartMovedBack become RunEntry.From and RunEntry.MovedBack.
 // StartReport is the preceding step's report; a legacy report can also hold its pull-request text.
-// After a step of a role the deployment defines whose verdict and summary the standing names
+// After a step of a role the issue's plan defines whose verdict and summary the standing names
 // (workflow's deploymentReportInStanding), it keeps only that step's commit, and a task composed
 // from it reads the verdict and summary in the standing it is composed with.
 // StartReason is the start's reason, a move back's or a restart's (store migration
@@ -350,7 +358,15 @@ type PlanTask struct {
 // carries for the task stay on their own rows (Defect.CarriedTask), which that start reads too.
 // That start reads both before moving the task clears them. Each field is empty, false or nil
 // where the start kept none of it, and the zero WaitedStart is the row of every task that kept no
-// start since its last move.
+// start since its last move. AgentWaitEffect is positive where the workflow core owns this wait for
+// an agent (the id of its await_agent effect): the start writes it to plan_tasks.agent_wait_effect
+// so the legacy hand-on fences a core-owned wait (pods.RunningRow.AgentWaitEffect), and the start
+// after the wait (SetStepWait to none) clears it. AgentWaitSince is the moment that await_agent
+// holds the start from (its AgentWait.Since), which the start writes as the wait's moment
+// (step_wait_since) where its move ended the wait the core's save wrote, so the core's next load
+// orders its waiters as it decided them. StartFresh says a retry asked the held start to begin its
+// claim in a session of its own (the workflow core's Owe.Fresh, plan_tasks.start_fresh): the core
+// reads it as its wait's start, and the start after the wait asks for that session.
 type WaitedStart struct {
 	StepWaitFrom   phase.Phase
 	StartReport    string
@@ -359,8 +375,30 @@ type WaitedStart struct {
 	StartPull      PullRequestSnapshot `json:"-"`
 	StartFirst     bool                `json:"-"`
 	StartMovedBack bool
+	StartFresh     bool `json:",omitempty"`
 	Readmission    *Readmission
+	// AgentWaitEffect and AgentWaitSince are not read back with the kept start; they write the
+	// marker column and the wait's moment alone.
+	AgentWaitEffect int64     `json:"-"`
+	AgentWaitSince  time.Time `json:"-"`
 }
+
+// StartAnswer is what the workflow core made of a start the engine handed it (workflow's
+// CoreEvents.Start, internal/corerun/workflowcore's Events.Start).
+type StartAnswer int
+
+const (
+	// StartNothing: the core made nothing of the start. Its task no longer stands at that step of
+	// the line (the task moved, the step changed, or the task is not running), or the core already
+	// holds a wait of that task there, or already owes its start there.
+	StartNothing StartAnswer = iota
+	// StartOwed: the step's agent is free, and the core owed the start at once (an owe_task whose
+	// carrier made it, Engine.StartHandedStep).
+	StartOwed
+	// StartWaits: the step's agent is busy, and the core holds the start on its one wait for that
+	// agent (an await_agent whose carrier kept it, keepAgentWait).
+	StartWaits
+)
 
 // BranchOf is the GitHub branch task works on, for the task of the issue keyed issueKey: the branch
 // its row holds, or the issue's own branch (claim.IssueBranch) where it holds none, which is the
@@ -378,6 +416,25 @@ func (t PlanTask) BranchOf(issueKey string) string {
 // needs several tasks.
 func (t PlanTask) JoinBranchOf(issueKey string) string {
 	return t.BranchOf(issueKey) + claim.JoinBranchSuffix
+}
+
+// IssueBranches is each branch of the issue keyed issueKey that its plan names, once, in order:
+// the issue's own branch (claim.IssueBranch), then the branch of each task of plan (BranchOf). A
+// nil plan, a generation no plan reached, names the issue's own branch alone. The close of a held
+// root reads GitHub on each (api's heldRootRead) and the workflow judges that read against the same
+// list (workflow's heldCloseRefusal), so a branch the plan gained since the read is one the close
+// has not read.
+func IssueBranches(issueKey string, plan *StoredPlan) []string {
+	branches := []string{claim.IssueBranch(issueKey)}
+	if plan == nil {
+		return branches
+	}
+	for _, task := range plan.Tasks {
+		if branch := task.BranchOf(issueKey); !slices.Contains(branches, branch) {
+			branches = append(branches, branch)
+		}
+	}
+	return branches
 }
 
 // ReadsRun fences an attestation ancestry read to this stored task's canonical place and run entry.
@@ -401,7 +458,7 @@ type PlanStep struct {
 	// Agent is the stored name NameAgents assigns. The run stores the claim that actually starts.
 	Agent claim.Agent
 	// OfAnotherRole selects the role's own claim instead of the stored name: this is another
-	// role's step (pods.AgentRoleSQL), or the retained name is another configured role's reserved
+	// role's step (pods.AgentRoleSQL), or the retained name is reserved by another built-in role's
 	// claim identity (pods.ClaimNameReserved). Reads compute it; no plan column stores it.
 	OfAnotherRole bool
 	// Together is plan.Step.Together: the step runs together with the step at the place before
@@ -411,9 +468,8 @@ type PlanStep struct {
 	Together bool
 }
 
-// PlanRole is one role a plan defines with a role block: its name (the block's id), the version of
-// the plan that wrote it, its type, its model ("" for the default model) and its prompt, the
-// block's body.
+// PlanRole stores an issue role from a plan block or a repository role file with the version
+// that adopted its definition.
 type PlanRole struct {
 	Issue       string
 	Generation  uint64
@@ -462,7 +518,7 @@ func (s PlanStep) AgentName() claim.Agent {
 // AssignedPlanSlots uses prospective rows because registration must refuse collisions before
 // writing them. The runtime also materializes usable logical names when every step selects another
 // claim. Ownership follows pods.AgentRoleSQL; PlaceAgents remains the start's selection rule.
-func AssignedPlanSlots(ctx context.Context, steps []PlanStep, claims NameClaims, deployment plan.Deployment, planned []plan.PlanRole) map[claim.Agent]claim.Role {
+func AssignedPlanSlots(steps []PlanStep, claims NameClaims, planned []plan.PlanRole) map[claim.Agent]claim.Role {
 	first := map[claim.Agent]int{}
 	for i, step := range steps {
 		name := step.AgentName()
@@ -484,12 +540,11 @@ func AssignedPlanSlots(ctx context.Context, steps []PlanStep, claims NameClaims,
 			if ownRole == "" {
 				ownRole = claim.Role(steps[first[name]].Role)
 			}
-			if _, seen := slots[name]; !seen && !pods.ClaimNameReserved(ctx, name, ownRole) &&
-				(plan.IsLegionName(string(ownRole)) || deployment.Defines(string(ownRole)) ||
-					slices.ContainsFunc(planned, func(def plan.PlanRole) bool { return def.Name == string(ownRole) })) {
+			if _, seen := slots[name]; !seen && !pods.ClaimNameReserved(name, ownRole) &&
+				(plan.IsLegionName(string(ownRole)) || slices.ContainsFunc(planned, func(def plan.PlanRole) bool { return def.Name == string(ownRole) })) {
 				slots[name] = ownRole
 			}
-			step.OfAnotherRole = ownRole != role || pods.ClaimNameReserved(ctx, name, role)
+			step.OfAnotherRole = ownRole != role || pods.ClaimNameReserved(name, role)
 		}
 		_, name := PlaceAgents(step, true, role)
 		if name == "" {
@@ -531,23 +586,65 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 	return p.Tasks[at], true
 }
 
-// MergingTask is the task of p whose work is the issue's that merges: the one task no task needs
-// (plan.Sinks), whatever the plan's count of tasks, and none (false) where the plan holds no task,
-// or more than one task no task needs, which plan.Supported refuses. It is the one rule by which
-// the record reads the task that merges: the read of an issue's merge pull request
-// (MergePullRequest), the task that takes the issue's branch before its start
-// (takesIssueBranch), the merge a clear saves (clearedMerge) and the line of each task (Line),
-// whose retro and merge are that task's alone (Running, and the workflow's walk of each task,
+// Sinks is each task of p that no task of p needs (plan.Sinks), in id order: none where p is nil
+// or holds no task. A plan the daemon carries out holds exactly one, or one that takes its issue's
+// merge (MergingTask, SinksHold).
+func (p *StoredPlan) Sinks() []string {
+	if p == nil {
+		return nil
+	}
+	return sinksOf(p.Tasks)
+}
+
+// sinksOf is each of tasks that no task of tasks needs (plan.Sinks), in id order.
+func sinksOf(tasks []PlanTask) []string {
+	shape := make([]plan.Task, len(tasks))
+	for i, row := range tasks {
+		shape[i] = plan.Task{ID: row.Task, Needs: row.Needs}
+	}
+	return plan.Sinks(shape)
+}
+
+// MergingTask is the task of p whose work is the issue's that merges (MergingTaskOf): none where p
+// is nil. It is the one rule by which the record reads the task that merges: the read of an issue's
+// merge pull request (MergePullRequest), the task that takes the issue's branch before its start
+// (takesIssueBranch), the merge a clear saves (clearedMerge) and the line of each task (Line), whose
+// retro and merge are that task's alone (Running, and the workflow's walk of each task,
 // Walk.Merges).
 func (p *StoredPlan) MergingTask() (string, bool) {
-	tasks := make([]plan.Task, len(p.Tasks))
-	for i, row := range p.Tasks {
-		tasks[i] = plan.Task{ID: row.Task, Needs: row.Needs}
+	if p == nil {
+		return "", false
 	}
-	if sinks := plan.Sinks(tasks); len(sinks) == 1 {
+	return MergingTaskOf(p.Tasks)
+}
+
+// MergingTaskOf is the task of a plan of tasks whose work is the issue's that merges: the one task
+// no task needs (plan.Sinks), whatever the plan's count of tasks. Of a plan of more than one such
+// task, which intake refuses (plan.Supported) and only rows written past the plan's writers hold,
+// it is the one of them that stands at its merge, running, held or done there, where every other
+// one is done or left: its merge is under way or taken and nothing else of the plan will merge, so
+// the issue's merge is that task's, and a merged pull request of it moves the issue on. It is none
+// (false) where the plan holds no task, where none of several such tasks stands at its merge, where
+// two do, or where another still has work, and such a plan holds its issue until its change has
+// merged (SinksHold).
+func MergingTaskOf(tasks []PlanTask) (string, bool) {
+	sinks := sinksOf(tasks)
+	if len(sinks) == 1 {
 		return sinks[0], true
 	}
-	return "", false
+	merging := ""
+	for _, task := range tasks {
+		if !slices.Contains(sinks, task.Task) {
+			continue
+		}
+		switch {
+		case task.Place.Kind == PlaceMerge && merging == "":
+			merging = task.Task
+		case task.Place.Kind == PlaceMerge, task.State != TaskDone && task.State != TaskLeft:
+			return "", false
+		}
+	}
+	return merging, merging != ""
 }
 
 // BaseOf returns the base of a task's pull request: the default branch for a task with no needs,
@@ -721,7 +818,7 @@ func (t *PlanTask) Block() plan.Task {
 }
 
 // Line is the line of phases a task on steps walks (plan.Line): the phase each step's role runs
-// as (plan.RunsAs) in the steps' order, step for a role the deployment defines, then the retro and
+// as (plan.RunsAs) in the steps' order, step for a role the issue's plan defines, then the retro and
 // the merge where the task merges (merges: it is its plan's task that merges, MergingTask). A run
 // whose row of run_retros holds retro_beside_merge false, or that has no such row, walks it to its
 // end. The line of the retro beside the merge, the steps then the merge alone, is the workflow's
@@ -914,13 +1011,13 @@ func (s *Postgres) PutPlan(ctx context.Context, tx pgx.Tx, v PlanVersion, tasks 
 			needs = []string{}
 		}
 		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
-			steps_by_default, state, stopped_reason, running_kind, position, pass, rounds, conflict_rounds, backward_moves, cap_told)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+			steps_by_default, state, stopped_reason, running_kind, position, pass, backward_moves)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
 			on conflict (issue, generation, task) do update set plan_version = excluded.plan_version, block_text = excluded.block_text,
 			needs = excluded.needs, merges = excluded.merges, steps_by_default = excluded.steps_by_default`,
 			v.Issue, int64(v.Generation), task.Task, task.PlanVersion, task.BlockText, needs, task.Merges,
 			task.StepsByDefault, task.State, task.StoppedReason, task.Place.Kind, task.Place.Position,
-			task.Counts.Pass, task.Counts.Rounds, task.Counts.ConflictRounds, moves, task.Counts.CapTold); err != nil {
+			task.Counts.Pass, moves); err != nil {
 			return fmt.Errorf("%s: task %s: %w", describe, task.Task, err)
 		}
 	}
@@ -1007,10 +1104,8 @@ func (s *Postgres) PlanRoleOf(ctx context.Context, tx pgx.Tx, issue, role string
 	return found, true, nil
 }
 
-// PlanRoleDefinitions is each role the plan of issue at generation defines, as a deployment takes
-// it in (plan.RolesOf): its name, its type and its model, with no prompt, in name order, and nil
-// where that generation defines none. It reads the plan_roles rows alone, not the plan's tasks,
-// steps or prompts (Plan), for a reader of which roles the plan adds to a deployment.
+// PlanRoleDefinitions reads the plan's role names, types and models without loading its tasks,
+// steps or prompts.
 func (s *Postgres) PlanRoleDefinitions(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]plan.PlanRole, error) {
 	describe := fmt.Sprintf("read the roles of the plan of %s at generation %d", issue, generation)
 	rows, err := tx.Query(ctx, `select role, type, model from plan_roles where issue = $1 and generation = $2 order by role`,
@@ -1064,7 +1159,7 @@ func (s *Postgres) AddPlanGiver(ctx context.Context, tx pgx.Tx, issue string, ge
 // workflow took that version, read back after any give of it, the version in force given again
 // among them. It is [] where the version added none, where it was taken before its write recorded
 // what it added (store migration 20261204223521_plan_added), and where the store holds no such
-// version: one a first step passed over since (workflow's passOverEarlierOwners deletes it).
+// version: for example, a version the first step passed over.
 func (s *Postgres) PlanAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64, artifactID string, version int) ([]string, error) {
 	added := []string{}
 	err := tx.QueryRow(ctx, `select added from issue_plans where issue = $1 and generation = $2 and version = $3 and artifact_id = $4`,
@@ -1073,6 +1168,53 @@ func (s *Postgres) PlanAdded(ctx context.Context, tx pgx.Tx, issue string, gener
 		return nil, fmt.Errorf("read the tasks version %d of the plan of %s at generation %d added: %w", version, issue, generation, err)
 	}
 	return added, nil
+}
+
+// TasksAdded is, for each task id a version of the plan of issue at generation added
+// (PlanVersion.Added), the highest such version: an id a version removed and a later version gave
+// again names a new task, whose rows and runs start at that later version. An id no recorded
+// version added, every id of a version taken before its write recorded what it added (store
+// migration 20261204223521_plan_added), is not in it.
+func (s *Postgres) TasksAdded(ctx context.Context, tx pgx.Tx, issue string, generation uint64) (map[string]int, error) {
+	describe := fmt.Sprintf("read the versions that added the tasks of the plan of %s at generation %d", issue, generation)
+	rows, err := tx.Query(ctx, `select task, max(version) from issue_plans, unnest(added) as task
+		where issue = $1 and generation = $2 group by task`, issue, int64(generation))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	added := map[string]int{}
+	var task string
+	var version int
+	if _, err := pgx.ForEachRow(rows, []any{&task, &version}, func() error {
+		added[task] = version
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("%s: %w", describe, err)
+	}
+	return added, nil
+}
+
+// EarlierPlanTasks reads branch ownership before generation, newest plan first. As in branch
+// assignment, work from before the newest next change belongs to a merge, not to this run.
+func (s *Postgres) EarlierPlanTasks(ctx context.Context, tx pgx.Tx, issue string, generation uint64) ([]PlanTask, error) {
+	rows, err := tx.Query(ctx, `select generation, task, branch, needs, state, running_kind, position
+		from plan_tasks where issue = $1 and generation > 0 and generation < $2
+		and generation >= coalesce((select newest_next_change from issues where key = $1 and newest_next_change <= $2), 0)
+		order by generation desc, task collate "C"`, issue, int64(generation))
+	if err != nil {
+		return nil, fmt.Errorf("read earlier plan tasks of %s: %w", issue, err)
+	}
+	tasks, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PlanTask, error) {
+		var generation int64
+		task := PlanTask{Issue: issue}
+		err := row.Scan(&generation, &task.Task, &task.Branch, &task.Needs, &task.State, &task.Place.Kind, &task.Place.Position)
+		task.Generation = uint64(generation)
+		return task, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read earlier plan tasks of %s: %w", issue, err)
+	}
+	return tasks, nil
 }
 
 // Plan reads the highest version, its tasks, steps and roles at generation, or nil with no rows.
@@ -1117,7 +1259,7 @@ func (s *Postgres) Plan(ctx context.Context, tx pgx.Tx, issue string, generation
 		if err := steps.Scan(append([]any{&task}, scan.targets()...)...); err != nil {
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
-		scan.addTo(ctx, plan.Steps, issue, generation, task)
+		scan.addTo(plan.Steps, issue, generation, task)
 	}
 	if err := steps.Err(); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -1217,7 +1359,7 @@ func (s *Postgres) PlansOf(ctx context.Context, tx pgx.Tx, issues []string) (map
 			return nil, fmt.Errorf("%s: %w", describe, err)
 		}
 		stored.Tasks = append(stored.Tasks, planned)
-		steps.addTo(ctx, stored.Steps, planned.Issue, planned.Generation, planned.Task)
+		steps.addTo(stored.Steps, planned.Issue, planned.Generation, planned.Task)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
@@ -1286,6 +1428,9 @@ func (s *Postgres) KeyNames(ctx context.Context, tx pgx.Tx, issue string) ([]Key
 // database is shared by every project's daemon. The state's projection reads it once for every
 // issue it serves.
 func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) ([]PlanTask, error) {
+	if err := treelock.ProjectRead(ctx); err != nil {
+		return nil, err
+	}
 	rows, err := tx.Query(ctx, `select `+planTaskColumns+` from plan_tasks
 		join issues on issues.key = plan_tasks.issue and issues.generation = plan_tasks.generation
 		where issues.project = $1
@@ -1305,13 +1450,13 @@ func (s *Postgres) PlanTasksOf(ctx context.Context, tx pgx.Tx, project string) (
 const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.task, plan_tasks.plan_version,
 	plan_tasks.block_text, plan_tasks.needs, plan_tasks.merges,
 	plan_tasks.steps_by_default, plan_tasks.state, plan_tasks.stopped_reason, plan_tasks.running_kind, plan_tasks.position,
-	plan_tasks.pass, plan_tasks.rounds, plan_tasks.conflict_rounds, plan_tasks.backward_moves, plan_tasks.cap_told,
+	plan_tasks.pass, plan_tasks.backward_moves,
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
 	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.start_reason,
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
 	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
-	plan_tasks.join_reported, plan_tasks.join_return_to`
+	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect, plan_tasks.start_fresh`
 
 // scanPlanTasks reads every row of a query of planTaskColumns and closes rows.
 func scanPlanTasks(rows pgx.Rows) ([]PlanTask, error) {
@@ -1347,13 +1492,13 @@ func (s *planTaskScan) targets() []any {
 	task := &s.read
 	return []any{&task.Issue, &s.generation, &task.Task, &task.PlanVersion, &task.BlockText, &task.Needs,
 		&task.Merges, &task.StepsByDefault, &task.State, &task.StoppedReason, &task.Place.Kind, &task.Place.Position,
-		&task.Counts.Pass, &task.Counts.Rounds, &task.Counts.ConflictRounds, &s.moves, &task.Counts.CapTold,
+		&task.Counts.Pass, &s.moves,
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
 		&task.StepWait, &task.StepWaitSince, &task.StartReason,
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
 		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
-		&task.JoinReported, &task.JoinReturnTo}
+		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect, &task.StartFresh}
 }
 
 func (s *planTaskScan) task() (PlanTask, error) {
@@ -1414,22 +1559,22 @@ func (s *planStepsScan) targets() []any {
 	return []any{&s.positions, &s.roles, &s.types, &s.keys, &s.agents, &s.ofAnotherRole, &s.together}
 }
 
-func (s *planStepsScan) steps(ctx context.Context, issue string, generation uint64, task string) []PlanStep {
+func (s *planStepsScan) steps(issue string, generation uint64, task string) []PlanStep {
 	steps := make([]PlanStep, len(s.positions))
 	for i, position := range s.positions {
 		name := plan.StoredAgentName(s.keys[i], claim.Agent(s.agents[i]))
 		steps[i] = PlanStep{Issue: issue, Generation: generation, Task: task, Position: position,
 			Role: s.roles[i], Type: plan.Type(s.types[i]), AgentKey: s.keys[i], Agent: claim.Agent(s.agents[i]),
-			OfAnotherRole: s.ofAnotherRole[i] || pods.ClaimNameReserved(ctx, name, claim.Role(s.roles[i])), Together: s.together[i]}
+			OfAnotherRole: s.ofAnotherRole[i] || pods.ClaimNameReserved(name, claim.Role(s.roles[i])), Together: s.together[i]}
 	}
 	return steps
 }
 
 // addTo adds to steps, under task, the steps the row read of task of issue at generation, in place
 // order. A task of no step adds nothing, so it gets no entry.
-func (s *planStepsScan) addTo(ctx context.Context, steps map[string][]PlanStep, issue string, generation uint64, task string) {
+func (s *planStepsScan) addTo(steps map[string][]PlanStep, issue string, generation uint64, task string) {
 	if len(s.positions) != 0 {
-		steps[task] = s.steps(ctx, issue, generation, task)
+		steps[task] = s.steps(issue, generation, task)
 	}
 }
 
@@ -1522,7 +1667,9 @@ func plansInForceWhere(ctx context.Context, store Store, tx pgx.Tx, issue Issue,
 
 // CarryPlan copies the plan of issue at generation from to generation to: every version with its
 // givers, added-task records, tasks, steps and defined roles. A carried run keeps its places,
-// holds, counts, branches, joins and waiting starts. The issue retains its own wait for children.
+// holds, counts, branches, joins and the start a step waiting for its join keeps; a step's wait for
+// its agent is the workflow core's, of the generation that opened it, and is not carried. The issue
+// retains its own wait for children.
 // Without carried, tasks wait at no act with cleared runtime state.
 // Runs retain their own start counts, and KeyNames remains the issue's across generations.
 func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error {
@@ -1547,16 +1694,16 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	var names []string
 	if carried {
 		tasks = `insert into plan_tasks (issue, generation, task, plan_version, block_text, needs, merges,
-			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, rounds,
-			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
-			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
+			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
+			backward_moves, branch, join_conflicts,
+			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
-			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass, rounds,
-			conflict_rounds, backward_moves, cap_told, branch, join_conflicts,
-			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
+			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
+			backward_moves, branch, join_conflicts,
+			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_fresh, start_readmission,
 			start_pull_known, start_pull_repo, start_pull_number, start_first,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to
@@ -1566,6 +1713,11 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 		names = append(names, `insert into task_attestations (issue, generation, task, attester, position, entry, attempt, source_head, read_head, verdict, report)
 			select issue, $3, task, attester, position, entry, attempt, source_head, read_head, verdict, report
 			from task_attestations where issue = $1 and generation = $2`)
+		// A wait for an agent is the workflow core's, and its start obligation is of the generation
+		// that opened it: the carried row keeps no such wait, nor the start it kept, and the new
+		// generation's start is handed to the core again. A join's wait is carried.
+		names = append(names, `update plan_tasks set `+endsStepWait+`
+			where issue = $1 and generation = $3 and generation <> $2 and step_wait = '`+string(StepWaitAgent)+`'`)
 	}
 	for _, statement := range append([]string{
 		`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at, earlier_givers, added)
@@ -1580,6 +1732,19 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 	}, names...) {
 		if _, err := tx.Exec(ctx, statement, issue, int64(from), int64(to)); err != nil {
 			return fmt.Errorf("%s: %w", describe, err)
+		}
+	}
+	if carried {
+		// Each carried attestation is a row of the new generation, which Dispatch keys by its
+		// generation: its write is queued as each write of the row is (PutAttestation).
+		carriedEvidence, err := s.Attestations(ctx, tx, issue, to)
+		if err != nil {
+			return fmt.Errorf("%s: %w", describe, err)
+		}
+		for _, a := range carriedEvidence {
+			if err := s.queueAttestationRecord(ctx, tx, a); err != nil {
+				return fmt.Errorf("%s: %w", describe, err)
+			}
 		}
 	}
 	noteRecordWrite(ctx)
@@ -1725,7 +1890,7 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 // grows (WaitForJoin): the task_branch row of a join that a stop replaced is told from the join
 // that came after it by it.
 const endsStepWait = `step_wait = '', step_wait_since = null, start_reason = '',
-	step_wait_from = '', start_report = '', start_task = '', start_moved_back = false, start_readmission = null,
+	step_wait_from = '', start_report = '', start_task = '', start_moved_back = false, start_fresh = false, start_readmission = null,
 	start_pull_known = false, start_pull_repo = '', start_pull_number = 0, start_first = false`
 
 // endsJoin is the assignments of an update of plan_tasks that end what a task keeps of the reports
@@ -1745,7 +1910,7 @@ func (s *Postgres) AgentWaiters(ctx context.Context, tx pgx.Tx, issue string, ge
 	if err := tx.QueryRow(ctx, string(agentWaitersQuery), issue, int64(generation)).Scan(&raw); err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	rows, _, err := pods.DecodeRunning(ctx, raw)
+	rows, _, err := pods.DecodeRunning(raw)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -1824,9 +1989,9 @@ func (s *Postgres) ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, ge
 	}
 	var counts ReturnCounts
 	var moves []byte
-	err = tx.QueryRow(ctx, `select pass, rounds, conflict_rounds, backward_moves, cap_told from plan_tasks
+	err = tx.QueryRow(ctx, `select pass, backward_moves from plan_tasks
 		where issue = $1 and generation = $2 and task = $3`, issue, int64(generation), task).
-		Scan(&counts.Pass, &counts.Rounds, &counts.ConflictRounds, &moves, &counts.CapTold)
+		Scan(&counts.Pass, &moves)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ReturnCounts{}, fmt.Errorf("%s: the plan holds no such task", describe)
 	}
@@ -1845,7 +2010,7 @@ func (s *Postgres) ReturnCounts(ctx context.Context, tx pgx.Tx, issue string, ge
 // such row. An issue with plan rows keeps them on its task instead (PlanTask.Counts).
 func ImplementerCounts(rows []PhaseRow) ReturnCounts {
 	row := RoleRowOfNoStep(rows, claim.RoleImplementer)
-	return ReturnCounts{Pass: row.Pass, Rounds: row.Rounds, ConflictRounds: row.ConflictRounds, BackwardMoves: row.BackwardMoves, CapTold: row.CapTold}
+	return ReturnCounts{Pass: row.Pass, BackwardMoves: row.BackwardMoves}
 }
 
 // PutReturnCounts writes the counts of returns of task where ReturnCounts reads them, and nothing
@@ -1865,16 +2030,16 @@ func (s *Postgres) PutReturnCounts(ctx context.Context, tx pgx.Tx, issue string,
 		}
 		row := RoleRowOfNoStep(rows, claim.RoleImplementer)
 		row.Issue, row.Role = issue, claim.RoleImplementer
-		row.Pass, row.Rounds, row.ConflictRounds, row.BackwardMoves, row.CapTold = c.Pass, c.Rounds, c.ConflictRounds, c.BackwardMoves, c.CapTold
+		row.Pass, row.BackwardMoves = c.Pass, c.BackwardMoves
 		return s.PutPhase(ctx, tx, row)
 	}
 	moves, err := encodeBackwardMoves(c.BackwardMoves)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	tag, err := tx.Exec(ctx, `update plan_tasks set pass = $4, rounds = $5, conflict_rounds = $6, backward_moves = $7, cap_told = $8
+	tag, err := tx.Exec(ctx, `update plan_tasks set pass = $4, backward_moves = $5
 		where issue = $1 and generation = $2 and task = $3`,
-		issue, int64(generation), task, c.Pass, c.Rounds, c.ConflictRounds, moves, c.CapTold)
+		issue, int64(generation), task, c.Pass, moves)
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
@@ -1972,4 +2137,18 @@ func (s *planRolesScan) roles(issue string, generation uint64) []PlanRole {
 			Type: plan.Type(s.types[i]), Model: s.models[i], Prompt: s.prompts[i]}
 	}
 	return roles
+}
+
+// StepTypes is the type stored with each step of p, by task in step order (plan.StepTypes): the type
+// the engine judges the step's attestation at (AttestingStep), which the workflow judges a version
+// at for each step it keeps.
+func (p *StoredPlan) StepTypes() plan.StepTypes {
+	types := make(plan.StepTypes, len(p.Steps))
+	for task, steps := range p.Steps {
+		types[task] = make([]plan.Type, len(steps))
+		for i, step := range steps {
+			types[task][i] = step.Type
+		}
+	}
+	return types
 }

@@ -20,6 +20,11 @@
       "bun": "./delivery-seed.ts",
       "default": "./delivery-seed.ts"
     },
+    "./fake-broker-helpers": {
+      "types": "./fake-broker-helpers.ts",
+      "bun": "./fake-broker-helpers.ts",
+      "default": "./fake-broker-helpers.ts"
+    },
     "./filters": {
       "types": "./filters.ts",
       "bun": "./filters.ts",
@@ -34,6 +39,11 @@
       "types": "./pg-url.ts",
       "bun": "./pg-url.ts",
       "default": "./pg-url.ts"
+    },
+    "./psql": {
+      "types": "./psql.ts",
+      "bun": "./psql.ts",
+      "default": "./psql.ts"
     },
     "./reset": {
       "types": "./reset.ts",
@@ -65,6 +75,8 @@
     "@axe-core/playwright": "^4.14.0",
     "@datadog/browser-rum-slim": "7.19.0",
     "@legion/cipher-client": "workspace:*",
-    "@playwright/test": "^1.64.1"
+    "@legion/design": "workspace:*",
+    "@playwright/test": "^1.64.1",
+    "nats": "^2.29.2"
   }
 }

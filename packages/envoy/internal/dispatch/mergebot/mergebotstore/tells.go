@@ -39,15 +39,15 @@ const untoldLeftQuery = `with departures as materialized(
  and cardinality(told_members)<case when jsonb_typeof(members)='array' then jsonb_array_length(members) else 0 end
  order by id limit $2
 )
-select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.detail,l.unknown_count,l.retry_after
+select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,l.detail,l.unknown_count,l.retry_after
 from(
- select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,''::text as detail,0 as unknown_count,
+ select l.repo,l.staging,l.number,l.head,l.issue_key,l.reason,l.run,l.test,l.log,''::text as detail,0 as unknown_count,
  case when l.reason='cancelled_three_times' then ` + stagingCooldownUntil + ` else null end as retry_after
  from departures l left join merge_bot_stagings s on s.repo=l.repo and s.id=l.staging
  union all
  select s.repo,s.id,(m->>'number')::int,m->>'head',coalesce(m->'rank'->>'issue_key',''),s.verdict,
  coalesce((select p.run from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id order by p.n desc limit 1),0),
- '',s.unknown_reason,s.hold_count,case when s.verdict='stalled' then ` + stagingCooldownUntil + ` else null end
+ '','',s.unknown_reason,s.hold_count,case when s.verdict='stalled' then ` + stagingCooldownUntil + ` else null end
  from units s cross join lateral jsonb_array_elements(s.members) m where not (m->>'number')::int=any(s.told_members)
 ) l order by l.staging,l.number limit $2`
 
@@ -59,7 +59,7 @@ func (s *Store) UntoldLeft(ctx context.Context, repo string, limit int) ([]merge
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.StagingLeft, error) {
 		var l mergebot.StagingLeft
 		var retryAfter *time.Time
-		err := row.Scan(&l.Repo, &l.Staging, &l.Number, &l.Head, &l.IssueKey, &l.Reason, &l.Run, &l.Test, &l.Detail, &l.UnknownCount, &retryAfter)
+		err := row.Scan(&l.Repo, &l.Staging, &l.Number, &l.Head, &l.IssueKey, &l.Reason, &l.Run, &l.Test, &l.Log, &l.Detail, &l.UnknownCount, &retryAfter)
 		if retryAfter != nil {
 			l.RetryAfter = *retryAfter
 		}

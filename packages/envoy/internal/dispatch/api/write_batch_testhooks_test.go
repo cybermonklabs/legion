@@ -8,16 +8,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/xidwindowtest"
 )
 
 // requireOneWriteBatch finds, among the committed transactions the request ran (XidTracer.Record),
 // the one whose statements append an event, and requires that everything it ran from its first
 // write on is one pipelined batch carrying every statement of writes, then COMMIT: the server ran
 // the write phase back to back, and the client waited on it once.
-func requireOneWriteBatch(t *testing.T, transactions []storetest.XidTransaction, writes ...string) {
+func requireOneWriteBatch(t *testing.T, transactions []xidwindowtest.XidTransaction, writes ...string) {
 	t.Helper()
-	var appending []storetest.XidTransaction
+	var appending []xidwindowtest.XidTransaction
 	for _, transaction := range transactions {
 		for _, statement := range transaction.Statements {
 			if strings.Contains(statement.SQL, "insert into events") {
@@ -77,10 +77,10 @@ func requireOneWriteBatch(t *testing.T, transactions []storetest.XidTransaction,
 func TestWritePhaseSendsItsStatementsAsOneBatch(t *testing.T) {
 	t.Parallel()
 	f := newXidFixture(t, testServerOptions{}, "")
-	measure := func(t *testing.T, want int, request func(http.Handler) *httptest.ResponseRecorder) []storetest.XidTransaction {
+	measure := func(t *testing.T, want int, request func(http.Handler) *httptest.ResponseRecorder) []xidwindowtest.XidTransaction {
 		t.Helper()
 		marked := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			f.handler.ServeHTTP(w, r.WithContext(storetest.MarkXid(r.Context())))
+			f.handler.ServeHTTP(w, r.WithContext(xidwindowtest.MarkXid(r.Context())))
 		})
 		var response *httptest.ResponseRecorder
 		transactions := f.tracer.Record(t, func() { response = request(marked) })

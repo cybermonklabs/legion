@@ -107,8 +107,8 @@ func populatedPodLocator(token claim.Token, issue string, generation uint64) *ru
 //   - LEGION-218 and LEGION-219, reviewing roots whose rounds wait on GitHub's merge state: the
 //     first for GitHub's first answer, its architect suspended by the operator; the second held
 //     `behind` its base and told of it, its architect retired by the close of the run before.
-//   - LEGION-240, a root whose task runs the step of checker, a role the deployment defines
-//     (populatedDeployment), at work in a slot, whose checker's start waits for its pod; and
+//   - LEGION-240, a root whose task runs the step of checker, a role its owner's plan defines
+//     (populatedStepSteps), at work in a slot, whose checker's start waits for its pod; and
 //     LEGION-241, a root held from that step with the checker's failed claim nothing will wake.
 func populatedRecord(s *seeding) {
 	issue := func(key, tree string, ph phase.Phase, status, repo string, generation uint64, seq int64) record.Issue {
@@ -208,15 +208,15 @@ func populatedRecord(s *seeding) {
 	childAtWork.Parent = new("LEGION-208")
 
 	// LEGION-240: a root whose owner's plan `implementer checker` moved on to the checker's step, a
-	// role the deployment defines, which the phase alone does not name
-	// (record.Issue.ObservedStepRole, read from the open run below). It holds a slot and is at work,
-	// but its pod was built before the deployment defined the checker, so the checker's start
-	// waits for that pod's update round or release (populatedOutbox). No checker claim exists yet.
+	// role of that plan, which the phase alone does not name (record.Issue.ObservedStepRole, read
+	// from the open run below). It holds a slot and is at work, but its pod was built before the
+	// plan named the checker, so the checker's start waits for that pod's update round or release
+	// (populatedOutbox). No checker claim exists yet.
 	stepAtWork := issue("LEGION-240", "LEGION-240", phase.Step, "in_progress", "acme/widgets", 1, 16)
 	// LEGION-241: the same plan at the same step, held from it when its architect escalated the
 	// checker's failed claim, as LEGION-210 was from implementing (workflow's retryOrEscalate). It
 	// keeps the slot the step holds (record.KeepsSlot), as LEGION-210 does, and the failed claim
-	// stays its worker, keyed by the role of the deployment (populatedClaims).
+	// stays its worker, keyed by the role of the plan (populatedClaims).
 	stepHeld := issue("LEGION-241", "LEGION-241", phase.Held, "in_progress", "acme/widgets", 1, 17)
 	stepHeld.Hold = &record.Hold{From: phase.Step, Reason: record.HoldEscalated}
 
@@ -457,20 +457,17 @@ func populatedRecord(s *seeding) {
 	// (projection's Project): the runs of the default steps the seed of each record wrote
 	// (workflow's defaultRows, recordtest.SeedAt). The root made three passes, two of them ended by
 	// a review that requested changes, each pair of the moves back that made them; the escalated
-	// root's one pass ended in its round; the handed-over root's work was sent back once in the tree
-	// it was handed over from; the waiting reviewing root's implementer passed once; and the stuck
-	// one's twice, the first sent back by its
-	// review.
+	// root's one pass ended in its round; the waiting reviewing root's implementer passed once; and
+	// the stuck one's twice, the first sent back by its review.
 	for _, counted := range []struct {
 		key        string
 		generation uint64
 		counts     record.ReturnCounts
 	}{
-		{"LEGION-208", 3, record.ReturnCounts{Pass: 3, Rounds: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1, "testing-implementing": 1}}},
-		{"LEGION-210", 1, record.ReturnCounts{Pass: 1, Rounds: 1}},
-		{"LEGION-211", 2, record.ReturnCounts{Rounds: 1}},
+		{"LEGION-208", 3, record.ReturnCounts{Pass: 3, BackwardMoves: map[string]int{"reviewing-implementing": 1, "testing-implementing": 1}}},
+		{"LEGION-210", 1, record.ReturnCounts{Pass: 1}},
 		{"LEGION-218", 1, record.ReturnCounts{Pass: 1}},
-		{"LEGION-219", 3, record.ReturnCounts{Pass: 2, Rounds: 1, BackwardMoves: map[string]int{"reviewing-implementing": 1}}},
+		{"LEGION-219", 3, record.ReturnCounts{Pass: 2, BackwardMoves: map[string]int{"reviewing-implementing": 1}}},
 	} {
 		s.in(counted.key+"'s implementer counts", func(ctx context.Context, tx pgx.Tx) error {
 			return s.records.PutReturnCounts(ctx, tx, counted.key, counted.generation, planwords.DefaultTask, counted.counts)
@@ -478,8 +475,8 @@ func populatedRecord(s *seeding) {
 	}
 }
 
-// populatedChecker is the role the populated deployment defines (populatedDeployment), whose step
-// LEGION-240 and LEGION-241 stand at.
+// populatedChecker is the role the owner's plans of LEGION-240 and LEGION-241 define, a step of
+// the type testing (populatedStepSteps), whose step both issues stand at.
 const populatedChecker claim.Role = "checker"
 
 // populatedStepPlans is the document of the owner's plan of each of LEGION-240 and LEGION-241.
@@ -538,7 +535,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 	// (populatedRecord's runs).
 	for _, row := range []record.PhaseRow{
 		{Issue: "LEGION-207", Role: claim.RoleImplementer, Claim: token("LEGION-207", claim.RoleImplementer),
-			HandoffCommit: "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40", Pass: 1, Rounds: 1},
+			HandoffCommit: "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40", Pass: 1},
 		// Its reviewer approved the head that merged; the claim is gone, so it is no worker.
 		{Issue: "LEGION-207", Role: claim.RoleReviewer, Pass: 1,
 			Decision: &record.ReviewDecision{State: "approved", Head: "7d1e4f2a9c3b5e8d0a6f2c4b8e1d3a5f7c9b2e40"}},
@@ -573,7 +570,7 @@ func populatedClaims(s *seeding, rows populatedRows) {
 			HandoffCommit: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284"},
 		// The architect and the reviewer were told of the stuck round (workflow's
 		// tellStuckMergeState), which the decision's two marks record.
-		{Issue: "LEGION-219", Role: claim.RoleReviewer, Claim: token("LEGION-219", claim.RoleReviewer), Pass: 2, Rounds: 1,
+		{Issue: "LEGION-219", Role: claim.RoleReviewer, Claim: token("LEGION-219", claim.RoleReviewer), Pass: 2,
 			Decision: &record.ReviewDecision{State: "approved", Head: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284",
 				ToldStuckHead: "0f5a7c2e9b48d1630a7f2c8e4b6d0915a3c7e284", ToldStuckState: record.MergeStateBehind}},
 		// The move of LEGION-240's and LEGION-241's tasks into the checker's step raised the
@@ -608,9 +605,10 @@ func populatedClaims(s *seeding, rows populatedRows) {
 	}
 	for _, c := range []supervise.Claim{
 		// The pacing holds this claim's relaunch onto this daemon's plugin: its process registered
-		// at the fleet's floor.
+		// at the fleet's floor. Its turn began before this daemon started, so the worker's claim
+		// view carries a turn start.
 		{Token: token("LEGION-207", claim.RoleImplementer), Project: "legion", Tree: "LEGION-207", Issue: "LEGION-207", Role: claim.RoleImplementer,
-			Generation: 2, State: supervise.StateWorking, Session: "ses_implementer_207",
+			Generation: 2, State: supervise.StateWorking, Session: "ses_implementer_207", LastTurnStart: at(22, 9, 14, 0),
 			Locator: populatedPodLocator(token("LEGION-207", claim.RoleImplementer), "LEGION-207", 2), PluginContract: api.ServingFloor},
 		// The architect is ready in the pod: the turn it began and ended, its ready, the cause its
 		// process was last found gone under and a start failure of a launch since that ready, each
@@ -752,7 +750,7 @@ type populatedRows struct {
 // and a half minutes ago and waits behind it (record.Store.HeldRows); LEGION-208's architect's
 // catch-up waits on its row for the moment the wake pacing reserved (the outbox's start writes it
 // in place of a launch, workflow.Config.Reserve); a start of checker on LEGION-240 and a start of
-// checker on LEGION-220, a role the deployment defined after each issue's pod was built, each
+// checker on LEGION-220, a role the issue's plan named after each issue's pod was built, each
 // tried once and waiting on its backoff for that pod (the outbox's roleWaitsForItsPod,
 // record.Store.RetryOutbox), which the state names on both issues (`startWaitsForPod`).
 func populatedOutbox(s *seeding) populatedRows {
@@ -779,7 +777,7 @@ func populatedOutbox(s *seeding) populatedRows {
 		return err
 	})
 	tried240 := s.lease(checker240, at(22, 8, 36, 10), time.Minute)
-	waits240 := fmt.Errorf("%s%s of %s: the pod %s was built before the deployment defined %s; its update round or its release replaces it: %w",
+	waits240 := fmt.Errorf("%s%s of %s: the pod %s was built before the issue's plan named %s; its update round or its release replaces it: %w",
 		pods.StartWaitsForPodPrefix, populatedChecker, "LEGION-240", "legion-legion-legion-240", populatedChecker, runtime.ErrAwaitsPodUpdate)
 	waited240 := at(22, 8, 36, 10)
 	s.in("the wait of LEGION-240's checker for its pod", func(ctx context.Context, tx pgx.Tx) error {
@@ -807,12 +805,9 @@ func populatedDeployment(s *seeding) composition {
 	// dispatch_token_file, which the loader refuses beside the setting, so the setting is turned on
 	// in the loaded configuration, with no token file, as the loader leaves it under the setting.
 	cfg.DispatchTokenBroker, cfg.DispatchTokenFile = true, ""
-	// The deployment defines the checker, the role LEGION-240's and LEGION-241's steps name
-	// (`roles`). The settings file sets no `roles`, which settings_test.go pins with a prompt file
-	// of its own, so the role is added to the loaded configuration, with the fixed absolute paths
-	// the settings emit.
-	cfg.Roles = []config.Role{{Name: populatedChecker, Type: "testing", PromptFile: "/etc/legion/roles/checker.md",
-		Model: "checker-model", GitHubApp: config.RoleAppReview}}
+	// The checker's model, which the settings file does not list, is listed, so the settings the
+	// fixtures carry list a model as a deployment does.
+	cfg.Models = []string{"checker-model"}
 	// Four boots of this project, the first four days before this read (store.Store.RecordBoot).
 	for _, booted := range []time.Time{at(18, 14, 3, 27), at(19, 6, 12, 0), at(21, 2, 44, 9), at(22, 9, 15, 2)} {
 		_, err := s.st.RecordBoot(s.ctx, "LEGION", booted)
@@ -863,8 +858,9 @@ func populatedDeployment(s *seeding) composition {
 		},
 		// Two launches since this boot kept pods built before dispatch_token_broker and carried the
 		// transition token, the latest two minutes after the boot, and three live generations still
-		// hold a Dispatch token, one of them started before this boot.
-		dispatchTokens: &sandbox.DispatchTokens{TransitionLaunches: 2, LastTransitionLaunch: at(22, 9, 17, 3), LiveLaunches: 3},
+		// hold a Dispatch token, one of them started before this boot and already read, so the count
+		// is complete.
+		dispatchTokens: &sandbox.DispatchTokens{TransitionLaunches: 2, LastTransitionLaunch: at(22, 9, 17, 3), LiveLaunches: 3, Complete: true},
 		// The broker login holds a credential. The image passed its probe after two attempts the
 		// pool had no room for, a gap the deployment's file decides
 		// (capabilities.decided.pool-capacity).

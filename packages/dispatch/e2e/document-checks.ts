@@ -31,7 +31,8 @@ import { signIn } from "./users";
 export const REFUSAL_MESSAGE =
   "dispatch: refuse a page's document update that inserts what the Proof schema never admits";
 
-/** How long a row watches a page not send what it dropped. */
+/** How far a row runs a page's clock on (`page.clock.runFor`) before it reads that the page sent
+ *  nothing of what it dropped: every page timer due by then fires, with no wait for it. */
 export const QUIET_MS = 30_000;
 
 /** A browser context signed in as alice whose every request, its document sockets included,

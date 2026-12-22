@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, type Mock, spyOn, test } from
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_ISSUE_ADVANCES } from "@legion/contracts";
+import { isRawColorUtility } from "@legion/design/checks";
 import { type RenderResult, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
@@ -22,7 +23,6 @@ import { SearchBox } from "../../components/SearchBox";
 import { withoutEllipsis } from "../../components/tooltips";
 import * as classes from "../../theme/classes";
 import { PAGE_COLORS, pageStateText, pageWaitingChip } from "../../theme/classes";
-import { isRawColorUtility } from "../../theme/raw-color-pattern";
 import * as shellClasses from "../../theme/shell-classes";
 import {
   calloutWarningBg,
@@ -60,8 +60,9 @@ import { AgentName, AgentUnresponsiveNote } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { Timestamp } from "../refs/Timestamp";
-import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE, PROPERTY_LABELS } from "./page-structure";
+import { AUTHOR_TEXT_ATTRIBUTE, PAGE_CHROME_ATTRIBUTE } from "./page-structure";
 import { ANSWER_LINES, AUTHOR_KIND_WORDS, CONTROL_LABELS, STATE_LINES } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 import {
   architecture,
   CLAIMED_AT,
@@ -74,6 +75,7 @@ import {
   FOCUS_VARIANTS,
   GONE_SESSION,
   HandOnPickerOpen,
+  heldRead,
   holdsItsLine,
   idlePriorityWrite,
   isDashboardColour,
@@ -1246,9 +1248,10 @@ const claimsAtFixedInstants: Mount = {
 const githubUnread: Mount = {
   name: "GitHubLink, an issue whose read is still out and a pull request Dispatch holds no token for",
   node: () => {
+    const unread = "https://github.com/owner/repository/issues/8";
     stubs.githubRest.mockImplementation((path) => {
       if (path === "repos/owner/repository/issues/8") {
-        return new Promise<Response>(() => undefined);
+        return heldRead(["github-link", unread], new Promise<Response>(() => undefined));
       }
       if (path === "repos/acme/private/pulls/9") {
         return Promise.reject(
@@ -1259,7 +1262,7 @@ const githubUnread: Mount = {
     });
     return (
       <>
-        <GitHubLink link={{ url: "https://github.com/owner/repository/issues/8" }} />
+        <GitHubLink link={{ url: unread }} />
         <GitHubLink link={{ url: "https://github.com/acme/private/pull/9" }} />
       </>
     );

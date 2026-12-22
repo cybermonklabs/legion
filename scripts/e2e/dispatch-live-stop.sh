@@ -7,6 +7,8 @@ set +x
 set -euo pipefail
 umask 077
 
+# Only the scope launcher uses the caller's user bus; builds and services never inherit it.
+systemd_runtime_dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 # Only rig inputs and the tool lookup survive. In particular, no pane identity, proxy,
 # provider key, PostgreSQL override or user configuration reaches a service or browser.
 for name in $(compgen -e); do
@@ -46,6 +48,34 @@ native_build() (
   "$@"
 )
 
+# Vite on Bun needs a resident-memory cgroup bound, not the native build's address-space bound.
+# A pod without a user manager must already have a container limit no larger than 8 GiB.
+browser_container_limit() {
+  local file
+  for file in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do
+    if [ -r "$file" ]; then
+      cat "$file"
+      return
+    fi
+  done
+}
+browser_build() {
+  local limit
+  if XDG_RUNTIME_DIR="$systemd_runtime_dir" systemctl --user show-environment >/dev/null 2>&1; then
+    printf 'Browser build cgroup: MemoryMax=4G MemorySwapMax=0\n' >&2
+    XDG_RUNTIME_DIR="$systemd_runtime_dir" systemd-run --user --scope --quiet \
+      -p MemoryMax=4G -p MemorySwapMax=0 -- env -u XDG_RUNTIME_DIR "$@"
+  else
+    limit=$(browser_container_limit) || return 1
+    if [[ ! "$limit" =~ ^[1-9][0-9]*$ ]] || [ "$limit" -gt 8589934592 ]; then
+      printf 'Browser builds need a systemd user manager or a container limited to at most 8 GiB\n' >&2
+      return 1
+    fi
+    printf 'Browser build container memory limit: %s bytes\n' "$limit" >&2
+    "$@"
+  fi
+}
+
 scratch=$(realpath -- "${TMPDIR:-/tmp}")
 cache=${LIVE_STOP_BUILD_CACHE:-}
 if [ -n "$cache" ]; then
@@ -58,6 +88,16 @@ mkdir -p "$evidence/logs" "$evidence/checks" "$evidence/sessions"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
 natives=$(omp_natives_dir)
+# shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
+. "$root/scripts/e2e/lib/host-tools.sh"
+# Everything below runs under the run's own HOME and starts bun, python3 and bunx by name, a build's
+# package scripts and Claude Code's hooks among them; so those go first on PATH, each by its own
+# path, read while HOME is still the caller's (lib/host-tools.sh).
+host_names=(bun python3)
+! command -v bunx >/dev/null || host_names+=(bunx)
+host_bin=$(host_tools "$work/host-bin" "${host_names[@]}") ||
+  fail 'a program the run starts has no path of its own; host_tool said why above'
+PATH=$host_bin:$PATH
 tool_home=${HOME:-}
 unset XDG_CACHE_HOME
 export HOME="$work/home" TMPDIR="$work/tmp" LEGION_E2E_RUN="$work"
@@ -178,7 +218,7 @@ note "Oh My Pi $omp; Chromium $chromium; $("$nats_bin" --version)"
 sha256sum -- "$omp" >"$evidence/omp.sha256"
 note "$(cat "$evidence/omp.sha256")"
 note "build defaults: Node old-space 2048 MiB; GOGC 40; GOMEMLIMIT 1GiB (caller values retained)"
-note "native install/contracts/plugin builds: RLIMIT_AS <= 3221225472 bytes per process, not RSS; browser build: NODE_OPTIONS heap bound, no added address-space limit"
+note "native install/contracts/plugin builds: RLIMIT_AS <= 3221225472 bytes per process, not RSS; browser builds: Vite on Bun in a 4 GiB no-swap cgroup, or an at-most-8 GiB container without a user manager; one build at a time"
 
 check=builds
 archive() {
@@ -193,10 +233,13 @@ install_tree() {
   ) >"$evidence/logs/deps-$1.log" 2>&1 ||
     fail "$1 dependencies or contracts did not build; see deps-$1.log"
 }
+# Each tree's SPA is built on Bun (`--bun`), as its image build does, whatever its own script
+# says: under the host's Node, Rollup's diagnostic report lists every network interface of the
+# host, which can take minutes while containers add and remove interfaces.
 web() {
   (
     build_environment
-    cd -- "$work/$1/packages/dispatch" && DISPATCH_BUILD="$2" bun run build:web
+    cd -- "$work/$1/packages/dispatch" && DISPATCH_BUILD="$2" browser_build bun --bun run build:web
   ) >"$evidence/logs/web-$1.log" 2>&1 ||
     fail "$1 SPA did not build; see web-$1.log"
 }

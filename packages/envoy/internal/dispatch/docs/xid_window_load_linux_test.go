@@ -160,7 +160,7 @@ func (crowded *crowdedCPU) pinThread() error {
 // hold locks the calling goroutine to its thread and pins the thread to the crowded CPU, and
 // answers what lets it go with its own CPUs. Called before a transaction's BEGIN, it puts the
 // whole transaction on the crowded CPU, so the rig, which pins a held thread to the CPU it is on at
-// BEGIN, counts the softirqs of the CPU the gap's work runs on (storetest.XidGap.Softirqs).
+// BEGIN, counts the softirqs of the CPU the gap's work runs on (xidwindowtest.XidGap.Softirqs).
 func (crowded *crowdedCPU) hold(t *testing.T) (release func()) {
 	t.Helper()
 	runtime.LockOSThread()

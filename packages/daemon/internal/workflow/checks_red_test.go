@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // A CI settlement moves no issue, in any phase (dispatch://INFRA-714/spec R1): a failed check is
@@ -262,7 +262,7 @@ func TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun(t *t
 		HeadSHA: "head-c", HeadUpdatedAt: lateApplied, CheckedHead: "head-c", Failing: []string{}, CheckRuns: []record.AttemptRun{{Name: "ci", ID: 1}}})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
-	facts, engine := store.NewPool(pool), testEngine(config.DesignGateRootIssues, nil)
+	facts, engine := testpg.ForProject(pool), testEngine(config.DesignGateRootIssues, nil)
 	settlement := settledRunsAt("head-d", 1, []record.AttemptRun{{Name: "unit\x00tests", ID: 7}}, "unit\x00tests")
 	steps := func(after string) []record.RunStep {
 		t.Helper()
@@ -281,7 +281,7 @@ func TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun(t *t
 	// The head arrives before the push that moved it, which opens a head run the settlement is a
 	// step of.
 	for i, fact := range []intake.Fact{namedSync("head-c", "head-d", dev, lateApplied.Add(time.Minute)), settlement} {
-		if result, err := intake.ApplyFact(context.Background(), countedFixturePool(facts), "github", "delivery-"+strconv.Itoa(i), fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
+		if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(facts), "github", "delivery-"+strconv.Itoa(i), fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
 			t.Fatalf("apply %T = %+v, %v; want it applied", fact, result.Refusal, err)
 		}
 	}
@@ -289,7 +289,7 @@ func TestARedeliveredSettlementWhoseCheckNameHoldsNULAddsNoStepToTheHeadRun(t *t
 	if last := settled[len(settled)-1]; last.Settlement == nil || len(last.Settlement.CheckRuns) != 1 || last.Settlement.CheckRuns[0].Name != "unit\uFFFDtests" {
 		t.Fatalf("the head run's last step is %+v, want the settlement of %q, as the store keeps its name", last, "unit\uFFFDtests")
 	}
-	if result, err := intake.ApplyFact(context.Background(), countedFixturePool(facts), "github", "redelivery", settlement, engine, admissionStub{}); err != nil || result.Refusal != nil {
+	if result, err := intake.ApplyFact(context.Background(), testpg.ForProject(facts), "github", "redelivery", settlement, engine, admissionStub{}); err != nil || result.Refusal != nil {
 		t.Fatalf("apply the redelivered settlement = %+v, %v; want it applied", result.Refusal, err)
 	}
 	if redelivered := steps("the redelivery"); len(redelivered) != len(settled) {
@@ -470,14 +470,14 @@ func TestACompletionHandsOnASettledHeadWithoutReadingIt(t *testing.T) {
 				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing)
 			seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 				Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
-			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
+			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer)})
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			applyRefusingNothing(t, pool, engine, settledAt("head", 1, tc.failing...))
 			if got := issuePhase(t, pool); got != phase.Implementing {
 				t.Fatalf("after the settlement the issue is in %s, want implementing", got)
 			}
 			applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-				Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "head", Summary: "implemented",
+				Role: claim.RoleImplementer, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleImplementer), Commit: "head", Summary: "implemented",
 				HandoffRecord: "implement-1", HandoffVersion: 1})
 
 			if got := issuePhase(t, pool); got != phase.Testing {
@@ -535,8 +535,8 @@ func TestNoMergeabilityReadMovesTheIssue(t *testing.T) {
 			}
 			assertOutboxCount(t, pool, "supervise", 0)
 			assertOutboxCount(t, pool, "dispatch_status", 0)
-			if pass, rounds := implementerPass(t, pool), implementerRounds(t, pool); pass != 0 || rounds != 0 {
-				t.Fatalf("pass = %d, rounds = %d; want neither counted: nothing went back", pass, rounds)
+			if pass := implementerPass(t, pool); pass != 0 {
+				t.Fatalf("pass = %d, want none counted: nothing went back", pass)
 			}
 		})
 	}
@@ -787,13 +787,6 @@ func startTask(t *testing.T, pool *pgxpool.Pool, role claim.Role) string {
 func implementerPass(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
 	return returnCountsOf(t, pool, "LEGION-208").Pass
-}
-
-// implementerRounds is the implementer's count of the review rounds, which review_round_cap
-// bounds (recordRound).
-func implementerRounds(t *testing.T, pool *pgxpool.Pool) int {
-	t.Helper()
-	return returnCountsOf(t, pool, "LEGION-208").Rounds
 }
 
 // returnCountsOf is the counts of returns of key's one task at its generation, where the workflow

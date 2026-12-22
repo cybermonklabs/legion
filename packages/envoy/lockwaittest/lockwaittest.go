@@ -1,6 +1,6 @@
 // Package lockwaittest spells the read a Go test of this repository makes to learn that a
 // PostgreSQL backend waits on a lock: Waiting, a condition on a row of pg_stat_activity, and
-// WaitingOn, the same for one kind of lock. docs/testing.md, "A test reads a lock wait from
+// WaitingOn, the same for one kind of lock. docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md, "A test reads a lock wait from
 // pg_locks", states the rule; this documentation gives its reason and what was measured.
 //
 // # Why pg_locks
@@ -21,12 +21,6 @@
 //
 // Any wait event reads nothing while a signal wakes its backend, a lock's or not: an idle holder's
 // Client/ClientRead too.
-//
-// # The check
-//
-// Envoy's internal/textcheck holds the three Go modules (Envoy, Envoy's infra and the daemon) to
-// this. TestEveryTestReadsALockWaitThroughLockwaittest's doc comment, in lock_wait_reads_test.go,
-// lists the forms it names and the forms it does not see.
 package lockwaittest
 
 // Waiting is the condition, on a row of pg_stat_activity, that its backend waits on a lock:

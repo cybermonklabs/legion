@@ -1063,6 +1063,11 @@ const DISPATCH_BOOKKEEPING: ReadonlySet<string> = new Set([
  * `reply_to` names, and `answers` names it on a reply to a thread's root.
  *
  * A `target` that names this session on a card with no `to:` reads `you (<target>)`.
+ *
+ * A `check.state_changed` that names one check leaves out `checks`, the head's whole set of
+ * checks, which the Legion daemon keeps each head's set from: printed, it repeats every check name
+ * of the issue on the card of each one check's state. The set form names no check, and its
+ * `checks` is all it says, so it keeps them.
  */
 function dispatchPayloadForReader(
   event: DispatchEvent,
@@ -1081,7 +1086,7 @@ function dispatchPayloadForReader(
       ((key === "suggestion" || key === "forced") && item !== null && item !== undefined)
   );
   if (!isObject(payload) || Array.isArray(payload)) return payload;
-  const { reply_to: replyTo } = payload;
+  const { reply_to: replyTo, check } = payload;
   const actor: Readonly<Record<string, unknown>> = event.actor;
   const repeatsTheCard = (key: string, value: unknown): boolean => {
     switch (key) {
@@ -1103,6 +1108,8 @@ function dispatchPayloadForReader(
         return typeof replyTo === "string" && value === replyTo;
       case "target":
         return toReader && value === `session:${sessionID}`;
+      case "checks":
+        return event.type === "check.state_changed" && typeof check === "string";
       default:
         return DISPATCH_BOOKKEEPING.has(key);
     }
@@ -1507,12 +1514,13 @@ export function renderInbound(
         // carrying nothing to read is dropped here rather than shown or recorded. Dispatch
         // states that as `quiet` (`events.Quiet`): a delivery receipt, an anchor refresh,
         // settings or per-viewer bookkeeping, a targeted message its session already had, an ask
-        // edit that only moved a version, a rewrite of an already closed ask's resolution, or a
-        // version nobody named. `notify` is a different
+        // edit that only moved a version, a rewrite of an already closed ask's resolution, a
+        // version nobody named, a check state its payload marks `quiet`, or the Legion daemon's
+        // own records of its role holders, its plans and its step runs. `notify` is a different
         // question — whether to wake the issue's route and claimant — and it is false for every
         // event an agent wrote, so skipping on it dropped exactly the activity a session that
         // subscribed to `notifications.dispatch.issue.<KEY>.>` asked for
-        // (skills/using-dispatch/SKILL.md). A frame with no `quiet` was published by a Dispatch from
+        // (docs/site/src/content/docs/dispatch/for-agents.md). A frame with no `quiet` was published by a Dispatch from
         // before this field and is judged by the old rule: the stream still holds 72 hours of
         // them, and a replay must not start showing their receipts and autosaves. A session told
         // everything (`skipNothing`) is shown each of them, and its own events too.

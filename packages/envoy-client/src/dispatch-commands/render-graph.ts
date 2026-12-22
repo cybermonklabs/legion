@@ -16,6 +16,7 @@ import { ITEM_KINDS, type ItemKind, type ParsedDispatchRef } from "../dispatch-o
 import { messageFor } from "../errors";
 import { LEFT_OUT, type LeftOutPart, type ReadCut } from "./as-of";
 import { dispatchAnswered } from "./failures";
+import { attributeValueText } from "./one-line-json";
 
 /** Which end of its edges a read stands on: `in` for the edges pointing at the read node (its
  *  `?to=` read, printed under `Referenced by:`), `out` for the edges it writes (`?from=`,
@@ -233,11 +234,13 @@ export type BlockNode = Pick<
  * A block read's head, from the node its reference names and, for a block of a document, the
  * live block `GET /api/v1/artifacts/{id}/blocks` lists under its id (`typedBlockOf`). A
  * document's block: the block, its type, the document it is in (`ref.document`, the reference
- * before the `#b-`), every attribute it carries — a `check`'s `serves`, `surface`, `run`, `when`,
- * `negative_control` and `ci_check`, a `plan_task`'s `serves` and `needs` — the version its text
- * last changed in and that text, the claim a `check` makes among it. A comment's or message's block:
- * one line naming the block, its item and the comment revision its text last changed in (`Block
- * b2 of comment <id> (changed in revision 1):`), then its text; neither has a type or attributes.
+ * before the `#b-`), every attribute it carries, an empty one as `(empty)`, the version its text
+ * last changed in and that text, and the claim a `check` makes among it. Each non-empty attribute
+ * prints on one line; a string list prints as one-line JSON, and any other string holding a quote,
+ * a backslash, "##[", or a control, format or line-separator character prints as one JSON string.
+ * A comment's or message's block: one line naming the block, its item and the comment revision
+ * its text last changed in (`Block b2 of comment <id> (changed in revision 1):`), then its text;
+ * neither has a type or attributes.
  * A block of a comment or message its author edited ends that line with the mark every line
  * prints for an edited post (`editedMark`: `… (changed in revision 2) · edited <time>:`): the
  * revision says only when this block's own text last changed, which an edit of another block of
@@ -263,8 +266,8 @@ export function blockLines(
           ...(typed === undefined ? [] : [`Type: ${typed.type}`]),
           `Document: ${node.document ?? ref.document}`,
           ...(typed?.attributes ?? []).map(
-            (attribute) =>
-              `${attribute.name}: ${attribute.value === "" ? "(empty)" : attribute.value}`
+            ({ name, kind, value }) =>
+              `${name}: ${value === "" ? "(empty)" : attributeValueText(kind, value)}`
           ),
           ...(node.changed_version === undefined
             ? []

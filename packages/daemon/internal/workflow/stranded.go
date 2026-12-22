@@ -87,12 +87,14 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]b
 //     and a start queued for an unknown one resumes it. The daemon resumes one it or its own exit
 //     suspended by rule (supervise's ByRule), at boot (DaemonBooted) and at the phase's next
 //     start, so the report leaves those sources out.
-//   - Its tree's architect: only its tree's admission starts it, whoever suspended it. A notice to a
-//     suspended one is held until it holds its role again, which nothing in the daemon brings
-//     about, and a notice to a failed or a retired one finishes undelivered (the notice executor).
-//     Its tree moves through its phases without it, and stops at the first decision that needs it.
-//     One the daemon or its own exit suspended, one that failed, and one a close retired while its
-//     tree runs again, are each stranded once no admission start is queued (StartFor).
+//   - Its tree's architect: its tree's admission starts it, whoever suspended it. One its own exit
+//     suspended also starts again on a message, a notice or a task for it (listenerWakeExited,
+//     internal/daemon's exitWake), but no such event is certain to come. A notice to one suspended
+//     otherwise is held until it holds its role again, which nothing in the daemon brings about,
+//     and a notice to a failed or a retired one finishes undelivered (the notice executor). Its
+//     tree moves through its phases without it, and stops at the first decision that needs it. One
+//     the daemon or its own exit suspended, one that failed, and one a close retired while its tree
+//     runs again, are each stranded once no admission start is queued (StartFor).
 //
 // A retired claim is here for the reason a failed one is, and a queued start is what takes either
 // of them out. The state is not the end of the claim: the outbox's start executor provisions the
@@ -153,6 +155,14 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[claim.Token]b
 // came back from, and nothing in the daemon takes it again. A released claim nothing has woken is
 // not stranded, whatever became of a wake of another claim of its role: it waits for a delivery,
 // as a released pod is meant to.
+//
+// A claim the project release stopped (supervise.Claim.ProjectReleased) is left out of both cases
+// too: until the daemon's next boot the release holds every start, and that boot starts every
+// such claim of an issue in the workflow whose tree runs (booted), except a claim the boot leaves
+// to its stopped task's restart (LeftToTaskRestart). The claims of those issues are the only
+// claims this report reads. A claim the boot leaves to its task gets its work when the task,
+// started again, reaches the step it stood stopped at. So the report leaves each such claim to
+// that boot or to its task.
 //
 // Candidates' queued starts and their claims are read through RoleRuns in bounded batches: a
 // fleet of hundreds of suspended claims makes a few snapshot queries, never one pair per claim.
@@ -220,6 +230,16 @@ func Stranded(ctx context.Context, tx pgx.Tx, s record.Store, project string, st
 		// wake of that claim has run out of StrandedReleaseWake with no turn, and then whatever its
 		// role, since the pod the wake was taken for never came back.
 		if c.Released() && !woken[c.Token] {
+			continue
+		}
+		// A claim the project release stopped is no claim nothing will wake: the daemon's next
+		// boot starts it whatever its role (booted), except a claim the boot leaves to its stopped
+		// task's restart (LeftToTaskRestart), and the release holds every start of this process
+		// until then, so no move the report could name would bring it back sooner. A claim the
+		// boot leaves to its task gets its work when the task, started again, reaches the step it
+		// stood stopped at, and no other start of its role acts while the task's stop holds the
+		// issue (StoppedStepRole).
+		if c.ProjectReleased() {
 			continue
 		}
 		// current is the phase the start that would wake the claim names; the architect's names

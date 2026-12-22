@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// The six words Legion's own roles travel as (a role of the deployment travels as its name): the
+// The six words Legion's own roles travel as (a role of the issue's plan travels as its name): the
 // pane's `LEGION_ROLE`, the register response's `role`, the `workers` key in the state the plugin
 // reads. A renamed word is a cross-language break, so the list is pinned here rather than left to
 // the constant declarations.
@@ -277,12 +277,12 @@ func TestNewTokenIsTheShippedRoleToken(t *testing.T) {
 
 // roleNames is every name the tests of a role read, each with the answer of each test written out:
 // the role grammar (IsRoleName), a role a claim of an issue can be on (IsRole), one of Legion's six
-// (IsBuiltin), and a role of the deployment's shape (IsDeploymentRole). `acceptance`, the name of
-// Legion's own step of acceptance, which the architect works, is of the grammar, so each test but
-// IsBuiltin takes it: which names a deployment defines is its settings' to say.
+// (IsBuiltin), and a role of a plan's shape (IsPlanRoleName). `acceptance`, the name of Legion's
+// own step of acceptance, which the architect works, is of the grammar, so each test but IsBuiltin
+// takes it: which names a plan defines is the plan's to say.
 var roleNames = []struct {
-	role                                        Role
-	isRoleName, isRole, isBuiltin, isDeployment bool
+	role                                      Role
+	isRoleName, isRole, isBuiltin, isPlanRole bool
 }{
 	{RoleArchitect, true, true, true, false},
 	{RolePlanner, true, true, true, false},
@@ -352,10 +352,10 @@ func TestATokenOfADeploymentRole(t *testing.T) {
 	}
 }
 
-func TestIsDeploymentRoleDistinguishesTheIssueClaimRoles(t *testing.T) {
+func TestIsPlanRoleNameDistinguishesTheIssueClaimRoles(t *testing.T) {
 	for _, name := range roleNames {
-		if got := IsDeploymentRole(name.role); got != name.isDeployment {
-			t.Errorf("IsDeploymentRole(%q) = %t, want %t", name.role, got, name.isDeployment)
+		if got := IsPlanRoleName(name.role); got != name.isPlanRole {
+			t.Errorf("IsPlanRoleName(%q) = %t, want %t", name.role, got, name.isPlanRole)
 		}
 	}
 }
@@ -546,6 +546,29 @@ func TestATokensSlotIsItsAgentOrTheControllers(t *testing.T) {
 	for _, token := range []Token{"legion-legion-infra-12", "legion-legion-infra-12-Tester", "legion-legion-infra-12-controller", ""} {
 		if slot, ok := token.Slot(); ok {
 			t.Errorf("%s.Slot() = %q; want no slot", token, slot)
+		}
+	}
+}
+
+// A claim reads as its role alone where its token names the agent named for that role, and as
+// "role (agent)" where the agent is another, so two agents of one role read apart; a token that
+// names no agent of an issue reads as the role.
+func TestATokensDisplayNameIsItsRoleAndAnyOtherAgent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		token Token
+		role  Role
+		want  string
+	}{
+		{"legion-legion-infra-12-implementer", RoleImplementer, "implementer"},
+		{"legion-legion-infra-12-implementer-2", RoleImplementer, "implementer (implementer-2)"},
+		{"legion-legion-infra-12-worker-a", RoleTester, "tester (worker-a)"},
+		{"legion-legion-infra-12-implementer", RoleTester, "tester (implementer)"},
+		{ControllerToken("legion"), RoleController, "controller"},
+		{"legion-legion-infra-12", RoleReviewer, "reviewer"},
+	} {
+		if got := tc.token.DisplayName(tc.role); got != tc.want {
+			t.Errorf("%s.DisplayName(%s) = %q, want %q", tc.token, tc.role, got, tc.want)
 		}
 	}
 }

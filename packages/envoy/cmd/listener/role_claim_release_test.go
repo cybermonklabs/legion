@@ -42,11 +42,11 @@ func newRoleClaimReleaseRig(t *testing.T, sessionID, role, instance string) *rol
 	t.Helper()
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	registerInstance(t, sessions, sessionID, holdingProcess)
-	if _, err := registry.UpsertWithin(testwait.Context(t), store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{releaseKeptTopic}); err != nil {
+	if _, err := registry.UpsertWithin(testwait.Context(t), store.Interest{SessionID: sessionID, MachineID: "test-machine"}, []string{releaseKeptTopic}, nil); err != nil {
 		t.Fatalf("register %s's interests: %v", sessionID, err)
 	}
 	claim := store.RoleClaimRequest{SessionID: sessionID, MachineID: "test-machine", ClientInstanceID: instance, Role: role}
-	if _, err := registry.SetRoleWithPrevious(testwait.Context(t), claim); err != nil {
+	if _, _, err := registry.SetRoleWithPrevious(testwait.Context(t), claim); err != nil {
 		t.Fatalf("claim %s for %s as %q: %v", role, sessionID, instance, err)
 	}
 	rig := &roleClaimReleaseRig{
@@ -212,7 +212,7 @@ func TestAnUnsubscribeThatDoesNotNameTheClaimsProcessFreesNoRole(t *testing.T) {
 	}
 }
 
-// What the route answers as removed, over the four shapes a release has. The answer is the
+// What the route answers as removed, over the three shapes a release has. The answer is the
 // topics the store took out of the record (store.Registry.Remove), never the topics the request
 // named: the two differ over a role lane topic the record kept, where echoing the request would
 // tell the client a topic left its record while the record still holds it. The empty list is the
@@ -236,14 +236,6 @@ func TestUnsubscribeAnswersTheTopicsItRemoved(t *testing.T) {
 			instance:    holdingProcess,
 			topics:      []string{releaseKeptTopic, roleTopic},
 			wantRemoved: []string{releaseKeptTopic, roleTopic},
-		},
-		"a release of a claim naming another process": {
-			sessionID:   "ses_answer_keeps_lane",
-			instance:    secondProcess,
-			topics:      []string{releaseKeptTopic, roleTopic},
-			wantRemoved: []string{releaseKeptTopic},
-			wantHolder:  "ses_answer_keeps_lane",
-			wantTopics:  []string{roleTopic},
 		},
 		"a release whose every named topic is kept": {
 			sessionID:  "ses_answer_keeps_every_topic",

@@ -5,21 +5,18 @@
  * construction. The exceptions are `daemon-pane.go`'s own copies of the daemon's tables of the
  * handoff words and role phases (`handoffWords`, `rolePhases`), its resolution of the real gh,
  * its write of the claim's gh bundle, its rule that the launcher directory leads a pane's PATH,
- * its join and write of a system prompt, the parts of a step of a role of the deployment
- * (`stepPromptPaths`), the sentence that tells an architect the roles of its deployment
- * (`deploymentRolesLine`), the sentence that tells it the models a role of its plan can name
- * (`modelsFragmentCopy`), the sentence of its production check (`productionCheckLine`), and its
- * rule of an owner's launch and its read and copy of a plan guidance. The program carries these
- * because one program runs against each label's checkout of the daemon module, and an older one
- * names them otherwise or lacks them; each one's comment says so. `daemon-pane_test.go` holds
- * the step parts, the role, models and production check sentences, the owner rule, the read, the
- * copy and the join to the daemon's at this checkout
- * (`goInDaemonModule` compiles it with the program under `go test -c`).
- * `workerPane` builds a phase worker's whole pane environment over it, `composeRolePrompt` the
- * prompt a launch of any role starts with, and `composeStepPrompt` the prompt a launch of a step
- * of a role of the rig's deployment starts with.
+ * its join and write of a system prompt, the sentence that tells an owner the roles a step of its
+ * plan may name (`deploymentRolesLine`), the sentence that tells it the models a role of its plan
+ * can name (`modelsFragmentCopy`), the sentence of its production check (`productionCheckLine`),
+ * and its rule of an owner's launch and its read and copy of a plan guidance. The program carries
+ * these because one program runs against each label's checkout of the daemon module, and an older
+ * one names them otherwise or lacks them; each one's comment says so. `daemon-pane_test.go` holds
+ * the role, models and production check sentences, the owner rule, the read, the copy and the join
+ * to the daemon's at this checkout (`goInDaemonModule` compiles it with the program under
+ * `go test -c`). `workerPane` builds a phase worker's whole pane environment over it, and
+ * `composeRolePrompt` the prompt a launch of any role starts with.
  */
-import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { LegionRole } from "@legion/contracts";
@@ -38,13 +35,41 @@ const PROGRAM = path.join(import.meta.dir, "daemon-pane.go");
 /** The test file daemon-pane.test.ts builds the program with (`goInDaemonModule`'s `test`). */
 export const PROGRAM_TEST = path.join(import.meta.dir, "testdata", "daemon-pane_test.go");
 
+/** The daemon module's table of its top-level keys, a path of the module. */
+export const KEY_TABLE = "internal/config/keytable.go";
+
+/** The one transform of a key table that drops a key's row (key-table-without.sh), which
+ * daemon-pane-build.sh builds the program against too. */
+const KEY_TABLE_WITHOUT = path.join(import.meta.dir, "key-table-without.sh");
+
+/** The key whose row daemon-pane-build.sh also builds the program without, as
+ * `daemon-pane-unkeyed`, beside the table it built it against, `keytable-without-<key>.go`. */
+const UNKEYED = "plan_guidance";
+
+/** `module`'s key table (KEY_TABLE) without the row of `key`: the daemon of a checkout before that
+ * key, read without a clone of one. A table whose row is not one brace block throws, naming why. */
+export function keyTableWithout(module: string, key: string): string {
+  const result = Bun.spawnSync(["bash", KEY_TABLE_WITHOUT, key, path.join(module, KEY_TABLE)], {
+    stdin: "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  if (result.exitCode !== 0) {
+    throw new Error(
+      `key-table-without.sh exited ${result.exitCode}: ${result.stderr.toString().trim()}`
+    );
+  }
+  return result.stdout.toString();
+}
+
 /**
  * What Bazel built of the program in this checkout's daemon module, for `command`, where the run
  * names that build (SKILL_SCENARIOS_DAEMON_PANE: //packages/pi-legion:bun_test names
  * //packages/pi-legion:daemon_pane_programs, read through `prebuiltProgram`) and the call asks for
  * that very build: `module` is this checkout's daemon module, and `files` stands the program alone
- * for a run, or the program and PROGRAM_TEST for a test. Undefined for any other call, which builds
- * its own: another checkout's module, or an overlay of another file.
+ * for a run, or the program and PROGRAM_TEST for a test, or the program and a KEY_TABLE whose bytes
+ * are the ones Bazel built `daemon-pane-unkeyed` against for a run. Undefined for any other call,
+ * which builds its own: another checkout's module, or an overlay of another file.
  */
 function prebuiltFor(
   module: string,
@@ -55,12 +80,24 @@ function prebuiltFor(
   if (programs === undefined || realpathSync(module) !== realpathSync(DAEMON_MODULE)) {
     return undefined;
   }
+  const given = Object.entries(files);
+  const unkeyedTable = path.join(programs, `keytable-without-${UNKEYED}.go`);
+  const table = files[KEY_TABLE];
+  if (
+    command === "run" &&
+    given.length === 2 &&
+    files["cmd/daemon-pane/main.go"] !== undefined &&
+    path.resolve(files["cmd/daemon-pane/main.go"]) === PROGRAM &&
+    table !== undefined &&
+    readFileSync(table).equals(readFileSync(unkeyedTable))
+  ) {
+    return path.join(programs, "daemon-pane-unkeyed");
+  }
   // `string | undefined`: a name of `files` the table does not hold reads as undefined.
   const wanted: Record<string, string | undefined> =
     command === "run"
       ? { "cmd/daemon-pane/main.go": PROGRAM }
       : { "cmd/daemon-pane/main.go": PROGRAM, "cmd/daemon-pane/main_test.go": PROGRAM_TEST };
-  const given = Object.entries(files);
   if (
     given.length !== Object.keys(wanted).length ||
     !given.every(([name, file]) => wanted[name] === path.resolve(file))
@@ -153,15 +190,15 @@ export function runDaemonPane(module: string, args: readonly string[], input?: s
 
 /** The prompt a launch of `role` starts with, as the daemon in `module` composes it (daemon-pane.go
  * `prompt`): the role's parts, a blank line, then its addressing, which for an architect goes on
- * with the roles of the rig's deployment where the module's daemon has the key `roles`, then with
- * the models sentence of a deployment that lists none where it has the key `models`, for the
- * architect of a tree's root then with the design gate steps, and for every architect ends with
- * the production check where the module's daemon has the key `production_check`, byte for byte as
- * the daemon writes the prompt file. The claim is the rig's: its issue is the root of its tree, or
- * a child under that root, in the world's repository (`RIG_WORLD`). `planGuidance` is the path of
- * a deployment's plan guidance file: an owner's prompt then ends with a blank line and the daemon's
- * copy of that file, and any other role's is unchanged; a checkout whose daemon has no key
- * `plan_guidance` refuses it. */
+ * with the roles a step of its plan may name, then with the models sentence of a deployment that
+ * lists none where the module's daemon has the key `models`, for the architect of a tree's root
+ * then with the design gate steps, and for every architect ends with the production check where
+ * the module's daemon has the key `production_check`, byte for byte as the daemon writes the
+ * prompt file. The claim is the rig's: its issue is the root of its tree, or a child under that
+ * root, in the world's repository (`RIG_WORLD`). `planGuidance` is the path of a deployment's plan
+ * guidance file: an owner's prompt then ends with a blank line and the daemon's copy of that file,
+ * and any other role's is unchanged; a checkout whose daemon has no key `plan_guidance` refuses
+ * it. */
 export function composeRolePrompt(
   module: string,
   role: LegionRole,
@@ -177,31 +214,6 @@ export function composeRolePrompt(
     RIG_WORLD.repository,
     RIG_WORLD.defaultBranch,
     ...guidance,
-  ]);
-}
-
-/** The two roles of the rig's deployment (daemon-pane.go's `rigRoles`): the checker, whose steps
- * are of the type testing, and the critic, of the type review. */
-export type RigRole = "checker" | "critic";
-
-/** The prompt a launch of a step of `role` starts with, as the daemon in `module` composes it
- * (daemon-pane.go `prompt step`): the headless part every phase worker is told, the role's own
- * prompt file, `promptFile`, then the daemon's part every phase worker ends with, a blank line, then
- * the addressing of the rig's claim of that role on a child issue in the world's repository
- * (`RIG_WORLD`), byte for byte as the daemon writes the prompt file. It throws where the module's
- * daemon has no key `roles`, since no launch of that daemon starts a role of a deployment. */
-export function composeStepPrompt(
-  module: string,
-  promptFile: string,
-  role: RigRole = "checker"
-): string {
-  return runDaemonPane(module, [
-    "prompt",
-    "step",
-    path.resolve(promptFile),
-    RIG_WORLD.repository,
-    RIG_WORLD.defaultBranch,
-    role,
   ]);
 }
 

@@ -334,12 +334,15 @@ func movedArms(t *testing.T, read []graphEdgesArm, deletedBy string, want int) [
 
 // tupleJoins are the joins the tuple arm makes to the projection row of each kind it renders, as
 // the catalogue prints them with their whitespace folded: the table, then the row naming the
-// tuple's own node. An arm with no join to one of them answers that table's kinds from the tuples
-// alone, which is what leaves a row a previous release deleted answered for good.
+// tuple's own node. The block_refs probe reads the node's rows in a sub-select of their own and
+// tests the relation's kind and far end on them (migration 20261218043224). An arm with no join to
+// one of them answers that table's kinds from the tuples alone, which is what leaves a row a
+// previous release deleted answered for good.
 var tupleJoins = map[string]*regexp.Regexp{
 	"document_blocks": regexp.MustCompile(`FROM document_blocks (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
-	"block_refs": regexp.MustCompile(`FROM block_refs (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id` +
-		` AND (\w+)\.kind = edge\.stated AND (\w+)\.to_kind = edge\.to_kind AND (\w+)\.to_id = edge\.to_id`),
+	"block_refs": regexp.MustCompile(`FROM \( SELECT (\w+)\.kind, (\w+)\.to_kind, (\w+)\.to_id FROM block_refs (\w+)` +
+		` WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id OFFSET 0\) (\w+)` +
+		` WHERE (\w+)\.kind = edge\.stated AND (\w+)\.to_kind = edge\.to_kind AND (\w+)\.to_id = edge\.to_id`),
 	"comments": regexp.MustCompile(`FROM comments (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
 	"asks":     regexp.MustCompile(`FROM asks (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
 	"ask_followers": regexp.MustCompile(`FROM ask_followers (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id` +
@@ -818,7 +821,7 @@ func requireBacklinkCountsAsThePreviousRelease(t *testing.T, database *store.Sto
 	t.Helper()
 	// The arm table declares a kind for each node kind the registry resolves and for no other, so
 	// its kinds are the node kinds this build reads, the list refs binds where the statement
-	// binds $3, read from refstest's copy of the table's keys, which refs' own test holds to it.
+	// binds $3, read from refstest's copy of the table's keys.
 	kinds := refstest.BacklinkKinds()
 	counts := make(map[string]map[string]int, len(kinds))
 	for _, kind := range kinds {
@@ -897,7 +900,7 @@ func requireTheAnnouncementListsTheArmsKinds(t *testing.T, database *store.Store
 	}
 	registration, err := processes.Register(ctx, database.Pool, processes.Instance{
 		Commit: thisBuild, SigningKeys: []string{"graph-edges-test-key"}, SchemaVersion: pmdoc.SchemaVersion(), SchemaCreatable: pmdoc.SchemaCreatable(),
-	})
+	}, nil)
 	if err != nil {
 		t.Fatalf("register a process serving this build: %v", err)
 	}

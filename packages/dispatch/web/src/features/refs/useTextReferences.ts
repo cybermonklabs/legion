@@ -1,4 +1,4 @@
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { useContext, useMemo } from "react";
 
 import { dispatchOrigins } from "../../api/origins";
@@ -41,6 +41,7 @@ function readText(
 /** The empty question map, shared so a body that needs none keeps one identity across renders
  *  and the link pass it is a dependency of never re-runs for a fresh empty object. */
 const NO_MAP: Readonly<Record<string, string>> = {};
+const NO_ISSUES: readonly string[] = [];
 
 /** Everything a rendered body needs to link what it cites, and the two readings it was found
  *  in: the one reader's pass over the body once every fact it waits on is in (`reading`), and
@@ -83,7 +84,8 @@ export interface TextReferences extends ReferenceLinking {
 export function useTextReferences(
   text: string | readonly string[],
   source?: TextSource,
-  { wholeText = false }: TextExtent = {}
+  { wholeText = false }: TextExtent = {},
+  knownIssues: readonly string[] = NO_ISSUES
 ): TextReferences {
   const origins = dispatchOrigins();
   // The first reading: it resolves every `dispatch://` reference and dashboard address on its
@@ -98,9 +100,16 @@ export function useTextReferences(
   // A word shaped like an issue key whose prefix is no project the page holds is asked nothing
   // (`project-keys.ts`).
   const projects = useProjectKeys();
+  const client = useQueryClient();
   const keys = useMemo(
-    () => writtenKeys.filter((key) => keyMayNameIssue(key, projects)),
-    [projects, writtenKeys]
+    () =>
+      writtenKeys.filter(
+        (key) =>
+          !knownIssues.includes(key) &&
+          (keyMayNameIssue(key, projects) ||
+            client.getQueryState(issueSummaryQuery(key).queryKey)?.status === "success")
+      ),
+    [client, knownIssues, projects, writtenKeys]
   );
 
   // `combine` is held to its last answer by structural sharing, so these keep one identity
@@ -111,7 +120,15 @@ export function useTextReferences(
   const together = useReadsTogether();
   const issues = useQueries({
     queries: keys.map((key) =>
-      readTogetherOptions({ ...issueSummaryQuery(key), ...REFERENCE_READ, retry: false }, together)
+      readTogetherOptions(
+        {
+          ...issueSummaryQuery(key),
+          ...REFERENCE_READ,
+          enabled: keyMayNameIssue(key, projects),
+          retry: false,
+        },
+        together
+      )
     ),
     combine: (summaries): readonly string[] =>
       keys.filter((_, index) => summaries[index]?.isSuccess === true),
@@ -147,15 +164,20 @@ export function useTextReferences(
   useHoldReadsTogether(subscribed && (mapAwaited || items.awaiting));
 
   const facts = useMemo(
-    () => ({ issues, items: items.resolved, origins, questions: askedQuestions }),
-    [askedQuestions, issues, items.resolved, origins]
+    () => ({
+      issues: [...knownIssues, ...issues],
+      items: items.resolved,
+      origins,
+      questions: askedQuestions,
+    }),
+    [askedQuestions, issues, items.resolved, knownIssues, origins]
   );
   const reading: TextReading = useMemo(
     () =>
-      keys.length === 0 && prefixes.length === 0 && !questions
+      keys.length === 0 && knownIssues.length === 0 && prefixes.length === 0 && !questions
         ? written
         : readText(text, facts, { wholeText }),
-    [facts, keys.length, prefixes.length, questions, text, wholeText, written]
+    [facts, keys.length, knownIssues.length, prefixes.length, questions, text, wholeText, written]
   );
   return useMemo(() => {
     const cited = new Set<string>();

@@ -186,7 +186,7 @@ func TestRolesHeldByFollowsTheRoleClaims(t *testing.T) {
 	if got := heldRoles(t, reg, "ses_c"); !slices.Equal(got, []string{"planner"}) {
 		t.Fatalf("a claim this registry wrote is not in its view as the write answers: %v", got)
 	}
-	if _, err := reg.Remove(context.Background(), "ses_c", []string{"notifications.role.planner"}, releasedByItsProcess); err != nil {
+	if _, err := reg.Remove(context.Background(), "ses_c", []string{"notifications.role.planner"}, releasedByItsProcess, nil); err != nil {
 		t.Fatalf("release planner: %v", err)
 	}
 	if got := heldRoles(t, reg, "ses_c"); len(got) != 0 {
@@ -383,10 +383,10 @@ func TestWaitForCacheReadyHoldsUntilTheRoleClaimViewAnswers(t *testing.T) {
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	reg := openRegistry(t, conn)
-	if _, err := reg.SetRole("ses_holder", "m1", "reviewer", false); err != nil {
+	if _, _, err := reg.SetRole("ses_holder", "m1", "reviewer", false); err != nil {
 		t.Fatalf("claim reviewer: %v", err)
 	}
-	if _, err := reg.SetRole("ses_holder", "m1", "planner", false); err != nil {
+	if _, _, err := reg.SetRole("ses_holder", "m1", "planner", false); err != nil {
 		t.Fatalf("claim planner: %v", err)
 	}
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -470,7 +470,7 @@ func TestARecreatedRoleBucketsViewAnswersOnlyOnceItsRefillCompletes(t *testing.T
 	conn, cleanup := connectNATS(t)
 	defer cleanup()
 	reg := openRegistry(t, conn)
-	if _, err := reg.SetRole("ses_holder", "m1", "reviewer", false); err != nil {
+	if _, _, err := reg.SetRole("ses_holder", "m1", "reviewer", false); err != nil {
 		t.Fatalf("SetRole: %v", err)
 	}
 	js, err := conn.JetStream(testnats.MaxWait(t))
@@ -511,7 +511,9 @@ func TestARecreatedRoleBucketsViewAnswersOnlyOnceItsRefillCompletes(t *testing.T
 		},
 	}
 	reg.roleWatcher.Stop()
-	reg.roleWatcher = kvwatch.New("role claims", reg.roles(), cache, kvwatch.WithRequestWait(untilGiveUp(t)))
+	// No stream probe: the watcher would read the recreated bucket by itself (confirmStream,
+	// armReread), which leaves the test unable to tell whether Rewatch reads it.
+	reg.roleWatcher = kvwatch.New("role claims", reg.roles(), cache, kvwatch.WithRequestWait(untilGiveUp(t)), kvwatch.WithStreamProbeInterval(0))
 	reg.roleWatcher.Start()
 	waitFor(t, reg.roleWatcher.Ready)
 	heldOnceComplete(t, reg, "ses_holder", []string{"planner", "reviewer"}, nil)
@@ -524,10 +526,8 @@ func TestARecreatedRoleBucketsViewAnswersOnlyOnceItsRefillCompletes(t *testing.T
 		t.Fatalf("the new bucket's architect claim is at revision %d, the old one's at %d; the test needs the new one lower", newArchitect, oldArchitect)
 	}
 	putRoleClaim(t, recreated, "reviewer", "ses_holder", reg.now)
-	if err := reg.Rewatch(context.Background(), conn); err != nil {
-		t.Fatalf("Rewatch: %v", err)
-	}
-	testwait.Receive(t, "the refill to reach the holder's claim", held)
+	rewatchWhileGated(t, reg, conn)
+	testwait.Receive(t, "a refill of the recreated bucket to reach the holder's claim", held)
 	// The copy keeps every holder through the read and removes what the read found no evidence of
 	// only once it completes (roleCache), so a read of it while the refill is short of the
 	// holder's claim answers the copy the view had, never a part of the new bucket.
@@ -604,7 +604,7 @@ func TestAClaimWhoseRequestEndsDuringItsCleanupSucceedsAndLogsNoFailure(t *testi
 	claim := RoleClaimRequest{SessionID: newSession, MachineID: "example-host", ClientInstanceID: roleClaimInstance, Role: role}
 	var err error
 	testwait.Returns(t, "the claim to answer once its request ended during the cleanup", func() {
-		_, err = reg.SetRoleWithPrevious(ctx, claim)
+		_, _, err = reg.SetRoleWithPrevious(ctx, claim)
 	})
 	if err != nil {
 		t.Fatalf("a claim that landed returned %v when its request ended during the cleanup, want success", err)

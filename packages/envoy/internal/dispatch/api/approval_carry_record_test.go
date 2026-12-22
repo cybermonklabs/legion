@@ -12,6 +12,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -432,7 +433,7 @@ func TestAnOlderBuildsApprovalRequestTakesTheVersionItsApprovalCarries(t *testin
 				// The hand-back update in handBackApprovalAsk, word for word.
 				if _, err := database.Pool.Exec(ctx, `
 					update asks a
-					set approval = $2, handed_back_reply_id = (select lr.id from (`+newestReply+`) lr)
+					set approval = $2, handed_back_reply_id = (select lr.id from (`+inboxsql.NewestReply+`) lr)
 					where a.id = $1
 				`, id, encoded); err != nil {
 					t.Fatalf("the older build's hand-back update: %v", err)

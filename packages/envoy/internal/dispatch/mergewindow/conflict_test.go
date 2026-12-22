@@ -45,47 +45,60 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 	if len(rows) != 216 {
 		t.Fatalf("read %d script verdicts, want 216", len(rows))
 	}
-	// ask asks one parity row with head, and holds the answer to the script's.
-	ask := func(t *testing.T, head string, row scriptVerdict) {
+	// Compare every row, using the client batch size so the worker can prepare
+	// the commits and run its comparison commands in batches.
+	askAll := func(t *testing.T, head func(string) string) {
 		t.Helper()
-		q := conflicts.Question{Head: head, Protected: origin.SHA(row.Protected)}
-		response, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: origin.SHA("main"), Questions: []conflicts.Question{q}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		a := response.Answers[0]
-		if string(a.Verdict) != row.Verdict || !slices.Equal(a.Files, row.Files) || a.FileCount != len(row.Files) {
-			t.Fatalf("got %s %q of %d (%s), script says %s %q", a.Verdict, a.Files, a.FileCount, a.Error, row.Verdict, row.Files)
-		}
-		if a.Question != q {
-			t.Fatalf("answer question = %+v, want %+v", a.Question, q)
+		for batch := range slices.Chunk(rows, 64) {
+			questions := make([]conflicts.Question, len(batch))
+			for i, row := range batch {
+				questions[i] = conflicts.Question{Head: head(row.Case), Protected: origin.SHA(row.Protected)}
+			}
+			response, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: origin.SHA("main"), Questions: questions})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i, row := range batch {
+				t.Run(row.Case+"/"+row.Protected, func(t *testing.T) {
+					a := response.Answers[i]
+					if string(a.Verdict) != row.Verdict || !slices.Equal(a.Files, row.Files) || a.FileCount != len(row.Files) {
+						t.Fatalf("got %s %q of %d (%s), script says %s %q", a.Verdict, a.Files, a.FileCount, a.Error, row.Verdict, row.Files)
+					}
+					if a.Question != questions[i] {
+						t.Fatalf("answer question = %+v, want %+v", a.Question, questions[i])
+					}
+				})
+			}
 		}
 	}
-	t.Run("script verdicts", func(t *testing.T) {
-		for _, row := range rows {
-			t.Run(row.Case+"/"+row.Protected, func(t *testing.T) {
-				t.Parallel()
-				ask(t, origin.SHA(row.Case), row)
-			})
-		}
-	})
+	t.Run("script verdicts", func(t *testing.T) { askAll(t, origin.SHA) })
 	// Each case's commit is GitHub's test merge of a pull request's head into main, which is what
 	// the script reads; Dispatch asks with the head itself, the test merge's second parent. The
 	// worker lands the head on main as the queue's squash does, so the script's verdict holds.
 	t.Run("pull request heads", func(t *testing.T) {
-		work := origin.Clone(t)
-		heads := map[string]string{}
+		args := []string{"rev-list", "--no-walk", "--parents"}
+		merges := make(map[string]bool)
 		for _, row := range rows {
-			if heads[row.Case] == "" {
-				heads[row.Case] = origin.Git(t, work, "rev-parse", origin.SHA(row.Case)+"^2")
+			sha := origin.SHA(row.Case)
+			if !merges[sha] {
+				merges[sha] = true
+				args = append(args, sha)
 			}
 		}
-		for _, row := range rows {
-			t.Run(row.Case+"/"+row.Protected, func(t *testing.T) {
-				t.Parallel()
-				ask(t, heads[row.Case], row)
-			})
+		heads := make(map[string]string, len(merges))
+		for line := range strings.SplitSeq(origin.Git(t, origin.Repository(), args...), "\n") {
+			fields := strings.Fields(line)
+			if len(fields) != 3 {
+				t.Fatalf("wanted a test merge with two parents; git reported %q", line)
+			}
+			heads[fields[0]] = fields[2]
 		}
+		for sha := range merges {
+			if heads[sha] == "" {
+				t.Fatalf("git did not report both parents of %s", sha)
+			}
+		}
+		askAll(t, func(name string) string { return heads[origin.SHA(name)] })
 	})
 	t.Run("the method version is in every answer", func(t *testing.T) {
 		r, err := client.Conflicts(t.Context(), conflicts.Request{Repo: "o/r", Base: origin.SHA("main"), Questions: []conflicts.Question{{Head: origin.SHA("m_conflict"), Protected: origin.SHA("p11")}, {Head: origin.SHA("m_new"), Protected: origin.SHA("p11")}}})
@@ -139,8 +152,11 @@ func TestConflictWorkerMatchesTheScript(t *testing.T) {
 }
 
 // TestForwardMergeOnly reads both carry rules from the HTTP worker. ForwardMergeOnly accepts
-// only clean base merges with their clean trees. BaseMergesOnly also accepts conflict resolutions,
-// in either parent order, but not ordinary edits, edited clean merges or octopus merges.
+// only clean base merges with their clean trees. BaseMergesOnly accepts every two-parent base
+// merge, in either parent order, whatever tree it records: a conflict resolution and a merge that
+// adds an edit too, but not ordinary edits or octopus merges. A two-parent commit whose base-held
+// parent From already holds brings no base commit in: both rules accept it with From's tree, and
+// neither does with an edit of its own.
 // Each successful answer also lists its conflict merges, including when an ordinary commit
 // prevents carry or From is not an ancestor of To. Repeating a range reuses each merge's verdict.
 // Asked at the head of a stacked layer's lower layer, a merge of that layer is judged as a merge
@@ -174,6 +190,15 @@ func TestForwardMergeOnly(t *testing.T) {
 	pairs = append(pairs, conflicts.ForwardMergePair{From: base, To: resolved},
 		conflicts.ForwardMergePair{From: changed, To: resolved}, conflicts.ForwardMergePair{From: mine, To: afterResolved})
 	pairs = append(pairs, conflicts.ForwardMergePair{From: o.SHA("p14"), To: forwardBaseFirst}, conflicts.ForwardMergePair{From: mine, To: resolvedBaseFirst})
+	// #14's head with a file of its own, as a commit whose other parent is main's head, which #14
+	// already holds, in either parent order, and #14's own tree beside main's head: none brings a
+	// base commit in.
+	held := map[string]string{"held.txt": "an edit a merge of a held commit hides\n"}
+	heldEdit := mergeWithEdits(t, o, work, o.SHA("p14"), held, "merge main's old head, which #14 holds, with an edit", o.SHA("p14"), o.SHA("main"))
+	heldEditBaseFirst := mergeWithEdits(t, o, work, o.SHA("p14"), held, "the same, main's head first", o.SHA("main"), o.SHA("p14"))
+	heldNoEdit := mergeWithEdits(t, o, work, o.SHA("p14"), nil, "merge main's old head, which #14 holds", o.SHA("main"), o.SHA("p14"))
+	pairs = append(pairs, conflicts.ForwardMergePair{From: o.SHA("p14"), To: heldEdit}, conflicts.ForwardMergePair{From: o.SHA("p14"), To: heldEditBaseFirst},
+		conflicts.ForwardMergePair{From: o.SHA("p14"), To: heldNoEdit})
 	handler := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
 	memoServer := httptest.NewServer(handler)
 	defer memoServer.Close()
@@ -185,14 +210,15 @@ func TestForwardMergeOnly(t *testing.T) {
 	// From plus a merge of main; plus a commit of its own; plus a merge of a branch main lacks; a
 	// From that is not below To; a merge of a commit the base lacks; a merge of main that resolved
 	// a conflict; a merge of main that adds an edit; a merge of three parents; three ranges that
-	// hold the resolution; and, with the base as the first parent, a clean merge of main and a
-	// merge of main that resolved a conflict.
-	wantMerges := [][]string{{}, {}, {}, {}, {}, {resolved}, {edited}, {octopus}, {resolved}, {resolved}, {resolved}, {}, {resolvedBaseFirst}}
-	wantBase := []bool{true, false, false, false, false, true, false, false, false, false, false, true, true}
+	// hold the resolution; with the base as the first parent, a clean merge of main and a merge of
+	// main that resolved a conflict; in either parent order, an edit beside a commit From already
+	// holds; and that commit beside From's own tree.
+	wantMerges := [][]string{{}, {}, {}, {}, {}, {resolved}, {edited}, {octopus}, {resolved}, {resolved}, {resolved}, {}, {resolvedBaseFirst}, {heldEdit}, {heldEditBaseFirst}, {}}
+	wantBase := []bool{true, false, false, false, false, true, true, false, false, false, false, true, true, false, false, true}
 	if len(r.Answers) != len(pairs) {
 		t.Fatalf("got %d answers, want %d", len(r.Answers), len(pairs))
 	}
-	for i, want := range []bool{true, false, false, false, false, false, false, false, false, false, false, true, false} {
+	for i, want := range []bool{true, false, false, false, false, false, false, false, false, false, false, true, false, false, false, true} {
 		if r.Answers[i].Error != "" || r.Answers[i].ForwardMergeOnly != want || !reflect.DeepEqual(r.Answers[i].Pair, pairs[i]) {
 			t.Errorf("pair %d: got %+v, want %v", i, r.Answers[i], want)
 		}
@@ -204,8 +230,8 @@ func TestForwardMergeOnly(t *testing.T) {
 		}
 	}
 	before, _ := conflicts.Stats(handler, "o/r")
-	if before.Git["merge-tree"].Calls != 5 {
-		t.Fatalf("re-merged %d commits, want the five distinct two-parent base merges", before.Git["merge-tree"].Calls)
+	if before.Git["merge-tree"].Calls != 8 {
+		t.Fatalf("re-merged %d commits, want the eight distinct two-parent base merges", before.Git["merge-tree"].Calls)
 	}
 	// Advance main without absorbing these heads, then ask the same ranges at its new head: the
 	// request moves no recorded base, and each merge's re-merge verdict is reused.

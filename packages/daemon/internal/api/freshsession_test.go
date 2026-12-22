@@ -30,7 +30,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // freshSessionHarness is the one daemon both doors are driven against: the operator's bearer and
@@ -339,7 +341,7 @@ func freshSessionWorkflow(t *testing.T) (*harness, record.Store) {
 	t.Helper()
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	return freshSessionHarness(t, engine), records
 }
 
@@ -920,9 +922,8 @@ func TestAFreshSessionRefusedForATurnThatStartedUnderItHoldsNoSuspension(t *test
 }
 
 // `controller` is no role the controller's own tool may name: the roles a claim can be on are
-// Legion's six and each role of the deployment, and the project's controller is none of them. The
-// refusal comes before the grant is
-// redeemed, as every check of this route's body does.
+// Legion's six and each role of the issue's plan, and the project's controller is none of them.
+// The refusal comes before the grant is redeemed, as every check of this route's body does.
 func TestTheControllersFreshSessionRefusesTheRoleController(t *testing.T) {
 	h := freshSessionHarness(t, &phaseRestarter{})
 	grant := controllerGrant(t, h)
@@ -931,7 +932,7 @@ func TestTheControllersFreshSessionRefusesTheRoleController(t *testing.T) {
 		ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: "controller"}, nil)
 
 	refusedSaying(t, recorder, http.StatusBadRequest, "INVALID_ROLE",
-		"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of this deployment; "+
+		"role must be one of architect, planner, implementer, tester, reviewer, merger, or a role of the issue's plan; "+
 			"the project's controller is none of them, and its own agent takes no fresh session")
 }
 
@@ -962,7 +963,7 @@ func TestTheOperatorsRetryOfAControllerFailedForCyberPolicyIsRefused(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
 			token := claim.ControllerToken(testProject)
-			m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+			m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 				Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
 				Session: "ses_controller", SessionFile: "/tmp/controller.jsonl", FailureCause: supervise.CauseCyberPolicy,
 				Failure: "a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content",
@@ -978,7 +979,7 @@ func TestTheOperatorsRetryOfAControllerFailedForCyberPolicyIsRefused(t *testing.
 			} else if recorder.Code != http.StatusConflict {
 				t.Fatalf("the operator's retry of the failed controller = %d %s, want 409: its keeper retries it", recorder.Code, recorder.Body)
 			}
-			m.Wait()
+			testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
 			if c := m.Claim(); c.State != supervise.StateFailed || c.Session != "ses_controller" {
 				t.Fatalf("the controller is %s recording session %q, want it failed with ses_controller as before", c.State, c.Session)
 			}

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
@@ -23,35 +22,56 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// queueStateBoot queues the boot event of run (record.StateBoot) in a transaction of its own
-// (enqueueOutbox): the settings the state route serves (api.SettingsOf), and schemaVersion
-// (stateevent.Boot says what it is and why a reader compares it). The row carries the bare Dispatch
-// project key in its issue column, as every state row does, so it runs on the project's one state
-// lane (record.LaneState), and it takes the lane's next sequence when the transaction commits. run
-// calls it before it turns the state events on, so that sequence is below every one the run's other
-// state rows take. The key is the project's own, so enqueueOutbox always writes the row
-// (claim.KeyOfProject).
-func (w *workflowRuntime) queueStateBoot(ctx context.Context, run string, settings api.Settings, schemaVersion int64) error {
+// queueStateBoot queues, in tx, the boot event of run (record.StateBoot): the settings the state
+// route serves (api.SettingsOf), and schemaVersion (stateevent.Boot says what it is and why a
+// reader compares it). The row carries the bare Dispatch project key in its issue column, as every
+// state row does, so it runs on the project's one state lane (record.LaneState), and it takes the
+// lane's next sequence when tx commits. The key is the project's own, so the records' scope always
+// takes the row (projectRecords, claim.KeyOfProject).
+//
+// After the boot row it queues a state change of each issue whose design-gate answers this boot's
+// reset moved (moved, record.GateReset.Moved): the reset rewrote those rows while the state events
+// were off, and the lane's readers keep each step's answer from its designGate changes alone.
+// recordBoot calls it in the boot's own transaction, after the reset, so the moves commit with the
+// rows they moved or not at all, and the boot event commits with the boot's record. Nothing queues
+// a state row before run turns the state events on, after openWorkflow returns, so the boot event
+// and the moves take the run's first sequences, and the moves come before any fact's change. A
+// boot that fails after its record leaves its boot event queued, and the next boot's event takes
+// the sequence after it. Where two or more boots in a row fail after their record, each costs
+// Dispatch one more whole read, logged with the reason boot (ReadReasonBoot), when a whole read the
+// succeeding run serves lands between their boot messages.
+func (w *workflowRuntime) queueStateBoot(ctx context.Context, tx pgx.Tx, run string, settings api.Settings, schemaVersion int64,
+	moved []record.GatesMoved) error {
 	encoded, err := json.Marshal(settings)
 	if err != nil {
 		return fmt.Errorf("encode the settings of the boot event of %s: %w", w.dispatchProject, err)
 	}
-	if _, err := w.enqueueOutbox(ctx, w.dispatchProject, record.StateBoot{
-		Project: w.dispatchProject, Run: run, Settings: encoded, SchemaVersion: schemaVersion,
-	}); err != nil {
-		return fmt.Errorf("queue the boot event of %s: %w", w.dispatchProject, err)
+	payloads := make([]record.OutboxPayload, 0, 1+len(moved))
+	payloads = append(payloads, record.StateBoot{Project: w.dispatchProject, Run: run, Settings: encoded, SchemaVersion: schemaVersion})
+	for _, gates := range moved {
+		payloads = append(payloads, record.StateChange{Project: w.dispatchProject, Run: run, Issue: gates.Issue, Changes: gates.Changes})
+	}
+	now := time.Now().UTC()
+	for _, payload := range payloads {
+		row, err := record.NewOutboxRow(w.dispatchProject, payload, now)
+		if err == nil {
+			err = w.records.Enqueue(ctx, tx, row)
+		}
+		if err != nil {
+			return fmt.Errorf("queue the %s row of %s's boot: %w", payload.OutboxKind(), w.dispatchProject, err)
+		}
 	}
 	return nil
 }
 
-// publishRecordStates turns the state events of the issue and slot writes and of the admission
-// block on (record.Postgres.PublishState) for run, the id of this daemon run, in the record store
-// the workflow's records are built over (workflowRuntime.recordStore), whose switch the admission
-// pass reads as well (record.Store.StatePublished). The store tells each write that queued a state
-// row, and the project's state lane is woken once that write's transaction commits
+// publishRecordStates turns the state events of the issue, slot and design-gate writes and of the
+// admission block on (record.Postgres.PublishState) for run, the id of this daemon run, in the
+// record store the workflow's records are built over (workflowRuntime.recordStore), whose switch
+// the admission pass reads as well (record.Store.StatePublished). The store tells each write that
+// queued a state row, and the project's state lane is woken once that write's transaction commits
 // (projectRecords.wakeOnCommit), as publishClaimStates routes the claim writes' wake: every state
-// row of the project names the lane by the bare project key in its issue column, which an issue
-// or a slot write does not name.
+// row of the project names the lane by the bare project key in its issue column, which an issue,
+// a slot or a gate write does not name.
 func publishRecordStates(workflow *workflowRuntime, run string) {
 	lane := projectRecords{project: workflow.dispatchProject, wake: workflow.wakeOutbox, log: workflow.log}
 	workflow.recordStore.PublishState(run, func(ctx context.Context) { lane.wakeOnCommit(ctx, lane.stateLane()) })
@@ -188,10 +208,8 @@ type source struct {
 	// noPluginInstall over this daemon's configuration), the term of the stale-plugin lane's
 	// rule that the claim itself does not carry and that State needs to count the lane's work
 	// (api.State.ClaimsToRefresh). Nil is every launch installing a plugin, which only a source
-	// a test builds by hand reads as: serve sets it over the daemon's own configuration. It reads
-	// the plan of a claim's issue through tx, the state's own snapshot (stateNoPluginInstall),
-	// since State runs inside that transaction.
-	noPluginInstall func(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error)
+	// a test builds by hand reads as: serve sets it over the daemon's own configuration.
+	noPluginInstall func(c supervise.Claim) bool
 	// architectStalls is the architect-stalled reading of the workflow's own admission
 	// (admit.Admission): every arm that holds for each root's architect, by root key, which State
 	// serves as each root's `architectStalls`, and one root's arms, which Record serves; nil for a
@@ -250,7 +268,7 @@ func stateSource(cfg config.Config, st *store.Store, records record.Store, start
 		// The same rule the lane itself reads, over the same configuration, so the count the state
 		// serves and the claims the pass posts are one set (refreshStalePlugins, and serve's
 		// NoPluginInstall option).
-		noPluginInstall: stateNoPluginInstall(cfg),
+		noPluginInstall: noPluginInstall(cfg),
 		architectStalls: architectStalls,
 		stateRun:        stateRun,
 		// Under dispatch_token_broker alone: without it the state carries no
@@ -385,13 +403,23 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 			state.Issues[key] = view
 		}
 	}
-	var noInstall func(context.Context, supervise.Claim) (bool, error)
-	if s.noPluginInstall != nil {
-		noInstall = func(ctx context.Context, c supervise.Claim) (bool, error) { return s.noPluginInstall(ctx, tx, c) }
+	// The reviews the daemon submitted for each shown issue's claims (record.SubmittedReview), one
+	// statement for them all, so an issue's entry here equals its record (Record).
+	keys := make([]string, 0, len(state.Issues))
+	for key := range state.Issues {
+		keys = append(keys, key)
 	}
-	if state.ClaimsToRefresh, err = claimsToRefresh(ctx, claims, noInstall); err != nil {
-		return api.State{}, nil, fmt.Errorf("count the claims the stale-plugin lane has left to refresh: %w", err)
+	submitted, err := s.records.SubmittedReviewsOf(ctx, tx, keys)
+	if err != nil {
+		return api.State{}, nil, err
 	}
+	for key, reviews := range submitted {
+		if view, shown := state.Issues[key]; shown {
+			view.SubmittedReviews = api.SubmittedReviewViewsOf(reviews)
+			state.Issues[key] = view
+		}
+	}
+	state.ClaimsToRefresh = claimsToRefresh(claims, s.noPluginInstall)
 	// The project's pause, read through tx as every other durable fact here (api.PauseStateTx):
 	// `paused` with the roles it waits on and the rows it holds while the project is paused, and
 	// `lastPause` while it runs after a pause has ended.
@@ -415,7 +443,7 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 		tokens := s.dispatchTokens()
 		credential := &api.DispatchCredentialView{
 			Session: s.dispatchSession, TransitionLaunches: tokens.TransitionLaunches,
-			LiveLaunchesWithDispatchToken: tokens.LiveLaunches,
+			LiveLaunchesWithDispatchToken: tokens.LiveLaunches, LiveLaunchesComplete: new(tokens.Complete),
 		}
 		if !tokens.LastTransitionLaunch.IsZero() {
 			at := tokens.LastTransitionLaunch.UTC()
@@ -441,6 +469,20 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 			return api.State{}, nil, err
 		}
 		state.Repositories = s.repositories.view(live, caches)
+	}
+	// The project's newest release, read in the same snapshot as every other durable fact here,
+	// so the body shows the release as its own GET answers it at that moment (a released daemon
+	// still serves its API, and the state shows the release and its result).
+	release, found, err := s.store.ReadProjectReleaseTx(ctx, tx, s.projectToken)
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	if found {
+		view, err := api.ProjectReleaseResponseOf(release)
+		if err != nil {
+			return api.State{}, nil, err
+		}
+		state.ProjectRelease = &view
 	}
 	return state, claims, nil
 }
@@ -526,6 +568,11 @@ func (s *source) Record(ctx context.Context, tx pgx.Tx, key string, caller *runt
 	if len(releases.Observations) > 0 || len(releases.Confirmations) > 0 {
 		view.PodReleaseRecords = new(api.PodReleaseRecordsViewOf(releases))
 	}
+	submitted, err := s.records.SubmittedReviewsOf(ctx, tx, []string{key})
+	if err != nil {
+		return api.State{}, nil, err
+	}
+	view.SubmittedReviews = api.SubmittedReviewViewsOf(submitted[key])
 	state.Issues[key] = view
 	placing, err := s.placingClaims(ctx, tx, caller)
 	if err != nil {

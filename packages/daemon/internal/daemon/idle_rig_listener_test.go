@@ -33,12 +33,13 @@ import (
 // until the test ends, handed to each start as ENVOY_LISTEN_FD, so no other program can take the
 // port before the first start or between a stop and the next. The rig adds one other setting of its
 // own, its agent wait (idleRigAgentWait).
+//
+// Every request the rig makes of the listener takes a replyContext of its own and no timeout of the
+// rig's own, so a listener a loaded machine answers late is answered, and a poll that asks the
+// listener as it gives up still has its answer.
 type idleRigListener struct {
 	t   *testing.T
 	url string
-	// ctx bounds every request the rig makes of the listener (replyContext, cancelled when the
-	// test ends).
-	ctx context.Context
 	// socket is the test's descriptor of the listening socket on port, which each start inherits
 	// as ENVOY_LISTEN_FD.
 	socket *os.File
@@ -125,12 +126,7 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 		defer close(done)
 		_ = cmd.Wait()
 	}()
-	// Every request the rig makes of the listener carries replyContext's context and no timeout of
-	// the rig's own, so a listener a loaded machine answers late is answered, and a poll that asks
-	// the listener as it gives up, 30 s before the test binary's deadline, still has its answer.
-	replies, cancelReplies := replyContext(t)
-	t.Cleanup(cancelReplies)
-	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), ctx: replies, socket: socket, logs: logs, cmd: cmd, port: port}
+	l := &idleRigListener{t: t, url: "http://127.0.0.1:" + fmt.Sprint(port), socket: socket, logs: logs, cmd: cmd, port: port}
 	// The stop kills the process (exec's default Cancel, SIGKILL) and returns only once it has
 	// ended, so its NATS clients are gone before the test's server checks that it holds none
 	// (testnats' leak check). It waited a fixed 15 s before, and on a loaded machine (load5 1,100
@@ -155,7 +151,9 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 	}
 	t.Cleanup(l.stop)
 	idleRigEventually(t, "the Envoy listener answering /healthz healthy", func() bool {
-		request, err := http.NewRequestWithContext(l.ctx, http.MethodGet, l.url+"/healthz", nil)
+		replies, cancelReplies := replyContext(t)
+		defer cancelReplies()
+		request, err := http.NewRequestWithContext(replies, http.MethodGet, l.url+"/healthz", nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -225,13 +223,30 @@ func idleRigProcessState(pid int) string {
 // 202 kept or 404, and either answer says what the listener found of the role's holder.
 func (l *idleRigListener) publish(body map[string]any) (int, string) {
 	l.t.Helper()
-	return l.call("/v1/messages/publish", body)
+	return l.stored("/v1/messages/publish", body)
 }
 
 // send sends one message to a session's agent subject, as a sender's envoy_send does.
 func (l *idleRigListener) send(body map[string]any) (int, string) {
 	l.t.Helper()
-	return l.call("/v1/messages/send", body)
+	return l.stored("/v1/messages/send", body)
+}
+
+// stored makes a send or publish of the listener, and makes it again under the same body while
+// the listener answers 503 maybe_stored, until the end of testwait.Remaining: the stream did not
+// acknowledge the publish in time, so it may hold the message. The daemon sends such a message
+// again too (its publisher reads that answer as one to retry, notify.HTTPPublisher), and the stream
+// drops the repeat of a copy it stored as a duplicate of its idempotency key. Every other answer is
+// the caller's to read, and so is a maybe_stored one still standing at that end.
+func (l *idleRigListener) stored(path string, body map[string]any) (int, string) {
+	l.t.Helper()
+	var status int
+	var answer string
+	testwait.Holds(testwait.Remaining(l.t), testwait.Poll, func() bool {
+		status, answer = l.call(path, body)
+		return status != http.StatusServiceUnavailable || !strings.Contains(answer, `"code":"maybe_stored"`)
+	})
+	return status, answer
 }
 
 // freeClaims removes a session's interest record and frees every role claim the session holds,
@@ -241,7 +256,9 @@ func (l *idleRigListener) send(body map[string]any) (int, string) {
 // rig's listener shortens. It answers the listener's status and body.
 func (l *idleRigListener) freeClaims(session string) (int, string) {
 	l.t.Helper()
-	request, err := http.NewRequestWithContext(l.ctx, http.MethodDelete, l.url+"/v1/interests/"+session, nil)
+	replies, cancelReplies := replyContext(l.t)
+	defer cancelReplies()
+	request, err := http.NewRequestWithContext(replies, http.MethodDelete, l.url+"/v1/interests/"+session, nil)
 	if err != nil {
 		l.t.Fatal(err)
 	}
@@ -254,7 +271,9 @@ func (l *idleRigListener) call(path string, body map[string]any) (int, string) {
 	if err != nil {
 		l.t.Fatal(err)
 	}
-	request, err := http.NewRequestWithContext(l.ctx, http.MethodPost, l.url+path, bytes.NewReader(encoded))
+	replies, cancelReplies := replyContext(l.t)
+	defer cancelReplies()
+	request, err := http.NewRequestWithContext(replies, http.MethodPost, l.url+path, bytes.NewReader(encoded))
 	if err != nil {
 		l.t.Fatal(err)
 	}

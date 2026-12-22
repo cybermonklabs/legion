@@ -64,6 +64,8 @@ type stepRecordsRig struct {
 	github           *stepRecordsGitHub
 	issues           []walkIssue
 	claims           map[claim.Token]*stepClaimant
+	// sessions counts the session names newSession gave, which numbers each.
+	sessions atomic.Uint64
 	// reviews counts the reviews published, which numbers each.
 	reviews int
 	// waits names the claim of each agent's request that began its wait for the claim's machine
@@ -104,8 +106,9 @@ type stepRecordsRig struct {
 	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
 	confirmations taskConfirmations
 	// clock, where it is set, is the clock each later boot's daemon runs on (overrides.clock) in
-	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where a hold it
-	// reaches lapses only at a timer, as an adoption held for a turn's report does at its grace.
+	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where what it
+	// reaches comes due only on the daemon's clock, as the obligations the entry sweep finds due do
+	// (newObligationSweepRig).
 	clock supervise.Clock
 	// environ is the environment each boot's daemon reads (overrides.environ), nil for the test
 	// process's own.
@@ -267,7 +270,7 @@ func newStepRecordsRigOnSeeded(t *testing.T, proof liveProof, dispatch *scratchD
 // walkTitles is the title of each issue of a run, in order. Dispatch refuses a new issue whose
 // title is a near copy of an open one's (POSSIBLE_DUPLICATE), so no two share a word that counts.
 var walkTitles = []string{"One issue walks to done", "A second change rates its plan", "Third piece merges after its retro", "Fourth job refused unrated",
-	"Fifth ticket runs reordered"}
+	"Fifth ticket runs reordered", "Sixth request lints without models"}
 
 // on moves the walk's steps to issue key of the run.
 func (r *stepRecordsRig) on(key string) {
@@ -642,11 +645,9 @@ func (r *stepRecordsRig) retro() {
 }
 
 // rate is the implementer's retro, whose completion (retroCompletion) gives the rating of the plan
-// with its reason, which a pane at api.PlanRatingContract or later must give
-// (PLAN_RATING_REQUIRED), and leaves the issue in merging: on the line of the release before
+// with its reason, and leaves the issue in merging: on the line of the release before
 // (walkIssue.retroBefore) the retro's completion moves it there, and the retro beside the merge,
-// a task of no phase, moves it nowhere. A nil rating is a retro with none, a pane's of the plugin
-// before that contract.
+// a task of no phase, moves it nowhere. A nil rating is a retro that gives none, which is taken.
 func (r *stepRecordsRig) rate(rating *record.PlanRating) {
 	r.t.Helper()
 	r.work(claim.RoleImplementer, "", r.retroCompletion(rating), phase.Merging)
@@ -660,7 +661,7 @@ func (r *stepRecordsRig) retroCompletion(rating *record.PlanRating) api.HandoffC
 
 // retroCompletionIn is the implementer's completion of its retro while its issue stands in at,
 // with rating and its reason, and with neither for a nil rating. The completion of the retro phase
-// names no record and the head it leaves, as each completion of the implementer's does. In merging
+// carries no report and the head it leaves, as each completion of the implementer's does. In merging
 // it is the report of the retro beside the merge, which names no commit, as this release's plugin
 // reports a retro its claim serves.
 func retroCompletionIn(at phase.Phase, rating *record.PlanRating) api.HandoffCompleteRequest {
@@ -743,7 +744,7 @@ func (r *stepRecordsRig) finishOf(issue string, c *stepClaimant, word string, re
 	t := r.t
 	t.Helper()
 	if word != "" {
-		req.HandoffID, req.HandoffVersion = r.writeHandoffOf(issue, c.session, word)
+		req.Report = handoffReport(issue, c.session, word)
 	}
 	if status, body := r.complete(c, req); status != http.StatusOK {
 		t.Fatalf("the %s's completion of %s = %d %s, want 200", c.role, issue, status, body)
@@ -785,24 +786,27 @@ func (r *stepRecordsRig) approve(reviewer *stepClaimant, number int) {
 }
 
 // approveAt is reviewer, the walk's reviewer, approving pull request number at head with a review
-// of its own: the review App's, whose Legion footer names the session the reviewer's claim
-// registered and that head (workflow's byReviewer). It ends the round with no completion, where a
-// person's approval waits for one.
+// of its own, submitted through the daemon as its submit_review does (daemon.submitReview): the
+// daemon posts it as the review App and records it under the reviewer's claim (workflow's
+// byReviewer). It ends the round with no completion, where a person's approval waits for one. The
+// daemon posts at the head its record holds for the pull request, which must be head.
 func (r *stepRecordsRig) approveAt(reviewer *stepClaimant, number int, head string) {
 	r.t.Helper()
-	r.publishReviewBy(number, head, "APPROVED", reviewAppLogin, legionFooter(reviewer.session, head))
+	repository := r.githubRepository
+	if repository == "" {
+		repository = liveRepo
+	}
+	submitted := r.d.submitReview(api.ReviewSubmitRequest{GrantID: reviewer.grant(), Event: record.ReviewApprove, Body: "Approved.",
+		PullRequest: &api.ReviewPullRequest{Repo: repository, Number: number}})
+	if submitted.Head != head {
+		r.t.Fatalf("the daemon posted the reviewer's approval of %s#%d at %s, want %s", repository, number, submitted.Head, head)
+	}
 }
 
 // publishReview is a person with write access submitting state on pull request number at
-// stepRecordsHead, the head every walk of the rig works at, as Envoy relays GitHub's review.
+// stepRecordsHead, the head every walk of the rig works at, as Envoy relays GitHub's review, its
+// body naming the review's number.
 func (r *stepRecordsRig) publishReview(number int, state string) {
-	r.t.Helper()
-	r.publishReviewBy(number, stepRecordsHead, state, stepRecordsPerson, "")
-}
-
-// publishReviewBy is author submitting state on pull request number at head, the body naming the
-// review's number and ending with footer, as Envoy relays GitHub's review.
-func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer string) string {
 	t := r.t
 	t.Helper()
 	r.reviews++
@@ -812,14 +816,14 @@ func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer
 	}
 	payload, err := json.Marshal(map[string]string{
 		"action": "submitted", "kind": "review", "repo": repository, "number": strconv.Itoa(number), "state": state,
-		"commit_id": head, "head_sha": head, "author": author, "body": "round " + strconv.Itoa(r.reviews) + footer,
+		"commit_id": stepRecordsHead, "head_sha": stepRecordsHead, "author": stepRecordsPerson, "body": "round " + strconv.Itoa(r.reviews),
 		"review_id": strconv.Itoa(number*10 + r.reviews), "submitted_at": time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	subject := fmt.Sprintf("%s.pr.%d.review", intake.GitHubRepositoryPrefix(ghrepo.MustParse(repository)), number)
-	return r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
+	r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
 }
 
 // accept is the tree architect answering and signing off the walk's issue (signOff), which moves it
@@ -1004,23 +1008,21 @@ func (r *stepRecordsRig) relayIssueEvent(key, status, kind string, moved created
 	r.publishEnvelope("notifications.dispatch.issue."+key+"."+kind, "dispatch", fmt.Sprintf("dispatch-%d", id), string(event))
 }
 
-// writeHandoff is writeHandoffOf the walk's issue.
-func (r *stepRecordsRig) writeHandoff(session, word string) (string, int) {
-	r.t.Helper()
-	return r.writeHandoffOf(r.key, session, word)
+// report is handoffReport of the walk's issue.
+func (r *stepRecordsRig) report(session, word string) string {
+	return handoffReport(r.key, session, word)
 }
 
-// writeHandoffOf writes issue's handoff record of word under session, its body the record's
-// schema, phase, issue and a summary naming session (writeHandoffBodyOf), and answers its id and
-// version.
-func (r *stepRecordsRig) writeHandoffOf(issue, session, word string) (string, int) {
-	r.t.Helper()
-	body := fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
-	return r.writeHandoffBodyOf(issue, session, word, body)
+// handoffReport is the report of word a completion of issue by session carries, which the daemon
+// writes as the handoff record under session: one JSON object naming the record's schema, the
+// phase, the issue and session.
+func handoffReport(issue, session, word string) string {
+	return fmt.Sprintf(`{"schemaVersion": 1, "phase": %q, "issue": %q, "summary": "written by %s"}`, word, issue, session)
 }
 
 // writeHandoffBodyOf writes issue's handoff record of word under session with body, as
 // `dispatch handoff-write` does with the agent's bearer (agent), and answers its id and version.
+// The live drivers that still write a record as the agent call it.
 func (r *stepRecordsRig) writeHandoffBodyOf(issue, session, word, body string) (string, int) {
 	t := r.t
 	t.Helper()
@@ -1040,9 +1042,13 @@ func (r *stepRecordsRig) writeHandoffBodyOf(issue, session, word, body string) (
 	return written.ID, written.Version
 }
 
+// send sends request and answers the status and the body. How long a server the rig started takes
+// to answer is no subject of the tests that send to it, and Dispatch can hold a create's answer for
+// seconds by design, so the client's one bound is testwait's shared one (testwait.Remaining), with
+// no span of the rig's own.
 func (r *stepRecordsRig) send(request *http.Request) (int, []byte) {
 	r.t.Helper()
-	response, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
+	response, err := (&http.Client{Timeout: testwait.Remaining(r.t)}).Do(request)
 	if err != nil {
 		r.t.Fatalf("%s %s: %v", request.Method, request.URL.Path, err)
 	}
@@ -1069,9 +1075,10 @@ func (r *stepRecordsRig) readStepsOf(issue string) (stepRecordsRead, error) {
 }
 
 // personRead is GET path on Dispatch as a person of the project reads it, decoded into into, or
-// the error that the read met.
+// the error that the read met. Its client is bounded as send's is, by testwait.Remaining, which
+// fails t, so personRead runs on the test's goroutine.
 func (r *stepRecordsRig) personRead(path string, into any) error {
-	answer, err := personGet(&http.Client{Timeout: 10 * time.Second}, r.dispatch.base, "step-records", path)
+	answer, err := personGet(&http.Client{Timeout: testwait.Remaining(r.t)}, r.dispatch.base, "step-records", path)
 	if err != nil {
 		return err
 	}
@@ -1277,6 +1284,8 @@ type stepRecordRead struct {
 	// the record names none.
 	StartCommit *string `json:"start_commit"`
 	EndCommit   *string `json:"end_commit"`
+	Repo        *string `json:"repo"`
+	PullRequest *int    `json:"pull_request"`
 }
 
 // stepAnswerRead is one model of a record's answers and the calls it answered.
@@ -1342,14 +1351,19 @@ func withOwners(t *testing.T, want []stepWant, owners ...*stepOwner) []stepWant 
 // exactly (owner), and each other of kind step with its session and the model that answered it.
 // The error names the first record that is missing or wrong.
 func stepsHold(read stepRecordsRead, want []stepWant) error {
+	return taskStepsHold(read, "default", want)
+}
+
+// taskStepsHold is stepsHold for the records of task.
+func taskStepsHold(read stepRecordsRead, task string, want []stepWant) error {
 	for _, w := range want {
 		got := read.find(w.kind, w.step, w.attempt)
 		name := fmt.Sprintf("%s %d attempt %d", w.kind, w.step, w.attempt)
 		switch {
 		case got.ID == "":
 			return fmt.Errorf("the read holds no record of %s", name)
-		case got.Task != "default" || got.Role != w.role || got.Type != w.typ || got.Agent == "":
-			return fmt.Errorf("%s is task %q, role %q, type %q, agent %q; want task default, role %q, type %q and an agent", name, got.Task, got.Role, got.Type, got.Agent, w.role, w.typ)
+		case got.Task != task || got.Role != w.role || got.Type != w.typ || got.Agent == "":
+			return fmt.Errorf("%s is task %q, role %q, type %q, agent %q; want task %s, role %q, type %q and an agent", name, got.Task, got.Role, got.Type, got.Agent, task, w.role, w.typ)
 		case got.StartedAt == nil || got.EndedAt == nil || got.Result != w.result:
 			return fmt.Errorf("%s started %v, ended %v with result %q; want a start, an end and %q", name, got.StartedAt, got.EndedAt, got.Result, w.result)
 		case (got.ReturnedTo == nil) != (w.returnedTo == nil) || got.ReturnedTo != nil && *got.ReturnedTo != *w.returnedTo:
@@ -1384,8 +1398,8 @@ type stepClaimant struct {
 	prompts   chan shimwire.Prompt
 	mu        sync.Mutex
 	// model is the model the agent's answers name, as Oh My Pi's message_end names it: the model
-	// its launch's spec named (runtime.SpawnSpec.Model: a role of the deployment's own model, or the
-	// model a role of the issue's plan names), and stepRecordsModel for a launch that named none,
+	// its launch's spec named (runtime.SpawnSpec.Model: the model a role of the issue's plan
+	// names), and stepRecordsModel for a launch that named none,
 	// until its test gives the agent another.
 	model string
 	// sh is the shim's connection to the daemon now running, which a restart replaces.
@@ -1479,7 +1493,7 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	if model == "" {
 		model = stepRecordsModel
 	}
-	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: model,
+	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: r.newSession(string(role)), model: model,
 		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d
@@ -1518,7 +1532,7 @@ func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	t := c.r.t
 	t.Helper()
 	if launch.ResumeSessionFile != sessionFile(c.session) {
-		c.session = "ses_" + string(c.role) + "_" + randomSuffix(t)[:6]
+		c.session = c.r.newSession(string(c.role))
 	}
 	c.r.built.mu.Lock()
 	address := c.r.built.address
@@ -1656,10 +1670,10 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 // as it takes a role's.
 //
 // The walk takes no other task of the architect's: its steps are turns the walk begins itself (ownTurn).
-// The architect's send in flight holds adoption of the issue's shared working copy
-// (supervise's IssueInTurn), but its live turn does not. These automatic architect turns still
-// run and settle their reports, without the walk taking their tasks. The model answers nothing
-// in these turns, so a record of the architect's step names the model of the walk's own turn.
+// These automatic architect turns run and settle their reports without the walk taking their
+// tasks, and, as every turn and send of a claim, hold no task of another claim of the issue.
+// The model answers nothing in these turns, so a record of the architect's step names the model of
+// the walk's own turn.
 //
 // The turn runs on a goroutine of its own, which sh's end waits for (shim.serving): its report
 // waits on the daemon (settle), which serve must go on answering meanwhile. Each such turn waits
@@ -1794,7 +1808,13 @@ func (c *stepClaimant) send(frame shimwire.Frame) {
 	c.mu.Lock()
 	for last := c.aloneTurns.open(); starts && last != nil; last = c.aloneTurns.open() {
 		c.mu.Unlock()
-		<-last
+		select {
+		case <-last:
+		case <-testwait.Context(c.r.t).Done():
+			// send runs on beginAtArrival's goroutine too, where no method of t may stop it; the
+			// test's own wait for the turn (awaitTurn, begunAt) fails by name.
+			return
+		}
 		c.mu.Lock()
 	}
 	if starts {
@@ -1955,8 +1975,8 @@ func (c *stepClaimant) ownTurn() {
 // so the next start line is this turn's, whichever delivery the daemon names on it. The claim's
 // state does not show it: a turn alone whose agent_end the daemon has not read yet holds the claim
 // working past the agent_start ownTurn wrote after it, and a report sent then is read as the
-// earlier turn's, so the daemon holds a phase task's adoption of the working copy for the report
-// it still awaits until a timer the rig's clock never fires (supervise's TimerAdoptionRetry).
+// earlier turn's, which leaves this turn with no report of its own: a reader that weighs a claim's
+// report against the start of its last turn reads this turn as unreported (claim.ReadSessionWork).
 // A mark of -1 waits for nothing: the session was in a turn of the walk's when the agent_start
 // went out, and a pane still at its task across a restart, which is every ownTurn that follows
 // one, joins that turn, whose start the daemon logged before the mark.
@@ -2071,6 +2091,14 @@ func (c *stepClaimant) register(bootToken string) string {
 
 // sessionFile is the file the agent registers for its Oh My Pi session.
 func sessionFile(session string) string { return "/sessions/" + session + ".jsonl" }
+
+// newSession is a session name for an agent named name that no other agent of the rig is given. The
+// daemon refuses a register whose session another of its claims recorded
+// (claim.SessionHeldRefusal), so the rig's count, not a random draw, keeps two claims of one role
+// apart; the random part keeps the names of two rigs apart.
+func (r *stepRecordsRig) newSession(name string) string {
+	return fmt.Sprintf("ses_%s_%d_%s", name, r.sessions.Add(1), randomSuffix(r.t)[:6])
+}
 
 // ready is the claimant's agent saying it is ready at generation, its launch's.
 func (c *stepClaimant) ready(generation uint64) {
@@ -2228,7 +2256,8 @@ func countingHello(bootToken string) shimwire.Hello2 {
 // stepRecordsGitHub is GitHub's REST API as the walk's daemon reads it: every repository with
 // default branch main, the pull request of each issue's branch at its head (stepRecordsHead where
 // the walk names none), clean until it merges, whose list of state open leaves the merged ones
-// out, the person of the reviews with write access, and a GraphQL root that knows no pull request.
+// out, the reviews of each pull request the daemon lists and submits (githubReviews), the person
+// of the reviews with write access, and a GraphQL root that knows no pull request.
 // Every other route is a 404, so nothing reaches github.com. Where the walk serves liveRepo as a
 // real bare repository (serveRepository), that repository's githubtest.GitRepo.Handler answers
 // first each call it serves (the repository's read, the read and create of a branch's ref, a merge,
@@ -2238,9 +2267,10 @@ func countingHello(bootToken string) shimwire.Hello2 {
 // answers as above.
 type stepRecordsGitHub struct {
 	// t is the walk's test, which a merge of a pull request the walk never opened fails (merged).
-	t   *testing.T
-	url string
-	mu  sync.Mutex
+	t       *testing.T
+	url     string
+	reviews githubReviews
+	mu      sync.Mutex
 	// pulls is each pull request opened, in the order they were opened.
 	pulls []stepRecordsPull
 	// repository is liveRepo as a real bare repository, nil where the walk serves none
@@ -2276,30 +2306,28 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 	t.Helper()
 	g := &stepRecordsGitHub{t: t}
 	g.url = githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if g.reviews.serve(w, r) {
+			return
+		}
 		if repository := g.servedRepository(); repository != nil && (g.servedPullRead(w, r, repository) || repository.Handler(w, r)) {
 			return
 		}
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo)
-		pull, reviews := strings.CutSuffix(strings.TrimPrefix(rest, "/pulls/"), "/reviews")
 		answer, known := "", false
-		if number, err := strconv.Atoi(pull); err == nil && strings.HasPrefix(rest, "/pulls/") {
+		if number, err := strconv.Atoi(strings.TrimPrefix(rest, "/pulls/")); err == nil && strings.HasPrefix(rest, "/pulls/") {
 			answer, known = g.pullRequest(number)
 		}
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/"+linkedDeploy+"/pulls/"):
 			// A pull request of the second repository, which only a link of the walk's issue names.
-			number, linkedReviews := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/repos/"+linkedDeploy+"/pulls/"), "/reviews")
-			n, err := strconv.Atoi(number)
+			n, err := strconv.Atoi(strings.TrimPrefix(r.URL.Path, "/repos/"+linkedDeploy+"/pulls/"))
 			linked, known := g.pullRequest(n)
-			switch {
-			case err != nil || !known || !g.inRepository(n, linkedDeploy):
+			if err != nil || !known || !g.inRepository(n, linkedDeploy) {
 				w.WriteHeader(http.StatusNotFound)
 				_, _ = io.WriteString(w, `{"message":"Not Found"}`)
-			case linkedReviews:
-				_, _ = io.WriteString(w, `[]`)
-			default:
-				_, _ = io.WriteString(w, linked)
+				return
 			}
+			_, _ = io.WriteString(w, linked)
 		case r.Method == http.MethodPost && r.URL.Path == "/graphql":
 			_, _ = io.WriteString(w, `{"data":{"repository":{"pullRequest":null}}}`)
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/") && strings.Count(r.URL.Path, "/") == 3:
@@ -2310,22 +2338,23 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 		case r.Method == http.MethodGet && isRepository && strings.HasPrefix(rest, "/git/ref/heads/"):
 			branch := strings.TrimPrefix(rest, "/git/ref/heads/")
 			g.mu.Lock()
-			opened := slices.ContainsFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch })
+			var head string
+			if i := slices.IndexFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch }); i >= 0 {
+				head = cmp.Or(g.pulls[i].head, stepRecordsHead)
+			}
 			g.mu.Unlock()
-			if !opened {
+			if head == "" {
 				http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": stepRecordsHead, "type": "commit"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": head, "type": "commit"}})
 		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)
 		case r.Method == http.MethodGet && isRepository && rest == "/pulls":
 			_, _ = fmt.Fprintf(w, "[%s]", strings.Join(g.pullRequests(r.URL.Query().Get("state") == "open"), ","))
-		case r.Method == http.MethodGet && isRepository && known && !reviews:
+		case r.Method == http.MethodGet && isRepository && known:
 			_, _ = io.WriteString(w, answer)
-		case r.Method == http.MethodGet && isRepository && known && reviews:
-			_, _ = io.WriteString(w, `[]`)
 		case r.Method == http.MethodGet && isRepository && rest == "/compare/"+stepRecordsHead+"..."+stepCommitsTested:
 			// The step-commits fixture reports stepCommitsTested after stepRecordsHead; every
 			// other compare pair still falls through to 404.
@@ -2357,23 +2386,14 @@ func (g *stepRecordsGitHub) servedRepository() *githubtest.GitRepo {
 
 // servedPullRead answers a read of the pull requests repository opened as stepRecordsPull.answer
 // answers the walk's own: each at the commits its branches stand at in repository, mergeable,
-// clean while open and unknown once closed, last updated at stepRecordsPullUpdated, with no
-// review, and, once the walk merged it (mergedServed), closed and merged at the commit that merge
-// left, which the list of state open leaves out. It answers whether r was such a read; a read of a
-// number repository never gave is repository's own 404, and the reviews of such a number are left
-// to newStepRecordsGitHub's routes.
+// clean while open and unknown once closed, last updated at stepRecordsPullUpdated, and, once the
+// walk merged it (mergedServed), closed and merged at the commit that merge left, which the list
+// of state open leaves out. It answers whether r was such a read; a read of a number repository
+// never gave is repository's own 404. Their reviews are githubReviews', which answer first.
 func (g *stepRecordsGitHub) servedPullRead(w http.ResponseWriter, r *http.Request, repository *githubtest.GitRepo) bool {
 	rest, ok := strings.CutPrefix(r.URL.Path, "/repos/"+liveRepo+"/pulls")
 	if !ok || r.Method != http.MethodGet || rest != "" && !strings.HasPrefix(rest, "/") {
 		return false
-	}
-	if number, reviews := strings.CutSuffix(strings.TrimPrefix(rest, "/"), "/reviews"); reviews {
-		n, err := strconv.Atoi(number)
-		if err != nil || !slices.ContainsFunc(repository.PullRequests(), func(pull githubtest.PullRequest) bool { return pull.Number == n }) {
-			return false
-		}
-		_, _ = io.WriteString(w, `[]`)
-		return true
 	}
 	if _, err := strconv.Atoi(strings.TrimPrefix(rest, "/")); rest != "" && err != nil {
 		return false

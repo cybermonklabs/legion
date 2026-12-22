@@ -267,9 +267,10 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 	})
 }
 
-// TestAKeepForFromAnotherCallerThanDispatchIsRefused checks the principal, duration and route
-// restrictions before either route writes a frame or keeps a copy.
-func TestAKeepForFromAnotherCallerThanDispatchIsRefused(t *testing.T) {
+// TestAKeepForFromNeitherDispatchNorALegionDaemonIsRefused checks the principal, duration and route
+// restrictions before either route writes a frame or keeps a copy; a Legion daemon's own token is
+// TestADaemonsTokenAsksForAKeepTime's.
+func TestAKeepForFromNeitherDispatchNorALegionDaemonIsRefused(t *testing.T) {
 	t.Parallel()
 	d, client := keptRoleDeps(t)
 	useDispatchPrincipal(d, rigDispatchPrincipal)
@@ -359,7 +360,7 @@ func TestARolePublishWithConnectedOnlyRefusesWith409WhenNoLiveHolder(t *testing.
 	const lapsedRole = "connected-only-lapsed"
 	const liveRole = "connected-only-live"
 	const holder = "ses_connected_only_holder"
-	if _, err := d.registry.SetRole("ses_connected_only_lapsed", "test-machine", lapsedRole, false); err != nil {
+	if _, _, err := d.registry.SetRole("ses_connected_only_lapsed", "test-machine", lapsedRole, false); err != nil {
 		t.Fatalf("create the lapsed role's claim: %v", err)
 	}
 	frames := startStandIn(t, testnats.URL(t), holder)

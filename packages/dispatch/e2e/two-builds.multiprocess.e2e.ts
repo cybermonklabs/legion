@@ -27,6 +27,7 @@ import {
   putArchitectureSource,
   syncArchitectureSource,
   uploadAgentPicture,
+  uploadIssueFile,
 } from "./api";
 import { measureBrowserLoad } from "./browser-consumption";
 import { codeSamples } from "./code-samples";
@@ -221,6 +222,7 @@ interface Seeded {
   readonly document: string;
   readonly issue: string;
   readonly issueArtifact: string;
+  readonly issueFile: string;
   readonly priority: string;
 }
 
@@ -263,6 +265,11 @@ async function seedEveryRoute(): Promise<Seeded> {
   const issueArtifact = await createIssueArtifact(issue.key, {
     content: `# Rollout notes\n\n${shown.issueArtifact}\n`,
     name: "rollout-notes.md",
+  });
+  const issueFile = await uploadIssueFile(issue.key, {
+    bytes: new TextEncoder().encode("Text served by the other build.\n"),
+    contentType: "text/plain",
+    name: "rollout.txt",
   });
   const document = await createProjectDocument("CORE", {
     content: `# Handbook\n\n${shown.document}\n`,
@@ -325,6 +332,7 @@ async function seedEveryRoute(): Promise<Seeded> {
     document: document.artifact.slug,
     issue: issue.key,
     issueArtifact: issueArtifact.artifact.slug,
+    issueFile: issueFile.artifact.slug,
     priority: priority.id,
   };
 }
@@ -386,12 +394,21 @@ const issueMapChunk = /^\/assets\/IssueMap-[A-Za-z0-9_-]+\.js$/;
  *  is chosen by the build that served the page. */
 const keptEditsChunk = /^\/assets\/KeptEditsPage-[A-Za-z0-9_-]+\.js$/;
 
+/** The page that stood at `/pipeline`, as a build's dist names it: `PipelinePage`, which the router
+ *  loaded lazily (route-data.ts) until the Delivery and Pipeline pages moved under each project as
+ *  its Delivery and Pipeline tabs. A build that holds it is from before that move: it draws that
+ *  page at `/pipeline` and its not-found page at each project's Delivery and Pipeline addresses,
+ *  and like the kept edits (`keptEditsChunk`) which of them the walk meets is chosen by the build
+ *  that served the page. */
+const pipelinePageChunk = /^\/assets\/PipelinePage-[A-Za-z0-9_-]+\.js$/;
+
 function visits(seed: Seeded, dist: Dist): readonly Visit[] {
   const issue = `/issues/${seed.issue}`;
   const agent = `/agents/${session.session_id}`;
   const highlights = highlightsCode(dist);
   const maps = [...dist.files.keys()].some((file) => issueMapChunk.test(file));
   const keepsEdits = [...dist.files.keys()].some((file) => keptEditsChunk.test(file));
+  const pipelinePage = [...dist.files.keys()].some((file) => pipelinePageChunk.test(file));
   return [
     { route: "/", shows: (page) => [heading(page, "Inbox")], url: "/" },
     {
@@ -592,6 +609,16 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
     },
     {
       route: "/issues/:key/*",
+      shows: (page) => [
+        page.getByRole("heading", { name: "rollout.txt" }),
+        ...([...dist.files.keys()].some((file) => /\/FileText-[^/]+\.js$/.test(file))
+          ? [page.getByText("Text served by the other build.", { exact: true })]
+          : []),
+      ],
+      url: `${issue}/artifacts/${seed.issueFile}`,
+    },
+    {
+      route: "/issues/:key/*",
       shows: (page) => [page.getByRole("list", { name: "Issue activity" })],
       url: `${issue}/activity`,
     },
@@ -651,6 +678,25 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: "/projects/CORE/documents",
     },
     {
+      // The tab draws its region whatever its read answers: telemetry not configured on a stack
+      // with no telemetry store, or the read's failure. A build from before these tabs
+      // (`pipelinePageChunk`) has neither address, and draws its not-found page at both.
+      route: "/projects/:key/delivery",
+      shows: (page) =>
+        pipelinePage
+          ? [heading(page, "Page not found")]
+          : [page.getByRole("region", { name: "Project delivery" })],
+      url: "/projects/CORE/delivery",
+    },
+    {
+      route: "/projects/:key/pipeline",
+      shows: (page) =>
+        pipelinePage
+          ? [heading(page, "Page not found")]
+          : [page.getByRole("region", { name: "Project pipeline" })],
+      url: "/projects/CORE/pipeline",
+    },
+    {
       loads: ["editor"],
       route: "/projects/:key/documents/:slug",
       shows: (page) => openDocument(page, shown.document),
@@ -677,7 +723,15 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       ],
       url: `/delivery?${deliveryWindow}`,
     },
-    { route: "/pipeline", shows: (page) => [heading(page, "Pipeline")], url: "/pipeline" },
+    {
+      // The Pipeline page's old address, which this tree's router answers with its not-found page
+      // (`*`) now that the page is each project's Pipeline tab. A build from before the move
+      // (`pipelinePageChunk`) still draws the Pipeline page there, and this is the one visit
+      // that loads its chunk.
+      route: "*",
+      shows: (page) => [heading(page, pipelinePage ? "Pipeline" : "Page not found")],
+      url: "/pipeline",
+    },
     {
       // The walk is signed in as alice (`signIn` below), and alice is who `seedEveryRoute`
       // writes the issue's comment as (e2e/api.ts's default author), so her page lists that

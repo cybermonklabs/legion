@@ -91,6 +91,18 @@ func logsTourSteps() []tourStep {
 				return tourRequest{Query: url.Values{"state": {"dismissed"}, "before": {before}}, As: alice}
 			},
 		},
+		{
+			Method: http.MethodGet, Pattern: "/me/inbox", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"state": {"unread"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/me/inbox", Name: "the counts alone", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{Query: url.Values{"shape": {"counts"}}, As: alice}
+			},
+		},
 	}
 }
 

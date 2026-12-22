@@ -148,23 +148,31 @@ func exchangeBody(t *testing.T, r *http.Request) map[string]string {
 	if len(body) == 0 {
 		return nil
 	}
-	var payload struct {
-		Permissions map[string]string `json:"permissions"`
-	}
+	var payload map[string]json.RawMessage
 	if err := json.Unmarshal(body, &payload); err != nil {
 		t.Errorf("decode the token request body %q: %v", body, err)
+		return nil
 	}
-	return payload.Permissions
+	for _, field := range []string{"repositories", "repository_ids"} {
+		if _, present := payload[field]; present {
+			t.Errorf("the installation-wide token request names %q: %s", field, body)
+		}
+	}
+	var permissions map[string]string
+	if raw, present := payload["permissions"]; present {
+		if err := json.Unmarshal(raw, &permissions); err != nil {
+			t.Errorf("decode token request permissions: %v", err)
+		}
+	}
+	return permissions
 }
 
-// mintedToken answers a token request with token, as GitHub's own answer is shaped: the
-// permissions it asked for, which GitHub names in every answer it makes and the mint holds its
-// answer to (appauth's narrowedTo), over a selection of the repositories the request named
-// (appauth's heldTo). It lists none of them, which no mint reads as wider than it asked.
+// mintedToken answers an installation-wide token request with its requested permissions, as
+// GitHub's answer does. The stand-in's installation is installed on all its owner's repositories.
 func mintedToken(w http.ResponseWriter, token string, permissions map[string]string) {
 	// A map of strings always marshals, and json.Marshal sorts its keys.
 	held, _ := json.Marshal(permissions)
-	fmt.Fprintf(w, `{"token":%q,"expires_at":%q,"repository_selection":"selected","repositories":[],"permissions":%s}`,
+	fmt.Fprintf(w, `{"token":%q,"expires_at":%q,"repository_selection":"all","permissions":%s}`,
 		token, time.Now().Add(time.Hour).Format(time.RFC3339), held)
 }
 
@@ -331,6 +339,32 @@ func TestTheProvisioningTokenIsAReadingLease(t *testing.T) {
 		if request.permissions["contents"] != "read" {
 			t.Fatalf("a token request for %s asked for %v, want no mint of the App's write token: %+v", flakyRepo, request.permissions, requests)
 		}
+	}
+}
+
+// Provisioning two repositories on the same owner reuses one installation-wide reading lease.
+func TestProvisioningReusesTheInstallationReadingLeaseAcrossRepositories(t *testing.T) {
+	t.Parallel()
+	grant := map[string]string{"contents": "write", "metadata": "read"}
+	github := provisioningStandIn(t, provisioningInstallation{
+		id: "77", owner: "acme", granted: grant,
+		answer: func(w http.ResponseWriter, permissions map[string]string) {
+			mintedToken(w, "installation-read", permissions)
+		},
+	})
+	adapter := newImplementTokens(github.tokens, func(repo ghrepo.Repository) ghrepo.Repository { return repo })
+	for _, name := range []string{"acme/widgets", "acme/gadgets"} {
+		token, err := adapter.Token(context.Background(), ghrepo.MustParse(name))
+		if err != nil || token != "installation-read" {
+			t.Fatalf("the token for %s = %q, %v; want the installation reading lease", name, token, err)
+		}
+	}
+	requests := github.requestsTo("77")
+	if len(requests) != 1 {
+		t.Fatalf("the two repositories made %d token requests, want one shared lease: %+v", len(requests), requests)
+	}
+	if want := map[string]string{"contents": "read", "metadata": "read"}; !maps.Equal(requests[0].permissions, want) {
+		t.Errorf("the shared lease requested %v, want %v", requests[0].permissions, want)
 	}
 }
 

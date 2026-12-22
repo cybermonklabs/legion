@@ -80,10 +80,7 @@ const FAULT_PINS = ["select", "key", "title"] as const;
  *  dispatch://INFRA-2934 does. Each draws its titles wrapped (`wrapTitles`), in up to eight
  *  lines: a fault row is read by its title, production's mostly run to 194 characters, which two
  *  lines of Title cut in most, and a few to 1,000, which eight lines end in '…' with the whole
- *  title in its tooltip. Each draws its status bar's counts alone, with the names in a legend
- *  under it, where the segments with their names are wider than the bar (`statusLegend`): on a
- *  phone the in-flight statuses' names are, and a bar that scrolled them sideways cut "In
- *  progress" and "Retro".
+ *  title in its tooltip.
  *
  *  In a 1280 px window each list's box is 910 px inside, the row's checkbox column 44 of it.
  *  Claimed by has a set width, in which a holder's chip wraps whole however long the session's
@@ -114,7 +111,6 @@ const NO_PRIORITY_LAYOUT = {
     claim: { leaves: 260, min: 107, size: 208 },
   },
   wrapTitles: true,
-  statusLegend: true,
 } as const;
 const BACKLOG_LAYOUT = {
   // The layout a reader stored keeps the key it was first stored under, which
@@ -141,7 +137,6 @@ const BACKLOG_LAYOUT = {
     moved: { fit: true, most: 96 },
   },
   wrapTitles: true,
-  statusLegend: true,
 } as const;
 
 /** The page's three tabs, by the words each reads before its one count (INFRA-3221, R13). */
@@ -224,7 +219,8 @@ export function PrioritiesPage(): ReactNode {
   // person's first priority was landed. With no share owed, a read of a priority no Add of this
   // reader's brought - another person's, one written in another browser tab, a live update -
   // moves nothing. The plan is the page's own, the one place that draws both the empty state and
-  // the table, as the Board keeps one across a card's remount (`IssueBoard`'s `focusAfterMove`).
+  // the table, as the Board keeps a claim across each draw of a moved card (`IssueBoard`'s
+  // `moveFocus`).
   const owedLandings = useRef(0);
   const landingDrops = useRef(0);
   const emptyHeldFocus = useRef(false);

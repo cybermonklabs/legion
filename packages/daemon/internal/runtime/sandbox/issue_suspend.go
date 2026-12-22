@@ -5,10 +5,10 @@ import (
 	"fmt"
 
 	corev1 "k8s.io/api/core/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -27,9 +27,12 @@ var (
 // nothing. An ephemeral disk was the pod's own and went with it. A kept volume (keptVolume) is the
 // Sandbox's own claim, and the foreground delete takes it with the Sandbox: a close deletes a
 // kept volume too. The issue's next launch, if a person sets it todo again, makes the Sandbox
-// afresh (ensureSandbox). The parent's Sandbox is another issue's and is never touched.
-func (r *Runtime) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error)) error {
-	_, err := r.endIssuePod(ctx, issue, tree, authorize, nil, false)
+// afresh (ensureSandbox). The parent's Sandbox is another issue's and is never touched. Each of
+// settle runs under the turn just before the first write, with the read of a recorded act that
+// takes no turn again (actState), as runtime.IssueSuspender says.
+func (r *Runtime) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
+	settle ...func(context.Context, runtime.ActRead) error) error {
+	_, err := r.endIssuePod(ctx, issue, tree, authorize, settle, false)
 	return err
 }
 
@@ -60,7 +63,11 @@ func (r *Runtime) SuspendIssue(ctx context.Context, issue, tree string, authoriz
 // already released is one releasedKept reads so, which it leaves as it is.
 func (r *Runtime) ReleaseIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
 	writing func(context.Context) error) (bool, error) {
-	return r.endIssuePod(ctx, issue, tree, authorize, writing, true)
+	var hooks []func(context.Context, runtime.ActRead) error
+	if writing != nil {
+		hooks = append(hooks, func(ctx context.Context, _ runtime.ActRead) error { return writing(ctx) })
+	}
+	return r.endIssuePod(ctx, issue, tree, authorize, hooks, true)
 }
 
 // endIssuePod is SuspendIssue, and ReleaseIssue where keep is true: the issue's pod ended under
@@ -86,12 +93,13 @@ func (r *Runtime) ReleaseIssue(ctx context.Context, issue, tree string, authoriz
 // It answers true once it has deleted or kept the Sandbox it found, and false where it acted on
 // nothing (runtime.IssueReleaser): authorize's false, a Sandbox already gone, and the released
 // kept Sandbox read off the object the API answered (releasedKept), each with authorize's error,
-// if any. writing, where it is not nil, runs once that Sandbox is found and is this release's to
-// act on, after authorize and just before suspendOver, the first write; a writing that fails
-// leaves the daemon's end unrecorded and the Sandbox unwritten. A delete and a release's record
-// on a kept Sandbox are kept for IssueSandbox until the store shows them (noteTaken).
+// if any. hooks, where any are given, run in order once that Sandbox is found and is this end's
+// to act on, after authorize and just before suspendOver, the first write, handed the read of a
+// recorded act that takes no turn again (actState); a hook that fails leaves the daemon's end
+// unrecorded and the Sandbox unwritten. A delete and a release's record on a kept Sandbox are
+// kept for IssueSandbox until the store shows them (noteTaken).
 func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
-	writing func(context.Context) error, keep bool) (bool, error) {
+	hooks []func(context.Context, runtime.ActRead) error, keep bool) (bool, error) {
 	act := "suspend"
 	if keep {
 		act = "release"
@@ -110,7 +118,7 @@ func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize
 	// this call refuses commits nothing. The turn keeps every launch of the issue out, so the steps
 	// below act on this read.
 	object, err := r.sandboxClient().Get(ctx, name, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
+	if fault.Kubernetes(fault.KubeSandboxGet, err).Class == fault.Gone {
 		// A Sandbox already gone is done, and authorize is still asked: the caller acts on its
 		// answer as on the answer for a pod that this call takes. A close then ends the pause's
 		// hold on the pod; a release ends it too, and records itself where its rule says so.
@@ -143,9 +151,14 @@ func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize
 	if keep {
 		pod = r.storedPod(name)
 	}
-	if writing != nil {
-		if err := writing(ctx); err != nil {
-			return false, fmt.Errorf("%s issue %s: %w", act, issue, err)
+	if len(hooks) > 0 {
+		read := func(ctx context.Context, recorded runtime.RecordedAct) (runtime.ActState, error) {
+			return r.actState(ctx, name, recorded)
+		}
+		for _, hook := range hooks {
+			if err := hook(ctx, read); err != nil {
+				return false, fmt.Errorf("%s issue %s: %w", act, issue, err)
+			}
 		}
 	}
 	// The pod the suspension ends is ended by the daemon, and the suspension, naming nothing beside
@@ -189,15 +202,15 @@ func (r *Runtime) endIssuePod(ctx context.Context, issue, tree string, authorize
 
 // deleteIssueSecrets deletes the Secrets that the issue Sandbox s owns, the provisioning Secret
 // (secretName) and the role Secret (roleSecretName) of each of its roles (sandboxRoles): the
-// runtime's issue roles, Legion's six and each role of the deployment, and each other slot its
-// stored template names, whatever added it (sandboxRoles), whose Secret still holds its launcher
-// token and the gh files of its App; each one already gone counted as deleted. A slot dropped
+// runtime's issue roles, Legion's six, and each other slot its stored template names, whatever
+// added it, whose Secret still holds its launcher token and the gh files of its App; each one
+// already gone counted as deleted. A slot dropped
 // before the pod's last replacement has no Secret left to delete: that replacement deleted it
 // (deleteRoleSecrets in relaunch). It forgets what is held of each slot it deletes. Its
 // caller holds the pod's launch turn, so no launch writes one of them in between. It is the delete
 // a writeSecret already sends, so it needs no new permission.
 func (r *Runtime) deleteIssueSecrets(ctx context.Context, s *sandbox) error {
-	if err := r.kube.CoreV1().Secrets(r.namespace).Delete(ctx, secretName(s.Name), metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	if err := r.kube.CoreV1().Secrets(r.namespace).Delete(ctx, secretName(s.Name), metav1.DeleteOptions{}); err != nil && fault.Kubernetes(fault.KubeSecretDelete, err).Class != fault.Gone {
 		return fmt.Errorf("delete Secret %s: %w", secretName(s.Name), err)
 	}
 	return r.deleteRoleSecrets(ctx, s, r.sandboxRoles(s))
@@ -216,7 +229,7 @@ func (r *Runtime) deleteRoleSecrets(ctx context.Context, s *sandbox, roles []cla
 	secrets := r.kube.CoreV1().Secrets(r.namespace)
 	for _, role := range roles {
 		name := roleSecretName(s.Name, role)
-		if err := secrets.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+		if err := secrets.Delete(ctx, name, metav1.DeleteOptions{}); err != nil && fault.Kubernetes(fault.KubeSecretDelete, err).Class != fault.Gone {
 			return fmt.Errorf("delete Secret %s: %w", name, err)
 		}
 		r.forgetSlotHeld(s.Name, role)

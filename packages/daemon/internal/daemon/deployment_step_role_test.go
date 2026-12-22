@@ -26,9 +26,9 @@ func storedTaskID(t *testing.T, tx pgx.Tx, records record.Store, issue string, g
 	return id
 }
 
-// stepChecker is a role the deployment defines: no phase of Legion's is its, so a step of it runs
-// as the phase step, and the plan rows name it as the role of the issue's running step
-// (record.Issue.Running).
+// stepChecker is a role outside Legion's six, which an issue's plan defines: no phase of Legion's
+// is its, so a step of it runs as the phase step, and the plan rows name it as the role of the
+// issue's running step (record.Issue.Running).
 const stepChecker claim.Role = "checker"
 
 // seedCheckerStep writes key's plan `implementer checker` at generation, of the type
@@ -72,7 +72,7 @@ func openBackstops(t *testing.T, pool *store.Pool, key string) []string {
 // issue's current run, as a phase worker's must: one serving an earlier run gets none. The issue
 // is read as the release's teardown reads it before it arms (outbox.issue), so its running role
 // comes from its plan rows.
-func TestTheReleaseOfAPodAtStepArmsTheDeploymentRolesBackstop(t *testing.T) {
+func TestTheReleaseOfAPodAtStepArmsTheBackstopOfARoleOfThePlan(t *testing.T) {
 	t.Parallel()
 	const key = "LEGION-208"
 	for _, c := range []struct {
@@ -104,7 +104,7 @@ func TestTheReleaseOfAPodAtStepArmsTheDeploymentRolesBackstop(t *testing.T) {
 				}
 			}
 			runner := &outbox{pool: pool, records: records, project: "legion", dispatchProject: "LEGION", trees: st,
-				backstop: time.Hour, log: quietLogger(), now: time.Now}
+				backstop: time.Hour, log: quietLogger(), now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 
 			issue, err := runner.issue(ctx, key)
 			if err != nil {

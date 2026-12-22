@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -361,7 +360,7 @@ func valueStripCases() map[string]valueStripCase {
 		// enum of `suspended` and `failed` and refuses the whole body for the `retired` of
 		// version.go's 56. Every entry of Legion's roles whose state that process knows stays, in
 		// the order the report named it. A pod this far back is below deploymentRolesContract too,
-		// so an entry of a role of the deployment goes. The field is older than the floor, so the
+		// so an entry of a role of the issue's plan goes. The field is older than the floor, so the
 		// case names no value that arrived with it.
 		droppedStrandedState: {
 			state: populatedState, low: treeContract, high: fixAttemptsContract,
@@ -476,10 +475,12 @@ func valueStripCases() map[string]valueStripCase {
 				served := waitingLineFieldsServed(t, mixed)
 				fixture := narrowingState(t)
 				for key, member := range waitingLineFieldsServed(t, whole) {
-					// The band of priorityContract follows the pod's highest contract too, and
-					// 133 is below it, so no member is served the priority that placed it.
+					// The bands of priorityContract and declaredWaitLineContract follow the pod's
+					// highest contract too, and 133 is below each, so no member is served the
+					// priority that placed it or the wait its worker declared.
 					want := maps.Clone(member)
 					delete(want, "priority")
+					delete(want, "waitingOn")
 					// This pod predates deliveryRankContract and is still served the root's board place.
 					if line := fixture.Issues[key].WaitingLine; line != nil && line.LegacyRootRank != "" {
 						want["rootRank"] = strconv.Quote(line.LegacyRootRank)
@@ -581,12 +582,9 @@ func valueStripCases() map[string]valueStripCase {
 				{Step: record.DesignStepSpec, Status: GatedStepStatus(undeclaredValue)},
 			}},
 		},
-		// An issue in `awaiting_children`, and the word at `heldFrom` and at a held task's `phase`,
-		// which no reader below gateBasisContract admits: the pod is served the issue's `phase` as
-		// `admitted` and neither other key where it names the word, and every other phase word as
-		// the body at gateBasisContract serves it. The word `step` is no word of this strip: the
-		// band of deploymentRolesContract, above this pod, serves an issue at step, its hold from
-		// step and a pending task at step as at `implementing` first (withoutDeploymentRoles).
+		// The pod's lowest contract admits neither awaiting_children nor verifying. An issue
+		// must still carry a phase, but heldFrom and a pending task's phase are optional.
+		// The earlier deployment-roles band serves step as implementing in all three places.
 		droppedPhase: {
 			state: stateCarryingEveryDeclaredValue, low: pauseContract, high: entryNumber(gateBasisContract),
 			carries: func(t *testing.T, body []byte) bool {
@@ -606,15 +604,20 @@ func valueStripCases() map[string]valueStripCase {
 						t.Errorf("the {%d, %d} pod is served %s as %q, want implementing: the band of deploymentRolesContract serves step as implementing below it",
 							pauseContract, entryNumber(gateBasisContract), place, got)
 					case word == string(phase.Step):
-					case word != string(phase.AwaitingChildren) && got != word:
-						t.Errorf("the {%d, %d} pod is served %s as %q, want %q: the strip takes only the word its process refuses",
-							pauseContract, entryNumber(gateBasisContract), place, got, word)
-					case word == string(phase.AwaitingChildren) && strings.HasSuffix(place, " phase") && got != string(phase.Admitted):
-						t.Errorf("the {%d, %d} pod is served %s as %q, want admitted: the issue's own phase is a key every reader requires",
-							pauseContract, entryNumber(gateBasisContract), place, got)
-					case word == string(phase.AwaitingChildren) && !strings.HasSuffix(place, " phase") && carried:
-						t.Errorf("the {%d, %d} pod is served %s as %q, want the key left off",
-							pauseContract, entryNumber(gateBasisContract), place, got)
+					case word == string(phase.AwaitingChildren) || word == string(phase.Verifying):
+						if strings.HasSuffix(place, " phase") {
+							want := phase.Admitted
+							if word == string(phase.Verifying) {
+								want = phase.Merging
+							}
+							if got != string(want) {
+								t.Errorf("the issue phase at %s is served as %q, want %q for %s", place, got, want, word)
+							}
+						} else if carried {
+							t.Errorf("the phase at %s is served as %q, want the key left off for %s", place, got, word)
+						}
+					case got != word:
+						t.Errorf("the phase at %s is served as %q, want the unchanged %q", place, got, word)
 					}
 				}
 			},
@@ -1576,7 +1579,7 @@ func TestTheExemptionsFromTheStaleRefusalStandWithAHeader(t *testing.T) {
 		{
 			name: "a claim whose launch installs no plugin",
 			harness: func(t *testing.T) *harness {
-				return newNoInstallHarness(t, func(_ context.Context, c supervise.Claim) (bool, error) { return c.Role == claim.RoleImplementer, nil })
+				return newNoInstallHarness(t, func(c supervise.Claim) bool { return c.Role == claim.RoleImplementer })
 			},
 		},
 		{

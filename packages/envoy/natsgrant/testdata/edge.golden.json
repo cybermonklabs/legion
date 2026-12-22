@@ -4,6 +4,7 @@
   "publish": [
     "notifications.agent.>",
     "notifications.role.PRIV.>",
+    "notifications.legion.PRIV.reports",
     "notifications.envoy.deliver.*",
     "notifications.envoy.relayreply.>",
     "notifications.envoy.resume.>",
@@ -52,6 +53,12 @@
     "$JS.API.CONSUMER.CREATE.KV_envoy_ci_state.>",
     "$JS.API.CONSUMER.DELETE.KV_envoy_ci_state.>",
     "$JS.FC.KV_envoy_ci_state.>",
+    "$JS.API.STREAM.INFO.KV_envoy_merge_state",
+    "$JS.API.STREAM.MSG.GET.KV_envoy_merge_state",
+    "$KV.envoy_merge_state.>",
+    "$JS.API.CONSUMER.CREATE.KV_envoy_merge_state.>",
+    "$JS.API.CONSUMER.DELETE.KV_envoy_merge_state.>",
+    "$JS.FC.KV_envoy_merge_state.>",
     "$JS.API.STREAM.INFO.KV_envoy_dpop_proofs",
     "$JS.API.STREAM.MSG.GET.KV_envoy_dpop_proofs",
     "$KV.envoy_dpop_proofs.>",
@@ -65,11 +72,16 @@
     "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
     "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.*",
     "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.*",
+    "$JS.API.CONSUMER.PAUSE.ENVOY_NOTIFICATIONS.*",
+    "$JS.API.CONSUMER.RESET.ENVOY_NOTIFICATIONS.*",
     "$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS",
     "$JS.ACK.ENVOY_NOTIFICATIONS.*.>",
     "$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers",
     "$KV.envoy_session_consumers.*",
-    "$KV.envoy_session_consumers.durable.listener-m"
+    "$KV.envoy_session_consumers.durable.listener-m",
+    "$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
+    "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
+    "$KV.envoy_consumer_repairs.>"
   ],
   "subscribe": [
     "_INBOX_envoy_edge_m.>",

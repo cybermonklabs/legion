@@ -2,13 +2,13 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -190,12 +190,7 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // A claim in a turn is in none of that count: nothing refused it, and it is left to no later
 // sweep of this pass but to the end of its own turn.
 //
-// A claim whose read of whether its launch installs a plugin fails is decided nothing by this
-// pass: no relaunch is posted and no line says it is stale, since nothing established either.
-// One Warn line names the claim and the read's error, and the next sweep reads it again. Each
-// read is bounded on its own (stalePluginReadBound), whatever the pass's context allows. A read
-// that fails because ctx ended, the daemon stopping, says nothing of the store: the pass writes
-// no line for it and ends there, since no sweep follows a stop.
+// The pass ends where ctx ends, the daemon's stop, since no sweep follows a stop.
 //
 // The project controller's claim is posted whatever the gate holds, and takes no credit: its
 // relaunch is exempt from the pacing altogether (supervise's reserveWake, claim.IsController), so
@@ -203,40 +198,24 @@ func (s *supervision) endPluginRounds(claims []supervise.Claim) {
 // running wave relies on. It is posted mid-turn as well, since its turn is never waited out
 // (refreshPlugin).
 func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervise.Claim, trigger string) {
-	noInstall := func(ctx context.Context, c supervise.Claim) (bool, error) {
-		read, end := context.WithTimeout(ctx, stalePluginReadBound())
-		defer end()
-		return noPluginInstall(read, s.cfg, s.backends, c)
-	}
+	noInstall := noPluginInstall(s.cfg)
 	parked, refreshes := s.parkedWakes()
 	s.refreshGate.Correct(refreshes)
 	refused := 0
-	left := 0
-	for i, c := range claims {
+	for _, c := range claims {
 		if ctx.Err() != nil {
-			left = len(claims) - i
 			break
 		}
 		if m, supervised := s.supervisor.Machine(c.Token); supervised {
 			c = m.Published()
 		}
-		// A claim a parked wake holds is passed over before its read on a daemon that can relaunch
-		// onto a plugin: nothing below posts it. A daemon that can relaunch onto none still reads
-		// every claim, and logs a read that fails (TestTheStalePluginPassLogsAFailedReadOnlyWhileTheDaemonRuns).
+		// A claim a parked wake holds is passed over on a daemon that can relaunch onto a plugin:
+		// nothing below posts it. A daemon that can relaunch onto none still judges every claim,
+		// for the line its boot writes of each stale one.
 		if s.plan.pluginRelaunchable && parked[c.Token] {
 			continue
 		}
-		stale, err := staleForTheLane(ctx, c, noInstall)
-		if err != nil {
-			if ctx.Err() != nil {
-				left = len(claims) - i
-				break
-			}
-			s.log.Warn("supervise: the stale-plugin pass could not read whether this claim's launch installs a plugin, so it decides nothing for the claim; the next sweep reads it again",
-				"claim", c.Token, "trigger", trigger, "pluginContract", c.PluginContract, "daemonApiVersion", api.DaemonAPIVersion(), "error", err)
-			continue
-		}
-		if !stale {
+		if !staleForTheLane(c, noInstall) {
 			continue
 		}
 		if !s.plan.pluginRelaunchable {
@@ -268,12 +247,6 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 	if refused > 0 {
 		s.log.Info("supervise: the stale-plugin refresh gate is full; these claims are left to a later sweep",
 			"claims", refused, "trigger", trigger)
-	}
-	// A pass whose own bound ended (bootStalePlugins) says how many claims it left unread; a pass
-	// the daemon's stop ended says nothing, since no sweep follows a stop.
-	if left > 0 && errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		s.log.Warn("supervise: the stale-plugin pass's bound ended before it read every claim; the next sweep reads the rest",
-			"claims", left, "trigger", trigger)
 	}
 }
 
@@ -309,18 +282,13 @@ func (s *supervision) refreshStalePlugins(ctx context.Context, claims []supervis
 //
 // noPluginInstall nil is every launch installing a plugin, which only a source a test builds by
 // hand holds: serve gives the state's source the rule over this deployment's configuration and
-// the lane's own pass builds a closure of it at every sweep, so no daemon reads this term as
-// nil, a tmux daemon included (noPluginInstall, serve, refreshStalePlugins). The install term is
-// read last, under ctx, once the cheap terms find c stale: it can read the plan of c's issue.
-//
-// A read of whether c's launch installs a plugin that fails is the error, and the claim is then
-// neither in the set nor out of it: each reader decides nothing of it and says why, the pass in a
-// line of its own and the count by ending the state's read with the error.
-func staleForTheLane(ctx context.Context, c supervise.Claim, noPluginInstall func(context.Context, supervise.Claim) (bool, error)) (bool, error) {
+// the lane's own pass reads it at every sweep, so no daemon reads this term as nil, a tmux daemon
+// included (noPluginInstall, serve, refreshStalePlugins).
+func staleForTheLane(c supervise.Claim, noPluginInstall func(supervise.Claim) bool) bool {
 	if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(c.State) || c.InPodRound() {
-		return false, nil
+		return false
 	}
-	return supervise.InstallsPlugin(ctx, c, noPluginInstall)
+	return supervise.InstallsPlugin(c, noPluginInstall)
 }
 
 // claimsToRefresh is how many of claims the stale-plugin lane still has to relaunch onto this
@@ -344,23 +312,14 @@ func staleForTheLane(ctx context.Context, c supervise.Claim, noPluginInstall fun
 // Error line per stale claim at boot, and this count is what that gap costs, standing at the
 // claims the lane cannot act on beside those lines. A count zeroed there would read as a lane
 // with nothing left, which is the one thing such a daemon is not.
-//
-// A claim whose read of the plan fails is the error, and no count: State runs inside its
-// snapshot's transaction, which a failure of the server has already ended, so the read ends there
-// with the error that ended it rather than at the next read of the snapshot, which would fail on
-// the aborted transaction and hide the cause.
-func claimsToRefresh(ctx context.Context, claims []supervise.Claim, noPluginInstall func(context.Context, supervise.Claim) (bool, error)) (int, error) {
+func claimsToRefresh(claims []supervise.Claim, noPluginInstall func(supervise.Claim) bool) int {
 	left := 0
 	for _, c := range claims {
-		stale, err := staleForTheLane(ctx, c, noPluginInstall)
-		if err != nil {
-			return 0, err
-		}
-		if stale {
+		if staleForTheLane(c, noPluginInstall) {
 			left++
 		}
 	}
-	return left, nil
+	return left
 }
 
 // parkedWakes is every claim of this daemon whose machine holds a waiting wake of any kind,
@@ -430,38 +389,77 @@ func (s *supervision) reconcileBootOrphans(ctx context.Context) bool {
 // reconcileOrphans ends, every sweep interval, whatever the runtime holds that belongs to none of
 // the claims the daemon has not retired, once it has idled past the grace, releases each hold a
 // pod replacement put on a claim's process whose act the runtime reads as not made
-// (reconcilePodReplacementHolds), re-posts StalePlugin for every live claim whose contract still
-// differs — the retry a relaunch the boot pass (refreshStalePlugins) could not complete needs —
-// carries every update round a step (reconcilePodUpdates), ends the turn of every claim whose
-// agent has stopped stepping (backstopStalledTurns), and tells the workflow of every phase worker
-// that nothing will prompt (tellSilentPhaseWorkers). All five ride the sweep because it is the one
-// periodic pass that already reads the claims, rather than running a timer of their own; its
-// minute is far below the smallest backstop bound a configuration can hold, and far below the
+// (reconcilePodReplacementHolds), re-posts StalePlugin to every stale claim the lane relaunches
+// without a task (refreshStalePlugins) — the retry a relaunch the boot pass could not complete
+// needs — carries every update round a step (reconcilePodUpdates), ends the turn of every claim
+// whose agent has stopped stepping (backstopStalledTurns), and tells the workflow of every phase
+// worker that nothing will prompt (tellSilentPhaseWorkers). All five ride the sweep because it is
+// the one periodic pass that already reads the claims, rather than running a timer of their own;
+// its minute is far below the smallest backstop bound a configuration can hold, and far below the
 // floor under `worker_silence_minutes`. Every one of them takes the one list sweepClaims reads.
 func (s *supervision) reconcileOrphans(ctx context.Context) {
 	ticker := time.NewTicker(s.plan.orphanSweep)
 	defer ticker.Stop()
+	if caches, ok := s.runtime.(runtime.RepositoryCacheSweeper); ok {
+		// A release waits for cache creation that has already begun, including this first pass.
+		s.plan.release.sweep(func() { s.sweepRepositoryCaches(ctx, caches) })
+	}
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
-		claims, err := s.sweepClaims(ctx)
-		if err != nil {
-			if ctx.Err() == nil {
-				s.log.Error("reconcile orphans: read the claims", "error", err)
-			}
-			continue
+		s.sweepOnce(ctx)
+	}
+}
+
+// sweepOnce is one pass of the sweep (reconcileOrphans). While the project release holds every
+// start, the pass skips each act of it that makes a pod or starts a role, or writes a record of a
+// pod replacement: orphan reconciliation, the repository cache pass, pod replacement hold
+// recovery, stale-plugin refresh, and the pod update sweep.
+// It reads the mark and runs those acts holding the mark's sweep turn (projectRelease.sweep),
+// which the release takes once it has set the mark (projectRelease.awaitSweep), so the release
+// waits for a pass in flight that read the mark clear, and records, reads, asks and deletes
+// nothing until that pass has ended those acts: a pod update round of it writes no record of a
+// replacement after the release's settle read the records of its pod, and ends no round as a
+// replacement made over the pod the release deleted. A release whose request ends while it waits
+// clears the mark and records nothing, and every pass after runs those acts again. The stall
+// backstop and the silence report run outside that turn, and still run while the mark holds:
+// neither makes a pod itself, and what each starts is held where it starts — the launch check
+// refuses the backstop's relaunch, and the outbox holds the starts the silence report's facts
+// queue.
+func (s *supervision) sweepOnce(ctx context.Context) {
+	claims, err := s.sweepClaims(ctx)
+	if err != nil {
+		if ctx.Err() == nil {
+			s.log.Error("reconcile orphans: read the claims", "error", err)
 		}
+		return
+	}
+	s.plan.release.sweep(func() {
 		if err := s.runtime.ReconcileOrphans(ctx, knownClaims(claims), orphanGrace); err != nil && ctx.Err() == nil {
 			s.log.Error("reconcile orphans", "error", err)
+		}
+		if caches, hasCaches := s.runtime.(runtime.RepositoryCacheSweeper); hasCaches {
+			s.sweepRepositoryCaches(ctx, caches)
 		}
 		s.reconcilePodReplacementHolds(ctx, claims)
 		s.refreshStalePlugins(ctx, claims, "sweep")
 		s.reconcilePodUpdates(ctx, claims)
-		s.backstopStalledTurns(ctx, claims)
-		s.tellSilentPhaseWorkers(ctx, claims)
+	})
+	s.backstopStalledTurns(ctx, claims)
+	s.tellSilentPhaseWorkers(ctx, claims)
+}
+
+// The pass shares the orphan sweep's interval, so a cache cannot indefinitely hold up
+// the other work in that sweep. Shutdown is not a failure.
+func (s *supervision) sweepRepositoryCaches(ctx context.Context, caches runtime.RepositoryCacheSweeper) {
+	pass, cancel := context.WithTimeout(ctx, s.plan.orphanSweep)
+	defer cancel()
+	if err := caches.SweepRepositoryCaches(pass); err != nil && ctx.Err() == nil {
+		s.log.Error("reconcile orphans: the repository cache pass ran out of its bound",
+			"bound", s.plan.orphanSweep, "error", err)
 	}
 }
 

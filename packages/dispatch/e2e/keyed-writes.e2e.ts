@@ -110,8 +110,7 @@ async function queueBehindAHeldStatus(page: Page, issue: string, label: string):
 
 // @webkit @firefox: the keyed write path's request failure, which each engine hands the page its
 // own way.
-// @pr: A keyed write: a comment whose answer is lost lands once, under one key.
-test("a comment whose answer is lost lands once, under one key @webkit @firefox @pr", async ({
+test("a comment whose answer is lost lands once, under one key @webkit @firefox", async ({
   browser,
 }) => {
   await createProject({ key: "KW", name: "Keyed writes" });
@@ -554,8 +553,7 @@ test("an answer whose request reached Dispatch before a reload says it may have 
 // no page clock can move. 3 s is the shortest hold that still has the key in flight when the
 // page's repeat arrives a second after the abort (`FIRST_BACKOFF_MS`), with room for the press
 // and the attempt's flight: 2 s left Firefox's press on the wrong side of it.
-// @pr: An idempotent repeat: the repeat of a write still running is answered 409 KEY_IN_FLIGHT, and the page asks again until it lands once.
-test("a repeat while the first is still running is answered 409 KEY_IN_FLIGHT, and the page asks again until it lands once @pr", async ({
+test("a repeat while the first is still running is answered 409 KEY_IN_FLIGHT, and the page asks again until it lands once", async ({
   browser,
 }) => {
   await createProject({ key: "KW", name: "Keyed writes" });
@@ -703,8 +701,7 @@ test("a comment Dispatch takes 20 s to make lands once from the page, every repe
 // SLOW(>=2s): The upload must really keep moving while the page's clock crosses
 // `KEYED_SEND_ATTEMPT_MS`; a throttled 4 s transfer is the shortest one that still emits progress
 // across the fast-forwards.
-// @pr: Upload and download: a 30-second upload is one attempt under its key, not a second file.
-test("an upload throttled to take 30 s is one attempt and lands once @pr", async ({
+test("an upload throttled to take 30 s is one attempt and lands once", async ({
   browser,
   browserName,
 }) => {
@@ -924,7 +921,7 @@ test("a retried upload survives a reload with its file @webkit @firefox", async 
     // whose success it actually held back - an open it matched by name but whose handler it
     // never caught counts for nothing - and the row asserts that count at its end, where no
     // wait of its own can close a window: a selector that cannot fail is no guard
-    // (`docs/testing.md`, "A Dispatch browser row").
+    // (`docs/testing/a-dispatch-browser-row.md`, "A Dispatch browser row").
     await page.addInitScript(() => {
       let held = 0;
       Object.defineProperty(window, "keptFilesOpensHeld", { get: () => held });
@@ -1061,8 +1058,7 @@ test("a retried upload survives a reload with its file @webkit @firefox", async 
 // SLOW(>=2s): Two tabs are the property - the discard has to reach the tab that did not sign out
 // - and each is a real page load with a status change held at the network and a label queued
 // behind it. That setup is what is left; the straggler window costs no real time.
-// @pr: Sign-in and tokens across two tabs: a confirmed sign-out sends nothing after the confirm, in the tab that signed out and the one that did not.
-test("a sign-out confirmed with a write queued behind a held one sends nothing after the confirm, in either tab @pr", async ({
+test("a sign-out confirmed with a write queued behind a held one sends nothing after the confirm, in either tab", async ({
   browser,
 }, testInfo) => {
   test.skip(
@@ -1389,8 +1385,7 @@ test("the issue header's pin pressed during an outage survives a reload and land
 // sends. Alice's write is dropped, in memory and in the tab's storage, and nothing runs as bob: an
 // attempt that still reaches Dispatch names alice (`Dispatch-Login`), so Dispatch refuses it
 // `409 LOGIN_CHANGED` before anything runs.
-// @pr: Sign-in and tokens across two tabs: bob's sign-in drops alice's pending write, and nothing of hers runs as him.
-test("a write pending for alice is dropped when bob signs in from another tab, and nothing runs as bob @pr", async ({
+test("a write pending for alice is dropped when bob signs in from another tab, and nothing runs as bob", async ({
   browser,
 }) => {
   await createProject({ key: "KW", name: "Keyed writes" });

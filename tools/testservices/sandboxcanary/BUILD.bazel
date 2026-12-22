@@ -1,29 +1,20 @@
 load("//bazel/go:defs.bzl", "go_test", "go_test_part")
 
-# block-network: the test passes only where Bazel gives the action the network namespace of its
-# own that every target with services runs in. external: what it observes is the runner, which no
-# key holds, so each run that requests it runs it. manual: a machine whose Bazel runs no
-# linux-sandbox (macOS, a pod without user namespaces) fails it with nothing wrong, so no wildcard
-# runs it; CI's selection keeps manual tests, so a test leg runs it
-# (.github/ci-notes/ci-caches.md#the-sandbox).
+# CI's sandbox option lines enter the test environment as LEGION_TEST_SANDBOX.
+# The default network option lives in the workspace rc, not in that digest.
 go_test(
     name = "sandboxcanary_test",
+    size = "small",
     srcs = ["canary_test.go"],
-    tags = [
-        "block-network",
-        "external",
-        "manual",
-    ],
+    data = ["//:.bazelrc"],
+    tags = ["block-network"],
+    target_compatible_with = ["@platforms//os:linux"],
 )
 
-# The same probe without block-network checks the repository's default, independently of the
-# explicit block-network target above. It is manual and external for the same reasons.
+# The same probe without block-network checks the workspace default independently.
 go_test_part(
     name = "default_network_canary_test",
     of = "sandboxcanary_test",
     args = [],
-    tags = [
-        "external",
-        "manual",
-    ],
+    tags = [],
 )

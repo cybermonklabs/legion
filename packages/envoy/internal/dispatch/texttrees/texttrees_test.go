@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -12,7 +13,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
@@ -288,5 +293,103 @@ func TestOverlappingStoresInOppositeOrdersBothLand(t *testing.T) {
 				t.Fatalf("round %d: a store of %d texts beside one of the same texts in the opposite order failed: %v", round, size, err)
 			}
 		}
+	}
+}
+
+// partitionOf is the partition of text_trees the row of text in mode at version landed in, and
+// whether there is such a row.
+func partitionOf(t *testing.T, database *store.Store, text string, mode pmdoc.DisplayMode, version int) (string, bool) {
+	t.Helper()
+	sum := pmdoc.TextSum(text)
+	var table string
+	err := database.Pool.QueryRow(context.Background(), `select tableoid::regclass::text from text_trees
+		where sum = $1 and mode = $2 and version = $3`, sum[:], int16(mode), version).Scan(&table)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false
+	}
+	if err != nil {
+		t.Fatalf("read where the row of %q landed: %v", text, err)
+	}
+	return table, true
+}
+
+// Two databases of one test process both store at one version, and both stores land: the set of
+// versions known to have a partition is each pool's, so the second database's first store makes its
+// own partition before its insert rather than trusting the first database's. Each test database is
+// cloned from a template migrated from empty, whose legacy partition covers no version, so every
+// database needs its own. The second database's statements are traced: an insert that Postgres
+// refuses for want of a partition (23514) would mean the store trusted a set it does not own and
+// landed only through the retry after the refusal.
+func TestTwoDatabasesOfOneProcessBothStoreAtOneVersion(t *testing.T) {
+	ctx := context.Background()
+	first, second := storetest.Open(t), storetest.Open(t)
+	refused := &noPartitionInserts{}
+	tracedSecond := storetest.Traced(t, second.Pool, refused, nil)
+	const text = "Stored in *two* databases at one version."
+	for index, database := range []struct {
+		store *store.Store
+		pool  *store.Pool
+	}{{first, first.Pool}, {second, tracedSecond}} {
+		if err := texttrees.New(database.pool).Store(ctx, pmdoc.DisplayLatest, text); err != nil {
+			t.Fatalf("store in database %d: %v", index+1, err)
+		}
+		table, held := partitionOf(t, database.store, text, pmdoc.DisplayLatest, pmdoc.DisplayTreeVersionNow())
+		if want := fmt.Sprintf("text_trees_v%d", pmdoc.DisplayTreeVersionNow()); !held || table != want {
+			t.Errorf("database %d holds the row in %q (held %t), want %s", index+1, table, held, want)
+		}
+	}
+	if refused.count != 0 {
+		t.Errorf("Postgres refused %d of the second database's inserts for want of a partition, want none: its store must make its own partition first", refused.count)
+	}
+}
+
+// noPartitionInserts counts the statements on the pool it traces that Postgres refused because no
+// partition of text_trees covered a row: 23514 naming text_trees and no constraint.
+type noPartitionInserts struct {
+	mu    sync.Mutex
+	count int
+}
+
+func (n *noPartitionInserts) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+	return ctx
+}
+
+func (n *noPartitionInserts) TraceQueryEnd(_ context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	state := store.ReadSQLState(data.Err)
+	if state.Is(pgerrcode.CheckViolation) && state.PgError().TableName == "text_trees" && state.PgError().ConstraintName == "" {
+		n.mu.Lock()
+		defer n.mu.Unlock()
+		n.count++
+	}
+}
+
+// A store at a version whose partition this pool has made, which retention dropped since, finds no
+// partition (23514), forgets the version, makes the partition again and stores once more: the
+// pool's set still holds the version, so the insert, not an ensure, is what finds the partition gone.
+func TestAStoreWhosePartitionWasDroppedMakesItAgainAndStoresOnceMore(t *testing.T) {
+	ctx := context.Background()
+	database := storetest.Open(t)
+	refused := &noPartitionInserts{}
+	table := texttrees.New(storetest.Traced(t, database.Pool, refused, nil))
+	version := pmdoc.DisplayTreeVersionNow()
+	if err := table.Store(ctx, pmdoc.DisplayLatest, "The first text, which makes the partition."); err != nil {
+		t.Fatalf("store the first text: %v", err)
+	}
+	partition := fmt.Sprintf("text_trees_v%d", version)
+	if _, err := database.Pool.Exec(ctx, `alter table public.text_trees detach partition public.`+partition); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := database.Pool.Exec(ctx, `drop table public.`+partition); err != nil {
+		t.Fatal(err)
+	}
+	const text = "The second text, stored after its partition was dropped."
+	if err := table.Store(ctx, pmdoc.DisplayLatest, text); err != nil {
+		t.Fatalf("store after the partition was dropped: %v", err)
+	}
+	if refused.count != 1 {
+		t.Errorf("Postgres refused %d inserts for want of a partition, want the one the retry follows", refused.count)
+	}
+	if landed, held := partitionOf(t, database, text, pmdoc.DisplayLatest, version); !held || landed != partition {
+		t.Errorf("the row landed in %q (held %t), want %s", landed, held, partition)
 	}
 }

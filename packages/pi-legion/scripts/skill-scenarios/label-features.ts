@@ -20,6 +20,7 @@ import os from "node:os";
 import path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { z } from "zod";
+import { prebuiltProgram } from "../../test/prebuilt";
 import { parsedJson } from "./json-text";
 import { LabelFeatures, stepRole } from "./label-features-contracts";
 import type { Environment } from "./rebuild";
@@ -163,11 +164,13 @@ export function checkLabelPlan(
     });
     if (result.exitCode !== 0) {
       const printed = `${result.stdout.toString()}${result.stderr.toString()}`;
-      const roles = printed.split("\n").find((line) => line.includes('unknown field "roles"'));
+      const rolesDir = printed
+        .split("\n")
+        .find((line) => line.includes('unknown field "rolesDir"'));
       throw new Error(
-        roles === undefined
+        rolesDir === undefined
           ? `label-texts.sh plan-check exited ${result.exitCode}: ${printed}`
-          : `label-texts.sh plan-check refuses the request field roles: ${roles.trim()}`
+          : `label-texts.sh plan-check refuses the request field rolesDir: ${rolesDir.trim()}`
       );
     }
     return { request, answer: PlanAnswer.parse(JSON.parse(readFileSync(output, "utf8"))) };
@@ -182,6 +185,20 @@ function command(label: string, argv: string[], env: Environment) {
     throw new Error(`${argv.join(" ")} exited ${result.exitCode}: ${result.stderr.toString()}`);
   return result.stdout.toString().trimEnd();
 }
+
+/** The program readLabelFeatures runs in each label. */
+const LABEL_FEATURES_GO = path.join(import.meta.dir, "label-features.go");
+
+/** The command that runs label-features.go: the build Bazel makes of it where the run names one
+ * (SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM: //packages/pi-legion:bun_test names :label_features,
+ * read through prebuiltProgram, which refuses a path that does not exist), else `go run` of the
+ * source at each read, in the label. SKILL_SCENARIOS_LABEL_FEATURES is another variable: the
+ * label's feature record that owner-cases-run.ts reads. */
+export function labelFeaturesCommand(): string[] {
+  const built = prebuiltProgram("SKILL_SCENARIOS_LABEL_FEATURES_PROGRAM");
+  return built === undefined ? ["go", "run", LABEL_FEATURES_GO] : [built];
+}
+
 /** The key of the label's tree, as the rig checkout's own label-texts.sh prints it (`key
  * <checkout>`, its tree_key), the one implementation of the key the label's binaries are built
  * under: it checks each git step and the hash, so a failed one fails the key and no record is
@@ -278,11 +295,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         z.string(),
         z.array(z.strictObject({ name: z.string(), file: z.string(), line: positive }))
       )
-      .parse(
-        JSON.parse(
-          command(label, ["go", "run", path.join(import.meta.dir, "label-features.go"), label], env)
-        )
-      );
+      .parse(JSON.parse(command(label, [...labelFeaturesCommand(), label], env)));
     const declared = (pkg: string, name: string) => {
       const found = (declarations[pkg] ?? []).filter((fn) => fn.name === name);
       return {
@@ -386,19 +399,7 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
       !attested && !subOwnerLaunched
         ? undefined
         : StepRoles.parse(
-            JSON.parse(
-              command(
-                label,
-                [
-                  "go",
-                  "run",
-                  path.join(import.meta.dir, "label-features.go"),
-                  "-step-roles",
-                  label,
-                ],
-                env
-              )
-            )
+            JSON.parse(command(label, [...labelFeaturesCommand(), "-step-roles", label], env))
           );
     // The prompt of each sub-owner a run can start: the architect's, then that of each step role
     // whose plan, a task that names the role as its owner, the plan-check takes. A refusal of that
@@ -454,19 +455,23 @@ export function readLabelFeatures(label: string, env: Environment = process.env)
         ? "the step roles were not read"
         : `${stepRoles.file}:${stepRoles.line}: builtinRoles ${stepRoles.names.join(", ")}`;
     const roles = declared("daemon", "DeploymentRolesFragment");
-    const offered = entry("launch", { ...request, roles: [] });
-    let launchable = false;
-    let launchEvidence: string;
-    if (offered.status === 0) {
-      LaunchAnswer.parse(JSON.parse(readFileSync(offered.answer, "utf8")));
-      launchable = true;
-      launchEvidence = 'launch with "roles": [] -> exit 0, LaunchAnswer';
-    } else {
-      const refusal = offered.log.split("\n").find((line) => /unknown field "roles"/.test(line));
-      if (refusal === undefined)
-        throw new Error(`roles launch probe exited ${offered.status}: ${offered.log}`);
-      launchEvidence = `launch with "roles": [] -> exit ${offered.status}: ${refusal.trim()}`;
-    }
+    // A case of B3 gives its roles as its checkout's role files: the label runs it where its
+    // owner's launch reads a role file of the workspace and tells the owner that role. The probe
+    // plants one, of a type every label's daemon holds, and reads the owner's prompt for it.
+    const planted = "zqprobedrole (testing)";
+    mkdirSync(path.join(scratch, ".legion", "roles"), { recursive: true });
+    file(".legion/roles/zqprobedrole.md", "---\ntype: testing\n---\n# Probed\n");
+    const offered = entry("launch", request);
+    if (offered.status !== 0)
+      throw new Error(`roles launch probe exited ${offered.status}: ${offered.log}`);
+    const told = readFileSync(
+      LaunchAnswer.parse(JSON.parse(readFileSync(offered.answer, "utf8"))).systemPromptFile,
+      "utf8"
+    );
+    const launchable = told.includes(planted);
+    const launchEvidence = `launch of an owner whose workspace holds .legion/roles/zqprobedrole.md -> its prompt ${
+      launchable ? "names" : "does not name"
+    } ${planted}`;
     const manyTasks = plan("manyTasks");
     // A taken task count, even one whose independent tasks are limited, gets the chained probe.
     const needs = manyTasks.present

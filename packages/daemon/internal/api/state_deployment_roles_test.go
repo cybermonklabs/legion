@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -19,7 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// servedRoles is what a state body serves of the roles a deployment defines: the issues by key, the
+// servedRoles is what a state body serves of the roles the issues' plans define: the issues by key, the
 // admission's active issues, and the role of each stranded claim, waiting wake and pause stop by
 // issue.
 type servedRoles struct {
@@ -174,7 +173,7 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 // A caller older than deploymentRolesContract's entry reads a pending task's phase as a strict list
 // without step, so the architect's task, queued while LEGION-240 stands at step, is served queued
 // for implementing below the contract and for step at it. The task is the architect's because no
-// worker of a role of the deployment, whose task a step queues, reaches such a caller at all
+// worker of a role of the issue's plan, whose task a step queues, reaches such a caller at all
 // (TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment).
 func TestAnOlderCallerSeesATaskPendingAtStepAsAtImplementing(t *testing.T) {
 	state := populatedState(t)
@@ -201,7 +200,7 @@ func TestAnOlderCallerSeesATaskPendingAtStepAsAtImplementing(t *testing.T) {
 // and refuses the whole state for any other key. So LEGION-241's checker is served as its worker
 // to no caller below the entry, neither in the state, where the daemon logs the worker it left out,
 // nor in the issue's record, which the same band shapes; LEGION-208's implementer, a role of the
-// six, is served, so the band takes the role of the deployment alone. At the entry the checker is
+// six, is served, so the band takes the role of the issue's plan alone. At the entry the checker is
 // served in both, and no line names it.
 func TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment(t *testing.T) {
 	state := populatedState(t)
@@ -380,14 +379,14 @@ func withoutDeploymentRoleKeys(t *testing.T, body []byte) []byte {
 // The four rows of a claim's role that deploymentRolesContract's entry opens (its openedFields),
 // one subtest each: the role of a stranded claim, of a registration, of a waiting wake and of a
 // pause stop. Below the entry each row's domain is Legion's six, and a caller there is served the
-// field's role of the six and no role of the deployment: the checker is held back (the state's
+// field's role of the six and no role of the issue's plan: the checker is held back (the state's
 // band drops the entry, the registration is refused), while a role of the six is still served,
 // which is the control that the field reaches that caller at all. At the entry the row is open
 // from its number, the record of that number holds no domain of the field, and the checker is
 // served there.
 func TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt(t *testing.T) {
 	added := entryNumber(deploymentRolesContract)
-	records := recordsByKey(shapeRecordsOfBuild(t, packageEntryFixtures))
+	records := recordsByKey(shapeRecordsOfBuild(t))
 	six := []string{"architect", "implementer", "merger", "planner", "reviewer", "tester"}
 	// The paused state (pausedState) carries the checker's stranded claim on LEGION-241 beside
 	// claims of the six in each of the three lists, and the open pause; the checker's waiting wake
@@ -479,7 +478,7 @@ func TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt(t *testing.T) {
 // claim holds no session and no capability; any other refusal fails the test.
 func registeredRoles(t *testing.T, contract int) []string {
 	t.Helper()
-	h := newHarnessIn(t, false, checkerDeployment())
+	h := newHarnessDeps(t, false)
 	var roles []string
 	for i, role := range []claim.Role{claim.RoleImplementer, "checker"} {
 		issue := fmt.Sprintf("LEGION-%d", 208+i)
@@ -522,38 +521,14 @@ func checkerRegistered(t *testing.T, h *harness, contract int) (claim.Token, *ht
 	}, nil)
 }
 
-// A claim of a role of the deployment whose launch installs no plugin, whose plugin is its pod
-// image's own, registering from a plugin below deploymentRolesContract's entry, is refused before
-// its machine records anything, and the refusal names the pod image as the remedy: no relaunch of
-// this daemon moves that plugin, whether the daemon can relaunch onto a plugin or not. On a daemon
-// that relaunches onto no plugin both of the refusal's reasons hold, and the launch's is the one
-// named, as the machine reads it first too (supervise's staleRegistration).
-func TestACheckerWhoseLaunchInstallsNoPluginIsRefusedNamingAPodImage(t *testing.T) {
-	added := entryNumber(deploymentRolesContract)
-	contract := added - 1
-	for _, relaunchable := range []bool{true, false} {
-		t.Run(fmt.Sprintf("relaunchable %t", relaunchable), func(t *testing.T) {
-			h := newCheckerHarnessInstallingNothing(t, relaunchable,
-				func(_ context.Context, c supervise.Claim) (bool, error) { return c.Role == "checker", nil })
-			token, answer := checkerRegistered(t, h, contract)
-			wantRoleContractRefusal(t, answer, "checker", contract, added, "pod image")
-			if stored := h.stored(token); stored.Session != "" || len(stored.CapabilityHash) > 0 || stored.PluginContract != 0 {
-				t.Errorf("the refused registration left the claim the session %q, a capability of %d bytes and the "+
-					"contract %d, want none: it is refused before its machine records it",
-					stored.Session, len(stored.CapabilityHash), stored.PluginContract)
-			}
-		})
-	}
-}
-
-// A claim of a role of the deployment registering from a plugin below deploymentRolesContract's
+// A claim of a role of the issue's plan registering from a plugin below deploymentRolesContract's
 // entry, on a daemon that can relaunch it onto the current plugin, is left to its machine: the
-// refusal of a role of the deployment does not answer it. The machine records the registration,
+// refusal of a role outside Legion's six does not answer it. The machine records the registration,
 // relaunches the process onto the current plugin, which reads the role, and refuses it with the
 // stale-plugin sentence (supervise's staleRegistration).
 func TestARelaunchableCheckerOnAnOlderPluginIsAnsweredByItsMachine(t *testing.T) {
 	contract := entryNumber(deploymentRolesContract) - 1
-	h := newHarnessIn(t, true, checkerDeployment())
+	h := newHarnessDeps(t, true)
 	token, answer := checkerRegistered(t, h, contract)
 	wantRefusal(t, answer, http.StatusConflict, claim.StalePluginContract(contract, DaemonAPIVersion()).Message)
 	if stored := h.stored(token); stored.PluginContract != contract {

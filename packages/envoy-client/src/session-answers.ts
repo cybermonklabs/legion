@@ -33,7 +33,7 @@ export const SESSION_ANSWERS_MAX_CHARS = 8_000;
 export const SESSION_ANSWERS_DEADLINE_MS = 800;
 
 /** How long a read may run in the background, past the deadline, to fill the cache. */
-const READ_TIMEOUT_MS = 10_000;
+export const SESSION_ANSWERS_READ_TIMEOUT_MS = 10_000;
 
 /** How long a Dispatch that has no answers route is not asked again, process-wide. */
 const NO_ROUTE_BACKOFF_MS = 5 * 60_000;
@@ -723,7 +723,7 @@ const FINAL_COMMAND_OUTCOMES: Record<NonNullable<SessionAnswer["command_outcome"
  *  `not_sent`, which Dispatch records only from the session's final reply. A `not_known` outcome,
  *  and an item with none, shows nothing: a command the session has not answered yet reads
  *  `not_known` too. */
-export function hasFinalCommandOutcome(item: SessionAnswer): boolean {
+export function hasFinalCommandOutcome(item: Pick<SessionAnswer, "command_outcome">): boolean {
   return (
     item.command_outcome !== undefined && FINAL_COMMAND_OUTCOMES[item.command_outcome] === true
   );
@@ -732,7 +732,10 @@ export function hasFinalCommandOutcome(item: SessionAnswer): boolean {
 /** Whether the session took the person's targeted message `item`: `taken`, the Dispatch messages
  *  the host's durable record proves it took, names it, or its item shows that its command ended
  *  (`hasFinalCommandOutcome`). A `not_known` outcome needs the id. */
-export function sessionAnswerTaken(item: SessionAnswer, taken: ReadonlySet<string>): boolean {
+export function sessionAnswerTaken(
+  item: Pick<SessionAnswer, "id" | "command_outcome">,
+  taken: ReadonlySet<string>
+): boolean {
   return taken.has(item.id) || hasFinalCommandOutcome(item);
 }
 
@@ -748,7 +751,10 @@ export interface SessionAnswersTakes {
 /** Whether a list holds back the person's targeted message `item`: the request carries it as its
  *  new input, however it was taken, or the session has not taken it (`sessionAnswerTaken`). The
  *  one rule every host's list follows (`sessionAnswersAfterTakes`). */
-export function sessionAnswerHeld(item: SessionAnswer, takes: SessionAnswersTakes): boolean {
+export function sessionAnswerHeld(
+  item: Pick<SessionAnswer, "id" | "command_outcome">,
+  takes: SessionAnswersTakes
+): boolean {
   return takes.newInput?.has(item.id) === true || !sessionAnswerTaken(item, takes.taken);
 }
 
@@ -995,14 +1001,14 @@ export async function readSessionAnswers(
   let read = current.inFlight;
   if (read === undefined) {
     // The client waits out a refusal Dispatch made before the read ran, as it does for any read,
-    // within this read's deadline (`READ_TIMEOUT_MS`), and runs no no-route retry
+    // within this read's deadline (`SESSION_ANSWERS_READ_TIMEOUT_MS`), and runs no no-route retry
     // (`retryNoRoute: false`): an answer of no route is this read's own (`isNoAnswersRoute`,
     // `NO_ROUTE_BACKOFF_MS`), and that 5-minute back-off, not the client's waits, is what carries
     // the request past a release rolling out. The deadline is the client's own, so its credential
     // is given the read less the request's reserve.
     const client = new DispatchClient(url, dispatch.credential, options.fetchImpl ?? fetch, {
       retryNoRoute: false,
-      deadlineMs: READ_TIMEOUT_MS,
+      deadlineMs: SESSION_ANSWERS_READ_TIMEOUT_MS,
       userAgent: options.userAgent,
     });
     // A replayed agent reads under a token that carries a cut, and Dispatch answers it at that

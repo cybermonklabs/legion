@@ -6,10 +6,12 @@ import { type ConnectionOptions, ErrorCode, type NatsConnection } from "nats";
 // (nats-connection-log and nats-handshake tests) would fail on a change of what they return.
 import { NatsConnectionImpl } from "nats/lib/nats-base-client/nats";
 import { hostPort } from "nats/lib/nats-base-client/servers";
+import { WsTransport } from "nats.ws/transport";
 import { LoggableError, natsFailureReason } from "./errors";
 import { natsAuthOptions } from "./nats-auth";
 import {
   type BrokerNatsCredential,
+  type FileNatsCredential,
   type NatsCredential,
   TRADE_DEADLINE_MS,
 } from "./nats-credential";
@@ -79,6 +81,24 @@ export function clientConnectionName(name: string, build: string | undefined): s
   return build === undefined ? name : `${name} ${build}`;
 }
 
+/** A WebSocket server or advertisement, retaining TLS even on a reconnect. */
+function wssServerUrl(source: string): string {
+  const text = source.trim();
+  const address = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `wss://${text}`;
+  let url: URL;
+  try {
+    url = new URL(address);
+  } catch {
+    throw new LoggableError("a NATS WebSocket server address is invalid");
+  }
+  if (url.protocol !== "wss:" || url.username !== "" || url.password !== "" || url.hash !== "") {
+    throw new LoggableError(
+      "a NATS WebSocket server must use WSS without URL credentials or a fragment"
+    );
+  }
+  return `wss://${url.hostname}:${url.port || "443"}${url.pathname}${url.search}`;
+}
+
 /** The `connect` options every session plugin dials NATS with: its credential (`natsAuthOptions`:
  * a seed's nkey user, the session's broker token, or none), reconnect attempts without limit, the
  * ping check above, and, for the broker token alone, never giving up over a refused credential. A
@@ -86,7 +106,10 @@ export function clientConnectionName(name: string, build: string | undefined): s
  * twice in a row still closes the connection for good, as below; a broker token presented to a
  * server that sends no nonce fails the CONNECT (`noAuthService`, `./nats-credential`).
  *
- * That last one matters on a hub whose connections an auth service admits
+ * WSS uses a per-connection WebSocket transport and ignores cluster advertisements: its configured
+ * addresses are the reachable load-balancer route. A WSS server list cannot include TCP addresses.
+ *
+ * The broker-token nonce check matters on a hub whose connections an auth service admits
  * (packages/envoy/internal/cipher/natscallout): while that service is away, which a restart of the
  * hub itself causes, or while the session's token lapses with the broker away, the server refuses
  * the session. nats.js 2.29.3 closes a connection for good on a repeated authorization error unless
@@ -106,8 +129,23 @@ export function natsConnectionOptions(input: {
   readonly name: string;
   readonly credential: NatsCredential;
 }): ConnectionOptions {
+  const websocket = input.servers.some((server) => /^wss:\/\//i.test(server.trim()));
+  if (websocket) {
+    if (input.servers.some((server) => !/^wss:\/\//i.test(server.trim()))) {
+      throw new LoggableError("NATS WebSocket servers cannot be mixed with other transports");
+    }
+    for (const server of input.servers) wssServerUrl(server);
+  }
   return {
     servers: [...input.servers],
+    ...(websocket
+      ? {
+          resolve: false,
+          ignoreClusterUpdates: true,
+          urlParseFn: wssServerUrl,
+          transportFactory: () => new WsTransport(),
+        }
+      : {}),
     name: input.name,
     ...natsAuthOptions(input.credential),
     timeout: NATS_DIAL_TIMEOUT_MS,
@@ -179,7 +217,7 @@ export function brokerRedialWaitMs(wait: number, random: () => number): number {
  *  tells a session switch from a renewal, and the connections admitted so far. */
 export type RedialCredential = Pick<
   BrokerNatsCredential,
-  "needsReconnect" | "tokenGeneration" | "tokenSession" | "admissions"
+  "needsReconnect" | "tokenGeneration" | "tokenSession" | "admissions" | "file"
 >;
 
 /**
@@ -230,7 +268,7 @@ export type RedialCredential = Pick<
  * slowed. `random`, `now` and `pollMs` are for a test.
  */
 export function brokerRedialDelays(
-  credential: RedialCredential,
+  credential: RedialCredential | Pick<FileNatsCredential, "file" | "admissions">,
   random: () => number = Math.random,
   now: () => number = Date.now,
   pollMs: number = BROKER_REDIAL_POLL_MS
@@ -263,12 +301,14 @@ export function brokerRedialDelays(
         dialedAt = admitted.dialedAt;
       }
     }
-    const unpresented = credential.needsReconnect() ? credential.tokenGeneration() : undefined;
-    const session = credential.tokenSession();
+    const trade = credential.file ? undefined : credential;
+    const unpresented = trade?.needsReconnect() ? trade.tokenGeneration() : undefined;
+    const session = trade?.tokenSession();
     // nats.js reads its own clock after this answer (`protocol.js:519-536`), so a dial due in
     // between would go out on a nonzero answer, which this handler would not count; a dial due
     // within `DUE_SLACK_MS` goes out now, on this answer, instead.
     if (at < dueAt - DUE_SLACK_MS) {
+      if (trade === undefined) return dueAt - dialedAt;
       const renewal = session === dialedSession;
       if (unpresented === undefined || unpresented === rushed || (rushedInWait && renewal)) {
         return Math.min(dueAt, at + pollMs) - dialedAt;
@@ -290,8 +330,8 @@ export function brokerRedialDelays(
 }
 
 /**
- * The host and port nats.js dials for `server`, as nats.js itself finds them: its own `hostPort`
- * (servers.js), the function its server list calls for every entry. It takes what follows the
+ * The host and port nats.js dials for `server`: WSS first supplies its default port 443; otherwise
+ * nats.js finds the address with its own `hostPort` (servers.js), which takes what follows the
  * last `://`, takes the port from the first `:` followed by digits anywhere in it (a password's
  * included), and reads the rest as an http: URL, which ends the host at `\`, takes the last of a
  * comma list written in one entry, percent-decodes, writes a Unicode name in punycode and
@@ -302,7 +342,9 @@ export function brokerRedialDelays(
  */
 export function natsDialedAddress(server: string): { host: string; port: number } | undefined {
   try {
-    const { hostname, port } = hostPort(server);
+    const { hostname, port } = hostPort(
+      /^wss:\/\//i.test(server.trim()) ? wssServerUrl(server) : server
+    );
     return { host: hostname.toLowerCase(), port };
   } catch {
     return undefined;
@@ -517,10 +559,12 @@ function brokerDialRefusals(
     refused: (code) => {
       if (code === undefined || AUTHORIZATION_REFUSALS[code] !== true) return undefined;
       refusals += 1;
-      const dropped = broker.refused(code)?.dropped === true;
+      const dropped = !broker.file && broker.refused(code)?.dropped === true;
       // Started, not awaited: the dial after a drop waits at least 4 s, and a trade that fails by
       // then leaves that dial's authenticator to start another.
-      if (dropped) void broker.renew(AbortSignal.timeout(TRADE_DEADLINE_MS)).catch(() => {});
+      if (dropped && !broker.file) {
+        void broker.renew(AbortSignal.timeout(TRADE_DEADLINE_MS)).catch(() => {});
+      }
       return { waitMs: brokerRedialWaitMs(refusals, random), dropped };
     },
     admitted: (dialedAt) => broker.admitted(dialedAt),

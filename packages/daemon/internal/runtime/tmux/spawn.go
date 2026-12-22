@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
@@ -72,6 +73,9 @@ var runtimeOwned = map[string]bool{
 	"GH_CONFIG_DIR": true, "GH_TOKEN": true, "GITHUB_TOKEN": true, "GH_HOST": true,
 	"LEGION_GH_OWNERS_DIR": true, "LEGION_GH_PATH": true,
 	"PI_SHELL_PREFIX": true, "PI_CONFIG_FILES": true,
+	// Oh My Pi's session store and the file holding its database's URL, told only under a session
+	// database (PaneInputs.SessionDSNFile).
+	ompsessions.StorageVariable: true, ompsessions.DSNFileVariable: true,
 	// The person sign-in trade, off on every pane (runtime.PersonTradeVariable).
 	runtime.PersonTradeVariable: true,
 	// The deployment's manifest digest (Options.LeakCheckManifestSHA256), told where the deployment names a shared
@@ -126,7 +130,7 @@ var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
 // PATH rides no pair, so it is no runtimeOwned name; the operator's pane variable of that name is
 // theirs to set (`runtime.tmux.pane_env`).
 var ownedNames = func() map[string]bool {
-	owned := map[string]bool{"PATH": true}
+	owned := map[string]bool{"PATH": true, runtime.SystemPromptArmsVariable: true}
 	for _, set := range []map[string]bool{runtimeOwned, controllerOwned, composed, launcherOwned} {
 		for name := range set {
 			owned[name] = true
@@ -289,6 +293,12 @@ type PaneInputs struct {
 	// empty root itself, so its gh acts as nobody; an empty GHOwnersDir is none, and the pane is
 	// then told no gh credential variable at all.
 	GHOwnersDir, GHDefault, GH string
+	// SessionDSNFile is the file holding the session database's postgres:// URL under
+	// runtime.tmux.session_store postgres (Options.SessionDSNFile), and the pane is then told
+	// OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE naming it, so its Oh My Pi keeps its
+	// session as a row of that database's session table; "" is the files store, and the pane is
+	// told neither.
+	SessionDSNFile string
 	// OperatorEnv is the operator's pane variables (runtime.tmux.pane_env), PiConfigFiles the
 	// operator's Oh My Pi overlays every pane names (runtime.tmux.pi_config_files),
 	// RoleConfigFiles the ones this pane's role alone names (role_config_files), and Variants the
@@ -331,7 +341,8 @@ func (r *Runtime) paneStateDir() string {
 // files, with GH_TOKEN, GITHUB_TOKEN and GH_HOST set to the empty string, which gh ignores, so no
 // token in the daemon's environment outranks the file — a non-empty GH_TOKEN would — then
 // LEGION_GH_OWNERS_DIR, the bundle's root, and
-// LEGION_GH_PATH, the real gh the `legion gh` wrapper first on the pane's PATH runs;
+// LEGION_GH_PATH, the real gh the `legion gh` wrapper first on the pane's PATH runs; under a
+// session database, Oh My Pi's two session variables, as a pod's role container is told them;
 // PI_SHELL_PREFIX, which keeps this daemon's launcher directory first in the agent's bash tool
 // (its legion, its gh and, where workerbin.Install writes each, its git and its jj);
 // PI_CONFIG_FILES, the operator's overlays, then the role's own, then the
@@ -350,7 +361,7 @@ func (r *Runtime) paneStateDir() string {
 // them — tmux replaces a pane's PATH from the spawning client's after it copies the -e pairs, and
 // a spec may not set it (ownedNames) — so the PATH the launch composes (launchPath) reaches a
 // pane through the export in the pane's own command instead (shimShellCommand); and neither is
-// any secret's value. No XDG base
+// any secret's value, the session database's URL included. No XDG base
 // directory is among them either: a pane reads the operator's own, as it reads the rest of the
 // daemon's environment, and under a pane user it reads none of them (PaneUserEnvironment). No other tool path
 // is told: a pane's jj and its git are the launcher directory's jj and git wrappers where
@@ -403,6 +414,10 @@ func panePairs(spec runtime.SpawnSpec, in PaneInputs, files []runtime.SecretFile
 		}
 		add("LEGION_GH_OWNERS_DIR", in.GHOwnersDir)
 		add("LEGION_GH_PATH", in.GH)
+	}
+	if in.SessionDSNFile != "" {
+		add(ompsessions.StorageVariable, ompsessions.SQLStorage)
+		add(ompsessions.DSNFileVariable, in.SessionDSNFile)
 	}
 	add("PI_SHELL_PREFIX", shellprefix.For(workerbin.LauncherDir(in.StateDir)))
 	add("PI_CONFIG_FILES", strings.Join(slices.Concat(in.PiConfigFiles, in.RoleConfigFiles, runtime.VariantOverlays(in.Variants)), ":"))
@@ -519,19 +534,23 @@ func (r *Runtime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Lo
 // known (a claim suspended across a daemon restart) and there is nothing to wait for; under
 // runtime.tmux.take_over, so does a prev of the runtime this one takes over (foreign), whose
 // process this runtime cannot see, and without the key such a prev is refused, naming the key
-// (paneOf). The session is resumed where it is: at its recorded path, or, by its name, in another
-// working directory's folder of the recorded path's sessions directory, of the pane's own, or of
-// the one under `<state_dir>/home/.local/share/omp` (sessionFileOf, legacySessionsDir), where a
-// session carried over from a pod lands; a session named by its id alone is resumed from its
-// newest file in any working directory's folder of those same directories of the launch
-// (sessionFileByID). Under a pane user it is resumed from the directories that pane keeps its
-// own data in and from nowhere else, a session this daemon's own panes left behind being
-// carried there first (launch). One found nowhere starts nothing and wraps
-// runtime.ErrSessionFileMissing, which the claim's machine answers by forgetting the session and
-// spawning a fresh agent, charged nothing and reported. That holds whether or not take_over is
-// set: the folders searched are the same, and a session no folder holds is gone whichever runtime
-// last wrote it — under the key most such sessions are the taken-over runtime's, which neither the
-// recorded path nor the previous incarnation tells from this host's own.
+// (paneOf). An Oh My Pi session under a session database is a row of the session table rather
+// than a file (sessionInDatabase): a recorded file is resumed where the table holds it, and one
+// the table lacks is refused, never a fresh agent; a session named by its id alone is resumed from
+// the newest row under that id, and with no such row it is found nowhere. Every other session is
+// resumed where it is: at its recorded path, or, by its name, in another working directory's
+// folder of the recorded path's sessions directory, of the pane's own, or of the one under
+// `<state_dir>/home/.local/share/omp` (sessionFileOf, legacySessionsDir), where a session carried
+// over from a pod lands; a session named by its id alone is resumed from its newest file in any
+// working directory's folder of those same directories of the launch (sessionFileByID). Under a
+// pane user it is resumed from the directories that pane keeps its own data in and from nowhere
+// else, a session this daemon's own panes left behind being carried there first (launch). One
+// found nowhere starts nothing and wraps runtime.ErrSessionFileMissing, which the claim's machine
+// answers by forgetting the session and spawning a fresh agent, charged nothing and reported.
+// That holds whether or not take_over is set: the folders searched are the same, and a session no
+// folder holds is gone whichever runtime last wrote it — under the key most such sessions are the
+// taken-over runtime's, which neither the recorded path nor the previous incarnation tells from
+// this host's own.
 func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	switch {
 	case spec.ResumeByAgent:
@@ -591,17 +610,21 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 // writes, so a refused launch rewrites none of the files the live process reads. The prompt's
 // file is written before the pane opens (runtime.WriteSystemPrompt says why).
 //
-// A resume finds the file it continues before the pane's files are written
-// (resumedSession), and goes on as the resume of that file. A session found nowhere, and a
-// search that fails, open no pane, whatever the claim recorded and whether or not the operator's
-// takeover is on (takingOverSession): the search is the same search either way, and a session
-// nothing holds is the same fact however the daemon is configured, which is also what a
-// taken-over runtime's session gets, since nothing tells it from this host's own.
+// A resume finds the session it continues before the pane's files are written, and goes on as
+// the resume of that file. Under a session database an Oh My Pi session is a row of the session
+// table rather than a file (sessionInDatabase), so the table is the whole search (resumedRow): a
+// recorded file the table lacks is refused as a launch failure the caller charges, never
+// runtime.ErrSessionFileMissing, so no fresh agent takes its place. Every other session is a file,
+// searched for in the sessions directories the launch reads (resumedSession). A session found
+// nowhere, and a search that fails, open no pane, whatever the claim recorded and whether or not
+// the operator's takeover is on (takingOverSession): the search is the same search either way,
+// and a session nothing holds is the same fact however the daemon is configured, which is also
+// what a taken-over runtime's session gets, since nothing tells it from this host's own.
 func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
 		return runtime.Locator{}, err
 	}
-	prompt, err := runtime.ComposePrompt(spec.Prompt)
+	prompt, promptArms, err := runtime.ComposeLaunchPrompt(&spec)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
@@ -621,12 +644,18 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 		return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
 	}
 	if spec.ResumeSessionFile != "" || spec.ResumeSession != "" {
-		found, err := r.resumedSession(ctx, spec, launcher, workDir)
+		var found string
+		if r.sessionInDatabase(backend) {
+			found, err = r.resumedRow(ctx, spec)
+		} else {
+			found, err = r.resumedSession(ctx, spec, launcher, workDir)
+		}
 		if err != nil {
 			return runtime.Locator{}, err
 		}
 		// From here the spec has the one shape runtime.SpawnSpec gives a resume of a file: the
-		// file, and no id.
+		// file, or under a session database the row by the path its file would have had, and no
+		// id.
 		spec.ResumeSessionFile, spec.ResumeSession = found, ""
 	}
 	// The credential is minted before the launch lock, since a mint is a network call every other
@@ -662,6 +691,14 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if err != nil {
 		return runtime.Locator{}, err
 	}
+	if promptArms != "" {
+		name := runtime.ClaimFile(spec.Claim, runtime.SystemPromptFile+runtime.SystemPromptArmsSuffix)
+		path, err := runtime.WriteSecretFile(r.stateDir, name, "system prompt arm manifest", promptArms, r.pane.Modes())
+		if err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
+		backendPairs = append(backendPairs, "-e", runtime.SystemPromptArmsVariable+"="+path)
+	}
 	command := shimShellCommand(shimCommand{
 		tmux: r.tmuxPath, socket: r.socket, path: path, workspace: workDir, legion: r.legion,
 		streamAddress: r.streamAddress, bootTokenFile: files[0].Path, providerEnvDir: r.providerEnvDir,
@@ -689,13 +726,13 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 				"claim", spec.Claim, "why", err)
 		}
 	}
-	// A role the plan of the claim's issue defines takes none of the settings the deployment keys
-	// by its name (runtime.SpawnSpec.OwnConfigFiles), so its pane names none of the overlays
-	// role_config_files names for a deployment role of that name.
+	// role_config_files names Legion's roles alone, so the pane of a role the plan of the claim's
+	// issue defines names none of its overlays (runtime.SpawnSpec.OwnConfigFiles).
 	pairs := panePairs(spec, PaneInputs{
 		StateDir: r.stateDir, PaneStateDir: r.paneStateDir(), Workspace: workDir, DaemonURL: r.daemonURL, EnvoyURL: r.envoyURL, NATSURLs: r.natsURLs,
 		DispatchURL: r.dispatchURL, DispatchTokenFile: r.dispatchToken, GHOwnersDir: credential.root, GHDefault: ghDefault, GH: r.gh,
-		OperatorEnv: r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),
+		SessionDSNFile: r.sessionDSNFile,
+		OperatorEnv:    r.operatorEnv, PiConfigFiles: r.piConfigFiles, RoleConfigFiles: spec.OwnConfigFiles(r.roleConfigFiles),
 		Variants: spec.Variants, LeakCheck: leakCheck, LeakCheckManifestSHA256: r.leakCheckManifestSHA256,
 	}, files)
 	return r.openPane(ctx, spec, ghDefault, paneCommand(append(pairs, backendPairs...), command))

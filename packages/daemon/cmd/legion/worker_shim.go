@@ -87,6 +87,7 @@ func newWorkerShimCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags.StringVar(&given.connect, "connect", "", "the daemon's worker stream: unix:///<path> or tcp://<host>:<port>")
 	flags.StringVar(&given.bootTokenFile, "boot-token-file", "", "the file holding the pane's boot token")
 	flags.StringVar(&given.providerEnvDir, "provider-env-dir", "", "a directory whose files become NAME=contents in OMP's environment only")
+	flags.StringVar(&given.sessionEvidenceID, shimwire.SessionEvidenceFlag, "", "record the appended prompt and raw turn evidence for this native session")
 	flags.StringVar(&given.path, "path", "", "the PATH every process of this shim runs under, set before anything else (a tmux pane's, which the pane's command exports too)")
 	flags.StringVar(&given.dir, "dir", "", "the directory this shim changes to before anything else (a tmux pane's workspace)")
 	podSafety := flags.Bool("pod-safety", false, "start OMP on a pod's baseline (internal/podsafety)")
@@ -118,8 +119,8 @@ func runWorkerShim(ctx context.Context, cmd *cobra.Command, given workerShimFlag
 	// (internal/runtime/tmux's stop). The shim's own end is what ends the agent and the git and
 	// jj it has running, each of which sits in a process group of its own the pane's signal does
 	// not reach (internal/procgroup, internal/shim's Run), so a shim killed outright by the
-	// hangup's default action would leave a save's or an adoption's jj running against the
-	// issue's shared clone for the rest of its budget. It is armed here and in `legion
+	// hangup's default action would leave a read's jj running against the issue's shared clone
+	// for the rest of its budget. It is armed here and in `legion
 	// claude-bridge` alone, never in main's shared context: `legion gh` reads
 	// signal.Ignored(syscall.SIGHUP) to leave a nohuped gh alone (gh.go), and arming the signal
 	// for every subcommand would un-ignore it there.
@@ -183,6 +184,7 @@ func podSafeEnvironment(environ []string) ([]string, error) {
 // which it applies to this process before it reads anything (applyPathAndDir).
 type workerShimFlags struct {
 	connect, bootTokenFile, providerEnvDir, path, dir, keyDir, tokenFile, agentSecretsBin string
+	sessionEvidenceID                                                                     string
 	warmCodegraph, reapOrphans                                                            bool
 	stopGrace                                                                             time.Duration
 }
@@ -239,6 +241,9 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 	if set["stop-grace"] && given.stopGrace <= 0 {
 		return shim.Config{}, fmt.Errorf("--stop-grace %s is not a positive duration", given.stopGrace)
 	}
+	if set[shimwire.SessionEvidenceFlag] && given.sessionEvidenceID == "" {
+		return shim.Config{}, errors.New("--session-evidence-id requires a native session ID")
+	}
 	network, address, err := shim.ParseAddress(given.connect)
 	if err != nil {
 		return shim.Config{}, err
@@ -261,16 +266,17 @@ func workerShimConfig(set map[string]bool, given workerShimFlags, argv []string)
 		return shim.Config{}, err
 	}
 	cfg := shim.Config{
-		Network:      network,
-		Address:      address,
-		BootToken:    token,
-		Argv:         argv,
-		Env:          os.Environ(),
-		ProviderEnv:  providerEnv,
-		AgentSecrets: agentSecrets,
-		Grace:        programbound.Of(&workerShimGrace),
-		StopGrace:    given.stopGrace,
-		ReapOrphans:  given.reapOrphans,
+		Network:           network,
+		Address:           address,
+		BootToken:         token,
+		Argv:              argv,
+		Env:               os.Environ(),
+		ProviderEnv:       providerEnv,
+		AgentSecrets:      agentSecrets,
+		Grace:             programbound.Of(&workerShimGrace),
+		StopGrace:         given.stopGrace,
+		ReapOrphans:       given.reapOrphans,
+		SessionEvidenceID: given.sessionEvidenceID,
 	}
 	if given.warmCodegraph {
 		cfg.WarmCodegraph = workspace.WarmCodegraphIndex

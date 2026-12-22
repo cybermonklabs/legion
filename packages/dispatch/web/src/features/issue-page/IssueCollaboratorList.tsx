@@ -18,8 +18,9 @@ import { standsFailed } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import { groupsDrawn, useListPages } from "./details-leaves";
-import { PROPERTY_LABELS, pageChrome } from "./page-structure";
+import { pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
+import { PROPERTY_LABELS } from "./property-labels";
 
 /** The page's word for each Legion role's list, and for each way a collaborator worked the
  *  issue: every token the contract declares has one. */
@@ -158,7 +159,7 @@ export function IssueCollaboratorList({
           <SectionHeading>{CONTROL_LABELS.collaborators_legion}</SectionHeading>
           {groupsDrawn(sections.legion, ({ agents }) => agents, legionPages.drawn).map(
             ({ entries, group: { role } }) => {
-              // A role the deployment defines has no word of the page's, so its list is titled
+              // A role the issue's plan defines has no word of the page's, so its list is titled
               // with its own name, as the collaborators tab titles it.
               const word = isLegionRole(role) ? ROLE_WORDS[role] : role;
               return (

@@ -11,6 +11,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -20,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // Scheduling is the placement the operator gives Legion's pods, which share the cluster's general
@@ -158,8 +160,7 @@ type Pod struct {
 	ControllerServiceAccount string
 }
 
-// ProvisionTokens mints the installation token workspace-init clones the repository with, for the
-// repository it clones, which the token names and reaches.
+// ProvisionTokens mints the installation token workspace-init uses to clone a repository.
 // The daemon's is appauth; a harness's may be a token file read on every call.
 type ProvisionTokens interface {
 	Token(ctx context.Context, repo ghrepo.Repository) (string, error)
@@ -198,6 +199,13 @@ type Store interface {
 	// claim whose process a workspace read asks (runningClaimConn) and the controller's claim, whose
 	// session guards the controller's volume.
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
+	// LongClaimIssues is each distinct issue key, at least atLeast bytes long, of a shown claim of
+	// project at now (a live claim, or a retired claim of a tree that is open, lingers, or is an
+	// open operator tree; dispatchProject names the issues' project), in byte order: the keys a
+	// hashed legion.dev/issue label of the project's issue Sandbox can stand for, which the
+	// gateway-class mark's mapping of such a label reads after the project's records
+	// (sandboxIssueKey). A Sandbox of an ended tree's claim maps by its own Secret instead.
+	LongClaimIssues(ctx context.Context, project, dispatchProject string, now time.Time, atLeast int) ([]string, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
 	// in), with its own role: the role its stored claim records once that claim exists, else the
 	// role of its first step in the plan in force by task and place, so a plan edit that removes a
@@ -206,13 +214,35 @@ type Store interface {
 	// keeps that role's own slot whether or not it is answered here (agentSlots). An issue with no
 	// plan rows, and one of another project's record, have none.
 	PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error)
+	// GatewayClass is what this project's record says of issue's gateway class, its cause and its
+	// fencing counter. Scoped to project, so another project's record of the same key and an issue
+	// with no record read as unrecorded (Recorded false, High false, Seq 0). The read writes
+	// nothing.
+	GatewayClass(ctx context.Context, project, issue string) (runtime.GatewayClass, error)
+	// GatewayClasses is the gateway class, cause and fencing counter of every issue recorded under
+	// project, keyed by issue key. The read writes nothing.
+	GatewayClasses(ctx context.Context, project string) (map[string]runtime.GatewayClass, error)
+	// RaiseGatewayClass raises the fencing counter of issue under project past templateSeq when no
+	// write of this record could have produced the template's mark: under the row's lock, it sets
+	// the counter to templateSeq + 1 when the stored counter is below templateSeq, or equal to
+	// templateSeq while the stored class differs from templateHigh; otherwise it changes nothing.
+	// It never changes the issue's priority or class, and for a missing record or another
+	// project's record it writes nothing and answers the unrecorded zero value (Recorded false,
+	// High false, Seq 0).
+	RaiseGatewayClass(ctx context.Context, project, issue string, templateSeq int64, templateHigh bool) (runtime.GatewayClass, error)
 }
 
 // Options is what a Runtime is built from. Every field without a stated default is required.
 type Options struct {
 	// Namespace is where every Sandbox, pod, and Secret of the runtime lives; Project is the
 	// value of the legion.dev/project label on every one of them, and the informers select on it.
-	Namespace, Project string
+	// DispatchProject is the project the issues of Project are recorded under (config's project).
+	Namespace, Project, DispatchProject string
+	// RetireProjectRulesConfigMap selects the ConfigMap for previewing removal of the
+	// legacy rules.md projection from stored Sandbox templates. Empty disables retirement.
+	RetireProjectRulesConfigMap string
+	// RetireProjectRulesApply writes the change instead of previewing it. It requires a target.
+	RetireProjectRulesApply bool
 	// Store is the durable state the runtime reads.
 	Store Store
 	// Image is the worker image, pinned by digest: New refuses one without "@sha256:".
@@ -249,9 +279,6 @@ type Options struct {
 	// that identity has neither, and waits for the pod's update round (relaunch's
 	// listenerCredential).
 	ListenerBroker bool
-	// ControllerOnlyExchange is the effective controller-only setting, false beside the global
-	// Dispatch broker. Issue pods still need the shared Dispatch and Envoy bearers.
-	ControllerOnlyExchange bool
 	// NATSURLs are ENVOY_NATS_URL, comma-joined; none leaves it unset.
 	NATSURLs []string
 	Tools    Tools
@@ -264,13 +291,10 @@ type Options struct {
 	ControllerSlackChannels []string
 	// Pod is the operator's pod configuration, added to every worker pod and to the probe pod.
 	Pod Pod
-	// RoleApps is the reader of a role's App (the daemon's roleApps): Deployed is each role the
-	// deployment defines in its settings (`roles`) with the GitHub App it acts as, and Plan reads a
-	// role the plan in force of an issue defines, which acts as the App of its type there. The
-	// runtime reads a pod's Apps over Deployed (podAppRoles) in its drift check (movedGhDirs), and
-	// the App of a slot's role on its issue over both (namesApp), and the daemon builds the
-	// runtime's bundle source over the same reader (internal/daemon's sandboxRuntime,
-	// appauth.GitHubBundles). A nil Deployed is a deployment that defines no role.
+	// RoleApps is the reader of a role's App (the daemon's roleApps): Plan reads a role the plan in
+	// force of an issue defines, which acts as the App of its type there. The runtime reads the App
+	// of a slot's role on its issue over it (namesApp), and the daemon builds the runtime's bundle
+	// source over the same reader (internal/daemon's sandboxRuntime, appauth.GitHubBundles).
 	RoleApps appauth.RoleApps
 	// RoleConfigFiles is the operator's `role_config_files`: absolute paths of Oh My Pi settings
 	// overlays a role alone names in PI_CONFIG_FILES, by role, after the operator's own (Pod.Env's
@@ -338,6 +362,8 @@ type Options struct {
 	// controller's pod then runs the launcher's roles-dir form, so no role's process reads the
 	// token (controllerPod.launcherContainer).
 	SessionStore ompsessions.Store
+	// CaptureSessionEvidence gives each Oh My Pi shim an exact native session ID to record.
+	CaptureSessionEvidence bool
 	// Agent is the command the shim wraps, before the Oh My Pi arguments the runtime appends
 	// (agentArgv: `--extension <envoy plugin> --extension <legion plugin> --model <model>`, the
 	// model runtime.SpawnSpec.OhMyPiModel answers, `--resume`, `--mode rpc`,
@@ -422,6 +448,14 @@ type Options struct {
 	// sent again, doubled for each such answer after it up to 32 times (resend, backoff.Wait), which
 	// BootTimeout bounds.
 	BusyBackoff time.Duration
+	// MarkClient is the REST client of the gateway-class mark's requests (gateway_class.go): each
+	// read of a Sandbox a write of the mark makes, and each of its patches, is one rest.Request of
+	// it sent once (MaxRetries(0)), outside resend's loop and client-go's own retry of a 429 or a
+	// 5xx with Retry-After, so every answer returns to the writer, which reads afresh before it
+	// sends again. nil in production, where New builds one for Sandboxes over the runtime's
+	// requests' configuration and so its limiter (markClient); a test hands one over a transport of
+	// its own.
+	MarkClient rest.Interface
 	// TerminationGrace is the pods' terminationGracePeriodSeconds, and how long Suspend and Release
 	// wait for a process to end itself after its shutdown frame (worker_stop_timeout_seconds).
 	TerminationGrace time.Duration
@@ -429,10 +463,8 @@ type Options struct {
 	// each change to its Sandbox or pod, and each state frame its launcher sends, triggers
 	// (probe_interval_seconds).
 	ProbeInterval time.Duration
-	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
-	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
-	// and the read of whether the workspace holds work that origin does not hold. Both snapshot the
-	// same working copy.
+	// SlowCommandTimeout bounds a request that snapshots the working copy: a workspace read. An
+	// update round can give its read a longer budget.
 	SlowCommandTimeout time.Duration
 	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
@@ -458,16 +490,13 @@ type Options struct {
 	// GitHubBundles.
 	ControllerCredential runtime.ControllerCredential
 	// GitHubDirs are the directories the gh bundle of a pod created now for repo would hold
-	// (appauth.GitHubDirs), sorted: one per GitHub owner the daemon serves, lowercased and with
-	// every configured rename alias, and one more under the owner of repo for each other
-	// repository that owner serves, less every directory the mints of roles' own Apps found
-	// GitHub refuses a lease for, which no bundle of those Apps holds and so no pod of them
-	// projects (appauth.LeftOut). A
-	// running pod's projection is fixed at the directories of its
-	// creation (manifest's volumes), so an owner directory this answers that the pod's volume
-	// does not name is a pod whose gh lacks it (movedGhDirs); the `<owner>/<repo>` directories
-	// are no address a pod is replaced for, and movedGhDirs compares the owner directories of
-	// this set alone. repo is the pod's own, read from its workspace-init (fetchRepository), and
+	// (appauth.GitHubDirs), sorted: one per owner every one of roles' Apps was last read installed
+	// on, lowercased, with every configured rename alias, less every directory the mints of roles'
+	// own Apps found GitHub refuses a lease for, which no bundle of those Apps holds and so no pod
+	// of them projects (appauth.LeftOut). A running pod's projection is fixed at the directories of
+	// its creation (manifest's volumes), so an owner directory this answers that the pod's volume
+	// does not name is a pod whose gh lacks it (movedGhDirs, and narrowedGhOwners, which asks it
+	// for one slot's App alone). repo is the pod's own, read from its workspace-init (fetchRepository), and
 	// the zero Repository for a pod that runs none, the controller's; roles are the Apps that
 	// pod's own roles run as (podAppRoles), both of them for an issue pod and the review App
 	// alone for the project controller's, so what a mint of an App the pod does not run found
@@ -482,8 +511,8 @@ type Options struct {
 	// rewritten by each refresh that finds it stale, and its gh volume projects it read-only as
 	// ghconfig.PrepushRepositoriesFile. Empty trusts none: the key holds an empty file.
 	PrepushRepositories []string
-	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and
-	// AdoptWorkingCopy, go through it.
+	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and the
+	// workspace read through a role's shim, go through it.
 	Conns runtime.Conns
 	// RepositoryCache is how the runtime makes each repository's cache (runtime.kubernetes
 	// .repository_cache, whose defaults the daemon's configuration supplies): required for
@@ -499,6 +528,11 @@ type Options struct {
 	// which is one no live record and no launch since the last read names, once that cache's
 	// retention passes. Required for supervision.
 	CacheRepositories func() []ghrepo.Repository
+	// RepositoryRenames is the deployment's repository equivalence (`repository_renames`): a
+	// configured pair's two names are one repository, so a launch keeps a pod still in
+	// workspace-init that fills the other name of its own repository (relaunch). The zero value
+	// compares names without case alone.
+	RepositoryRenames ghrepo.Renames
 	// Paused is the project's pause flag: the id of the open pause and true while the project is
 	// paused, 0 and false while it runs (internal/pause's Service.Paused, one atomic load, as
 	// supervise.Deps.Paused is). While it reads paused the sweep keeps no repository cache: it makes
@@ -515,6 +549,13 @@ type Options struct {
 	// before the setting existed. A role is told both by its launch (internal/daemon's specs).
 	GitBaseURL string
 	GitCA      []byte
+	// OriginTips reads what origin holds of a repository now, every commit its branches and tags
+	// name (workspace.NewOriginTips): the daemon's reads origin under GitBaseURL and GitCA with the
+	// implement App's lease of the repository, the token Tokens mints. A workspace read that lists
+	// work is weighed against it (leaveOutOriginHeld), since the pod's clone counts as work each
+	// commit its own last fetch of origin did not bring. nil weighs no read against origin, as a
+	// daemon with no Apps, which can mint no lease, and a test that reads no origin.
+	OriginTips workspace.OriginTips
 	// KeptPodStart is a role's start in a pod whose Sandbox owns the issue's kept volume
 	// (runtime.KeptPodStart): it records the pod with its volume for the issue's update round. At
 	// each role start in a pod of such a Sandbox the runtime asks it before the start is sent
@@ -572,7 +613,9 @@ type Options struct {
 	// LaunchTakes is the daemon's record of a launch's own replacement of an issue pod
 	// (runtime.LaunchTakes, R7 of #5285): relaunch hands it what LaunchTook will be
 	// handed, before the replacement takes anything, and a record that cannot be written fails
-	// the launch, which then takes nothing. nil records nothing.
+	// the launch, which then takes nothing. A record refused because a stop of a project's pause
+	// covers the pod (runtime.ErrPauseStopCovers) keeps the pod, and the launch waits for its
+	// update round (pauseStopAtRecord). nil records nothing.
 	LaunchTakes runtime.LaunchTakes
 	// LaunchTook is the daemon's word of a launch's own replacement of an issue pod
 	// (runtime.LaunchTook, R7 of #5285): relaunch hands it the pod, why the launch
@@ -589,6 +632,57 @@ type Options struct {
 	// before its supervision opens, so it binds this through the holder RoundPodEnds goes through
 	// (internal/daemon's launchRounds). nil tells nobody.
 	LaunchTook runtime.LaunchTook
+	// PauseStopCovers is the daemon's reading of the stops of a project's pauses that stopped a
+	// role of an issue (runtime.PauseStopCovers): what they say of a pod of the issue that a
+	// claim's launch would end. relaunch asks it under the pod's launch turn of a pod a round
+	// covers that the launch would replace for a reason of its own (took, launchReplacement), and
+	// ensureSandbox of the pod of a Running Sandbox it would suspend to relabel it for the issue's
+	// new tree: the Sandbox's live pod, or a pod of its own that is not live and not already being
+	// deleted. Where a stop covers the pod, a launcher of a live pod reads every head of its disk
+	// first, and a pod that is not live is a read that cannot be made (pauseStopRead): a read that
+	// finds work that origin lacks, or that cannot be made, keeps the pod, and the launch touches
+	// nothing and waits for the pod's update round (runtime.AwaitingPodRound); a clean read lets
+	// the act go on. Where the daemon keeps the pod now (runtime.PauseStopKeepNow), the launch
+	// keeps it in the same way with no read (pauseStopKeptNow). In relaunch an answer that no stop
+	// covers a live pod is asked again after the launch's own ordinary read (launchTaken): a stop
+	// that covers the pod then keeps it the same way, since no read of every head was made, the
+	// stop came during the read (pauseStopRecheck), and a keep now keeps it too. The relabel makes
+	// no read of its own and asks once. An error fails the launch before anything of the pod is
+	// touched. The daemon builds the runtime before its supervision opens, so it binds this
+	// through the holder RoundPodEnds goes through (internal/daemon's launchRounds).
+	// nil covers no pod.
+	PauseStopCovers runtime.PauseStopCovers
+	// PauseStopKept is the daemon's record of a launch's keep of a pod a stop of a project's pause
+	// covers, over the launcher's read of every head of its disk that found work origin lacks or
+	// could not be made (runtime.PauseStopKept): pauseStopRead hands it the pod, the moment the
+	// read began and what the read found, under the pod's launch turn, so the daemon's next answer
+	// to PauseStopCovers keeps the pod with no read while nothing has happened that can change what
+	// the read finds. It is bound through the same holder as PauseStopCovers. nil records nothing,
+	// and each launch then reads the disk again.
+	PauseStopKept runtime.PauseStopKept
+	// LaunchMarkRefused is the daemon's word that the gateway-class mark of a launch's pod is due:
+	// Kubernetes refused a write of the mark the launch made, or its answer was lost. The writes are
+	// the create of the launch's Sandbox, its pod template, a pass of its mark's writes, and the
+	// write-back of that pass's mark before the write that starts the pod. relaunch calls it once
+	// for each refusal whose line says a fresh write follows: at each of step 3's write-backs that
+	// fails its test and that the try goes on from (setLaunchRunning), after which the try may
+	// still start its pod, and before the try fails with the mark still due, before any pod starts.
+	// It passes the launch's target (the issue's key, or the controller, whose launch names no
+	// issue) and the uid of the Sandbox it wrote, none for a create that left no Sandbox the launch
+	// read. The daemon takes the word at once, without waiting on its store, and queues a
+	// gateway_class row for that target, a fresh write of it that reads the Sandbox and the record,
+	// so the mark lands at the row's pace whatever becomes of the launch and its budget, as
+	// LaunchTook tells it what a launch did. nil tells nobody.
+	LaunchMarkRefused func(ctx context.Context, target runtime.GatewayClassTarget)
+	// LaunchAfterTemplate and LaunchBeforeRunning are the live proof's two holds of a launch that
+	// builds its pod (caseOverlap of scripts/e2e/gateway-class-kind.sh's driver): relaunch calls the
+	// first once its pod template has landed and before the first read of its mark's passes, and
+	// the second once a pass found nothing to write and before the write that sets the Sandbox
+	// Running, each with the launch's target and the uid of its Sandbox, and goes on once the call
+	// returns. A change of the record the proof commits in the first hold is one the launch
+	// reads; one it commits in the second is a change of a started pod, which the change's own
+	// row writes. nil in production, which holds no launch.
+	LaunchAfterTemplate, LaunchBeforeRunning func(ctx context.Context, target runtime.GatewayClassTarget)
 	// LeakCheck reads the shared public leak check at the tag a pod's launcher names in its hello
 	// (shimwire.LauncherHello.LeakCheckTag), which the runtime pushes to that launcher before it
 	// starts any role of it (launchers.serveLeakCheck): the launcher installs the check once for
@@ -597,6 +691,14 @@ type Options struct {
 	// daemon that runs with no GitHub App, which refuses the start of every role whose launcher
 	// names a tag and starts a launcher that names none as it is.
 	LeakCheck LeakCheckReader
+	// ProjectReleaseHolds is whether the daemon's project release holds every pod of the project
+	// now (internal/daemon's projectRelease). While it answers true the
+	// runtime makes no pod: createSandbox, the Running patch of a relaunch and of a repository
+	// cache's pod, ensureCacheSandbox, createProbe, ReplacePod and ReplaceIssuePod (replaceRoundPod)
+	// each refuse with runtime.ErrProjectReleased before they write anything (releaseHolds). It is
+	// read at each of those acts rather than once, because the mark is set while the daemon runs
+	// and cleared again only when the release's record could not be written. Nil holds nothing.
+	ProjectReleaseHolds func() bool
 	// Now stamps observations and ages pods and orphans; time.Now when nil.
 	Now func() time.Time
 	// Log receives what the runtime decides without being asked; slog.Default() when nil.
@@ -609,24 +711,20 @@ type PodResources struct {
 	Issue, Controller corev1.ResourceRequirements
 }
 
-// DispatchCredential is the Dispatch credential a launch's role holds, in exactly one of two ways.
+// DispatchCredential is the Dispatch credential a launch's role holds.
 //
-// Bearer is the shared Dispatch bearer (dispatch_token_file): every launch but the controller's
-// under Options.ControllerOnlyExchange (dispatchBrokered) carries it as DISPATCH_TOKEN in its start
-// command's Files, which the launcher writes into the generation's private directory, and its role
-// reads it through DISPATCH_TOKEN_FILE.
-//
-// Broker is dispatch_token_broker: a launch into a pod that carries an exchange identity
-// (launch.trades) carries no Dispatch token at all, and its role is told DISPATCH_TOKEN_BROKER=1,
-// under which its Dispatch client trades that identity at the secrets broker for a token of its
-// own session. It needs AgentSecrets.ExchangeAudience, so every pod a launch builds carries the
-// identity. Transition, given only with Broker, is the shared token
-// dispatch_token_transition_file holds: a launch that keeps a live pod built before the identity
-// carries it as a launch carries Bearer, since a role of such a pod has no identity to trade until
-// its update round replaces the pod; with no Transition such a launch is refused, nothing of the
-// pod touched, and waits for that round (runtime.ErrAwaitingPodRound).
+// Broker is dispatch_token_broker, which every launch of a daemon that writes Dispatch runs under:
+// a launch into a pod that carries an exchange identity (launch.trades) carries no Dispatch token
+// at all, and its role is told DISPATCH_TOKEN_BROKER=1, under which its Dispatch client trades that
+// identity at the secrets broker for a token of its own session. It needs
+// AgentSecrets.ExchangeAudience, so every pod a launch builds carries the identity. Transition,
+// given only with Broker, is the shared token dispatch_token_transition_file holds: a launch that
+// keeps a live pod built before the identity carries it as DISPATCH_TOKEN in its start command's
+// Files, which the launcher writes into the generation's private directory and its role reads
+// through DISPATCH_TOKEN_FILE, since a role of such a pod has no identity to trade until its update
+// round replaces the pod; with no Transition such a launch is refused, nothing of the pod touched,
+// and waits for that round (runtime.ErrAwaitingPodRound).
 type DispatchCredential struct {
-	Bearer     string
 	Broker     bool
 	Transition string
 }
@@ -641,18 +739,26 @@ type DispatchCredential struct {
 // started with DISPATCH_TOKEN in their start command's Files, whichever daemon started them: the
 // launcher deletes those files with the generation, so a token handed to a role lives exactly as
 // long as the generation it was handed to.
+//
+// Complete is whether LiveLaunches counts the current generation of every claim: true once a
+// reconciliation has adopted every known claim that names a process, and each claim it adopted has
+// been read running, has left the watch or has been launched again. A restarted daemon learns an
+// earlier daemon's generations only from those reads, so until then LiveLaunches can be lower than
+// the generations that carry a token. It can be true for a short time while a process its claim has
+// let go still holds a token: between a relaunch's start and the earlier process's stop, or after
+// a daemon stopped in the middle of a launch. The claim's next launch stops that process.
 type DispatchTokens struct {
 	TransitionLaunches   int
 	LastTransitionLaunch time.Time
 	LiveLaunches         int
+	Complete             bool
 }
 
 // AgentSecrets is the secrets broker the runtime enrolls every pod with: the URL the
 // pod's `agent-secrets` client calls, and the audience and lifetime of the projected token each
 // pod carries for it. Nil enrolls none, and no pod carries the token, the key volume, the
 // variables, or the shim flags. ExchangeAudience is the audience of a second projected token
-// every enrolled pod carries, or only the controller's pod under ControllerOnlyExchange.
-// Empty, no pod carries an exchange identity.
+// every enrolled pod carries. Empty, no pod carries an exchange identity.
 type AgentSecrets struct {
 	URL, Audience    string
 	TokenExpiry      time.Duration

@@ -13,12 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -36,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // storedAskAttributes are the seven server-owned attributes of an ask block a version can store:
@@ -125,14 +121,11 @@ func blockAskOf(t *testing.T, p *dispatchProcess, issueKey, blockID string) stri
 	}
 }
 
-// openTab opens a browser's tab on the document, signed in as the test's person, and waits for the
-// room to send it a document holding holding.
+// openTab opens a browser's tab on the document (dialTab) and waits for the room to send it a
+// document holding holding.
 func openTab(t *testing.T, p *dispatchProcess, artifactID, holding string) *docstest.Peer {
 	t.Helper()
-	tab := docstest.Dial(t, p.documentURL(artifactID), http.Header{"X-Dispatch-User": []string{dispatchTestLogin}}, artifactID, crdt.New())
-	if _, err := tab.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
-		t.Fatalf("authenticate the browser tab: %v", err)
-	}
+	tab := dialTab(t, p, artifactID)
 	deadline := time.Now().Add(10 * time.Second)
 	for !strings.Contains(markdown(tab), holding) {
 		if time.Now().After(deadline) {
@@ -140,6 +133,18 @@ func openTab(t *testing.T, p *dispatchProcess, artifactID, holding string) *docs
 			t.Fatalf("the tab never read a document holding %q:\n%s", holding, markdown(tab))
 		}
 		time.Sleep(50 * time.Millisecond)
+	}
+	return tab
+}
+
+// dialTab opens a browser's tab on the document, signed in as the test's person, and waits for the
+// room to authenticate it. The room loads for a tab no other peer or writer holds it open for, and
+// that load is what arms the settlement a document owing one needs (docs' onLoadDocument).
+func dialTab(t *testing.T, p *dispatchProcess, artifactID string) *docstest.Peer {
+	t.Helper()
+	tab := docstest.Dial(t, p.documentURL(artifactID), http.Header{"X-Dispatch-User": []string{dispatchTestLogin}}, artifactID, crdt.New())
+	if _, err := tab.AwaitAuthentication(t, strconv.Itoa(pmdoc.SchemaVersion())); err != nil {
+		t.Fatalf("authenticate the browser tab: %v", err)
 	}
 	return tab
 }
@@ -166,39 +171,60 @@ func editAsBrowser(t *testing.T, p *dispatchProcess, artifactID, holding string,
 	}
 }
 
-// settledDocument closes every live document of the process, which settles what each owes, and
-// waits until the document owes no settlement. A document that still owes one after 30s fails the
-// test with each line of the process's output that names it.
+// settledDocument closes every live document of the process and waits until the document owes no
+// settlement.
+//
+// The close flushes each room through the store and waits for the settlements in flight, and it
+// cancels the settlement a timer still holds rather than running it: it stops every settle timer
+// and moves each room's generation, which ends a settlement whose timer had fired before that
+// settlement opens its transaction (docs.Service.Quiesce). Nothing arms such a settlement again
+// within a test's patience, since the resumption pass takes a document only once its
+// pending-settlement row is a minute old and runs once a minute (docs' SettlementResumeInterval).
+// So a document that still owes one has its room loaded here, as a browser's visit loads it, and
+// that load arms the settlement the wait below waits for (docs' onLoadDocument).
 func settledDocument(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, artifactID string) {
 	t.Helper()
-	deadline := time.Now().Add(30 * time.Second)
-	for {
-		time.Sleep(2 * oneAnswerSettleDelay)
-		p.call(t, http.MethodPost, "/api/v1/artifacts/_test/quiesce", "", http.StatusOK)
+	owed := func() bool {
 		var owed bool
 		if err := database.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
 			t.Fatalf("read whether %s owes a settlement: %v", artifactID, err)
 		}
-		if !owed {
-			return
-		}
-		if time.Now().After(deadline) {
-			var named []string
-			for line := range strings.SplitSeq(p.Output.String(), "\n") {
-				if strings.Contains(line, artifactID) {
-					named = append(named, line)
-				}
-			}
-			t.Fatalf("%s still owes a settlement after 30s; the process's output names it in:\n%s", artifactID, strings.Join(named, "\n"))
+		return owed
+	}
+	p.call(t, http.MethodPost, "/api/v1/artifacts/_test/quiesce", "", http.StatusOK)
+	if !owed() {
+		return
+	}
+	dialTab(t, p, artifactID).Close()
+	testwait.Until(t, "the settlement "+artifactID+" owes to commit", func() (withOutput[bool], bool) {
+		held := owed()
+		return readWith(held, linesNaming{output: p.Output, holding: artifactID}), !held
+	})
+}
+
+// linesNaming is the lines of a process's output that hold a name, as a wait's failure prints
+// them (withOutput): the whole output of a process that served every document of its test says
+// little about one of them.
+type linesNaming struct {
+	output  fmt.Stringer
+	holding string
+}
+
+func (l linesNaming) String() string {
+	var named []string
+	for line := range strings.SplitSeq(l.output.String(), "\n") {
+		if strings.Contains(line, l.holding) {
+			named = append(named, line)
 		}
 	}
+	return strings.Join(named, "\n")
 }
 
 // settledOnTheNextLoad settles a document an issue's close or reopen left owing a settlement,
 // which neither arms: the room's next load, a timer or the resumption runs it
 // (docs.MarkReopenOwedAskDocuments, onLoadDocument). Every room is closed first, so the tab a
-// browser opens on the document, holding holding, is that next load, and the test waits for the
-// settlement it arms (settledDocument).
+// browser opens on the document is that next load and reads the stored text, which holding is
+// held to; settledDocument then settles the document and waits for the settlement to commit.
 func settledOnTheNextLoad(t *testing.T, ctx context.Context, p *dispatchProcess, database *pgx.Conn, artifactID, holding string) {
 	t.Helper()
 	p.call(t, http.MethodPost, "/api/v1/artifacts/_test/quiesce", "", http.StatusOK)
@@ -532,7 +558,8 @@ func requireAnswerHeldOnce(t *testing.T, ctx context.Context, p *dispatchProcess
 // the approval back. A copy is one copied_from tuple and no attribute on any node; its stored block
 // keeps its provenance, which the text route takes off, and it settles again once its source is
 // answered. The whole case holds again over asks the base release wrote and this head's boot step
-// carried forward. Last, the source of docs and pmdoc declares neither deleted writer.
+// carried forward. That the source of docs and pmdoc declares neither deleted writer is the
+// code-rule analyzer deletedwriters' (internal/lint/deletedwriters).
 func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 	ctx := context.Background()
 	databaseURL := storetest.Empty(t)
@@ -603,8 +630,6 @@ func TestAnAnswerIsHeldOnceOnTheAskNode(t *testing.T) {
 		source: carriedSource, sourceBlock: "carried-source", sourceMarkdown: carriedSourceBlock,
 		baseWritten: true,
 	})
-
-	scanForTheDeletedWriters(t)
 }
 
 // oneAnswerSourceBlock and carriedSourceBlock are the asks the copy steps copy, the head's and the
@@ -1204,78 +1229,4 @@ func mustJSON(t *testing.T, value any) string {
 		t.Fatal(err)
 	}
 	return string(encoded)
-}
-
-// scanForTheDeletedWriters parses the source of the docs and pmdoc packages and fails where either
-// declares setAskServerAttributes or IsAnswerAttribute. It allows rollWindowAskAttributes, the
-// roll-window helper, where its fleet guard returns nothing on a fleet of one build, and prints
-// that finding and the one of restoresApprovedText, which stays.
-func scanForTheDeletedWriters(t *testing.T) {
-	t.Helper()
-	declared := map[string]string{}
-	var guard string
-	files := token.NewFileSet()
-	for _, dir := range []string{"../../internal/dispatch/docs", "../../internal/dispatch/pmdoc"} {
-		packages, err := parser.ParseDir(files, dir, func(info os.FileInfo) bool { return !strings.HasSuffix(info.Name(), "_test.go") }, 0)
-		if err != nil {
-			t.Fatalf("parse %s: %v", dir, err)
-		}
-		for _, parsed := range packages {
-			for name, file := range parsed.Files {
-				for _, decl := range file.Decls {
-					function, ok := decl.(*ast.FuncDecl)
-					if !ok {
-						continue
-					}
-					declared[function.Name.Name] = filepath.Base(name) + ":" + strconv.Itoa(files.Position(function.Pos()).Line)
-					if function.Name.Name == "rollWindowAskAttributes" {
-						guard = fleetGuard(function)
-					}
-				}
-			}
-		}
-	}
-	for _, deleted := range []string{"setAskServerAttributes", "IsAnswerAttribute"} {
-		if at, found := declared[deleted]; found {
-			t.Errorf("the scan finds %s declared at %s, want it gone", deleted, at)
-		}
-	}
-	at, found := declared["rollWindowAskAttributes"]
-	if !found || guard == "" {
-		t.Errorf("the scan finds rollWindowAskAttributes at %q with fleet guard %q, want the roll-window helper returning nothing on a fleet of one build", at, guard)
-	}
-	t.Logf("scan: allowed rollWindowAskAttributes at %s, which keeps the copy in step with the asks row while two builds serve and %s", at, guard)
-	if at, found := declared["restoresApprovedText"]; found {
-		t.Logf("scan: restoresApprovedText stays, at %s", at)
-	} else {
-		t.Errorf("the scan finds no restoresApprovedText, which stays")
-	}
-}
-
-// fleetGuard describes the fleet guard function opens with - `if !twoBuilds { return nil }` - or is
-// "" where it opens with none.
-func fleetGuard(function *ast.FuncDecl) string {
-	if function.Body == nil || len(function.Body.List) == 0 {
-		return ""
-	}
-	guard, ok := function.Body.List[0].(*ast.IfStmt)
-	if !ok || len(guard.Body.List) != 1 {
-		return ""
-	}
-	not, ok := guard.Cond.(*ast.UnaryExpr)
-	if !ok || not.Op != token.NOT {
-		return ""
-	}
-	fleet, ok := not.X.(*ast.Ident)
-	if !ok {
-		return ""
-	}
-	returned, ok := guard.Body.List[0].(*ast.ReturnStmt)
-	if !ok || len(returned.Results) != 1 {
-		return ""
-	}
-	if nothing, ok := returned.Results[0].(*ast.Ident); !ok || nothing.Name != "nil" {
-		return ""
-	}
-	return "returns nil while !" + fleet.Name
 }

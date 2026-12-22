@@ -30,10 +30,10 @@ import (
 // the marked document, and clears the mark. The release before this one reads and drains a
 // different mark, the null version (its docs.blockIndex reads document_block_versions where
 // version is null), and writes the rows, but it knows no store, so it states no part_of tuple.
-// It never reads or clears store_owed_at, so a pod of it that drains a null version first -
-// during a roll, or after a rollback, which the README names as a time the backfill is safe to
-// run - leaves the backfill's mark where it was, and this build's reconciliation still reaches
-// the document.
+// It never reads or clears store_owed_at. If an older process drains a null version during a
+// roll or after a rollback, the mark remains and this build's reconciliation still reaches the
+// document. See docs/site/src/content/docs/dispatch/server/backfills.md,
+// "Backfilling the node and tuple store", for when the backfill is safe to run.
 //
 // The defect this holds: the backfill used to mark the document by that null version itself.
 // The tester drove it on 2026-11-16 at 5fd216378e30: legion-envoy-v30.35.1 and this build
@@ -419,11 +419,17 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // rule 1 marks that are not retired stay the same, and a mark either build writes is one the other
 // build drains the same way: a build of either text beside the other reads rule 1's cursors,
 // horizons and marks rightly. The digest moved from
-// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 to the one below,
+// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700 to
 // 6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a: the statements of the digest
 // before with the filter (refs.DocumentRetired) added to those three, and nothing else.
+//
+// store.LatestEventID qualifies currval and pg_get_serial_sequence with pg_catalog. The
+// expression reads the same event row without drawing another id under both plan-cache modes
+// (store.TestTheQualifiedLatestEventIDReadsTheSameRowWithoutDrawing), so no row moves in or out
+// of what a pass owes, the marking rule stays 1, and the digest below is of the statements with
+// the qualified text.
 var markingStatementDigests = map[int]string{
-	1: "6eecafceb1c70f963f7cb58ffab2b97eec5d006e2d8db2ed27667cfae1fbbd5a",
+	1: "e6c98b3a78d4ae0ab70c6e7c3862a6fd09c30b2fa71a758df6312a00ef19236c",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks

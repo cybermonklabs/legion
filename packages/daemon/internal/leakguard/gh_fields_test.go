@@ -345,7 +345,7 @@ func TestAnEndpointsPercentEscapesAreReadDecoded(t *testing.T) {
 // Every text a write to a public repository sends that GitHub stores and shows is read as GitHub
 // stores it, but a release asset's file and a label gh takes from the name of a file a glob
 // pattern matched, which are handled as on main. This test holds a row for each record the guide's
-// table of those texts names (docs/kubernetes.md, "What the rules read", the table after the list
+// table of those texts names (docs/kubernetes/the-deployments-private-name-rules.md, "What the rules read", the table after the list
 // of a gh call's records). Each row's call holds the fixture's one word hidden by what GitHub does
 // to that text before it stores it — a JSON `\u` escape in a JSON body's string or name, in a
 // body sent to another host, in a GraphQL literal and in a workflow run's JSON inputs, a

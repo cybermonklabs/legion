@@ -294,8 +294,8 @@ func TestConclusionIsFailureForAFailedRowAndTheCensus(t *testing.T) {
 }
 
 func TestSummaryPrintsTheReportsNotes(t *testing.T) {
-	r := Report{Census: cleanCensus(), Notes: []string{"queue wait unknown: GET x: 500 Internal Server Error"}}
-	if lineHolding(Markdown(r, SummaryLimit), "queue wait unknown: GET x: 500 Internal Server Error") == "" {
+	r := Report{Census: cleanCensus(), Notes: []string{"job record unknown: GET x: 500 Internal Server Error"}}
+	if lineHolding(Markdown(r, SummaryLimit), "job record unknown: GET x: 500 Internal Server Error") == "" {
 		t.Fatal("the summary does not print the report's note")
 	}
 }

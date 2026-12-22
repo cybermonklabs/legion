@@ -321,7 +321,7 @@ func TestEdgeReadsListOnlyTheTokensProjects(t *testing.T) {
 	rig.placeElsewhere(t, "ses_infra_agent", "INFRA")
 	rig.placeElsewhere(t, "ses_no_project")
 	for role, holder := range map[string]string{"legion-priv-priv-2-tester": peer, "legion-infra-infra-2-tester": peer} {
-		if _, err := rig.deps.registry.SetRole(holder, "test-machine", role, false); err != nil {
+		if _, _, err := rig.deps.registry.SetRole(holder, "test-machine", role, false); err != nil {
 			t.Fatalf("claim %s for %s: %v", role, holder, err)
 		}
 	}
@@ -786,7 +786,7 @@ func TestAnEdgeRegistryReadNamesNothingOfAGoneOrStoppedSessionOfAnotherProject(t
 	}
 	requireUnknownSession(t, rig.call(t, http.MethodGet, token, "/v1/registry/"+gone, ""), "GET /v1/registry/"+gone)
 
-	if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: stopped, Title: "elsewhere", LastSeen: time.Now().UnixMilli()}); err != nil {
+	if err := known.RecordWithin(t.Context(), session.KnownSession{SessionID: stopped, Title: "elsewhere", LastSeen: time.Now().UnixMilli()}, nil); err != nil {
 		t.Fatalf("record %s as a known session: %v", stopped, err)
 	}
 	if _, ok := known.Get(stopped); !ok {
