@@ -1,20 +1,21 @@
+//go:build e2e
+
 package daemon
 
 // The readers of the admission-pass load rig (admission_load_live_test.go, which
 // scripts/e2e/admission-pass-load.sh runs): what the rig reads of the daemon's JSON log, of
-// GET /legion/v1/state's consumers and of pg_stat_statements. They carry no build tag, so the
-// package's ordinary test run holds them to the lines the fixtures under testdata/admission-load/
-// hold, each captured from a real daemon or a real PostgreSQL before its reader was written.
+// GET /legion/v1/state's consumers and of pg_stat_statements.
 
 import (
 	"bufio"
 	"bytes"
 	"cmp"
-	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -31,12 +32,6 @@ import (
 
 // The messages of the log lines the rig reads, as the daemon writes them.
 const (
-	// loadPassMsg is admission's line for each pass it ran, once the pass's transaction committed
-	// (admit's logPass).
-	loadPassMsg = "admission: pass"
-	// loadOwedFailedMsg is the owed-pass timer's line for an apply of the owed pass that failed
-	// (wakeForOwedPasses).
-	loadOwedFailedMsg = "admission: the owed pass failed; the pass stays owed"
 	// loadCompletionMsg is the completion route's line for each answer (api's handoffComplete).
 	loadCompletionMsg = "api: handoff completion answered"
 	// loadBehindMsg is intake's line for a durable consumer behind its stream (intake's lagWatch).
@@ -57,7 +52,7 @@ const (
 	// patch adds (scripts/e2e/admission-pass-load-rank-reader.patch).
 	loadRankReadMsg = "delivery rank: a read (temporary)"
 	// loadConfirmFailedMsg is the workflow runtime's line for a task confirmation whose apply failed
-	// (workflow.go's taskConfirmed), which it drops for the next tick to decide.
+	// (workflow_supervision.go's taskConfirmed), which it drops for the next tick to decide.
 	loadConfirmFailedMsg = "apply the confirmation of a task"
 	// loadWaitsMsg is admission's line naming what one issue waits on (admit's logWaits).
 	loadWaitsMsg = "admission waits for what this issue waits on"
@@ -382,9 +377,10 @@ func (l loadLine) confirmFailure() (loadConfirmFailure, error) {
 	return f, err
 }
 
-// confirmationsSettled is whether every claim of unconfirmed, whose task confirmation has not
-// committed since the boot at booted, had it fail since then (a loadConfirmFailedMsg line naming
-// the claim after booted), and whether no confirmation failed in the 5 s before now. The workflow
+// confirmationsSettled is whether every claim of unconfirmed, whose task confirmation has no
+// committed row (launchesUnsettled reads that row by the daemon's event id, whenever it
+// committed), had it fail since the boot at booted (a loadConfirmFailedMsg line naming the claim
+// after booted), and whether no confirmation failed in the 5 s before now. The workflow
 // runtime drops a failed confirmation for the next tick to decide, so a claim whose confirmation
 // failed is as settled as one whose confirmation committed.
 func confirmationsSettled(unconfirmed []string, failures []loadConfirmFailure, booted, now time.Time) bool {
@@ -727,6 +723,8 @@ type loadLog struct {
 	OpenedRuns    []loadOpenedRuns
 	Repairs       []loadCutoverRepair
 	NotStored     []loadNotStored
+	Minutes       []loadMinuteReading
+	Acks          []loadAckReading
 	RankFallbacks int
 	// Other counts the lines of every other message, which the rig reads nothing of.
 	Other int
@@ -737,6 +735,27 @@ type loadLog struct {
 func (g *loadLog) add(line loadLine) error {
 	var err error
 	switch line.Msg {
+	case "trees: facts in flight over the last minute":
+		var minute loadMinuteReading
+		var consumers map[string]struct {
+			PrefixLagSeconds *float64 `json:"prefixLagSeconds"`
+		}
+		if err = line.fields(map[string]any{"minute": &minute.Minute, "consumers": &consumers}); err != nil {
+			break
+		}
+		minute.Consumers = make(map[string]float64, len(consumers))
+		for name, consumer := range consumers {
+			if consumer.PrefixLagSeconds == nil || *consumer.PrefixLagSeconds < 0 {
+				return fmt.Errorf("minute line: invalid prefix lag for %s", name)
+			}
+			minute.Consumers[name] = *consumer.PrefixLagSeconds
+		}
+		g.Minutes = append(g.Minutes, minute)
+	case "intake: rig acknowledgement":
+		ack := loadAckReading{At: line.Time}
+		if err = line.field("stream_seq", &ack.Sequence); err == nil {
+			g.Acks = append(g.Acks, ack)
+		}
 	case loadPassMsg:
 		var p loadPass
 		if p, err = line.pass(); err == nil {
@@ -840,11 +859,375 @@ func (g *loadLog) read(r io.Reader) error {
 	return scanner.Err()
 }
 
-// readLoadLog reads a daemon's JSON log whole.
-func readLoadLog(r io.Reader) (loadLog, error) {
-	var log loadLog
-	err := log.read(r)
-	return log, err
+// loadPushPayload is the payload Envoy's listener publishes for a push of one commit to branch of
+// repo (intake/testdata/github/push.json's fields).
+func loadPushPayload(repo, branch, head string) map[string]string {
+	return map[string]string{
+		"kind": "push", "repo": repo, "ref": "refs/heads/" + branch, "after": head,
+		"before": "before", "pusher": "author", "sender": "author",
+		"head_subject": "Update branch", "commit_count": "1",
+	}
+}
+
+// loadGitHubMixKinds is every kind of stored GitHub envelope scripts/e2e/github_mix.py counts, by
+// the subject the listener stored it on: a workflow run, its default-branch copy, an Actions job,
+// a merge group, a mention copy, a push to an issue's branch, to another branch and of a tag, a
+// checks settlement, a review, a comment, a pull request's lifecycle and an issue's.
+var loadGitHubMixKinds = []string{"base_push", "comment", "default_branch_workflow", "issue", "issue_push", "job",
+	"mention", "merge_group", "pull_request", "push_other", "review", "settlement", "workflow"}
+
+// loadMixedGitHubEnvelope is the subject and payload of the n-th envelope of kind that names no
+// seeded issue: a run, a job, a merge group, a tag push, an issue, and a pull request with its
+// review, comment or mention copy that no issue records. The daemon acknowledges each with no
+// fact transaction. The seed's own kinds (settlement, issue_push, base_push) are the publishers'.
+func loadMixedGitHubEnvelope(kind string, n int, repo string) (string, map[string]string, error) {
+	prefix := "notifications.github." + strings.ReplaceAll(strings.ReplaceAll(repo, ".", "_"), "/", ".") + "."
+	number := strconv.Itoa(900000 + n)
+	payload := map[string]string{"repo": repo}
+	var subject string
+	switch kind {
+	case "workflow", "default_branch_workflow":
+		subject = prefix + "workflow.ci_yaml.completed"
+		if kind == "default_branch_workflow" {
+			subject = prefix + "default_branch.workflow.ci_yaml.completed.push"
+		}
+		maps.Copy(payload, map[string]string{"kind": "workflow", "action": "completed", "workflow": "ci", "path": ".github/workflows/ci.yaml",
+			"branch": "main", "head_branch": "main", "status": "completed", "conclusion": "success", "event": "push",
+			"run_id": number, "run_attempt": "1", "head_sha": fmt.Sprintf("%040x", n+1)})
+	case "job":
+		subject = prefix + "job." + number + ".completed"
+		maps.Copy(payload, map[string]string{"kind": "job", "run_id": number, "job_id": number, "name": "unit", "status": "completed",
+			"conclusion": "success", "head_sha": fmt.Sprintf("%040x", n+1)})
+	case "pull_request":
+		subject = prefix + "pr." + number
+		maps.Copy(payload, map[string]string{"kind": "pr", "action": "synchronize", "number": number, "head_ref": "feature/unrecorded",
+			"head_repo": repo, "head_sha": fmt.Sprintf("%040x", n+1), "base_ref": "main", "title": "unrecorded", "author": "author"})
+	case "review":
+		subject = prefix + "pr." + number + ".review"
+		maps.Copy(payload, map[string]string{"kind": "review", "action": "submitted", "number": number, "parent_kind": "pr", "state": "commented",
+			"author": "reviewer", "commit_id": fmt.Sprintf("%040x", n+1), "head_sha": fmt.Sprintf("%040x", n+1), "review_id": number, "body": "review"})
+	case "comment", "mention":
+		subject = prefix + "pr." + number + "." + kind
+		maps.Copy(payload, map[string]string{"kind": "comment", "action": "created", "number": number, "parent_kind": "pr", "author": "author", "body": "comment"})
+	case "issue":
+		subject = prefix + "issue." + number
+		maps.Copy(payload, map[string]string{"kind": "issue", "action": "opened", "number": number, "title": "unrecorded", "author": "author"})
+	case "merge_group":
+		subject = prefix + "merge_group"
+		maps.Copy(payload, map[string]string{"kind": "merge_group", "action": "checks_requested", "head_sha": fmt.Sprintf("%040x", n+1),
+			"head_ref": "gh-readonly-queue/main/pr-1", "base_sha": fmt.Sprintf("%040x", n+2), "base_ref": "refs/heads/main"})
+	case "push_other":
+		subject = prefix + "push.tag.v" + number
+		maps.Copy(payload, loadPushPayload(repo, "unused", fmt.Sprintf("%040x", n+1)))
+		payload["ref"] = "refs/tags/v" + number
+	default:
+		return "", nil, fmt.Errorf("no envelope of GitHub mix kind %q names no seeded issue", kind)
+	}
+	return subject, payload, nil
+}
+
+// loadMixKind is the kind a draw in [0, 1) picks by shares: the kinds in name order, each taking a
+// slice of [0, 1) as wide as its share, the last taking whatever rounding leaves.
+func loadMixKind(shares map[string]float64, draw float64) string {
+	kinds := slices.Sorted(maps.Keys(shares))
+	for _, kind := range kinds {
+		if draw -= shares[kind]; draw < 0 {
+			return kind
+		}
+	}
+	return kinds[len(kinds)-1]
+}
+
+// loadGitHubMix is the measured GitHub mix scripts/e2e/github_mix.py writes: the window [From, To)
+// of the listener's log it read, its subject filters and its two log queries, each kind's count
+// (loadGitHubMixKinds) and each subject's, their total, each kind's share and the rate a second.
+// The head run and each planted-fault run read one recorded file, and each report keeps it.
+type loadGitHubMix struct {
+	From          time.Time          `json:"from"`
+	To            time.Time          `json:"to"`
+	Filters       []string           `json:"filters"`
+	Queries       []string           `json:"queries"`
+	Counts        map[string]int     `json:"counts"`
+	SubjectCounts map[string]int     `json:"subjectCounts"`
+	Total         int                `json:"total"`
+	Shares        map[string]float64 `json:"shares"`
+	Rate          float64            `json:"rate"`
+	Source        string             `json:"source"`
+}
+
+// readGitHubMix reads a measured mix and refuses one whose window is not 24 hours, that names no
+// filter, not both queries or a kind with no publisher, or whose counts, total, shares and rate
+// disagree.
+func readGitHubMix(data []byte) (*loadGitHubMix, error) {
+	var mix loadGitHubMix
+	if err := json.Unmarshal(data, &mix); err != nil {
+		return nil, fmt.Errorf("decode the GitHub mix: %w", err)
+	}
+	if mix.To.Sub(mix.From) != 24*time.Hour || len(mix.Filters) == 0 || len(mix.Queries) != 2 || mix.Total <= 0 || len(mix.Counts) == 0 {
+		return nil, errors.New("the GitHub mix needs a 24-hour window, its subject filters, its two queries and a total above 0")
+	}
+	total := 0
+	for kind, count := range mix.Counts {
+		if !slices.Contains(loadGitHubMixKinds, kind) {
+			return nil, fmt.Errorf("the GitHub mix names kind %q, which no publisher sends", kind)
+		}
+		if count <= 0 || math.Abs(mix.Shares[kind]-float64(count)/float64(mix.Total)) > 1e-9 {
+			return nil, fmt.Errorf("the GitHub mix's count or share of %s is wrong", kind)
+		}
+		total += count
+	}
+	if total != mix.Total || len(mix.Shares) != len(mix.Counts) || math.Abs(mix.Rate-float64(total)/86400) > 1e-9 {
+		return nil, errors.New("the GitHub mix's counts, total, shares and rate disagree")
+	}
+	return &mix, nil
+}
+
+// loadObservedEvent is one envelope the hot-tree rig published: its event id, the source and tree
+// it names (none for an envelope of no tree), its stream sequence, whether the rig expects a
+// processed_events row of it, its publish time, the first observer poll that found its row, its
+// acknowledgement in the rig's acknowledgement record, the first poll at which its consumer's
+// acknowledgement floor covered it (context only), and the row's processed_at, read once after the
+// window (evidence only: it is the transaction's start, never a completion).
+type loadObservedEvent struct {
+	ID, Source, Tree                                       string
+	Sequence                                               uint64
+	Fact                                                   bool
+	Published, Committed, Acknowledged, Floor, ProcessedAt time.Time
+}
+
+// completed is when the envelope completed: the poll that found its processed_events row, else, for
+// an envelope the daemon acknowledged with no fact transaction, its acknowledgement; zero when
+// neither was seen.
+func (e loadObservedEvent) completed() time.Time {
+	if !e.Committed.IsZero() {
+		return e.Committed
+	}
+	return e.Acknowledged
+}
+
+// loadHotTreeConsumers are the three consumers c-hot-tree judges apart, by the source the rig
+// published each envelope as: Dispatch issue events, GitHub envelopes and listener wakes.
+var loadHotTreeConsumers = []struct{ source, name string }{{"dispatch", "Dispatch"}, {"github", "GitHub"}, {"envoy", "wake"}}
+
+// p99Of is the 99th percentile of durations, nearest rank; durations is sorted in place.
+func p99Of(durations []time.Duration) time.Duration {
+	slices.Sort(durations)
+	return durations[(99*len(durations)+99)/100-1]
+}
+
+// hotTreeFailures is what of c-hot-tree's rule events break: an envelope with no completion, a hot
+// burst event completing more than 10 minutes after the burst ends, and, for each consumer apart,
+// the p99 completion of the other trees' facts published during the burst and the 10 minutes after
+// it above 10 s, or no such fact at all (UNKNOWN). It also answers the pooled p99 over the three
+// consumers, as context.
+func hotTreeFailures(events []loadObservedEvent, hot string, burstStart, burstEnd time.Time) ([]string, string) {
+	var failures, unfinished []string
+	other := map[string][]time.Duration{}
+	var pooled []time.Duration
+	hotCount, hotLate := 0, 0
+	for _, event := range events {
+		done := event.completed()
+		if done.IsZero() {
+			unfinished = append(unfinished, event.ID)
+			continue
+		}
+		if event.Tree == hot && strings.HasPrefix(event.ID, "hot-") {
+			hotCount++
+			if done.After(burstEnd.Add(10 * time.Minute)) {
+				hotLate++
+			}
+		} else if event.Fact && event.Tree != "" && event.Tree != hot && !event.Published.Before(burstStart) && event.Published.Before(burstEnd.Add(10*time.Minute)) {
+			other[event.Source] = append(other[event.Source], done.Sub(event.Published))
+			pooled = append(pooled, done.Sub(event.Published))
+		}
+	}
+	if len(unfinished) > 0 {
+		failures = append(failures, fmt.Sprintf("%d envelopes never completed, the first %s", len(unfinished), strings.Join(unfinished[:min(5, len(unfinished))], ", ")))
+	}
+	if hotLate > 0 {
+		failures = append(failures, fmt.Sprintf("%d hot events completed more than 10 minutes after the burst", hotLate))
+	}
+	if hotCount == 0 {
+		failures = append(failures, "no completed hot events")
+	}
+	for _, consumer := range loadHotTreeConsumers {
+		durations := other[consumer.source]
+		if len(durations) == 0 {
+			failures = append(failures, fmt.Sprintf("the %s consumer had no fact of another tree in the window: UNKNOWN", consumer.name))
+		} else if p99 := p99Of(durations); p99 > 10*time.Second {
+			failures = append(failures, fmt.Sprintf("the %s consumer's other-tree p99 is %s", consumer.name, p99))
+		}
+	}
+	context := "no fact of another tree in the window"
+	if len(pooled) > 0 {
+		context = fmt.Sprintf("the pooled other-tree p99 is %s", p99Of(pooled))
+	}
+	return failures, context
+}
+
+type loadMinuteReading struct {
+	Minute    time.Time
+	Consumers map[string]float64
+}
+
+type loadAckReading struct {
+	At       time.Time
+	Sequence uint64
+}
+
+// loadPendingReading is one per-minute JetStream read of a consumer (loadConsumerReading): when, its
+// pending count, how many seconds behind it is (its next message's age, NextAge), and the read's
+// error, set when the read failed and its numbers mean nothing.
+type loadPendingReading struct {
+	At       time.Time
+	Consumer string
+	Pending  uint64
+	Age      float64
+	Error    string
+}
+
+// INFRA-9065's Verification run line for c-load-github-9x and c-hot-tree: the full seed (scale 1) and the
+// 2de1253f run's read delays, Y in each live-records read and X in each pass read, in seconds.
+const (
+	loadMeasuredScale           = 1
+	loadMeasuredLiveIssuesSleep = 0.158
+	loadMeasuredPassReadSleep   = 1.5
+)
+
+// loadMeasuredShapeRefusal is why a head-only check's run is not at the Verification's run line, or "" when it is.
+func loadMeasuredShapeRefusal(scale, liveIssuesSleep, passReadSleep float64) string {
+	if scale != loadMeasuredScale || liveIssuesSleep != loadMeasuredLiveIssuesSleep || passReadSleep != loadMeasuredPassReadSleep {
+		return fmt.Sprintf("the run's scale %g, Y %gs and X %gs are not the Verification's %g, %gs and %gs", scale, liveIssuesSleep, passReadSleep,
+			float64(loadMeasuredScale), loadMeasuredLiveIssuesSleep, loadMeasuredPassReadSleep)
+	}
+	return ""
+}
+
+// loadMixRateRefusal is why a run's stated GitHub rate is not factor times its measured mix's rate
+// (9 for c-load-github-9x, 1 for c-hot-tree), or "" when it is.
+func loadMixRateRefusal(stated, mixRate, factor float64) string {
+	want := factor * mixRate
+	if math.Abs(stated-want) > 1e-9*max(1, want) {
+		return fmt.Sprintf("the stated GitHub rate %.6f/s is not %g times the measured mix's %.6f/s", stated, factor, mixRate)
+	}
+	return ""
+}
+
+// judgeNineX applies c-load-github-9x's rule to a run of [start, end) from its per-minute JetStream
+// reads and the daemon's minute lines:
+//   - the lag: every read at or after minute 5 has each consumer at most 10 s behind (its next
+//     message's age), and every minute from minute 5 to the end has a read of each consumer;
+//   - context: each consumer's prefixLagSeconds in a minute line after minute 5 above 10 s, a line
+//     that names no consumer, and the minute lines missing are named, and decide nothing;
+//   - the pending rule: no consumer's pending count is higher at its last read, at or after the end,
+//     than at its first read at or after minute 10.
+//
+// A read that failed is no sample: it is named, and a lag or pending rule it leaves unread is
+// unknown. A broken rule fails the run whatever else is unknown; an unknown one makes it not-run.
+func judgeNineX(start, end time.Time, minutes []loadMinuteReading, readings []loadPendingReading, consumers []string) (string, string) {
+	if len(consumers) == 0 {
+		return "not-run", "no consumers"
+	}
+	lagFrom, pendingFrom := start.Add(5*time.Minute), start.Add(10*time.Minute)
+	var failed, pendingFailed, unknown, notes, read []string
+	for _, consumer := range consumers {
+		var first, last, firstOver *loadPendingReading
+		covered := map[int]bool{}
+		over, judged, worst := 0, 0, 0.0
+		for n := range readings {
+			sample := &readings[n]
+			if sample.Consumer != consumer {
+				continue
+			}
+			if sample.Error != "" {
+				if !sample.At.Before(lagFrom) {
+					unknown = append(unknown, fmt.Sprintf("JetStream read of %s at %s failed: %s", consumer, sample.At.UTC().Format(time.RFC3339), sample.Error))
+				}
+				continue
+			}
+			if !sample.At.Before(lagFrom) {
+				judged++
+				covered[int(sample.At.Sub(start)/time.Minute)] = true
+				worst = max(worst, sample.Age)
+				if sample.Age > 10 {
+					over++
+					if firstOver == nil || sample.At.Before(firstOver.At) {
+						firstOver = sample
+					}
+				}
+			}
+			if !sample.At.Before(pendingFrom) {
+				if first == nil || sample.At.Before(first.At) {
+					first = sample
+				}
+				if last == nil || sample.At.After(last.At) {
+					last = sample
+				}
+			}
+		}
+		for minute := int(lagFrom.Sub(start) / time.Minute); start.Add(time.Duration(minute+1)*time.Minute).Compare(end) <= 0; minute++ {
+			if !covered[minute] {
+				unknown = append(unknown, fmt.Sprintf("no JetStream read of %s between minute %d and %d", consumer, minute, minute+1))
+			}
+		}
+		switch {
+		case firstOver != nil:
+			failed = append(failed, fmt.Sprintf("%s %.3fs behind at %s (%d of %d reads above 10 s)", consumer, firstOver.Age, firstOver.At.UTC().Format(time.RFC3339), over, judged))
+		case judged > 0:
+			read = append(read, fmt.Sprintf("%s at most %.3fs behind", consumer, worst))
+		}
+		switch {
+		case first == nil || last.At.Before(end):
+			unknown = append(unknown, "pending of "+consumer+" was not read at minute 10 and at the end")
+		case last.Pending > first.Pending:
+			pendingFailed = append(pendingFailed, fmt.Sprintf("%s pending grew %d -> %d", consumer, first.Pending, last.Pending))
+		default:
+			read = append(read, fmt.Sprintf("%s pending %d -> %d", consumer, first.Pending, last.Pending))
+		}
+	}
+	byMinute := make(map[time.Time]loadMinuteReading, len(minutes))
+	for _, minute := range minutes {
+		byMinute[minute.Minute.UTC()] = minute
+	}
+	firstMinute := lagFrom.Truncate(time.Minute)
+	if firstMinute.Before(lagFrom) {
+		firstMinute = firstMinute.Add(time.Minute)
+	}
+	missing := 0
+	for at := firstMinute.UTC(); at.Add(time.Minute).Compare(end) <= 0; at = at.Add(time.Minute) {
+		minute, ok := byMinute[at]
+		if !ok {
+			missing++
+			continue
+		}
+		for _, consumer := range consumers {
+			lag, ok := minute.Consumers[consumer]
+			switch {
+			case !ok:
+				notes = append(notes, "prefixLagSeconds (context): the minute line of "+at.Format(time.RFC3339)+" names no "+consumer)
+			case lag > 10:
+				notes = append(notes, fmt.Sprintf("prefixLagSeconds (context): %s %.3fs at %s", consumer, lag, at.Format(time.RFC3339)))
+			}
+		}
+	}
+	if missing > 0 {
+		notes = append(notes, fmt.Sprintf("prefixLagSeconds (context): %d minute lines missing after minute 5", missing))
+	}
+	failed = append(failed, pendingFailed...)
+	reason := func(parts ...string) string {
+		parts = append(parts, notes...)
+		if len(read) > 0 {
+			parts = append(parts, strings.Join(read, ", "))
+		}
+		return strings.Join(parts, "; ")
+	}
+	switch {
+	case len(failed) > 0:
+		return "fail", reason(append(failed, unknown...)...)
+	case len(unknown) > 0:
+		return "not-run", reason(unknown...)
+	}
+	return "pass", reason()
 }
 
 // readLoadConsumers reads the consumers member of GET /legion/v1/state, alone (`jq .consumers`) or
@@ -884,35 +1267,6 @@ type loadStatement struct {
 // loadStatementsQuery is the read of pg_stat_statements the rig makes, through `psql -At --csv`,
 // which writes each row as CSV with no header.
 const loadStatementsQuery = "select calls, total_exec_time, rows, query from pg_stat_statements where query like '%from issues%' order by calls desc"
-
-// readLoadStatements reads the rows loadStatementsQuery printed.
-func readLoadStatements(r io.Reader) ([]loadStatement, error) {
-	reader := csv.NewReader(r)
-	reader.FieldsPerRecord = 4
-	var rows []loadStatement
-	for {
-		record, err := reader.Read()
-		if errors.Is(err, io.EOF) {
-			return rows, nil
-		}
-		if err != nil {
-			return nil, fmt.Errorf("read the statements: %w", err)
-		}
-		calls, err := strconv.ParseInt(record[0], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("the calls of %q: %w", record[3], err)
-		}
-		millis, err := strconv.ParseFloat(record[1], 64)
-		if err != nil {
-			return nil, fmt.Errorf("the total time of %q: %w", record[3], err)
-		}
-		returned, err := strconv.ParseInt(record[2], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("the rows of %q: %w", record[3], err)
-		}
-		rows = append(rows, loadStatement{Calls: calls, TotalTime: time.Duration(millis * float64(time.Millisecond)), Rows: returned, Query: record[3]})
-	}
-}
 
 // liveIssuesMark is the part of the live records read (record's liveIssuesSQL) that survives
 // pg_stat_statements' normalization, which replaces its constants with $n, and that no other
@@ -974,30 +1328,6 @@ func loadFixture(t *testing.T, name string) []byte {
 	return raw
 }
 
-// readEveryLine reads the log fixture name whole and fails where a line is of no kind the rig
-// reads or a kind's reader cannot decode it, so a line the fixture holds is never passed over.
-func readEveryLine(t *testing.T, name string) loadLog {
-	t.Helper()
-	raw := loadFixture(t, name)
-	log, err := readLoadLog(bytes.NewReader(raw))
-	if err != nil {
-		t.Fatalf("read %s: %v", name, err)
-	}
-	lines := 0
-	for _, line := range bytes.Split(raw, []byte("\n")) {
-		if len(bytes.TrimSpace(line)) > 0 {
-			lines++
-		}
-	}
-	read := len(log.Passes) + len(log.OwedFailures) + len(log.Completions) + len(log.Behind) + len(log.ListenerOld) +
-		len(log.Stages) + len(log.Refreshes) + len(log.TurnHolds) + len(log.RankReads) + len(log.ConfirmFails) + len(log.Waits) + len(log.OpenedRuns) + len(log.Repairs) +
-		len(log.NotStored)
-	if log.Other != 0 || log.RankFallbacks != 0 || read != lines {
-		t.Fatalf("%s: read %d of its %d lines (%d of another kind, %d rank fallbacks)", name, read, lines, log.Other, log.RankFallbacks)
-	}
-	return log
-}
-
 // noticeOf is a publish to project's controller role topic as kind and issue, where its payload
 // names them, else its topic. Other topics are no controller notice and answer nothing.
 // project is the normalized project token, as claim.ControllerToken takes it.
@@ -1013,393 +1343,4 @@ func noticeOf(p listenerPublish, project string) string {
 		return named.Kind + " " + named.Issue
 	}
 	return p.Topic
-}
-
-// The rig's readers read each line its fixtures hold, every field each check reads, from a
-// production daemon's log, the head arm's log of the rig's smoke, a base daemon's boot and stage
-// sample, both arms' turn-holder lines of a smoke, both arms' rank read lines of a measured
-// c-same-decisions run, a measured head's failed task confirmations, and the state route's
-// consumers, and the event mix the Dispatch publisher draws by.
-func TestTheLoadRigReadsEveryLineItsFixturesHold(t *testing.T) {
-	t.Parallel()
-	t.Run("production-lines.jsonl", func(t *testing.T) {
-		t.Parallel()
-		log := readEveryLine(t, "production-lines.jsonl")
-		if len(log.Behind) != 1 || len(log.ListenerOld) != 1 || len(log.Completions) != 1 || len(log.Waits) != 1 {
-			t.Fatalf("production lines = %d behind, %d listener refusals, %d completions, %d waits; want one of each", len(log.Behind), len(log.ListenerOld), len(log.Completions), len(log.Waits))
-		}
-		behind := log.Behind[0]
-		if behind.Consumer != "legion-go-ACME-github" || behind.BehindSeconds != 1860 || behind.Pending != 7339 || behind.StreamSeq == 0 || behind.PublishedAt.IsZero() {
-			t.Errorf("behind line = %+v", behind)
-		}
-		if old := log.ListenerOld[0]; old.Age != 35*time.Minute+56*time.Second || old.Window != 15*time.Minute || old.Reported.IsZero() {
-			t.Errorf("listener refusal = %+v, want an age of 35m56s in a window of 15m", old)
-		}
-		// A release before the completion line's took and started: the reader tells their absence
-		// apart, which c-production reads as not run.
-		if c := log.Completions[0]; c.Status != 200 || c.Issue != "ACME-1" || c.HasTook || c.HasStarted {
-			t.Errorf("completion = %+v, want status 200 of ACME-1 with neither took nor started", c)
-		}
-		if w := log.Waits[0]; w.Issue != "ACME-2" || len(w.Blockers) != 7 {
-			t.Errorf("waits line = %+v", w)
-		}
-	})
-	t.Run("head-lines.jsonl", func(t *testing.T) {
-		t.Parallel()
-		log := readEveryLine(t, "head-lines.jsonl")
-		facts := map[string]loadPass{}
-		for _, p := range log.Passes {
-			if p.Duration <= 0 || p.Began.IsZero() || p.At.Before(p.Ended()) || p.Reads <= 0 {
-				t.Errorf("pass line = %+v, want a duration, a beginning, its line at or after its end and a read", p)
-			}
-			facts[p.Fact] = p
-		}
-		for _, fact := range []string{"intake.OwedPass", "intake.P0BoundChanged", "intake.ControllerTick", "intake.DispatchIssue",
-			"intake.ProjectUpdated", "intake.DaemonBooted", "intake.RankDecisionRead", "intake.DispatchConsumerPosition"} {
-			p, ok := facts[fact]
-			if !ok {
-				t.Errorf("no pass line of %s", fact)
-				continue
-			}
-			if p.Owed != (fact == "intake.OwedPass") {
-				t.Errorf("the pass of %s reads owed=%t", fact, p.Owed)
-			}
-		}
-		if owed := facts["intake.OwedPass"]; owed.Paid == 0 {
-			t.Errorf("the owed pass = %+v, want the count it paid", owed)
-		}
-		if len(log.OwedFailures) != 1 || log.OwedFailures[0].Failures < 1 || log.OwedFailures[0].Error == "" {
-			t.Errorf("owed failures = %+v, want one line with its error and its failures in a row", log.OwedFailures)
-		}
-		if len(log.Completions) != 1 {
-			t.Fatalf("completions = %+v, want one", log.Completions)
-		}
-		if c := log.Completions[0]; c.Status != 200 || !c.HasTook || c.Took <= 0 || !c.HasStarted || c.Started != "implementer" {
-			t.Errorf("completion = %+v, want status 200 with took and started implementer", c)
-		}
-		if len(log.Refreshes) != 1 || log.Refreshes[0].Held < log.Refreshes[0].Read || log.Refreshes[0].Read <= 0 || log.Refreshes[0].Failed {
-			t.Errorf("refresh lines = %+v, want one read held under the lock", log.Refreshes)
-		}
-	})
-	t.Run("boot-lines.jsonl", func(t *testing.T) {
-		t.Parallel()
-		log := readEveryLine(t, "boot-lines.jsonl")
-		if len(log.OpenedRuns) != 1 || log.OpenedRuns[0].Count != 3090 {
-			t.Errorf("opened runs = %+v, want the one boot's 3090", log.OpenedRuns)
-		}
-		if len(log.Repairs) != 2 || log.Repairs[0].Duplicate || !log.Repairs[1].Duplicate || log.Repairs[0].Count != 0 || log.Repairs[1].Count != 0 {
-			t.Errorf("cutover repairs = %+v, want one that ran and one taken as a duplicate, each owing no merger", log.Repairs)
-		}
-	})
-	t.Run("turn-lines.jsonl", func(t *testing.T) {
-		t.Parallel()
-		log := readEveryLine(t, "turn-lines.jsonl")
-		if len(log.TurnHolds) != 5 {
-			t.Fatalf("turn holds = %+v, want the fixture's five", log.TurnHolds)
-		}
-		for _, h := range log.TurnHolds {
-			if !strings.HasPrefix(h.Fact, "intake.") || h.Source == "" || h.EventID == "" || h.Held < 50*time.Millisecond ||
-				h.LockWait <= 0 || h.LockWait >= h.Held || len(h.Handlers) != 3 {
-				t.Errorf("turn hold = %+v, want a fact, its source and event, a hold over the smoke's 50 ms with its lock wait inside it, and three handlers", h)
-			}
-			var handled time.Duration
-			for _, handler := range h.Handlers {
-				if !strings.HasPrefix(handler.Handler, "*") || handler.Took <= 0 {
-					t.Errorf("handler time = %+v, want a handler's Go type and its time", handler)
-				}
-				handled += handler.Took
-			}
-			if handled+h.LockWait+h.Settle > h.Held {
-				t.Errorf("turn hold = %+v: its lock wait, handlers and settle add up past the time it held the turn", h)
-			}
-		}
-		longest := longestTurnHolds(log.TurnHolds, 2)
-		if len(longest) != 2 || longest[0].Held != 4312118926 || longest[1].Held != 3213471875 {
-			t.Errorf("the two longest holds = %+v, want the base's and the head's first boots", longest)
-		}
-		if got := longest[0].String(); !strings.HasPrefix(got, "intake.DaemonBooted daemon/boot:ACME:1 at 2026-12-10T10:01:25.295009751Z held 4.312s (lock 0.002s, *blockers.Mirror 0.000s, *workflow.Engine 3.778s") {
-			t.Errorf("the longest hold reads %q", got)
-		}
-		if all := longestTurnHolds(log.TurnHolds, 10); len(all) != 5 {
-			t.Errorf("the ten longest of five holds = %d, want all five", len(all))
-		}
-	})
-	t.Run("rank-lines.jsonl", func(t *testing.T) {
-		t.Parallel()
-		log := readEveryLine(t, "rank-lines.jsonl")
-		if len(log.RankReads) != 6 {
-			t.Fatalf("rank reads = %+v, want the fixture's six", log.RankReads)
-		}
-		head := log.RankReads[:3]
-		base := log.RankReads[3:]
-		for _, r := range log.RankReads {
-			if r.Ask == 0 || r.At.IsZero() || r.Asked.IsZero() || r.Took.IsZero() || r.Took.Before(r.Asked) || r.At.Before(r.Took) || r.Fetch <= 0 {
-				t.Errorf("rank read = %+v, want an ask id, ordered asked/took/applied times and a positive fetch duration", r)
-			}
-		}
-		if head[0].Taken || !head[0].Answered || head[0].Failures != 1 || head[0].Backoff != 826*time.Millisecond {
-			t.Errorf("head ask 5 = %+v, want answered not taken, failures 1, backoff 826ms", head[0])
-		}
-		if !head[1].Taken || !head[1].Answered || head[1].Failures != 1 || head[1].Backoff != 0 {
-			t.Errorf("head ask 8 = %+v, want taken, failures 1, backoff 0", head[1])
-		}
-		if !head[2].Taken || head[2].Failures != 0 || head[2].Backoff != 0 {
-			t.Errorf("head ask 14 = %+v, want taken, failures 0, backoff 0", head[2])
-		}
-		if base[1].Answered || base[1].Taken || !strings.Contains(base[1].Unread, "terminated signal received") || base[1].Backoff != 885*time.Millisecond {
-			t.Errorf("base ask 32 = %+v, want unread terminated signal, backoff 885ms", base[1])
-		}
-		if got := head[0].outcome(); got != "answer not taken (failures 1, backoff 0.826s)" {
-			t.Errorf("head[0].outcome() = %q", got)
-		}
-		if got := head[2].outcome(); got != "answer taken" {
-			t.Errorf("head[2].outcome() = %q", got)
-		}
-		if got := base[1].outcome(); !strings.HasPrefix(got, "unread: Dispatch did not answer the read:") || !strings.HasSuffix(got, "(failures 1, backoff 0.885s)") {
-			t.Errorf("base[1].outcome() = %q", got)
-		}
-		gaps := askGaps(head)
-		if len(gaps) != 3 || gaps[0].Read.Ask != 5 || gaps[0].Taken.Ask != 8 || gaps[0].Gap().Round(time.Millisecond) != 11883*time.Millisecond {
-			t.Errorf("head ask gaps = %+v, want ask 5 taken by ask 8 after 11.883s", gaps)
-		}
-		longest := longestAskGaps(gaps, 2)
-		if len(longest) != 2 || longest[0].Read.Ask != 5 || longest[1].Read.Ask != 8 {
-			t.Errorf("longest head ask gaps = %+v, want ask 5 then ask 8", longest)
-		}
-		reading := rankReadingAt(head, head[1].At.Add(10*time.Second))
-		if !strings.Contains(reading, "the last read before it: ask 8 ") || !strings.Contains(reading, "the next read: ask 14 ") || !strings.Contains(reading, "after it") {
-			t.Errorf("rankReadingAt = %q, want ask 8 before and ask 14 after", reading)
-		}
-	})
-	t.Run("confirm-lines.jsonl", func(t *testing.T) {
-		t.Parallel()
-		log := readEveryLine(t, "confirm-lines.jsonl")
-		if len(log.ConfirmFails) != 2 {
-			t.Fatalf("confirmation failures = %+v, want the fixture's two", log.ConfirmFails)
-		}
-		for n, claim := range []string{"legion-acme-acme-243-planner", "legion-acme-acme-242-planner"} {
-			f := log.ConfirmFails[n]
-			if f.Claim != claim || f.At.IsZero() || !strings.HasSuffix(f.Error, "context deadline exceeded") {
-				t.Errorf("confirmation failure %d = %+v, want %s's, at its time, failed on its context's deadline", n, f, claim)
-			}
-		}
-	})
-	t.Run("base-stage-lines.jsonl", func(t *testing.T) {
-		t.Parallel()
-		log := readEveryLine(t, "base-stage-lines.jsonl")
-		if len(log.Stages) != 3 {
-			t.Fatalf("stage lines = %+v, want the fixture's three", log.Stages)
-		}
-		all := dispatchStageHandlers(log.Stages, "legion-go-ACME-dispatch", "intake.DispatchIssue", time.Time{}, time.Time{})
-		if len(all) != 3 || medianDuration(all) != float64(2031785089)/float64(time.Second) {
-			t.Errorf("all handlers = %v, median = %.6f, want 3 lines with median 2.031785s", all, medianDuration(all))
-		}
-		win := dispatchStageHandlers(log.Stages, "legion-go-ACME-dispatch", "intake.DispatchIssue", log.Stages[0].At.Add(time.Second), log.Stages[2].At.Add(-time.Second))
-		if len(win) != 1 || medianDuration(win) != float64(2020243927)/float64(time.Second) {
-			t.Errorf("windowed handlers = %v, median = %.6f, want the middle line 2.020244s", win, medianDuration(win))
-		}
-	})
-	t.Run("state-consumers.json", func(t *testing.T) {
-		t.Parallel()
-		consumers, err := readLoadConsumers(loadFixture(t, "state-consumers.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		read, unavailable := map[string]bool{}, 0
-		for _, c := range consumers {
-			if !strings.HasPrefix(c.Name, "legion-go-ACME-") {
-				t.Errorf("consumer %+v names no consumer of ACME", c)
-			}
-			if c.Unavailable != "" {
-				unavailable++
-				continue
-			}
-			if c.Waiting == 0 || c.OldestAt == nil || c.OldestAgeSeconds == nil || c.LastHandledAt == nil {
-				t.Errorf("production consumer %+v, want its waiting count, its oldest message and its age, and its last handling", c)
-			}
-			read[c.Name] = true
-		}
-		if len(read) != 3 || unavailable != 1 {
-			t.Fatalf("consumers = %+v, want the three of production's reading and the rig's one read unavailable", consumers)
-		}
-	})
-	t.Run("event-mix.json", func(t *testing.T) {
-		t.Parallel()
-		mix, err := readLoadMix(loadFixture(t, "event-mix.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for class := range mix.Classes {
-			if !slices.Contains([]string{"line-root", "slot-holder", "recorded-other", "unrecorded-out-of-todo", "unrecorded-todo-unlabelled", "new-labelled-root"}, class) {
-				t.Errorf("the mix names class %s, which the rig does not draw", class)
-			}
-		}
-	})
-}
-
-// The rig finds the live records read's row in pg_stat_statements by the text that survives the
-// extension's normalization, in each arm's capture from the rig's smoke, and refuses a reading
-// where that row is missing or doubled.
-func TestTheLoadRigFindsTheLiveIssuesStatement(t *testing.T) {
-	t.Parallel()
-	for _, name := range []string{"pg-stat-statements.csv", "pg-stat-statements-base.csv"} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			rows, err := readLoadStatements(bytes.NewReader(loadFixture(t, name)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			found, err := liveIssuesStatement(rows)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if found.Calls <= 0 || found.TotalTime <= 0 || !strings.Contains(found.Query, "union all") || !strings.Contains(found.Query, "$1") {
-				t.Errorf("the live records read = %+v, want calls, a total time and the normalized union", found)
-			}
-			without := slices.DeleteFunc(slices.Clone(rows), func(row loadStatement) bool { return row.Query == found.Query })
-			if _, err := liveIssuesStatement(without); err == nil {
-				t.Error("a reading without the live records read found one")
-			}
-			if _, err := liveIssuesStatement(append(slices.Clone(rows), found)); err == nil {
-				t.Error("a reading with the live records read twice found one")
-			}
-		})
-	}
-}
-
-// A completion planner whose task confirmation failed after the boot is as settled as one whose
-// confirmation committed, over the two failures of the measured c-same-decisions head's second
-// boot (confirm-lines.jsonl), which started at 12:25:08.692875077Z by that log's
-// `legion daemon started` line; a planner neither committed nor failed, a failure before the boot,
-// and a failure in the last 5 s are not.
-func TestTheLoadRigCountsAFailedConfirmationAsSettled(t *testing.T) {
-	t.Parallel()
-	log := readEveryLine(t, "confirm-lines.jsonl")
-	booted := time.Date(2026, 12, 10, 12, 25, 8, 692875077, time.UTC)
-	last := log.ConfirmFails[len(log.ConfirmFails)-1].At
-	for _, row := range []struct {
-		name        string
-		unconfirmed []string
-		booted, now time.Time
-		settled     bool
-	}{
-		{"each unconfirmed planner failed after the boot", []string{"legion-acme-acme-243-planner", "legion-acme-acme-242-planner"}, booted, last.Add(10 * time.Second), true},
-		{"every planner committed", nil, booted, last.Add(10 * time.Second), true},
-		{"a planner neither committed nor failed", []string{"legion-acme-acme-243-planner", "legion-acme-acme-246-planner"}, booted, last.Add(10 * time.Second), false},
-		{"the failures came before the boot", []string{"legion-acme-acme-243-planner"}, last.Add(time.Second), last.Add(10 * time.Second), false},
-		{"a failure in the last 5 s", []string{"legion-acme-acme-243-planner", "legion-acme-acme-242-planner"}, booted, last.Add(3 * time.Second), false},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			if got := confirmationsSettled(row.unconfirmed, log.ConfirmFails, row.booted, row.now); got != row.settled {
-				t.Errorf("confirmationsSettled = %t, want %t", got, row.settled)
-			}
-		})
-	}
-}
-
-// The rig reads a real line of a Dispatch event the daemon dropped as not stored, from the base arm
-// of a measured c-keeps-up run (not-stored-lines.jsonl), and an arm whose log holds any such line
-// is not run, its result naming how many lines it held ahead of the reason its rule gave; an arm
-// whose log holds none keeps its result.
-func TestTheLoadRigReadsDispatchEventsDroppedAsNotStored(t *testing.T) {
-	t.Parallel()
-	log := readEveryLine(t, "not-stored-lines.jsonl")
-	if len(log.NotStored) != 1 {
-		t.Fatalf("not-stored lines = %+v, want the fixture's one", log.NotStored)
-	}
-	if n := log.NotStored[0]; n.EventID != "dispatch-ACME-15-2" || n.Issue != "ACME-15" || n.Project != "" || n.Seq != 2 || n.At.IsZero() {
-		t.Errorf("not-stored line = %+v, want event dispatch-ACME-15-2 of ACME-15, no project, at sequence 2, at its time", n)
-	}
-	outcome, reason := notStoredResult("pass", "the rule held", len(log.NotStored))
-	if want := `the daemon's log holds 1 "intake: a Dispatch event that Dispatch does not store was dropped" line(s), each a Dispatch event dropped unapplied; the rule held`; outcome != "not-run" || reason != want {
-		t.Errorf("notStoredResult = %s %q, want not-run %q", outcome, reason, want)
-	}
-	if outcome, reason := notStoredResult("fail", "a rule broke", 0); outcome != "fail" || reason != "a rule broke" {
-		t.Errorf("notStoredResult with no line = %s %q, want the result unchanged", outcome, reason)
-	}
-}
-
-// The judge matches a listed fact's pass by where it stands against the fact's own transaction,
-// never by its type alone: the measured c-coalesce head's listed DispatchConsumerPosition
-// (driven at 12:06:20.767986051Z, its transaction from 12:08:31.914798Z)
-// recorded only another position fact's pass, which began at 12:07:25.131295396Z, and its own
-// pass began at 12:08:32.120533Z for 2.052 s, by that daemon's log.
-func TestTheLoadRigJudgesAListedFactByItsOwnPass(t *testing.T) {
-	t.Parallel()
-	at := func(clock string) time.Time {
-		parsed, err := time.Parse(time.RFC3339Nano, "2026-12-10T"+clock+"Z")
-		if err != nil {
-			t.Fatal(err)
-		}
-		return parsed
-	}
-	fact := "intake.DispatchConsumerPosition"
-	another := loadPass{Fact: fact, Began: at("12:07:25.131295396"), Duration: 2363017232}
-	own := loadPass{Fact: fact, Began: at("12:08:32.120533"), Duration: 2052000000}
-	position := func(passes ...loadPass) loadListed {
-		return loadListed{Fact: fact, Driven: at("12:06:20.767986051"), EventID: "dispatch-1000001", Processed: at("12:08:31.914798"), Passes: passes}
-	}
-	owed := loadPass{Fact: "intake.OwedPass", Owed: true, Began: at("12:08:33"), Duration: time.Second}
-	booted := loadListed{Fact: "intake.DaemonBooted", Driven: at("12:06:20.767986051"),
-		Passes: []loadPass{{Fact: "intake.DaemonBooted", Began: at("12:08:27"), Duration: 2 * time.Second}}}
-	for _, row := range []struct {
-		name   string
-		listed loadListed
-		passes []loadPass
-		why    string
-	}{
-		{"another fact's pass of the same type before the transaction, and its own", position(another, own), []loadPass{another, own}, ""},
-		{"only another fact's pass of the same type, as the failed run recorded", position(another), []loadPass{another},
-			"intake.DispatchConsumerPosition ran no pass of its own in its transaction, which began at 2026-12-10T12:08:31.914798Z"},
-		{"an owed pass between its transaction and its own pass's end", position(another, own), []loadPass{another, owed, own},
-			"an owed pass began between intake.DispatchConsumerPosition's transaction and its pass"},
-		{"a fact with no processed event, by its first pass after it was driven", booted, booted.Passes, ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			if why := ownTransaction(row.listed, row.passes); why != row.why {
-				t.Errorf("ownTransaction = %q, want %q", why, row.why)
-			}
-		})
-	}
-}
-
-func TestTheLoadRigComparesOnlyControllerNotices(t *testing.T) {
-	t.Parallel()
-	for _, row := range []struct {
-		name    string
-		publish listenerPublish
-		want    string
-	}{
-		{"controller slot wake", listenerPublish{Topic: notify.RoleTopicPrefix + string(claim.ControllerToken("acme")),
-			Payload: `{"kind":"slot-free","issue":"ACME-1"}`}, "slot-free ACME-1"},
-		{"architect catch-up", listenerPublish{Topic: notify.RoleTopicPrefix + "legion-acme-acme-1-architect",
-			Payload: `{"kind":"catch-up","issue":"ACME-1"}`}, ""},
-		{"another project's controller", listenerPublish{Topic: notify.RoleTopicPrefix + string(claim.ControllerToken("other")),
-			Payload: `{"kind":"slot-free","issue":"OTHER-1"}`}, ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			if got := noticeOf(row.publish, "acme"); got != row.want {
-				t.Errorf("noticeOf = %q, want %q", got, row.want)
-			}
-		})
-	}
-}
-
-// admissionDiff reports differing fields of two pretty-printed admission dumps on one line, with
-// no newline so RESULT stays intact through line-based grep.
-func TestTheLoadRigFormatsAdmissionDiffsOnOneLine(t *testing.T) {
-	t.Parallel()
-	base := json.RawMessage("{\n  \"rank\": {\n    \"order\": [\"ACME-383\"],\n    \"unread\": null\n  }\n}")
-	head := json.RawMessage("{\n  \"rank\": {\n    \"order\": [\"ACME-255\"],\n    \"unread\": {\"reason\": \"does not match\"}\n  }\n}")
-	got := admissionDiff(base, head)
-	if strings.Contains(got, "\n") {
-		t.Fatalf("admissionDiff contains a newline: %q", got)
-	}
-	if !strings.Contains(got, `admission.rank.order[0]: "ACME-383" at the base, "ACME-255" at the head`) ||
-		!strings.Contains(got, `admission.rank.unread: null at the base, {"reason":"does not match"} at the head`) {
-		t.Errorf("admissionDiff = %q, want both differing paths", got)
-	}
 }

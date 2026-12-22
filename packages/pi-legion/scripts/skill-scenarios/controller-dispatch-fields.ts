@@ -24,7 +24,7 @@ const under = (prefix: string, members: string) =>
 // object name does not exempt new members of that object.
 const BODY = exclusions(
   [
-    "actor agent assignee default_assignee owner session sessions.[] session_ids.[]",
+    "actor agent assignee default_assignee owner session sessions.[] session_ids.[] step_session",
     "attribution or recipients",
   ],
   [under("actor", ACTOR_MEMBERS), "writer identity and origin"],
@@ -33,7 +33,7 @@ const BODY = exclusions(
     "routing or membership",
   ],
   [
-    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] parent project project.[]",
+    "advances.[] artifact artifact_id ask_id blocked_by.[] check components.ids.[] id issue key needs.[] needs_add.[] needs_remove.[] parent project project.[]",
     "references to other records",
   ],
   [
@@ -114,6 +114,30 @@ const SCOPED_BODY = [
     fields: exclusions([
       "profile",
       "the role profile the daemon launched the run's agent with (legacy or rebuilt), not person-written prose",
+    ]),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
+      ["PUT", "/api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"],
+    ]),
+    fields: exclusions(
+      [
+        "step report",
+        "the attesting run's step record id and its handoff id, references to other records",
+      ],
+      ["source_head read_head", "commit ids, references to code"],
+      ["verdict", "pass, fail or read, a state tag the daemon writes, not person-written prose"]
+    ),
+  },
+  {
+    match: routes([
+      ["PUT", "/api/v1/issues/{key}/plans/{id}"],
+      ["PUT", "/api/v2/issues/{key}/plans/{id}"],
+    ]),
+    fields: exclusions([
+      "tasks.[].attesters.[].task",
+      "the id of a plan task that attests another, a task identifier",
     ]),
   },
   {
@@ -248,6 +272,13 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/delivery-rank"],
+      ["POST", "/api/v2/delivery-rank"],
+    ]),
+    fields: exclusions(["issues.[]", "issue keys of a read-only rank request"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/settings/new-issue/_test"],
       ["POST", "/api/v2/_test/settings/new-issue"],
     ]),
@@ -262,10 +293,31 @@ const SCOPED_BODY = [
   },
   {
     match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/block-cut"],
+      ["POST", "/api/v2/_test/artifacts/{id}/block-cut"],
+    ]),
+    fields: exclusions(["block_id excerpt text", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/artifacts/{id}/_test/stored-version"],
+      ["POST", "/api/v2/_test/artifacts/{id}/stored-version"],
+    ]),
+    fields: exclusions(["markdown task_progress yjs_update_v1_b64", "test-only control input"]),
+  },
+  {
+    match: routes([
       ["POST", "/api/v1/writes/_test/slow"],
       ["POST", "/api/v2/_test/writes/slow"],
     ]),
     fields: exclusions(["method path", "test-only control input"]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/github/_test/age"],
+      ["POST", "/api/v2/_test/github/age"],
+    ]),
+    fields: exclusions(["github_user_id person repository", "test-only control input"]),
   },
   {
     match: routes([
@@ -281,6 +333,15 @@ const SCOPED_BODY = [
         "words.[]",
         "the person's selection of words already in that ask or document, addressing the passage to define",
       ]
+    ),
+  },
+  {
+    // The project daemon's outage write: its `last_error` is the start error the outage issue's
+    // comment quotes, a text field of the route (dispatch-routes.ts).
+    match: routes([["POST", "/api/v2/projects/{key}/legion-outages"]]),
+    fields: exclusions(
+      ["action", "state or routing tags (join or end)"],
+      ["subject", "references to other records (the obligation's subject)"]
     ),
   },
 ];

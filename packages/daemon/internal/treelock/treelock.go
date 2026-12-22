@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // Kind is a scope's mode. Take refuses the zero value.
@@ -34,6 +35,7 @@ const (
 type PullRequestRef struct {
 	Repo   string
 	Number int
+	Alias  string
 }
 
 // HeadRef names the head branch of every pull request recorded on it in a repository. A branch
@@ -60,6 +62,9 @@ type Scope struct {
 	// one on the head, and no tree where it does not (ForPullRequestHeadIfRecorded, recordedHeads).
 	OptionalHeads []HeadRef
 	Base          *BaseRef
+	ExtraBases []BaseRef
+	// LinkOwners names pull requests whose existing links a recorder can refuse or reassign.
+	LinkOwners []PullRequestRef
 	// IssueKeys are issues whose own key, `issue/<key>`, the take holds beside the tree keys: the
 	// key of an issue that is not recorded, which a resting step's writers and readers of an
 	// unrecorded ancestor all hold (ProjectReadOfAncestors, the design_gates fence).
@@ -180,6 +185,7 @@ func ForOwnIssueIfRecorded(issue string) Scope {
 // and the pull request's Branch where the fact names it (a link read's).
 type MergedRef struct {
 	Repo   string
+	Alias string
 	Number int
 	Base   string
 	Branch string
@@ -192,7 +198,7 @@ type MergedRef struct {
 // requests on that branch (ProjectReadOfBase); one that joins them after the read before the take
 // is of a tree the take does not hold, and a write the merge makes to it trips the write fence.
 func ForMergedPullRequest(repo string, number int, base string) Scope {
-	return Scope{Kind: KindTrees, PullRequests: []PullRequestRef{{Repo: repo, Number: number}},
+	return Scope{Kind: KindTrees, OptionalPullRequests: []PullRequestRef{{Repo: repo, Number: number}},
 		Merged: &MergedRef{Repo: repo, Number: number, Base: base}}
 }
 
@@ -207,7 +213,7 @@ func ForMergedPullRequest(repo string, number int, base string) Scope {
 // shared attempt with no write (ErrConditionFailed): the write runs again exclusive.
 func ForApproval(repo string, number int) Scope {
 	ref := PullRequestRef{Repo: repo, Number: number}
-	return Scope{Kind: KindTrees, PullRequests: []PullRequestRef{ref}, Approval: &ref}
+	return Scope{Kind: KindTrees, OptionalPullRequests: []PullRequestRef{ref}, Approval: &ref}
 }
 
 // SharedUnfencedForTests is the shared barrier with no tree key, no write fence and no read
@@ -275,6 +281,7 @@ type hold struct {
 	issueKeys []string
 	projects  []string
 	base      *BaseRef
+	extraBases []BaseRef
 	unfenced  bool
 }
 
@@ -285,6 +292,15 @@ func (h *Held) Projects() []string {
 		return nil
 	}
 	return h.taken.projects
+}
+
+// HeldTrees returns the roots covered by a shared take. The returned slice is read-only.
+func HeldTrees(ctx context.Context) ([]string, bool) {
+	h := HeldOf(ctx)
+	if h == nil || h.taken == nil || h.taken.kind == KindExclusive || h.taken.unfenced {
+		return nil, false
+	}
+	return h.taken.roots, true
 }
 
 // covers is whether the hold has the key of every root.
@@ -298,12 +314,14 @@ func (h *hold) covers(roots []string) bool {
 }
 
 // Held follows one transaction and its savepoints: its project and isolation, whether the runner
-// opened it, and its one take. A transaction takes once (Take's first take); every later take is
-// answered from that hold, so the record holds at most one.
+// opened it, whether a test waived its barrier (WaiveForTests), and its one take. A transaction
+// takes once (Take's first take); every later take is answered from that hold, so the record holds
+// at most one.
 type Held struct {
 	project string
 	iso     pgx.TxIsoLevel
 	runner  bool
+	waived  bool
 	fenced  bool
 	taken   *hold
 	ended   bool
@@ -325,6 +343,20 @@ func HeldOf(ctx context.Context) *Held {
 // ensures refuse otherwise (ErrNotRunner). Production calls it only in the runner; a test calls it
 // for a transaction it began itself in the runner's place (testpg.Held, testpg.TakeExclusive).
 func (h *Held) MarkRunner() { h.runner = true }
+
+// WaiveForTests marks the record's transaction as one whose takes send nothing: a test's fact that
+// runs with no fact gate and no barrier anywhere in its transaction (testpg.TransactUnserialized),
+// so only the identity keys put it in series with another fact. Taking the barrier inside it, in a
+// handler that asks for it after the identity keys, would take the two in the reverse of a normal
+// fact's order, and PostgreSQL ends one of two such facts as a deadlock (40P01). Outside a test
+// binary it panics (testing.Testing), and the writer walk refuses any production call of it, so
+// production never waives a barrier.
+func (h *Held) WaiveForTests() {
+	if !testing.Testing() {
+		panic("treelock: WaiveForTests outside a test binary")
+	}
+	h.waived = true
+}
 
 // MarkFenced notes that the runner's own attempt (store.TransactScoped) opened the record's
 // transaction, whose exclusive take keeps the cross-project fence legion_take_exclusive sets. A
@@ -377,11 +409,8 @@ func heldFor(ctx context.Context, tx pgx.Tx) (*Held, error) {
 
 // Take takes scope's locks as the first statement of the write: the barrier, exclusive or shared,
 // and for KindTrees each resolved root's key in ascending hashtext order. Under Serial every scope
-// is Exclusive of the projects it names, so that an exclusive attempt Next sends again holding the
-// project of a tree the fence refused (LGT04) holds that project's barrier. A transaction takes
-// once; a later take sends nothing for an exclusive hold or a shared hold whose keys cover the
-// scope, and answers ErrNeedsExclusive for any other, never asking PostgreSQL for an upgrade. It
-// refuses what heldFor refuses, and an invalid scope.
+// is Exclusive of the projects it names. A transaction takes once; a later take checks the held
+// scope, never asks PostgreSQL for an upgrade. A test-only waiver takes nothing and runs no hook.
 func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	if scope.Kind != KindExclusive && scope.Kind != KindTrees && scope.Kind != KindNone {
 		return errors.New("tree lock: invalid scope")
@@ -392,6 +421,9 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	h, err := heldFor(ctx, tx)
 	if err != nil {
 		return err
+	}
+	if h.waived {
+		return nil
 	}
 	if scope.Approval != nil && h.taken == nil {
 		// The read before the take is a hint of where the approval begins (ErrSlotOwed); the read
@@ -429,6 +461,11 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			return err
 		}
 	}
+	if len(scope.LinkOwners) != 0 {
+		if scope, err = withLinkOwners(ctx, tx, scope); err != nil {
+			return err
+		}
+	}
 	if scope.Merged != nil {
 		if scope, err = withMergedTrees(ctx, tx, scope); err != nil {
 			return err
@@ -439,6 +476,17 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			project, _, _ := strings.Cut(issue, "-")
 			return !strings.EqualFold(project, h.project)
 		})
+	}
+	if scope.Kind != KindExclusive && (h.taken == nil || h.taken.kind != KindExclusive) {
+		if scope, err = resolveRequiredRenames(ctx, tx, scope); err != nil {
+			return err
+		}
+		if scope, err = recordedPullRequests(ctx, tx, scope); err != nil {
+			return err
+		}
+		if scope, err = recordedHeads(ctx, tx, scope); err != nil {
+			return err
+		}
 	}
 	if current := h.taken; current != nil {
 		if current.kind == KindExclusive {
@@ -476,12 +524,6 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 		}
 		projects = scope.Projects
 	} else {
-		if scope, err = recordedPullRequests(ctx, tx, scope); err != nil {
-			return err
-		}
-		if scope, err = recordedHeads(ctx, tx, scope); err != nil {
-			return err
-		}
 		repos, numbers, err := pullRequestArgs(scope.PullRequests)
 		if err != nil {
 			return err
@@ -500,7 +542,7 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 			}
 		}
 	}
-	h.taken = &hold{kind: scope.Kind, roots: roots, issueKeys: scope.IssueKeys, projects: projects, base: scope.Base, unfenced: scope.unfenced}
+	h.taken = &hold{kind: scope.Kind, roots: roots, issueKeys: scope.IssueKeys, projects: projects, base: scope.Base, extraBases: scope.ExtraBases, unfenced: scope.unfenced}
 	startFlight(scope.Kind, roots)
 	if err := runAfterTake(ctx, scope, roots); err != nil {
 		return err
@@ -531,14 +573,17 @@ func Take(ctx context.Context, tx pgx.Tx, scope Scope) error {
 	return nil
 }
 
-// approvalOwesSlot is whether an approval of pull request ref owes its issue's slot: the pull
-// request is recorded and its issue stands in reviewing (phase.Reviewing, whose text this package,
-// which imports no package of the daemon's, writes itself), so the approval's move out of
-// reviewing binds the slot past the review (ForApproval).
+// approvalOwesSlot is an early hint for the default plan only. A stored multi-step or
+// joined round is judged by the workflow and the admission pass's guard, not issue.phase.
 func approvalOwesSlot(ctx context.Context, tx pgx.Tx, ref PullRequestRef) (bool, error) {
 	var reviewing bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from pull_requests p join issues i on i.key = p.issue
-		where lower(p.repo) = lower($1) and p.number = $2 and i.phase = 'reviewing')`, ref.Repo, ref.Number).Scan(&reviewing); err != nil {
+		where lower(p.repo) in (lower($1), lower($3)) and p.number = $2 and i.phase = 'reviewing'
+		  and not exists (select 1 from plan_tasks t where t.issue = i.key and t.generation = i.generation
+			and (t.task <> 'default' or exists (
+				select 1 from plan_steps s where s.issue = t.issue and s.generation = t.generation
+				and s.task = t.task and s.role <> 'reviewer' and s.type = 'review')))`,
+		ref.Repo, ref.Number, ref.Alias).Scan(&reviewing); err != nil {
 		return false, fmt.Errorf("read whether the approval of %s#%d owes its issue's slot: %w", ref.Repo, ref.Number, err)
 	}
 	return reviewing, nil
@@ -603,14 +648,13 @@ func issueMoves(ctx context.Context, tx pgx.Tx, ref MoveRef) (bool, error) {
 	return moves, nil
 }
 
-// withSessionClaims is scope naming, beside its claims, the claim of project that holds each of
-// its sessions (claim_sessions, as record's SessionClaim reads one), read before the take. A claim
-// that moves to another tree between this read and the take is caught where the fact writes: the
-// write fence refuses a row of a tree the take does not hold, and the fact runs again exclusive.
+// withSessionClaims keeps the trees of the persisted claims the listener can read, including
+// released claims. A session may match a release claim and another row, so keep both trees.
 func withSessionClaims(ctx context.Context, tx pgx.Tx, project string, scope Scope) (Scope, error) {
 	var claims []string
-	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct claim), '{}') from claim_sessions
-		where lower(project) = lower($1) and kind = 'session' and name = any($2::text[]) and claim <> ''`, project, scope.Sessions).Scan(&claims); err != nil {
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct c.token), '{}')
+		from unnest($2::text[]) s(session) join claims c on md5(c.session) = md5(s.session)
+			and c.session = s.session and c.session <> '' where c.project = lower($1)`, project, scope.Sessions).Scan(&claims); err != nil {
 		return scope, fmt.Errorf("read the claims of the sessions %v: %w", scope.Sessions, err)
 	}
 	scope.Claims = append(slices.Clone(scope.Claims), claims...)
@@ -658,7 +702,8 @@ func withNewsTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
 
 // mergedRow is pull request $2 of repository $1 (compared without case) as the record holds it:
 // its repository, branch and base.
-const mergedRow = `select repo, branch, base from pull_requests where lower(repo) = lower($1) and number = $2`
+const mergedRow = `select repo, branch, base from pull_requests where lower(repo) in (lower($1), lower($3)) and number = $2
+	order by (lower(repo) <> lower($1)) limit 1`
 
 // mergedTrees is the trees of the pull requests a merge of branch $2 of repository $1 reads
 // (workflow's merged): the open ones based on its branch (tellBaseMerged's OpenPullRequestsOnBase,
@@ -668,9 +713,10 @@ const mergedRow = `select repo, branch, base from pull_requests where lower(repo
 // hold.
 const mergedTrees = `select coalesce(array_agg(distinct i.tree order by i.tree), '{}')
 	from pull_requests p join issues i on i.key = p.issue
-	where (p.repo = $1 and p.base = $2 and p.state = 'open')
-	   or (lower(p.repo) = lower($1) and p.stacked_check_base = $2 and p.stacked_check_base <> '')
-	   or (lower(p.repo) = lower($1) and p.branch <> '' and p.branch in ($3, $4))`
+	where lower(p.repo) in (lower($1), lower($5))
+	  and ((p.base = $2 and (p.state = 'open' or (p.state = 'merged' and p.merged_into_issue_base)))
+		   or (p.stacked_check_base = $2 and p.stacked_check_base <> '')
+		   or (p.branch <> '' and p.branch in ($3, $4)))`
 
 // withMergedTrees is scope holding, beside the merged pull request's tree, the trees of the pull
 // requests its merge reads (mergedTrees), read before the take, with the merged pull request's
@@ -683,7 +729,7 @@ const mergedTrees = `select coalesce(array_agg(distinct i.tree order by i.tree),
 func withMergedTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
 	merged := scope.Merged
 	repo, branch, base := merged.Repo, merged.Branch, ""
-	err := tx.QueryRow(ctx, mergedRow, merged.Repo, merged.Number).Scan(&repo, &branch, &base)
+	err := tx.QueryRow(ctx, mergedRow, merged.Repo, merged.Number, merged.Alias).Scan(&repo, &branch, &base)
 	if errors.Is(err, pgx.ErrNoRows) {
 		repo, branch, err = merged.Repo, merged.Branch, nil
 	}
@@ -693,12 +739,34 @@ func withMergedTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error)
 	if branch == "" {
 		return scope, nil
 	}
+	other := merged.Alias
+	if strings.EqualFold(other, repo) {
+		other = merged.Repo
+	}
 	var trees []string
-	if err := tx.QueryRow(ctx, mergedTrees, repo, branch, base, merged.Base).Scan(&trees); err != nil {
+	if err := tx.QueryRow(ctx, mergedTrees, repo, branch, base, merged.Base, other).Scan(&trees); err != nil {
 		return scope, fmt.Errorf("read the trees a merge of %s#%d reads: %w", merged.Repo, merged.Number, err)
 	}
 	scope.Trees = append(slices.Clone(scope.Trees), trees...)
 	scope.Base = &BaseRef{Repo: repo, Branch: branch}
+	if other != "" {
+		scope.ExtraBases = append(scope.ExtraBases, BaseRef{Repo: other, Branch: branch})
+	}
+	return scope, nil
+}
+
+func withLinkOwners(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
+	repos, numbers, err := pullRequestArgs(scope.LinkOwners)
+	if err != nil {
+		return scope, err
+	}
+	var roots []string
+	if err := tx.QueryRow(ctx, `select coalesce(array_agg(distinct i.tree), '{}') from unnest($1::text[], $2::int[]) pr(repo, number)
+		join pull_request_links l on lower(l.repo) = lower(pr.repo) and l.number = pr.number
+		join issues i on i.key = l.issue`, repos, numbers).Scan(&roots); err != nil {
+		return scope, fmt.Errorf("read the trees of existing pull request links: %w", err)
+	}
+	scope.Trees = append(slices.Clone(scope.Trees), roots...)
 	return scope, nil
 }
 
@@ -709,30 +777,40 @@ func withMergedTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error)
 // StepsOf, each an issue whose own step's basis ancestor the write tells (workflow's
 // tellBasisChanges).
 type RestingRef struct {
-	Issues, Artifacts, Asks, StepsOf []string
+	Issues, Artifacts, Asks, StepsOf, ChildrenOf []string
 }
 
 // restingTrees is the trees of the steps a RestingRef names, $1 the issues, $2 the documents, $3
 // the requests and $4 the issues whose own steps' basis ancestors the write tells: each read's
 // indexed prefilter, which may name a step the read leaves out, so the take holds at least the
 // trees the cue writes onto.
-const restingTrees = `select coalesce(array_agg(distinct tree order by tree), '{}') from (
-	select i.tree from design_gates g join issues i on i.key = g.issue
-	where g.rests_on && $1::text[] or g.basis_issue = any($1) or g.basis_artifact_id = any($2) or g.basis_pending_ask = any($3)
+const restingTrees = `with keys as (
+	select g.issue as key from design_gates g
+	where g.rests_on && $1::text[] or g.basis_issue = any($1) or g.basis_artifact_id = any($2)
+	   or g.artifact_id = any($2) or g.basis_pending_ask = any($3)
 	union
-	select a.tree from design_gates g join issues a on a.key = g.basis_issue where g.issue = any($4::text[])) trees(tree)`
+	select a.key from design_gates g cross join lateral
+		unnest(coalesce(g.rests_on, '{}') || coalesce(array[g.basis_issue], '{}')) a(key)
+		where g.issue = any($4::text[]) or g.artifact_id = any($2) or g.basis_artifact_id = any($2)
+	union
+	select key from dispatch_issues where parent = any($5::text[])
+)
+select coalesce(array_agg(distinct i.tree) filter (where i.tree is not null), '{}'),
+	coalesce(array_agg(k.key) filter (where i.tree is null), '{}')
+from keys k left join issues i on i.key = k.key where k.key <> ''`
 
 // withRestingTrees is scope holding the trees of the steps its cue writes onto (restingTrees),
 // read before the take. A step that starts resting between this read and the take is of a tree the
 // take does not hold: the cue's write to it trips the write fence, and the cue runs again exclusive.
 func withRestingTrees(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
 	resting := scope.Resting
-	var trees []string
+	var trees, issueKeys []string
 	if err := tx.QueryRow(ctx, restingTrees, nonNil(resting.Issues), nonNil(resting.Artifacts), nonNil(resting.Asks),
-		nonNil(resting.StepsOf)).Scan(&trees); err != nil {
+		nonNil(resting.StepsOf), nonNil(resting.ChildrenOf)).Scan(&trees, &issueKeys); err != nil {
 		return scope, fmt.Errorf("read the trees of the steps resting on %v: %w", *resting, err)
 	}
 	scope.Trees = append(slices.Clone(scope.Trees), trees...)
+	scope.IssueKeys = append(slices.Clone(scope.IssueKeys), issueKeys...)
 	return scope, nil
 }
 
@@ -852,16 +930,20 @@ func RequireTrees(ctx context.Context, tx pgx.Tx, roots ...string) error {
 	return ErrNeedsExclusive
 }
 
-// RequireIssues is RequireTrees of the issues' trees: nil under an exclusive hold, and with
-// nothing held Take(Exclusive()); under a shared hold it reads each issue's tree first, and an
-// issue with no record raises LGT03.
+// RequireIssues checks issue coverage without taking another lock.
 func RequireIssues(ctx context.Context, tx pgx.Tx, issues ...string) error {
-	h := HeldOf(ctx)
-	if h == nil || h.taken == nil {
-		return Take(ctx, tx, Exclusive())
+	h, err := heldFor(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if h.waived {
+		return nil
+	}
+	if h.taken == nil {
+		return ErrNeedsExclusive
 	}
 	if h.taken.kind == KindExclusive {
-		return nil
+		return requireIssueProjects(ctx, tx, h, issues)
 	}
 	roots := make([]string, 0, len(issues))
 	for _, issue := range issues {
@@ -903,6 +985,11 @@ func ProjectReadOfBase(ctx context.Context, repo, branch string) error {
 		if base := h.taken.base; base != nil && strings.EqualFold(base.Repo, repo) && base.Branch == branch {
 			return nil
 		}
+		for _, base := range h.taken.extraBases {
+			if strings.EqualFold(base.Repo, repo) && base.Branch == branch {
+				return nil
+			}
+		}
 	}
 	return ProjectRead(ctx)
 }
@@ -931,6 +1018,9 @@ func ProjectReadOfIssues(ctx context.Context, tx pgx.Tx, issues ...string) error
 // issue key where it is not recorded; ProjectRead otherwise, and for no issue.
 func projectReadOfIssueTrees(ctx context.Context, tx pgx.Tx, what string, issues []string) error {
 	h := HeldOf(ctx)
+	if h != nil && h.taken != nil && h.taken.kind == KindExclusive {
+		return requireIssueProjects(ctx, tx, h, issues)
+	}
 	if len(issues) == 0 || h == nil || h.taken == nil || h.taken.kind != KindTrees || h.taken.unfenced {
 		return ProjectRead(ctx)
 	}
@@ -947,10 +1037,33 @@ func projectReadOfIssueTrees(ctx context.Context, tx pgx.Tx, what string, issues
 	return ErrNeedsExclusive
 }
 
+// requireIssueProjects prevents an exclusive fact from acting on a foreign tree on the strength
+// of its own project's barrier. Refuse before accessing the dependency's state, even when the
+// decision would write only a local row and could never trip the write fence.
+func requireIssueProjects(ctx context.Context, tx pgx.Tx, h *Held, issues []string) error {
+	if !h.fenced || len(issues) == 0 {
+		return nil
+	}
+	var project string
+	err := tx.QueryRow(ctx, `select project from (
+		select legion_tree_project(case when i.key is null then k.key else i.tree end) as project
+		from unnest($1::text[]) k(key) left join issues i on i.key = k.key
+		where i.tree <> '' or (i.key is null and strpos(k.key, '-') > 0)
+	) named where project <> '' and project <> upper($3) and not (project = any($2::text[]))
+	order by project limit 1`, issues, nonNil(h.taken.projects), h.project).Scan(&project)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read projects of the issues %v: %w", issues, err)
+	}
+	return &pgconn.PgError{Code: "LGT04", Detail: project,
+		Message: fmt.Sprintf("tree lock: the exclusive operation needs the barrier of %s", project)}
+}
+
 // AllowProjectRead is ctx under which ProjectRead allows a project-wide read for reason, which the
-// context keeps. It has one named use, the repository-cache refresh (M7), whose caller record's
-// TestOnlyTheCacheRefreshAllowsAProjectRead lists with this reason; a read with no reason is a
-// programming error.
+// context keeps. It has one named use, the repository-cache refresh (M7), whose caller the
+// claimwalk test lists with this reason; a read with no reason is a programming error.
 func AllowProjectRead(ctx context.Context, reason string) context.Context {
 	if reason == "" {
 		panic("treelock.AllowProjectRead needs the reason the read decides no tree state")
@@ -965,24 +1078,9 @@ type Fallback string
 // MaxAttempts is the most attempts the runner makes of one write.
 const MaxAttempts = 3
 
-// fallbacks is Next's table: by SQLSTATE, the fallback a refusal names, and whether the same scope
-// is tried once more before Exclusive.
-var fallbacks = map[string]struct {
-	reason         Fallback
-	sameScopeFirst bool
-}{
-	"LGT01": {"fence", false}, "LGT03": {"unrecorded", false}, "25P02": {"aborted", false},
-	"LGT02": {"placement", true}, "40P01": {"deadlock", true}, "40001": {"aborted", true},
-}
-
-// Next is the scope of the attempt after one that failed with err: LGT02, 40P01 and 40001 keep the
-// scope while attempt < 2 and then move to Exclusive; LGT01, LGT03, 25P02, ErrNeedsExclusive and
-// ErrConditionFailed move to Exclusive at once. LGT04, an exclusive operation's write to a tree of
-// a project whose barrier it does not hold, runs the operation again exclusive holding that
-// project's barrier too (the error's detail), once for each project, whatever the attempt. An
-// Exclusive scope otherwise, an AfterTake hook's error, any other error, or attempt >= MaxAttempts
-// answers ok = false. The exclusive scope Next answers keeps scope's Projects; the runner adds the
-// projects the failed attempt's take resolved.
+// Next retries a failed take by PostgreSQL's fault policy, or runs it exclusive on a scope
+// refusal. LGT04 adds the missing project's barrier to an exclusive attempt without dropping
+// the projects it already holds.
 func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	var hookErr afterTakeError
 	if errors.As(err, &hookErr) {
@@ -1008,15 +1106,12 @@ func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	if errors.Is(err, ErrNeedsExclusive) {
 		return ExclusiveOf(scope.Projects...), "needs exclusive", true
 	}
-	if !isPG {
+	sorted := fault.Postgres(fault.TreeLockFallback, err)
+	if sorted == nil {
 		return Scope{}, "", false
 	}
-	fallback, known := fallbacks[pgerr.Code]
-	if !known {
-		return Scope{}, "", false
+	if sorted.Class == fault.Transient && attempt < 2 {
+		return scope, Fallback(sorted.Code), true
 	}
-	if fallback.sameScopeFirst && attempt < 2 {
-		return scope, fallback.reason, true
-	}
-	return ExclusiveOf(scope.Projects...), fallback.reason, true
+	return ExclusiveOf(scope.Projects...), Fallback(sorted.Code), true
 }

@@ -9,6 +9,7 @@ go_library(
         "launcher.go",
         "machine.go",
         "person.go",
+        "servicebindings.go",
         "settings.go",
         "settingsfields.go",
         "subject.go",
@@ -39,6 +40,7 @@ go_test(
         "subject_test.go",
         "verify_test.go",
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     embed = [":google"],
     deps = [
         "//packages/envoy/internal/cipher/exchange",

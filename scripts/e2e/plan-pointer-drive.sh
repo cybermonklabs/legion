@@ -67,9 +67,9 @@
 #      variable of this shell unset, `OMP_SESSION_STORAGE=file`, an empty `GH_CONFIG_DIR` of the
 #      run's own, and the staged server as its own Dispatch. Its task is an ordinary implementing
 #      assignment whose `Handoff:` line is the one the daemon renders
-#      (packages/daemon/internal/workflow/effects.go), naming plan version 1 and nothing else: it
-#      asks for each task of the plan, each one's line written to a file of the run's own, and for
-#      the round's `implement` handoff body, written to one more file, which a worker with no
+#      (packages/daemon/internal/workflow/effects_tasks.go), naming plan version 1 and nothing else:
+#      it asks for each task of the plan, each one's line written to a file of the run's own, and
+#      for the round's `implement` handoff body, written to one more file, which a worker with no
 #      workspace can all do and which the role prompt reads the plan again before;
 #   5. the watcher, which writes plan.md version 9 - the last design change, with the plan
 #      review's approval of it when --mid-approval is `approved` - the moment the session's first

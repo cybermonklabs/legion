@@ -24,9 +24,9 @@ const SearchIndexBuildRetry = time.Minute
 // did not build them before serving (cmd/dispatch/startup_search_indexes.go). A try that another
 // session held off is logged at INFO and one that failed at ERROR, and each is tried again retry
 // later, a fixed interval, once one read of the catalog says no other process built them meanwhile;
-// a search of the present refuses until they are built (searchIndexesReady). ctx ending is no
-// failure: it is how the server stops the task, and a build whose statement was sent when it ended
-// runs on in its backend, which finishes the index and then frees the key
+// a search of the present reads around the ones not built yet (searchIndexesMissing). ctx ending
+// is no failure: it is how the server stops the task, and a build whose statement was sent when it
+// ended runs on in its backend, which finishes the index and then frees the key
 // (store.BuildSearchIndexes), so the next try, this process's or another's, finds the index built,
 // except in the cases the first comment of store's search_indexes.go names, which leave the index
 // INVALID for the next try to drop and build again.

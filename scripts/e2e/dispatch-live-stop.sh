@@ -58,6 +58,16 @@ mkdir -p "$evidence/logs" "$evidence/checks" "$evidence/sessions"
 # shellcheck source-path=SCRIPTDIR source=lib/omp-home.sh
 . "$root/scripts/e2e/lib/omp-home.sh"
 natives=$(omp_natives_dir)
+# shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
+. "$root/scripts/e2e/lib/host-tools.sh"
+# Everything below runs under the run's own HOME and starts bun, python3 and bunx by name, a build's
+# package scripts and Claude Code's hooks among them; so those go first on PATH, each by its own
+# path, read while HOME is still the caller's (lib/host-tools.sh).
+host_names=(bun python3)
+! command -v bunx >/dev/null || host_names+=(bunx)
+host_bin=$(host_tools "$work/host-bin" "${host_names[@]}") ||
+  fail 'a program the run starts has no path of its own; host_tool said why above'
+PATH=$host_bin:$PATH
 tool_home=${HOME:-}
 unset XDG_CACHE_HOME
 export HOME="$work/home" TMPDIR="$work/tmp" LEGION_E2E_RUN="$work"
@@ -79,6 +89,8 @@ timeout_hook=
 . "$root/scripts/e2e/lib/run-verdict.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/dispatch-identity.sh
 . "$root/scripts/e2e/lib/dispatch-identity.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
+. "$root/scripts/e2e/lib/nats-server.sh"
 
 nats_pid='' listener_pid='' dispatch_pid='' old_dispatch_pid='' no_responder_dispatch_pid='' model_pid='' database_created=''
 cleanup() {
@@ -156,12 +168,14 @@ database=legion_e2e_live_stop_$$_${work##*.}
 database_url=''
 run_database_url_env database_url LEGION_TEST_PG_DSN "$database" 'the run creates and drops a database there' || fail "$database_url"
 if [ -z "${LEGION_E2E_NATS_BIN:-}" ]; then
-  # Resolve the checkout's Go toolchain, then bypass mise so the install honors GOBIN.
+  # The checkout's Go toolchain, resolved under the caller's HOME with none of that HOME's go
+  # settings (GOENV=off), first on PATH for the build.
   (
     cd -- "$root" &&
       build_environment &&
       nats_goroot=$(HOME="$tool_home" GOENV=off go env GOROOT) &&
-      GOBIN="$work/bin" GOROOT="$nats_goroot" "$nats_goroot/bin/go" install github.com/nats-io/nats-server/v2@v2.15.1
+      PATH=$nats_goroot/bin:$PATH &&
+      build_nats_server "$root/packages/envoy" v2.15.4 "$work/bin/nats-server"
   ) >"$evidence/logs/build-nats.log" 2>&1 ||
     fail 'nats-server did not build; see build-nats.log or set LEGION_E2E_NATS_BIN'
 fi
@@ -257,8 +271,9 @@ release_dir=$work/released/node_modules/@sjawhar/pi-envoy
   build_environment
   cd -- "$work/head/packages/envoy" &&
     go build -o "$work/envoy-listener" ./cmd/listener &&
-    go build -ldflags "-X main.buildCommit=$head" -o "$work/dispatch" ./cmd/dispatch
-) >"$evidence/logs/build-go.log" 2>&1 || fail 'Dispatch or the listener did not build; see build-go.log'
+    go build -tags testhooks -ldflags "-X main.buildCommit=$head" -o "$work/dispatch" ./cmd/dispatch &&
+    go build -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+) >"$evidence/logs/build-go.log" 2>&1 || fail 'Dispatch, the listener or fixturebuckets did not build; see build-go.log'
 
 # Claude runs are opt-in, leaving every existing Oh My Pi check and its model unchanged.
 claude_manifest=null
@@ -358,6 +373,9 @@ start_process nats "$nats_bin" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
 until_true 60 'NATS to be ready' grep -q 'Server is ready' "$evidence/logs/nats.log"
 nats_url="nats://127.0.0.1:$(report_port "$evidence/logs/nats.log" 'Listening for client connections on [^ ]*:')"
 [[ $nats_url =~ ^nats://127\.0\.0\.1:[0-9]+$ ]] || fail 'NATS did not report its loopback port'
+# No listener creates a bucket it copies: the run provisions its own server with them
+# before the listener starts.
+provision_fixture_buckets "$work/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
 psql_env LEGION_TEST_PG_DSN -Xq -v ON_ERROR_STOP=1 -c "create database \"$database\"" >"$evidence/logs/create-database.log" 2>&1 ||
   fail 'could not create the rig database; see create-database.log'
 database_created=1

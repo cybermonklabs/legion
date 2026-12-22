@@ -184,6 +184,8 @@ var allowed = map[string]Allowance{
 		Reason: "the read of a base the held scope names"},
 	"internal/record.(*Postgres).StackedCheckWaits": {Guard: "treelock.ProjectReadOfBase",
 		Reason: "the read of a base the held scope names"},
+	"internal/record.(*Postgres).StackedMergesOnBase": {Guard: "treelock.ProjectReadOfBase",
+		Reason: "the reverse carrier walk may read a base the held scope names"},
 	"internal/record.(*Postgres).GatesRestingOn": {Guard: "treelock.ProjectReadOfAncestors",
 		Reason: "every writer of these steps holds the ancestors' keys"},
 	"internal/record.(*Postgres).GatesByPendingAsk": {Guard: "treelock.ProjectReadOfAncestors",

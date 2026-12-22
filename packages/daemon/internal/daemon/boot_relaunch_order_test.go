@@ -19,7 +19,7 @@ import (
 
 // releaseRefusingStore refuses, once for each of its claims, the write that releases that claim's
 // uncertain launch (the claim written queued), as a store whose server refuses the row at the
-// boot's release (a CHECK it breaks, which the rule refuses: supervise.SortClaimWriteFailure) and
+// boot's release (a CHECK it breaks, which fault.ClaimWrite refuses) and
 // takes it at the sweep that retries it.
 type releaseRefusingStore struct {
 	*outboxClaimStore
@@ -100,7 +100,7 @@ func newBootRigEdited(t *testing.T, n int, store supervise.Store, edit func([]su
 			}
 		}
 	}
-	r.sup = newSupervisor(context.Background(), nil, "legion", t.TempDir(), quietLogger())
+	r.sup = newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), quietLogger())
 	r.sup.deps = supervise.Deps{
 		Runtime: r.rt, Conns: fake.NewConns(), Store: store, Specs: outboxSpecs{}, Clock: clock, Log: quietLogger(),
 		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},

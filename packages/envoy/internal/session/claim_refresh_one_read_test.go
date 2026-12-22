@@ -113,7 +113,7 @@ func TestAClaimRefreshReplacesAServerWrittenRecordWithOneNamingItsKey(t *testing
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	prior, own, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
+	prior, own, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"})
 	if err != nil {
 		t.Fatalf("PutClearingGap(%s) over the record republished at %d: %v", sessionID, stored, err)
 	}
@@ -147,7 +147,7 @@ func TestAServerWriteBetweenAClaimRefreshsReadAndItsWriteMakesItReadAgain(t *tes
 	useKV(t, r, seam)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if _, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"}); err != nil {
+	if _, _, _, err := r.PutClearingGap(ctx, sessionID, "edge-a", true, []string{"PRIV"}); err != nil {
 		t.Fatalf("PutClearingGap(%s): %v", sessionID, err)
 	}
 	if raced == 0 {

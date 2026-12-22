@@ -345,7 +345,8 @@ func TestWebhookListenerWithoutAnAlarmTopicMakesItsOwn(t *testing.T) {
 	args := exampleListenerArgs()
 	args.AlarmTopicArn = nil
 	children, _ := runListenerOK(t, args)
-	require.Equal(t, map[string]any{"tags": tags("example-listener")}, inputsOf(t, children, "example-listener-alarms"))
+	require.Equal(t, map[string]any{"tags": tags("example-listener"), "kmsMasterKeyId": "arn:example:example-listener-alarms-key"},
+		inputsOf(t, children, "example-listener-alarms"))
 	requireRegistered(t, children, topicType, "example-listener-alarms")
 	alarm := inputsOf(t, children, "example-listener-publish-failure")
 	require.Equal(t, []any{"arn:example:example-listener-alarms"}, alarm["alarmActions"])
@@ -547,6 +548,32 @@ func TestWebhookListenerRefusesANameTooLongForItsRolesOrItsCloudMapNames(t *test
 		requireInputError(t, err, row.input)
 		require.Empty(t, m.Registrations(), "a refused component registers nothing")
 	}
+}
+
+// The default log group /ecs/<name> is refused past 100 characters and not at exactly 100.
+func TestWebhookListenerRefusesANameTooLongForItsDefaultLogGroup(t *testing.T) {
+	args := exampleListenerArgs()
+	args.LogGroupName = ""
+	m := newMocks()
+	err := m.Run(func(ctx *pulumi.Context) error {
+		_, err := envoyaws.NewWebhookListener(ctx, strings.Repeat("l", 96), args)
+		return err
+	})
+	requireInputError(t, err, "logGroupName")
+	require.Empty(t, m.Registrations(), "a refused component registers nothing")
+
+	name := strings.Repeat("l", 95)
+	m = newMocks()
+	err = m.Run(func(ctx *pulumi.Context) error {
+		provider, err := newAWSProvider(ctx)
+		if err != nil {
+			return err
+		}
+		_, err = envoyaws.NewWebhookListener(ctx, name, args, pulumi.Providers(provider))
+		return err
+	})
+	require.NoError(t, err)
+	require.Equal(t, "/ecs/"+name, inputsOf(t, childrenOf(t, m), name+"-log-group")["name"])
 }
 
 // A cloudMapServiceName the operator gives is theirs: Cloud Map takes a dotted name of up to 127

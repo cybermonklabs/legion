@@ -14,10 +14,11 @@ import (
 )
 
 // treeFenceVersion is the tree fence migration, and treeFenceLockBudget the time its header gives
-// its tries to take every fenced table's lock before it gives up (20261212140121_tree_fence.up.sql).
+// its tries to take every fenced table's lock before it gives up.
 const (
-	treeFenceVersion    = 20261212140121
+	treeFenceVersion    = 20261222035058
 	treeFenceLockBudget = 15 * time.Second
+	treeFenceTriggers   = 83
 )
 
 // fenceWriterStore is a store of a database of its own, migrated through every migration before
@@ -85,7 +86,7 @@ func fenceTriggers(t *testing.T, st *Store) int {
 
 // The tree fence migration waits out another writer that holds one of the fenced tables: each try
 // gives up a table it cannot lock within lock_timeout and lets every table go, and the migration
-// tries again after a pause, so the writer's commit two seconds in lets the next try create all 68
+// tries again after a pause, so the writer's commit two seconds in lets the next try create every
 // triggers. The control is the migration with one try, which fails after 500 ms with the writer
 // still in flight.
 func TestTheTreeFenceMigrationWaitsOutAWriterWithinItsBudget(t *testing.T) {
@@ -111,15 +112,15 @@ func TestTheTreeFenceMigrationWaitsOutAWriterWithinItsBudget(t *testing.T) {
 		t.Errorf("the fence migration ended after %s, before the writer that held listener_reports committed at %s", elapsed, held)
 	}
 	t.Logf("the fence migration created its triggers %s after it began, beside a writer that held listener_reports for %s", elapsed, held)
-	if got := fenceTriggers(t, st); got != 68 {
-		t.Errorf("the fence migration created %d fence triggers, want 68", got)
+	if got := fenceTriggers(t, st); got != treeFenceTriggers {
+		t.Errorf("the fence migration created %d fence triggers, want %d", got, treeFenceTriggers)
 	}
 }
 
 // The tree fence migration gives up when its budget is spent: beside a writer that never lets
 // listener_reports go, it fails with lock_timeout's SQLSTATE 55P03 after treeFenceLockBudget and at
 // most one more try's 500 ms lock wait, and creates no trigger, so the boot returns its error and
-// the daemon's restart tries again; once the writer ends, the next run creates all 68 triggers. The
+// the daemon's restart tries again; once the writer ends, the next run creates every trigger. The
 // control is the migration with one try, which fails after 500 ms, long before its budget.
 func TestTheTreeFenceMigrationGivesUpWhenItsBudgetIsSpent(t *testing.T) {
 	t.Parallel()
@@ -145,7 +146,7 @@ func TestTheTreeFenceMigrationGivesUpWhenItsBudgetIsSpent(t *testing.T) {
 	if ran, err := st.apply(ctx, fence); err != nil || !ran {
 		t.Fatalf("the fence migration once the writer ended: applied %v, %v", ran, err)
 	}
-	if got := fenceTriggers(t, st); got != 68 {
-		t.Errorf("the fence migration's second run created %d fence triggers, want 68", got)
+	if got := fenceTriggers(t, st); got != treeFenceTriggers {
+		t.Errorf("the fence migration's second run created %d fence triggers, want %d", got, treeFenceTriggers)
 	}
 }

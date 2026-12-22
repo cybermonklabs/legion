@@ -100,6 +100,7 @@ func wantNoReason(t *testing.T, line string) {
 // a tester's claim fails the tester's row and the pace; and a share that lets four first-queue
 // wakes out in a row (wakepace's firstRun at 4) fails the pace.
 func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
+	t.Parallel()
 	t.Run("a claim with no mark waits in the second queue whatever its role", func(t *testing.T) {
 		for _, role := range []claim.Role{claim.RoleImplementer, claim.RolePlanner, claim.RoleTester, claim.RoleReviewer,
 			claim.RoleArchitect, claim.RoleMerger} {
@@ -254,7 +255,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 	leftDuringItsWait := func(t *testing.T) (*harness, *Machine, StartWork, time.Time) {
 		t.Helper()
 		holds := true
-		h := pacedHarness(t, wakeRate, phaseHoldsAnswering(&holds, nil))
+		h := pacedHarness(t, wakeRate, stepStandsAnswering(&holds, nil))
 		merger := h.machineFor(mergerClaim(mergerToken, StateQueued))
 		work := StartWork{Phase: phase.Merging, Generation: 1}
 		h.must(RequestSpawn{Claim: h.token})
@@ -364,7 +365,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 			case j.first && c.Role == claim.RoleMerger:
 				h.signOffStart(m, 41)
 			case j.first:
-				h.mustPostTo(m, MessageMarked{Claim: j.token, At: h.clock.Now()})
+				h.markMessage(m, h.clock.Now())
 			}
 			h.mustPostTo(m, RequestSpawn{Claim: j.token})
 		}
@@ -420,6 +421,7 @@ func TestEveryOtherStartKeepsItsQueueAndThePace(t *testing.T) {
 // control: a mark that moves no waiting wake leaves the merger behind the tester, and the message
 // wake goes first.
 func TestASignOffMarkMovesAWaitingWakeToTheFirstQueueAndItsLineNamesTheReason(t *testing.T) {
+	t.Parallel()
 	h := pacedHarness(t, wakeRate)
 	tester := h.machineFor(wakeClaim(secondToken, StateQueued))
 	merger := h.machineFor(mergerClaim(mergerToken, StateQueued))
@@ -434,7 +436,7 @@ func TestASignOffMarkMovesAWaitingWakeToTheFirstQueueAndItsLineNamesTheReason(t 
 		t.Fatalf("the merger's mark wrote %d lines of its waiting wake's move, want 1: %s", len(moved),
 			strings.Join(h.logs.lines("claim="+string(mergerToken)), " | "))
 	}
-	h.mustPostTo(messaged, MessageMarked{Claim: thirdToken, At: h.clock.Now()})
+	h.markMessage(messaged, h.clock.Now())
 	h.mustPostTo(messaged, RequestRuleResume{Claim: thirdToken, Reason: "it owns its issue's phase"})
 
 	order := []claim.Token{mergerToken, thirdToken, secondToken}

@@ -4,11 +4,11 @@
 // (baseline), set on the agent where the pod leaves them unset — when Oh My Pi would otherwise
 // fill them from the working directory's .env — and never on the shim; the Sandbox runtime
 // refuses them, and OMP_SESSION_SQL_DSN_FILE, in the operator's pod (sandbox.CheckPod).
-// Another is OMP_CONFIG_ROOT, which from the pinned Oh My Pi on outranks PI_CONFIG_DIR as the
-// config root the agent directory, models.yml and file sessions live under. The runtime refuses it
-// in the operator's pod and does not set it, and Apply does not either, so a repository's .env that
-// sets it moves the config root: Oh My Pi applies its working directory's .env and then rebuilds its
-// directories (env.ts, refreshDirsFromEnv).
+// Another is OMP_CONFIG_ROOT, which outranks PI_CONFIG_DIR as the config root the agent directory,
+// models.yml and file sessions live under. The runtime refuses it in the operator's pod and does
+// not set it, and Apply does not either, so a repository's .env that sets it moves the config root:
+// Oh My Pi applies its working directory's .env and then rebuilds its directories (env.ts,
+// refreshDirsFromEnv).
 // Every session of a workflow role is a row in the database the deployment must name
 // (runtime.kubernetes.session_store postgres or cloudsql-iam): the runtime starts every such
 // generation with OMP_SESSION_STORAGE=sql and OMP_SESSION_SQL_DSN_FILE itself, and Apply keeps
@@ -34,7 +34,8 @@
 // container on the image's own directories and is told neither a state home nor the shared scratch.
 //
 // Legion writes no settings overlay of its own. A role's PI_CONFIG_FILES is the operator's own
-// overlays with the role's own after them, composed by the runtime that starts the role
+// overlays, then the role's own, then those of each experiment arm its unit was drawn into,
+// composed by the runtime that starts the role
 // (sandbox.roleOperatorEnv in a pod, tmux.panePairs in a pane), and Apply passes the value the pod
 // carries through untouched: a repository's settings reach a pod's agent as they reach any agent
 // session, under the operator's, and nothing of Legion's outranks either.
@@ -60,10 +61,9 @@ const placesSessions = "it decides where Oh My Pi keeps the session a resume rea
 // baseline are the variables Apply sets where the pod's environment leaves them unset or empty,
 // which is when Oh My Pi would fill them from the working directory's .env: two of the variables
 // that place a pod's sessions, each with why an operator's pod may not set it instead
-// (Variable.Reserved). Another, OMP_CONFIG_ROOT, outranks PI_CONFIG_DIR from the pinned Oh My Pi
-// on; it is not here, so a repository's .env that sets it moves the config root (see the package
-// doc). Nothing else is set on a pod's agent; a repository's own settings and .env are its own
-// otherwise.
+// (Variable.Reserved). Another, OMP_CONFIG_ROOT, outranks PI_CONFIG_DIR; it is not here, so a
+// repository's .env that sets it moves the config root (see the package doc). Nothing else is set
+// on a pod's agent; a repository's own settings and .env are its own otherwise.
 var baseline = []struct{ name, value, reserved string }{
 	// Names the config root Oh My Pi's agent directory is joined under (.omp in the image), which
 	// chooses the models.yml and profile it reads, and the sessions under it: no settings overlay
@@ -93,8 +93,9 @@ func Variables() []Variable {
 
 // Apply is environ as a pod's Oh My Pi starts with it: each baseline variable set where environ
 // leaves it unset or empty, and nothing else. PI_CONFIG_FILES rides through as the pod carries it,
-// the operator's overlays and the role's own, already composed by the runtime that starts the
-// role, and no file is written anywhere, since Legion names no settings overlay of its own.
+// the operator's overlays, the role's own and its experiment arms', already composed by the runtime
+// that starts the role, and no file is written anywhere, since Legion names no settings overlay of
+// its own.
 func Apply(environ []string) []string {
 	out := make([]string, 0, len(environ)+len(baseline))
 	set := map[string]bool{}

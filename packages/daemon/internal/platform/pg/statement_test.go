@@ -3,19 +3,12 @@ package pg
 import (
 	"context"
 	"errors"
-	"go/ast"
-	"go/parser"
-	"go/token"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/testcheckout"
-
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
@@ -132,7 +125,7 @@ func writeCases(marker string) []writeCase {
 			return tx.QueryRow(ctx, Write("insert into statement_probe values (3) returning id /* "+marker+" */")).Scan(&id)
 		}},
 		{"CopyFrom", "copy", func(ctx context.Context, tx Tx) error {
-			_, err := tx.CopyFrom(ctx, Identifier{"statement_probe"}, []string{"id"}, CopyFromRows([][]any{{4}}))
+			_, err := tx.CopyFrom(ctx, Identifier{"statement_probe"}, []string{"id"}, pgx.CopyFromRows([][]any{{4}}))
 			return err
 		}},
 		{"SendBatch of a batch that holds a write", "batch that holds a write", func(ctx context.Context, tx Tx) error {
@@ -259,9 +252,6 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 			{"a copy of a registry key", Lock(lookalike)},
 			{"a selection over a key the registry does not hold", LockEach(forged, 1, []string{"x"})},
 		} {
-			if c.s.Kind() != KindLock {
-				t.Errorf("%s: kind %s, want lock", c.name, c.s.Kind())
-			}
 			if _, err := tx.Exec(ctx, c.s); !errors.Is(err, ErrUnknownKey) {
 				t.Errorf("%s: Exec = %v, want ErrUnknownKey", c.name, err)
 			}
@@ -305,16 +295,11 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 
 	for _, row := range []struct {
 		key  Key
-		sql  string
 		args []any
 	}{
-		{KeyOutboxLifecycle, takeEachLifecycle, []any{1, []string{"x"}}},
-		{KeyOutboxCatchUp, takeEachCatchUp, []any{1, "x"}},
+		{KeyOutboxLifecycle, []any{1, []string{"x"}}},
+		{KeyOutboxCatchUp, []any{1, "x"}},
 	} {
-		sql, err := takeEachByKey(row.key)
-		if err != nil || sql != row.sql {
-			t.Errorf("registered per-row lock %s = %q, %v; want %q", row.key.Name(), sql, err, row.sql)
-		}
 		if statement := LockEach(row.key, row.args...); statement.Kind() != KindLock || statement.err != nil {
 			t.Errorf("LockEach(%s) = %+v, want an admitted lock", row.key.Name(), statement)
 		}
@@ -322,106 +307,63 @@ func TestALockStatementTakesOnlyARegistryKey(t *testing.T) {
 	if statement := LockEach(KeyMigrate); statement.err == nil {
 		t.Error("LockEach accepted a key without a registered per-row statement")
 	}
-
-	t.Run("only Lock and LockEach build a lock statement", func(t *testing.T) {
-		dir := testcheckout.Dir(t)
-		builders := statementBuilders(t, dir)
-		want := map[string]Kind{"Write": KindWrite, "Read": KindRead, "Observe": KindObserve, "Lock": KindLock, "LockEach": KindLock}
-		exported := exportedStatementConstructors(t, dir)
-		for name := range exported {
-			if _, ok := want[name]; !ok {
-				t.Errorf("exported constructor %s returns Statement but is not in %v", name, want)
-			}
-		}
-		for name := range want {
-			if !exported[name] {
-				t.Errorf("exported constructor %s does not return Statement", name)
-			}
-		}
-		for name, kinds := range builders {
-			for _, kind := range kinds {
-				if want[name] != kind {
-					t.Errorf("%s builds a Statement of kind %s; only %v build statements, each of one kind", name, kind, want)
-				}
-			}
-		}
-		if len(builders) != len(want) {
-			t.Errorf("functions that build a Statement = %v, want exactly %v", builders, want)
-		}
-		for _, built := range []Statement{Write("x"), Read("x"), Observe("x")} {
-			if built.Kind() == KindLock {
-				t.Errorf("a constructor other than Lock and LockEach built a lock")
-			}
-		}
-	})
 }
 
-// statementBuilders is, for each function or method of dir's non-test files that writes a
-// Statement composite literal, the kinds (KindX identifiers) its literals name. It fails on a
-// literal that names no kind, or a field of Statement that another package could set.
-func statementBuilders(t *testing.T, dir string) map[string][]Kind {
-	t.Helper()
-	names := map[string]Kind{"KindWrite": KindWrite, "KindRead": KindRead, "KindLock": KindLock,
-		"KindBatch": KindBatch, "KindCopy": KindCopy, "KindObserve": KindObserve}
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := token.NewFileSet()
-	builders := map[string][]Kind{}
-	for _, entry := range entries {
-		file := entry.Name()
-		if entry.IsDir() || !strings.HasSuffix(file, ".go") || strings.HasSuffix(file, "_test.go") {
-			continue
-		}
-		parsed, err := parser.ParseFile(files, filepath.Join(dir, file), nil, 0)
-		if err != nil {
+// Only treelock takes a tree key or the project barrier, through the tree_locks migration's
+// functions (treelock.Take), in a transaction the runner opened. A Lock statement of either key is
+// refused before anything is sent, from any typed transaction: one that sent it would hold the
+// barrier with no fact gate and no runner to run it again exclusive.
+func TestALockStatementRefusesTheTreeKeyAndTheBarrier(t *testing.T) {
+	t.Parallel()
+	// The transaction counts in facts, as every transaction that takes the project barrier does,
+	// so the key is the only reason it could be refused.
+	ctx := Track(context.Background(), ClassFacts)
+	pool, sent := tracedPool(t, "legion_pg_lock_barrier")
+	held := func(ctx context.Context, tx Tx) int {
+		var n int
+		if err := tx.QueryRow(ctx, Observe("select count(*) from pg_locks where locktype = 'advisory' and pid = pg_backend_pid()")).Scan(&n); err != nil {
 			t.Fatal(err)
 		}
-		ast.Inspect(parsed, func(node ast.Node) bool {
-			if spec, ok := node.(*ast.TypeSpec); ok && spec.Name.Name == "Statement" {
-				for _, field := range spec.Type.(*ast.StructType).Fields.List {
-					for _, name := range field.Names {
-						if name.IsExported() {
-							t.Errorf("Statement's field %s is exported, so another package can set it", name.Name)
-						}
-					}
-				}
+		return n
+	}
+	err := pool.Write(ctx, func(ctx context.Context, tx Tx) error {
+		for _, c := range []struct {
+			name string
+			s    Statement
+		}{
+			{"the tree key", Lock(KeyTree, "LEGION-1")},
+			{"the barrier", Lock(KeyBarrier, "LEGION")},
+		} {
+			_, err := tx.Exec(ctx, c.s)
+			switch {
+			case err == nil:
+				t.Errorf("%s: Exec sent it, want a refusal", c.name)
+			case errors.Is(err, ErrUnknownKey):
+				t.Errorf("%s: Exec = %v, want the refusal of a registry key only treelock takes", c.name, err)
 			}
-			return true
-		})
-		for _, decl := range parsed.Decls {
-			function, ok := decl.(*ast.FuncDecl)
-			if !ok {
-				continue
-			}
-			ast.Inspect(function, func(node ast.Node) bool {
-				literal, ok := node.(*ast.CompositeLit)
-				if !ok {
-					return true
-				}
-				if ident, ok := literal.Type.(*ast.Ident); !ok || ident.Name != "Statement" {
-					return true
-				}
-				var kind Kind
-				for _, element := range literal.Elts {
-					pair, ok := element.(*ast.KeyValueExpr)
-					if !ok {
-						continue
-					}
-					if key, isIdent := pair.Key.(*ast.Ident); isIdent && key.Name == "kind" {
-						if value, isIdent := pair.Value.(*ast.Ident); isIdent {
-							kind = names[value.Name]
-						}
-					}
-				}
-				if kind == 0 {
-					t.Errorf("%s:%d: a Statement literal in %s names no kind", file, files.Position(literal.Pos()).Line, function.Name.Name)
-				}
-				builders[function.Name.Name] = append(builders[function.Name.Name], kind)
-				return true
-			})
+		}
+		if n := held(ctx, tx); n != 0 {
+			t.Fatalf("advisory locks held after the refusals = %d, want 0", n)
+		}
+		// Control: a transaction key of the registry is sent in the same transaction and takes its
+		// lock, so the refusals above are what kept the two keys from the server.
+		if _, err := tx.Exec(ctx, Lock(KeyIntakeGiveUpNotice, "LEGION")); err != nil {
+			t.Fatalf("Lock(KeyIntakeGiveUpNotice): %v", err)
+		}
+		if n := held(ctx, tx); n != 1 {
+			t.Fatalf("advisory locks held after the control = %d, want 1", n)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Pool.Write: %v", err)
+	}
+	for _, key := range []Key{KeyTree, KeyBarrier} {
+		if got := sent.with(key.namespace); len(got) != 0 {
+			t.Errorf("a statement in the %s key's namespace %s was sent: %q", key.Name(), key.namespace, got)
 		}
 	}
-	return builders
+	if got := sent.with("pg_advisory"); !slices.Equal(got, []string{takeGiveUp}) {
+		t.Fatalf("lock statements sent = %q, want the control's text alone %q", got, []string{takeGiveUp})
+	}
 }

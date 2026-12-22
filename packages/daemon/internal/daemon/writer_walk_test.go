@@ -75,10 +75,11 @@ func calleeName(call *ast.CallExpr) string {
 // barrier, and each problem: a call that takes the barrier inside a closure handed to a plain
 // transaction, which opens its own transaction around the take, outside the gate and the runner
 // (treelock refuses such a take at any depth, ErrNotRunner; the walk names the ones a closure makes
-// itself), a mark of a held record as the runner's anywhere but in the runner, a call of
-// treelock.HoldExclusiveForTests, which passes in a test binary and panics in production, and an
-// import of testpg (or a package under it), whose TakeExclusive and Held mark a record as the
-// runner's for a test's own transaction.
+// itself), a mark of a held record as the runner's anywhere but in the runner, a waiver of a held
+// record's barrier (treelock.Held.WaiveForTests) and a call of treelock.HoldExclusiveForTests, which
+// pass in a test binary and panic in production, and an import of testpg (or a package under it),
+// whose TakeExclusive, Held and unserialized transactions mark a record as the runner's for a
+// test's own transaction.
 func walkLockSites(module string) ([]lockSite, []string, error) {
 	list := exec.Command("git", append([]string{"ls-files", "-z"}, walkedPaths...)...)
 	list.Dir = module
@@ -115,6 +116,12 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 				if star, ok := recv.(*ast.StarExpr); ok {
 					recv = star.X
 				}
+				switch generic := recv.(type) {
+				case *ast.IndexExpr:
+					recv = generic.X
+				case *ast.IndexListExpr:
+					recv = generic.X
+				}
 				if ident, ok := recv.(*ast.Ident); ok {
 					function = ident.Name + "." + function
 				}
@@ -137,6 +144,10 @@ func walkLockSites(module string) ([]lockSite, []string, error) {
 				}
 				if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "HoldExclusiveForTests" {
 					wrapped = append(wrapped, fmt.Sprintf("%s:%d %s: calls treelock.HoldExclusiveForTests, a test's holder of the barrier, which panics outside a test binary",
+						path, fset.Position(call.Pos()).Line, function))
+				}
+				if selector, ok := call.Fun.(*ast.SelectorExpr); ok && selector.Sel.Name == "WaiveForTests" {
+					wrapped = append(wrapped, fmt.Sprintf("%s:%d %s: waives a held record's barrier (treelock.Held.WaiveForTests), which panics outside a test binary",
 						path, fset.Position(call.Pos()).Line, function))
 				}
 				if index, ok := barrierCalls[callee]; ok {
@@ -207,15 +218,22 @@ func formatNode(out *bytes.Buffer, fset *token.FileSet, node ast.Node) error {
 
 // wantLockSites is every site that takes the project barrier, by file, enclosing function and the
 // scope it passes: every holder of the fact lock and every lifecycle operation, the wrappers that
-// opened a transaction of their own around a treelifecycle call, and the callers whose transaction
+// opened a transaction of their own around a treelifecycle call, the callers whose transaction
 // a barrier take joins (Service.Pause, the pod release route, cancelRelease, the no-reader notice's
-// end and re-hold, and the finish of a refused no-reader notice).
+// end and re-hold, and the finish of a refused no-reader notice), and the workflow core's runner
+// and its lock of the composition.
 var wantLockSites = []string{
+	"internal/corerun/apply.go Runner.Apply store.TransactScoped(treelock.ForIssues(subject))",
+	"internal/corerun/apply.go Runner.DeliverPoint store.TransactScoped(treelock.ForIssues(p.Issue))",
+	"internal/corerun/apply.go Runner.lock treelock.RequireIssues(treelock.RequireIssues)",
+	"internal/corerun/workflowcore/composed.go composedCore.LockComposition treelock.Ensure(treelock.Ensure)",
+	"internal/corerun/workflowcore/composed.go composedCore.carryTable treelock.RequireIssues(treelock.RequireIssues)",
 	"internal/api/pod_release.go server.confirmPodRelease store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/backfill.go fillRepositories store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/backfill.go nameRepositories store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/conflict_notice.go outbox.conflictRoleMessage store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/design_news.go workflowRuntime.queueDesignNews store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/late_count_boot.go workflowRuntime.recoverLateCounts store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/merge_forward.go outbox.endMergeForwardAsk store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/notice_exceptions.go outbox.noReaderNoticeDelivered store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/notice_exceptions.go outbox.noReaderRecordEnded store.TransactScoped(treelock.Exclusive())",
@@ -224,18 +242,20 @@ var wantLockSites = []string{
 	"internal/daemon/outbox.go outbox.endRefusedNoReader store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox.go outbox.settling store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/outbox_close_wait.go outbox.closeWaitPublish store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/outbox_task_branch.go outbox.writeJoinConflicts store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/parked_decision.go outbox.settleUnderFacts store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/rename_pass.go renamePass.write store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/repositories.go workflowRuntime.followListing store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/repositories.go workflowRuntime.refreshLive store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/workflow.go workflowRuntime.openUncountedRuns store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/supervisor.go supervision.countLateFinal store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/wait.go workflowRuntime.waitHolds store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/workflow.go openWorkflow store.TransactScoped(scope)",
 	"internal/daemon/workflow.go workflowRuntime.reconcileListing store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/workflow.go workflowRuntime.repairOpenChecks store.TransactScoped(treelock.Exclusive())",
-	"internal/daemon/workflow.go workflowRuntime.rootTask store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/workflow_boot.go workflowRuntime.openUncountedRuns store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/workflow_boot.go workflowRuntime.repairOpenChecks store.TransactScoped(treelock.Exclusive())",
+	"internal/daemon/workflow_root_tasks.go workflowRuntime.rootTask store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/workspace_check.go outbox.checkLeftPodWorkspace store.TransactScoped(treelock.Exclusive())",
 	"internal/daemon/workspace_check.go outbox.declineRelease store.TransactScoped(treelock.Exclusive())",
-	"internal/intake/facts.go applyFact store.TransactScoped(ScopeOf(fact))",
+	"internal/intake/facts.go applyFactAttempt store.TransactScoped(scope)",
 	"internal/intake/facts.go recordDuplicate store.TransactScoped(treelock.None())",
 	"internal/pause/pause.go Service.Pause store.TransactScoped(treelock.Exclusive())",
 	"internal/store/idle.go Store.ReleaseIdleIssue TransactScoped(treelock.Exclusive())",

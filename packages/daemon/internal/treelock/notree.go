@@ -120,16 +120,52 @@ func recordedPullRequests(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, e
 	}
 	prs := slices.Clone(scope.PullRequests)
 	for _, ref := range scope.OptionalPullRequests {
-		var recorded bool
-		if err := tx.QueryRow(ctx, `select exists (select 1 from pull_requests p join issues i on i.key = p.issue
-			where lower(p.repo) = lower($1) and p.number = $2)`, ref.Repo, ref.Number).Scan(&recorded); err != nil {
-			return Scope{}, fmt.Errorf("read whether %s#%d is recorded: %w", ref.Repo, ref.Number, err)
+		repo, err := recordedRepository(ctx, tx, ref)
+		if err != nil {
+			return Scope{}, err
 		}
-		if recorded {
+		if repo != "" {
+			ref.Repo = repo
 			prs = append(prs, ref)
 		}
 	}
 	scope.PullRequests, scope.OptionalPullRequests = prs, nil
+	return scope, nil
+}
+
+// recordedRepository uses the repository the fact names first, then its configured rename
+// partner. The scope's second resolution still checks that the selected row stays in its tree.
+func recordedRepository(ctx context.Context, tx pgx.Tx, ref PullRequestRef) (string, error) {
+	var repo string
+	err := tx.QueryRow(ctx, `select p.repo from pull_requests p join issues i on i.key = p.issue
+		where lower(p.repo) in (lower($1), lower($3)) and p.number = $2
+		order by (lower(p.repo) <> lower($1)) limit 1`, ref.Repo, ref.Number, ref.Alias).Scan(&repo)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read whether %s#%d is recorded: %w", ref.Repo, ref.Number, err)
+	}
+	return repo, nil
+}
+
+func resolveRequiredRenames(ctx context.Context, tx pgx.Tx, scope Scope) (Scope, error) {
+	if !slices.ContainsFunc(scope.PullRequests, func(ref PullRequestRef) bool { return ref.Alias != "" }) {
+		return scope, nil
+	}
+	scope.PullRequests = slices.Clone(scope.PullRequests)
+	for i, ref := range scope.PullRequests {
+		if ref.Alias == "" {
+			continue
+		}
+		repo, err := recordedRepository(ctx, tx, ref)
+		if err != nil {
+			return scope, err
+		}
+		if repo != "" {
+			scope.PullRequests[i].Repo = repo
+		}
+	}
 	return scope, nil
 }
 

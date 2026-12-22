@@ -14,31 +14,18 @@ import (
 // the project barrier in shared mode and the keys of the trees the fact names, or the barrier in
 // exclusive mode.
 //
-//   - A pull request event (the ten types that name a pull request by its repository and number)
-//     takes the tree of that pull request's issue. A merge also takes, read before its take, the
-//     trees of the pull requests its handler reads: those based on its branch, those whose stacked
-//     check waits on it, and those whose branch is its base (treelock.ForMergedPullRequest). A pull
-//     request that is not recorded raises LGT03 at the take, and the fact runs exclusive; an
-//     opened fact of one is the one that records it. A synchronize of a pull request that is not
-//     recorded writes nothing, so it takes no tree
-//     (treelock.ForPullRequestIfRecorded): its handler reads the pull request in its transaction
-//     and, finding it recorded, ends the attempt (treelock.ErrConditionFailed), and the synchronize
-//     runs again exclusive. A close and a dequeue of one stay exclusive (LGT03): applied before the
-//     opened that records the pull request, a dequeue is lost and a close loses the merge state the
-//     opened's read would have recorded, so they wait for the replay of an unrecorded pull
-//     request's facts.
+//   - A pull request event takes the tree of its pull request. A merge adds the trees of
+//     pull requests based on its branch, with a stacked check waiting on it, or on its base
+//     branch (treelock.ForMergedPullRequest). An opened fact of a pull request not yet recorded
+//     runs exclusive. The kept-fact types take no tree when their pull request is not recorded,
+//     and recheck that condition after taking its identity lock (keepOrJudge).
 //   - A base push (decodePush's push to a branch that is no issue's and no linked head) writes
 //     only where an open recorded pull request is based on its branch, so it takes no tree and may
 //     read the open pull requests on that base (treelock.ForBase); finding one, its handler ends the
 //     attempt and the push runs again exclusive.
-//   - A push to an issue's branch (claim.BranchIssue) takes that issue's tree, or no tree where the
-//     issue is not recorded, since no recorded pull request is then on the branch and the push
-//     writes nothing.
-//   - Any other push is a push to the head branch of a pull request an issue links (decodePush):
-//     it takes the tree of every pull request recorded on that head, or runs exclusive where none
-//     is (LGT03). It is also the base push of that branch (workflow's push), so the scope allows
-//     that base's read of the open pull requests on it; a stacked pull request of another tree
-//     trips the write fence and the push runs again exclusive.
+//   - A push to an issue branch takes its recorded issue's tree, if it is of this project.
+//     A push also takes the trees of pull requests recorded on its head and reads the pull
+//     requests on it as a base. A write to another tree then trips the fence and retries exclusive.
 //   - A listener's report of a role message takes the tree of the claim it names, or no tree where
 //     no claim of that token is recorded; an agent's message and a followed topic take the tree of
 //     the claim that holds their session (treelock.ForSessions).
@@ -78,7 +65,12 @@ func scopeOf(fact Fact) (treelock.Scope, bool) {
 func typeScope(fact Fact) treelock.Scope {
 	switch f := fact.(type) {
 	case PullRequestOpened:
-		return pullRequestScope(f.Repo, f.Number)
+		scope := pullRequestScope(f.Repo, f.Number)
+		scope.LinkOwners = []treelock.PullRequestRef{{Repo: f.Repo, Number: f.Number}}
+		if issue, ok := claim.BranchIssue(f.Branch); ok {
+			scope.OptionalIssues = []string{issue}
+		}
+		return scope
 	case PullRequestSynchronized:
 		return pullRequestIfRecorded(f.Repo, f.Number)
 	case PullRequestReview:
@@ -89,9 +81,14 @@ func typeScope(fact Fact) treelock.Scope {
 			// request's tree (treelock.ForApproval).
 			return treelock.ForApproval(f.Repo, f.Number)
 		}
-		return pullRequestScope(f.Repo, f.Number)
+		return pullRequestIfRecorded(f.Repo, f.Number)
 	case PullRequestChecks:
-		return pullRequestScope(f.Repo, f.Number)
+		return pullRequestIfRecorded(f.Repo, f.Number)
+	case PullRequestDraft:
+		return pullRequestIfRecorded(f.Repo, f.Number)
+	case PullRequestConflictSeen, PullRequestStreamRead, PullRequestUnwatched:
+		// These events are decoded and marked; no workflow handler applies them.
+		return treelock.None()
 	case PullRequestMergeability:
 		return pullRequestScope(f.Repo, f.Number)
 	case PullRequestMergeStateUnread:
@@ -104,21 +101,38 @@ func typeScope(fact Fact) treelock.Scope {
 		// (openStackedChecks): it holds their trees, read before its take, and may read the pull
 		// requests on that branch (treelock.ForMergedPullRequest).
 		return treelock.ForMergedPullRequest(f.Repo, f.Number, f.Base)
+	case PullRequestBranchReadDone:
+		scope := treelock.ForIssues(f.Issue)
+		for _, pr := range f.Open {
+			ref := treelock.PullRequestRef{Repo: pr.Repo, Number: pr.Number}
+			scope.OptionalPullRequests = append(scope.OptionalPullRequests, ref)
+			scope.LinkOwners = append(scope.LinkOwners, ref)
+		}
+		return scope
 	case PullRequestLinkReadDone:
+		scope := treelock.ForIssues(f.Issue)
+		ref := treelock.PullRequestRef{Repo: f.Repo, Number: f.Number}
+		scope.OptionalPullRequests = []treelock.PullRequestRef{ref}
+		scope.LinkOwners = []treelock.PullRequestRef{ref}
+		if issue, ok := claim.BranchIssue(f.Branch); ok {
+			scope.OptionalIssues = []string{issue}
+		}
 		if f.State == record.PullRequestMerged {
 			// A read that shows the linked pull request merged applies the merge (workflow's
 			// linkReadOf), which tells the pull requests based on its branch: the trees of the pull
 			// requests the merge reads, read before the take by the record's branch or, for a pull
 			// request the record does not hold yet, by the read's (treelock.MergedRef), beside the
 			// tree of the issue that links it. It names no pull request the take must find recorded.
-			return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Issue},
-				Merged: &treelock.MergedRef{Repo: f.Repo, Number: f.Number, Base: f.Base, Branch: f.Branch}}
+			scope.Merged = &treelock.MergedRef{Repo: f.Repo, Number: f.Number, Base: f.Base, Branch: f.Branch}
 		}
-		return treelock.ForIssues(f.Issue)
+		return scope
 	case PullRequestClosed:
-		return pullRequestScope(f.Repo, f.Number)
+		return pullRequestIfRecorded(f.Repo, f.Number)
 	case PullRequestDequeued:
-		return pullRequestScope(f.Repo, f.Number)
+		if f.Merge != nil && f.Reason == DequeuedByMerge {
+			return treelock.ForMergedPullRequest(f.Repo, f.Number, f.Merge.Base)
+		}
+		return pullRequestIfRecorded(f.Repo, f.Number)
 	case BasePush:
 		return treelock.ForBase(f.Repo, f.Branch)
 	case Push:
@@ -130,9 +144,14 @@ func typeScope(fact Fact) treelock.Scope {
 			// only where that issue is of its own project (ForOwnIssueIfRecorded).
 			scope := treelock.ForOwnIssueIfRecorded(issue)
 			scope.OptionalHeads = []treelock.HeadRef{{Repo: f.Repo, Branch: f.Branch}}
+			scope.Base = &treelock.BaseRef{Repo: f.Repo, Branch: f.Branch}
 			return scope
 		}
-		return treelock.ForPullRequestHeadIfRecorded(f.Repo, f.Branch, f.BaseRepository())
+		scope := treelock.ForPullRequestHeadIfRecorded(f.Repo, f.Branch, f.BaseRepository())
+		if !strings.EqualFold(f.Repo, f.BaseRepository()) {
+			scope.ExtraBases = []treelock.BaseRef{{Repo: f.Repo, Branch: f.Branch}}
+		}
+		return scope
 	case ListenerWake:
 		switch f.Kind {
 		case ListenerWakeAgent, ListenerWakeFollowed:
@@ -147,7 +166,14 @@ func typeScope(fact Fact) treelock.Scope {
 		}
 		// A role message, and any kind the handler does not name, which it reads as one
 		// (workflow's listenerWake): the claim its role names.
-		return treelock.ForClaims(f.Role)
+		scope := treelock.ForClaims(f.Role)
+		if f.Kind == ListenerWakeRole && f.Kept {
+			if issue, ok := claim.Token(f.Role).Issue(); ok {
+				scope.OptionalIssues = []string{issue}
+				scope.OwnProjectOnly = true
+			}
+		}
+		return scope
 	case ControllerMemoryGuardKill:
 		// Its one write is the project's own controller notice of the kill, a row of no tree that
 		// the write fence passes under a shared scope, since no fact folds it into another.
@@ -157,7 +183,7 @@ func typeScope(fact Fact) treelock.Scope {
 		// admission observes it, for its rank (the rank journal and admission_rank, of record's
 		// open class), so it takes no tree.
 		return treelock.None()
-	case CatchUpApplied:
+	case CatchUpApplied, MergeRead:
 		// Its own transaction runs admission's promotion pass (admit's passFact), which reads the
 		// whole project.
 		return treelock.Exclusive()
@@ -168,21 +194,33 @@ func typeScope(fact Fact) treelock.Scope {
 		// The registration writes a step resting on its basis ancestor, so it holds the ancestor's
 		// key too: its tree's, or its own issue key where it is not recorded (the design_gates
 		// fence).
+		scope := treelock.ForIssues(f.Issue)
 		if f.Basis != nil && f.Basis.Issue != "" && f.Basis.Issue != f.Issue {
-			return treelock.ForIssueWithAncestor(f.Issue, f.Basis.Issue)
+			scope = treelock.ForIssueWithAncestor(f.Issue, f.Basis.Issue)
 		}
-		return treelock.ForIssues(f.Issue)
+		scope.Resting = &treelock.RestingRef{StepsOf: []string{f.Issue}}
+		return scope
+	case GateAboveDispatch:
+		scope := treelock.ForIssues(f.Read.Key)
+		scope.Resting = &treelock.RestingRef{StepsOf: []string{f.Read.Key}}
+		return scope
 	case SignOff:
 		// A sign-off that accepts reads the news told in its tree (record.TreeTold), which counts
 		// the credits standing deliveries of other trees' claims carry: it holds those trees too.
-		return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Issue}, NewsOfIssues: []string{f.Issue}}
+		return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Issue}, NewsOfIssues: []string{f.Issue},
+			Resting: &treelock.RestingRef{Issues: []string{f.Issue}, ChildrenOf: []string{f.Issue}}}
+	case CloseRoot:
+		return treelock.Scope{Kind: treelock.KindTrees, Issues: []string{f.Issue},
+			Resting: &treelock.RestingRef{Issues: []string{f.Issue}, StepsOf: []string{f.Issue}, ChildrenOf: []string{f.Issue}}}
 	case PendingBasisRead:
 		// The read of an ancestor's approval request ends or opens a step resting on it, so it holds
 		// the ancestor's key as a registration does.
+		scope := treelock.ForIssues(f.Issue)
 		if f.Ancestor != "" && f.Ancestor != f.Issue {
-			return treelock.ForIssueWithAncestor(f.Issue, f.Ancestor)
+			scope = treelock.ForIssueWithAncestor(f.Issue, f.Ancestor)
 		}
-		return treelock.ForIssues(f.Issue)
+		scope.Resting = &treelock.RestingRef{StepsOf: []string{f.Issue}}
+		return scope
 	case ClaimReady:
 		return claimScope(f.Issue)
 	case ClaimFailed:
@@ -191,13 +229,16 @@ func typeScope(fact Fact) treelock.Scope {
 		return claimScope(f.Issue)
 	case PlanGiven:
 		return claimScope(f.Issue)
+	case DispatchCheckState:
+		// A check state is held only for an issue the workflow records.
+		return treelock.ForIssueIfRecorded(f.Key)
 	case DispatchArtifact:
 		// Its handler reads every step of another root that rests on the document (workflow's
 		// basisArtifact), which the ancestor guard allows under the key of the document's issue:
 		// its tree's, or its own issue key where it is not recorded. It writes onto those steps
 		// (their pending-basis seeds and notices), so it holds their trees, read before its take.
 		scope := treelock.ForIssueKey(f.Key)
-		scope.Resting = &treelock.RestingRef{Artifacts: []string{f.ArtifactID}}
+		scope.Resting = &treelock.RestingRef{Artifacts: []string{f.ArtifactID}, StepsOf: []string{f.Key}}
 		return scope
 	case BasisChangesRead:
 		// Its handler tells the architect of the step's basis ancestor, an issue of another tree
@@ -245,7 +286,14 @@ func typeScope(fact Fact) treelock.Scope {
 		if f.ShowsLeave() {
 			// The leave cue writes onto the steps of other trees resting on the issue: it holds
 			// their trees, read before its take.
-			scope.Resting = &treelock.RestingRef{Issues: []string{f.Key}}
+			scope.Resting = &treelock.RestingRef{Issues: []string{f.Key}, StepsOf: []string{f.Key}}
+		}
+		if f.LinksKnown {
+			for _, pr := range f.Links {
+				ref := treelock.PullRequestRef{Repo: pr.Repo, Number: pr.Number}
+				scope.LinkOwners = append(scope.LinkOwners, ref)
+				scope.OptionalPullRequests = append(scope.OptionalPullRequests, ref)
+			}
 		}
 		return scope
 	}
@@ -300,4 +348,42 @@ func UseScopeOverride(override func(Fact) (treelock.Scope, bool)) (restore func(
 	}
 	previous := scopeOverride.Swap(&override)
 	return func() { scopeOverride.Store(previous) }
+}
+
+// scopeRepositoryNames uses the same rename pairs as the workflow's pull request lookups.
+func scopeRepositoryNames(scope treelock.Scope, resolver ReviewResolver) treelock.Scope {
+	if resolver == nil {
+		return scope
+	}
+	alias := func(repo string) string {
+		for _, name := range resolver.PullRequestNames(repo) {
+			if !strings.EqualFold(name, repo) {
+				return name
+			}
+		}
+		return ""
+	}
+	for i := range scope.PullRequests {
+		scope.PullRequests[i].Alias = alias(scope.PullRequests[i].Repo)
+	}
+	for i := range scope.OptionalPullRequests {
+		scope.OptionalPullRequests[i].Alias = alias(scope.OptionalPullRequests[i].Repo)
+	}
+	for _, ref := range scope.LinkOwners {
+		if other := alias(ref.Repo); other != "" {
+			scope.LinkOwners = append(scope.LinkOwners, treelock.PullRequestRef{Repo: other, Number: ref.Number})
+		}
+	}
+	for _, head := range scope.OptionalHeads {
+		if other := alias(head.Repo); other != "" {
+			scope.OptionalHeads = append(scope.OptionalHeads, treelock.HeadRef{Repo: other, Branch: head.Branch})
+		}
+	}
+	if scope.Approval != nil {
+		scope.Approval.Alias = alias(scope.Approval.Repo)
+	}
+	if scope.Merged != nil {
+		scope.Merged.Alias = alias(scope.Merged.Repo)
+	}
+	return scope
 }

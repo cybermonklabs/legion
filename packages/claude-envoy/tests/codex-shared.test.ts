@@ -7,7 +7,7 @@
 // NATS hub and a stand-in `codex` binary that writes each `codex queue` it is asked for to a file.
 // The thread records are written where the hook writes them, `codex-sessions/<app server pid>/
 // <thread id>.json`, and the hook's own rows run the hook itself.
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test"
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test"
 import {
   appendFileSync,
   chmodSync,
@@ -21,10 +21,19 @@ import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import { deliverSubject } from "@legion/envoy-client/consumer-delivery"
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer"
+import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root"
+import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
+import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { z } from "zod"
-import { codexInboxDirectory } from "../src/codex/codex-inbox"
+import {
+  codexInboxDirectory,
+  inboxContext,
+  inboxDeliveries,
+  takeInbox,
+  takenBy,
+} from "../src/codex/codex-inbox"
 import {
   acceptingCodexOwner,
   codexServersDirectory,
@@ -32,28 +41,47 @@ import {
   unregisterServer,
 } from "../src/codex/codex-owner"
 import {
+  codexSessionRecordFile,
   markSharedCodexThreadEnded,
   readSharedCodexState,
   recordSharedCodexRegistration,
   sharedCodexMutationDirectory,
   sharedCodexRecordFile,
+  writeCodexSessionRecord,
   writeSharedCodexRecord,
 } from "../src/codex/codex-session-record"
 import { codexStandbyLogFile } from "../src/codex/codex-standby"
 import { callSharedCodexTool } from "../src/codex/codex-tool-link"
-import { processStarted } from "../src/session-identity"
+import { transcriptReader } from "../src/codex/codex-transcript"
+import { processStarted, sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { FakeNatsServer } from "./fake-nats-server"
+import { recordedTakes } from "./recorded-takes"
 import { PROCESS_WAIT_MS, ROW_TIMEOUT_MS } from "./reopen-server"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 // Each row runs whole server processes, which a loaded machine starts and runs slowly; every wait
-// ends the moment its fact holds, and its bound only names a step that is stuck.
+// ends the moment its fact holds, or at the row's guard (`useRowGuard`), naming the step that is
+// stuck.
 setDefaultTimeout(ROW_TIMEOUT_MS)
+beforeEach(() => useRowGuard(ROW_TIMEOUT_MS))
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
 const hookEntry = resolve(import.meta.dir, "..", "hooks", "codex-hook.ts")
+
+// Registered before the directory makers: Bun runs a file's `afterEach` hooks in the order they
+// were registered, and a server still running when its directory is removed writes its state back
+// into it (`state/codex-servers/<pid>`), which outlives the row.
+const stops: (() => Promise<void>)[] = []
+afterEach(async () => {
+  // The preload's mark at the row body's end forgets the row's guard, so a stop that waits through
+  // the shared wait (`waitFor`) ends by this hook's own 60 s, naming what it waited for.
+  useRowGuard(60_000)
+  for (const stop of stops.splice(0).reverse()) await stop()
+})
+
 const makeDirectory = temporaryDirectories("codex-shared")
+const makePreloadDirectory = temporaryDirectories("codex-read-preload", { root: bunModuleRoot() })
 
 /** Two Codex thread ids, in the shape Codex gives one, whose short ids differ. */
 const A = "019a0f3c-5b1e-7d2a-9c4f-0b1d2e3f4a5b"
@@ -61,11 +89,6 @@ const B = "019b7e21-6c2f-7e3b-8d5a-1c2e3f4a5b6c"
 
 /** A plugin server's entry among the app server's servers (`../src/codex/codex-owner`). */
 const ServerEntry = z.object({ pid: z.number() })
-
-const stops: (() => Promise<void>)[] = []
-afterEach(async () => {
-  for (const stop of stops.splice(0).reverse()) await stop()
-}, 60_000)
 
 /** One registration the listener was sent. */
 interface Registration {
@@ -105,6 +128,25 @@ function isSeparateStandby(pid: number): boolean {
   }
 }
 
+/** The separate standbys of the app server that is process `pid`, started at `started`
+ *  (`--codex-standby <pid> <started>`), from /proc: the start tells it from a later process that
+ *  took the pid. One a plugin server starts itself (`spawnCodexEnvoyStandby`) is detached, so it is
+ *  no child of the app. */
+function standbysOf(pid: number, started: string): number[] {
+  return readdirSync("/proc").flatMap((name) => {
+    if (!/^\d+$/.test(name)) return []
+    try {
+      const args = readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0")
+      const at = args.indexOf("--codex-standby")
+      return at >= 0 && args[at + 1] === String(pid) && args[at + 2] === started
+        ? [Number(name)]
+        : []
+    } catch {
+      return []
+    }
+  })
+}
+
 /**
  * The stand-in shared app server, running `servers` plugin MCP servers as its children, each
  * reading the shell's standard input as Codex keeps each server's MCP pipe open, against a stand-in
@@ -114,6 +156,8 @@ async function startSharedAppServer(
   servers: number,
   options: {
     readonly standby?: boolean
+    /** Use the single-session process record and command line that `codex exec` uses. */
+    readonly legacy?: boolean
     readonly beforeDeregister?: (session: string) => Promise<void>
     /** A module each plugin server preloads (`bun --preload`). */
     readonly preload?: string
@@ -207,7 +251,7 @@ async function startSharedAppServer(
         ? 'read -r started; "$2" "$3" --codex-standby "$$" "$started" & read -r _; wait'
         : // biome-ignore lint/suspicious/noTemplateCurlyInString: `${4:+…}` is the shell's parameter expansion, not a template.
           'exec 3<&0; i=0; while [ "$i" -lt "$1" ]; do "$2" ${4:+--preload "$4"} "$3" --host codex <&3 & i=$((i + 1)); done; wait',
-      "app-server",
+      options.legacy === true ? "codex-exec" : "app-server",
       String(servers),
       process.execPath,
       channelEntry,
@@ -230,15 +274,52 @@ async function startSharedAppServer(
   const threads = join(state, "codex-sessions", String(app.pid))
   const serversDirectory = join(state, "codex-servers", String(app.pid))
   stops.push(async () => {
-    app.stdin.end()
-    const exited = await Promise.race([app.exited.then(() => true), Bun.sleep(10_000)])
-    if (exited !== true) {
-      for (const child of childrenOf(app.pid)) process.kill(child, "SIGKILL")
-      app.kill("SIGKILL")
-      await app.exited
+    try {
+      app.stdin.end()
+      // The stand-in exits once its input ends. A wait that fails at the row's deadline leaves it
+      // and its children running, so they are killed.
+      const exited = await settled("the stand-in app server's exit", app.exited).then(
+        () => true,
+        () => false,
+      )
+      if (exited !== true) {
+        for (const child of childrenOf(app.pid)) process.kill(child, "SIGKILL")
+        app.kill("SIGKILL")
+        await app.exited
+      }
+      // A standby a plugin server started ends only after the app server has, and writes its last
+      // entry into the row's state as it ends (`state/codex-servers/<pid>`); the row's directory
+      // goes after it. With the app server gone nothing starts another, so /proc is read once and
+      // only those standbys are watched. One still running when the wait ends is killed, and the
+      // row fails: they took at most 6.9 s over 54 stops on a dev box running 22,835 processes.
+      const standbys = standbysOf(app.pid, started)
+      const running = (): number[] =>
+        standbys.filter((pid) => {
+          try {
+            const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")
+            return args.includes("--codex-standby") && args.includes(started)
+          } catch {
+            return false
+          }
+        })
+      try {
+        await waitFor(
+          async () => running().length === 0,
+          "the standbys of the stand-in app server to end",
+        )
+      } finally {
+        for (const standby of running()) {
+          try {
+            process.kill(standby, "SIGKILL")
+          } catch {
+            // It ended between the look and the kill.
+          }
+        }
+      }
+    } finally {
+      listener.stop(true)
+      await hub.stop()
     }
-    listener.stop(true)
-    await hub.stop()
   })
 
   /** Records thread `thread`, working in a directory named `directory`, as `SessionStart` does. */
@@ -253,8 +334,7 @@ async function startSharedAppServer(
     mkdirSync(cwd, { recursive: true })
     const generation = crypto.randomUUID()
     generations.set(thread, generation)
-    await writeSharedCodexRecord(join(threads, `${thread}.json`), {
-      generation,
+    const value = {
       codex_executable: codex,
       codex_home: join(root, "codex-home"),
       codex_started: started,
@@ -262,7 +342,12 @@ async function startSharedAppServer(
       session_id: thread,
       source,
       transcript_path: transcriptPath,
-    })
+    }
+    if (options.legacy === true) {
+      await writeCodexSessionRecord(codexSessionRecordFile(state, app.pid), value)
+    } else {
+      await writeSharedCodexRecord(join(threads, `${thread}.json`), { ...value, generation })
+    }
   }
   /** Leaves thread `thread`'s ended marker for its load, as `SessionEnd` does when Codex unloads it. */
   const end = (thread: string): Promise<void> =>
@@ -399,8 +484,278 @@ function until(
   condition: () => boolean,
   what: string,
 ): Promise<void> {
-  return waitFor(async () => condition(), what, run.describeState, PROCESS_WAIT_MS)
+  return waitFor(async () => condition(), what, run.describeState)
 }
+
+describe("Codex delivery transcript synchronization", () => {
+  for (const legacy of [true, false]) {
+    test(`${legacy ? "codex exec" : "the shared runtime"} reads beyond an in-flight size snapshot and refreshes again after initial replay`, async () => {
+      const files = makeDirectory()
+      const transcript = join(files, "rollout.jsonl")
+      const snapshotTaken = join(files, "snapshot-taken")
+      const readRequested = join(files, "read-requested")
+      const line = (type: string, turn: string): string =>
+        `${JSON.stringify({ type: "event_msg", payload: { type, turn_id: turn } })}\n`
+      writeFileSync(
+        transcript,
+        line("task_started", "historical") + line("task_complete", "historical"),
+      )
+      const release = Promise.withResolvers<void>()
+      const gate = Bun.serve({
+        port: 0,
+        fetch: async () => {
+          await release.promise
+          return new Response("released")
+        },
+      })
+      stops.push(async () => {
+        release.resolve()
+        gate.stop(true)
+      })
+      const preload = join(makePreloadDirectory(), "transcript-read.ts")
+      writeFileSync(
+        preload,
+        `
+          import { spyOn } from "bun:test"
+          import * as fs from "node:fs"
+          import * as promises from "node:fs/promises"
+          import * as transcripts from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-transcript.ts"))}
+          const path = ${JSON.stringify(transcript)}
+          const open = promises.open
+          let held = false
+          spyOn(promises, "open").mockImplementation(async (...args) => {
+            const handle = await open(...args)
+            if (String(args[0]) !== path) return handle
+            const stat = handle.stat.bind(handle)
+            handle.stat = async (...args) => {
+              const snapshot = await stat(...args)
+              if (!held) {
+                held = true
+                fs.writeFileSync(${JSON.stringify(snapshotTaken)}, "")
+                await fetch(${JSON.stringify(gate.url.href)})
+              }
+              return snapshot
+            }
+            return handle
+          })
+          // Neither a watch callback nor a poll may repair a stale delivery read in this row.
+          const watch = fs.watch
+          spyOn(fs, "watch").mockImplementation((file, ...args) =>
+            String(file) === path ? watch(file, () => undefined) : watch(file, ...args),
+          )
+          const follow = transcripts.followTranscript
+          spyOn(transcripts, "followTranscript").mockImplementation((path, onLine, options) => {
+            const follower = follow(path, onLine, { ...options, pollMs: 3_600_000 })
+            const read = follower.read
+            follower.read = (signal) => {
+              fs.writeFileSync(${JSON.stringify(readRequested)}, "")
+              return read(signal)
+            }
+            return follower
+          })
+        `,
+      )
+      const run = await startSharedAppServer(1, { legacy, preload })
+      stops.push(async () => release.resolve())
+      await run.record(A, "alpha", "resume", transcript)
+      // Registration must not wait for the held replay.
+      await until(
+        run,
+        () => run.live(A) && existsSync(snapshotTaken),
+        "the registered session and its held transcript size snapshot",
+      )
+      appendFileSync(transcript, line("task_started", "resumed"))
+      run.send(A, 1, "card-after-stale-snapshot", "_INBOX.snapshot")
+      await until(run, () => existsSync(readRequested), "the delivery's fresh read request")
+      release.resolve()
+
+      const inbox = codexInboxDirectory(join(run.root, "state"), A)
+      const waiting = (): boolean => {
+        try {
+          return readdirSync(join(inbox, "waiting")).length > 0
+        } catch {
+          return false
+        }
+      }
+      const answered = (reply: string): boolean =>
+        run.hub.published.some(
+          (frame) =>
+            frame.subject === reply && (frame.payload === "done" || frame.payload === "nak"),
+        )
+      const takeCard = async (nonce: string, reply: string): Promise<void> => {
+        await until(
+          run,
+          () => waiting() || answered(reply),
+          "the running turn's card, or an incorrect completed delivery",
+        )
+        expect(run.queued().some((args) => args.join(" ").includes(nonce))).toBe(false)
+        const cards = await takeInbox(inbox, "hook")
+        expect(cards).toHaveLength(1)
+        expect(inboxContext(cards.map(({ item }) => item))).toContain(nonce)
+        expect(await takenBy(inbox, cards[0]?.name ?? "")).toBe("hook")
+        await until(run, () => answered(reply), "the hook-taken card's delivery answer")
+        expect(
+          run.hub.published
+            .filter((frame) => frame.subject === reply)
+            .map((frame) => frame.payload),
+        ).toContain("done")
+      }
+      await takeCard("card-after-stale-snapshot", "_INBOX.snapshot")
+      expect(run.queued()).toEqual([])
+
+      // Finish that turn and prove idle delivery still queues. Then append another start with
+      // notifications disabled: a completed initial replay cannot classify the next delivery.
+      appendFileSync(transcript, line("task_complete", "resumed"))
+      run.send(A, 2, "idle-between-turns", "_INBOX.idle")
+      await until(run, () => answered("_INBOX.idle"), "the idle delivery's answer")
+      expect(run.queued()).toHaveLength(1)
+      expect(run.queued()[0]?.join(" ")).toContain("idle-between-turns")
+      appendFileSync(transcript, line("task_started", "next"))
+      run.send(A, 3, "card-after-initial-replay", "_INBOX.refresh")
+      await takeCard("card-after-initial-replay", "_INBOX.refresh")
+      expect(run.queued()).toHaveLength(1)
+    })
+  }
+
+  test("a legacy handoff after the fresh read refuses delivery until the new binding is read", async () => {
+    const files = makeDirectory()
+    const idleTranscript = join(files, "idle.jsonl")
+    const runningTranscript = join(files, "running.jsonl")
+    writeFileSync(idleTranscript, "")
+    writeFileSync(
+      runningTranscript,
+      '{"type":"event_msg","payload":{"type":"task_started","turn_id":"new-binding"}}\n',
+    )
+    const releaseRead = Promise.withResolvers<void>()
+    const releaseNewBinding = Promise.withResolvers<void>()
+    let synchronized = false
+    let newBindingRead = false
+    const gate = Bun.serve({
+      port: 0,
+      fetch: async (request) => {
+        if (new URL(request.url).pathname === "/read") {
+          synchronized = true
+          await releaseRead.promise
+        } else {
+          newBindingRead = true
+          await releaseNewBinding.promise
+        }
+        return new Response("released")
+      },
+    })
+    stops.push(async () => {
+      releaseRead.resolve()
+      releaseNewBinding.resolve()
+      gate.stop(true)
+    })
+    const preload = join(makePreloadDirectory(), "binding-handoff.ts")
+    writeFileSync(
+      preload,
+      `
+        import { spyOn } from "bun:test"
+        import * as promises from "node:fs/promises"
+        import * as deliveries from ${JSON.stringify(resolve(import.meta.dir, "../src/codex/codex-delivery.ts"))}
+        const create = deliveries.createCodexDelivery
+        spyOn(deliveries, "createCodexDelivery").mockImplementation((options) => {
+          const synchronize = options.synchronize
+          let held = false
+          return create({
+            ...options,
+            synchronize: async () => {
+              const bindingCurrent = await synchronize()
+              if (!held) {
+                held = true
+                await fetch(${JSON.stringify(new URL("read", gate.url).href)})
+              }
+              return bindingCurrent
+            },
+          })
+        })
+        // The new binding's follower holds at its first open of the new transcript, so the move
+        // to it has begun and its transcript is not read yet.
+        const open = promises.open
+        let opened = false
+        spyOn(promises, "open").mockImplementation(async (...args) => {
+          if (!opened && String(args[0]) === ${JSON.stringify(runningTranscript)}) {
+            opened = true
+            await fetch(${JSON.stringify(new URL("new-binding", gate.url).href)})
+          }
+          return open(...args)
+        })
+      `,
+    )
+    const run = await startSharedAppServer(1, { legacy: true, preload })
+    // Release both holds before the fixture stops any process, including after a failed row.
+    stops.push(async () => {
+      releaseRead.resolve()
+      releaseNewBinding.resolve()
+    })
+    await run.record(A, "alpha", "resume", idleTranscript)
+    await until(run, () => run.live(A), "the idle legacy session registered")
+    run.send(A, 1, "must-not-queue-to-new-binding", "_INBOX.before-binding")
+    await until(run, () => synchronized, "the completed fresh read held before classification")
+    await run.record(B, "beta", "startup", runningTranscript)
+    await until(run, () => newBindingRead, "the new legacy record's follower before its first read")
+    releaseRead.resolve()
+    await until(
+      run,
+      () =>
+        run.hub.published.some(
+          (frame) =>
+            frame.subject === "_INBOX.before-binding" &&
+            (frame.payload === "done" || frame.payload === "nak"),
+        ),
+      "the delivery's binding decision",
+    )
+    expect(run.queued()).toEqual([])
+    expect(
+      run.hub.published
+        .filter((frame) => frame.subject === "_INBOX.before-binding")
+        .map((frame) => frame.payload),
+    ).toContain("nak")
+    const inbox = codexInboxDirectory(join(run.root, "state"), B)
+    expect(await takeInbox(inbox, "hook")).toEqual([])
+
+    releaseNewBinding.resolve()
+    await writeSessionHandoff(sessionHandoffFile(join(run.root, "state"), run.app.pid), B)
+    await until(run, () => run.live(B), "the new legacy session registered")
+    run.send(B, 1, "card-for-new-binding", "_INBOX.after-binding")
+    await until(
+      run,
+      () => {
+        if (
+          run.hub.published.some(
+            (frame) =>
+              frame.subject === "_INBOX.after-binding" &&
+              (frame.payload === "done" || frame.payload === "nak"),
+          )
+        ) {
+          return true
+        }
+        try {
+          return readdirSync(join(inbox, "waiting")).length > 0
+        } catch {
+          return false
+        }
+      },
+      "the new binding's card, or an incorrect completed delivery",
+    )
+    expect(run.queued()).toEqual([])
+    const cards = await takeInbox(inbox, "hook")
+    expect(cards).toHaveLength(1)
+    expect(inboxContext(cards.map(({ item }) => item))).toContain("card-for-new-binding")
+    expect(await takenBy(inbox, cards[0]?.name ?? "")).toBe("hook")
+    await until(
+      run,
+      () =>
+        run.hub.published.some(
+          (frame) => frame.subject === "_INBOX.after-binding" && frame.payload === "done",
+        ),
+      "the new binding's hook-taken delivery completed",
+    )
+    expect(run.queued()).toEqual([])
+  })
+})
 
 describe("under Codex's shared app server", () => {
   test("the owner registers each recorded thread as its own session, titled by its directory and short id, before any tool call", async () => {
@@ -466,6 +821,115 @@ describe("under Codex's shared app server", () => {
       () => answers("_INBOX.alpha").includes("done") && answers("_INBOX.beta").includes("done"),
       "both frames answered done",
     )
+  })
+
+  // `codex queue`'s return says only that Codex stored a message: the session takes it at the row
+  // Codex writes for that run, which carries the version-7 client id the run made. With no
+  // Dispatch here to accept it, a person's Send arrives as a card, which carries a take and the
+  // Send's tag.
+  test("a card codex queue hands an idle thread is taken at its own row, tagged with its Send, and never at a typed row of the same words", async () => {
+    const run = await startSharedAppServer(1)
+    const state = join(run.root, "state")
+    const transcript = join(run.root, "idle-transcript.jsonl")
+    writeFileSync(transcript, "")
+    await run.record(A, "alpha", "startup", transcript)
+    await until(run, () => run.live(A), "thread A registered, with its relay subject")
+    const sendAsCard = (seq: number, messageId: string, body: string): void =>
+      run.hub.deliverRelay(A, {
+        subject: legacyAgentSubject(A),
+        seq,
+        reply: `_INBOX.card${seq}`,
+        payload: JSON.stringify({
+          event_id: `evt-card-${seq}`,
+          source: "dispatch",
+          source_event_id: `src-card-${seq}`,
+          topic: legacyAgentSubject(A),
+          dedupe_key: `agent.${A}.${messageId}:steer`,
+          issued_at: 1_760_000_000_000,
+          payload_summary: body,
+          payload: JSON.stringify({
+            event: {
+              actor: { id: "alice", kind: "user" },
+              issue_key: null,
+              payload: {
+                author: { id: "alice", kind: "user" },
+                body,
+                created_at: "2026-09-30T00:00:00Z",
+                deliveries: [],
+                id: messageId,
+                in_reply_to: null,
+                issue_key: null,
+                target: `session:${A}`,
+              },
+              type: "message.created",
+            },
+            delivery: { attempt: 1, mode: "steer" },
+          }),
+          trace_id: `trace-card-${seq}`,
+        }),
+      })
+    /** The text `codex queue` was handed for the card of `body`, and a version-7 client id made
+     *  after its run started, as the run makes one. */
+    const queuedRun = async (body: string): Promise<{ text: string; clientId: string }> => {
+      const argument = (): string | undefined =>
+        run.queued().find((args) => args.some((arg) => arg.includes(body)))?.[3]
+      await until(run, () => argument() !== undefined, `the card of ${body} queued`)
+      const time = Date.now().toString(16).padStart(12, "0")
+      return {
+        text: (argument() ?? "").slice("--message=".length),
+        clientId: `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`,
+      }
+    }
+    const userRow = (id: string, words: string, clientId: string): string =>
+      `${JSON.stringify({
+        payload: {
+          item: {
+            client_id: clientId,
+            content: [{ text: words, type: "text" }],
+            id,
+            type: "UserMessage",
+          },
+          type: "item_completed",
+        },
+        timestamp: new Date().toISOString(),
+        type: "event_msg",
+      })}\n`
+    const takenWhen = (messageId: string, what: string): Promise<void> =>
+      waitFor(async () => (await recordedTakes(state, A)).has(messageId), what, run.describeState)
+    const first = "11111111-1111-4111-8111-111111111111"
+    const second = "22222222-2222-4222-8222-222222222222"
+
+    sendAsCard(1, first, "Ship the first build")
+    const firstRun = await queuedRun("Ship the first build")
+    sendAsCard(2, second, "Ship the second build")
+    const secondRun = await queuedRun("Ship the second build")
+    expect(await recordedTakes(state, A)).toEqual(new Set())
+
+    // The follower reads lines in order, so once the second card's take is recorded it has read
+    // the typed row before it, which holds the first card's very words.
+    appendFileSync(
+      transcript,
+      userRow("typed", firstRun.text, "8b73ada1-99dd-4315-9f41-a8da79cae2a5") +
+        userRow("second-row", secondRun.text, secondRun.clientId),
+    )
+    await takenWhen(second, "the second card's take at its own row")
+    expect(await recordedTakes(state, A)).toEqual(new Set([second]))
+    appendFileSync(transcript, userRow("first-row", firstRun.text, firstRun.clientId))
+    await takenWhen(first, "the first card's take at its own row")
+
+    const read = transcriptReader(inboxDeliveries(codexInboxDirectory(state, A)))
+    const rows = readFileSync(transcript, "utf8")
+      .split("\n")
+      .filter((line) => line !== "")
+      .flatMap((line) => read(line))
+      .map((event) =>
+        event.kind === "user" ? [event.id, event.dispatchMessageId, event.text] : [event.kind],
+      )
+    expect(rows).toEqual([
+      ["typed", undefined, firstRun.text],
+      ["second-row", second, "Ship the second build"],
+      ["first-row", first, "Ship the first build"],
+    ])
   })
 
   test("an unreadable transcript rejects repeated deliveries, then replays a late file before delivering", async () => {
@@ -613,7 +1077,6 @@ describe("under Codex's shared app server", () => {
         ),
       "thread B's runtime to answer",
       run.describeState,
-      PROCESS_WAIT_MS,
     )
     await waitFor(
       () =>
@@ -623,7 +1086,6 @@ describe("under Codex's shared app server", () => {
         ),
       "thread A's runtime to answer",
       run.describeState,
-      PROCESS_WAIT_MS,
     )
     expect(await whoami(B)).toMatchObject({ session_id: B, dir: join(run.root, "beta") })
     expect(await whoami(A)).toMatchObject({ session_id: A, dir: join(run.root, "alpha") })
@@ -706,7 +1168,6 @@ describe("under Codex's shared app server", () => {
         ),
       "thread B's runtime on the next server to answer",
       run.describeState,
-      PROCESS_WAIT_MS,
     )
     expect(await whoami()).toMatchObject({ session_id: B })
   })
@@ -884,7 +1345,6 @@ describe("under Codex's shared app server", () => {
         async () => run.live(B),
         "the late first prompt registered by a successor",
         run.describeState,
-        10_000,
       )
       await until(
         run,
@@ -905,7 +1365,6 @@ describe("under Codex's shared app server", () => {
           ),
         "the late first prompt's runtime to answer",
         run.describeState,
-        10_000,
       )
       expect(await whoami()).toMatchObject({ session_id: B })
       // A replacement must keep the newly live runtime, not clean it as an ended registration.

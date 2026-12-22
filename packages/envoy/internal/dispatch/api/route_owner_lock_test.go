@@ -238,9 +238,9 @@ func projectDesignNotes(t *testing.T, fixture itemRowFixture, spec string) model
 	return document
 }
 
-// readyArtifactRemoval drives DELETE /api/v1/artifacts/{id} on an untouched document of the
-// issue, which removes it under the issue's owner lock beginArtifactWrite takes before the
-// document's room (removeArtifact, requireOpenOwnerStatus).
+// readyArtifactRemoval drives DELETE /api/v1/artifacts/{id} on an untouched document of the issue,
+// which removes it under the issue's owner lock beginRemovalWrite takes before the document's room
+// (removeArtifact).
 func readyArtifactRemoval(t *testing.T, base routeFixture) lockedItemWrite {
 	t.Helper()
 	fixture := base.issue(t, "Removal")

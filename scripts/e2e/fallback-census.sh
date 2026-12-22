@@ -30,7 +30,7 @@
 # kubectl, gcloud, LEGION_BUILD_JOB_SETTINGS, OMP_SESSION_ID), and the go of packages/daemon/go.mod
 # to list tests.
 set -euo pipefail
-ref='' out='' mode='' timeout=150m deadline=12000 step_bytes=48000
+ref='' out='' mode='' timeout=60m deadline=7200 step_bytes=48000
 excludes=()
 refuse() { echo "fallback-census: $*" >&2; exit 2; }
 while [ "$#" -gt 0 ]; do

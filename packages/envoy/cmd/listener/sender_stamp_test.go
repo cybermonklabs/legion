@@ -9,6 +9,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -52,6 +53,9 @@ func TestSenderStampNamesTheCurrentRegistration(t *testing.T) {
 		t.Fatalf("connect the listener's bus through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
+	// The test's own server: its stores create the copied buckets they find missing, as a
+	// fixture's do, since no listener creates one.
+	bustest.Fixture(client.Conn)
 	// Each stamp below reads the role claim view (senderStamp), so the listener's own startup gate
 	// is taken before the freeze (openStampRig).
 	rig := openStampRig(t, client)
@@ -342,7 +346,7 @@ type stampRig struct {
 // role claim view, which refuses until it is complete.
 func openStampRig(t *testing.T, client *bus.Client, options ...store.OpenOption) stampRig {
 	t.Helper()
-	registry, sessions := openRouteTestRegistries(t, client, append([]store.OpenOption{store.WithReplicas(1)}, options...)...)
+	registry, sessions := openRouteTestRegistries(t, client, append([]store.OpenOption{store.WithReplicas(1)}, options...))
 	interests, err := client.JS().KeyValue(bus.InterestBucket)
 	if err != nil {
 		t.Fatalf("open the interest bucket: %v", err)

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -99,9 +100,9 @@ func TestTheCloseWaitNamesEachPullRequestThatHoldsItFromTheEntryOn(t *testing.T)
 		t.Fatal(err)
 	}
 	if err := store.TransactScoped(ctx, st.Pool(), "record the issue", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: waiting, Tree: waiting, Project: pullRequestsProject, Title: waiting, Phase: phase.Verifying,
+		if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: waiting, Tree: waiting, Project: pullRequestsProject, Title: waiting, Phase: phase.Verifying,
 			Generation: 1, Status: "testing", Rank: "A", HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main",
-			GitHubRepo: "acme/widgets", CloseWait: wait, CloseWaitSince: &merged}); err != nil {
+			GitHubRepo: "acme/widgets", CloseWait: wait, CloseWaitSince: &merged}, phase.Verifying); err != nil {
 			return err
 		}
 		_, err := records.OpenTreeLifecycle(ctx, tx, token, waiting, treelifecycle.AuthorityWorkflow)
@@ -110,7 +111,7 @@ func TestTheCloseWaitNamesEachPullRequestThatHoldsItFromTheEntryOn(t *testing.T)
 		t.Fatalf("record the issue: %v", err)
 	}
 
-	handler := api.NewServer("127.0.0.1", 8437, api.Options{State: pullRequestsState{}, StateTransactions: st.Pool()}).Handler
+	handler := api.NewServer("127.0.0.1", 8437, api.Options{State: pullRequestsState{}, StateTransactions: st.Pool(), OperatorToken: pullRequestsOperator}).Handler
 	since := merged.Format(time.RFC3339)
 	heldSince := held.Format(time.RFC3339)
 	for _, tc := range []struct {

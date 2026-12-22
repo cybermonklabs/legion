@@ -31,11 +31,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // freshSessionHarness is the one daemon both doors are driven against: the operator's bearer and
-// a controller grant on the same server, with the workflow's facts recorded. The start of a phase
-// worker whose process is gone reads the role that works the issue's phase from the issue itself.
+// a controller grant on the same server, with the workflow's facts recorded. The routes read which
+// role works each place of an issue's line from record.PlaceRole, as the start of a phase worker
+// whose process is gone reads it.
 func freshSessionHarness(t *testing.T, handler intake.Handler) *harness {
 	t.Helper()
 	return freshSessionHarnessStopping(t, handler, context.Background(), NewRouteDecisions())
@@ -338,7 +340,7 @@ func freshSessionWorkflow(t *testing.T) (*harness, record.Store) {
 	t.Helper()
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testDispatchProject, Repositories: testRepositories,
-		Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewTextHandler(io.Discard, nil)), workflowtest.Core)
 	return freshSessionHarness(t, engine), records
 }
 
@@ -961,7 +963,7 @@ func TestTheOperatorsRetryOfAControllerFailedForCyberPolicyIsRefused(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			h := freshSessionHarness(t, &phaseRestarter{})
 			token := claim.ControllerToken(testProject)
-			m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+			m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 				Token: token, Project: testProject, Role: claim.RoleController, Generation: 1, State: supervise.StateFailed,
 				Session: "ses_controller", SessionFile: "/tmp/controller.jsonl", FailureCause: supervise.CauseCyberPolicy,
 				Failure: "a provider error that cannot clear ended this claim's turn: OpenAI's cyber_policy refusal of this session's content",

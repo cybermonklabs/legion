@@ -11,19 +11,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// A session's scope holds the tree of the claim that holds the session (claim_sessions), and a
-// session no claim holds gives no tree. Control: a take that does not read the sessions' claims
-// holds no tree for the held session, and the first check fails.
+// The wake handler reads the persisted claim's session, not its session delivery records.
+// The unrelated delivery record below cannot make a missed session take a tree.
 func TestASessionsScopeHoldsTheTreeOfTheClaimThatHoldsIt(t *testing.T) {
 	t.Parallel()
 	st := migratedStore(t)
+	st.Pool().UseProject("LEGION")
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak, death_charged, last_turn_start, last_turn_end)
-		values ('legion-legion-legion-208-architect', 'legion', 'LEGION-208', 'LEGION-208', 'architect', 1, '', '', 'working',
+		values ('legion-legion-legion-208-architect', 'legion', 'LEGION-208', 'LEGION-208', 'architect', 1, 'ses-1', '', 'working',
 		0, 0, 0, 0, true, '2026-12-01T10:00:00Z', '2026-12-01T11:00:00Z')`,
-		`insert into claim_sessions (project, kind, name, claim) values ('legion', 'session', 'ses-1', 'legion-legion-legion-208-architect')`)
+		`insert into claim_sessions (project, kind, name, claim) values ('legion', 'session', 'ses-unknown', 'legion-legion-legion-208-architect')`)
 	var first error
 	tries := 0
 	if err := TransactScoped(ctx, st.Pool(), "a wake of ses-1", treelock.ForSessions("ses-1"), func(ctx context.Context, tx pgx.Tx) error {

@@ -43,7 +43,6 @@ function foreignInterface(version: number, from: string): EnvoyPluginInterface {
       regained: undefined,
       slackRoleOwned: false,
       controllerProcess: false,
-      readControllerNotice: undefined,
     },
     injectedUserTurns: new Map(),
     bootstrappedSession: { file: undefined },

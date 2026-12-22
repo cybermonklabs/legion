@@ -15,7 +15,6 @@ import (
 // opener began. Every statement passes the argument rule, as each statement of the pool's own
 // transactions does (storeTx).
 type Tx interface {
-	// Exec sends s and returns its command tag.
 	Exec(ctx context.Context, s Statement) (CommandTag, error)
 	// Query sends s and returns its rows, which hold the transaction's connection until they close.
 	Query(ctx context.Context, s Statement) (Rows, error)
@@ -28,9 +27,6 @@ type Tx interface {
 	// Savepoint runs fn under a savepoint of the transaction. A fn that fails is rolled back to the
 	// savepoint, and the hooks it registered with OnCommit are cut; one that succeeds releases it.
 	Savepoint(ctx context.Context, fn func(ctx context.Context, tx Tx) error) error
-	// Class is the class named by this call. A joined transaction keeps its outer connection's
-	// accounting class, which can differ.
-	Class() Class
 	// ReadOnly reports whether a recognized transaction began READ ONLY. An unrecognized raw
 	// transaction refuses all operations and reports false.
 	ReadOnly() bool
@@ -49,7 +45,6 @@ const (
 	Serializable
 )
 
-// level is the driver's name of the level.
 func (i Isolation) level() (pgx.TxIsoLevel, error) {
 	switch i {
 	case ReadCommitted:
@@ -83,12 +78,9 @@ func (p *Pool) Read(ctx context.Context, iso Isolation, fn func(ctx context.Cont
 	return p.transact(ctx, pgx.TxOptions{IsoLevel: level, AccessMode: pgx.ReadOnly}, fn)
 }
 
-// transact runs fn in one transaction of p, opened with options, as TransactRaw runs a store door's
-// body.
 func (p *Pool) transact(ctx context.Context, options pgx.TxOptions, fn func(ctx context.Context, tx Tx) error) error {
-	class := ClassOf(ctx)
 	return TransactRaw(ctx, begins{p}, options, func(ctx context.Context, raw pgx.Tx) error {
-		return fn(ctx, &typedTx{raw: raw, class: class, readOnly: options.AccessMode == pgx.ReadOnly})
+		return fn(ctx, &typedTx{raw: raw, readOnly: options.AccessMode == pgx.ReadOnly})
 	})
 }
 
@@ -100,91 +92,84 @@ func (b begins) BeginTx(ctx context.Context, options pgx.TxOptions) (pgx.Tx, err
 	return b.pool.BeginRaw(ctx, options)
 }
 
-// PG is the pool b begins on.
 func (b begins) PG() *Pool { return b.pool }
 
 // ErrUnrecognizedRawTx refuses a raw transaction whose access mode this layer cannot know.
 var ErrUnrecognizedRawTx = errors.New("platform/pg: raw transaction was not opened by this layer")
 
-// FromRaw gives the typed API over a raw transaction, naming class for the call; class does not
-// change the connection's accounting. Only a transaction opened by this layer records its mode.
-// An unrecognized or nil raw transaction refuses every statement and savepoint before sending.
-// In particular, the merge-read slot's bare pgx transaction (store/merge_read_slot.go) is
-// unrecognized until that slot opens through the layer's session form.
+// FromRaw gives the typed API over a raw transaction. Only a transaction opened by this layer
+// records its mode; an unrecognized or nil one refuses every statement and savepoint before
+// sending. In particular, the merge-read slot's bare pgx transaction (store/merge_read_slot.go)
+// is unrecognized until that slot opens through the layer's session form.
+//
+// class is the class the call names, which dispatch://INFRA-8409/spec gives this call; it never
+// changes the connection's accounting, and nothing reads it yet.
 func FromRaw(tx pgx.Tx, class Class) Tx {
 	own, ok := tx.(*storeTx)
 	if !ok || own == nil {
-		return &typedTx{class: class, unrecognized: true}
+		return &typedTx{unrecognized: true}
 	}
-	return &typedTx{raw: tx, class: class, readOnly: own.readOnly}
+	return &typedTx{raw: tx, readOnly: own.readOnly}
 }
 
-// typedTx is Tx over a pgx transaction of this layer.
+// typedTx is Tx over a pgx transaction of this layer, or, unrecognized, over a raw transaction
+// FromRaw was given that this layer did not open, which refuses every statement and savepoint.
 type typedTx struct {
 	raw          pgx.Tx
-	class        Class
 	readOnly     bool
 	unrecognized bool
 }
 
-// admit refuses s before it is sent: a statement of no class, a refusal its constructor found
-// (Lock), and in a read-only transaction a Write.
-func (t *typedTx) admit(s Statement) error {
+// admit is the one rule a statement, a batch and a copy pass before anything of them is sent.
+func (t *typedTx) admit(kind Kind, refused error, what string) error {
 	switch {
 	case t.unrecognized:
 		return ErrUnrecognizedRawTx
-	case s.kind == 0:
-		return errNoClass
-	case s.err != nil:
-		return s.err
-	case t.readOnly && s.kind == KindWrite:
-		return fmt.Errorf("%w: %s", ErrStatementClass, s.kind)
+	case refused != nil:
+		return refused
+	case t.readOnly && (kind == KindWrite || kind == KindCopy):
+		return fmt.Errorf("%w: %s", ErrStatementClass, what)
 	default:
 		return nil
 	}
 }
 
+func (t *typedTx) admitStatement(s Statement) error {
+	return t.admit(s.kind, s.refusal(), s.kind.String())
+}
+
 func (t *typedTx) Exec(ctx context.Context, s Statement) (CommandTag, error) {
-	if err := t.admit(s); err != nil {
+	if err := t.admitStatement(s); err != nil {
 		return CommandTag{}, err
 	}
-	result := s.send(ctx, opExec, t.raw, nil)
-	return result.tag, result.err
+	return t.raw.Exec(ctx, s.sql, s.args...)
 }
 
 func (t *typedTx) Query(ctx context.Context, s Statement) (Rows, error) {
-	if err := t.admit(s); err != nil {
+	if err := t.admitStatement(s); err != nil {
 		return errRows{err}, err
 	}
-	result := s.send(ctx, opQuery, t.raw, nil)
-	return result.rows, result.err
+	rows, err := t.raw.Query(ctx, s.sql, s.args...)
+	return connless(rows), err
 }
 
 func (t *typedTx) QueryRow(ctx context.Context, s Statement) Row {
-	if err := t.admit(s); err != nil {
+	if err := t.admitStatement(s); err != nil {
 		return errRow{err: err}
 	}
-	return s.send(ctx, opQueryRow, t.raw, nil).row
+	return t.raw.QueryRow(ctx, s.sql, s.args...)
 }
 
 func (t *typedTx) SendBatch(ctx context.Context, b *Batch) BatchResults {
-	switch {
-	case t.unrecognized:
-		return errBatch{err: ErrUnrecognizedRawTx}
-	case b.err != nil:
-		return errBatch{err: b.err}
-	case t.readOnly && b.write:
-		return errBatch{err: fmt.Errorf("%w: a %s that holds a %s", ErrStatementClass, KindBatch, KindWrite)}
+	if err := t.admit(b.Kind(), b.err, "a batch that holds a write"); err != nil {
+		return errBatch{err: err}
 	}
-	return t.raw.SendBatch(ctx, &b.queued)
+	return typedResults{t.raw.SendBatch(ctx, &b.queued)}
 }
 
 func (t *typedTx) CopyFrom(ctx context.Context, table Identifier, columns []string, src CopyFromSource) (int64, error) {
-	if t.unrecognized {
-		return 0, ErrUnrecognizedRawTx
-	}
-	if t.readOnly {
-		return 0, fmt.Errorf("%w: %s", ErrStatementClass, KindCopy)
+	if err := t.admit(KindCopy, nil, KindCopy.String()); err != nil {
+		return 0, err
 	}
 	return t.raw.CopyFrom(ctx, table, columns, src)
 }
@@ -193,18 +178,51 @@ func (t *typedTx) Savepoint(ctx context.Context, fn func(ctx context.Context, tx
 	if t.unrecognized {
 		return ErrUnrecognizedRawTx
 	}
-	scope := scopeOf(ctx)
-	if scope != nil && !scope.writing.Load() {
-		scope = nil
-	}
-	return inSavepoint(ctx, scope, t.raw, func(ctx context.Context, savepoint pgx.Tx) error {
-		return fn(ctx, &typedTx{raw: savepoint, class: t.class, readOnly: t.readOnly})
+	return Savepoint(ctx, t.raw, func(ctx context.Context, savepoint pgx.Tx) error {
+		return fn(ctx, &typedTx{raw: savepoint, readOnly: t.readOnly})
 	})
 }
 
-func (t *typedTx) Class() Class { return t.class }
-
 func (t *typedTx) ReadOnly() bool { return t.readOnly }
+
+// typedRows is pgx's rows of a typed statement, which give no connection: a statement sent on one
+// would pass none of the typed transaction's rules, and a commit sent there ends the transaction.
+// The rows are an unexported field, not an embedded one, so that reflection over the value reaches
+// no connection either; every other method of pgx.Rows is forwarded.
+type typedRows struct{ rows pgx.Rows }
+
+func (typedRows) Conn() *pgx.Conn { return nil }
+
+func (r typedRows) Close()                                { r.rows.Close() }
+func (r typedRows) Err() error                            { return r.rows.Err() }
+func (r typedRows) CommandTag() CommandTag                { return r.rows.CommandTag() }
+func (r typedRows) FieldDescriptions() []FieldDescription { return r.rows.FieldDescriptions() }
+func (r typedRows) Next() bool                            { return r.rows.Next() }
+func (r typedRows) Scan(dest ...any) error                { return r.rows.Scan(dest...) }
+func (r typedRows) Values() ([]any, error)                { return r.rows.Values() }
+func (r typedRows) RawValues() [][]byte                   { return r.rows.RawValues() }
+func (r typedRows) TypeMap() *pgtype.Map                  { return r.rows.TypeMap() }
+
+func connless(rows pgx.Rows) Rows {
+	if rows == nil {
+		return nil
+	}
+	return typedRows{rows}
+}
+
+// typedResults is pgx's results of a typed batch, whose rows give no connection (typedRows), in an
+// unexported field for the same reason.
+type typedResults struct{ results pgx.BatchResults }
+
+func (r typedResults) Query() (Rows, error) {
+	rows, err := r.results.Query()
+	return connless(rows), err
+}
+
+func (r typedResults) Exec() (CommandTag, error) { return r.results.Exec() }
+func (r typedResults) QueryRow() Row             { return r.results.QueryRow() }
+func (r typedResults) Close() error              { return r.results.Close() }
+func (r typedResults) Tx() pgx.Tx                { return r.results.Tx() }
 
 // errBatch carries a batch's refusal to each read of its results, as errRow carries a row's: no
 // statement of the batch was sent.
@@ -212,9 +230,9 @@ type errBatch struct{ err error }
 
 func (r errBatch) Exec() (CommandTag, error) { return CommandTag{}, r.err }
 
-func (r errBatch) Query() (Rows, error) { return errRows{r.err}, r.err }
+func (r errBatch) Query() (Rows, error) { return errRows(r), r.err }
 
-func (r errBatch) QueryRow() Row { return errRow{err: r.err} }
+func (r errBatch) QueryRow() Row { return errRow(r) }
 
 func (r errBatch) Close() error { return r.err }
 

@@ -1,0 +1,16 @@
+# requests-scope-margin-below-proxy: a scope's token is served until it ends, past the proxy's margin, so the proxy's read at its margin
+# is served the token it reads the grant to replace.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestAScopeTokenIsMintedAgainOnceFiveMinutesBeforeItEnds
+
+--- a/packages/envoy/internal/cipher/requests/scope_tokens.go
++++ b/packages/envoy/internal/cipher/requests/scope_tokens.go
+@@ -152,7 +152,7 @@
+ 
+ // live reports whether minted may be served at now: at least MintAgainBefore of it left.
+ func live(minted secrets.Minted, now time.Time) bool {
+-	return !minted.Expires.IsZero() && minted.Expires.Sub(now) >= MintAgainBefore
++	return !minted.Expires.IsZero() && minted.Expires.After(now) // MUTANT: served to its end.
+ }
+ 
+ // serve answers the token of the scope key for a release of names at now: the token held for key

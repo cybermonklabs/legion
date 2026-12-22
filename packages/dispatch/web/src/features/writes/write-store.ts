@@ -1,6 +1,6 @@
 import { DISPATCH_LOGIN_CHANGED } from "@legion/contracts/dispatch-api-constants";
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { useRef, useSyncExternalStore } from "react";
+import { hashKey, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useRef, useSyncExternalStore } from "react";
 
 import {
   ApiError,
@@ -28,6 +28,7 @@ import {
   writeUnderKey,
 } from "./keyed-write";
 import type { Shape } from "./tab-storage";
+import { type GroupPick, together, WriteGroups, type WritePick } from "./write-groups";
 import {
   KEPT_SEND_RESUME_MS,
   type KeptRefusal,
@@ -193,6 +194,17 @@ export interface WriteKind<D, K = D> {
   /** This write's composer cannot be remounted after a reload. The shell then owns its Retry
    *  and offers its draft to copy on any refusal. */
   readonly recoverInIndicator?: (detail: D) => boolean;
+  /** The name a write of this kind is read under, a key of strings (a composer's send name): the
+   *  store holds the write by that name and under each prefix of it, which a reader picks it by
+   *  (`WritePick`'s `named` and `under`). Left out, the write has no name. */
+  readonly named?: (detail: D) => readonly string[];
+  /** Where a write of this kind goes now, read from its record as it stands (a composer's send
+   *  names the session its request is to): the store holds the write by it, which a reader picks
+   *  it by (`WritePick`'s `destination`), and moves it as the record changes - a refusal the
+   *  reader carries elsewhere (`Writes.amend`), a reload's take-up. Not the line the write is
+   *  ordered on (`WriteSpec.target`), which its press sets and nothing moves. Left out, or
+   *  `undefined`, the write goes nowhere a reader picks by. */
+  readonly destination?: (detail: D) => string | undefined;
   /** Whether a write of this kind that its composer shows is kept as one Pending changes shows
    *  (`indicator`): a build before this one takes it up in no composer of its own, so its
    *  Pending changes lists it after a reload of the same tab, with Retry and Discard, where kept
@@ -554,7 +566,31 @@ interface Entry {
   out: boolean;
 }
 
-const NO_WRITES: readonly Write[] = Object.freeze([]);
+/** The picks that pick `write`, but `EVERY_WRITE`: one for each group of the store's writes it
+ *  sits in (`WriteGroups`). Its destination and its name are read from its record as it stands
+ *  (`WriteKind.destination`, `WriteKind.named`). */
+function picksOf(write: Write): GroupPick[] {
+  const picks: GroupPick[] = [
+    { id: write.id },
+    { key: write.key },
+    { pressedKey: write.pressedKey },
+    { kind: write.kind },
+  ];
+  if (write.subject !== undefined) picks.push({ subject: write.subject });
+  if (write.target !== undefined) picks.push({ target: write.target });
+  if (write.status === "late") picks.push({ late: true });
+  const kind = kinds.get(write.kind);
+  const destination = kind?.destination?.(write.detail);
+  if (destination !== undefined) picks.push({ destination });
+  const name = kind?.named?.(write.detail);
+  if (name !== undefined) {
+    picks.push({ named: name });
+    for (let length = 0; length <= name.length; length += 1) {
+      picks.push({ under: name.slice(0, length) });
+    }
+  }
+  return picks;
+}
 
 /** The login of the person `client`'s app is signed in as (`["whoami"]`), which every write is
  *  stamped with at its press; undefined while no one is signed in. */
@@ -610,8 +646,10 @@ export class Writes {
   readonly #kept: WriteStorage;
   readonly #files: KeptFiles;
   readonly #entries = new Map<number, Entry>();
-  #rows: readonly Write[] = NO_WRITES;
-  readonly #listeners = new Set<() => void>();
+  /** Each write as the store last told its readers of it, by each pick that picks it
+   *  (`picksOf`), with the readers of each: what every reader reads, until the store tells them of
+   *  its next change (`#publish`). */
+  readonly #groups = new WriteGroups(picksOf);
   readonly #outcomes = new Set<(outcome: WriteOutcome) => void>();
   readonly #issueWrites = new Map<string, Set<IssueWriteListener>>();
   readonly #signedOut = new Set<(login: string) => void>();
@@ -654,7 +692,7 @@ export class Writes {
   }
 
   /** Every write held, in press order: one array until a write changes. */
-  readonly rows = (): readonly Write[] => this.#rows;
+  readonly rows = (): readonly Write[] => this.#groups.rows();
 
   /** The request the write `id` makes - the one its press named, or the one it last went out as
    *  - or undefined where the store holds no such write or it names none yet (one made by an
@@ -663,10 +701,18 @@ export class Writes {
   readonly requestOf = (id: number): WriteRequest | undefined =>
     this.#entries.get(id)?.request ?? undefined;
 
-  readonly subscribe = (listener: () => void): (() => void) => {
-    this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
-  };
+  /** Tells `listener` of each change of a write one of `picks` picks (`WritePick`), from now on: a
+   *  write that changes, comes or goes, or moves into or out of the pick. A reader of every write
+   *  (`EVERY_WRITE`, the default) is told of every change. */
+  readonly subscribe = (listener: () => void, picks?: readonly WritePick[]): (() => void) =>
+    this.#groups.subscribe(listener, picks);
+
+  /** The writes `pick` picks, in press order, as the store last told its readers of them: one
+   *  array until one of them changes. Every write but those it picks is left unread: the store
+   *  holds each write in a group for each pick that picks it (`picksOf`). */
+  picked(pick: WritePick): readonly Write[] {
+    return this.#groups.picked(pick);
+  }
 
   /** Tells `listener` what becomes of every write from now on. */
   readonly onOutcome = (listener: (outcome: WriteOutcome) => void): (() => void) => {
@@ -900,7 +946,8 @@ export class Writes {
    *  one waiting its turn that was never sent, whose press is refused (`WriteDiscardedError`). A
    *  write that is out, or that went out before and waits to go again, is not the reader's to
    *  drop: it may have reached Dispatch, so it stays until Dispatch answers or the reader stops
-   *  it. */
+   *  it. A sign-out discarded while it waited its turn signed no one out, so every write of its
+   *  person it held goes on (`#signOutEnded`). */
   discard(id: number): boolean {
     const entry = this.#entries.get(id);
     if (entry === undefined) return false;
@@ -916,6 +963,7 @@ export class Writes {
     this.#emit({ kind: "discarded", write: entry.write });
     this.#settleOut(entry, "discarded");
     this.#advance(entry.write.target);
+    this.#signOutEnded(entry);
     return true;
   }
 
@@ -941,7 +989,7 @@ export class Writes {
     clearTimeout(entry.expiry);
     this.#entries.delete(id);
     if (entry.file !== undefined) void this.#files.delete(entry.write.key);
-    this.#publish();
+    this.#publish([entry]);
     const kept = [entry.write.key, entry.takenUpFrom?.key, ...entry.replaces];
     return kept.filter((name): name is string => name !== undefined && name !== key);
   }
@@ -1202,15 +1250,15 @@ export class Writes {
   /** Marks every write whose person's sign-out in another tab holds it, and unmarks every other,
    *  telling the listeners once. */
   #markHeld(): void {
-    let changed = false;
+    const changed: Entry[] = [];
     for (const entry of this.#entries.values()) {
       const { login } = entry.write;
       const held = login !== undefined && this.#signingOutElsewhere.has(login);
       if (entry.write.signingOutElsewhere === held) continue;
       entry.write = { ...entry.write, signingOutElsewhere: held };
-      changed = true;
+      changed.push(entry);
     }
-    if (changed) this.#publish();
+    if (changed.length > 0) this.#publish(changed);
   }
 
   /** Starts every write whose turn has come, in every line. */
@@ -1660,7 +1708,7 @@ export class Writes {
    *  takes the place of each unsent claim it carries too (`#supersedeUnsent`). One Dispatch
    *  refused because someone else is signed in goes with every write of its login, and the page
    *  reads who is signed in again. A refused sign-out leaves its person signed in, so every write
-   *  of theirs it held goes on. */
+   *  of theirs it held goes on (`#signOutEnded`). */
   #refused(entry: Entry, refusal: Error): void {
     const press = entry.press;
     press?.reject(refusal);
@@ -1688,11 +1736,14 @@ export class Writes {
     this.#emit({ kind: "refused", refusal, write });
     this.#settleOut(entry, "refused");
     this.#advance(write.target);
-    if (
-      entry.endsWithSession &&
-      write.login !== undefined &&
-      this.#signingOut.delete(write.login)
-    ) {
+    this.#signOutEnded(entry);
+  }
+
+  /** A sign-out of this page's that ended with its person still signed in - refused, or
+   *  discarded while it waited its turn - lets every write of theirs it held go on: none would
+   *  start again until a reload or someone else's sign-in otherwise. */
+  #signOutEnded({ endsWithSession, write }: Entry): void {
+    if (endsWithSession && write.login !== undefined && this.#signingOut.delete(write.login)) {
       this.#advanceEvery();
     }
   }
@@ -1780,7 +1831,7 @@ export class Writes {
       endNamedWrite(entry.write.pressedKey);
       this.#settleOut(entry, "discarded");
     }
-    if (taken.length > 0) this.#publish();
+    if (taken.length > 0) this.#publish(taken);
     return new Set(taken.map((entry) => entry.write.target));
   }
 
@@ -1789,7 +1840,7 @@ export class Writes {
     if (this.#entries.get(entry.write.id) !== entry) return;
     this.#entries.delete(entry.write.id);
     this.#forget(entry);
-    this.#publish();
+    this.#publish([entry]);
   }
 
   /** Lets go of what is kept of `entry`: its entry, the record a reload took it up from
@@ -1814,7 +1865,7 @@ export class Writes {
     entry.write = write;
     if (this.#entries.get(write.id) !== entry) return;
     this.#keep(entry);
-    this.#publish();
+    this.#publish([entry]);
   }
 
   /** Keeps the write `entry` as it stands, for the person who pressed it, with what its key has
@@ -1877,15 +1928,19 @@ export class Writes {
    *  - an upload's progress, a failed attempt - is not what a reload takes up. */
   #show(entry: Entry, write: Write): void {
     entry.write = write;
-    if (this.#entries.get(write.id) === entry) this.#publish();
+    if (this.#entries.get(write.id) === entry) this.#publish([entry]);
   }
 
-  #publish(): void {
-    const rows = [...this.#entries.values()]
-      .map((entry) => entry.write)
-      .sort((a, b) => a.id - b.id);
-    this.#rows = rows.length === 0 ? NO_WRITES : rows;
-    for (const listener of this.#listeners) listener();
+  /** Tells the store's readers of each of `changed`, entries whose write changed, came or went,
+   *  with each write as it stands now, or as gone where its entry is no longer the store's
+   *  (`WriteGroups.publish`). */
+  #publish(changed: readonly Entry[]): void {
+    this.#groups.publish(
+      changed.map((entry): readonly [number, Write | undefined] => [
+        entry.write.id,
+        this.#entries.get(entry.write.id) === entry ? entry.write : undefined,
+      ])
+    );
   }
 
   /** Tells every listener how a write ended. A named press still waiting on the write for an
@@ -1976,35 +2031,57 @@ export function useWrites(): Writes {
 }
 
 /**
- * What `select` picks out of every write the store holds, re-rendering only when that changes:
- * the pick is made again only when a write changes or `key` - what the pick is of, by name - does,
- * and handed back as the same value while it holds the same items (an array) or is the same value.
- * A render to a string (a first paint) reads the store the same way.
+ * What `select` picks out of the writes `picks` pick (`WritePick`), re-rendering only when that
+ * changes: the store tells the reader of a change of those writes alone, and the pick is made again
+ * only when one of them changes, or `key` - what the pick is of, by name - or `picks` do, and is
+ * handed back as the same value while it holds the same items (an array) or is the same value.
+ * With no pick, `select` is handed no write, and the reader hears of no change. A render to a
+ * string (a first paint) reads the store the same way.
  */
-export function useWriteSelection<R>(key: string, select: (rows: readonly Write[]) => R): R {
+export function useWriteSelection<R>(
+  key: string,
+  picks: readonly WritePick[],
+  select: (rows: readonly Write[]) => R
+): R {
   const store = useWrites();
+  // The picks by value: a caller builds them anew at each render, and the reader subscribes again
+  // only when they pick other writes.
+  const picked = hashKey(picks);
+  const subscribe = useCallback(
+    (listener: () => void) => store.subscribe(listener, JSON.parse(picked) as WritePick[]),
+    [picked, store]
+  );
   const last = useRef<{
     readonly key: string;
-    readonly rows: readonly Write[];
-    readonly picked: R;
+    readonly picked: string;
+    readonly groups: readonly (readonly Write[])[];
+    readonly value: R;
   }>(undefined);
   const pick = useRef(select);
   pick.current = select;
   const read = (): R => {
-    const rows = store.rows();
+    const groups = picks.map((each) => store.picked(each));
     const before = last.current;
-    if (before?.rows === rows && before.key === key) return before.picked;
-    const picked = pick.current(rows);
+    // The same picks give as many groups, each one array until one of its writes changes.
+    if (
+      before !== undefined &&
+      before.key === key &&
+      before.picked === picked &&
+      groups.every((group, index) => group === before.groups[index])
+    ) {
+      return before.value;
+    }
+    const value = pick.current(together(groups));
     const same =
       before !== undefined &&
-      (Object.is(before.picked, picked) ||
-        (Array.isArray(before.picked) &&
-          Array.isArray(picked) &&
-          before.picked.length === picked.length &&
-          before.picked.every((item, index) => Object.is(item, picked[index]))));
-    const kept = same ? before.picked : picked;
-    last.current = { key, picked: kept, rows };
+      (Object.is(before.value, value) ||
+        (Array.isArray(before.value) &&
+          Array.isArray(value) &&
+          before.value.length === value.length &&
+          before.value.every((item, index) => Object.is(item, value[index]))));
+    const kept = same ? before.value : value;
+    last.current = { groups, key, picked, value: kept };
     return kept;
   };
-  return useSyncExternalStore(store.subscribe, read, read);
+  return useSyncExternalStore(subscribe, read, read);
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -40,7 +41,7 @@ func (h *leaveHold) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (int
 		return intake.Result{}, fmt.Errorf("read %s to record its Dispatch observation: %v", h.issue, err)
 	}
 	issue.Status, issue.DispatchStatus, issue.LastDispatchSeq = record.DoneStatus, record.DoneStatus, h.seq
-	if err := st.PutIssue(ctx, tx, *issue); err != nil {
+	if err := recordtest.WriteIssue(ctx, tx, st, *issue); err != nil {
 		return intake.Result{}, err
 	}
 	h.calls++
@@ -73,7 +74,7 @@ func TestALeaveAndItsStackedBasesMergeOnTwoTreesKeepTheCheck(t *testing.T) {
 	pool := migratedPool(t)
 	cfg := Config{Project: "ACME", Steps: config.DesignGateRootIssues.Steps(),
 		ProductionCheckRole: claim.RoleTester, ProductionCheckBound: checkBound}
-	engine := New(record.NewStore(), cfg, nil)
+	engine := New(record.NewStore(), cfg, nil, testCore)
 	apply := func(id string, fact intake.Fact) {
 		t.Helper()
 		if result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "stacked-cross-tree", id, fact, engine, admissionStub{}); err != nil || result.Refusal != nil {
@@ -132,7 +133,7 @@ func TestALeaveAndItsStackedBasesMergeOnTwoTreesKeepTheCheck(t *testing.T) {
 	carrier := intake.PullRequestMerged{Repo: repo, Number: 42, HeadSHA: "head", MergeSHA: "merge-42", Base: "main", MergedAt: childAt.Add(2 * time.Minute)}
 	mergedBase := make(chan error, 1)
 	go func() {
-		result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "stacked-cross-tree", "base-merged", carrier, New(record.NewStore(), cfg, nil), admissionStub{})
+		result, err := intake.ApplyFact(ctx, testpg.ForProject(pool), "stacked-cross-tree", "base-merged", carrier, New(record.NewStore(), cfg, nil, testCore), admissionStub{})
 		if err == nil && result.Refusal != nil {
 			err = fmt.Errorf("refused: %+v", *result.Refusal)
 		}

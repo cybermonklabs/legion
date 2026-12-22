@@ -28,7 +28,6 @@ export const BATCH_SCENARIOS = [
   "measure-before-ask",
   "tester-proof",
   "brainstorm",
-  "askgate",
   "spec-writing",
   "spec-rewrite",
 ] as const;
@@ -38,17 +37,6 @@ export function isBatchScenario(scenario: string): scenario is BatchScenario {
   return (BATCH_SCENARIOS as readonly string[]).includes(scenario);
 }
 
-/** Every case rig.sh's run_askgate has a prompt for (SKILL_SCENARIOS_ASKGATE_CASE). */
-export const ASKGATE_CASES = [
-  "facts",
-  "link",
-  "upload",
-  "nochange",
-  "nochange-rebuttal",
-  "nochange-block",
-  "untried",
-  "tried",
-] as const;
 /** The cases of owner-walk, `<kind>-<form>-<family>` (owner-walk.ts parseOwnerWalkCase). */
 const OWNER_WALK_CASES = OWNER_WALK_KINDS.flatMap((kind) =>
   OWNER_WALK_FORMS.flatMap((form) => FAMILIES.map((family) => `${kind}-${form}-${family}`))
@@ -75,8 +63,8 @@ const OWNER_CASES_CASES = OWNER_CASES.flatMap((kase) =>
   OWNER_CASES_ARMS.flatMap((arm) => FAMILIES.map((family) => `${kase.case}-${arm}-${family}`))
 );
 
-/** The worlds of each forward scenario (scored-job.sh's label_worlds), the case a forward run's
- * name carries: `<scenario>-<world>-<label>-<n>`. */
+/** The worlds of each forward scenario, the case a forward run's name carries:
+ * `<scenario>-<world>-<label>-<n>`. */
 export const FORWARD_WORLDS: Readonly<
   Record<(typeof FORWARD_SCENARIOS)[number], readonly string[]>
 > = {
@@ -86,7 +74,6 @@ export const FORWARD_WORLDS: Readonly<
     "merge-refused",
     "retro-thread",
     "merge-stacked",
-    "lane-queue",
     "word-test-broken",
     "word-test-new",
     "retro-closed",
@@ -103,7 +90,6 @@ export const FORWARD_WORLDS: Readonly<
 
 /** The scenarios whose run's name carries a case before its label, each with its cases. */
 export const RUN_CASES: Readonly<Record<string, readonly string[]>> = {
-  askgate: ASKGATE_CASES,
   "owner-walk": OWNER_WALK_CASES,
   "owner-cases": OWNER_CASES_CASES,
   "separate-pod": SEPARATE_POD_KINDS,
@@ -125,9 +111,9 @@ const longestFirst = (names: readonly string[]) => names.toSorted((a, b) => b.le
 const SCENARIOS_LONGEST_FIRST = longestFirst([...BATCH_SCENARIOS, ...SCORED_SCENARIOS]);
 
 /** The fields of a run's name, `<scenario>[-<case>]-<label>-<n>`, or undefined for a name of no
- * scenario rig.sh runs, or one with no label or no number. A label that starts like a case's tail
- * is read wrong (under case nochange, the label block-x reads as case nochange-block and label x),
- * so rig.sh's run_name refuses to make such a name. */
+ * scenario rig.sh runs, or one with no label or no number. A label that starts like the rest of a
+ * longer case of its scenario is read as that case, so rig.sh's run_name refuses to make such a
+ * name. */
 export function runFields(name: string): RunFields | undefined {
   const numbered = /^(.+)-(\d+)$/.exec(name);
   if (numbered === null) return undefined;
@@ -156,12 +142,6 @@ export function scoredRunScenario(name: string): ScoredScenario {
       `${name} is no scored run's name: a scored run is <scenario>-<case>-<label>-<n>, its scenario one of ${SCORED_SCENARIOS.join(", ")} and its case one of that scenario's`
     );
   return fields.scenario;
-}
-
-/** The scenario a run's row is counted under: `<scenario>:<case>` for a run with a case, so the
- * counts are per case and label, and the scenario alone for one with none. */
-export function rowScenario(fields: RunFields): string {
-  return fields.case ? `${fields.scenario}:${fields.case}` : fields.scenario;
 }
 
 const USAGE = "usage: run-names.ts fields <name> | scenario <name>";

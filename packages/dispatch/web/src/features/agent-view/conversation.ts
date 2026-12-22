@@ -9,14 +9,15 @@ import type {
   AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
-  AGENT_STREAM_LIMITS,
-  AGENT_STREAM_PROTOCOL,
-  AGENT_STREAM_TRUNCATION_SUFFIX,
+  agentStreamDeliveredHeading,
   compareAgentStreamHistoryPosition,
   completedShellOutput,
+  dispatchEventBody,
+  isAgentStreamEventId,
   isAgentStreamHistoryTie,
-  isAgentStreamTurnFrame,
-  isTypableCommandName,
+  isAgentStreamPiCardId,
+  readAgentStreamDeliveredMessage,
+  splitAgentStreamPiCardText,
 } from "@legion/contracts/agent-stream";
 import {
   comparableLines,
@@ -25,6 +26,7 @@ import {
   trimmedLines,
 } from "@legion/contracts/dispatch-text-rules";
 import { dispatchMetadata, type KeyedMessage } from "./dispatch-marks";
+import { isRenderableFrame } from "./renderable-frame";
 
 /** The `context` frame as the contract carries it: the two figures, with the share they make
  *  left to the viewer (`contextShare` in `components/ContextRing.tsx`). */
@@ -36,19 +38,17 @@ export function transcriptKey(frame: TranscriptFrame): string {
   return frame.kind === "message" ? `m:${frame.message.id}` : `t:${frame.result.toolCallId}`;
 }
 
-type SequencedStreamMessage = AgentStreamMessage & { readonly firstSequence: number };
-
 /**
  * The live conversation a session is streaming, assembled from frames that arrive in whatever
  * order the session's own concurrent handlers produced them.
  *
  * Every frame is a whole snapshot of one message, so applying them is last-writer-wins by the
  * session's monotonic `seq`: a frame that lost a race is dropped rather than overwriting a newer
- * snapshot of the same message. Order in the thread is the host's own message timestamp, never
- * arrival order.
+ * snapshot of the same message. The thread is ordered by each message's `at`. Only an older
+ * publisher sends two messages one `at`; their history tie, then their ids, order those.
  */
 export interface AgentConversation {
-  readonly messages: readonly SequencedStreamMessage[];
+  readonly messages: readonly AgentStreamMessage[];
   /** Messages first seen in an earlier transcript page, not in the live stream. */
   readonly historyMessages?: ReadonlySet<string>;
   /** Tool results keyed by tool call id, which is how they find their call. */
@@ -78,6 +78,12 @@ export const EMPTY_CONVERSATION: AgentConversation = {
   results: {},
 };
 
+function clearConversation(state: AgentConversation, fence: number): AgentConversation {
+  if (fence <= (state.applied.conversation ?? 0)) return state;
+  const cleared = resetStreamedTurns(state, fence);
+  return { ...cleared, applied: { ...cleared.applied, conversation: fence } };
+}
+
 /** A new chain replaces older turns but keeps frames that arrived after its boundary. */
 export function resetStreamedTurns(state: AgentConversation, boundary: number): AgentConversation {
   const { historyMessages: _earlier, ...header } = state;
@@ -96,163 +102,20 @@ export function resetStreamedTurns(state: AgentConversation, boundary: number): 
   };
 }
 
-/** Where a command's `source` may come from, as the contract lists them. */
-const COMMAND_SOURCES: Record<AgentStreamCommand["source"], true> = {
-  builtin: true,
-  extension: true,
-  prompt: true,
-  skill: true,
-};
-
-/** Whether one listed command has the contract's shape. The list is the bus's like any frame, and
- *  the composer renders every field of it. A name a person could not type is no command the
- *  session lists (`isTypableCommandName`, which pi-envoy's `setCommands` applies too). */
-function isCommand(command: unknown): command is AgentStreamCommand {
-  if (typeof command !== "object" || command === null) return false;
-  if (
-    !("name" in command) ||
-    typeof command.name !== "string" ||
-    !isTypableCommandName(command.name)
-  ) {
-    return false;
-  }
-  if (
-    !("source" in command) ||
-    typeof command.source !== "string" ||
-    !Object.hasOwn(COMMAND_SOURCES, command.source)
-  ) {
-    return false;
-  }
-  if (
-    "description" in command &&
-    command.description !== undefined &&
-    (typeof command.description !== "string" ||
-      command.description.length >
-        AGENT_STREAM_LIMITS.commandDescriptionChars + AGENT_STREAM_TRUNCATION_SUFFIX.length)
-  ) {
-    return false;
-  }
-  return (
-    command.name.length <= AGENT_STREAM_LIMITS.commandNameChars &&
-    (!("terminalOnly" in command) ||
-      command.terminalOnly === undefined ||
-      command.terminalOnly === true)
-  );
-}
-
-/** Whether every value is a string: the settings frame's lists, which a pick sends verbatim. */
-function isStringList(value: unknown): value is readonly string[] {
-  return Array.isArray(value) && value.every((entry) => typeof entry === "string");
-}
-
-/** Whether a `settings` frame has the contract's shape, every field of it. The header renders
- *  each field and a pick sends a listed model as typed input, so a frame with any field of the
- *  wrong type is dropped whole and the header keeps what the session reported before. */
-function isSettings(frame: Record<string, unknown>): boolean {
-  if (frame.reported === false) return true;
-  if (frame.reported !== true) return false;
-  if (frame.model !== undefined && typeof frame.model !== "string") return false;
-  if (!isStringList(frame.models)) return false;
-  const { thinking } = frame;
-  if (thinking === null) return true;
-  if (typeof thinking !== "object") return false;
-  return (
-    "level" in thinking &&
-    (thinking.level === null || typeof thinking.level === "string") &&
-    "levels" in thinking &&
-    isStringList(thinking.levels)
-  );
-}
-
-/**
- * Whether a frame is one this build can render. Frames arrive as JSON off a bus any client can
- * publish on, and from a publisher that ships separately from this dashboard, so a shape this
- * code does not expect is a live possibility rather than a theoretical one. assistant-ui throws
- * on a tool-call or reasoning part attached to a user message and on any unknown role, and that
- * throw takes the whole page to the route's error screen — on every load, because the session's
- * ring serves the same frame again. A frame that does not check out is dropped instead.
- */
-export function isRenderableFrame(
-  value: unknown
-): value is Exclude<AgentStreamFrame, { kind: "conversation" }> {
-  if (typeof value !== "object" || value === null) return false;
-  // Read as the frame it claims to be; every field below is checked before anything trusts it.
-  const frame = value as AgentStreamFrame;
-  if (frame.v !== AGENT_STREAM_PROTOCOL || typeof frame.seq !== "number") return false;
-  if (frame.kind === "turn") return isAgentStreamTurnFrame(frame);
-  if (frame.kind === "tool-result") {
-    const { result } = frame;
-    return (
-      typeof result?.toolCallId === "string" &&
-      typeof result.toolName === "string" &&
-      typeof result.output === "string" &&
-      typeof result.at === "number"
-    );
-  }
-  if (frame.kind === "commands") {
-    // The whole list or nothing: a list missing one entry would tell the person a command they
-    // could send does not exist.
-    return (
-      Array.isArray(frame.commands) &&
-      frame.commands.length <= AGENT_STREAM_LIMITS.commands &&
-      frame.commands.every(isCommand)
-    );
-  }
-  if (frame.kind === "settings") {
-    return isSettings(frame as unknown as Record<string, unknown>);
-  }
-  if (frame.kind === "context-cleared") {
-    // The frame carries nothing beyond the version and the `seq`, both checked above.
-    return true;
-  }
-  if (frame.kind === "context") {
-    // Two finite figures or nothing. A window of zero is no window at all: the contract has a
-    // host reporting one send `context-cleared`, which the view applies as no ring, so a frame
-    // carrying one is a publisher this build does not know, and dropping it keeps the view from
-    // drawing a ring at 0 percent.
-    return (
-      typeof frame.tokens === "number" &&
-      Number.isFinite(frame.tokens) &&
-      frame.tokens >= 0 &&
-      typeof frame.contextWindow === "number" &&
-      Number.isFinite(frame.contextWindow) &&
-      frame.contextWindow > 0
-    );
-  }
-  if (frame.kind !== "message") return false;
-  const { message } = frame;
-  if (message === undefined || message === null) return false;
-  if (typeof message.id !== "string" || !Number.isFinite(message.at)) return false;
-  if (message.role !== "user" && message.role !== "assistant") return false;
-  if (message.model !== undefined && typeof message.model !== "string") return false;
-  if (!Array.isArray(message.parts)) return false;
-  return message.parts.every((part) => {
-    // A JSON null or primitive in the list is no part at all.
-    if (typeof part !== "object" || part === null) return false;
-    if (part.type === "text") return typeof part.text === "string";
-    // Text is the only part a user message may carry. assistant-ui throws
-    // "Unsupported user message part type: reasoning" on the others, exactly as it does for a
-    // tool call, and the throw takes the thread down with it.
-    if (part.type === "reasoning") {
-      return message.role === "assistant" && typeof part.text === "string";
-    }
-    if (part.type !== "tool-call") return false;
-    return (
-      message.role === "assistant" &&
-      typeof part.toolCallId === "string" &&
-      typeof part.toolName === "string" &&
-      typeof part.argsText === "string"
-    );
-  });
-}
-
-function readableHistoryTie({ historyTie }: AgentStreamMessage): string | undefined {
+function readableHistoryTie({
+  historyTie,
+}: Pick<AgentStreamMessage, "historyTie">): string | undefined {
   // A publisher can send a tie this build does not understand. It is not part of the turn's
   // identity or a reason to discard the frame.
   return isAgentStreamHistoryTie(historyTie) ? historyTie : undefined;
 }
 
-export function compareMessages(left: AgentStreamMessage, right: AgentStreamMessage): number {
+type StreamOrderKey = Pick<AgentStreamMessage, "at" | "historyTie" | "id">;
+
+/** Two streamed messages, or their positions (`StreamPosition`), in the conversation's order:
+ *  by `at`. Only an older publisher sends two messages one `at`; they go by their readable
+ *  history tie, then by id in locale order, then by code unit for ids the locale ranks alike. */
+export function compareMessages(left: StreamOrderKey, right: StreamOrderKey): number {
   const position = compareAgentStreamHistoryPosition(left, right, readableHistoryTie);
   if (position !== 0) return position;
   return (
@@ -279,10 +142,18 @@ export function applyFrame(state: AgentConversation, frame: unknown): AgentConve
 
 /** Applies a frame that already passed `isRenderableFrame` at the input boundary. */
 export function applyRenderableFrame(
-  state: AgentConversation,
+  previous: AgentConversation,
   frame: Exclude<AgentStreamFrame, { kind: "conversation" }>
 ): AgentConversation {
+  if (frame.kind === "conversation-cleared") return clearConversation(previous, frame.seq);
+  const state =
+    (frame.kind === "message" || frame.kind === "tool-result") &&
+    frame.conversationSeq !== undefined
+      ? clearConversation(previous, frame.conversationSeq)
+      : previous;
+  const cleared = state.applied.conversation ?? 0;
   if (frame.kind === "tool-result") {
+    if (frame.seq <= cleared) return state;
     const key = `t:${frame.result.toolCallId}`;
     if ((state.applied[key] ?? 0) >= frame.seq) return state;
     return {
@@ -325,25 +196,48 @@ export function applyRenderableFrame(
     const { context: _cleared, ...rest } = state;
     return { ...rest, applied };
   }
+  if (frame.seq <= cleared) return state;
   const key = `m:${frame.message.id}`;
   if ((state.applied[key] ?? 0) >= frame.seq) return state;
-  const before = state.messages.find((message) => message.id === frame.message.id);
+  const index = state.messages.findIndex((message) => message.id === frame.message.id);
+  const before = index === -1 ? undefined : state.messages[index];
   // A settled message is final, whatever sequence number a later snapshot carries. The host
   // hands the extension a message's last few `message_update`s after its `message_end`, so the
   // late streaming snapshot is the one with the higher number; letting it win would leave a
   // finished turn rendered as still streaming.
-  if (before?.streaming === false && frame.message.streaming) {
-    return { ...state, applied: { ...state.applied, [key]: frame.seq } };
+  if (before !== undefined && !before.streaming && frame.message.streaming) {
+    return withoutSuperseded({ ...state, applied: { ...state.applied, [key]: frame.seq } }, frame);
   }
-  const others = state.messages.filter((message) => message.id !== frame.message.id);
-  // A later snapshot of the same turn must not move it across a Send in the same millisecond.
-  const message = { ...frame.message, firstSequence: before?.firstSequence ?? frame.seq };
-  const messages = [...others, message].sort(compareMessages);
-  return {
-    ...state,
-    applied: { ...state.applied, [key]: frame.seq },
-    messages,
-  };
+  const messages = [...state.messages];
+  if (index === -1) messages.push(frame.message);
+  else messages[index] = frame.message;
+  messages.sort(compareMessages);
+  return withoutSuperseded(
+    { ...state, applied: { ...state.applied, [key]: frame.seq }, messages },
+    frame
+  );
+}
+
+/** The ids a message frame takes the place of (`supersedes`), its own aside; none where this
+ *  build cannot read the field, which then shows the frame as one without it. */
+function supersededIds(frame: Extract<AgentStreamFrame, { kind: "message" }>): readonly string[] {
+  const { supersedes } = frame as { readonly supersedes?: unknown };
+  if (!Array.isArray(supersedes) || !supersedes.every((id) => typeof id === "string")) return [];
+  return supersedes.filter((id) => id !== frame.message.id);
+}
+
+/** `state` without the messages `frame` supersedes, unless it holds one at a higher `seq`. Each
+ *  superseded id keeps the frame's `seq`, so an older frame of it, live or replayed, draws no copy
+ *  again. */
+function withoutSuperseded(
+  state: AgentConversation,
+  frame: Extract<AgentStreamFrame, { kind: "message" }>
+): AgentConversation {
+  const ids = supersededIds(frame).filter((id) => (state.applied[`m:${id}`] ?? 0) < frame.seq);
+  if (ids.length === 0) return state;
+  const applied = { ...state.applied };
+  for (const id of ids) applied[`m:${id}`] = frame.seq;
+  return { ...state, applied, messages: state.messages.filter(({ id }) => !ids.includes(id)) };
 }
 
 export function applyFrames(
@@ -361,33 +255,43 @@ export function applyFrames(
 /** Replays add turns but do not take back a newer live frame. Sequence numbers belong
  * to the session, including when its host process restarts. */
 export function mergeReplay(
-  state: AgentConversation,
+  previousState: AgentConversation,
   frames: readonly unknown[]
 ): AgentConversation {
   const replay = applyFrames(EMPTY_CONVERSATION, frames);
+  const state = clearConversation(previousState, replay.applied.conversation ?? 0);
   let applied: Record<string, number> | undefined;
   const accept = (key: string): boolean => {
     const seq = replay.applied[key];
+    if (
+      (key.startsWith("m:") || key.startsWith("t:")) &&
+      seq !== undefined &&
+      seq <= (state.applied.conversation ?? 0)
+    )
+      return false;
     if (seq === undefined || seq <= (state.applied[key] ?? 0)) return false;
     applied ??= { ...state.applied };
     applied[key] = seq;
     return true;
   };
-  let byID: Map<string, SequencedStreamMessage> | undefined;
+  let byID: Map<string, AgentStreamMessage> | undefined;
   let messagesChanged = false;
   for (const message of replay.messages) {
     if (!accept(`m:${message.id}`)) continue;
     byID ??= new Map(state.messages.map((known) => [known.id, known]));
     const previous = byID.get(message.id);
     if (previous === undefined || previous.streaming || !message.streaming) {
-      // A held turn keeps the sequence it was first seen at, as a live snapshot does in
-      // `applyFrame`, so a replayed snapshot does not move it across a Send in the same millisecond.
-      byID.set(
-        message.id,
-        previous === undefined ? message : { ...message, firstSequence: previous.firstSequence }
-      );
+      byID.set(message.id, message);
       messagesChanged = true;
     }
+  }
+  // A replay's message that supersedes a copy leaves the copy's id applied with no message of it
+  // (`withoutSuperseded`): the page drops a copy it holds at a lower `seq`.
+  const replayed = new Set(replay.messages.map(({ id }) => id));
+  for (const key of Object.keys(replay.applied)) {
+    if (!key.startsWith("m:") || replayed.has(key.slice(2)) || !accept(key)) continue;
+    byID ??= new Map(state.messages.map((known) => [known.id, known]));
+    if (byID.delete(key.slice(2))) messagesChanged = true;
   }
   const incomingResults = Object.entries(replay.results).filter(([id]) => accept(`t:${id}`));
   const context = accept("context") ? replay.context : state.context;
@@ -420,11 +324,9 @@ export function mergeReplay(
 }
 
 /** History can fill missing messages and results, but cannot update a live snapshot or set
- * live metadata. Its sequence numbers may come from the transcript rather than the stream. A
- * fetched turn is first seen at its page frame's sequence; a transcript-only copy's sequence
- * (`AGENT_STREAM_TRANSCRIPT_SEQ`) is below the stream's, so in a tie of milliseconds that no host
- * tie settles (`StreamPosition`) the turn stays above a Send, and a later live or replayed
- * snapshot keeps that first sequence. */
+ * live metadata. Its sequence numbers may come from the transcript rather than the stream: a
+ * transcript-only copy's (`AGENT_STREAM_TRANSCRIPT_SEQ`) is below the stream's, so a later live
+ * or replayed snapshot of a fetched turn replaces it. */
 export function mergeHistory(
   state: AgentConversation,
   frames: readonly unknown[]
@@ -464,58 +366,127 @@ export function mergeHistory(
 /** One content part of a message assistant-ui renders. */
 type ThreadPart = Exclude<ThreadMessageLike["content"], string>[number];
 
-/** Where the host put a turn, as the view orders its rows and compares them with a Send's echo:
- *  the host's time, then its readable tie (`readableHistoryTie`), the order its ring holds turns
- *  of one time in, then the sequence the view first saw the turn at. A turn keeps its tie and its
- *  first sequence through every snapshot. */
+/** Where a streamed message stands against stored rows and Sends: its `at`, and for an older
+ *  publisher's equal `at` its readable history tie and its id (`compareMessages`). */
 export interface StreamPosition {
   readonly at: number;
   readonly historyTie?: string;
   readonly id: string;
-  readonly sequence: number;
 }
 
 export type StreamMessage = KeyedMessage & { readonly stream: StreamPosition };
 
+/** The name of the data part a runtime event or an Envoy card becomes (`AgentEventData`). */
+export const AGENT_EVENT_PART = "agent-event";
+
+/** A runtime event or an Envoy card, read once from its frame: the sender heading, the body
+ *  under it, and whether that body is a card's fenced block, which draws as code. */
+export interface AgentEventData {
+  readonly source: string;
+  readonly body: string;
+  readonly code: boolean;
+}
+
+/** Only a complete backtick fence is presentation on a Pi card. Its contents stay literal. */
+function fencedCardWords(text: string): string | undefined {
+  if (!text.startsWith("```")) return undefined;
+  const end = text.indexOf("\n");
+  if (end === -1) return undefined;
+  const fence = text.slice(0, end);
+  const close = `\n${fence}`;
+  if (!/^`{3,}$/.test(fence) || text.length < end + 1 + close.length || !text.endsWith(close)) {
+    return undefined;
+  }
+  return text.slice(end + 1, -close.length);
+}
+
+/** A user message's words: its text parts, which are all the parts a user message carries
+ *  (`isRenderableFrame`), in the order they arrived. */
+function messageTexts(message: AgentStreamMessage): string[] {
+  return message.parts.flatMap((part) => (part.type === "text" ? [part.text] : []));
+}
+
+/** The one data part a runtime event or an Envoy card becomes, or undefined for any other
+ *  message. The wire marks an event by its id alone (`AgentStreamMessage.id`), and a card that
+ *  delivers a Dispatch message by its `sender`, whatever its id; each keeps its `user` role for
+ *  webs that predate the data part. Such a card is drawn under its sender, its body and notes
+ *  read as `readAgentStreamDeliveredMessage` reads them, or every text part where it is not in
+ *  that layout. Any other tagged turn is a person's direct message the session took as its own
+ *  turn, drawn as its text. */
+function eventParts(message: AgentStreamMessage): ThreadPart[] | undefined {
+  if (message.role !== "user") return undefined;
+  const card = isAgentStreamPiCardId(message.id);
+  if (
+    message.sender === undefined &&
+    (typeof message.dispatchMessageId === "string" || (!card && !isAgentStreamEventId(message.id)))
+  ) {
+    return undefined;
+  }
+  let data: AgentEventData;
+  if (message.sender !== undefined) {
+    const delivered = readAgentStreamDeliveredMessage(message);
+    const words =
+      delivered === undefined
+        ? messageTexts(message)
+        : delivered.body === ""
+          ? delivered.notes
+          : [delivered.body, ...delivered.notes];
+    data = {
+      body: words.join("\n"),
+      code: false,
+      source: agentStreamDeliveredHeading(message.sender),
+    };
+  } else {
+    const [first = "", ...rest] = messageTexts(message);
+    if (card) {
+      const { body, heading } = splitAgentStreamPiCardText(first);
+      const fenced = fencedCardWords(body);
+      const words = body === "" ? rest : [fenced ?? body, ...rest];
+      data = { body: words.join("\n"), code: fenced !== undefined, source: heading };
+    } else {
+      data = { body: rest.join("\n"), code: false, source: first || "Conversation event:" };
+    }
+  }
+  return [{ data, name: AGENT_EVENT_PART, type: "data" }];
+}
+
 /**
- * The conversation as assistant-ui renders it: a tool call carries its own result.
+ * The conversation as assistant-ui renders it: a tool call carries its own result, and a runtime
+ * event or an Envoy card is one `agent-event` data part (`AgentEventData`).
  *
- * A user message emits text and nothing else. assistant-ui throws on any other part type there
- * ("Unsupported user message part type: reasoning"), and that throw happens where the runtime is
- * built — above the thread, so no boundary around the thread can catch it and the composer goes
- * with the transcript. `isRenderableFrame` already drops such a frame; this is the second guard,
- * because a part type a future publisher adds would otherwise reach the library through a frame
- * this build did not know to refuse.
+ * A user message emits text or that data part and nothing else. assistant-ui throws on any other
+ * part type there ("Unsupported user message part type: reasoning"), and that throw happens where
+ * the runtime is built — above the thread, so no boundary around the thread can catch it and the
+ * composer goes with the transcript. `isRenderableFrame` already drops such a frame; this is the
+ * second guard, because a part type a future publisher adds would otherwise reach the library
+ * through a frame this build did not know to refuse.
  */
 export function toThreadMessages(
   state: Pick<AgentConversation, "messages" | "results">
 ): StreamMessage[] {
   return state.messages.map((message) => ({
-    content: message.parts.flatMap<ThreadPart>((part) => {
-      if (part.type === "text") return [{ text: part.text, type: "text" as const }];
-      if (message.role !== "assistant") return [];
-      if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
-      const result = state.results[part.toolCallId];
-      return [
-        {
-          argsText: part.argsText,
-          isError: result?.isError ?? false,
-          result: result?.output,
-          toolCallId: part.toolCallId,
-          toolName: part.toolName,
-          type: "tool-call" as const,
-        },
-      ];
-    }),
+    content:
+      eventParts(message) ??
+      message.parts.flatMap<ThreadPart>((part) => {
+        if (part.type === "text") return [{ text: part.text, type: "text" as const }];
+        if (message.role !== "assistant") return [];
+        if (part.type === "reasoning") return [{ text: part.text, type: "reasoning" as const }];
+        const result = state.results[part.toolCallId];
+        return [
+          {
+            argsText: part.argsText,
+            isError: result?.isError ?? false,
+            result: result?.output,
+            toolCallId: part.toolCallId,
+            toolName: part.toolName,
+            type: "tool-call" as const,
+          },
+        ];
+      }),
     createdAt: new Date(message.at),
     id: message.id,
     role: message.role,
-    stream: {
-      at: message.at,
-      historyTie: readableHistoryTie(message),
-      id: message.id,
-      sequence: message.firstSequence,
-    },
+    stream: { at: message.at, historyTie: readableHistoryTie(message), id: message.id },
     // A status belongs to an assistant message alone: assistant-ui refuses one on a user
     // message, and a whole page would fail to render rather than one turn.
     ...(message.role === "assistant"
@@ -537,7 +508,7 @@ export function toThreadMessages(
  * The model the session is currently running, for the live view's header: the most recent
  * assistant turn's own live report. A fetched turn says nothing about the current model.
  * A session whose client never reports a model shows nothing rather than a guess.
- * `state.messages` is kept sorted ascending by `at`
+ * `state.messages` is kept in conversation order
  * (`applyRenderableFrame`), so walking from the end finds the newest assistant entry first;
  * `Array.prototype.findLast` would read the same way but needs ES2023, past this package's ES2022
  * `lib`.
@@ -637,11 +608,17 @@ export function sessionSettingsView(
   };
 }
 
-/** One streamed user message a person's Dispatch message became: the Dispatch message it says it
- *  delivered, and what the session sent, its text parts joined in the order they arrived. */
+/** One streamed user message a Dispatch message became: the Dispatch message it says it delivered,
+ *  and what the session sent of it, which a person's direct turn sends as its text parts joined in
+ *  the order they arrived, and a card as the message's body part. */
 export interface DispatchTurn {
   readonly dispatchMessageId: string;
   readonly text: string;
+  /** How the session took the message: as an Envoy card that delivers it
+   *  (`readAgentStreamDeliveredMessage`), whose words any bus client could tag, or as its own user
+   *  turn. A card that says its message is drawn as the stored message under its stored author,
+   *  so the card's own sender is no part of the turn. */
+  readonly via: "card" | "turn";
 }
 
 /**
@@ -740,33 +717,49 @@ export function turnSaysBody(turn: DispatchTurn, body: string): boolean {
   return next === lines.length;
 }
 
-/** True for the exact body, the parsed output for a completed shell report, or undefined. */
+/** True for the exact body, or for the server's own cut of a body longer than an event carries
+ *  (`dispatchEventBody`), which a card holds where its session could not read the body whole; the
+ *  parsed output for a completed shell report; or undefined. */
 export function matchTurnBody(turn: DispatchTurn, body: string): true | string | undefined {
-  return completedShellOutput(turn.text, body) ?? (turnSaysBody(turn, body) ? true : undefined);
+  const report = completedShellOutput(turn.text, body);
+  if (report !== undefined) return report;
+  if (turnSaysBody(turn, body)) return true;
+  const carried = dispatchEventBody(body);
+  return carried.cut && carried.body === turn.text ? true : undefined;
 }
 
 /**
- * The Dispatch message each streamed user message delivered, by streamed message id: a person's
- * direct message the session took as its own user turn is tagged with its Dispatch id, and the
- * view stops showing Dispatch's stored copy only on a body or completed report match
- * (`matchTurnBody`). A turn the session left untagged is not in the map, so its stored copy keeps
- * showing beside it (`packages/pi-envoy/README.md`, "A person's message from Dispatch", says
- * which turns go untagged). The bus is open
- * to any client, so a tag counts only as the publisher's contract puts it, a string on a user
- * message; any other is ignored rather than taking the message with it, since a message shown
- * twice beats one lost. The text is read from the frame's own parts, which on a user message are
- * text alone (`isRenderableFrame`), and is checked against the stored body before takeover.
+ * The Dispatch message each streamed user message delivered, by streamed message id. Every runtime
+ * tags a user message that delivered one with its Dispatch id, in one of two shapes: a person's
+ * direct message the session took as its own user turn, whose words are its text parts, and any
+ * Dispatch message the session took as an Envoy card, whoever wrote it, which names its sender
+ * (`AgentStreamMessage.sender`) and whose words are its body part as
+ * `readAgentStreamDeliveredMessage` reads it; a card in any other layout delivers nothing the
+ * view can check. The view stops showing Dispatch's stored copy only on a body or completed
+ * report match (`matchTurnBody`). A turn the session left untagged is not in the map, so its
+ * stored copy keeps showing beside it (`packages/pi-envoy/README.md`, "A person's message from
+ * Dispatch", says which turns go untagged). The bus is open to any client, so a tag counts only
+ * as the publisher's contract puts it, a string on a user message; any other is ignored rather
+ * than taking the message with it, since a message shown twice beats one lost.
  */
 export function dispatchTurns(
   state: Pick<AgentConversation, "messages">
 ): Map<string, DispatchTurn> {
   const turns = new Map<string, DispatchTurn>();
   for (const message of state.messages) {
-    if (message.role === "user" && typeof message.dispatchMessageId === "string") {
+    if (message.role !== "user" || typeof message.dispatchMessageId !== "string") continue;
+    const { dispatchMessageId } = message;
+    if (message.sender === undefined) {
       turns.set(message.id, {
-        dispatchMessageId: message.dispatchMessageId,
-        text: message.parts.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n"),
+        dispatchMessageId,
+        text: messageTexts(message).join("\n"),
+        via: "turn",
       });
+      continue;
+    }
+    const delivered = readAgentStreamDeliveredMessage(message);
+    if (delivered !== undefined) {
+      turns.set(message.id, { dispatchMessageId, text: delivered.body, via: "card" });
     }
   }
   return turns;

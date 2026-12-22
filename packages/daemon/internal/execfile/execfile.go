@@ -12,9 +12,9 @@
 // fork of this process out until it lets go. Write and Append are the envoy module's
 // programfile.Write and programfile.Append, the one place that holds it for reading from the open
 // to the close, so a fork happens either before the file is opened or after it is closed, and no
-// child ever holds its write descriptor. The code a deployment runs writes such a file with
-// programfile.Write itself (internal/runtime/workerbin's scripts, internal/leakguard's private
-// copy of the shared check).
+// child ever holds its write descriptor. Production callers use programfile.Write directly for
+// the leak guard's private copy of the shared check, or paneuser.Modes.WriteFile for the launcher
+// scripts that a pane reads, which holds the same fork lock while the file is open for writing.
 package execfile
 
 import (

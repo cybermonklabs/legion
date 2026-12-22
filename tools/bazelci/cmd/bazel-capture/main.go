@@ -1,8 +1,7 @@
 // Command bazel-capture writes the fixtures of tools/bazelci/testdata from the real programs:
-// Bazel 8.9.0 on the workspace capture-ws, bazel-remote in front of a recording stand-in of its
-// HTTP proxy backend, and Playwright on the specs of capture-playwright and
-// capture-playwright-projects. Each fixture directory holds command.txt, the exact commands that
-// made it; tools/bazelci/testdata/README.md lists the bazel-capture commands themselves.
+// Bazel 8.9.0 on the workspace capture-ws, bazel-remote, and Playwright on the specs of
+// capture-playwright and capture-playwright-projects. Each fixture directory holds command.txt,
+// the exact commands that made it; tools/bazelci/testdata/README.md lists the capture commands.
 //
 // Exit codes: 0 done, 1 a failure, 2 a usage error.
 package main
@@ -91,14 +90,14 @@ func newRoot(stdout, stderr io.Writer) *cobra.Command {
 	flags := root.PersistentFlags()
 	flags.StringVar(&opts.testdata, "testdata", "bazelci/testdata", "the testdata directory the fixtures are written into, from the tools module's root")
 	flags.StringVar(&opts.scratch, "scratch", filepath.Join(os.TempDir(), "bazel-capture"), "a directory the runs write into (disk caches, bazel-remote's store, markers)")
-	flags.StringVar(&opts.bazel, "bazel", "", "the bazel or bazelisk binary (default: go run github.com/bazelbuild/bazelisk@"+bazeliskVersion+")")
+	flags.StringVar(&opts.bazel, "bazel", "", "the bazel or bazelisk binary (default: the bazelisk release .github/ci-tools.yaml pins, fetched with .github/scripts/fetch-ci-tool.sh into <scratch>/bazel-<version>/bin)")
 	flags.StringVar(&opts.bazeliskHome, "bazelisk-home", "", "BAZELISK_HOME for bazelisk (default: <scratch>/bazelisk)")
 	flags.StringVar(&opts.outputUserRoot, "output-user-root", "", "Bazel's --output_user_root (default: <scratch>/bazel-root)")
-	flags.StringVar(&opts.bazelRemote, "bazel-remote", "", "the bazel-remote binary (default: go run github.com/buchgr/bazel-remote/v2@"+bazelRemoteVersion+")")
+	flags.StringVar(&opts.bazelRemote, "bazel-remote", "", "the bazel-remote binary (default: the bazel-remote release .github/ci-tools.yaml pins, fetched with .github/scripts/fetch-ci-tool.sh into <scratch>/bazel-<version>/bin)")
 	flags.IntVar(&opts.grpcPort, "grpc-port", 19092, "the 127.0.0.1 port of bazel-remote's gRPC listener")
 	flags.IntVar(&opts.httpPort, "http-port", 19093, "the 127.0.0.1 port of bazel-remote's HTTP listener")
 	flags.StringVar(&opts.bazelVersion, "bazel-version", defaultBazelVersion, "USE_BAZEL_VERSION; another version than "+defaultBazelVersion+" captures the shapes cold, disk-hit, audit and expanded into bazel-<version>/")
-	root.AddCommand(newBazel(opts, stdout, stderr), newPlaywright(opts, stdout, stderr), newPlaywrightProjects(opts, stdout, stderr), newArtifact(opts, stdout, stderr), newUploads(opts, stdout, stderr))
+	root.AddCommand(newBazel(opts, stdout, stderr), newPlaywright(opts, stdout, stderr), newPlaywrightProjects(opts, stdout, stderr))
 	return root
 }
 

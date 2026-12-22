@@ -49,7 +49,7 @@ func newTakeOverProcess(t *testing.T, pool *store.Pool, natsURL string) *takeOve
 	}
 	t.Cleanup(func() { bustest.Close(t, client) })
 	intake := newIntake(tuningFor(t), client, second.Pool, leases, newFakeGitHub(t).newTestClient(), events.NewBroker(),
-		loadedSettingsCache(t, t.Context(), second.Pool), unrenamed())
+		loadedSettingsCache(t, t.Context(), second.Pool), NewAttributor())
 	t.Cleanup(func() { intake.stop(testwait.Context(t)) })
 	return &takeOverAttempt{intake: intake, client: client}
 }
@@ -399,7 +399,7 @@ func TestATakeOverWhoseCreateNeverLandsGivesItsSubscriptionUp(t *testing.T) {
 	attempts := failCreatesWhile(t, failing.Load)
 	holdClock := fakeIntakeClock()
 	start := holdClock.Now()
-	process := startIntakeProcessWith(t, pool, natsURL, nil, func(intake *Intake) { intake.holdClock = holdClock })
+	process := startIntakeProcessWithDayLongRows(t, pool, natsURL, nil, func(intake *Intake) { intake.holdClock = holdClock })
 
 	// The take-over subscribes before its create, so a subscription stands while the creates
 	// fail. That subscription is read here, and the row then holds that this very one is given

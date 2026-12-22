@@ -32,13 +32,9 @@ import (
 const admitTestParallelism = 4
 
 // TestMain sets this package's default -parallel (admitTestParallelism), drops the migrated
-// template migratedPool clones its databases from (testpg.Main) and removes the NATS containers
-// the package's tests take (testnats.Main). For the whole run it gives the zero value of every
-// fact type the exclusive scope (intake.UseScopeOverride): the pass-rule tables
-// (TestEveryFactKindRunsItsOwnPassOrOwesOne, TestEveryWayOutOfAStepEndsItsRun) apply each type's
-// zero value, which names nothing recorded, so its tree scope is refused (LGT03) and it runs
-// exclusive anyway. No production fact is a zero value, and the fallback census leaves out a fact
-// whose scope a test seam chose, so those rows count no fallback of their type.
+// template migratedPool clones its databases from (testpg.Main) and shuts down testnats'
+// in-process servers (testnats.Main). Zero-value synthetic facts in the pass-rule tables
+// name no issue or claim; run them exclusive and exclude them from the fallback census.
 func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(admitTestParallelism)); err != nil {
 		fmt.Fprintf(os.Stderr, "TestMain: set this package's default -parallel: %v\n", err)

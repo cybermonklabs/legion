@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -16,7 +17,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // The issues of k10 (dispatch://INFRA-3320, R8): P is LEGION-100 (basisAncestor), R is LEGION-208
@@ -46,13 +49,14 @@ func restingBasis() *record.GateBasis {
 // ReturnFromChildren; dispatch://INFRA-3320 R8 and R12).
 const restingReturn = "Unless the pull request of LEGION-100 has merged, the next admission pass moves it to awaiting_children, and once no child under it is open it goes back by itself to the start it held, a held acceptance as testing; otherwise sign off again. "
 
-// seedAcceptingAncestor records P as the root of a running tree of its own in accepting, on its
-// open pull request #41 at head with the reviewer's approval of that head (seedAccepting's rows).
+// seedAcceptingAncestor records P as the root of a running tree of its own in accepting (seedAt),
+// on its open pull request #41 at head with the reviewer's approval of that head (seedAccepting's
+// rows).
 func seedAcceptingAncestor(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: basisAncestor, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: basisAncestor, Project: "LEGION", Title: "ancestor", Phase: phase.Accepting, Generation: 1, Status: "needs_review", Rank: "T",
-		HandedOver: true, LastDispatchSeq: 1})
+		HandedOver: true, LastDispatchSeq: 1}, phase.Accepting)
 	seedTreeLifecycle(t, pool, basisAncestor)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: basisAncestor, Repo: "sjawhar/legion", Number: 41,
 		Branch: "legion/" + basisAncestor, HeadSHA: "head", CheckedHead: "head", CheckRuns: []record.AttemptRun{{Name: acceptingCheck, ID: 1}}, Failing: []string{}})
@@ -70,7 +74,16 @@ func registerResting(t *testing.T, pool *pgxpool.Pool, apply func(string, intake
 	if gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]; !gate.OnBasis() || !slices.Equal(gate.RestsOn, []string{basisAncestor}) {
 		t.Fatalf("R's spec step = %#v, want it open on P's approval and resting on %s", gate, basisAncestor)
 	}
-	leave(t, pool, gatedRoot, phase.Implementing, "in_progress")
+	standsAgainAt(t, pool, gatedRoot, phase.Implementing, "in_progress")
+}
+
+// standsAgainAt stands key's record in at with Dispatch status status (seedAt), everything else as
+// it was: the move of key the test makes by hand.
+func standsAgainAt(t *testing.T, pool *pgxpool.Pool, key string, at phase.Phase, status string) {
+	t.Helper()
+	issue := issueRecord(t, pool, key)
+	issue.Phase, issue.Status = at, status
+	seedAt(t, pool, *issue, at)
 }
 
 // closeIssue applies Dispatch's event of key moving to status (done, backlog), which takes it out
@@ -94,14 +107,14 @@ func mirrorChild(t *testing.T, pool *pgxpool.Pool, key, parent, status string, s
 	})
 }
 
-// seedOwnApprovalChild records S as a root of its own at work in implementing, its spec step open
-// on a person's approval of its own document and resting on nothing, and mirrors it as a Dispatch
-// child of P.
+// seedOwnApprovalChild records S as a root of its own at work in implementing (seedAt), its spec
+// step open on a person's approval of its own document and resting on nothing, and mirrors it as a
+// Dispatch child of P.
 func seedOwnApprovalChild(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
-	seedIssue(t, pool, record.Issue{Key: restingOwnChild, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: restingOwnChild, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: restingOwnChild, Project: "LEGION", Title: restingOwnChild, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "S",
-		HandedOver: true, LastDispatchSeq: 1})
+		HandedOver: true, LastDispatchSeq: 1}, phase.Implementing)
 	seedGate(t, pool, record.DesignGate{Issue: restingOwnChild, ArtifactID: "artifact-301", LatestVersion: 2, ApprovedVersion: new(2),
 		ApprovedMark: record.EventMark{Seq: 3, At: basisApprovedAt}})
 	seedMirrorChild(t, pool, restingOwnChild, "in_progress", basisAncestor)
@@ -152,6 +165,191 @@ const restingNamed = "LEGION-208 (its spec step, in implementing)"
 // The refusal of P's sign-off and close while R is in the workflow names R and says who moves it.
 const restingMover = "Each is a tree of its own: its own architect, or a person, moves it."
 
+// The real sign-off scope must cover foreign roots that rest on the approval, and children
+// reached by the mirror. A stale scope may not use another tree's standing to decide.
+func TestSignOffScopeCoversRestingRootsAndChildren(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, key, refusal, named string
+	}{
+		{"foreign resting root", "BET-301", signOffRestingRoot, "BET-301 (its spec step, in implementing)"},
+		{"child in its own tree", restingOwnChild, signOffChildOpen, "LEGION-301 (in_progress)"},
+		{"filed child with no workflow record", restingNeverLet, signOffChildOpen, "LEGION-303 (backlog)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			seedAcceptingAncestor(t, pool)
+			switch tc.key {
+			case restingOwnChild:
+				seedOwnApprovalChild(t, pool)
+			case restingNeverLet:
+				seedMirrorChild(t, pool, tc.key, "backlog", basisAncestor)
+			default:
+				seedAt(t, pool, record.Issue{Key: tc.key, Tree: tc.key, Project: "BET", Phase: phase.Implementing,
+					Status: "in_progress", Generation: 1, HandedOver: true}, phase.Implementing)
+				basis := restingBasis()
+				basis.RegisteredAt = basisEngineNow
+				seedGate(t, pool, record.OpenOnBasis(record.DesignGate{Issue: tc.key, ArtifactID: "artifact-bet-301", LatestVersion: 4}, *basis))
+			}
+			fact := rootsSignOff(t, pool, engine, basisAncestor)
+			judge := func(ctx context.Context, tx pgx.Tx) error {
+				refusal, accepts, err := engine.SignOffRefusal(ctx, tx, fact)
+				if err == nil {
+					refusedWith(t, intake.Result{Refusal: refusal}, tc.refusal, tc.named)
+					if accepts {
+						t.Error("the refused sign-off would write acceptance")
+					}
+				}
+				return err
+			}
+			checkRestingScope(t, pool, intake.ScopeOf(fact), []bool{true}, judge)
+			retry := []bool{true, false}
+			if tc.refusal == signOffRestingRoot {
+				// The stale scope had no reason to take BET's barrier. Its first exclusive
+				// attempt must ask for it before reading the foreign root.
+				retry = append(retry, false)
+			}
+			checkRestingScope(t, pool, treelock.ForIssues(basisAncestor), retry, judge)
+		})
+	}
+}
+
+// Removing an old pending basis changes the old ancestor's acceptance condition even when the
+// fact names no ancestor. Registration also tells the old ancestor; the version reset does not.
+func TestGateRemovalScopeCoversStoredBasis(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"register without basis", "reset above Dispatch"} {
+		t.Run(name, func(t *testing.T) {
+			for _, stale := range []bool{false, true} {
+				pool := migratedPool(t)
+				engine := testEngine(config.DesignGateRootIssues, nil)
+				seedGatedTree(t, pool)
+				seedLiveAncestor(t, pool)
+				waiting := pendingBasis()
+				waiting.RegisteredAt = basisEngineNow
+				seedGate(t, pool, record.PendOnBasis(record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4}, *waiting, "ask-100"))
+				var fact intake.Fact = onBasis(nil, 7)
+				if name == "reset above Dispatch" {
+					fact = intake.GateAboveDispatch{Generation: 1, Read: intake.DispatchArtifact{
+						Key: gatedRoot, ArtifactID: gateDoc, Kind: intake.DispatchArtifactVersion, Version: 3,
+					}}
+				}
+				scope := intake.ScopeOf(fact)
+				attempts := []bool{true}
+				if stale {
+					scope = treelock.ForIssues(gatedRoot)
+					attempts = append(attempts, false)
+				}
+				checkRestingScope(t, pool, scope, attempts, func(ctx context.Context, tx pgx.Tx) error {
+					ctx = engine.OpenFact(ctx)
+					res, err := engine.Apply(ctx, tx, fact)
+					if err != nil {
+						return err
+					}
+					if res.Refusal != nil {
+						t.Fatalf("gate update was refused: %+v", res.Refusal)
+					}
+					return engine.SettleFact(ctx, tx)
+				})
+				wantVersion, wantNotices := 4, 1
+				if name == "reset above Dispatch" {
+					wantVersion, wantNotices = 3, 0
+				}
+				gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]
+				if gate.LatestVersion != wantVersion || gate.Basis != nil || gate.RestsOnIssue(basisAncestor) || record.GateOpen(gate) {
+					t.Fatalf("gate = %#v, want it closed at %d with the wait ended", gate, wantVersion)
+				}
+				told := noticesOfKind(t, pool, basisAncestor, "resting-root")
+				if len(told) != wantNotices || wantNotices != 0 && !strings.Contains(told[0].Reason, "ask-100") {
+					t.Fatalf("old ancestor's notices = %#v, want %d naming the ended request", told, wantNotices)
+				}
+			}
+		})
+	}
+}
+
+// Acceptance ends even an old pending step on a stopped root, which no longer holds the
+// acceptance itself. It must first hold that root's tree, not just the ancestor's.
+func TestAcceptanceEndsPendingStepOnlyUnderItsTree(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	seedAcceptingAncestor(t, pool)
+	seedGatedTree(t, pool)
+	standsAgainAt(t, pool, gatedRoot, phase.Done, "backlog")
+	waiting := pendingBasis()
+	waiting.RegisteredAt = basisEngineNow
+	seedGate(t, pool, record.PendOnBasis(record.DesignGate{Issue: gatedRoot, ArtifactID: gateDoc, LatestVersion: 4}, *waiting, "ask-100"))
+
+	checkRestingScope(t, pool, treelock.ForIssues(basisAncestor), []bool{true, false}, func(ctx context.Context, tx pgx.Tx) error {
+		// This is the step of startMove that ends foreign waits after the ancestor's move.
+		return engine.endPendingOn(ctx, tx, basisAncestor, movedAccepted(basisAncestor, phase.Retro))
+	})
+	gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]
+	if gate.Basis != nil || gate.RestsOnIssue(basisAncestor) || record.GateOpen(gate) {
+		t.Fatalf("the stopped root's gate = %#v, want the old wait ended and the gate still closed", gate)
+	}
+	if got := noticesOfKind(t, pool, gatedRoot, "basis-ended"); len(got) != 0 {
+		t.Fatalf("the stopped root was told %+v, want no notice", got)
+	}
+}
+
+func TestArtifactApprovalScopeCoversCarriedGate(t *testing.T) {
+	t.Parallel()
+	for _, stale := range []bool{false, true} {
+		pool := migratedPool(t)
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		seedLiveAncestor(t, pool)
+		seedGatedTree(t, pool)
+		seedGate(t, pool, record.DesignGate{Issue: gatedRoot, ArtifactID: basisDoc, LatestVersion: 4, Carried: true})
+		fact := stepApproval(basisAncestor, basisDoc, 4, askSeq(60))
+		scope, attempts := intake.ScopeOf(fact), []bool{true}
+		if stale {
+			scope, attempts = treelock.ForIssueKey(basisAncestor), []bool{true, false}
+		}
+
+		checkRestingScope(t, pool, scope, attempts, func(ctx context.Context, tx pgx.Tx) error {
+			ctx = engine.OpenFact(ctx)
+			result, err := engine.Apply(ctx, tx, fact)
+			if err != nil {
+				return err
+			}
+			if result.Refusal != nil {
+				t.Fatalf("the approval was refused: %+v", result.Refusal)
+			}
+			return engine.SettleFact(ctx, tx)
+		})
+		gate := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]
+		if !gate.Carried || !record.GateOpen(gate) || gate.ApprovedMark.Seq != 60 {
+			t.Fatalf("carried gate = %#v, want it opened by event 60", gate)
+		}
+	}
+}
+
+// checkRestingScope exercises a dependency already covered at take, or one missing from the
+// lock set as if it appeared after discovery. The latter must refuse before a storage write
+// fence or an unprotected decision, then be judged in a new transaction.
+func checkRestingScope(t *testing.T, pool *pgxpool.Pool, scope treelock.Scope, want []bool, apply func(context.Context, pgx.Tx) error) {
+	t.Helper()
+	var picked []bool
+	err := store.TransactScoped(t.Context(), testpg.ForProject(pool), t.Name(), scope, func(ctx context.Context, tx pgx.Tx) error {
+		_, shared := treelock.HeldTrees(ctx)
+		picked = append(picked, shared)
+		err := apply(ctx, tx)
+		if len(want) > 1 && shared && !errors.Is(err, treelock.ErrNeedsExclusive) {
+			t.Errorf("shared attempt without the reached tree returned %v, want a scope refusal before using it", err)
+		}
+		return err
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(picked, want) {
+		t.Errorf("attempts (shared) = %v, want %v", picked, want)
+	}
+}
+
 // An ancestor's sign-off and close wait for the roots whose step rests on its approval, carried
 // to a handed-over child or not, and for its open Dispatch children, a root of its own among them,
 // in R8's order after the issues beneath it; and its architect hears when each resting root starts
@@ -186,7 +384,7 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		// The merged close needs no hold of its own (R8): the sign-off waited for R. The merge stands P
 		// in verifying, as it stands any merged issue, and its close there waits for its own checks
 		// alone: their read after its production check recorded a pass closes it.
-		leave(t, pool, basisAncestor, phase.Merging, "retro")
+		standsAgainAt(t, pool, basisAncestor, phase.Merging, "retro")
 		applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 41, MergeSHA: "merge-41"})
 		if got := phaseOf(t, pool, basisAncestor); got != phase.Verifying {
 			t.Fatalf("P = %s after its merge, want verifying: the merge stands it there as any merge does", got)
@@ -254,9 +452,9 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
 		// The linger's hand-over made C a root of its own and carried R's step with its basis and
 		// its rest (admit's readmit, the orphan branch).
-		seedIssue(t, pool, record.Issue{Key: restingCarried, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		seedAt(t, pool, record.Issue{Key: restingCarried, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: restingCarried, Project: "LEGION", Title: restingCarried, Phase: phase.Implementing, Generation: 2, Status: "in_progress", Rank: "C",
-			HandedOver: true, LastDispatchSeq: 2})
+			HandedOver: true, LastDispatchSeq: 2}, phase.Implementing)
 		carried := gatesOf(t, pool, gatedRoot)[record.DesignStepSpec]
 		carried.Issue = restingCarried
 		seedGate(t, pool, carried)
@@ -340,7 +538,7 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		if strings.Contains(message, gatedRoot) || strings.Contains(message, restingOwnChild) {
 			t.Fatalf("the refusal %q names the holds that come after the first", message)
 		}
-		leave(t, pool, restingMember, phase.Done, "done")
+		standsAgainAt(t, pool, restingMember, phase.Done, "done")
 
 		message = refusedWith(t, signOffNow(t, pool, "signoff-resting", basisAncestor), signOffRestingRoot, restingNamed)
 		if strings.Contains(message, restingOwnChild) {
@@ -439,9 +637,9 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 	t.Run("an ancestor under a sub-architect is told through notices keyed by it", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := testEngine(config.DesignGateRootIssues, nil)
-		seedIssue(t, pool, record.Issue{Key: restingAncestorsOf, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		seedAt(t, pool, record.Issue{Key: restingAncestorsOf, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 			Tree: restingAncestorsOf, Project: "LEGION", Title: "tree root", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "R",
-			HandedOver: true, LastDispatchSeq: 1})
+			HandedOver: true, LastDispatchSeq: 1}, phase.Planning)
 		seedTreeLifecycle(t, pool, restingAncestorsOf)
 		seedBeneath(t, pool, basisAncestor, restingAncestorsOf, restingAncestorsOf, phase.Implementing, "in_progress")
 		registerResting(t, pool, applyFacts(t, pool, engine))

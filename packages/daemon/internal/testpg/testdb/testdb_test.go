@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"net/url"
-	"os"
 	"strings"
 	"testing"
 
@@ -20,12 +19,12 @@ import (
 // require_loopback_dsn in scripts/e2e/lib/loopback-dsn.sh says what the shell reads before a live
 // proof starts. Those are the two places the frames of a live proof are written.
 //
-// The check rests on pgx reading these DSNs as libpq does. pgx v5.11.0's own pgconn/parse_url.go
-// is written to match libpq's URI parser and says so in its first comment. That comment also
-// lists the differences pgx makes on purpose, and the cases below meet one: pgx takes a query
-// parameter libpq does not know, where libpq refuses the whole string. Why nothing watches that
-// pin, and what a raise of it moves, is written in that same shell comment, which asks whoever
-// raises pgx to drive the cases below again.
+// The check rests on pgx reading these DSNs as libpq does. The pgconn/parse_url.go of the pgx
+// this module's go.mod pins is written to match libpq's URI parser and says so in its first
+// comment. That comment also lists the differences pgx makes on purpose, and the cases below meet
+// one: pgx takes a query parameter libpq does not know, where libpq refuses the whole string.
+// Where that pin is declared, and what a raise of it moves, are written in that same shell
+// comment, which asks whoever raises pgx to drive the cases below again.
 //
 // The shapes the two parsers read differently are the point of the check, so each is driven here:
 // the one measured in this pod, the ones the shell guard's own cases
@@ -350,10 +349,7 @@ func TestAPlainRewriteKeepsTheQueryAndTurnsTLSOff(t *testing.T) {
 // reaches every reader on the server it names: a plain URL carries no pool key, so pgx.Connect
 // connects with it, and a pool URL keeps the size the DSN set.
 func TestADSNThatSetsAPoolSizeReachesEveryReader(t *testing.T) {
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip(SkipMessage)
-	}
+	dsn := ServerDSN(t)
 	sized, err := url.Parse(dsn)
 	if err != nil {
 		t.Fatal("LEGION_TEST_PG_DSN: net/url refuses it")
@@ -420,6 +416,46 @@ func TestARewriteThatChangesAnyValuePgxReadsIsRefused(t *testing.T) {
 			}
 			if got := readingOf(to).moved(readingOf(from)); got != tc.moved {
 				t.Fatalf("the fields that moved from %s to %s = %q, want %q", tc.from, tc.to, got, tc.moved)
+			}
+		})
+	}
+}
+
+// RequireUnderBazel fails a Bazel test (TEST_SRCDIR set) that has no LEGION_TEST_PG_DSN, and lets
+// every other test go on: a Bazel test with a server, and a go test with or without one, which
+// Template and PlainDatabase then skip, or fail on GitHub Actions (ServerDSN).
+func TestRequireUnderBazelFailsABazelTestWithNoServerAlone(t *testing.T) {
+	const server = "postgres://legion_test@127.0.0.1:5433/legion_test"
+	for _, tc := range []struct {
+		name, srcdir, dsn string
+		fails             bool
+	}{
+		{name: "a Bazel test with no server", srcdir: "/runfiles", fails: true},
+		{name: "a Bazel test with a server", srcdir: "/runfiles", dsn: server},
+		{name: "a go test with no server"},
+		{name: "a go test with a server", dsn: server},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("TEST_SRCDIR", tc.srcdir)
+			t.Setenv("LEGION_TEST_PG_DSN", tc.dsn)
+			// The recorder's Fatalf ends the goroutine that calls it, as t.Fatalf does.
+			recorder := &fatalRecorder{TB: t}
+			returned := false
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				RequireUnderBazel(recorder)
+				returned = true
+			}()
+			<-done
+			if tc.fails {
+				if returned || !strings.HasPrefix(recorder.message, "LEGION_TEST_PG_DSN is unset in a Bazel test") {
+					t.Fatalf("RequireUnderBazel returned %t and failed the test with %q, want it to fail the test saying LEGION_TEST_PG_DSN is unset in a Bazel test", returned, recorder.message)
+				}
+				return
+			}
+			if !returned || recorder.message != "" {
+				t.Fatalf("RequireUnderBazel returned %t and failed the test with %q, want it to return and fail nothing", returned, recorder.message)
 			}
 		})
 	}

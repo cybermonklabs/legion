@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -76,32 +78,39 @@ func newPlanWorld(t *testing.T, recorded bool) planWorld {
 }
 
 // planAnswer is register_plan's answer to version of childDoc, as the route answers a give it took
-// or answers as taken: the plan given, with the act task a stands at where it runs (`running`, the
-// contract entry 20261125174555 running-step), running "" for a task a that does not run.
-func planAnswer(version int, running string) string {
-	task := `{"id":"a","steps":["implementer","reviewer"]`
+// or answers as taken: the plan given, the tasks the version added (`added`, the contract entry
+// 20261204223640 several-tasks), added the list's members as JSON ("" for none), its task a, which
+// needs none, and the act task a stands at where it runs (`running`, the contract entry
+// 20261125174555 running-step), running "" for a task a that does not run.
+func planAnswer(version int, added, running string) string {
+	task := `{"id":"a","steps":["implementer","reviewer"],"needs":[]`
 	if running != "" {
 		task += `,"running":[` + running + `]`
 	}
-	return `{"plan":{"version":` + strconv.Itoa(version) + `,"tasks":[` + task + `}]}}`
+	return `{"plan":{"version":` + strconv.Itoa(version) + `,"added":[` + added + `],"tasks":[` + task + `}]}}`
 }
 
 // atImplementer is the act task a stands at once its issue's first step ran: step 1, the
 // implementer.
 const atImplementer = `{"kind":"step","place":1,"role":"implementer"}`
 
+// addsA is the `added` of a version of childDoc that holds task a over a plan that does not: each
+// version of childDoc holds task a alone, so its first take at a generation adds a, and a give of
+// it again as the version in force is answered what that first take recorded.
+const addsA = `"a"`
+
 // taken fails unless giver's give of version of childDoc for LEGION-209 is answered 200 with the
-// plan, its task a not running.
+// plan, its task a not running, and a among the tasks it added (addsA).
 func (w planWorld) taken(t *testing.T, giver liveClaim, version int, why string) {
 	t.Helper()
-	w.takenAnswer(t, giver, version, planAnswer(version, ""), why)
+	w.takenAnswer(t, giver, version, planAnswer(version, addsA, ""), why)
 }
 
 // takenRunning is taken for a give once the issue's first step ran, so the answer names task a
 // running at step 1 (atImplementer).
 func (w planWorld) takenRunning(t *testing.T, giver liveClaim, version int, why string) {
 	t.Helper()
-	w.takenAnswer(t, giver, version, planAnswer(version, atImplementer), why)
+	w.takenAnswer(t, giver, version, planAnswer(version, addsA, atImplementer), why)
 }
 
 // takenAnswer fails unless giver's give of version of childDoc for LEGION-209 is answered 200 with
@@ -341,14 +350,14 @@ func TestAGiveOfAVersionBelowThePlanInForceIsRefusedWhateverItsID(t *testing.T) 
 	}{
 		{"carried from generation 0, under an id never marked", func(t *testing.T, w planWorld) {
 			w.taken(t, w.root, 1, "premise: version 1 at generation 0")
-			w.taken(t, w.root, 2, "premise: version 2 at generation 0")
+			w.takenAnswer(t, w.root, 2, planAnswer(2, "", ""), "premise: version 2 at generation 0, which adds no task over version 1")
 			seedMember(t, w.h, "LEGION-209", "LEGION-208")
 			w.firstStep(t)
 		}},
 		{"taken at the issue's generation, under the id of its own take", func(t *testing.T, w planWorld) {
 			seedMember(t, w.h, "LEGION-209", "LEGION-208")
 			w.taken(t, w.root, 1, "premise: version 1 at generation 1")
-			w.taken(t, w.root, 2, "premise: version 2 at generation 1")
+			w.takenAnswer(t, w.root, 2, planAnswer(2, "", ""), "premise: version 2 at generation 1, which adds no task over version 1")
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -503,9 +512,10 @@ func TestAGiversGiveAgainAtGenerationZeroWritesNothing(t *testing.T) {
 }
 
 // handedOver writes LEGION-209 as a hand-over writes it (admit's readmit): a root of its own, at
-// generation 2, recorded as having left the tree LEGION-208. With its run, it stands in the phase
-// it ran in, and its plan of generation 1 is carried to generation 2 with each task where it stood
-// (record.Store.CarryPlan, carried); without, it stands at admitted and nothing is carried.
+// generation 2, recorded as having left its old tree. With its run, its plan of generation 1
+// is carried to generation 2 with each task where it stood (record.Store.CarryPlan, carried), and
+// it stands over those rows in the phase it ran in; without, it stands at admitted and nothing is
+// carried (recordtest.SeedAt).
 func (w planWorld) handedOver(t *testing.T, run bool) {
 	t.Helper()
 	at := phase.Admitted
@@ -513,15 +523,15 @@ func (w planWorld) handedOver(t *testing.T, run bool) {
 		at = phase.Implementing
 	}
 	if err := store.Transact(context.Background(), w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := record.NewStore().PutIssue(ctx, tx, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main",
-			GitHubRepo: "acme/widgets", Tree: "LEGION-209", Project: testProject, Title: "LEGION-209", Phase: at, Generation: 2,
-			Status: "in_progress", HandedOver: true, HandedOverFrom: "LEGION-208"}); err != nil {
-			return err
+		if run {
+			if err := record.NewStore().CarryPlan(ctx, tx, "LEGION-209", 1, 2, true); err != nil {
+				return err
+			}
 		}
-		if !run {
-			return nil
-		}
-		return record.NewStore().CarryPlan(ctx, tx, "LEGION-209", 1, 2, true)
+		_, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main",
+			GitHubRepo: "acme/widgets", Tree: "LEGION-209", Project: testProject, Title: "LEGION-209", Generation: 2,
+			Status: "in_progress", HandedOver: true, HandedOverFrom: "LEGION-208"}, at)
+		return err
 	}); err != nil {
 		t.Fatalf("hand LEGION-209 over: %v", err)
 	}
@@ -622,4 +632,110 @@ func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
 		t.Errorf("the second delivery changed the rows of %q, want no table changed", changed)
 	}
 	assertProcessedEvent(t, w.h, id)
+}
+
+// A later version taken on a closed child starts the task it adds, and the end of the child's
+// retro stops nothing of the issue, since the version takes it back into its work.
+func TestAPlanVersionThatMovesTheMergeOfAClosedChildStartsItsWorkAndStopsNothing(t *testing.T) {
+	const key, tree = "LEGION-209", "LEGION-208"
+	for _, tc := range []struct {
+		name     string
+		hasRetro bool
+	}{
+		{"no open retro", false},
+		{"an open retro", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.taken(t, w.root, 1, "the first plan")
+			ctx := context.Background()
+			if err := store.Transact(ctx, w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				records := record.NewStore()
+				issue, err := records.Issue(ctx, tx, key)
+				if err != nil {
+					return err
+				}
+				issue.Status = "done"
+				_, err = recordtest.SeedAt(ctx, tx, records, *issue, phase.Done)
+				return err
+			}); err != nil {
+				t.Fatalf("close the child on its first plan: %v", err)
+			}
+			if tc.hasRetro {
+				worker := newLiveClaimIn(t, w.h, tree, key, claim.RoleImplementer)
+				at := time.Date(2026, 11, 25, 8, 0, 0, 0, time.UTC)
+				if err := store.Transact(ctx, w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+					records := record.NewStore()
+					if err := records.MarkRunStarted(ctx, tx, key, 1, tree, at.Add(-time.Hour), true); err != nil {
+						return err
+					}
+					if err := records.MarkRetroStarted(ctx, tx, key, 1, at); err != nil {
+						return err
+					}
+					if err := records.OpenRetroAfterClose(ctx, tx, key, 1, tree, at, at.Add(24*time.Hour), worker.token, 0); err != nil {
+						return err
+					}
+					_, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "a"), record.TaskPlace{Kind: record.PlaceRetro},
+						record.RunStart{Claim: worker.token, StartedAt: at, Record: func(ref record.StepRef) record.StepRecord {
+							return record.StepRecord{ID: workflow.StepID(key, ref.Generation(), ref.Place(), ref.Starts()), Task: "a", Kind: record.PlaceRetro, Role: string(claim.RoleImplementer), Agent: string(worker.token), Generation: ref.Generation(), StartedAt: &at}
+						}})
+					return err
+				}); err != nil {
+					t.Fatalf("open the closed child's retro: %v", err)
+				}
+			}
+			if issue := recordedChild(t, w.h, key); issue == nil || issue.Phase != phase.Done {
+				t.Fatalf("the child before its new plan = %+v, want it closed", issue)
+			}
+			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", "implementer reviewer"), needing(taskBlock("b", "implementer reviewer"), "a"))
+			answer := registerPlan(w.h, w.root.grant(t), key, childDoc, 2)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("the closed child's plan version = %d %s, want 200:\n%s", answer.Code, answer.Body, w.h.serverLog.String())
+			}
+			var state string
+			if err := w.h.store.Pool().QueryRow(ctx, `select state from plan_tasks where issue = $1 and generation = 1 and task = 'b'`, key).Scan(&state); err != nil {
+				t.Fatalf("read the new task after the plan: %v", err)
+			}
+			if state != string(record.TaskRunning) {
+				t.Fatalf("task b = %s, want running", state)
+			}
+			issue := recordedChild(t, w.h, key)
+			if issue.Phase != phase.Implementing {
+				t.Fatalf("issue phase = %s, want implementing", issue.Phase)
+			}
+			var stops int
+			if err := w.h.store.Pool().QueryRow(ctx, `select count(*) from outbox where issue = $1 and
+				(kind = 'issue_suspend' or kind = 'supervise' and payload->>'op' = 'issue_close')`, key).Scan(&stops); err != nil {
+				t.Fatalf("read the child's queued stops: %v", err)
+			}
+			if stops != 0 {
+				t.Fatalf("queued stops = %d, want 0", stops)
+			}
+			if err := store.Transact(ctx, w.h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				retro, err := record.NewStore().RunRetro(ctx, tx, key, 1)
+				if err != nil {
+					return err
+				}
+				if tc.hasRetro {
+					if retro == nil {
+						t.Fatal("the retro row is missing")
+					} else {
+						if retro.Open() {
+							t.Fatal("the retro is still open, want ended")
+						}
+						if retro.EndedBy != record.RetroEndMergeMoved {
+							t.Fatalf("the retro ended by %s, want merge_moved", retro.EndedBy)
+						}
+					}
+				} else {
+					if retro != nil && retro.EndedBy != "" {
+						t.Fatalf("no retro was open, but a retro end was written: ended by %s", retro.EndedBy)
+					}
+				}
+				return nil
+			}); err != nil {
+				t.Fatalf("read the retro: %v", err)
+			}
+		})
+	}
 }

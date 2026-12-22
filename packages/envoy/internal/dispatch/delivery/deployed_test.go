@@ -75,7 +75,7 @@ func seedDeployRun(t *testing.T, ctx context.Context, pool *store.Pool, runID in
 	}); err != nil {
 		t.Fatalf("seed run %d: %v", runID, err)
 	}
-	if err := UpsertRunJobs(ctx, pool, repo, runID, []DeliveryRunJob{{
+	if err := UpsertRunJobs(ctx, pool, repo, runID, nil, []DeliveryRunJob{{
 		Repo: repo, RunID: runID, Name: "widgets-release / widgets-release", StartedAt: &created, CompletedAt: &done, Conclusion: &conclusion,
 	}}, true); err != nil {
 		t.Fatalf("seed run %d's jobs: %v", runID, err)
@@ -274,7 +274,7 @@ func TestReconcileWritesTheDeployedEvent(t *testing.T) {
 		mustEncode(t, w, map[string]any{"status": "behind"})
 	})
 
-	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()).runOnce(ctx)
+	NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).runOnce(ctx)
 
 	requireDeployedEvent(t, ctx, pool, deployedIssue, "acme/widgets", 501, 900, "2024-01-01T02:10:00Z")
 	if at := deployedEventAt(t, ctx, pool, "acme/widgets", 501); at == nil {
@@ -305,7 +305,7 @@ func TestIntakeWritesTheDeployedEvent(t *testing.T) {
 	fake.handle("GET /repos/acme/widgets/actions/runs/900/jobs", func(w http.ResponseWriter, r *http.Request) {
 		mustEncode(t, w, shippedRunJobs())
 	})
-	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, unrenamed())
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), nil, NewAttributor())
 
 	envelope, err := json.Marshal(map[string]string{
 		"kind": "workflow", "action": "completed", "repo": "acme/widgets",

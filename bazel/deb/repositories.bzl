@@ -1,4 +1,5 @@
-"""The pinned PostgreSQL clients, unpacked without installation or maintainer scripts."""
+"""The pinned Ubuntu packages of packages.lock.json (the PostgreSQL clients, tmux), unpacked without
+installation or maintainer scripts."""
 
 _TRIPLET = {"amd64": "x86_64-linux-gnu", "arm64": "aarch64-linux-gnu"}
 _ARCH = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64", "aarch64": "arm64"}
@@ -12,7 +13,7 @@ exec "$here/root/{path}" "$@"
 """
 
 def _host_runtime(rctx, machine):
-    """The exact system-library closure of the declared clients, as a keyed file."""
+    """The exact system-library closure of the declared executables, as a keyed file."""
     libraries = {}
     root = str(rctx.path("root"))
     for program in rctx.attr.executables.values():
@@ -50,10 +51,10 @@ def _host_runtime(rctx, machine):
         rctx.watch(cache)
     paths = sorted(libraries.keys())
     if not paths:
-        fail("deb_package: the PostgreSQL clients resolved no system runtime")
+        fail("deb_package: the executables of %s resolved no system runtime" % rctx.attr.package)
     result = rctx.execute(["sha256sum"] + paths)
     if result.return_code != 0:
-        fail("deb_package: cannot hash the resolved client runtime: " + result.stderr)
+        fail("deb_package: cannot hash the resolved runtime of %s: %s" % (rctx.attr.package, result.stderr))
     hashes = {}
     for line in result.stdout.splitlines():
         digest, _, path = line.partition("  ")
@@ -93,5 +94,5 @@ deb_package = repository_rule(
         "lock": attr.label(default = "//bazel/deb:packages.lock.json", allow_single_file = True),
         "package": attr.string(mandatory = True),
     },
-    doc = "Locked PostgreSQL client packages and all their files as runfiles.",
+    doc = "A locked package of packages.lock.json and all its files as runfiles, each executable behind a wrapper.",
 )

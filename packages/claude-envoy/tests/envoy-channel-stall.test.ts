@@ -1,8 +1,9 @@
 // Run this file from packages/claude-envoy with `LEGION_E2E_ENVOY_STACK=1 bun run test:stall`.
-// That script is the command this package's target bun_test_stall runs in the envoy-session-stall
-// job, with LEGION_E2E_ENVOY_STACK set: its `--timeout` is the one guard of the file's hooks and
-// rows, and it loads the row-deadline preload (`@legion/test-fixtures/row-deadline`) their waits
-// end by.
+// That script is the command this package's target bun_test_stall runs in the test-arm64 leg,
+// with LEGION_E2E_ENVOY_STACK set by the target and LEGION_ENVOY_STACK_BIN by the leg's prepare
+// step, which builds natsd and the listener once: its `--timeout` is the one guard of the file's
+// hooks and rows, and it loads the row-deadline preload (`@legion/test-fixtures/row-deadline`)
+// their waits end by.
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
@@ -116,7 +117,7 @@ async function startChannelServer(
     const sessionID = `${sessionPrefix}_${crypto.randomUUID().replaceAll("-", "")}`
     // A start of a row that has ended spawns no server into the row after it.
     ended.signal.throwIfAborted()
-    const server = Bun.spawn(["bun", channelEntry], {
+    const server = Bun.spawn([process.execPath, channelEntry], {
       cwd: home,
       env: {
         PATH: process.env["PATH"] ?? "",
@@ -228,7 +229,7 @@ async function startChannelServer(
 // listener that can give none refuses the registration, which `envoy-client`'s own stack tests
 // cover; there is no core path to fall back to here.
 // Reserved out here, at the file's module scope. Once the `describe` has stopped the stack, the
-// file's `afterAll` hands the directory to a removal it does not wait for (`useEnvoyStackDirectory`).
+// file's `afterAll` removes the directory and waits for the removal (`useEnvoyStackDirectory`).
 const stackDirectory = useEnvoyStackDirectory()
 
 describe.skipIf(!envoyStackEnabled)(
@@ -239,8 +240,9 @@ describe.skipIf(!envoyStackEnabled)(
     beforeAll(async () => {
       const start = startStoppableEnvoyStack({ work: stackDirectory })
       stopStack = start.stop
-      // What can hang is the stack's start, which builds natsd and the listener or starts them from
-      // the directory `LEGION_ENVOY_STACK_BIN` names, and waits for each to serve.
+      // What can hang is the stack's start, which builds natsd, fixturebuckets and the listener or
+      // uses them from the directory `LEGION_ENVOY_STACK_BIN` names, and waits for natsd and the
+      // listener to serve.
       stack = await settled("the Envoy stack's start", start.started)
     })
     afterAll(async () => {

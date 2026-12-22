@@ -40,6 +40,9 @@
 # kubectl call any of them makes, the background heartbeat and sampler included, carries
 # `-n <namespace>`; every render of postgres.yaml that up and db-size apply passes the Postgres
 # container `-c jit=off`; each step and replay writes pg-stats-before.json and pg-stats-after.json;
+# up gives the copy's NATS the buckets a listener copies, on 3 replicas, through fixturebuckets
+# over a port-forward of svc/nats, after a read of the lock and before the listener starts; a
+# step's reset removes the fixture's marker stream with the buckets so that it makes them again;
 # a step's reset looks up the nats-box pod once; loadgen, envoy-dispatch and seed.json go into the
 # runner only when it does not hold them, and a step's directory is removed from the runner once
 # copied back; up builds the stored-order checker from the dispatch commit's own archive with
@@ -96,16 +99,18 @@
 # between the before and after reads writes step-failed.json with kind restart; (g) the sampler
 # writes an error line with no number when its exec fails, and a numeric line when it reads; (h)
 # render-nats.sh refuses its vendored chart archive with one byte changed, naming it and both
-# sha256s, before it runs go or writes a render, and, when go is on PATH, re-renders nats.yaml from
-# the unchanged archive on a PATH with no curl and no jq, with no call that bash's search of that
-# PATH could not find, equal to the committed file (else it says it skipped that). That render
-# runs the helm on PATH where it answers the version render-nats.sh's HELM pins, as CI's
-# .github/actions/install-helm installs it, and needs no network; otherwise it runs helm through
-# `go run`, so it needs go's module proxy, or offline
-# GOPROXY=file://$(go env GOMODCACHE)/cache/download with helm in the module cache; it
-# fails rather than skips without one, so that a helm pin go cannot fetch fails CI; (i) the run's
-# residual notes are replay-residual.md's lines, then the seed
-# check's anchors by placement rule (with the share on the nearest surviving block) and its
+# sha256s, before it fetches a helm or writes a render, and re-renders nats.yaml from the unchanged
+# archive on a PATH with no curl and no jq, with no call that bash's search of that PATH could not
+# find, equal to the committed file. That render runs the helm on PATH where it answers the
+# version render-nats.sh's HELM pins, as CI's .github/actions/install-helm installs it, and
+# otherwise the helm row of .github/ci-tools.yaml, which this part fetches first with
+# .github/scripts/fetch-ci-tool.sh, so it needs get.helm.sh, or the row's copy in ghcr.io, then;
+# it fails rather than skips where that fetch fails, so that a helm pin no source serves fails CI,
+# and it says it skipped the comparison on a machine the manifest holds no helm row for; and with
+# no helm on PATH, render-nats.sh fetches the helm row with .github/scripts/fetch-ci-tool.sh (a
+# stand-in of a copied tree here, so no network), renders with that helm, and refuses one that
+# answers another version; (i) the run's residual notes are replay-residual.md's lines, then the
+# seed check's anchors by placement rule (with the share on the nearest surviving block) and its
 # sign-flipped versions, a count the check lacks written as "not recorded"; (j) stored-order.json
 # holds the checker's fields and a clean run's and a mismatching run's counts, and nulls (never 0)
 # for a missing summary line, a timeout (exit 124) and a check not run, and renderer_matches false
@@ -193,28 +198,32 @@
 # waits for each daemon it starts until that daemon writes its pidfile, however many naps a
 # loaded machine holds the daemon's start for, start_daemon ends non-zero, naming the daemon's
 # end, once a daemon has ended without writing it, and a shell with job control on starts a
-# daemon that lives; (gg) the suite's waits end at the pool's bound for the suite, which
-# envoy-go-checks' command hands it as LEGION_PROOF_DEADLINE_MS, where it is set, naming their
-# fact, and only on their fact where it is not; (hh) up labels each pod it makes (six manifests
-# applied and the runner pod created) with the first of OMP_SESSION_ID, DISPATCH_SESSION_ID and
-# PI_SESSION_ID that is set and not empty, names it in one note and records it in state.json, and
-# the pods db-size and redeploy make later carry that session whatever session runs them; with
-# none set, up says so in one note, records session null and labels no pod; and it refuses a
-# session that is no Kubernetes label value, naming the variable, before it creates or builds
-# anything; (ii) the sampler reads each container's memory.max into memory_max (digits, max, or ""
-# on an error line, which an unreadable memory.max gives), parses a block captured from the copy's
-# Dispatch into one good line of its numbers, and the quiet check reads lines with it;
-# up --dispatch-memory renders Dispatch's request and limit, state.json keeps it, redeploy renders
-# it again and a state.json without it renders 32Gi, and up refuses 0Gi, 97Gi and 21G before it
-# creates anything; drive.yaml renders; open-docs, step --open-docs and replay --open-docs run
-# loadgen open-docs in the drive's Job of the run's labels, its token on an exec's standard input,
-# its report and log copied back before the Job is deleted, its container sampled only while the
-# Job runs and only into the step's drive-cgroup.jsonl, never the run's cgroup.jsonl, so a later
-# step's cgroup-merge reads no drive; open-docs runs open-docs-series and open-docs-judge with the
-# target, writes REPORT.md and exits with the judge's status, and a step or a replay starts the
-# drive after its reset and before loadgen run and stops it after the load and before the
-# stored-order check, a miss being a step failure of kind open_docs; collect packs the phase
-# open-docs and its curves leave the drive's steps out.
+# daemon that lives; (gg) nats_provision makes its log before its port-forward starts, so its
+# first read of the forwarded port never meets a missing file; (hh) the suite's waits end at
+# Bazel's bound for the part, which the target cluster_test hands it as LEGION_PROOF_DEADLINE_MS,
+# where it is set, naming their fact, and only on their fact where it is not; (ii) up labels each
+# pod it makes (six manifests applied and the runner pod created) with the first of OMP_SESSION_ID,
+# DISPATCH_SESSION_ID and PI_SESSION_ID that is set and not empty, names it in one note and records
+# it in state.json, and the pods db-size and redeploy make later carry that session whatever
+# session runs them; with none set, up says so in one note, records session null and labels no pod;
+# and it refuses a session that is no Kubernetes label value, naming the variable, before it
+# creates or builds anything; (jj) the sampler reads each container's memory.max into memory_max
+# (digits, max, or "" on an error line, which an unreadable memory.max gives), parses a block
+# captured from the copy's Dispatch into one good line of its numbers, and the quiet check reads
+# lines with it; up --dispatch-memory renders Dispatch's request and limit, state.json keeps it,
+# redeploy renders it again and a state.json without it renders 32Gi, and up refuses 0Gi, 97Gi and
+# 21G before it creates anything; drive.yaml renders; open-docs, step --open-docs and replay
+# --open-docs run loadgen open-docs in the drive's Job of the run's labels, its token on an exec's
+# standard input, its report and log copied back before the Job is deleted, its container sampled
+# only while the Job runs and only into the step's drive-cgroup.jsonl, never the run's
+# cgroup.jsonl, so a later step's cgroup-merge reads no drive; open-docs runs open-docs-series and
+# open-docs-judge with the target, writes REPORT.md and exits with the judge's status, and a step
+# or a replay starts the drive after its reset and before loadgen run and stops it after the load
+# and before the stored-order check, a miss being a step failure of kind open_docs; collect packs
+# the phase open-docs and its curves leave the drive's steps out; (kk) zstd_compress fetches the
+# zstandard wheel in a uv call of its own on /dev/null, then compresses its stream with uv run
+# --offline, and a fetch that fails or outlasts its bound ends it naming the wheel, with no
+# compression run and its stream unread.
 set -euo pipefail
 
 readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing open-docs checker-quota identity units daemons stops waits)
@@ -353,7 +362,7 @@ perm_bits() {
 # part's start plus its test timeout less 30 s, and each wait gives up at that moment, naming its
 # fact, before Bazel ends the part.
 # Run anywhere else, with no such deadline set, the suite has no wall-time guard: each wait ends
-# on its fact, and whoever runs the suite owns its hang guard. Case (gg) holds both. The
+# on its fact, and whoever runs the suite owns its hang guard. Case (hh) holds both. The
 # stop_watchdog guards of cases (dd) and (ee), around calls of cluster.sh's own bounded waits, end
 # at that same deadline, and there are none without it.
 work=$tmp
@@ -742,7 +751,13 @@ case $verb in
         echo '{"config":{"num_replicas":3}}'
         ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 stream info "*" --json") echo '{"config":{"num_replicas":3}}' ;;
-      "nats --server nats://nats.$FAKE_NS.svc:4222 stream ls --names") echo ENVOY_NOTIFICATIONS ;;
+      # The fixture's marker stream is listed while the fake fixturebuckets has made it and no stream
+      # rm has removed it since.
+      "nats --server nats://nats.$FAKE_NS.svc:4222 stream ls --names")
+        echo ENVOY_NOTIFICATIONS
+        [ ! -f "$FAKE_DIR/fixture-marker" ] || echo ENVOY_TEST_FIXTURE
+        ;;
+      "nats --server nats://nats.$FAKE_NS.svc:4222 stream rm ENVOY_TEST_FIXTURE -f") rm -f "$FAKE_DIR/fixture-marker" ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 kv ls --names") echo interests ;;
       "nats --server nats://nats.$FAKE_NS.svc:4222 "*) ;;
       # replay-prepare's move of an older seed's id map out of the schema loadtest. With
@@ -918,6 +933,12 @@ case $verb in
     esac
     ;;
   logs) echo 'fake log line' ;;
+  # A port-forward: the lines kubectl prints once it listens, on the port this fake always takes,
+  # and then held until it is killed, as kubectl holds one.
+  port-forward)
+    printf 'Forwarding from 127.0.0.1:14222 -> 4222\nForwarding from [::1]:14222 -> 4222\n'
+    exec tail -f /dev/null
+    ;;
   cp)
     # A copy into the runner lands under FAKE_DIR/runner, where runner_has reads it, and one into
     # the drive's pod under FAKE_DIR/drive, where that pod's execs run.
@@ -1042,6 +1063,23 @@ if [ "${*: -1}" = ./loadtest/browsertype ]; then
   else
     printf '#!/usr/bin/env bash\n[ "$1" = -help ] && { echo "  -protect value"; echo "  -person string"; exit 0; }\necho "fake browsertype: $*"\n' >"$out"
   fi
+  chmod +x "$out"
+  exit 0
+fi
+if [ "${*: -1}" = ./internal/testnats/cmd/fixturebuckets ]; then
+  cat >"$out" <<'FIXTUREBUCKETS'
+#!/usr/bin/env bash
+# The fake fixturebuckets: as the real one, it leaves a server that holds the fixture's marker
+# stream (FAKE_DIR/fixture-marker, which the fake nats-box lists and removes) as it is, and on any
+# other makes the buckets and the marker. Each call is one line of FAKE_DIR/fixturebuckets.log:
+# what it did and its arguments.
+if [ -f "$FAKE_DIR/fixture-marker" ]; then
+  printf 'kept %s\n' "$*" >>"$FAKE_DIR/fixturebuckets.log"
+else
+  : >"$FAKE_DIR/fixture-marker"
+  printf 'provisioned %s\n' "$*" >>"$FAKE_DIR/fixturebuckets.log"
+fi
+FIXTUREBUCKETS
   chmod +x "$out"
   exit 0
 fi
@@ -1318,8 +1356,26 @@ EOF
 
 cat >"$bin/uv" <<'EOF'
 #!/usr/bin/env bash
-# The fake uv: zstd_compress's `uv run ... python3 -c ...` passes its input through.
-cat
+# The fake uv: each call is a line in FAKE_DIR/uv.log, its arguments and then "stdin=null" when its
+# standard input is /dev/null or "stdin=stream" when it is not. A call without --offline fetches
+# first: FAKE_UV_FETCH=fail fails that fetch as uv does, before it reads any input, and
+# FAKE_UV_FETCH=stall holds it for 20 s, far past the stalled case's bound, so a fetch with no bound
+# fails that case in seconds. Then a python3 -c program that compresses (zstd_compress's) passes its
+# input through, and any other program reads nothing.
+if [ /dev/stdin -ef /dev/null ]; then stdin=null; else stdin=stream; fi
+printf '%s stdin=%s\n' "$*" "$stdin" >>"$FAKE_DIR/uv.log"
+if [[ " $* " != *" --offline "* ]]; then
+  case ${FAKE_UV_FETCH:-} in
+    fail)
+      echo 'error: Failed to fetch: https://pypi.org/simple/zstandard/' >&2
+      exit 2
+      ;;
+    stall) exec sleep 20 ;;
+  esac
+fi
+case ${!#} in
+  *copy_stream*) exec cat ;;
+esac
 EOF
 
 cat >"$bin/dispatch" <<'EOF'
@@ -1451,8 +1507,8 @@ unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FA
   FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD \
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
-  FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT
-# The session that runs up labels every pod of the copy (hh): none, but where a case sets one, so
+  FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_UV_FETCH
+# The session that runs up labels every pod of the copy (ii): none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
 export DISPATCH_URL=http://dispatch.invalid DISPATCH_TOKEN_FILE=$fake/token
@@ -1561,6 +1617,7 @@ reset_fake() {
     "$fake/sleep.log" "$fake/apply-errors" "$fake/replay-template" "$fake/restores" "$fake/pod-dump" \
     "$fake/stored-order.log" "$fake/go-dispatch.log" "$fake/go-browsertype.log" "$fake/git.log" \
     "$fake/go-dispatch-tree.log" "$fake/go-subcommands.go" "$fake/runner-exec-fail" "$fake/pg-df-started" "$fake/pg-df-go" "$fake/lock-get-started" "$fake/lock-get-go" \
+    "$fake/fixturebuckets.log" "$fake/fixture-marker" \
     "$fake/identity-probes" "$fake/identity-probe-times" "$fake/identity-answers" "$fake/mint-help.log" "$fake/clock" \
     "$fake/naps.log" "$fake/daemon-start-holds" "$fake/daemon-start-releases" \
     "$fake/drive-job.log" "$fake/drive-credentials" "$fake/drive-term" "$fake/drive-term-at" "$fake/drive-pod-wait-polls" \
@@ -1628,7 +1685,7 @@ logged_steps() {
 }
 
 up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy)
-# Two sessions, of the 36-character shape a session id has: the one that runs up in (e) and (hh),
+# Two sessions, of the 36-character shape a session id has: the one that runs up in (e) and (ii),
 # and another one, which no pod of that run may carry.
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37 other_session=0198c3a2-0000-7000-8000-000000000000
 
@@ -2054,7 +2111,7 @@ grep -q -- "pass --run $other_run" "$tmp/out" || fail "down's refusal of another
 [ -f "$fake/lock.json" ] || fail "down deleted another run's lock without --run"
 pass "down refuses another run's lock unless --run names it"
 
-# ---- prebuilt binaries: LOADTEST_CLUSTER_LOADGEN and LOADTEST_CLUSTER_CHECKER -----------------------
+# ---- prebuilt binaries: LOADTEST_CLUSTER_LOADGEN, LOADTEST_CLUSTER_CHECKER and LOADTEST_CLUSTER_FIXTUREBUCKETS ----
 
 prebuilt=$tmp/prebuilt
 mkdir -p "$prebuilt"
@@ -2065,8 +2122,11 @@ go build -o "$prebuilt/loadgen" ./loadtest
 printf '# prebuilt elsewhere\n' >>"$prebuilt/loadgen"
 chmod -x "$prebuilt/loadgen"
 printf '#!/usr/bin/env bash\necho "prebuilt checker: $*"\n' >"$prebuilt/envoy-dispatch"
+go build -o "$prebuilt/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+printf '# prebuilt elsewhere\n' >>"$prebuilt/fixturebuckets"
 reset_fake
 export LOADTEST_CLUSTER_LOADGEN=$prebuilt/loadgen LOADTEST_CLUSTER_CHECKER=$prebuilt/envoy-dispatch
+export LOADTEST_CLUSTER_FIXTUREBUCKETS=$prebuilt/fixturebuckets
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
 ((RC != 0)) || fail "up accepted a LOADTEST_CLUSTER_LOADGEN that is not executable"
 grep -qF "up: LOADTEST_CLUSTER_LOADGEN='$prebuilt/loadgen' names no executable file" "$tmp/out" ||
@@ -2078,11 +2138,14 @@ chmod +x "$prebuilt/loadgen" "$prebuilt/envoy-dispatch"
 reset_fake
 rm -f -- "$fake/go.log"
 run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok"
-((RC == 0)) || fail "up with both binaries prebuilt exited $RC: $(tail -5 "$tmp/out")"
-! grep -q '^build' "$fake/go.log" 2>/dev/null || fail "up ran go build with both binaries prebuilt: $(cat "$fake/go.log")"
+((RC == 0)) || fail "up with all binaries prebuilt exited $RC: $(tail -5 "$tmp/out")"
+! grep -q '^build' "$fake/go.log" 2>/dev/null || fail "up ran go build with all binaries prebuilt: $(cat "$fake/go.log")"
 run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
 cmp -s "$prebuilt/loadgen" "$run_dir/loadgen" || fail "the run's loadgen is not the prebuilt one"
 cmp -s "$prebuilt/envoy-dispatch" "$run_dir/envoy-dispatch" || fail "the run's stored-order checker is not the prebuilt one"
+cmp -s "$prebuilt/fixturebuckets" "$run_dir/fixturebuckets" || fail "the run's fixturebuckets is not the prebuilt one"
+grep -qxF -- "provisioned -url nats://127.0.0.1:14222 -replicas 3" "$fake/fixturebuckets.log" ||
+  fail "up did not provision the copy's NATS with prebuilt fixturebuckets"
 jq -e --arg c "$commit_ok" --arg s "$(sha256sum <"$prebuilt/envoy-dispatch" | cut -d' ' -f1)" \
   '.stored_order == {dispatch_commit: $c, built_from: $c, overlay_source: null, overlay_files: [], registration: null, renderer_matches: true, sha256: $s, prebuilt: true}' \
   "$run_dir/state.json" >/dev/null || fail "state.json does not record the prebuilt checker: $(jq -c .stored_order "$run_dir/state.json")"
@@ -2094,8 +2157,8 @@ run_cluster redeploy --namespace "$ns" --dispatch-commit "$commit_ok"
 cmp -s "$prebuilt/envoy-dispatch-2" "$run_dir/envoy-dispatch" || fail "redeploy did not install the prebuilt checker"
 jq -e --arg s "$(sha256sum <"$prebuilt/envoy-dispatch-2" | cut -d' ' -f1)" '.stored_order.sha256 == $s and .stored_order.prebuilt == true and .stored_order.renderer_matches' \
   "$run_dir/state.json" >/dev/null || fail "state.json does not record redeploy's prebuilt checker: $(jq -c .stored_order "$run_dir/state.json")"
-unset LOADTEST_CLUSTER_LOADGEN LOADTEST_CLUSTER_CHECKER
-pass "up copies prebuilt loadgen and checker binaries in place of their go builds, and state.json records the checker as prebuilt; redeploy installs a prebuilt checker for the commit it deploys"
+unset LOADTEST_CLUSTER_LOADGEN LOADTEST_CLUSTER_CHECKER LOADTEST_CLUSTER_FIXTUREBUCKETS
+pass "up copies prebuilt loadgen, checker and fixturebuckets binaries without running go build, and state.json records the checker as prebuilt; redeploy installs a prebuilt checker for the commit it deploys"
 
 # The child's TMPDIR does not exist. If setup ran, mktemp would create nothing there and
 # set -e would make the child exit 1, not 2.
@@ -2171,7 +2234,7 @@ for key in holder-pod holder-uid issue run started heartbeat; do
   [ -n "$(jq -r --arg k "$key" '.data[$k] // empty' "$fake/lock.json")" ] || fail "the lock has no $key"
 done
 [ "$(stat -c %a "$run_dir/state.json")" = 600 ] || fail "state.json is not mode 600"
-pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:769c2693efe456e6c27ad4f1a587a09b0bb921263051fbab0bfacced217425e7
+pg_image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 jq -e --arg image "$pg_image" '.pg_major == "18" and .images.postgres == $image' "$run_dir/state.json" >/dev/null ||
   fail "up did not record PostgreSQL 18 and its pinned pgvector-textsearch image"
 grep -qxF "          image: $pg_image" "$fake/applied.yaml" || fail "up did not apply the pinned Postgres image"
@@ -2193,6 +2256,18 @@ grep -qF "building the stored-order checker, envoy-dispatch (static) of dispatch
 jq -e '.browsertype == null' "$run_dir/state.json" >/dev/null || fail "state.json without --browsertype-commit does not record browsertype null"
 [ "$(grep -c -- "^-n $ns cp $run_dir/envoy-dispatch runner:/work/envoy-dispatch " "$fake/kubectl.log")" = 1 ] ||
   fail "up did not copy envoy-dispatch into the runner"
+# The buckets a listener copies, which no listener creates: fixturebuckets on this pod
+# makes them on the copy's NATS, on 3 replicas, through a port-forward of svc/nats, which comes
+# right after a read of the lock and before the listener is scaled up.
+grep -qxF -- "provisioned -url nats://127.0.0.1:14222 -replicas 3" "$fake/fixturebuckets.log" ||
+  fail "up did not make the buckets a listener copies on the copy's NATS, on 3 replicas, through the port-forward: $(cat "$fake/fixturebuckets.log" 2>/dev/null)"
+grep -qx -- "-n $ns port-forward svc/nats :4222" "$fake/kubectl.log" || fail "up did not port-forward svc/nats to a port the kernel chose"
+guarded_by_lock_read 'port-forward svc/nats' || fail "up's port-forward to the copy's NATS did not come right after a read of the lock"
+forward_at=$(grep -nF -- 'port-forward svc/nats' "$fake/kubectl.log" | cut -d: -f1 | tail -n1)
+listener_at=$(grep -nF -- 'scale deployment listener --replicas 1' "$fake/kubectl.log" | cut -d: -f1 | tail -n1)
+[ -n "$forward_at" ] && [ -n "$listener_at" ] && ((forward_at < listener_at)) ||
+  fail "up scaled the listener up (kubectl.log line ${listener_at:-none}) before it made the buckets (line ${forward_at:-none})"
+pass "up makes the buckets a listener copies on the copy's NATS, on 3 replicas, through a port-forward after a read of the lock, before it starts the listener"
 pg_password=$(jq -r .secrets.pg_password "$run_dir/state.json")
 
 # no_credential_in_args: no kubectl call and no jq call so far carries a credential of the copy
@@ -2301,6 +2376,16 @@ pass "seed's loadgen jobs read the copy's credentials from files of mode 600 the
 
 run_cluster step --namespace "$ns" smoke 1 --duration 1m
 ((RC == 0)) || fail "step exited $RC"
+# The step's reset deletes the buckets and must make them again: it removes the fixture's marker
+# with them, since fixturebuckets leaves a server that holds the marker as it is.
+[ "$(tail -n1 "$fake/fixturebuckets.log")" = "provisioned -url nats://127.0.0.1:14222 -replicas 3" ] ||
+  fail "the step's reset did not make the buckets a listener copies again: $(cat "$fake/fixturebuckets.log")"
+marker_rm_at=$(grep -nF -- 'stream rm ENVOY_TEST_FIXTURE -f' "$fake/kubectl.log" | cut -d: -f1 | tail -n1)
+forward_at=$(grep -nF -- 'port-forward svc/nats' "$fake/kubectl.log" | cut -d: -f1 | tail -n1)
+listener_at=$(grep -nF -- 'scale deployment listener --replicas 1' "$fake/kubectl.log" | cut -d: -f1 | tail -n1)
+[ -n "$marker_rm_at" ] && ((marker_rm_at < forward_at && forward_at < listener_at)) ||
+  fail "the step's reset did not remove the marker (kubectl.log line ${marker_rm_at:-none}), then make the buckets (line $forward_at), then scale the listener up (line $listener_at)"
+pass "a step's reset removes the fixture's marker with the buckets and makes them again before it scales the listener up"
 for f in reset.json copy-meta.json meta.json summary.json postgres-settings.txt containers-before.tsv containers-after.tsv pg-stats-before.json pg-stats-after.json; do
   [ -f "$run_dir/steps/smoke/$f" ] || fail "the step directory has no $f"
 done
@@ -2860,7 +2945,7 @@ pass "up --browsertype-commit builds browsertype; step and replay --typing start
 
 part_open_docs() {
 
-# ---- (ii) the open-documents drive -------------------------------------------------------------------
+# ---- (jj) the open-documents drive -------------------------------------------------------------------
 
 local mix rows run job dispatch_token mark odir sdir rdir create_line delete_line create_at delete_at
 local reset_at start_at hold_at lg_at rc_at term_at copy_at so_at start want words c writes curves s part
@@ -3796,7 +3881,7 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
 )
 pass "every manifest renders with no placeholder left and every image by digest; a tag, a missing value, an issuer outside the namespace or of another namespace, a key or token of another shape and a session that is no label value are refused, the token redacted; the seven pods carry the session label in double quotes and no other object does, and with an empty session none does"
 
-# ---- (hh) the session label on the copy's pods ------------------------------------------------------
+# ---- (ii) the session label on the copy's pods ------------------------------------------------------
 
 # up under a session: OMP_SESSION_ID is set but empty (a host whose session has no id yet), so the
 # session is DISPATCH_SESSION_ID's, the next one, and not PI_SESSION_ID's, the last.
@@ -3999,19 +4084,25 @@ pass "two starts of one runner job name get directories of their own, a start ne
 
 # ---- (h) nats.yaml against a fresh render of the vendored chart ---------------------------------
 
-# A copy of render-nats.sh's tree whose vendored chart has its last byte changed. render-nats.sh
-# refuses that archive before it runs go, so this half needs neither go nor the network: it runs on
-# the fakes' PATH, where the fake go records any call.
+# A copy of render-nats.sh's tree, at the repository paths cluster.sh reads, whose vendored chart
+# has its last byte changed. render-nats.sh refuses that archive before it fetches a helm, so this
+# half needs no network: the copy's .github/scripts/fetch-ci-tool.sh is a stand-in that records
+# any call, and the helm first on its PATH answers another version than HELM pins, so a render
+# that went on would fetch one.
 # shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
 (
   version=$(sed -n 's/^CHART_VERSION=//p' "$here/render-nats.sh")
   want=$(sed -n 's/^CHART_SHA256=//p' "$here/render-nats.sh")
   tree=$tmp/render-tree
-  mkdir -p "$tree/loadtest/cluster"
+  mkdir -p "$tree/packages/envoy/loadtest/cluster" "$tree/.github/scripts" "$tmp/render-old-helm"
   tree=$(cd -- "$tree" && pwd -P) # Match the directory spelling in render-nats.sh's refusal.
-  chart=$tree/loadtest/cluster/nats-$version.tgz
-  cp -- "$here/../common.sh" "$tree/loadtest/"
-  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$tree/loadtest/cluster/"
+  cluster_dir=$tree/packages/envoy/loadtest/cluster
+  chart=$cluster_dir/nats-$version.tgz
+  cp -- "$here/../common.sh" "$tree/packages/envoy/loadtest/"
+  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$cluster_dir/"
+  printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexit 1\n' "$tmp/render-fetch.log" >"$tree/.github/scripts/fetch-ci-tool.sh"
+  printf '#!/bin/sh\necho v0.0.0\n' >"$tmp/render-old-helm/helm"
+  chmod +x "$tree/.github/scripts/fetch-ci-tool.sh" "$tmp/render-old-helm/helm"
   vendored=$(sha256sum -- "$chart" | cut -d' ' -f1)
   [ "$vendored" = "$want" ] || fail "nats-$version.tgz has sha256 $vendored, not render-nats.sh's CHART_SHA256 '$want'"
   size=$(wc -c <"$chart")
@@ -4020,30 +4111,43 @@ pass "two starts of one runner job name get directories of their own, a start ne
   printf '%b' "$byte" | dd of="$chart" bs=1 seek=$((size - 1)) conv=notrunc status=none
   got=$(sha256sum -- "$chart" | cut -d' ' -f1)
   [ "$got" != "$want" ] || fail "the chart with its last byte changed still has sha256 $want"
-  [ -f "$fake/go.log" ] || : >"$fake/go.log"
-  go_calls=$(wc -l <"$fake/go.log")
-  ! bash "$tree/loadtest/cluster/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/refused.yaml" 2>"$tmp/out" ||
+  ! PATH=$tmp/render-old-helm:$PATH bash "$cluster_dir/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/refused.yaml" 2>"$tmp/out" ||
     fail "render-nats.sh rendered a chart whose sha256 is $got"
   grep -qxF "render-nats.sh: $chart has sha256 $got, not $want; refusing it" "$tmp/out" ||
     fail "render-nats.sh's refusal of the changed chart does not name it and both sums"
   [ ! -e "$tmp/refused.yaml" ] && [ ! -e "$tmp/refused.yaml.tmp" ] || fail "render-nats.sh wrote a render of the refused chart"
-  [ "$(wc -l <"$fake/go.log")" = "$go_calls" ] || fail "render-nats.sh ran go on the refused chart: $(tail -n1 "$fake/go.log")"
+  [ ! -e "$tmp/render-fetch.log" ] || fail "render-nats.sh fetched a helm for the refused chart: $(cat "$tmp/render-fetch.log")"
 )
-pass "render-nats.sh refuses its vendored chart with one byte changed, naming it and both sums, before it runs go or writes a render"
+pass "render-nats.sh refuses its vendored chart with one byte changed, naming it and both sums, before it fetches a helm or writes a render"
 
 # The render runs on the real PATH with curl and jq taken off it: with --pin-from it reads no
-# registry, so it needs neither, and the one thing it may fetch is helm. Where the helm on PATH
-# answers the version render-nats.sh's HELM pins, as CI's .github/actions/install-helm installs
-# it, it fetches nothing; otherwise go fetches the helm module itself, through its module proxy.
+# registry, so it needs neither. It needs a helm that answers the version render-nats.sh's HELM
+# pins: the one on the real PATH where it answers that version, as CI's
+# .github/actions/install-helm installs it, and otherwise the helm row of .github/ci-tools.yaml,
+# which this part fetches first with .github/scripts/fetch-ci-tool.sh (curl, so before curl leaves
+# the PATH) and puts first on the render's PATH, so the render fetches nothing. A fetch that fails
+# fails this part, so a helm pin no source serves fails CI; on a machine the manifest holds no
+# helm row for, any but x86_64 and arm64, the part says it skipped the comparison.
 # Each directory of the real PATH that holds curl or jq gives way, in its place,
 # to one that links each of its other entries, and every other directory stays as it is, so a
 # wrapper that runs the next command of its name on PATH still finds it. The render's bash, and
 # each bash it starts, runs a command_not_found_handle that logs each command its PATH search
 # could not find, whatever that call's output was sent to, and the log must stay empty.
+helm_version=$(sed -n 's/^HELM=.*@//p' "$here/render-nats.sh")
+render_helm=$(PATH=$real_path command -v helm || true)
+if [ -n "$render_helm" ] && [ "$("$render_helm" version --template '{{.Version}}' 2>/dev/null)" = "$helm_version" ]; then
+  render_helm_dir=''
+elif [[ $(uname -m) =~ ^(x86_64|aarch64|arm64)$ ]]; then
+  render_helm_dir=$tmp/render-helm
+  PATH=$real_path "$here/../../../../.github/scripts/fetch-ci-tool.sh" helm "$render_helm_dir/helm" 2>"$tmp/out" ||
+    fail "no helm on PATH answers $helm_version, and .github/scripts/fetch-ci-tool.sh could not fetch the helm row: $(cat "$tmp/out")"
+else
+  render_helm_dir=skip
+fi
 # shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
-if PATH=$real_path command -v go >/dev/null; then
+if [ "$render_helm_dir" != skip ]; then
   (
-    path="" farms=0
+    path=$render_helm_dir farms=0
     IFS=: read -ra dirs <<<"$real_path"
     for dir in "${dirs[@]}"; do
       if [ -e "${dir:-.}/curl" ] || [ -e "${dir:-.}/jq" ]; then
@@ -4082,14 +4186,77 @@ if PATH=$real_path command -v go >/dev/null; then
     [ ! -s "$RENDER_MISSING" ] ||
       fail "render-nats.sh --pin-from ran $(sort -u -- "$RENDER_MISSING" | paste -sd, -), which its PATH does not hold; curl and jq read a registry"
     [ "$status" = 0 ] ||
-      fail "render-nats.sh --pin-from failed on a PATH with no curl and no jq; if go could not fetch helm with no network, run with GOPROXY=file://$(PATH=$real_path go env GOMODCACHE)/cache/download"
+      fail "render-nats.sh --pin-from failed on a PATH with no curl and no jq: $(cat "$tmp/out")"
     diff -u "$here/manifests/nats.yaml" "$tmp/nats.yaml" >"$tmp/out" ||
       fail "manifests/nats.yaml differs from a fresh render; run render-nats.sh and commit its output"
   )
   pass "manifests/nats.yaml equals a fresh render of the vendored chart with nats-values.yaml, on a PATH with no curl and no jq"
 else
-  printf 'SKIP: go is not on PATH, so manifests/nats.yaml was not compared with a fresh render\n'
+  printf 'SKIP: no helm on PATH answers %s, and .github/ci-tools.yaml holds no helm row for a %s machine, so manifests/nats.yaml was not compared with a fresh render\n' "$helm_version" "$(uname -m)"
 fi
+
+# Where no helm on PATH answers HELM's version, render-nats.sh fetches the helm row of
+# .github/ci-tools.yaml with .github/scripts/fetch-ci-tool.sh and renders with that helm, which it
+# refuses where it answers another version. This half runs that path with no network: a copy of
+# render-nats.sh's tree at the repository paths cluster.sh reads, whose
+# .github/scripts/fetch-ci-tool.sh is a stand-in that records its arguments and writes a helm
+# stand-in, which answers `helm version` with the version FALLBACK_HELM_VERSION names, records its
+# other arguments and prints a render of one ConfigMap. The PATH is the real one with each
+# directory that holds helm replaced by links to its other entries, so the render finds no helm.
+# shellcheck disable=SC2031 # (e) to (g) source cluster.sh in subshells; its here and tmp stay there
+(
+  version=$(sed -n 's/^CHART_VERSION=//p' "$here/render-nats.sh")
+  helm_version=$(sed -n 's/^HELM=.*@//p' "$here/render-nats.sh")
+  repo=$tmp/fallback-repo
+  cluster_dir=$repo/packages/envoy/loadtest/cluster
+  mkdir -p "$cluster_dir/manifests" "$repo/.github/scripts"
+  cp -- "$here/../common.sh" "$repo/packages/envoy/loadtest/"
+  cp -- "$here/cluster.sh" "$here/render-nats.sh" "$here/nats-values.yaml" "$here/nats-$version.tgz" "$cluster_dir/"
+  cat >"$repo/.github/scripts/fetch-ci-tool.sh" <<EOF
+#!/bin/sh
+printf '%s\n' "\$*" >"$tmp/fallback-fetch.args"
+cat >"\$2" <<'HELM'
+#!/bin/sh
+if [ "\$1" = version ]; then echo "\$FALLBACK_HELM_VERSION"; exit 0; fi
+printf '%s\n' "\$*" >"$tmp/fallback-helm.args"
+printf 'apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: nats-config\n'
+HELM
+chmod +x "\$2"
+EOF
+  chmod +x "$repo/.github/scripts/fetch-ci-tool.sh"
+  path='' farms=0
+  IFS=: read -ra dirs <<<"$real_path"
+  for dir in "${dirs[@]}"; do
+    if [ -e "${dir:-.}/helm" ]; then
+      farms=$((farms + 1))
+      mkdir -p "$tmp/no-helm/$farms"
+      dir=$(cd -- "${dir:-.}" && pwd)
+      links=()
+      for entry in "$dir"/*; do
+        if [ "${entry##*/}" != helm ] && [ -e "$entry" ]; then links+=("$entry"); fi
+      done
+      [ ${#links[@]} -eq 0 ] || ln -s -- "${links[@]}" "$tmp/no-helm/$farms/"
+      dir=$tmp/no-helm/$farms
+    fi
+    path+=${path:+:}$dir
+  done
+  ! PATH=$path command -v helm >/dev/null || fail "the PATH built for the helm fallback still finds helm"
+  PATH=$path FALLBACK_HELM_VERSION=$helm_version bash "$cluster_dir/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/fallback.yaml" 2>"$tmp/out" ||
+    fail "render-nats.sh with no helm on PATH failed: $(cat "$tmp/out")"
+  read -r fetch_tool fetch_out <"$tmp/fallback-fetch.args" ||
+    fail "render-nats.sh with no helm on PATH did not run .github/scripts/fetch-ci-tool.sh"
+  [ "$fetch_tool" = helm ] || fail "render-nats.sh fetched '$fetch_tool' with .github/scripts/fetch-ci-tool.sh, want helm"
+  [ "${fetch_out##*/}" = helm ] || fail "render-nats.sh fetched helm into $fetch_out"
+  grep -q '^template nats nats.tgz --skip-tests -f ' "$tmp/fallback-helm.args" ||
+    fail "render-nats.sh did not render with the helm it fetched: $(cat "$tmp/fallback-helm.args" 2>/dev/null)"
+  grep -qx 'kind: ConfigMap' "$tmp/fallback.yaml" || fail "render-nats.sh did not write the fetched helm's render to --out"
+  ! PATH=$path FALLBACK_HELM_VERSION=v0.0.0 bash "$cluster_dir/render-nats.sh" --pin-from "$here/manifests/nats.yaml" --out "$tmp/fallback-other.yaml" 2>"$tmp/out" ||
+    fail "render-nats.sh rendered with a fetched helm that answers v0.0.0, not HELM's $helm_version"
+  grep -qF "gave a helm that answers v0.0.0, and HELM pins $helm_version" "$tmp/out" ||
+    fail "render-nats.sh's refusal of a fetched helm of another version does not name both versions: $(cat "$tmp/out")"
+  [ ! -e "$tmp/fallback-other.yaml" ] || fail "render-nats.sh wrote a render with a fetched helm of another version"
+)
+pass "with no helm on PATH, render-nats.sh fetches the helm row with .github/scripts/fetch-ci-tool.sh, renders with that helm, and refuses one that answers another version than HELM pins"
 
 # ---- (i) the replay residual's seed-check lines -------------------------------------------------
 
@@ -4347,6 +4514,8 @@ pass "a replay types into the documents with the most agent writes in its sub-wi
   { ((RC != 0)) && [ "$psql_calls" = 1 ] && [ -z "$SLEEPS" ]; } ||
     fail "a psql write was retried after a dial timeout: rc $RC, $psql_calls psql calls of $CALLS"
   NATS_BOX_POD='nats-box-7f6d'
+  # The copy's NATS before any fixturebuckets made its marker: ENVOY_NOTIFICATIONS alone.
+  rm -f "$fake/fixture-marker"
   calls_after "$dial" -- nats_box stream ls --names
   { ((RC == 0)) && ((CALLS == 2)) && [ "$(cat "$tmp/retry.out")" = ENVOY_NOTIFICATIONS ]; } || fail "a nats-box listing was not retried after a dial timeout"
   calls_after "$dial" -- nats_box kv del interests -f
@@ -4410,6 +4579,43 @@ pass "the heartbeat stops once no command of its run is alive, so an abandoned r
     fail "stored-order.json of a summary line without unchecked is $(jq -c '{documents, clean, unchecked}' "$tmp/so-plain.json")"
 )
 pass "stored_order_summary reads a summary line that ends with unchecked=N, and one without it"
+
+# ---- (kk) zstd_compress's fetch of the zstandard wheel ----------------------------------------------
+
+# Only the stalled fetch runs under a 1 s bound; the passing and the failing fetch keep cluster.sh's
+# own bound, so a fake uv that starts late cannot fail them.
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  printf 'the tar stream' >"$tmp/zstd-in"
+  : >"$fake/uv.log"
+  got=$(zstd_compress <"$tmp/zstd-in") || fail "zstd_compress failed with a fetch that passed"
+  [ "$got" = 'the tar stream' ] || fail "zstd_compress's compression was not given the stream: it wrote '$got'"
+  mapfile -t uv_calls <"$fake/uv.log"
+  { ((${#uv_calls[@]} == 2)) &&
+    [[ ${uv_calls[0]} == "run "* && ${uv_calls[0]} == *" --with zstandard==0.23.0 "* && ${uv_calls[0]} != *" --offline "* && ${uv_calls[0]} == *" stdin=null" ]] &&
+    [[ ${uv_calls[1]} == "run "* && ${uv_calls[1]} == *" --with zstandard==0.23.0 "* && ${uv_calls[1]} == *" --offline "* && ${uv_calls[1]} == *" stdin=stream" ]]; } ||
+    fail "zstd_compress's uv calls are not the fetch on /dev/null, then the --offline compression of the stream: $(cat "$fake/uv.log")"
+  for how in fail stall; do
+    case $how in
+      fail) bound=$ZSTD_FETCH_SECONDS want="fetching zstandard==0.23.0 into uv's cache failed: uv exited 2 (its words above)" ;;
+      stall) bound=1 want="fetching zstandard==0.23.0 into uv's cache failed: it did not end within 1 s" ;;
+    esac
+    : >"$fake/uv.log"
+    rc=0
+    { ZSTD_FETCH_SECONDS=$bound FAKE_UV_FETCH=$how zstd_compress >"$tmp/zstd-out" 2>"$tmp/zstd-err" || rc=$?; rest=$(cat); } <"$tmp/zstd-in"
+    ((rc != 0)) || fail "zstd_compress whose fetch ${how}s exited 0"
+    grep -qF -- "$want" "$tmp/zstd-err" || fail "zstd_compress whose fetch ${how}s does not say: $want: $(cat "$tmp/zstd-err")"
+    [ ! -s "$tmp/zstd-out" ] || fail "zstd_compress whose fetch ${how}s wrote output: $(cat "$tmp/zstd-out")"
+    [ "$rest" = 'the tar stream' ] || fail "zstd_compress whose fetch ${how}s read its stream: the reader after it got '$rest'"
+    # The bound can end a late-starting fake before it logs its call, so the log holds at most the
+    # fetch; what the case refuses is any other call, such as the compression.
+    mapfile -t uv_calls <"$fake/uv.log"
+    { ((${#uv_calls[@]} <= 1)) && [[ ${uv_calls[0]-" stdin=null"} != *" --offline "* && ${uv_calls[0]-" stdin=null"} == *" stdin=null" ]]; } ||
+      fail "zstd_compress whose fetch ${how}s made a uv call other than the fetch on /dev/null: $(cat "$fake/uv.log")"
+  done
+)
+pass "zstd_compress fetches the zstandard wheel in a uv call of its own on /dev/null, then compresses its stream with uv run --offline; a fetch that fails or outlasts its bound ends it naming the wheel, with no compression run and its stream unread"
 }
 
 part_daemons() {
@@ -5121,8 +5327,9 @@ pass "with the lock naming another run, runner_stop, runner_step_remove and typi
 # ends it).
 #
 # The guard fails closed ((aa) below), so up itself now stops at the first write into the copy
-# it cannot read the lock for -- the scale that starts Dispatch and the listener, which comes
-# after the heartbeat and before the sampler. This case takes that refusal and starts the
+# it cannot read the lock for -- the buckets it makes on the copy's NATS (nats_provision), right
+# before the scale that starts Dispatch and the listener, which comes after the heartbeat and
+# before the sampler. This case takes that refusal and starts the
 # sampler the way up starts it, the reads still failing, so that both daemons' pidfiles are
 # still proved written with no lock read of their own.
 reset_fake
@@ -6218,10 +6425,40 @@ pass "up waits for each daemon until it writes its pidfile, however many naps it
 rm -- "$bin/jq"
 hash -r
 
-# (gg) The suite's guard is the pool's bound for the suite and nothing else, which envoy-go-checks'
-# command hands it as LEGION_PROOF_DEADLINE_MS, and proof_guard_from_env makes every wait give up
-# at it; with none set, as on a person's machine, a wall-time guard of the suite's own would fail
-# a healthy run that a loaded machine only made slow, so there is none. A probe sources
+# (gg) nats_provision starts its port-forward in the background, its output redirected to its log,
+# and reads the forwarded port from that log at once. The background shell opens the log only when
+# it runs, so on a loaded box the read could come first: sed found no file and exited 2, and up
+# stopped under errexit with no word of why. A DEBUG trap runs in nats_provision's own shell just
+# before the port-forward command is started (set -T carries it into the function), so it sees
+# whether the log is there at the moment the read can first race the open.
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-provision-log
+provision_seen=$tmp/provision-log-seen
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns
+  set_run lt-20261122t120000-f00d
+  mkdir -p "$RUN_DIR/logs"
+  write_lock "$RUN" "$(utc_now)"
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$FIXTUREBUCKETS"
+  chmod +x "$FIXTUREBUCKETS"
+  : >"$provision_seen"
+  set -T
+  # shellcheck disable=SC2016 # expanded when the trap runs, inside nats_provision
+  trap '[[ $BASH_COMMAND != *" port-forward svc/nats "* ]] || { [ -e "$RUN_DIR/logs/nats-provision.log" ] && echo present || echo missing; } >>"$provision_seen"' DEBUG
+  nats_provision
+  trap - DEBUG
+  [ "$(cat "$provision_seen")" = present ] ||
+    fail "nats_provision started its port-forward when its log was '$(cat "$provision_seen")', not present: its read of the port could meet no file"
+)
+rm -f -- "$fake/lock.json"
+pass "nats_provision makes its log before it starts the port-forward, so its first read of the forwarded port never meets a missing file"
+
+# (hh) The suite's guard is Bazel's bound for the part and nothing else, which the target
+# cluster_test hands it as LEGION_PROOF_DEADLINE_MS, and proof_guard_from_env makes every wait
+# give up at it; with none set, as on a person's machine, a wall-time guard of the suite's own
+# would fail a healthy run that a loaded machine only made slow, so there is none. A probe sources
 # proof-wait.sh as this suite does and waits for a fact that holds at its third poll, its clock
 # reading a year later from the second poll on: with a deadline already past it fails at its first
 # poll, naming the fact; with none it holds at the third, which no guard the suite made up for

@@ -62,11 +62,54 @@ type Query struct {
 // the ask's own text. The count on a card and the rows its panel opens read the same exclusion.
 var AskBacklinkExclusions = []string{"replies_to", "part_of"}
 
-// resolvedEdge is a graph edge plus the ref_key of an artifact node, which the legacy
+// resolvedEdge is an edge a read answers plus the ref_key of an artifact node, which the legacy
 // referenced-by shape still reports.
 type resolvedEdge struct {
-	model.GraphEdge
+	Edge
 	refKey string
+}
+
+// Edge carries a graph edge and the source its excerpt was cut from. The unexported source stays
+// off the wire; JSON has exactly model.GraphEdge's fields. ReplaceExcerpt changes the excerpt
+// and its source together, and the source names the excerpt it was recorded for, so an excerpt
+// written to the embedded field any other way carries no source.
+type Edge struct {
+	model.GraphEdge
+	source   ExcerptSource
+	sourceOf *model.GraphExcerpt
+}
+
+// Source is what the edge's excerpt was cut from: none for an edge with no excerpt, none for an
+// excerpt cut from a text the read does not hold, and none for an excerpt that ReplaceExcerpt did
+// not set.
+func (e *Edge) Source() ExcerptSource {
+	if e.Excerpt == nil || e.Excerpt != e.sourceOf {
+		return ExcerptSource{}
+	}
+	return e.source
+}
+
+// ReplaceExcerpt sets the edge's excerpt to excerpt, which was cut from source: the zero
+// ExcerptSource where the read holds no text the excerpt was cut from, as for a stored cut
+// (StoredExcerpts).
+func (e *Edge) ReplaceExcerpt(excerpt *model.GraphExcerpt, source ExcerptSource) {
+	e.Excerpt, e.source, e.sourceOf = excerpt, source, excerpt
+}
+
+// ExcerptSource is what an edge's excerpt was cut from, as the read that answers the edge knows
+// it (Edge.Source): a reader that draws the excerpt reads the excerpt's text against it.
+type ExcerptSource struct {
+	// Head is the text the read cut the excerpt from: the string the node's loader scanned - an
+	// issue's title, a document's name, an ask's question, a comment's or a message's body, a
+	// component's title, a finding's or a run's words, and each other node's own text - whose head
+	// the excerpt is (resolvedNode.name). It is "" for an excerpt the read did not cut, a block's
+	// stored excerpt.
+	Head string
+	// BlockSum is, for a document block's stored excerpt, the text_sha256 of its document_blocks
+	// row: the SHA-256 (hex, BlockTextSum) of the block's text, which the index writes in the row
+	// that holds the excerpt it cut from that text (BlockIndexing). It is "" for every other
+	// excerpt, a block of an ask, a comment or a message among them.
+	BlockSum string
 }
 
 type edgeRow struct {
@@ -406,15 +449,17 @@ func blockKindAt(kind string) string {
 //
 // who is the person or session the read acts for, which decides which nodes it answers at all:
 // an edge whose other end is reserved for its author is absent for every other reader, and so
-// is one at a block that is (visibility.go).
-func Edges(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]model.GraphEdge, error) {
+// is one at a block that is (visibility.go). Each edge carries what its excerpt was cut from
+// (Edge.Source): the string the node's loader scanned where the read cut the excerpt from it, and
+// a document block's text_sha256 where the excerpt is the block's stored one.
+func Edges(ctx context.Context, q store.Queryer, who model.Actor, query Query) ([]Edge, error) {
 	resolved, err := resolveEdges(ctx, q, who, query)
 	if err != nil {
 		return nil, err
 	}
-	edges := make([]model.GraphEdge, len(resolved))
-	for index, edge := range resolved {
-		edges[index] = edge.GraphEdge
+	edges := make([]Edge, len(resolved))
+	for index := range resolved {
+		edges[index] = resolved[index].Edge
 	}
 	return edges, nil
 }
@@ -442,13 +487,13 @@ func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Q
 			continue
 		}
 		edge := resolvedEdge{
-			GraphEdge: model.GraphEdge{
+			Edge: Edge{GraphEdge: model.GraphEdge{
 				Kind:      row.kind,
 				Direction: query.Direction,
 				Node:      node.GraphNode,
 				CreatedAt: row.createdAt,
 				SourceSeq: row.sourceSeq,
-			},
+			}},
 			refKey: node.refKey,
 		}
 		if row.atBlock != nil {
@@ -458,7 +503,9 @@ func resolveEdges(ctx context.Context, q store.Queryer, who model.Actor, query Q
 			}
 			edge.Block = &block.GraphNode
 		}
-		edge.Excerpt = excerptOf(node, query.Origins)
+		if excerpt := excerptOf(node, query.Origins); excerpt != nil {
+			edge.ReplaceExcerpt(excerpt, excerptSourceOf(node))
+		}
 		edges = append(edges, edge)
 	}
 	return edges, nil
@@ -479,11 +526,30 @@ func excerptOf(node resolvedNode, origins text.Origins) *model.GraphExcerpt {
 	return nil
 }
 
+// excerptSourceOf is what the excerpt an edge at node shows was cut from (excerptOf): the node's
+// own text, where the read cuts the excerpt from it (resolvedNode.name), and for a block's stored
+// excerpt the sum of the text its document's index cut it from, which only a document's block
+// carries (resolvedNode.textSum).
+func excerptSourceOf(node resolvedNode) ExcerptSource {
+	if node.Kind == graphstore.KindLensBlock || node.BlockID == "" {
+		return ExcerptSource{Head: node.text}
+	}
+	return ExcerptSource{BlockSum: node.textSum}
+}
+
+// EdgesTag follows the select that opens the statement readEdgeRows sends, so that the query text
+// pg_stat_statements and pg_stat_activity show for the graph's edge read names it apart from the
+// node loads that follow it: resolveNodes' loaders send their statements with no such tag. It
+// follows the select and does not start the statement because pg_stat_statements stores a
+// statement's text from its first token, and so drops a comment before it.
+const EdgesTag = "/* refs.Edges */"
+
 // readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
 // narrow. A document's, comment's, message's or ask's read adds the edges at its blocks — an
 // ask's parts among them (see Query) — and every inbound read lists an item's mention from the
 // block holding it (heldByABlock). A whole-document read lists each citer by its item instead,
-// an ask citing the document from a part included (asksCitingTheDocument).
+// an ask citing the document from a part included (asksCitingTheDocument). The statement it
+// sends opens with `select` and then EdgesTag.
 //
 // An inbound read's arm over the node's blocks reads the node's current block ids once, and then
 // each link table by its index of targets for each id (keyedBlockArm), never graph_edges with
@@ -622,7 +688,7 @@ func readEdgeRows(ctx context.Context, q store.Queryer, who model.Actor, query Q
 		return nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)
 	}
 	var sql strings.Builder
-	sql.WriteString(`select kind, other_kind, other_id, created_at, source_seq, at_block from (` + arms + `)
+	sql.WriteString(`select ` + EdgesTag + ` kind, other_kind, other_id, created_at, source_seq, at_block from (` + arms + `)
 		as e (kind, other_kind, other_id, created_at, source_seq, at_block) where true`)
 	if len(query.Kinds) > 0 {
 		args = append(args, query.Kinds)
@@ -755,9 +821,11 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 // TargetName is what TargetNames answers for one target: Name, the words it is named by, and
 // the marks of a comment or a message its author corrected, which a target naming the post or a
 // block of it carries as the post's graph node does (model.GraphNode): EditedAt, the time of its
-// author's last edit, and DeletedAt and DeletedBy, the mark of its author's delete. All three are
-// nil on a post that stands as first written and on a target of any other kind. Gone is true on
-// the one entry for a target nothing addresses now: a block of a deleted post.
+// author's last edit, and DeletedAt and DeletedBy, the mark of its author's delete. A target
+// naming a document its delete marked carries that delete's DeletedAt and DeletedBy beside its
+// name, which the delete keeps. All three are nil on a post that stands as first written, a live
+// document and a target of any other kind. Gone is true on the one entry for a target nothing
+// addresses now: a block of a deleted post.
 //
 // Author is the first maker the target's graph node carries (model.GraphNode.MadeBy), on an ask,
 // a comment or a message and on a block of one (itemTarget): a comment's or a message's author,
@@ -769,6 +837,11 @@ func ExcerptedNodes(ctx context.Context, q store.Queryer, who model.Actor, targe
 // of it, "" on an item of an issue and on every other target. Status is the issue's status as
 // its issues.status column stores it ("in_progress", "done"), for a target of kind issue alone,
 // since only an issue's node carries one (resolvedNode); every other target carries no status.
+//
+// Project is the key of the project the target's node belongs to (model.GraphNode.Project), and
+// on a Gone entry its post's; "" for a node of no project, such as a file of an agent's
+// conversation. TargetNames applies the node rule alone: whether the reader may see that project
+// is the project rule's (access), which a caller that answers across projects asks of it.
 type TargetName struct {
 	Name         string
 	Gone         bool
@@ -779,6 +852,7 @@ type TargetName struct {
 	AskPart      string
 	DocumentName string
 	Status       string
+	Project      string
 }
 
 // TargetNames is the words each of targets is named by where who is shown a reference to it
@@ -800,16 +874,19 @@ type TargetName struct {
 // cannot address (resolveNodes) — or one who may not see, which each kind's loader leaves out as
 // it leaves out a node that does not exist (visibility.go), a target reserved for an author who
 // is not who among them, which answers as an address nobody holds does (Node). A caller draws
-// either as a reference whose target is gone. A block of a deleted comment or message resolves to
-// nothing too, since the delete indexes the empty body, which takes every block out of its post
-// (api's planEditedItem, in clearDeletedPostBody), but it has an entry: Gone, with no name and
-// its post's marks, the delete's and, where its author edited the post before deleting it, the
-// last edit's time, as a block read of it is refused naming the deletion (api's
-// itemBlockNotFound). That entry is read for who too, so a block of a post who may not see has
-// none. Each kind is read in one statement whatever the number of targets, so a batch costs a
-// statement per kind, not per target; a block of a comment or a message that resolves to
-// nothing, whose post targets does not name too, costs one statement more per kind of post,
-// which reads whether its post was deleted.
+// either as a reference whose target is gone. A deleted document's block resolves to nothing here
+// (loadBlockNodes); the reference-targets read then checks DeletedDocumentBlockNames, which can
+// also check pinned versions. A block of a deleted comment or message resolves to nothing too,
+// since the delete indexes the empty body, which takes every block out of its post (api's
+// planEditedItem, in clearDeletedPostBody), but it has an entry: Gone, with no name and its
+// post's marks, the delete's and, where its author edited the post before deleting it, the last
+// edit's time, as a block read of it is refused naming the deletion (api's itemBlockNotFound).
+// That entry is read for who too, so a block of a post who may not see has none. Every entry
+// carries its node's project, which the project rule reads (TargetName). Each kind is
+// read in one statement whatever the number of targets, so a batch costs a statement per kind,
+// not per target; a block of a comment or a message that resolves to nothing, whose post targets
+// does not name too, costs one statement more per kind of post, which reads whether its post was
+// deleted.
 func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, origins text.Origins) (map[Target]TargetName, error) {
 	nodes, err := resolveTargets(ctx, q, who, true, targets)
 	if err != nil {
@@ -819,7 +896,7 @@ func TargetNames(ctx context.Context, q store.Queryer, who model.Actor, targets 
 	for key, node := range nodes {
 		name := TargetName{
 			Name: node.name(origins), EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy,
-			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status,
+			AskPart: node.askPart, DocumentName: node.documentName, Status: node.status, Project: node.Project,
 		}
 		if itemTarget(key[0]) && len(node.MadeBy) > 0 {
 			name.Author = &node.MadeBy[0]
@@ -896,11 +973,12 @@ func itemTarget(kind string) bool {
 }
 
 // deletedPostBlocks enters into names, Gone and under its post's marks (its delete's and its last
-// edit's), each of targets that is a block of a comment or a message (ParseItemBlockNode) with no
-// entry in names, whose post its author deleted. A post targets names too has its marks in names
-// already; the others are read as nodes of their own kind for who (resolveNodes), in one
-// statement per kind of post, and none when every block resolved or every such post is named. A
-// post who may not see resolves to nothing, so its blocks get no entry.
+// edit's) and its post's project, each of targets that is a block of a comment or a message
+// (ParseItemBlockNode) with no entry in names, whose post its author deleted. A post targets
+// names too has its marks in names already; the others are read as nodes of their own kind for
+// who (resolveNodes), in one statement per kind of post, and none when every block resolved or
+// every such post is named. A post who may not see resolves to nothing, so its blocks get no
+// entry.
 func deletedPostBlocks(ctx context.Context, q store.Queryer, who model.Actor, targets []Target, names map[Target]TargetName) error {
 	var posts []edgeRow
 	blocks := map[[2]string][]Target{}
@@ -934,17 +1012,78 @@ func deletedPostBlocks(ctx context.Context, q store.Queryer, who model.Actor, ta
 			if !found {
 				continue
 			}
-			marks = TargetName{EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy}
+			marks = TargetName{EditedAt: node.EditedAt, DeletedAt: node.DeletedAt, DeletedBy: node.DeletedBy, Project: node.Project}
 		}
 		if marks.DeletedAt == nil {
 			continue
 		}
-		gone := TargetName{Gone: true, EditedAt: marks.EditedAt, DeletedAt: marks.DeletedAt, DeletedBy: marks.DeletedBy}
+		gone := TargetName{Gone: true, EditedAt: marks.EditedAt, DeletedAt: marks.DeletedAt, DeletedBy: marks.DeletedBy, Project: marks.Project}
 		for _, target := range held {
 			names[target] = gone
 		}
 	}
 	return nil
+}
+
+// DocumentBlockAddress is a block of a document by its ref_key and block id. A zero Pin names
+// the current block; any other pin names the block as an indexed version held it.
+type DocumentBlockAddress struct {
+	Document string
+	Block    string
+	Pin      int
+}
+
+// DeletedDocumentBlockNames answers delete marks, keyed by index in blocks, for recorded blocks
+// of visible deleted documents that the reader may see. The latest index verifies a current
+// block; a pin checks the indexed version and the last record at or before that version. The
+// query returns only the document's mark, never the block's text. It runs once per batch of
+// unresolved blocks and not at all when every block was named by TargetNames.
+func DeletedDocumentBlockNames(ctx context.Context, q store.Queryer, who model.Actor, blocks []DocumentBlockAddress) (map[int]TargetName, error) {
+	if len(blocks) == 0 {
+		return nil, nil
+	}
+	documents, ids, pins := make([]string, len(blocks)), make([]string, len(blocks)), make([]int64, len(blocks))
+	for index, block := range blocks {
+		documents[index], ids[index], pins[index] = block.Document, block.Block, int64(block.Pin)
+	}
+	rows, err := q.Query(ctx, `
+		select b.n, mark.deleted_at, mark.deleted_by
+		from unnest($1::text[], $2::text[], $3::bigint[]) with ordinality as b (document, block_id, pin, n)
+		join artifacts a on a.ref_key = b.document
+		join artifact_deletions mark on mark.artifact_id = a.id and mark.deleted_at is not null
+		where `+VisibleKind("artifact", "a.ref_key", "$4")+` and
+		      `+VisibleKind("block", "a.ref_key || '#' || b.block_id", "$4")+`
+		  and case when b.pin = 0 then exists (
+		      select 1 from document_blocks d where d.artifact_id = a.id and d.block_id = b.block_id
+		  ) else exists (
+		      select 1 from document_indexed_versions i where i.artifact_id = a.id and i.version = b.pin
+		  ) and coalesce((
+		      select t.text is not null from document_block_texts t
+		      where t.artifact_id = a.id and t.block_id = b.block_id and t.version <= b.pin
+		      order by t.version desc limit 1
+		  ), false) end`, documents, ids, pins, VisibilityArg(who))
+	if err != nil {
+		return nil, fmt.Errorf("name blocks of deleted documents: %w", err)
+	}
+	defer rows.Close()
+	var names map[int]TargetName
+	for rows.Next() {
+		var ordinal int
+		var deletedAt *time.Time
+		var deletedBy []byte
+		if err := rows.Scan(&ordinal, &deletedAt, &deletedBy); err != nil {
+			return nil, fmt.Errorf("scan a deleted document block's mark: %w", err)
+		}
+		at, by, err := model.DeletedPostMark(deletedAt, deletedBy)
+		if err != nil {
+			return nil, fmt.Errorf("decode a deleted document block's mark: %w", err)
+		}
+		if names == nil {
+			names = make(map[int]TargetName)
+		}
+		names[ordinal-1] = TargetName{DeletedAt: at, DeletedBy: by}
+	}
+	return names, rows.Err()
 }
 
 // resolvedNode is a graph node with the text an excerpt is cut from: a block's is its stored
@@ -956,10 +1095,13 @@ func deletedPostBlocks(ctx context.Context, q store.Queryer, who model.Actor, ta
 // (AskParts), on that part's node alone, and documentName the name of the project document an ask
 // or a comment is written on (projectDocumentName), on that item's node and on the node of a block
 // of it; each is "" on every other node. An issue's carries its status too, as its issues.status
-// column stores it. Only loadIssueNodes reads a status, so every other node's is "".
+// column stores it. Only loadIssueNodes reads a status, so every other node's is "". A document's
+// block carries textSum, the text_sha256 its row holds beside its stored excerpt (loadBlockNodes),
+// and every other node's is "".
 type resolvedNode struct {
 	model.GraphNode
 	text         string
+	textSum      string
 	refKey       string
 	wholeText    bool
 	askPart      string
@@ -971,11 +1113,12 @@ type resolvedNode struct {
 // runes, cut where no reference crosses the cut (itemExcerpt; origins are the server's, whose
 // dashboard URLs are references). A block's text is its stored excerpt, already cut by
 // BlockExcerpt. A finding's is its whole text, read from the store, which holds no excerpt of it,
-// so it is cut here, at the read, as BlockExcerpt cuts a block's stored excerpt.
+// so it is cut here, at the read, to a block excerpt's length, as the whole text it is
+// (findingExcerpt).
 func (n resolvedNode) name(origins text.Origins) string {
 	switch {
 	case n.Kind == graphstore.KindLensBlock:
-		return BlockExcerpt(n.text, origins)
+		return findingExcerpt(n.text, origins)
 	case n.BlockID != "":
 		return n.text
 	}
@@ -1093,17 +1236,23 @@ func loadIssueNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 
 // loadArtifactNodes resolves artifact nodes. An artifact is made by its creator; its last change
 // is its latest version, by that version's authors. It belongs to its issue, else to the session
-// whose conversation owns it, else (a project document) to no node.
+// whose conversation owns it, else (a project document) to no node. A document its delete marked
+// still resolves, as a deleted post does, carrying the row's mark (DeletedAt, DeletedBy): every
+// reference to it and from it stays, and the mark is what tells a reader why its text is not
+// shown. Its name is still the words it is named by, which the delete keeps.
 //
 // The address of a retired document of an issue (artifact_retirements, docs.RetireDocument),
 // `dispatch://KEY/artifact/<slug>` read by its ref_key, resolves to the issue KEY, whose node it
-// answers in the document's place: the document plays no part in
-// its issue any more, and a citation of it stays valid and reaches what took its place, the issue
-// and its reads. The document read by its uuid is the document still, so its versions, its blocks
-// and its own edges stay readable. Whether a document is retired is read through a lateral join
-// that its limit keeps the planner from flattening, so that each document probes
-// artifact_retirements by its primary key, where an exists in the select list, like a flattened
-// join, is hashed over the whole table once the planner expects enough documents.
+// answers in the document's place, while the document is not deleted: the document plays no part
+// in its issue any more, and a citation of it stays valid and reaches what took its place, the
+// issue and its reads. Until its restore, a deleted retired document keeps its own address and
+// its deleted mark.
+// The document read by its uuid is the document still, so its versions, its blocks
+// and its own edges stay readable. Whether a document is retired, and its deleted mark, are each
+// read through a lateral join that its limit keeps the planner from flattening, so that each
+// document probes artifact_retirements and artifact_deletions by their primary keys, where an
+// exists in the select list, like a flattened join, is hashed over the whole table once the
+// planner expects enough documents.
 //
 // One artifact is bound as itself, as one block is (blockNodesAddressed): that is what every read
 // of one node asks for - the document a block's address names, read before the block - and an
@@ -1129,7 +1278,7 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 	storedJoin, storedColumns := storedNode("artifact", "a.ref_key")
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at, latest.authors, latest.created_at, `+storedColumns+`, retirement.retired is not null
+		       a.created_by, a.created_at, latest.authors, latest.created_at, deletion.deleted_at, deletion.deleted_by, `+storedColumns+`, retirement.retired is not null
 		from artifacts a
 		left join lateral (
 			select v.authors, v.created_at from artifact_versions v
@@ -1138,6 +1287,9 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 		left join lateral (
 			select true as retired from artifact_retirements r where r.artifact_id = a.id limit 1
 		) retirement on true
+		left join lateral (
+			select d.deleted_at, d.deleted_by from artifact_deletions d where d.artifact_id = a.id limit 1
+		) deletion on true
 		`+storedJoin+`
 		where `+predicate+` and `+VisibleKind("artifact", "a.ref_key", "$2"), addressed, VisibilityArg(who))
 	if err != nil {
@@ -1150,18 +1302,18 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 		var id, refKey, project, slug, name, kind string
 		var issueKey, session *string
 		var primary, retired bool
-		var createdBy, authors []byte
+		var createdBy, authors, deletedBy []byte
 		var createdAt time.Time
-		var versionAt *time.Time
+		var versionAt, deletedAt *time.Time
 		var stored StoredNode
-		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &name, &kind, &primary, &createdBy, &createdAt, &authors, &versionAt, &stored.State, &stored.Visibility, &retired); err != nil {
+		if err := rows.Scan(&id, &refKey, &issueKey, &project, &session, &slug, &name, &kind, &primary, &createdBy, &createdAt, &authors, &versionAt, &deletedAt, &deletedBy, &stored.State, &stored.Visibility, &retired); err != nil {
 			return fmt.Errorf("scan artifact node: %w", err)
 		}
 		lookup := id
 		if byRefKey {
 			lookup = refKey
 		}
-		if byRefKey && retired && issueKey != nil {
+		if byRefKey && retired && deletedAt == nil && issueKey != nil {
 			if retiredIssues == nil {
 				retiredIssues = make(map[string]string)
 			}
@@ -1171,6 +1323,9 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 		node := model.GraphNode{Kind: "artifact", ID: id, IssueKey: issueKey, Project: project, Ref: ArtifactRef(issueKey, project, session, slug, kind, primary)}
 		if err := setMadeAndChanged(&node, createdBy, createdAt, authors, versionAt, storedActors); err != nil {
 			return err
+		}
+		if node.DeletedAt, node.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
+			return fmt.Errorf("decode the deleted mark of document %s: %w", id, err)
 		}
 		setStored(&node, stored)
 		switch {
@@ -1211,9 +1366,12 @@ func loadArtifactNodes(ctx context.Context, q store.Queryer, who model.Actor, _ 
 // loadBlockNodes resolves block nodes, addressed '<document ref_key>#<block id>', from the
 // current blocks of their documents' latest indexed versions. A block no current version holds
 // has no row and resolves to nothing, so every edge at it is omitted until a version holds its
-// id again. A block is made by the authors of the version that first held it, when Dispatch knows
-// that version (blockFirstVersion); its last change is its changed version, by that version's
-// authors. It belongs to its document at its changed version.
+// id again; so does every block of a document an earlier build's delete marked, whose block rows
+// stay. A block is made by the authors of the version
+// that first held it, when Dispatch knows that version (blockFirstVersion); its last change is its
+// changed version, by that version's authors. It belongs to its document at its changed version.
+// Its text_sha256 is read with its stored excerpt, which its document's index wrote beside it
+// (resolvedNode.textSum).
 //
 // Its predicate and its stored state and visibility are read in one probe of its `graph_nodes`
 // row rather than two (visibleStoredKind), since a read of a document's every block, or of the
@@ -1224,12 +1382,14 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 	held, args := blockNodesAddressed(ids, who)
 	storedJoin, storedColumns, seen := visibleStoredKind("block", "d.node_id", "$2")
 	rows, err := q.Query(ctx, `
-		select d.node_id, d.block_id, d.excerpt, d.changed_version, d.changed_at, changed.authors,
+		select d.node_id, d.block_id, d.excerpt, d.text_sha256, d.changed_version, d.changed_at, changed.authors,
 		       `+documentColumns("a")+`, `+blockFirstColumns("first")+`, `+storedColumns+`
 		from document_blocks d
 		cross join lateral (
 			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary
-			from artifacts a where a.id = d.artifact_id limit 1
+			from artifacts a where a.id = d.artifact_id
+				and not exists (select 1 from artifact_deletions deletion where deletion.artifact_id = a.id and deletion.deleted_at is not null)
+			limit 1
 		) a
 		left join lateral (
 			select changed.authors from artifact_versions changed
@@ -1243,14 +1403,14 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var nodeID, blockID, excerpt string
+		var nodeID, blockID, excerpt, textSum string
 		var changedVersion int
 		var changedAt time.Time
 		var changedBy []byte
 		var document documentParent
 		var first blockFirst
 		var stored StoredNode
-		targets := append([]any{&nodeID, &blockID, &excerpt, &changedVersion, &changedAt, &changedBy}, document.targets()...)
+		targets := append([]any{&nodeID, &blockID, &excerpt, &textSum, &changedVersion, &changedAt, &changedBy}, document.targets()...)
 		if err := rows.Scan(append(append(targets, first.targets()...), &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan block node: %w", err)
 		}
@@ -1277,7 +1437,7 @@ func loadBlockNodes(ctx context.Context, q store.Queryer, who model.Actor, _ str
 			return fmt.Errorf("decode the maker of block %s: %w", nodeID, err)
 		}
 		setStored(&node, stored)
-		nodes[[2]string{"block", nodeID}] = resolvedNode{GraphNode: node, text: excerpt}
+		nodes[[2]string{"block", nodeID}] = resolvedNode{GraphNode: node, text: excerpt, textSum: textSum}
 	}
 	return rows.Err()
 }

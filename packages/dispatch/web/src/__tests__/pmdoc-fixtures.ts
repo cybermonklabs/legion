@@ -9,8 +9,8 @@
  *
  * `bun run check` in `packages/envoy/internal/dispatch/pmdoc/gen` is what keeps the table current:
  * it regenerates from the corpus and fails where the checked-in files differ, and CI runs it
- * (`ci.yaml`, the `envoy-go-build` job's "Check pmdoc fixtures are up to date"). A shape a test
- * needs is a new corpus file and a regenerated table, never a copy of its markdown in a test file.
+ * (`//packages/envoy/internal/dispatch/pmdoc/gen:check`). A shape a test needs is a new corpus file
+ * and a regenerated table, never a copy of its markdown in a test file.
  *
  * The table is 3.7 MB, so it is read and parsed once for the test process and selected by name.
  * The same cross-package read as `web/src/__tests__/setup.ts`'s and
@@ -18,7 +18,7 @@
  */
 
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import type { DocumentJSON } from "@legion/proof-editor/document-json";
 import type { DocumentReading } from "@legion/proof-editor/reading";
 
@@ -59,4 +59,49 @@ export function fixture(name: string): PmdocFixture {
     );
   }
   return entry;
+}
+
+/** The near set records readings, not the corpus's promise that every writer accepts them. */
+export type TaskFormNearFixture = Pick<
+  PmdocFixture,
+  "name" | "markdown" | "pm_json" | "rendered_by_milkdown" | "yjs_update_v1_b64"
+>;
+
+/** Read the near set beside the corpus table, without copying its Markdown into a row. */
+export function taskFormNearFixtures(): readonly TaskFormNearFixture[] {
+  return JSON.parse(
+    readFileSync(new URL("task-form-near.json", pathToFileURL(TABLE_PATH)), "utf8")
+  );
+}
+
+/** Each change the fixture's unchanged paste pipeline makes, in stage order. */
+export interface TaskFormPasteDifference {
+  readonly transform: string;
+  readonly path: string;
+  readonly before: unknown;
+  readonly after: unknown;
+}
+
+export interface TaskFormLiveFixture {
+  readonly name: string;
+  readonly live_pm_json: DocumentJSON;
+}
+
+export interface TaskFormPasteFixture {
+  readonly name: string;
+  readonly differences: readonly TaskFormPasteDifference[];
+}
+
+/** The committed live-policy parse and the recorded changes that produce its placed paste. */
+export function taskFormPasteOracles(): {
+  readonly live: readonly TaskFormLiveFixture[];
+  readonly paste: readonly TaskFormPasteFixture[];
+} {
+  const live: { fixtures: TaskFormLiveFixture[] } = JSON.parse(
+    readFileSync(new URL("task-form-live.json", pathToFileURL(TABLE_PATH)), "utf8")
+  );
+  const paste: { fixtures: TaskFormPasteFixture[] } = JSON.parse(
+    readFileSync(new URL("task-form-paste.json", pathToFileURL(TABLE_PATH)), "utf8")
+  );
+  return { live: live.fixtures, paste: paste.fixtures };
 }

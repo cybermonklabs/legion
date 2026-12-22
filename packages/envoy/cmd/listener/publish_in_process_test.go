@@ -123,14 +123,14 @@ func newInProcessRig(t *testing.T, options ...bus.ConnectOption) *inProcessRig {
 		leader:  leader,
 		watch:   watch,
 		harness: harness,
-		d: &listenerDeps{
+		d: holdRouteBounds(&listenerDeps{
 			client:      client,
 			registry:    harness.registry,
 			sessions:    harness.sessions,
 			delivery:    &delivery,
 			confirmed:   newConfirmedRecord(t),
 			senderLimit: newSenderLimit(60, 8, func() time.Time { return senderLimitStart }),
-		},
+		}),
 		logs:   logs,
 		logger: logging.NewWithWriter("test", logs),
 	}
@@ -406,12 +406,12 @@ func TestARoleResendWhoseFirstForwardEndsInProcessIsAnsweredByItsNextForward(t *
 	const window = time.Hour
 	deadline := clk.Now().Add(window)
 	firstForwardOnClock := startRoleForward(rig.d.client, clk)
-	rig.d.delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
+	rig.d.delivery.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		n := forwards.Add(1)
 		if n != 2 {
-			return forward(subject, item, msgID, timeout, keep)
+			return forward(ctx, subject, item, msgID, timeout, keep)
 		}
-		wait, err := firstForwardOnClock(subject, item, msgID, window, keep)
+		wait, err := firstForwardOnClock(ctx, subject, item, msgID, window, keep)
 		if err != nil {
 			first <- err
 			return nil, err

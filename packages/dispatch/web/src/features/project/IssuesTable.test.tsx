@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, jest, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, jest, spyOn } from "bun:test";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
@@ -13,8 +13,10 @@ import { FootFloat } from "../../__tests__/foot-float";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { drawOver, type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
+import { statesOf } from "../../__tests__/registry-states";
 import { endWindowScroll, installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
+import { test } from "../../__tests__/unmounting-test";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, issuePatchRequest, REQUEST_DEADLINE_MS } from "../../api/client";
 import { boardMoveMutationKey, projectIssuesQuery, userStateQuery } from "../../api/queries";
@@ -86,8 +88,8 @@ function issue(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary
 }
 /** An issue as a Dispatch process of the release before the one that added `created_by` and
  *  `created_at` answers it: neither member is there, nor the due date that came after them. While
- *  a release rolls out, a page of this build reads such a row ("Two builds at once",
- *  `packages/envoy/cmd/dispatch/README.md`). */
+ *  a release rolls out, a page of this build reads such a row (the response members rule in
+ *  `docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"). */
 function issueFromOlderServer(key: string, overrides: Partial<IssueSummary> = {}): IssueSummary {
   const row: Partial<IssueSummary> = issue(key, overrides);
   delete row.created_at;
@@ -194,7 +196,9 @@ function table(
     issuePageOf(await answered(options), options)
   );
   const state = spyOn(api, "getMyState").mockResolvedValue({});
-  const registry = spyOn(api, "listAgents").mockImplementation(async () => agents ?? []);
+  const registry = spyOn(api, "listAgentStates").mockImplementation(async (sessions, roles) =>
+    statesOf(await (agents ?? []))(sessions, roles)
+  );
   const viewer = spyOn(api, "whoAmI").mockResolvedValue({
     event_head: "0",
     login: "alice",
@@ -261,7 +265,7 @@ async function groupRowsBy(user: UserEvent, option: string) {
   await user.click(screen.getByRole("radio", { name: option }));
 }
 
-/** The List's control bar itself: a chip is drawn there and, while the Filters panel is open,
+/** The List's control bar itself: a chip is drawn there and, while the Filter panel is open,
  *  again at the panel's top, which is portalled outside the bar. */
 function listBar(): HTMLElement {
   return controlBar("the List");
@@ -678,7 +682,7 @@ test("Clear filters also clears Needs you, Unread and the lapsed-claim filter", 
   ).toBe("Filter Claimed by");
   // The flags are behind the row's one filter trigger now, so the reader opens it to read them.
   // It says no count once nothing is on.
-  await user.click(screen.getByRole("button", { name: "Filters" }));
+  await user.click(screen.getByRole("button", { name: "Filter" }));
   for (const name of ["Needs you", "Unread", "Unclaimed"]) {
     await waitFor(() =>
       expect(screen.getByRole("button", { name }).getAttribute("aria-pressed")).toBe("false")
@@ -697,7 +701,7 @@ test("the List's bar offers Clear filters only while something it sets back diff
   expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
   await user.type(search, "rank");
   const clear = await within(listBar()).findByRole("button", { name: "Clear filters" });
-  within(listBar()).getByRole("button", { name: "Filters" });
+  within(listBar()).getByRole("button", { name: "Filter" });
   await user.click(clear);
   await waitFor(() => expect(search).toHaveValue(""));
   expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
@@ -705,14 +709,14 @@ test("the List's bar offers Clear filters only while something it sets back diff
 
 // Each control takes its size from the page, comfortable or compact, as a value the page passes.
 // The project List is compact, as its row's controls and its bar's steps are, so the chips of its
-// Filters panel and its bar's Move to epic draw the compact size's room (`controlPadding.compact`),
+// Filter panel and its bar's Move to epic draw the compact size's room (`controlPadding.compact`),
 // rather than the comfortable size or room of their own.
-test("the Filters panel's chips and the bar's Move to epic draw the List's compact size", async () => {
+test("the Filter panel's chips and the bar's Move to epic draw the List's compact size", async () => {
   const user = userEvent.setup();
   table([issue("CORE-1"), issue("CORE-2")]);
   await user.click(await screen.findByRole("checkbox", { name: "Select CORE-1" }));
   const moveTo = screen.getByRole("button", { name: pickNamed("Move to epic") });
-  await user.click(screen.getByRole("button", { name: "Filters" }));
+  await user.click(screen.getByRole("button", { name: "Filter" }));
   const chip = (name: string) => drawnSize(screen.getByRole("button", { name }));
   expect({
     moveTo: drawnSize(moveTo),
@@ -2705,7 +2709,7 @@ test("the row's filter panel turns Unclaimed on and the table narrows to it", as
   };
   table([issue("CORE-1", { claim: held }), issue("CORE-2")]);
   await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-  await user.click(screen.getByRole("button", { name: "Filters" }));
+  await user.click(screen.getByRole("button", { name: "Filter" }));
   await user.click(screen.getByRole("button", { name: "Unclaimed" }));
   await waitFor(() =>
     expect(screen.getByTestId("route-search").textContent).toContain("unclaimed=1")
@@ -2715,11 +2719,8 @@ test("the row's filter panel turns Unclaimed on and the table narrows to it", as
   expect(within(listBar()).getByRole("button", { name: "Remove Unclaimed filter" })).toBeDefined();
 });
 
-// Which claims have lapsed is the agent registry's answer. Until `/api/v1/agents` answers, no
-// session's claim reads lapsed, so a count of Nobody or lapsed would leave out the issue whose
-// session has gone. The Claimed by filter offers the values the registry decides with no count
-// beside them until then, and counts them once the registry answers. Nobody counts the issues no
-// one claims, which the registry never decides, so it draws its count from the first.
+// Unknown claimants still count as held, so a premature Nobody-or-lapsed count would omit ended
+// claimants. Nobody needs no registry answer because it counts only issues without a claim.
 test("Claimed by draws no count beside the values the agent registry decides until it answers, and Nobody's from the first", async () => {
   const user = userEvent.setup();
   const registry = Promise.withResolvers<Agent[]>();
@@ -2787,10 +2788,15 @@ test("a later read of a refused agent list keeps the counts it does not decide, 
   const refused = Promise.reject(new Error("agent list refused"));
   refused.catch(() => undefined);
   const held = Promise.withResolvers<Agent[]>();
+  const running: IssueSummary["claim"] = {
+    actor: { kind: "session", id: "session-running", origin: { session_title: "Running holder" } },
+    at: "2026-09-10T00:00:00Z",
+  };
   const { client, registry } = table(
     [
       issue("CORE-1", { assignee: "alice", priority: 1 }),
       issue("CORE-2", { assignee: "bob", priority: 2 }),
+      issue("CORE-3", { assignee: "alice", claim: running, priority: 1 }),
     ],
     "?unclaimed=1",
     { agents: refused }
@@ -2799,9 +2805,11 @@ test("a later read of a refused agent list keeps the counts it does not decide, 
   await screen.findByTestId("unclaimed-unchecked");
   expect(await headerOptions(user, "Assignee")).toEqual(["alice, 1 issue", "bob, 1 issue"]);
   // The shell's next poll of the list: its read is out while the filters are read again.
-  registry.mockImplementation(() => held.promise);
+  registry.mockImplementation(async (sessions, roles) =>
+    statesOf(await held.promise)(sessions, roles)
+  );
   await act(async () => {
-    void client.refetchQueries({ queryKey: ["agents"] });
+    void client.refetchQueries({ queryKey: ["agent-states"] });
     await Promise.resolve();
   });
   expect(registry).toHaveBeenCalledTimes(2);
@@ -2815,8 +2823,8 @@ test("a later read of a refused agent list keeps the counts it does not decide, 
   });
 });
 
-// With Nobody or lapsed picked and `/api/v1/agents` still pending, the listed rows can still
-// change when the registry answers, so no column draws a count until the registry settles.
+// With Nobody or lapsed picked and the registry's read of the claim holders still pending, the
+// listed rows can still change when it answers, so no column draws a count until it settles.
 test("with Nobody or lapsed picked, no header filter draws a count while the agent registry is pending", async () => {
   const user = userEvent.setup();
   const registry = Promise.withResolvers<Agent[]>();
@@ -3793,7 +3801,7 @@ test("a press in the toolbar that sends the List off to read its issues keeps th
   expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
   expect(screen.getByRole("searchbox", { name: "Search issues" })).toBeDefined();
   expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
-  const trigger = screen.getByRole("button", { name: "Filters" });
+  const trigger = screen.getByRole("button", { name: "Filter" });
   // Not the page's body, from which a keyboard reader would start again at its first link.
   expect(trigger).toHaveFocus();
   open.resolve([issue("CORE-1")]);
@@ -5854,7 +5862,7 @@ test("a column filter is a chip of the row, counted by the trigger, while its co
   const chip = () => screen.getByRole("button", { name: "Remove Label: frontend filter" });
   expect(screen.getAllByRole("button", { name: /^Remove .* filter$/ }).length).toBe(1);
   expect(chip()).toBeDefined();
-  expect(screen.getByRole("button", { name: "Filters · 1" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Filter · 1" })).toBeDefined();
 
   // Hidden, the column takes its header and its filter control off the page; the chip is then
   // the one place the narrowing shows, and it still takes it off.
@@ -5863,11 +5871,11 @@ test("a column filter is a chip of the row, counted by the trigger, while its co
   await user.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("button", { name: /^Filter Labels/ })).toBeNull());
   expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-3"]);
-  expect(screen.getByRole("button", { name: "Filters · 1" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Filter · 1" })).toBeDefined();
   await user.click(chip());
   await waitFor(() => expect(listedKeys().sort()).toEqual(["CORE-1", "CORE-2", "CORE-3"]));
   expect(screen.getByTestId("route-search").textContent).not.toContain("label=");
-  expect(screen.getByRole("button", { name: "Filters" })).toBeDefined();
+  expect(screen.getByRole("button", { name: "Filter" })).toBeDefined();
 });
 
 // The statuses the List opens with are no narrowing of the reader's: a link leaves them out and

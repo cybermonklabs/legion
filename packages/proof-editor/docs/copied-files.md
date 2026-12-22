@@ -24,7 +24,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     It builds the editor a batch of top-level blocks at a time through `./progressive-build`: `constructProofEditor` builds it hidden and empty, its construction's `bind` fills it, `createProofEditor` runs the two back to back, and the options and handle members that build needs (`beforeBuild`, `betweenBatches`, `onBatch`, `reveal`) are new; the peer cursors go in a task of their own once the binding has adopted the build.
     Right after the view exists it puts the editable in the box of `./view-container` (`keepTheEditableInItsBox`), so a change of the plugin set leaves the editable, and the reader's focus, where they are.
 
-8. `src/lib.ts` installs `trailingNewlineInputPlugin` from `./trailing-newline-input`.
+8. `src/lib.ts` installs `trailingNewlineInputPlugin` from `./trailing-newline-input`, with a comment naming the typing it takes from the browser.
 
 9. `src/lib.ts` installs `recordMarkHistoryPlugin` from `./record-mark-history`.
 
@@ -61,6 +61,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib-headless.ts` builds its schema through `createProofSchema` (`./proof-schema.ts`), which calls `relaxAskContentCheck` after building the schema, and `src/lib-headless.ts`'s `parseMarkdown` and `readOnly` comments name the live editor's step.
     `src/lib-remark-directive-plugin.ts` drops `typedBlockRemarkPlugin`.
     `src/typed-block-commands.ts`'s `retype` and `canRetype` take the body through `retypedBody`, which requires the typed node's content to match it, so a block is never retyped into an ask it cannot be.
+    `canRetype` takes no unused schema argument, and its sole call in `blockMenuItems` passes none.
 
 22. `src/lib-remark-directive-plugin.ts` registers `directiveContainerSyntax` from `./directive-container` in place of micromark-extension-directive's flow container; `containerDirectiveSyntax`, that package's import and the `micromark-util-types` import it needed are gone, and the plugin's doc comment says which construct it registers.
 
@@ -71,7 +72,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 25. `src/lib.ts` installs `mermaidCodeBlockPlugin` from `./mermaid-code-block-view` in place of upstream's `mermaidDiagramsPlugin` and takes the host's `drawMermaid` option (typed `MermaidDrawer`, imported from `./mermaid-svg`) for it, and `src/lib.css` drops its `.proof-mermaid-svg` rules, which that view's shadow-root sheet carries.
 
 26. The `block[]` attribute kind, which reads, writes and checks its values through `./block-pointers`.
-    In `src/block-schema.ts`: `BlockAttributeKind` gains `block[]`, `BlockAttributeSchema` gains `targets`, `validateBlockSchema` refuses `targets` on any other kind and a `parent` (`PARENT_ATTRIBUTE`, imported from `@legion/contracts`) that is no `block[]` attribute, and `parseAttribute`'s `block[]` case calls `parseBlockPointers` and `attributeText`, with its one conditional expression written as statements, joining the pointers with one space.
+    In `src/block-schema.ts`: `BlockAttributeKind` gains `block[]`, `BlockAttributeSchema` gains `targets`, `validateBlockSchema` refuses `targets` on any other kind and a `parent` (`PARENT_ATTRIBUTE`, imported from `@legion/contracts/dispatch-block-ref`) that is no `block[]` attribute, and `parseAttribute`'s `block[]` case calls `parseBlockPointers` and `attributeText`, with its one conditional expression written as statements, joining the pointers with one space.
     In `src/typed-block-commands.ts`: `TypedBlockCommandContext.documentRef`; `validateValue`'s `block[]` case calling `@legion/contracts`' `blockPointersProblem`, then its `parentProblem`, which refuses a parent holding more than one reference; `findBlock` moved to `./block-pointers`, which returns the first holder of a repeated id; and `insert`, `retype` and `setAttributes` building their transaction first and handing it, with the block it replaces or changes, to `dispatchUnlessRefused`, which throws `blockPointerRefusal`'s refusal before it dispatches, so a refused command leaves the document unchanged.
     `blockPointerRefusal` treats that block's pointers as already held only when its type is unchanged.
     In `src/lib.ts`: `CreateProofEditorOptions.documentRef`, passed to `createTypedBlockCommands`.
@@ -156,7 +157,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 52. `src/lib.css` holds the rule that ends a peer's caret label at the caret (`.proof-collab-cursor__label--inward`), which `./collab-cursor-plugin` puts on a label that would pass the end of its box.
 
 53. Readings, and the ask node that holds an ask's answer.
-    In `src/block-schema.ts`: the `ask` attribute kind, read through `askReferenceProblem` from `./block-pointers`; a type's `parents`, which `validateBlockSchema` checks, and which put the type in no node group but after the content of each parent it names (`admittedAfterContent`, `typedBlockContent`, `TypedBlockSpecContext`); an attribute whose `markdown` is false, which markdown neither carries nor sets; a server attribute, which holds no default (`writtenDefault`); and a paste of a typed block naming something of another issue than the document's, which is not read as that block (`otherIssueRefusal`, and `blockSchemaPlugins`' `documentRef`).
+    In `src/block-schema.ts`: the `ask` attribute kind, read through `assertScalarReference` from `./block-pointers` (item 78); a type's `parents`, which `validateBlockSchema` checks, and which put the type in no node group but after the content of each parent it names (`admittedAfterContent`, `typedBlockContent`, `TypedBlockSpecContext`); an attribute whose `markdown` is false, which markdown neither carries nor sets; a server attribute, which holds no default (`writtenDefault`); and a paste of a typed block naming something of another issue than the document's, which is not read as that block (`otherIssueRefusal`, and `blockSchemaPlugins`' `documentRef`).
     In `src/typed-block-commands.ts`: `validateValue`'s `ask` case, `dispatchUnlessRefused`'s `otherIssueRefusal`, and a block menu that offers no type naming parents.
     In `src/lib.ts`: the comment on `documentRef` naming `otherIssueRefusal`, and the pass of `documentRef` to `blockSchemaPlugins`.
     In the suites: `src/tests/block-schema.test.ts`'s cases for the ask attribute, the attribute markdown never carries, the reading, the ask or decision holding readings, and the refusal of another issue; and `src/tests/typed-block-commands.test.ts`'s insert case, whose ask holds no `state`.
@@ -180,7 +181,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `src/lib-remark-frontmatter-plugin.ts` keeps `libraryRemarkFrontmatterPlugin`, which nothing registers either, so that the file stays one of the 23 copies.
 
 60. A load repairs no table.
-    `src/lib.ts` puts `proofTableEditingPlugin` from `./table-editing`, legion's own, in `gfm`'s place of `tableEditingPlugin`, and its `setMarkdown` and `setDocumentJSON` set that module's `DOCUMENT_LOAD_META` on the transaction that loads their document, each with a comment saying why: prosemirror-tables' `fixTables` waits for a table's first edit.
+    `src/lib.ts` puts `proofTableEditingPlugin` from `./table-editing`, legion's own, in `gfm`'s place of `tableEditingPlugin`, and its `setMarkdown` and `setDocumentJSON` load their document through `./document-load` (90), which sets that module's `DOCUMENT_LOAD_META` on the transaction that loads it: prosemirror-tables' `fixTables` waits for a table's first edit.
 
 61. `src/lib.ts` calls `configureListTab` from `./list-tab` beside `configureDispatchLinks` to remove only Tab and Shift-Tab from the commonmark preset's `listItemKeymap`, and installs `listTabPlugin` after the reference picker.
 
@@ -242,6 +243,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 70. `src/lib.ts` installs `authoredTrackerPlugin` from `./authored-tracker`, legion's own, in place of upstream's.
     It marks only the text a keystroke left in the document, mapped through that keystroke's transactions, so a block's marker that an input rule takes on an empty line (`## `, three backticks and a space, `> `) puts no authorship mark on the next block.
+    It also marks, as typed, the current text of a one-line composition begun over a selection, where a read of that composition leaves it at the selection's mapped start, and the full text of a one-line `insertText` over a selection inside one text block where the browser's edit leaves it, so letters the input shares with the selected text carry the mark too; it stops following a composition at a line break, a restart or any other change of the document.
 
 71. `src/lib.ts` installs `caretThroughTheirChangesPlugin` from `./caret-through-their-changes`.
 
@@ -263,20 +265,30 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 76. `src/block-schema.ts` exports `unsupportedDirectiveReason`, the refusal of a paragraph line that `rejectUnsupportedDirectiveSyntax` throws, so that the Markdown writer's escape (`./directive-like-lines`, Legion's own) decides which lines a reader refuses through the reader's own grammar, at no directive around a line.
 
-77. The generic `minutes` attribute kind, with its parser, numeric validator and canonical writer in legion's own `src/minutes-attribute.ts`.
-    In `src/block-schema.ts`: `parseAttribute` delegates the kind to that module, the typed-value union admits numbers, `validateBlockSchema` checks numeric defaults, and `attributeText` takes the type and attribute names and delegates minutes for both Markdown and DOM output.
-    In `src/typed-block-commands.ts`: `TypedBlockAttributeValue` admits numbers and `validateValue` delegates the kind to the same numeric validator.
-    `src/tests/block-schema.test.ts` drives a fixture schema through parsing, editing, JSON, Yjs, Markdown and the DOM copy rules, including zero defaults and refused values.
+77. The generic `minutes` attribute kind, a whole number of minutes from 1 to `MINUTES_ATTRIBUTE_MAX` wherever the editor sets one, the bound pmdoc holds as `contracts.MinutesAttributeMax`, with its parsers, its numeric validator and its writer in legion's own `src/minutes-attribute.ts`: `parseMinutesAttribute` reads the written value as a base-10 integer, ASCII digits alone or followed by one `m`, then `Number`, as any whole count a document may hold, `parseWrittenMinutesAttribute` reads it as a write sets it, ASCII digits alone and a count `minutesValue` takes, `minutesValue` refuses any value the editor may not set in pmdoc's words, and `minutesText` writes a count a document holds as the plain integer.
+    In `src/block-schema.ts`: `parseAttribute` delegates the kind to `parseMinutesAttribute`, or to `parseWrittenMinutesAttribute` for a write's parse (its `written`), the typed-value union admits numbers, `validateBlockSchema` checks numeric defaults through `minutesValue`, and `attributeText` takes the type and attribute names and writes the plain integer through `minutesText`, for both Markdown and DOM output.
+    `directiveAttrs` and `typedBlockRefusal` take `written` too, and `directiveAttrs` passes it to `parseAttribute` for an attribute the editor may create, as pmdoc's typedDirectiveRefusal does; `parsedDomAttrs` passes it for every section, which only a paste or a drop brings; the comments of the three say so.
+    In `src/lib.ts`: the shared parser's typed-block step is a write's parse (`written: true` on its `'live'` policy, read by `remarkLiveTypedBlocks`), with a comment saying why; `setMarkdown`'s is not, so a load reads the `<n>m` form and any count.
+    In `src/typed-block-commands.ts`: `TypedBlockAttributeValue` admits numbers and `validateValue` checks the kind through `minutesValue`.
+    `src/tests/block-schema.test.ts` drives a fixture schema through parsing, editing, JSON, Yjs, Markdown and the DOM copy rules, with numeric defaults, an explicit value over a default, and refused values, of which it serializes a whole count outside the bound, one a document may hold, as the plain count.
     Its written-value corpus is `packages/contracts/fixtures/minutes-attribute-values.json`, shared with Go's behavior tests.
 
-78. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
+78. The scalar `issue` attribute.
+    `src/block-schema.ts`'s `parseAttribute` and `src/typed-block-commands.ts`'s `validateValue` call `assertScalarReference` from legion's own `./block-pointers` for both `ask` and `issue`, which throws the attribute's refusal with the reason `scalarReferenceProblem` gives for an invalid value.
+    `scalarReferenceProblem` selects `askReferenceProblem` or `issueReferenceProblem` and keeps the command's non-string refusal.
+    Issue scalars accept exactly one canonical `dispatch://<KEY>`, including a different child issue.
+    They refuse a path, pin, query, fragment or non-string value.
+    The existing staged-attribute default remains `null`, and the scalar markdown and DOM serializers keep the reference whole.
+    `tests/issue-scalar.test.ts` covers command, paste, roundtrip and creation boundaries.
 
-79. A table cell whose column aligns nowhere holds `"none"`.
+79. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
+
+80. A table cell whose column aligns nowhere holds `"none"`.
     `src/lib.ts` installs `liveTableCellSchemas` from `./table-cell-alignment` right after `sublistOnMarkerLineSchema`, with a comment saying why: they replace the block-id plugins' `table_cell` and `table_header` with schemas whose Markdown parser stores `"none"` for a `---` column, where the preset's stores `null`.
     Its `setDocumentJSON` passes the document it rebuilds through that module's `withNullAlignmentsAsNone`, so a cell another reader built with a `null` alignment holds the `"none"` a Markdown load stores, and the comment beside it says so.
     Right after `liveTableCellSchemas` it installs that module's `noneInHeaderCells`, with a comment saying why: a header cell over a body cell a change makes or replaces stores `"none"` too, so an editor of an earlier release, which reads a cell with no alignment as `"left"`, reads the column as this one does.
 
-80. Text under a mark span takes the Markdown writer's own escapes, through legion's own `./proof-mark-writer`.
+81. Text under a mark span takes the Markdown writer's own escapes, through legion's own `./proof-mark-writer`.
     `src/lib.ts` and `src/lib-headless.ts` import `proofMarkHandler` from `./proof-mark-writer` in place of the fork's `proof-sdk-upstream/src/formats/remark-proof-marks`, with a comment naming `./proof-mark-writer.ts` above each writer's `proofMark` and `dispatchMark` handlers.
     `src/dispatch-marks.ts` imports `writeSpanMark` and `spanMarkPeek` from `./proof-mark-writer` and the `State` and `Info` types from `mdast-util-to-markdown`; its `dispatchMarkHandler`'s doc comment names `./proof-mark-writer` as the module of the `proofMarkHandler` registered beside it, and the handler names its `state` and `info` parameters with those types, writes an ask through `writeSpanMark` when the writer passes them, with a comment naming `./proof-mark-writer.ts`, and takes `spanMarkPeek` as its `peek`.
     Called without the writer's state, it answers `renderDispatchMarkNode` as before, so the inline renderer's call of the fork's `proofMarkHandler`, which passes no state, still works.
@@ -288,7 +300,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     `spanMarkPeek` answers a span's first character, `<`, so the writer does not write a nested span again to peek at it.
     `proofMarkHandler` writes an ask inside a Proof mark as the ask's words alone, without its span, as the fork's inline renderer writes it.
 
-81. The selection bar's frame read.
+82. The selection bar's frame read.
     `src/dispatch-action-bar.ts` imports `createFrameRead` from legion's own `./frame-read` and schedules one position read in the next animation frame instead of reading coordinates inside each `update`.
     The read takes the current view and range, skips a hidden or destroyed bar, a touch selection or an invalid range, and reuses no coordinates from earlier frames.
     `hideBar` and `destroy` cancel a pending read; the scroll and resize handlers keep their own reads.
@@ -297,12 +309,42 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     Its existing fine-pointer, two-editor selectionchange and mouse-overrides-coarse rows run the frame before reading the position.
     The fine-pointer row's name, "fine-pointer selections still appear immediately above their selection", becomes "fine-pointer selections show immediately and are positioned above their selection in the next frame", since the position now comes in the next frame.
 
-82. `src/lib.ts` takes `scrollerLabels` (`ScrollerLabels`, re-exported from `./scroller-names`), passes it to `mermaidCodeBlockPlugin`, and installs `scrollerNamesPlugin(opts.scrollerLabels)` so overflowing Mermaid previews, code blocks and tables carry the host's accessible names.
+83. `src/lib.ts` takes `scrollerLabels` (`ScrollerLabels`, re-exported from `./scroller-names`), passes it to `mermaidCodeBlockPlugin`, and installs `scrollerNamesPlugin(opts.scrollerLabels)` so overflowing Mermaid previews, code blocks and tables carry the host's accessible names.
 
-83. `src/lib.ts` and `src/lib-headless.ts` import `autolinkHandlers` from `./autolink-address`, legion's own, and spread it in their markdown writer's `handlers` right after `hardBreakHandlers` (74), as its `link` handler, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
+84. `src/lib.ts` and `src/lib-headless.ts` import `autolinkHandlers` from `./autolink-address`, legion's own, and spread it in their markdown writer's `handlers` right after `hardBreakHandlers` (74), as its `link` handler, with a comment naming the module: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
     A link that mdast-util-to-markdown's own handler writes as an autolink is written `<`, its address and `>`, with no backslash escape, since neither reader reads one inside `<…>`.
     In a table cell, one whose address holds `|` is written in upstream's bracketed form, where the pipe is escaped, as the Go renderer writes it.
     Upstream's handler writes every link and decides which are autolinks; each writer's own `text` handler writes the text of every other link.
+
+85. `src/lib.ts` installs `wholeTextInputPlugin` from `./whole-text-input`.
+
+86. `src/lib.ts` installs `linkPreviewsPlugin` from `./link-previews`, passes the host's optional `drawLinkPreview`, and re-exports only the `LinkPreviewDrawer` type from it.
+    It draws the host's drawing under a paragraph that holds one link and nothing else as a widget decoration, without changing document nodes.
+    Dispatch owns which links it draws (a GitHub line link's lines), the read of them and the drawing's styles.
+
+87. `src/lib.ts` installs `taskFormCommentPlugin` from `./task-form-comment-plugin` right after `taskCheckboxesPlugin`, with a comment saying what it draws, and `src/lib.css` holds the rule that hides the comment it marks (`.dispatch-task-form-comment`) and the rule that draws the mark of a hidden comment the selection covers (`.dispatch-task-form-comment-selected`).
+    The plugin marks the comment through a view decoration; the class keeps its element in the line as a box of zero width with its text clipped away, so the browser keeps a caret target on each side as it does beside a comment it draws.
+    While a node selection of a hidden comment or a text selection over it covers it whole, the plugin gives its element the second class too, read from the selection alone; that rule's outline, inside an editable view alone (`.ProseMirror[contenteditable="true"]`), draws a mark as wide as a caret in `Highlight`, changes no layout and shows no glyph of the comment, so a person sees what the next key replaces.
+    The plugin writes no transaction and handles no input; the document, its Yjs fragment and Markdown keep the comment, and the editor's ordinary input paths handle typing, composition, Enter and Backspace.
+
+88. Marks Go's reader refuses.
+    Each document that `src/lib-headless.ts`'s `parseMarkdown` answers, and each that `src/lib.ts`'s `parserCtx`, `setMarkdown` and `setDocumentJSON` read, goes through `withoutRefusedMarks` from `./editor/schema/refused-marks` inside the `withoutLeafMarks` of 41, so no text carries a mark its textblock does not allow or one whose attribute nests more arrays and objects than Go's reader admits; the comments beside each call, and `installSelfHealingParser`'s doc comment, say so.
+
+89. `src/lib.ts` installs `copySelectionPlugin` from `./copy-selection`, the plugin that reads the browser selection before a read-only copy, right after `codeHighlightingPlugin`.
+
+90. A load that no Undo takes back.
+    `src/lib.ts`'s `setMarkdown` and `setDocumentJSON` put their document in place through `loadDocument` from `./document-load`, legion's own, which empties both undo histories and keeps the load out of them, in place of dispatching the load themselves.
+    `setMarkdown` takes `options` (`DocumentLoadOptions`, imported from the same module), whose `undoable` makes the load an undo step for a text the person chose, and the handle's doc comments on both say so.
+
+91. `src/lib.css` imports `./nesting-room.css`, legion's own, after `./outliner.css` (67).
+    Its rules stop a list item's and a quote's indent where the box that holds the level leaves less than that indent and twenty zeros of the widest font a text block inside the level is drawn in (92), so a level past that point starts its content where the level that holds it starts its content, and a document nested deeper than its column is wide keeps its text inside the column.
+
+92. `src/lib.ts` installs `nestingRoomPlugin` from `./nesting-room`, legion's own, after `cellLineWidthsPlugin` (79), with a comment naming `./nesting-room.ts`.
+    It reads the fonts off the drawing, and gives a list item, a quote or a typed block the width of twenty zeros in the widest font of the text blocks it holds, its nested levels' included, as the custom property `--proof-nesting-room` of a node decoration, which the rules of 91 read in place of `20ch`.
+    A level whose widest text is in its own font keeps `20ch`.
+    A level is given its room only where the level around it, whose room it inherits, keeps another.
+
+93. `src/lib.ts` takes `firstTextTiming` and `onFirstText` and installs `firstTextTimingPlugin(opts.firstTextTiming, opts.onFirstText)` from `./first-text-timing` right after `scrollerNamesPlugin`: a node decoration puts the host's Element Timing identifier on the document's first text block that holds words, so the host times the paint of the document's first words, and `onFirstText` tells the host whether the document holds any, so a document with none can have its host mark its own empty state.
 
 ## The two micromark copies
 
@@ -324,7 +366,8 @@ The source of `src/directive-factories.ts` is its three files joined in the mani
 It fails, naming the copy, where the copy or one of its snapshots is missing, a snapshot is not the bytes whose sha256 the manifest pins, the record's header names another copy, source or revision than the manifest, or the diff of the copy is not the one its record holds, and then it says where the two part.
 It fails too where the manifest names no copy (`UNKNOWN: checked 0 copies`), or one copy twice.
 It formats both sides with the repository's own Biome (`node_modules/.bin/biome`) and the root `biome.json`, each as the copy's path, and diffs them with `git diff --no-index`: it fetches nothing and reads no installed package's source, so a patch of a dependency changes no source.
-CI's `dispatch-ui` job runs it on each change to `packages/proof-editor` or `biome.json`, in its step `Check proof editor copies`.
+That configuration loads `.github/biome/no-test-sleep.grit`, so a scratch tree that copies the configuration copies the plugin too.
+A test-arm64 leg of ci.yaml runs the same command as Bazel target `//packages/proof-editor:check_copies`.
 
 After an edit of a copy, of a kind above, run `bun run check:copies --update` in `packages/proof-editor`: it rewrites the diff of each record whose copy changed, keeps the record's header lines, and refuses a record whose header does not match the manifest.
 The rewritten hunks are part of the change, for its review to read against the kinds above; a hunk of no kind above is a new kind, added to this page in the same change.

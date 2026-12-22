@@ -1,21 +1,21 @@
 kind: Changed
 body: >-
-  Facts of different issue trees now apply at the same time: each fact takes, in shared mode, the
-  barrier of its project and of every project whose tree it resolves, and the keys of the trees it
-  names; a fact that spans trees, runs admission's pass in its own transaction, writes outside its
-  trees or reads tree state across the project runs exclusive, as every fact ran before. The store
-  migration 20261212173549_tree_scope_heads lets a scope name a pull request's head branch, and
-  20261213092936_tree_locks makes every project whose tree a fact resolves take part in its barrier,
-  gives an unrecorded issue a key of its own, and fences an exclusive write to the projects whose
-  barriers it holds. Each migration's header holds its way back; stop the daemons before running
-  the way back of 20261213092936. That migration keeps legion_take_exclusive(text) for the daemons
-  of the release before: on a database the daemons of several projects share, while one of them
-  still runs the release before, each of its writes holds every project's barrier, so it waits
-  for, and holds up, the shared facts of every project until it commits. The daemon logs `trees:
-  facts in flight over the last minute` once a minute, and a transaction's merge-state reads of one
-  pull request fold into one read. The way back from tree to one write at a time is fact_scope:
-  serial and a restart; under serial a write that writes another project's tree runs again holding
-  that project's barrier, as under tree.
+  Facts on different issue trees can apply at the same time. A shared fact locks the trees it
+  names and takes a shared barrier for its own project and each project whose trees it resolves.
+  Admission passes and writes or reads that need a wider scope run exclusively. The store migration
+  20261222045321_tree_scope_heads lets a scope name a pull request's head branch, and
+  20261222045352_tree_locks adds cross-project barriers, keys for unrecorded issues, and checks that
+  exclusive writes hold the barriers of the projects they change. The migration keeps the previous
+  release's one-argument lock function: a daemon that still calls it takes the barriers of every
+  project with a recorded tree, blocking shared facts there until the write commits. Daemons older
+  than the release that introduced the project barrier do not take it. Upgrade or stop those
+  daemons before you enable shared facts on that database. Run only one release for each project.
+  Each migration's header gives its rollback. Stop the daemons before rolling back either
+  migration, and roll back 20261222045352 before 20261222045321. To turn off concurrent facts
+  without rolling back the schema,
+  set fact_scope to serial and restart. Writes that need another project's barrier still retry in
+  serial mode. The daemon logs `trees: facts in flight over the last minute` once a minute and
+  combines duplicate merge-state reads of the same pull request within a transaction.
 time: 2026-12-12T19:58:01Z
 custom:
     Issue: INFRA-9065

@@ -37,9 +37,9 @@
 # under proof. That is why
 # .github/e2e-scripts.json marks this proof dispatch_only: e2e.yaml runs it on
 # `gh workflow run e2e.yaml --ref <branch> -f script=shared-clone-kind`, whose checkout is the
-# branch's head, and never on a label's merge commit, for which no image is built, or the
-# nightly's main, whose image release.yaml builds only for a push whose paths call it, so the
-# nightly cannot rely on its tag existing yet. The cluster is lib/kind-sandbox.sh's, the run's own, and every kubectl call
+# branch's head, and never on the nightly's main, whose image release.yaml builds only for a push
+# whose paths call it, so the nightly cannot rely on its tag existing yet. The cluster is
+# lib/kind-sandbox.sh's, the run's own, and every kubectl call
 # names its kubeconfig and context, so the caller's kubeconfig is never read. The cluster is
 # deleted on any exit; SHARED_CLONE_EVIDENCE_DIR (default a fresh /tmp directory, kept and
 # printed) keeps the transcript, the legion.yaml and both issue pods' manifests as the API server

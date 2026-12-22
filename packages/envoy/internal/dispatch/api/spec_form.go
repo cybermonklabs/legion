@@ -35,11 +35,12 @@ import (
 // changes the list too, and takes the same lock before it appends its event
 // (lockSpecTermsOfMove), and the list reads that event. Two calls read findings and refuse
 // nothing: the read route (getArtifactSpecForm) and the restore of a reopen and of the repair pass
-// (prepareRestoration), which judges a request at the versions it names once the reopen ends and
-// leaves a broken approval request resolved rather than open it again (docs.WriteRestoredAsks,
-// which only it calls, writes the others open). Every route that opens an approval request or
-// answers one reaches one of these calls; TestOnlyTheFormGateOpensOrAnswersAPersonsApproval holds
-// the code to that census, and to NewSpecForm as the one setter of the gate.
+// (prepareRestoration), whose approval requests openRestoredRequests judges, at the versions each
+// names once a reopen ends, leaving a broken one resolved rather than open it again
+// (docs.WriteRestoredAsks, which only that restore calls, writes the others open). Every route that
+// opens an approval request or answers one reaches one of these calls; the code-rule analyzer
+// formgate (internal/lint/formgate) holds the code to that census, and to NewSpecForm as the one
+// setter of the gate.
 //
 // One way past the gate stays open, and it is known: an approval given before the setting named
 // the root, or while the issue stood outside it, never passed the gate, and a reparent out of a
@@ -106,7 +107,7 @@ func parseSpecRoots(raw string) ([]string, error) {
 	var roots []string
 	for item := range strings.SplitSeq(raw, ",") {
 		key := strings.TrimSpace(item)
-		if !issueKeyPattern.MatchString(key) {
+		if !text.IsIssueKey(key) {
 			return nil, fmt.Errorf("invalid DISPATCH_SPEC_ROOTS %q (expected issue keys separated by commas)", raw)
 		}
 		if !slices.Contains(roots, key) {

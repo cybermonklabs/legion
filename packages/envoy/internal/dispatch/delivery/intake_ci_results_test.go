@@ -81,7 +81,7 @@ func TestIntakeReadsACompletedCIResultsRunAndRecordsItsResults(t *testing.T) {
 			github := newCIResultsGitHub(t)
 			github.change(row.change)
 			natsClient := intakeTestClient(t)
-			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github.client, events.NewBroker(), loadedSettingsCache(t, t.Context(), pool), unrenamed()))
+			startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), github.client, events.NewBroker(), loadedSettingsCache(t, t.Context(), pool), NewAttributor()))
 			awaitBoundDurable(t, natsClient)
 
 			publishGitHubEnvelope(t, natsClient, ciResultsSubject(row.path, "completed"), ciResultsEnvelope(t, deliveryRepo, row.path, "completed", "1"))
@@ -139,7 +139,7 @@ func TestIntakeLogsAPendingOrFailedCIResultsReadAndAcknowledgesTheEnvelope(t *te
 			tuning := tuningFor(t)
 			waits := fakeIntakeClock()
 			tuning.clock = waits
-			startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), github.client, events.NewBroker(), loadedSettingsCache(t, t.Context(), pool), unrenamed()))
+			startIntake(t, newIntake(tuning, natsClient, pool, deliveryTestLeases(t, pool), github.client, events.NewBroker(), loadedSettingsCache(t, t.Context(), pool), NewAttributor()))
 			awaitBoundDurable(t, natsClient)
 
 			topic := ciResultsSubject(contracts.CIResultsPushPath, "completed")
@@ -217,7 +217,7 @@ func TestIntakeReadsNoOtherWorkflowRunAsACIResultsRun(t *testing.T) {
 			t.Parallel()
 			pool := ciResultsIntakePool(t)
 			github := newCIResultsGitHub(t)
-			intake := newIntake(tuningFor(t), nil, pool, nil, github.client, events.NewBroker(), nil, unrenamed())
+			intake := newIntake(tuningFor(t), nil, pool, nil, github.client, events.NewBroker(), nil, NewAttributor())
 			handled, err := intake.route(t.Context(), nil, &contracts.Envelope{Payload: ciResultsEnvelope(t, row.repo, row.path, row.action, "1")})
 			if handled || err != nil {
 				t.Fatalf("route = %v, %v; want not handled and no error", handled, err)
@@ -241,7 +241,7 @@ func TestIntakeRefusesARunOfARepositoryTwoProjectsDefaultTo(t *testing.T) {
 	pool := ciResultsIntakePool(t)
 	seedProjectRepository(t, t.Context(), pool, "CIRT", "CI results too", deliveryRepo)
 	github := newCIResultsGitHub(t)
-	intake := newIntake(tuningFor(t), nil, pool, nil, github.client, events.NewBroker(), nil, unrenamed())
+	intake := newIntake(tuningFor(t), nil, pool, nil, github.client, events.NewBroker(), nil, NewAttributor())
 	if handled, err := intake.route(t.Context(), nil, &contracts.Envelope{Payload: ciResultsEnvelope(t, deliveryRepo, contracts.CIResultsPushPath, "completed", "1")}); handled || err != nil {
 		t.Fatalf("route = %v, %v; want not handled and no error", handled, err)
 	}

@@ -47,6 +47,14 @@ begin
   if mark in ('move', 'put') or (mark = 'back' and not moved) then
     return null;
   end if;
+  if tg_op = 'UPDATE' and old.base is not distinct from new.base then
+    if mark = 'left-end' and new.state in ('closed', 'merged') then
+      return null;
+    end if;
+    if mark = 'left-reopen' and old.ended_while_left and not new.ended_while_left and new.state = 'open' then
+      return null;
+    end if;
+  end if;
   insert into legion_test.base_state_writes (digest, query, mark, moved, op)
     values (md5(current_query() || mark), current_query(), mark, moved, tg_op) on conflict do nothing;
   return null;

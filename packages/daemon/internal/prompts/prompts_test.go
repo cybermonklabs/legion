@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +18,7 @@ type composition struct {
 }
 
 // everyComposition covers both architects, each phase worker, each sub-owner, and both
-// controller launches so their byte ceilings measure the actual assembled text.
+// controller launches.
 func everyComposition() []composition {
 	compose := func(role claim.Role, isRoot bool) func(*Composer) ([]string, error) {
 		return func(c *Composer) ([]string, error) {
@@ -51,41 +50,6 @@ func everyComposition() []composition {
 		{"sub-owner of a reviewer's task", subOwner(claim.RoleReviewer)},
 		{"controller in the operator's terminal", controller(false)},
 		{"controller launched by the daemon", controller(true)},
-	}
-}
-
-// The inventory covers every role Compose takes, with an architect at a root and at a child, and
-// the sub-owner of every role subOwnerRoles names. A role added to compositions or to
-// subOwnerRoles with no row here fails by its name.
-func TestTheInventoryCoversEveryComposedRole(t *testing.T) {
-	names := map[string]bool{}
-	for _, c := range everyComposition() {
-		names[c.name] = true
-	}
-	for _, role := range ComposedRoles() {
-		rows := []string{string(role)}
-		if role == claim.RoleArchitect {
-			rows = []string{"architect of a root", "architect of a child"}
-		}
-		for _, row := range rows {
-			if !names[row] {
-				t.Errorf("Compose takes the role %q, and the inventory has no row %q", role, row)
-			}
-		}
-	}
-	for _, role := range subOwnerRoles {
-		found := false
-		for name := range names {
-			if strings.HasPrefix(name, "sub-owner of ") && strings.Contains(name, " "+string(role)+"'s task") {
-				found = true
-			}
-		}
-		if !found {
-			t.Errorf("subOwnerRoles names %q, and the inventory has no sub-owner row for it", role)
-		}
-		if !slices.Contains(ComposedRoles(), role) {
-			t.Errorf("subOwnerRoles names %q, which Compose does not take", role)
-		}
 	}
 }
 
@@ -127,7 +91,7 @@ func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	if _, err := New(stateDir); err != nil {
 		t.Fatalf("second New: %v", err)
 	}
-	if got, err := os.ReadFile(snapshot("merger.md")); err != nil || string(got) != rolePart(t, "merger.md") {
+	if got, err := os.ReadFile(snapshot("merger.md")); err != nil || string(got) != string(forReview([]byte(rolePart(t, "merger.md")), ReviewApprove)) {
 		t.Errorf("merger.md after the second New = %q, %v; want the running daemon's part", got, err)
 	}
 	if info, err := os.Stat(snapshot("tester.md")); err != nil || !info.ModTime().Equal(written) {
@@ -157,7 +121,7 @@ func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
 			}
 			text := string(section)
 			if !strings.Contains(text, "## Workflow\n") || !strings.Contains(text, "## Working with Legion\n") ||
-				!strings.HasSuffix(rolePart(t, file), text) {
+				!strings.HasSuffix(string(forReview([]byte(rolePart(t, file)), ReviewApprove)), text) {
 				t.Errorf("rebuilt %s keeps %q, want its workflow and Legion mechanics", role, section)
 			}
 			if got, want := strings.Contains(text, "## Principles\n"), role != claim.RolePlanner; got != want {

@@ -1,25 +1,25 @@
 diff --git a/packages/daemon/internal/intake/facts.go b/packages/daemon/internal/intake/facts.go
-index 4c6f6eefc6e68cec7796efe3172c45bd176165b7..1536c46bfeefc031f6e1651f7b575f57622bced7 100644
+index 091fa06d06ab..bae6c7826a59 100644
 --- a/packages/daemon/internal/intake/facts.go
 +++ b/packages/daemon/internal/intake/facts.go
-@@ -3694,6 +3694,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
- // applied by it, after the commit (unfinished's applied).
- func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, bool, error) {
+@@ -3793,6 +3793,7 @@ func LookIDLine(id string) string {
+ // a review kept after its reads runs again (keptReviewAttempts).
+ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
  	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
 +	ctx = noteTurnHolder(ctx, source, eventID, fact)
- 	if !pg.CommitScoped(ctx) {
- 		ctx = readFact(ctx, pool, fact, handlers)
- 	}
-@@ -3734,7 +3735,7 @@ func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
- 			return err
+ 	hooks := hooksFor(fact)
+ 	if hooks != nil && hooks.BeforeTransaction != nil {
+ 		if err := hooks.BeforeTransaction(ctx, source, eventID, fact); err != nil {
+@@ -3963,7 +3964,7 @@ func applyFactAttempt(ctx context.Context, pool store.TxPool, source, eventID st
  		}
  		result = applied
+ 		result.OutdatedBy = outdatedBy
 -		if err := settle(ctx, tx); err != nil {
 +		if err := noteSettle(ctx, func() error { return settle(ctx, tx) }); err != nil {
  			return err
  		}
- 
-@@ -3778,7 +3779,9 @@ func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
+ 		if hooks != nil && hooks.Applied != nil && apply {
+@@ -4018,7 +4019,9 @@ func OnCommitBeforeNextFact(ctx context.Context, fn func()) {
  func ApplyHandlers(ctx context.Context, tx pgx.Tx, fact Fact, handlers []Handler) (Result, error) {
  	var result Result
  	for _, handler := range handlers {
@@ -31,7 +31,7 @@ index 4c6f6eefc6e68cec7796efe3172c45bd176165b7..1536c46bfeefc031f6e1651f7b575f57
  		}
 diff --git a/packages/daemon/internal/intake/turn_hold.go b/packages/daemon/internal/intake/turn_hold.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..4c90997c5279df8e925231bb824f67ede57e48aa
+index 000000000000..4c90997c5279
 --- /dev/null
 +++ b/packages/daemon/internal/intake/turn_hold.go
 @@ -0,0 +1,98 @@
@@ -134,7 +134,7 @@ index 0000000000000000000000000000000000000000..4c90997c5279df8e925231bb824f67ed
 +	return err
 +}
 diff --git a/packages/daemon/internal/store/fact_gate.go b/packages/daemon/internal/store/fact_gate.go
-index f6b532a98fcb1469664bd8bbb404d5177f23164f..0d781ac4dce6805269a5801c20d6538b3bc97ea6 100644
+index f6b532a98fcb..d5c3e5181f46 100644
 --- a/packages/daemon/internal/store/fact_gate.go
 +++ b/packages/daemon/internal/store/fact_gate.go
 @@ -100,14 +100,14 @@ func (p *Pool) FactGate(ctx context.Context, exclusive bool) (func(), error) {
@@ -142,7 +142,7 @@ index f6b532a98fcb1469664bd8bbb404d5177f23164f..0d781ac4dce6805269a5801c20d6538b
  		g.hold(exclusive)
  		g.mu.Unlock()
 -		return g.releaser(exclusive), nil
-+		return turnReleaser(ctx, g.releaser(exclusive)), nil
++		return notedRelease(ctx, g.releaser(exclusive)), nil
  	}
  	waiter := &gateWaiter{exclusive: exclusive, admitted: make(chan struct{})}
  	g.queue = append(g.queue, waiter)
@@ -150,55 +150,42 @@ index f6b532a98fcb1469664bd8bbb404d5177f23164f..0d781ac4dce6805269a5801c20d6538b
  	select {
  	case <-waiter.admitted:
 -		return g.releaser(exclusive), nil
-+		return turnReleaser(ctx, g.releaser(exclusive)), nil
++		return notedRelease(ctx, g.releaser(exclusive)), nil
  	case <-ctx.Done():
  	}
  	g.mu.Lock()
-@@ -123,3 +123,14 @@ func (p *Pool) FactGate(ctx context.Context, exclusive bool) (func(), error) {
- 	g.admit()
- 	return nil, ctx.Err()
- }
-+
-+// turnReleaser is release with the held turn reported (heldTurn): the turn ends before the gate is
-+// left and is reported after.
-+func turnReleaser(ctx context.Context, release func()) func() {
-+	end := heldTurn(ctx)
-+	return sync.OnceFunc(func() {
-+		report := end()
-+		release()
-+		report()
-+	})
-+}
 diff --git a/packages/daemon/internal/store/scoped.go b/packages/daemon/internal/store/scoped.go
-index 71bd6cfb70e9d410f3ee10a56eda66552601b703..107e596bb5a390d34b0efcbceee26d5fe31855e5 100644
+index 7f94576d1a29..0b28be47f83e 100644
 --- a/packages/daemon/internal/store/scoped.go
 +++ b/packages/daemon/internal/store/scoped.go
-@@ -4,6 +4,7 @@ import (
+@@ -4,7 +4,8 @@ import (
  	"context"
  	"errors"
  	"fmt"
+ 	"slices"
 +	"time"
  
  	"github.com/jackc/pgx/v5"
  
-@@ -77,7 +78,10 @@ func scopedWrite(what string, scope treelock.Scope, write func(context.Context,
- 			pg.OnCommitReleasing(ctx, release)
+@@ -136,10 +137,12 @@ func scopedWrite(what string, scope treelock.Scope, write func(context.Context,
  			treelock.HeldOf(ctx).MarkRunner()
+ 			treelock.HeldOf(ctx).MarkFenced()
  		}
--		if err := treelock.Take(ctx, tx, scope); err != nil {
 +		began := time.Now()
-+		err := treelock.Take(ctx, tx, scope)
+ 		err := treelock.Take(ctx, tx, scope)
 +		noteBarrierWait(ctx, time.Since(began))
-+		if err != nil {
+ 		if taken != nil {
+ 			*taken = treelock.HeldOf(ctx).Projects()
+ 		}
+ 		if err != nil {
  			return fmt.Errorf("%s: %w", what, err)
  		}
- 		return write(ctx, tx)
 diff --git a/packages/daemon/internal/store/turn_hold.go b/packages/daemon/internal/store/turn_hold.go
 new file mode 100644
-index 0000000000000000000000000000000000000000..e613d1f5df3a56461c2e7cd750b04b4c8f821ebb
+index 000000000000..738d722e0acd
 --- /dev/null
 +++ b/packages/daemon/internal/store/turn_hold.go
-@@ -0,0 +1,55 @@
+@@ -0,0 +1,66 @@
 +package store
 +
 +import (
@@ -253,4 +240,15 @@ index 0000000000000000000000000000000000000000..e613d1f5df3a56461c2e7cd750b04b4c
 +		note.barrierWait += wait
 +		note.mu.Unlock()
 +	}
++}
++
++// notedRelease is release with ctx's gate note: it reads how long the gate was held, releases it,
++// and then reports to the note.
++func notedRelease(ctx context.Context, release func()) func() {
++	end := heldTurn(ctx)
++	return sync.OnceFunc(func() {
++		report := end()
++		release()
++		report()
++	})
 +}

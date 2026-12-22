@@ -3,6 +3,7 @@ import type { EventType } from "./dispatch-api-events";
 /** Each member of `EventType` once. The type import lets the compiler check the record against
  *  the event union without bringing its payload schemas into the dashboard's event feed. */
 export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
+  "access_group.changed": true,
   "architecture.sync_failed": true,
   "architecture.synced": true,
   "artifact.approved": true,
@@ -11,6 +12,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "artifact.human_edited": true,
   "artifact.removed": true,
   "artifact.renamed": true,
+  "artifact.restored": true,
   "artifact.version": true,
   "ask.anchor_refreshed": true,
   "ask.answered": true,
@@ -25,6 +27,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "ask.resolved": true,
   "block.invalid": true,
   "block.repaired": true,
+  "check.state_changed": true,
   "child.added": true,
   "child.removed": true,
   "child.status": true,
@@ -39,6 +42,7 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, true> = {
   "decision.kept": true,
   "deploy.recorded": true,
   "document.retired": true,
+  "github_repository.invalidated": true,
   "handoff.recorded": true,
   "issue.claimed": true,
   "issue.closed": true,

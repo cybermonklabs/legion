@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,15 +107,16 @@ func TestABranchPushThatSaysAPullRequestClosedLeavesItsOpenRowUnread(t *testing.
 		{"a subject that mentions the number and merges another", "acme/widgets", "main", moved, "feat: the harness of #81 lands (#99)", nil},
 		{"a merge of a pull request already merged", "acme/widgets", "main", moved, "fix: the work (#82)", nil},
 		{"a merge of a pull request already closed", "acme/widgets", "main", moved, "fix: the work (#84)", nil},
-		{"the head branch deleted", "acme/widgets", "topic", deletedRef, "", []int{81}},
+		{"the head branch deleted", "acme/widgets", "topic", strings.Repeat("0", 40), "", []int{81}},
+		{"the head branch of a SHA-256 repository deleted", "acme/widgets", "topic", strings.Repeat("0", 64), "", []int{81}},
 		{"the head branch pushed on", "acme/widgets", "topic", moved, "fix: more work", nil},
-		{"another repository's branch deleted", "acme/gadgets", "topic", deletedRef, "", nil},
+		{"another repository's branch deleted", "acme/gadgets", "topic", strings.Repeat("0", 40), "", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = now() - interval '1 hour'`); err != nil {
 				t.Fatalf("stamp every row read again: %v", err)
 			}
-			left, err := unrenamed().LeaveClosedHeadsUnread(ctx, pool, c.repository, c.branch, c.after, c.subject)
+			left, err := NewAttributor().LeaveClosedHeadsUnread(ctx, pool, c.repository, c.branch, c.after, c.subject)
 			if err != nil {
 				t.Fatalf("the push's check: %v", err)
 			}
@@ -134,7 +136,7 @@ func TestAPushEnvelopeLeavesAnOpenRowUnreadUntilItsClosedEventStampsIt(t *testin
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	pushHeads(t, ctx, pool)
-	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), nil, nil, unrenamed())
+	intake := newIntake(tuningFor(t), nil, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(), nil, nil, NewAttributor())
 	if err := intake.handlePushEnvelope(ctx, map[string]string{
 		"repo": "acme/widgets", "ref": "refs/heads/main", "after": "2222222222222222222222222222222222222222",
 		"head_subject": "fix: the work (#81)",

@@ -24,12 +24,8 @@
 #   its settings name, which the stand-in answers as any other.
 # - LEGION_E2E_REPOSITORY (default octocat/Hello-World) is the issues' repository, whose default
 #   branch and head `git ls-remote` reads.
-# - LEGION_E2E_NATS_BIN names a nats-server; with none, lib/live-daemon-proof.sh installs the
+# - LEGION_E2E_NATS_BIN names a nats-server; with none, lib/live-daemon-proof.sh builds the
 #   pinned one.
-# - LIVE_RIG_PREBUILT optionally names a directory built from this checkout in a build Job:
-#   envoy-listener, legion and driver, or driver-<control> for a --control whose driver is built
-#   from a changed copy of the checkout (control_mutation, lib/role-profile-controls.sh). Missing
-#   files refuse the run; such a control never takes the normal driver.
 # - ROLE_PROFILE_TMUX_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed) keeps
 #   transcripts, build logs, captured requests, each leg's daemon log, scratch repository copies
 #   and report.json. The README describes each behavior and its negative control.
@@ -85,9 +81,11 @@ esac
 . "$root/scripts/e2e/lib/repository-head.sh"
 # lib/role-profile-controls.sh holds the change of each control whose driver is built from a
 # scratch copy of the checkout (control_mutation) and that driver's build (build_control_driver),
-# which scripts/e2e/README.md's bundle recipe runs too.
+# which scripts/e2e/docs/role-profile-tmux.md's bundle recipe runs too.
 # shellcheck source-path=SCRIPTDIR source=lib/role-profile-controls.sh
 . "$root/scripts/e2e/lib/role-profile-controls.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
+. "$root/scripts/e2e/lib/host-tools.sh"
 
 evidence=${ROLE_PROFILE_TMUX_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-role-profile-tmux-evidence.XXXXXXXX")}
 mkdir -p "$evidence/logs"
@@ -127,7 +125,7 @@ if control_mutation "$control"; then
   prebuilt_driver=driver-$control
 fi
 if [ -n "$prebuilt" ]; then
-  for name in envoy-listener legion "$prebuilt_driver"; do
+  for name in envoy-listener fixturebuckets legion "$prebuilt_driver"; do
     [ -s "$prebuilt/$name" ] || refuse "LIVE_RIG_PREBUILT names $prebuilt, which holds no $name"
   done
 fi
@@ -141,6 +139,12 @@ fi
 for tool in awk bun git go jq npm python3 tar tmux; do
   command -v "$tool" >/dev/null || fail "$tool is required and is not on PATH"
 done
+# The driver's daemons and their panes run under a HOME of the driver's own, and each daemon runs
+# the first tmux on the PATH it inherits from here, as a Claude Code pane's hooks run bun; so the
+# real tmux and bun go first on that PATH, each by its own path (lib/host-tools.sh).
+host_bin=$(host_tools "$prep/host-bin" tmux bun) || fail "tmux or bun has no path of its own; host_tool said why above"
+PATH=$host_bin:$PATH
+export PATH
 check_jj
 require_test_pg_dsn
 LEGION_OMP_PATH=${LEGION_OMP_PATH:-/opt/omp/bin/omp}
@@ -180,14 +184,19 @@ mkdir -p "$prep/bin" "$prep/claude-code" "$prep/npm-cache"
 if [ -n "$prebuilt" ]; then
   cp "$prebuilt/envoy-listener" "$prep/bin/envoy-listener" && chmod 0755 "$prep/bin/envoy-listener" ||
     fail "could not take the prebuilt checkout listener from $prebuilt"
+  cp "$prebuilt/fixturebuckets" "$prep/bin/fixturebuckets" && chmod 0755 "$prep/bin/fixturebuckets" ||
+    fail "could not take the prebuilt fixturebuckets from $prebuilt"
   cp "$prebuilt/legion" "$prep/bin/legion" && chmod 0755 "$prep/bin/legion" ||
     fail "could not take the prebuilt legion from $prebuilt"
   export LEGION_E2E_LEGION_BINARY=$prep/bin/legion LEGION_E2E_CHECKOUT_ROOT=$root
-  note "took this checkout's listener and legion from $prebuilt"
+  note "took this checkout's listener, fixturebuckets and legion from $prebuilt"
 else
   go -C "$root/packages/envoy" build -o "$prep/bin/envoy-listener" ./cmd/listener || fail "./cmd/listener did not build"
+  go -C "$root/packages/envoy" build -o "$prep/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
+    fail "./internal/testnats/cmd/fixturebuckets did not build"
 fi
 export LEGION_E2E_LISTENER_BIN=$prep/bin/envoy-listener
+export LEGION_E2E_PREBUILT_ENVOY=$prep/bin
 # The claude-envoy plugins a Claude Code pane loads, built from this checkout outside it: a pull
 # request's tree carries no fresh dist/ or legion/.
 bun "$root/packages/claude-envoy/scripts/build.ts" --out "$prep/claude-envoy" >"$evidence/logs/build-claude-envoy.log" 2>&1 ||
@@ -204,7 +213,7 @@ claude_bin=$prep/claude-code/node_modules/@anthropic-ai/claude-code-linux-x64/cl
 installed=$("$claude_bin" --version) || fail "the installed Claude Code does not run"
 [ "${installed%% *}" = "$claude_version" ] || fail "the installed Claude Code prints --version '$installed'; $claude_pin pins $claude_version"
 export LEGION_E2E_CLAUDE_PATH=$claude_bin
-export LEGION_E2E_BUN_PATH=${LEGION_E2E_BUN_PATH:-$(command -v bun)}
+export LEGION_E2E_BUN_PATH=${LEGION_E2E_BUN_PATH:-$host_bin/bun}
 export LEGION_E2E_CLAUDE_MODEL=${LEGION_E2E_CLAUDE_MODEL:-claude-sonnet-4-5}
 note "this checkout's listener and claude-envoy; Claude Code $installed, model $LEGION_E2E_CLAUDE_MODEL; bun $LEGION_E2E_BUN_PATH"
 pass

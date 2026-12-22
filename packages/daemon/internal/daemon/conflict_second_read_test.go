@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -233,7 +234,7 @@ func secondReadRunner(w *workflowRuntime) *outbox {
 		readPullRequest: w.readPullRequest, applyMergeability: w.applyMergeability, mergeStateWait: w.mergeStateWait,
 		followHead:             w.followHead,
 		readMergeabilityAnswer: w.readMergeabilityAnswer, applyMergeabilityAnswer: w.applyMergeabilityAnswer,
-		queueMergeStateFollow: w.queueMergeStateFollow, now: time.Now}
+		queueMergeStateFollow: w.queueMergeStateFollow, now: time.Now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
 }
 
 // runSecondReads makes one attempt, with runner's clock at now, of each second read of CAPTURE-1
@@ -630,7 +631,7 @@ func recordCapture(t *testing.T, pool *store.Pool, change func(*record.PullReque
 		if err := testpg.TakeExclusive(ctx, tx); err != nil {
 			return err
 		}
-		pr, err := records.PullRequest(ctx, tx, "CAPTURE-1")
+		pr, err := records.PullRequestOnBranch(ctx, tx, "CAPTURE-1", claim.IssueBranch("CAPTURE-1"))
 		if err != nil {
 			return err
 		}

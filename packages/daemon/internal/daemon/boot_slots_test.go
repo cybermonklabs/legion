@@ -17,12 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 // bootProject is the Dispatch project every issue of these tests is filed under. The starts a
@@ -48,7 +50,7 @@ func bootIssue(key, tree, status string, stands phase.Phase) record.Issue {
 // admission, whose pass releases and grants the slots.
 func bootHandlers(t *testing.T, records record.Store, cap int) []intake.Handler {
 	t.Helper()
-	engine := workflow.New(records, workflow.Config{Project: bootProject, Repositories: testRepositories}, quietLogger())
+	engine := workflow.New(records, workflow.Config{Project: bootProject, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
 	return []intake.Handler{engine, admit.New(records, engine, cap, bootProject, quietLogger())}
 }
 
@@ -128,10 +130,10 @@ func TestASecondBootOnTheSameStoreLeavesEverySlotStartAndPlaceAsItWas(t *testing
 	}
 	root, child := bootProject+"-1", bootProject+"-2"
 	if err := store.Transact(pg.InClass(ctx, pg.ClassFacts), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
+		if err := recordtest.WriteIssue(ctx, tx, records, bootIssue(root, root, "in_progress", phase.Admitted)); err != nil {
 			return err
 		}
-		if err := records.PutIssue(ctx, tx, bootIssue(child, root, "in_progress", phase.Implementing)); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, bootIssue(child, root, "in_progress", phase.Implementing), phase.Implementing); err != nil {
 			return err
 		}
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: time.Now().UTC()}); err != nil {
@@ -208,7 +210,7 @@ const dispatchValueSequencesMigration = 20261120055717
 //
 // It withholds issueSlotsMigration rather than cutting the series at its version because the two
 // halves of a pre-release store are wanted at once: the schema must take this release's own
-// writers, so a test seeds its records through record.Store.PutIssue and every column that
+// writers, so a test seeds its records through record.Store.PutStanding and every column that
 // writer names is there, while what Store.Migrate is left to find is the issue slots,
 // design_gates.ever_opened and the lifecycle backfill that migration brings. Store.Migrate
 // applies each migration the database has not recorded a row for, per version rather than by
@@ -234,11 +236,14 @@ func preReleaseStore(t *testing.T) *store.Store {
 // names every table a migration before it creates (dispatchValueSequencesMigration's
 // dispatch_issue_refills among them). storeWithholding withholds it beside any version it
 // withholds, and Store.Migrate applies it after them, in version order.
-const treeFenceMigration = 20261212140121
+const treeFenceMigration = 20261222035058
 
 // treeLocksMigration replaces the fence's function and two of its triggers (production_checks',
 // listener_reports'), so it is withheld wherever treeFenceMigration is, and applied after it.
-const treeLocksMigration = 20261213092936
+const (
+	treeScopeHeadsMigration = 20261222045321
+	treeLocksMigration      = 20261222045352
+)
 
 // storeWithholding is a database of the test's own, named after database, carrying every embedded
 // migration but versions, and but treeFenceMigration and treeLocksMigration where it withholds
@@ -258,7 +263,7 @@ func storeWithholding(t *testing.T, database string, versions ...int) (*store.St
 		t.Fatalf("read the embedded migrations: %v", err)
 	}
 	if len(versions) > 0 {
-		versions = append(slices.Clone(versions), treeFenceMigration, treeLocksMigration)
+		versions = append(slices.Clone(versions), treeFenceMigration, treeScopeHeadsMigration, treeLocksMigration)
 	}
 	applyMigrationsByHand(t, st, slices.DeleteFunc(all, func(migration migrations.Migration) bool {
 		return slices.Contains(versions, migration.Version)
@@ -340,7 +345,7 @@ func TestTheFirstBootOnTheReleaseKeepsEveryWorkingIssueAtItsTurn(t *testing.T) {
 		}
 		seeded = append(seeded, bootIssue(heldReady, running, "retro", phase.Merging))
 		for _, issue := range seeded {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
 		}
@@ -453,8 +458,9 @@ func finish(t *testing.T, pool *store.Pool, records record.Store, key string) {
 		// Its work is over, which on this release is the phase the merge leaves: merging is the
 		// merger's own phase, which holds no slot (record.SlotRule.PhaseKeepsSlot), and the merge's
 		// close is what ends the issue.
-		issue.Phase, issue.Status, issue.DispatchStatus = phase.Done, "done", "done"
-		return records.PutIssue(ctx, tx, *issue)
+		issue.Status, issue.DispatchStatus = "done", "done"
+		_, err = seedIssueAt(ctx, tx, records, *issue, phase.Done)
+		return err
 	}); err != nil {
 		t.Fatalf("finish %s: %v", key, err)
 	}

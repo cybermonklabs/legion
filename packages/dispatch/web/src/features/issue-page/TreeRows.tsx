@@ -3,7 +3,6 @@ import type { CSSProperties, ReactNode } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
-import { pageGuideLineBg } from "../../theme/classes";
 import { pageQuietText } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -15,6 +14,7 @@ import { NodeRow } from "./NodeRow";
 import type { ThreadMark } from "./outline-thread-read";
 import { authorText, pageChrome } from "./page-structure";
 import { authorKind, CONTROL_LABELS, isReader } from "./page-words";
+import { rowDepthGuides } from "./row-depth-guides";
 import type { DrawnRow } from "./tree-fold";
 import { rowKeyOf } from "./tree-keys";
 import { nodeEditable } from "./useNodeEditing";
@@ -90,7 +90,20 @@ export function TreeRows({
   // Each row's author by the page's one rule for naming one (`AgentText.author`), read once for
   // every row rather than once a row: a name and a shape for every node, the page's own words
   // where the model holds no author.
-  const agentText = useAgentText();
+  // The fold rebuilds row wrappers even when their authors and answerers stay the same.
+  const namingSource = JSON.stringify(
+    rows.flatMap((row) =>
+      row.kind === "node"
+        ? [
+            row.node.author?.kind,
+            row.node.author?.id,
+            row.node.answer?.by.kind,
+            row.node.answer?.by.id,
+          ]
+        : []
+    )
+  );
+  const agentText = useAgentText(namingSource);
   // The reader, whose own words carry the ink rule and whose name is drawn in the ink.
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   // What each document's room last admitted the page to, read once for every row: a row of a
@@ -202,15 +215,7 @@ function BranchMore({
       style={{ "--row-depth": depth } as CSSProperties}
       tabIndex={-1}
     >
-      {Array.from({ length: depth }, (_unused, guide) => (
-        <span
-          aria-hidden="true"
-          className={`absolute inset-y-0 w-px left-[calc(var(--guide)*23px+9px)] max-[761px]:left-[calc(var(--guide)*17px+8px)] ${pageGuideLineBg}`}
-          // biome-ignore lint/suspicious/noArrayIndexKey: a guide is its level and nothing else.
-          key={guide}
-          style={{ "--guide": guide } as CSSProperties}
-        />
-      ))}
+      {rowDepthGuides(depth)}
       <button
         className="dispatch-inline-link font-medium underline decoration-page-hair underline-offset-[3px]"
         onClick={onOpen}

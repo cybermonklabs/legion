@@ -84,8 +84,8 @@ interface IssueResults {
   }[];
 }
 
-// Reserved here, at the file's module scope: the file's own `afterAll` removes the state directory
-// once the `describe` below has ended, and hands the stack's to a removal it does not wait for.
+// Reserved here, at the file's module scope: the file's own `afterAll` removes the stack's
+// directory and the state directory once the `describe` below has ended.
 const directories = useDispatchCliDirectories();
 
 describe.skipIf(!dispatchStackEnabled)(
@@ -183,7 +183,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run).toMatchObject({ code: 0, stderr: "" });
       const stored = await storedResults(issue);
       expect(run.stdout).toContain(
-        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as session ${NO_ROLE}, with no role of ${issue}. Result ${stored[0]?.id}.\n\n${daemon(issue)}\n\nPull request body line:\n`
+        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as session ${NO_ROLE}, with no role of ${issue}. Result ${stored[0]?.id}.\n\n${daemon(issue)}\n\nResult line:\n`
       );
       expect(await rolesNamed()).toBe(named);
       expect(stored).toEqual([expect.objectContaining({ role: "", session: NO_ROLE })]);
@@ -199,7 +199,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run).toMatchObject({ code: 0, stderr: "" });
       const stored = await storedResults(issue);
       expect(run.stdout).toContain(
-        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nPull request body line:\n`
+        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nResult line:\n`
       );
       expect(await rolesNamed()).toBe(named);
       expect(stored).toEqual([expect.objectContaining({ role: "tester", session: TESTER })]);
@@ -215,7 +215,7 @@ describe.skipIf(!dispatchStackEnabled)(
       expect(run).toMatchObject({ code: 0, stderr: unsent(issue) });
       const stored = await storedResults(issue);
       expect(run.stdout).toContain(
-        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nPull request body line:\n`
+        `Recorded pass for check k1 of ${issue} at ${COMMIT}, as tester. Result ${stored[0]?.id}.\n\nResult line:\n`
       );
       expect(await rolesNamed()).toBe(named);
       expect(stored).toEqual([expect.objectContaining({ role: "tester", session: TESTER })]);

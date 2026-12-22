@@ -25,18 +25,20 @@ const (
 // no role works: `awaiting_person` and `held`", and the spec's "Phase boundaries before
 // observations" holds it to those two alone — a handoff starts the next phase, so no hour falls
 // between two phases for it to hold. `awaiting_children`, which dispatch://INFRA-3320 added after
-// that spec, is a third phase no role works (RoleFor in packages/daemon/internal/phase gives it
-// none), a parent waiting on its open children, so it is on that bar too, and `verifying` is a
-// fourth: a merged issue whose close waits for the checks of its Verification document, which no
-// role works and which, unlike `done`, is still in the workflow and so inside the work time. Time
+// that spec, is a third phase no role works (the daemon's record.Issue.RunWorkerAt names none
+// there, in packages/daemon/internal/record), a parent waiting on its open children, so it is on
+// that bar too. `verifying` is a fourth: a merged issue whose close waits for the checks of its
+// Verification document. No role works it, and unlike `done`, it is still in the workflow and
+// so inside the work time. Time
 // in the queue is on no bar, and neither is an hour the work time leaves out, so the bars of an
 // issue add up to its work time (barPartsOf).
 const barNoRole = "no_role"
 
 // mergerPhases are the two phases of the merger's bar, "merging and awaiting merge", and the two a
 // table names merging (tablePhase). Retro is not one of them: "the daemon gives retro to the
-// implementer" (RoleFor in packages/daemon/internal/phase), so its hours are on the
-// implementer's bar and a table names it retro (the spec's metric 2 and "Phase words in tables").
+// implementer" (the daemon's record.PlaceRole, the rule of the role each start writes on its run,
+// in packages/daemon/internal/record), so its hours are on the implementer's bar and a table
+// names it retro (the spec's metric 2 and "Phase words in tables").
 var mergerPhases = []string{legion.PhaseMerging, legion.PhaseAwaitingMerge}
 
 // bar is one bar of metric 2: its role and the phases it holds, or, for a role the deployment

@@ -1,30 +1,40 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
 
 go_library(
     name = "refillrig_lib",
     srcs = [
         "await.go",
+        "consumerlist.go",
         "judge.go",
         "judge_boot_outage.go",
+        "judge_consumer_list.go",
         "judge_interrupt.go",
         "judge_recreate_live.go",
         "judge_reread.go",
+        "listproxy.go",
         "main.go",
         "poll.go",
+        "readhold.go",
         "records.go",
         "recreate.go",
         "register.go",
+        "release.go",
         "seed.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/refillrig",
     visibility = ["//visibility:private"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
+        "//packages/envoy/internal/testnats",
         "//packages/envoy/listenerwire",
         "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
     ],
 )
 
@@ -32,4 +42,25 @@ go_binary(
     name = "refillrig",
     embed = [":refillrig_lib"],
     visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "refillrig_test",
+    srcs = [
+        "fixture_test.go",
+        "judge_reread_test.go",
+        "readhold_test.go",
+        "register_test.go",
+        "release_test.go",
+    ],
+    embed = [":refillrig_lib"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/bustest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
 )

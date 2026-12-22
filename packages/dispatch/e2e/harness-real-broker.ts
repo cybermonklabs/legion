@@ -11,11 +11,13 @@
  *   two-process mode, so its own dev OIDC issuer and this one never run together;
  * - a `playwright test` command line whose positional filters all miss the spec's path starts
  *   neither, such as a run of `e2e/rich-list-tab.e2e.ts` alone (`filesOnCommandLine`,
- *   `e2e/configurations.ts`), and so does a line whose every `--project` is a wall-clock, bus or
- *   stub project (`clockProjectNames`, `busProjectNames`, `stubProjectNames`), since none of those
- *   selects the spec. A line that names no file, a filter that matches the spec's path
- *   (`broker-approval`, `approval`, `e2e/`, `e2e/broker-approval.e2e.ts:118`), a `*` project and a
- *   user-interface session, which offers every file and project, each start both.
+ *   `e2e/configurations.ts`), and so does a line whose every `--project` is a wall-clock,
+ *   view-switch timing, bus, stub or nesting-layout project (`clockProjectNames`,
+ *   `viewAckTimingProjectNames`, `busProjectNames`, `stubProjectNames`,
+ *   `nestingLayoutProjectName`), since none of those selects the spec. A line that
+ *   names no file, a filter that matches the spec's path (`broker-approval`, `approval`, `e2e/`,
+ *   `e2e/broker-approval.e2e.ts:118`), a `*` project and a user-interface session, which offers
+ *   every file and project, each start both.
  *
  * The runner decides, once: the process whose argv is the `playwright test` command line. It
  * evaluates this module while it loads `e2e/playwright.config.ts`, before `globalSetup` starts a
@@ -49,8 +51,10 @@ import {
   clockProjectNames,
   type FileSelection,
   filesOnCommandLine,
+  nestingLayoutProjectName,
   projectsOnCommandLine,
   stubProjectNames,
+  viewAckTimingProjectNames,
 } from "./configurations";
 import { usesFakeBroker } from "./harness-broker";
 import { harnessProcessCount } from "./harness-processes";
@@ -66,8 +70,10 @@ const brokerSpec = fileURLToPath(new URL("./broker-approval.e2e.ts", import.meta
  *  the spec, as it can reach any project. */
 const projectsWithoutTheSpec: readonly string[] = [
   ...clockProjectNames,
+  ...viewAckTimingProjectNames,
   ...busProjectNames,
   ...stubProjectNames,
+  nestingLayoutProjectName,
 ];
 
 /** Whether a run whose command line keeps `files` and names `projects` can run a row of the spec.
@@ -85,6 +91,17 @@ function reachesTheSpec(files: FileSelection, projects: readonly string[]): bool
  *  `env` where `argv` is the runner's. */
 function realBrokerSelection(argv: readonly string[], env: NodeJS.ProcessEnv): boolean {
   const possible = usesFakeBroker && harnessProcessCount === 1;
+  const grouped = env.DISPATCH_E2E_GROUP_BROKER;
+  if (grouped !== undefined) {
+    if (grouped !== "0" && grouped !== "1") {
+      throw new Error(
+        `DISPATCH_E2E_GROUP_BROKER must be "0" or "1", not ${JSON.stringify(grouped)}`
+      );
+    }
+    const answer = possible && grouped === "1";
+    env[realBrokerVariable] = answer ? "1" : "0";
+    return answer;
+  }
   const files = filesOnCommandLine(argv);
   if (files !== undefined) {
     const answer = possible && reachesTheSpec(files, projectsOnCommandLine(argv));

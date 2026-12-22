@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -616,10 +617,14 @@ type Registry struct {
 	byPID  map[int]*Session
 	// dormant is, by omp session id, the identity of a session whose process is gone but which
 	// may come back: the key, the runtime id and the enrollment, kept until the same session id
-	// registers again (reclaimDormant) or DormantGrace passes (sweepDormant, which revokes).
-	// Only a session the launcher named can be here, since only its runtime id is the same
-	// after a reboot.
+	// registers again (reclaimDormant), or DormantGrace passes and the broker has taken the revoke
+	// of every enrollment it names (Server.SweepDormant). Only a session the launcher named can be
+	// here, since only its runtime id is the same after a reboot.
 	dormant map[string]Record
+	// ending holds the session id of each dormant record the sweep has taken (ExpiredDormant)
+	// whose revokes have not all returned (EndedDormant), so a sweep meanwhile fires none of them
+	// again.
+	ending map[string]bool
 	// parent reads a process's parent for the ancestry walks: procParent, or a test's fake.
 	parent func(int) (int, error)
 	// bootID is the boot this registry is running on, read once at construction. Every record
@@ -635,7 +640,7 @@ type Registry struct {
 }
 
 func NewRegistry(path string) *Registry {
-	return &Registry{path: path, byPID: map[int]*Session{}, dormant: map[string]Record{}, parent: procParent, bootID: readBootID()}
+	return &Registry{path: path, byPID: map[int]*Session{}, dormant: map[string]Record{}, ending: map[string]bool{}, parent: procParent, bootID: readBootID()}
 }
 
 // logger is r.Log, or a logger that writes nowhere when there is none.
@@ -681,20 +686,65 @@ func (r *Registry) parkLocked(rec Record) bool {
 	return true
 }
 
-// ExpiredDormant removes and returns every dormant record that went dormant before cutoff: the
-// sessions that did not come back, whose enrollments the caller revokes.
-func (r *Registry) ExpiredDormant(cutoff time.Time) []Record {
+// takenDormant is a record ExpiredDormant took. HadKey says the take removed its key, which only a
+// record's first take does.
+type takenDormant struct {
+	Record
+	HadKey bool
+}
+
+// ExpiredDormant returns every dormant record that went dormant before cutoff and is not being
+// ended already: the sessions that did not come back, whose enrollments the caller revokes. Each
+// stays in the dormant set, and so in the records file, until the caller reports what it revoked
+// (EndedDormant), but without its key. The identity has ended: a session coming back under its
+// name gets a fresh one and revokes these enrollments before it enrols (reclaimIdentity), and a
+// key nothing will sign with again is exposure that buys nothing.
+func (r *Registry) ExpiredDormant(cutoff time.Time) []takenDormant {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var out []Record
+	var out []takenDormant
 	for id, rec := range r.dormant {
-		if rec.GoneAt == nil || rec.GoneAt.Before(cutoff) {
-			out = append(out, rec)
-			delete(r.dormant, id)
+		if r.ending[id] || rec.GoneAt != nil && !rec.GoneAt.Before(cutoff) {
+			continue
 		}
+		hadKey := rec.Key != ""
+		rec.Key = ""
+		r.dormant[id] = rec
+		r.ending[id] = true
+		out = append(out, takenDormant{Record: rec, HadKey: hadKey})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].SessionID < out[j].SessionID })
 	return out
+}
+
+// EndedDormant settles what ExpiredDormant began for sessionID: revoked are the enrollments whose
+// revoke the broker took. Each comes off the record kept for sessionID now, which is the one the
+// sweep took or, if the session came back and went away again meanwhile, the one it left, whose
+// lapsed id can be such an enrollment. A record left with no enrollment and no key is forgotten:
+// a session coming back gets nothing from it. An enrollment whose revoke failed stays named, for
+// the next sweep or a helper started again to revoke. It reports whether the dormant set changed,
+// which the caller then saves.
+func (r *Registry) EndedDormant(sessionID string, revoked []string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.ending, sessionID)
+	rec, ok := r.dormant[sessionID]
+	if !ok {
+		return false
+	}
+	left := rec
+	if slices.Contains(revoked, left.EnrollmentID) {
+		left.EnrollmentID = ""
+	}
+	if slices.Contains(revoked, left.LapsedEnrollmentID) {
+		left.LapsedEnrollmentID = ""
+	}
+	if left.Key == "" && left.EnrollmentID == "" && left.LapsedEnrollmentID == "" {
+		delete(r.dormant, sessionID)
+		return true
+	}
+	r.dormant[sessionID] = left
+	return left.EnrollmentID != rec.EnrollmentID || left.LapsedEnrollmentID != rec.LapsedEnrollmentID
 }
 
 // claim is what ClaimName decided about one rename.

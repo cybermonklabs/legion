@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -11,6 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // basePushPhases is the phase each issue seedBasePushTree records is in, which a push to a base
@@ -78,12 +81,12 @@ func assertPhasesLeftAsThey(t *testing.T, pool *pgxpool.Pool) {
 func seedBasePushTree(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	root := "LEGION-208"
-	seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root, Project: "LEGION",
-		Title: "root", Phase: basePushPhases[root], Generation: 1, Status: "needs_review", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root, Project: "LEGION",
+		Title: "root", Phase: basePushPhases[root], Generation: 1, Status: "needs_review", Rank: "U"}, basePushPhases[root])
 	for _, child := range []string{"LEGION-209", "LEGION-210", "LEGION-211"} {
 		parent := root
-		seedIssue(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root, Project: "LEGION",
-			Title: "child", Parent: &parent, Phase: basePushPhases[child], Generation: 1, Status: "testing", Rank: "V", LastDispatchSeq: 1})
+		seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root, Project: "LEGION",
+			Title: "child", Parent: &parent, Phase: basePushPhases[child], Generation: 1, Status: "testing", Rank: "V", LastDispatchSeq: 1}, basePushPhases[child])
 	}
 	for _, pr := range []record.PullRequest{
 		{Issue: root, Repo: "sjawhar/legion", Number: 42, Branch: "legion/LEGION-208", Base: "main", HeadSHA: "head-208", Failing: []string{}, State: record.PullRequestOpen},
@@ -112,6 +115,32 @@ func TestABasePushMarksEveryOpenPullRequestOnThatBase(t *testing.T) {
 	assertPhasesLeftAsThey(t, pool)
 }
 
+func TestAnIssueBranchPushMovesItsBasedPullRequestUnderTheSharedScope(t *testing.T) {
+	// Not parallel: UseHooks applies to the process.
+	pool := migratedPool(t)
+	seedBasePushTree(t, pool)
+	const branch = "legion/LEGION-208"
+	if _, err := pool.Exec(t.Context(), `update pull_requests set base = $1 where issue = 'LEGION-209'`, branch); err != nil {
+		t.Fatal(err)
+	}
+	var takes []treelock.Kind
+	restore := treelock.UseHooks(treelock.Hooks{AfterTake: func(_ context.Context, scope treelock.Scope, _ []string) error {
+		takes = append(takes, scope.Kind)
+		return nil
+	}})
+	defer restore()
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	result, err := intake.ApplyFact(t.Context(), testpg.ForProject(pool), "test", t.Name(),
+		intake.Push{Repo: "sjawhar/legion", Branch: branch, Before: "head-208", After: "new-base"}, engine, admissionStub{})
+	if err != nil || result.Refusal != nil {
+		t.Fatalf("push: result %+v, error %v", result, err)
+	}
+	if !slices.Equal(takes, []treelock.Kind{treelock.KindTrees}) {
+		t.Errorf("issue-branch push took %v, want one shared take covering its base read", takes)
+	}
+	assertBasesMoved(t, pool, map[string]string{"LEGION-208": "", "LEGION-209": "new-base", "LEGION-210": "", "LEGION-211": ""})
+}
+
 // A push to a branch no pull request is recorded on - every push of the other automation a heard
 // repository carries, and every push to a repository Legion has no open pull request in - changes
 // nothing: the handler's one lookup finds no row and the transaction ends there.
@@ -128,11 +157,35 @@ func TestAPushToABaseNothingIsRecordedOnChangesNothing(t *testing.T) {
 	assertPhasesLeftAsThey(t, pool)
 }
 
+// Each push basePush applies is told, once its fact commits, to Config.BasePushed: the repository
+// GitHub sent it in, its branch and the commits it moved the branch from and to, for a branch pull
+// requests sit on and a branch no pull request is recorded on alike, since the daemon learns from
+// it the commit a repository's default branch stands at, which no pull request decides.
+func TestEachBasePushIsToldWithTheCommitsItMovedItsBranchBetween(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	seedBasePushTree(t, pool)
+	engine := testEngine(config.DesignGateRootIssues, nil)
+	var told []string
+	engine.cfg.BasePushed = func(repo, branch, before, after string) {
+		told = append(told, repo+" "+branch+" "+before+".."+after)
+	}
+
+	applyRefusingNothing(t, pool, engine,
+		intake.BasePush{Repo: "sjawhar/legion", Branch: "main", Before: "main-before", After: "main-moved"},
+		intake.BasePush{Repo: "sjawhar/legion", Branch: "bot/nightly-sweep-7", Before: "sweep-before", After: "sweep-head"})
+
+	if want := []string{"sjawhar/legion main main-before..main-moved", "sjawhar/legion bot/nightly-sweep-7 sweep-before..sweep-head"}; !slices.Equal(told, want) {
+		t.Fatalf("the base pushes told %q, want %q", told, want)
+	}
+}
+
 // A pull request an issue links can have its head on a branch other pull requests sit on:
 // LEGION-208 links sjawhar/legion#7000, from main onto release/1.0, and its own #42 is open onto
 // main. A push to main is then the head push of #7000 and a move of #42's base at once: it records
 // the push on #7000, records the commit it left main at on #42 and asks for #42's merge state in
-// main's batch (basePush), and leaves #7000's own base, release/1.0, as it was.
+// main's batch (basePush), and leaves #7000's own base, release/1.0, as it was. Its base push tells
+// Config.BasePushed the two commits the push moved main between.
 //
 // The fault it catches is the push of a linked head applied as that head's push alone (workflow's
 // push with no base push), which left #42's base unmoved and its recorded merge state standing
@@ -145,6 +198,10 @@ func TestAPushOfALinkedHeadMovesTheBaseOfEachPullRequestOnIt(t *testing.T) {
 		for _, read := range owed {
 			reads = append(reads, base+": "+prName(read.Repo, read.Number))
 		}
+	}
+	var told []string
+	engine.cfg.BasePushed = func(repo, branch, before, after string) {
+		told = append(told, repo+" "+branch+" "+before+".."+after)
 	}
 	root := stepRoot(t, pool, phase.Implementing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
@@ -171,6 +228,10 @@ func TestAPushOfALinkedHeadMovesTheBaseOfEachPullRequestOnIt(t *testing.T) {
 	}
 	if want := []string{"main: sjawhar/legion#42"}; !slices.Equal(reads, want) {
 		t.Fatalf("the push onto main asked for the base reads %q, want %q", reads, want)
+	}
+	pushed := "sjawhar/legion main " + read.HeadSHA + "..main-2"
+	if len(told) == 0 || slices.ContainsFunc(told, func(base string) bool { return base != pushed }) {
+		t.Fatalf("the push onto main told the base pushes %q, want each told as %q", told, pushed)
 	}
 }
 

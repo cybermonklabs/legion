@@ -1,10 +1,13 @@
-package record
+package record_test
 
 import (
 	"context"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	. "github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // Dispatch serves an issue's priority as an integer from 0 (P0, the most urgent) to 3 (P3), or
@@ -44,12 +47,6 @@ func TestDispatchPriorityReadsDispatchsFourLevelsAndNone(t *testing.T) {
 	}
 }
 
-// withPriority is issue with its own Dispatch priority set to priority.
-func withPriority(issue Issue, priority Priority) Issue {
-	issue.Priority = priority
-	return issue
-}
-
 // The store keeps an issue's own priority as Dispatch's own level, 0 to 3, and none as null: a
 // record written with P0 reads back P0 from a column holding 0, a change to P2 and then to none
 // reads back each in turn, and a record written with none holds null. The column is the one an
@@ -80,7 +77,7 @@ func TestTheRecordKeepsAnIssuesOwnPriorityAsDispatchsLevel(t *testing.T) {
 
 	urgent := issueFixture("LEGION-401")
 	urgent.Priority = P0
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, urgent)) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, urgent, urgent.Phase) })
 	if got := read(urgent.Key); got != P0 {
 		t.Fatalf("%s reads back at %v, want P0", urgent.Key, got)
 	}
@@ -90,7 +87,7 @@ func TestTheRecordKeepsAnIssuesOwnPriorityAsDispatchsLevel(t *testing.T) {
 
 	for _, change := range []Priority{P2, NoPriority} {
 		urgent.Priority = change
-		inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, urgent)) })
+		inTx(t, st, func(tx pgx.Tx) { must(t, recordtest.WriteIssue(ctx, tx, records, urgent)) })
 		if got := read(urgent.Key); got != change {
 			t.Fatalf("%s reads back at %v after the write of %v, want %v", urgent.Key, got, change, change)
 		}
@@ -100,7 +97,7 @@ func TestTheRecordKeepsAnIssuesOwnPriorityAsDispatchsLevel(t *testing.T) {
 	}
 
 	plain := issueFixture("LEGION-402")
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, plain)) })
+	inTx(t, st, func(tx pgx.Tx) { seedAt(t, tx, plain, plain.Phase) })
 	if got := read(plain.Key); got != NoPriority {
 		t.Fatalf("%s, written with none, reads back at %v", plain.Key, got)
 	}

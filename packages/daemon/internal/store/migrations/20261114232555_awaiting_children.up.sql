@@ -29,11 +29,11 @@
 -- null where no move raised it: the promotion's start of a mid-phase worker, and every row this
 -- migration finds. The admission pass leaves a parent standing on an entry raised from retro or
 -- merging where it stands, and a retry of its hold restarts the phase on it, since the start a
--- conflicting head writes out of an accepted phase is none R9 holds (workflow's acceptedEntry,
--- StopForChildren, retryPhase). An earlier release names the column in no
--- statement: its inserts leave it null, and its upserts leave it as it is, so an entry that
+-- conflicting head writes out of an accepted phase is none the child-wait guard holds
+-- (StopForChildren, retryPhase; the entry exemption is record.Run.AcceptedEntry). An earlier
+-- release names the column in no statement: its inserts leave it null, and its upserts leave it as it is, so an entry that
 -- release raises keeps the phase of the entry before it; the rollback section of
--- docs/kubernetes.md named below clears the column for that reason.
+-- docs/rollbacks/20261114064234_design_gate_basis.md named below clears the column for that reason.
 --
 -- phases.entry_given_task, phases.entry_given_entry and phases.entry_given_generation are the
 -- last task a phase worker was given for an entry, as it was composed, that entry, and the
@@ -81,7 +81,7 @@
 -- children_waited_at in no statement: its reads leave them out, its inserts leave them null, and
 -- its upserts leave them as they are. So a rollback waits for no parent to stand in the phase, or
 -- moves each one out of it to the start this release's return would have given it, clearing the
--- held start and children_waited_at, by block D of that same way back; docs/kubernetes.md says what
+-- held start and children_waited_at, by block D of that same way back; docs/rollbacks/20261114064234_design_gate_basis.md says what
 -- an operator then starts by hand.
 --
 -- There is no down file: migrations here are forward-only.

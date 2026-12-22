@@ -12,6 +12,8 @@ import { MarkdownPreview } from "./MarkdownPreview";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import { installFakeParseWorker, restoreParseWorker } from "./parse-worker-fixture";
 import { type ReferenceHost, ReferenceHostIs } from "./reference-host";
+import { EMPTY_CUT, type TaskCommentScope, WHOLE_TEXT } from "./task-comments";
+import { COMMENT, DRAWING_CASES, formTree, withoutFormComments } from "./task-form-drawing-fixture";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -55,16 +57,23 @@ const issue: IssueReferenceSummary = {
 
 /** A preview's own props, with the shape of the host it is drawn in: whether a reference in it
  *  is a live link is the host's property, never a prop of the preview (`ReferenceHostIs`). */
-type PreviewProps = ComponentProps<typeof MarkdownPreview> & { host?: ReferenceHost };
+type PreviewProps = Omit<ComponentProps<typeof MarkdownPreview>, "taskComments"> & {
+  host?: ReferenceHost;
+  taskComments?: TaskCommentScope;
+};
 
 /** Renders one preview under a query client (a reference inside resolves its title through
  *  one), and hands back its root and a rerender with new props. */
 function renderPreview(props: PreviewProps) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const wrap = ({ host = "record", ...next }: PreviewProps): ReactNode => (
+  const wrap = ({
+    host = "record",
+    taskComments = WHOLE_TEXT,
+    ...next
+  }: PreviewProps): ReactNode => (
     <QueryClientProvider client={client}>
       <ReferenceHostIs host={host}>
-        <MarkdownPreview {...next} />
+        <MarkdownPreview {...next} taskComments={taskComments} />
       </ReferenceHostIs>
     </QueryClientProvider>
   );
@@ -310,6 +319,27 @@ test("a lead with no body shows the lead alone", async () => {
   }
 });
 
+// A trail is the app's own mark after the text, as a lead is its words before it: the "…" a
+// search hit's row ends a snippet with where the server cut it out of a longer text.
+// It is plain text at the end of the line, inside the clamp, and a preview given none ends as its
+// text does.
+test("a trail stands after the text as the app's own mark, and a preview given none has none", async () => {
+  const { preview, rerender, view } = renderPreview({
+    lines: 1,
+    markdown: "Draw **each** page and read",
+    trail: "…",
+  });
+  try {
+    await waitFor(() => expect(preview().querySelector("strong")?.textContent).toBe("each"));
+    expect(preview().textContent).toBe("Draw each page and read…");
+
+    rerender({ lines: 1, markdown: "Draw **each** page and read" });
+    await waitFor(() => expect(preview().textContent).toBe("Draw each page and read"));
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a Dispatch picture shows as its thumbnail beside its caption, a link only where its host links", async () => {
   // The dashboard is served from an origin, where a picture's same-origin bytes route resolves;
   // at happy-dom's `about:blank` every picture would fail at once (`MarkdownBody.test.tsx`).
@@ -342,6 +372,52 @@ test("a Dispatch picture shows as its thumbnail beside its caption, a link only 
   } finally {
     view.unmount();
     testWindow.happyDOM.setURL(pageBefore);
+  }
+});
+
+// A host whose own Enter and click are a row's one action - a search hit - draws each link of its
+// preview as the words around it (`linkLook="text"`): no anchor, which would compete with the row,
+// and no link look, which would offer a second action. Each is still the preview's inert link
+// span (`data-markdown-link`), a reference's keeping its hover card (`data-dispatch-ref`) and
+// drawing as every issue reference does, its status mark and its key, and is marked
+// `data-link-look="text"`, which the link look (styles.css) skips. The default keeps the link
+// look on the same words, so its spans carry no such mark.
+test("a link in text mode is plain text: no anchor and no link look, a reference still by its key", async () => {
+  const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+  const markdown = "Read [the plan](https://example.com/plan) and dispatch://CORE-1 today.";
+  const { preview, rerender, view } = renderPreview({
+    host: "control",
+    lines: 1,
+    linkLook: "text",
+    markdown,
+  });
+  const links = () =>
+    Array.from(preview().querySelectorAll("[data-markdown-link]"), (link) => ({
+      look: link.getAttribute("data-link-look"),
+      reference: link.getAttribute("data-dispatch-ref"),
+      text: link.textContent?.trim(),
+    }));
+  try {
+    await waitFor(() => expect(preview().querySelector(CORE_1_DRAWN)).not.toBeNull());
+    expect(words(preview())).toBe("Read the plan and CORE-1 today.");
+    expect(preview().querySelector("a")).toBeNull();
+    expect(links()).toEqual([
+      { look: "text", reference: null, text: "the plan" },
+      { look: "text", reference: "dispatch://CORE-1", text: "CORE-1" },
+    ]);
+
+    rerender({ host: "control", lines: 1, markdown });
+    await waitFor(() =>
+      expect(links()).toEqual([
+        { look: null, reference: null, text: "the plan" },
+        { look: null, reference: "dispatch://CORE-1", text: "CORE-1" },
+      ])
+    );
+    expect(preview().querySelector("a")).toBeNull();
+    expect(preview().querySelector("[data-link-look]")).toBeNull();
+  } finally {
+    view.unmount();
+    getIssueSummary.mockRestore();
   }
 });
 
@@ -414,6 +490,91 @@ test("a line break inside a paragraph reads as a space, so nothing after it fall
   }
 });
 
+for (const { title, markdown, wholeText } of [
+  {
+    title: "a refused whole text links a key past its byte order mark in its literal fallback",
+    markdown: '\ufeffCORE-1 <span data-dispatch="bogus">a span</span>',
+    wholeText: true,
+  },
+  {
+    title:
+      "a refused piece keeps a key right after its byte order mark as text and links a later one",
+    markdown: '\ufeffCORE-1 cites CORE-1 <span data-dispatch="bogus">a span</span>',
+    wholeText: false,
+  },
+]) {
+  test(title, async () => {
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+    const { preview, view } = renderPreview({ lines: 2, markdown, wholeText });
+    try {
+      await waitFor(() => {
+        expect(preview()).toHaveAttribute("data-markdown-fallback", "true");
+        expect(preview()).not.toHaveAttribute("data-markdown-pending");
+        expect(preview().textContent?.startsWith("\ufeff")).toBe(true);
+        expect(preview().querySelector('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveAttribute(
+          "href",
+          "/issues/CORE-1"
+        );
+      });
+      expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
+      expect(preview().querySelectorAll('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveLength(
+        1
+      );
+      expect(preview().firstChild?.textContent).toBe(wholeText ? "\ufeff" : "\ufeffCORE-1 cites ");
+      expect(preview()).toHaveTextContent('<span data-dispatch="bogus">a span</span>');
+      expect(preview().querySelector("span[data-dispatch]")).toBeNull();
+    } finally {
+      view.unmount();
+      getIssueSummary.mockRestore();
+    }
+  });
+}
+
+for (const { title, markdown, wholeText } of [
+  {
+    title: "a pending whole text links a key past its byte order mark before its parse answers",
+    markdown: `\ufeffCORE-1 ${"pending ".repeat(400)}`,
+    wholeText: true,
+  },
+  {
+    title:
+      "a pending piece keeps a key right after its byte order mark as text and links a later one",
+    markdown: `\ufeffCORE-1 cites CORE-1 ${"pending ".repeat(400)}`,
+    wholeText: false,
+  },
+]) {
+  test(title, async () => {
+    const worker = installFakeParseWorker();
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue(issue);
+    const { preview, view } = renderPreview({ lines: 2, markdown, wholeText });
+    try {
+      await act(() => worker.waitForRequests(1));
+      await waitFor(() => expect(getIssueSummary).toHaveBeenCalledWith("CORE-1"));
+      await waitFor(() => {
+        expect(preview()).toHaveAttribute("data-markdown-pending", "true");
+        expect(preview().textContent?.startsWith("\ufeff")).toBe(true);
+        expect(preview().querySelector('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveAttribute(
+          "href",
+          "/issues/CORE-1"
+        );
+        expect(preview().querySelectorAll('a[data-dispatch-ref="dispatch://CORE-1"]')).toHaveLength(
+          1
+        );
+        if (!wholeText) {
+          expect(preview().textContent?.startsWith("\ufeffCORE-1 ")).toBe(true);
+        }
+      });
+      await act(() => worker.answer(0));
+      await waitFor(() => expect(preview()).not.toHaveAttribute("data-markdown-pending"));
+      expect(preview().querySelector(CORE_1_DRAWN)).not.toBeNull();
+    } finally {
+      restoreParseWorker();
+      view.unmount();
+      getIssueSummary.mockRestore();
+    }
+  });
+}
+
 // Past `markdownWorkerThreshold` the preview's body is parsed off the page, so this row drives
 // the faked worker (`parse-worker-fixture.ts`): the clamp it proves - the whole body parsed,
 // never the two lines the reader can see - is the one the dashboard applies to a body that size.
@@ -432,6 +593,101 @@ test("a long body is parsed whole in the worker, so formatting past any visible 
   } finally {
     restoreParseWorker();
     view.unmount();
+  }
+});
+
+test.each([
+  ["wordless", `<!-- ${"hidden old ".repeat(300)}-->`, "New readable prose. ".repeat(300), true],
+  ["readable", "Old readable prose. ".repeat(300), `<!-- ${"hidden new ".repeat(300)}-->`, false],
+] as const)(
+  "an older %s worker paint neither reports nor marks the new preview",
+  async (_kind, older, current, hasWords) => {
+    const worker = installFakeParseWorker();
+    const first: boolean[] = [];
+    const latest: boolean[] = [];
+    const { preview, rerender, view } = renderPreview({
+      lines: 2,
+      markdown: older,
+      elementTiming: "first",
+      onTextPaint: (readable) => first.push(readable),
+    });
+    try {
+      await act(() => worker.waitForRequests(1));
+      rerender({
+        lines: 2,
+        markdown: current,
+        elementTiming: "first",
+        onTextPaint: (readable) => latest.push(readable),
+      });
+      await act(() => worker.answer(0));
+      await act(() => worker.waitForRequests(2));
+      expect(preview()).toHaveAttribute("data-markdown-pending", "true");
+      expect(words(preview())).toBe(hasWords ? "" : older.trim());
+      expect(first).toEqual([]);
+      expect(latest).toEqual([]);
+      expect(preview()).not.toHaveAttribute("elementtiming");
+
+      await act(() => worker.answer(1));
+      expect(preview()).not.toHaveAttribute("data-markdown-pending");
+      expect(words(preview())).toBe(hasWords ? current.trim() : "");
+      expect(latest).toEqual([hasWords]);
+      expect(preview().getAttribute("elementtiming")).toBe(hasWords ? "first" : null);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test("preview timing reads text once on mount and once on an image repaint, not on rerenders", async () => {
+  let prototype: object | null = Object.getPrototypeOf(document.createElement("span"));
+  while (prototype !== null && !Object.hasOwn(prototype, "textContent")) {
+    prototype = Object.getPrototypeOf(prototype);
+  }
+  const original =
+    prototype === null ? undefined : Object.getOwnPropertyDescriptor(prototype, "textContent");
+  const getter = original?.get;
+  if (prototype === null || original === undefined || getter === undefined) {
+    throw new Error("the preview element has no textContent getter");
+  }
+  const reports: boolean[] = [];
+  let reads = 0;
+  Object.defineProperty(prototype, "textContent", {
+    ...original,
+    get(this: Node) {
+      if (this instanceof Element && this.hasAttribute("data-markdown-preview")) reads++;
+      return getter.call(this);
+    },
+  });
+  try {
+    const props = (markdown: string, elementTiming: string): PreviewProps => ({
+      lines: 2,
+      markdown,
+      elementTiming,
+      onTextPaint: (hasWords) => reports.push(hasWords),
+    });
+    const { preview, rerender } = renderPreview(props("Readable text.", "first"));
+    expect(reads).toBe(1);
+    expect(reports).toEqual([true]);
+
+    for (let i = 0; i < 10; i++) rerender(props("Readable text.", `next-${i}`));
+    await act(async () => {
+      for (let i = 0; i < 3; i++) {
+        const { promise, resolve } = Promise.withResolvers<number>();
+        requestAnimationFrame(resolve);
+        await promise;
+      }
+    });
+    expect(reads).toBe(1);
+    expect(reports).toEqual([true]);
+    expect(preview()).toHaveAttribute("elementtiming", "next-9");
+
+    rerender(props("![Diagram](/icon.svg)", "image"));
+    expect(reads).toBe(2);
+    expect(reports).toEqual([true, false]);
+    expect(preview().querySelector('img[alt="Diagram"]')).not.toBeNull();
+    expect(preview()).not.toHaveAttribute("elementtiming");
+  } finally {
+    Object.defineProperty(prototype, "textContent", original);
   }
 });
 
@@ -513,4 +769,56 @@ test("the hover text is the whole text as plain words, never its source, and a p
   } finally {
     view.unmount();
   }
+});
+
+/** What a full-title preview of `tree` draws once its title has come: its markup, its title and
+ *  whether the tree reads as it did before. */
+async function drawnPreview(
+  tree: DisplayTree,
+  taskComments: TaskCommentScope = WHOLE_TEXT
+): Promise<{ html: string; kept: boolean; title: string | null }> {
+  const before = structuredClone(tree);
+  const { preview, view } = renderPreview({
+    fullTitle: true,
+    lines: 2,
+    markdown: "",
+    taskComments,
+    tree,
+  });
+  try {
+    await waitFor(() => expect(preview()).toHaveAttribute("title"));
+    return {
+      html: preview().innerHTML,
+      kept: Bun.deepEquals(tree, before, true),
+      title: preview().getAttribute("title"),
+    };
+  } finally {
+    view.unmount();
+  }
+}
+
+// The task form's comment (`task-comments.ts`) draws as nothing in the preview's line and in its
+// title, from the tree pmdoc's generator recorded for each file of the case table
+// (`task-form-drawing-fixture.ts`): each drawing is the drawing of the same tree with only that
+// comment taken out of its JSON, and every other comment draws as written.
+for (const { hidden, name, shown, tree } of DRAWING_CASES) {
+  test(`a preview of ${name} draws its line and its title as the same tree with only the form's comment taken out`, async () => {
+    const drawn = await drawnPreview(tree());
+    const reference = await drawnPreview(withoutFormComments(tree()));
+    expect(drawn.html).toBe(reference.html);
+    expect(drawn.title).toBe(reference.title);
+    expect(drawn.kept, "the tree reads as it did before").toBe(true);
+    for (const value of shown) expect(drawn.title).toContain(value);
+    if (hidden > 0) {
+      expect(drawn.title).not.toContain("<!--");
+      expect(drawn.html).not.toContain("&lt;!--");
+    }
+  });
+}
+
+test("a preview drawn with the empty cut draws the form's comment in its line and its title, as it always has", async () => {
+  const drawn = await drawnPreview(formTree("task-form-checked-heading"), EMPTY_CUT);
+  expect(drawn.title).toBe(`${COMMENT} Heading CHARLIE`);
+  expect(drawn.html).toContain("&lt;!-- --&gt;");
+  expect(drawn.kept).toBe(true);
 });

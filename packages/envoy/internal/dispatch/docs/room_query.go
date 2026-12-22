@@ -384,7 +384,14 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 	answer := roomAnswerPart{Holds: true}
 	switch query.Kind {
 	case roomQueryShare:
-		updates, err := s.unstoredShare(query.Room, live)
+		// The room's unstored updates are shared through the one door: a stale instance holds what
+		// was typed while the document was deleted, which another process's edit must not be judged
+		// against, so it shares none. It still answers that it holds a room.
+		var updates []byte
+		shared, err := s.residentRoom(ctx, query.Room)
+		if err == nil && shared != nil {
+			updates, err = s.unstoredShare(query.Room, shared)
+		}
 		if err != nil {
 			r.service.log().Warn("dispatch: merge a document room's not-yet-stored updates to share with another process; sharing none",
 				"room", query.Room, "error", err)
@@ -396,6 +403,7 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 		r.send(ctx, query, answer, s.connectedActors(query.Room), updates)
 	case roomQueryFlush:
 		classes := s.unstoredSnapshot(query.Room, live)
+		s.hooks.releaseFlushHold(query.Room)
 		// The room's pending appends are asked for before the wait begins and left asked for
 		// until it ends: a batch of this room's keystrokes lingering for more of them
 		// (roomAppendLinger) goes at once, so the asker is answered a linger sooner and no

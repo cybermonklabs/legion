@@ -94,8 +94,8 @@ func TestASessionThatDeregisteredBeforeAWholeLossComesBackAtTheStreamsFirstSeque
 	// The deregistration deletes the consumer off its own goroutine (deleteAfterAnswer), which
 	// holds the session's lock until the delete's reply comes. The server can drop the consumer
 	// before that reply has reached the listener, and the cut below stops the server: a reply lost
-	// to it keeps the lock for the delete's whole budget (sessionConsumerCallTimeout), and the
-	// second registration, waiting on that lock inside its own shorter budget, answers 503. So the
+	// to it keeps the lock until the test's give-up, since the rig holds the delete's bound
+	// (sessionConsumerCallTimeout), and the second registration waits on that lock as long. So the
 	// cut waits for the listener's own delete to end, not only for the server to drop the consumer.
 	rig.deps.consumers.deletes.Wait()
 	if floor, err := resumeRecordFloor(client, sessionID); err != nil || floor != resume {

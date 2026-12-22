@@ -7,9 +7,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 const removalTimelineQuery = `query MergeBotRemoval($owner:String!,$repo:String!,$number:Int!,$after:String){
@@ -45,11 +43,10 @@ func (r Reads) RemovalEvent(ctx context.Context, repo string, number int, groupS
 	if groupSHA == "" {
 		return mergebot.RemovalEvent{}, false, nil
 	}
-	owner, name, err := refs.SplitGitHubRepo(repo)
+	ctx, owner, name, err := botRepo(ctx, repo)
 	if err != nil {
 		return mergebot.RemovalEvent{}, false, err
 	}
-	ctx = githubrate.WithCaller(ctx, mergebot.GitHubCaller)
 	token, err := r.client.RepositoryToken(ctx, owner, name)
 	if err != nil {
 		return mergebot.RemovalEvent{}, false, err

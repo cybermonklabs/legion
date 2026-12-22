@@ -24,34 +24,46 @@ func refusedOn[T any](kv KeyValue, subjects []string, call func() (T, error)) (T
 
 // watchRefused is watch, the construction of a watcher whose consumer create has the shape create
 // describes, made under ctx and held to the request wait of the client that owns kv's connection
-// (watchWithin), read for the server's refusal of a create of that shape as it arrives
-// (refusedByRecord), in that client's record: a watch the grant refuses ends at once naming its
-// refusal, and one the grant allows returns its own watcher whatever other request on the
-// connection the server refuses meanwhile. A refusal that answers the watch before its
-// construction returns leaves that construction running to its own end, which the request wait
-// bounds too, and a watcher it then builds is retired, since no caller holds it (retireWatcher; a
-// grant that refuses a consumer by name is the one way to get there: watchCreate.matches). A
-// handle on a connection no client owns watches as watch does, under ctx.
-func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch func(context.Context) (jetstream.KeyWatcher, error)) (jetstream.KeyWatcher, error) {
+// or else to the handle's default wait (watchWithin), read for the server's refusal of a create of
+// that shape as it arrives (refusedByRecord), in that client's record: a watch the grant refuses
+// ends at once naming its refusal, and one the grant allows returns its own watcher whatever other
+// request on the connection the server refuses meanwhile. A refusal that answers the watch before
+// its construction returns leaves that construction running to its own end, which the wait bounds
+// too, and a watcher it then builds is retired, since no caller holds it (retireWatcher; a grant
+// that refuses a consumer by name is the one way to get there: watchCreate.matches). A handle on a
+// connection no client owns watches as watch does, under ctx, held only to the handle's default
+// wait (watchWithin), with no record to read. The watcher is the bus's own (KeyWatcher), on kv's
+// connection, so its stop, a retirement's among them, ends at that connection's loss.
+func (kv KeyValue) watchRefused(ctx context.Context, create watchCreate, watch func(context.Context) (jetstream.KeyWatcher, error)) (*KeyWatcher, error) {
+	keyWatcher := func(watcher jetstream.KeyWatcher, err error) (*KeyWatcher, error) {
+		if err != nil {
+			return nil, err
+		}
+		return &KeyWatcher{KeyWatcher: watcher, owner: kv.owner, conn: kv.Conn()}, nil
+	}
 	if kv.owner == nil {
-		return watch(ctx)
+		return keyWatcher(kv.watchWithin(ctx, watch))
 	}
 	denied := func(sentAt time.Time) error { return kv.owner.deniedPublishMatching(create.matches, sentAt) }
-	held := func() (jetstream.KeyWatcher, error) { return kv.watchWithin(ctx, watch) }
-	return refusedByRecord(kv.owner, denied, held, kv.retireWatcher)
+	held := func() (*KeyWatcher, error) { return keyWatcher(kv.watchWithin(ctx, watch)) }
+	watcher, err := refusedByRecord(kv.owner, denied, held, func(watcher *KeyWatcher) { kv.retireWatcher(watcher) })
+	if err == nil && kv.owner.hasBucketRefusalLog.Load() {
+		kv.owner.clearBucketRefusals([]string{create.prefix})
+	}
+	return watcher, err
 }
 
 // refusedAfterOn is call, a read or a write of one key, which the bus makes on every request it
-// serves, made on the caller's goroutine and read for the server's refusal of subjects only when
-// the server left it unanswered (refusedAfter): a call the server answers costs exactly what it
-// cost before, and a refused one names the refusal after its own wait, where it named only the
-// silence. Only the subjects the call sends are listed: a call takes the refusal of any subject it
-// lists, and one it does not send is another call's to answer.
+// serves, made on the caller's goroutine (refusedAfter). A refusal names the request after its
+// own wait; an answer clears any logged refusal for that bucket and request kind. A call the loss
+// of its connection cut off is unanswered too (watched, which every KeyValue call hands its call
+// through), so it names a refusal the record holds as well. Only the subjects the call sends are
+// listed, so a refusal of another kind is another call's to clear.
 func refusedAfterOn[T any](kv KeyValue, subjects func() []string, call func() (T, error)) (T, error) {
 	return refusedAfter(kv.owner, subjects, call)
 }
 
-// writtenOn is refusedAfterOn for send, a write of one key through the legacy handle (Put,
+// writtenOn is refusedAfterOn for send, a write of key through the legacy handle (Put,
 // PutString, Create, Update, Delete, Purge), sent again while the server answers that no stream
 // took it (sentAgainWhileNoStream): for up to kv's noStreamLimit from the first send
 // (RequestTimeout by default), no send again starting within noStreamMargin of that span's end.
@@ -62,23 +74,30 @@ func refusedAfterOn[T any](kv KeyValue, subjects func() []string, call func() (T
 // send draws that answer, so a write the stream takes arms none. The legacy handle's calls take no
 // context, so the send in flight when the span ends runs out the legacy handle's configured
 // MaxWait, nats.go's own sends again included; that wait can differ from RequestTimeout. The
-// refusal of the key's subject is read around the whole of it: a write whose last send the server
-// left unanswered names the refusal after that send's own wait (refusedAfterOn).
-func writtenOn[T any](kv KeyValue, subjects func() []string, send func() (T, error)) (T, error) {
-	return refusedAfterOn(kv, subjects, func() (T, error) {
+// refusal of the key's subject (keySubjects) is read around the whole of it: a write whose last
+// send the server left unanswered names the refusal after that send's own wait (refusedAfterOn).
+// Each call of send, the first and each send again, is counted on kv's series immediately before
+// it (countSend, CountingSends); sentAgainOn hands the first send's answer back without sending it
+// again, so that send counts once.
+func writtenOn[T any](kv KeyValue, key string, send func() (T, error)) (T, error) {
+	return refusedAfterOn(kv, kv.keySubjects(key), func() (T, error) {
 		started := time.Now()
+		kv.countSend(key)
 		value, err := send()
 		if !isNoStreamResponse(err) {
 			return value, err
 		}
 		span, cancel := context.WithDeadline(context.Background(), started.Add(kv.noStreamLimit()))
 		defer cancel()
-		return sentAgainOn(kv, span, value, err, send)
+		return sentAgainOn(kv, span, value, err, func() (T, error) {
+			kv.countSend(key)
+			return send()
+		})
 	})
 }
 
-// writtenWithin is writtenOn for a write through the jetstream handle under its caller's context
-// (CreateWithin, UpdateWithin, PutWithin, DeleteWithin). The first send keeps caller's wait,
+// writtenWithin is writtenOn for a write of key through the jetstream handle under its caller's
+// context (CreateWithin, UpdateWithin, PutWithin, DeleteWithin). The first send keeps caller's wait,
 // ending noStreamMargin before caller's deadline when it has one, and at once when caller is
 // canceled. Only a first answer of "no response from stream" arms a retry span: kv's noStreamLimit
 // from the first send's start, or caller's deadline when sooner (noStreamDeadlineFrom). Retry
@@ -87,8 +106,15 @@ func writtenOn[T any](kv KeyValue, subjects func() []string, send func() (T, err
 // a deadline's timer stays under noStreamMargin, no part of a write its caller has given up on is
 // sent after caller's deadline, and none after caller canceled; a request already on the wire
 // still reaches the server. Each method reads the answer returned as the answer of one send
-// (tooLarge, kvAnswer, legacyAnswer), a send whose context ended answering that end.
-func writtenWithin[T any](kv KeyValue, caller context.Context, subjects func() []string, send func(context.Context) (T, error)) (T, error) {
+// (tooLarge, kvAnswer, legacyAnswer), a send whose context ended answering that end. Each call of
+// send, the first and each send again, is counted on kv's series immediately before it
+// (countSend), as writtenOn counts its own, but only while the context that send is made under has
+// not ended: nats.go returns a context's end before it publishes anything (nats.go v1.55.0
+// context.go:47-51), so a send whose context has already ended - a caller with less than
+// noStreamMargin left, or one canceled after BoundedOn's check - sends nothing and counts nothing.
+// A context that ends between that check and nats.go's own is the one send of an ended context
+// that is counted and does not go out.
+func writtenWithin[T any](kv KeyValue, caller context.Context, key string, send func(context.Context) (T, error)) (T, error) {
 	started := time.Now()
 	firstCtx := caller
 	if callerDeadline, ok := caller.Deadline(); ok {
@@ -96,7 +122,10 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, subjects func() [
 		firstCtx, cancelFirst = context.WithDeadline(caller, callerDeadline.Add(-noStreamMargin))
 		defer cancelFirst()
 	}
-	return refusedAfterOn(kv, subjects, func() (T, error) {
+	return refusedAfterOn(kv, kv.keySubjects(key), func() (T, error) {
+		if firstCtx.Err() == nil {
+			kv.countSend(key)
+		}
 		value, err := send(firstCtx)
 		if !isNoStreamResponse(err) {
 			return value, err
@@ -106,8 +135,30 @@ func writtenWithin[T any](kv KeyValue, caller context.Context, subjects func() [
 		defer cancelSpan()
 		retrySends, cancelRetries := context.WithDeadline(caller, deadline.Add(-noStreamMargin))
 		defer cancelRetries()
-		return sentAgainOn(kv, span, value, err, func() (T, error) { return send(retrySends) })
+		return sentAgainOn(kv, span, value, err, func() (T, error) {
+			if retrySends.Err() == nil {
+				kv.countSend(key)
+			}
+			return send(retrySends)
+		})
 	})
+}
+
+// countSend counts one send of a write or delete of key on kv's series (CountingSends), nil for
+// none, immediately before it is made: each send writtenOn or writtenWithin makes, and the write
+// over a delete or purge marker that a counting handle's create sends after the stream refused its
+// create (legacyCreateOverMarker, createOverMarker). nats.go refuses a key outside its alphabet
+// before sending anything, so such a key counts nothing (natsKeyValid); the handle's own check
+// refuses every other key it will not send before writtenOn or writtenWithin is reached.
+// writtenWithin and createOverMarker call it only for a send whose context has not ended: nats.go
+// returns that end before it publishes (nats.go v1.55.0 context.go:47-51), so a send whose
+// context has already ended counts nothing, and a context that ends between that check and
+// nats.go's own is the one send of an ended context that is counted and does not go out.
+// writtenOn's sends, and legacyCreateOverMarker's, take no context.
+func (kv KeyValue) countSend(key string) {
+	if kv.sends != nil && natsKeyValid(key) {
+		kv.sends.Inc()
+	}
 }
 
 // noStreamLimit is how long a write of kv's that no stream took is sent again for (writtenOn,
@@ -222,8 +273,7 @@ var natsPackage = reflect.TypeFor[nats.Conn]().PkgPath()
 // AllowDirect, keeps it in the handle's unexported useDirect, and reports it through no method
 // (nats.go@v1.55.0 kv.go:562-574, 642-668, 1353-1364), so it is read off the handle: a read of the
 // stream now would cost a request, and could answer otherwise than the read the handle was built
-// from. Only an unanswered read asks this (refusedAfter), so a read the server answers pays
-// nothing for it.
+// from. A read asks this only if unanswered or if a bucket refusal has been logged (refusedAfter).
 //
 // Any other handle nats.go did not build, a test's double (NewKeyValue), states nothing and is
 // taken to read directly, whatever handle it wraps, as nats.go's handle on every bucket this build

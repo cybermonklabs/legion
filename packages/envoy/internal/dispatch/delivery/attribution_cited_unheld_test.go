@@ -18,7 +18,7 @@ import (
 // OTHR-2 links. The control cites #712, which ATTR-932 links, an issue of acme/widgets: that
 // citation holds, and it is credited to ATTR-932, since a held citation ranks above the branch.
 // Each is read three times, by the three statements that splice the citations' hold: as one pull
-// request (resolveStoredIssueKey, which the head rows take), as a stored row
+// request (resolveAttributionCandidates, which the head rows take), as a stored row
 // (AttributePullRequests) and as a stored row's ranked candidates (ResolvedCandidates). The three
 // must agree on every case, as well as with the issue each case wants: the URL a citation is
 // matched by comes from the hold's own term, so a reader that drifted from it would credit a
@@ -74,22 +74,22 @@ func TestACitationWhoseLinkingIssueFailsTheHoldDoesNotStopTheWalk(t *testing.T) 
 		if key != tc.want || source != tc.from {
 			t.Errorf("%s: resolved %q from %q, want %q from %q", tc.name, key, source, tc.want, tc.from)
 		}
-		inputs := unrenamed().attributionInputsFrom(facts)
+		inputs := attributionInputsFrom(facts)
 		if err := UpsertPullRequest(ctx, pool, DeliveryPullRequest{
 			Repo: facts.Repo, Number: tc.number, Title: facts.Title, URL: facts.URL,
-			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: &inputs,
+			Author: "octocat", CreatedAt: &merged, MergedAt: &merged, Attribution: ownHead(facts.Repo, inputs),
 		}); err != nil {
 			t.Fatalf("%s: store #%d: %v", tc.name, tc.number, err)
 		}
 	}
-	if _, err := unrenamed().AttributePullRequests(ctx, pool, AttributionResolveBatch); err != nil {
+	if _, err := NewAttributor().AttributePullRequests(ctx, pool, nil, AttributionResolveBatch); err != nil {
 		t.Fatalf("attribute the stored rows: %v", err)
 	}
 	pulls := []PullRequestKey{}
 	for _, tc := range cases {
 		pulls = append(pulls, PullRequestKey{Repo: "acme/widgets", Number: tc.number})
 	}
-	resolved, err := unrenamed().ResolvedCandidates(ctx, pool, pulls)
+	resolved, err := NewAttributor().ResolvedCandidates(ctx, pool, pulls)
 	if err != nil {
 		t.Fatalf("read the stored rows' candidates: %v", err)
 	}

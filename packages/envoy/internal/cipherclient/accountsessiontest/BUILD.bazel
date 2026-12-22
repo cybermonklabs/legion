@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "accountsessiontest",
+    srcs = ["accountsessiontest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/testcleanup",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+    ],
+)

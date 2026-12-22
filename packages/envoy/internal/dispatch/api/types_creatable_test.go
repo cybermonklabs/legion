@@ -77,8 +77,8 @@ func shapedRowNode(t *testing.T, database *store.Store, artifactID, target strin
 // The decision and reading types and ask's shaped attribute are creatable from block schema version
 // 15 (typesCreatableSince), the version of the first build that writes their nodes, and this build,
 // at a version no lower, creates them; one write brings all three in with their nodes. The version
-// is a literal because a later schema version, such as 16's plan_task attributes, leaves it at 15.
-// An agent's upload of the spec gives the answered ask a shaped to a
+// is a literal because a later schema version, such as 16's plan_task attributes or 17's plan_task
+// issue, leaves it at 15. An agent's upload of the spec gives the answered ask a shaped to a
 // requirement and adds a decision shaping the same requirement, holding a reading. The write is
 // accepted, and with no block-index reconcile started the decision's node and the reading's carry
 // their own types' supertags, the reading states its part_of to the decision, and the requirement

@@ -26,13 +26,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
-// guardsOutsideTheSweep are the functions that hold treelock.ProjectRead's guard whose read no call
-// of this test can show the trace, each with the reason and what checks it instead.
+// guardsOutsideTheSweep lists guarded functions tested in packages that import record.
 var guardsOutsideTheSweep = map[string]string{
 	"internal/admit (*operation).beginPass": "of internal/admit, which imports this package; it guards the pass its caller " +
 		"promoteHolds runs, and admit's TestThePassBehindBeginPassReadsTheProject shows the trace that pass's read",
-	"internal/daemon (*workflowRuntime).replayLaunches": "of internal/daemon, which imports this package; " +
-		"daemon's TestReplayLaunchesSendsItsReadOfTheProjectsLaunches shows the trace its read",
+	"internal/corerun/workflowcore composedCore.LockComposition": "the project-row bootstrap reads prior points in INSERT ... SELECT; TestComposedProjectBootstrapRetriesUnderTheExclusiveBarrier exercises that read",
 }
 
 // readCall calls one function of the daemon in tx, under ctx, and answers its error.
@@ -73,6 +71,15 @@ var listedFencedReads = []string{
 // arguments.
 func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) map[string]readCall {
 	return map[string]readCall{
+		"record Postgres.AdmitCloseComment": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.AdmitCloseComment(ctx, tx, NewCloseComment("A-1", "acme/widgets", 1, "closed"), time.Now())
+			return err
+		},
+		"record Postgres.RecentClaimIssues": func(ctx context.Context, tx pgx.Tx) error {
+			now := time.Now()
+			_, err := records.RecentClaimIssues(ctx, tx, "TEST", now.Add(-time.Hour), now)
+			return err
+		},
 		"record HeldTodoWake": func(ctx context.Context, tx pgx.Tx) error { _, _, err := HeldTodoWake(ctx, tx, "TEST"); return err },
 		"record Postgres.BaselineAgentTold": func(ctx context.Context, tx pgx.Tx) error {
 			// A fresh agent's record is written from the record of the issue's own audience, and the
@@ -147,8 +154,12 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 			_, _, err := st.ClaimByBootTokenHash(ctx, []byte("boot-token-hash"))
 			return err
 		},
-		"store Store.ClaimsPage": func(ctx context.Context, tx pgx.Tx) error {
-			_, _, err := st.ClaimsPage(ctx, "TEST", "", 1)
+		"store Store.ShownClaimsPage": func(ctx context.Context, tx pgx.Tx) error {
+			_, _, err := st.ShownClaimsPage(ctx, "test", "TEST", time.Now(), "", 1)
+			return err
+		},
+		"store UnappliedLaunchesTx": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := store.UnappliedLaunchesTx(ctx, tx, "test", "launch")
 			return err
 		},
 		"store Store.HoldSessions": func(ctx context.Context, tx pgx.Tx) error {
@@ -178,6 +189,10 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 		},
 		"record Postgres.OpenPullRequestsOnBase": func(ctx context.Context, tx pgx.Tx) error {
 			_, err := records.OpenPullRequestsOnBase(ctx, tx, "acme/widgets", "main")
+			return err
+		},
+		"record Postgres.StackedMergesOnBase": func(ctx context.Context, tx pgx.Tx) error {
+			_, err := records.StackedMergesOnBase(ctx, tx, "acme/widgets", "main")
 			return err
 		},
 		"record RenameCandidates": func(ctx context.Context, tx pgx.Tx) error {
@@ -227,6 +242,7 @@ func argumentCalls(records *Postgres, st *store.Store, pods *store.PodRecords) m
 // silentRefusals are the calls that answer an error for their zero arguments before they send any
 // statement: each checks its arguments first.
 var silentRefusals = []string{
+	"record Postgres.AssignTaskBranch",
 	"record Postgres.CarryDefects",
 	"record Postgres.CarryPlan",
 	"record Postgres.ClaimIntakeReplay",
@@ -246,14 +262,34 @@ var silentRefusals = []string{
 	"record Postgres.EnqueueProjectController",
 	"record Postgres.EnqueueStart",
 	"record Postgres.EnqueueStateChange",
+	"record Postgres.EndRun",
+	"record Postgres.EndRunWait",
 	"record Postgres.FillIssueRepository",
 	"record Postgres.FillNextChangeStartHead",
+	"record Postgres.ForgetOwnerStepTold",
+	"record Postgres.GiveRunTask",
 	"record Postgres.GiveUpIntakeMessage",
+	"record Postgres.HoldTask",
 	"record Postgres.KeepFinal",
+	"record Postgres.KeepLateCount",
 	"record Postgres.KeepLaunch",
 	"record Postgres.KeepRead",
+	"record Postgres.KeepStartTotals",
+	"record Postgres.LandOwnWriteAsker",
+	"record Postgres.LatestRunPullRequest",
+	"record Postgres.MarkOwnerStepEnded",
+	"record Postgres.MarkOwnerStepTold",
+	"record Postgres.MarkSignedOff",
 	"record Postgres.MoveTask",
 	"record Postgres.OpenTreeLifecycle",
+	"record Postgres.OpenUncountedStep",
+	"record Postgres.PullRequestOfLatestRun",
+	"record Postgres.PullRequestOfRun",
+	"record Postgres.PullRequestOfTask",
+	"record Postgres.PullRequestRowOfLatestRun",
+	"record Postgres.PullRequestRowOfRun",
+	"record Postgres.PullRequestRowOfTask",
+	"record Postgres.PutAttestation",
 	"record Postgres.PutCheckRead",
 	"record Postgres.PutDefect",
 	"record Postgres.PutDesignChanges",
@@ -264,10 +300,28 @@ var silentRefusals = []string{
 	"record Postgres.PutIssue",
 	"record Postgres.PutMergeSnapshot",
 	"record Postgres.PutReleaseRetry",
+	"record Postgres.PutReviewAssignment",
+	"record Postgres.PutRunWait",
+	"record Postgres.PutStanding",
+	"record Postgres.PutStandingNotingGatewayClass",
+	"record Postgres.PutSubmittedReview",
 	"record Postgres.QueueAdmissionBlock",
+	"record Postgres.RecordLiveStartFailure",
+	"record Postgres.RecordOwnWriteAsker",
+	"record Postgres.RecordRefusedStart",
 	"record Postgres.RefuseBranch",
+	"record Postgres.ReleaseTask",
+	"record Postgres.ReportJoinedStep",
+	"record Postgres.RetractJoinedReport",
 	"record Postgres.RoleRun",
+	"record Postgres.Run",
+	"record Postgres.RunOfWait",
+	"record Postgres.SetPassedHead",
+	"record Postgres.SetSubmittedReviewAttempt",
+	"record Postgres.StartRun",
+	"record Postgres.StartSubmittedReview",
 	"record Postgres.StopTask",
+	"record Postgres.TakeSignOff",
 	"record Postgres.WithdrawDefect",
 	"store PodRecords.ArmPodBackstop",
 	"store PodRecords.RecordVolumeNotice",
@@ -282,6 +336,7 @@ var silentRefusals = []string{
 	"store Store.EndLivePausePodHold",
 	"store Store.EndPauseStop",
 	"store Store.EndPodHoldStreaks",
+	"store Store.HoldPodReplacement",
 	"store Store.IssueRelease",
 	"store Store.IssueReleaseCheck",
 	"store Store.IssueReleaseStop",
@@ -301,23 +356,29 @@ var silentRefusals = []string{
 // silentEmpty are the calls that answer nil, and send no statement, for their zero arguments: each
 // returns at once for an empty key, list or set.
 var silentEmpty = []string{
+	"record Postgres.ArchitectEntries",
 	"record Postgres.ArchitectLaunches",
 	"record Postgres.AssignmentsFor",
+	"record Postgres.CheckStatesSeqs",
 	"record Postgres.ClaimKeptDecisions",
+	"record Postgres.ClearWaitShown",
 	"record Postgres.ClearWaitWithdrawals",
 	"record Postgres.ControllerNoticesPending",
 	"record Postgres.DesignChangesOf",
 	"record Postgres.DesignHistoryUnreadOf",
 	"record Postgres.DispatchChildren",
 	"record Postgres.DispatchIssuesOf",
+	"record Postgres.EntryRuns",
 	"record Postgres.FillTold",
 	"record Postgres.ForgetKeptDecisions",
 	"record Postgres.Gates",
 	"record Postgres.IssuesByKey",
 	"record Postgres.IssuesOf",
+	"record Postgres.OpenRuns",
 	"record Postgres.PhaseEntries",
 	"record Postgres.PhasesOf",
 	"record Postgres.PlansOf",
+	"record Postgres.ProjectionPullRequests",
 	"record Postgres.ProjectClaims",
 	"record Postgres.PullRequestSetsAndMergesOf",
 	"record Postgres.PullRequestSetsOf",
@@ -327,9 +388,12 @@ var silentEmpty = []string{
 	"record Postgres.RoleClaims",
 	"record Postgres.RoleRuns",
 	"record Postgres.RootAsks",
+	"record Postgres.Runs",
 	"record Postgres.SessionOfTree",
 	"record Postgres.StepRuns",
 	"record Postgres.StoppedStep",
+	"record Postgres.SubmittedReviewOf",
+	"record Postgres.SubmittedReviewsOf",
 	"record Postgres.SweepPassedFailures",
 	"record Postgres.TaskPullRequestRowsOf",
 	"record Postgres.TellArchitectsStalled",
@@ -428,6 +492,9 @@ func TestEveryProjectReadOfTreeStateRefusesUnderATreeScope(t *testing.T) {
 			}
 		}
 	}
+	// The boot builds its indexes on a separate connection with no tracer. It does not
+	// use the caller's transaction, and BuildClaimIndexes has its own PostgreSQL tests.
+	delete(calls, "store Store.BuildClaimIndexes")
 	if len(calls) < 400 {
 		t.Fatalf("the test found %d functions to call, fewer than the 400 record's Postgres and store's Store hold: it cannot see the reads", len(calls))
 	}

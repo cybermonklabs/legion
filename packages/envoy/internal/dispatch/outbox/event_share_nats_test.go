@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -332,5 +333,84 @@ func TestRunStandInKeepsTheDocumentOfADocumentAsksReplyWholeThroughNATS(t *testi
 	if listed, _ := payload["ask_sessions"].([]any); payload["ask_id"] != askID || !slices.Equal(listed, []any{owner}) {
 		t.Fatalf("the stand-in names ask %v and its sessions %v, want ask %s and [%s]",
 			payload["ask_id"], payload["ask_sessions"], askID, owner)
+	}
+}
+
+// An answer whose text names many parties records each of them in named_targets, and the outbox
+// sends the answer to each (addAnswerParties): a named session on its own topic. A named Legion
+// controller's plugin reads named_targets to know the answer is addressed to it, and takes the
+// answer only then. Here the answer's text is past the server's maximum payload, so NATS refuses
+// the event and a stand-in goes to each named party in its place, and named_targets encodes past
+// the standInPayloadFieldBytes a stand-in keeps of any other field. The stand-in a named session
+// receives keeps named_targets whole and in order, with the session among them, and leaves out
+// the answer. A session the answer does not name receives nothing.
+func TestRunStandInKeepsAnAnswersNamedPartiesWholeThroughNATS(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	client, subscriber, _ := grantedNATS(t,
+		"notifications.dispatch.>", "notifications.agent.>", "_INBOX.>", "$JS.API.>")
+	const controller = "01a1e182-0be0-7786-b3f7-a997f855c04b"
+	const unnamed = "01a1e182-0be0-7786-b3f7-a997f855c0ff"
+	named := []string{"session:" + controller}
+	for i := range 7 {
+		named = append(named, fmt.Sprintf("session:01a1e182-0be0-7786-b3f7-%012d", i+1))
+	}
+	if encoded, err := json.Marshal(named); err != nil || len(encoded) <= standInPayloadFieldBytes {
+		t.Fatalf("the answer's %d named parties encode to %d bytes (%v), want more than the %d a stand-in keeps of another field",
+			len(named), len(encoded), err, standInPayloadFieldBytes)
+	}
+	controllerTopic := contracts.LegacyAgentSubject(controller)
+	unnamedTopic := contracts.LegacyAgentSubject(unnamed)
+	received := subscribe(t, subscriber, controllerTopic)
+	unaddressed := subscribe(t, subscriber, unnamedTopic)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	askID := seedAsk(t, database, "T-1", model.Actor{Kind: "session", ID: "session-asker"}, "Which region goes first?")
+	text := strings.Repeat("a", 1_200_000)
+	if int64(len(text)) <= subscriber.MaxPayload() {
+		t.Fatalf("an answer of %d bytes fits the server's maximum payload of %d, so it is not refused",
+			len(text), subscriber.MaxPayload())
+	}
+	ask := model.Ask{
+		ID: askID, IssueKey: new("T-1"), Question: "Which region goes first?", State: "answered",
+		Answer: &model.AskAnswer{User: "alice", Selected: []string{}, Text: &text, At: time.Now().UTC()},
+	}
+	event := appendEvent(t, database, broker, model.Event{
+		IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "session", ID: "session-answerer"},
+		Payload: model.AskAnsweredEventPayload{
+			AskEventPayload: model.NewAskEventPayload(ask, model.ReferenceChanges{}, ""),
+			NamedTargets:    named,
+		},
+	})
+	stop := run(t, database, client, broker)
+	defer stop()
+
+	waitFor(t, "the event marked published", func() bool {
+		return publishedAt(t, database, event.ID) != nil
+	})
+	_, payload := eventPayload(t, received, controllerTopic)
+	if payload["payload_omitted"] != true {
+		t.Fatalf("the copy does not say its payload was left out, so it is no stand-in: %v", payload["payload_omitted"])
+	}
+	if _, kept := payload["answer"]; kept {
+		t.Fatalf("the stand-in kept the answer NATS refused, so it is refused too")
+	}
+	listed, _ := payload["named_targets"].([]any)
+	kept := make([]string, 0, len(listed))
+	for _, target := range listed {
+		route, _ := target.(string)
+		kept = append(kept, route)
+	}
+	if !slices.Equal(kept, named) {
+		t.Fatalf("the stand-in's named_targets is %v, want the answer's %d parties whole and in order: %v",
+			payload["named_targets"], len(named), named)
+	}
+	// Everything the outbox published was answered before the event was marked published, so the
+	// server has queued it to the subscriber ahead of the PONG this flush waits for.
+	flushSubscriber(t, subscriber)
+	select {
+	case message := <-unaddressed:
+		t.Fatalf("a session the answer does not name received %q", message.Data)
+	default:
 	}
 }

@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -76,27 +77,43 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// An answer whose question still cites what it cited queues no reconciliation of the
 	// question's references, and settles what the ask owes the reference queues in the statement
 	// that ends its parts' index (docs' planAskPartsCounted).
+	// The ask GET reads its inbound count and its parts' ids in one batch, after the setting that
+	// takes the count's generic plan (attachAskReadFields).
+	// The comment list read once the writes changed it builds from the list its cold read kept: the
+	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
+	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
+	// The ask reads, the answers and the comment posts (an ask reply's among them) each first read
+	// the caller's viewer, one statement and one round trip, before the handler: the hidden-target
+	// check (withinSeenTarget). Here no project is private, so that viewer sees every row and the
+	// check reads nothing more; where one is, it reads whether the caller sees the ask or the issue
+	// too (seenAskStatement, seenIssueStatement).
+	// The change of the block's answer rewrites the answer's part, a block the ask's index held, so
+	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
+	// statement in the batch's last round trip); the first answer only adds the part, which no
+	// reply names yet, and marks nothing.
 	rig.wantStatements = map[string]int{
-		"cookie-get-ask":             11,
-		"bearer-get-ask":             9,
+		"cookie-get-ask":             13,
+		"bearer-get-ask":             11,
 		expertPressColdComments:      5,
-		"cookie-post-answer":         35,
-		"cookie-post-comment":        34,
+		expertPressKeptComments:      8,
+		"cookie-post-answer":         36,
+		"cookie-post-comment":        35,
 		expertPressSendName:          36,
-		expertPressBlockAnswer:       49,
-		expertPressBlockAnswerChange: 54,
-		expertPressAskReply:          36,
+		expertPressBlockAnswer:       50,
+		expertPressBlockAnswerChange: 56,
+		expertPressAskReply:          37,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
 		expertPressColdComments:      5,
-		"cookie-post-answer":         11,
-		"cookie-post-comment":        10,
+		expertPressKeptComments:      8,
+		"cookie-post-answer":         12,
+		"cookie-post-comment":        11,
 		expertPressSendName:          21,
-		expertPressBlockAnswer:       16,
-		expertPressBlockAnswerChange: 20,
-		expertPressAskReply:          11,
+		expertPressBlockAnswer:       17,
+		expertPressBlockAnswerChange: 21,
+		expertPressAskReply:          12,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {
@@ -106,6 +123,29 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	}
 	t.Run(expertPressSendName, func(t *testing.T) { rig.send(t, expertPressSession) })
 	rig.runPreparedWrites(t, issueKey, nil)
+	// A comment of a text no other test writes, posted without display trees, leaves the kept read
+	// a new row whose tree is in no process cache, however the parallel tests that write the
+	// cases' texts have run, so the read reads the new rows' trees.
+	response = sessionRequest(t, rig.handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/comments", map[string]any{
+		"body":  unshownText("A **kept** list's new comment for the statement count."),
+		"actor": map[string]string{"kind": "session", "id": expertPressSession},
+	})
+	if response.Code != http.StatusCreated {
+		t.Fatalf("create the kept list's new comment: status=%d body=%s", response.Code, response.Body.String())
+	}
+	// The comment list read again once the writes above changed it builds from the list its cold
+	// read kept (comment_list_rows.go): in one snapshot it reads the comments marked since, with
+	// their side tables, and keeps every other row.
+	t.Run(expertPressKeptComments, func(t *testing.T) { rig.readKeptComments(t, issueKey) })
+}
+
+// readKeptComments reads issueKey's comment list again once writes changed it, after the
+// background work those writes handed the server has run.
+func (rig *expertPressRig) readKeptComments(t *testing.T, issueKey string) *httptest.ResponseRecorder {
+	t.Helper()
+	awaitQuietDatabase(t, rig.database, false)
+	return rig.request(t, expertPressCase{name: expertPressKeptComments, method: http.MethodGet,
+		path: "/api/v1/issues/" + issueKey + "/comments", status: http.StatusOK})
 }
 
 // documentLockStatement is the statement that takes a document's advisory lock in a transaction
@@ -157,6 +197,7 @@ const (
 	expertPressSendName        = "cookie-keyed-send"
 	expertPressCommentsTree    = "0.body_tree"
 	expertPressColdComments    = "cookie-get-comments-cold"
+	expertPressKeptComments    = "cookie-get-comments-kept"
 	expertPressSession         = "s1"
 	expertPressStoredComment   = "A **stored** comment for the expert press trace."
 	expertPressBaselineComment = expertPressStoredComment + " (1)"
@@ -353,7 +394,7 @@ func newExpertPressRig(t *testing.T, database *store.Store, sessionsJSON string)
 	rig.sends = sends
 	tracer := expertPressTracer{}
 	// Trace the cookie's lookup pool as well as the server's traced pool.
-	sessions := store.NewPgSessionStore(storetest.Traced(t, database.Pool, tracer, nil))
+	sessions := peoplestore.NewPgSessionStore(storetest.Traced(t, database.Pool, tracer, nil))
 	generation, err := sessions.EnsureSession(t.Context(), signedInLogin)
 	if err != nil {
 		t.Fatalf("establish cookie session: %v", err)

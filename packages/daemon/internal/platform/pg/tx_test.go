@@ -20,7 +20,7 @@ func setting(ctx context.Context, t *testing.T, tx Tx, name string) string {
 	return value
 }
 
-func TestTheTypedTransactionRunsInTheModeAndClassItsCallNames(t *testing.T) {
+func TestTheTypedTransactionRunsInTheModeItsCallNames(t *testing.T) {
 	t.Parallel()
 	pool, _ := tracedPool(t, "legion_pg_typed_mode")
 	ctx := InClass(poolguard.WithTransactionTracking(context.Background()), ClassOutbox)
@@ -31,9 +31,6 @@ func TestTheTypedTransactionRunsInTheModeAndClassItsCallNames(t *testing.T) {
 		}
 		if got := setting(ctx, t, tx, "transaction_read_only"); got != "off" || tx.ReadOnly() {
 			t.Errorf("Write's transaction_read_only = %q, ReadOnly = %v, want off and false", got, tx.ReadOnly())
-		}
-		if tx.Class() != ClassOutbox {
-			t.Errorf("Write's class = %s, want %s", tx.Class(), ClassOutbox)
 		}
 		return nil
 	})
@@ -48,9 +45,6 @@ func TestTheTypedTransactionRunsInTheModeAndClassItsCallNames(t *testing.T) {
 			if got := setting(ctx, t, tx, "transaction_read_only"); got != "on" || !tx.ReadOnly() {
 				t.Errorf("Read(%d)'s transaction_read_only = %q, ReadOnly = %v, want on and true", iso, got, tx.ReadOnly())
 			}
-			if tx.Class() != ClassAPI {
-				t.Errorf("Read's class = %s, want %s", tx.Class(), ClassAPI)
-			}
 			return nil
 		})
 		if err != nil {
@@ -59,9 +53,6 @@ func TestTheTypedTransactionRunsInTheModeAndClassItsCallNames(t *testing.T) {
 	}
 	if err := pool.Read(ctx, Isolation(9), func(context.Context, Tx) error { return nil }); err == nil {
 		t.Fatal("Read at an isolation level that does not exist ran")
-	}
-	if FromRaw(nil, ClassFacts).Class() != ClassFacts {
-		t.Fatal("FromRaw does not keep the class its call names")
 	}
 }
 

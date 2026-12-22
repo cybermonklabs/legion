@@ -21,8 +21,7 @@ func oracleInput(t *testing.T, child, input string) string {
 }
 
 // The run-once script and the start script are byte for byte the deployment's own, in each shape
-// it builds them: a plain run, a two-container run with a long wait, a run that prints its log and
-// passes a refusal while Dispatch is stopped, and the start.
+// it builds them: a plain run, a two-container run with a long wait, and the start.
 func TestRunOnceScriptsMatchTheDeployment(t *testing.T) {
 	const cluster, region = "arn:aws:ecs:us-west-2:000000000000:cluster/example", "us-west-2"
 	subnets := []string{"subnet-private-a", "subnet-private-b"}
@@ -38,11 +37,6 @@ func TestRunOnceScriptsMatchTheDeployment(t *testing.T) {
 	backup.taskDefinitionArn, backup.logGroup = task("dispatch-backup-task"), "/ecs/example-dispatch-backup"
 	backup.containerName, backup.exitContainer, backup.otherContainers, backup.waitMinutes = "dispatch-backup", "dispatch-backup", []string{"dispatch-backup-dump"}, 30
 	require.Equal(t, oracleInput(t, "dispatch-backup-first-run", "create"), runOnceScript(backup))
-
-	census := base
-	census.taskDefinitionArn, census.logGroup, census.containerName, census.printLog = task("dispatch-census-task"), "/ecs/example-dispatch-census", "dispatch-census", true
-	census.passing = whileNoTaskRuns(cluster, "example-dispatch", region)
-	require.Equal(t, oracleInput(t, "dispatch-census", "create"), runOnceScript(census))
 
 	require.Equal(t, oracleInput(t, "dispatch-start-if-stopped", "create"),
 		startIfStoppedScript(cluster, "dispatch-service", region, []string{"example-dispatch-restore", "example-dispatch-backup"}))

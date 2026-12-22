@@ -29,10 +29,14 @@ type factGated interface {
 // its own; each such retry is counted and logged (treelock.NoteFallback, which names the write by
 // what). A wait for the gate or a take of the barrier that fails names the write by what; every
 // error of write returns as write answered it, so a caller sees the error its write returned. A
-// write whose commit's outcome the store cannot say is not retried. On a context whose
-// transaction is open, write joins it under a savepoint, in that transaction's connection class,
-// and takes the barrier there with no gate and no retry of its own: the open transaction's runner
-// retries it.
+// write whose commit's outcome the store cannot say is not retried. Each attempt's transaction
+// names read committed, the level every take of the barrier requires (treelock.ErrNotReadCommitted),
+// whatever the database's default: a write that waits on another transaction's write of its row
+// reads that row again once it commits, the claim's message mark of a listener's report among them
+// (store.MarkClaimMessageTx), where at repeatable read it fails to serialize instead. On a context
+// whose transaction is open, write joins it under a savepoint, in that transaction's connection
+// class, and takes the barrier there with no gate and no retry of its own: the open transaction's
+// runner retries it.
 func TransactScoped(ctx context.Context, pool TxPool, what string, scope treelock.Scope, write func(context.Context, pgx.Tx) error) error {
 	if pg.CommitScoped(ctx) {
 		return pg.TransactRaw(ctx, pool, pgx.TxOptions{}, scopedWrite(what, scope, write, nil, nil))
@@ -115,7 +119,7 @@ func scopedAttempt(ctx context.Context, pool TxPool, what string, scope treelock
 	}
 	defer release()
 	var taken []string
-	err := pg.TransactRaw(ctx, pool, pgx.TxOptions{}, scopedWrite(what, scope, write, release, &taken))
+	err := pg.TransactRaw(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, scopedWrite(what, scope, write, release, &taken))
 	return taken, err
 }
 

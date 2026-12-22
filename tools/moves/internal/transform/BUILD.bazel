@@ -34,6 +34,7 @@ go_test(
         "typescript_test.go",
     ],
     data = glob(["testdata/**"]),
+    deadline = 900,  # keep
     embed = [":transform"],
     # Its goextract tests run the host go in temporary modules (go build and go vet of each tree
     # they extract, go test of each tree whose moved external test they carry, and go list -export

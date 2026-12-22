@@ -390,11 +390,13 @@
   "GET /api/v1/search": [
     "/results/*/href",
     "/results/*/snippet",
-    "/results/*/snippet_tree"
+    "/results/*/snippet_tree",
+    "/results/*/snippet_tree_task_comments"
   ],
   "GET /api/v1/search/results": [
     "/results/*/href",
     "/results/*/snippet",
-    "/results/*/snippet_tree"
+    "/results/*/snippet_tree",
+    "/results/*/snippet_tree_task_comments"
   ]
 }

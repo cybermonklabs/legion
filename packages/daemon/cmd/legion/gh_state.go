@@ -12,11 +12,18 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// The stores `legion gh` keeps for its call log (appendGhCallLog), copies of gh's help
-// (ghHelpKeep) and sealed REST answers (ghRelayCache) share these helpers: a directory that
-// is no link, and a file that is no link, each owned by this process's user with no permission
-// for its group or for others (ghPrivate), and a file written whole or not at all
-// (ghReplaceFile). The REST cache also seals answers against readers with the same user.
+// The stores `legion gh` keeps under a legion-gh directory, its call log (appendGhCallLog), the
+// file its guard's visibility reads hand their counts through (openGuardFile) and the journal of
+// its sessions' comments (ghKeyedWrites) in the role's state
+// home, $XDG_STATE_HOME where the pane holds an absolute one and $HOME/.local/state where it does
+// not (xdgstate.StateHome), its copies of gh's help (ghHelpKeep) in the role's own state volume (or
+// the state home where there is none), and its sealed REST answers and its record of the finished
+// objects its pod read (ghRelayCache) in the user's
+// cache directory, make their directories, open their files and write them through these helpers,
+// so all of them hold one rule: a directory that is no link, and a file that is no link, each owned
+// by this process's user with no permission for its group or for others (ghPrivate), and a file
+// written whole or not at all (ghReplaceFile). The REST cache also seals answers against readers
+// with the same user.
 
 // ghStateDir makes dir with mode 0700 where it is missing and says whether it is one this user may
 // write a store into: a directory, not a link to one, owned by uid, which it then sets to mode 0700.
@@ -123,7 +130,7 @@ func ghOpenedAs(file *os.File, path string, kind fs.FileMode, uid int) (os.FileI
 
 // ghWithDirLock serializes a store on a stable, private lock inode. Check both descriptors
 // against their paths, including on kernels that follow links despite O_NOFOLLOW.
-// Work that must not start after cancellation checks ctx.Err inside work. Refunds may proceed.
+// Work that must not start after cancellation checks ctx.Err inside work.
 func ghWithDirLock(ctx context.Context, dir string, uid int, work func() error) error {
 	if dir == "" || !ghStateDir(dir, uid) {
 		return fs.ErrPermission
@@ -153,8 +160,8 @@ func ghWithDirLock(ctx context.Context, dir string, uid int, work func() error) 
 }
 
 // ghFlockContext follows workspace.CloneLocker.LockContext's nonblocking flock and ticker
-// pattern. Try once even after cancellation: an uncontended refund can still return its charge.
-// Callers that must not start canceled work check ctx.Err after taking the lock.
+// pattern. It takes an uncontended lock even after cancellation, so callers that must not start
+// canceled work check ctx.Err after taking the lock.
 func ghFlockContext(ctx context.Context, file *os.File) error {
 	var tick *time.Ticker
 	defer func() {

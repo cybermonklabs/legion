@@ -2,16 +2,15 @@ package main
 
 import (
 	"bytes"
-	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/sjawhar/legion/daemon/internal/fault"
 )
 
 // The places the counting rule puts a process of the role.
@@ -202,7 +201,7 @@ func takeCensus(known map[int]bool, ns namespaces, detailed bool) censusRecord {
 		}
 		id, err := nsOfPath(link)
 		switch {
-		case errors.Is(err, fs.ErrNotExist), errors.Is(err, syscall.ESRCH):
+		case err != nil && fault.ProcError(fault.ProcAlive, err).Class == fault.Gone:
 			continue // it ended since the listing
 		case err != nil:
 			census.Container++

@@ -79,7 +79,7 @@ func TestMarkdownPastTheElementLimitIsRefusedBeforeItIsBuilt(t *testing.T) {
 			parse func(string, *WriteBudget) error
 		}{
 			{"document", func(markdown string, budget *WriteBudget) error {
-				_, err := parseForWrite(markdown, nil, true, "", budget)
+				_, err := parseForWrite(markdown, nil, budget)
 				return err
 			}},
 			{"fragment", func(markdown string, budget *WriteBudget) error {
@@ -346,6 +346,29 @@ func TestATableThePaddingRefusesMeasuresPastTheLimit(t *testing.T) {
 	}
 	if size := MeasureDocument(table); !size.TooHeavy() {
 		t.Fatalf("the table measures %+v, want it past the limit", size)
+	}
+}
+
+// A document that starts with a byte order mark measures the elements of the document without
+// it, as the upload's parse reads it past the mark: front matter behind the mark weighs nothing,
+// and the blocks behind it weigh what they weigh at the start. Its bytes are its own, the mark's
+// three among them. A second mark is text, so the front matter behind two marks is a heading and
+// its text, which weigh more.
+func TestMeasureDocumentDropsOneLeadingByteOrderMark(t *testing.T) {
+	t.Parallel()
+	const frontMatter = "---\ntitle: x\n---\n\n# a\n"
+	for _, text := range []string{frontMatter, "# a\n\n- [x] b\n\n| h |\n| - |\n| c |\n"} {
+		plain := MeasureDocument(text)
+		markdown := "\ufeff" + text
+		want := DocumentSize{Bytes: len(text) + 3, Elements: plain.Elements, Counted: true}
+		if size := MeasureDocument(markdown); !plain.Counted || size != want {
+			t.Errorf("MeasureDocument(%q) = %+v, want %+v, the elements of %q (%+v) and the mark's bytes", markdown, size, want, text, plain)
+		}
+	}
+	plain := MeasureDocument(frontMatter)
+	twice := "\ufeff\ufeff" + frontMatter
+	if size := MeasureDocument(twice); !size.Counted || size.Elements <= plain.Elements || size.Bytes != len(twice) {
+		t.Errorf("MeasureDocument(%q) = %+v, want more elements than the %d of %q, the second mark's line no front matter", twice, size, plain.Elements, frontMatter)
 	}
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // What a registration on an ancestor's approval does beyond a person's approval of the root's own
@@ -65,11 +66,12 @@ func standsOn(gate record.DesignGate, basis record.GateBasis) bool {
 // (BASIS_ACCEPTED, R1's first condition), and answers that refusal, or a result that refuses
 // nothing. register_gate read the ancestor outside any transaction, and an ancestor's sign-off,
 // or its close_root, can commit between that read and this one. Each applies as a fact, under the
-// project barrier every fact holds exclusive (treelock), so the two apply in one order: a sign-off or
-// close applied first is read here, the close by the status it wrote on the ancestor's record
-// before Dispatch's event of it comes back, and refuses the registration; one applied after reads
-// the row the registration wrote among the roots that rest on the ancestor (record.RestingRoots)
-// and is refused itself (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). The refusal writes nothing and leaves
+// project barrier and the ancestor's key, or the exclusive barriers of both projects (treelock),
+// so the two apply in one order: a sign-off or close applied first is read here, the close by the
+// status it wrote on the ancestor's record before Dispatch's event of it comes back, and refuses
+// the registration; one applied after reads the row the registration wrote among the roots that
+// rest on the ancestor (record.RestingRoots) and is refused itself
+// (SIGNOFF_RESTING_ROOT_IN_WORKFLOW). The refusal writes nothing and leaves
 // the fact unspent (intake.Result.Unspent): its cause can clear, as a move of the ancestor back out
 // of its retro clears it, and a call made again is then judged afresh rather than answered as one
 // already applied. A step the deployment does not gate takes no basis (registeredBasis), so it
@@ -80,6 +82,9 @@ func (e *Engine) acceptedBasis(ctx context.Context, tx pgx.Tx, fact intake.GateR
 		return intake.Result{}, nil
 	}
 	ancestor := fact.Basis.Issue
+	if err := treelock.ProjectReadOfAncestors(ctx, tx, ancestor); err != nil {
+		return intake.Result{}, err
+	}
 	why, _, err := record.BasisAcceptance(ctx, e.store, tx, ancestor)
 	if err != nil || why == "" {
 		return intake.Result{}, err
@@ -368,6 +373,9 @@ func (e *Engine) queueRestingEnded(ctx context.Context, tx pgx.Tx, root record.I
 	if e.ofAnotherProject(basis.Issue) {
 		return e.queueRestingRoot(ctx, tx, root, step, basis, event, what)
 	}
+	if err := treelock.ProjectReadOfAncestors(ctx, tx, basis.Issue); err != nil {
+		return err
+	}
 	lingers, err := record.TreeLingers(ctx, e.store, tx, basis.Issue)
 	if err != nil {
 		return err
@@ -426,6 +434,9 @@ func servesOpening(root, ancestor string) string {
 func (e *Engine) ancestorInLiveTree(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	if e.ofAnotherProject(key) {
 		return false, nil
+	}
+	if err := treelock.ProjectReadOfAncestors(ctx, tx, key); err != nil {
+		return false, err
 	}
 	ancestor, err := e.store.Issue(ctx, tx, key)
 	if err != nil || ancestor == nil || ancestor.Tree == "" {
@@ -1292,8 +1303,6 @@ func (e *Engine) readBasisOnCue(ctx context.Context, tx pgx.Tx, fact intake.Fact
 		}
 		gates, err = e.store.GatesByPendingAsk(ctx, tx, fact.Key, fact.Ask)
 	case intake.DispatchIssue:
-		// The read below crosses trees; the ancestor guard allows it under the issue's key, which
-		// the update's scope holds (intake.ScopeOf).
 		if !fact.ShowsLeave() {
 			return nil
 		}
@@ -1468,6 +1477,17 @@ func PendingOn(ctx context.Context, store record.Store, tx pgx.Tx, ancestor stri
 // takes no event, as artifactIgnored rules for a root's own document, and a step of a root the
 // daemon no longer records has no root to act on, so neither is done.
 func (e *Engine) eachWaitingRoot(ctx context.Context, tx pgx.Tx, gates []record.DesignGate, do func(root record.Issue, gate record.DesignGate) error) error {
+	var keys []string
+	for _, gate := range gates {
+		if e.gatesStep(gate.Step) && (len(keys) == 0 || keys[len(keys)-1] != gate.Issue) {
+			keys = append(keys, gate.Issue)
+		}
+	}
+	if len(keys) != 0 {
+		if err := treelock.ProjectReadOfIssues(ctx, tx, keys...); err != nil {
+			return err
+		}
+	}
 	for _, gate := range gates {
 		if !e.gatesStep(gate.Step) {
 			continue
@@ -1508,26 +1528,26 @@ func (e *Engine) eachWaitingRoot(ctx context.Context, tx pgx.Tx, gates []record.
 // registration as it is. A read of a root of another generation, or of a step that no longer waits
 // on that request at that version under that same registration, changes nothing: a read applied
 // first opened or ended it, an act of the root's own document, an event of the ancestor's issue or
-// the daemon's own move of the ancestor ended it, or a registration since replaced it.
+// the daemon's own move of the ancestor ended it, or a registration since replaced it. The leave's
+// drop and the seed's executor ask the same fence of a seed that waits to run
+// (PendingBasisSeedWaits).
 func (e *Engine) pendingBasisRead(ctx context.Context, tx pgx.Tx, fact intake.PendingBasisRead) (intake.Result, error) {
-	root, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || root == nil || root.Generation != fact.Generation {
-		return intake.Result{}, err
-	}
-	gates, err := e.store.GatesOf(ctx, tx, root.Key)
-	if err != nil {
+	seed := record.PendingBasisSeed{Step: fact.Step, ArtifactID: fact.ArtifactID, BasisArtifactID: fact.BasisArtifactID, BasisVersion: fact.BasisVersion,
+		Ask: fact.Ask, Generation: fact.Generation, RegisteredAt: fact.RegisteredAt}
+	root, gate, waits, err := seedWait(ctx, e.store, tx, fact.Issue, seed)
+	if err != nil || root == nil {
 		return intake.Result{}, err
 	}
 	step := fact.Step.OrSpec()
-	gate, ok := gates[step]
-	if !ok || !e.gatesStep(step) || !gate.PendingOnBasis() || gate.ArtifactID != fact.ArtifactID || gate.Basis.ArtifactID != fact.BasisArtifactID ||
-		gate.Basis.Version != fact.BasisVersion || gate.Basis.Pending.Ask != fact.Ask ||
-		!gate.Basis.RegisteredAt.Equal(fact.RegisteredAt) {
+	if !waits || !e.gatesStep(step) {
 		e.logOnCommit(ctx, "workflow: the pending-basis seed read a wait that has opened or ended since, and changes nothing", "issue", root.Key,
 			"step", step, "basis", fact.BasisArtifactID, "basis_version", fact.BasisVersion, "ask", fact.Ask)
 		return intake.Result{}, nil
 	}
 	basis := *gate.Basis
+	if err := treelock.ProjectReadOfAncestors(ctx, tx, basis.Issue); err != nil {
+		return intake.Result{}, err
+	}
 	reasserted, err := record.ReassertedStatuses(ctx, e.store, tx, basis.Issue)
 	if err != nil {
 		return intake.Result{}, err
@@ -1555,6 +1575,33 @@ func (e *Engine) pendingBasisRead(ctx context.Context, tx pgx.Tx, fact intake.Pe
 		return intake.Result{Unspent: suppressed}, nil
 	}
 	return intake.Result{}, err
+}
+
+// PendingBasisSeedWaits says whether seed, a pending-basis seed of the root key, reads a wait its
+// fact could still open or end: the fence pendingBasisRead applies before it judges, short of the
+// deployment's gated steps, which the outbox does not hold. Where it answers false the read would
+// change nothing, so the leave drops such a seed that waits to run (dropUnreadRows) and the
+// outbox finishes one without reading Dispatch: while Dispatch fails, such a read would retry for
+// ever, since no event waits on it.
+func PendingBasisSeedWaits(ctx context.Context, store record.Store, tx pgx.Tx, key string, seed record.PendingBasisSeed) (bool, error) {
+	_, _, waits, err := seedWait(ctx, store, tx, key, seed)
+	return waits, err
+}
+
+// seedWait reads the root key and the gate of seed's step, and says whether that gate still waits
+// on seed (record.DesignGate.WaitsOnSeed). The root is nil where key has no record or stands at
+// another generation than the one that registered the step.
+func seedWait(ctx context.Context, store record.Store, tx pgx.Tx, key string, seed record.PendingBasisSeed) (*record.Issue, record.DesignGate, bool, error) {
+	root, err := store.Issue(ctx, tx, key)
+	if err != nil || root == nil || root.Generation != seed.Generation {
+		return nil, record.DesignGate{}, false, err
+	}
+	gates, err := store.GatesOf(ctx, tx, root.Key)
+	if err != nil {
+		return nil, record.DesignGate{}, false, err
+	}
+	gate, ok := gates[seed.Step.OrSpec()]
+	return root, gate, ok && gate.WaitsOnSeed(seed), nil
 }
 
 // basisChangesRead applies the gate seed's read of a person's changes request on the ancestor's

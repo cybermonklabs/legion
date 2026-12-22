@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"runtime"
 	"runtime/debug"
 	"slices"
@@ -113,29 +114,64 @@ func (p *Pool) logger() *slog.Logger {
 	return slog.Default()
 }
 
+// Logger is the pool's log, where its refusals and Transact's lines about a commit are written:
+// the logger its Wrap or Open was given (WithLog), else the process's default logger. The store
+// writes its own lines about the pool's work there too.
+func (p *Pool) Logger() *slog.Logger { return p.logger() }
+
 // storableArgs is the argument rule: args, with each string argument that the store's text rule
 // changes (storetext.Changes) given as a *string to the same text, in a copy of args. pgx sends a
 // plain string in text format as it is, without asking the codec of its parameter's type, and a
 // *string reaches that codec (the codec rule, registerStorableCodecs), which knows whether the
-// parameter is text or jsonb and applies that type's rule. Every other argument stays as it is,
-// and so does a leading pgx option such as pgx.QueryExecModeSimpleProtocol. A call whose strings
-// the rule keeps gets args itself back, with no allocation.
+// parameter is text or jsonb and applies that type's rule. A pgx.NamedArgs or pgx.StrictNamedArgs
+// gets the same rule on its values, in a copy of the map, since pgx binds those values as it binds
+// positional ones. Every other argument stays as it is, and so does a leading pgx option such as
+// pgx.QueryExecModeSimpleProtocol. A call whose strings the rule keeps gets args itself back, with
+// no allocation.
 func storableArgs(args []any) []any {
 	var storable []any
 	for i, arg := range args {
-		s, ok := arg.(string)
-		if !ok || !storetext.Changes(s) {
+		var replaced any
+		changed := false
+		switch arg := arg.(type) {
+		case string:
+			if changed = storetext.Changes(arg); changed {
+				replaced = new(arg)
+			}
+		case pgx.NamedArgs:
+			replaced, changed = storableNamed(arg)
+		case pgx.StrictNamedArgs:
+			replaced, changed = storableNamed(arg)
+		}
+		if !changed {
 			continue
 		}
 		if storable == nil {
 			storable = slices.Clone(args)
 		}
-		storable[i] = new(s)
+		storable[i] = replaced
 	}
 	if storable == nil {
 		return args
 	}
 	return storable
+}
+
+// storableNamed is named with the argument rule on its string values, in a copy, and whether the
+// rule changed any.
+func storableNamed[M ~map[string]any](named M) (M, bool) {
+	var storable M
+	for name, value := range named {
+		s, ok := value.(string)
+		if !ok || !storetext.Changes(s) {
+			continue
+		}
+		if storable == nil {
+			storable = maps.Clone(named)
+		}
+		storable[name] = new(s)
+	}
+	return storable, storable != nil
 }
 
 // guard refuses a connection to a caller that already holds one, and logs the stack that asked
@@ -463,7 +499,7 @@ func (p *Pool) Close() { p.pool.Close() }
 
 // Reset closes every connection the pool holds idle and takes back every connection in use as it
 // is given back, so the work after it runs on connections opened since: the daemon's stop resets
-// the pool before it stamps the boot's end (daemon.go).
+// the pool before it stamps the boot's end (daemon_shutdown.go).
 func (p *Pool) Reset() { p.pool.Reset() }
 
 // Config returns a copy of the pool's configuration, which is how a caller reads the DSN the pool

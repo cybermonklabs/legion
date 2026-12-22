@@ -18,9 +18,11 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
-// postgresImage is the client every Dispatch database task but the backup's dump runs; it matches
-// the server's major version, 16, so a dump the backup writes restores as built.
-const postgresImage = "postgres:16.11-alpine"
+// postgresImage is the client every Dispatch database task runs, by digest so a tag pushed again
+// changes nothing a task runs; it matches the server's major version, 16, so a dump the backup
+// writes restores as built. databaseClientImage replaces it for the bootstrap and the restore,
+// never for the backup's dump.
+const postgresImage = "postgres:16.11-alpine@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2"
 
 // databaseServer is the PostgreSQL server Dispatch's database lives on: its endpoint, the
 // valueFrom of the master password, the secret the bootstrap's execution role reads it from, the
@@ -211,7 +213,7 @@ func (b *dispatchBuild) newBootstrap() error {
 			}
 			return core.PyJSON([]core.Object{{
 				{Key: "name", Value: container},
-				{Key: "image", Value: postgresImage},
+				{Key: "image", Value: s.databaseClientImage},
 				{Key: "essential", Value: true},
 				{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
 				{Key: "command", Value: []string{bootstrapScript(bundle, roles)}},
@@ -255,19 +257,16 @@ func (b *dispatchBuild) runOnce(part string, task *ecs.TaskDefinition, logs *clo
 ) (*local.Command, error) {
 	return newRunOnce(b.ctx, b.s.logical(part), onceTaskPlace{
 		cluster: b.cluster, securityGroup: b.taskGroup, subnets: b.subnetIds, region: b.region,
-		passingFamily: b.s.physical(""),
-		waits:         append(slices.Clip(b.network.egress()), b.groupRules...),
+		waits: append(slices.Clip(b.network.egress()), b.groupRules...),
 	}, task, logs, t, timeout, triggers, withOpts(b.child, opts...)...)
 }
 
 // onceTaskPlace is where a run-once task runs: its cluster, security group, subnets and region,
-// the family no task of which may run for a passing exit, and what the task waits for before it
-// starts: the egress of a network the component made and the rules of a group it made, which the
-// provider leaves the group without until they exist.
+// and what the task waits for before it starts: the egress of a network the component made and
+// the rules of a group it made, which the provider leaves the group without until they exist.
 type onceTaskPlace struct {
 	cluster, securityGroup, region pulumi.StringOutput
 	subnets                        pulumi.StringArrayOutput
-	passingFamily                  string
 	waits                          []pulumi.Resource
 }
 
@@ -279,9 +278,6 @@ func newRunOnce(ctx *pulumi.Context, logical string, place onceTaskPlace, task *
 	script := pulumi.All(place.cluster, task.Arn, place.securityGroup, logs.Name, place.subnets, place.region).ApplyT(func(v []any) string {
 		t.cluster, t.taskDefinitionArn, t.securityGroup, t.logGroup, t.subnets, t.region =
 			v[0].(string), v[1].(string), v[2].(string), v[3].(string), v[4].([]string), v[5].(string)
-		if t.passing != nil {
-			t.passing = whileNoTaskRuns(t.cluster, place.passingFamily, t.region)
-		}
 		return runOnceScript(t)
 	}).(pulumi.StringOutput)
 	if len(place.waits) > 0 {

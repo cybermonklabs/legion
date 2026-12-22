@@ -14,8 +14,9 @@ The broker runs on a free port, trusts that issuer for both uses, and serves its
 front the script binds first. It needs Go, `jq`, `curl` and a
 Postgres server: by default it
 starts one in Docker through `packages/envoy/scripts/dev-postgres.sh` (a container named
-`dispatch-pg`, reused when it is there; one made from another image than that script's is
-refused, with the commands that move its data onto the right one). Without Docker, run Postgres
+`dispatch-pg`, reused when it is there; one made from another image than that script's, or whose
+server runs, or would start, without that script's settings, is refused, with the commands that
+move its data onto the right one). Without Docker, run Postgres
 yourself and set `DEV_BROKER_POSTGRES_URL` to `postgres://<user>@<host>:<port>/<database>`, for a
 role that may create databases; the script then creates and drops its database there with `psql`.
 

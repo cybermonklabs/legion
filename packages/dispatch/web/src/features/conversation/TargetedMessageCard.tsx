@@ -4,7 +4,7 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import type { ReactNode } from "react";
 
-import type { Actor, Agent, MessageDeliveryMode } from "../../api/types";
+import type { Actor, AgentStateRow, MessageDeliveryMode } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -27,19 +27,20 @@ import {
   withGuidance,
 } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
+import { useTabAgents } from "./tab-values";
 
 /** The current live capabilities behind a stored delivery target - a bare session, or a role
  *  re-resolved to whoever holds it now, since a role's holder can change between a recorded
  *  attempt and a retry rendered from it. `undefined` means unknown (no live registration),
  *  which every caller treats as permissive rather than as a reason to disable a control. So does
- *  an `agents` roster of `undefined`, which a caller passes while its read of the agent list is
- *  not current (`useAgents`): a refilling or unreachable list says nothing about what a session
- *  takes. Every retry control must resolve through this from the delivery's own stored target -
- *  never from the attempt's recorded session, and never from an enclosing agent/session
+ *  an `agents` roster of `undefined`, which a caller passes while its read of the registry is
+ *  not current (`useAgentStates`): a refilling or unreachable read says nothing about what a
+ *  session takes. Every retry control must resolve through this from the delivery's own stored
+ *  target - never from the attempt's recorded session, and never from an enclosing agent/session
  *  context, both of which can go stale after a role hands off. */
 export function capabilitiesForTarget(
   target: string | null | undefined,
-  agents: readonly Agent[] | undefined
+  agents: readonly Pick<AgentStateRow, "capabilities" | "roles" | "session_id">[] | undefined
 ): readonly string[] | undefined {
   if (target === null || target === undefined || agents === undefined) return undefined;
   // A session the roster names that advertises no capability takes none, so its empty list is
@@ -55,6 +56,16 @@ export function capabilitiesForTarget(
   }
   return undefined;
 }
+
+/** What a retry row judges its target's modes by: the capabilities its host judged
+ *  (`capabilitiesForTarget`, `undefined` while unknown), or the delivery's stored target alone,
+ *  which the row judges against the Conversation tab's roster (`useTabAgents`) as it draws. A
+ *  card or a reply that read the roster itself would draw its text and every reply again at each
+ *  change of it, and the tab's roster changes each time a newly drawn card brings a target whose
+ *  row is not read yet. */
+export type RetryCapabilities =
+  | { readonly judged: readonly string[] | undefined }
+  | { readonly tabTarget: string | null | undefined };
 
 export interface TargetedMessageAttempt {
   /** The session took this attempt's message as its user's own turn and told Dispatch so: it
@@ -221,29 +232,30 @@ export function DeliveryStatus({
  *  second delivery, or no delivery, under a promise of one. The mode-change actions have no such
  *  limit: they are a different key and are honestly labelled "instead". */
 export function DeliveryRetry({
-  canAside,
-  canBtw,
-  canSteer,
+  capabilities,
   latest,
   onRetry,
   retrying,
   targetName,
 }: {
-  canAside: boolean;
-  canBtw: boolean;
-  canSteer: boolean;
+  capabilities: RetryCapabilities;
   /** The attempt this row retries; a message with none retries as a Send. */
   latest: TargetedMessageAttempt | undefined;
   onRetry: (delivery: MessageDeliveryMode) => void;
   retrying: boolean;
   targetName: AgentPart;
 }): ReactNode {
+  const tabAgents = useTabAgents();
+  const taken =
+    "judged" in capabilities
+      ? capabilities.judged
+      : capabilitiesForTarget(capabilities.tabTarget, tabAgents);
   const mode = latest?.delivery ?? "steer";
   const sameModeRetry = latest !== undefined && isSafeRetry(latest);
   const supports: Record<MessageDeliveryMode, boolean> = {
-    aside: canAside,
-    btw: canBtw,
-    steer: canSteer,
+    aside: taken?.includes("aside") !== false,
+    btw: taken?.includes("btw") !== false,
+    steer: taken?.includes("steer") !== false,
   };
   return (
     <div className="mt-3 flex flex-wrap gap-3">
@@ -268,13 +280,13 @@ export function DeliveryRetry({
         <div>
           <button
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            disabled={!canBtw}
+            disabled={!supports.btw}
             {...heldPress(retrying, () => onRetry("btw"))}
             type="button"
           >
             Use {MODE_LABELS.btw} instead
           </button>
-          {canBtw ? null : (
+          {supports.btw ? null : (
             <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
               <AgentParts parts={[targetName, ` does not support ${MODE_LABELS.btw}.`]} />
             </p>
@@ -285,19 +297,19 @@ export function DeliveryRetry({
         <div>
           <button
             className={`min-h-11 rounded-lg border px-3 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText}`}
-            disabled={!canSteer}
+            disabled={!supports.steer}
             {...heldPress(retrying, () => onRetry("steer"))}
             type="button"
           >
             Use {MODE_LABELS.steer} instead
           </button>
-          {canSteer ? null : (
+          {supports.steer ? null : (
             <p className={`mt-1 text-xs ${textMutedOnSurface}`}>
               <AgentParts
                 parts={[
                   targetName,
                   ` does not support ${MODE_LABELS.steer}`,
-                  canBtw ? ` — use ${MODE_LABELS.btw}.` : ".",
+                  supports.btw ? ` — use ${MODE_LABELS.btw}.` : ".",
                 ]}
               />
             </p>
@@ -312,9 +324,7 @@ interface TargetedMessageCardProps {
   /** The session that answered the message, once one did; the card then reads "Answered by". */
   readonly answeredBy?: Actor;
   readonly body: ReactNode;
-  readonly canAside: boolean;
-  readonly canBtw: boolean;
-  readonly canSteer: boolean;
+  readonly capabilities: RetryCapabilities;
   readonly current?: boolean;
   /** The message's deletion, where its author deleted it (`postDeletion`): a deleted message is
    *  sent again in no mode (`resendable`), so the card keeps no retry row, and it takes no reply
@@ -339,9 +349,7 @@ interface TargetedMessageCardProps {
 export function TargetedMessageCard({
   answeredBy,
   body,
-  canAside,
-  canBtw,
-  canSteer,
+  capabilities,
   current = false,
   deleted,
   deliveries,
@@ -382,9 +390,7 @@ export function TargetedMessageCard({
       />
       {retry === undefined ? null : (
         <DeliveryRetry
-          canAside={canAside}
-          canBtw={canBtw}
-          canSteer={canSteer}
+          capabilities={capabilities}
           latest={deliveries.at(-1)}
           onRetry={retry}
           retrying={retrying}

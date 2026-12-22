@@ -76,7 +76,7 @@ output=$(jq -R -n -r --rawfile results "$results" --arg mode "$mode" --arg detec
   # The admission pass and the facts that run one.
   def admission: ["OwedPass", "ControllerTick", "DispatchConsumerPosition", "SignalDeadline", "P0BoundChanged",
     "RankDecisionRead", "RankExpired", "EntrySweep", "LingerDeadline", "ProjectResumed", "DaemonBooted",
-    "CatchUpApplied", "ProjectUpdated"];
+    "CatchUpApplied", "ProjectUpdated", "MergeRead"];
   # The types the spec makes exclusive: the admission pass and the facts that run one, the moves and
   # adoption of issues between trees, and the two boot repairs.
   def exclusive_by_spec: admission + ["ChildAdoption", "Handover", "ReparentRead", "OwnersAcceptanceRepair",

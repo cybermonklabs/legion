@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testgolden"
@@ -79,6 +80,7 @@ admission_cap: 1
 postgres_dsn: postgres://legion@127.0.0.1:5432/legion
 dispatch_url: https://dispatch.internal.example
 dispatch_token_file: /var/run/legion/DISPATCH_TOKEN
+dispatch_token_broker: true
 envoy_url: http://envoy-listener.internal.example:9020
 nats_urls: [nats://nats.internal.example:4222]
 projects:
@@ -164,6 +166,15 @@ func (r *stateGoldenRig) stamped(t *testing.T, live time.Time) time.Time {
 	}
 	t.Fatalf("the database stamped %s, before the seed began at %s", live, r.windows[0].live)
 	return time.Time{}
+}
+
+func (r *stateGoldenRig) fixedKey(t *testing.T, key string) string {
+	t.Helper()
+	id, createdAt, ok := record.ParseOutboxKey(key)
+	if !ok || createdAt.IsZero() {
+		t.Fatalf("a state message went out under %q, which names no row and its created_at", key)
+	}
+	return record.OutboxPublishKey(id, r.stamped(t, createdAt))
 }
 
 // onFixedClock is a time the state serves, put on the fixed clock: nil where the state serves none,
@@ -285,7 +296,7 @@ func (r *stateGoldenRig) record(t *testing.T, name string) stateEventsStep {
 		decodeState(t, publish.topic, publish.message, publish.key, encoded)
 		step.Messages = append(step.Messages, listenerEnvelope{
 			EventID: stateGoldenID("event", message.FirstSeq), Source: "agent", SourceEventID: stateGoldenID("source event", message.FirstSeq),
-			Topic: publish.topic, DedupeKey: publish.key, IssuedAt: at.UnixMilli(), PayloadSummary: publish.message,
+			Topic: publish.topic, DedupeKey: r.fixedKey(t, publish.key), IssuedAt: at.UnixMilli(), PayloadSummary: publish.message,
 			Payload: string(encoded), TraceID: stateGoldenID("trace", message.FirstSeq),
 		})
 	}
@@ -406,7 +417,7 @@ func TestStateEventsGolden(t *testing.T) {
 	r.begin(t, stateGoldenStart.Add(-time.Minute))
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		for _, seeded := range []record.Issue{issue("LEGION-2", phase.Admitted, "todo", "B"), shipped} {
-			if err := records.PutIssue(ctx, tx, seeded); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, seeded, seeded.Phase); err != nil {
 				return err
 			}
 		}
@@ -447,7 +458,7 @@ func TestStateEventsGolden(t *testing.T) {
 					Status: record.Carry("todo"), Parent: record.Carry(""), Blockers: record.Carry([]string{})}); err != nil {
 					return err
 				}
-				if err := r.scoped.PutIssue(ctx, tx, root); err != nil {
+				if err := recordtest.WriteIssue(ctx, tx, r.scoped, root); err != nil {
 					return err
 				}
 				if err := r.scoped.PutSlot(ctx, tx, record.Slot{Issue: root.Key, Index: 0, AdmittedAt: r.now}); err != nil {
@@ -484,12 +495,18 @@ func TestStateEventsGolden(t *testing.T) {
 		}},
 		{"the root waits on a person", func(t *testing.T) {
 			root.Phase, root.Awaiting = phase.AwaitingPerson, &record.Awaiting{Ask: "ask-1", Since: record.EventMark{Seq: 2, At: r.now}}
-			r.pass(t, func(ctx context.Context, tx pgx.Tx) error { return r.scoped.PutIssue(ctx, tx, root) })
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := seedIssueAt(ctx, tx, r.scoped, root, phase.AwaitingPerson)
+				return err
+			})
 		}},
 		{"the person answers the root", func(t *testing.T) {
 			answered := r.now
 			root.Awaiting.AnsweredAt, root.Awaiting.AnsweredBy, root.Awaiting.AnsweredDetail = &answered, record.AnsweredByAsk, "ask-1"
-			r.pass(t, func(ctx context.Context, tx pgx.Tx) error { return r.scoped.PutIssue(ctx, tx, root) })
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := seedIssueAt(ctx, tx, r.scoped, root, phase.AwaitingPerson)
+				return err
+			})
 		}},
 		// One pass takes the root's slot away for a wait and grants it again, as promotion does,
 		// clearing the wait's mark: the slot the transaction commits is the one it began with.
@@ -506,7 +523,10 @@ func TestStateEventsGolden(t *testing.T) {
 		}},
 		{"the shipped root's tree is cleared", func(t *testing.T) {
 			shipped.Tree = ""
-			r.pass(t, func(ctx context.Context, tx pgx.Tx) error { return r.scoped.PutIssue(ctx, tx, shipped) })
+			r.pass(t, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := seedIssueAt(ctx, tx, r.scoped, shipped, phase.Done)
+				return err
+			})
 		}},
 		// An operator's claim on an issue the workflow does not record lists the issue at
 		// unrecorded (projection/project.go), so its first claim write names that phase too.

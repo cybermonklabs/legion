@@ -43,7 +43,8 @@
       "verification_artifact_id": "",
       "plan_artifact_id": "",
       "decisions_artifact_id": "",
-      "last_seq": 5
+      "last_seq": 5,
+      "rank_revision": 0
     },
     "changed": [
       {
@@ -93,7 +94,8 @@
           "verification_artifact_id": "",
           "plan_artifact_id": "",
           "decisions_artifact_id": "",
-          "last_seq": 5
+          "last_seq": 5,
+          "rank_revision": 0
         }
       },
       {
@@ -143,7 +145,8 @@
           "verification_artifact_id": "",
           "plan_artifact_id": "",
           "decisions_artifact_id": "",
-          "last_seq": 4
+          "last_seq": 4,
+          "rank_revision": 1
         }
       },
       {
@@ -193,7 +196,8 @@
           "verification_artifact_id": "",
           "plan_artifact_id": "",
           "decisions_artifact_id": "",
-          "last_seq": 5
+          "last_seq": 5,
+          "rank_revision": 0
         }
       }
     ],

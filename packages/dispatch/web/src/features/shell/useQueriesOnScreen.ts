@@ -128,16 +128,21 @@ function report(
  * the component stands near while any part the browser has reported stands near, so a part that
  * stands off never hides one that stands near. It counts as near until the browser first reports
  * where a part stands, and always where the browser has no `IntersectionObserver`, so a host that
- * acts on it does what it did with no watch at all until the browser says otherwise. A part the
- * ref moves to or adds keeps the last answer until its own first report. A part that detaches
- * stops its own watch alone and takes its last report with it: the component then stands where
- * the reported parts left stand, or keeps the last answer when no reported part is left.
+ * acts on it does what it did with no watch at all until the browser says otherwise. A component
+ * mounted while the page is hidden counts as off instead: the browser lays out no hidden page and
+ * reports nothing until it is shown, and the refresh the shown page owes would otherwise read every
+ * component the page drew while hidden before the first report. A part the ref moves to or adds
+ * keeps the last answer until its own first report. A part that detaches stops its own watch alone
+ * and takes its last report with it: the component then stands where the reported parts left
+ * stand, or keeps the last answer when no reported part is left.
  */
 export function useQueriesOnScreen(
   queryKeys: readonly QueryKey[]
 ): readonly [onScreen: boolean, ref: OnScreenRef] {
   const queryClient = useQueryClient();
-  const [onScreen, setOnScreen] = useState(true);
+  const [onScreen, setOnScreen] = useState(
+    () => typeof IntersectionObserver === "undefined" || document.visibilityState !== "hidden"
+  );
   // Where each part the ref is on stood at its last report; a part enters at its first report.
   const [near] = useState(() => new Map<Element, boolean>());
   const ref = useCallback(

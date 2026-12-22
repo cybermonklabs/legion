@@ -4,6 +4,7 @@ import type { Ask, AskResolution, AskUrgency } from "../../api/types";
 import { Dot } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
+import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import {
   askBlockPill,
   badgeHigh,
@@ -233,7 +234,7 @@ export function AskHeader(props: AskHeaderProps): ReactNode {
 }
 
 function NamedAskHeader(props: AskHeaderProps & { ask: Ask }): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(props.ask.author);
   const { author } = props.ask;
   // `author` is `label` everywhere but inside `NoTooltips`, where it is the name `AgentName`
   // draws there: a session nothing names is the page's word for an agent, never its short id.
@@ -498,7 +499,7 @@ function useCopyControl(
 /** What clips the start of a line container's own lines: its left edge, 2 px out so a focus ring
  *  there is still drawn, and nothing on its other three sides. A part that starts one of its
  *  lines draws its separator (`SEPARATOR`) further left than that, so the separator is cut away
- *  and no line starts on a bare dot. Lengths in px, which `e2e/ask-header-reader.ts` reads as
+ *  and no line starts on a bare dot. Lengths in px, which `e2e/ask-header-geometry.ts` reads as
  *  the clip it is. */
 const CLIPPED_START = "[clip-path:inset(-64px_-64px_-64px_-2px)]";
 
@@ -666,7 +667,8 @@ function CardAskHeader({
   marks,
   tooltips,
 }: PlaceProps): ReactNode {
-  const agentText = useAgentText();
+  const agentText = useAgentText(ask?.author);
+  const firstScreen = useTurnFirstScreen();
   const author = ask?.author;
   const session = author?.kind === "session" ? author : undefined;
   const dot = ownPart(marks, <Dot />);
@@ -824,10 +826,21 @@ function CardAskHeader({
                   className={`flex items-start ${tooltips ? "shrink-0 whitespace-nowrap" : "min-w-0"} ${fit.split ? "basis-full" : ""}`}
                 >
                   <span className={`${SEPARATOR} ${fit.split ? "hidden" : ""}`}>{dot}</span>
+                  {/* A flex item, so the box that holds the time's text: in the Conversation
+                      tab's first card, the tab's first screen. */}
                   {tooltips ? (
-                    <Timestamp at={ask.created_at} className="shrink-0" shortUnder="ask-body" />
+                    <Timestamp
+                      at={ask.created_at}
+                      className="shrink-0"
+                      elementTiming={firstScreen.elementtiming}
+                      shortUnder="ask-body"
+                    />
                   ) : (
-                    <Timestamp at={ask.created_at} className={LINE_WORDS} />
+                    <Timestamp
+                      at={ask.created_at}
+                      className={LINE_WORDS}
+                      elementTiming={firstScreen.elementtiming}
+                    />
                   )}
                   {badge == null ? null : tooltips ? (
                     // A box of the copy control's height whatever the badge's state, its badge
@@ -923,6 +936,7 @@ function RecordAskHeader({
   trailing,
 }: PlaceProps): ReactNode {
   const author = ask?.author;
+  const firstScreen = useTurnFirstScreen();
   // A failed copy's words take a line of their own under the record's sentence.
   const { copy, failureLine } = useCopyControl(facts, "shrink-0", "mt-1");
   return (
@@ -938,7 +952,7 @@ function RecordAskHeader({
       )}
       {children}
       <div className={`mt-2 flex items-start gap-x-1.5 text-xs ${lineTone}`} data-ask-record-row="">
-        <span className="min-w-0 [&>[data-ask-state-label]]:mr-1.5">
+        <span className="min-w-0 [&>[data-ask-state-label]]:mr-1.5" {...firstScreen}>
           {facts.stateLabel === null ? null : (
             <span
               className={`inline-block rounded-full px-2.5 py-1 text-xs font-medium ${labelTone}`}

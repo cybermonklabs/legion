@@ -47,8 +47,8 @@ func TestTheV2RouteIndexReadsItsPageThroughTheDecoder(t *testing.T) {
 		t.Fatalf("the whole index answered total %d, %d items, limit %d, offset %d: want every route, limit the whole list",
 			whole.Total, len(whole.Items), whole.Limit, whole.Offset)
 	}
-	if whole.Docs != "skill://dispatch" {
-		t.Errorf("GET /api/v2 docs = %q, want skill://dispatch", whole.Docs)
+	if whole.Docs != "skill://using-dispatch" {
+		t.Errorf("GET /api/v2 docs = %q, want skill://using-dispatch", whole.Docs)
 	}
 	paged := read("/api/v2?limit=2&offset=1")
 	if paged.Total != whole.Total || paged.Limit != 2 || paged.Offset != 1 ||

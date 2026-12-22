@@ -28,4 +28,4 @@ Both then complete retro and read a merger start task that names the merged head
 Running the same driver on code that still asks for a review at a landing fails at the reviewer-message assertion.
 
 `CONFLICT_ACCEPTING_EVIDENCE_DIR` and `CONFLICT_RETRO_EVIDENCE_DIR` keep each script's transcript, proof output, broker log and daemon log; each defaults to a fresh temporary directory that the script prints.
-`LEGION_E2E_NATS_BIN` can name an existing `nats-server`; otherwise the shared harness installs its pinned version.
+`LEGION_E2E_NATS_BIN` can name an existing `nats-server`; otherwise the shared harness builds its pinned version.

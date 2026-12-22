@@ -32,8 +32,8 @@ func TestControllerP0RecheckedInTheWritePhase(t *testing.T) {
 		{
 			name: "cleared", fields: map[string]any{"priority": 2}, body: map[string]any{"priority": 0},
 			change: func(t *testing.T) *string {
-				cleared := bearerRequest(t, rig.handler, http.MethodPut, controllerAPIPath(project), map[string]any{"session": nil, "actor": sessionActor()})
-				requireTaken(t, "clear the controller during the write", cleared, http.StatusOK)
+				cleared := rig.asPerson(t, http.MethodPut, controllerAPIPath(project), map[string]any{"session": nil})
+				requireTaken(t, "clear by a person during the write", cleared, http.StatusOK)
 				return nil
 			},
 		},

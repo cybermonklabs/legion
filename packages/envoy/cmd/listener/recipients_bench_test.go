@@ -12,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/session"
@@ -196,7 +197,7 @@ func (r *storedRecords) entry(sessionID, machine string, heartbeat time.Time) {
 // completed. A store has no other moment that says it holds a record written after it opened.
 func openFilledStores(tb testing.TB, uri string, now time.Time, records storedRecords) *listenerDeps {
 	tb.Helper()
-	conn := testnats.Connect(tb, uri)
+	conn := bustest.Connect(tb, uri)
 	tb.Cleanup(conn.Close)
 	for _, config := range []*natsgo.KeyValueConfig{
 		{Bucket: bus.InterestBucket, Storage: natsgo.FileStorage},
@@ -314,4 +315,40 @@ func countText(count *int) string {
 		return "no"
 	}
 	return strconv.Itoa(*count)
+}
+
+// BenchmarkDurableNeedsDeliveryCIAndPR compares the shared listener's decision with 4,984
+// interests, including one stopped GitHub wildcard follower. The PR must wake that follower;
+// the CI copy must not.
+func BenchmarkDurableNeedsDeliveryCIAndPR(b *testing.B) {
+	_, uri := testnats.Start(b)
+	now := time.Now()
+	var records storedRecords
+	for i := range 4983 {
+		id := fmt.Sprintf("ses_bench_%d", i)
+		records.row(id, "", []string{fmt.Sprintf("notifications.team.bench-%d", i)}, now)
+	}
+	records.row("ses_bench_github", "", []string{"notifications.github.acme.widgets.>"}, now)
+	deps := openFilledStores(b, uri, now, records)
+	cfg := listenerDeliveryHandlerConfig{
+		registry: deps.registry, sessions: deps.sessions, machineID: "bench-machine",
+		followedWakes: &followedWakeMemo{}, now: func() time.Time { return now },
+	}
+	ci := "notifications.github.acme.widgets.ci.workflow_job.completed"
+	pr := "notifications.github.acme.widgets.pr.7"
+	if verdict, _ := durableNeedsDelivery(cfg, ci, 1, false); verdict != durableAcknowledge {
+		b.Fatalf("CI copy verdict = %v, want acknowledge", verdict)
+	}
+	if verdict, _ := durableNeedsDelivery(cfg, pr, 1, false); verdict != durableDeliver {
+		b.Fatalf("PR verdict = %v, want delivery", verdict)
+	}
+	runtime.GC()
+	for _, row := range []struct{ name, subject string }{{"ci", ci}, {"pr", pr}} {
+		b.Run(row.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				durableNeedsDelivery(cfg, row.subject, 1, false)
+			}
+		})
+	}
 }

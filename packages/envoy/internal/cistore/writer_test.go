@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -24,12 +25,14 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// openListener creates the CI bucket and its cache with the test's IO timeout clock, then applies
-// the caller's options. An explicit WithClock replaces the default for tests that move time.
+// openListener marks conn as a fixture's (bustest.Fixture), so the open creates the CI bucket.
+// It opens the listener's store with its own options (one copy, an hour's TTL, the test's IO
+// timeout clock) and then the caller's, so an explicit WithClock replaces the default for tests
+// that move time, and waits for its cache watcher, which a writer does not have.
 func openListener(t *testing.T, conn *natsgo.Conn, options ...cistore.Option) *cistore.Store {
 	t.Helper()
 	defaults := []cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour), cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real()))}
-	store, err := cistore.Open(t.Context(), conn, logging.New("listener"), append(defaults, options...)...)
+	store, err := cistore.Open(t.Context(), bustest.Fixture(conn), logging.New("listener"), append(defaults, options...)...)
 	if err != nil {
 		t.Fatalf("open the listener's cistore: %v", err)
 	}
@@ -296,6 +299,66 @@ func TestCarriesHeadReadsWhetherTheBucketsRecordCarriesTheHead(t *testing.T) {
 		if c.marked && marks.Newest.Before(written) {
 			t.Fatalf("%s: the record's mark is at %s, before the write at %s", c.name, marks.Newest, written)
 		}
+	}
+}
+
+// CarriesHead's scan of a head's keys and its reads of their records end together within one
+// RecordWait, as its doc says: a read of a record that the bucket never answers is cut where that
+// wait ends, with its deadline's error, rather than holding the CI reconcile's pass for a whole
+// RequestTimeout on each key. Two relays leave both reads of the head's record unanswered, the read
+// from the stream's leader (the stream message get that GetFromLeader sends) and the read from any
+// copy (the direct get that Get sends), so the row holds the bound whichever read the writer makes.
+// The writer's JetStream context waits the product's RequestTimeout, as the listener's and
+// Dispatch's do. The row runs on the real clock and keeps its wall-clock bound, RequestTimeout,
+// 6 s past RecordWait, so it stays serial. It fails where CarriesHead reads each key with Get, as it
+// does at main and at e9c274cd: Get waits that whole RequestTimeout and then answers its timeout.
+func TestCarriesHeadEndsItsReadsWithinOneRecordWait(t *testing.T) {
+	_, uri := testnats.Start(t)
+	listener := testnats.Connect(t, uri)
+	store := openListener(t, listener)
+	t.Cleanup(store.StopWatch)
+	const owner, repo, number = "example-org", "example-repo", "51"
+	sha := fmt.Sprintf("%040s", number)
+	if err := store.Record(testnats.Context(t), contracts.CIObservation{Owner: owner, Repo: repo, Number: number, SHA: sha, CheckName: "build",
+		CheckRunID: 11, Status: "completed", Conclusion: "success", ObservedAt: "2026-12-01T09:00:00Z"}); err != nil {
+		t.Fatalf("record the head's check run as a webhook: %v", err)
+	}
+	leader := testnats.StartUnansweredRelayOn(t, uri, "$JS.API.STREAM.MSG.GET.KV_"+bus.CIStateBucket)
+	direct := testnats.StartUnansweredRelayOn(t, leader.URL(),
+		"$JS.API.DIRECT.GET.KV_"+bus.CIStateBucket+".$KV."+bus.CIStateBucket+"."+cistore.Key(owner, repo, number, sha))
+	conn := testnats.Connect(t, direct.URL())
+	js, err := conn.JetStream(natsgo.MaxWait(bus.RequestTimeout))
+	if err != nil {
+		t.Fatalf("jetstream: %v", err)
+	}
+	writer, err := cistore.OpenWriter(conn, js, logging.New("writer"), cistore.NewVerifyWatch(logging.New("writer")))
+	if err != nil {
+		t.Fatalf("open the writer: %v", err)
+	}
+	leader.Arm(1 << 30)
+	direct.Arm(1 << 30)
+
+	type answer struct {
+		carriage cistore.Carriage
+		err      error
+		took     time.Duration
+	}
+	answered := make(chan answer, 1)
+	go func() {
+		began := time.Now()
+		carriage, err := writer.CarriesHead(owner, repo, number, sha)
+		answered <- answer{carriage, err, time.Since(began)}
+	}()
+	got := testwait.Receive(t, "CarriesHead to end its unanswered read of the record", answered)
+	if got.took >= bus.RequestTimeout {
+		t.Fatalf("CarriesHead took %s over a read the bucket never answers (%v), want it ended within RecordWait, %s, not a read's RequestTimeout, %s",
+			got.took, got.err, cistore.RecordWait, bus.RequestTimeout)
+	}
+	if !errors.Is(got.err, context.DeadlineExceeded) || got.carriage != (cistore.Carriage{}) {
+		t.Fatalf("CarriesHead over a read the bucket never answers = %+v (%v), want nothing carried and RecordWait's context.DeadlineExceeded", got.carriage, got.err)
+	}
+	if sent := leader.Sent(); sent != 1 {
+		t.Fatalf("the record was read %d times from the stream's leader, want once", sent)
 	}
 }
 

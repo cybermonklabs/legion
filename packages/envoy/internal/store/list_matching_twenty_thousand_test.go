@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -94,7 +95,7 @@ func TestListMatchingOverTwentyThousandInterestsAnswersOnlyTheTopicsFollowers(t 
 		t.Fatalf("a scan of the rows finds %d followers of %s, want the %d the test wrote: %v", len(keys), listMatchingTopic, len(followers), keys)
 	}
 
-	conn := testnats.Connect(t, testnats.URL(t))
+	conn := bustest.Connect(t, testnats.URL(t))
 	t.Cleanup(conn.Close)
 	testnats.CreateKeyValueOn(t, conn, &natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Storage: natsgo.FileStorage})
 	fillInterestBucket(t, conn, rows)

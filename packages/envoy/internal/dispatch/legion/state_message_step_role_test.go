@@ -12,6 +12,7 @@ import (
 // out of the step names the phase and a step role of null. The daemon writes the field as
 // `stepRole` (packages/contracts' legionStateChange).
 func TestAStateEventsStepRoleIsObservedAsAWholeReadObservesIt(t *testing.T) {
+	t.Parallel()
 	events, err := decodeEvents(json.RawMessage(`[
 		{"seq": 7, "kind": "change", "issue": "LEGION-240", "changes": [{"field": "stepRole", "old": "checker", "new": "linter"}]},
 		{"seq": 8, "kind": "change", "issue": "LEGION-240", "changes": [

@@ -2,12 +2,14 @@ package sandbox
 
 import (
 	"context"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
@@ -17,8 +19,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -137,7 +141,7 @@ func TestALocatorOfANameThatIsNoRoleIsAnIssuePodsAndIsObserved(t *testing.T) {
 	}
 	recordOf := func(slot claim.Role) string {
 		t.Helper()
-		record, err := earlier.recordFor(slot, 1, earlier.enrollsIn(nil, slot), earlier.dispatch.Bearer != "")
+		record, err := earlier.recordFor(slot, 1, earlier.enrollsIn(nil, slot), false)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -207,8 +211,8 @@ func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 	if got, want := builtRoles(pod.Spec), append(slices.Clone(claim.Roles), "implementer-2"); !slices.Equal(got, want) {
 		t.Errorf("the pod's slots = %v, want %v (the launcher's command %q)", got, want, command)
 	}
-	for _, volume := range []string{roleVolume("launcher", "implementer-2"), roleVolume("private", "implementer-2"),
-		roleVolume(stateVolume, "implementer-2"), roleVolume(ghVolume, "implementer-2")} {
+	for _, volume := range []string{roleVolume(claim.SlotVolumeLauncher, "implementer-2"), roleVolume(claim.SlotVolumePrivate, "implementer-2"),
+		roleVolume(claim.SlotVolumeState, "implementer-2"), roleVolume(claim.SlotVolumeGH, "implementer-2")} {
 		if !slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool { return v.Name == volume }) {
 			t.Errorf("the pod has no volume %s", volume)
 		}
@@ -244,6 +248,157 @@ func TestAnIssuePodHasASlotForEachAgentNameOfItsPlan(t *testing.T) {
 	}
 }
 
+// A real stored plan first gives checker to key k, then removes its original task and retains
+// that name on tester:k. The configured checker has no current role row or claim. The production
+// PlanAgents selector feeds the build and drift reads, not a precomputed fake map. Its checker
+// entry must not replace the checker's canonical slot/App; the tester uses its tester/review slot,
+// while a separate named implementer receives its own slot/implement App. Adding another keyed
+// implementer after the build must make that pod drift for its missing slot.
+//
+// Control: removing agentSlots' exact runtime-role filter appends checker as a named tester slot.
+// The emitted launcher list then duplicates checker and its credential becomes a review lease.
+func TestATestersCanonicalSlotKeepsItsAppWhenAnotherRoleNameIsRetained(t *testing.T) {
+	t.Parallel()
+	st := keptPodStore(t)
+	records := record.NewStore()
+	ctx := t.Context()
+	version, next := keyRetainedPlan(t, st, record.PlanStep{Role: "checker", Type: "testing"}, "test", "tester")
+	if next[0].Agent != "checker" || next[1].Agent != "implementer-2" {
+		t.Fatalf("retained/fresh names = %s/%s, want checker/implementer-2", next[0].Agent, next[1].Agent)
+	}
+	workName := next[1].Agent
+	var checkerRows, claims int
+	if err := st.Pool().QueryRow(ctx, `select
+		(select count(*) from plan_steps where issue = $1 and role = 'checker'),
+		(select count(*) from claims where issue = $1)`, testTree).Scan(&checkerRows, &claims); err != nil {
+		t.Fatal(err)
+	}
+	if checkerRows != 0 || claims != 0 {
+		t.Fatalf("premise: checker role rows/claims = %d/%d, want neither", checkerRows, claims)
+	}
+	agents, err := st.PlanAgents(ctx, testProject, testTree)
+	if want := map[claim.Agent]claim.Role{"checker": claim.RoleTester, workName: claim.RoleImplementer}; err != nil || !maps.Equal(agents, want) {
+		t.Fatalf("the stored plan's agents = %v (%v), want %v", agents, err, want)
+	}
+	source := &storedPlanSlots{plans: st}
+	g := newRig(t, nil,
+		withOptions(func(o *Options) {
+			o.RoleApps.Deployed = appauth.DeploymentApps{"checker": appauth.Implement}
+		}),
+		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}),
+		withOptions(func(o *Options) {
+			source.Store, o.Store = o.Store, source
+		}))
+	tester, err := claim.NewToken(testProject, testTree, claim.RoleTester)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loc := g.spawn(testSpec(t, tester, claim.RoleTester, testTree))
+	slots := append(slices.Clone(g.r.issueRoles), claim.Role(workName))
+	if got := builtRoles(g.pod(loc.Sandbox.Name).Spec); !slices.Equal(got, slots) {
+		t.Fatalf("the emitted launcher slots = %v, want %v; checker keeps its canonical slot", got, slots)
+	}
+	testCredential := slotHostsToken(t, g, loc.Sandbox.Name, claim.RoleTester)
+	checkerCredential := slotHostsToken(t, g, loc.Sandbox.Name, "checker")
+	workCredential := slotHostsToken(t, g, loc.Sandbox.Name, claim.Role(workName))
+	if !strings.HasPrefix(testCredential, "ghs_"+string(appauth.Review)+"_") ||
+		!strings.HasPrefix(checkerCredential, "ghs_"+string(appauth.Implement)+"_") ||
+		!strings.HasPrefix(workCredential, "ghs_"+string(appauth.Implement)+"_") ||
+		testCredential == checkerCredential {
+		t.Fatalf("tester/checker/worker slot credentials = %q/%q/%q; want review/implement/implement Apps",
+			testCredential, checkerCredential, workCredential)
+	}
+	if drift := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.PodUID); len(drift) != 0 {
+		t.Fatalf("the current pod's slot drift = %v, want none", drift)
+	}
+	var laterName claim.Agent
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		earlier, err := records.PlanStepsOf(ctx, tx, testTree)
+		if err != nil {
+			return err
+		}
+		held, err := records.KeyNames(ctx, tx, testTree)
+		if err != nil {
+			return err
+		}
+		later := record.PlanTask{Issue: testTree, Generation: 1, Task: "later", PlanVersion: 3,
+			BlockText: "More independent work.", State: record.TaskWaiting}
+		next := record.NameAgents(earlier, held, nil, []record.PlanStep{
+			{Issue: testTree, Generation: 1, Task: later.Task, Position: 1, Role: "implementer", Type: "implementation", AgentKey: "later"},
+		})
+		laterName = next[0].Agent
+		version.Version = 3
+		return records.PutPlan(ctx, tx, version, []record.PlanTask{later}, next)
+	}); err != nil {
+		t.Fatalf("add a later keyed agent: %v", err)
+	}
+	now := append(slices.Clone(slots), claim.Role(laterName))
+	wantDrift := "slots " + runtime.JoinRoles(slots) + ", now " + runtime.JoinRoles(now)
+	if drift := slotsDriftOf(t, g.ctx, g.r, testTree, loc.Sandbox.PodUID); !slices.Equal(drift, []string{wantDrift}) {
+		t.Fatalf("the stored plan's new agent gives slot drift %v, want %q", drift, wantDrift)
+	}
+}
+
+// keyRetainedPlan stores in st two versions of a plan of testTree, and answers the second version
+// and its steps as NameAgents named them. The first version runs key k at a step of first's role
+// and type, and then a retiring key, which takes the name implementer. The second removes that
+// task, which deletes its steps, and runs k at a testing step of laterRole in task laterTask beside
+// a fresh implementation key in task work. So k keeps the name of first's role, which the first
+// version gave it (Store.KeyNames), and the fresh key takes implementer-2, since the retiring key
+// holds implementer. The callers check those names.
+func keyRetainedPlan(t *testing.T, st *store.Store, first record.PlanStep, laterTask, laterRole string) (record.PlanVersion, []record.PlanStep) {
+	t.Helper()
+	records := record.NewStore()
+	ctx := t.Context()
+	architect, err := claim.NewToken(testProject, testTree, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	version := record.PlanVersion{Issue: testTree, Generation: 1, Version: 1, ArtifactID: "plan-artifact",
+		Source: record.PlanSourceOwner, GivenBy: architect, GivenAt: rigNow}
+	var next []record.PlanStep
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		original := record.PlanTask{Issue: testTree, Generation: 1, Task: "original", PlanVersion: 1,
+			BlockText: "Original work.", State: record.TaskWaiting}
+		earlier := record.NameAgents(nil, nil, nil, []record.PlanStep{
+			{Issue: testTree, Generation: 1, Task: original.Task, Position: 1, Role: first.Role, Type: first.Type, AgentKey: "k"},
+			{Issue: testTree, Generation: 1, Task: original.Task, Position: 2, Role: "implementer", Type: "implementation", AgentKey: "retired"},
+		})
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{original}, earlier); err != nil {
+			return err
+		}
+		held, err := records.KeyNames(ctx, tx, testTree)
+		if err != nil {
+			return err
+		}
+		if err := records.DeleteTasks(ctx, tx, testTree, 1, []string{original.Task}); err != nil {
+			return err
+		}
+		next = record.NameAgents(nil, held, nil, []record.PlanStep{
+			{Issue: testTree, Generation: 1, Task: laterTask, Position: 1, Role: laterRole, Type: "testing", AgentKey: "k"},
+			{Issue: testTree, Generation: 1, Task: "work", Position: 1, Role: "implementer", Type: "implementation", AgentKey: "work"},
+		})
+		version.Version = 2
+		return records.PutPlan(ctx, tx, version, []record.PlanTask{
+			{Issue: testTree, Generation: 1, Task: laterTask, PlanVersion: 2, BlockText: "Take k's later step.", State: record.TaskWaiting},
+			{Issue: testTree, Generation: 1, Task: "work", PlanVersion: 2, BlockText: "Implement it.", State: record.TaskWaiting},
+		}, next)
+	}); err != nil {
+		t.Fatalf("store the keyed plan: %v", err)
+	}
+	return version, next
+}
+
+// storedPlanSlots keeps the rig's runtime store except for its real stored-plan selector.
+type storedPlanSlots struct {
+	Store
+	plans *store.Store
+}
+
+func (s *storedPlanSlots) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
+	return s.plans.PlanAgents(ctx, project, issue)
+}
+
 // The gh refresh passes over the slot of an agent of the plan in which no stored claim runs yet: its
 // name is no role's, so no App names it (appauth.AppRoleFor), and nothing in it reads its files. The
 // slot keeps the App the pod's build wrote into it, that of the agent's first step, through a tick
@@ -255,8 +410,8 @@ func TestTheRefreshOfAPlanSlotWaitsForAClaimOfItsAgent(t *testing.T) {
 	first, second := "first", "second"
 	lease.Store(&first)
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}), withOptions(func(o *Options) {
-		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
-			return namedAppBundle(*lease.Load())(ctx, role, repo)
+		o.GitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			return namedAppBundle(*lease.Load())(ctx, issue, role, repo)
 		})
 	}))
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
@@ -388,6 +543,21 @@ func TestTwoAgentsOfOneRoleRunAtOneTimeInTwoSlots(t *testing.T) {
 	for _, loc := range []runtime.Locator{first, second} {
 		if obs, err := g.r.Probe(g.ctx, loc); err != nil || obs.Kind != runtime.Alive {
 			t.Errorf("%s after both launches: %s (%v), want it alive", loc.Claim, obs.Kind, err)
+		}
+	}
+}
+
+// CheckPod runs before any Kubernetes object is created, even with no operator volumes.
+func TestCheckPodRefusesInvalidPhysicalSlotsBeforePodCreation(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{"probe-", "probe", "probe-2", "probe--2"} {
+		err := CheckPod(Pod{}, append(slices.Clone(claim.Roles), role), nil, testOptions().Tools, nil, nil, ompsessions.Store{}, NoExchange)
+		if role == "probe-" {
+			if err == nil || !strings.Contains(err.Error(), "cannot name a physical slot") {
+				t.Fatalf("CheckPod(%s) = %v, want the Kubernetes slot refusal", role, err)
+			}
+		} else if err != nil {
+			t.Fatalf("CheckPod(%s) = %v, want the valid numbered or role slot accepted", role, err)
 		}
 	}
 }

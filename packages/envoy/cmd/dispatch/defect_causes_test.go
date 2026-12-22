@@ -11,7 +11,7 @@ package main
 // passes only for a binary in which all three are gone. It passes only for a build of the commit
 // this checkout stands on, too, which reports that commit on /healthz:
 //
-//	go build -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o $TMPDIR/head-dispatch ./cmd/dispatch
+//	go build -tags testhooks -ldflags "-X main.buildCommit=$(git rev-parse HEAD)" -o $TMPDIR/head-dispatch ./cmd/dispatch
 //
 // A binary whose /healthz names another commit, the base release among them, still has all three
 // defects checked, and then fails the run.
@@ -25,7 +25,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -36,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testcheckout"
 )
@@ -208,7 +208,9 @@ func (run *defectsRun) readDecisions(when string) defectsRead {
 }
 
 // awaitSpecSettled waits for the spec's settlement to finish, so no settlement the seeding
-// queued writes a version of the spec while the test reads it.
+// queued writes a version of the spec while the test reads it. The test then stops the seeding's
+// process, and the process it starts next settles an hour after a write, so a settlement the stop
+// left owed would wait that long: this wait is what lands the seeding's settlement.
 func (run *defectsRun) awaitSpecSettled(when string) {
 	run.t.Helper()
 	deadline := time.Now().Add(30 * time.Second)
@@ -306,14 +308,7 @@ func defectsServerCommit(t *testing.T, process *dispatchProcess) string {
 // then records no pass.
 func defectsCheckoutCommit(t *testing.T) string {
 	t.Helper()
-	cmd := exec.Command("git", "rev-parse", "--verify", "--quiet", "HEAD")
-	cmd.Dir = testcheckout.Dir(t)
-	out, err := cmd.Output()
-	commit := strings.TrimSpace(string(out))
-	if err != nil || commit == "" {
-		t.Fatalf("reading the commit this checkout stands on failed: git rev-parse --verify HEAD in %q: %v", cmd.Dir, err)
-	}
-	return commit
+	return testbaseline.Git(t, testcheckout.Dir(t), "rev-parse", "--verify", "--quiet", "HEAD")
 }
 
 // defectsDatabase creates an empty database on the test server for the build
@@ -371,6 +366,11 @@ func defectsDatabase(t *testing.T) string {
 // one this checkout stands on (defectsCheckoutCommit) is held to all three defects all the same,
 // and the run then fails, saying which commit it checked and which it did not, so it records no
 // pass for this checkout: a build of another commit never stands in for this head's.
+//
+// In both modes a process that settles a document the seeding's settle delay after a write seeds
+// the issue. Once the spec has settled, the test stops that process and starts the same binary
+// again over the same database, settling an hour after a write, and every read of the three
+// assertions is that process's.
 func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 	ctx := context.Background()
 	base := strings.TrimSpace(os.Getenv(defectsServerBinaryEnv))
@@ -437,6 +437,18 @@ func TestTheThreeDefectsOfTheFirstFilingAreGoneFromTheModel(t *testing.T) {
 		held[refs.BlockNodeKind+":"+run.issue+"/choices-md#d1"] = "the agent's decision d1 of its choices.md"
 	}
 	run.awaitSpecSettled("before the first Decisions read")
+	// An upload keeps no server-owned attribute (docs' asUploaded), so the write that ties the ask
+	// leaves the answered ask's block without its state, answerer and time, and the settlement that
+	// write arms puts them back in a version of its own one settle delay later (docs' keptAskState).
+	// At the seeding's settle delay a slow runner's first Decisions read after the tie can come
+	// after that version, and the run then cannot hold that read to no second write; an hour
+	// outlasts any run.
+	process.Terminate(t)
+	process.WaitExit(t, "SIGTERM")
+	options.SettleDelay = time.Hour
+	process = startDispatchProcessWith(t, databaseURL, options)
+	process.waitHealthy(t)
+	run.process = process
 
 	// ───── defect 1: every decision the issue holds, rather than an empty list ─────
 	read := run.readDecisions("after the seeding")

@@ -5,11 +5,17 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { appQueryClient } from "../../__tests__/app-query-client";
 import { displayTree } from "../../__tests__/display-trees";
-import { realClock } from "../../__tests__/fake-clock";
+import { realClock, settle } from "../../__tests__/fake-clock";
 import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { answerIssueComments } from "../../__tests__/send-answers";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
+import {
+  answerStoppedRolePicker,
+  KEPT_ROLE_ROW,
+  stoppedReviewerRow,
+} from "../../__tests__/stopped-role-picker";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import type {
@@ -280,6 +286,89 @@ test("a Keep marks the decision's entry in the decisions read kept and no longer
     expect(screen.queryByRole("button", { name: CONTROL_LABELS.keep_decision })).toBeNull();
   } finally {
     view.unmount();
+    decisions.mockRestore();
+    keep.mockRestore();
+  }
+});
+
+// A Keep's answer goes over a read of the decisions still out, as the decision card's own Keep
+// does (`replaceQueryData`): Dispatch composed that read before the Keep, so it answers the
+// decision waiting, and landing after the answer it would draw Keep again on a decision the
+// reader has kept. The row runs on the page's own client (`appQueryClient`), whose reads the
+// Keep gives up and asks again.
+test("a decisions read asked before a Keep and answered after it leaves the decision kept, with no Keep", async () => {
+  const user = userEvent.setup();
+  const client = appQueryClient();
+  client.setQueryData(["decisions", KEY], read);
+  const kept: DecisionKeep = {
+    artifact_id: document_.id,
+    block_id: decision.block_id,
+    changed_version: decision.changed_version,
+    kept_at: "2026-11-06T00:00:00Z",
+    kept_by: "alice",
+  };
+  // What Dispatch holds: the decision waiting, and kept once the Keep is in. Each read answers
+  // what Dispatch held when it was asked, once the row lets it answer.
+  let served = read;
+  const reads: (() => void)[] = [];
+  const decisions = spyOn(api, "getIssueDecisions").mockImplementation(() => {
+    const answer = served;
+    const { promise, resolve } = Promise.withResolvers<IssueDecisions>();
+    reads.push(() => resolve(answer));
+    return promise;
+  });
+  const keepAnswer = Promise.withResolvers<DecisionKeep>();
+  const keep = spyOn(api, "keepDecision").mockImplementation(async () => {
+    const answer = await keepAnswer.promise;
+    served = readOf([{ ...decision, kept: answer, waiting_review: false }]);
+    return answer;
+  });
+  const view = render(
+    <QueryClientProvider client={client}>
+      <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+    </QueryClientProvider>
+  );
+  try {
+    const button = await screen.findByRole("button", { name: CONTROL_LABELS.keep_decision });
+    act(() => {
+      void client.invalidateQueries({ exact: true, queryKey: ["decisions", KEY] });
+    });
+    await waitFor(() => expect(reads).toHaveLength(1));
+    const query = client.getQueryCache().find({ exact: true, queryKey: ["decisions", KEY] });
+    const before = query?.promise;
+    if (before === undefined) throw new Error("the refresh asked no read of the decisions");
+
+    await user.click(button);
+    await waitFor(() => expect(keep).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      keepAnswer.resolve(kept);
+      await settle();
+    });
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: CONTROL_LABELS.keep_decision })).toBeNull()
+    );
+
+    await act(async () => {
+      reads[0]?.();
+      await before.catch(() => undefined);
+    });
+    expect(client.getQueryData<IssueDecisions>(["decisions", KEY])?.entries?.[0]).toMatchObject({
+      kept,
+      kept_by: "alice",
+      waiting_review: false,
+    });
+    expect(
+      screen.queryByRole("button", { name: CONTROL_LABELS.keep_decision }),
+      "the read asked before the Keep offered Keep again"
+    ).toBeNull();
+  } finally {
+    await act(async () => {
+      view.unmount();
+      keepAnswer.resolve(kept);
+      for (const answer of reads) answer();
+      await client.cancelQueries();
+      client.clear();
+    });
     decisions.mockRestore();
     keep.mockRestore();
   }
@@ -601,6 +690,26 @@ test("the Change's box is the shared field, in the page's shape inside NoTooltip
     } finally {
       unmount();
     }
+  }
+});
+
+// The Change is a comment of the issue the decision is on (`createCommentRequest`), so its
+// mention of the issue's own role nobody holds is kept for the role's next session
+// (`keptForIssueRole` in the Go API): the picker's row says so, as every box that writes a comment
+// of the issue does.
+test("the Change's box says a mention of the issue's stopped role waits for its next session", async () => {
+  const restore = answerStoppedRolePicker();
+  const user = userEvent.setup();
+  const { unmount } = renderActions();
+  try {
+    await user.click(await screen.findByRole("button", { name: CONTROL_LABELS.change_decision }));
+    const field = screen.getByLabelText(CONTROL_LABELS.your_change) as HTMLTextAreaElement;
+    const row = await stoppedReviewerRow(user, field);
+    expect(row).toContain(KEPT_ROLE_ROW);
+    expect(row).not.toContain("not told");
+  } finally {
+    unmount();
+    restore();
   }
 });
 

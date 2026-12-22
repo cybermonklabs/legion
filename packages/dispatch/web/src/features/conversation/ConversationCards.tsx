@@ -1,8 +1,9 @@
 import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
+import { MENTION_SIGN } from "@legion/contracts/dispatch-mention-sign";
+import { isMentionWords } from "@legion/contracts/dispatch-mentions";
 import { type MutationKey, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useCallback, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-
 import { api } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import type {
@@ -15,6 +16,7 @@ import type {
 } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { PinButton } from "../../components/PinButton";
+import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { useSending } from "../../hooks/useSending";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { compareTimestamps } from "../../lib/timestamps";
@@ -26,6 +28,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { deliveryAttempts, replyRetry } from "../agents/attempts";
+import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { conversationItemId } from "../issue/pins";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
@@ -38,13 +41,20 @@ import {
   useAgentText,
 } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
+import {
+  linkMarkOf,
+  linkWordsAt,
+  type MarkdownRendering,
+  renderWithEngine,
+} from "../refs/markdown-engine";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
 import { sessionOfAddress } from "../refs/party-mention";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { documentItemPath } from "../refs/routes";
+import { documentItemPath, nodeRouteFromHref } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
+import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { quoteInto } from "../threads/quote-reply";
@@ -81,11 +91,13 @@ import { useTabAgents, useUnread } from "./tab-values";
 import { phoneThreadComposerKey, threadReplySendKey } from "./usePhoneThread";
 
 /** A delivery's address as `AgentParts` draws it: a `session:` address is that session, drawn
- *  by `AgentName`; a role address stays text. */
-function targetPart(target: string | null): AgentPart {
+ *  by `AgentName`, with the comment's stored mention title as its fallback; a role stays text. */
+function targetPart(target: string | null, storedTitles?: ReadonlyMap<string, string>): AgentPart {
   if (target === null) return "agent";
   const sessionId = sessionOfAddress(target);
-  return sessionId === undefined ? target : { sessionId, storedTitle: undefined };
+  return sessionId === undefined
+    ? target
+    : { sessionId, storedTitle: storedTitles?.get(sessionId) };
 }
 
 /** The session a thread's newest attempt reached, or the target it was aimed at: what the card
@@ -195,9 +207,8 @@ function ConversationReply({
   replyDisabled: boolean;
   root: MessageConversation;
 }): ReactNode {
-  const agents = useTabAgents();
   const queryClient = useQueryClient();
-  const text = useAgentText();
+  const text = useAgentText(reply, root.root.target);
   const targetName = recipientOf(reply.deliveries ?? [], root.root.target);
   const retry = useKeyedWrite({
     label: (delivery: MessageDeliveryMode) =>
@@ -206,7 +217,6 @@ function ConversationReply({
     method: "POST",
     write: (delivery, bounds) => api.createMessageDelivery(reply.id, delivery, bounds),
   });
-  const capabilities = capabilitiesForTarget(root.root.target, agents);
   const lastAttempt = (reply.deliveries ?? []).at(-1);
   const answer = root.replies.find(
     (candidate) => candidate.in_reply_to === reply.id && candidate.author.kind === "session"
@@ -226,11 +236,13 @@ function ConversationReply({
           }
         >
           <PostBody
+            taskComments={WHOLE_TEXT}
             deleted={postDeletion(reply)}
             markdown={reply.body}
             source={textSourceOf("message", reply.id, issueKey)}
             surface="conversation-reply"
             tree={reply.body_tree}
+            wholeText
           />
         </QuotableText>
       }
@@ -244,7 +256,7 @@ function ConversationReply({
           : {
               answeredBy: answer?.author,
               attempts: deliveryAttempts(reply.deliveries ?? [], targetName, root.root.target),
-              retry: replyRetry(capabilities, retry),
+              retry: replyRetry({ tabTarget: root.root.target }, retry),
               targetName,
             }
       }
@@ -371,10 +383,12 @@ function MessageByline({
   layout: string;
 }): ReactNode {
   const message = item.root;
+  const firstScreen = useTurnFirstScreen();
   return (
     <p className={`${layout} text-sm ${textSecondaryOnSurface}`}>
       <AgentName actor={message.author} className="font-semibold" inline />
-      <span>
+      {/* A flex item, so the box that holds the time's text: the first card's mark. */}
+      <span {...firstScreen}>
         <Timestamp at={message.created_at} />
         <EditedMark at={message.edited_at} deleted={postDeletion(message)} />
       </span>
@@ -408,19 +422,23 @@ function MessageTurnText({
     >
       {item.kind === "message" ? (
         <PostBody
+          taskComments={WHOLE_TEXT}
           deleted={deleted}
           markdown={item.root.body}
           source={source}
           surface="conversation-message"
           tree={item.root.body_tree}
+          wholeText
         />
       ) : (
         <PostBody
+          taskComments={WHOLE_TEXT}
           deleted={deleted}
           markdown={item.root.body}
           source={source}
           surface="conversation-targeted-message"
           tree={item.root.body_tree}
+          wholeText
         />
       )}
     </QuotableText>
@@ -521,25 +539,61 @@ function commentReplyTarget(
   };
 }
 
+/** The titles the stored text put in session mentions. Read the same grouped link words and
+ *  formatting as the renderer, not Markdown syntax or a cached registry title. A link's text
+ *  nodes occupy `words.length` document positions, so the next part of that link is not read
+ *  again as a new mention where its author formatted only part of its words. */
+function storedMentionTitles(
+  parsed: MarkdownRendering["parsed"]
+): ReadonlyMap<string, string> | undefined {
+  if (parsed === undefined) return undefined;
+  const titles = new Map<string, string>();
+  let readTo = 0;
+  parsed.descendants((node, position, parent, index) => {
+    if (position < readTo || node.type.spec.code === true) return false;
+    const link = linkMarkOf(node);
+    const href = link?.attrs.href;
+    if (link === undefined || typeof href !== "string" || parent === null) return;
+    const written = linkWordsAt(parent, index, link);
+    readTo = position + written.words.length;
+    const route = nodeRouteFromHref(href);
+    if (route?.kind !== "agent-session" || !isMentionWords(written.words, written.formatting))
+      return;
+    const title = written.words.slice(MENTION_SIGN.length).trim();
+    if (title !== "" && !titles.has(route.session)) titles.set(route.session, title);
+  });
+  return titles.size === 0 ? undefined : titles;
+}
+
 /** A comment's mention deliveries, at least one, each with its Retry while `isSafeRetry` holds
  *  for it. While a retry's write is out (`retrying`), every Retry of the list is held
  *  (`heldPress`), as the targeted-message card's retry row is held (`DeliveryRetry`), not
  *  disabled. The pressed one keeps the focus and its Tab stop, and a press of any of them sends
  *  nothing. */
 function CommentDeliveryList({
+  comment,
   deleted,
   deliveries,
   onRetry,
   retrying,
 }: {
+  comment: Pick<CommentWithTrees, "body" | "body_tree">;
   /** The comment's deletion, where its author deleted it (`postDeletion`): a deleted comment's
    *  mention is sent again in no mode (`resendable`). */
   deleted: PostDeletion | null;
   deliveries: readonly CommentDeliveryAttempt[];
-  onRetry: (delivery: CommentDeliveryAttempt) => void;
+  onRetry: (delivery: CommentDeliveryAttempt, recipient: AgentPart) => void;
   retrying: boolean;
 }): ReactNode {
   const agents = useTabAgents();
+  const [mentionTitles, setMentionTitles] = useState<ReadonlyMap<string, string>>();
+  useLayoutEffect(
+    () =>
+      renderWithEngine(comment.body, comment.body_tree, "space", "text", ({ parsed, pending }) => {
+        setMentionTitles(pending ? undefined : storedMentionTitles(parsed));
+      }),
+    [comment.body, comment.body_tree]
+  );
   // Asked once for the comment: every attempt of a deleted comment offers no Retry and earns none
   // of the guidance that names one, so the attempt its delete ended reads the delete's words alone.
   const offered = resendable(deleted);
@@ -564,7 +618,7 @@ function CommentDeliveryList({
         const safeRetry = offered && isSafeRetry(outcome);
         const canRetry = capabilities === undefined || capabilities.includes(delivery.delivery);
         const guidance = offered ? failureGuidance(outcome, "mention") : undefined;
-        const recipient = targetPart(delivery.target);
+        const recipient = targetPart(delivery.target, mentionTitles);
         // A send the post's delete ended did not fail: the delete ended it. Its line says so where
         // the state stands, in the words the targeted message card says it in, as the Pinned and
         // Activity tabs say it, and says nothing after them.
@@ -598,7 +652,7 @@ function CommentDeliveryList({
             {!canRetry || !safeRetry ? null : (
               <button
                 className={`min-h-8 font-medium ${linkText}`}
-                {...heldPress(retrying, () => onRetry(delivery))}
+                {...heldPress(retrying, () => onRetry(delivery, recipient))}
                 type="button"
               >
                 Retry
@@ -617,6 +671,14 @@ function CommentDeliveryList({
     </ul>
   );
 }
+
+/** What a comment's card reads of a document of its issue: the document's id, which the comment's
+ *  anchor names, and where the document stands, which the card's link to it is built from
+ *  (`documentItemPath`). A new version of the document moves none of it. */
+export type IssueDocumentAddress = Pick<
+  Artifact,
+  "id" | "issue_key" | "kind" | "primary" | "project" | "session_id" | "slug"
+>;
 
 export function CommentTurn({
   actionFailure,
@@ -648,7 +710,7 @@ export function CommentTurn({
   viewerLogin,
 }: {
   actionFailure: CommentActionFailure | undefined;
-  issueArtifacts: ReadonlyMap<string, Artifact>;
+  issueArtifacts: ReadonlyMap<string, IssueDocumentAddress>;
   composerClassName?: string;
   current: boolean;
   /** The reply a deep link named, marked inside the thread. */
@@ -691,7 +753,7 @@ export function CommentTurn({
   viewerLogin: string;
 }): ReactNode {
   const queryClient = useQueryClient();
-  const agentText = useAgentText();
+  const agentText = useAgentText(item);
   const [savingCommentEditId, setSavingCommentEditId] = useState<string>();
   /** One attempt of a comment edit's save, which marks the comment saving while it is out and
    *  reads the issue's comments again once it lands (`readAfterOwnEdit`): `save` is the request
@@ -720,12 +782,12 @@ export function CommentTurn({
   });
   const retryGuard = useSubmitGuard();
   const retry = useKeyedWrite({
-    label: (delivery: CommentDeliveryAttempt) =>
-      `Delivery of the comment to ${agentText.part(targetPart(delivery.target))} again, as ${MODE_LABELS[delivery.delivery]}`,
+    label: ({ delivery, recipient }: { delivery: CommentDeliveryAttempt; recipient: AgentPart }) =>
+      `Delivery of the comment to ${agentText.part(recipient)} again, as ${MODE_LABELS[delivery.delivery]}`,
     onSettled: () => retryGuard.release(),
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
     method: "POST",
-    write: (delivery, bounds) =>
+    write: ({ delivery }, bounds) =>
       api.createCommentDelivery(delivery.comment_id, delivery.target, delivery.delivery, bounds),
   });
   const thread: CommentThread = {
@@ -808,15 +870,18 @@ export function CommentTurn({
         reopenControl="Expand thread"
         replyMutationKey={replySendKey}
         showReference={false}
-        // A comment with no deliveries draws no list, so its card does not follow the agent list
+        // A comment with no deliveries draws no list, so its card does not follow the agent rows
         // the list judges each delivery's capabilities by (`useTabAgents`).
         renderDeliveries={(comment) => {
           const deliveries = deliveriesFor(comment.id);
           return deliveries.length === 0 ? null : (
             <CommentDeliveryList
+              comment={comment}
               deleted={postDeletion(comment)}
               deliveries={deliveries}
-              onRetry={(delivery) => retryGuard.guard(() => retry.mutate(delivery))}
+              onRetry={(delivery, recipient) =>
+                retryGuard.guard(() => retry.mutate({ delivery, recipient }))
+              }
               retrying={retry.isPending}
             />
           );
@@ -829,7 +894,7 @@ export function CommentTurn({
           className={`ml-3 text-sm ${linkText}`}
           to={documentItemPath(anchorArtifact, { id: item.root.id, kind: "comment" })}
         >
-          View in document
+          {ASK_LINK_WORDS.open_in_document}
         </Link>
       )}
       <div className="flex justify-end gap-1">
@@ -881,11 +946,8 @@ export function TargetedMessageTurn({
   register?: DwellRef;
   replyDisabled: boolean;
 }): ReactNode {
-  // The card judges its delivery's capabilities itself, so it is one of the few drawn again when
-  // the agent list's read settles (`useTabAgents`).
-  const agents = useTabAgents();
   const queryClient = useQueryClient();
-  const text = useAgentText();
+  const text = useAgentText(item.root);
   const targetName = recipientOf(item.root.deliveries ?? [], item.root.target);
   const retry = useKeyedWrite({
     label: (delivery: MessageDeliveryMode) =>
@@ -894,7 +956,6 @@ export function TargetedMessageTurn({
     method: "POST",
     write: (delivery, bounds) => api.createMessageDelivery(item.root.id, delivery, bounds),
   });
-  const capabilities = capabilitiesForTarget(item.root.target, agents);
   const asker = item.root.author;
 
   return (
@@ -910,9 +971,7 @@ export function TargetedMessageTurn({
           <MessageTurnText issueKey={issueKey} item={item} onQuoteReply={onQuoteReply} />
         </>
       }
-      canAside={capabilities?.includes("aside") !== false}
-      canBtw={capabilities?.includes("btw") !== false}
-      canSteer={capabilities?.includes("steer") !== false}
+      capabilities={{ tabTarget: item.root.target }}
       current={current}
       deleted={postDeletion(item.root)}
       deliveries={deliveryAttempts(item.root.deliveries ?? [], targetName, item.root.target)}

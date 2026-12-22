@@ -40,6 +40,7 @@ func benchmarkReap(b *testing.B, n, stopped int) {
 	if err != nil {
 		b.Fatalf("connect bus: %v", err)
 	}
+	bustest.Fixture(client.Conn)
 	b.Cleanup(func() { bustest.Close(b, client) })
 	quiet := slog.New(slog.DiscardHandler)
 	registry, err := store.Open(b.Context(), client.Conn, store.WithReplicas(1), store.WithLogger(quiet))
@@ -149,7 +150,7 @@ func benchmarkReap(b *testing.B, n, stopped int) {
 	isAlive := func(id string) (bool, error) { return sessionMayBeLive(clock.Real(), sessions, id) }
 	b.ReportAllocs()
 	for b.Loop() {
-		sweep, err := registry.Reap(isAlive, interestLastWrite(registry), 10*time.Minute)
+		sweep, err := registry.Reap(ctx, isAlive, interestLastWrite(registry), 10*time.Minute)
 		if err != nil {
 			b.Fatalf("Reap: %v", err)
 		}

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -130,7 +131,7 @@ func TestAReviewDecisionEndsItsStepAtTheReviewedCommit(t *testing.T) {
 			Branch: claim.IssueBranch("LEGION-208"), HeadSHA: headOne, Failing: []string{}, Cancelled: []string{},
 			Mergeability: record.MergeabilityMergeable, MergeState: record.MergeStateClean})
 		applyRefusingNothing(t, pool, engine, intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, ID: 1, State: "approved",
-			CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: roundReviewBody(t, pool, "ses-reviewer", "ship it", headOne)})
+			CommitID: headOne, HeadSHA: headOne, Author: testReviewApp, Body: "ship it", Submitted: roundSubmitted(t, pool, reviewClaim, headOne)})
 		if got := reviewEndCommit(t, pool); got != headOne {
 			t.Fatalf("the review step ends at %q, want %s, its own head", got, headOne)
 		}
@@ -167,6 +168,37 @@ func TestARunNamesItsStepsCommits(t *testing.T) {
 	start, _ := runRecords(t, pool, 2, 1)
 	if start == nil || commitOf(start.StartCommit) != "head" {
 		t.Fatalf("the start of the reviewer's run = %+v, want it at head, the pull request's head", start)
+	}
+}
+
+// A step of a role the plan defines ends at the commit its completion reports, as a step of one
+// of Legion's roles does (TestARunNamesItsStepsCommits), whatever the pull request's head is when
+// the move ends it: the plan defines prober, of the type testing, and task a is `implementer
+// prober`; a push moves the head from X to Y while the prober works, and the prober's pass at X
+// ends its step at X, not at Y. Such a role runs its step in phase step, which names no role,
+// so the end takes the completion's commit from the row of the role the step at the task's place
+// names (Walk.endingRole).
+func TestAStepOfARoleOfAPlanEndsAtTheCommitItsCompletionReports(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlanDefining(t, pool, root.Key, root.Generation, map[string]plan.Type{"prober": plan.TypeTesting}, "implementer", "prober")
+	firstStep(t, pool, engine, root.Key)
+	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
+	assertWalksAt(t, pool, engine, root.Key, phase.Step, stepPlace(2))
+
+	applyRefusingNothing(t, pool, engine, intake.PullRequestSynchronized{Repo: "sjawhar/legion", Number: 42,
+		Branch: claim.IssueBranch(root.Key), Before: "head", HeadSHA: headTwo})
+	reportsAtEntry(t, pool, engine, "probe-1", root.Key, root.Generation, "prober", "pass", "head",
+		roleEntryOf(t, pool, engine, root.Key, "prober").Entry.Entry)
+
+	_, end := runRecords(t, pool, 2, 1)
+	if end == nil {
+		t.Fatalf("LEGION-208's records hold no end of the prober's run")
+	}
+	if got := commitOf(end.EndCommit); got != "head" {
+		t.Fatalf("the prober's step ends at %q, want head, the commit its completion reports, not %s, the pull request's head", got, headTwo)
 	}
 }
 
@@ -219,8 +251,8 @@ func TestAMergeEndsTheMergeStepAtTheMergedHead(t *testing.T) {
 			engine := stepEngine(nil)
 			var head string
 			seedRecord(t, pool, func(tx pgx.Tx) error {
-				var err error
-				head, err = engine.taskHead(t.Context(), tx, "LEGION-208")
+				own, err := engine.store.PullRequestRowOnBranch(t.Context(), tx, "LEGION-208", claim.IssueBranch("LEGION-208"))
+				head = headOf(own)
 				return err
 			})
 			if head != "" {

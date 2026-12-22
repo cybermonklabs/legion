@@ -2,8 +2,10 @@ package projectrepos_test
 
 import (
 	"errors"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -14,13 +16,15 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // standIn serves PRIV, whose issues resolve to acme/pub and acme/two, and EMPTY, whose issues
-// resolve to none. Each also has a mapped list of its own, which no answer carries and the
-// repository answer must not: a client that read it would answer acme/member.
+// resolve to none. Each also holds another list of its own (projectaccesstest.Row.Repositories),
+// which no answer carries and the repository answer must not: a client that read it would answer
+// acme/member.
 func standIn(t *testing.T) *projectaccesstest.Server {
 	t.Helper()
 	return projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
@@ -35,7 +39,8 @@ func clientOf(server *projectaccesstest.Server) *projectrepos.Client {
 
 // TestTheReadNamesItself: every read names the repository client and the broker's build in its
 // User-Agent, so Dispatch's access log tells this client's reads from other callers'; a
-// broker whose build names no commit sends `(devel)`. The reads stay on /api/v1.
+// broker whose build names no commit sends `(devel)`. The reads are on /api/v2, the one version
+// that serves the route.
 func TestTheReadNamesItself(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	for _, tc := range []struct{ commit, want string }{
@@ -60,7 +65,7 @@ func TestTheReadNamesItself(t *testing.T) {
 			}
 			mu.Lock()
 			defer mu.Unlock()
-			want := []string{"/api/v1/access/projects/PRIV/repositories " + tc.want}
+			want := []string{"/api/v2/access/projects/PRIV/repositories " + tc.want}
 			if !reflect.DeepEqual(sent, want) {
 				t.Fatalf("the client asked %q, want %q", sent, want)
 			}
@@ -181,7 +186,7 @@ func TestProjectRepositoriesClientGivesUpAfterTwoSeconds(t *testing.T) {
 		}
 		<-r.Context().Done()
 	}))
-	// Close alone stops it (docs/testing.md, "A fake HTTP server whose client gives up on
+	// Close alone stops it (docs/testing/a-fake-http-server-whose-client-gives-up-on-requests.md, "A fake HTTP server whose client gives up on
 	// requests"): its handler reads no body and fails the test on nothing. Close waits for the
 	// handler, which returns once the read hangs up; the read runs under t.Context(), which ends
 	// before the cleanups run, so a test that failed before the read ended does not hold Close.
@@ -213,15 +218,17 @@ func TestProjectRepositoriesClientGivesUpAfterTwoSeconds(t *testing.T) {
 }
 
 // TestProjectRepositoriesClientAsksNothingWithoutItsToken: an account token the broker cannot read
-// is dispatchread.ErrBrokerRefused naming BROKER_PROJECT_ACCESS_TOKEN_FILE, as it is to the
-// membership client, and Dispatch is asked nothing.
+// is dispatchread.ErrBrokerRefused naming the setting that holds this client's token file,
+// BROKER_PROJECT_REPOSITORIES_TOKEN_FILE, and not the membership client's, and Dispatch is asked
+// nothing.
 func TestProjectRepositoriesClientAsksNothingWithoutItsToken(t *testing.T) {
 	server := standIn(t)
-	broken := errors.New("open /var/run/secrets/dispatch-access/token: no such file or directory")
-	client := projectrepos.New(server.URL, failingAccount{broken}, nil)
+	missing := filepath.Join(t.TempDir(), "token")
+	client := projectrepos.New(server.URL, ciphertoken.NewAccountToken("BROKER_PROJECT_REPOSITORIES_TOKEN_FILE", missing), nil)
 	got, err := client.Repositories(t.Context(), "PRIV")
-	if !errors.Is(err, broken) || !errors.Is(err, dispatchread.ErrBrokerRefused) || !strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_TOKEN_FILE") || got != nil {
-		t.Fatalf("Repositories with an unreadable token = %q, %v; want ErrBrokerRefused naming BROKER_PROJECT_ACCESS_TOKEN_FILE and wrapping the read's", got, err)
+	if !errors.Is(err, fs.ErrNotExist) || !errors.Is(err, dispatchread.ErrBrokerRefused) || got != nil ||
+		!strings.Contains(err.Error(), "BROKER_PROJECT_REPOSITORIES_TOKEN_FILE") || strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_TOKEN_FILE") {
+		t.Fatalf("Repositories with an unreadable token = %q, %v; want ErrBrokerRefused naming BROKER_PROJECT_REPOSITORIES_TOKEN_FILE alone and wrapping the read's", got, err)
 	}
 	if calls := server.Calls(); calls != 0 {
 		t.Fatalf("Dispatch was asked %d times, want none", calls)
@@ -247,13 +254,13 @@ func TestProjectRepositoriesClientCallsARefusedTokenTheBrokersOwn(t *testing.T) 
 	}
 }
 
-// TestTheRepositoryAnswerIsTheIssuesListNotTheMappedOne: one Dispatch, read by both of the broker's
+// TestTheRepositoryAnswerIsTheListTheIssuesResolveTo: one Dispatch, read by both of the broker's
 // clients with one account as cmd/cipherd wires them, keeps two lists of a project's repositories
 // apart. The repository client answers the list the project's issues resolve to, and never the
-// list Dispatch maps to the project; the membership client is answered on the same Dispatch with
-// the same account, and its answer names no repositories at all; a project none of whose issues
-// resolves to a repository is [], whatever is mapped to it.
-func TestTheRepositoryAnswerIsTheIssuesListNotTheMappedOne(t *testing.T) {
+// other list the stand-in holds for the project; the membership client is answered on the same
+// Dispatch with the same account, and its answer names no repositories at all; a project none of
+// whose issues resolves to a repository is [], whatever other list it holds.
+func TestTheRepositoryAnswerIsTheListTheIssuesResolveTo(t *testing.T) {
 	server := standIn(t)
 	for project, want := range map[string][]string{"PRIV": {"acme/pub", "acme/two"}, "EMPTY": {}} {
 		got, err := clientOf(server).Repositories(t.Context(), project)
@@ -287,7 +294,3 @@ func TestARefusedAnswerIsQuotedAtMostSixtyFourBytes(t *testing.T) {
 		})
 	}
 }
-
-type failingAccount struct{ err error }
-
-func (a failingAccount) Read() (string, error) { return "", a.err }

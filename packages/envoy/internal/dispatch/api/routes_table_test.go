@@ -5,23 +5,18 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/token"
 	"io"
 	"maps"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"sort"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/routefile"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -218,42 +213,6 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 	requireRouteNames(t, "the table mounted with Deps.TestHooksEnabled", hooked, want)
 }
 
-// testHookNames is every route the table mounts only with Deps.TestHooksEnabled, by its name at
-// its /api/v1 path.
-var testHookNames = []string{
-	"POST /api/v1/live/_test/disconnect",
-	"POST /api/v1/live/_test/rotate",
-	"POST /api/v1/artifacts/_test/quiesce",
-	"POST /api/v1/artifacts/{id}/_test/outside-schema",
-	"POST /api/v1/artifacts/{id}/_test/newer-content",
-	"POST /api/v1/artifacts/{id}/_test/emptied-task",
-	"POST /api/v1/agents/{session_id}/stream/_test/publish",
-	"GET /api/v1/artifacts/_test/rooms",
-	"GET /api/v1/artifacts/{id}/_test/ask-attributes",
-	"GET /api/v1/artifacts/{id}/_test/room-counters",
-	"POST /api/v1/artifacts/{id}/_test/hold-persistence",
-	"PUT /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-	"GET /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-	"DELETE /api/v1/artifacts/{id}/_test/live-write-pauses/{point}",
-	"POST /api/v1/writes/_test/slow",
-	"POST /api/v1/settings/new-issue/_test",
-	"GET /api/v1/messages/_test/queued",
-}
-
-// testHookNamesAt is each hook of testHookNames by its name where version mounts it: at its
-// /api/v1 path, or at its /api/v2/_test path (testHookV2Pattern).
-func testHookNamesAt(version apiVersion) []string {
-	names := slices.Clone(testHookNames)
-	if version == apiV1 {
-		return names
-	}
-	for index, name := range names {
-		method, pattern, _ := strings.Cut(name, " ")
-		names[index] = method + " " + testHookV2Pattern(pattern)
-	}
-	return names
-}
-
 // requireRouteNames fails t naming each route of want that got, the routes what names, does not
 // hold, and each route got holds that want does not, so a set that loses one route and gains
 // another fails naming both.
@@ -277,8 +236,8 @@ func requireRouteNames(t *testing.T, what string, got map[string]bool, want []st
 // declares. Each route has one file, so a second declaration of one is a file copied and left
 // unchanged, or two changes that each added the route under a name of their own; either way the
 // table would hold two rows of one route, and ServeMux refuses the second. The walk is a test's:
-// the file-name rule is what stops the second declaration from being written
-// (TestEachRouteIsDeclaredInTheFileItsNameNames), and this is what fails where one was.
+// the file-name rule is what stops the second declaration from being written (the code-rule
+// analyzer routefiles, internal/lint/routefiles), and this is what fails where one was.
 func duplicateRoutes(routes []routeDecl) []string {
 	seen := make(map[string]int, len(routes))
 	for _, route := range routes {
@@ -321,168 +280,6 @@ func TestNoRouteIsDeclaredTwice(t *testing.T) {
 			t.Fatalf("the walk answered %q, want %q", duplicates, want)
 		}
 	})
-}
-
-// Each route is declared in the file routefile.Name gives its method and pattern, and that file
-// declares that route alone. The name is what makes two branches that add one route meet as one
-// file added twice, which git refuses to merge, rather than as two files that merge cleanly and
-// leave the route declared twice. The walk reads the package's own source, so a file whose name
-// nobody held to the rule fails here rather than at a merge.
-func TestEachRouteIsDeclaredInTheFileItsNameNames(t *testing.T) {
-	t.Parallel()
-	declaredIn := map[string][]string{}
-	for _, file := range goFilesOfThisPackage(t) {
-		name := filepath.Base(file)
-		if !routefile.Is(name) {
-			continue
-		}
-		for _, route := range routesDeclaredIn(t, file) {
-			declaredIn[name] = append(declaredIn[name], route)
-		}
-	}
-	wantFiles := len(routeRegistry) + len(rowRegistry)
-	if len(declaredIn) != wantFiles {
-		t.Fatalf("%d route files declare routes and the registries hold %d", len(declaredIn), wantFiles)
-	}
-	check := func(method, pattern string) {
-		want, err := routefile.Name(method, pattern)
-		if err != nil {
-			t.Errorf("%s %s: %v", method, pattern, err)
-			return
-		}
-		declared := declaredIn[want]
-		if len(declared) != 1 || declared[0] != method+" "+pattern {
-			t.Errorf("%s %s is declared in %v, want %s alone", method, pattern, declared, want)
-		}
-	}
-	for _, route := range routeRegistry {
-		check(route.Method, route.Pattern)
-	}
-	for _, row := range (&server{}).routeRows() {
-		check(row.Method, "/api/v2"+row.Pattern)
-	}
-}
-
-// routesDeclaredIn is every "<method> <pattern>" a file of this package declares, read from its
-// source: the Method and Pattern of each declareRoute(routeDecl{...}) it holds, and the Method
-// and "/api/v2"+Pattern of each routeRow literal inside a declareRow(...) call it holds.
-func routesDeclaredIn(t *testing.T, file string) []string {
-	t.Helper()
-	var routes []string
-	ast.Inspect(parseAPIFile(t, file), func(node ast.Node) bool {
-		call, isCall := node.(*ast.CallExpr)
-		if !isCall || len(call.Args) != 1 {
-			return true
-		}
-		fun, named := call.Fun.(*ast.Ident)
-		if !named {
-			return true
-		}
-		switch fun.Name {
-		case "declareRoute":
-			literal, isLiteral := call.Args[0].(*ast.CompositeLit)
-			if !isLiteral {
-				return true
-			}
-			method, pattern, hasPattern := routeLiteralMethodPattern(t, file, literal)
-			if method != "" && hasPattern && pattern != "" {
-				routes = append(routes, method+" "+pattern)
-			}
-			return false
-		case "declareRow":
-			ast.Inspect(call.Args[0], func(inner ast.Node) bool {
-				literal, isLiteral := inner.(*ast.CompositeLit)
-				if !isLiteral {
-					return true
-				}
-				kind, ok := literal.Type.(*ast.Ident)
-				if !ok || kind.Name != "routeRow" {
-					return true
-				}
-				method, pattern, hasPattern := routeLiteralMethodPattern(t, file, literal)
-				if method != "" && hasPattern {
-					routes = append(routes, method+" /api/v2"+pattern)
-				}
-				return false
-			})
-			return false
-		}
-		return true
-	})
-	return routes
-}
-
-// routeLiteralMethodPattern reads the Method and Pattern fields of a routeDecl or routeRow
-// composite literal in file.
-func routeLiteralMethodPattern(t *testing.T, file string, literal *ast.CompositeLit) (method, pattern string, hasPattern bool) {
-	t.Helper()
-	for _, element := range literal.Elts {
-		pair, keyed := element.(*ast.KeyValueExpr)
-		if !keyed {
-			continue
-		}
-		key, named := pair.Key.(*ast.Ident)
-		if !named {
-			continue
-		}
-		switch key.Name {
-		case "Method":
-			selector, isSelector := pair.Value.(*ast.SelectorExpr)
-			if !isSelector {
-				t.Fatalf("%s: its Method is no http.Method constant", file)
-			}
-			method = strings.ToUpper(strings.TrimPrefix(selector.Sel.Name, "Method"))
-		case "Pattern":
-			switch value := pair.Value.(type) {
-			case *ast.BasicLit:
-				unquoted, err := strconv.Unquote(value.Value)
-				if err != nil {
-					t.Fatalf("%s: %v", file, err)
-				}
-				pattern = unquoted
-				hasPattern = true
-			case *ast.Ident:
-				// A pattern another file declares a constant for, such as goingCataloguePath.
-				pattern = patternOfConstant(t, value.Name)
-				hasPattern = true
-			default:
-				t.Fatalf("%s: its Pattern is neither a string nor a constant", file)
-			}
-		}
-	}
-	return method, pattern, hasPattern
-}
-
-// patternOfConstant is the value of a package-level string constant a route's Pattern names.
-func patternOfConstant(t *testing.T, name string) string {
-	t.Helper()
-	for _, file := range goFilesOfThisPackage(t) {
-		for _, declared := range parseAPIFile(t, file).Decls {
-			general, isGeneral := declared.(*ast.GenDecl)
-			if !isGeneral || general.Tok != token.CONST {
-				continue
-			}
-			for _, spec := range general.Specs {
-				value := spec.(*ast.ValueSpec)
-				for index, ident := range value.Names {
-					if ident.Name != name || index >= len(value.Values) {
-						continue
-					}
-					literal, isLiteral := value.Values[index].(*ast.BasicLit)
-					if !isLiteral {
-						t.Fatalf("the constant %s is no string literal", name)
-					}
-					unquoted, err := strconv.Unquote(literal.Value)
-					if err != nil {
-						t.Fatal(err)
-					}
-					return unquoted
-				}
-			}
-		}
-	}
-	t.Fatalf("no file of this package declares the constant %s", name)
-	return ""
 }
 
 // POST /api/v1/projects's description names the body's fields as its body clause lists them,
@@ -757,10 +554,7 @@ func personalTokenHolding(t *testing.T, database *store.Store, scopes ...string)
 // with an empty id (agent_tokens.go), so only the owner tells them apart.
 func personalTokenOwnedBy(t *testing.T, database *store.Store, owner string, scopes ...string) string {
 	t.Helper()
-	plaintext, hash, err := newAgentToken()
-	if err != nil {
-		t.Fatalf("mint a personal token: %v", err)
-	}
+	plaintext, hash := newAgentToken()
 	if scopes == nil {
 		// A caller that names no scope wants a token holding none, and the column is not null:
 		// an empty set, as the shared token's credential holds, rather than a null one.
@@ -873,24 +667,27 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 	}
 }
 
-// Every route Dispatch refused a bearer token on before INFRA-1017, and each later row the list
-// below names with its reason, names the `person` scope now, and no other route of the /api/v1
+// Every route that only a browser reached before Dispatch had the `person` scope names that scope,
+// and so does each other row the list below names with its reason; no other route of the /api/v1
 // table declares a scope: the routes that declare one are exactly the list's, read from the
-// declarations alone with nothing mounted. Two routes are the exceptions.
-// `PATCH /api/v1/comments/{id}` names no scope: an agent's comment has an
-// author of kind session, so a person scope would shut every author of one out of its own edit, and
-// the route holds the caller to that author instead (editComment). `GET
-// /api/v1/issues/{key}/subscribers` names none either: which sessions hear an issue is what any
-// credential that reads the issue's project may read, an agent's among them, so the route holds the
-// caller to that project instead (readsProjectOf).
+// declarations alone with nothing mounted. The exceptions are the writes that record the writer
+// correctionActor resolves, which a session reaches by naming itself: `PATCH /api/v1/comments/{id}`,
+// whose author is a session for an agent's comment, so a person scope would shut
+// every author of one out of its own edit, and the route holds the caller to that author instead
+// (editComment); and a document's title correction, a suggestion's accept and reject and a
+// thread's reopen, which record the session or the person that made them. Three reads are
+// exceptions too, open to every authenticated caller: the people list and the sessions Dispatch
+// holds a record of, which belong to no project, and the subscriber lists of an issue and of a
+// document, which their handlers hold to the projects the caller sees. So is a subscription's
+// removal: a session removes its own with no scope, and the handler holds the removal of another
+// session's to the person scope (subscriptionRemover).
 func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 	t.Parallel()
 	browserOnly := []string{
 		"GET /api/v1/settings/project-default-assignees",
 		"PUT /api/v1/projects/{key}/default-assignee",
-		// Turning a project's proven-sessions setting off is INFRA-4764's own row, and the
-		// person's as the default assignee above is: it weakens a check, which no credential the
-		// deployment configured may do.
+		// Turning a project's proven-sessions setting off is the person's, as the default assignee
+		// above is: it weakens a check, which no credential the deployment configured may do.
 		"DELETE /api/v1/projects/{key}/proven-sessions",
 		// Removing a project's spec source is #6380's own row, and the person's as turning the
 		// proven-sessions setting off is: it can take a repository's issues out of the person
@@ -899,18 +696,21 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"GET /api/v1/me/agent-tokens",
 		"POST /api/v1/me/agent-tokens",
 		"DELETE /api/v1/me/agent-tokens/{id}",
-		"GET /api/v1/users",
-		// A person's own page is no older row either: it reads what one person wrote and what
-		// reached them, so a credential that proves no person has no business on it.
+		// A person's own page names the scope too: it reads what one person wrote and what reached
+		// them, so a credential that proves no person has no business on it.
 		"GET /api/v1/people/{login}/nodes",
-		"DELETE /api/v1/issues/{key}/subscribers/{session_id}",
 		"GET /api/v1/inbox",
 		"GET /api/v1/me/answers",
+		// A person's agree marks are INFRA-8121's own rows, and the person's as the answers
+		// above them are: a mark is the person's word on an answer given for them, and only that
+		// person writes or reads their own marks.
+		"GET /api/v1/me/agreements",
+		"PUT /api/v1/asks/{id}/agreement",
 		"GET /api/v1/me/replies",
 		"GET /api/v1/me/reviews",
 		"PUT /api/v1/me/threads/{id}/read",
-		// The Inbox's Mark all read is no older row either: it writes the person's own read
-		// marks, so it is theirs as the two rows above it are.
+		// The Inbox's Mark all read writes the person's own read marks, so it is theirs as the two
+		// rows above it are.
 		"POST /api/v1/me/inbox/read",
 		// The Dismiss beside it writes the person's own dismissal marks, so it is theirs too.
 		"POST /api/v1/me/inbox/dismiss",
@@ -919,13 +719,8 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"POST /api/v1/me/inbox/read-by-type",
 		"POST /api/v1/me/inbox/dismiss-by-type",
 		"GET /api/v1/agents/{session_id}/messages",
-		// Which sessions Dispatch holds a record of is this change's own row: it answers only
-		// what the conversation read above already tells a caller, so it admits the callers
-		// that read admits and needs its scope.
-		"GET /api/v1/agents/known",
-		// The conversation's files are this change's own row: they are part of the conversation
-		// the read above shows, so the list admits the callers that read admits and needs its
-		// scope.
+		// The conversation's files are part of the conversation the read above shows, so the list
+		// admits the callers that read admits and needs its scope.
 		"GET /api/v1/agents/{session_id}/artifacts",
 		"POST /api/v1/agents/{session_id}/messages",
 		"POST /api/v1/broadcasts",
@@ -935,25 +730,16 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		// A decline is the person's own word that they will not answer, which nobody may give
 		// for them: no agent and no deployment credential declines a question on their behalf.
 		"POST /api/v1/asks/{id}/decline",
-		// Handing an ask to another person is this change's own row, and it is the person's as
-		// the answer above it is: Dispatch takes who hands the question on from the credential,
-		// and a credential the deployment configured is nobody to hand one on.
+		// Handing an ask to another person is the person's, as the answer above it is: Dispatch
+		// takes who hands the question on from the credential, and a credential the deployment
+		// configured is nobody to hand one on.
 		"PUT /api/v1/asks/{id}/asked-of",
-		"POST /api/v1/comments/{id}/reopen",
-		"POST /api/v1/comments/{id}/accept",
-		"POST /api/v1/comments/{id}/reject",
-		"GET /api/v1/artifacts/{id}/subscribers",
-		"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}",
 		"POST /api/v1/artifacts/{id}/rebuild",
 		"POST /api/v1/artifacts/{id}/reviews",
-		// The review that names the version its caller read is this change's own row, and the
-		// person's as the review above it is: it records the same review in the person's name.
+		// The review that names the version its caller read is the person's, as the review above
+		// it is: it records the same review in the person's name.
 		"POST /api/v1/artifacts/{id}/versions/{number}/reviews",
-		// The title correction is this change's own row: a document's title is what every
-		// reader sees it by, so the person whose credential it is corrects one.
-		"PATCH /api/v1/artifacts/{id}",
-		// The removal is this change's own row: a document made by mistake is removed by the
-		// person whose credential it is, as that person's title correction is.
+		// A document made by mistake is removed by the person whose credential it is.
 		"DELETE /api/v1/artifacts/{id}",
 		"GET /api/v1/me/state",
 		"PUT /api/v1/me/issues/{key}/state",
@@ -967,23 +753,22 @@ func TestEveryRouteThatWasABrowsersAloneNamesThePersonScope(t *testing.T) {
 		"GET /api/v1/credential-requests",
 		"POST /api/v1/credential-requests/{id}/approve",
 		"POST /api/v1/credential-requests/{id}/deny",
-		// The dismissal of an expired request is this change's own row, and the person's for the
-		// reason the decisions above it are: Dispatch names the caller as the one who dismissed.
+		// The dismissal of an expired request is the person's for the reason the decisions above
+		// it are: Dispatch names the caller as the one who dismissed.
 		"POST /api/v1/credential-requests/{id}/dismiss",
 		"POST /api/v1/credential-requests/machine-lookup",
 		"GET /api/v1/credential-grants",
 		"POST /api/v1/credential-grants/{id}/revoke",
 		"GET /api/v1/machine-logins",
 		"POST /api/v1/machine-logins/{id}/revoke",
-		// The sign-in rows and the capabilities read are this change's own, and are the
-		// browser's alone for the reason the credential rows above them are: each names the
-		// calling person, whom Dispatch takes from the credential and never from the request.
+		// The sign-in rows and the capabilities read need the scope for the reason the credential
+		// rows above them do: each names the calling person, whom Dispatch takes from the
+		// credential and never from the request.
 		"GET /api/v1/signins",
 		"POST /api/v1/signins/{id}/revoke",
 		"GET /api/v1/credentials/capabilities",
 		"POST /api/v1/agents/{session_id}/stream/_test/publish",
-		// The scope edit is the one route that was no row at all before INFRA-1017: it is the
-		// person's own, as the mint and the revoke beside it are.
+		// The scope edit is the person's own, as the mint and the revoke beside it are.
 		"PATCH /api/v1/me/agent-tokens/{id}",
 	}
 	for _, name := range browserOnly {

@@ -12,9 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/puddle/v2"
-
+	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -391,7 +390,7 @@ func LoggerOf(ctx context.Context) *slog.Logger {
 //     The outcome read's own transaction has no such grace (readOutcome).
 //   - A commit that succeeded runs the hooks, in order, on this goroutine.
 //   - A commit the server answered as not committed (an ERROR, or a ROLLBACK) returns its error,
-//     and so does one that never reached the server (commitErrorKind). No hook runs.
+//     and so does one that never reached the server (fault.TransactCommitReply). No hook runs.
 //   - Any other failure lost the reply, and the server may have committed. A transaction that
 //     wrote nothing holds the same rows either way, so its hooks run. Otherwise the store is asked
 //     on a fresh connection, under a hold mark of its own, for at most outcomeReadBound
@@ -457,7 +456,7 @@ func TransactRaw(ctx context.Context, pool BeginPool, options pgx.TxOptions, wri
 	case err == nil:
 		runHooks(scope.hooks)
 		return nil
-	case commitErrorKind(err) != commitAmbiguous:
+	case fault.TransactCommitReply(err) != fault.CommitAmbiguous:
 		return err
 	default:
 		return settleLostReply(ctx, pool, xid, scope.hooks, scope.unknown, err)
@@ -496,12 +495,26 @@ func (s *commitScope) join(ctx context.Context, pool BeginPool, options pgx.TxOp
 	return inSavepoint(ctx, s, s.tx, write)
 }
 
+// Savepoint runs write under a savepoint of tx, a raw transaction of ctx's TransactRaw, so that a
+// part of a body that fails leaves the transaction as that part found it and the body can go on:
+// write's rows are rolled back and the hooks it registered on ctx's scope (OnCommit,
+// OnCommitOutcomeUnknown) are cut where it fails, and both are kept where it succeeds, as a joined
+// write's are (join). A rollback or a release that fails is answered beside write's error, and on
+// a scoped ctx it keeps the transaction from committing (ErrSavepointNotEnded).
+func Savepoint(ctx context.Context, tx pgx.Tx, write func(ctx context.Context, tx pgx.Tx) error) error {
+	scope := scopeOf(ctx)
+	if scope != nil && !scope.writing.Load() {
+		scope = nil
+	}
+	return inSavepoint(ctx, scope, tx, write)
+}
+
 // inSavepoint runs write under a savepoint of parent, on ctx, and answers nil only when the
 // savepoint was released: a write that fails is rolled back to it, one that succeeds releases it,
 // each on the commit's context (commitContext), as join says. scope, where not nil, is the open
 // transaction's: the hooks write registered on it (OnCommit, OnCommitOutcomeUnknown) are cut when
 // the write fails, and a rollback or a release that fails is kept on it (savepointNotEnded), so the
-// transaction commits nothing. join and Tx.Savepoint run every savepoint through it.
+// transaction commits nothing. join and Savepoint run every savepoint through it.
 func inSavepoint(ctx context.Context, scope *commitScope, parent pgx.Tx, write func(ctx context.Context, tx pgx.Tx) error) error {
 	savepoint, err := parent.Begin(ctx)
 	if err != nil {
@@ -686,45 +699,6 @@ func runHooks(hooks []func()) {
 	for _, hook := range hooks {
 		hook()
 	}
-}
-
-// commitError is what a failed commit says of whether the server committed.
-type commitError int
-
-const (
-	commitAmbiguous commitError = iota // the server may or may not have committed: read the outcome
-	commitAnswered                     // the server answered that the transaction did not commit
-	commitUnsent                       // nothing reached the server
-)
-
-// commitErrorKind sorts a failed commit's error. The server's answer that the transaction did not
-// commit is a ROLLBACK tag (pgx.ErrTxCommitRollback) or an ERROR, read from the unlocalized
-// severity where the server sends one. A FATAL or a PANIC is also a *pgconn.PgError, which pgx
-// returns for a server that ends the connection: it says that the connection ended, not whether
-// the transaction committed, so it is ambiguous, as is every error but one pgx marks as sent
-// nothing (pgconn.SafeToRetry).
-func commitErrorKind(err error) commitError {
-	switch {
-	case errors.Is(err, pgx.ErrTxCommitRollback), answeredError(err):
-		return commitAnswered
-	case pgconn.SafeToRetry(err):
-		return commitUnsent
-	default:
-		return commitAmbiguous
-	}
-}
-
-// answeredError reports whether err is the server's ERROR answer.
-func answeredError(err error) bool {
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) {
-		return false
-	}
-	severity := pgErr.SeverityUnlocalized
-	if severity == "" {
-		severity = pgErr.Severity
-	}
-	return severity == "ERROR"
 }
 
 // outcome is what the store says of a transaction whose commit's reply was lost.

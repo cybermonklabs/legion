@@ -16,24 +16,25 @@ type Querier interface {
 const (
 	// takeTree and takeBarrier record the values the tree_locks migration's functions lock; Go
 	// never sends them (takeSQL).
-	takeTree          = `select pg_advisory_xact_lock(1208003, hashtext('tree/' || $1::text))`
-	takeBarrier       = `select pg_advisory_xact_lock(1208004, hashtext($1::text))`
-	takeGiveUp        = `select pg_advisory_xact_lock(hashtext('legion.intake_give_up_notice:' || $1::text))`
-	takeLifecycle     = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || $1::text))`
-	takeCatchUp       = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || $1::text))`
-	takeHookPrompts   = `select pg_advisory_xact_lock(hashtextextended('hook-prompts-message:' || $1::text || ':' || $2::text, 0))`
-	takePause         = `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`
-	takeMigrate       = `select pg_advisory_xact_lock(1208001)`
-	takeLeader        = `select pg_advisory_xact_lock(1208002, hashtext($1::text))`
-	takeEachLifecycle = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || issue)) from outbox where id = $1 and kind = any($2::text[])`
-	takeEachCatchUp   = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || issue)) from outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'`
-	tryMergeRead      = `select pg_try_advisory_lock(hashtext('legion.merge_read'))`
-	unlockMergeRead   = `select pg_advisory_unlock(hashtext('legion.merge_read'))`
-	tryDaemon         = `select key, pg_try_advisory_lock(key), pg_backend_pid() from hashtextextended('legion.daemon:' || $1::text, 0) as key`
-	unlockDaemon      = `select pg_advisory_unlock(hashtextextended('legion.daemon:' || $1::text, 0))`
+	takeTree              = `select pg_advisory_xact_lock(1208003, hashtext('tree/' || $1::text))`
+	takeBarrier           = `select pg_advisory_xact_lock(1208004, hashtext($1::text))`
+	takeGiveUp            = `select pg_advisory_xact_lock(hashtext('legion.intake_give_up_notice:' || $1::text))`
+	takeLifecycle         = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || $1::text))`
+	takeCatchUp           = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || $1::text))`
+	takeHookPrompts       = `select pg_advisory_xact_lock(hashtextextended('hook-prompts-message:' || $1::text || ':' || $2::text, 0))`
+	takePause             = `select pg_advisory_xact_lock(hashtext('legion.pause.issue'), hashtext($1::text))`
+	takeMigrate           = `select pg_advisory_xact_lock(1208001)`
+	takeLeader            = `select pg_advisory_xact_lock(1208002, hashtext($1::text))`
+	takeEachLifecycle     = `select pg_advisory_xact_lock(hashtext('legion.outbox.lifecycle:' || issue)) from outbox where id = $1 and kind = any($2::text[])`
+	takeEachCatchUp       = `select pg_advisory_xact_lock(hashtext('legion.outbox.catch-up:' || issue)) from outbox where id = $1 and kind = $2 and payload->>'kind' = 'catch-up'`
+	tryMergeRead          = `select pg_try_advisory_lock(hashtext('legion.merge_read'))`
+	unlockMergeRead       = `select pg_advisory_unlock(hashtext('legion.merge_read'))`
+	tryDaemon             = `select key, pg_try_advisory_lock(key), pg_backend_pid() from hashtextextended('legion.daemon:' || $1::text, 0) as key`
+	unlockDaemon          = `select pg_advisory_unlock(hashtextextended('legion.daemon:' || $1::text, 0))`
+	tryClaimIndexBuild    = `select pg_try_advisory_lock(4849322681856246872)`
+	unlockClaimIndexBuild = `select pg_advisory_unlock(4849322681856246872)`
 )
 
-// TakeLock takes key, a transaction key of the registry, in q's transaction.
 func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 	sql, err := takeSQL(key)
 	if err != nil {
@@ -47,8 +48,8 @@ func TakeLock(ctx context.Context, q pgx.Tx, key Key, params ...any) error {
 }
 
 // takeSQL is the statement that takes key in a transaction: one constant for each transaction key
-// of the registry, picked by key, so that the static walk of the daemon's SQL (claimwalk) reads
-// each text.
+// of the registry. TakeLock and a typed transaction's Lock statement both take their text from it,
+// so the two send the same statement for a key.
 func takeSQL(key Key) (string, error) {
 	switch key {
 	case KeyTree, KeyBarrier:
@@ -72,7 +73,6 @@ func takeSQL(key Key) (string, error) {
 	}
 }
 
-// TakeLockEach takes the registry's per-row lock for key in q's transaction.
 func TakeLockEach(ctx context.Context, q pgx.Tx, key Key, args ...any) error {
 	sql, err := takeEachByKey(key)
 	if err != nil {
@@ -85,7 +85,6 @@ func TakeLockEach(ctx context.Context, q pgx.Tx, key Key, args ...any) error {
 	return err
 }
 
-// takeEachByKey selects the registered per-row statement for a key.
 func takeEachByKey(key Key) (string, error) {
 	switch key {
 	case KeyOutboxLifecycle:
@@ -98,14 +97,20 @@ func takeEachByKey(key Key) (string, error) {
 }
 
 func TryLock(ctx context.Context, q Querier, key Key, params ...any) (bool, error) {
-	if key != KeyMergeRead {
+	var sql string
+	switch key {
+	case KeyMergeRead:
+		sql = tryMergeRead
+	case KeyClaimIndexBuild:
+		sql = tryClaimIndexBuild
+	default:
 		return false, fmt.Errorf("pg: key %q is not a try lock", key.Name())
 	}
-	if err := checkLockArgs(key, tryMergeRead, params); err != nil {
+	if err := checkLockArgs(key, sql, params); err != nil {
 		return false, err
 	}
 	var took bool
-	err := q.QueryRow(ctx, tryMergeRead, params...).Scan(&took)
+	err := q.QueryRow(ctx, sql, params...).Scan(&took)
 	return took, err
 }
 
@@ -116,6 +121,8 @@ func Unlock(ctx context.Context, q Querier, key Key, params ...any) (bool, error
 		sql = unlockMergeRead
 	case KeyDaemon:
 		sql = unlockDaemon
+	case KeyClaimIndexBuild:
+		sql = unlockClaimIndexBuild
 	default:
 		return false, fmt.Errorf("pg: key %q is not a session lock", key.Name())
 	}

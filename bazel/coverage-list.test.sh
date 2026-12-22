@@ -3,9 +3,10 @@
 # shapes of a run's record parses to the tests it holds, the steps of a job's log list the tests no
 # artifact holds (a go test without -json, a Bun file with no test case, a Lake library, a harness
 # a step runs by its path), a Go run keeps every tag it ran under, a record it cannot read fails the
-# list and names it, a BEP file of a run under Bazel lists the tests of the targets its legs ran
-# under the race flag and tags they ran with, and --compare passes when every test is held, fails
-# naming a test no target of a unit holds, and lists a test the head deleted with its reason.
+# list and names it, each job of ci.yaml a merge group runs that runs no unit holds the tests its
+# own steps run, and --compare passes when every test is held, fails naming a test no target of a
+# unit holds, and lists a test the head deleted with its reason. Its two readers of a run under
+# Bazel, --from-bep and --from-graph's wrappers, are tested in coverage-list-bep.test.sh.
 #
 # The fixtures under testdata/coverage-list/ (not testdata/coverage/, a name .gitignore leaves out)
 # are captured from the real systems and trimmed (no file over 100 KB; each file's lines are the
@@ -39,16 +40,10 @@
 #                           test case and so no report names;
 #         envoy-e2e-local.log.txt, envoy-go-checks.log.txt  steps that run a harness by its path,
 #                           and one that only names one, as a harness pool's arguments.
-#   bep/  a pull-request run (`gh run download 47158748266 -p 'bazel-bep-text-checks-*'`): the
-#         two legs of text-checks, each bep.json cut to its started event, its
-#         canonical command line and its testResult events (the text-checks leg's for six of its
-#         targets); units.json, text-checks' units as `bazel/bazel-select.sh units` printed them;
-#         query.jsonl, `bazel query --output=streamed_jsonproto` of those targets at the head, each
-#         rule cut to its name, rule class, srcs, data and args.
 # The checkouts each case reads (go.mod files, Go and Python test files, .bazelrc, ci.yaml) are
-# written here by hand, under $TMPDIR (mktemp -d honours it), never /tmp by name. A stand-in Bazel
-# answers the one query --from-bep asks from query.jsonl, so nothing here reaches Bazel or the
-# network.
+# written here by hand, under $TMPDIR (mktemp -d honours it), never /tmp by name, and so are the
+# graphs of the native cases. A stand-in Bazel answers each query from a fixture, so nothing here
+# reaches Bazel or the network.
 #
 # Run from anywhere: bazel/coverage-list.test.sh
 set -euo pipefail
@@ -122,7 +117,8 @@ printf 'name = "airlock"\ndefaultTargets = ["Airlock", "airlock-model"]\n\n[[lea
 # leaves every *.log out. A case may break the copy.
 record() {
   rm -rf "${work:?}/$1"
-  cp -r "$data/${2:-run}" "$work/$1"
+  cp -r "$data/${2:-run}" "$work/$1" &&
+    chmod -R u+w "$work/$1" || return 1
   local log
   for log in "$work/$1"/*.log.txt; do
     mv "$log" "${log%.txt}"
@@ -306,92 +302,6 @@ check "exits 1" "$(is "$status" 1)"
 check "names the log, the job and the reports" \
   "$(contains "$(cat "$work/err")" "unreadable record: envoy-client.log: the Bun files of envoy-client / envoy-client's step that runs bun_test_run.py test, long cannot be placed")"
 
-# --------------------------------------------------------------------------------- --from-bep
-
-# The checkout the head's jobs are read from: lint and changes run on every change, ci-ok is
-# exempt, text-checks is selected by its output; lint runs a test file in a step of its own.
-root="$work/root-bep"
-mkdir -p "$root/.github/workflows" "$root/scripts"
-echo 'test("own", () => {});' > "$root/scripts/own.test.ts"
-cat > "$root/.github/workflows/ci.yaml" <<'YAML'
-name: CI
-on: [merge_group]
-env:
-  CI_OK_EXEMPT: '["ci-ok"]'
-jobs:
-  changes:
-    runs-on: ubuntu-24.04
-    steps:
-      - run: echo
-  lint:
-    needs: changes
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Test the repository's own scripts
-        run: bun test scripts/own.test.ts
-  text-checks:
-    needs: changes
-    if: ${{ needs.changes.outputs.text_checks == 'true' }}
-    runs-on: ubuntu-24.04
-    steps:
-      - run: echo
-  ci-ok:
-    needs: [changes, lint, text-checks]
-    if: ${{ always() }}
-    runs-on: ubuntu-24.04
-    steps:
-      - run: echo
-YAML
-
-# The stand-in Bazel: `query --output=streamed_jsonproto --query_file=<file>`, answered from
-# query.jsonl; each query's text is logged.
-cat > "$work/bazel" <<'STUB'
-#!/usr/bin/env bash
-set -euo pipefail
-[ "${1:-}" = query ] || { echo "stand-in bazel: $* is no query" >&2; exit 2; }
-for arg in "$@"; do
-  case $arg in
-    --query_file=*) cat "${arg#--query_file=}" >> "$STUB_LOG" ;;
-  esac
-done
-[[ " $* " == *" --output=streamed_jsonproto "* ]] || { echo "stand-in bazel: no streamed_jsonproto" >&2; exit 2; }
-cat "$STUB_QUERY"
-STUB
-chmod +x "$work/bazel"
-
-echo "case: a run's BEP files list the tests of the targets its legs ran"
-status=0
-list=$(BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
-  python3 "$tool" --from-bep "$data/bep" --root "$root" --units "$data/bep/units.json" 2> "$work/err") || status=$?
-check "exits 0" "$(is "$status" 0)"
-check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
-check "a leg run under --config=race lists its package with race on (the canonical command line)" \
-  "$(has "$list" "go${tab}packages/envoy/internal/dispatch/api tags=- race=on${tab}text-checks/repository-walks${tab}//packages/envoy/internal/dispatch/api:api_repository_walk_test (leg 1)")"
-check "a plain leg lists its packages with race off" \
-  "$(has "$list" "go${tab}packages/daemon/internal/textcheck tags=- race=off${tab}text-checks/text-checks${tab}//packages/daemon/internal/textcheck:textcheck_go_list_test (leg 1)")"
-check "each Go target's package once: five" "$(is "$(count "$list" "^go${tab}")" 5)"
-check "the job's step files hold no test" "$(lacks "$list" "text-checks_steps")"
-check "the selected job has a job line with its units" \
-  "$(has "$list" "job${tab}text-checks${tab}text-checks${tab}units repository-walks, text-checks")"
-check "a job that runs on every change has one" \
-  "$(has "$list" "job${tab}lint${tab}lint${tab}always_run, which runs in every merge group")"
-check "an exempt job has one" "$(has "$list" "job${tab}ci-ok${tab}ci-ok${tab}CI_OK_EXEMPT, which runs in every merge group")"
-check "a test file a step of a job that runs on every change names is that job's" \
-  "$(has "$list" "bun${tab}scripts/own.test.ts${tab}lint${tab}its step \"Test the repository's own scripts\" of .github/workflows/ci.yaml")"
-check "one query, of the seven targets the legs ran" \
-  "$(is "$(grep -o '//[^ )]*' "$work/stub.log" | sort -u | wc -l | tr -d ' ')" 7)"
-
-echo "case: a BEP directory that names no unit of the head is refused"
-mkdir -p "$work/bep-odd"
-cp -r "$data/bep/bazel-bep-text-checks-text-checks-1" "$work/bep-odd/bazel-bep-text-checks-gone-1"
-status=0
-BAZEL="$work/bazel" STUB_LOG="$work/stub.log" STUB_QUERY="$data/bep/query.jsonl" \
-  python3 "$tool" --from-bep "$work/bep-odd" --root "$root" --units "$data/bep/units.json" > /dev/null 2> "$work/err" || status=$?
-check "exits 2" "$(is "$status" 2)"
-check "names the directory" \
-  "$(contains "$(cat "$work/err")" "bazel-bep-text-checks-gone-1: no unit of the head is bazel-bep-<job>-<unit>-<leg> of it")"
-
 # --------------------------------------------------------------------------------- --compare
 
 # The head the comparison reads: a Go package of each kind of holder, test files held, one not
@@ -405,7 +315,7 @@ printf 'import unittest\n\n\nclass C(unittest.TestCase):\n    def test_kept(self
 printf '[[lean_exe]]\nname = "model"\nroot = "Main"\n' > "$root/lean/lakefile.toml"
 
 cat > "$work/head.list" <<LIST
-job${tab}lint${tab}lint${tab}always_run, which runs in every merge group
+job${tab}lint${tab}lint${tab}its own steps; it runs in every merge group
 go${tab}packages/p tags=- race=off${tab}gojob/legs${tab}//packages/p:p_test
 go-run${tab}packages/q${tab}gojob/forced${tab}//scripts:forced_test
 bun${tab}scripts/held.test.ts${tab}test/test${tab}//scripts:bun_test
@@ -429,7 +339,7 @@ echo "case: --compare passes when every test of the run is held"
 status=0
 out=$(python3 "$tool" --compare "$work/run.list" "$work/head.list" --root "$root") || status=$?
 check "exits 0" "$(is "$status" 0)"
-check "a step is held by its job" "$(has "$out" "held${tab}step${tab}Check things${tab}lint${tab}job lint (always_run, which runs in every merge group)")"
+check "a step is held by its job" "$(has "$out" "held${tab}step${tab}Check things${tab}lint${tab}job lint (its own steps; it runs in every merge group)")"
 check "a Go package by a go_test of a unit under the same tags and race" \
   "$(has "$out" "held${tab}go${tab}packages/p tags=- race=off${tab}gojob${tab}gojob/legs //packages/p:p_test")"
 check "a Go package no go_test runs so by a harness that tests it with its own flags" \
@@ -493,60 +403,13 @@ python3 "$tool" --compare "$work/bad.list" "$work/head.list" --root "$root" > /d
 check "exits 2" "$(is "$status" 2)"
 check "names the line" "$(contains "$(cat "$work/err")" "bad.list:1: a list line is four tab-separated fields, this one has 2")"
 
-echo "case: native-output jobs need no unit, while graph-backed jobs still do"
+echo "case: each job a merge group runs that runs no unit holds the tests its own steps run"
 root="$work/root-native"
-cp -R "$script_dir/testdata/coverage-list-native" "$root"
-mkdir -p "$root/.github/scripts" "$root/scripts" "$work/native-bin"
-cp "$script_dir/../.github/scripts/"{go_legs,go_build_tags}.py "$root/.github/scripts/"
-touch "$root/scripts/own.test.sh" "$root/scripts/modelled.test.sh" "$root/scripts/full.test.sh"
-
-echo "case: native declarations retain manifest identities with a projected matrix and dynamic leg count"
-status=0
-declarations=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$tool" "$root" <<'PY'
-import importlib.util
-import json
-from pathlib import Path
-import sys
-import yaml
-
-spec = importlib.util.spec_from_file_location("coverage_list", sys.argv[1])
-coverage = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(coverage)
-checkout = coverage.Checkout(Path(sys.argv[2]))
-document = yaml.safe_load((checkout.root / ".github/workflows/ci.yaml").read_text())
-# The real envoy-go-race-docs command has this combination: projected matrix.leg with
-# strategy.job-total passed to go_legs.py before the race_memory.py/go test pipeline.
-document["jobs"]["race"]["strategy"]["matrix"]["leg"] = document["jobs"]["projected"]["strategy"]["matrix"]["leg"]
-steps = [step for _, step in coverage.job_steps(
-    checkout, document, "race", ".github/workflows/ci.yaml", set(), native_only=True)]
-
-def unexpected_inventory(*args):
-    raise AssertionError("declaration inventory must not execute a projected leg")
-
-coverage.native_command = unexpected_inventory
-rows = set()
-for step in steps:
-    rows |= coverage.native_step_tests(checkout, step, list_live=False)
-assert rows == {("go-lister", ("mod", "race", ()))}, rows
-step = steps[0]
-for flag in ("--skip", "-skip"):
-    skipped = dict(step, run=step["run"] + f" {flag} '^TestOne$'")
-    assert coverage.native_step_tests(checkout, skipped, list_live=False) == {
-        ("go-lister", ("mod", "race", ("^TestOne$",)))}
-unresolved = dict(step, run=step["run"].replace("mod race", "mod ${{ inputs.job }}"))
-try:
-    coverage.native_step_tests(checkout, unresolved, list_live=False)
-except coverage.Failed:
-    pass
-else:
-    raise AssertionError("an unresolved manifest identity must not declare native coverage")
-print(json.dumps(sorted(rows), separators=(",", ":")))
-PY
-) || status=$?
-check "the declaration path accepts the real dynamic-count shape without running Go" "$(is "$status" 0)"
-check "the declaration retains the manifest module/job identity" \
-  "$(is "$declarations" '[["go-lister",["mod","race",[]]]]')"
-touch "$root/scripts/helper.py"
+cp -R "$script_dir/testdata/coverage-list-native" "$root" &&
+  chmod -R u+w "$root" || exit 1
+mkdir -p "$root/scripts" "$work/native-bin"
+touch "$root/scripts/own.test.sh" "$root/scripts/modelled.test.sh" "$root/scripts/full.test.sh" \
+  "$root/scripts/pr-only.test.sh" "$root/scripts/helper.py"
 cat > "$work/native-bin/bazel" <<'STUB'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -560,20 +423,20 @@ for arg in "$@"; do
   esac
 done
 case "$query" in
-  'tests("//...")'|'tests("//scripts:modelled_test")')
+  'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))'|'tests("//scripts:modelled_test")')
     case "$format" in
       streamed_jsonproto)
         printf '%s\n' '{"type":"RULE","rule":{"name":"//scripts:modelled_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//scripts:modelled.test.sh"]}]}}'
-        if [ "$query" = 'tests("//...")' ]; then
+        if [ "$query" = 'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))' ]; then
           printf '%s\n' \
-            '{"type":"RULE","rule":{"name":"//packages/dispatch:e2e_ask_card","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/sh:checkout.sh"]},{"name":"args","stringListValue":["--in","packages/dispatch","--","bun","run","e2e:ask-card:run"]}]}}' \
+            '{"type":"RULE","rule":{"name":"//packages/dispatch:e2e_specs","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/sh:checkout.sh"]},{"name":"args","stringListValue":["--in","packages/dispatch","--","bun","run","e2e:specs:run"]}]}}' \
             '{"type":"RULE","rule":{"name":"//scripts:checkout_test","ruleClass":"sh_test","attribute":[{"name":"srcs","stringListValue":["//bazel/sh:checkout.sh"]},{"name":"args","stringListValue":["--in","scripts","--","bash","-c","'\''./own.test.sh && python3 helper.py'\''"]}]}}'
         fi
         ;;
       label)
         printf '%s\n' '//scripts:modelled_test'
-        if [ "$query" = 'tests("//...")' ]; then
-          printf '%s\n' '//packages/dispatch:e2e_ask_card' '//scripts:checkout_test'
+        if [ "$query" = 'tests("//...") except labels(binaries, kind("^rig_binaries rule$", //...))' ]; then
+          printf '%s\n' '//packages/dispatch:e2e_specs' '//scripts:checkout_test'
         fi
         ;;
       *) echo "stand-in bazel: unsupported output $format" >&2; exit 2 ;;
@@ -583,16 +446,6 @@ case "$query" in
   *) echo "stand-in bazel: unexpected query $query" >&2; exit 2 ;;
 esac
 STUB
-cat > "$work/native-bin/go" <<'STUB'
-#!/usr/bin/env bash
-if [ "${NATIVE_INVENTORY_FAIL:-}" = go ]; then exit 42; fi
-case "$1 $2" in
-  "env GOROOT") printf '\n' ;; # No root binary: toolchain_go falls back to this stand-in on PATH.
-  "list -e") printf '%s\n' "$PWD/a" "$PWD/b" "$PWD/docs" "$PWD/fresh" ;;
-  "test -list") printf '%s\n' TestOne TestTwo TestFresh ;;
-  *) echo "unexpected Go inventory: $*" >&2; exit 2 ;;
-esac
-STUB
 cat > "$work/native-bin/bun" <<'STUB'
 #!/usr/bin/env bash
 if [ "${NATIVE_INVENTORY_FAIL:-}" = bun ]; then exit 43; fi
@@ -600,13 +453,13 @@ case "$*" in
   "run browser --list --reporter=json")
     printf '{"config":{"rootDir":"%s/web/e2e"},"suites":[{"specs":[{"file":"ask.e2e.ts","tests":[{"projectName":"chromium"},{"projectName":"iphone"}]}]}]}\n' "$NATIVE_ROOT"
     ;;
-  "run e2e:ask-card:run --list --reporter=json")
+  "run e2e:specs:run --list --reporter=json")
     [ "$PWD" = "$NATIVE_ROOT/packages/dispatch" ] || exit 2
     printf '{"config":{"rootDir":"%s/packages/dispatch/e2e"},"suites":[{"suites":[{"specs":[' "$NATIVE_ROOT"
     separator=
-    for spec in rewrite define menu quote; do
-      printf '%s{"file":"ask-card-%s.e2e.ts","tests":[{"projectName":"chromium"}' "$separator" "$spec"
-      if [ "${OMIT_ASK_CARD:-}" != "$spec" ]; then printf ',{"projectName":"iphone"}'; fi
+    for spec in one two three four; do
+      printf '%s{"file":"spec-%s.e2e.ts","tests":[{"projectName":"chromium"}' "$separator" "$spec"
+      if [ "${OMIT_SPEC:-}" != "$spec" ]; then printf ',{"projectName":"iphone"}'; fi
       printf ']}'
       separator=,
     done
@@ -615,24 +468,15 @@ case "$*" in
   *) echo "unexpected Bun inventory: $*" >&2; exit 2 ;;
 esac
 STUB
-chmod +x "$work/native-bin/bazel" "$work/native-bin/go" "$work/native-bin/bun"
+chmod +x "$work/native-bin/bazel" "$work/native-bin/bun"
 native_list() {
   PATH="$work/native-bin:$PATH" NATIVE_ROOT="$root" BAZEL="$work/native-bin/bazel" \
     python3 "$tool" --from-graph --root "$root" --units "$1"
 }
 status=0
 list=$(native_list "$root/units.json" 2> "$work/err") || status=$?
-check "native callers without units exit 0" "$(is "$status" 0)"
-check "native listing says nothing on stderr" "$(is "$(cat "$work/err")" "")"
-check "both plain legs' packages are held" "$(is "$(count "$list" "^go${tab}mod/[ab] tags=- race=off${tab}plain${tab}")" 2)"
-check "the real lister's last leg includes a package absent from its assignment file" \
-  "$(contains "$list" "^go${tab}mod/fresh tags=- race=off${tab}plain${tab}")"
-check "the split race pipeline preserves its build mode" \
-  "$(contains "$list" "^go${tab}mod/docs tags=- race=on${tab}race${tab}")"
-check "a projected PR matrix inventories both full-manifest legs" \
-  "$(is "$(count "$list" "^go${tab}mod/[ab] tags=- race=off${tab}projected${tab}")" 2)"
-check "a projected PR matrix retains the package assigned dynamically to the last full leg" \
-  "$(contains "$list" "^go${tab}mod/fresh tags=- race=off${tab}projected${tab}")"
+check "exits 0" "$(is "$status" 0)"
+check "says nothing on stderr" "$(is "$(cat "$work/err")" "")"
 check "a native Bun script expands to its files" "$(contains "$list" "^bun${tab}lib/kept.test.ts${tab}plain${tab}")"
 check "its native exclusion remains an exclusion" "$(lacks "$list" "^bun${tab}lib/skip.test.ts${tab}")"
 check "native Python modules are held" "$(contains "$list" "^python${tab}kept_test${tab}plain${tab}")"
@@ -641,96 +485,100 @@ check "a non-Playwright checkout step still holds the shell script its quoted co
   "$(has "$list" "harness${tab}scripts/own.test.sh${tab}no-unit${tab}//scripts:checkout_test")"
 check "it still holds another file its quoted command names" \
   "$(has "$list" "harness${tab}scripts/helper.py${tab}no-unit${tab}//scripts:checkout_test")"
-check "a cross-output replacement term leaves the browser caller native and PR-only" \
-  "$(contains "$list" "^job${tab}browser${tab}browser${tab}native fallback, pull-request-only;")"
-check "Playwright lists both actual projects" "$(is "$(count "$list" "^browser${tab}web/e2e/ask.e2e.ts project=.*${tab}browser${tab}")" 2)"
-check "modelled siblings are not counted as native execution" "$(lacks "$list" "^harness${tab}scripts/modelled.test.sh${tab}browser${tab}")"
-check "a full-lane-only native job is not counted for the PR caller" "$(lacks "$list" "^harness${tab}scripts/full.test.sh${tab}browser${tab}")"
+check "a job that runs no unit has a job line naming its own steps" \
+  "$(has "$list" "job${tab}browser${tab}browser${tab}its own steps; it runs in every merge group")"
+check "the job a local call runs is its caller's, and Playwright lists both actual projects" \
+  "$(is "$(count "$list" "^browser${tab}web/e2e/ask.e2e.ts project=.*${tab}browser${tab}")" 2)"
+check "a called job its inputs leave out holds nothing" "$(lacks "$list" "^harness${tab}scripts/full.test.sh${tab}")"
+check "a job a merge group does not run has no line, and its steps hold nothing" "$(lacks "$list" "pr-only")"
+check "a job of the units is held by its units" "$(has "$list" "job${tab}graph${tab}graph${tab}units graph")"
+check "its target holds its test in the unit" \
+  "$(has "$list" "harness${tab}scripts/modelled.test.sh${tab}graph/graph${tab}//scripts:modelled_test")"
+check "and its own steps hold nothing" "$(lacks "$list" "^harness${tab}scripts/modelled.test.sh${tab}graph${tab}")"
 printf '{}\n' > "$work/no-units.json"
 status=0
-native_list "$work/no-units.json" > /dev/null 2> "$work/err" || status=$?
-check "the graph-backed caller without a unit exits 1" "$(is "$status" 1)"
-check "it names the graph-backed output and job" "$(contains "$(cat "$work/err")" "graph: graph-backed output graph has no Bazel unit")"
+list=$(native_list "$work/no-units.json" 2> "$work/err") || status=$?
+check "with no units the listing still exits 0" "$(is "$status" 0)"
+check "a job then holds its test by its own step" \
+  "$(has "$list" "harness${tab}scripts/modelled.test.sh${tab}graph${tab}its step \"scripts/modelled.test.sh\" of .github/workflows/ci.yaml")"
+check "and the target is in no unit" \
+  "$(has "$list" "target${tab}//scripts:modelled_test${tab}no-unit${tab}a test target in no job's unit")"
 
 echo "case: a failed native framework inventory cannot produce coverage"
-for framework in go bun; do
-  status=0
-  NATIVE_INVENTORY_FAIL="$framework" native_list "$root/units.json" > /dev/null 2> "$work/err" || status=$?
-  check "failed $framework inventory exits 2" "$(is "$status" 2)"
-  check "failed $framework inventory names the native command" "$(contains "$(cat "$work/err")" "native inventory")"
-done
+status=0
+NATIVE_INVENTORY_FAIL=bun native_list "$root/units.json" > /dev/null 2> "$work/err" || status=$?
+check "failed bun inventory exits 2" "$(is "$status" 2)"
+check "failed bun inventory names the native command" "$(contains "$(cat "$work/err")" "native inventory")"
 
-echo "case: graph-backed ask-card coverage retains all four specs in both projects"
-cp -R "$root" "$work/root-ask-card"
-root="$work/root-ask-card"
+echo "case: graph-backed Playwright coverage retains all four specs in both projects"
+cp -R "$root" "$work/root-specs"
+root="$work/root-specs"
 mkdir -p "$root/packages/dispatch/e2e"
 cat > "$root/packages/dispatch/package.json" <<'JSON'
 {
   "scripts": {
-    "e2e:ask-card:run": "playwright test --config e2e/playwright.config.ts --project=chromium --project=iphone e2e/ask-card-rewrite.e2e.ts e2e/ask-card-define.e2e.ts e2e/ask-card-menu.e2e.ts e2e/ask-card-quote.e2e.ts"
+    "e2e:specs:run": "playwright test --config e2e/playwright.config.ts --project=chromium --project=iphone e2e/spec-one.e2e.ts e2e/spec-two.e2e.ts e2e/spec-three.e2e.ts e2e/spec-four.e2e.ts"
   }
 }
 JSON
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'
 name: Graph-backed browser inventory fixture
-env:
-  CI_OK_EXEMPT: '[]'
+on:
+  merge_group:
+  pull_request:
 jobs:
-  changes:
-    outputs:
-      dispatch_browser_pr: ${{ steps.select.outputs.dispatch_browser_pr }}
-  dispatch-browser-pr:
-    if: needs.changes.outputs.pull_request == 'true' && needs.changes.outputs.dispatch_browser_pr == 'true'
+  playwright:
+    if: ${{ github.event_name != 'workflow_dispatch' }}
     steps:
-      - name: Browser-test ask cards
+      - name: Browser-test the specs
         working-directory: packages/dispatch
-        run: bun run e2e:ask-card:run
+        run: bun run e2e:specs:run
 YAML
 cat > "$root/units.json" <<'JSON'
 {
-  "dispatch-browser-pr": {
-    "ask-card": { "patterns": ["//packages/dispatch:e2e_ask_card"], "runs": [] }
+  "playwright": {
+    "specs": { "patterns": ["//packages/dispatch:e2e_specs"], "runs": [] }
   }
 }
 JSON
-: > "$work/ask-card-run.list"
-for spec in rewrite define menu quote; do
-  touch "$root/packages/dispatch/e2e/ask-card-$spec.e2e.ts"
+: > "$work/specs-run.list"
+for spec in one two three four; do
+  touch "$root/packages/dispatch/e2e/spec-$spec.e2e.ts"
   for project in chromium iphone; do
-    printf 'browser\tpackages/dispatch/e2e/ask-card-%s.e2e.ts project=%s\tdispatch-browser-pr\tnative Playwright\n' \
-      "$spec" "$project" >> "$work/ask-card-run.list"
+    printf 'browser\tpackages/dispatch/e2e/spec-%s.e2e.ts project=%s\tplaywright\tnative Playwright\n' \
+      "$spec" "$project" >> "$work/specs-run.list"
   done
 done
 status=0
 list=$(native_list "$root/units.json" 2> "$work/err") || status=$?
 check "the graph-backed browser listing exits 0" "$(is "$status" 0)"
 check "the graph-backed browser listing says nothing on stderr" "$(is "$(cat "$work/err")" "")"
-check "the browser caller is held by its ask-card unit, not a native fallback" \
-  "$(has "$list" "job${tab}dispatch-browser-pr${tab}dispatch-browser-pr${tab}units ask-card")"
-for spec in rewrite define menu quote; do
+check "the browser job is held by its graph-backed unit, not by its own steps" \
+  "$(has "$list" "job${tab}playwright${tab}playwright${tab}units specs")"
+for spec in one two three four; do
   for project in chromium iphone; do
-    check "ask-card $spec in $project is held by the graph-backed unit" \
-      "$(has "$list" "browser${tab}packages/dispatch/e2e/ask-card-$spec.e2e.ts project=$project${tab}dispatch-browser-pr/ask-card${tab}//packages/dispatch:e2e_ask_card")"
+    check "spec $spec in $project is held by the graph-backed unit" \
+      "$(has "$list" "browser${tab}packages/dispatch/e2e/spec-$spec.e2e.ts project=$project${tab}playwright/specs${tab}//packages/dispatch:e2e_specs")"
   done
 done
 check "all eight browser entries belong to the graph-backed unit" "$(is "$(count "$list" "^browser${tab}")" 8)"
-printf '%s\n' "$list" > "$work/ask-card-head.list"
+printf '%s\n' "$list" > "$work/specs-head.list"
 status=0
-out=$(python3 "$tool" --compare "$work/ask-card-run.list" "$work/ask-card-head.list" --root "$root") || status=$?
-check "the graph retains native ask-card coverage" "$(is "$status" 0)"
+out=$(python3 "$tool" --compare "$work/specs-run.list" "$work/specs-head.list" --root "$root") || status=$?
+check "the graph retains native Playwright coverage" "$(is "$status" 0)"
 check "all eight native browser entries are held" "$(is "$(count "$out" "^held${tab}browser${tab}")" 8)"
 
 echo "case: omitting one graph-backed Playwright project entry fails coverage comparison"
 status=0
-list=$(OMIT_ASK_CARD=quote native_list "$root/units.json" 2> "$work/err") || status=$?
+list=$(OMIT_SPEC=four native_list "$root/units.json" 2> "$work/err") || status=$?
 check "an incomplete but valid framework listing exits 0" "$(is "$status" 0)"
 check "the incomplete framework listing says nothing on stderr" "$(is "$(cat "$work/err")" "")"
-printf '%s\n' "$list" > "$work/ask-card-omitted.list"
+printf '%s\n' "$list" > "$work/specs-omitted.list"
 status=0
-out=$(python3 "$tool" --compare "$work/ask-card-run.list" "$work/ask-card-omitted.list" --root "$root") || status=$?
+out=$(python3 "$tool" --compare "$work/specs-run.list" "$work/specs-omitted.list" --root "$root") || status=$?
 check "the omitted browser entry makes comparison exit 1" "$(is "$status" 1)"
-check "comparison names the missing ask-card spec and project" \
-  "$(contains "$out" "^MISSING${tab}browser${tab}packages/dispatch/e2e/ask-card-quote.e2e.ts project=iphone${tab}dispatch-browser-pr${tab}")"
+check "comparison names the missing spec and project" \
+  "$(contains "$out" "^MISSING${tab}browser${tab}packages/dispatch/e2e/spec-four.e2e.ts project=iphone${tab}playwright${tab}")"
 check "exactly the omitted browser entry is missing" "$(is "$(count "$out" "^MISSING${tab}browser${tab}")" 1)"
 check "the other seven native browser entries are still held" "$(is "$(count "$out" "^held${tab}browser${tab}")" 7)"
 
@@ -738,7 +586,7 @@ echo "case: a failed graph-backed Playwright inventory cannot produce coverage"
 status=0
 NATIVE_INVENTORY_FAIL=bun native_list "$root/units.json" > /dev/null 2> "$work/err" || status=$?
 check "failed graph-backed Playwright inventory exits 2" "$(is "$status" 2)"
-check "the failure names the ask-card inventory command" \
-  "$(contains "$(cat "$work/err")" "native inventory bun run e2e:ask-card:run --list --reporter=json")"
+check "the failure names the Playwright inventory command" \
+  "$(contains "$(cat "$work/err")" "native inventory bun run e2e:specs:run --list --reporter=json")"
 
-summary "coverage-list.py reads each shape of a run's record, a run's BEP files, and compares the two lists"
+summary "coverage-list.py reads each shape of a run's record, the jobs that run no unit, and compares the two lists"

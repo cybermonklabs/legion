@@ -23,6 +23,8 @@ var putPullRequestCallers = map[string]string{
 	"internal/workflow (*Engine).checks":         "PullRequestWriteBack",
 	"internal/workflow (*Engine).putPullRequest": "PullRequestWriteMove",
 	"internal/workflow recordAskEnd":             "PullRequestWriteBack",
+	"internal/workflow (*Engine).reopenLeftRow":  "PullRequestWriteBack",
+	"internal/workflow (*Engine).writeLeftRow":   "PullRequestWriteLeftEnd",
 }
 
 // PutPullRequest's upsert is the one statement that may change a pull request's base or state:
@@ -67,7 +69,8 @@ func TestOnlyPutPullRequestNamesAPullRequestWrite(t *testing.T) {
 	allowed := map[string][]string{
 		"the setting's name":      {"internal/record/pull_request_write.go a package-level declaration", "internal/testpg/sqlcheck/basestate.go a package-level declaration"},
 		"pullRequestWriteSetting": {"internal/record underPullRequestWrite"},
-		"underPullRequestWrite":   {"internal/record (*Postgres).PutPullRequest"},
+		"underPullRequestWrite": {"internal/record (*Postgres).PutPullRequest", "internal/record (*Postgres).ReopenPullRequestEndedWhileLeft",
+			"internal/record (*Postgres).ReopenPullRequestsEndedWhileLeft"},
 	}
 	found := map[string][]string{"the setting's name": scan.settingName, "pullRequestWriteSetting": scan.setting, "underPullRequestWrite": scan.setter}
 	for what, places := range allowed {
@@ -111,7 +114,7 @@ type pullRequestWriteScan struct {
 }
 
 // pullRequestWriteNames are record's kinds of write of a pull request, and their type.
-var pullRequestWriteNames = []string{"PullRequestWriteMove", "PullRequestWriteBack", "PullRequestWritePut", "PullRequestWrite"}
+var pullRequestWriteNames = []string{"PullRequestWriteMove", "PullRequestWriteBack", "PullRequestWritePut", "PullRequestWriteLeftEnd", "PullRequestWrite"}
 
 // scanPullRequestWrites reads every non-test Go file and every SQL file under cmd and internal of
 // the daemon's source. It reads no other file: under Bazel the walk also reaches the test's own

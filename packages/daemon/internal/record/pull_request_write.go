@@ -26,6 +26,11 @@ const (
 	// PullRequestWritePut is the kind of a test's own fixture, which writes the row it sets up. No
 	// function of the daemon's source passes it.
 	PullRequestWritePut PullRequestWrite = "put"
+	// PullRequestWriteLeftEnd closes or merges a row while its issue works on another repository.
+	// The common upsert keeps the row's history, but this path cannot move the base or reopen it.
+	PullRequestWriteLeftEnd PullRequestWrite = "left-end"
+	// Only the record's two repository-return statements reopen a row marked ended while left.
+	pullRequestWriteLeftReopen PullRequestWrite = "left-reopen"
 )
 
 // pullRequestWriteSetting is the transaction-local setting that holds the kind of the write of a
@@ -41,7 +46,7 @@ const pullRequestWriteSetting = "legion.pull_request_write"
 // on under kind.
 func underPullRequestWrite(ctx context.Context, tx pgx.Tx, kind PullRequestWrite, write func() error) (err error) {
 	switch kind {
-	case PullRequestWriteMove, PullRequestWriteBack, PullRequestWritePut:
+	case PullRequestWriteMove, PullRequestWriteBack, PullRequestWritePut, PullRequestWriteLeftEnd, pullRequestWriteLeftReopen:
 	default:
 		return fmt.Errorf("name this transaction's write of a pull request: %q is no kind of write", kind)
 	}

@@ -64,8 +64,10 @@ func withoutTheEightAskAttributes(markdown string) string {
 // where answered, and nothing more; the live text serves that version, character for character,
 // with none of the eight.
 func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	current := builds.startCurrent(t, nil)
 	project := uniqueProjectKey(t, "PRC")
@@ -93,7 +95,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 
 	// The agent's one-word change of prose, the spec's first accepted write on one build.
 	home := t.TempDir()
-	currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
+	builds.currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
 		"--ops-json", `[{"op":"replace","find":"behind a flag","with":"behind a switch"}]`)
 	waitForNoSettlementOwed(t, ctx, builds, spec)
 	proseVersion, _ := latestVersionOf(t, current, spec)
@@ -181,9 +183,9 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 // beside from what that build does, before this build starts (previousStatesAnswersOnAskNodes). A
 // build from before answers on ask nodes, as a release from before this change is, records a
 // person's answer and states none on the ask's node, so the node holds no answer until a catch-up
-// states it. A build that states them, such as this tree built as the previous build in the merge
-// group's dispatch-two-builds-same, states the answer on the ask's node as it records it, so there
-// is no window and the node holds the answer throughout.
+// states it. A build that states them, such as this tree built as the previous build in
+// dispatch_twobuild_same_test, states the answer on the ask's node as it records it, so there is
+// no window and the node holds the answer throughout.
 //
 // The previous build writes the spec and a person answers its one ask there; the previous build
 // stops and leaves the fleet; through this build an agent changes one word of the spec's prose,
@@ -193,8 +195,10 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 // answer and invalid; and the previous build's CLI then requests approval of the spec against this
 // build's server and is refused nothing.
 func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatchUp(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
+	dispatchSlots.reserve(t, 2)
 	previous := builds.startPrevious(t, nil)
 	statesAnswers := previousStatesAnswersOnAskNodes(t, ctx, builds)
 	t.Logf("the %s states a person's answer on the ask's node as it records it: %t", builds.previousName(), statesAnswers)
@@ -239,7 +243,7 @@ func TestThePreviousReleasesCLIRequestsApprovalOverAnAskItAnsweredBeforeTheCatch
 
 	// The agent's one-word change of prose, the spec's first accepted write on one build.
 	home := t.TempDir()
-	currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
+	builds.currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
 		"--ops-json", `[{"op":"replace","find":"behind a flag","with":"behind a switch"}]`)
 	waitForNoSettlementOwed(t, ctx, builds, spec)
 	number, markdown := latestVersionOf(t, current, spec)

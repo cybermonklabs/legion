@@ -21,6 +21,7 @@ go_test(
         "contract_mutants_test.go",
         "writer_mutants_test.go",
     ],
+    check = "//packages/envoy/scripts:database_skips_check",
     deps = [
         ":secretstoretest",
         "//packages/envoy/internal/cipher/secretstore",

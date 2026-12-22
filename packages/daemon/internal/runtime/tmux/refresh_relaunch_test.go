@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -18,6 +19,7 @@ import (
 // Simulate the three steps of a relaunch under launchMu: forget the old pane, write the
 // new role's bundle, and track the new pane. The refresh must not write for the forgotten pane.
 func TestARefreshOfALetGoPaneLeavesTheRelaunchsBundle(t *testing.T) {
+	t.Parallel()
 	for _, name := range []string{"before the refresh snapshot", "during the refresh render"} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
@@ -31,11 +33,11 @@ func TestARefreshOfALetGoPaneLeavesTheRelaunchsBundle(t *testing.T) {
 				}
 				relaunched = true
 			}
-			r.newGitHubBundles = appauth.BundlesOf(func(ctx context.Context, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
+			r.newGitHubBundles = appauth.BundlesOf(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 				if !relaunched {
 					relaunch()
 				}
-				return staticCredential(ctx, role, repo)
+				return staticCredential(ctx, issue, role, repo)
 			})
 			if name == "before the refresh snapshot" {
 				relaunch()
@@ -51,15 +53,16 @@ func TestARefreshOfALetGoPaneLeavesTheRelaunchsBundle(t *testing.T) {
 
 // Once the refresh is writing a watched pane's bundle, a relaunch must wait for it and write last.
 func TestARelaunchAtTheMomentOfARefreshsWriteWaitsForItAndWritesLast(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	r, old, next, repo := credentialRelaunchRig(t)
 	writing, held := make(chan struct{}), make(chan struct{})
 	release := sync.OnceFunc(func() { close(held) })
 	t.Cleanup(release)
-	r.writeBundle = func(root string, bundle ghconfig.Bundle) ([]string, error) {
+	r.writeBundle = func(root string, bundle ghconfig.Bundle, modes paneuser.Modes) ([]string, error) {
 		close(writing)
 		<-held
-		return ghconfig.WriteBundle(root, bundle)
+		return ghconfig.WriteBundle(root, bundle, modes)
 	}
 	refreshed := make(chan struct{})
 	go func() {
@@ -118,11 +121,11 @@ func credentialRelaunchRig(t *testing.T) (*Runtime, runtime.Locator, runtime.Loc
 		tracked:              map[string]*trackedProcess{},
 		writeBundle:          ghconfig.WriteBundle,
 	}
-	bundle, err := staticCredential(context.Background(), claim.RoleImplementer, repo)
+	bundle, err := staticCredential(context.Background(), "", claim.RoleImplementer, repo)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ghconfig.WriteBundle(runtime.GHConfigDir(r.stateDir, token), bundle); err != nil {
+	if _, err := ghconfig.WriteBundle(runtime.GHConfigDir(r.stateDir, token), bundle, r.pane.Modes()); err != nil {
 		t.Fatal(err)
 	}
 	r.track(old, "LEGION-48", repo, "acme", claim.RoleImplementer)
@@ -131,11 +134,11 @@ func credentialRelaunchRig(t *testing.T) (*Runtime, runtime.Locator, runtime.Loc
 
 func replaceCredentialPane(ctx context.Context, r *Runtime, old, next runtime.Locator, repo ghrepo.Repository) error {
 	r.untrack(old)
-	bundle, err := staticCredential(ctx, claim.RoleTester, repo)
+	bundle, err := staticCredential(ctx, "", claim.RoleTester, repo)
 	if err != nil {
 		return err
 	}
-	if _, err := ghconfig.WriteBundle(runtime.GHConfigDir(r.stateDir, next.Claim), bundle); err != nil {
+	if _, err := ghconfig.WriteBundle(runtime.GHConfigDir(r.stateDir, next.Claim), bundle, r.pane.Modes()); err != nil {
 		return err
 	}
 	r.track(next, "LEGION-48", repo, "acme", claim.RoleTester)
@@ -144,7 +147,7 @@ func replaceCredentialPane(ctx context.Context, r *Runtime, old, next runtime.Lo
 
 func wantTesterCredential(t *testing.T, r *Runtime, token claim.Token) {
 	t.Helper()
-	if got, want := readHostsToken(t, ghconfig.Dir(runtime.GHConfigDir(r.stateDir, token), "acme")), staticCredentialToken(claim.RoleTester); got != want {
+	if got, want := readHostsToken(t, ghconfig.Dir(runtime.GHConfigDir(r.stateDir, token), "acme")), staticOwnerToken(claim.RoleTester, "acme"); got != want {
 		t.Fatalf("the relaunched pane's hosts.yml holds %q, want the tester's %q", got, want)
 	}
 }

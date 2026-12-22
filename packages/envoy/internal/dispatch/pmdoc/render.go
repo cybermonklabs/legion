@@ -26,6 +26,18 @@ import (
 // the run reads back as written (inlineWithEscapes), so a parser change that moves what a run
 // reads back as moves what the renderer writes of it, and raises this number too.
 //
+// Builds of a writer change that this build does not hold stamped version 11, so the next change
+// to what the renderer writes takes 12 or above, never 11 again.
+//
+// Version 12 writes a plan task's size as the plain integer the plan document spells (size="90"),
+// since block schema 19 creates size; builds at version 10 of block schema 16 to 18 wrote it in its
+// stored form, the minutes and one `m` (size="90m"), which a write of a build that creates size
+// refuses (parseTypedAttributeValue).
+//
+// Version 10 writes a U+FEFF a text starts with as the reference `&#xFEFF;` where it would be the
+// rendering's first character, since the parser now drops a U+FEFF a whole text starts with as a
+// byte order mark (text.WithoutLeadingMark), as the browser editor's parser does.
+//
 // Version 9 writes a lone carriage return in code, raw HTML and front matter as a line feed, where
 // every reader of stored text reads it as a line ending.
 //
@@ -50,7 +62,7 @@ import (
 // Version 4 writes each blank line between two items of a list once; versions 1 and 3 wrote two
 // lines for each blank line they counted there, the first carrying its containers' prefix with the
 // space after it. Version 2 was that change alone, on a build without version 3's.
-const RendererVersion = 9
+const RendererVersion = 12
 
 type renderer struct {
 	b                bytes.Buffer

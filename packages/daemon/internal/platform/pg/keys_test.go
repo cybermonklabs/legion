@@ -196,6 +196,19 @@ func TestEveryKeyOfMainKeepsItsValue(t *testing.T) {
 			t.Fatalf("unlock: %t, %v", unlocked, err)
 		}
 	})
+	t.Run("claim index build", func(t *testing.T) {
+		took, err := TryLock(ctx, first, KeyClaimIndexBuild)
+		if err != nil || !took {
+			t.Fatalf("take registry lock: took %t, error %v", took, err)
+		}
+		var other bool
+		if err := second.QueryRow(ctx, `select pg_try_advisory_lock($1::bigint)`, int64(0x434C41494D494458)).Scan(&other); err != nil || other {
+			t.Fatalf("main's lock: took %t, error %v", other, err)
+		}
+		if unlocked, err := Unlock(ctx, first, KeyClaimIndexBuild); err != nil || !unlocked {
+			t.Fatalf("unlock: %t, %v", unlocked, err)
+		}
+	})
 	t.Run("daemon", func(t *testing.T) {
 		tx, err := first.Begin(ctx)
 		if err != nil {

@@ -34,9 +34,9 @@ type dispatchTargetGroup struct {
 }
 
 // newService registers what Dispatch serves from: its log group, its task role's policies, its
-// task definition, the census that must pass before the service moves to it, the way in (the
-// listener's target group and rule, or the tailnet sidecar), the service, the Command that starts
-// it when someone scaled it to zero, Cloud Map's alias, and the alarms on its logs and targets.
+// task definition, the way in (the listener's target group and rule, or the tailnet sidecar), the
+// service, the Command that starts it when someone scaled it to zero, Cloud Map's alias, and the
+// alarms on its logs and targets.
 func (b *dispatchBuild) newService() error {
 	s, args := b.s, b.args
 	if !s.startService {
@@ -142,10 +142,6 @@ func (b *dispatchBuild) newService() error {
 		return err
 	}
 
-	if err := b.newCensus(attachment, read); err != nil {
-		return err
-	}
-
 	serviceArgs := &ecs.ServiceArgs{
 		Cluster:              b.cluster,
 		TaskDefinition:       task.Arn,
@@ -158,8 +154,7 @@ func (b *dispatchBuild) newService() error {
 		},
 		Tags: b.tags(""),
 	}
-	disableExec(serviceArgs, args.EcsExec)
-	serviceWaits := []pulumi.Resource{b.assetCopy, b.census, b.bootstrap}
+	serviceWaits := []pulumi.Resource{b.assetCopy, b.bootstrap}
 	if rule != nil {
 		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(120)
 		serviceArgs.LoadBalancers = ecs.ServiceLoadBalancerArray{ecs.ServiceLoadBalancerArgs{
@@ -235,45 +230,6 @@ func (b *dispatchBuild) newTargetGroup(l *DispatchListenerArgs) (*lb.ListenerRul
 		}},
 		Tags: b.tags(""),
 	}, b.child...)
-}
-
-// newCensus registers the pre-deploy census: <name>-census-task, the image's own `envoy-dispatch
-// census` against the database under the service's execution role, and <name>-census, which runs it
-// on every change of the task definition and fails the apply when it refuses, before the service
-// moves (with censusReportOnly, a refusal passes while no Dispatch task runs).
-func (b *dispatchBuild) newCensus(attachment, read pulumi.Resource) error {
-	s := b.s
-	logs, err := b.logGroup("census-log-group", s.physical("census"), 14, "-census")
-	if err != nil {
-		return err
-	}
-	container := s.logical("census")
-	definitions := pulumi.All(logs.Name, b.credentials.Arn, b.region).ApplyT(func(v []any) string {
-		return core.PyJSON([]core.Object{{
-			{Key: "name", Value: container},
-			{Key: "image", Value: b.args.Image},
-			{Key: "essential", Value: true},
-			{Key: "entryPoint", Value: []string{"/usr/local/bin/envoy-dispatch"}},
-			{Key: "command", Value: []string{"census"}},
-			{Key: "secrets", Value: databaseURLSecret(v[1].(string))},
-			{Key: "logConfiguration", Value: awslogs(v[0].(string), v[2].(string), container)},
-		}}, core.PyJSONOptions{EnsureASCII: true})
-	}).(pulumi.StringOutput)
-	before := append(append([]pulumi.Resource{attachment, read}, b.secretPolicies...), b.bootstrap)
-	task, err := b.fargateDefinition("census-task", fargateTask{
-		family: s.physical("census"), cpu: "256", memory: "512", executionRoleArn: b.roles.execution.Arn,
-		containerDefinitions: definitions, tags: b.tags("-census"),
-	}, nil, before, b.keptPolicies())
-	if err != nil {
-		return err
-	}
-	t := onceTask{containerName: container, printLog: true}
-	if b.args.CensusReportOnly {
-		t.passing = &passingExit{}
-	}
-	b.census, err = b.runOnce("census", task, logs, t, "15m", pulumi.Array{task.Arn},
-		pulumi.DependsOn(append([]pulumi.Resource{task}, before...)), b.keptPolicies())
-	return err
 }
 
 // containerDefinitions are Dispatch's task's containers: Dispatch itself; with broker, the
@@ -372,6 +328,7 @@ func (b *dispatchBuild) containerDefinitions(logs *cloudwatch.LogGroup) pulumi.S
 			}},
 			{Key: "logConfiguration", Value: awslogs(group, region, s.name)},
 		}}
+		containers[0] = append(containers[0], rendering.EcsExecLabels(args.EcsExec)...)
 		if br := args.Broker; br != nil {
 			containers = append(containers, core.Object{
 				{Key: "name", Value: brokerCallerContainer},
@@ -522,6 +479,14 @@ func (b *dispatchBuild) newAlarms(logs *cloudwatch.LogGroup) error {
 			args.DatapointsToAlarm = pulumi.Int(a.datapoints)
 		}
 		if err := b.alarm(a.alarm, args); err != nil {
+			return err
+		}
+	}
+	if b.args.Tailnet != nil && s.runningTaskAlarm {
+		description := b.service.Name.ApplyT(func(name string) string {
+			return runningTaskAlarmDescription("Dispatch's service "+name, logGroup, true)
+		}).(pulumi.StringOutput)
+		if err := b.alarm("no-running-task", noRunningTaskAlarm(s.physical("no-running-task"), description, b.cluster, b.service.Name)); err != nil {
 			return err
 		}
 	}

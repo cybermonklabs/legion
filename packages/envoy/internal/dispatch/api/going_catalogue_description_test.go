@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
 // The catalogue's descriptions name no count of the tool specs, for the reason
@@ -15,7 +15,7 @@ func TestTheCatalogueDescriptionsNameNoCountOfToolSpecs(t *testing.T) {
 	t.Parallel()
 	// goingToolRoutes and goingToolRoutesV2 hold one action each per tool spec that writes, so two
 	// of the three counts are one number: each is looked for once.
-	counts := slices.Compact(slices.Sorted(slices.Values([]int{len(contracts.DispatchTools), len(goingToolRoutes), len(goingToolRoutesV2)})))
+	counts := slices.Compact(slices.Sorted(slices.Values([]int{len(toolspec.DispatchTools), len(goingToolRoutes), len(goingToolRoutesV2)})))
 	for _, name := range []string{"GET " + goingCataloguePath, "GET /api/v2/going-actions"} {
 		var description string
 		for _, route := range (&server{}).routes() {

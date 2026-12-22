@@ -29,8 +29,8 @@ import (
 // sessions of one role is refused a coded 400.
 
 // issueRoleHoldersText is what the role-holder routes' descriptions say of the set they answer.
-const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each role the " +
-	"deployment defines by name, [] when no session holds a role"
+const issueRoleHoldersText = "holders, Legion's six roles in workflow order and then each other role, a " +
+	"role the deployment or the issue's plan defines, by name, [] when no session holds a role"
 
 // putIssueRoleHoldersV2 answers PUT /api/v2/issues/{key}/role-holder-set: the /api/v2 successor of
 // the /api/v1 publication, one session per role and no claim, which the release before serves too,
@@ -66,8 +66,7 @@ func (s *server) putIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Req
 // The body must equal the complete by-session set (putChangesNothing), and the stored legacy copy
 // must name the pairs in that set's fold (sameRoleHolders). Comparing the complete set ensures
 // that a publication of only the fold still removes a session the fold hides. Checking the copy
-// ensures that a republication repairs drift: the architect status-write exception
-// (owningArchitectSQL) and the daemon_proven probe still read it.
+// ensures that a republication repairs drift, since older servers still read the copy during a roll.
 //
 // Both reads run in one REPEATABLE READ read-only transaction, so they answer one snapshot. It is
 // rolled back, never committed: a commit runs the request's BeforeCommit step (store/pool.go),

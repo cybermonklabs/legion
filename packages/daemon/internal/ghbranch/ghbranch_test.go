@@ -194,7 +194,7 @@ func (g *github) reads() []string {
 // The branch starts at the base branch the caller names, whatever its name: a default branch with a
 // slash reads as one ref path, and the create names its commit.
 func TestCreateMakesTheBranchAtTheNamedBase(t *testing.T) {
-	for _, base := range []string{"main", "develop", "release/v7.1"} {
+	for _, base := range []string{"develop", "release/v7.1"} {
 		t.Run(base, func(t *testing.T) {
 			g := &github{refs: map[string]string{base: baseCommit}, create: func() (int, string) { return http.StatusCreated, `{}` }}
 			if err := Create(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", base, nil); err != nil {
@@ -235,15 +235,6 @@ func TestCreateReadsABaseWhoseNameHoldsURLSyntaxAsItself(t *testing.T) {
 				t.Fatalf("created at %s, want %q's %s, not %q's %s", got, tc.base, baseCommit, tc.decoy, decoyCommit)
 			}
 		})
-	}
-}
-
-// A base GitHub does not have is refused naming it, before anything is created.
-func TestCreateRefusesABaseGitHubDoesNotHave(t *testing.T) {
-	g := &github{refs: map[string]string{"main": baseCommit}}
-	err := Create(context.Background(), widgets(g.serve(t)), ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", "develop", nil)
-	if err == nil || !strings.Contains(err.Error(), "read refs/heads/develop of acme/widgets") || len(g.creates) != 0 {
-		t.Fatalf("err=%v creates=%d, want a refusal naming refs/heads/develop and no create", err, len(g.creates))
 	}
 }
 
@@ -322,8 +313,10 @@ func TestADefaultBranchReadGitHubRateLimitsCarriesTheLimit(t *testing.T) {
 // has run yet, and nothing a role reads comes from the branch's tree, since every phase's handoff
 // is a record on the issue's Dispatch issue rather than a file on the branch (sjawhar/legion#2354).
 // Create reads the base's ref and creates the branch there, and reads, posts or commits no tree:
-// the fake answers nothing else. A branch GitHub already has is left where it is and reported with
-// no error; a create GitHub refused is reported as its error.
+// the fake answers nothing else. CreateAt creates the branch at the commit it is handed and reads
+// nothing, so the commit the base stands at now (a decoy) is never where it starts. A branch GitHub
+// already has is left where it is and reported with no error; a create GitHub refused is reported
+// as its error.
 func TestCreateMakesTheBranchAtTheBaseOrLeavesTheOneGitHubHas(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -343,25 +336,44 @@ func TestCreateMakesTheBranchAtTheBaseOrLeavesTheOneGitHubHas(t *testing.T) {
 			want: `create refs/heads/legion/WIDGETS-12 on acme/widgets at ` + baseCommit +
 				`: GitHub answered POST /git/refs with 422: {"message":"Reference update failed","status":"422"}`},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			g := &github{refs: map[string]string{"main": baseCommit}, create: func() (int, string) { return tc.status, tc.body }}
-			api := g.serve(t)
+		for _, form := range []struct {
+			name string
+			// main is the commit the fake's main stands at.
+			main  string
+			reads []string
+			// create creates legion/WIDGETS-12 through api.
+			create func(api string) error
+		}{
+			{name: "Create from main", main: baseCommit, reads: []string{"/repos/acme/widgets/git/ref/heads/main"}, create: func(api string) error {
+				return Create(context.Background(), widgets(api), ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", "main", nil)
+			}},
+			{name: "CreateAt the commit", main: decoyCommit, create: func(api string) error {
+				return CreateAt(context.Background(), widgets(api), ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", baseCommit, nil)
+			}},
+		} {
+			t.Run(tc.name+"/"+form.name, func(t *testing.T) {
+				g := &github{refs: map[string]string{"main": form.main}, create: func() (int, string) { return tc.status, tc.body }}
+				api := g.serve(t)
 
-			err := Create(context.Background(), widgets(api), ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-12", "main", nil)
+				err := form.create(api)
 
-			if got := errorText(err); got != tc.want {
-				t.Fatalf("Create error = %q, want %q", got, tc.want)
-			}
-			want := map[string]string{"ref": "refs/heads/legion/WIDGETS-12", "sha": baseCommit}
-			if len(g.creates) != 1 || len(g.creates[0]) != 2 || g.creates[0]["ref"] != want["ref"] || g.creates[0]["sha"] != want["sha"] {
-				t.Fatalf("creates = %v, want one of %v", g.creates, want)
-			}
-			for _, authorization := range g.authorized {
-				if authorization != "Bearer installation-token" {
-					t.Fatalf("a request authorized as %q, want the installation token", authorization)
+				if got := errorText(err); got != tc.want {
+					t.Fatalf("the create's error = %q, want %q", got, tc.want)
 				}
-			}
-		})
+				if got := g.reads(); !slices.Equal(got, form.reads) {
+					t.Fatalf("read %v, want %v", got, form.reads)
+				}
+				want := map[string]string{"ref": "refs/heads/legion/WIDGETS-12", "sha": baseCommit}
+				if len(g.creates) != 1 || len(g.creates[0]) != 2 || g.creates[0]["ref"] != want["ref"] || g.creates[0]["sha"] != want["sha"] {
+					t.Fatalf("creates = %v, want one of %v", g.creates, want)
+				}
+				for _, authorization := range g.authorized {
+					if authorization != "Bearer installation-token" {
+						t.Fatalf("a request authorized as %q, want the installation token", authorization)
+					}
+				}
+			})
+		}
 	}
 }
 

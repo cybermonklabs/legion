@@ -49,6 +49,7 @@ export const LABEL_FEATURES_FIXTURE = {
     roles: { present: false, launchable: false, evidence: "planted daemon: no deployment roles" },
     attestation: {
       present: false,
+      rule: "planted plan-check: 200 implementer alone",
       sentences: [],
       stepRoles: null,
       steps: null,
@@ -129,9 +130,9 @@ export const LAUNCHED_SUB_OWNERS_FEATURES_FIXTURE = {
   },
 };
 
-/** A planted label record whose composed owner prompt names attestation, whose plan-check takes a
- * tester's and a reviewer's step as attesting an implementation task, and which takes several
- * tasks and `needs`: the record of a source head at which split runs (owner-cases.ts
+/** A planted label record whose plan-check refuses an implementation task that no step attests,
+ * takes a tester's and a reviewer's step as attesting an implementation task, and which takes
+ * several tasks and `needs`: the record of a source head at which split runs (owner-cases.ts
  * ownerCasesSet). */
 export const SPLIT_FEATURES_FIXTURE = {
   ...LABEL_FEATURES_FIXTURE,
@@ -144,6 +145,7 @@ export const SPLIT_FEATURES_FIXTURE = {
     },
     attestation: {
       present: true,
+      rule: "planted plan-check: 409 implementer alone, naming attestation",
       sentences: ["Give each implementation task a step that attests it."],
       stepRoles: ["planner", "implementer", "tester", "reviewer", "acceptance"],
       steps: ["tester", "reviewer"],

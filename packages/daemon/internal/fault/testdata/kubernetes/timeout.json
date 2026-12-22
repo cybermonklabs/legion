@@ -1,0 +1,10 @@
+{
+  "kind": "Status",
+  "apiVersion": "v1",
+  "metadata": {},
+  "status": "Failure",
+  "message": "Timeout: the request did not complete",
+  "reason": "Timeout",
+  "details": {},
+  "code": 504
+}

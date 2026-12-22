@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -21,50 +22,39 @@ var shared testdb.Template
 
 // Project is the project whose barrier the transactions of a test's pool take (ForProject,
 // CloneStore): a pool that names no project refuses every barrier (treelock.ErrNoHeld), as the
-// daemon's does before its boot names cfg.Project. It is the project of the tests' fixtures
-// (issues LEGION-<n>), as a daemon's pool names the project its issues are of: an exclusive write
-// to a tree of another project runs again holding that project's barrier too (the fence's LGT04).
+// daemon's does before its boot names cfg.Project.
 const Project = "LEGION"
 
-// Clone returns a separate database carrying every migration. Main migrates one initial
-// schema; testdb.Template clones it, bounds the pools, and waits for all cleanup. When the test
-// ends, before the clone is dropped, the test fails for each write of a pull request's base or
-// state the clone's base and state log holds that no kind of write admits and no test's own
-// fixture sent (sqlcheck.BaseStateViolations).
+// Clone returns a separate database carrying the head's schema (Main). Main builds one initial
+// schema; testdb.Template clones it, bounds the pools, and waits for all cleanup.
 func Clone(t testing.TB, prefix string) string {
 	t.Helper()
 	dsn := shared.Clone(t, prefix)
-	t.Cleanup(func() { checkBaseStateWrites(t, dsn) })
+	t.Cleanup(func() {
+		ctx := context.Background()
+		pool, err := pgxpool.New(ctx, dsn)
+		if err != nil {
+			t.Errorf("open the clone to read pull request writes: %v", err)
+			return
+		}
+		defer pool.Close()
+		violations, err := sqlcheck.BaseStateViolations(ctx, pool)
+		var pgErr *pgconn.PgError
+		switch {
+		case errors.As(err, &pgErr) && pgErr.Code == "42P01":
+			t.Logf("the clone holds no pull request write log: %v", err)
+		case err != nil:
+			t.Errorf("read the clone's pull request writes: %v", err)
+		}
+		for _, violation := range violations {
+			t.Error(violation)
+		}
+	})
 	return dsn
 }
 
-// checkBaseStateWrites fails t for each statement of the clone dsn names that
-// sqlcheck.BaseStateViolations answers. A clone whose test removed the log is not judged, and the
-// test's log says so.
-func checkBaseStateWrites(t testing.TB, dsn string) {
-	t.Helper()
-	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
-	if err != nil {
-		t.Errorf("open the clone to read its pull_requests' base and state writes: %v", err)
-		return
-	}
-	defer pool.Close()
-	violations, err := sqlcheck.BaseStateViolations(ctx, pool)
-	var pgErr *pgconn.PgError
-	switch {
-	case errors.As(err, &pgErr) && pgErr.Code == "42P01":
-		t.Logf("the clone holds no log of pull_requests' base and state writes, so its writers were not judged: %v", err)
-	case err != nil:
-		t.Errorf("%v", err)
-	}
-	for _, violation := range violations {
-		t.Error(violation)
-	}
-}
-
 // CloneStore opens a clone, closing its pool before the clone is dropped. Its pool's
-// transactions take Project's barrier, and sqlcheck.Process sees its statements.
+// transactions take Project's barrier.
 func CloneStore(t testing.TB, prefix string) *store.Store {
 	t.Helper()
 	st, err := store.OpenTraced(context.Background(), Clone(t, prefix), sqlcheck.Process)
@@ -76,8 +66,7 @@ func CloneStore(t testing.TB, prefix string) *store.Store {
 	return st
 }
 
-// ClonePool opens a clone with the daemon's pool configuration, including its text rule;
-// sqlcheck.Process sees its statements.
+// ClonePool opens a clone with the daemon's pool configuration, including its text rule.
 func ClonePool(t testing.TB, prefix string) *pgxpool.Pool {
 	t.Helper()
 	config, err := pg.PoolConfig(Clone(t, prefix))
@@ -93,19 +82,17 @@ func ClonePool(t testing.TB, prefix string) *pgxpool.Pool {
 	return pool
 }
 
-// OpenPool opens a pool of its own on dsn, closed when the test ends; sqlcheck.Process sees its
-// statements, so a fixture written through it is the test's own to the base and state check
-// (sqlcheck.BaseStateViolations) and a read the daemon's code sends through it is judged.
+// OpenPool opens a pool on a test's existing clone and traces its statements.
 func OpenPool(t testing.TB, dsn string) *pgxpool.Pool {
 	t.Helper()
-	config, err := pgxpool.ParseConfig(dsn)
+	config, err := pg.PoolConfig(dsn)
 	if err != nil {
-		t.Fatalf("configure a pool: %v", err)
+		t.Fatalf("configure a pool on the cloned database: %v", err)
 	}
 	config.ConnConfig.Tracer = sqlcheck.Process
 	pool, err := pgxpool.NewWithConfig(context.Background(), config)
 	if err != nil {
-		t.Fatalf("open a pool: %v", err)
+		t.Fatalf("open a pool on the cloned database: %v", err)
 	}
 	t.Cleanup(pool.Close)
 	return pool
@@ -121,19 +108,32 @@ func Counted(pool store.TxPool) store.TxPool {
 
 // ForProject is pool through Counted, naming Project as the project whose barrier its transactions
 // take (store.Pool.UseProject): a pool that names no project refuses every barrier
-// (treelock.ErrNoHeld). A daemon pool that names a project already keeps it, and any other pool is
-// answered as it is.
+// (treelock.ErrNoHeld). It answers one daemon pool for each raw fixture pool, as the daemon runs one
+// pool: the workflow core's runner opens its own transaction inside a fact's (corerun's Apply),
+// which joins the fact's only on the same pool (pg.ErrTransactionOnAnotherPool), and the writes of
+// one database wait in that one pool's fact gate. A daemon pool that names a project already keeps
+// it, and any other pool is answered as it is.
 func ForProject(pool store.TxPool) store.TxPool {
-	counted := Counted(pool)
-	if p, ok := counted.(*store.Pool); ok && p.Project() == "" {
+	if raw, ok := pool.(*pgxpool.Pool); ok {
+		if counted, ok := projectPools.Load(raw); ok {
+			return counted.(*store.Pool)
+		}
+		counted := store.NewPool(raw)
+		counted.UseProject(Project)
+		stored, _ := projectPools.LoadOrStore(raw, counted)
+		return stored.(*store.Pool)
+	}
+	if p, ok := pool.(*store.Pool); ok && p.Project() == "" {
 		p.UseProject(Project)
 	}
-	return counted
+	return pool
 }
 
+// projectPools holds the daemon pool ForProject answered for each raw fixture pool.
+var projectPools sync.Map
+
 // OpenStore is store.Open for a test that opens a store of its own on a database, its pool naming
-// Project as the project whose barrier its transactions take (ForProject); sqlcheck.Process
-// sees its statements.
+// Project as the project whose barrier its transactions take (ForProject).
 func OpenStore(ctx context.Context, dsn string) (*store.Store, error) {
 	st, err := store.OpenTraced(ctx, dsn, sqlcheck.Process)
 	if err != nil {
@@ -155,8 +155,6 @@ func TakeExclusive(ctx context.Context, tx pgx.Tx) error {
 		defer treelock.HeldOf(ctx).End()
 	}
 	treelock.HeldOf(ctx).MarkRunner()
-	// A test's transaction is not the runner's own (treelock.Held.MarkFenced), so its exclusive
-	// take sets no cross-project fence: its fixtures may write trees of any project.
 	return treelock.Take(ctx, tx, treelock.Exclusive())
 }
 
@@ -173,14 +171,11 @@ func Held(t testing.TB, ctx context.Context) context.Context {
 }
 
 // Main encloses the package's tests so their clones and initial schema are dropped before
-// the process exits. A package with another TestMain wrapper composes them:
+// the process exits. The initial schema is the head's: every migration, then the indexes of
+// claims the daemon builds once it serves (store.Store.BuildClaimIndexes). A package with another
+// TestMain wrapper composes them:
 //
 //	func TestMain(m *testing.M) { os.Exit(testpg.Main("legion_intake_test", func() int { return testnats.Main(m) })) }
-//
-// It reads the tables of tree state from the template once it is migrated (sqlcheck.Load), adds the
-// log of pull_requests' base and state writes that Clone's check reads (sqlcheck.InstallBaseStateLog),
-// and fails the binary where sqlcheck.Process saw the daemon read tree state project-wide under a
-// tree scope (sqlcheck.Check).
 func Main(prefix string, run func() int) int {
 	return shared.Main(prefix, func(ctx context.Context, dsn string) error {
 		st, err := store.Open(ctx, dsn)
@@ -189,6 +184,9 @@ func Main(prefix string, run func() int) int {
 		}
 		defer st.Close()
 		if _, err := st.Migrate(ctx); err != nil {
+			return err
+		}
+		if err := st.BuildClaimIndexes(ctx); err != nil {
 			return err
 		}
 		if err := sqlcheck.Load(ctx, st.Pool()); err != nil {

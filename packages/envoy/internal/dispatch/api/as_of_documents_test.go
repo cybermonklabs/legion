@@ -465,9 +465,10 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 }
 
 // TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval: a document removed after the cut is absent
-// at the cut, as its removal left no row of it: each read of it by id or by slug answers 404
-// ARTIFACT_NOT_FOUND as of the cut, and the issue's document list and the issue read, as of the
-// cut, are the answers read at the cut without it.
+// at the cut, as its removal left no row of it: each read of it by id or by slug answers 404 as of
+// the cut (ARTIFACT_TEXT_NOT_FOUND from the by-id text read, ARTIFACT_NOT_FOUND from the rest), and
+// the issue's document list and the issue read, as of the cut, are the answers read at the cut
+// without it.
 func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -507,8 +508,14 @@ func TestARemovedDocumentIsAbsentAtACutBeforeItsRemoval(t *testing.T) {
 	settleServed(t, served)
 
 	for _, target := range reads {
-		requireRefusedAtCut(t, "GET "+target+" now", documentRead(t, handler, target), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
-		requireRefusedAtCut(t, "GET "+target+" as of the cut", documentRead(t, handler, withAsOf(t, target, cut)), http.StatusNotFound, "ARTIFACT_NOT_FOUND")
+		// The by-id text read names a document Dispatch does not hold ARTIFACT_TEXT_NOT_FOUND
+		// (getArtifactText), every other read ARTIFACT_NOT_FOUND.
+		code := "ARTIFACT_NOT_FOUND"
+		if target == "/api/v1/artifacts/"+scratch.ID+"/text" {
+			code = "ARTIFACT_TEXT_NOT_FOUND"
+		}
+		requireRefusedAtCut(t, "GET "+target+" now", documentRead(t, handler, target), http.StatusNotFound, code)
+		requireRefusedAtCut(t, "GET "+target+" as of the cut", documentRead(t, handler, withAsOf(t, target, cut)), http.StatusNotFound, code)
 	}
 	for index, list := range lists {
 		asOf := documentRead(t, handler, withAsOf(t, list.target, cut))

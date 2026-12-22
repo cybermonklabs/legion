@@ -516,7 +516,7 @@ func (s *Service) tellsController(ctx context.Context, by store.PauseActor) (boo
 // shape. A row keyed by the project names the claim's issue in its payload
 // (record.SuperviseRequest.Issue), which the executor reads its claim from. The row names the
 // claim it stops where that claim is not its role's own token (record.SuperviseClaimNamed): two
-// claims of one issue can hold one role (record.WorkerClaim), and a row naming none stops the role's own claim
+// claims of one issue can hold one role (record.Run.Claim), and a row naming none stops the role's own claim
 // (record.SuperviseRequest.ClaimOf).
 func StopRow(pause store.Pause, stop store.PauseStopClaim) (store.PauseRow, error) {
 	project, err := claim.ProjectToken(pause.Project)
@@ -540,7 +540,7 @@ func StopRow(pause store.Pause, stop store.PauseStopClaim) (store.PauseRow, erro
 // StopKey is the outbox key (record.OutboxRow.Issue) of pause's `pause_stop` row of a claim of
 // issue, and so the key of the lifecycle lane that runs it: the issue itself where it is an issue
 // of pause's project, and otherwise the project's own key, a project-level row. The outbox runs
-// only the rows whose key names its own project (record's split_part(issue, '-', 1) scope), so a
+// only the rows whose key names its own project (record's outbox.project scope), so a
 // row keyed by another project's issue would never run, and the resume's delete of the pause's
 // rows that have not run would never find it. Such a claim is one the operator's spawn made
 // under this daemon's project token (api's spawn), which the pause stops as it stops every other.

@@ -55,18 +55,21 @@ func (lv *level) keysOf(q qual) map[*relation]statementKeys {
 	keys := lv.keysIn(q.expr, q.targets)
 	for _, column := range q.using {
 		left, right := owner(column, q.left), owner(column, q.right)
-		k := keyOf(column)
-		if left == nil || right == nil || k == (statementKeys{}) {
+		if left == nil || right == nil {
+			continue
+		}
+		leftKey, rightKey := left.keyOf(column), right.keyOf(column)
+		if leftKey == (statementKeys{}) && rightKey == (statementKeys{}) {
 			continue
 		}
 		if keys == nil {
 			keys = map[*relation]statementKeys{}
 		}
-		if slices.Contains(q.targets, right) && left.boundColumn(column) {
-			keys[right] = keys[right].and(k)
+		if rightKey != (statementKeys{}) && slices.Contains(q.targets, right) && left.boundColumn(column) {
+			keys[right] = keys[right].and(rightKey)
 		}
-		if slices.Contains(q.targets, left) && right.boundColumn(column) {
-			keys[left] = keys[left].and(k)
+		if leftKey != (statementKeys{}) && slices.Contains(q.targets, left) && right.boundColumn(column) {
+			keys[left] = keys[left].and(leftKey)
 		}
 	}
 	return keys
@@ -112,17 +115,17 @@ func (lv *level) keysIn(node any, targets []*relation) map[*relation]statementKe
 	}
 	keys := map[*relation]statementKeys{}
 	for _, side := range equality(node, true) {
-		if r, column := lv.column(side[0], targets); r != nil && keyOf(column) != (statementKeys{}) && lv.boundValue(side[1]) {
-			keys[r] = keys[r].and(keyOf(column))
+		if r, column := lv.column(side[0], targets); r != nil && r.keyOf(column) != (statementKeys{}) && lv.boundValue(side[1]) {
+			keys[r] = keys[r].and(r.keyOf(column))
 		}
 	}
 	if link := asMap(typed["SubLink"]); link != nil {
 		switch link["subLinkType"] {
 		case "ANY_SUBLINK":
 			if name := nodeNames(link["operName"]); len(name) == 0 || slices.Equal(name, []string{"="}) {
-				if r, column := lv.column(link["testexpr"], targets); r != nil && keyOf(column) != (statementKeys{}) {
+				if r, column := lv.column(link["testexpr"], targets); r != nil && r.keyOf(column) != (statementKeys{}) {
 					if j, err := judgeStatement(asMap(link["subselect"]), lv.inner()); err == nil && !j.read && oneBoundOutput(j) {
-						keys[r] = keys[r].and(keyOf(column))
+						keys[r] = keys[r].and(r.keyOf(column))
 					}
 				}
 			}
@@ -162,8 +165,8 @@ func (lv *level) semijoin(query map[string]any, targets []*relation) map[*relati
 				if own, _ := sub.column(side[0], sub.relations); own != nil {
 					continue
 				}
-				if r, column := lv.column(side[0], targets); r != nil && keyOf(column) != (statementKeys{}) && sub.boundValue(side[1]) {
-					keys[r] = keys[r].and(keyOf(column))
+				if r, column := lv.column(side[0], targets); r != nil && r.keyOf(column) != (statementKeys{}) && sub.boundValue(side[1]) {
+					keys[r] = keys[r].and(r.keyOf(column))
 				}
 			}
 		}
@@ -238,8 +241,13 @@ func oneBoundOutput(j judged) bool {
 	return len(j.bound) == 1 && j.bound[0]
 }
 
-// keyOf is the key column names: a key column, a repository, or a repository's number or branch.
-func keyOf(column string) statementKeys {
+// keyOf reports whether a relation's column identifies one issue/tree or part of a pull request.
+func (r *relation) keyOf(column string) statementKeys {
+	switch r.table {
+	case "core_subjects", "core_events", "core_effects":
+		// An event key or effect id is only unique within a subject, not across issues.
+		return statementKeys{column: column == "subject"}
+	}
 	switch {
 	case slices.Contains(keyColumns, column):
 		return statementKeys{column: true}

@@ -3,6 +3,7 @@ package docs
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"net"
@@ -101,7 +102,7 @@ func TestADocumentSocketsFrameSentBeforeTheUpgradesAnswerIsFiltered(t *testing.T
 		conn:     &scriptedSocket{frames: bytes.NewReader(nil)},
 		buffered: clientFrame(gws.BinaryMessage, true, awarenessMessageOf(limitRoom, awarenessStates(500_000, invented, 1, `{"user":{"name":"invented"}}`))),
 	}
-	conn, buffers, err := (&awarenessLimitWriter{ResponseWriter: writer, room: limitRoom}).Hijack()
+	conn, buffers, err := (&awarenessLimitWriter{ResponseWriter: writer, room: limitRoom, end: newSocketEnd(context.Background(), context.Background())}).Hijack()
 	if err != nil {
 		t.Fatalf("hijack the socket: %v", err)
 	}

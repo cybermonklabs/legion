@@ -88,11 +88,84 @@ func RoleReferences() promptrefs.Names {
 	return names
 }
 
-// New snapshots the role catalog for every launch. The daemon owns these files; an operator's own
-// texts are the deployment `instructions`, for every agent, and `plan_guidance`, for an owner alone.
-// A file already holding the current content is left as it is, so an ordinary restart changes
-// nothing, and one an older daemon wrote is rewritten.
+// Review is the review the reviewer of the daemon's project submits on GitHub, as the project's
+// `review_on_github` names it (config.Project.CommentReviews). The reviewer's and the merger's
+// texts differ by it: a line of a part that ends with `<!-- review_on_github: <review> -->`, after
+// one space, is in that Review's texts alone.
+type Review string
+
+const (
+	// ReviewApprove is the reviewer's APPROVE or REQUEST_CHANGES deciding its round.
+	ReviewApprove Review = "approve"
+	// ReviewComment is the reviewer's COMMENT, which decides nothing, beside the verdict its
+	// completion carries.
+	ReviewComment Review = "comment"
+)
+
+// reviews are the Reviews a line of a part can be marked for.
+var reviews = []Review{ReviewApprove, ReviewComment}
+
+// The two ends of a Review's marker, an HTML comment, so that a part reads as Markdown where it is
+// shown whole.
+var (
+	reviewMarkerStart = []byte(" <!-- review_on_github: ")
+	reviewMarkerEnd   = []byte(" -->")
+)
+
+// forReview is body with each line marked for review kept without its marker, and each line
+// marked for another Review left out.
+func forReview(body []byte, review Review) []byte {
+	if !bytes.Contains(body, reviewMarkerStart) {
+		return body
+	}
+	var out bytes.Buffer
+	out.Grow(len(body))
+	for line := range bytes.Lines(body) {
+		text, newline := bytes.CutSuffix(line, []byte("\n"))
+		if unmarked, marked, ok := markedFor(text); ok {
+			if marked != review {
+				continue
+			}
+			text = unmarked
+		}
+		out.Write(text)
+		if newline {
+			out.WriteByte('\n')
+		}
+	}
+	return out.Bytes()
+}
+
+// markedFor is line without the Review's marker that ends it, and that Review; ok is false where
+// no Review's marker ends it.
+func markedFor(line []byte) (unmarked []byte, review Review, ok bool) {
+	rest, closed := bytes.CutSuffix(line, reviewMarkerEnd)
+	at := bytes.LastIndex(rest, reviewMarkerStart)
+	if !closed || at < 0 {
+		return nil, "", false
+	}
+	word := rest[at+len(reviewMarkerStart):]
+	for _, review := range reviews {
+		if string(word) == string(review) {
+			return rest[:at], review, true
+		}
+	}
+	return nil, "", false
+}
+
+// New is NewForReview for ReviewApprove, the texts of a project whose reviewer approves on GitHub,
+// for a caller whose roles' texts no project's `review_on_github` sets: the controller's, and a
+// test's.
 func New(stateDir string) (*Composer, error) {
+	return NewForReview(stateDir, ReviewApprove)
+}
+
+// NewForReview snapshots the role catalog for every launch, each part as review reads it
+// (forReview). The daemon owns these files; an operator's own texts are the deployment
+// `instructions`, for every agent, and `plan_guidance`, for an owner alone. A file already holding
+// the current content is left as it is, so an ordinary restart changes nothing, and one an older
+// daemon wrote, or one written for another Review, is rewritten.
+func NewForReview(stateDir string, review Review) (*Composer, error) {
 	source := make(map[string][]byte)
 	if err := eachPart(func(name string, body []byte) error {
 		source[name] = body
@@ -100,20 +173,28 @@ func New(stateDir string) (*Composer, error) {
 	}); err != nil {
 		return nil, err
 	}
-	return newComposer(filepath.Join(stateDir, "prompts", partsDir), source)
+	return newComposer(filepath.Join(stateDir, "prompts", partsDir), source, review)
 }
 
-// newComposer snapshots source, the role prompt parts by their path under roles/, into dir, each
-// part's file in lexical order of the paths (syncPrompt), and assembles each composition from them
-// (assemblePrompts). New gives it the embedded parts; a test gives it stand-ins.
-func newComposer(dir string, source map[string][]byte) (*Composer, error) {
+// newComposer snapshots source, the role prompt parts by their path under roles/, as review reads
+// them (forReview), into dir, each part's file in lexical order of the paths (syncPrompt), and
+// assembles each composition from them (assemblePrompts). NewForReview gives it the embedded parts;
+// a test gives it stand-ins. A Review no marker can name is refused.
+func newComposer(dir string, source map[string][]byte, review Review) (*Composer, error) {
+	if !slices.Contains(reviews, review) {
+		return nil, fmt.Errorf("compose role prompts: review %q is none of %s and %s", review, ReviewApprove, ReviewComment)
+	}
+	resolved := make(map[string][]byte, len(source))
+	for name, body := range source {
+		resolved[name] = forReview(body, review)
+	}
 	c := &Composer{dir: dir}
-	for _, name := range slices.Sorted(maps.Keys(source)) {
-		if err := syncPrompt(filepath.Join(dir, name), source[name]); err != nil {
+	for _, name := range slices.Sorted(maps.Keys(resolved)) {
+		if err := syncPrompt(filepath.Join(dir, name), resolved[name]); err != nil {
 			return nil, err
 		}
 	}
-	if err := c.assemblePrompts(source); err != nil {
+	if err := c.assemblePrompts(resolved); err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -280,7 +361,8 @@ func (c *Composer) prompt(role claim.Role, variant roleVariant) Parts {
 	return Parts{RolePromptPaths: []string{c.assembled[rolePromptKey{role, variant}]}}
 }
 
-// ComposeStep puts a deployment-defined role's prompt between the shared pod and common guidance.
+// ComposeStep puts a deployment-defined role's prompt, or a plan role's prompt from the issue's
+// plan, between the shared pod and common guidance.
 // The runtime adds addressing and deployment instructions.
 func (c *Composer) ComposeStep(promptFile string) Parts {
 	return c.composeStep(promptFile)

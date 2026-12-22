@@ -1,5 +1,8 @@
 {
   "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
     "state": {
       "type": "string"
     }

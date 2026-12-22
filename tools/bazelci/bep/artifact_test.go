@@ -21,8 +21,7 @@ import (
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
 )
 
-// artifactDir is a captured pair, tools/bazelci/testdata/artifacts/<name>/{results,cache}, made by
-// `bazel-capture artifact` through bep.Bundle.
+// artifactDir names the captured invocation pairs retained for reader compatibility tests.
 func artifactDir(name string) string {
 	return filepath.Join("..", "testdata", "artifacts", name)
 }

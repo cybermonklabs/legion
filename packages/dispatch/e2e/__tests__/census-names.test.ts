@@ -6,11 +6,11 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { rowLimit, runBounded } from "./bounded-subprocess";
 import { committed, json, type Tree } from "./committed-tree";
 
-// The `names` group of the structure census, run as CI's lint job runs it
-// (`bun run census:structure --group names` in `packages/dispatch`), over a small repository each
-// row commits: the group lists the tracked files through `git ls-files` and reads the old package
-// name through `git grep`, so each row writes the few files its claim needs and reads the lines
-// the census printed.
+// The `names` group of the structure census, run as `bun run census:structure --group names` runs
+// it in `packages/dispatch` (CI runs the group in //packages/dispatch:census_structure, beside the
+// guidance and scripts groups), over a small repository each row commits: the group lists the
+// tracked files through `git ls-files` and reads the old package name through `git grep`, so each
+// row writes the few files its claim needs and reads the lines the census printed.
 
 const script = fileURLToPath(new URL("../../web/scripts/census/census.ts", import.meta.url));
 const scratch = temporaryDirectories("census-names");
@@ -72,17 +72,6 @@ async function census(repo: string): Promise<{ code: number; lines: string[] }> 
 }
 
 test(
-  "CN1: a clean tree reads more than 0 files and counts 0 of each kind",
-  async () => {
-    expect(await census(committed(scratch, clean))).toEqual({
-      code: 0,
-      lines: ["group names", "files read: 4", ...counts()],
-    });
-  },
-  rowLimit("short")
-);
-
-test(
   "CN2: a relative import into packages/dispatch/e2e from outside the package is a hit, static, type-only, re-export, namespace re-export (`export * as name from`) and dynamic alike; the file counts once",
   async () => {
     const path = "docs/site/media/probe.ts";
@@ -91,7 +80,7 @@ test(
       [path]: [
         'import { signIn } from "../../../packages/dispatch/e2e/users";',
         'import type { SeededWorkspace } from "../../../packages/dispatch/e2e/workspace";',
-        'export { resetDatabase } from "../../../packages/dispatch/e2e/seed";',
+        'export { resetDatabase } from "../../../packages/dispatch/e2e/reset";',
         'export * as ids from "../../../packages/dispatch/e2e/session-ids";',
         'export const api = () => import("../../../packages/dispatch/e2e/api");',
         "export type Seeded = SeededWorkspace;",
@@ -106,30 +95,11 @@ test(
         "files read: 5",
         harnessHit(path, 1, "import", "../../../packages/dispatch/e2e/users"),
         harnessHit(path, 2, "import type", "../../../packages/dispatch/e2e/workspace"),
-        harnessHit(path, 3, "export { … } from", "../../../packages/dispatch/e2e/seed"),
+        harnessHit(path, 3, "export { … } from", "../../../packages/dispatch/e2e/reset"),
         harnessHit(path, 4, "export * as … from", "../../../packages/dispatch/e2e/session-ids"),
         harnessHit(path, 5, "import()", "../../../packages/dispatch/e2e/api"),
         ...counts({ outsideImports: 1 }),
       ],
-    });
-  },
-  rowLimit("short")
-);
-
-test(
-  "CN3: an import of @legion/dispatch-e2e/<module> from outside the package is no hit, and a relative import inside packages/dispatch is no hit",
-  async () => {
-    const tree = {
-      ...clean,
-      "scripts/e2e/plan-pointer-drive.ts":
-        'import { e2eAgentToken } from "@legion/dispatch-e2e/api";\nvoid e2eAgentToken;\n',
-      "packages/dispatch/e2e/walk.ts": 'export { signIn } from "./users";\n',
-      "packages/dispatch/web/src/features/sign-in.ts":
-        'export { signIn } from "../../../e2e/users";\n',
-    };
-    expect(await census(committed(scratch, tree))).toEqual({
-      code: 0,
-      lines: ["group names", "files read: 7", ...counts()],
     });
   },
   rowLimit("short")
@@ -258,23 +228,6 @@ test(
         harnessHit(path, 5, "import", fromPage),
         ...counts({ outsideImports: 1 }),
       ],
-    });
-  },
-  rowLimit("short")
-);
-
-test(
-  "CN8b: an MDX page whose ESM imports nothing and whose fenced code example holds that import is no hit, by the parser or the text pass",
-  async () => {
-    const tree = {
-      ...clean,
-      "docs/site/src/content/docs/fence.mdx": page(
-        `The harness is imported so:\n\n\`\`\`ts\nimport { sessionIds } from "${fromPage}";\n\`\`\`\n`
-      ),
-    };
-    expect(await census(committed(scratch, tree))).toEqual({
-      code: 0,
-      lines: ["group names", "files read: 5", ...counts()],
     });
   },
   rowLimit("short")

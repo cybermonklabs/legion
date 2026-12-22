@@ -131,6 +131,9 @@ describe("envoyToolSpecs", () => {
     expect(namesMissing(subscribe?.description ?? "", lifecycle)).toEqual([]);
     expect(subscribe?.description).toContain("<subject>.>");
     expect(subscribe?.description).toContain("workflow.<file>.<action>");
+    expect(subscribe?.description).toContain("only a topic that names ci receives one");
+    expect(subscribe?.description).toContain("github.<owner>.<repo>.> does not");
+    expect(subscribe?.description).toContain("github.<owner>.<repo>.ci.> does");
     expect(namesWhole(subscribe?.description ?? "", "pr.<n>.check")).toBe(false);
     expect(subscribe?.description).not.toContain("pr.<n>.ci");
     expect(subscribe?.description).not.toContain("pr.<n>.checks.settled");
@@ -598,7 +601,9 @@ describe("message metadata", () => {
     ).toEqual({ topic: "t", message: "m", urgency: "high" });
   });
 
-  test("takes a Slack reply's channel, thread and text, the text at most the listener's cap", () => {
+  test("takes a Slack post's channel, optional thread and text within the listener's cap", () => {
+    const message = { channel: "C00000000", text: "Filed as ACME-12." };
+    expect(parseEnvoyToolArguments("slackPost", message)).toEqual(message);
     const reply = {
       channel: "C00000000",
       thread_ts: "1700000000.000100",
@@ -618,10 +623,9 @@ describe("message metadata", () => {
     })();
     if (!(failure instanceof ToolInputError)) throw new Error("expected ToolInputError");
     expect(failure.problems).toEqual([
-      "thread_ts is required (string)",
       `text is 1 characters over the ${SLACK_POST_TEXT_MAX}-character limit (${SLACK_POST_TEXT_MAX + 1}/${SLACK_POST_TEXT_MAX})`,
     ]);
-    expect(failure.message).toContain("slack_post was not called: 2 problems");
+    expect(failure.message).toContain("slack_post was not called: 1 problem");
   });
 });
 
@@ -653,6 +657,19 @@ describe("sessionsOnMachine", () => {
   test("no filter lists every session", () => {
     expect(sessionsOnMachine(sessions, undefined)).toEqual(sessions);
     expect(sessionsOnMachine(sessions, "")).toEqual(sessions);
+  });
+
+  test("finds a session by the machine label its launch named, and still by its host and listener", () => {
+    const inPod = {
+      ...session("ses_in_pod", "gke", "example-pod-a"),
+      machine_label: "example-devpods",
+    };
+    const all = [...sessions, inPod];
+
+    expect(sessionsOnMachine(all, "example-devpods")).toEqual([inPod]);
+    expect(sessionsOnMachine(all, "example-pod-a")).toEqual([inPod]);
+    expect(sessionsOnMachine(all, "gke")).toEqual([inPod]);
+    expect(sessionsOnMachine(all, "devbox")).toEqual([onDevbox]);
   });
 
   test("a session an earlier listener reported with no host still matches its listener", () => {

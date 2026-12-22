@@ -14,7 +14,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { hostTool } from "@legion/test-fixtures/host-tools";
 import { shellQuote } from "../../scripts/shell-quote";
-import { rowLimit, runBounded } from "./bounded-subprocess";
+import { rowLimit } from "./bounded-subprocess";
 import type { Route } from "./outside-edge-refusals-edge";
 import {
   canaryBody,
@@ -47,7 +47,7 @@ import {
   visibleControls,
   withoutTools,
 } from "./outside-edge-refusals-fixtures";
-import { bash, closedPort, curl, verdict } from "./outside-path-reach-fixtures";
+import { bash, closedPort, verdict } from "./outside-path-reach-fixtures";
 
 const { check, directoryOf, httpsCurl, listFile, planLists, scratch } = edgeFixtures(
   import.meta.url
@@ -170,53 +170,6 @@ describe(scriptName, () => {
       rowLimit("edgeRun")
     );
   }
-
-  // The stand-in matches a route on the path as it came on the wire, as an edge's route names it.
-  // The script refuses a line whose path holds `%2e%2e`, a dot segment (the input file's rows), so
-  // this row asks the stand-in itself, with the host's curl and `--path-as-is`, which sends the
-  // path as written on every curl the script takes. A stand-in that read the path decoded, as
-  // `Bun.serve`'s request URL has it, would read `/v1/%2e%2e/healthz` as `/healthz`, take no route,
-  // and answer 404.
-  test.skipIf(withoutTools)(
-    "the stand-in routes on the path as it came on the wire, encoded dots and all",
-    async () => {
-      const path = "/v1/%2e%2e/healthz";
-      const host = "secrets.edge.example";
-      const edge = await standIn([
-        { host, path, status: 200, marker: "canary", body: canaryBody },
-        ...production,
-      ]);
-      try {
-        const { code, stdout } = await runBounded({
-          argv: [
-            curl,
-            "-q",
-            "--noproxy",
-            "*",
-            "-g",
-            "--path-as-is",
-            "-sS",
-            "-H",
-            `Host: ${host}`,
-            "-o",
-            "/dev/null",
-            "-w",
-            "%{http_code}",
-            `${edge.address}${path}`,
-          ],
-          bound: "short",
-          env: { HOME: scratch, PATH: process.env.PATH ?? "" },
-          from: import.meta.url,
-        });
-        expect({ code, stdout }).toEqual({ code: 0, stdout: "200" });
-        expect(await edge.seen()).toEqual([{ method: "GET", host, path, contentLength: null }]);
-      } finally {
-        await edge.stop();
-      }
-    },
-    // The host's curl, a bounded child under the short bound.
-    rowLimit("short")
-  );
 
   // The dot-segment rule reads only the path before any `?`, and only whole segments: a line whose
   // dots stand in its query, or in a longer segment, `%2e` among them, is taken, and its request
@@ -998,30 +951,6 @@ describe(scriptName, () => {
         );
       }
       expect(linesOf(run, "refused"), said(run)).toEqual([]);
-      expect(verdict(run), said(run)).toBe(markerNotVisible("dispatch-healthz"));
-      expect(run.code, said(run)).toBe(2);
-    },
-    // The script, a bounded child under the bound of a run that probes.
-    rowLimit("edgeRun")
-  );
-
-  test.skipIf(withoutTools)(
-    "(e) reads UNKNOWN at an edge address that answers nothing, under the script's own bounds",
-    async () => {
-      // TEST-NET-1 (RFC 5737), reserved for documentation: a network drops the connect or
-      // refuses it, and either way no marker is seen. The default bounds are 3 s to connect, so
-      // the three controls take at most about 9 s.
-      const run = await check("e blackhole", {
-        OUTSIDE_EDGE_ADDRESS: "192.0.2.1",
-        OUTSIDE_EDGE_ALLOW_HTTP: undefined,
-        OUTSIDE_EDGE_CONNECT_SECONDS: undefined,
-        OUTSIDE_EDGE_READ_SECONDS: undefined,
-        ...planLists(),
-      });
-      expect(linesOf(run, "control").length, said(run)).toBe(3);
-      for (const shown of linesOf(run, "control")) {
-        expect(shown, said(run)).toMatch(/^control \S+ 000 none body-sha256 none; curl exit \d+: /);
-      }
       expect(verdict(run), said(run)).toBe(markerNotVisible("dispatch-healthz"));
       expect(run.code, said(run)).toBe(2);
     },

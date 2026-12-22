@@ -13,7 +13,8 @@ import (
 )
 
 // todaysStoredSteps is the steps of a project that names no default_steps, as the walk stores
-// them: today's line up to the owner's acceptance, each with the type of its role.
+// them (stepsOfTask): today's line up to the owner's acceptance, each with the type of its role,
+// the tester before the reviewer.
 var todaysStoredSteps = []string{"planner/planning", "implementer/implementation", "tester/testing", "reviewer/review", "acceptance:owner/review"}
 
 // engineRunningByDefault is returnEngine for a project whose default_steps are words
@@ -271,10 +272,13 @@ func TestAnIssueOfThisReleaseJudgesALaterPlanAsALaterVersion(t *testing.T) {
 		}
 	})
 
-	t.Run("the twin: an issue that started before the release is refused with that release's text", func(t *testing.T) {
+	t.Run("the twin: an issue recorded past admitted with no plan rows is refused with StartedBeforePlans", func(t *testing.T) {
 		pool := migratedPool(t)
 		engine := returnEngine()
-		root := stepRoot(t, pool, phase.Implementing)
+		// An issue that left the workflow before Legion took plans stands at done (OwnState
+		// IssueDone) with no plan rows; its generation is still refused StartedBeforePlans.
+		root := stepRoot(t, pool, phase.Done)
+		seedAt(t, pool, root, phase.Done)
 		before := planStandingOf(t, pool, engine, root.Key, root.Generation)
 		id := planID(root.Key, root.Generation, 1)
 		assertPlanRefusal(t, pool, engine, root.Key, root.Generation, id,

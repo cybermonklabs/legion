@@ -2,7 +2,9 @@ import {
   type AskAnswer,
   type AskResolution,
   actorActText,
+  SEARCH_BROADENED_NOTICE,
   SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
+  SEARCH_DEGRADED_INDEXES_BUILDING,
   SEARCH_DEGRADED_MEANING_TIMEOUT,
   SEARCH_KIND_DEPTH,
   type SearchAsk,
@@ -147,6 +149,10 @@ const searchDegradationNotice = new Map<string, string>([
     SEARCH_DEGRADED_EMBEDDER_UNAVAILABLE,
     "Searched by keyword only: meaning search was unavailable for this request.",
   ],
+  [
+    SEARCH_DEGRADED_INDEXES_BUILDING,
+    "Search indexes are still being built after a deploy: keyword results may miss or misrank items.",
+  ],
 ]);
 
 /**
@@ -198,6 +204,15 @@ export function searchAnswer(
     reachable < total || search.total_capped === true
       ? `Each kind lists only its best ${SEARCH_KIND_DEPTH} matches, so ${reachable} of the ${counted} can be paged to; narrow the query or name a project to reach the rest.`
       : undefined;
+  // Where no item met the phrase, the -word or the OR the query writes, Dispatch dropped those
+  // conditions and read the words as plain words (`query.broadened`): the text says so beside any
+  // other note, and the details carry the flag, so no reader takes the hits for items that meet the
+  // operators.
+  const broadened = search.query?.broadened === true ? SEARCH_BROADENED_NOTICE : undefined;
+  const notes = [
+    ...(degraded === undefined ? [] : [degraded]),
+    ...(broadened === undefined ? [] : [broadened]),
+  ];
   const details = {
     query,
     results,
@@ -207,15 +222,16 @@ export function searchAnswer(
     offset: pageOffset,
     limit: search.limit,
     ...(degraded === undefined ? {} : { degraded: search.degraded }),
+    ...(broadened === undefined ? {} : { broadened: true }),
   };
   if (count === 0) {
     return {
       text:
         total === 0
-          ? [noResults, ...(degraded === undefined ? [] : [degraded])].join("\n")
+          ? [noResults, ...notes].join("\n")
           : [
               `No results for "${query}" at offset ${pageOffset}: it matches ${counted}, and the pages reach the first ${reachable}.`,
-              ...(degraded === undefined ? [] : [degraded]),
+              ...notes,
               ...(cut === undefined ? [] : [cut]),
             ].join("\n"),
       details,
@@ -228,7 +244,7 @@ export function searchAnswer(
   return {
     text: [
       `${count} ${noun} for "${query}" (${showing}${search.took_ms} ms)`,
-      ...(degraded === undefined ? [] : [degraded]),
+      ...notes,
       ...(cut === undefined ? [] : [cut]),
       ...lines,
       ...(end < reachable ? [`Next page: offset ${end}.`] : []),

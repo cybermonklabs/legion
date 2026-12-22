@@ -135,6 +135,14 @@ func (s *switchStore) PutClaimStep(ctx context.Context, token claim.Token, step 
 	return s.now().PutClaimStep(ctx, token, step)
 }
 
+func (s *switchStore) HoldPodReplacement(ctx context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
+	return s.now().HoldPodReplacement(ctx, token, round, opened, hold)
+}
+
+func (s *switchStore) ReleasePodReplacement(ctx context.Context, token claim.Token, hold supervise.PodReplacementHold) error {
+	return s.now().ReleasePodReplacement(ctx, token, hold)
+}
+
 func (s *switchStore) HoldSessions(ctx context.Context, project string, token claim.Token, holds []supervise.Hold) ([]claim.Token, error) {
 	return s.now().HoldSessions(ctx, project, token, holds)
 }
@@ -308,7 +316,7 @@ func blocked(t *testing.T, behind supervise.Store, token claim.Token) *claimWrit
 
 // brokenConnection is the server saying the connection under the statement failed: class 08,
 // which is an answer about the connection and not about the statement, and so one the rule owes
-// (supervise.SortClaimWriteFailure). It is what a claim write meets when the database goes away
+// (fault.ClaimWrite). It is what a claim write meets when the database goes away
 // under it.
 func brokenConnection() *pgconn.PgError {
 	return &pgconn.PgError{Code: "08006", Message: "server closed the connection unexpectedly", Severity: "FATAL"}
@@ -436,20 +444,20 @@ func newOwedWriteRig(t *testing.T, write time.Duration, roles ...owedRole) *owed
 // handles read the newest from here on.
 func (r *owedWriteRig) boot() {
 	r.t.Helper()
-	if _, err := r.st.HoldRecordedSessions(r.ctx, owedProject); err != nil {
+	if _, err := r.st.HoldRecordedSessions(r.ctx, owedProject, "LEGION", time.Now().UTC()); err != nil {
 		r.t.Fatalf("hold the recorded session names: %v", err)
 	}
 	logs := &syncBuffer{}
 	switcher := &switchStore{target: r.real}
-	sup := newSupervisor(r.ctx, r.st, owedProject, r.t.TempDir(), quietLogger())
+	sup := newSupervisor(r.ctx, r.st, owedProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = supervise.Deps{
 		Runtime: fake.NewRuntime(), Conns: fake.NewConns(), Store: switcher, Specs: outboxSpecs{},
 		Clock: stillClock{}, Log: slog.New(slog.NewJSONHandler(logs, nil)),
 		Limits: supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 		Timeouts: supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second,
 			Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond, ClaimWrite: r.write},
-		// The daemon's own write bound (daemon.go's Deps), so INFRA-1132's rows read the
-		// production path: the write bound counted from the connection, the queue's apart.
+		// The daemon's own write bound (daemon_supervision.go's Deps), so INFRA-1132's rows read
+		// the production path: the write bound counted from the connection, the queue's apart.
 		BoundWrite:     pg.BoundAfterAcquire,
 		PluginContract: api.DaemonAPIVersion(),
 		RefreshGate:    supervise.NewRefreshGate(0),

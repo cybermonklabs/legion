@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -34,7 +35,7 @@ type consentedTokenRig struct {
 func newConsentedTokenRig(t *testing.T) consentedTokenRig {
 	t.Helper()
 	database := storetest.Open(t)
-	sessions := store.NewPgSessionStore(database.Pool)
+	sessions := peoplestore.NewPgSessionStore(database.Pool)
 	rig := newBrokerTokenRigOn(t, testServerOptions{
 		store: database, identity: identity.CookieIdentity{SigningKey: testSigningKey, Sessions: sessions},
 	})
@@ -215,7 +216,7 @@ func TestAConsentedTokenActsWithTheScopesItsPersonApproved(t *testing.T) {
 // holding person alone writes.
 func TestAConsentedTokenSetsP0OnlyWhereItsPersonTickedIt(t *testing.T) {
 	t.Parallel()
-	rig := newLegionStatusRig(t, false)
+	rig := newLegionStatusRig(t)
 	for _, token := range []struct {
 		name, scope string
 		p0          p0Verdict

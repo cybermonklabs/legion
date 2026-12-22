@@ -14,6 +14,12 @@ type Config interface {
 	Store() string
 	// Prefix is BROKER_SECRETS_PREFIX, the namespace every agent secret's name starts with.
 	Prefix() string
+	// KeySelection is the agent-secrets key the store was configured with, its name or ARN as the
+	// store's setting gives it, or, for 1Password, which encrypts each item with its vault's key,
+	// the vault's id; "" for a store with no key of its own. It is a static policy input
+	// (policy.Configuration's key_selection): it names a key, holds no credential and reads no
+	// value.
+	KeySelection() string
 	// Settings is the store's own fields of GET /v1/settings, by JSON name, each "" left out:
 	// settingsfields.Of of the store's SettingsFields struct.
 	Settings() map[string]string
@@ -85,11 +91,28 @@ type Row interface {
 }
 
 // Opened is a store Backend.OpenStore opened: the Store, the credentials it reads with as the
-// broker's boot line names them, and Close, which releases its client and may be nil.
+// broker's boot line names them, Close, which releases its client and may be nil, and Writer, the
+// writes the broker makes in it with those same credentials, nil for a store the broker does not
+// write.
 type Opened struct {
 	Store       Store
 	Credentials string
 	Close       func() error
+	Writer      BrokerWriter
+}
+
+// BrokerWriter is what the broker writes in its own store, under its own credentials: a person's
+// container, which the person stores through the broker rather than with a cloud credential of
+// their own (api's PUT /v1/operator/containers/{name}). It is the part of a Writer that write
+// needs, each method as the Writer's: Describe reads whether the secret is there and as whose,
+// PrepareCreate makes a new one with its tags and value, and CurrentTags, SetTags and Set give an
+// existing one its tags and a new value.
+type BrokerWriter interface {
+	Describe(ctx context.Context, id string, opts ReadOptions) (Listing, error)
+	PrepareCreate(id string, tags map[string]string) Create
+	CurrentTags(ctx context.Context, id string) (HeldTags, error)
+	SetTags(ctx context.Context, id string, held HeldTags, tags map[string]string, check TagCheck) error
+	Set(ctx context.Context, id, value string) error
 }
 
 // HelpRow is one variable of the agent-secrets CLI's environment table: its name, and its
@@ -122,18 +145,29 @@ type Backend interface {
 	// RereadBudget is the whole fleet's budget of rereads on this store (DefaultRereadBudget, or a
 	// budget the store's own quota sets).
 	RereadBudget() ratelimit.Limit
-	// Variables are the BROKER_* variables only this store reads; config.Load refuses each with
-	// another store.
+	// Variables are the BROKER_* variables only this store reads that ParseConfig reads: each is a
+	// policy setting, which the policy parse reads and `cipherd policy-config settings` prints, and
+	// config.Load refuses each with another store.
 	Variables() []string
+	// OpenVariables are the BROKER_* variables only this store reads that are no policy input: a
+	// credential's file, a runtime budget. ParseConfig reads none of them, so neither the policy
+	// parse nor a settings file names one; ParseOpen reads them, and config.Load refuses each with
+	// another store. A store with no such variable answers none.
+	OpenVariables() []string
 	// ParseConfig reads the store's configuration from getenv, prefix being
 	// BROKER_SECRETS_PREFIX, and refuses one the store cannot read with, naming the variable. It
 	// takes a stand on SecondPrefixVariable too: a store whose sources a move to another prefix
 	// keeps reads a set value, held to its prefix form where it has one, and answers it as
 	// Config.SecondPrefix; a store whose sources such a move changes refuses every value.
 	ParseConfig(prefix string, getenv func(string) string) (Config, error)
-	// OpenStore opens the store cfg, a Config this Backend parsed, describes, with env what the
-	// broker lends it: its logger, the database every replica shares and its clock. A store that
-	// needs none of them reads none, and opens as well for a caller that lends nothing.
+	// ParseOpen reads the store's OpenVariables from getenv into cfg, a Config this Backend's
+	// ParseConfig answered, and answers the Config OpenStore opens, refusing a missing or malformed
+	// one and naming it; config.Load runs it at boot, after the policy parse. A store with no
+	// OpenVariables answers cfg as it is.
+	ParseOpen(cfg Config, getenv func(string) string) (Config, error)
+	// OpenStore opens the store cfg, a Config this Backend's ParseOpen answered, describes, with
+	// env what the broker lends it: its logger, the database every replica shares and its clock. A
+	// store that needs none of them reads none, and opens as well for a caller that lends nothing.
 	OpenStore(ctx context.Context, cfg Config, env OpenEnv) (Opened, error)
 
 	// Kind is the store's kind as the agent-secrets CLI's lines name it ("AWS Secrets Manager").

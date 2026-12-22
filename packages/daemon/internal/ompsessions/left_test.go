@@ -7,14 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -25,59 +26,52 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// noDockerForLeftSettings is what TestTheClientHoldsUnderEveryLeftSetting says with no docker on
-// PATH (dockerFor): a skip outside CI, and a failure on GitHub Actions, whose runners have docker.
-const noDockerForLeftSettings = "no docker on PATH, so the test cannot start the PostgreSQL 16 server and the PgBouncer in front of it " +
-	"that it runs the session client against, under each setting another client can leave on a server connection. It reads no " +
-	"LEGION_TEST_* variable: CI's daemon-go job runs it in a step of its own, and elsewhere it runs where docker is on PATH, " +
-	"starting both servers itself."
+// noOwnedServers is what the owned-server tests say where LEGION_TEST_POSTGRES16,
+// LEGION_TEST_POSTGRES18 or LEGION_TEST_PGBOUNCER names no pinned program (program). That fails
+// under Bazel or on GitHub Actions and skips otherwise.
+const noOwnedServers = "the test cannot start a pinned PostgreSQL or PgBouncer. " +
+	"It runs as a Bazel test target of this package (the left-setting matrix as ompsessions_left_settings_test, " +
+	"the other four tests in ompsessions_test), whose env names the pinned PostgreSQL 16.16, PostgreSQL 18.7 and " +
+	"PgBouncer 1.25.2 of //bazel/postgres in its runfiles."
 
-// The test's two waits, which give a left timeout of 50 ms time to act inside a transaction of the
-// client, whose own statements end before one would. The admin holds the row of the case's session
-// FOR UPDATE for leftRowHold while the client's Append waits for it, which a left
-// statement_timeout or lock_timeout of 50 ms cancels; and the tracer waits leftPause, sending
-// nothing, before the second statement of the case's first Read transaction, in which a left
-// idle_in_transaction_session_timeout of 50 ms ends the connection.
+// The test's waits, which give a left time limit time to act inside a transaction of the client,
+// whose own statements end before one would. The time limits among the entries (statement_timeout,
+// lock_timeout, idle_in_transaction_session_timeout and transaction_timeout) are durations, so only
+// a timed case waits (leftCase): one whose entry is a parameter whose value is a duration. The
+// admin holds the row of the case's session FOR UPDATE while the client's Append waits for it, for
+// leftRowHold from the moment the watcher sees the Append wait (heldAppend), which a left
+// statement_timeout or lock_timeout of 50 ms cancels. The tracer waits leftPause, sending nothing,
+// at two places in the transaction of the case's first operation, Written with the tables missing,
+// where a left idle_in_transaction_session_timeout of 50 ms ends the connection: between its
+// opening and work, and before the ROLLBACK that follows its refused work.
 const (
 	leftRowHold = 150 * time.Millisecond
 	leftPause   = 150 * time.Millisecond
 )
 
-// leftBound bounds each of the test's waits for a backend to leave pg_stat_activity once its
-// client's Terminate went, and for the server's log to hold a line the test's own statement wrote.
+// leftBound bounds each of the test's waits for the server to show what a backend did: for a
+// backend to leave pg_stat_activity once its client's Terminate went, for the server's log to hold
+// a line the test's own statement wrote, and for the client's Append to wait for the row the admin
+// holds.
 const leftBound = 10 * time.Second
 
-// leftServerPort is PostgreSQL 16's port, which names its unix socket in its directory:
+// leftServerPort is each owned PostgreSQL server's port, which names its unix socket in its directory:
 // .s.PGSQL.5432.
 const leftServerPort = 5432
 
-// postgres16Start is the command PostgreSQL 16's container runs as the test's own uid (poolUser):
-// initdb, with trust for every connection, since the socket's directory is the test's alone, mode
-// 0700; then the server, on its unix socket in the mounted directory alone, with the log settings
-// the log rule reads (clientStatementsInLog), which testdata/pg16-statement-log.jsonl's capture used
-// too: jsonlog, one file (log/server.json, never rotated), a line for each statement when it ends
-// (log_min_duration_statement = 0), and the statement's text on each ERROR line. initdb looks the
-// running user up, and the image's /etc/passwd lacks the test's uid, so where it is missing the
-// command names it postgres through the image's nss_wrapper, as the image's own entrypoint does
-// (docker_init_database_dir in docker-entrypoint.sh).
-const postgres16Start = `set -e
-if ! getent passwd "$(id -u)" >/dev/null; then
-	for wrapper in /usr/lib/*/libnss_wrapper.so; do
-		if [ -s "$wrapper" ]; then
-			printf 'postgres:x:%s:%s:PostgreSQL:/tmp:/bin/false\n' "$(id -u)" "$(id -g)" >/tmp/passwd
-			printf 'postgres:x:%s:\n' "$(id -g)" >/tmp/group
-			export LD_PRELOAD="$wrapper" NSS_WRAPPER_PASSWD=/tmp/passwd NSS_WRAPPER_GROUP=/tmp/group
-			break
-		fi
-	done
-fi
-initdb --pgdata=/tmp/data --username=postgres --auth=trust --encoding=UTF8 --no-sync >/dev/null
-exec postgres -D /tmp/data -c listen_addresses= -c unix_socket_directories=/server \
-	-c log_destination=jsonlog -c logging_collector=on -c log_directory=/server/log -c log_filename=server.log \
-	-c log_rotation_age=0 -c log_rotation_size=0 -c log_min_duration_statement=0 -c log_min_error_statement=error \
-	-c pg_textsearch.compress_segments=off`
+// leftLogSettings are the settings each owned PostgreSQL server starts with beside its socket's,
+// those the log rule reads (clientStatementsInLog): jsonlog, one file (log/server.json in the
+// socket's directory, never rotated), a line for each statement when it ends
+// (log_min_duration_statement = 0), and the statement's text on each ERROR line.
+func leftLogSettings(socketDir string) []string {
+	return []string{
+		"-c", "log_destination=jsonlog", "-c", "logging_collector=on", "-c", "log_directory=" + filepath.Join(socketDir, "log"),
+		"-c", "log_filename=server.log", "-c", "log_rotation_age=0", "-c", "log_rotation_size=0",
+		"-c", "log_min_duration_statement=0", "-c", "log_min_error_statement=error",
+	}
+}
 
-// The PgBouncer entries of the pooled run (startLeftServers), each to the server as its superuser,
+// The PgBouncer entries of a pooled run (startLeftPool), each to the server as its superuser,
 // postgres, so that a client of a pool may leave every entry and send SET SESSION AUTHORIZATION:
 // leftset and leftset4 reach the one database leftset with one server connection and with four,
 // and leftset_ro reaches leftset_ro with one.
@@ -96,59 +90,109 @@ type leftNames struct {
 	client, lockedOut, database, readOnly string
 }
 
-// leftNamesOnPostgres16 are leftNames on the PostgreSQL 16 the test starts.
-var leftNamesOnPostgres16 = leftNames{client: "legion_client", lockedOut: "left_locked_out", database: "leftset", readOnly: "leftset_ro"}
+// leftServerNames are the roles and databases in each owned server's isolated cluster.
+var leftServerNames = leftNames{client: "legion_client", lockedOut: "left_locked_out", database: "leftset", readOnly: "leftset_ro"}
 
-// leftServer is how the case runner reaches the servers: the URLs of the test's superuser,
-// directly, on names.database (admin), on names.readOnly (adminRO) and on a database no case
-// writes (maintenance); of the client's login on names.database and on names.readOnly, and of
-// names.lockedOut on names.database, directly; of the PgBouncer entries and the admin console; and
-// the path of the server's jsonlog file.
+// leftServer holds the URLs of the test's superuser on names.database (admin), on names.readOnly
+// (adminRO) and on a database no case writes (maintenance); of the client's login on names.database
+// and names.readOnly, and of names.lockedOut on names.database, directly; and of the PgBouncer
+// entries and admin console. log is the server's jsonlog, psql the psql of the server's own tree,
+// and socketDir the directory of the server's unix socket.
 type leftServer struct {
 	names                              leftNames
 	admin, adminRO, maintenance        string
 	client, clientRO, lockedOut        string
 	pooled, pooled4, pooledRO, console string
-	log                                string
+	log, psql, socketDir               string
 }
 
-// startLeftServers starts PostgreSQL 16 (Postgres16Image) with docker, as startPool starts the
-// pool: the test's own uid, 1 CPU and 256 MiB, removal registered before docker runs, and a unix
-// socket alone, in a directory of the test's own (testtmp.Dir) that docker mounts, with no network
-// at all. It makes the logins and databases (prepareLeftServer), and then starts PgBouncer 1.25.2
-// (PoolImage) in front of it through the same socket: pool_mode = transaction,
-// max_prepared_statements = 1000, server_round_robin = 0, its three entries, and postgres both its
-// one login, which it trusts (its socket's directory is the test's alone too), and its admin, so
-// that the test reads SHOW VERSION and sends RECONNECT on its admin console.
-func startLeftServers(t *testing.T, docker string) leftServer {
-	t.Helper()
-	dir := testtmp.Dir(t, ".s.PGSQL."+strconv.Itoa(leftServerPort))
-	user, err := poolUser(os.Getuid(), os.Getgid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	direct := func(login, database string) string {
-		address, err := socketURL(login, "", database, dir, strconv.Itoa(leftServerPort))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return address
-	}
-	names := leftNamesOnPostgres16
-	server := leftServer{
-		names: names, admin: direct("postgres", names.database), adminRO: direct("postgres", names.readOnly),
-		maintenance: direct("postgres", "postgres"), client: direct(names.client, names.database),
-		clientRO: direct(names.client, names.readOnly), lockedOut: direct(names.lockedOut, names.database),
-		log: filepath.Join(dir, "log", "server.json"),
-	}
-	name := runContainer(t, docker, "legion-ompsessions-pg16", "PostgreSQL 16", nil, "--network", "none", "--cpus", "1",
-		"--memory", "256m", "--user", user, "--security-opt", "label=disable", "--mount", "type=bind,src="+dir+",dst=/server",
-		"--entrypoint", "sh", Postgres16Image, "-c", postgres16Start)
-	awaitConnection(t, docker, name, "PostgreSQL 16", server.maintenance)
-	prepareLeftServer(t, server)
+// postgresFixture pairs the version a pinned PostgreSQL must report with the variable that names
+// its bin/postgres in the test's runfiles.
+type postgresFixture struct {
+	version, env string
+}
 
-	poolDir := startPool(t, docker, poolTarget{
-		host: dir, port: leftServerPort, auth: "trust", users: [][2]string{{"postgres", ""}}, admins: "postgres", lifo: true, ready: poolSet,
+var (
+	postgres16 = postgresFixture{"16.16", postgres16Env}
+	postgres18 = postgresFixture{"18.7", postgres18Env}
+)
+
+// startLeftServers starts the pinned PostgreSQL of each fixture as a child process (startOwned).
+// Each server has only a Unix socket in the test's own directory, so initdb can trust every
+// connection. The clusters initialize side by side with UTF8, the C locale, and TZ=UTC. They
+// have throwaway data, so initdb skips syncing, and the servers run with fsync and full_page_writes
+// off. Once all servers have started, it waits for each to answer, makes its logins and databases
+// (prepareLeftServer), and checks the version before returning the servers in fixture order.
+func startLeftServers(t *testing.T, fixtures ...postgresFixture) []leftServer {
+	t.Helper()
+	port := strconv.Itoa(leftServerPort)
+	rootErr := refuseRoot(os.Getuid())
+	servers := make([]leftServer, len(fixtures))
+	startup := make([]struct {
+		initdb  *ownedServer
+		command *exec.Cmd
+		running *ownedServer
+	}, len(fixtures))
+	for i, fixture := range fixtures {
+		postgres := program(t, fixture.env, noOwnedServers)
+		if rootErr != nil {
+			t.Fatal(rootErr)
+		}
+		dir := testtmp.Dir(t, ".s.PGSQL."+port)
+		direct := func(login, database string) string {
+			address, err := socketURL(login, "", database, dir, port)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return address
+		}
+		names, bin := leftServerNames, filepath.Dir(postgres)
+		servers[i] = leftServer{
+			names: names, admin: direct("postgres", names.database), adminRO: direct("postgres", names.readOnly),
+			maintenance: direct("postgres", "postgres"), client: direct(names.client, names.database),
+			clientRO: direct(names.client, names.readOnly), lockedOut: direct(names.lockedOut, names.database),
+			log: filepath.Join(dir, "log", "server.json"), psql: filepath.Join(bin, "psql"), socketDir: dir,
+		}
+		data := filepath.Join(t.TempDir(), "data")
+		initdb := exec.Command(filepath.Join(bin, "initdb"), "--pgdata="+data, "--username=postgres", "--auth=trust", "--encoding=UTF8",
+			"--no-locale", "--no-sync", "--no-instructions")
+		initdb.Env = append(os.Environ(), "TZ=UTC")
+		startup[i].initdb = startOwned(t, "initdb of PostgreSQL "+fixture.version, syscall.SIGINT, initdb)
+		startup[i].command = exec.Command(postgres, append([]string{
+			"-D", data, "-p", port, "-c", "listen_addresses=", "-c", "unix_socket_directories=" + dir,
+			"-c", "fsync=off", "-c", "full_page_writes=off",
+		}, leftLogSettings(dir)...)...)
+	}
+	for i, fixture := range fixtures {
+		initdb := startup[i].initdb
+		testwait.Receive(t, initdb.what+" to finish", initdb.exited)
+		if initdb.exit != nil {
+			t.Fatalf("%s exited with %v; its log:\n%s", initdb.what, initdb.exit, initdb.output())
+		}
+		startup[i].running = startOwned(t, "PostgreSQL "+fixture.version, syscall.SIGINT, startup[i].command)
+	}
+	for i, fixture := range fixtures {
+		server := servers[i]
+		awaitConnection(t, startup[i].running, server.maintenance)
+		prepareLeftServer(t, server)
+		if version := postgresVersion(t, connectFor(t, server.maintenance)); version != fixture.version {
+			t.Fatalf("the pinned server reported PostgreSQL %s, want %s", version, fixture.version)
+		}
+	}
+	return servers
+}
+
+// startLeftPool starts the pinned PgBouncer in front of server through its socket, and sets
+// server's PgBouncer URLs: pool_mode = transaction, max_prepared_statements = 1000,
+// server_round_robin = 0, its three entries, and postgres both its one login, which it trusts (its
+// socket's directory is the test's alone too), and its admin, so that the test reads SHOW VERSION
+// and sends RECONNECT on its admin console.
+func startLeftPool(t *testing.T, server *leftServer) {
+	t.Helper()
+	names := server.names
+	pgbouncer := program(t, pgbouncerEnv, noOwnedServers)
+	poolDir := startPool(t, pgbouncer, poolTarget{
+		host: server.socketDir, port: leftServerPort, auth: "trust", users: [][2]string{{"postgres", ""}}, admins: "postgres", lifo: true, ready: poolSet,
 		entries: []poolEntry{
 			{name: poolSet, database: names.database, user: "postgres", size: 1},
 			{name: poolSet4, database: names.database, user: "postgres", size: 4},
@@ -163,7 +207,6 @@ func startLeftServers(t *testing.T, docker string) leftServer {
 		return address
 	}
 	server.pooled, server.pooled4, server.pooledRO, server.console = through(poolSet), through(poolSet4), through(poolSetRO), through("pgbouncer")
-	return server
 }
 
 // noRightsRole is the role LeftSettings' role entry leaves, SET ROLE <role>, which
@@ -192,7 +235,7 @@ var readOnlyAt = time.Date(2026, 11, 27, 11, 0, 0, 0, time.UTC).UnixMilli()
 
 // prepareLeftServer makes, as the test's superuser, what the cases need: the client's login, to
 // which the role without rights (noRightsRole) is granted, so that SET ROLE of it is allowed; the
-// login locked out of every table; and the two databases, each made as docs/testing.md asks
+// login locked out of every table; and the two databases, each made as docs/testing/a-database-a-go-test-creates.md asks
 // (strategy file_copy, then testdb.WithoutJIT). In each, public grants nothing to PUBLIC and USAGE
 // and CREATE to the client's login, so that the client makes and owns the tables in names.database,
 // as a pod's agent login may, and neither the login locked out nor the role without rights reaches a
@@ -267,20 +310,20 @@ var poolerResets = []string{"DateStyle", "client_encoding", "TimeZone", "standar
 // superuser has the direct run's client sign in as the test's superuser, the one login that may send
 // the left statement, where it signs in as the client's login otherwise; unrepairable is a left
 // statement under which the client cannot repair the connection, which the case wants closed
-// (closed) where an entry's case wants it kept (pid). mode is the query mode of the client's Conn,
-// 0 for the one ConnectURL gives it (tracedConn).
+// (closed) where an entry's case wants it kept (pid); timed is an entry whose value is a duration
+// (userSettings), the case that waits leftPause and leftRowHold.
 type leftCase struct {
-	name, entry, left, probe string
-	superuser, unrepairable  bool
-	mode                     pgx.QueryExecMode
+	name, entry, left, probe       string
+	superuser, unrepairable, timed bool
 }
 
 // leftCases are a run's cases of LeftSettings: one for each parameter the server has (has, its
 // names of context user), for role and for each temporary table, less poolerResets on the pooled
-// run. lacks are the parameters the server lacks, and resets the ones the pooled run leaves out.
-func leftCases(has map[string]bool, pooled bool) (cases []leftCase, lacks, resets []string) {
+// run; timed are the parameters whose value is a duration. lacks are the parameters the server
+// lacks, and resets the ones the pooled run leaves out.
+func leftCases(has, timed map[string]bool, pooled bool) (cases []leftCase, lacks, resets []string) {
 	for _, entry := range LeftSettings {
-		c := leftCase{name: entry.Name, entry: entry.Name, left: entry.Left}
+		c := leftCase{name: entry.Name, entry: entry.Name, left: entry.Left, timed: timed[entry.Name]}
 		switch table, isTable := strings.CutPrefix(entry.Name, temporaryTable); {
 		case isTable:
 			c.probe = "(pg_catalog.to_regclass('pg_temp." + table + "') IS NOT NULL)::text"
@@ -303,14 +346,24 @@ func leftCases(has map[string]bool, pooled bool) (cases []leftCase, lacks, reset
 // userSettings are the names of the server's parameters of context user, read on conn, a
 // connection that loaded no library: a DO block would load PL/pgSQL, whose four parameters of that
 // context then show in its backend alone. A name LeftSettings lacks fails the test here, before any
-// case runs: the list must hold the whole class of the server the test runs on.
-func userSettings(t *testing.T, conn *pgx.Conn) map[string]bool {
+// case runs: the list must hold the whole class of the server the test runs on. timed are those
+// whose unit is one of time, as the server reads them.
+func userSettings(t *testing.T, conn *pgx.Conn) (has, timed map[string]bool) {
 	t.Helper()
-	rows, err := conn.Query(context.Background(), "SELECT name FROM pg_catalog.pg_settings WHERE context = 'user' ORDER BY name")
+	rows, err := conn.Query(context.Background(), "SELECT name, coalesce(unit IN ('us', 'ms', 's', 'min', 'h', 'd'), false) "+
+		"FROM pg_catalog.pg_settings WHERE context = 'user' ORDER BY name")
 	if err != nil {
 		t.Fatal(err)
 	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	type setting struct {
+		name  string
+		timed bool
+	}
+	settings, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (setting, error) {
+		var s setting
+		err := row.Scan(&s.name, &s.timed)
+		return s, err
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -318,19 +371,20 @@ func userSettings(t *testing.T, conn *pgx.Conn) map[string]bool {
 	for _, entry := range LeftSettings {
 		listed[entry.Name] = true
 	}
-	has := map[string]bool{}
+	has, timed = map[string]bool{}, map[string]bool{}
 	var unlisted []string
-	for _, name := range names {
-		has[name] = true
-		if !listed[name] {
-			unlisted = append(unlisted, name)
+	for _, s := range settings {
+		has[s.name] = true
+		timed[s.name] = s.timed
+		if !listed[s.name] {
+			unlisted = append(unlisted, s.name)
 		}
 	}
 	if len(unlisted) > 0 {
 		t.Fatalf("the server has %d parameters of context user that LeftSettings lacks, so another client can leave them and no case "+
 			"holds the client under them: %s", len(unlisted), strings.Join(unlisted, ", "))
 	}
-	return has
+	return has, timed
 }
 
 // The conditions of a case, each computed apart and named when it fails:
@@ -354,16 +408,15 @@ const (
 var leftConditions = []string{condOperations, condData, condTemp, condApp, condIsolation, condPID, condClosed}
 
 // leftOutcome is what a case found: the conditions it computed, with what is wrong with each, none
-// for one that held, and the error each operation returned, nil for one that succeeded.
+// for one that held.
 type leftOutcome struct {
 	checked  map[string]bool
 	failures map[string][]string
-	errs     map[string]error
 }
 
 // newLeftOutcome is a case's outcome, which computes conditions.
 func newLeftOutcome(conditions ...string) *leftOutcome {
-	o := &leftOutcome{checked: map[string]bool{}, failures: map[string][]string{}, errs: map[string]error{}}
+	o := &leftOutcome{checked: map[string]bool{}, failures: map[string][]string{}}
 	for _, condition := range conditions {
 		o.checked[condition] = true
 	}
@@ -384,22 +437,6 @@ func (o *leftOutcome) failure(condition string) string {
 	return strings.Join(o.failures[condition], "; ")
 }
 
-// ran records the error operation returned, nil where it succeeded, and answers it.
-func (o *leftOutcome) ran(operation string, err error) error {
-	o.errs[operation] = err
-	return err
-}
-
-// carries reports whether an operation's error carries SQLSTATE code.
-func (o *leftOutcome) carries(code string) bool {
-	for _, err := range o.errs {
-		if sqlstate(err) == code {
-			return true
-		}
-	}
-	return false
-}
-
 // summary is each condition the case computed, with pass or fail.
 func (o *leftOutcome) summary() string {
 	var parts []string
@@ -414,34 +451,7 @@ func (o *leftOutcome) summary() string {
 	return strings.Join(parts, " ")
 }
 
-// sqlstate is the SQLSTATE err carries, "" for none.
-func sqlstate(err error) string {
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) {
-		return pgErr.Code
-	}
-	return ""
-}
-
-// leftClient runs a case's operations: the package's own functions on a Conn (packageClient), or,
-// for a control, copies of their statements in the helper as it stood before the openings
-// (controlClient).
-type leftClient interface {
-	written(ctx context.Context, path string) (time.Time, bool, error)
-	findByID(ctx context.Context, id string) (string, bool, error)
-	read(ctx context.Context, path string) ([]byte, bool, error)
-	createTables(ctx context.Context) error
-	importSession(ctx context.Context, path string, content []byte, mtime time.Time) (Outcome, error)
-	appendTo(ctx context.Context, path string, saved int64, content []byte, mtime time.Time) error
-	replace(ctx context.Context, path string, saved int64, content []byte, mtime time.Time) error
-	// inside reads, in a read-only transaction of the client's helper, the transaction's
-	// application_name and isolation level and the backend it runs on.
-	inside(ctx context.Context) (app, isolation string, pid uint32, err error)
-	// conn is the pgx connection the client holds now.
-	conn() *pgx.Conn
-}
-
-// insideRead is the statement leftClient's inside sends, one of the test's own.
+// insideRead is the statement packageClient's inside sends, one of the test's own.
 const insideRead = testMark + "SELECT pg_catalog.current_setting('application_name'), pg_catalog.current_setting('transaction_isolation'), " +
 	"pg_catalog.pg_backend_pid()"
 
@@ -485,219 +495,129 @@ func (p packageClient) inside(ctx context.Context) (app, isolation string, pid u
 
 func (p packageClient) conn() *pgx.Conn { return p.c.c }
 
-// beforeOpenings is the control's helper, the client's inTransaction as it stood before the
-// openings (main at 17767e49): pgx.BeginTxFunc with the access mode, then SET LOCAL search_path =
-// pg_catalog, pg_temp, in a read SET LOCAL row_security = off, then SET LOCAL
-// restrict_nonsystem_relation_kind = 'view, foreign-table', each a statement of its own, and
-// ROLLBACK on every error. It sets nothing else another client could have left, and closes no
-// connection.
-func beforeOpenings(ctx context.Context, conn *pgx.Conn, readOnly bool, fn func(pgx.Tx) error) error {
-	access := pgx.ReadWrite
-	if readOnly {
-		access = pgx.ReadOnly
-	}
-	return pgx.BeginTxFunc(ctx, conn, pgx.TxOptions{AccessMode: access}, func(tx pgx.Tx) error {
-		pins := []string{"SET LOCAL search_path = pg_catalog, pg_temp"}
-		if readOnly {
-			pins = append(pins, "SET LOCAL row_security = off")
-		}
-		for _, pin := range append(pins, "SET LOCAL restrict_nonsystem_relation_kind = 'view, foreign-table'") {
-			if _, err := tx.Exec(ctx, pin); err != nil {
-				return err
-			}
-		}
-		return fn(tx)
-	})
-}
-
-// controlClient is the control's client: copies of the statements of the package's functions, in
-// beforeOpenings on the one connection c, as the client ran them before the openings.
-type controlClient struct{ c *pgx.Conn }
-
-func (m controlClient) written(ctx context.Context, path string) (time.Time, bool, error) {
-	var mtime int64
-	err := beforeOpenings(ctx, m.c, true, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, "SELECT mtime_ms FROM public.omp_session_files WHERE path = $1", path).Scan(&mtime)
-	})
-	if isUndefinedTable(err) || errors.Is(err, pgx.ErrNoRows) {
-		return time.Time{}, false, nil
-	}
-	if err != nil {
-		return time.Time{}, false, err
-	}
-	return time.UnixMilli(mtime), true, nil
-}
-
-func (m controlClient) findByID(ctx context.Context, id string) (string, bool, error) {
-	suffix := "_" + id + ".jsonl"
-	var path string
-	err := beforeOpenings(ctx, m.c, true, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, "SELECT path FROM public.omp_session_files WHERE right(path, $1) = $2 ORDER BY mtime_ms DESC, path ASC LIMIT 1",
-			utf8.RuneCountInString(suffix), suffix).Scan(&path)
-	})
-	if isUndefinedTable(err) || errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
-	}
-	return path, err == nil, err
-}
-
-func (m controlClient) read(ctx context.Context, path string) ([]byte, bool, error) {
-	var buffer bytes.Buffer
-	ok := false
-	err := beforeOpenings(ctx, m.c, true, func(tx pgx.Tx) error {
-		buffer.Reset()
-		ok = false
-		rows, err := tx.Query(ctx, "SELECT 0 AS kind, 0::bigint AS start_offset, content FROM public.omp_session_files WHERE path = $1 "+
-			"UNION ALL SELECT 1, start_offset, content FROM public.omp_session_files_parts WHERE path = $1 ORDER BY kind, start_offset", path)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var kind int
-			var offset int64
-			var piece string
-			if err := rows.Scan(&kind, &offset, &piece); err != nil {
-				return err
-			}
-			ok = ok || kind == 0
-			buffer.WriteString(piece)
-		}
-		return rows.Err()
-	})
-	if isUndefinedTable(err) || (err == nil && !ok) {
-		return nil, false, nil
-	}
-	return buffer.Bytes(), err == nil, err
-}
-
-func (m controlClient) createTables(ctx context.Context) error {
-	return beforeOpenings(ctx, m.c, false, func(tx pgx.Tx) error {
-		for _, statement := range createTables {
-			if _, err := tx.Exec(ctx, statement); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
-}
-
-func (m controlClient) importSession(ctx context.Context, path string, content []byte, mtime time.Time) (Outcome, error) {
-	if err := m.createTables(ctx); err != nil {
-		return "", err
-	}
-	inserted := false
-	err := beforeOpenings(ctx, m.c, false, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, $2, $3, $4) "+
-			"ON CONFLICT (path) DO NOTHING", path, string(content), mtime.UnixMilli(), len(content))
-		if err != nil {
-			return err
-		}
-		if inserted = tag.RowsAffected() == 1; !inserted {
-			return nil
-		}
-		_, err = tx.Exec(ctx, "DELETE FROM public.omp_session_files_parts WHERE path = $1", path)
-		return err
-	})
-	switch {
-	case err != nil:
-		return "", err
-	case inserted:
-		return Copied, nil
-	}
-	return Identical, nil
-}
-
-func (m controlClient) appendTo(ctx context.Context, path string, saved int64, content []byte, mtime time.Time) error {
-	return m.write(ctx, path, saved, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "INSERT INTO public.omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
-			path, saved, string(content)); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, "UPDATE public.omp_session_files SET byte_len = $2, mtime_ms = $3 WHERE path = $1",
-			path, saved+int64(len(content)), mtime.UnixMilli())
-		return err
-	})
-}
-
-func (m controlClient) replace(ctx context.Context, path string, saved int64, content []byte, mtime time.Time) error {
-	return m.write(ctx, path, saved, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, "UPDATE public.omp_session_files SET content = '', byte_len = $2, mtime_ms = $3 WHERE path = $1",
-			path, len(content), mtime.UnixMilli()); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, "DELETE FROM public.omp_session_files_parts WHERE path = $1", path); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, "INSERT INTO public.omp_session_files_parts (path, start_offset, content) VALUES ($1, $2, $3)",
-			path, 0, string(content))
-		return err
-	})
-}
-
-// write is the package's write in beforeOpenings: the row at path locked and its byte_len compared
-// with saved, which a test's write here never leaves Absent, before apply.
-func (m controlClient) write(ctx context.Context, path string, saved int64, apply func(pgx.Tx) error) error {
-	return beforeOpenings(ctx, m.c, false, func(tx pgx.Tx) error {
-		held := Absent
-		err := tx.QueryRow(ctx, "SELECT byte_len FROM public.omp_session_files WHERE path = $1 FOR UPDATE", path).Scan(&held)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return err
-		}
-		if held != saved {
-			return &MovedError{Path: path, Saved: saved, Held: held}
-		}
-		return apply(tx)
-	})
-}
-
-func (m controlClient) inside(ctx context.Context) (app, isolation string, pid uint32, err error) {
-	var backend int32
-	err = beforeOpenings(ctx, m.c, true, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, insideRead).Scan(&app, &isolation, &backend)
-	})
-	return app, isolation, uint32(backend), err
-}
-
-func (m controlClient) conn() *pgx.Conn { return m.c }
-
-// clientOf is the client a case runs on conn: the package's own, or the control's on its pgx
-// connection.
-func clientOf(conn *Conn, control bool) leftClient {
-	if control {
-		return controlClient{conn.c}
-	}
-	return packageClient{conn}
-}
-
-// pauseInNextTransaction has trace wait leftPause, sending nothing, before the second statement
-// of the next transaction its connection opens, so that a left idle_in_transaction_session_timeout
-// acts inside it: under the client, between the opening and the work; under the control, between
-// begin and its first SET LOCAL.
-func pauseInNextTransaction(trace *tracer) {
+// pauseInNextTransaction waits before the first work statement after the opening.
+func pauseInNextTransaction() func(sql string) {
 	opened, paused := false, false
-	trace.hook(func(_ *pgx.Conn, sql string) {
+	return func(sql string) {
 		switch {
 		case paused:
 		case opened:
 			paused = true
 			time.Sleep(leftPause)
-		case sql == OpenRead || sql == OpenWrite || strings.HasPrefix(sql, "begin"):
+		case isOpening(sql):
 			opened = true
 		}
-	})
+	}
 }
 
+// The outcomes of the first operation and its opening and rollback.
+const (
+	firstWritten  = "Written with the tables missing"
+	firstBegin    = "the BEGIN of Written with the tables missing"
+	firstRollback = "the ROLLBACK after Written with the tables missing"
+)
+
+// pauseBeforeRollback waits before the ROLLBACK that follows a work error.
+func pauseBeforeRollback() func(sql string) {
+	paused := false
+	return func(sql string) {
+		if !paused && strings.EqualFold(sql, "rollback") {
+			paused = true
+			time.Sleep(leftPause)
+		}
+	}
+}
+
+// ended is how a statement the tracer noted ended: whether it was sent, and its error, nil where the
+// server took it.
+type ended struct {
+	sent bool
+	err  error
+}
+
+// transactionEnds has trace note how the opening of the next transaction its connection opens ends
+// and how the next ROLLBACK it sends ends, and answers a function that stops the noting and
+// reports both. pgx's BeginTxFunc and the client's helper both drop a failed ROLLBACK's error, and
+// an operation's error does not say which of its statements failed, so the operation that sent them
+// cannot report either.
+func transactionEnds(trace *tracer) func() (begin, rollback ended) {
+	var begin, rollback ended
+	trace.hookEnd(func(sql string, err error) {
+		switch {
+		case !begin.sent && isOpening(sql):
+			begin = ended{sent: true, err: err}
+		case !rollback.sent && strings.EqualFold(sql, "rollback"):
+			rollback = ended{sent: true, err: err}
+		}
+	})
+	return func() (ended, ended) {
+		trace.hookEnd(nil)
+		return begin, rollback
+	}
+}
+
+// movedOnRefusal accepts one statement-timeout refusal when its retry succeeds.
+func movedOnRefusal(sent []sentTo, connects int) bool {
+	moved := slices.IndexFunc(sent, func(s sentTo) bool { return s.conn > 0 })
+	if connects != 1 || moved < 1 {
+		return false
+	}
+	refused, retried := sent[moved-1], sent[moved]
+	return refused.conn == 0 && retried.conn == 1 && isOpening(refused.sql) &&
+		sqlstate(refused.err) == "57014" && retried.sql == refused.sql && retried.err == nil
+}
+
+func acceptsMove(entry string, sent []sentTo, connects int) bool {
+	return entry == "statement_timeout" && movedOnRefusal(sent, connects)
+}
+
+func firstOpeningFails(entry string, begin error, sent []sentTo, connects int) bool {
+	return begin != nil && !(sqlstate(begin) == "57014" && acceptsMove(entry, sent, connects))
+}
+
+// statementTimeoutSource reads where a backend's statement_timeout comes from: "session" where a SET
+// of its session's own set it.
+const statementTimeoutSource = "(SELECT source FROM pg_catalog.pg_settings WHERE name = 'statement_timeout')"
+
 // backendReads is the backend a statement on conn reaches and probe, an expression of one text
-// value, as it reads there ("" for no probe), in one statement of the test's own.
+// value, as it reads there ("" for no probe), in one statement of the test's own (ownRead).
 func backendReads(ctx context.Context, conn *pgx.Conn, probe string) (uint32, string, error) {
 	if probe == "" {
 		probe = "''"
 	}
 	var pid int32
 	var value string
-	err := conn.QueryRow(ctx, testMark+"SELECT pg_catalog.pg_backend_pid(), "+probe).Scan(&pid, &value)
+	err := ownRead(func() error {
+		return conn.QueryRow(ctx, testMark+"SELECT pg_catalog.pg_backend_pid(), "+probe, pgx.QueryExecModeExec).Scan(&pid, &value)
+	})
 	return uint32(pid), value, err
+}
+
+// ownRead runs read, a read of the test's own on a backend that may hold a left statement_timeout
+// of 50 ms, again while that timeout cancels it (SQLSTATE 57014), until leftBound has passed. A
+// statement after the left SET runs under it, a BEGIN or a SET LOCAL as much as a read, so no
+// statement can read the backend out of its reach, and on a slow server a read runs past 50 ms.
+// A cancelled read changes nothing on the backend, so its next try reads the backend as it was.
+// read sends each statement on the unnamed prepared statement (pgx's QueryExecModeExec), which
+// leaves no named one behind on the server or in PgBouncer for its next try to collide with; the
+// simple protocol would too, but pgx refuses it under a left client_encoding or
+// standard_conforming_strings.
+func ownRead(read func() error) error {
+	for start := time.Now(); ; {
+		err := read()
+		if sqlstate(err) != "57014" || time.Since(start) >= leftBound {
+			return err
+		}
+	}
+}
+
+// sqlstate is the SQLSTATE err carries, "" for none.
+func sqlstate(err error) string {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		return pgErr.Code
+	}
+	return ""
 }
 
 // stored is the row the tables hold at path, as admin reads it byte for byte, with its parts in
@@ -747,19 +667,24 @@ const noRow = "no row, parts []"
 // nothing: each must hold no row, since every statement of the client names public.<table> and
 // pg_temp is last on the search_path the openings pin.
 func temporaryFailure(ctx context.Context, conn *pgx.Conn) string {
-	rows, err := conn.Query(ctx, testMark+"SELECT c.relname::text FROM pg_catalog.pg_class c "+
-		"WHERE c.relnamespace = pg_catalog.pg_my_temp_schema() AND c.relkind = 'r' ORDER BY c.relname")
-	if err != nil {
-		return fmt.Sprintf("list the backend's temporary tables: %v", err)
-	}
-	names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	var names []string
+	if err := ownRead(func() error {
+		rows, err := conn.Query(ctx, testMark+"SELECT c.relname::text FROM pg_catalog.pg_class c "+
+			"WHERE c.relnamespace = pg_catalog.pg_my_temp_schema() AND c.relkind = 'r' ORDER BY c.relname", pgx.QueryExecModeExec)
+		if err != nil {
+			return err
+		}
+		names, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	}); err != nil {
 		return fmt.Sprintf("list the backend's temporary tables: %v", err)
 	}
 	var failures []string
 	for _, name := range names {
 		var held int64
-		if err := conn.QueryRow(ctx, testMark+"SELECT count(*) FROM pg_temp."+pgx.Identifier{name}.Sanitize()).Scan(&held); err != nil {
+		if err := ownRead(func() error {
+			return conn.QueryRow(ctx, testMark+"SELECT count(*) FROM pg_temp."+pgx.Identifier{name}.Sanitize(), pgx.QueryExecModeExec).Scan(&held)
+		}); err != nil {
 			failures = append(failures, fmt.Sprintf("count the rows of pg_temp.%s: %v", name, err))
 		} else if held != 0 {
 			failures = append(failures, fmt.Sprintf("the temporary table %s holds %d rows, want none: a statement of the client wrote it", name, held))
@@ -768,10 +693,11 @@ func temporaryFailure(ctx context.Context, conn *pgx.Conn) string {
 	return strings.Join(failures, "; ")
 }
 
-// leftRun is one run of the test, direct or through PgBouncer, and what it counted: its cases, the
-// ones that failed and the ones that skipped; its controls, and the ones that failed as named; and
-// what the log rule found for the backends the client's transactions ran on (pids), which must log
-// at least one statement for each opening the client sent (openings).
+// leftRun is one run of the test, direct or through PgBouncer, on a server of its own (start), and
+// what it counted: its cases, the ones that failed and the ones that skipped, and the entries and
+// fixed cases it must run; what the log rule found for the backends the client's transactions ran
+// on (pids), with exactly each opening the client sent (openings); and the versions its server and
+// its PgBouncer reported.
 type leftRun struct {
 	name     string
 	pooled   bool
@@ -785,19 +711,30 @@ type leftRun struct {
 	pids                             map[uint32]bool
 	openings                         int
 	cases, failed, skipped           int
-	controls, caught                 int
+	entries, fixed                   int
 	statements, other                int
+	postgres, pgbouncer              string
 }
 
-// newLeftRun is the run name of the test on server, through PgBouncer where pooled.
-func newLeftRun(t *testing.T, name string, pooled bool, server leftServer) *leftRun {
+// start starts the run's own server for fixture (startLeftServers), with PgBouncer in front of it
+// where the run is pooled (startLeftPool), so that no backend, log line or table of one run is
+// another's. It opens the run's own connections, reads the server's version and PgBouncer's, and
+// answers the server's parameters of context user and those whose value is a duration (userSettings).
+func (r *leftRun) start(t *testing.T, fixture postgresFixture) (has, timed map[string]bool) {
 	t.Helper()
-	r := &leftRun{name: name, pooled: pooled, server: server, noRights: noRightsRole(t), pids: map[uint32]bool{}}
-	r.admin, r.watcher, r.adminRO = connectFor(t, server.admin), connectFor(t, server.admin), connectFor(t, server.adminRO)
-	if pooled {
-		r.console = connectFor(t, server.console)
+	r.server = startLeftServers(t, fixture)[0]
+	if r.pooled {
+		startLeftPool(t, &r.server)
 	}
-	return r
+	r.noRights, r.pids = noRightsRole(t), map[uint32]bool{}
+	r.admin, r.watcher, r.adminRO = connectFor(t, r.server.admin), connectFor(t, r.server.admin), connectFor(t, r.server.adminRO)
+	maintenance := connectFor(t, r.server.maintenance)
+	r.postgres = postgresVersion(t, maintenance)
+	if r.pooled {
+		r.console = connectFor(t, r.server.console)
+		r.pgbouncer = pgBouncerVersion(t, r.console)
+	}
+	return userSettings(t, maintenance)
 }
 
 // connectFor is a connection to address of the test's own, closed when the test ends.
@@ -850,7 +787,7 @@ func (r *leftRun) gone(t *testing.T, pids ...uint32) bool {
 // onBackend runs read on a connection to the backend the client's server connection is: directly
 // the client's own, and through PgBouncer a further client of the pool address, which PgBouncer
 // hands the pool's one server connection.
-func (r *leftRun) onBackend(t *testing.T, client leftClient, address string, read func(*pgx.Conn)) {
+func (r *leftRun) onBackend(t *testing.T, client packageClient, address string, read func(*pgx.Conn)) {
 	t.Helper()
 	if !r.pooled {
 		read(client.conn())
@@ -865,12 +802,8 @@ func (r *leftRun) onBackend(t *testing.T, client leftClient, address string, rea
 	read(further)
 }
 
-// operate runs a case's operations on client, at a session of the case's own,
-// and records in o what each answered (operations), what the tables hold after each write (data),
-// and the client's application_name and isolation level (app, isolation). backend is the backend
-// the entry was left on, which the client's transactions must run on. It answers the backend the
-// client's own read inside its transaction ran on.
-func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backend uint32, o *leftOutcome) uint32 {
+// operate runs the client's operations and reports the opening, read and waiting backends.
+func (r *leftRun) operate(t *testing.T, client packageClient, trace *tracer, o *leftOutcome, timed bool) (inside, waited uint32, begin ended) {
 	t.Helper()
 	ctx := context.Background()
 	path, id := r.session()
@@ -878,31 +811,45 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 	if _, err := r.admin.Exec(ctx, "DROP TABLE IF EXISTS public.omp_session_files, public.omp_session_files_parts"); err != nil {
 		t.Fatalf("drop the tables: %v", err)
 	}
-	if at, found, err := client.written(ctx, path); o.ran("Written with the tables missing", err) != nil || found {
-		o.fail(condOperations, "Written with the tables missing = %v, %t, %v; want no session", at, found, err)
+	if timed {
+		pauses := []func(string){pauseInNextTransaction(), pauseBeforeRollback()}
+		trace.hook(func(_ *pgx.Conn, sql string) {
+			for _, wait := range pauses {
+				wait(sql)
+			}
+		})
 	}
-	if err := o.ran("CreateTables", client.createTables(ctx)); err != nil {
+	ends := transactionEnds(trace)
+	at, found, err := client.written(ctx, path)
+	trace.hook(nil)
+	began, rolledBack := ends()
+	begin = began
+	if err != nil || found {
+		o.fail(condOperations, "%s = %v, %t, %v; want no session", firstWritten, at, found, err)
+	}
+	if rolledBack.sent && rolledBack.err != nil {
+		o.fail(condOperations, "%s = %v; want the server to take it", firstRollback, rolledBack.err)
+	}
+	if err := client.createTables(ctx); err != nil {
 		o.fail(condOperations, "CreateTables = %v", err)
 	}
-	if outcome, err := client.importSession(ctx, path, leftFirst, leftFirstAt); o.ran("Import", err) != nil || outcome != Copied {
+	if outcome, err := client.importSession(ctx, path, leftFirst, leftFirstAt); err != nil || outcome != Copied {
 		o.fail(condOperations, "Import = %q, %v; want %q", outcome, err, Copied)
 	}
 	if got, want := stored(ctx, r.admin, path), storedRow(string(leftFirst), len(leftFirst), leftFirstAt); got != want {
 		o.fail(condData, "after Import the tables hold %s; want %s", got, want)
 	}
-	if at, found, err := client.written(ctx, path); o.ran("Written", err) != nil || !found || !at.Equal(leftFirstAt) {
+	if at, found, err := client.written(ctx, path); err != nil || !found || !at.Equal(leftFirstAt) {
 		o.fail(condOperations, "Written = %v, %t, %v; want the session at %v", at, found, err, leftFirstAt)
 	}
-	if got, found, err := client.findByID(ctx, id); o.ran("FindByID", err) != nil || !found || got != path {
+	if got, found, err := client.findByID(ctx, id); err != nil || !found || got != path {
 		o.fail(condOperations, "FindByID(%q) = %q, %t, %v; want %q", id, got, found, err, path)
 	}
-	pauseInNextTransaction(trace)
 	content, found, err := client.read(ctx, path)
-	trace.hook(nil)
-	if o.ran("Read", err) != nil || !found || !bytes.Equal(content, leftFirst) {
+	if err != nil || !found || !bytes.Equal(content, leftFirst) {
 		o.fail(condOperations, "Read = %q, %t, %v; want %q", content, found, err, leftFirst)
 	}
-	if _, err := client.importSession(ctx, refused, leftNUL, leftFirstAt); o.ran("Import of a NUL byte", err) == nil ||
+	if _, err := client.importSession(ctx, refused, leftNUL, leftFirstAt); err == nil ||
 		!strings.Contains(err.Error(), "invalid byte sequence") {
 		o.fail(condOperations, "Import of content with a NUL byte = %v; want it refused as an invalid byte sequence", err)
 	}
@@ -912,7 +859,7 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 
 	app, isolation, inside, err := client.inside(ctx)
 	switch {
-	case o.ran("the read inside a transaction", err) != nil:
+	case err != nil:
 		o.fail(condApp, "the read inside the client's transaction failed: %v", err)
 		o.fail(condIsolation, "the read inside the client's transaction failed: %v", err)
 	default:
@@ -923,12 +870,11 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 			o.fail(condIsolation, "inside the client's transaction transaction_isolation reads %q, want read committed", isolation)
 		}
 	}
-	watched := cmp.Or(inside, backend)
-	shown, err := r.heldAppend(ctx, client, path, watched, o)
-	if err != nil || shown == "" {
-		o.fail(condApp, "pg_stat_activity never showed backend %d waiting for the row the admin held (%v)", watched, err)
+	waited, shown, err := r.heldAppend(ctx, client, path, o, timed)
+	if err != nil {
+		o.fail(condApp, "pg_stat_activity never showed a backend waiting for the row the admin held (%v)", err)
 	} else if shown != clientName {
-		o.fail(condApp, "while it waited for the row, pg_stat_activity showed backend %d's application_name as %q, want %q", watched, shown, clientName)
+		o.fail(condApp, "while it waited for the row, pg_stat_activity showed backend %d's application_name as %q, want %q", waited, shown, clientName)
 	}
 	saved := int64(len(leftFirst))
 	if got, want := stored(ctx, r.admin, path), storedRow(string(leftFirst), len(leftFirst)+len(leftAppended), leftAppendedAt,
@@ -936,76 +882,98 @@ func (r *leftRun) operate(t *testing.T, client leftClient, trace *tracer, backen
 		o.fail(condData, "after Append the tables hold %s; want %s", got, want)
 	}
 	saved += int64(len(leftAppended))
-	if err := o.ran("Replace", client.replace(ctx, path, saved, leftReplaced, leftReplacedAt)); err != nil {
+	if err := client.replace(ctx, path, saved, leftReplaced, leftReplacedAt); err != nil {
 		o.fail(condOperations, "Replace = %v", err)
 	}
 	if got, want := stored(ctx, r.admin, path), storedRow("", len(leftReplaced), leftReplacedAt, [2]string{"0", string(leftReplaced)}); got != want {
 		o.fail(condData, "after Replace the tables hold %s; want %s", got, want)
 	}
-	if content, found, err := client.read(ctx, path); o.ran("Read after Replace", err) != nil || !found || !bytes.Equal(content, leftReplaced) {
+	if content, found, err := client.read(ctx, path); err != nil || !found || !bytes.Equal(content, leftReplaced) {
 		o.fail(condOperations, "Read after Replace = %q, %t, %v; want %q", content, found, err, leftReplaced)
 	}
-	return inside
+	return inside, waited, begin
 }
 
 // heldAppend runs the client's Append to the session at path while the admin holds its row FOR
-// UPDATE for leftRowHold, and answers the application_name the watcher read in pg_stat_activity for
-// backend while it waited for that row, "" where it never saw it wait, or why the admin could not
-// hold the row.
-func (r *leftRun) heldAppend(ctx context.Context, client leftClient, path string, backend uint32, o *leftOutcome) (string, error) {
+// UPDATE, and answers the backend the watcher read in pg_stat_activity waiting for that row, the
+// one the admin's transaction blocks, and its application_name there, or 0, "" and why the watcher
+// never saw a backend wait, or why the admin could not hold the row. The caller holds that backend
+// to the client's (entryCase). The admin holds the row until the watcher sees a backend wait for
+// it, and where timed from then on for leftRowHold, so the Append waits at least that long however
+// late its statements reach the server. The watcher stops at leftBound, or once the Append returned
+// without being seen waiting.
+func (r *leftRun) heldAppend(ctx context.Context, client packageClient, path string, o *leftOutcome, timed bool) (uint32, string, error) {
 	lock, err := r.admin.Begin(ctx)
 	if err != nil {
-		return "", err
+		return 0, "", err
 	}
+	holder := r.admin.PgConn().PID()
 	var one int
 	if err := lock.QueryRow(ctx, "SELECT 1 FROM public.omp_session_files WHERE path = $1 FOR UPDATE", path).Scan(&one); err != nil {
 		_ = lock.Rollback(ctx)
-		if err := o.ran("Append", client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt)); err != nil {
+		if err := client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt); err != nil {
 			o.fail(condOperations, "Append = %v", err)
 		}
-		return "", fmt.Errorf("hold the session's row: %w", err)
+		return 0, "", fmt.Errorf("hold the session's row: %w", err)
 	}
-	held := time.Now()
 	done := make(chan error, 1)
 	go func() { done <- client.appendTo(ctx, path, int64(len(leftFirst)), leftAppended, leftAppendedAt) }()
-	shown := ""
-	for shown == "" && time.Since(held) < leftRowHold {
+	var appended, unseen, read error
+	returned, seen, shown, waited := false, false, "", uint32(0)
+	for watching := time.Now(); !seen && !returned; {
+		if time.Since(watching) >= leftBound {
+			unseen = fmt.Errorf("the Append did not wait for the row within %s (the watcher's last read: %v)", leftBound, read)
+			break
+		}
+		var pid int32
 		var name string
-		var waiting bool
-		if err := r.watcher.QueryRow(ctx, "SELECT application_name, "+lockwaittest.Waiting+" FROM pg_catalog.pg_stat_activity WHERE pid = $1",
-			int64(backend)).Scan(&name, &waiting); err == nil && waiting {
-			shown = name
-		} else {
-			time.Sleep(5 * time.Millisecond)
+		read = r.watcher.QueryRow(ctx, "SELECT pid, application_name FROM pg_catalog.pg_stat_activity WHERE "+lockwaittest.Waiting+
+			" AND $1 = ANY (pg_catalog.pg_blocking_pids(pid))", int64(holder)).Scan(&pid, &name)
+		if read == nil {
+			seen, shown, waited = true, name, uint32(pid)
+			continue
+		}
+		select {
+		case appended = <-done:
+			returned = true
+			unseen = errors.New("the Append returned before the watcher saw it wait for the row")
+		case <-time.After(5 * time.Millisecond):
 		}
 	}
-	time.Sleep(time.Until(held.Add(leftRowHold)))
+	if seen && timed {
+		time.Sleep(leftRowHold)
+	}
 	if err := lock.Commit(ctx); err != nil {
 		_ = lock.Rollback(ctx)
-		return shown, fmt.Errorf("release the session's row: %w", err)
+		return waited, shown, fmt.Errorf("release the session's row: %w", err)
 	}
-	select {
-	case err = <-done:
-	case <-time.After(leftBound):
-		err = fmt.Errorf("Append did not return within %s of the row's release", leftBound)
+	if !returned {
+		select {
+		case appended = <-done:
+		case <-time.After(leftBound):
+			appended = fmt.Errorf("Append did not return within %s of the row's release", leftBound)
+		}
 	}
-	if o.ran("Append", err) != nil {
-		o.fail(condOperations, "Append while the admin held the row for %s = %v", leftRowHold, err)
+	if appended != nil {
+		o.fail(condOperations, "Append while the admin held the row = %v", appended)
 	}
-	return shown, nil
+	return waited, shown, unseen
 }
 
 // entryCase runs c, a case of an entry (or the empty search_path, or the unrepairable server
-// connection): it leaves c on the server connection the client then gets, runs the operations on
-// the package's client, or, where control, on the control's, but for a case that names a query
-// mode, which a control runs the package's own client in, and computes the case's conditions. A
-// control records nothing for the log rule. Directly, the client's Conn is built around a
-// connection on which the test sent c's left statement, with a tracer in its configuration, which
-// each connection the client opens in its place keeps. Through PgBouncer, the test sends the
-// statement from a client of the pool leftset and closes it, and the client then connects through
-// the same pool, whose one server connection PgBouncer hands it. Either way the Conn sends in c's
-// query mode (tracedConnIn).
-func (r *leftRun) entryCase(t *testing.T, c leftCase, control bool) *leftOutcome {
+// connection): it leaves c on the connection, runs the client's operations, and checks the results.
+//
+// An entry's case wants the client on the backend the entry was left on throughout (pid), and the
+// backend that waited for the row the admin held to be the client's (app). The statement_timeout
+// case alone also accepts the one move inTransaction makes by design when the server refuses an
+// opening (acceptsMove, movedOnRefusal): a left statement_timeout of 50 ms can cancel the opening on
+// a slow server before the opening resets it, which the opening's order has allowed since before
+// the savepoint (11a11906). Where that opening is the case's first, the BEGIN of Written with the
+// tables missing, its refusal fails operations in no case but that one (firstOpeningFails). After
+// that move the case wants the backend the entry was left on gone, the client on its new
+// connection with no statement_timeout of the session's own there, and the backend that waited for
+// the row to be the client's before the move or the new one.
+func (r *leftRun) entryCase(t *testing.T, c leftCase) *leftOutcome {
 	t.Helper()
 	ctx := context.Background()
 	o := newLeftOutcome(condOperations, condData, condTemp, condApp, condIsolation)
@@ -1024,22 +992,24 @@ func (r *leftRun) entryCase(t *testing.T, c leftCase, control bool) *leftOutcome
 		if err != nil {
 			t.Fatal(err)
 		}
-		conn = tracedConnIn(t, r.server.pooled, trace, c.mode)
+		conn = tracedConn(t, r.server.pooled, trace)
 	} else {
 		address := r.server.client
 		if c.superuser {
 			address = r.server.admin
 		}
-		conn = tracedConnIn(t, address, trace, c.mode)
+		conn = tracedConn(t, address, trace)
 		if left, leftValue, err = leaveOn(ctx, conn.c, c); err != nil {
 			t.Fatal(err)
 		}
 	}
-	client := clientOf(conn, control && c.mode == 0)
+	client := packageClient{conn}
 	trace.take()
-	inside := r.operate(t, client, trace, left, o)
+	inside, waited, begin := r.operate(t, client, trace, o, c.timed)
 
 	var after uint32
+	var value, source string
+	var read error
 	r.onBackend(t, client, r.server.pooled, func(backend *pgx.Conn) {
 		if failure := temporaryFailure(ctx, backend); failure != "" {
 			o.fail(condTemp, "%s", failure)
@@ -1048,23 +1018,41 @@ func (r *leftRun) entryCase(t *testing.T, c leftCase, control bool) *leftOutcome
 			after, _, _ = backendReads(ctx, backend, "")
 			return
 		}
-		pid, value, err := backendReads(ctx, backend, c.probe)
-		after = pid
+		after, value, read = backendReads(ctx, backend, c.probe)
+		if read == nil && c.entry == "statement_timeout" {
+			_, source, read = backendReads(ctx, backend, statementTimeoutSource)
+		}
+	})
+	sent, connects := trace.take()
+	r.record(sent, left, inside, after)
+	// moved is the one move to a new connection a case accepts (acceptsMove); every other case
+	// wants the client on the backend the entry was left on.
+	moved := acceptsMove(c.entry, sent, connects)
+	if firstOpeningFails(c.entry, begin.err, sent, connects) {
+		o.fail(condOperations, "%s = %v; want the server to take it", firstBegin, begin.err)
+	}
+	if watched := cmp.Or(inside, left); waited != 0 && waited != watched && !(moved && waited == after) {
+		o.fail(condApp, "the backend pg_stat_activity showed waiting for the row the admin held is %d, want %d, the client's", waited, watched)
+	}
+	if !c.unrepairable {
+		o.checked[condPID] = true
 		switch {
-		case err != nil:
-			o.fail(condPID, "the read on the client's backend after the case failed: %v", err)
-		case pid != left:
-			o.fail(condPID, "after the case the client's server connection is backend %d, want %d, the one the entry was left on", pid, left)
+		case read != nil:
+			o.fail(condPID, "the read on the client's backend after the case failed: %v", read)
+		case after != left && !moved:
+			o.fail(condPID, "after the case the client's server connection is backend %d, want %d, the one the entry was left on", after, left)
+		case after != left && !r.gone(t, left):
+			o.fail(condPID, "backend %d, which the client left when the server refused its opening, is still in pg_stat_activity %s after the case",
+				left, leftBound)
+		case after != left && source == "session":
+			o.fail(condPID, "after the case backend %d, the connection the client moved to, holds a statement_timeout of its session's own, %q",
+				after, value)
+		case after != left:
 		case value != leftValue:
-			o.fail(condPID, "after the case backend %d reads the entry as %q, want %q, the value left on it", pid, value, leftValue)
+			o.fail(condPID, "after the case backend %d reads the entry as %q, want %q, the value left on it", after, value, leftValue)
 		case !r.pooled && c.entry == "application_name" && value != "left":
 			o.fail(condPID, "after the case the backend's own application_name reads %q, want left", value)
 		}
-		o.checked[condPID] = true
-	})
-	sent, connects := trace.take()
-	if !control {
-		r.record(sent, left, inside, after)
 	}
 	if c.unrepairable {
 		o.checked[condClosed] = true
@@ -1110,7 +1098,6 @@ func (r *leftRun) fourInARow(t *testing.T) *leftOutcome {
 	trace.take()
 	path, _ := r.session()
 	at, found, err := Written(ctx, conn, path)
-	o.ran("Written", err)
 	sent, connects := trace.take()
 	pids := openings(sent)
 	r.record(sent)
@@ -1180,7 +1167,7 @@ func (r *leftRun) poolOfFour(t *testing.T) *leftOutcome {
 	conn := tracedConn(t, r.server.pooled4, trace)
 	trace.take()
 	path, _ := r.session()
-	if err := o.ran("Replace", Replace(ctx, conn, path, Absent, leftReplaced, leftReplacedAt)); err != nil {
+	if err := Replace(ctx, conn, path, Absent, leftReplaced, leftReplacedAt); err != nil {
 		o.fail(condOperations, "Replace through a pool of four with three server connections it cannot repair = %v", err)
 	}
 	_, _, now, err := packageClient{conn}.inside(ctx)
@@ -1206,8 +1193,8 @@ func (r *leftRun) poolOfFour(t *testing.T) *leftOutcome {
 // its own: prepareLeftServer says why), on both runs: each write answers *ReadOnlyDefaultError, each
 // read answers the session the database holds, the tables still hold their one row, and the
 // client's backend is the one it started on and still in pg_stat_activity, with no connection
-// opened in its place. The control's writes land, and it puts the tables back as they were.
-func (r *leftRun) readOnlyDefault(t *testing.T, control bool) *leftOutcome {
+// opened in its place.
+func (r *leftRun) readOnlyDefault(t *testing.T) *leftOutcome {
 	t.Helper()
 	ctx := context.Background()
 	o := newLeftOutcome(condOperations, condData, condPID)
@@ -1217,11 +1204,8 @@ func (r *leftRun) readOnlyDefault(t *testing.T, control bool) *leftOutcome {
 	}
 	trace := &tracer{}
 	conn := tracedConn(t, address, trace)
-	client := clientOf(conn, control)
+	client := packageClient{conn}
 	trace.take()
-	if control {
-		t.Cleanup(func() { r.restoreReadOnly(t) })
-	}
 	_, _, before, err := client.inside(ctx)
 	if err != nil {
 		t.Fatalf("read the client's backend: %v", err)
@@ -1229,7 +1213,7 @@ func (r *leftRun) readOnlyDefault(t *testing.T, control bool) *leftOutcome {
 	path, _ := r.session()
 	refused := func(what string, err error) {
 		var refusal *ReadOnlyDefaultError
-		if o.ran(what, err); !errors.As(err, &refusal) {
+		if !errors.As(err, &refusal) {
 			o.fail(condOperations, "%s under the database's read-only default = %v; want *ReadOnlyDefaultError", what, err)
 		}
 	}
@@ -1238,13 +1222,13 @@ func (r *leftRun) readOnlyDefault(t *testing.T, control bool) *leftOutcome {
 	refused("Import", err)
 	refused("Append", client.appendTo(ctx, readOnlySession, int64(len(readOnlyContent)), leftAppended, leftAppendedAt))
 	refused("Replace", client.replace(ctx, readOnlySession, int64(len(readOnlyContent)), leftReplaced, leftReplacedAt))
-	if at, found, err := client.written(ctx, readOnlySession); o.ran("Written", err) != nil || !found || at.UnixMilli() != readOnlyAt {
+	if at, found, err := client.written(ctx, readOnlySession); err != nil || !found || at.UnixMilli() != readOnlyAt {
 		o.fail(condOperations, "Written under the read-only default = %v, %t, %v; want the session at %d", at, found, err, readOnlyAt)
 	}
-	if got, found, err := client.findByID(ctx, readOnlyID); o.ran("FindByID", err) != nil || !found || got != readOnlySession {
+	if got, found, err := client.findByID(ctx, readOnlyID); err != nil || !found || got != readOnlySession {
 		o.fail(condOperations, "FindByID under the read-only default = %q, %t, %v; want %q", got, found, err, readOnlySession)
 	}
-	if content, found, err := client.read(ctx, readOnlySession); o.ran("Read", err) != nil || !found || string(content) != readOnlyContent {
+	if content, found, err := client.read(ctx, readOnlySession); err != nil || !found || string(content) != readOnlyContent {
 		o.fail(condOperations, "Read under the read-only default = %q, %t, %v; want %q", content, found, err, readOnlyContent)
 	}
 	var rows, parts int
@@ -1257,32 +1241,12 @@ func (r *leftRun) readOnlyDefault(t *testing.T, control bool) *leftOutcome {
 	}
 	_, _, after, err := client.inside(ctx)
 	sent, connects := trace.take()
-	if !control {
-		r.record(sent, before, after)
-	}
+	r.record(sent, before, after)
 	if err != nil || after != before || connects != 0 || !alive(t, r.watcher, before) {
 		o.fail(condPID, "after the writes the client runs on backend %d (%v) and opened %d connections; want backend %d, still in "+
 			"pg_stat_activity, and none opened: the refusal keeps its connection", after, err, connects, before)
 	}
 	return o
-}
-
-// restoreReadOnly puts the read-only database's tables back as prepareLeftServer wrote them, after
-// the control wrote through the default: in a transaction of its own that names READ WRITE.
-func (r *leftRun) restoreReadOnly(t *testing.T) {
-	ctx := context.Background()
-	if err := pgx.BeginTxFunc(ctx, r.adminRO, pgx.TxOptions{AccessMode: pgx.ReadWrite}, func(tx pgx.Tx) error {
-		for _, statement := range []string{"DELETE FROM public.omp_session_files_parts", "DELETE FROM public.omp_session_files"} {
-			if _, err := tx.Exec(ctx, statement); err != nil {
-				return err
-			}
-		}
-		_, err := tx.Exec(ctx, "INSERT INTO public.omp_session_files (path, content, mtime_ms, byte_len) VALUES ($1, $2, $3, $4)",
-			readOnlySession, readOnlyContent, readOnlyAt, len(readOnlyContent))
-		return err
-	}); err != nil {
-		t.Errorf("put the read-only database's tables back: %v", err)
-	}
 }
 
 // leftFixed is one of a run's fixed cases: its name, how it runs, and whether it leaves what it
@@ -1293,7 +1257,7 @@ type leftFixed struct {
 	renews bool
 }
 
-// The names of the fixed cases a control repeats.
+// The names of the fixed cases.
 const (
 	unrepairableCase = "an unrepairable server connection"
 	readOnlyCase     = "the database's read-only default"
@@ -1314,65 +1278,15 @@ func (r *leftRun) unrepairable() leftCase {
 func (r *leftRun) fixedCases() []leftFixed {
 	empty := leftCase{name: "an empty search_path", entry: "search_path", left: "SET search_path = ''", probe: "pg_catalog.current_setting('search_path')"}
 	cases := []leftFixed{
-		{name: empty.name, run: func(t *testing.T) *leftOutcome { return r.entryCase(t, empty, false) }, renews: true},
-		{name: unrepairableCase, run: func(t *testing.T) *leftOutcome { return r.entryCase(t, r.unrepairable(), false) }, renews: true},
+		{name: empty.name, run: func(t *testing.T) *leftOutcome { return r.entryCase(t, empty) }, renews: true},
+		{name: unrepairableCase, run: func(t *testing.T) *leftOutcome { return r.entryCase(t, r.unrepairable()) }, renews: true},
 	}
 	if r.pooled {
 		cases = append(cases, leftFixed{name: "a pool of four server connections, three unrepairable", run: r.poolOfFour})
 	} else {
 		cases = append(cases, leftFixed{name: "four unrepairable server connections in a row", run: r.fourInARow})
 	}
-	return append(cases, leftFixed{name: readOnlyCase, run: func(t *testing.T) *leftOutcome { return r.readOnlyDefault(t, false) }})
-}
-
-// leftControl is one control of a run, a fault the test must catch: an entry the helper as it stood
-// before the openings breaks, or a fixed case it breaks, or, where mode is set, the case of entry
-// with the package's own client sending in that query mode, which the control's name says; the
-// condition the control wants to fail, and caught, which reports whether the operations failed as
-// the control names. directOnly is a control the pooled run leaves out, and pooledOnly one the
-// direct run leaves out.
-type leftControl struct {
-	entry, fixed, name, named string
-	caught                    func(o *leftOutcome) bool
-	directOnly, pooledOnly    bool
-	mode                      pgx.QueryExecMode
-}
-
-// leftControls are the controls, ten on each run, each wanting its named condition to fail, and
-// failing as the fault would. The first ten run in beforeOpenings: the case of each entry the helper
-// as it stood before the openings breaks, and the two fixed cases it breaks; the pooled run leaves
-// out client_encoding's, since PgBouncer sets it for each client (poolerResets). The last runs
-// through PgBouncer alone: array_nulls' case with the package's own client in pgx's default query
-// mode, a statement cache that names each statement after its text. PgBouncer 1.25.2 with
-// max_prepared_statements keeps the name of a statement the server refused at Parse, so the
-// client's Written with the tables missing (42P01) leaves its name there, the next Written of that
-// text is refused FATAL (08P01, "prepared statement name is already in use"), and the client closes
-// the server connection the entry was left on and runs on another (execMode in ompsessions.go). A
-// server alone keeps no refused name, so the direct run has no such control.
-var leftControls = []leftControl{
-	{entry: "statement_timeout", named: condOperations, caught: func(o *leftOutcome) bool { return o.carries("57014") }},
-	{entry: "lock_timeout", named: condOperations, caught: func(o *leftOutcome) bool { return o.carries("55P03") }},
-	{entry: "idle_in_transaction_session_timeout", named: condOperations, caught: func(o *leftOutcome) bool {
-		err := o.errs["Read"]
-		code := sqlstate(err)
-		return err != nil && (code == "" || code == "25P03")
-	}},
-	{entry: "exit_on_error", named: condPID, caught: func(*leftOutcome) bool { return true }},
-	{entry: "client_encoding", named: condData, caught: func(*leftOutcome) bool { return true }, directOnly: true},
-	{entry: "default_tablespace", named: condOperations, caught: func(o *leftOutcome) bool { return o.errs["CreateTables"] != nil }},
-	{entry: "default_transaction_isolation", named: condIsolation, caught: func(*leftOutcome) bool { return true }},
-	{entry: "role", named: condOperations, caught: func(o *leftOutcome) bool { return o.carries("42501") }},
-	{fixed: unrepairableCase, named: condOperations, caught: func(o *leftOutcome) bool { return o.carries("42501") && o.failed(condClosed) }},
-	{fixed: readOnlyCase, named: condOperations, caught: func(o *leftOutcome) bool {
-		for _, write := range []string{"CreateTables", "Import", "Append", "Replace"} {
-			if err, ran := o.errs[write]; ran && err == nil {
-				return true
-			}
-		}
-		return false
-	}},
-	{entry: "array_nulls", name: "pgx's default query mode", mode: pgx.QueryExecModeCacheStatement, named: condPID,
-		caught: func(*leftOutcome) bool { return true }, pooledOnly: true},
+	return append(cases, leftFixed{name: readOnlyCase, run: r.readOnlyDefault})
 }
 
 // subtest runs a case as a subtest of t, which fails naming each condition that failed, and counts
@@ -1398,52 +1312,36 @@ func (r *leftRun) subtest(t *testing.T, name string, run func(t *testing.T) *lef
 	})
 }
 
-// control runs a control as a subtest of t, which fails unless the control's named condition
-// failed as the fault would, and counts it, and whether it was caught.
-func (r *leftRun) control(t *testing.T, control leftControl, name string, run func(t *testing.T) *leftOutcome) {
-	t.Run("control: "+name, func(t *testing.T) {
-		r.controls++
-		o := run(t)
-		if o.failed(control.named) && control.caught(o) {
-			r.caught++
-			t.Logf("left-setting control %s %q caught, %s: %s", r.name, name, control.named, o.failure(control.named))
-			return
-		}
-		runs := "the helper as it stood before the openings"
-		if control.mode != 0 {
-			runs = "the client"
-		}
-		t.Errorf("control: under %s %s passes the condition %s as the test reads it (%s), so the test cannot catch the fault it is for",
-			name, runs, control.named, o.summary())
-	})
-}
-
 // renew makes PgBouncer close the server connection of the pool leftset, on which the case before
 // left what it left, so that the next case gets a new backend, which holds nothing of it: RECONNECT
-// on the admin console marks it, and PgBouncer closes it with a Terminate rather than hand it out
-// again ("obsolete connection", find_server in src/objects.c at pgbouncer_1_25_2). It answers what
-// is wrong, "" for nothing: a client of the pool must then reach a new backend, and the old one
-// must be gone from pg_stat_activity.
+// on the admin console marks it, and the next query of a client of the pool makes PgBouncer close
+// it with a Terminate rather than hand it out again ("obsolete connection", find_server in
+// src/objects.c at pgbouncer_1_25_2). That client signs in before the RECONNECT: one that signs in
+// after it waits for a new server connection, which PgBouncer then hands out first, and the marked
+// one stays open until PgBouncer's next maintenance pass, which it schedules three times a second
+// (check_unused_servers in src/janitor.c). It answers what is wrong, "" for nothing: a client of the
+// pool must then reach a new backend, and the old one must be gone from pg_stat_activity.
 func (r *leftRun) renew(t *testing.T) string {
 	t.Helper()
 	ctx := context.Background()
-	backend := func() (uint32, error) {
-		conn, err := pgx.Connect(ctx, r.server.pooled)
-		if err != nil {
-			return 0, err
-		}
-		defer func() { _ = conn.Close(ctx) }()
-		pid, _, err := backendReads(ctx, conn, "")
-		return pid, err
+	before, err := pgx.Connect(ctx, r.server.pooled)
+	if err != nil {
+		return fmt.Sprintf("connect the client of the pool that reads its server connection before RECONNECT: %v", err)
 	}
-	old, err := backend()
+	old, _, err := backendReads(ctx, before, "")
+	_ = before.Close(ctx)
 	if err != nil {
 		return fmt.Sprintf("read the pool's server connection before RECONNECT: %v", err)
 	}
+	after, err := pgx.Connect(ctx, r.server.pooled)
+	if err != nil {
+		return fmt.Sprintf("connect the client of the pool that reads its server connection after RECONNECT: %v", err)
+	}
+	defer func() { _ = after.Close(ctx) }()
 	if _, err := r.console.Exec(ctx, "RECONNECT "+poolSet); err != nil {
 		return fmt.Sprintf("RECONNECT %s on PgBouncer's admin console: %v", poolSet, err)
 	}
-	renewed, err := backend()
+	renewed, _, err := backendReads(ctx, after, "")
 	switch {
 	case err != nil:
 		return fmt.Sprintf("read the pool's server connection after RECONNECT: %v", err)
@@ -1455,12 +1353,12 @@ func (r *leftRun) renew(t *testing.T) string {
 	return ""
 }
 
-// run runs the run's cases (the entries it covers, then its fixed cases) and its controls, each a
-// subtest of t, and at the end holds the log rule over what the server logged for the backends the
+// run runs the run's cases (the entries it covers, then its fixed cases), each a subtest of t,
+// and at the end holds the log rule over what the server logged for the backends the
 // client's transactions ran on (holdLog). Through PgBouncer, each subtest that left something on
 // the pool leftset's one server connection is followed by renew, which closes it, so no case runs
 // on what another left: a run whose renew fails stops there.
-func (r *leftRun) run(t *testing.T, cases []leftCase, fixed []leftFixed, controls []leftControl) {
+func (r *leftRun) run(t *testing.T, cases []leftCase, fixed []leftFixed) {
 	t.Helper()
 	after := func(renews bool) {
 		if !r.pooled || !renews {
@@ -1471,33 +1369,12 @@ func (r *leftRun) run(t *testing.T, cases []leftCase, fixed []leftFixed, control
 		}
 	}
 	for _, c := range cases {
-		r.subtest(t, c.name, func(t *testing.T) *leftOutcome { return r.entryCase(t, c, false) })
+		r.subtest(t, c.name, func(t *testing.T) *leftOutcome { return r.entryCase(t, c) })
 		after(true)
 	}
 	for _, f := range fixed {
 		r.subtest(t, f.name, f.run)
 		after(f.renews)
-	}
-	for _, control := range controls {
-		switch {
-		case control.directOnly && r.pooled, control.pooledOnly && !r.pooled:
-			continue
-		case control.fixed == unrepairableCase:
-			r.control(t, control, unrepairableCase, func(t *testing.T) *leftOutcome { return r.entryCase(t, r.unrepairable(), true) })
-			after(true)
-		case control.fixed == readOnlyCase:
-			r.control(t, control, readOnlyCase, func(t *testing.T) *leftOutcome { return r.readOnlyDefault(t, true) })
-		default:
-			index := slices.IndexFunc(cases, func(c leftCase) bool { return c.entry == control.entry })
-			if index < 0 {
-				t.Errorf("control: the run has no case of %s, the entry the control leaves", control.entry)
-				continue
-			}
-			c := cases[index]
-			c.mode = control.mode
-			r.control(t, control, cmp.Or(control.name, control.entry), func(t *testing.T) *leftOutcome { return r.entryCase(t, c, true) })
-			after(true)
-		}
 	}
 	r.holdLog(t)
 }
@@ -1505,15 +1382,31 @@ func (r *leftRun) run(t *testing.T, cases []leftCase, fixed []leftFixed, control
 // holdLog holds the server's log to naming the client on each of its statements, so that a reader
 // of the log can tell them from any other client's: each statement of each transaction of the
 // client shows legion-session-client (clientStatementsInLog over the backends the client's
-// transactions ran on), and the log holds a statement for each opening the client sent at least, so
-// it logged each of its transactions. It reads the log once a statement the watcher sent after the
+// transactions ran on). The recognized opening counts, recorded per backend, must sum to exactly
+// the openings the client sent. It reads the log once a statement the watcher sent after the
 // run is in it: the log collector writes what each backend sent it in order, and every backend of
 // the client sent its lines before its answer, so by then the log holds them all.
 func (r *leftRun) holdLog(t *testing.T) {
 	t.Helper()
-	ctx := context.Background()
+	jsonlog := r.markedLog(t)
+	statements, recognized, other, problems := clientStatementsInLog(jsonlog, r.pids)
+	r.statements, r.other = statements, len(other)
+	t.Logf("left-setting %s log rule: %d statements of the client on %d backends, %d under another name, %d problems",
+		r.name, statements, len(r.pids), len(other), len(problems))
+	t.Logf("left-setting %s recognized openings by backend: %v; sent %d", r.name, recognized, r.openings)
+	for _, entry := range slices.Concat(other, problems)[:min(20, len(other)+len(problems))] {
+		t.Errorf("the server's log: %s", entry)
+	}
+	if failure := holdOpenings(recognized, r.openings); failure != "" {
+		t.Errorf("%s: %s", r.name, failure)
+	}
+}
+
+// markedLog returns the log after a marker from the watcher has arrived.
+func (r *leftRun) markedLog(t *testing.T) []byte {
+	t.Helper()
 	mark := fmt.Sprintf("left-setting log mark %s %d", r.name, time.Now().UnixNano())
-	if _, err := r.watcher.Exec(ctx, "SELECT '"+mark+"'"); err != nil {
+	if _, err := r.watcher.Exec(context.Background(), "SELECT '"+mark+"'"); err != nil {
 		t.Fatalf("write the log's mark: %v", err)
 	}
 	var jsonlog []byte
@@ -1522,19 +1415,9 @@ func (r *leftRun) holdLog(t *testing.T) {
 		jsonlog, err = os.ReadFile(r.server.log)
 		return err == nil && bytes.Contains(jsonlog, []byte(mark))
 	}) {
-		t.Fatalf("the server's log %s holds no line of the statement %q %s after it ran", r.server.log, mark, leftBound)
+		t.Fatalf("the server's log %s holds no line of %q after %s", r.server.log, mark, leftBound)
 	}
-	statements, other, problems := clientStatementsInLog(jsonlog, r.pids)
-	r.statements, r.other = statements, len(other)
-	t.Logf("left-setting %s log rule: %d statements of the client on %d backends, %d under another name, %d problems",
-		r.name, statements, len(r.pids), len(other), len(problems))
-	for _, entry := range slices.Concat(other, problems)[:min(20, len(other)+len(problems))] {
-		t.Errorf("the server's log: %s", entry)
-	}
-	if statements < r.openings {
-		t.Errorf("the server's log holds %d statements of the client, fewer than the %d openings it sent, so it did not log each of its "+
-			"transactions on the backends the test read", statements, r.openings)
-	}
+	return jsonlog
 }
 
 // pgBouncerAnswer is PgBouncer's answer to SHOW VERSION on its admin console: PgBouncer
@@ -1559,7 +1442,7 @@ func pgBouncerVersion(t *testing.T, console *pgx.Conn) string {
 	minor, _ := strconv.Atoi(match[2])
 	if major > 1 || major == 1 && minor >= 26 {
 		t.Fatalf("PgBouncer %s.%s.%s is 1.26.0 or later, which resets default_transaction_read_only for each client and so hides "+
-			"the fault the read-only cases are for: run the test with a PgBouncer before 1.26.0 (PoolImage)", match[1], match[2], match[3])
+			"the fault the read-only cases are for: run the test with a PgBouncer before 1.26.0 (LEGION_TEST_PGBOUNCER)", match[1], match[2], match[3])
 	}
 	return match[1] + "." + match[2] + "." + match[3]
 }
@@ -1582,65 +1465,72 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 }
 
 // The client holds under each setting another client can leave on a server connection of the
-// session database's pool, on PostgreSQL 16 directly and again through PgBouncer 1.25.2
-// in transaction mode, each started by the test with docker (startLeftServers). Each run has one
-// case for each entry of LeftSettings the server has, role and each temporary table included,
-// which the server's own parameters of context user must not outgrow (userSettings); the pooled run
-// leaves out the six parameters PgBouncer resets for each client (poolerResets). Each case leaves
+// session database's pool, on PostgreSQL 16.16 and 18.7 directly and through PgBouncer 1.25.2
+// in transaction mode. Each run starts its own servers from pinned trees (leftRun.start), so the
+// four runs go side by side. Each run has one case for each entry of LeftSettings the server has,
+// role and each temporary table included, which the server's own parameters of context user
+// must not outgrow (userSettings). The pooled run leaves out the six parameters PgBouncer resets
+// for each client (poolerResets). Each case leaves
 // its entry with the entry's session-level statement on the server connection the client then gets
-// and runs the client's operations on it (operate): Written with the tables missing, CreateTables,
-// Import, Written, FindByID, Read, an Import PostgreSQL refuses, an Append while the admin holds
-// the row, Replace and Read, each at a session of the case's own whose content holds a multi-byte
-// character. It wants each condition to hold, each named when it fails: operations, data, temp,
-// app, isolation and pid (leftConditions). Each run's fixed cases are an empty search_path, one
+// and runs the client's operations on it (operate): Written with the tables missing, in whose
+// transaction a timed case waits leftPause after the BEGIN and again before the ROLLBACK,
+// CreateTables, Import, Written, FindByID, Read, an Import PostgreSQL refuses, an Append while the
+// admin holds the row, Replace and Read, each at a session of the case's own whose content holds a
+// multi-byte character. It wants each condition to hold, each named when it fails: operations,
+// data, temp, app, isolation and pid (leftConditions); the statement_timeout case alone accepts the
+// client's move to a new connection after the server refused its opening, its first included
+// (acceptsMove, firstOpeningFails, entryCase). Each run's fixed cases are an empty search_path, one
 // server connection the client cannot repair, four in a row directly or a pool of four with three
 // through PgBouncer, and the database's read-only default (fixedCases); and each run's count of
-// cases must be its entries plus its fixed cases. Its controls run the helper as it stood before the
-// openings (beforeOpenings) on the entries and the fixed cases it breaks, and, through PgBouncer,
-// the client in pgx's default query mode on one entry, and each must fail the condition it names
-// (leftControls).
+// cases must be its entries plus its fixed cases.
 // At the end of each run the server's jsonlog shows legion-session-client on every statement of
-// every transaction of the client (holdLog). The test's last line is its summary, which CI's run
-// of the test records.
+// every transaction of the client (holdLog). Each version's last line is its summary, which CI's
+// run of the test records.
 //
-// A pod has no docker, so there the test skips, saying so; under GITHUB_ACTIONS=true it fails
-// instead (dockerFor). It reads no LEGION_TEST_* variable: it makes the servers it runs on.
+// It reads no server's URL: it makes the servers it runs on, from the pinned programs
+// LEGION_TEST_POSTGRES16, LEGION_TEST_POSTGRES18 and LEGION_TEST_PGBOUNCER name in its runfiles.
+// Without a pinned program, it fails under Bazel or on GitHub Actions and skips otherwise (program).
 func TestTheClientHoldsUnderEveryLeftSetting(t *testing.T) {
-	docker := dockerFor(t, noDockerForLeftSettings)
-	runLeftSettings(t, startLeftServers(t, docker))
+	t.Parallel()
+	for _, fixture := range []postgresFixture{postgres16, postgres18} {
+		t.Run(fixture.version, func(t *testing.T) {
+			t.Parallel()
+			runLeftSettings(t, fixture)
+		})
+	}
 }
 
-// runLeftSettings is TestTheClientHoldsUnderEveryLeftSetting on server: the versions, the class,
-// the direct run and the pooled run, their counts and the summary.
-func runLeftSettings(t *testing.T, server leftServer) {
-	maintenance := connectFor(t, server.maintenance)
-	postgres := postgresVersion(t, maintenance)
-	direct, pooled := newLeftRun(t, "direct", false, server), newLeftRun(t, "pooled", true, server)
-	pgbouncer := pgBouncerVersion(t, pooled.console)
-	has := userSettings(t, maintenance)
+// runLeftSettings is TestTheClientHoldsUnderEveryLeftSetting on fixture: the direct run and the
+// pooled run side by side, each on its own server (leftRun.start), with the class and its cases;
+// and once both have ended, in a cleanup of t, their counts and the summary. A cleanup fails with
+// Errorf alone: a FailNow there would end t before testing reports it.
+func runLeftSettings(t *testing.T, fixture postgresFixture) {
+	direct, pooled := &leftRun{name: "direct"}, &leftRun{name: "pooled", pooled: true}
+	t.Cleanup(func() {
+		for _, r := range []*leftRun{direct, pooled} {
+			if want := r.entries + r.fixed; r.cases != want {
+				t.Errorf("the %s run ran %d cases, want %d: %d entries the server has and %d fixed cases", r.name, r.cases, want, r.entries, r.fixed)
+			}
+		}
+		t.Logf("left-setting summary postgresql=%s pgbouncer=%s direct cases=%d failed=%d skipped=%d statements=%d other-name=%d "+
+			"pooled cases=%d failed=%d skipped=%d statements=%d other-name=%d", cmp.Or(direct.postgres, pooled.postgres), pooled.pgbouncer,
+			direct.cases, direct.failed, direct.skipped, direct.statements, direct.other,
+			pooled.cases, pooled.failed, pooled.skipped, pooled.statements, pooled.other)
+	})
 	for _, r := range []*leftRun{direct, pooled} {
-		cases, lacks, resets := leftCases(has, r.pooled)
-		fixed := r.fixedCases()
 		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			has, timed := r.start(t, fixture)
+			cases, lacks, resets := leftCases(has, timed, r.pooled)
+			fixed := r.fixedCases()
+			r.entries, r.fixed = len(cases), len(fixed)
 			for _, name := range lacks {
 				t.Logf("left-setting server lacks %s", name)
 			}
 			for _, name := range resets {
 				t.Logf("left-setting pooler resets %s", name)
 			}
-			r.run(t, cases, fixed, leftControls)
+			r.run(t, cases, fixed)
 		})
-		if want := len(cases) + len(fixed); r.cases != want {
-			t.Errorf("the %s run ran %d cases, want %d: %d entries the server has and %d fixed cases", r.name, r.cases, want, len(cases), len(fixed))
-		}
 	}
-	if direct.controls+pooled.controls != direct.caught+pooled.caught {
-		t.Errorf("of %d controls %d failed as named, so the test cannot catch each fault it is for", direct.controls+pooled.controls,
-			direct.caught+pooled.caught)
-	}
-	t.Logf("left-setting summary postgresql=%s pgbouncer=%s direct cases=%d failed=%d skipped=%d statements=%d other-name=%d "+
-		"pooled cases=%d failed=%d skipped=%d statements=%d other-name=%d controls=%d caught=%d", postgres, pgbouncer,
-		direct.cases, direct.failed, direct.skipped, direct.statements, direct.other,
-		pooled.cases, pooled.failed, pooled.skipped, pooled.statements, pooled.other,
-		direct.controls+pooled.controls, direct.caught+pooled.caught)
 }

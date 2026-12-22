@@ -28,8 +28,10 @@ func keyOf(pr record.PullRequest) PullRequestKey {
 	return PullRequestKey{Repo: pr.Repo, Number: pr.Number}
 }
 
-// basePush records that a pull request's base branch moved (intake.BasePush): the push Envoy
-// publishes for a branch that is no issue's, which is the shape of a branch pull requests sit on.
+// basePush records that a pull request's base branch moved. Two facts are such a push: the push
+// Envoy publishes for a branch that is no issue's, which is the shape of a branch pull requests sit
+// on (intake.BasePush), and a push on an issue's or a task's branch (intake.Push), on which the pull
+// request of a task that needs that task is based, walked here after the push's own handling.
 // GitHub recomputes whether each head on that base still merges into it, and sends no event for the
 // pull request itself while it does, so a head the record holds as clean can already be behind or
 // dirty with nothing in the record saying so. Recording the commit the push left the base at says
@@ -62,20 +64,21 @@ func keyOf(pr record.PullRequest) PullRequestKey {
 // redelivery. It collects all the reads and queues them after the transaction commits so the
 // daemon reads the pull requests in GraphQL batches instead of one REST call per pull request.
 //
-// A base push takes no tree (intake.ScopeOf, treelock.ForBase), since it writes only where an open
-// recorded pull request is based on its branch, and those can be of several trees. That lookup is
-// the condition it holds no tree on, read here in its transaction under the shared barrier: where
-// it finds one, the attempt ends before it writes (treelock.ErrConditionFailed), and the push runs
-// again exclusive. A pull request opened or reopened on the base by a fact that commits after this
-// read is read after that fact commits (workflow's askMergeState, causeMove), so the move this push
-// would have recorded on it is read in its place.
+// Every push it applies is told to Config.BasePushed on the commit, before the lookup, so a push to
+// a branch no pull request is on is told as well.
 func (e *Engine) basePush(ctx context.Context, tx pgx.Tx, fact intake.BasePush) (intake.Result, error) {
+	if e.cfg.BasePushed != nil {
+		pg.OnCommit(ctx, func() { e.cfg.BasePushed(fact.Repo, fact.Branch, fact.Before, fact.After) })
+	}
 	open, err := e.store.OpenPullRequestsOnBase(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
 		return intake.Result{}, err
 	}
 	if len(open) != 0 && treelock.NoTree(ctx) {
 		return intake.Result{}, treelock.ErrConditionFailed
+	}
+	if err := coverPullRequestRows(ctx, tx, open); err != nil {
+		return intake.Result{}, err
 	}
 	var owed []BaseRead
 	for _, pr := range open {
