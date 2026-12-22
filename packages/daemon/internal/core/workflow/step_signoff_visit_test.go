@@ -23,8 +23,8 @@ func acceptTesterLine() []LineStep {
 
 // testedPastAcceptance is task a of LEG-7, a plan that does not attest, on acceptTesterLine at its
 // tester's place 3, running, the tester's first entry given. The owner signed the acceptance at
-// place 2 off at 150 on the earlier visit, and that sign-off still stands in the store, so the
-// acceptance's row is completed.
+// place 2 off at 150 on an earlier head. That sign-off still stands in the store, but the
+// accepted step now records h2.
 func testedPastAcceptance() State {
 	implemented := implementedRow()
 	implemented.Place = 1
@@ -32,7 +32,7 @@ func testedPastAcceptance() State {
 		PullRequest: PullRequest{State: PullRequestOpen, Head: "h2"},
 		Tasks:       []Task{{ID: "a", Line: acceptTesterLine(), At: 3, State: TaskRunning}},
 		Runs:        []Run{run(1, Implementer, cImplementer, 1), {Task: "a", Place: 2, Role: Architect, Claim: owner}, run(3, Tester, cTester, 1)},
-		Rows:        []Row{implemented, {Task: "a", Place: 2, Role: Architect, Completed: 150}},
+		Rows:        []Row{implemented, {Task: "a", Place: 2, Role: Architect, Completed: 150, Commit: "first-accepted-head"}},
 	}
 }
 
@@ -72,8 +72,8 @@ func TestAReturnIntoASignedOffAcceptanceLeavesTheTaskThere(t *testing.T) {
 	if endsAcceptance(effects, "a", 2) {
 		t.Errorf("the tester's fail to the acceptance ended the acceptance's run: %s; want no end of it, as no sign-off of this visit came", encoded(effects))
 	}
-	if row := rowAt(next.Rows, "a", 2, Architect); row.Completed != 0 {
-		t.Errorf("the acceptance's row after the return = %+v, want its completion cleared: the entry starts a visit no sign-off has completed", row)
+	if row := rowAt(next.Rows, "a", 2, Architect); row.Completed != 0 || row.Commit != "" {
+		t.Errorf("the acceptance's row after the return = %+v, want no completion or commit from the earlier visit", row)
 	}
 }
 
@@ -86,8 +86,10 @@ func TestAFreshSignOffMovesATaskReturnedIntoItsAcceptance(t *testing.T) {
 		t.Fatalf("the return left task a at %d, wait %q, not waiting at its acceptance, 2: this control proves nothing", a.At, a.Wait)
 	}
 	signed, effects := Step(returned, NewSignOff(300, "", "h2"))
-	if a := signed.Tasks[0]; a.At != 3 || !endsAcceptance(effects, "a", 2) {
-		t.Errorf("the sign-off after the return left task a at %d and answered %s, want it at its tester, 3, its acceptance's run ended",
+	if a := signed.Tasks[0]; a.At != 3 || !slices.ContainsFunc(effects, func(e Effect) bool {
+		return e.Kind == EffectEndStep && e.Step.Task == "a" && e.Step.Place == 2 && e.Step.Role == Architect && e.Step.Commit == "h2"
+	}) {
+		t.Errorf("the new sign-off at h2 left task a at %d and answered %s; want it at its tester, 3, with its acceptance ended at h2",
 			a.At, encoded(effects))
 	}
 }
