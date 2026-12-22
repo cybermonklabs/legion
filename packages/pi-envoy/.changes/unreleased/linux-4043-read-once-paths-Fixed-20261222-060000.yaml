@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+    A long session no longer stops for a person's live view, its history pages or its model
+    requests. Each such path reads what names a stored entry (a typed turn's tag, a card's details,
+    an answers message's record) once per process, where the live view's first watch, each history
+    page and each model request read them back from the session store again. A history page now
+    reads only the rows it sends after the first, where each page placed the whole history again
+    and held the loop for 1.6 s to 2.6 s on a session of 1.57 GB.
+time: 2026-12-22T06:00:00Z
+custom:
+    Issue: LINUX-4043

@@ -412,6 +412,42 @@ test("indexed history reads bodies only until the page reaches its byte budget",
   expect(page.frames.every((frame) => frame.seq === AGENT_STREAM_TRANSCRIPT_SEQ)).toBe(true);
 });
 
+// A page of a long session's history reads the rows it sends, not the whole transcript: the first
+// page places the source's messages once, a later page reads none of them again, and rows the
+// source's array gains are read once, as they come.
+test("after the first page, a page reads no transcript row again, and rows the source's array gains are read once", async () => {
+  const stream = publisher();
+  // The messages a page read, each once however many of its fields it read.
+  let read = new Set<object>();
+  const row = (timestamp: number): AssistantMetadata => ({
+    get role(): "assistant" {
+      read.add(this);
+      return "assistant";
+    },
+    timestamp,
+  });
+  const messages = Array.from({ length: 5_000 }, (_, index) => row(index + 1));
+  const transcript: AgentStreamHistoryRead<AssistantMetadata, AssistantMessage> = {
+    messages,
+    withMessageBodies: (use) => use(async (raw) => assistant(raw.timestamp, "a reply")),
+  };
+  stream.attachHistory(SESSION, { read: () => transcript }, () => true);
+  stream.restore([assistant(10_000, "live")]);
+  stream.noteViewer();
+
+  const first = await older(stream, stream.replay(SESSION).earlier);
+  expect(read.size).toBe(messages.length);
+  read = new Set();
+  const second = await older(stream, first.earlier);
+  expect(second.frames.length).toBeGreaterThan(0);
+  expect(read.size).toBe(0);
+  messages.push(...Array.from({ length: 100 }, (_, index) => row(5_001 + index)));
+  const third = await older(stream, second.earlier);
+  expect(read.size).toBe(100);
+  expect(third.frames.length).toBeGreaterThan(0);
+  expect(ids(third.frames).filter((id) => ids(second.frames).includes(id))).toEqual([]);
+});
+
 test("a page whose bodies are being read cannot reply after the conversation is replaced", async () => {
   const stream = publisher();
   const reading = Promise.withResolvers<void>();
@@ -739,20 +775,20 @@ const placesOf = (frames: readonly AgentStreamFrame[]) =>
   messagesOf(frames).map(({ at, id }) => ({ at, id }));
 
 test("the first watch after a partial restore of a long transcript reads it in slices of the event loop, and arms the ring once the read ends", async () => {
-  const { cut, reads, transcript } = longCompacted(8_000);
+  const { cut, reads, transcript } = longCompacted(20_000);
   const { published, stream } = restoredAfterCut(transcript, cut);
   stream.noteViewer();
-  expect(reads()).toBeLessThan(8_000);
+  expect(reads()).toBeLessThan(20_000);
   expect(stream.watched).toBe(false);
 
   await until("the read of the whole transcript arms the ring", () => stream.watched);
-  expect(reads()).toBe(8_000);
+  expect(reads()).toBe(20_000);
   // The viewer's watch armed nothing when it came, so the arm tells it to replay.
   expect(published.map(({ kind }): string => kind)).toEqual(["replay-needed"]);
 });
 
 test("records and a second watch during a sliced read of the whole transcript put nothing on the wire, and the replay and the first frame after it carry the order that read gives", async () => {
-  const { cut, reads, transcript } = longCompacted(8_000);
+  const { cut, reads, transcript } = longCompacted(20_000);
   // A copy, as pi-envoy hands the branch read when the walk starts: a record made during the walk
   // is no message of the transcript it reads.
   const { published, stream } = restoredAfterCut(transcript, cut, () => [...transcript]);
@@ -769,7 +805,7 @@ test("records and a second watch during a sliced read of the whole transcript pu
 
   await until("the read of the whole transcript arms the ring", () => stream.watched);
   // The second watch joined the read under way rather than starting another.
-  expect(reads()).toBe(8_000);
+  expect(reads()).toBe(20_000);
   expect(messagesOf(published)).toEqual([]);
   write(user(70, "a third follow-up queued during the run"));
 
@@ -784,7 +820,7 @@ test("records and a second watch during a sliced read of the whole transcript pu
 });
 
 test("a restore while a viewer watches, whose read of the whole transcript takes more than a slice, shows nothing until the read ends and then tells the viewer to replay the order it gives", async () => {
-  const { cut, transcript } = longCompacted(8_000);
+  const { cut, transcript } = longCompacted(20_000);
   const { published, stream } = recordingPublisher();
   stream.noteViewer();
   // A branch move as pi-envoy makes one: the conversation is replaced, then the new branch's tail

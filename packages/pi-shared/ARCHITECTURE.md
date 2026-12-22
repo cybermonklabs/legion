@@ -47,10 +47,12 @@ This file owns the interface between the two Oh My Pi plugins and the rules both
 
 - A module claude-envoy bundles imports Oh My Pi as types only: that host has none.
 
-- Work that runs on each model request or each card reads a field that Oh My Pi keeps behind an accessor, such as an older message's tag or content or a card's details, at most once per process for each entry or message object (`src/read-once.ts`), as `branchPosition`'s read of failed replies does.
-  Oh My Pi parses an entry's stored record again on each such access, so a walk of a long session's branch that read them each time would block the loop for seconds.
+- No path that runs per model request, per watch or per history page reads a field Oh My Pi keeps behind an accessor, such as an older message's tag or content, a card's details or a custom entry's data, more than once per entry per process (`src/read-once.ts`: `readOnce`, and `storedFacts` for a message's tag and a card's identity, which a projection that wraps an entry reaches through `STORED_SOURCE`).
+  Oh My Pi parses an entry's stored record again on each such access, so a walk of a long session's branch that read them each time would block the loop for seconds; pi-envoy's `src/stream-entry-reads.test.ts` drives each such path over entries that count those reads.
 
-- The agent stream reads a session's whole history only in slices of the event loop: the first watch after a restore of part of the transcript reads the rest of it a slice at a time (`src/agent-stream.ts`), since that read takes each card's details cold and a walk of a long session's history in one call blocks the loop for seconds.
+- A history page does work in proportion to its page, not to the history: the agent stream places the transcript's rows once, keeps them in place order while the source hands the same array of messages, and walks only the rows that array gains (`AgentStreamPublisher`'s page index).
+
+- The agent stream places a session's whole transcript in slices of the event loop: the first watch after a restore of part of it, and the history page index, each place its rows a slice at a time (`src/agent-stream.ts`); a transcript of a thousand messages or fewer is placed in the call.
   The stream arms, and puts anything on the wire, only once that read has placed every entry, so no frame, replay or cursor carries a place it would change; a record or a watch that comes meanwhile waits for it.
 
 - The session and role commit trailers come from a jj config overlay, never from the role, and a failure gives no trailer rather than a wrong one.

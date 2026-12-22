@@ -44,6 +44,7 @@ import { connect, headers, StringCodec } from "nats";
 import { z } from "zod";
 import { STOP_WITHDRAWN_ENTRY } from "../src/stop-withdrawn";
 import { writeLongSession } from "../test/long-session";
+import { loopTimerExtension, overlaps } from "../test/loop-timer";
 
 // Run these rows on their own: bun run test extensions/live-stop-omp.test.ts.
 // The model and Dispatch are stand-ins. Only the pinned host and real NATS can show that Stop
@@ -726,11 +727,12 @@ test.skipIf(skip)(
 /** The tool turns of the stored session the terminal-UI case resumes: 341,626 entries, 298 MB. */
 const LONG_SESSION_STEPS = 52_606;
 
-/** A block of the host's event loop this long or longer, after a Stop, fails the terminal-UI case:
- *  the stopped turn's end must not hold a Send or the next Stop. */
-const LONG_BLOCK_MS = 2_000;
+/** A block of the host's event loop this long or longer that overlaps the span from a Stop to 10 s
+ *  after the stopped turn ends fails the terminal-UI case: a Stop that lands as such a block starts
+ *  must still be answered within 2 s, and the stopped turn's end must not hold a Send. */
+const LONG_BLOCK_MS = 1_000;
 
-/** One line of the loop timer's log: the wall time a block began and how long it lasted. */
+/** One line of the loop timer's log (`test/loop-timer.ts`). */
 const LoopBlock = z.object({ at: z.number(), ms: z.number() });
 
 /** How long a responsive host takes at most to end a turn after its last model response: the
@@ -759,32 +761,9 @@ test.skipIf(skip)(
     const timerDirectory = extensionDirectory();
     const blocksFile = join(timerDirectory, "loop-blocks.jsonl");
     const loopTimer = join(timerDirectory, "loop-timer.ts");
-    // Each block of the host's event loop, timed from the tick before it so that none reads short,
-    // and a line each second.
-    // A block is written only when it ends, so the case reads the log once a later line shows the
-    // loop ran past the window: every block that began in it has then ended and been written.
     await writeFile(
       loopTimer,
-      `import { appendFileSync } from "node:fs";
-import { isMainThread } from "node:worker_threads";
-export default function loopTimer() {
-  if (!isMainThread) return;
-  const tick = 50;
-  const write = (at, ms) => appendFileSync(${JSON.stringify(blocksFile)}, JSON.stringify({ at, ms }) + "\\n");
-  let last = Date.now();
-  let beat = last;
-  setInterval(() => {
-    const now = Date.now();
-    const ms = now - last;
-    if (ms >= 300) write(last, ms);
-    if (now - beat >= 1000) {
-      write(now, 0);
-      beat = now;
-    }
-    last = now;
-  }, tick).unref();
-}
-`
+      loopTimerExtension(join(import.meta.dir, "../test/loop-timer.ts"), blocksFile)
     );
     const session = await startLongSession(LONG_SESSION_STEPS, [loopTimer]);
     const sends: { readonly body: string; readonly id: Promise<string> }[] = [];
@@ -936,7 +915,7 @@ export default function loopTimer() {
       }
     );
     const longAfterStop = blocks.filter(
-      (block) => block.ms >= LONG_BLOCK_MS && block.at >= pressedAt && block.at <= windowEnd
+      (block) => block.ms >= LONG_BLOCK_MS && overlaps(block, pressedAt, windowEnd)
     );
     const aborted = (await newestEntries(session.sessions)).some(
       (entry) => AssistantEntry.safeParse(entry).data?.message.stopReason === "aborted"

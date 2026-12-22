@@ -1,6 +1,7 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts";
 import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
+import { STORED_SOURCE } from "@legion/pi-shared/read-once";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { ANSWERS_SENT_ENTRY, isAnswersSent } from "./session-answers-context";
 
@@ -726,15 +727,36 @@ function transcriptEvent(entry: Record<string, unknown>): AgentStreamEvent | und
   };
 }
 
+/** Each entry's projection that is not the host's own message object, by entry, with the origin it
+ *  was made for: making one reads some of its entry's fields, and every walk of a long session's
+ *  branch projects every entry again. */
+const projections = new WeakMap<
+  object,
+  { readonly origin: LegionTurnOrigin | undefined; readonly message: unknown }
+>();
+
 /** Project one journal record, sharing the ordinary message keys with live notifications. */
 export function transcriptMessage(raw: unknown, legionOrigin?: LegionTurnOrigin): unknown {
   const entry = fields(raw);
   if (entry === undefined) return undefined;
   const message = entry.type === "message" ? entry.message : undefined;
-  if (ordinaryStreamMessage(message)) {
-    return legionOrigin !== undefined && nativeUserTurn(message)
-      ? legionTurn(entry, message, legionOrigin)
-      : message;
+  if (ordinaryStreamMessage(message) && (legionOrigin === undefined || !nativeUserTurn(message))) {
+    return message;
+  }
+  const kept = projections.get(entry);
+  if (kept !== undefined && kept.origin === legionOrigin) return kept.message;
+  const projected = projectEntry(entry, message, legionOrigin);
+  if (projected !== undefined) projections.set(entry, { origin: legionOrigin, message: projected });
+  return projected;
+}
+
+function projectEntry(
+  entry: Record<string, unknown>,
+  message: unknown,
+  legionOrigin: LegionTurnOrigin | undefined
+): unknown {
+  if (ordinaryStreamMessage(message) && legionOrigin !== undefined) {
+    return legionTurn(entry, message as NativeUserTurn, legionOrigin);
   }
   const custom = entry.type === "custom_message" ? entry : fields(message);
   if (custom !== undefined && (entry.type === "custom_message" || custom.role === "custom")) {
@@ -746,7 +768,7 @@ export function transcriptMessage(raw: unknown, legionOrigin?: LegionTurnOrigin)
   if (entry.type === "custom_message" && isDisplayedEnvoyCard(entry)) {
     const timestamp = entryTime(entry);
     if (!Number.isFinite(timestamp)) return undefined;
-    return {
+    const card = {
       customType: entry.customType,
       display: true,
       role: "custom",
@@ -759,18 +781,37 @@ export function transcriptMessage(raw: unknown, legionOrigin?: LegionTurnOrigin)
         return entry.details;
       },
     };
+    Object.defineProperty(card, STORED_SOURCE, { value: entry });
+    return card;
   }
   return transcriptEvent(entry);
 }
 
-/** Project the retained branch oldest first. Compaction may cut off the instructions marker,
- *  but it does not start a new conversation. Read only marker metadata before the cut. */
-export function transcriptMessages(
+/** Whether `entry` is one `transcriptMessages` places by the whole branch, not where it stands: a
+ *  runtime note, which goes after the message it names. A projection of a branch's entries from its
+ *  last reset on that holds none grows with the branch as the entries it gained, projected alone
+ *  (`transcriptMessages` of those entries), appended. */
+export function placedByWholeBranch(entry: unknown): boolean {
+  const value = fields(entry);
+  return value?.type === "custom" && value.customType === RUNTIME_CONTEXT_ENTRY;
+}
+
+/** What a projection of a branch says beside its messages: whether the branch holds the Dispatch
+ *  instructions marker, and whether an entry it projected is one the whole branch places
+ *  (`placedByWholeBranch`). */
+export interface TranscriptProjection {
+  readonly hasDispatchFirst: boolean;
+  readonly placedByWholeBranch: boolean;
+}
+
+/** Project the retained branch oldest first, a message at a time, so that its reader can spread
+ *  the work over turns of the event loop. Compaction may cut off the instructions marker, but it
+ *  does not start a new conversation. Read only marker metadata before the cut. */
+export function* transcriptMessageStream(
   branch: readonly unknown[],
   live: readonly unknown[],
   legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined
-): { readonly messages: unknown[]; readonly hasDispatchFirst: boolean } {
-  const messages: unknown[] = [];
+): Generator<unknown, TranscriptProjection, undefined> {
   let hasDispatchFirst = false;
   for (let index = branch.length - 1; index >= 0; index -= 1) {
     const entry = fields(branch[index]);
@@ -778,16 +819,33 @@ export function transcriptMessages(
     if (entry?.type !== "custom" || entry.customType !== DISPATCH_FIRST_ENTRY) continue;
     const marker = transcriptEvent(entry);
     if (marker === undefined) continue;
-    if (index < branch.length - live.length) messages.push(marker);
+    if (index < branch.length - live.length) yield marker;
     hasDispatchFirst = true;
     break;
   }
   const ordered = runtimeTranscriptOrder(live, 0, true);
+  let wholeBranch = false;
   for (const entry of ordered?.entries ?? live) {
+    if (!wholeBranch && placedByWholeBranch(entry)) wholeBranch = true;
     const message = transcriptMessage(entry, legionOriginOf?.(entry));
-    if (message !== undefined) messages.push(message);
+    if (message !== undefined) yield message;
   }
-  return { hasDispatchFirst, messages };
+  return { hasDispatchFirst, placedByWholeBranch: wholeBranch };
+}
+
+/** `transcriptMessageStream`'s messages, read in one call. */
+export function transcriptMessages(
+  branch: readonly unknown[],
+  live: readonly unknown[],
+  legionOriginOf?: (entry: unknown) => LegionTurnOrigin | undefined
+): TranscriptProjection & { readonly messages: unknown[] } {
+  const messages: unknown[] = [];
+  const stream = transcriptMessageStream(branch, live, legionOriginOf);
+  for (;;) {
+    const step = stream.next();
+    if (step.done === true) return { ...step.value, messages };
+    messages.push(step.value);
+  }
 }
 
 type SessionManager = SessionContext["sessionManager"];

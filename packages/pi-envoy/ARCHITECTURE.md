@@ -32,8 +32,11 @@ claude-envoy is the same design for Claude Code.
 
 - A Legion controller is told every event delivered to it; a person's Dispatch message is first checked against Dispatch's stored copy.
 
-- Before a model request's answers list is decided, the entries its takes come from are read ahead in slices that yield the event loop (`readWrittenMessages`), each field once per process under pi-shared's read-once rule (`packages/pi-shared/ARCHITECTURE.md`).
-  The first request after a resume would otherwise read every card's details and every typed turn's tag back from the session store in one block.
+- Every path that runs per model request, per watch or per history page follows pi-shared's read-once rule (`packages/pi-shared/ARCHITECTURE.md`): what names a stored entry, a typed turn's tag, a card's details, an answers message's record, is read once per process, and the projection of a card names the entry it wraps (`STORED_SOURCE`), so its readers share that read.
+  Before a model request's answers list is decided, the entries its takes come from are read ahead in slices that yield the event loop (`readWrittenMessages`): the first request after a resume would otherwise read every card's details and every typed turn's tag back from the session store in one block.
+
+- The projection of the active branch the agent stream reads is kept while the branch only grows at its tip, and grows with it, so the first watch and each history page read only what the branch gained; a runtime note, which goes after the message it names, makes the next read project the branch again.
+  A projection made again for the first watch is made as the stream's walk of the whole transcript reads it, a message at a time (`transcriptMessageStream`), so the walk's slices of the event loop hold its work too.
 
 - The bundle loads on our pinned fork and on upstream Oh My Pi, each of which refuses a whole extension for one statically imported name its module lacks, and upstream also for a dynamically imported `@oh-my-pi/pi-tui/` subpath it does not serve.
   So the message renderer returns rows drawn at a width, the one form both hosts take, and imports nothing from `@oh-my-pi/pi-tui` statically; the pack check (`scripts/pack-check.sh`) holds the packed bundle to what upstream serves (`scripts/host-exports.json`), and the `*-omp` suites load the extension in the fork `.omp-pin` names.

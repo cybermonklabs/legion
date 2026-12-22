@@ -344,6 +344,7 @@ import {
   nativeRuntimeContext,
   nativeUserTurn,
   ordinaryStreamMessage,
+  placedByWholeBranch,
   RUNTIME_CONTEXT_ENTRY,
   runtimeTranscriptOrder,
   type TranscriptBranchPosition,
@@ -355,6 +356,7 @@ import {
   transcriptHistoryStart,
   transcriptMayHaveHistory,
   transcriptMessage,
+  transcriptMessageStream,
   transcriptMessages,
   USER_TURN_ORIGIN_ENTRY,
   type UserTurnOrigin,
@@ -4344,16 +4346,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return origin === undefined && daemonRpc ? "legion-daemon" : undefined;
   };
 
-  const projectStreamBranch = (
+  /** The Legion origin of each user turn of `branch`, for its projection (`transcriptMessages`). */
+  const streamTurnOrigins = (
     stream: AgentStreamPublisher,
     branch: readonly unknown[],
-    live: readonly unknown[],
     context: SessionContext,
     session: string,
     dispatchIdOf: (message: unknown) => string | undefined
-  ): unknown[] => {
+  ): ((entry: unknown) => LegionTurnOrigin | undefined) => {
     const daemonRpc = context.mode === "rpc" && managedStreamSession(session, () => branch);
-    const { hasDispatchFirst, messages } = transcriptMessages(branch, live, (entry) => {
+    return (entry) => {
       const turn = journalUserTurn(entry);
       if (turn === undefined) return undefined;
       return legionTurnOrigin(
@@ -4365,7 +4367,22 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         daemonRpc,
         dispatchIdOf(turn) !== undefined
       );
-    });
+    };
+  };
+
+  const projectStreamBranch = (
+    stream: AgentStreamPublisher,
+    branch: readonly unknown[],
+    live: readonly unknown[],
+    context: SessionContext,
+    session: string,
+    dispatchIdOf: (message: unknown) => string | undefined
+  ): unknown[] => {
+    const { hasDispatchFirst, messages } = transcriptMessages(
+      branch,
+      live,
+      streamTurnOrigins(stream, branch, context, session, dispatchIdOf)
+    );
     if (hasDispatchFirst) agentStreamDispatchFirst.add(stream);
     else agentStreamDispatchFirst.delete(stream);
     return messages;
@@ -4422,21 +4439,67 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       }
       ring.setConversation(subject, conversationId, replace);
       const hasEarlier = transcriptMayHaveHistory(branch, historyStart, liveStart);
-      const activeMessages = (): unknown[] | undefined => {
+      // The projection of the active branch, kept while the branch only grows at its tip: the first
+      // watch and each history page read it again, and the publisher's page index walks only the
+      // messages the array gained since its last read.
+      let projected:
+        | { length: number; tip: unknown; readonly start: number; readonly messages: unknown[] }
+        | undefined;
+      // The kept projection, grown by what the branch gained, or else a projection made as its
+      // reader iterates it, a message at a time, and kept once it has been read to its end: the
+      // walk of the whole transcript then holds the projection's work to its own slices.
+      const readActive = (): Iterable<unknown> | undefined => {
         const current = activeSessionContext?.sessionManager;
         if (!sessionOpen(session) || current?.getBranch === undefined) return undefined;
         const active = current.getBranch();
-        const activeHandled = handledMessages(current.getEntries());
-        return projectStreamBranch(
-          ring,
-          active,
-          active.slice(transcriptHistoryStart(active)),
-          context,
-          session,
-          (message) => recordedDispatchTurn(activeHandled, message)
-        );
+        const start = transcriptHistoryStart(active);
+        let activeHandled: ReadonlySet<string> | undefined;
+        const dispatchIdOf = (message: unknown) => {
+          activeHandled ??= handledMessages(current.getEntries());
+          return recordedDispatchTurn(activeHandled, message);
+        };
+        const origins = streamTurnOrigins(ring, active, context, session, dispatchIdOf);
+        const kept = projected;
+        if (
+          kept !== undefined &&
+          kept.start === start &&
+          active.length >= kept.length &&
+          active[kept.length - 1] === kept.tip
+        ) {
+          const added = active.slice(kept.length);
+          if (!added.some(placedByWholeBranch)) {
+            const grown = transcriptMessages(added, added, origins);
+            if (grown.hasDispatchFirst) agentStreamDispatchFirst.add(ring);
+            for (const message of grown.messages) kept.messages.push(message);
+            kept.length = active.length;
+            kept.tip = active.at(-1);
+            return kept.messages;
+          }
+        }
+        projected = undefined;
+        return (function* () {
+          const messages: unknown[] = [];
+          const stream = transcriptMessageStream(active, active.slice(start), origins);
+          for (;;) {
+            const step = stream.next();
+            if (step.done === true) {
+              if (step.value.hasDispatchFirst) agentStreamDispatchFirst.add(ring);
+              else agentStreamDispatchFirst.delete(ring);
+              if (!step.value.placedByWholeBranch) {
+                projected = { length: active.length, messages, start, tip: active.at(-1) };
+              }
+              return;
+            }
+            messages.push(step.value);
+            yield step.value;
+          }
+        })();
       };
-      if (hasEarlier) whole = activeMessages;
+      const activeMessages = (): unknown[] | undefined => {
+        const read = readActive();
+        return read === undefined || Array.isArray(read) ? read : [...read];
+      };
+      if (hasEarlier) whole = readActive;
       ring.attachHistory(
         session,
         {

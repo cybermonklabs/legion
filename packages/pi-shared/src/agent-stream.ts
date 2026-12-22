@@ -51,6 +51,7 @@ import {
   type TranscriptEntry,
   type UncountedRows,
 } from "./agent-stream-history";
+import { storedFacts } from "./read-once";
 
 export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-stream-history";
 export { conversationPlace } from "./agent-stream-history";
@@ -223,12 +224,14 @@ export interface AgentStreamPublisherDeps {
 }
 
 /** How long one slice of the read of the whole transcript (`#continueOrdering`) holds the event
- *  loop before the read goes on in a later turn of it, so a Stop or a Send waits no longer. */
-const ORDER_SLICE_MS = 10;
+ *  loop before the read goes on in a later turn of it: a Stop or a Send waits no longer, and while a
+ *  streaming turn keeps the loop busy each turn of it advances the read by one slice, so a shorter
+ *  slice holds back the viewer's first frame. */
+const ORDER_SLICE_MS = 50;
 
-/** The longest transcript read in the call that asks for it, so a viewer of a short session is
- *  armed at once; a longer one is read in slices, since each of its cards' details can be read
- *  back from the session store, about a millisecond a card at production size. */
+/** The longest transcript placed in the call that asks for it, so a viewer of a short session is
+ *  armed at once; a longer one is placed in slices, since a long session's hundreds of thousands of
+ *  entries hold the loop for most of a second. */
 const ORDER_UNSLICED_MESSAGES = 1_024;
 
 interface AttachedHistory {
@@ -239,6 +242,50 @@ interface AttachedHistory {
   readonly secret: Uint8Array;
   unwatchedThrough: number;
   announcedUnwatchedThrough: number | undefined;
+}
+
+/** A transcript row of the page index: its place, slot and message. */
+interface PageRow {
+  at: number;
+  readonly key: string;
+  readonly raw: unknown;
+  historyTie?: string;
+}
+
+/** The first of `rows`, which stand in place order, at or after `position`. */
+function firstAtOrAfter(
+  rows: readonly PageRow[],
+  position: OrderedHistoryEntry | Exclude<HistoryBoundary, "tail">
+): number {
+  let low = 0;
+  let high = rows.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    const row = rows[mid];
+    if (row !== undefined && compareHistory(row, position) < 0) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
+
+/**
+ * The transcript's rows in place order, from a walk of one array of messages the source handed, as a
+ * page places them (`#placed`), with that walk's state. A page then reads only its own rows (`#indexedPage`),
+ * and the rows the array gains are walked once as they come, while the source hands the same array.
+ */
+interface PageIndex {
+  readonly history: AttachedHistory;
+  readonly messages: readonly unknown[];
+  readonly order: ConversationOrder;
+  /** Each row by its slot, the place its first record took. */
+  readonly byKey: Map<string, PageRow>;
+  readonly rows: PageRow[];
+  readonly restartAt: string | undefined;
+  readonly positionOf: ((message: unknown) => { readonly at: number } | undefined) | undefined;
+  /** How many of `messages` the walk has read. */
+  read: number;
+  /** Whether `rows` holds a row out of place order, to sort once the walk has read every message. */
+  unsorted: boolean;
 }
 
 /** The custom type of the card the Envoy plugin shows the session each Envoy message in. */
@@ -368,8 +415,16 @@ function readMessage(raw: unknown, untimed?: number): ReadableMessage | null {
     timestamp,
     toolCallId: typeof message.toolCallId === "string" ? message.toolCallId : undefined,
     toolName: typeof message.toolName === "string" ? message.toolName : undefined,
-    tag: typeof message.tag === "string" ? message.tag : undefined,
+    tag: readTag(message),
   };
+}
+
+/** A message's tag: a user or custom message's through `storedFacts`, since an older entry's tag
+ *  sits behind an accessor that reads its record again, and on walks of the whole branch. */
+function readTag(message: HostMessage): string | undefined {
+  const tag =
+    message.role === "user" || message.role === "custom" ? storedFacts(message).tag : message.tag;
+  return typeof tag === "string" ? tag : undefined;
 }
 
 /** A string field of an object the host handed over, if it is one. */
@@ -383,12 +438,9 @@ function stringField(value: unknown, field: string): string | undefined {
  *  displays but the copy of a report the stream already holds (`DispatchMessageCardDetails`). */
 function streamedCard(host: HostMessage): boolean {
   if (host.customType !== ENVOY_CARD || host.display !== true) return false;
-  const { details } = host;
+  const { details } = storedFacts(host);
   return (
-    stringField(details, "dispatchMessageId") === undefined ||
-    typeof details !== "object" ||
-    details === null ||
-    Reflect.get(details, "localNotice") !== true
+    stringField(details, "dispatchMessageId") === undefined || details?.["localNotice"] !== true
   );
 }
 
@@ -419,12 +471,12 @@ function keyFor(message: ReadableMessage): string | null {
   }
   if (message.role === "custom") {
     if (!streamedCard(message.host)) return null;
-    const { details } = message.host;
+    const { content, details } = storedFacts(message.host);
     const card =
       stringField(details, "envoyCard") ??
       stringField(details, "event_id") ??
       stringField(details, "dispatchMessageId") ??
-      createHash("sha256").update(contentText(message.host.content)).digest("hex").slice(0, 16);
+      createHash("sha256").update(contentText(content)).digest("hex").slice(0, 16);
     return `m:${agentStreamPiCardId(message.timestamp, card)}`;
   }
   if (message.role !== "user") return null;
@@ -906,6 +958,8 @@ export class AgentStreamPublisher {
   /** The newest `seq` a viewer can have read: every entry the ring held while one watched. Only
    *  entries above it are placed again when the whole transcript is read. */
   #observedThrough = 0;
+  /** The transcript's rows a history page reads (`#indexed`), for the attached history. */
+  #pageIndex: PageIndex | undefined;
   #conversation: AgentStreamConversationFrame | undefined;
   /** Keys the host has settled. A settled message is final; see the class note. */
   readonly #settled = new Set<string>();
@@ -1039,6 +1093,7 @@ export class AgentStreamPublisher {
       announcedUnwatchedThrough: undefined,
     };
     this.#historySource = history;
+    this.#pageIndex = undefined;
   }
 
   #attachedHistory(framesSubject?: string): AttachedHistory | undefined {
@@ -1121,6 +1176,7 @@ export class AgentStreamPublisher {
     this.#order.reset();
     this.#pendingOrder = undefined;
     this.#ordering = undefined;
+    this.#pageIndex = undefined;
   }
 
   /** Announce the bounded replacement again, for a viewer that might not have seen it change. */
@@ -1438,6 +1494,13 @@ export class AgentStreamPublisher {
 
   /** Takes `key`'s entry out of the ring and out of the records kept beside it. */
   #forget(key: string): void {
+    // A row the page index read while the ring held it took the ring's place, which the ring may
+    // have moved since: the index keeps the place the ring last gave it.
+    const held = this.#history.get(key);
+    const row = this.#pageIndex?.byKey.get(key);
+    if (held !== undefined && row !== undefined && row.at !== held.at) {
+      this.#moveIndexRow(row, held.at);
+    }
     this.#history.delete(key);
     this.#settled.delete(key);
     this.#publishedAt.delete(key);
@@ -1714,7 +1777,7 @@ export class AgentStreamPublisher {
       if (inTranscript.has(key)) continue;
       const kind = this.#kindOf(written, committed);
       if (seq <= this.#observedThrough) {
-        if (kind === "counted") order.count({ at, key });
+        if (kind === "counted") order.count({ at: placed.get(key) ?? at, key });
         continue;
       }
       const place = order.place(kind, message.timestamp, key, {
@@ -1976,7 +2039,8 @@ export class AgentStreamPublisher {
    * viewer to open a session see the turn it is already in — but handing it out is publishing,
    * so it obeys the same rule as a frame: a session nobody has opened answers nothing. The
    * relay arms the session before it asks (`Watch` then `Replay` on one connection, in that
-   * order), so a genuine viewer is never refused.
+   * order), so a genuine viewer is refused only while the first watch's read of the whole
+   * transcript runs, and is told to replay once it ends (`replay-needed`).
    *
    * The budget is UTF-8 bytes, which is what NATS measures. Counting UTF-16 code units would let
    * a history of box-drawing tool output or CJK text build a reply three times its measured size,
@@ -2095,15 +2159,143 @@ export class AgentStreamPublisher {
     }
   }
 
-  #transcriptPage<M, Body>(
+  /**
+   * The page index for `transcript` (`PageIndex`), walked to the end of its messages: the kept one,
+   * with the rows its array gained since, while the source hands the same array, else a new walk.
+   * The walk lets the event loop run between its slices, as the first watch's does. Undefined for
+   * messages that are not an array, and once the history it was read for is no longer the attached
+   * one or no viewer watches.
+   */
+  async #indexed<M, Body>(
+    history: AttachedHistory,
+    transcript: AgentStreamHistoryRead<M, Body>
+  ): Promise<PageIndex | undefined> {
+    const { messages } = transcript;
+    if (!Array.isArray(messages)) return undefined;
+    let index = this.#pageIndex;
+    if (
+      index === undefined ||
+      index.history !== history ||
+      index.messages !== messages ||
+      messages.length < index.read
+    ) {
+      index = {
+        byKey: new Map(),
+        history,
+        messages,
+        order: new ConversationOrder(),
+        positionOf: transcript.positionOf as PageIndex["positionOf"],
+        read: 0,
+        restartAt: this.#order.first,
+        rows: [],
+        unsorted: false,
+      };
+      this.#pageIndex = index;
+    }
+    let sliceStart = performance.now();
+    while (index.read < messages.length) {
+      this.#indexRow(index, messages[index.read]);
+      index.read += 1;
+      if (performance.now() - sliceStart < ORDER_SLICE_MS) continue;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (this.#pageIndex !== index || this.#attachedHistory() !== history || !this.watched) {
+        return undefined;
+      }
+      sliceStart = performance.now();
+    }
+    if (index.unsorted) {
+      index.rows.sort(compareHistory);
+      index.unsorted = false;
+    }
+    return index;
+  }
+
+  /** Places one message of the index's array as `#placed` does, and keeps its row. */
+  #indexRow(index: PageIndex, raw: unknown): void {
+    const position = index.positionOf?.(raw);
+    const slot = readSlot(raw, position?.at ?? index.order.next(undefined));
+    if (slot === null) return;
+    const { key, message } = slot;
+    if (key === index.restartAt) index.order.reset();
+    const first = index.byKey.get(key);
+    const at =
+      this.#history.get(key)?.at ??
+      first?.at ??
+      position?.at ??
+      index.order.next(message.timestamp, key);
+    index.order.count({ at, key });
+    if (first !== undefined) return;
+    const row = { at, key, raw };
+    const last = index.rows.at(-1);
+    if (last !== undefined && compareHistory(last, row) > 0) index.unsorted = true;
+    index.rows.push(row);
+    index.byKey.set(key, row);
+  }
+
+  /** Moves an index row to `at`, keeping the rows in place order. */
+  #moveIndexRow(row: PageRow, at: number): void {
+    const index = this.#pageIndex;
+    if (index === undefined) return;
+    if (!index.unsorted) {
+      const from = index.rows.indexOf(row);
+      if (from !== -1) index.rows.splice(from, 1);
+    }
+    row.at = at;
+    delete row.historyTie;
+    if (index.unsorted) return;
+    index.rows.splice(firstAtOrAfter(index.rows, row), 0, row);
+  }
+
+  /** The page of `boundary` from the index and the ring: the newest rows before it, the ring's
+   *  copy of a row winning, as `selectHistoryPage` selects them from every candidate. */
+  #indexedPage(
+    index: PageIndex,
+    boundary: HistoryBoundary
+  ): { readonly candidates: readonly OrderedHistoryEntry[]; readonly more: boolean } | undefined {
+    const { rows } = index;
+    const end = boundary === "tail" ? rows.length : firstAtOrAfter(rows, boundary);
+    let found =
+      boundary === "tail" ||
+      (end < rows.length && compareHistory(rows[end] as OrderedHistoryEntry, boundary) === 0);
+    const candidates: OrderedHistoryEntry[] = [];
+    for (const entry of this.#history.values()) {
+      if (boundary !== "tail") {
+        const order = compareHistory(entry, boundary);
+        if (order === 0) found = true;
+        if (order >= 0) continue;
+      }
+      candidates.push(entry);
+    }
+    if (!found) return undefined;
+    const limit = AGENT_STREAM_LIMITS.historyMessages;
+    let fromIndex = 0;
+    for (let at = end - 1; at >= 0 && fromIndex <= limit; at -= 1) {
+      const row = rows[at];
+      if (row === undefined || this.#history.has(row.key)) continue;
+      candidates.push(row);
+      fromIndex += 1;
+    }
+    candidates.sort((left, right) => compareHistory(right, left));
+    return { candidates: candidates.slice(0, limit), more: candidates.length > limit };
+  }
+
+  async #transcriptPage<M, Body>(
     history: AttachedHistory,
     boundary: HistoryBoundary,
     transcript: AgentStreamHistoryRead<M, Body>
-  ): Promise<AgentStreamHistoryPage | undefined> | undefined {
-    const selection = selectHistoryPage(
-      this.#historyCandidates(transcript.messages, transcript.positionOf),
-      boundary
-    );
+  ): Promise<AgentStreamHistoryPage | undefined> {
+    const index = await this.#indexed(history, transcript);
+    if (this.#attachedHistory() !== history || !this.watched) return undefined;
+    const selection = (
+      index === undefined
+        ? selectHistoryPage(
+            this.#historyCandidates(transcript.messages, transcript.positionOf),
+            boundary
+          )
+        : this.#indexedPage(index, boundary)
+    ) as
+      | { readonly candidates: readonly (RingEntry | TranscriptEntry<M>)[]; readonly more: boolean }
+      | undefined;
     if (selection === undefined) return undefined;
     return transcript.withMessageBodies((materialize) =>
       buildHistoryPage(history.sessionID, history.secret, selection, (entry) => {

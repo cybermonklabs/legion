@@ -11,7 +11,7 @@ import {
   LedgerStateSchema,
 } from "@legion/envoy-client/delivery-ledger";
 import { customEntries } from "@legion/pi-shared/custom-entry";
-import { readOnce } from "@legion/pi-shared/read-once";
+import { storedFacts } from "@legion/pi-shared/read-once";
 
 /** The custom type of every card the extension shows the session. */
 const ENVOY_MESSAGE = "envoy-message";
@@ -134,31 +134,23 @@ function cardEventID(text: string): string | undefined {
  * The frame an `envoy-message` card shows, or names in a failure notice, read from a message the
  * host wrote or the `custom_message` entry it wrote it as: the identity its `details` carry (the
  * frame's `ledgerIdentity`, which the extension puts there), else the event id its rendered
- * text names. Undefined for anything else, the extension's own notices included. Read once per
- * object: each access of an older card's details parses its stored record again.
+ * text names. Undefined for anything else, the extension's own notices included. Its details and
+ * content come from `storedFacts`, which reads each once per process.
  */
 export function writtenCardIdentity(message: unknown): LedgerIdentity | undefined {
   if (typeof message !== "object" || message === null) return undefined;
   if (stringField(message, "customType") !== ENVOY_MESSAGE) return undefined;
-  return readCardIdentityOnce(message);
-}
-
-const readCardIdentityOnce = readOnce(readCardIdentity);
-
-function readCardIdentity(message: object): LedgerIdentity | undefined {
-  const details: unknown = "details" in message ? message.details : undefined;
-  if (typeof details === "object" && details !== null) {
-    const eventID = stringField(details, "event_id");
-    const key = stringField(details, "dedupe_key");
-    if (eventID !== undefined || key !== undefined) {
-      return {
-        ...(eventID === undefined ? {} : { event_id: eventID }),
-        ...(key === undefined ? {} : { dedupe_key: key }),
-      };
-    }
+  const { content, details } = storedFacts(message);
+  const eventID = details === undefined ? undefined : stringField(details, "event_id");
+  const key = details === undefined ? undefined : stringField(details, "dedupe_key");
+  if (eventID !== undefined || key !== undefined) {
+    return {
+      ...(eventID === undefined ? {} : { event_id: eventID }),
+      ...(key === undefined ? {} : { dedupe_key: key }),
+    };
   }
-  const eventID = cardEventID(cardText("content" in message ? message.content : undefined));
-  return eventID === undefined ? undefined : { event_id: eventID };
+  const named = cardEventID(cardText(content));
+  return named === undefined ? undefined : { event_id: named };
 }
 
 /**

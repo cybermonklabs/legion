@@ -2,7 +2,7 @@ import { messageKey } from "@legion/pi-shared/context-request";
 import { customEntries } from "@legion/pi-shared/custom-entry";
 import { messageTag } from "@legion/pi-shared/injected-user-turns";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
-import { readOnce } from "@legion/pi-shared/read-once";
+import { storedFacts } from "@legion/pi-shared/read-once";
 
 /**
  * Which of the people's targeted Dispatch messages (a Send, an Aside, a BTW, a direct message,
@@ -119,39 +119,29 @@ function writtenCandidate(entry: unknown): object | undefined {
  *  display, but can precede its final reply POST; it supplies only a new-input identity, not a
  *  take. The server's explicit final outcome or a post-reply take entry supplies that proof.
  *  `message` is what `writtenCandidate` gives: a user or custom message, or a `custom_message`
- *  entry, which is its own message and has no role. */
-function readWrittenMessage(message: object): string | undefined {
-  const tag = messageTag(message);
-  if (tag !== undefined) return tag;
-  const custom = !("role" in message) || message.role === "custom";
-  if (!custom || !("details" in message)) return undefined;
-  const details = message.details;
-  if (
-    typeof details === "object" &&
-    details !== null &&
-    "localNotice" in details &&
-    details.localNotice === LOCAL_ENVOY_NOTICE.localNotice
-  ) {
-    return undefined;
-  }
+ *  entry. Its tag and details come from `storedFacts`, which reads each once per process. */
+function writtenMessageOf(message: object): string | undefined {
+  const { details, tag } = storedFacts(message);
+  if (typeof tag === "string") return tag;
+  const custom =
+    ("type" in message && message.type === "custom_message") ||
+    ("role" in message && message.role === "custom");
+  if (!custom || details?.localNotice === LOCAL_ENVOY_NOTICE.localNotice) return undefined;
   return cardMessage(details);
 }
-
-/** `readWrittenMessage`, once per message: each access of an older entry's tag or details parses
- *  its stored record again. */
-const readWrittenMessageOnce = readOnce(readWrittenMessage);
 
 /** The Dispatch message `entry` names as a message the host wrote. */
 function writtenMessage(entry: unknown): string | undefined {
   const message = writtenCandidate(entry);
-  return message === undefined ? undefined : readWrittenMessageOnce(message);
+  return message === undefined ? undefined : writtenMessageOf(message);
 }
 
-/** The tag of `entry` when it is a user message, read once per message (`writtenMessage`). */
+/** The tag of `entry` when it is a user message, read once per process (`storedFacts`). */
 export function userMessageTag(entry: unknown): string | undefined {
   const message = writtenCandidate(entry);
   if (message === undefined || !("role" in message) || message.role !== "user") return undefined;
-  return readWrittenMessageOnce(message);
+  const { tag } = storedFacts(message);
+  return typeof tag === "string" ? tag : undefined;
 }
 
 /** How long `readWrittenMessages` reads before it lets the event loop run. */
