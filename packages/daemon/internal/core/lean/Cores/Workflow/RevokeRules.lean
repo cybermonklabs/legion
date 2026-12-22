@@ -59,9 +59,11 @@ theorem revocable_iff (X : Task) :
 /-- Waiting at the task's own merge gate makes its passed work revocable. An
 implementation still running at the same place is not revocable. -/
 example :
-    let t := { (default : Task) with state := TaskRunning, «at» := 1, wait := WaitAttestation,
-      line := [{ (default : LineStep) with phase := Implementing, implements := true },
-        { (default : LineStep) with phase := Merging }] }
+    let t :=
+      { (default : Task) with
+        state := TaskRunning, «at» := 1, wait := WaitAttestation,
+        line := [{ (default : LineStep) with phase := Implementing, implements := true },
+                 { (default : LineStep) with phase := Merging }] }
     revocable t = true ∧ revocable { t with wait := "" } = false := by decide +kernel
 
 theorem returnAttested_claims (st : Stepping) (ti : Nat) (c : Handoff) (ha : st.s.attests = true)

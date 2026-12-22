@@ -356,17 +356,22 @@ theorem runsUnder_iff (s : State) (except : String) (a : AgentIdentity) :
 /-- An owed auxiliary run reserves its agent without an ordinary occupant. -/
 example :
     let step : LineStep := { (default : LineStep) with phase := Testing, role := Tester, claim := "worker", attests := true }
-    let t := { (default : Task) with id := "t", line := [step], state := TaskDone,
-      needs := ["a"], attestationTargets := some ["a"] }
+    let t :=
+      { (default : Task) with
+        id := "t", line := [step], state := TaskDone, needs := ["a"], attestationTargets := some ["a"] }
     let a := { (default : Task) with id := "a", passedHead := "ha", state := TaskPassed }
     let u := { (default : Task) with id := "u", line := [step], state := TaskRunning, «at» := 1 }
     let read : AuxiliaryRead := ⟨"ht", some [{ key := "a", head := "ha" }], by decide⟩
-    let r : Run := { (default : Run) with task := "t", place := 1, role := Tester, claim := "worker",
-      entry := 1, given := true, phase := Testing, auxiliaryRead := some read }
-    let o : Owed := { (default : Owed) with task := "t", place := 1, role := Tester, claim := "worker",
-      entry := 1, auxiliary := true }
-    let s := { (default : State) with attests := true, runningAgentsKnown := true, tasks := [a, t, u],
-      runs := [r], owed := [o] }
+    let r : Run :=
+      { (default : Run) with
+        task := "t", place := 1, role := Tester, claim := "worker",
+        entry := 1, given := true, phase := Testing, auxiliaryRead := some read }
+    let o : Owed :=
+      { (default : Owed) with task := "t", place := 1, role := Tester, claim := "worker",
+                             entry := 1, auxiliary := true }
+    let s :=
+      { (default : State) with
+        attests := true, runningAgentsKnown := true, tasks := [a, t, u], runs := [r], owed := [o] }
     startBusy s u step "worker" = true ∧ startBusy { s with owed := [] } u step "worker" = false := by
   decide +kernel
 

@@ -222,8 +222,10 @@ theorem runOver_iff (s : State) (r : OpenRun) (starting : Option StartPlace) :
 
 /-- A completed attester can still have an open auxiliary run at its planned role. -/
 example :
-    let t := { (default : Task) with id := "attester", state := TaskDone,
-      line := [{ (default : LineStep) with role := Tester, phase := Testing, attests := true }] }
+    let t :=
+      { (default : Task) with
+        id := "attester", state := TaskDone,
+        line := [{ (default : LineStep) with role := Tester, phase := Testing, attests := true }] }
     let s := { (default : State) with tasks := [t] }
     let r := { (default : OpenRun) with task := t.id, role := Tester, place := 1, auxiliary := true }
     runOver s r none = false ∧ runOver s { r with auxiliary := false } none = true := by
