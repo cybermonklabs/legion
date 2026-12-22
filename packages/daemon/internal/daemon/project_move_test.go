@@ -249,7 +249,7 @@ func (m *projectMove) checkStarts(t *testing.T, cluster *issueSandboxAPI, rd *mo
 	}
 	m.checkNoCharge(t, rd.before, "the restart after the "+rd.name+" release")
 	if wakesHeld < 2 {
-		t.Errorf("the pacing held at most %d of the boot's starts at once, want them waiting their turn at one a second", wakesHeld)
+		t.Errorf("the pacing held at most %d of the boot's starts at once, want them waiting their turn", wakesHeld)
 	}
 	if woke := r.logged("wake: a released pod is coming back", nil); woke != 0 {
 		t.Errorf("the daemon logged %d wakes of a released pod, want none: the boot starts each claim the release stopped", woke)
@@ -422,7 +422,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 	}{
 		{"the dry run names what a release would do and does nothing", m.dryRun},
 		{"the first release in the first cluster and the restart on the second cluster's configuration move the project", func(t *testing.T) {
-			rd := m.release(t, "first", func(rd *moveRelease) {
+			rd := m.release(t, "first", []idleRigIssue{m.silent, m.turn}, func(rd *moveRelease) {
 				// The deliveries arrive during the release, once the clean pod is gone: a notice for
 				// its tree's architect, as the workflow writes one of a child's status, and a role
 				// message for its implementer, as the workflow writes one when a head's checks
@@ -466,7 +466,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 		}},
 		{"the move back recovers the left pod: a release in the second cluster and a restart on the first's give the move's outcomes there", func(t *testing.T) {
 			m.leaveWork(t, "back")
-			rd := m.release(t, "back", nil)
+			rd := m.release(t, "back", []idleRigIssue{m.silent, m.turn}, nil)
 			m.checkMove(t, rd, nil, false)
 			wakes := m.restartOn(t, first, rd)
 			m.checkStarts(t, first, rd, wakes)
@@ -496,7 +496,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 		}},
 		{"a release in the first cluster and a restart on the same configuration give the move's outcomes with each claim again there", func(t *testing.T) {
 			m.leaveWork(t, "again")
-			rd := m.release(t, "again", nil)
+			rd := m.release(t, "again", []idleRigIssue{m.silent, m.turn}, nil)
 			m.checkMove(t, rd, nil, false)
 			wakes := m.restartOn(t, first, rd)
 			m.checkStarts(t, first, rd, wakes)
@@ -640,7 +640,7 @@ func (m *projectMove) recover(t *testing.T) {
 	idleRigEventually(t, "the left pod's claim running again in its pod", func() bool {
 		return idleRigWorking(r.api.claim(token).State)
 	})
-	rd := m.release(t, "recovery", nil)
+	rd := m.release(t, "recovery", []idleRigIssue{m.turn}, nil)
 	if rd.command.code != 0 || rd.release.FinishedAt == nil {
 		t.Fatalf("the recovery's release exited %d with %+v, want 0 and finished", rd.command.code, rd.release)
 	}

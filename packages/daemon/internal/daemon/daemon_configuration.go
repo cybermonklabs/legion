@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/cipher"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	coredaemon "github.com/sjawhar/legion/daemon/internal/core/daemon"
 	"github.com/sjawhar/legion/daemon/internal/fleetalert"
@@ -74,6 +75,8 @@ type overrides struct {
 	// next start into its issue pod (supervise.NewPodStartsSettling), for a rig whose role
 	// processes are stand-ins that load no session; zero is the gate's own (supervise.NewPodStarts).
 	podLoadSettle time.Duration
+	// releaseBoundClock moves the project-release deadline in a fixture. Nil is the wall clock.
+	releaseBoundClock clock.Clock
 	// controllerRetry is the first wait before a failed daemon-launched controller is retried; zero
 	// is controllerRetryFirst.
 	controllerRetry time.Duration
@@ -625,7 +628,8 @@ type plan struct {
 	// (overrides.bootCallBegan, tellBootCall); nil tells no one.
 	bootCallBegan func(call string, began, deadline time.Time)
 	// podLoadSettle is the pod start gate's settle (overrides.podLoadSettle); zero is the gate's own.
-	podLoadSettle time.Duration
+	podLoadSettle     time.Duration
+	releaseBoundClock clock.Clock
 	// controllerRetry is the controller keeper's first wait before it retries a failed controller.
 	controllerRetry time.Duration
 	// claimIndexRetry is overrides.claimIndexRetry, or claimIndexPause where it is nil.
@@ -805,7 +809,8 @@ func prepare(cfg config.Config, log *slog.Logger, o overrides) (plan, error) {
 		hookPrompts: reads.hookPrompts, prompts: composer, roleReferences: prompts.RoleReferences(),
 		tools: reads.tmux.tools, clock: clock, podStartClock: podStartClock, orphanSweep: orphanSweep, podLoadSettle: o.podLoadSettle, controllerRetry: controllerRetry, claimIndexRetry: claimIndexRetry, stopBudget: stop,
 		bootCall: o.bootCall, bootCallBegan: o.bootCallBegan,
-		secretsEnroller: secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
+		releaseBoundClock: o.releaseBoundClock,
+		secretsEnroller:   secretsEnroller, secretsRegistrar: secretsRegistrar, secretsLogin: secretsLogin, strandedReported: o.strandedReported,
 		strandedReportContext: o.strandedReportContext,
 		beforeServingLatched:  o.beforeServingLatched,
 		pluginRelaunchable:    pluginRelaunchable, plugins: plugins, pluginsSource: pluginsSource, checkLaunch: o.checkLaunch,

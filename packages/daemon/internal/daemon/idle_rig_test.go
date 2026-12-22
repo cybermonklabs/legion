@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -203,7 +204,8 @@ type idleRigOptions struct {
 	entrySweep time.Duration
 	// podLoadSettle keeps the pod's start gate in use but omits the real session's memory
 	// settling delay for stand-in processes. Zero keeps the production delay.
-	podLoadSettle time.Duration
+	podLoadSettle     time.Duration
+	releaseBoundClock clock.Clock
 	// workspaces gives each issue pod a workspace made with git and jj from a local remote, where a
 	// pod's provisioning puts one (idleRigWorkspaces), which the pod's role processes read and push.
 	workspaces bool
@@ -896,8 +898,9 @@ func (r *idleWakeRig) boot() {
 		// The still clock fires no timer, and the pod start gate ends a role's session load on a
 		// timer a settle after its registration (supervise.PodStarts), so on it the second role of
 		// a pod would never start. The gate runs on the wall clock, as in a deployment.
-		podStartClock: supervise.RealClock{},
-		podLoadSettle: r.options.podLoadSettle,
+		podStartClock:     supervise.RealClock{},
+		podLoadSettle:     r.options.podLoadSettle,
+		releaseBoundClock: r.options.releaseBoundClock,
 	}
 	if r.options.holdAPIPort {
 		o.listen = heldSocketListen(r.apiSocket, r.cfg.Port)
