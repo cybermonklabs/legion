@@ -676,8 +676,8 @@ func (l *ownerStepsClientLive) olderClient() {
 	}
 	printed := l.run(tree, "bash", "scripts/daemon-contract.sh")
 	contract, err := strconv.Atoi(printed)
-	if err != nil || contract <= 0 || contract >= api.DaemonAPIVersion() {
-		t.Fatalf("older client reported contract %q, want a positive version below %d", printed, api.DaemonAPIVersion())
+	if want := api.DaemonAPIVersion() - 1; err != nil || contract != want {
+		t.Fatalf("pinned client reported contract %q, want the immediately preceding contract %d; refresh owner_client_archive in MODULE.bazel and owner_order.txt", printed, want)
 	}
 	l.oldTree, l.oldContract = tree, contract
 	l.note("pinned plugin at contract %d, daemon at %d", contract, api.DaemonAPIVersion())

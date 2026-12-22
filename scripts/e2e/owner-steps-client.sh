@@ -7,7 +7,7 @@
 # each call the `legion` tool makes through createLegionDaemonClient
 # (packages/pi-shared/src/daemon-client.ts) under bun, one run of scripts/e2e/owner-steps-client.ts
 # per call:
-#   - older-client-tree: the pinned client must declare an older daemon API contract.
+#   - older-client-tree: the pinned client must declare the immediately preceding contract.
 #   - control-client-plan-version-absent, client-register-plan: planRegister with the architect's
 #     grant (mintClaimGrant) answers 200 with the plan; the same call naming a version Dispatch does
 #     not hold fails the same check;
