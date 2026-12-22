@@ -254,12 +254,14 @@ export type DispatchEvent =
    *  transaction, on each project that names the repository: `issue_key` is null. Its pull
    *  requests by number alone, with the member each member is stacked on (`lower`, 0 for none),
    *  and each pull request the group leaves out because it waits for the layer below it
-   *  (`behind`). Each group is the whole set at its pass. It never notifies. */
+   *  (`behind`). Each group is the whole set at its pass; groups are in the order of `judgement`,
+   *  then `pass_at`, never of `pass_at` alone. It never notifies. */
   | (DispatchEventBase & {
       readonly type: "merge_bot.group_recorded";
       readonly payload: {
         readonly repo: string;
         readonly group: string;
+        readonly judgement: number;
         readonly pass_at: string;
         readonly mode: string;
         readonly members: readonly { readonly number: number; readonly lower: number }[];
@@ -269,12 +271,13 @@ export type DispatchEvent =
   /** A completed merge window pass that changes a repository's stack lending, and a process's
    *  first completed pass of it, on each project that names the repository: `issue_key` is null.
    *  Each lending the pass leaves: the ready upper layer `lender` lends its rank to the open lower
-   *  layer `lower`, which it waits for, in GitHub stack `stack` on trunk `trunk`. It never
-   *  notifies. */
+   *  layer `lower`, which it waits for, in GitHub stack `stack` on trunk `trunk`. Passes are in the
+   *  order of `pass`, never of `pass_at`. It never notifies. */
   | (DispatchEventBase & {
       readonly type: "merge_window.stack_lending_changed";
       readonly payload: {
         readonly repo: string;
+        readonly pass: number;
         readonly pass_at: string;
         readonly lending: readonly {
           readonly lower: number;
