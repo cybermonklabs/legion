@@ -93,9 +93,9 @@ def entryRun (runs : List Run) (task : String) (place : Int64) (role : String) :
   return (found, ran)
 
 /-- Go's `roleEntryRun`: `role`'s run of its highest entry on the issue; equal entries prefer the later task, then the
-later place. The copy reads it for the worker of rule 7 where a role works no step of the report's task (`runWorker`);
-the plants of `Faults/` that copy an earlier `report` also read the run and row there from it, which
-`Faults/PlaceZeroOwnRun.lean` refutes. -/
+later place. Where a role works no step of the report's task, rules 7 to 8 judge the report against it (`report`'s
+`checked`); the plants of `Faults/` that copy an earlier `report`, and `Faults/PlaceZeroOwnRun.lean`'s, also read the
+run and row there from it. -/
 def roleEntryRun (runs : List Run) (role : String) : Run × Bool := Id.run do
   let mut found : Run := default
   let mut ran := false
@@ -279,13 +279,6 @@ is a run of `task` and of `r`'s role, else none, so the role's newer run of anot
 def ownRunOn (s : State) (r : Report) (task : String) : Run × Bool :=
   let own := reportedRun s r
   if (own.2 && own.1.task == task && own.1.role == r.role) = true then (own.1, true) else (default, false)
-
-/-- Go's `report` lines that read the step's worker from a run (rule 7, before the step's claim where no run is): where
-the role works no step of the report's task (`place` 0), the claim of the role's newest run of the issue, of any task
-(`roleEntryRun`, #11248's worker check), though the run and row the report is read on there are its own (`ownRunOn`);
-else the claim of `entry`, the run the report is read on. -/
-def runWorker (runs : List Run) (role : String) (place : Int64) (entry : Run) : String :=
-  if place == 0 then (roleEntryRun runs role).1.claim else entry.claim
 
 def reportedPhase (s : State) (r : Report) (stands : Phase) : Phase := Id.run do
   let (found, ok) := reportedRun s r

@@ -3805,22 +3805,29 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// The merger's one claim names t's own entry (1): reportedRun reads the claim's run at that entry, t's,
-			// so the report is read on t's own run and completes t's own row at place 0, leaving m's merge row and
-			// step alone, though the role's newest run is m's of entry 2. A Go that reads the role's newest run
-			// takes m's merge row.
+			// The merger's one claim names t's own entry (1): the report is read on t's own run, but the entry check
+			// reads the merger's newest run, m's of entry 2, and no merger runs at t's phase, so it is refused
+			// HANDOFF_NOT_CURRENT_PHASE, unspent, nothing written. A Go that checks the entry against the report's
+			// own run takes t's row.
 			name:   "place_zero_report_shared_claim_names_own_entry",
 			start:  placeZeroOwnRun("merger", "merger", true),
 			events: []workflow.Event{workflow.NewReport(200, placeZeroLateMergerAt("merger", 1))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				placeZeroMergeUntouched(t, states[0], effects[0])
-				taken := false
-				for _, row := range states[0].Rows {
-					taken = taken || row.Task == "t" && row.Place == 0 && row.Role == workflow.Merger && row.Completed == 200
-				}
-				if !taken {
-					t.Errorf("the rows = %+v, want t's own row at place 0 completed at 200", states[0].Rows)
-				}
+				placeZeroRefusedUnspent(t, states[0], effects[0], "HANDOFF_NOT_CURRENT_PHASE")
+			},
+		},
+		{
+			// A run can start between the route's read of a report and the core's apply: t's late tester pass names
+			// t's entry 1 after m's test step started at entry 2 under the same claim. The entry check reads the
+			// tester's newest run, m's, and no tester runs at t's phase, so the pass is refused
+			// HANDOFF_NOT_CURRENT_PHASE, unspent, nothing written. A Go that checks the entry against the report's
+			// own run completes t's row and spends the key.
+			name:   "place_zero_report_newer_run_started_before_apply",
+			start:  placeZeroRace(),
+			events: []workflow.Event{workflow.NewReport(200, placeZeroLateTester())},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				placeZeroRefusedUnspent(t, states[0], effects[0], "HANDOFF_NOT_CURRENT_PHASE")
 			},
 		},
 		{
@@ -3842,21 +3849,16 @@ func stepCases() []stepCase {
 			},
 		},
 		{
-			// #11248's worker check, as main: at place 0 the step's worker is the claim of the role's newest run, of
-			// any task. t's report under its own claim c is read on t's own run, but the merger's newest run is m's
-			// under the merger's claim, so it is refused HANDOFF_NOT_THE_STEPS_WORKER, unspent, nothing written. A Go
-			// whose worker check reads only the report's own run takes t's row.
+			// At place 0 the step's worker is the claim of the role's newest run, of any task. t's report under its
+			// own claim c is read on t's own run, but the merger's newest run is m's under the merger's claim, so it
+			// is refused HANDOFF_NOT_THE_STEPS_WORKER, unspent, nothing written. A Go whose worker check reads only the
+			// report's own run takes t's row.
 			name:   "place_zero_report_newest_run_of_another_claim_refused",
 			start:  placeZeroOwnRun("c", "merger", true),
 			events: []workflow.Event{workflow.NewReport(200, placeZeroLateMerger("c"))},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
 				placeZeroMergeUntouched(t, states[0], effects[0])
-				if len(effects[0]) != 1 || effects[0][0].Kind != workflow.EffectRefuse || effects[0][0].Refuse.Code != "HANDOFF_NOT_THE_STEPS_WORKER" {
-					t.Errorf("the report's effects = %+v, want one refusal HANDOFF_NOT_THE_STEPS_WORKER", effects[0])
-				}
-				if s := states[0]; len(s.Rows) != 0 || len(s.Applied) != 0 {
-					t.Errorf("the refusal left rows %+v and applied %v, want no row and the key unspent", s.Rows, s.Applied)
-				}
+				placeZeroRefusedUnspent(t, states[0], effects[0], "HANDOFF_NOT_THE_STEPS_WORKER")
 			},
 		},
 		{
@@ -5008,6 +5010,48 @@ func placeZeroMergeUntouched(t *testing.T, s workflow.State, effects []workflow.
 			t.Errorf("the step reported m's step %+v; t's report is no report of m's run", e.Step)
 		}
 	}
+}
+
+// placeZeroRefusedUnspent fails t where the step did anything but refuse code: a row written, the key spent, or an
+// effect beside the one refusal.
+func placeZeroRefusedUnspent(t *testing.T, s workflow.State, effects []workflow.Effect, code string) {
+	t.Helper()
+	if len(effects) != 1 || effects[0].Kind != workflow.EffectRefuse || effects[0].Refuse.Code != code {
+		t.Errorf("the report's effects = %+v, want one refusal %s", effects, code)
+	}
+	if len(s.Rows) != 0 || len(s.Applied) != 0 {
+		t.Errorf("the refusal left rows %+v and applied %v, want no row and the key unspent", s.Rows, s.Applied)
+	}
+}
+
+// placeZeroRace is a version that took t's test step off its line: t runs again at its implementer step and holds
+// its tester run of entry 1 under claim c at place 0, recorded at testing. m stands at its test step, whose tester run
+// of entry 2 under the same claim has started, given and not reported.
+func placeZeroRace() workflow.State {
+	impl := workflow.LineStep{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "i", Implements: true,
+		Type: workflow.TypeImplementation}
+	implM := impl
+	implM.Claim = "i2"
+	return workflow.State{
+		Issue: "L-7", Tree: "L-1", Generation: 3, Owner: "L-1/architect", MovedAt: 100,
+		Tasks: []workflow.Task{
+			{ID: "t", Line: []workflow.LineStep{impl}, At: 1, State: workflow.TaskRunning},
+			{ID: "m", Line: []workflow.LineStep{implM, {Phase: workflow.Testing, Role: workflow.Tester, Claim: "c"}}, At: 2,
+				State: workflow.TaskRunning},
+		},
+		Runs: []workflow.Run{
+			{Task: "t", Place: 0, Role: workflow.Tester, Claim: "c", Entry: 1, Given: true, Phase: workflow.Testing},
+			{Task: "t", Place: 1, Role: workflow.Implementer, Claim: "i", Entry: 1, Given: true, Phase: workflow.Implementing},
+			{Task: "m", Place: 2, Role: workflow.Tester, Claim: "c", Entry: 2, Given: true, Phase: workflow.Testing},
+		},
+	}
+}
+
+// placeZeroLateTester is t's late tester pass under claim c, naming t's entry 1, with its report.
+func placeZeroLateTester() workflow.Report {
+	return workflow.Report{Key: "late-tester", Claim: "c", Role: workflow.Tester, Task: "t", Generation: 3, Serving: 3,
+		Entry: 1, Commit: "t1", Verdict: workflow.VerdictPass, Summary: "passed", Record: "rec-t", Version: 1, Session: "s-t",
+		Body: "tested"}
 }
 
 // onMainStaleJoin is Faults/OnMainStaleJoinSkips.lean's classState, ClassifyB's state at the settle after a's pass

@@ -12,7 +12,8 @@ read the rule rather than the copy.
   `isStepPlace_rule`, `standing_rule`, `stoodAt_rule`, `runsAt_rule`, `rolePlace_rule`, `stepOfRole_rule`,
   `entryRun_rule`, `ownRunOn_rule`, `roleEntryRun_rule`, `rowAt_rule`, `taskIndex_rule`, `claimOf_rule`,
   `reportedRun_rule`, `reportedPhase_rule`, `scopeTask_rule`, `ranUnreported_rule`, `leftItsPhase_rule`; and `report`'s
-  own lines for `current`, `(entry, ran)`, `row` and `worker` (`current_rule`, `entry_rule`, `row_rule`, `worker_rule`).
+  own lines for `current`, `(entry, ran)`, `checked`, `row` and `worker` (`current_rule`, `entry_rule`, `checked_rule`,
+  `row_rule`, `worker_rule`).
 - Rule 14b (doc.go:490-494): the late review reads T's own run and row. The copy follows it since LEGION's ruling of
   2026-12-15 (`lateReviewReport_rule`, `other_task_never_late`); `Faults/LateReviewAnyTask.lean` plants the reading it
   had before, which let another task's reviewer row decide a report on T.
@@ -572,16 +573,16 @@ theorem runsAt_rule (s : State) (p : Phase) (role : String) :
     simp only [stepAt_rule]
     rw [runsCond]
 
-/-- doc.go:476, rule 7's worker at place 0: `u` is a later run than `v`: a higher Entry, else an equal Entry of a later
+/-- doc.go:452-453, checked at place 0: `u` is a later run than `v`: a higher Entry, else an equal Entry of a later
 task, else of the same task at a later place. -/
 def Later (u v : Run) : Prop :=
   v.entry < u.entry ∨ u.entry = v.entry ∧ (v.task < u.task ∨ u.task = v.task ∧ v.place < u.place)
 
 instance (u v : Run) : Decidable (Later u v) := by unfold Later; infer_instance
 
-/-- doc.go:476, rule 7's worker at place 0: `role`'s newest run on the issue, of any task: its run of the highest
-Entry, of the later task and then the later place where entries are equal: the first run of `role` that no run of
-`role` is later than. -/
+/-- doc.go:452-453, checked at place 0: `role`'s newest run on the issue, of any task: its run of the highest Entry, of
+the later task and then the later place where entries are equal: the first run of `role` that no run of `role` is
+later than. -/
 def latestOfRole (runs : List Run) (role : String) : Option Run :=
   runs.find? fun v => decide (v.role = role ∧ ∀ u ∈ runs, u.role = role → ¬ Later u v)
 
@@ -1197,8 +1198,9 @@ theorem leftItsPhase_rule (s : State) (t : Task) (row : Row) (entry : Run) (r : 
 
 /-! ## The run, row and worker a report is read on (doc.go:416-420, 444-448)
 
-`copyEntry`, `copyRow` and `copyWorker` are `report`'s own lines (Step.lean, `report`: `place`, `entry`, `ran`, `row`
-and `worker`), written as functions of the task and the report, so the rules below state each against the copy. -/
+`copyEntry`, `copyChecked`, `copyRow` and `copyWorker` are `report`'s own lines (Step.lean, `reportBy` over
+`ownRunOn`: `place`, `entry`, `ran`, `checked`, `row` and `worker`), written as functions of the task and the report,
+so the rules below state each against the copy. -/
 
 /-- `report`'s `(entry, ran)`: the copy's run of `r`'s role at `t`. -/
 abbrev copyEntry (s : State) (t : Task) (r : Report) : Run × Bool :=
@@ -1211,10 +1213,15 @@ abbrev copyRow (s : State) (t : Task) (r : Report) : Row :=
     rowAt s.rows (copyEntry s t r).1.task (copyEntry s t r).1.place r.role
   else rowAt s.rows t.id (rolePlace t r.role) r.role
 
+/-- `report`'s `checked`: the run rules 7 to 8 check a report of `r`'s role at `t` against. -/
+abbrev copyChecked (s : State) (t : Task) (r : Report) : Run × Bool :=
+  if (rolePlace t r.role == 0) = true then roleEntryRun s.runs r.role
+  else ((entryRun s.runs t.id (rolePlace t r.role) r.role).1, (entryRun s.runs t.id (rolePlace t r.role) r.role).2)
+
 /-- `report`'s `worker`. -/
 abbrev copyWorker (s : State) (t : Task) (r : Report) : String :=
   if ((stepAt t (rolePlace t r.role)).2 && !(copyEntry s t r).2) = true then claimOf s t (rolePlace t r.role)
-  else runWorker s.runs r.role (rolePlace t r.role) (copyEntry s t r).1
+  else (copyChecked s t r).1.claim
 
 /-- doc.go:444-448, entry: where rolePlace(T, r.Role) is a place, r.Role's run there of the highest Entry; where it is
 0, T giving r.Role no place, r's run where it is a run of T and of r.Role (`ownRunOf`), never a run of another task;
@@ -1229,10 +1236,16 @@ def rowOn (s : State) (t : Task) (r : Report) : Row :=
   | some e => rowThere s.rows e.task e.place r.role
   | none => rowThere s.rows t.id (rolePlaceOf t r.role) r.role
 
-/-- doc.go:474-476, rule 7: the step's worker: where rolePlace(T, r.Role) is 0, T giving r.Role no place, the claim of
-r.Role's newest run on the issue, of any task (`latestOfRole`, #11248's worker check), none where r.Role has no run,
-though the run and row the report is read on there are its own (`entryOf`, `rowOn`); else entry's claim, or where no
-run is, the claim of the step at rolePlace(T, r.Role). -/
+/-- doc.go:452-453, checked: where rolePlace(T, role) is a place, entry, `role`'s run there of the highest Entry; where
+it is 0, `role`'s newest run on the issue, of any task: its run of the highest entry, of the later task and then the
+later place where entries are equal (`latestOfRole`); none where there is no such run. -/
+def checkedOf (s : State) (t : Task) (role : String) : Option Run :=
+  if rolePlaceOf t role = 0 then latestOfRole s.runs role else runThere s.runs t.id (rolePlaceOf t role) role
+
+/-- doc.go:477-481, rule 7: the step's worker: where rolePlace(T, r.Role) is 0, T giving r.Role no place, checked's
+claim, of r.Role's newest run on the issue, none where r.Role has no run, though the run and row the report is read on
+there are its own (`entryOf`, `rowOn`); else entry's claim, or where no run is, the claim of the step at
+rolePlace(T, r.Role). -/
 def workerOf (s : State) (t : Task) (r : Report) : String :=
   if rolePlaceOf t r.role = 0 then ((latestOfRole s.runs r.role).map Run.claim).getD ""
   else
@@ -1246,6 +1259,14 @@ theorem entry_rule (s : State) (t : Task) (r : Report) :
   rw [rolePlace_rule]
   by_cases h : rolePlaceOf t r.role = 0
   · simp [h, ownRunOn_rule]
+  · simp [h, entryRun_rule]
+
+theorem checked_rule (s : State) (t : Task) (r : Report) :
+    copyChecked s t r = ((checkedOf s t r.role).getD default, (checkedOf s t r.role).isSome) := by
+  unfold copyChecked checkedOf
+  rw [rolePlace_rule]
+  by_cases h : rolePlaceOf t r.role = 0
+  · simp [h, roleEntryRun_rule]
   · simp [h, entryRun_rule]
 
 theorem row_rule (s : State) (t : Task) (r : Report) : copyRow s t r = rowOn s t r := by
@@ -1272,18 +1293,22 @@ theorem rowOn_task_place0 (s : State) (t : Task) (r : Report) (h : rolePlaceOf t
       exact rowThere_task _ _ _ _
 
 theorem worker_rule (s : State) (t : Task) (r : Report) : copyWorker s t r = workerOf s t r := by
-  unfold copyWorker workerOf runWorker
-  rw [entry_rule, rolePlace_rule, stepAt_rule, claimOf_rule]
+  unfold copyWorker workerOf
+  rw [entry_rule, checked_rule, rolePlace_rule, stepAt_rule, claimOf_rule]
   by_cases h : rolePlaceOf t r.role = 0
-  · have hb : (rolePlaceOf t r.role == 0) = true := by rw [h]; rfl
-    have hs : stepOf t (rolePlaceOf t r.role) = none := by
+  · have hs : stepOf t (rolePlaceOf t r.role) = none := by
       rw [h]
       unfold stepOf
       exact if_neg fun hc => absurd hc.1 (by decide)
-    rw [ite_t h, hb, hs, roleEntryRun_rule]
+    have hc : checkedOf s t r.role = latestOfRole s.runs r.role := by
+      unfold checkedOf
+      rw [ite_t h]
+    rw [ite_t h, hs, hc]
     cases latestOfRole s.runs r.role <;> rfl
-  · have hb : (rolePlaceOf t r.role == 0) = false := by simp [h]
-    rw [ite_f h, hb]
+  · have hc : checkedOf s t r.role = entryOf s t r := by
+      unfold checkedOf entryOf
+      rw [ite_f h, ite_f h]
+    rw [ite_f h, hc]
     cases entryOf s t r with
     | some e => simp
     | none =>
