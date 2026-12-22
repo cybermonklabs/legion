@@ -2313,6 +2313,9 @@ type identifierSharedRig struct {
 	githubKey         *rsa.PrivateKey
 	dutyMu            sync.Mutex
 	dutyHolders       map[string]*identifierDutyHolder
+	// fillHeld is each database whose stacks hold identifierFillDuty from before their process
+	// launches (holdFillOn, holdFillBeforeLaunch); dutyMu guards it.
+	fillHeld map[string]bool
 	// protected is the side tokens of every lone-CR identifier the run sent or seeded
 	// (protectTokens), which each enforcement build's stop scans its whole stderr for.
 	protectedMu   sync.Mutex
@@ -2359,6 +2362,118 @@ type identifierDutyHolder struct {
 	// held is the idle duties the holder holds: identifierIdleDuties but those the stacks of its
 	// database drive.
 	held []string
+	// fill is whether it holds identifierFillDuty, taken before a process launched on its database
+	// (holdFillBeforeLaunch).
+	fill bool
+}
+
+// identifierFillDuty is the lease of the display tree fill (texttreefill.Run, fillLease,
+// texttreefill.go:69-70 at B 222d669e, :68-69 at W 6cece6d2), a pass that serves one aligned hour
+// and ticks first as its process starts (texttreefill.go:374-377, duty.TickAtStart). A tick runs
+// where its database's duty_passes holds no pass of that hour (the constants readPeriod and
+// recordPass, duty/exclusive.go:172-180 at B, docs at :100-103 and :167-171), and a copy carries its
+// source's record, so a process that starts in a later hour than those of the database it was copied
+// from fills that copy alone: whether one side of a comparison holds display trees the other lacks
+// would then depend on the clock. So the upgraded database, in every run, from after W's seeding
+// (holdUpgradedFill), and each database the mixed-build family creates, from before any process
+// launches there, hold it (holdFillOn), and a stop on such a database fails where its processes ran
+// a pass of it; R4's and the recovery exercise's databases leave it to run.
+const identifierFillDuty = "text-tree-fill"
+
+// holdFillOn marks databaseURL as a database whose stacks hold identifierFillDuty from before
+// their process launches (holdFillBeforeLaunch).
+func (r *identifierSharedRig) holdFillOn(databaseURL string) {
+	r.dutyMu.Lock()
+	defer r.dutyMu.Unlock()
+	if r.fillHeld == nil {
+		r.fillHeld = map[string]bool{}
+	}
+	r.fillHeld[databaseURL] = true
+}
+
+// holdsFill reports whether databaseURL is marked to hold identifierFillDuty (holdFillOn).
+func (r *identifierSharedRig) holdsFill(databaseURL string) bool {
+	if r == nil {
+		return false
+	}
+	r.dutyMu.Lock()
+	defer r.dutyMu.Unlock()
+	return r.fillHeld[databaseURL]
+}
+
+// identifierFillPassRefusal names role, a stack whose database holds the fill, by the first line of
+// output, its processes' log, that records a display tree fill pass as run (duty.Exclusive's
+// "leased pass ran" line of identifierFillDuty); nil where no line does.
+func identifierFillPassRefusal(role, output string) error {
+	for line := range strings.Lines(output) {
+		fields := parseSlogTextLine(line)
+		if fields["msg"] == "dispatch duty: leased pass ran" && fields["lease"] == identifierFillDuty {
+			return fmt.Errorf("stack %s ran a display tree fill pass on a database that holds the fill: %s", role, strings.TrimSpace(line))
+		}
+	}
+	return nil
+}
+
+// holdFillBeforeLaunch takes identifierFillDuty on the duty holder of s's database where the rig
+// marks it (holdFillOn), before s's process launches, so the display tree fill's first tick at
+// start is skipped whatever the hour. The holder it opens has no user until s holds its idle duties
+// on it (holdIdleDuties), whose last release closes it; one no stack came to use closes as t ends.
+func (s *identifierRoleStack) holdFillBeforeLaunch(t *testing.T) {
+	t.Helper()
+	s.Rig.dutyMu.Lock()
+	defer s.Rig.dutyMu.Unlock()
+	if !s.Rig.fillHeld[s.DatabaseURL] {
+		return
+	}
+	if s.Rig.dutyHolders == nil {
+		s.Rig.dutyHolders = map[string]*identifierDutyHolder{}
+	}
+	holder := s.Rig.dutyHolders[s.DatabaseURL]
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if holder == nil {
+		conn, err := pgx.Connect(ctx, s.DatabaseURL)
+		if err != nil {
+			t.Fatalf("%s open the duty lease holder before launch: %v", s.Role, err)
+		}
+		holder = &identifierDutyHolder{conn: conn}
+		s.Rig.dutyHolders[s.DatabaseURL] = holder
+		url := s.DatabaseURL
+		t.Cleanup(func() {
+			s.Rig.dutyMu.Lock()
+			defer s.Rig.dutyMu.Unlock()
+			if holder.users == 0 && s.Rig.dutyHolders[url] == holder {
+				_ = holder.conn.Close(context.Background())
+				delete(s.Rig.dutyHolders, url)
+			}
+		})
+	}
+	if holder.fill {
+		return
+	}
+	if _, err := holder.conn.Exec(ctx, `SELECT pg_advisory_lock($1, hashtext($2))`, int32(0x4C4F4F50), identifierFillDuty); err != nil {
+		t.Fatalf("%s hold duty %s before launch: %v", s.Role, identifierFillDuty, err)
+	}
+	holder.fill = true
+	t.Logf("role %s holds duty %s from before its launch: holder_backend_pid=%d", s.Role, identifierFillDuty, holder.conn.PgConn().PID())
+}
+
+// launchHoldingFill takes identifierFillDuty where s's database holds it (holdFillBeforeLaunch),
+// then starts s's process with start: the fill's first tick runs as the process starts, so a hold
+// taken after start would come after the pass it is to refuse.
+func (s *identifierRoleStack) launchHoldingFill(t *testing.T, start func() *dispatchProcess) *dispatchProcess {
+	t.Helper()
+	s.holdFillBeforeLaunch(t)
+	return start()
+}
+
+// fillHeld reports whether s's database is one whose stacks hold identifierFillDuty (holdFillOn)
+// and its duty holder holds it.
+func (s *identifierRoleStack) fillHeld() bool {
+	s.Rig.dutyMu.Lock()
+	defer s.Rig.dutyMu.Unlock()
+	holder := s.Rig.dutyHolders[s.DatabaseURL]
+	return s.Rig.fillHeld[s.DatabaseURL] && holder != nil && holder.fill
 }
 
 // identifierIdleDuties are the leases of the background passes no window of a stack may meet: a
@@ -2771,13 +2886,15 @@ func (s *identifierRoleStack) launch(t *testing.T, app bool) {
 		env["DISPATCH_APP_CLIENT_ID"] = idRefGitHubAppClientID
 		env["DISPATCH_APP_PEM_B64"] = s.Rig.githubPEM
 	}
-	proc := startDispatchProcessWith(t, s.DatabaseURL, dispatchOptions{
-		Binary:        s.Input.DispatchBin,
-		NATSURL:       s.dispatchNATS,
-		SkipProvision: true,
-		SigningKey:    s.Rig.signingKey,
-		Env:           env,
-		Without:       []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
+	proc := s.launchHoldingFill(t, func() *dispatchProcess {
+		return startDispatchProcessWith(t, s.DatabaseURL, dispatchOptions{
+			Binary:        s.Input.DispatchBin,
+			NATSURL:       s.dispatchNATS,
+			SkipProvision: true,
+			SigningKey:    s.Rig.signingKey,
+			Env:           env,
+			Without:       []string{"DISPATCH_IDENTITY_HEADER_TRUSTED"},
+		})
 	})
 	proc.waitHealthy(t)
 	identifierServesDatabase(proc.url(""), s.DatabaseURL)
@@ -2875,6 +2992,17 @@ func (s *identifierRoleStack) stop(t testing.TB) {
 		default:
 			s.Listener.Terminate(t)
 			s.Listener.WaitExit(t, "stop listener "+s.Role)
+		}
+	}
+	if s.Rig.holdsFill(s.DatabaseURL) {
+		var output strings.Builder
+		for _, process := range append(slices.Clone(s.relaunched), s.Process) {
+			if process != nil {
+				output.WriteString(process.Output.String())
+			}
+		}
+		if err := identifierFillPassRefusal(s.Role, output.String()); err != nil {
+			t.Errorf("%v", err)
 		}
 	}
 	s.releaseIdleDuties(t)
@@ -3838,7 +3966,9 @@ func identifierStopFailures(t testing.TB, role string, rig *identifierSharedRig,
 
 // holdIdleDuties holds, on one connection the stacks of s's database share, the lease of each idle
 // duty but those driven names (identifierIdleDutiesBut), until the last of them stops. A stack
-// whose database another stack already holds them on must name the same driven duties.
+// whose database another stack already holds them on must name the same driven duties. Where a
+// holder holds only identifierFillDuty from before s's launch (holdFillBeforeLaunch), it takes them
+// on that holder.
 func (s *identifierRoleStack) holdIdleDuties(t *testing.T, driven ...string) {
 	t.Helper()
 	held, err := identifierIdleDutiesBut(driven)
@@ -3850,7 +3980,8 @@ func (s *identifierRoleStack) holdIdleDuties(t *testing.T, driven ...string) {
 	if s.Rig.dutyHolders == nil {
 		s.Rig.dutyHolders = map[string]*identifierDutyHolder{}
 	}
-	if holder := s.Rig.dutyHolders[s.DatabaseURL]; holder != nil {
+	holder := s.Rig.dutyHolders[s.DatabaseURL]
+	if holder != nil && holder.users > 0 {
 		if !slices.Equal(holder.held, held) {
 			t.Fatalf("%s would hold the idle duties %v of a database its other stacks hold %v of", s.Role, held, holder.held)
 		}
@@ -3862,16 +3993,21 @@ func (s *identifierRoleStack) holdIdleDuties(t *testing.T, driven ...string) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	conn, err := pgx.Connect(ctx, s.DatabaseURL)
-	if err != nil {
-		t.Fatalf("%s open background duty lease holder: %v", s.Role, err)
-	}
-	holding := false
-	defer func() {
-		if !holding {
-			_ = conn.Close(context.Background())
+	var conn *pgx.Conn
+	if holder != nil {
+		conn = holder.conn
+	} else {
+		conn, err = pgx.Connect(ctx, s.DatabaseURL)
+		if err != nil {
+			t.Fatalf("%s open background duty lease holder: %v", s.Role, err)
 		}
-	}()
+		holder = &identifierDutyHolder{conn: conn}
+		defer func() {
+			if holder.users == 0 {
+				_ = conn.Close(context.Background())
+			}
+		}()
+	}
 	// duty.Exclusive uses this two-key session lock on both W and B/H.
 	// Holding the real lease also waits for any boot pass to release it.
 	// Holding settlement-resumption keeps un-armed doc_settlements_pending rows
@@ -3890,8 +4026,8 @@ func (s *identifierRoleStack) holdIdleDuties(t *testing.T, driven ...string) {
 		t.Logf("role %s idle duty lease held: duty=%s holder_backend_pid=%d", s.Role, name, conn.PgConn().PID())
 	}
 	s.dutyLeaseConn = conn
-	s.Rig.dutyHolders[s.DatabaseURL] = &identifierDutyHolder{conn: conn, users: 1, held: held}
-	holding = true
+	holder.users, holder.held = 1, held
+	s.Rig.dutyHolders[s.DatabaseURL] = holder
 	t.Cleanup(func() { s.releaseIdleDuties(t) })
 }
 
@@ -11364,8 +11500,25 @@ func (h *identifierRefusalsHarness) ensureUpgradedFromWarning(t *testing.T) *ide
 	if h.Inputs.Mode == idRefModeComplete && h.Inputs.holdsFamily(famLegacyFamily, h.Inventory) {
 		famLegacyKeepReference(h, famMiscReference(owner, h.UpgradedDB, "_legacy_ref"))
 	}
+	h.holdUpgradedFill()
 	h.Upgraded = startIdentifierRoleStackWith(owner, h.Inputs.Head.Role+"-upgraded", h.Inputs.Head, h.Rig, identifierStackOptions{DatabaseURL: h.UpgradedDB, inventoryPhase: "migration"})
+	if !h.Upgraded.fillHeld() {
+		t.Fatalf("%s launched on the upgraded database with no display tree fill hold", h.Upgraded.Role)
+	}
 	return h.Upgraded
+}
+
+// holdUpgradedFill marks the upgraded database, and B-own's copy of it where the run took one, to
+// hold the display tree fill (holdFillOn) in every run, whichever families it holds, so no family's
+// verdict on it depends on the hour an H or B process there started. It runs after W's seeding,
+// whose fill passes on the new database, the first as its first process starts, at any hour, every
+// copy carries with their record (the legacy family's copy needs that record), and before
+// H-upgraded launches.
+func (h *identifierRefusalsHarness) holdUpgradedFill() {
+	h.Rig.holdFillOn(h.UpgradedDB)
+	if h.upgradedReference != "" {
+		h.Rig.holdFillOn(h.upgradedReference)
+	}
 }
 
 // ensureBaseOn starts a migration-compatible B process on an existing database (e.g.
@@ -11391,6 +11544,9 @@ func (h *identifierRefusalsHarness) ensureBaseOn(t *testing.T, db string) *ident
 	}
 	owner := h.ownerT(t)
 	stack := startIdentifierRoleStack(owner, fmt.Sprintf("B-on-%d", len(h.baseOnDB)+1), h.Inputs.Base, h.Rig, db)
+	if db == h.UpgradedDB && !stack.fillHeld() {
+		t.Fatalf("%s launched on the upgraded database with no display tree fill hold", stack.Role)
+	}
 	h.baseOnDB[db] = stack
 	return stack
 }
