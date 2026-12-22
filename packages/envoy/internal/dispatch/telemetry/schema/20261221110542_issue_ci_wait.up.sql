@@ -75,7 +75,9 @@ SELECT repository, head_sha, job_id, run_id, run_attempt, action_rank,
 FROM events.ci_jobs
 WHERE head_sha != '' AND job_id != 0;
 
-
+-- The CI lane stores an attempt number GitHub omitted as 0. The key keeps such deliveries apart by
+-- their start, so two unnumbered attempts of one run that the view below copies do not replace each
+-- other. events.ci_runs, whose key has no start, can merge them, so a fill from it cannot restore them.
 CREATE TABLE IF NOT EXISTS events.ci_runs_by_head (
     repository LowCardinality(String),
     head_sha String,
@@ -90,7 +92,7 @@ CREATE TABLE IF NOT EXISTS events.ci_runs_by_head (
     updated_at Nullable(DateTime64(3, 'UTC')),
     received_at DateTime64(3, 'UTC')
 ) ENGINE = ReplicatedReplacingMergeTree(action_rank)
-ORDER BY (repository, head_sha, run_id, run_attempt)
+ORDER BY (repository, head_sha, run_id, run_attempt, ifNull(if(run_attempt = 0, run_started_at, NULL), toDateTime64(0, 3, 'UTC')))
 SETTINGS index_granularity = 256, fsync_after_insert = 1, fsync_part_directory = 1, replicated_deduplication_window = 0;
 
 CREATE MATERIALIZED VIEW IF NOT EXISTS events.ci_runs_by_head_mv TO events.ci_runs_by_head
@@ -98,6 +100,40 @@ DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT repository, head_sha, run_id, run_attempt, action_rank,
     status, conclusion, name, created_at, run_started_at, updated_at, received_at
 FROM events.ci_runs WHERE head_sha != '' AND run_id != 0;
+
+-- Each workflow run attempt on the issue's recorded heads. A delivery without an attempt number
+-- belongs to the run's one numbered attempt with the same start. With no start, no numbered attempt
+-- of that start, or two, it stays an attempt of unknown number: one for each start, and one for all
+-- deliveries without a start. A start is evidence, not proof, that two deliveries are one attempt.
+CREATE OR REPLACE VIEW events.issue_ci_run_attempts
+DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
+SELECT repo, head_sha, run_id, run_attempt, best.1 AS name, best.2 AS status, best.3 AS conclusion,
+    best.4 AS run_started_at, best.5 AS updated_at, best.6 AS created_at, best.7 AS received_at, best.8 AS action_rank
+FROM (
+    SELECT repo, head_sha, run_id, run_attempt, argMax(best, (best.8, best.7)) AS best
+    FROM (
+        SELECT repo, head_sha, run_id, unknown_start, best,
+            if(attempt = 0 AND unknown_start IS NOT NULL AND length(matches) = 1, matches[1], attempt) AS run_attempt
+        FROM (
+            SELECT *, arrayMap(x -> x.1, arrayFilter(x -> has(x.2, unknown_start),
+                groupArrayIf((attempt, starts), attempt != 0) OVER (PARTITION BY repo, head_sha, run_id))) AS matches
+            FROM (
+                SELECT repository AS repo, head_sha, run_id, run_attempt AS attempt,
+                    if(run_attempt = 0, run_started_at, NULL) AS unknown_start,
+                    groupUniqArray(run_started_at) AS starts,
+                    argMax((name, status, conclusion, run_started_at, updated_at, created_at, received_at, action_rank),
+                        (action_rank, received_at)) AS best
+                FROM events.ci_runs_by_head
+                WHERE (repository, head_sha) IN (
+                    SELECT repo, head_sha
+                    FROM events.pull_request_heads(project = {project:String}, issue_key = {issue_key:String})
+                )
+                GROUP BY repository, head_sha, run_id, run_attempt, unknown_start
+            )
+        )
+    )
+    GROUP BY repo, head_sha, run_id, run_attempt, if(run_attempt = 0, unknown_start, NULL)
+);
 
 
 -- A head can recur in a PR's history; its jobs must still appear once.
@@ -159,15 +195,11 @@ LEFT JOIN (
     )
     GROUP BY repository, object_id
 ) AS m ON m.repository = g.repo AND m.object_id = g.job_id
+-- A job's parent is its own numbered attempt: an absent number on either side matches none.
 LEFT JOIN (
-    SELECT repository, head_sha, run_id, run_attempt,
-        argMax(status, (action_rank, received_at)) AS parent_status
-    FROM events.ci_runs_by_head
-    WHERE (repository, head_sha) IN (
-        SELECT repo, head_sha
-        FROM events.pull_request_heads(project = {project:String}, issue_key = {issue_key:String})
-    )
-    GROUP BY repository, head_sha, run_id, run_attempt
+    SELECT repo AS repository, head_sha, run_id, run_attempt, status AS parent_status
+    FROM events.issue_ci_run_attempts(project = {project:String}, issue_key = {issue_key:String})
+    WHERE run_attempt != 0
 ) AS p ON p.repository = g.repo AND p.head_sha = g.head_sha AND p.run_id = best.1 AND p.run_attempt = best.2
 LEFT JOIN (
     SELECT repository, object_id, maxIf(received_at, action = 'completed') AS completed_at
@@ -180,34 +212,24 @@ LEFT JOIN (
 
 CREATE OR REPLACE VIEW events.issue_ci_runs
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
-SELECT project, issue_key, repo, number, head_sha, run_id,
-    if(attempt = 0, NULL, toNullable(attempt)) AS run_attempt,
-    best.1 AS name, best.2 AS status, best.3 AS conclusion,
-    if(attempt = 1, best.6, NULL) AS queued_at, best.4 AS started_at,
-    if(best.2 = 'completed', best.5, NULL) AS completed_at,
+SELECT h.project AS project, h.issue_key AS issue_key, h.repo AS repo, h.number AS number,
+    h.head_sha AS head_sha, a.run_id AS run_id,
+    if(a.run_attempt = 0, NULL, toNullable(a.run_attempt)) AS run_attempt,
+    a.name AS name, a.status AS status, a.conclusion AS conclusion,
+    if(a.run_attempt = 1, a.created_at, NULL) AS queued_at, a.run_started_at AS started_at,
+    if(a.status = 'completed', a.updated_at, NULL) AS completed_at,
     toUInt8(ifNull(
-        (best.8 < 3 AND m.completed_at >= ifNull(best.4, best.7)) OR (best.8 = 3 AND m.completed_at > best.7)
-        OR (best.8 < 2 AND m.in_progress_at >= ifNull(best.4, best.7)) OR (best.8 = 2 AND m.in_progress_at > best.7)
-        OR (best.8 < 1 AND m.requested_at >= ifNull(best.4, best.7)) OR (best.8 = 1 AND m.requested_at > best.7)
-        OR m.unknown_at > best.7, false)) AS superseded,
-    if(best.2 = 'completed' AND best.4 IS NOT NULL AND best.5 IS NOT NULL AND best.5 >= best.4,
-        dateDiff('millisecond', best.4, best.5) / 1000, NULL) AS observed_elapsed_seconds
-FROM (
-    SELECT h.project AS project, h.issue_key AS issue_key, h.repo AS repo, h.number AS number,
-        h.head_sha AS head_sha, r.run_id AS run_id, r.run_attempt AS attempt,
-        argMax((r.name, r.status, r.conclusion, r.run_started_at, r.updated_at, r.created_at, r.received_at, r.action_rank),
-            (r.action_rank, r.received_at)) AS best
-    FROM events.ci_runs_by_head AS r
-    INNER JOIN (
-        SELECT DISTINCT project, issue_key, repo, number, head_sha
-        FROM events.pull_request_heads(project = {project:String}, issue_key = {issue_key:String})
-    ) AS h ON h.repo = r.repository AND h.head_sha = r.head_sha
-    WHERE (r.repository, r.head_sha) IN (
-        SELECT repo, head_sha
-        FROM events.pull_request_heads(project = {project:String}, issue_key = {issue_key:String})
-    )
-    GROUP BY project, issue_key, repo, number, head_sha, run_id, attempt
-) AS g
+        (a.action_rank < 3 AND m.completed_at >= ifNull(a.run_started_at, a.received_at)) OR (a.action_rank = 3 AND m.completed_at > a.received_at)
+        OR (a.action_rank < 2 AND m.in_progress_at >= ifNull(a.run_started_at, a.received_at)) OR (a.action_rank = 2 AND m.in_progress_at > a.received_at)
+        OR (a.action_rank < 1 AND m.requested_at >= ifNull(a.run_started_at, a.received_at)) OR (a.action_rank = 1 AND m.requested_at > a.received_at)
+        OR m.unknown_at > a.received_at, false)) AS superseded,
+    if(a.status = 'completed' AND a.run_started_at IS NOT NULL AND a.updated_at IS NOT NULL AND a.updated_at >= a.run_started_at,
+        dateDiff('millisecond', a.run_started_at, a.updated_at) / 1000, NULL) AS observed_elapsed_seconds
+FROM events.issue_ci_run_attempts(project = {project:String}, issue_key = {issue_key:String}) AS a
+INNER JOIN (
+    SELECT DISTINCT project, issue_key, repo, number, head_sha
+    FROM events.pull_request_heads(project = {project:String}, issue_key = {issue_key:String})
+) AS h ON h.repo = a.repo AND h.head_sha = a.head_sha
 LEFT JOIN (
     SELECT repository, object_id,
         maxIf(received_at, action = 'completed') AS completed_at,
@@ -219,11 +241,15 @@ LEFT JOIN (
         WHERE project = {project:String} AND issue_key = {issue_key:String}
     )
     GROUP BY repository, object_id
-) AS m ON m.repository = g.repo AND m.object_id = g.run_id;
+) AS m ON m.repository = a.repo AND m.object_id = a.run_id;
 
 -- A jobless workflow contributes elapsed time as unsplit: its timestamps do
 -- not distinguish runner queue from execution. Job execution takes precedence
--- over unsplit time, and unsplit time over a simultaneous job queue.
+-- over unsplit time, and unsplit time over a simultaneous job queue. A workflow
+-- attempt is jobless only when no captured job of its run can belong to it: a
+-- job with the same attempt number or with none can, and any job of the run
+-- can belong to an attempt without a number. An attempt without a number is
+-- identified by its start.
 CREATE OR REPLACE VIEW events.issue_ci_summary
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT project, issue_key, repo, number, job_count, run_only_count, private_repo_count,
@@ -258,22 +284,22 @@ FROM (
     FROM (
         SELECT project, issue_key, repo, number,
             uniqExactIf((repo, object_id), observation = 'job') AS job_count,
-            uniqExactIf((repo, object_id, attempt), observation = 'run') AS run_only_count,
+            uniqExactIf((repo, object_id, attempt, unknown_start), observation = 'run') AS run_only_count,
             uniqExactIf((repo, object_id), observation = 'job' AND NOT is_open AND NOT did_not_run) AS closed_job_count,
-            uniqExactIf((repo, object_id, attempt), observation = 'run' AND status = 'completed' AND completed_at IS NOT NULL) AS closed_run_only_count,
-            uniqExactIf((repo, observation, object_id, attempt), is_open) AS open_count,
-            uniqExactIf((repo, observation, object_id, attempt), is_open AND open_state = 'still_running') AS still_running_count,
-            uniqExactIf((repo, observation, object_id, attempt), is_open AND open_state = 'end_missing') AS end_missing_count,
-            uniqExactIf((repo, observation, object_id, attempt), is_open AND open_state = 'unknown') AS unknown_open_count,
+            uniqExactIf((repo, object_id, attempt, unknown_start), observation = 'run' AND status = 'completed' AND completed_at IS NOT NULL) AS closed_run_only_count,
+            uniqExactIf((repo, observation, object_id, attempt, unknown_start), is_open) AS open_count,
+            uniqExactIf((repo, observation, object_id, attempt, unknown_start), is_open AND open_state = 'still_running') AS still_running_count,
+            uniqExactIf((repo, observation, object_id, attempt, unknown_start), is_open AND open_state = 'end_missing') AS end_missing_count,
+            uniqExactIf((repo, observation, object_id, attempt, unknown_start), is_open AND open_state = 'unknown') AS unknown_open_count,
             uniqExactIf((repo, object_id), observation = 'job' AND did_not_run) AS did_not_run_count,
             uniqExactIf((repo, object_id), observation = 'job' AND invalid_run) AS invalid_run_count,
             if(countIf(is_open AND open_start IS NOT NULL) = 0, NULL,
                 minIf(open_start, is_open AND open_start IS NOT NULL)) AS open_since,
             uniqExactIf(repo, repo IN (SELECT repository FROM events.private_repositories)) AS private_repo_count,
-            uniqExactIf((repo, observation, object_id, attempt), (observation = 'run' AND NOT is_open) OR (observation = 'job' AND NOT is_open AND (NOT did_not_run OR conclusion != 'skipped') AND NOT queue_valid)) AS queue_missing_count,
+            uniqExactIf((repo, observation, object_id, attempt, unknown_start), (observation = 'run' AND NOT is_open) OR (observation = 'job' AND NOT is_open AND (NOT did_not_run OR conclusion != 'skipped') AND NOT queue_valid)) AS queue_missing_count,
             countIf(observation = 'job' AND NOT is_open AND did_not_run AND conclusion != 'skipped' AND NOT queue_valid) AS no_run_queue_missing,
-            uniqExactIf((repo, observation, object_id, attempt), (observation = 'run' AND NOT is_open) OR (observation = 'job' AND NOT is_open AND NOT did_not_run AND NOT invalid_run AND NOT run_valid)) AS run_missing_count,
-            uniqExactIf((repo, object_id, attempt), observation = 'run' AND NOT is_open AND NOT unsplit_valid) AS unsplit_missing_count,
+            uniqExactIf((repo, observation, object_id, attempt, unknown_start), (observation = 'run' AND NOT is_open) OR (observation = 'job' AND NOT is_open AND NOT did_not_run AND NOT invalid_run AND NOT run_valid)) AS run_missing_count,
+            uniqExactIf((repo, object_id, attempt, unknown_start), observation = 'run' AND NOT is_open AND NOT unsplit_valid) AS unsplit_missing_count,
             groupArrayIf((assumeNotNull(queued_at), assumeNotNull(queue_end)), queue_valid) AS queues,
             groupArrayIf((assumeNotNull(started_at), assumeNotNull(run_end)), run_valid) AS runs,
             groupArrayIf((assumeNotNull(unsplit_start), assumeNotNull(unsplit_end)), unsplit_valid) AS unsplit
@@ -287,15 +313,16 @@ FROM (
                 ifNull(observation = 'job' AND started_at IS NOT NULL AND run_end IS NOT NULL AND run_end >= started_at, false) AS run_valid,
                 ifNull(observation = 'run' AND unsplit_start IS NOT NULL AND unsplit_end IS NOT NULL AND unsplit_end >= unsplit_start, false) AS unsplit_valid
             FROM (
-                SELECT * EXCEPT (matched_jobs) FROM (
-                    SELECT *, countIf(observation = 'job' AND attempt != 0) OVER (
-                        PARTITION BY project, issue_key, repo, number, run_id, attempt
-                    ) AS matched_jobs
+                SELECT * EXCEPT (job_attempts) FROM (
+                    SELECT *, groupUniqArrayIf(attempt, observation = 'job') OVER (
+                        PARTITION BY project, issue_key, repo, number, run_id
+                    ) AS job_attempts
                     FROM (
                         SELECT project, issue_key, repo, number, 'job' AS observation, job_id AS object_id, run_id,
                             ifNull(run_attempt, toUInt32(0)) AS attempt, status, queued_at, started_at, completed_at, superseded,
                             is_open, did_not_run, invalid_run, open_start, open_state, conclusion,
-                            if(did_not_run AND conclusion != 'skipped', completed_at, NULL) AS no_run_queue_end
+                            if(did_not_run AND conclusion != 'skipped', completed_at, NULL) AS no_run_queue_end,
+                            CAST(NULL AS Nullable(DateTime64(3, 'UTC'))) AS unknown_start
                         FROM events.issue_ci_jobs(project = {project:String}, issue_key = {issue_key:String})
                         UNION ALL
                         SELECT project, issue_key, repo, number, 'run', run_id, run_id,
@@ -307,10 +334,12 @@ FROM (
                                 superseded, 'unknown',
                                 status IN ('queued', 'waiting', 'requested', 'pending', 'in_progress'), 'still_running',
                                 'unknown') AS open_state, conclusion,
-                            CAST(NULL AS Nullable(DateTime64(3, 'UTC')))
+                            CAST(NULL AS Nullable(DateTime64(3, 'UTC'))),
+                            if(run_attempt IS NULL, started_at, NULL)
                         FROM events.issue_ci_runs(project = {project:String}, issue_key = {issue_key:String})
                     )
-                ) WHERE observation = 'job' OR matched_jobs = 0
+                ) WHERE observation = 'job' OR empty(job_attempts)
+                    OR (attempt != 0 AND NOT has(job_attempts, attempt) AND NOT has(job_attempts, 0))
             )
         )
         GROUP BY GROUPING SETS ((project, issue_key, repo, number), (project, issue_key))
@@ -359,8 +388,8 @@ WHERE repo = '' AND private_repo_count = 0 AND project IN (SELECT project_key FR
 
 GRANT ON CLUSTER events SELECT ON events.pull_request_head_events, SELECT ON events.ci_jobs_by_head,
     SELECT ON events.ci_runs_by_head, SELECT ON events.pull_request_heads, SELECT ON events.issue_ci_jobs,
-    SELECT ON events.issue_ci_runs, SELECT ON events.issue_ci_summary, SELECT ON events.issue_ci_waits,
-    SELECT ON events.issue_ci_totals TO legion_dispatch_reader;
+    SELECT ON events.issue_ci_run_attempts, SELECT ON events.issue_ci_runs, SELECT ON events.issue_ci_summary,
+    SELECT ON events.issue_ci_waits, SELECT ON events.issue_ci_totals TO legion_dispatch_reader;
 
 GRANT ON CLUSTER events SELECT ON events.pull_request_heads_public, SELECT ON events.issue_ci_jobs_public,
     SELECT ON events.issue_ci_runs_public, SELECT ON events.issue_ci_waits_public,

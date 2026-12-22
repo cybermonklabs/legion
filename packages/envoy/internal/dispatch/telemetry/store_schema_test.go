@@ -261,7 +261,7 @@ var readerWithheld = slices.Concat([]string{"bus", "bus_in", "dispatch_events", 
 	"github_rate_hour_callers", "github_rate_listed_callers", "github_rate_holds", "github_rate_readings",
 	"issue_facts", "pull_request_credit_events", "pull_request_credits", "project_default_assignees",
 	"pull_request_facts", "pull_request_deliveries", "timeline_changes", "issue_timeline_rows",
-	"pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_summary"}, timelineViews)
+	"pull_request_head_events", "ci_jobs_by_head", "ci_runs_by_head", "issue_ci_run_attempts", "issue_ci_summary"}, timelineViews)
 
 // timelineViews have a public view, <name>_public, that legion_reader reads.
 var timelineViews = []string{"issue_lives", "issue_state_spans", "issue_pull_requests", "person_waits", "stage_visits",

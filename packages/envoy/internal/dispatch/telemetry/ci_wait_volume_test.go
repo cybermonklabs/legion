@@ -99,6 +99,7 @@ FROM numbers(500000)`,
 		parameterized bool
 	}{
 		{"pull_request_heads", "project, issue_key, repo, number, head_sha, from_at, to_at", true},
+		{"issue_ci_run_attempts", "*", true},
 		{"issue_ci_runs", "*", true},
 		{"issue_ci_waits", "*", true},
 		{"issue_ci_totals", "*", true},

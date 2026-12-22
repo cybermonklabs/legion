@@ -962,17 +962,19 @@ WHERE source_rank = 0 AND event_id IN (SELECT event_id FROM events.dispatch_even
 
 `events.pull_request_heads` gives the recorded head changes of every currently credited pull request: `project`, `issue_key`, `repo`, `number`, `head_sha`, `from_at` and `to_at`. Pull-request, review and review-comment deliveries can carry its head. The times are delivery times, not commit times; the last `to_at` is NULL. A head that was not captured has no row.
 
-`events.issue_ci_jobs` and `events.issue_ci_runs` join those heads to the CI lane by repository and full head SHA. A job or rerun on an earlier head is included even when it finishes after the next push. A commit shared by two credited pull requests appears under both. The job view keeps one job per pull request, including its run, attempt, status, conclusion and queued, started and completed times; a run view gives the corresponding workflow runs and their elapsed time. Unknown times and an unknown attempt remain NULL. Merge-group commits that were never a PR head are not included.
+`events.issue_ci_jobs` and `events.issue_ci_runs` join those heads to the CI lane by repository and full head SHA. A job or rerun on an earlier head is included even when it finishes after the next push. A commit shared by two credited pull requests appears under both. The job view keeps one job per pull request, including its run, attempt, status, conclusion and queued, started and completed times; a run view gives the corresponding workflow runs and their elapsed time. Unknown times and an unknown attempt remain NULL; a job's attempt number is that of its latest captured delivery. Merge-group commits that were never a PR head are not included.
+
+GitHub can omit a delivery's workflow attempt number; the CI lane stores it as 0 and the views give NULL. A missing number is unknown: it is never evidence that two attempts are the same or different. `events.issue_ci_run_attempts` gives `events.issue_ci_runs` and the job view's parent match one row for each run attempt. A run delivery without a number joins its run's one numbered attempt with the same start. If its start is missing, matches no numbered attempt, or matches two, it stays an attempt of unknown number, one for each start. A start is evidence, not proof: an attempt delivered once with a number and once without, with different starts or without a start, appears twice, and two unnumbered attempts of one run with the same start, or both without a start, appear as one.
 
 `events.issue_ci_waits` gives each pull request's observed job queue and execution seconds, unsplit workflow seconds, and counts of observations whose intervals cannot be determined. A credited pull request with no captured job or run has no row; no observation is not zero time. `events.issue_ci_totals` unions those intervals across the issue's pull requests. Only jobs with a completion time and completed workflows contribute durations: an open job or jobless workflow contributes no duration, even when its start is known.
 
-A completed job that was skipped, cancelled or failed before a runner took it, or cancelled with no start or an end before its start, is `did_not_run` and contributes zero run time, even without a completion time. GitHub gives a job cancelled in the queue, or failed before a runner took it, a start equal to its creation time and no runner. For a non-skipped job that did not run, the time from creation to completion is queue time when those timestamps form a valid interval; otherwise the queue interval is missing. For another completed job, an end before its start is `invalid_run`, not a missing run interval. A completed workflow attempt without a captured job contributes unsplit elapsed time because its timestamps do not establish the queue/execution split.
+A completed job that was skipped, cancelled or failed before a runner took it, or cancelled with no start or an end before its start, is `did_not_run` and contributes zero run time, even without a completion time. GitHub gives a job cancelled in the queue, or failed before a runner took it, a start equal to its creation time and no runner. For a non-skipped job that did not run, the time from creation to completion is queue time when those timestamps form a valid interval; otherwise the queue interval is missing. For another completed job, an end before its start is `invalid_run`, not a missing run interval. A completed workflow attempt without a captured job contributes unsplit elapsed time because its timestamps do not establish the queue/execution split. A job of the same run can belong to the attempt when it has the attempt's number or no number, and any job of the run can belong to an attempt without a number. Such a possible match counts the attempt as having jobs: their queue and execution time stand, and the attempt adds no unsplit time and no missing interval. If the attempt in fact had no captured job, its elapsed time is in no total and no count.
 
 Each second is counted once: known job execution takes precedence over unsplit time, which takes precedence over a simultaneous job queue. `unsplit_share` is the unsplit share of the observed union, or NULL if a closed unsplit interval is missing or the union is empty. When no closed job ran and no jobless attempt closed, an absent queue or run interval gives zero. A closed jobless attempt keeps an absent queue or run interval unknown, even if another job was skipped. The queue total is also NULL when no queue interval is known and a non-skipped job that did not run has a missing queue interval. An issue with only an open jobless run has zero queue and execution seconds.
 
 The CI lane supplies job and run timestamps. A first-attempt workflow's creation time is not an attempt-specific queue end, and a rerun keeps the first attempt's creation time. For a workflow with captured jobs, the time from the run's creation to its first job's creation is not counted. A jobless run's queue and execution split is unknown.
 
-An open job is `still_running` when its matching parent run's latest captured state is active and no later omitted delivery supersedes it. It is `end_missing` when that parent is complete, an omitted completion marker is known, its own status is complete without a completion time, or its open start is at least six hours old. Otherwise its state is `unknown`. The parent match uses repository, head SHA, run id and attempt. The six-hour flag is not proof of completion: self-hosted jobs and queues can legitimately last longer.
+An open job is `still_running` when its matching parent run's latest captured state is active and no later omitted delivery supersedes it. It is `end_missing` when that parent is complete, an omitted completion marker is known, its own status is complete without a completion time, or its open start is at least six hours old. Otherwise its state is `unknown`. The parent match uses repository, head SHA, run id and attempt number, as `events.issue_ci_run_attempts` assigns them; a job or run attempt without a number matches no parent. The six-hour flag is not proof of completion: self-hosted jobs and queues can legitimately last longer.
 
 An open jobless attempt is `end_missing` when its captured status is complete without an end or its start, falling back to its queue time, is at least 35 days old. GitHub [limits a workflow run to 35 days](https://docs.github.com/en/actions/reference/limits). Otherwise, a superseded attempt is `unknown`, an active captured status is `still_running`, and any other status is `unknown`. Open jobs and jobless attempts, jobs that did not run, and invalid run intervals have separate counts. An oversize-delivery marker for a later action can supersede the captured state even if an older action arrives afterward. A marker has no run attempt, so a delayed marker may conservatively mark an earlier attempt unknown.
 
@@ -984,7 +986,7 @@ SELECT * FROM events.issue_ci_waits(project = 'VLX', issue_key = 'VLX-4526');
 
 The parameters let the store read the issue's PR heads and CI facts by their keys. A public view also excludes private repositories; a public issue total is withheld when it includes jobs or runs from a private repository. The totals are raw CI observations, not the R16 wait inside a step: they are not clipped to an issue's life or to times when no agent works. `issue_intervals` and the stored `issue_timeline` do not include CI segments. A marker without any captured job or run remains in `events.ci_markers`; these views cannot derive its time interval.
 
-The migration fills none of `events.pull_request_head_events`, `events.ci_jobs_by_head` and `events.ci_runs_by_head` from rows already stored. Until an agent's one-time fill runs after the apply, heads, jobs and runs delivered before the apply are absent, and no count shows them as missing.
+The migration fills none of `events.pull_request_head_events`, `events.ci_jobs_by_head` and `events.ci_runs_by_head` from rows already stored. Until an agent's one-time fill runs after the apply, heads, jobs and runs delivered before the apply are absent, and no count shows them as missing. `events.ci_runs` keys an attempt by repository, run id and attempt number. So its merges can replace one unnumbered attempt of a run with another, and a read with `FINAL` always does: a fill from it cannot restore such an attempt. `events.bus` keeps each delivery the reader inserted, so a fill that reads the run deliveries from it, as `events.ci_runs_mv` does, restores such an attempt while its delivery is there. From the apply on, `events.ci_runs_by_head` also keys an unnumbered attempt by its start, so distinct starts stay apart.
 
 ### events.pull_request_head_events
 
@@ -1021,7 +1023,7 @@ Jobs from the CI lane, keyed by repository, head and job.
 
 ### events.ci_runs_by_head
 
-Workflow run attempts from the CI lane, indexed by repository and head.
+Workflow run attempts from the CI lane, indexed by repository and head. Keyed by repository, head, run id, attempt number and, for an attempt without a number, its start: two such attempts of one run with different starts are two rows.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1124,9 +1126,28 @@ The public rows of `events.issue_ci_jobs`.
 | `open_start` | `Nullable(DateTime64(3, 'UTC'))` | The queued time for a queued job, otherwise its start or queued time; NULL for a closed job. |
 | `open_state` | `String` | `still_running`, `end_missing` or `unknown` for an open job; empty for a closed job. |
 
+### events.issue_ci_run_attempts
+
+Each workflow run attempt on the issue's recorded heads, from `events.ci_runs_by_head`: its latest captured delivery, by action and then delivery time. A delivery without an attempt number joins its run's one numbered attempt with the same start; otherwise it stays an attempt of unknown number, one for each start (see "CI on an issue's pull requests"). `events.issue_ci_runs` and the parent match of `events.issue_ci_jobs` read it; only `legion_dispatch_reader` reads it directly.
+
+| Column | Type | Meaning |
+| --- | --- | --- |
+| `repo` | `LowCardinality(String)` | The repository. |
+| `head_sha` | `String` | The head commit. |
+| `run_id` | `UInt64` | The workflow run id. |
+| `run_attempt` | `UInt32` | The attempt number, given or assigned by its start; 0 if unknown. |
+| `name` | `String` | The workflow name. |
+| `status` | `String` | The run status. |
+| `conclusion` | `String` | The run conclusion. |
+| `run_started_at` | `Nullable(DateTime64(3, 'UTC'))` | When the attempt started. |
+| `updated_at` | `Nullable(DateTime64(3, 'UTC'))` | Its last update. |
+| `created_at` | `Nullable(DateTime64(3, 'UTC'))` | When GitHub created the run, if known. |
+| `received_at` | `DateTime64(3, 'UTC')` | When the latest delivery arrived. |
+| `action_rank` | `UInt8` | The latest delivery's action rank. |
+
 ### events.issue_ci_runs
 
-Each workflow run attempt on a recorded head of a credited pull request.
+Each workflow run attempt on a recorded head of a credited pull request, as `events.issue_ci_run_attempts` gives them.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -1179,7 +1200,7 @@ Per-pull-request and per-issue CI figures; a row with empty `repo` is the issue 
 | `repo` | `LowCardinality(String)` | The repository, or empty for the issue total. |
 | `number` | `UInt64` | The pull request number, or 0 for the issue total. |
 | `job_count` | `UInt64` | Distinct jobs. |
-| `run_only_count` | `UInt64` | Run attempts without a job of a known matching attempt. |
+| `run_only_count` | `UInt64` | Workflow attempts that no captured job of their run can belong to. |
 | `private_repo_count` | `UInt64` | Private repositories represented in this row's observations. |
 | `open_count` | `UInt64` | Distinct open jobs and jobless workflow attempts. |
 | `still_running_count` | `UInt64` | Open jobs or jobless attempts classified as still running. |
@@ -1207,7 +1228,7 @@ The pull-request rows of `events.issue_ci_summary`.
 | `repo` | `LowCardinality(String)` | The repository. |
 | `number` | `UInt64` | The pull request number. |
 | `job_count` | `UInt64` | Distinct jobs. |
-| `run_only_count` | `UInt64` | Run attempts without a job of a known matching attempt. |
+| `run_only_count` | `UInt64` | Workflow attempts that no captured job of their run can belong to. |
 | `open_count` | `UInt64` | Distinct open jobs and jobless workflow attempts. |
 | `still_running_count` | `UInt64` | Open jobs or jobless attempts classified as still running. |
 | `end_missing_count` | `UInt64` | Open jobs or jobless attempts flagged as missing an end. |
@@ -1234,7 +1255,7 @@ The public rows of `events.issue_ci_waits`.
 | `repo` | `LowCardinality(String)` | The repository. |
 | `number` | `UInt64` | The pull request number. |
 | `job_count` | `UInt64` | Distinct jobs. |
-| `run_only_count` | `UInt64` | Run attempts without a job of a known matching attempt. |
+| `run_only_count` | `UInt64` | Workflow attempts that no captured job of their run can belong to. |
 | `open_count` | `UInt64` | Distinct open jobs and jobless workflow attempts. |
 | `still_running_count` | `UInt64` | Open jobs or jobless attempts classified as still running. |
 | `end_missing_count` | `UInt64` | Open jobs or jobless attempts flagged as missing an end. |
@@ -1259,7 +1280,7 @@ The issue-total rows of `events.issue_ci_summary`.
 | `project` | `LowCardinality(String)` | The issue's project. |
 | `issue_key` | `String` | The credited issue. |
 | `job_count` | `UInt64` | Distinct jobs. |
-| `run_only_count` | `UInt64` | Run attempts without a job of a known matching attempt. |
+| `run_only_count` | `UInt64` | Workflow attempts that no captured job of their run can belong to. |
 | `open_count` | `UInt64` | Distinct open jobs and jobless workflow attempts. |
 | `still_running_count` | `UInt64` | Open jobs or jobless attempts classified as still running. |
 | `end_missing_count` | `UInt64` | Open jobs or jobless attempts flagged as missing an end. |
@@ -1284,7 +1305,7 @@ The public rows of `events.issue_ci_totals`.
 | `project` | `LowCardinality(String)` | The issue's project. |
 | `issue_key` | `String` | The credited issue. |
 | `job_count` | `UInt64` | Distinct jobs. |
-| `run_only_count` | `UInt64` | Run attempts without a job of a known matching attempt. |
+| `run_only_count` | `UInt64` | Workflow attempts that no captured job of their run can belong to. |
 | `open_count` | `UInt64` | Distinct open jobs and jobless workflow attempts. |
 | `still_running_count` | `UInt64` | Open jobs or jobless attempts classified as still running. |
 | `end_missing_count` | `UInt64` | Open jobs or jobless attempts flagged as missing an end. |
