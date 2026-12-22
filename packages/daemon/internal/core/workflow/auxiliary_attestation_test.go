@@ -181,3 +181,65 @@ func TestAStoredAttestationFromARemovedTargetDoesNotHoldTheMerge(t *testing.T) {
 		t.Fatalf("N still waits for evidence the plan no longer declares: %+v (effects %v)", got, kindsOf(effects))
 	}
 }
+
+func TestLosingAnAuxiliaryWorkerOwesOnlyItsExactEntryAgain(t *testing.T) {
+	t.Parallel()
+	s, effects := Step(auxiliaryGateState(), NewSettle(200))
+	owes := auxiliaryOwes(effects, "t")
+	if len(owes) != 2 || owes[0].Entry != 8 {
+		t.Fatalf("need two distinct extra entries, got %+v", owes)
+	}
+	s.Owed = slices.DeleteFunc(slices.Clone(s.Owed), func(o Owed) bool { return o.Task == "t" && o.Entry == 8 })
+	s.OpenRuns = []OpenRun{{Task: "t", Place: 1, Role: Tester, Claim: cTester, Entry: 8, Generation: 3, Auxiliary: true}}
+	lost := NewWorkerLost(201, WorkerLost{Claim: cTester, Role: Tester})
+	next, effects := Step(s, lost)
+	if len(effects) != 2 || effects[0].Kind != EffectOweEntry || effects[1].Kind != EffectOpen {
+		t.Fatalf("want only the exact entry owed again, got %v", kindsOf(effects))
+	}
+	if got := effects[0].Owe; got.Entry != 8 || got.Place != 1 || got.Claim != cTester ||
+		!reflect.DeepEqual(got.AuxiliaryRead, owes[0].AuxiliaryRead) {
+		t.Fatalf("lost worker's exact read or entry changed: %+v", got)
+	}
+	if !reflect.DeepEqual(s.Tasks, next.Tasks) || !reflect.DeepEqual(s.Rows, next.Rows) {
+		t.Fatal("losing the extra worker changed the ordinary steps")
+	}
+	if _, duplicate := Step(next, lost); len(duplicate) != 0 {
+		t.Fatalf("an extra run already owed again must not restart twice: %v", kindsOf(duplicate))
+	}
+}
+
+func TestACoReadAttesterCannotHoldAnInputAtTheMergeGate(t *testing.T) {
+	t.Parallel()
+	for _, merging := range []bool{false, true} {
+		s := auxiliaryGateState()
+		a, m, tester := taskIn(t, s, "a"), taskIn(t, s, "m"), taskIn(t, s, "t")
+		a.PassedHeadOnMain = false
+		if merging {
+			a.Line = ownHeadMergeLine()
+		}
+		c := doneInput("c", cImplD, "hc")
+		c.State = TaskPassed
+		d := Task{ID: "d", State: TaskRunning, Needs: []string{"m"}, Line: implementing("impl-d")}
+		tester.Needs, tester.AttestationTargets, tester.Line = []string{"a", "c"}, []string{"a", "c"}, tester.Line[:1]
+		tester.At = 1
+		u := Task{ID: "u", State: TaskRunning, Needs: []string{"c", "d"}, AttestationTargets: []string{"c", "d"}, Line: tester.Line}
+		m.ReadCompared = []Input{{Key: "a", Head: "ha"}, {Key: "attestation:a:t:1", Head: "ht"}}
+		m.JoinedInputs = append(slices.Clone(m.ReadCompared), Input{Key: "head:m", Head: "hm"})
+		s.Tasks = []Task{a, c, d, m, tester, u}
+		s.Evidence = []Attestation{
+			{Task: "a", Attester: "t", Position: 1, Entry: 7, SourceHead: "ha", ReadHead: "ht", Verdict: VerdictPass},
+			{Task: "c", Attester: "t", Position: 1, Entry: 7, SourceHead: "hc", ReadHead: "ht", Verdict: VerdictPass},
+		}
+		next, effects := Step(s, NewSettle(201))
+		if got := taskIn(t, next, "a"); got.State != TaskPassed || got.PassedHead != "ha" {
+			t.Fatalf("settle must not finish A while its co-read attester U has not reported: %+v", got)
+		}
+		got := taskIn(t, next, "m")
+		if merging && !WaitsAtMergeGate(got) {
+			t.Fatalf("M gave a self-merging input credit before its own merge: %+v", got)
+		}
+		if !merging && (got.At != 2 || got.Wait != "") {
+			t.Fatalf("U attests only a co-read input, but M is held at %d/%s: %v", got.At, got.Wait, kindsOf(effects))
+		}
+	}
+}
