@@ -129,7 +129,9 @@ func TestAHandBackOutlastsARequestSentOnAGateReadBeforeTheClose(t *testing.T) {
 	t.Logf("gate written %s open until %s; closed %s; the listener's listing struck its hold until %s; the hand-back carried %s and lowered the fence to %s",
 		opened.UTC().Format(time.RFC3339Nano), until.UTC().Format(time.RFC3339Nano), closed.UTC().Format(time.RFC3339Nano),
 		hold.Until.UTC().Format(time.RFC3339Nano), result.report.hold.Until.UTC().Format(time.RFC3339Nano), result.report.fence.UTC().Format(time.RFC3339Nano))
-	if limit, found := h.earlierDispatchHeld(); !found || limit.Until.Before(hold.Until) {
+	// Postgres keeps the ledger's until to the microsecond; the hold, struck on the real clock, has
+	// nanoseconds.
+	if limit, found := h.earlierDispatchHeld(); !found || limit.Until.Before(hold.Until.Truncate(time.Microsecond)) {
 		t.Errorf("after the hand-back the earlier sweep reads %+v (found %v), want a limit to the listener's hold until %s: it resumes inside GitHub's limit",
 			limit, found, hold.Until.Format(time.RFC3339Nano))
 	}

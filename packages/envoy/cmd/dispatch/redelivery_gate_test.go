@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -453,16 +454,20 @@ func TestRedeliveryHandoffHandsTheSweepBackOnceTheLeaseIsFree(t *testing.T) {
 	}
 }
 
-// A Dispatch of this release stopped while it waits for admission to the registry of live server
-// processes returns from serve with no shutdown (startup_http.go's admission wait), so no close of
-// the lease pool holds its exit: waitCancel's wait for the gate (startGitHubLoops) is the only
-// thing that keeps the process alive until its hand-back is done. Here a live peer with another
-// signing key and no NATS, so no gate of its own, keeps the process waiting; the waiting process
-// takes the earlier sweep's lease and opens the gate over a listener hold of ten minutes. At its
-// SIGTERM it logs the hand-back, the GitHub rate limits the earlier sweep reads hold the listener's
-// hold, the gate is closed, the lease is free, and the fence ends with the hold: a tick a period
-// before its end is served and one a period after it is not.
-func TestAProcessStoppedWhileWaitingForAdmissionHandsTheSweepBack(t *testing.T) {
+// gateKeyWarning is the WARN a Dispatch of this release logs as its gate starts, naming the key the
+// listener's sweep must wait on: the two programs' hook settings must name the same hook.
+const gateKeyWarning = `level=WARN msg="dispatch: webhook redelivery gate: the listener's sweep sends only while this process keeps this key open, so the listener's ENVOY_WEBHOOK_REDELIVERY_HOOK must equal DISPATCH_REDELIVERY_HOOK" key=gate hook=""`
+
+// A Dispatch of this release takes the earlier sweep's lease only once it is admitted to serve, so
+// a start that fails, at any of the fatal steps before admission, leaves the earlier sweep
+// unfenced. Here a live peer with another signing key, and no NATS so no gate of its own, keeps
+// the process waiting for admission (processes.Register's wait); for ten seconds of that wait, two
+// tries for the lease and five renewals, the lease stays free and no period of the earlier sweep is
+// served. Once the peer stops, the process is admitted, takes the lease and opens the gate over a
+// listener hold of ten minutes; at its SIGTERM it hands the lease back, the GitHub rate limits the
+// earlier sweep reads hold the listener's hold, and the fence ends with that hold. As its gate
+// starts it warns which key the listener's sweep must wait on.
+func TestAProcessTakesTheEarlierSweepsLeaseOnlyOnceAdmitted(t *testing.T) {
 	t.Parallel()
 	// Two Dispatch processes at once: the live peer, and the one waiting for admission beside it.
 	dispatchSlots.reserve(t, 2)
@@ -486,23 +491,40 @@ func TestAProcessStoppedWhileWaitingForAdmissionHandsTheSweepBack(t *testing.T) 
 		t.Fatalf("write the listener's hold: %v", err)
 	}
 	waiting := startDispatchProcessWith(t, dsn, dispatchOptions{NATSURL: natsURL, SkipProvision: true, SigningKey: "a-key-the-peer-does-not-share"})
-	waiting.WaitForOutput(t, registryRefusalLine, "dispatch: webhook redelivery gate open")
+	waiting.WaitForOutput(t, registryRefusalLine)
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+		held, err := duty.LeaseHeld(t.Context(), database.Pool, earlierSweepLease)
+		if err != nil {
+			t.Fatalf("read the earlier sweep's lease: %v", err)
+		}
+		served, err := duty.PeriodServed(t.Context(), database.Pool, earlierSweepLease, time.Now().Add(time.Hour), earlierSweepPeriod)
+		if err != nil {
+			t.Fatalf("read the earlier sweep's period: %v", err)
+		}
+		if held || served {
+			t.Fatalf("while it waits for admission the process holds the earlier sweep's lease %v, and that sweep's period an hour on is served %v: a start that fails now leaves the earlier sweep fenced:\n%s",
+				held, served, waiting.Output.String())
+		}
+	}
+	peer.Terminate(t)
+	peer.WaitExit(t, "SIGTERM")
+	waiting.WaitForOutput(t, "dispatch: registered this server process", "dispatch: webhook redelivery gate open")
 	if gate, _, err := redeliver.ReadGate(state, ""); err != nil || !gate.Until.After(time.Now()) {
-		t.Fatalf("with the waiting process holding the lease the gate reads %+v, %v; want it open", gate, err)
+		t.Fatalf("once admitted the gate reads %+v, %v; want it open", gate, err)
 	}
 	waiting.Terminate(t)
 	waiting.WaitExit(t, "SIGTERM")
 	output := waiting.Output.String()
 	if !strings.Contains(output, "dispatch: webhook redelivery gate: handed the earlier sweep back its lease") {
-		t.Fatalf("the process stopped while waiting for admission logged no hand-back:\n%s", output)
+		t.Fatalf("the admitted process logged no hand-back at its SIGTERM:\n%s", output)
+	}
+	if !strings.Contains(output, gateKeyWarning) {
+		t.Fatalf("the process did not warn which key the listener's sweep must wait on, want %s:\n%s", gateKeyWarning, output)
 	}
 	limit, found, err := ratelimit.New(database.Pool).Get(t.Context(), ratelimit.RedeliveryScope(""))
 	if err != nil || !found || !limit.Until.Equal(until) {
 		t.Fatalf("after the stop the earlier sweep's backoff reads %+v (found %v, %v), want the listener's hold until %s:\n%s",
 			limit, found, err, until.Format(time.RFC3339), output)
-	}
-	if gate, _, err := redeliver.ReadGate(state, ""); err != nil || !gate.Until.IsZero() {
-		t.Fatalf("after the stop the gate reads %+v, %v; want it closed", gate, err)
 	}
 	if held, err := duty.LeaseHeld(t.Context(), database.Pool, earlierSweepLease); err != nil || held {
 		t.Fatalf("after the stop the earlier sweep's lease is held %v, %v; want it free", held, err)
@@ -515,5 +537,56 @@ func TestAProcessStoppedWhileWaitingForAdmissionHandsTheSweepBack(t *testing.T) 
 			t.Fatalf("after the stop a tick due %s is served %v, %v; want %v: the fence ends with the listener's hold %s",
 				tick.due.Format(time.RFC3339), served, err, tick.served, until.Format(time.RFC3339))
 		}
+	}
+}
+
+// A gate this database wrote before it was restored from a backup, or moved, does not stop the
+// next take: the reviewer's case at 0f2066e0858, whose epochs were transaction ids, which such a
+// database draws again from below the one stored. Here the bucket's gate names an epoch a million
+// transaction ids above this database's, and a gate that runs must open its own within 20 s.
+func TestAGateStoredBeforeARestoreDoesNotStopTheNextTake(t *testing.T) {
+	t.Parallel()
+	h := newHandoff(t, "")
+	var txid int64
+	if err := h.pool.QueryRow(t.Context(), `select txid_current()`).Scan(&txid); err != nil {
+		t.Fatalf("read the database's transaction id: %v", err)
+	}
+	stored := redeliver.GateState{Until: time.Now().Add(time.Hour), Holder: "before the restore", Epoch: txid + 1_000_000}
+	if _, err := redeliver.WriteGate(h.state, h.hook, stored, 0); err != nil {
+		t.Fatalf("write the gate from before the restore: %v", err)
+	}
+	run := startGate(t, h, nil)
+	var gate redeliver.GateState
+	for end := time.Now().Add(20 * time.Second); time.Now().Before(end); time.Sleep(250 * time.Millisecond) {
+		read, _, err := redeliver.ReadGate(h.state, h.hook)
+		if err != nil {
+			t.Fatalf("read the gate: %v", err)
+		}
+		if gate = read; gate.Holder == run.gate.holder && gate.Until.After(time.Now()) {
+			return
+		}
+	}
+	t.Fatalf("20 s after the gate started the bucket's gate reads %+v, want one this run opened: a gate stored under epoch %d stops every take of this database:\n%s",
+		gate, stored.Epoch, run.logs.String())
+}
+
+// `envoy-dispatch redelivery-handoff` closes any gate, whatever epoch it names: it holds the lease,
+// so whoever wrote that gate holds it no longer. Here the bucket's gate names the largest epoch
+// there is, which no take can pass; the command hands the sweep back, and a gate that runs after it
+// opens its own.
+func TestRedeliveryHandoffClosesAGateNoTakeCanPass(t *testing.T) {
+	t.Parallel()
+	h := newHandoff(t, "")
+	if _, err := redeliver.WriteGate(h.state, h.hook, redeliver.GateState{Until: time.Now(), Holder: "unpassable", Epoch: math.MaxInt64}, 0); err != nil {
+		t.Fatalf("write the gate no take can pass: %v", err)
+	}
+	env := envGetter(map[string]string{"DATABASE_URL": h.pool.Config().ConnString(), "NATS_URLS": h.natsURL})
+	var stdout, stderr bytes.Buffer
+	if code := runSubcommand(t.Context(), []string{"redelivery-handoff"}, env, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), "redelivery-handoff: handed back: gate_closed=true") {
+		t.Fatalf("redelivery-handoff over a gate no take can pass: exit %d, want 0 with the gate closed:\n%s%s", code, stdout.String(), stderr.String())
+	}
+	run := startGate(t, h, nil)
+	if gate := run.openGate(t, 0); gate.Holder != run.gate.holder || gate.Epoch == math.MaxInt64 {
+		t.Fatalf("after the command the gate reads %+v, want the run's own", gate)
 	}
 }

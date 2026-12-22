@@ -472,3 +472,30 @@ func TestAHoldCarryPassLogsTheCarryItCouldNotMake(t *testing.T) {
 		})
 	}
 }
+
+// The carry continues a run of strikes whose hold has ended less than ratelimit.StrikeReset ago,
+// the hour both sides' strike rules keep a run for (redeliver's hold.struck, the ledger's Strike),
+// so a limit the listener meets soon after doubles the earlier sweep's run rather than starting at
+// one minute. Here the earlier Dispatch's sweep met three limits, so its last hold was four
+// minutes, and that hold ended six minutes ago; after a carry the listener meets a limit with
+// GitHub's wait of one second, and its hold is the run's fourth strike, eight minutes.
+func TestTheCarryContinuesARunOfStrikesWhoseHoldEndedLessThanAnHourAgo(t *testing.T) {
+	t.Parallel()
+	h := newHandoff(t, "")
+	scope := ratelimit.RedeliveryScope(h.hook)
+	for range 3 {
+		h.strike(scope, 0)
+	}
+	limit, _ := h.row(scope)
+	h.age(scope, time.Until(limit.Until)+6*time.Minute)
+	h.carryOnce()
+	h.webhook.Limit(http.MethodGet, http.StatusTooManyRequests, http.Header{"Retry-After": {"1"}})
+	if _, listings, _ := h.sweep(); listings != 1 {
+		t.Fatalf("the listener's sweep sent %d listings, want the one GitHub limited", listings)
+	}
+	hold := h.bucketHold()
+	if hold.Strikes != 4 || hold.Until.Sub(hold.StruckAt) < 8*time.Minute {
+		t.Fatalf("the listener's hold after its limit is %+v, a %s hold of strike %d; want the earlier run's fourth strike, eight minutes",
+			hold, hold.Until.Sub(hold.StruckAt), hold.Strikes)
+	}
+}
