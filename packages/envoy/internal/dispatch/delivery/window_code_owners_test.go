@@ -1013,7 +1013,7 @@ func migrateSavedWindowLists(t *testing.T, pool *store.Pool) {
 		drop view merge_window_current_file_lists;
 		drop table merge_window_base_force_pushes;
 		drop table if exists merge_window_file_bootstrap_budget;
-		delete from schema_migrations where version = 20261222114700`); err != nil {
+		delete from schema_migrations where version = 20261222175400`); err != nil {
 		t.Fatal(err)
 	}
 	if err := (&store.Store{Pool: pool}).Migrate(t.Context()); err != nil {
