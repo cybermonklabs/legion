@@ -1534,7 +1534,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   else if stands == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
-    else if branchOnlyImplementation s t || appliesImplementation pr then
+    else if appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
