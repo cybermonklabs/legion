@@ -330,7 +330,12 @@ func TestAClosedTreeRetiresAReviewerWaitingForItsPullRequest(t *testing.T) {
 
 			applyFact(t, pool, "dispatch", "backlog", intake.DispatchIssue{Key: issue, Type: "issue.updated",
 				Seq: 6, Status: "backlog", ResolvedRepo: "acme/widgets", Title: "Workflow", Rank: "U"}, engine)
-			applyFact(t, pool, "outbox", "linger", intake.LingerExpired{Issue: issue, Generation: 1}, engine)
+			var queued bool
+			if err := pool.QueryRow(ctx, `select exists (select 1 from outbox
+				where issue = $1 and kind = 'supervise' and payload->>'op' = 'tree_close'
+				and payload->>'role' = 'reviewer' and next_at <= $2)`, issue, now).Scan(&queued); err != nil || !queued {
+				t.Fatalf("parking the root queued a due reviewer close = %t, error %v; want one in the same fact", queued, err)
+			}
 			for range 2 {
 				now = now.Add(time.Second)
 				rows, err := runner.listDue(ctx, issue, []record.OutboxKind{record.OutboxKindSupervise}, now)
