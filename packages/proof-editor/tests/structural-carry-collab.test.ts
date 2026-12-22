@@ -6566,18 +6566,19 @@ function attributesOf(doc: Y.Doc, unitId: string): string {
   return marksKey({ item, unit: unit.getAttributes() });
 }
 
-/** A letter or inline element of a text, by id. */
+/** A letter or inline element of a text, by id, and a letter's look where a write record reads it. */
 interface TextLetter {
   readonly id: string;
   readonly letter: string | undefined;
+  readonly look?: string;
 }
 
 /**
  * For each transaction of a carry's write on `doc` that added items for the page's client, those
  * items in clock order, each character, by id with its character, and each inline element; the
- * letters of the text it wrote into, before the write and after it, in order; and the letters and
- * inline elements of the element holding that text, or the inline element it added, before and
- * after, in order.
+ * letters of the text it wrote into, before the write and after it, in order, each in its look
+ * then; and the letters and inline elements of the element holding that text, or the inline
+ * element it added, before and after, in order.
  */
 function recordCarryWrites(doc: Y.Doc): {
   readonly added: readonly TextLetter[];
@@ -6623,17 +6624,23 @@ function recordCarryWrites(doc: Y.Doc): {
       !item.deleted,
     ];
     const lettersOf = (of: Y.XmlText | undefined, before: TextLetter[], after: TextLetter[]) => {
-      for (let item = of?._start ?? null; item !== null; item = item.right) {
+      if (of === undefined) return;
+      const looksThen = looksIn(
+        of,
+        (format) =>
+          !(format.id.client === doc.clientID && format.id.clock >= start) &&
+          (!format.deleted || Y.isDeleted(transaction.deleteSet, format.id))
+      );
+      const looksNow = looksIn(of, (format) => !format.deleted);
+      for (let item = of._start; item !== null; item = item.right) {
         if (!(item.content instanceof Y.ContentString)) continue;
         for (let at = 0; at < item.content.str.length; at++) {
           const clock = item.id.clock + at;
-          const letter = {
-            id: itemKey({ client: item.id.client, clock }),
-            letter: item.content.str[at],
-          };
+          const id = itemKey({ client: item.id.client, clock });
+          const letter = item.content.str[at];
           const [then, now] = counts(item, clock);
-          if (then) before.push(letter);
-          if (now) after.push(letter);
+          if (then) before.push({ id, letter, look: looksThen.get(id) });
+          if (now) after.push({ id, letter, look: looksNow.get(id) });
         }
       }
     };
@@ -9404,6 +9411,13 @@ function describeLook(look: string): string {
   return names.length === 0 ? look[0] : `${look[0]} (${names.join(", ")})`;
 }
 
+/** The writer the authorship mark of `look` names, if it holds one. */
+function authorshipOf(look: string): string | undefined {
+  if (look.startsWith("<")) return undefined;
+  const marks = JSON.parse(look.slice(1)) as [string, { readonly by?: string }][];
+  return marks.find(([key]) => key === "proofAuthored")?.[1].by;
+}
+
 describe("generated: other writers type beside Bob's deletes, then a structural edit", () => {
   const ALPHABET = "abcde";
   // CI runs 60 seeds; a sweep runs more with the same bytes. The merge group's sweep starts past
@@ -9623,30 +9637,34 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
    * the collected-items limit, the copy it aligns against as Bob's twin held it after the frame,
    * read as Alice's edit wrote it instead, and the breaks his page kept, read from his own edits
    * instead; in the record of Bob's view, the inline nodes each of his deletes took, read by
-   * place instead of by item. Or what it takes from `judgeSeed`: the carry itself, so the run
-   * judged is main's; the order and looks of the copy's items main keeps compared against main,
-   * so that they compare against the run with no structural edit; the check of every other
-   * item's place among the copy's letters; the recorded deletes, format changes and moves of the
-   * typist or a third writer, or that writer's own typing, which keep a copy item's order and
-   * looks against that run, or with them a letter an editor rewrite around Bob's break wrote
-   * again or his Undo restored; the comeback's judging of a deleted letter's own order and look
-   * against main; the record's stated places in the order, the place of a carried run between two
-   * equal letters, the place of a carried item beside letters a rewrite wrote again or an Undo
-   * restored, or there of a letter the thirteenth case lets read once more, the place of the
-   * fourth case's rest after its copy, the place of a carried run at a gap's start, or the
-   * either-order exception; the judging of a restored character read twice by item, or of the
-   * no-edit run's letter of the typist's own break edit as his authored spare; a look the
-   * record gives a letter; a look in a run of equal letters, or in a stretch equal to the stretch
-   * beside it, or there in main's read; or one of the stated letter cases: a third writer's or the
-   * Undo's typed letter lost, Bob's break lost in the no-marker reading, the replacing writer's
-   * letter typed before an equal letter Bob deleted lost under the collected-items limit, the
-   * second case's comeback or the thirteenth case; or, beside a third writer or the Undo, an order
-   * whose items
-   * main holds stand in main's relative order, or the place of a carried character among the
-   * edits of that writer or the Undo, or its need of such an edit beside it; or the comparison by
-   * content of the letters in a run of equal letters, so that they
-   * compare by item, a run that only main's read holds, or its count with the letters a stated
-   * case loses there.
+   * place instead of by item; or a new item a carry's write added off its run's place, named by
+   * the item it stands for by place. Or what it takes from `judgeSeed`: the carry itself, so the
+   * run judged is main's; the order and looks of the copy's items main keeps compared against
+   * main, so that they compare against the run with no structural edit; the items the carry did
+   * not place that main keeps, the letters Alice typed after her edit and those an editor wrote
+   * again after a carried break among them, judged against main in the order and, for those
+   * letters, the looks, so that only the copy's items untouched by a recorded edit are; the check
+   * of every other item's place among the copy's letters; the recorded deletes, format changes and
+   * moves of the typist or a third writer, or that writer's own typing, which keep a copy item's
+   * order and looks against that run, or with them a letter an editor rewrite around Bob's break
+   * wrote again or his Undo restored; the comeback's judging of a deleted letter's own order and
+   * look against main; the record's stated places in the order, for Bob's carried breaks or for a
+   * carried letter beside a run of equal letters, the place of a carried item beside letters a
+   * rewrite wrote again or an Undo restored, or there of a letter the thirteenth case lets read
+   * once more, the place of the fourth case's rest after its copy, the place of a carried run at a
+   * gap's start, or the either-order exception, or in it the items the run's writer never saw; the
+   * judging of a restored character read twice by item, or of the no-edit run's letter of the
+   * typist's own break edit as his authored spare; a look the record gives a letter; a look in a
+   * run of equal letters, or in a stretch equal to the stretch beside it, or there in main's read;
+   * or one of the stated letter cases: a third writer's or the Undo's typed letter lost, an item
+   * lost in the no-marker reading, the replacing writer's letter typed before an equal letter Bob
+   * deleted lost under the collected-items limit, the second case's comeback, the late delete or
+   * the thirteenth case; or, beside a third writer or the Undo, the bound of that family to items
+   * the record shows that writer's or the Undo's edits touched, an order whose items main holds
+   * stand in main's relative order, or the place of a carried character among the edits of that
+   * writer or the Undo, or its need of such an edit beside it; or the comparison by content of the
+   * letters in a run of equal letters, so that they compare by item, a run that only main's read
+   * holds, or its count with the letters a stated case loses there.
    */
   type Without =
     | keyof Cases
@@ -9668,19 +9686,21 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     | "names by swap"
     | "break by place only"
     | "nodes by place"
+    | "the diff's new items by place"
     | "the carry"
     | "copy items against main"
+    | "unplaced items against main"
     | "mixed pairs"
     | "edited copy items"
     | "typed copy items"
     | "rewritten letters as edits"
     | "rewritten stretches"
+    | "stretches in the head's read"
     | "the fourth case's rest after its copy"
     | "a typist's break letter"
     | "the typed letter before a deleted one"
     | "a restored character read twice"
     | "looks in main"
-    | "a carried run in a run"
     | "the thirteenth case's places"
     | "stated losses in a run"
     | "the comeback's order and look"
@@ -9689,15 +9709,20 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     | "stretch runs"
     | "a run at a gap's start"
     | "either order"
+    | "either order by the record"
+    | "the tie bound"
     | "the thirteenth case's copies"
-    | "stated places"
+    | "stated break places"
+    | "stated letter places"
     | "looks in a run"
     | "the third-writer family"
+    | "the third-writer bound"
     | "the third-writer order"
     | "the third writer's carried place"
     | "carried places beside any letter"
     | "runs in main"
     | "the second case's comeback"
+    | "the late delete"
     | "equal letters by item"
     | "named findings";
   /**
@@ -9770,6 +9795,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       readonly case?: string;
       /** Whether a carry writes it, at a place the record gives, rather than Alice's copy. */
       readonly carried: boolean;
+      /** The eighth case's pair the letter is in, by index, and whether at least one stands. */
+      readonly pair?: { readonly index: number; readonly atLeastOne: boolean };
     }[];
     /** The letters Bob or Carol deleted, by name. */
     readonly deletedNames: ReadonlySet<string>;
@@ -9785,19 +9812,56 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     /** The letters Alice typed after her structural edit. */
     readonly later: ReadonlySet<string>;
     /**
-     * Whether Alice's structural edit reached Bob's page in the answer of a reconnect whose server
-     * writes no marker.
+     * The typists whose page made its edits unseen, offline, and reconnected, where that
+     * reconnect's answer, from a server that writes no marker, brought Alice's structural edit:
+     * Bob in a reconnect, and Carol where neither had her edit first.
      */
-    readonly replacedUnmarked: boolean;
+    readonly unmarked: ReadonlySet<string>;
+    /** The names each typist's page did not show when that typist typed: Bob's, and Carol's. */
+    readonly unseenBy: ReadonlyMap<string, ReadonlySet<string>>;
+    /**
+     * The nearest names on each side of the item `name` in its writer's view, when that writer
+     * typed it, that Alice's copy holds.
+     */
+    readonly around: (name: string) => {
+      readonly left: string | undefined;
+      readonly right: string | undefined;
+    };
+    /** The letters y-prosemirror's diff wrote away from their writer's caret, by place. */
+    readonly movedByDiff: ReadonlySet<string>;
+    /**
+     * The writers the record gives `name`, each with the letter (none for a break) and the
+     * authorship mark it gives that name there: its typist, and each page whose own edit wrote
+     * it again.
+     */
+    readonly writersOf: (name: string) => readonly {
+      readonly page: string;
+      readonly letter: string | undefined;
+      readonly mark: string | undefined;
+    }[];
     /** Whether a transaction that replaced the item on Bob's page brought collected structs. */
     readonly collectedArrived: boolean;
+    /** Whether Alice's writes reached Bob's page live, one frame each. */
+    readonly separateFrames: boolean;
     /**
-     * The items Carol deleted, formatted or wrote again in her merge, and those Bob's Undo
-     * restored: the third writer's and the Undo's recorded edits other than Carol's typing.
+     * The items Carol deleted, reused or wrote again in her merge, and those Bob's Undo
+     * restored, the third writer's and the Undo's recorded edits other than Carol's typing:
+     * each with the letters typed by the edit behind each of its touches. A touch vouches for
+     * none of its own edit's letters; the Undo's restore types none.
      */
-    readonly thirdEdited: ReadonlySet<string>;
+    readonly thirdEdited: ReadonlyMap<string, readonly ReadonlySet<string>[]>;
+    /**
+     * Each letter Carol's edit typed, with the letters that edit typed: her typing vouches for
+     * none of them.
+     */
+    readonly sameEdit: ReadonlyMap<string, ReadonlySet<string>>;
     /** The letters and breaks Bob deleted. */
     readonly typistDeleted: ReadonlySet<string>;
+    /**
+     * The letters and breaks Bob typed that Alice's view never held and that Carol deleted, where
+     * her delete reached his page in a frame after the one that replaced his element.
+     */
+    readonly lateDeleted: ReadonlySet<string>;
     /**
      * The item a page's carry deleted and wrote again as `id`, and its look then, where only the
      * carry's rewrite record names `id`.
@@ -9810,6 +9874,19 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
      * of the read stands for that letter, to the item it carries.
      */
     readonly carries: (read: readonly Token[]) => ReadonlyMap<string, string>;
+    /**
+     * Where a page's carry write named `id`, by the items its transaction added or by place
+     * among them: the typist of that page, the item's letter and look right after the write, and
+     * whether the item stands by place for one the text held there before the write.
+     */
+    readonly writtenFor: (id: string) =>
+      | {
+          readonly page: string;
+          readonly letter: string | undefined;
+          readonly look: string | undefined;
+          readonly displaced: boolean;
+        }
+      | undefined;
     /**
      * The items of `read` that a page's carry wrote for its own writer's insert: a hard break Bob
      * inserted, the letter he typed again, or a letter Carol typed.
@@ -10363,6 +10440,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       // The twin whose copy was read again where the carry read a series as one frame: after that,
       // the harness has written Bob's queued carry into it, which the copy must not count.
       let copiedTwin: string | undefined;
+      // Each item a remote transaction deleted on Bob's page after the one that replaced the item.
+      const deletedAfterCopy = new Set<string>();
       {
         let holding = elementById(bob.doc, unitId)._item?.id;
         let before: typeof replacedChildren = [];
@@ -10385,6 +10464,15 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         });
         bob.doc.on("afterTransaction", (transaction: Y.Transaction) => {
           if (transaction.local) return;
+          if (replaced) {
+            for (const [client, deletes] of transaction.deleteSet.clients) {
+              for (const { clock, len } of deletes) {
+                for (let at = clock; at < clock + len; at++) {
+                  deletedAfterCopy.add(itemKey({ client, clock: at }));
+                }
+              }
+            }
+          }
           // A later message of a reconnect's state answer that the carry reads with the series
           // reads with it here too, through the carry's own reader (`answerReading`).
           const reading = carryRead.answerReading(transaction, bob.series, bobsClients);
@@ -10629,8 +10717,14 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       // Carol's item of each letter her edit wrote again, by item.
       const carolRewriteIds = new Map<string, string>();
       // The letters whose items y-prosemirror's diff kept inside the range Carol's edit selected
-      // and gave a look her edit wrote on her letters, read from her page's own update.
+      // and gave a look her edit wrote on her letters, read from her page's own update; for each
+      // letter she typed, the letters that edit typed; and for each item her edit deleted, reused
+      // or wrote again, the letters typed by each edit that did.
       const carolReused = new Set<string>();
+      const carolSameEdit = new Map<string, ReadonlySet<string>>();
+      const carolTouches = new Map<string, ReadonlySet<string>[]>();
+      const touchedBy = (name: string, edit: ReadonlySet<string>) =>
+        carolTouches.set(name, [...(carolTouches.get(name) ?? []), edit]);
       /**
        * Carol's edit as a seed draws it, in her text of `tokens`: at a neighbour of a letter Bob
        * deleted, beside it in her view or beside where it stood, she types the letter there
@@ -10721,6 +10815,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           }
         }
         const typedSources = [...text].map(() => `c${carolTyped++}`);
+        const edit = new Set(typedSources);
         const viewBefore = [...carolView];
         const after = liveTokens(page.doc, unitId);
         if (diffMoved(tokens, after, k, span, text.length)) {
@@ -10774,6 +10869,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           const source = nameOf.get(old.id) ?? old.id;
           named.set(token.id, source);
           carolRewritten.add(source);
+          touchedBy(source, edit);
           carolRewriteIds.set(token.id, source);
           carolRewriteOf.set(token.id, { id: old.id, look: token.look });
         }
@@ -10788,7 +10884,12 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           looks.set(source, after[at].look);
           carolItems.set(source, after[at].id);
         }
-        for (const source of removed) if (letters.has(source)) carolGone.add(source);
+        for (const source of typedSources) carolSameEdit.set(source, edit);
+        for (const source of removed) {
+          if (!letters.has(source)) continue;
+          carolGone.add(source);
+          touchedBy(source, edit);
+        }
         const herLooks = new Set(
           typedSources.flatMap((source) => {
             const at = carolView.indexOf(source);
@@ -10797,7 +10898,11 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         );
         for (const { id } of tokens.slice(k, k + span)) {
           const kept = after.find((token) => token.id === id);
-          if (kept !== undefined && herLooks.has(kept.look)) carolReused.add(nameOf.get(id) ?? id);
+          if (kept !== undefined && herLooks.has(kept.look)) {
+            const name = nameOf.get(id) ?? id;
+            carolReused.add(name);
+            touchedBy(name, edit);
+          }
         }
         if (kind === "retypes") carolRetyped = [removed[0], typedSources[0]];
         carolAround.before = carolView.slice(0, k).reverse();
@@ -11848,89 +11953,302 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         carolOf.get(id) ??
         carolRewriteIds.get(id) ??
         aliceOf.get(id);
-      // Each item a page's carry wrote for a letter of its own, to the item it carries: each write
-      // pairs one by one with the next run of the page's plans, in their order, whose length and
-      // named letters agree. A write is one run, but a run whose target waits comes later, and a
-      // block a plan writes is a write of no run. Where the write's new items hold the run's
-      // letters in another order, y-prosemirror's diff wrote the run partly onto existing equal
-      // letters; then the run stands by place, at the one place where the text after the write is
-      // the text before it with the run's letters put in, and that place's items carry it
-      // (`placedFrom`). A run that holds an inline node stands so in the element holding its
-      // text, read letter by letter and node by node: the write of a node writes the text it
-      // splits again as well.
       const carriedFrom = new Map<string, string>();
       const placedFrom = new Map<string, string>();
-      for (const [k, page] of room.pages.entries()) {
-        const runs = (carryWork.carried ?? []).filter(
-          (run) => run[0]?.client === page.doc.clientID
-        );
-        const runLetters = (run: readonly { client: number; clock: number }[]) =>
-          run.map((id) => {
-            const name = itemName(itemKey(id));
-            return name === undefined ? undefined : letters.get(name);
-          });
-        let next = 0;
-        for (const { added, after, afterUnit, before, beforeUnit } of writes[k]) {
-          const at = runs.findIndex(
-            (run, n) =>
-              n >= next &&
-              run.length === added.length &&
-              runLetters(run).every(
-                (letter, j) => letter === undefined || letter === added[j].letter
-              )
+      const displacedFrom = new Map<string, string>();
+      // The write, counted in the order they were read, that placed or displaced each item.
+      const placedAt = new Map<string, number>();
+      let writeCount = 0;
+      // The items a carry's write wrote again for letters it deleted, by its rewrite record.
+      const rewritten = new Set(
+        records.flatMap((record) => [
+          ...record.pairs.values(),
+          ...[...record.gaps.values()].map(({ next }) => next),
+        ])
+      );
+      // Each item a write named, with the typist of the writing page, the item's letter and look
+      // right after the write, and whether it stands by place for an item the write displaced.
+      const writtenBy = new Map<
+        string,
+        {
+          readonly page: string;
+          readonly letter: string | undefined;
+          readonly look: string | undefined;
+          readonly displaced: boolean;
+        }
+      >();
+      const authorshipIn = (look: string | undefined) =>
+        look === undefined ? undefined : authorshipOf(look);
+      // Each page's own items, by the record, in its typist's view, each with its name, its
+      // letter (none for a break) and the mark the record gives it: the letters and breaks that
+      // typist typed, and the items that typist's own edits wrote again.
+      const ownOf = (page: Page) => {
+        const own = (id: string, look: string | undefined) => {
+          const name = itemName(id);
+          if (name === undefined) return [];
+          const letter = letters.get(name);
+          return [
+            { id, letter, mark: letter === undefined ? undefined : authorshipIn(look), name },
+          ];
+        };
+        if (page === bob) {
+          const looksNow = new Map(bobsText.map(({ id, look }) => [id, look]));
+          return owned.flatMap((id) =>
+            Number(id.split(":")[0]) === bob.doc.clientID ? own(id, looksNow.get(id)) : []
           );
-          if (at >= 0) {
-            next = at + 1;
-            for (const [j, { id }] of added.entries()) carriedFrom.set(id, itemKey(runs[at][j]));
-            continue;
+        }
+        if (page !== carol) return [];
+        const rewrites = [...carolRewriteIds];
+        return carolView.flatMap((name) => [
+          ...(carolItems.has(name) ? own(carolItems.get(name) ?? "", looks.get(name)) : []),
+          ...rewrites.flatMap(([id, each]) =>
+            each === name ? own(id, carolRewriteOf.get(id)?.look) : []
+          ),
+        ]);
+      };
+      const owns = room.pages.map((page) => ({
+        client: page.doc.clientID,
+        items: ownOf(page),
+        typist: `${page.name[0].toUpperCase()}${page.name.slice(1)}`,
+      }));
+      const lettersIn = (written: readonly TextLetter[]) =>
+        written.map(({ letter }) => letter ?? "\n");
+      // Each place `p` where the text `now` is the text `then` with `length` letters put in, and
+      // the items put in there, where no other place puts in the same letters.
+      const placesIn = (
+        then: readonly TextLetter[],
+        now: readonly TextLetter[],
+        length: number
+      ) => {
+        const was = lettersIn(then).join("");
+        const is = lettersIn(now);
+        if (length === 0 || is.length !== then.length + length) return [];
+        const fits = Array.from({ length: then.length + 1 }, (_, p) => p).filter(
+          (p) =>
+            is.slice(0, p).join("") === was.slice(0, p) &&
+            is.slice(p + length).join("") === was.slice(p)
+        );
+        const put = (p: number) => is.slice(p, p + length).join("");
+        return fits
+          .filter((p) => fits.filter((q) => put(q) === put(p)).length === 1)
+          .map((p) => ({ p, wanted: now.slice(p, p + length) }));
+      };
+      // Each item a page's carry wrote for an item of its own, to the item it carries, read from
+      // the page's transactions that the carry marked and the items they added, never from the
+      // carry's plans. A write's run is the page's first own items, after those the last write
+      // took, that hold, in its typist's view, the letters the write added in their order, in
+      // the marks it wrote them in, or else in any marks: one after another there, or else with
+      // other items of its own between them, which the carry spared or left. Where the write's
+      // new items hold the run's letters in another order, y-prosemirror's diff wrote the run
+      // partly onto existing equal letters; then the run stands by place, at the one place where
+      // the text after the write is the text before it with the run's letters put in, and that
+      // place's items carry it (`placedFrom`). So it does where letter and look give that one
+      // place to items other than the ones the write added: the diff set the marks by place. A
+      // new item the write added off the run's place stands for the item the text held at its
+      // place before the write (`displacedFrom`). A run that holds an inline node stands so in
+      // the element holding its text, read letter by letter and node by node: the write of a
+      // node writes the text it splits again as well.
+      for (const [k, { client, items: own, typist }] of owns.entries()) {
+        let next = 0;
+        const ownRun = (
+          wanted: readonly TextLetter[],
+          gaps: boolean,
+          marked: boolean
+        ): string[] | undefined => {
+          const fits = (at: number, each: TextLetter) =>
+            own[at].letter === each.letter && (!marked || own[at].mark === authorshipIn(each.look));
+          for (let from = next; from + wanted.length <= own.length; from++) {
+            const run: string[] = [];
+            for (let at = from; at < own.length && run.length < wanted.length; at++) {
+              if (fits(at, wanted[run.length])) run.push(own[at].id);
+              else if (!gaps || run.length === 0) break;
+            }
+            if (run.length === wanted.length) return run;
           }
-          const placeOf = (
-            wanted: readonly (string | undefined)[],
+          return undefined;
+        };
+        const ownAt = (id: string) => own.findIndex((each) => each.id === id);
+        const named = new Set<string>();
+        const take = (run: readonly string[]) => {
+          for (const id of run) named.add(id);
+          next = Math.max(...run.map(ownAt)) + 1;
+        };
+        // Where the writer's own items not yet named hold others equal to the one the record
+        // names for an item the write added, in letter and mark, the carry's run list says which
+        // of them that item stands for: a label among equals, which the record checks as any name.
+        // A position `kept` holds an item the write did not add, which keeps the record's name.
+        const listed = new Set(
+          (carryWork.carried ?? [])
+            .flat()
+            .filter((id) => id.client === client)
+            .map(itemKey)
+        );
+        const labelled = (run: readonly string[], kept: (j: number) => boolean = () => false) => {
+          const out = [...run];
+          for (const [j, id] of run.entries()) {
+            const item = own.find((each) => each.id === id);
+            if (item === undefined || listed.has(id) || kept(j)) continue;
+            const free = own.filter((each) => !named.has(each.id) && !out.includes(each.id));
+            const choice = free.find(
+              (each) =>
+                each.letter === item.letter && each.mark === item.mark && listed.has(each.id)
+            );
+            if (choice === undefined) continue;
+            out[j] =
+              without === "the tie bound"
+                ? (free.find((each) => each.letter !== item.letter)?.id ?? choice.id)
+                : choice.id;
+          }
+          return out;
+        };
+        for (const { added, after, afterUnit, before, beforeUnit } of writes[k]) {
+          const written = new Map([...after, ...afterUnit].map((each) => [each.id, each]));
+          const note = (id: string, displaced = false) =>
+            writtenBy.set(id, {
+              displaced,
+              letter: written.get(id)?.letter,
+              look: written.get(id)?.look,
+              page: typist,
+            });
+          // The items `now` holds off the run's place at `p` that the text did not hold at that
+          // place before the write, each with the item it stands for by place.
+          const shiftedOf = (
             then: readonly TextLetter[],
-            now: readonly TextLetter[]
+            now: readonly TextLetter[],
+            p: number,
+            length: number
+          ) =>
+            now.flatMap(({ id }, q) => {
+              if (q >= p && q < p + length) return [];
+              const was = then[q < p ? q : q - length];
+              return was === undefined || was.id === id || rewritten.has(id)
+                ? []
+                : [{ id, was: was.id }];
+            });
+          // Each new item the write added off the run's place stands for the item it displaced,
+          // where the write moved no item it did not add.
+          const byPlace = (shifted: ReturnType<typeof shiftedOf>) =>
+            without !== "the diff's new items by place" &&
+            shifted.every(({ id }) => added.some((each) => each.id === id));
+          const placeRun = (
+            run: readonly string[],
+            now: readonly TextLetter[],
+            p: number,
+            shifted: ReturnType<typeof shiftedOf>
           ) => {
-            if (wanted.includes(undefined) || now.length !== then.length + wanted.length) {
+            take(run);
+            writeCount++;
+            for (const [j, id] of run.entries()) {
+              placedFrom.set(now[p + j].id, id);
+              placedAt.set(now[p + j].id, writeCount);
+              note(now[p + j].id);
+            }
+            for (const { id, was } of shifted) {
+              displacedFrom.set(id, was);
+              placedAt.set(id, writeCount);
+              note(id, true);
+            }
+          };
+          // The one place, by letter and look, where the text after the write is the text before
+          // it with the run, in the looks its writer typed, put in.
+          const lookPlace = (run: readonly string[]) => {
+            const wanted = run.map((id) => {
+              const name = itemName(id);
+              return name === undefined ? undefined : looks.get(name);
+            });
+            if (wanted.includes(undefined) || after.length !== before.length + run.length) {
               return undefined;
             }
-            const text = (written: readonly TextLetter[]) =>
-              written.map(({ letter }) => letter ?? "\n").join("");
-            const places = Array.from({ length: then.length + 1 }, (_, p) => p).filter(
-              (p) => text(now) === text(then.slice(0, p)) + wanted.join("") + text(then.slice(p))
+            const places = Array.from({ length: before.length + 1 }, (_, p) => p).filter((p) =>
+              [
+                ...before.slice(0, p).map(({ look }) => look),
+                ...wanted,
+                ...before.slice(p).map(({ look }) => look),
+              ].every((look, q) => look !== undefined && look === after[q].look)
             );
             return places.length === 1 ? places[0] : undefined;
           };
-          const textPlace = (run: readonly { client: number; clock: number }[]) =>
-            run.length === added.length ? placeOf(runLetters(run), before, after) : undefined;
-          const unitPlace = (run: readonly { client: number; clock: number }[]) => {
-            const wanted = run.map((id) => {
-              const name = itemName(itemKey(id));
-              return name === undefined ? undefined : (letters.get(name) ?? "\n");
-            });
-            return wanted.includes("\n") ? placeOf(wanted, beforeUnit, afterUnit) : undefined;
-          };
-          const placed = runs.findIndex(
-            (run, n) => n >= next && (textPlace(run) ?? unitPlace(run)) !== undefined
-          );
-          if (placed < 0) {
-            // A run of one break whose write also wrote the text around it again, where that text
-            // has more than one place for it, stands as the one inline break the write added.
-            const lone = runs.findIndex((run, n) => {
-              const name = itemName(itemKey(run[0]));
-              return n >= next && run.length === 1 && name !== undefined && !letters.has(name);
-            });
-            const breaks = added.filter(
-              ({ id, letter }) => letter === undefined && afterUnit.some((each) => each.id === id)
-            );
-            if (without === "break by place only" || lone < 0 || breaks.length !== 1) continue;
-            next = lone + 1;
-            placedFrom.set(breaks[0].id, itemKey(runs[lone][0]));
+          // The runs this write can be, as the items it added in their order, or put in at one
+          // place of the element's text or of its letters and nodes, earliest in the view first.
+          const runsOf = (gaps: boolean, marked: boolean) =>
+            [
+              {
+                at: undefined,
+                unit: false,
+                wanted: added.map(({ id, letter }) => ({
+                  id,
+                  letter,
+                  look: written.get(id)?.look,
+                })),
+              },
+              ...placesIn(before, after, added.length)
+                .filter(({ wanted }) => wanted.every(({ letter }) => letter !== undefined))
+                .map(({ p, wanted }) => ({ at: p, unit: false, wanted })),
+              ...placesIn(beforeUnit, afterUnit, afterUnit.length - beforeUnit.length)
+                .filter(({ wanted }) => wanted.some(({ letter }) => letter === undefined))
+                .map(({ p, wanted }) => ({ at: p, unit: true, wanted })),
+            ]
+              .flatMap(({ at, unit, wanted }) => {
+                const run = ownRun(wanted, gaps, marked);
+                return run === undefined ? [] : [{ at, run, unit }];
+              })
+              .sort((x, y) => ownAt(x.run[0]) - ownAt(y.run[0]));
+          const found =
+            runsOf(false, true)[0] ??
+            runsOf(true, true)[0] ??
+            runsOf(false, false)[0] ??
+            runsOf(true, false)[0];
+          const run = found === undefined ? [] : labelled(found.run);
+          // The run as it stands at `p` in `now`, labelled only on the items the write added.
+          const placedRun = (now: readonly TextLetter[], p: number) =>
+            found === undefined
+              ? []
+              : labelled(found.run, (j) => !added.some((each) => each.id === now[p + j]?.id));
+          if (found !== undefined && found.at === undefined) {
+            const p = without === "the diff's new items by place" ? undefined : lookPlace(run);
+            const shifted = p === undefined ? [] : shiftedOf(before, after, p, run.length);
+            if (
+              p !== undefined &&
+              run.some((_, j) => after[p + j].id !== added[j].id) &&
+              byPlace(shifted)
+            ) {
+              placeRun(placedRun(after, p), after, p, shifted);
+              continue;
+            }
+            take(run);
+            for (const [j, { id }] of added.entries()) {
+              carriedFrom.set(id, run[j]);
+              note(id);
+            }
             continue;
           }
-          next = placed + 1;
-          const inText = textPlace(runs[placed]);
-          const [into, p] =
-            inText === undefined ? [afterUnit, unitPlace(runs[placed]) ?? 0] : [after, inText];
-          for (const [j, id] of runs[placed].entries()) placedFrom.set(into[p + j].id, itemKey(id));
+          if (found?.at !== undefined) {
+            if (found.unit) {
+              placeRun(run, afterUnit, found.at, []);
+            } else {
+              const shifted = shiftedOf(before, after, found.at, run.length);
+              placeRun(
+                placedRun(after, found.at),
+                after,
+                found.at,
+                byPlace(shifted) ? shifted : []
+              );
+            }
+            continue;
+          }
+          // A run of one break whose write also wrote the text around it again, where that text
+          // has more than one place for it, stands as the one inline break the write added.
+          const lone = own.slice(next).find(({ letter }) => letter === undefined)?.id;
+          const breaks = added.filter(
+            ({ id, letter }) => letter === undefined && afterUnit.some((each) => each.id === id)
+          );
+          if (without === "break by place only" || lone === undefined || breaks.length !== 1) {
+            continue;
+          }
+          const [label] = labelled([lone]);
+          take([label]);
+          placedFrom.set(breaks[0].id, label);
+          note(breaks[0].id);
         }
       }
       // The items some page's carry wrote a stand-in for.
@@ -12424,9 +12742,17 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         for (const [old, fresh] of record.pairs) rewrittenFrom.set(fresh, old);
         for (const [old, { next }] of record.gaps) rewrittenFrom.set(next, old);
       }
-      const nameOf = (id: string, seen = new Set<string>()): string | undefined => {
-        const source = carriedFrom.get(id) ?? placedFrom.get(id);
+      // An item a write displaced takes the name the item at its place had before that write.
+      const nameOf = (
+        id: string,
+        seen = new Set<string>(),
+        until = Number.POSITIVE_INFINITY
+      ): string | undefined => {
+        const at = placedAt.get(id) ?? 0;
+        const source = carriedFrom.get(id) ?? (at < until ? placedFrom.get(id) : undefined);
         if (source !== undefined) return itemName(source);
+        const was = at < until ? displacedFrom.get(id) : undefined;
+        if (was !== undefined && !seen.has(was)) return nameOf(was, seen.add(id), at);
         const own = nameIn(id);
         const old = rewrittenFrom.get(id);
         if (own !== undefined || old === undefined || seen.has(old)) return own;
@@ -12487,6 +12813,9 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
                     look: slot.look,
                     name: aliceModel[index],
                     needed: slot.needed,
+                    ...(slot.pair === undefined
+                      ? {}
+                      : { pair: { atLeastOne: slot.pair.atLeastOne, index: slot.pair.index } }),
                   },
                 ]
           ),
@@ -12522,20 +12851,128 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           )
         ),
         later: new Set(typedAfter.map(({ source }) => source)),
-        replacedUnmarked: via === "a reconnect" && marker === false,
+        unmarked: new Set(
+          marker
+            ? []
+            : [
+                ...(via === "a reconnect" ? ["Bob"] : []),
+                ...(carolSees === "neither" ? ["Carol"] : []),
+              ]
+        ),
+        unseenBy: (() => {
+          const named = [
+            ...new Set([
+              ...aliceModel,
+              ...typedAfter.map(({ source }) => source),
+              ...bobView,
+              ...carolOf.values(),
+            ]),
+          ];
+          return new Map([
+            [
+              "Bob",
+              new Set(
+                named.filter(
+                  (name) =>
+                    writerOf(name) !== "Bob" && !seedView.includes(name) && !members.includes(name)
+                )
+              ),
+            ],
+            [
+              "Carol",
+              new Set(
+                carolSees === undefined
+                  ? []
+                  : named.filter(
+                      (name) =>
+                        writerOf(name) !== "Carol" &&
+                        !seedView.includes(name) &&
+                        !carolSaw.includes(name)
+                    )
+              ),
+            ],
+          ]);
+        })(),
+        movedByDiff: movedLetters,
+        around: (name) => {
+          const nearest = (view: readonly string[]) =>
+            view.find((each) => aliceModel.includes(each));
+          if (writerOf(name) === "Carol") {
+            return { left: nearest(carolAround.before), right: nearest(carolAround.after) };
+          }
+          const at = bobView.indexOf(name);
+          return writerOf(name) === "Bob" && at >= 0
+            ? {
+                left: nearest(bobView.slice(0, at).reverse()),
+                right: nearest(bobView.slice(at + 1)),
+              }
+            : { left: undefined, right: undefined };
+        },
+        writersOf: (name) => {
+          const letter = letters.get(name);
+          const look = looks.get(name);
+          const typed =
+            name === "break" || name.startsWith("break ")
+              ? [{ letter: undefined, mark: undefined, page: writerOf(name) }]
+              : letter === undefined || look === undefined
+                ? []
+                : [{ letter, mark: authorshipOf(look), page: writerOf(name) }];
+          // The pages whose own edit wrote `name` again, by the record's edits: Bob's Undo or
+          // break edit, and Carol's edit; each in the mark of its own item of that name.
+          const again = [
+            ...(bobRestored.has(name) || bobs.breakWritten.has(name) ? ["Bob"] : []),
+            ...([...carolRewriteIds.values()].includes(name) ? ["Carol"] : []),
+          ];
+          return [
+            ...typed,
+            ...again.flatMap((page) =>
+              (owns.find((each) => each.typist === page)?.items ?? []).flatMap((each) =>
+                each.name === name ? [{ letter, mark: each.mark, page }] : []
+              )
+            ),
+          ];
+        },
         collectedArrived,
-        thirdEdited: new Set([...carolGone, ...carolReused, ...carolRewritten, ...bobRestored]),
+        separateFrames: via === "separate frames",
+        thirdEdited: new Map(
+          [...new Set([...carolGone, ...carolReused, ...carolRewritten, ...bobRestored])].map(
+            (name) => [
+              name,
+              [
+                ...(carolTouches.get(name) ?? []),
+                ...(bobRestored.has(name) ? [new Set<string>()] : []),
+              ],
+            ]
+          )
+        ),
+        sameEdit: carolSameEdit,
         typistDeleted: new Set(bobGone.keys()),
+        lateDeleted: new Set(
+          [...carolGone].filter(
+            (name) =>
+              !aliceModel.includes(name) &&
+              [...(itemsOf.get(name) ?? [])].some(
+                (id) => carolGoneIds.has(id) && deletedAfterCopy.has(id)
+              )
+          )
+        ),
         rewriteOf: (id) => {
-          if (carriedFrom.has(id) || placedFrom.has(id) || nameIn(id) !== undefined)
+          const was = displacedFrom.get(id);
+          const of = was ?? id;
+          if (
+            carriedFrom.has(of) ||
+            (was === undefined && placedFrom.has(of)) ||
+            nameIn(of) !== undefined
+          )
             return undefined;
-          const from = rewrittenFrom.get(id);
+          const from = rewrittenFrom.get(of);
           if (from === undefined) return undefined;
           const look = records.map((record) => record.looks.get(from)).find((each) => each);
           return { from, look: look ?? "" };
         },
         judge,
         carries,
+        writtenFor: (id) => writtenBy.get(id),
         ownInserts: (read) => {
           const typed = new Set([...bobs.inserted.values(), ...bobTyped, ...carolItems.values()]);
           return new Set(
@@ -12608,7 +13045,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
    * against the run with no structural edit, since main loses them, and whether the second
    * case's comeback took a delete away: a letter the record deletes and holds no entry of, which
    * the head reads where main reads it too, comes back as at main, so its own order and look are
-   * judged against main.
+   * judged against main, its writer's typing and delete no edit that keeps them from it.
    */
   const guardOf = ({ head, main, without }: Judging, surface: string, name: string) => {
     const kinds = editsOf(head, name, without);
@@ -12621,7 +13058,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       !head.record.some((entry) => entry.name === name) &&
       reads(head) &&
       reads(main);
-    return { back, kinds: back ? kinds.filter((kind) => kind !== "delete") : kinds };
+    return {
+      back,
+      kinds: back ? kinds.filter((kind) => kind !== "delete" && kind !== "typing") : kinds,
+    };
   };
 
   /**
@@ -12669,9 +13109,11 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   /** A result `judgeSeed` finds on a surface, as it reads, and whether main reads it too. */
   interface Finding {
     readonly surface: string;
-    readonly kind: "lost" | "extra" | "order" | "look" | "pair" | "checked" | "rewrite";
+    readonly kind: "lost" | "extra" | "order" | "look" | "pair" | "checked" | "rewrite" | "write";
     /** The items it is on, by the record's names, each with whether main keeps it. */
     readonly items?: readonly string[];
+    /** For an order finding, each pair of items whose order differs, named as `items` are. */
+    readonly pairs?: readonly (readonly [string, string])[];
     readonly reads: string;
     readonly atMain: boolean;
   }
@@ -12685,34 +13127,61 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   }
 
   /**
+   * Whether a touch of the item `name` vouches for `letter`: the third writer's typing of it, her
+   * recorded delete, reuse or merge rewrite of it, or the Undo's restore, by an edit that did not
+   * type `letter`.
+   */
+  const touchVouches = (head: Played, name: string, letter: string) =>
+    (writerOf(name) === "Carol" && head.sameEdit.get(name)?.has(letter) !== true) ||
+    (head.thirdEdited.get(name) ?? []).some((edit) => !edit.has(letter));
+
+  /**
+   * Whether `name` is an item a token of `read` that the page does not carry stands for, and a
+   * touch of it vouches for `letter`: so it vouches as a neighbour of `letter` for the
+   * third-writer family.
+   */
+  const vouchesBeside = (
+    head: Played,
+    read: readonly Token[],
+    carried: ReadonlyMap<string, string>,
+    name: string,
+    letter: string
+  ) =>
+    touchVouches(head, name, letter) &&
+    read.some(({ id }) => head.nameOf(id) === name && !carried.has(id));
+
+  /**
    * The letters and breaks `head` reads on `surface` against the record and the run with no
    * structural edit, by the record's name of each item: lost where both keep a letter the head
-   * lacks, extra where the head reads a writer's letter more often than the record allows. An
-   * item the record names no letter of, or one the head reads more often than the record names
-   * it, stands in for a lost letter of the same character, and of the same writer where it is
-   * named. A loss the record lets go and a copy it lets stand are stated, by case, and so are
-   * the stated letter cases, each bounded by the record: beside a third writer or the typist's
-   * Undo, a letter or break Bob or Carol typed lost as at main; one letter more for each letter
-   * Bob or Carol deleted (the second case's comeback); and the thirteenth case's letter read once
-   * more. Within a run of equal letters that holds the item, adjacent in the head's read, that
-   * run's or main's, letters compare by content, in the equal letters' family. An item named
-   * only by the carry's rewrite record that reads another letter blocks.
+   * lacks, extra where the head reads a name more often than the record allows. An item the
+   * record names no letter of stands in for a lost or unread letter only in the look the run
+   * with no structural edit or the record gives that letter, and is then judged as that letter.
+   * A loss the record lets go and a copy it lets stand are stated, by case, and so are the
+   * stated letter cases, each bounded by the record: beside a third writer or the typist's Undo,
+   * a letter or break Bob or Carol typed lost as at main where that writer's or the Undo's edits
+   * touched it or its nearest neighbour the head reads; a letter the record deletes read once
+   * where main reads it too (the second case's comeback); Bob's letter that Alice never had read
+   * once where Carol's delete reached his page after the copy (the late delete); and the
+   * thirteenth case's character read once more. Within a run of equal letters that holds the
+   * item, adjacent in the head's read, that run's or main's, letters compare by content, in the
+   * equal letters' family. An item named only by the carry's rewrite record that reads another
+   * letter or another writer's blocks.
    */
   function lettersOn({ bare, head, main, without }: Judging, surface: string) {
     const typed = (name: string) => writerOf(name) === "Bob" || writerOf(name) === "Carol";
     const findings: Finding[] = [];
     const stated: string[] = [];
-    // Each item the record names no letter of, counted by its content from any writer.
+    // Each item the record names no letter of, with the name it stands in for, if any.
     const byContent: string[] = [];
+    const standIns = new Map<string, string>();
+    const read = head.reads.get(surface) ?? [];
+    const bareRead = bare.reads.get(surface) ?? [];
+    const carried = head.carries(read);
     const counted = (played: Played) => {
-      const read = played.reads.get(surface) ?? [];
-      const names = read.map(({ id }) => played.nameOf(id));
+      const tokens = played.reads.get(surface) ?? [];
       return {
-        names: countsOf(names.flatMap((name) => name ?? [])),
-        unnamed: countsOf(
-          read.flatMap(({ look }, k) => (names[k] === undefined ? [bareLook(look)] : []))
-        ),
-        letters: countsOf(read.map(({ look }) => bareLook(look))),
+        names: countsOf(tokens.flatMap(({ id }) => played.nameOf(id) ?? [])),
+        letters: countsOf(tokens.map(({ look }) => bareLook(look))),
       };
     };
     const ours = counted(head);
@@ -12720,6 +13189,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     const atMain = counted(main);
     const bareCounts = counted(bare).letters;
     const bareLetters = (letter: string) => bareCounts.get(letter) ?? 0;
+    const has = (name: string) => ours.names.get(name) ?? 0;
+    const mainHas = (name: string) => atMain.names.get(name) ?? 0;
     // Within a run of equal letters, adjacent in the head's read, that run's or main's, letters
     // compare by content: which item of the run stands, its writer and its look may differ. The
     // run that holds `name` is joined across the reads where an item stands in two of them, and
@@ -12737,10 +13208,10 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       let adjacent = false;
       for (let size = 0; size < names.size; ) {
         size = names.size;
-        for (const [r, read] of namedReads.entries()) {
+        for (const [r, tokens] of namedReads.entries()) {
           const next = (at: number, step: 1 | -1, letter: string) =>
-            read[at + step]?.letter === letter ? at + step : undefined;
-          for (const [k, { letter, name: each }] of read.entries()) {
+            tokens[at + step]?.letter === letter ? at + step : undefined;
+          for (const [k, { letter, name: each }] of tokens.entries()) {
             if (letter === undefined || each === undefined || !names.has(each) || taken[r].has(k))
               continue;
             let from = k;
@@ -12750,9 +13221,9 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             for (let j = next(to, 1, letter); j !== undefined; j = next(to, 1, letter)) to = j;
             if (to > from) adjacent = true;
             for (let at = from; at <= to; at++) {
-              if (read[at].letter !== letter) continue;
+              if (tokens[at].letter !== letter) continue;
               taken[r].add(at);
-              const other = read[at].name;
+              const other = tokens[at].name;
               if (other !== undefined) names.add(other);
             }
           }
@@ -12760,7 +13231,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       }
       const lost = [...taken[1]].filter((at) => {
         const each = namedReads[1][at].name;
-        return each !== undefined && (ours.names.get(each) ?? 0) === 0 && statedLoss(each);
+        return each !== undefined && has(each) === 0 && statedLoss(each);
       }).length;
       return { adjacent, bare: taken[1].size, head: taken[0].size, lost };
     };
@@ -12772,21 +13243,37 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       const run = equalRun(name);
       return run.adjacent && holds(run.head, run.bare, run.lost);
     };
+    // Beside a third writer or the Undo, whether that writer's or the Undo's recorded edits
+    // touched the lost item `name`, or the nearest item on either side of it in the run with no
+    // structural edit's read that the head reads too; a lost neighbour is none.
+    const thirdTouched = (name: string) => {
+      if (without === "the third-writer bound" || head.thirdEdited.has(name)) return true;
+      const bareNames = bareRead.map(({ id }) => bare.nameOf(id));
+      const at = bareNames.indexOf(name);
+      const nearest = (step: 1 | -1) => {
+        for (let j = at + step; at >= 0 && j >= 0 && j < bareNames.length; j += step) {
+          const each = bareNames[j];
+          if (each !== undefined && has(each) > 0) return each;
+        }
+        return undefined;
+      };
+      return [nearest(-1), nearest(1)].some(
+        (each) => each !== undefined && vouchesBeside(head, read, carried, each, name)
+      );
+    };
     // A letter the head lacks under a stated case: one the record lets go, or one Bob or Carol
     // typed beside a third writer or the Undo that main loses too.
     const statedLoss = (name: string) =>
       without !== "stated losses in a run" &&
       (((entries.get(name) ?? []).length > 0 &&
         (entries.get(name) ?? []).every(({ needed }) => !needed)) ||
-        (typed(name) &&
-          !head.twoWriters &&
-          (atMain.names.get(name) ?? 0) <= (ours.names.get(name) ?? 0)));
+        (typed(name) && !head.twoWriters && mainHas(name) <= has(name) && thirdTouched(name)));
     const entries = new Map<string, Played["record"][number][]>();
     for (const entry of head.record) {
       entries.set(entry.name, [...(entries.get(entry.name) ?? []), entry]);
     }
     const letterOf = new Map(head.record.map(({ letter, name }) => [name, letter]));
-    for (const played of [head, bare, main]) {
+    for (const played of [head, bare]) {
       for (const { id, look } of played.reads.get(surface) ?? []) {
         const name = played.nameOf(id);
         if (name !== undefined && !letterOf.has(name)) letterOf.set(name, bareLook(look));
@@ -12797,43 +13284,46 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       const key = `${writerOf(name)}'s ${letter}`;
       groups.set(key, [...(groups.get(key) ?? []), name]);
     }
-    const unnamed = new Map(ours.unnamed);
-    // The places of each letter the record allows that no item the head reads fills.
-    const room = new Map<string, number>();
-    // The thirteenth case: where the alignment ranks another writer's equal match first, a letter
-    // of a typist's page is carried again, or the copy of a letter a typist deleted stays; either
-    // way that character reads once more. A writer's letter reads once more at most for each of
-    // its names Bob or Carol typed or an edit of a break or Carol's merge wrote again; an item the
-    // record names no letter of, at most for each such letter of its character, and for each of
-    // it Bob or Carol deleted that the second case's comeback does not take.
-    const comebacks = new Map<string, number>();
-    const thirteenthTaken = new Map<string, number>();
+    // The looks a name may stand in: the run with no structural edit's and the record's.
+    const looksOf = (name: string) =>
+      new Set([
+        ...bareRead.flatMap(({ id, look }) => (bare.nameOf(id) === name ? [look] : [])),
+        ...(entries.get(name) ?? []).map(({ look }) => look),
+      ]);
+    const unnamed = read.filter(({ id }) => head.nameOf(id) === undefined);
+    const standIn = (name: string, why: string) => {
+      const looks = looksOf(name);
+      const token = unnamed.find(({ id, look }) => !standIns.has(id) && looks.has(look));
+      if (token === undefined) return false;
+      standIns.set(token.id, name);
+      byContent.push(`${token.id} stands in for ${name}, ${why}`);
+      stated.push("a letter by content");
+      return true;
+    };
+    // The thirteenth case: where the alignment ranks another writer's equal match first, a
+    // character of a typist's page is carried again; it reads once more at most, for each name
+    // Bob or Carol typed or an edit of a break or Carol's merge wrote again, and never for a name
+    // the record deletes.
+    const thirteenthTaken = new Set<string>();
     const again = (name: string) =>
       typed(name) || (head.edited.get(name) ?? []).some((kind) => kind.startsWith("move by"));
-    const thirteenth = (letter: string, over: number, names?: readonly string[]) => {
-      if (without === "the thirteenth case's copies") return 0;
-      const of = (holds: (name: string) => boolean) =>
-        [...letterOf].filter(([name, each]) => each === letter && holds(name)).length;
-      const bound =
-        names === undefined
-          ? of(again) +
-            Math.max(0, of((name) => head.deletedNames.has(name)) - (comebacks.get(letter) ?? 0))
-          : names.filter(again).length;
-      const taken = thirteenthTaken.get(letter) ?? 0;
-      const take = Math.min(over, Math.max(0, bound - (names === undefined ? taken : 0)));
-      thirteenthTaken.set(letter, taken + take);
-      for (let k = 0; k < take; k++) stated.push("the thirteenth case");
-      return take;
+    const thirteenth = (name: string) => {
+      if (
+        without === "the thirteenth case's copies" ||
+        thirteenthTaken.has(name) ||
+        head.deletedNames.has(name) ||
+        !again(name) ||
+        (letterOf.get(name) ?? "<").startsWith("<")
+      )
+        return false;
+      thirteenthTaken.add(name);
+      stated.push("the thirteenth case (worse than main)");
+      return true;
     };
+    // The places of each name the record allows that no item the head reads fills.
+    const unread = new Map<string, number>();
     for (const [key, names] of groups) {
       const letter = letterOf.get(names[0]) ?? "";
-      const sum = (each: (name: string) => number) =>
-        names.reduce((total, name) => total + each(name), 0);
-      const has = (name: string) => ours.names.get(name) ?? 0;
-      const allowed = sum((name) => entries.get(name)?.length ?? 0);
-      const reads = sum(has);
-      let spare = sum((name) => Math.max(0, has(name) - (entries.get(name)?.length ?? 0)));
-      let filled = 0;
       for (const name of names) {
         const own = entries.get(name) ?? [];
         const bareHas = before.get(name) ?? 0;
@@ -12845,41 +13335,42 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         for (const copy of own.slice(1, Math.min(has(name), own.length))) {
           if (!copy.needed) stated.push(copy.case ?? "");
         }
+        let filled = 0;
         for (let k = 0; k < uncovered; k++) {
-          if (spare > 0) {
-            spare--;
-            continue;
-          }
-          if ((unnamed.get(letter) ?? 0) > 0) {
-            unnamed.set(letter, (unnamed.get(letter) ?? 0) - 1);
+          if (standIn(name, `lost, ${key}`)) {
             filled++;
-            byContent.push(`${letter} stands in for ${name}, ${key}`);
             continue;
           }
-          const mainLoses = (atMain.names.get(name) ?? 0) <= has(name);
+          const mainLoses = mainHas(name) <= has(name);
           if (
             typed(name) &&
             mainLoses &&
             !head.twoWriters &&
-            without !== "the third-writer family"
+            without !== "the third-writer family" &&
+            thirdTouched(name)
           ) {
             stated.push("a third writer or the Undo");
             continue;
           }
-          // A reconnect whose server writes no marker reads each message of its answer alone,
-          // with no carry: where Alice's structural edit came in that answer, a break Bob typed is
-          // lost under that stated limit.
+          // A page whose typist made her edits unseen and reconnected, where that reconnect's
+          // answer, from a server that writes no marker, brought Alice's structural edit, reads
+          // each message of the answer alone, with no carry: an item that typist typed is lost
+          // under that stated limit, as at main.
           if (
             without !== "the no-marker reading" &&
-            head.replacedUnmarked &&
-            writerOf(name) === "Bob" &&
-            letter.startsWith("<")
+            head.unmarked.has(writerOf(name)) &&
+            mainLoses &&
+            typed(name)
           ) {
             stated.push("the no-marker reading");
             continue;
           }
           if (inEqualRun(name, (inHead, inBare, lost) => inHead >= inBare - lost)) {
-            stated.push("the equal letters' family");
+            stated.push(
+              mainLoses
+                ? "the equal letters' family"
+                : "the equal letters' family (worse than main)"
+            );
             continue;
           }
           // Under the collected-items limit: a letter the replacing writer types right before an
@@ -12892,16 +13383,16 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             without !== "the typed letter before a deleted one" &&
             head.collectedArrived &&
             writerOf(name) === "Alice" &&
-            (atMain.names.get(name) ?? 0) > 0
+            mainHas(name) > 0
           ) {
             const mainRead = main.reads.get(surface) ?? [];
             const at = mainRead.findIndex(({ id }) => main.nameOf(id) === name);
-            const before = at > 0 ? main.nameOf(mainRead[at - 1].id) : undefined;
+            const prior = at > 0 ? main.nameOf(mainRead[at - 1].id) : undefined;
             if (
-              before !== undefined &&
-              head.typistDeleted.has(before) &&
+              prior !== undefined &&
+              head.typistDeleted.has(prior) &&
               mainRead[at - 1].letter === mainRead[at].letter &&
-              (bare.reads.get(surface) ?? []).some(({ id }) => bare.nameOf(id) === before)
+              bareRead.some(({ id }) => bare.nameOf(id) === prior)
             ) {
               stated.push("a typed letter before an equal deleted one (worse than main)");
               continue;
@@ -12909,56 +13400,95 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           }
           findings.push({
             atMain: mainLoses,
-            items: [`${name}:${(atMain.names.get(name) ?? 0) > 0 ? "kept" : "lacked"}`],
+            items: [`${name}:${mainHas(name) > 0 ? "kept" : "lacked"}`],
             kind: "lost",
-            reads: `${name}, ${key}, which the run with no structural edit reads ${bareHas}, the head ${has(name)}, main ${atMain.names.get(name) ?? 0}`,
+            reads: `${name}, ${key}, which the run with no structural edit reads ${bareHas}, the head ${has(name)}, main ${mainHas(name)}`,
             surface,
           });
         }
+        unread.set(name, Math.max(0, own.length - has(name) - filled));
       }
-      const mainReads = sum((name) => atMain.names.get(name) ?? 0);
-      let over = reads - allowed;
-      // The second case's comeback lets one letter more stand for each letter Bob or Carol deleted
-      // that the record holds no entry of.
-      if (without !== "the second case's comeback") {
-        let deleted = names.filter(
-          (name) => head.deletedNames.has(name) && !entries.has(name)
-        ).length;
-        for (; deleted > 0 && over > 0; deleted--, over--) {
+      // Each name read more often than the record allows: once more for a letter the record
+      // deletes where main reads it too, or for the late delete, where main lacks it; in a run of
+      // equal letters no longer than that run is in the run with no structural edit; or once
+      // more under the thirteenth case.
+      let over = 0;
+      let excused = 0;
+      for (const name of names) {
+        let extra = Math.max(0, has(name) - (entries.get(name)?.length ?? 0));
+        if (extra === 0) continue;
+        const more = extra;
+        if (
+          without !== "the second case's comeback" &&
+          head.deletedNames.has(name) &&
+          !entries.has(name) &&
+          mainHas(name) > 0
+        ) {
+          extra--;
           stated.push("the second case's comeback");
-          comebacks.set(letter, (comebacks.get(letter) ?? 0) + 1);
         }
-      }
-      // A copy more stands where the head reads it in a run of equal letters no longer than that
-      // run is in the run with no structural edit.
-      if (over > 0 && (ours.letters.get(letter) ?? 0) <= bareLetters(letter)) {
-        let covered = sum((name) =>
+        if (
+          extra > 0 &&
+          without !== "the late delete" &&
+          writerOf(name) === "Bob" &&
+          head.lateDeleted.has(name) &&
+          mainHas(name) === 0 &&
+          read.some(({ id }) => carried.has(id) && head.nameOf(id) === name)
+        ) {
+          extra--;
+          stated.push("the late delete (worse than main)");
+        }
+        if (
+          extra > 0 &&
+          (ours.letters.get(letter) ?? 0) <= bareLetters(letter) &&
           inEqualRun(name, (inHead, inBare) => inHead <= inBare)
-            ? Math.max(0, has(name) - (entries.get(name)?.length ?? 0))
-            : 0
-        );
-        for (; over > 0 && covered > 0; over--, covered--) stated.push("the equal letters' family");
+        ) {
+          const label =
+            mainHas(name) >= has(name)
+              ? "the equal letters' family"
+              : "the equal letters' family (worse than main)";
+          for (; extra > 0; extra--) stated.push(label);
+        }
+        if (extra > 0 && thirteenth(name)) extra--;
+        over += extra;
+        excused += more - extra;
       }
-      if (over > 0) over -= thirteenth(letter, over, names);
       if (over > 0) {
+        const reads = names.reduce((total, name) => total + has(name), 0);
+        const allowed = names.reduce((total, name) => total + (entries.get(name)?.length ?? 0), 0);
+        const mainReads = names.reduce((total, name) => total + mainHas(name), 0);
         findings.push({
           atMain: mainReads >= reads,
           kind: "extra",
-          reads: `${key} ${reads}, the record allows ${allowed}, the stated cases ${reads - allowed - over} more, main reads ${mainReads}`,
+          reads: `${key} ${reads}, the record allows ${allowed}, the stated cases ${excused} more, main reads ${mainReads}`,
           surface,
         });
       }
-      room.set(letter, (room.get(letter) ?? 0) + Math.max(0, allowed - reads - filled));
     }
-    for (const [letter, left] of unnamed) {
-      let over = left - (room.get(letter) ?? 0);
-      if (left > 0) {
-        byContent.push(
-          `${left - Math.max(0, over)} ${letter} in the record's room, ${Math.max(0, over)} past it`
-        );
+    // An item the record names no letter of that stands in for no lost letter fills a place the
+    // record allows that no item fills, in that letter's look there; else it reads once more,
+    // under the thirteenth case, a name read in its look; else it is extra.
+    const left = new Map<string, number>();
+    for (const token of unnamed) {
+      if (standIns.has(token.id)) continue;
+      const room = [...unread].find(([name, count]) => count > 0 && looksOf(name).has(token.look));
+      if (room !== undefined) {
+        unread.set(room[0], room[1] - 1);
+        standIns.set(token.id, room[0]);
+        byContent.push(`${token.id} stands in for ${room[0]}, unread`);
+        stated.push("a letter by content");
+        continue;
       }
-      if (over > 0) over -= thirteenth(letter, over);
-      if (over <= 0) continue;
+      const twice = [...letterOf.keys()].find(
+        (name) => has(name) > 0 && looksOf(name).has(token.look) && thirteenth(name)
+      );
+      if (twice !== undefined) {
+        byContent.push(`${token.id} reads ${twice} once more`);
+        continue;
+      }
+      left.set(bareLook(token.look), (left.get(bareLook(token.look)) ?? 0) + 1);
+    }
+    for (const [letter, over] of left) {
       const reads = ours.letters.get(letter) ?? 0;
       findings.push({
         atMain: (atMain.letters.get(letter) ?? 0) >= reads,
@@ -12968,14 +13498,17 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       });
     }
     // An item named only by the carry's rewrite record must read the letter of the item it
-    // replaced, which is the letter the record gives that name.
-    for (const token of head.reads.get(surface) ?? []) {
+    // replaced, which is the letter the record gives that name, in that item's writer's mark.
+    for (const token of read) {
       const rewrite = head.rewriteOf(token.id);
       if (rewrite === undefined) continue;
       const letter = bareLook(token.look);
       const name = head.nameOf(token.id);
       if (
-        (rewrite.look === "" ? token.letter === undefined : bareLook(rewrite.look) === letter) &&
+        (rewrite.look === ""
+          ? token.letter === undefined
+          : bareLook(rewrite.look) === letter &&
+            authorshipOf(rewrite.look) === authorshipOf(token.look)) &&
         name !== undefined &&
         letterOf.get(name) === letter
       )
@@ -12983,54 +13516,67 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       findings.push({
         atMain: false,
         kind: "rewrite",
-        reads: `${token.id} reads ${letter}, which the carry's rewrite record names ${name ?? "nothing"}, from ${rewrite.from} in ${rewrite.look === "" ? "no look" : describeLook(rewrite.look)}`,
+        reads: `${token.id} reads ${describeLook(token.look)}, which the carry's rewrite record names ${name ?? "nothing"}, from ${rewrite.from} in ${rewrite.look === "" ? "no look" : describeLook(rewrite.look)}`,
         surface,
       });
     }
-    return { byContent, findings, stated };
+    return { byContent, findings, standIns, stated };
   }
 
   /**
    * Where `head`'s text on `surface`, marks stripped, stands in another order, items compared by
-   * the record's names. The copy's items that main keeps, where no recorded edit of the typist or
-   * a third writer touched them, stand in main's order. Every other item, one main lacks or one
-   * such an edit touched, stands at its place among the copy's letters as the run with no
-   * structural edit gives it, the copy's letters taken in the head's order. Inside a run of
+   * the record's names. Main is the reference only for a pair of items main holds and the carry
+   * did not place: the copy's items, Alice's later letters and the letters an editor wrote again
+   * stand in main's order among themselves. Every pair that holds an item the carry placed or one
+   * main lacks keeps the run with no structural edit as its reference: each item judged against
+   * main moves only among those between the same two other items of that run. Inside a run of
    * equal letters the text is the same. The stated place cases let only these stand elsewhere,
-   * each no more often than the record holds such entries: a hard break Bob typed (the eleventh
-   * case, the earlier frame and the family of a third writer or the typist's Undo), and a letter
-   * the page carried beside a run of equal letters, or in a run of carried letters between two
-   * equal letters.
+   * each no more often than the record holds such entries, each with its label: a hard break Bob
+   * typed that the page carries, one letter off its place (the eleventh case and the family of a
+   * third writer or the typist's Undo), inside a run of equal letters with two writers, or after
+   * Alice's earlier letter where her writes reached his page live, one frame each (the earlier
+   * frame); and a letter the page carried inside a run of equal letters with two writers, never
+   * past it. Those places are tried, as `places`, only where the order does not hold without
+   * them.
    */
-  function orderOn(judging: Judging, surface: string) {
+  function orderOn(
+    judging: Judging,
+    surface: string,
+    places?: ReadonlyMap<string, string>
+  ): { findings: Finding[]; leftOut: string[]; stated: string[] } {
     const { bare, head, main, without } = judging;
     const read = head.reads.get(surface) ?? [];
     const carried = head.carries(read);
-    // A carried letter beside a run of equal letters, or in or beside a stretch equal to the
-    // stretch beside it, which y-prosemirror's diff writes by place; or in a run of carried
-    // letters between two equal letters, which form one run with those letters out.
-    const between = (k: number) => {
-      const carriedLetter = (at: number) =>
-        read[at]?.letter !== undefined && carried.has(read[at].id);
-      let from = k;
-      while (carriedLetter(from - 1)) from--;
-      let to = k;
-      while (carriedLetter(to + 1)) to++;
-      return (
-        read[from - 1]?.letter !== undefined && read[from - 1]?.letter === read[to + 1]?.letter
+    const mainNames = new Set(keyed(main, main.reads.get(surface) ?? []).map(({ name }) => name));
+    const headKeyed = keyed(head, read);
+    const bareKeyed = keyed(bare, bare.reads.get(surface) ?? []);
+    const headKeys = new Set(headKeyed.map(({ key }) => key));
+    const bareKeys = new Set(bareKeyed.map(({ key }) => key));
+    const carriedNames = new Set(
+      headKeyed.filter(({ token }) => carried.has(token.id)).map(({ name }) => name)
+    );
+    // The letters both runs read, in `list`'s order.
+    const steady = (list: typeof headKeyed, key: string) =>
+      list.filter(
+        (each) =>
+          each.key !== key &&
+          each.token.letter !== undefined &&
+          headKeys.has(each.key) &&
+          bareKeys.has(each.key)
       );
+    // The extents of the runs of equal letters in `letters` that touch the gap before index `p`.
+    const extents = (letters: readonly (string | undefined)[], p: number) => {
+      const found: [number, number][] = [];
+      for (const at of [p - 1, p]) {
+        if (letters[at] === undefined) continue;
+        let lo = at;
+        let hi = at;
+        while (letters[lo - 1] === letters[at]) lo--;
+        while (letters[hi + 1] === letters[at]) hi++;
+        if (hi > lo) found.push([lo, hi]);
+      }
+      return found;
     };
-    const inRun = (k: number) =>
-      [
-        [k - 2, k - 1],
-        [k + 1, k + 2],
-        [k - 1, k + 1],
-      ].some(([x, y]) => read[x]?.letter !== undefined && read[x]?.letter === read[y]?.letter) ||
-      (without !== "stretch runs" &&
-        [k - 1, k, k + 1].some(
-          (j) => j >= 0 && j < read.length && inEqualStretch(read, j, 2, read.length)
-        )) ||
-      (without !== "a carried run in a run" && between(k));
     let breaks = head.record.filter(
       ({ carried: placed, letter, name }) =>
         placed && letter.startsWith("<") && writerOf(name) === "Bob"
@@ -13038,29 +13584,122 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     let letters = head.record.filter(
       ({ carried: placed, letter }) => placed && !letter.startsWith("<")
     ).length;
-    const placed = new Set<string>();
-    for (const [k, token] of read.entries()) {
-      const name = head.nameOf(token.id);
-      if (without === "stated places" || name === undefined) continue;
-      if (token.letter === undefined && writerOf(name) === "Bob" && breaks > 0) {
-        placed.add(name);
-        breaks--;
-      } else if (token.letter !== undefined && carried.has(token.id) && inRun(k) && letters > 0) {
-        placed.add(name);
-        letters--;
-      }
+    // Each key both runs read, by its place in each run's order of them.
+    const placeIn = (list: typeof headKeyed, others: ReadonlySet<string>) =>
+      new Map(list.filter(({ key }) => others.has(key)).map(({ key }, k) => [key, k]));
+    const headOrder = placeIn(headKeyed, bareKeys);
+    const bareOrder = placeIn(bareKeyed, headKeys);
+    const offPlace = (key: string) =>
+      [...headOrder].some(
+        ([other, at]) =>
+          other !== key &&
+          at < (headOrder.get(key) ?? 0) !== (bareOrder.get(other) ?? 0) < (bareOrder.get(key) ?? 0)
+      );
+    // The stated place of each token that may stand there, by name, with its label: tried only
+    // where the order does not hold without them.
+    const candidates = new Map<string, string>();
+    for (const { at: k, key, name, token } of headKeyed) {
+      const isBreak = token.letter === undefined;
+      if (
+        !carried.has(token.id) ||
+        !bareKeys.has(key) ||
+        !offPlace(key) ||
+        (isBreak
+          ? without === "stated break places" || writerOf(name) !== "Bob" || breaks === 0
+          : without === "stated letter places" || letters === 0)
+      )
+        continue;
+      const ours = steady(headKeyed, key);
+      const theirs = steady(bareKeyed, key);
+      const bareAt = bareKeyed.find((each) => each.key === key)?.at ?? 0;
+      const inHead = ours.filter((each) => each.at < k).length;
+      const inBare = theirs.filter((each) => each.at < bareAt).length;
+      // The run the head reads it in or beside; the run with no structural edit reads it beside
+      // a letter of that run too, so it stands at either end of the run or inside it.
+      const besideTheirs = [theirs[inBare - 1]?.key, theirs[inBare]?.key];
+      const runs = extents(
+        ours.map((each) => each.token.letter),
+        inHead
+      ).filter(([lo, hi]) =>
+        ours.slice(lo, hi + 1).some((each) => besideTheirs.includes(each.key))
+      );
+      const inRun = runs.length > 0;
+      // A character the page carries beside a run of equal characters that y-prosemirror's diff
+      // wrote by place, for two writers: one carried character, beside a run that holds a letter
+      // the diff wrote away from its writer's caret.
+      const lone = [read[k - 1], read[k + 1]].every(
+        (each) => each === undefined || !carried.has(each.id)
+      );
+      const byDiff = runs.some(([lo, hi]) =>
+        ours.slice(lo, hi + 1).some((each) => head.movedByDiff.has(each.name))
+      );
+      const prior = k > 0 ? head.nameOf(read[k - 1].id) : undefined;
+      const where = !isBreak
+        ? inRun && head.twoWriters && lone && byDiff
+          ? "a carried letter inside a run of equal letters"
+          : undefined
+        : head.separateFrames &&
+            prior !== undefined &&
+            writerOf(prior) === "Alice" &&
+            !head.later.has(prior)
+          ? "a carried hard break after Alice's earlier letter"
+          : Math.abs(inHead - inBare) <= 1
+            ? "a carried hard break one letter off its place"
+            : inRun && head.twoWriters
+              ? "a carried hard break inside a run of equal letters"
+              : undefined;
+      if (where === undefined) continue;
+      candidates.set(name, mainNames.has(name) ? where : `${where} (worse than main)`);
+      if (isBreak) breaks--;
+      else letters--;
     }
-    const mainNames = new Set(keyed(main, main.reads.get(surface) ?? []).map(({ name }) => name));
+    const placed: ReadonlySet<string> = new Set(places?.keys());
     const guards = new Map<string, ReturnType<typeof guardOf>>();
     const guard = (name: string) => {
       const known = guards.get(name) ?? guardOf(judging, surface, name);
       guards.set(name, known);
       return known;
     };
+    // Main is the reference only for an order pair in which main holds both items and the carry
+    // placed neither: of the copy, of the letters Alice typed after her edit and of the letters an
+    // editor wrote again after a carried break. A pair that holds an item the carry placed, an
+    // item main lacks, or a letter of Bob's or Carol's the record holds only as carried keeps the
+    // run with no structural edit as its reference. The carry placed an item its write record
+    // names for a run, wherever another item of that name stands too: that item leaves the
+    // comparison with main, where an item of its name the carry did not place stands for it, but
+    // for a character the typist's Undo restored, read twice, which its own stated case judges.
+    const placedItem = (token: Token) =>
+      carried.has(token.id) || head.writtenFor(token.id)?.displaced === false;
+    const placedNames = new Set(
+      headKeyed
+        .filter(({ name }) =>
+          headKeyed.every((each) => each.name !== name || placedItem(each.token))
+        )
+        .map(({ name }) => name)
+    );
+    const placedTwins = new Set(
+      without === "unplaced items against main"
+        ? []
+        : headKeyed
+            .filter(
+              ({ name, token }) =>
+                placedItem(token) &&
+                !placedNames.has(name) &&
+                !(head.edited.get(name) ?? []).includes("undone delete")
+            )
+            .map(({ token }) => token.id)
+    );
     const copy = (name: string) =>
       without !== "copy items against main" &&
       mainNames.has(name) &&
-      guard(name).kinds.length === 0;
+      (without === "unplaced items against main"
+        ? !head.later.has(name) && guard(name).kinds.length === 0
+        : !placedNames.has(name) &&
+          !(
+            (writerOf(name) === "Bob" || writerOf(name) === "Carol") &&
+            head.record.some((entry) => entry.name === name && entry.carried) &&
+            !head.record.some((entry) => entry.name === name && !entry.carried)
+          ));
     // The items `played` keeps of those `other` keeps too, in `played`'s order, the head's tokens
     // `dropped` left out, and the no-edit run's `typistWritten`.
     const shared = (played: Played, other: Played, dropped: ReadonlySet<string> = new Set()) => {
@@ -13108,6 +13747,53 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       return ours
         .filter(({ key }) => !kept.has(key))
         .map(({ name }) => `${name}:${mainNames.has(name) ? "kept" : "lacked"}`);
+    };
+    const itemOf = (name: string) => `${name}:${mainNames.has(name) ? "kept" : "lacked"}`;
+    // Each pair of items of `ours` that `theirs` holds in the other order, by key, but for two
+    // equal letters, whose order is the same text.
+    const pairsOf = (ours: Shared, theirs: Shared) => {
+      const place = new Map(theirs.map(({ key }, k) => [key, k]));
+      const pairs: [Shared[number], Shared[number]][] = [];
+      for (const [i, one] of ours.entries()) {
+        for (const other of ours.slice(i + 1)) {
+          const [a, b] = [place.get(one.key), place.get(other.key)];
+          if (a === undefined || b === undefined || a < b) continue;
+          if (bareLook(one.token.look) === bareLook(other.token.look)) continue;
+          pairs.push([one, other]);
+        }
+      }
+      return pairs;
+    };
+    const mainPlace = new Map(
+      keyed(main, main.reads.get(surface) ?? []).map(({ key }, k) => [key, k])
+    );
+    // An order finding of `ours` against `theirs`: as at main only where main keeps every item
+    // of each pair whose order differs and reads each pair in the head's order. A pair of two
+    // items `judgedAtMain` is main's comparison's, not this one's.
+    const orderFinding = (
+      ours: Shared,
+      theirs: Shared,
+      against: string,
+      judgedAtMain: (each: Shared[number]) => boolean = () => false
+    ): Finding => {
+      const pairs = pairsOf(ours, theirs).filter(
+        ([one, other]) => !(judgedAtMain(one) && judgedAtMain(other))
+      );
+      return {
+        atMain:
+          against === "" &&
+          pairs.length > 0 &&
+          pairs.every(
+            ([one, other]) =>
+              (mainPlace.get(one.key) ?? Number.POSITIVE_INFINITY) <
+              (mainPlace.get(other.key) ?? Number.NEGATIVE_INFINITY)
+          ),
+        items: moved(ours, theirs),
+        kind: "order",
+        pairs: pairs.map(([one, other]) => [itemOf(one.name), itemOf(other.name)] as const),
+        reads: `${reads}${against}`,
+        surface,
+      };
     };
     const shown = (played: Played) =>
       (played.reads.get(surface) ?? []).map(({ look }) => bareLook(look)).join("");
@@ -13161,16 +13847,14 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             .map(({ token }) => token.id)
     );
     if (typistWritten.size > 0) stated.push("an authored letter's spare");
-    const ourCopy = shared(head, main, carriedTwice).filter(({ name }) => copy(name));
-    const mainCopy = shared(main, head, carriedTwice).filter(({ name }) => copy(name));
+    const ourCopy = shared(head, main, new Set([...carriedTwice, ...placedTwins])).filter(
+      ({ name }) => copy(name)
+    );
+    const mainCopy = shared(main, head, new Set([...carriedTwice, ...placedTwins])).filter(
+      ({ name }) => copy(name)
+    );
     if (text(ourCopy) !== text(mainCopy)) {
-      findings.push({
-        atMain: false,
-        items: moved(ourCopy, mainCopy),
-        kind: "order",
-        reads: `${reads}, the copy's letters judged against main`,
-        surface,
-      });
+      findings.push(orderFinding(ourCopy, mainCopy, ", the copy's letters judged against main"));
     }
     if (without === "mixed pairs") return { findings, leftOut, stated };
     // The items the head and the run with no structural edit both keep, the head's tokens
@@ -13178,23 +13862,45 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     const placesOf = (dropped: ReadonlySet<string>) => {
       const ours = shared(head, bare, dropped);
       const slots = shared(bare, head, dropped);
-      // That run's items in its order, the copy's letters among them taken in the head's order.
+      // That run's items in its order, where each item judged against main moves only among those
+      // between the same two other items of that run, taken there in the head's order.
+      const unplaced = new Set(
+        ours.filter(({ token }) => !placedItem(token)).map(({ key }) => key)
+      );
       const placedAmongCopy = (isCopy: (name: string) => boolean) => {
-        const inHeadOrder = ours.filter(({ name }) => isCopy(name));
-        let next = 0;
-        return slots.map((each) => (isCopy(each.name) ? inHeadOrder[next++] : each));
+        const judged = ({ key, name }: Shared[number]) => isCopy(name) && unplaced.has(key);
+        const out: Shared = [];
+        for (let k = 0; k < slots.length; ) {
+          let end = k;
+          while (end < slots.length && judged(slots[end])) end++;
+          if (end === k) {
+            out.push(slots[k]);
+            k++;
+            continue;
+          }
+          const keys = new Set(slots.slice(k, end).map(({ key }) => key));
+          out.push(...ours.filter(({ key }) => keys.has(key)));
+          k = end;
+        }
+        return out;
       };
       const base = placedAmongCopy(copy);
       const same = (list: Shared) => text(ours) === text(list);
       // A run the carry wrote, of items main lacks, swapped with letters of Alice's beside it,
       // each whole and in its own order: at the start of a gap of letters she typed before her
-      // structural edit that no typist saw, or either way round letters she typed after it.
+      // structural edit that no typist saw, the whole gap, or either way round letters she typed
+      // after it.
       const swapped = (list: Shared) => {
         let out = [...list];
         const used: string[] = [];
         for (let q = 0; q < ours.length; ) {
           let r = 0;
-          while (q + r < ours.length && !mainNames.has(ours[q + r].name)) r++;
+          while (
+            q + r < ours.length &&
+            !mainNames.has(ours[q + r].name) &&
+            carried.has(ours[q + r].token.id)
+          )
+            r++;
           if (r === 0) {
             q++;
             continue;
@@ -13203,19 +13909,38 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           const p = out.findIndex(({ key }) => key === run[0]);
           const whole = p >= 0 && run.every((key, k) => out[p + k]?.key === key);
           const gap = (name: string) => head.unseen.has(name) && !head.later.has(name);
-          const later = (name: string) => head.later.has(name);
+          // Letters Alice typed after her edit, and items the run's writer never saw: two
+          // writers' texts typed at one place, where neither saw the other's.
+          const writer = writerOf(ours[q].name);
+          const either = (name: string) =>
+            head.later.has(name) ||
+            (without !== "either order by the record" &&
+              head.unseenBy.get(writer)?.has(name) === true);
+          // The run's nearest names on each side in its writer's view that the copy holds: the
+          // head reads it strictly between them.
+          const { left, right } = head.around(ours[q].name);
+          const placeOf = (name: string | undefined) =>
+            name === undefined ? undefined : headKeyed.find((each) => each.name === name)?.at;
+          const [jL, jR] = [placeOf(left), placeOf(right)];
+          const between = ours.slice(q, q + r).every(({ token }) => {
+            const at = read.findIndex((each) => each.id === token.id);
+            return (jL === undefined || at > jL) && (jR === undefined || at < jR);
+          });
           for (const [label, off, beside, back] of [
             ["a run at a gap's start", "a run at a gap's start", gap, false],
-            ["either order", "either order", later, false],
-            ["either order", "either order", later, true],
+            ["either order", "either order", either, false],
+            ["either order", "either order", either, true],
           ] as const) {
-            if (!whole || without === off) continue;
+            if (!whole || without === off || (label === "either order" && !between)) continue;
+            // The block is every letter beside the run on that side in that run's read; the head
+            // holds exactly that block, in its order, on the other side of the run.
+            const near = (k: number) => (back ? out[p + r + k] : out[p - 1 - k]);
             let x = 0;
-            const at = (k: number) => (back ? ours[q - 1 - k] : ours[q + r + k]);
-            const there = (k: number) => (back ? out[p + r + k] : out[p - 1 - k]);
-            while (at(x) !== undefined && at(x).key === there(x)?.key && beside(at(x).name)) x++;
+            while (near(x) !== undefined && beside(near(x).name)) x++;
             if (x === 0) continue;
             const block = back ? out.slice(p + r, p + r + x) : out.slice(p - x, p);
+            const other = back ? ours.slice(q - x, q) : ours.slice(q + r, q + r + x);
+            if (other.length !== x || other.some(({ key }, k) => key !== block[k].key)) continue;
             const items = out.slice(p, p + r);
             out = back
               ? [...out.slice(0, p), ...block, ...items, ...out.slice(p + r + x)]
@@ -13229,11 +13954,13 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       };
       // A carried item, of items main lacks, beside letters an editor rewrite around Bob's break
       // wrote again or his Undo restored, as the record names them, may stand on either side of
-      // them within that stretch: where the head holds it there, it leaves both orders.
+      // them within that stretch, the carried items in their own order: where the head holds
+      // them there, right beside the stretch in its whole read, with nothing else between, they
+      // leave both orders.
       const besideRewritten = (ourList: Shared, theirList: Shared) => {
         if (without === "rewritten stretches") return undefined;
         const again = (name: string) => writtenAgain(head, name);
-        const lacked = (name: string) => !mainNames.has(name);
+        const lacked = (name: string) => !mainNames.has(name) && carriedNames.has(name);
         const leave = new Set<string>();
         for (let k = 0; k < slots.length; ) {
           if (!again(slots[k].name)) {
@@ -13251,14 +13978,24 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
             ({ key }) => key
           );
           k = end + 1;
-          const at = (key: string) => ourList.findIndex((each) => each.key === key);
+          // Places in the head's whole read, so that an item the two lists do not share, such as a
+          // break or a later letter, stands between a carried item and the stretch.
+          const inRead = without !== "stretches in the head's read";
+          const places = inRead
+            ? read.map(({ id }) => ourList.find(({ token }) => token.id === id)?.key)
+            : ourList.map(({ key }) => key);
+          const at = (key: string) => places.indexOf(key);
           const held = stretch.map(at).filter((each) => each >= 0);
           if (beside.length === 0 || held.length === 0) continue;
           let lo = Math.min(...held);
           let hi = Math.max(...held);
-          while (lo > 0 && beside.includes(ourList[lo - 1].key)) lo--;
-          while (hi + 1 < ourList.length && beside.includes(ourList[hi + 1].key)) hi++;
-          if (beside.every((key) => at(key) >= lo && at(key) <= hi)) {
+          while (lo > 0 && beside.includes(places[lo - 1] ?? "")) lo--;
+          while (hi + 1 < places.length && beside.includes(places[hi + 1] ?? "")) hi++;
+          const heldBeside = beside.filter((key) => at(key) >= 0);
+          if (
+            beside.every((key) => at(key) >= lo && at(key) <= hi) &&
+            heldBeside.every((key, i) => i === 0 || at(heldBeside[i - 1]) < at(key))
+          ) {
             for (const key of beside) leave.add(key);
           }
         }
@@ -13268,8 +14005,11 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       };
       // The fourth case's rest after its copy: where the fourth case matches a character a writer
       // typed to the replacing writer's copy of a character that was deleted, the page carries
-      // that writer's later characters right after that copy, wherever it stands, and a character
-      // of the replacing writer beside the copy may then stand after them, or they after it.
+      // that writer's later characters, those after the last it matched, right after that copy,
+      // wherever it stands, and a character of the replacing writer beside the copy may then
+      // stand after them, or they after it. The copy is that of a deleted letter, or, where the
+      // fourth case matched a collected item, the item main holds right after the writer's run
+      // in the run with no structural edit.
       const restAfterCopy = (ourList: Shared, theirList: Shared) => {
         if (without === "the fourth case's rest after its copy") return undefined;
         const order = keyed(bare, bare.reads.get(surface) ?? []).map(({ name }) => name);
@@ -13286,7 +14026,17 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           const last = paired.reduce((one, other) =>
             order.indexOf(other.name) > order.indexOf(one.name) ? other : one
           );
-          const rest = (name: string) => writerOf(name) === writer && !mainNames.has(name);
+          const rest = (name: string) =>
+            writerOf(name) === writer &&
+            !mainNames.has(name) &&
+            order.indexOf(name) > order.indexOf(last.name);
+          let after = order.indexOf(last.name) + 1;
+          while (after < order.length && writerOf(order[after]) === writer) after++;
+          while (after < order.length && !mainNames.has(order[after])) after++;
+          const anchors = new Set([
+            ...head.deletedNames,
+            ...(after < order.length ? [order[after]] : []),
+          ]);
           const q = ourList.findIndex(({ name }) => rest(name));
           if (q < 0) continue;
           let r = 0;
@@ -13299,6 +14049,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           if (
             copiedName === undefined ||
             !mainNames.has(copiedName) ||
+            !anchors.has(copiedName) ||
             bareLook(copied.look) !== last.letter ||
             ourList.slice(q, q + r).some(({ token }, k) => read[first + k]?.id !== token.id) ||
             ourList.slice(q + r).some(({ name }) => rest(name)) ||
@@ -13329,7 +14080,16 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           used.push(label);
         }
       }
-      return { base, holds: text(ourList) === text(theirList), ours, placedAmongCopy, same, used };
+      const judgedAtMain = ({ key, name }: Shared[number]) => copy(name) && unplaced.has(key);
+      return {
+        base,
+        holds: text(ourList) === text(theirList),
+        judgedAtMain,
+        ours,
+        placedAmongCopy,
+        same,
+        used,
+      };
     };
     // The widened thirteenth case's letters, at the place the either-side case gives them: of a
     // name Bob or Carol typed or a move wrote again that the head reads more often than the run
@@ -13373,43 +14133,53 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       }
       return drops.filter((drop) => drop.length > 0);
     };
-    const plain = placesOf(copyTwice);
-    const { base, ours, placedAmongCopy, same } = plain;
-    if (same(base)) {
-      const back = (name: string) => copy(name) && guard(name).back;
-      if (
-        ours.some(({ name }) => back(name)) &&
-        !same(placedAmongCopy((name) => copy(name) && !back(name)))
-      )
-        stated.push("the second case's comeback");
-    } else {
+    // The comparison with the run with no structural edit, through the stated place cases: as the
+    // head reads, and, where the carry placed a twin of a copy letter, again with those twins left
+    // out, as main's comparison leaves them, since a twin read first takes its name's key and
+    // would hide the copy letter's pairs.
+    const passes =
+      placedTwins.size === 0 ? [copyTwice] : [copyTwice, new Set([...copyTwice, ...placedTwins])];
+    for (const kept of passes) {
+      const plain = placesOf(kept);
+      const { base, judgedAtMain, ours, placedAmongCopy, same } = plain;
+      if (same(base)) {
+        const back = (name: string) => copy(name) && guard(name).back;
+        if (
+          ours.some(({ name }) => back(name)) &&
+          !same(placedAmongCopy((name) => copy(name) && !back(name)))
+        )
+          stated.push("the comeback's order and look");
+        continue;
+      }
       let used = plain.holds ? plain.used : undefined;
       for (const dropped of used === undefined ? thirteenthDrops() : []) {
-        const next = placesOf(new Set([...copyTwice, ...dropped]));
+        const next = placesOf(new Set([...kept, ...dropped]));
         if (!next.holds) continue;
         used = [...next.used, "the thirteenth case beside rewritten letters"];
         leftOut.push(...dropped.map((id) => `${head.nameOf(id)} ${id}`));
         break;
       }
-      if (used !== undefined) stated.push(...used);
-      else {
-        findings.push({
-          atMain: text(shared(main, bare)) !== text(shared(bare, main)),
-          items: moved(ours, base),
-          kind: "order",
-          reads,
-          surface,
-        });
+      if (used !== undefined) {
+        stated.push(...used);
+        continue;
       }
+      findings.push(orderFinding(ours, base, "", judgedAtMain));
+      break;
     }
+    if (places === undefined && findings.length > 0 && candidates.size > 0) {
+      return orderOn(judging, surface, candidates);
+    }
+    stated.push(...(places?.values() ?? []));
     // Beside a third writer or the typist's Undo, that family leaves the rest as at main: an
-    // order finding whose named items main holds, each in main's relative order to every other
-    // item the head and main both hold, stands, whatever the items main lacks do around them.
+    // order finding stands where, of each pair of items whose order differs, each item main
+    // holds stands in main's relative order to every other item the head and main both hold,
+    // each item main lacks stands at the family's carried place, and that writer's or the
+    // Undo's recorded edits touched one of the two items or a neighbour of it in the head.
     if (findings.length > 0 && !head.twoWriters && without !== "the third-writer order") {
       const headPlace = new Map(keyed(head, read).map(({ key }, k) => [key, k]));
-      const mainKeyed = keyed(main, main.reads.get(surface) ?? []);
-      const mainPlace = new Map(mainKeyed.map(({ key }, k) => [key, k]));
-      const both = mainKeyed.filter(({ key }) => headPlace.has(key)).map(({ key }) => key);
+      const both = keyed(main, main.reads.get(surface) ?? [])
+        .filter(({ key }) => headPlace.has(key))
+        .map(({ key }) => key);
       const before = (place: ReadonlyMap<string, number>, one: string, other: string) =>
         (place.get(one) ?? 0) < (place.get(other) ?? 0);
       const inMainOrder = (name: string) => {
@@ -13421,20 +14191,29 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           )
         );
       };
+      // A neighbour vouches for `item` where the page does not carry it and a touch of it
+      // vouches for `item`, but never for `other`, the item's own pair.
+      const vouches = (token: Token | undefined, item: string, other?: string) => {
+        if (token === undefined || carried.has(token.id)) return false;
+        const name = head.nameOf(token.id);
+        return name !== undefined && name !== other && touchVouches(head, name, item);
+      };
+      // Whether the third writer's or the Undo's recorded edits touched the item `name`, or a
+      // neighbour of it in the head's read other than `other`; the third writer's typing counts
+      // for a neighbour.
+      const touched = (name: string, other?: string) =>
+        without === "the third-writer bound" ||
+        head.thirdEdited.has(name) ||
+        named.some(
+          ({ at, name: each }) =>
+            each === name &&
+            (vouches(read[at - 1], name, other) || vouches(read[at + 1], name, other))
+        );
       // The third-writer family's carried place: in such a seed, a character the page carries
       // can stand away from the place the run with no structural edit gives it, among the
       // characters the third writer or the Undo edited; main loses it, so this is worse than
       // main. It stands only where such a recorded edit touches a neighbour of it in the head
       // that the page does not carry itself.
-      const thirdEdited = (token: Token | undefined) => {
-        const name = token === undefined ? undefined : head.nameOf(token.id);
-        return (
-          token !== undefined &&
-          name !== undefined &&
-          !carried.has(token.id) &&
-          (writerOf(name) === "Carol" || head.thirdEdited.has(name))
-        );
-      };
       const carriedPlace = (name: string) => {
         if (without === "the third writer's carried place") return false;
         const own = named.filter((each) => each.name === name && carried.has(each.token.id));
@@ -13443,22 +14222,30 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
           own.every(
             ({ at }) =>
               without === "carried places beside any letter" ||
-              thirdEdited(read[at - 1]) ||
-              thirdEdited(read[at + 1])
+              vouches(read[at - 1], name) ||
+              vouches(read[at + 1], name)
           )
         );
       };
       const carriedPlaced = new Set<string>();
-      const covered = ({ items }: Finding) =>
-        items !== undefined &&
-        items.length > 0 &&
-        items.every((item) => {
-          const name = item.slice(0, item.lastIndexOf(":"));
-          if (item.endsWith(":kept")) return inMainOrder(name);
-          if (!carriedPlace(name)) return false;
-          carriedPlaced.add(name);
-          return true;
-        });
+      const holds = (item: string) => {
+        const name = item.slice(0, item.lastIndexOf(":"));
+        if (item.endsWith(":kept")) return inMainOrder(name);
+        if (!carriedPlace(name)) return false;
+        carriedPlaced.add(name);
+        return true;
+      };
+      const nameOfItem = (item: string) => item.slice(0, item.lastIndexOf(":"));
+      const covered = ({ pairs }: Finding) =>
+        pairs !== undefined &&
+        pairs.length > 0 &&
+        pairs.every(
+          ([one, other]) =>
+            holds(one) &&
+            holds(other) &&
+            (touched(nameOfItem(one), nameOfItem(other)) ||
+              touched(nameOfItem(other), nameOfItem(one)))
+        );
       const left = findings.filter((each) => !covered(each));
       if (left.length < findings.length) {
         stated.push("a third writer or the Undo");
@@ -13474,15 +14261,24 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   }
 
   /**
-   * The looks `head` reads on `surface`, paired by their order and the record's names. A look the
-   * record gives the letter, the look its writer typed, passes. Else a letter of the copy that
-   * main keeps, where no recorded edit of the typist or a third writer keeps it otherwise, is
-   * judged against main's look for the item, and every other letter the run with no structural
-   * edit keeps against that run's. One that differs passes, in the looks' family, where either
-   * letter stands in a run of equal letters, or in a stretch equal to the stretch beside it, in
-   * the head's read, that run's or main's, an item main lacks taken at its place there before the
-   * next item main holds; and blocks elsewhere, as at main where main reads an item judged
-   * against that run in the head's look. A break has no look.
+   * The looks `head` reads on `surface`, paired by their order and the record's names. A look
+   * the record gives the letter, the look its writer typed, passes, but for a letter a recorded
+   * format change or move of a third writer touched. Else a letter of the copy that main keeps,
+   * where no recorded edit of the typist or a third writer keeps it otherwise, is judged against
+   * main's look for the item, and every other letter the run with no structural edit keeps
+   * against that run's. One that differs passes, in the looks' family, where either letter stands
+   * in a run of equal letters, or in a stretch equal to the stretch beside it, in the head's
+   * read, that run's or main's, an item main lacks taken into main's read right before the item
+   * main holds that follows it in the head's; and blocks elsewhere, as at main where main reads
+   * an item judged against that run in the head's look. A break has no look.
+   *
+   * The carry's write record says only which items a page's carry transaction added, or kept for
+   * its run by place. Each item it names must hold, as the write wrote it, the letter, or a break
+   * for a break, that one writer the record gives that name gave it, and the writing page must be
+   * that writer's, but for an item standing by place for one the write displaced. A name's
+   * writers are its typist and each page whose own edit wrote it again. The written mark must be
+   * that writer's too, unless its whole written look equals the reference look for that place,
+   * or the looks' family lets a look differ there. Its look is then judged as any other.
    */
   function looksOn(judging: Judging, surface: string) {
     const { bare, head, main, without } = judging;
@@ -13502,29 +14298,77 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       if (without === "looks in main") return false;
       const at = mainAt.get(key);
       if (at !== undefined) return inRun(base, at);
-      const next = named.find((each) => each.at > k && mainAt.has(each.key));
-      const m = (next === undefined ? undefined : mainAt.get(next.key)) ?? base.length;
-      return inRun([...base.slice(0, m), read[k], ...base.slice(m)], m);
+      const next = named.find((each) => each.at === k + 1 && mainAt.has(each.key));
+      const m = next === undefined ? undefined : mainAt.get(next.key);
+      return m !== undefined && inRun([...base.slice(0, m), read[k], ...base.slice(m)], m);
     };
+    const referenceLook = (tokens: readonly Token[], at: number | undefined) =>
+      at === undefined ? undefined : tokens[at].look;
     const findings: Finding[] = [];
     const stated: string[] = [];
     let family = 0;
+    const wrong = (
+      token: Token,
+      write: NonNullable<ReturnType<Played["writtenFor"]>>,
+      name: string | undefined
+    ) =>
+      findings.push({
+        atMain: false,
+        kind: "write",
+        reads: `${token.id}, which ${write.page}'s page wrote as ${write.look === undefined ? (write.letter ?? "a break") : describeLook(write.look)}, which the carry's write record names ${name ?? "nothing"}`,
+        surface,
+      });
+    for (const token of read) {
+      const write = head.writtenFor(token.id);
+      if (write !== undefined && head.nameOf(token.id) === undefined)
+        wrong(token, write, undefined);
+    }
     for (const { at: k, key, name, token } of named) {
+      const write = head.writtenFor(token.id);
+      const writers =
+        write === undefined
+          ? []
+          : head
+              .writersOf(name)
+              .filter(
+                (writer) =>
+                  writer.letter === write.letter && (write.displaced || writer.page === write.page)
+              );
+      if (write !== undefined && writers.length === 0) wrong(token, write, name);
       if (token.letter === undefined) continue;
-      if (without !== "looks by the record" && recordLooks.get(name)?.has(token.look)) continue;
-      const at = mainAt.get(key);
       const guard = guardOf(judging, surface, name);
+      const restyled = guard.kinds.some(
+        (kind) => kind === "format change" || kind.startsWith("move by")
+      );
+      const at = mainAt.get(key);
       const copy =
-        without !== "copy items against main" && at !== undefined && guard.kinds.length === 0;
+        without !== "copy items against main" &&
+        at !== undefined &&
+        !head.later.has(name) &&
+        guard.kinds.length === 0;
       const [against, j] = copy ? [base, at] : [bareRead, bareAt.get(key)];
+      const inFamily =
+        without !== "looks in a run" &&
+        (inRun(read, k) || (j !== undefined && inRun(against, j)) || inMain(k, key));
+      const mark = write?.look === undefined ? undefined : authorshipOf(write.look);
+      if (
+        write !== undefined &&
+        writers.length > 0 &&
+        !inFamily &&
+        write.look !== referenceLook(against, j) &&
+        !writers.some((writer) => writer.mark === mark)
+      )
+        wrong(token, write, name);
+      if (without !== "looks by the record" && !restyled && recordLooks.get(name)?.has(token.look))
+        continue;
       if (j === undefined) continue;
       const i = bareAt.get(key);
-      if (token.look === against[j].look) {
+      if (token.look === referenceLook(against, j)) {
         if (copy && guard.back && i !== undefined && bareRead[i].look !== token.look)
-          stated.push("the second case's comeback");
+          stated.push("the comeback's order and look");
         continue;
       }
-      if (without !== "looks in a run" && (inRun(read, k) || inRun(against, j) || inMain(k, key))) {
+      if (inFamily) {
         family++;
         continue;
       }
@@ -13540,31 +14384,33 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   }
 
   /**
-   * The eighth-case pairs and the attributes `head` reads on `surface` against the record and
-   * the run with no structural edit: a pair neither of whose letters stands, or both, where that
-   * run reads it otherwise, and a checked state other than the record's where that run keeps it;
+   * The eighth-case pairs and the checked state `head` reads on `surface` against the record and
+   * the run with no structural edit: a pair neither of whose letters stands where that run
+   * reads one or both, or both of whose letters stand where its case lets one alone and that run
+   * reads one or none; and a checked state other than the record's where that run keeps it;
    * each as at main where main reads it so too.
    */
-  function pairsAndAttributesOn({ bare, head, main }: Judging, surface: string): Finding[] {
+  function pairsAndCheckedOn({ bare, head, main }: Judging, surface: string): Finding[] {
     const findings: Finding[] = [];
-    const pairs = head.pairStates.get(surface);
-    const statesOf = (played: Played) =>
-      played.fitting.has(surface)
-        ? pairs?.map((): readonly PairState[] => ["as stated"])
-        : played.pairStates.get(surface);
-    const off = (state: PairState, played: Played) => {
-      const other = statesOf(played);
-      return (
-        pairs?.some(
-          (states, pair) =>
-            states.every((one) => one === state) &&
-            other?.[pair] !== undefined &&
-            (state === "neither"
-              ? other[pair].some((one) => one !== "neither")
-              : !other[pair].includes("both"))
-        ) === true
-      );
+    const pairs = new Map<number, { names: string[]; atLeastOne: boolean }>();
+    for (const { name, pair } of head.record) {
+      if (pair === undefined) continue;
+      const known = pairs.get(pair.index) ?? { atLeastOne: pair.atLeastOne, names: [] };
+      known.names.push(name);
+      pairs.set(pair.index, known);
+    }
+    const standing = (played: Played, names: readonly string[]) => {
+      const read = new Set((played.reads.get(surface) ?? []).map(({ id }) => played.nameOf(id)));
+      return names.filter((name) => read.has(name)).length;
     };
+    const off = (state: "neither" | "both", played: Played) =>
+      [...pairs.values()].some(({ atLeastOne, names }) => {
+        const ours = standing(head, names);
+        const theirs = standing(played, names);
+        return state === "neither"
+          ? ours === 0 && theirs > 0
+          : !atLeastOne && ours === names.length && theirs < names.length;
+      });
     for (const state of ["neither", "both"] as const) {
       if (!off(state, bare)) continue;
       findings.push({
@@ -13573,7 +14419,6 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         reads: `${state} letter${state === "both" ? "s" : ""} of an eighth-case pair stand${state === "both" ? "" : "s"}`,
         surface,
       });
-      break;
     }
     const checked = head.checked.get(surface);
     if (checked !== head.aliceChecked && bare.checked.get(surface) === head.aliceChecked) {
@@ -13589,7 +14434,8 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
 
   /**
    * Each surface's findings, the looks in their family, the stated letters, by case, and the
-   * head's tokens a stated case leaves out of the order.
+   * head's tokens a stated case leaves out of the order. An item the record names no letter of
+   * that stands in for a letter is judged in the order and the looks as that letter.
    */
   function judged(judging: Judging) {
     const findings: Finding[] = [];
@@ -13599,13 +14445,18 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     let family = 0;
     for (const surface of judging.head.reads.keys()) {
       const letters = lettersOn(judging, surface);
-      const order = orderOn(judging, surface);
-      const looks = looksOn(judging, surface);
+      const { head } = judging;
+      const named = {
+        ...judging,
+        head: { ...head, nameOf: (id: string) => letters.standIns.get(id) ?? head.nameOf(id) },
+      };
+      const order = orderOn(named, surface);
+      const looks = looksOn(named, surface);
       findings.push(
         ...letters.findings,
         ...order.findings,
         ...looks.findings,
-        ...pairsAndAttributesOn(judging, surface)
+        ...pairsAndCheckedOn(judging, surface)
       );
       stated.push(...letters.stated, ...order.stated, ...looks.stated);
       byContent.push(...letters.byContent.map((line) => `${line}, on ${surface}`));
@@ -13615,28 +14466,12 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     return { byContent, family, findings, leftOut, stated };
   }
 
-  /** Whether `played` reads `read` and `other` reads `otherRead` alike, item names and looks. */
-  const readsAlike = (
-    played: Played,
-    read: readonly Token[],
-    other: Played,
-    otherRead: readonly Token[]
-  ) =>
-    read.length === otherRead.length &&
-    read.every(
-      ({ id, look }, k) =>
-        look === otherRead[k].look && played.nameOf(id) === other.nameOf(otherRead[k].id)
-    );
-
   /**
    * The named findings: order pairs the judge lets through by seed, delivery and the pair's
    * items, each a decided limit with no mechanism of its own. Any other finding of these seeds,
    * or these items on another seed or delivery, still blocks.
    */
   const NAMED_FINDINGS: readonly { seed: number; delivery: string; items: string }[] = [
-    { seed: 244, delivery: "its own delivery", items: "c0:kept c1:kept o2:lacked" },
-    { seed: 481, delivery: "its own delivery", items: "c0:lacked o4:kept" },
-    { seed: 646, delivery: "its own delivery", items: "c0:kept o2:lacked" },
     { seed: 700, delivery: "its own delivery", items: "c2:lacked" },
     { seed: 700, delivery: '{"before":"nothing","marker":false}', items: "c2:lacked" },
   ];
@@ -13651,30 +14486,17 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
    * Plays seed `run`, or a written trace, as the carry writes it, with no structural edit and as
    * main, every run read without `without` where a control takes a reading away, and judges the
    * carry's run from its reads alone: its letters against the record and the run with no
-   * structural edit, its order against that run, and its looks, pairs and attributes against
-   * main. Each finding blocks, as at main where main reads it too, else worse than main, except
-   * a named finding. Under the control "the carry", the run judged is main's.
+   * structural edit, its order against that run, its copy's items against main, and its looks,
+   * pairs and checked state as `judged` says. Each finding blocks, as at main where main reads it
+   * too, else worse than main, except a named finding. Under the control "the carry", the run
+   * judged is main's.
    */
   async function judgeSeed(run: number | Trace, without?: Without, controls?: Controls) {
     const carryOff = without === "the carry";
     const head = await play(run, carryOff ? "main" : "the carry", without, controls);
     const bare = await play(run, "no structural edit", without, controls);
-    // A run that reads as the one with no structural edit, item for item, differs from main only
-    // where that run does, so main is played for a finding's label alone.
-    const alike =
-      !carryOff &&
-      head.pairStates.size === 0 &&
-      [...head.reads].every(
-        ([surface, read]) =>
-          head.attributes.get(surface) === bare.attributes.get(surface) &&
-          readsAlike(head, read, bare, bare.reads.get(surface) ?? [])
-      );
-    let main = carryOff ? head : alike ? bare : await play(run, "main", without, controls);
-    let found = judged({ bare, head, main, without });
-    if (alike && found.findings.length > 0) {
-      main = await play(run, "main", without, controls);
-      found = judged({ bare, head, main, without });
-    }
+    const main = carryOff ? head : await play(run, "main", without, controls);
+    const found = judged({ bare, head, main, without });
     const { byContent, family, leftOut, stated } = found;
     const deliveryKey = controls === undefined ? "its own delivery" : JSON.stringify(controls);
     const named =
@@ -13757,6 +14579,35 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       worse,
     };
   }
+
+  /**
+   * A run built by hand for a row that judges written reads: `fields` over a run with no edits,
+   * no record, nothing carried and a third writer.
+   */
+  const stubbed = (fields: Partial<Played>): Played =>
+    ({
+      around: () => ({ left: undefined, right: undefined }),
+      carries: () => new Map(),
+      checked: new Map(),
+      deletedNames: new Set(),
+      edited: new Map(),
+      lateDeleted: new Set(),
+      later: new Set(),
+      movedByDiff: new Set(),
+      record: [],
+      rewriteOf: () => undefined,
+      sameEdit: new Map(),
+      separateFrames: false,
+      thirdEdited: new Map(),
+      twoWriters: false,
+      typistDeleted: new Set(),
+      unmarked: new Set(),
+      unseen: new Set(),
+      unseenBy: new Map(),
+      writersOf: () => [],
+      writtenFor: () => undefined,
+      ...fields,
+    }) as Played;
 
   test("seed 1093, its own delivery: Bob types b again where he deleted the seed's b, and Carol's retyped a, which Yjs orders before his b, keeps the alignment from pairing his b with Alice's copy of the deleted one; that copy, in the deleted b's look, stands for his b, which is not carried, so every surface reads as main; with a restored letter's spare taken in its own written look alone, the rule before (a control), his b is carried and reads twice", async () => {
     const read = async (mode: Mode) =>
@@ -13957,7 +14808,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     "with Alice's writes reaching Bob one frame each, live, outside any window (separate frames)";
   const ONLINE = { via: "separate frames" } as const;
 
-  test(`seed 1439, ${LIVE}, reads a break, ddda a d b, a break, a d: Bob's break follows Alice's b, as his page held them, since a carried break follows the letter before it in the element the page held before the paste, and her b, typed in a frame before her move, stood there; with nothing before the answer, in one frame, the break stands before d b d (a control)`, async () => {
+  test(`seed 1439, ${LIVE}, reads a break, ddda a d b, a break, a d: Bob's break follows Alice's b, as his page held them, since a carried break follows the letter before it in the element the page held before the paste, and her b, typed in a frame before her move, stood there; Alice's a typed after her move, an item the carry did not place, stands in main's order among the copy's letters, as main reads it, and the break, which the run with no structural edit reads after that a and before the seed's d o5, keeps that run as its reference and stands under a carried hard break after Alice's earlier letter, worse than main, and nothing blocks; judged against that run, as before (a control), the order blocks as at main; with nothing before the answer, in one frame, the break stands before d b d, one letter off its place (a control)`, async () => {
     const head = await judgeSeed(1439, undefined, ONLINE);
     const seed = (letter: string) => `${letter} (by human:seed)`;
     const alice = (letter: string) => `${letter} (by human:alice)`;
@@ -13965,12 +14816,21 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(looksOf(head.head)).toEqual(
       onEvery(head.head, [...before, seed("d"), alice("b"), BREAK, alice("a"), seed("d")].join("|"))
     );
-    expect(head.verdict).toBe("(f) stated: fourth, two writers");
+    expect(head.verdict).toBe(
+      "(f) stated: a carried hard break after Alice's earlier letter (worse than main), fourth, two writers"
+    );
+    const unplaced = await judgeSeed(1439, "unplaced items against main", ONLINE);
+    expect(unplaced.verdict).toBe("(c) as at main, two writers");
+    expect(unplaced.findings.map(({ items, kind }) => `${kind} ${items}`)).toContain(
+      "order o5:kept"
+    );
     const control = await judgeSeed(1439, undefined, { before: "nothing" });
     expect(looksOf(control.head)).toEqual(
       onEvery(control.head, [...before, BREAK, seed("d"), alice("b"), seed("d")].join("|"))
     );
-    expect(control.verdict).toBe("(f) stated: fourth, two writers");
+    expect(control.verdict).toBe(
+      "(f) stated: a carried hard break one letter off its place (worse than main), fourth, two writers"
+    );
   });
   test(`seed 1366, ${LIVE}, reads as at main, the letter Bob typed again lost (v34's spare: the replacing writer's text holds only an equal letter in other marks that the alignment matched to another writer's letter), and the spare check names that drop through unlike, which her copy does not hold by item; with nothing before the answer, in one frame, every surface reads as the seed's own delivery, which his window holds into one frame, and the spare check names no drop (a control)`, async () => {
     const head = await judgeSeed(1366, undefined, ONLINE);
@@ -13982,7 +14842,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(control.head.spareFaults).toEqual([]);
     expect(control.verdict).toBe("(f) stated: fourth, two writers");
   });
-  test(`seed 1433, ${LIVE}, reads as at main, a letter Bob deleted back (v34's character written again: a letter of the replacing writer that the alignment matched stands between the two neighbours the page places it from, letters his break's edits wrote again, so its place is not certain), which the generated check files under the equal neighbour, whose check names a comeback with no refusal; with nothing before the answer, in one frame, that letter stays deleted, and the check names no comeback (a control), and the read stands under the equal letters' family`, async () => {
+  test(`seed 1433, ${LIVE}, reads as at main, a letter Bob deleted back (v34's character written again: a letter of the replacing writer that the alignment matched stands between the two neighbours the page places it from, letters his break's edits wrote again, so its place is not certain), which the generated check files under the equal neighbour, whose check names a comeback with no refusal; with nothing before the answer, in one frame, that letter stays deleted, and the check names no comeback (a control), and the read stands under the equal letters' family, worse than main`, async () => {
     const head = await judgeSeed(1433, undefined, ONLINE);
     const main = await play(1433, "main", undefined, ONLINE);
     expect(looksOf(head.head)).toEqual(looksOf(main));
@@ -14011,9 +14871,11 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       onEvery(control.head, [bob("d"), alice("a"), alice("b"), ...strong, bob("d")].join("|"))
     );
     expect(control.head.refusalFaults).toEqual([]);
-    expect(control.verdict).toBe("(f) stated: the equal letters' family, two writers");
+    expect(control.verdict).toBe(
+      "(f) stated: the equal letters' family (worse than main), two writers"
+    );
   });
-  test("seed 1466 records Bob's deletes by item: his delete of his second break by offset took, in his document, the seed's break beside it, so his view keeps break 0 and break 1, 2:4 and 2:11, and no seed break; his page carries both, his own inserts, each kept by item, and the seed reads as at main; with the record read by place (a control), his view names 2:11 the seed's break, the record allows no seed break, and the seed blocks as worse than main on every surface, on that break", async () => {
+  test("seed 1466 records Bob's deletes by item: his delete of his second break by offset took, in his document, the seed's break beside it, so his view keeps break 0 and break 1, 2:4 and 2:11, and no seed break; his page carries both, his own inserts, each kept by item, and the seed reads as at main but for a carried break one letter off its place; with the record read by place (a control), his view names 2:11 the seed's break, the record allows no seed break, and the seed blocks as worse than main on every surface, on that break", async () => {
     const judged = await judgeSeed(1466);
     expect(judged.head.breakNames).toEqual(["break 0", "break 1"]);
     for (const surface of judged.head.reads.keys()) {
@@ -14024,7 +14886,9 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       ]);
       expect([...judged.head.ownInserts(read)]).toEqual(["2:13", "2:15"]);
     }
-    expect(judged.verdict).toBe("(f) stated: a third writer or the Undo, Carol or Bob's Undo");
+    expect(judged.verdict).toBe(
+      "(f) stated: a carried hard break one letter off its place (worse than main), Carol or Bob's Undo"
+    );
     const control = await judgeSeed(1466, "nodes by place");
     const surfaces = [...judged.head.reads.keys()];
     expect([control.head.breakNames, control.verdict]).toEqual([
@@ -14035,15 +14899,15 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       control.findings.flatMap(({ atMain, kind, surface }) =>
         atMain ? [] : [`${kind} ${surface}`]
       )
-    ).toEqual(surfaces.map((surface) => `extra ${surface}`));
-    expect(control.worse.filter((each) => each.startsWith("(1)"))).toEqual(
+    ).toEqual(surfaces.flatMap((surface) => [`extra ${surface}`, `write ${surface}`]));
+    expect(control.worse.filter((each) => each.startsWith("(1) worse than main, extra"))).toEqual(
       surfaces.map(
         (surface) =>
           `(1) worse than main, extra: the seed's ${BREAK} 1, the record allows 0, the stated cases 0 more, main reads 0, on ${surface}`
       )
     );
   });
-  test("seed 4, a reconnect whose socket first drops after the answer's first part, with Alice's batch before that answer, which his window holds and the drop drops, so the next answer brings it, reads a b a b b, a break, c c, a break on every surface, as the answer in one frame after the same batch, which the generated check judges as at main; with the series begun at each page's SyncStep1 (a control), the batch reads as parts of the answer, and the break at the end stands three times, which it judges worse than main; with the close releasing the batch his window held, each frame read alone (a control), as before a close dropped it, Carol's a b and the break at the end are lost and the seed's a stands: a b a b, a break, c c, unlike the answer in one frame", async () => {
+  test("seed 4, a reconnect whose socket first drops after the answer's first part, with Alice's batch before that answer, which his window holds and the drop drops, so the next answer brings it, reads a b a b b, a break, c c, a break on every surface, as the answer in one frame after the same batch, which the generated check judges as at main; with the series begun at each page's SyncStep1 (a control), the batch reads as parts of the answer, and the break at the end stands three times, which it judges worse than main; with the close releasing the batch his window held, each frame read alone (a control), as before a close dropped it, Carol's a b and the break at the end are lost and the seed's a stands: a b a b, a break, c c, unlike the answer in one frame, and the lost break, which no carry wrote, blocks as at main", async () => {
     expect([beforeTheAnswerOf(4), dropsFirstOf(4)]).toEqual(["the last batch's updates", true]);
     const head = await judgeSeed(4);
     const seed = (letter: string) => `${letter} (by human:seed)`;
@@ -14076,9 +14940,13 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         [alice("a"), seed("b"), seed("a"), seed("b"), BREAK, alice("c"), seed("c")].join("|")
       )
     );
-    expect(released.verdict).toBe(
-      "(f) stated: a third writer or the Undo, fourth, the second case's comeback, Carol or Bob's Undo"
+    expect(released.verdict).toBe("(c) as at main, Carol or Bob's Undo");
+    expect(released.findings.map(({ items, kind }) => `${kind} ${items}`)).toContain(
+      "lost break 1:lacked"
     );
+    for (const read of released.head.reads.values()) {
+      expect(read.some(({ id }) => released.head.nameOf(id) === "break 1")).toBe(false);
+    }
   });
 
   test("seed 72, with its own delivery, nothing before the answer, no drop and the marker, reads a a a a a, a break, a on every surface, in the seed's look, Alice's three times, the seed's, then the seed's after the break, item for item as the answer in one frame, the copy 2:20 of the letter Bob deleted back; with Yjs's format cleanup after the answer's first part unrecorded as part of that part (a control), every surface reads a a a a, a break, a, the copy 2:20 deleted, unlike the answer in one frame", async () => {
@@ -14301,7 +15169,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect((await carriedBreakFits(trace, "copy at her edit")).dropped).toBe(true);
   });
 
-  test("the collected-items limit reads the breaks Bob kept from his page: in seed 736 Carol, seen by Bob, typed over the seed's break, so his page kept no break, the copy's break is free for his, which the alignment pairs with it, and the limit names it; read from his own edits, which kept the seed's break, it names none, and his break is lost, as at main, under the family of a third writer or the typist's Undo", async () => {
+  test("the collected-items limit reads the breaks Bob kept from his page: in seed 736 Carol, seen by Bob, typed over the seed's break, so his page kept no break, the copy's break is free for his, which the alignment pairs with it, and the limit names it; read from his own edits, which kept the seed's break, it names none, and his break is lost, as at main, beside no edit of the third writer or the Undo, so it blocks", async () => {
     const { head, verdict } = await judgeSeed(736);
     expect(verdict, head.report.join("\n")).toBe(
       "(f) stated: collected items, Carol or Bob's Undo"
@@ -14309,7 +15177,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(head.cases["collected items"]).toBeGreaterThan(0);
     const byEdits = await judgeSeed(736, "breaks kept by his edits");
     expect(byEdits.head.cases["collected items"]).toBe(0);
-    expect(byEdits.verdict).toBe("(f) stated: a third writer or the Undo, Carol or Bob's Undo");
+    expect(byEdits.verdict).toBe("(c) as at main, Carol or Bob's Undo");
   });
 
   test("the retyped case reaches a break: in seed 475 Bob deleted the seed's break and put his own at its place, where an embedding of Alice's copy can put her break on his, so one break stands and the read fits; his carried as well, two breaks, does not", async () => {
@@ -14428,7 +15296,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(head.laterLost(read.filter(({ id }) => id !== "2:33"))).toEqual(["4:39"]);
   });
 
-  test("seed 70, with nothing before the answer, reads the letters that the carry's write of Bob's break wrote again by the items they replaced, as the carry's rewrite record names them, each reading the letter of that item; with one such item named from an item of another letter (a control), it blocks", async () => {
+  test("seed 70, with nothing before the answer, reads the letters that the carry's write of Bob's break wrote again by the items they replaced, as the carry's rewrite record names them, each reading the letter of that item in its writer's mark; with one such item named from an item of another letter, or from an item of that letter another writer typed (a control), it blocks", async () => {
     const judged = await judgeSeed(70, undefined, { before: "nothing" });
     const read = judged.head.reads.get("server") ?? [];
     const rewritten = read.filter(
@@ -14450,15 +15318,37 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
         kind === "rewrite" ? [reads.slice(0, reads.indexOf(" "))] : []
       )
     ).toEqual([first.id]);
+    const original = judged.head.rewriteOf(first.id);
+    const by = original === undefined ? undefined : authorshipOf(original.look);
+    if (original === undefined || by === undefined)
+      throw new Error("seed 70's first letter written again carries no writer's mark");
+    const otherWriter: Played = {
+      ...judged.head,
+      rewriteOf: (id) =>
+        id === first.id
+          ? {
+              ...original,
+              look: original.look.replace(
+                `"by":"${by}"`,
+                `"by":"${by === "human:carol" ? "human:alice" : "human:carol"}"`
+              ),
+            }
+          : judged.head.rewriteOf(id),
+    };
+    expect(
+      lettersOn({ ...judged, head: otherWriter }, "server").findings.flatMap(({ kind, reads }) =>
+        kind === "rewrite" ? [reads.slice(0, reads.indexOf(" "))] : []
+      )
+    ).toEqual([first.id]);
   });
 
   test("seeds 70 and 265, with nothing before the answer, read the break Bob typed as the break his page's carry wrote at its place, which the record names by place in its element: no letter is lost, and with every break gone, so none stands in for his, it is", async () => {
-    for (const [run, carried, own, name] of [
-      [70, "4:3", "4:1", "break 2"],
-      [265, "3:7", "3:0", "break 1"],
+    for (const [run, carried, own, name, verdict] of [
+      [70, "4:3", "4:1", "break 2", "pass"],
+      [265, "3:7", "3:0", "break 1", "(f) stated: a run at a gap's start, two writers"],
     ] as const) {
       const judged = await judgeSeed(run, undefined, { before: "nothing" });
-      expect(judged.verdict).toBe("pass");
+      expect(judged.verdict).toBe(verdict);
       const read = judged.head.reads.get("server") ?? [];
       expect(judged.head.carries(read).get(carried)).toBe(own);
       expect(judged.bare.nameOf(own)).toBe(name);
@@ -14523,41 +15413,79 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     ]).toEqual([...control.head.reads.keys()]);
   });
 
-  test("a hard break Bob typed may stand elsewhere in the order, no more often than the record holds his breaks: read without it, the text keeps the run with no structural edit's order; with those places taken from the order check (a control), or with no break of his in the record, the order blocks", () => {
+  test("a hard break Bob's page carries stands, with its label, one letter off the place the run with no structural edit gives it, inside a run of equal letters there with two writers, or after Alice's earlier letter where her writes reached his page live, no more often than the record holds his breaks; four letters off, past the run, inside the run with a third writer, a break the page does not carry, or with no break of his in the record, the order blocks; with those places taken from the order check (a control), the break one letter off blocks too", () => {
     const token = (id: string, letter?: string): Token => ({
       id,
       letter,
       look: letter === undefined ? '<hardbreak[["isInline",false]]>' : `${letter}[]`,
     });
-    const names = new Map([
-      ["1:0", "o0"],
-      ["1:1", "o1"],
-      ["4:0", "break 0"],
-      ["4:9", "break 0"],
-    ]);
-    const played = (read: readonly Token[], breaks: number): Played =>
-      ({
-        carries: () => new Map(),
-        edited: new Map(),
-        nameOf: (id: string) => names.get(id),
+    const letters = (text: string) => [...text].map((letter, k) => token(`1:${k}`, letter));
+    const nameOf = (id: string) =>
+      id.startsWith("1:")
+        ? `o${id.slice(2)}`
+        : new Map([
+            ["4:0", "break 0"],
+            ["4:9", "break 0"],
+            ["3:0", "a0"],
+          ]).get(id);
+    const played = (
+      read: readonly Token[],
+      { breaks = 1, carried = true, separateFrames = false, twoWriters = false } = {}
+    ): Played =>
+      stubbed({
+        carries: () => new Map(carried ? [["4:9", "4:0"]] : []),
+        nameOf,
         reads: new Map([["server", read]]),
         record: Array.from({ length: breaks }, () => ({
           carried: true,
           letter: '<hardbreak[["isInline",false]]>',
+          look: '<hardbreak[["isInline",false]]>',
           name: "break 0",
           needed: true,
         })),
-      }) as unknown as Played;
-    const bare = played([token("1:0", "a"), token("4:0"), token("1:1", "b")], 1);
-    const moved = [token("1:0", "a"), token("1:1", "b"), token("4:9")];
-    const order = (head: Played, without?: Without) =>
-      orderOn({ bare, head, main: bare, without }, "server").findings.map(({ kind }) => kind);
-    expect(order(played(moved, 1))).toEqual([]);
-    expect(order(played(moved, 1), "stated places")).toEqual(["order"]);
-    expect(order(played(moved, 0))).toEqual(["order"]);
+        separateFrames,
+        twoWriters,
+      });
+    const [a, b, c, d, e] = letters("abcde");
+    const [breakAt, moved] = [token("4:0"), token("4:9")];
+    const judging = (bareRead: readonly Token[], head: Played, without?: Without) => {
+      const bare = played(bareRead);
+      const result = orderOn({ bare, head, main: bare, without }, "server");
+      return [result.findings.map(({ kind }) => kind), result.stated];
+    };
+    const bare = [a, breakAt, b, c, d, e];
+    expect(judging(bare, played([a, b, moved, c, d, e]))).toEqual([
+      [],
+      ["a carried hard break one letter off its place"],
+    ]);
+    expect(judging(bare, played([a, b, moved, c, d, e]), "stated break places")).toEqual([
+      ["order"],
+      [],
+    ]);
+    expect(judging(bare, played([a, b, c, d, e, moved]))[0]).toEqual(["order"]);
+    expect(judging(bare, played([a, b, moved, c, d, e], { carried: false }))[0]).toEqual(["order"]);
+    expect(judging(bare, played([a, b, moved, c, d, e], { breaks: 0 }))[0]).toEqual(["order"]);
+    const [b1, b2, b3] = [token("1:1", "b"), token("1:2", "b"), token("1:3", "b")];
+    const run = [a, breakAt, b1, b2, b3, token("1:4", "c")];
+    const inRun = [a, b1, b2, moved, b3, token("1:4", "c")];
+    expect(judging(run, played(inRun, { twoWriters: true }))).toEqual([
+      [],
+      ["a carried hard break inside a run of equal letters"],
+    ]);
+    expect(judging(run, played(inRun))[0]).toEqual(["order"]);
+    expect(
+      judging(run, played([a, b1, b2, b3, token("1:4", "c"), moved], { twoWriters: true }))[0]
+    ).toEqual(["order"]);
+    const typed = token("3:0", "x");
+    const early = [a, breakAt, b, c, typed, d];
+    expect(judging(early, played([a, b, c, typed, moved, d], { separateFrames: true }))).toEqual([
+      [],
+      ["a carried hard break after Alice's earlier letter"],
+    ]);
+    expect(judging(early, played([a, b, c, typed, moved, d]))[0]).toEqual(["order"]);
   });
 
-  test("the copy's letters main keeps stand in main's order, and a carried letter main lacks keeps its place among them as the run with no structural edit gives it: where Alice's copy holds two letters in another order than that run, the head that holds them so passes, and judged against that run (a control) it blocks; the copy's letters out of main's order block worse than main; a carried letter written one letter off blocks, though the copy's letters read as main reads them, and without that check (a control) nothing blocks", () => {
+  test("the copy's letters main keeps stand in main's order among themselves, and a carried letter main lacks keeps its place among them as the run with no structural edit gives it: for two writers, where Alice's copy holds two letters on one side of it in another order than that run, the head that holds them so passes, and judged against that run (a control) it blocks; two of them swapped across the carried letter block, though main reads them so; the copy's letters out of main's order block worse than main; a carried letter written one letter off blocks, though the copy's letters read as main reads them, and without that check (a control) nothing blocks", () => {
     const token = (id: string, letter: string): Token => ({ id, letter, look: `${letter}[]` });
     const names = new Map([
       ["1:0", "o0"],
@@ -14566,15 +15494,11 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       ["2:0", "c0"],
     ]);
     const played = (read: readonly Token[]): Played =>
-      ({
-        carries: () => new Map(),
-        edited: new Map(),
+      stubbed({
         nameOf: (id: string) => names.get(id),
         reads: new Map([["server", read]]),
-        later: new Set(),
-        record: [],
-        unseen: new Set(),
-      }) as unknown as Played;
+        twoWriters: true,
+      });
     const [o0, o1, o2, c0] = [
       token("1:0", "a"),
       token("1:1", "b"),
@@ -14592,31 +15516,40 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     const off = played([o0, o1, c0, o2]);
     expect(order(off)).toEqual([["order", ["c0:lacked"]]]);
     expect(order(off, "mixed pairs")).toEqual([]);
-    const swapped = played([o1, c0, o0, o2]);
-    expect(order(swapped)).toEqual([["order", ["o1:kept"]]]);
-    const copied = { bare, head: swapped, main: played([o1, o0, o2]) };
+    expect(order(played([o0, c0, o2, o1]))).toEqual([["order", ["o2:kept"]]]);
+    const copied = { bare, head: played([o0, c0, o2, o1]), main: played([o0, o2, o1]) };
     expect(orderOn(copied, "server").findings).toEqual([]);
     expect(
       orderOn({ ...copied, without: "copy items against main" }, "server").findings.map(
         ({ kind }) => kind
       )
     ).toEqual(["order"]);
+    const across = { bare, head: played([o1, c0, o0, o2]), main: played([o1, o0, o2]) };
+    expect(orderOn(across, "server").findings.map(({ items, kind }) => [kind, items])).toEqual([
+      ["order", ["o1:kept", "c0:lacked"]],
+    ]);
   });
 
-  test("a copy item that a recorded edit of a third writer touched keeps its look against the run with no structural edit: a head that loses Carol's format change of it blocks, though main reads it so; without that edit's record (a control), it reads as main and nothing blocks", () => {
+  test("a copy item that a recorded edit of a third writer touched keeps its look against the run with no structural edit: a head that loses Carol's format change of it blocks, though main and the record read it in the copy's look; without that edit's record (a control), it reads as main and nothing blocks", () => {
     const names = new Map([
       ["1:0", "o0"],
       ["1:1", "o1"],
     ]);
     const played = (looks: readonly string[], edited = new Map<string, string[]>()): Played =>
-      ({
+      stubbed({
         edited,
         nameOf: (id: string) => names.get(id),
         reads: new Map([
           ["server", looks.map((look, k) => ({ id: `1:${k}`, letter: look[0], look }))],
         ]),
-        record: [],
-      }) as unknown as Played;
+        record: ["a[]", "b[]"].map((look, k) => ({
+          carried: false,
+          letter: look[0],
+          look,
+          name: `o${k}`,
+          needed: true,
+        })),
+      });
     const strong = `b${JSON.stringify([["strong", {}]])}`;
     const bare = played(["a[]", strong]);
     const main = played(["a[]", "b[]"]);
@@ -14634,15 +15567,15 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       ["1:0", "o0"],
       ["1:1", "o1"],
     ]);
+    const emphasis = `b${JSON.stringify([["emphasis", {}]])}`;
     const played = (looks: readonly string[]): Played =>
-      ({
-        edited: new Map(),
+      stubbed({
         nameOf: (id: string) => names.get(id),
         reads: new Map([
           ["server", looks.map((look, k) => ({ id: `1:${k}`, letter: look[0], look }))],
         ]),
-        record: [],
-      }) as unknown as Played;
+        record: [{ carried: false, letter: "b", look: emphasis, name: "o1", needed: true }],
+      });
     const bare = played(["a[]", `b${JSON.stringify([["strong", {}]])}`]);
     const main = played(["a[]", "b[]"]);
     const looks = (without?: Without) =>
@@ -14653,76 +15586,158 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(looks("copy items against main")).toEqual(["o1:kept true"]);
   });
 
-  test("a copy letter the typist or a third writer typed keeps its place against the run with no structural edit: Carol's letter that Alice copied, in main's order but not that run's, blocks as at main; without the guard of the writer's own typing (a control), it reads as main and nothing blocks", () => {
+  test("a letter of the typist or a third writer that Alice copied is an item of her copy the carry did not place: in main's order but not the run with no structural edit's, it reads as main and nothing blocks; one her copy lacks keeps its place against that run and blocks as at main; judged with the writer's typing as a recorded edit, as before (a control), the copied one blocks too", () => {
     const token = (id: string, letter: string): Token => ({ id, letter, look: `${letter}[]` });
     const names = new Map([
       ["1:0", "o0"],
       ["1:1", "o1"],
       ["2:0", "c0"],
     ]);
-    const played = (read: readonly Token[]): Played =>
-      ({
-        carries: () => new Map(),
-        edited: new Map(),
-        later: new Set(),
+    const played = (read: readonly Token[], copied: boolean): Played =>
+      stubbed({
         nameOf: (id: string) => names.get(id),
         reads: new Map([["server", read]]),
-        record: [],
+        record: [{ carried: !copied, letter: "x", look: "x[]", name: "c0", needed: true }],
         twoWriters: true,
-        unseen: new Set(),
-      }) as unknown as Played;
+      });
     const [o0, o1, c0] = [token("1:0", "a"), token("1:1", "b"), token("2:0", "x")];
-    const bare = played([o0, c0, o1]);
-    const main = played([o0, o1, c0]);
-    const order = (without?: Without) =>
-      orderOn({ bare, head: main, main, without }, "server").findings.map(
-        ({ atMain, items }) => `${items} ${atMain}`
-      );
-    expect(order()).toEqual(["c0:kept true"]);
-    expect(order("typed copy items")).toEqual([]);
+    const order = (copied: boolean, without?: Without) => {
+      const main = played([o0, o1, c0], copied);
+      return orderOn(
+        { bare: played([o0, c0, o1], copied), head: main, main, without },
+        "server"
+      ).findings.map(({ atMain, items }) => `${items} ${atMain}`);
+    };
+    expect(order(true)).toEqual([]);
+    expect(order(false)).toEqual(["c0:kept true"]);
+    expect(order(true, "unplaced items against main")).toEqual(["c0:kept true"]);
   });
 
-  test("seeds 614 and 527 read Carol's carried run at the start of a gap of letters Alice typed before her structural edit that no typist saw, whole and in its own order, where the run with no structural edit reads it after them; that stated place case lets it stand there, and the order blocks nowhere; without the case (a control), the order blocks worse than main on every surface", async () => {
+  test("seeds 614 and 527 read Carol's carried run at the start of a gap of letters Alice typed before her structural edit that no typist saw, whole and in its own order, where the run with no structural edit reads it after them; that stated place case lets it stand there, and the order blocks nowhere; without the case (a control), the either-order exception reads it, as letters Carol never saw typed at the place of her run", async () => {
     for (const run of [614, 527]) {
       const judged = await judgeSeed(run);
       expect(judged.worse).toEqual([]);
       expect(judged.stated).toContain("a run at a gap's start");
       const control = await judgeSeed(run, "a run at a gap's start");
-      expect(surfacesOf(control, "order")).toEqual([...control.head.reads.keys()]);
-      expect(control.verdict.slice(0, 3)).toBe("(b)");
+      expect(control.worse).toEqual([]);
+      expect(control.stated).toContain("either order");
     }
   });
 
-  test("seeds 1334 and 1312 read a carried run and a letter Alice typed after her structural edit at its place in the other order than the run with no structural edit, each whole and in its own order, under the either-order exception, and the order blocks nowhere; without the exception (a control), the order blocks worse than main on every surface", async () => {
-    for (const run of [1334, 1312]) {
-      const judged = await judgeSeed(run);
-      expect(judged.worse).toEqual([]);
+  test("seeds 1334 and 1312 read a carried run and a letter Alice typed after her structural edit at its place in the other order than the run with no structural edit, each whole and in its own order, under the either-order exception, and the order blocks nowhere; 1312 blocks nothing, and 1334 reads the seed's c three times where the record allows two, the third its deleted o5, which main lacks and the thirteenth case does not take, so it blocks worse than main on every surface; without the exception (a control), they read otherwise", async () => {
+    const [late, early] = [await judgeSeed(1334), await judgeSeed(1312)];
+    for (const judged of [late, early]) {
       expect(judged.stated).toContain("either order");
-      const control = await judgeSeed(run, "either order");
-      expect(surfacesOf(control, "order")).toEqual([...control.head.reads.keys()]);
-      expect(control.verdict.slice(0, 3)).toBe("(b)");
+      expect(surfacesOf(judged, "order")).toEqual([]);
     }
+    expect(early.worse).toEqual([]);
+    expect(late.verdict.slice(0, 3)).toBe("(b)");
+    expect(
+      late.findings.map(({ atMain, kind, surface }) => `${kind} ${atMain} ${surface}`)
+    ).toEqual([...late.head.reads.keys()].map((surface) => `extra false ${surface}`));
+    expect(late.head.deletedNames.has("o5")).toBe(true);
   });
 
-  test("seed 1006 reads o2, which Bob's break edit wrote again, where Alice's copy and main hold it, and nothing blocks: a letter an editor rewrite around his break wrote again is no edit of his, so it is judged against main; read as his edit (a control), its order differs from the run with no structural edit and stands only under the third-writer order, since o2 keeps main's relative order", async () => {
+  test("seed 1006 reads o2, which Bob's break edit wrote again, where Alice's copy and main hold it, and Alice's b a2, typed after her structural edit, on the other side of o2 than the run with no structural edit, as main reads it: neither is an item the carry placed, so the pair stands in main's order, and nothing blocks; judged against that run, as before (a control), the pair stands only under the third-writer order", async () => {
     const judged = await judgeSeed(1006);
-    expect(judged.worse).toEqual([]);
+    expect(judged.findings).toEqual([]);
     expect(judged.head.edited.get("o2")).toContain("move by a break");
+    expect(judged.head.later.has("a2")).toBe(true);
     expect(judged.stated).not.toContain("a third writer or the Undo");
-    const control = await judgeSeed(1006, "rewritten letters as edits");
+    const control = await judgeSeed(1006, "unplaced items against main");
     expect(control.findings).toEqual([]);
     expect(control.stated).toContain("a third writer or the Undo");
   });
 
-  test("seeds 977, 1249 and 784 read a carried item beside letters Bob's Undo restored or his break edit wrote again, on the other side of them than the run with no structural edit, within that stretch, under that stated place case, and nothing blocks; without the case (a control), seed 1249's order blocks as at main", async () => {
-    for (const run of [977, 1249, 784]) {
+  test("seed 1119 reads Alice's later letters a3 and a4 and the copy's items, none of which the carry placed, in main's order, and nothing blocks; judged against the run with no structural edit, as before (a control), the order blocks as at main", async () => {
+    const judged = await judgeSeed(1119);
+    expect(judged.findings).toEqual([]);
+    const control = await judgeSeed(1119, "unplaced items against main");
+    expect(control.findings.map(({ items, kind }) => `${kind} ${items?.join(" ")}`)).toContain(
+      "order o2:kept o3:kept o4:kept a4:kept"
+    );
+    expect(control.verdict.slice(0, 3)).toBe("(c)");
+  });
+
+  test("seeds 1051 and 1128 read a letter of the copy that an editor rewrite around Bob's break wrote again or his Undo restored in main's look: such a write is no edit of his, so the letter is judged against main, and nothing blocks; counting the write as his edit (a control), its look blocks as at main on every surface", async () => {
+    for (const run of [1051, 1128]) {
+      const judged = await judgeSeed(run);
+      expect(judged.findings).toEqual([]);
+      const control = await judgeSeed(run, "rewritten letters as edits");
+      expect(surfacesOf(control, "look")).toEqual([...control.head.reads.keys()]);
+      expect(control.verdict.slice(0, 3)).toBe("(c)");
+    }
+  });
+
+  test("seeds 977 and 784 read a carried item beside letters Bob's Undo restored or his break edit wrote again, on the other side of them than the run with no structural edit, within that stretch, under that stated place case, and nothing blocks; without the case (a control), they read under other stated cases", async () => {
+    for (const run of [977, 784]) {
       const judged = await judgeSeed(run);
       expect(judged.worse).toEqual([]);
       expect(judged.stated).toContain("a carried item beside rewritten letters");
+      const control = await judgeSeed(run, "rewritten stretches");
+      expect(control.worse).toEqual([]);
+      expect(control.stated).not.toContain("a carried item beside rewritten letters");
     }
-    const control = await judgeSeed(1249, "rewritten stretches");
-    expect(surfacesOf(control, "order")).not.toEqual([]);
+  });
+
+  test("seed 1249 reads Carol's carried R c1 at the end, after the seed's o2 o3 o4, where the run with no structural edit reads it before them, right after Bob's d a0, which main holds and the carry did not place, between o3 and o4 as main reads it: a pair that holds c1 keeps that run as its reference, so the order blocks worse than main on every surface, naming a0 and c1, with no letter lost or extra; with the items judged against main taken in the head's order across the whole run (a control), it reads under a carried item beside rewritten letters", async () => {
+    const judged = await judgeSeed(1249);
+    const surfaces = [...judged.head.reads.keys()];
+    expect(judged.verdict).toBe("(b) worse than main, Carol or Bob's Undo");
+    expect(
+      judged.findings.map(({ atMain, items, kind, surface }) => [surface, kind, atMain, items])
+    ).toEqual(surfaces.map((surface) => [surface, "order", false, ["a0:kept", "c1:lacked"]]));
+  });
+
+  test("seed 742 reads Carol's carried R after the seed's break and Alice's a, past the stretch o1 to o3 that an editor rewrite wrote again, so the carried item beside rewritten letters does not take it and its order blocks worse than main on every surface; with the stretch read in the two lists the order compares (a control), where the break and Alice's a are not shared, the case takes it and nothing blocks", async () => {
+    const judged = await judgeSeed(742);
+    const surfaces = [...judged.head.reads.keys()];
+    for (const read of judged.head.reads.values()) {
+      expect(
+        read.map(({ id, letter }) => `${judged.head.nameOf(id)} ${letter ?? "break"}`)
+      ).toEqual(["o0 b", "o1 b", "o2 d", "o3 e", "break break", "a0 a", "c2 R"]);
+    }
+    expect(judged.stated).not.toContain("a carried item beside rewritten letters");
+    expect(surfacesOf(judged, "order")).toEqual(surfaces);
+    expect(judged.verdict.slice(0, 3)).toBe("(b)");
+    const control = await judgeSeed(742, "stretches in the head's read");
+    expect(control.worse).toEqual([]);
+    expect(control.stated).toContain("a carried item beside rewritten letters");
+  });
+
+  test("seed 755 reads Bob's carried c o3 right after the seed's c o1, before o2, under a run at a gap's start, and nothing blocks; without that case (a control), its order blocks worse than main on every surface", async () => {
+    const judged = await judgeSeed(755);
+    expect(judged.worse).toEqual([]);
+    expect(judged.stated).toContain("a run at a gap's start");
+    const control = await judgeSeed(755, "a run at a gap's start");
+    expect(surfacesOf(control, "order")).toEqual([...control.head.reads.keys()]);
+    expect(control.verdict.slice(0, 3)).toBe("(b)");
+    expect(control.worse.every((each) => each.startsWith("(1) worse than main, order"))).toBe(true);
+  });
+
+  test("seed 631 reads a break Bob's page carries among Carol's letters, where the run with no structural edit reads it after them, under the third-writer order, and nothing blocks; seed 348's break stands beside Carol's c0 only as the other item of its pair with c0, so no neighbour vouches for that pair and its order blocks worse than main on every surface; without that order (a control), each order blocks worse than main on every surface", async () => {
+    const [blocked, stands] = [await judgeSeed(348), await judgeSeed(631)];
+    expect(stands.worse).toEqual([]);
+    expect(stands.stated).toContain("a third writer or the Undo");
+    expect(surfacesOf(blocked, "order")).toEqual([...blocked.head.reads.keys()]);
+    expect(blocked.verdict.slice(0, 3)).toBe("(b)");
+    for (const run of [348, 631]) {
+      const control = await judgeSeed(run, "the third-writer order");
+      expect(surfacesOf(control, "order")).toEqual([...control.head.reads.keys()]);
+      expect(control.verdict.slice(0, 3)).toBe("(b)");
+      expect(control.worse.every((each) => each.startsWith("(1) worse than main, order"))).toBe(
+        true
+      );
+    }
+  });
+
+  test("seed 373 reads the seed's d o0 in Alice's look, as main does, where the run with no structural edit reads it in Carol's, beside a run of equal letters in main's read, so its look passes in the looks' family; without main's runs (a control), its look blocks as at main on every surface", async () => {
+    const judged = await judgeSeed(373);
+    expect(judged.worse).toEqual([]);
+    const control = await judgeSeed(373, "looks in main");
+    expect(surfacesOf(control, "look")).toEqual([...control.head.reads.keys()]);
     expect(control.verdict.slice(0, 3)).toBe("(c)");
+    expect(control.worse.every((each) => each.startsWith("(2) as at main, look"))).toBe(true);
   });
 
   test("seed 809 reads Carol's later letters right after the copy letter that matches the last of her letters the fourth case lets go, whole and in its own order, under the fourth case's rest after its copy, worse than main, and nothing blocks; without that case (a control), the order blocks worse than main on every surface", async () => {
@@ -14737,63 +15752,63 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   test("seed 587 loses an a of Alice's in a run of equal letters that holds, by content, as many letters as that run in the run with no structural edit once the letters a stated case loses there are taken out: the run loses Carol's a under the third-writer family, and nothing blocks; counting that stated loss in the run (a control), Alice's a blocks worse than main", async () => {
     const judged = await judgeSeed(587);
     expect(judged.worse).toEqual([]);
-    expect(judged.stated).toContain("the equal letters' family");
+    expect(judged.stated).toContain("the equal letters' family (worse than main)");
     const control = await judgeSeed(587, "stated losses in a run");
     expect(surfacesOf(control, "lost")).toEqual([...control.head.reads.keys()]);
     expect(control.verdict.slice(0, 3)).toBe("(b)");
   });
 
-  test("seed 34 reads a d of o3 and one of o5 more than the run with no structural edit, copies main lacks of letters Bob's break edit and Carol's merge wrote again, beside those letters: the thirteenth case's letters at the place the either-side case gives them, they leave the order, which then holds, and nothing blocks; without those places (a control), the order blocks worse than main on every surface", async () => {
+  test("seed 34 reads a d of o3 and one of o5 more than the run with no structural edit, copies main lacks of letters Bob's break edit and Carol's merge wrote again, which the carry placed beside those letters: they leave the comparison with main, where the copy's o3 and o5 stand for them, keep the run with no structural edit as their reference, and stand under the thirteenth case's places beside rewritten letters, and nothing blocks; without those places (a control), the order blocks worse than main on every surface", async () => {
     const judged = await judgeSeed(34);
-    const surfaces = [...judged.head.reads.keys()];
     expect(judged.worse).toEqual([]);
     expect(judged.stated).toContain("the thirteenth case beside rewritten letters");
-    expect(judged.leftOut).toEqual(
-      surfaces.flatMap((surface) => [`o3 3:4, on ${surface}`, `o5 3:5, on ${surface}`])
-    );
     const control = await judgeSeed(34, "the thirteenth case's places");
-    expect(surfacesOf(control, "order")).toEqual(surfaces);
-    expect(control.verdict.slice(0, 3)).toBe("(b)");
-  });
-
-  test("seed 118 reads Carol's carried R Q between Alice's two b's, which form one run with R Q out, so the run's place lets them stand there and nothing blocks; without the place of a carried run between two equal letters (a control), the order blocks worse than main on every surface", async () => {
-    const judged = await judgeSeed(118);
-    expect(judged.verdict).toBe("pass");
-    const control = await judgeSeed(118, "a carried run in a run");
     expect(surfacesOf(control, "order")).toEqual([...control.head.reads.keys()]);
     expect(control.verdict.slice(0, 3)).toBe("(b)");
   });
 
-  test("seed 1238 loses Alice's c a1, which main reads beside o0, the c Bob deleted, while the head keeps o0 at its place: the two c's stand side by side only in main's read, which the equal letters' family counts, so the head reads as many c's in that run as the run with no structural edit and nothing blocks; seed 456 needs main's read alone, and without runs in main's read (a control), its lost c blocks worse than main", async () => {
+  test("seed 118 reads Carol's carried R Q before Alice's b's and a's, which Carol never saw, typed at the place where the run with no structural edit reads R Q after them: two writers' texts typed at one place, each whole and in its own order, with no name on either side of R Q in Carol's view that the copy holds, stand under the either-order exception, and nothing blocks; without the items the run's writer never saw in that exception (a control), the order blocks worse than main on every surface", async () => {
+    const judged = await judgeSeed(118);
+    expect(judged.worse).toEqual([]);
+    expect(judged.stated).toContain("either order");
+    expect(judged.head.around("c0")).toEqual({ left: undefined, right: undefined });
+    const control = await judgeSeed(118, "either order by the record");
+    expect(control.verdict.slice(0, 3)).toBe("(b)");
+    expect(surfacesOf(control, "order")).toEqual([...control.head.reads.keys()]);
+    expect(control.findings.map(({ items }) => items?.join(" "))).toContain("c0:lacked c1:lacked");
+  });
+
+  test("seed 1238 loses Alice's c a1, which main reads beside o0, the c Bob deleted, while the head keeps o0 at its place: the two c's stand side by side only in main's read, which the equal letters' family counts, so the head reads as many c's in that run as the run with no structural edit, worse than main, and nothing blocks; without runs in main's read (a control), its lost c blocks worse than main", async () => {
     const judged = await judgeSeed(1238);
     expect(judged.worse).toEqual([]);
-    expect(judged.stated).toContain("the equal letters' family");
-    const alone = await judgeSeed(456);
-    expect(alone.worse).toEqual([]);
-    expect(alone.stated).toContain("the equal letters' family");
-    const control = await judgeSeed(456, "runs in main");
+    expect(judged.stated).toContain("the equal letters' family (worse than main)");
+    const control = await judgeSeed(1238, "runs in main");
     expect(surfacesOf(control, "lost")).not.toEqual([]);
     expect(control.verdict.slice(0, 3)).toBe("(b)");
   });
 
-  test("seed 1023, beside a third writer or the typist's Undo, reads its order in main's relative order for every item main holds, which that family leaves as at main, so nothing blocks; without the order rule of that family (a control), the order blocks as at main", async () => {
+  test("seed 1023 reads its later letter a0 and the copy's items, none of which the carry placed, in main's order, and nothing blocks; judged against the run with no structural edit, as before (a control), its order blocks as at main on every surface, Carol's c0, c1 and c2, typed in one edit, vouching for none of each other", async () => {
     const judged = await judgeSeed(1023);
     expect(judged.findings).toEqual([]);
-    expect(judged.stated).toContain("a third writer or the Undo");
-    const control = await judgeSeed(1023, "the third-writer order");
-    expect(surfacesOf(control, "order")).not.toEqual([]);
+    expect(judged.stated).not.toContain("a third writer or the Undo");
+    const control = await judgeSeed(1023, "unplaced items against main");
+    expect(
+      control.findings.map(({ atMain, kind, surface }) => `${kind} ${atMain} ${surface}`)
+    ).toEqual([...control.head.reads.keys()].map((surface) => `order true ${surface}`));
     expect(control.verdict.slice(0, 3)).toBe("(c)");
   });
 
-  test("seed 235 reads Carol's carried a away from the place the run with no structural edit gives it, beside a letter Carol deleted, under the third-writer family's carried place, worse than main, and nothing blocks; seed 700's carried b stands between Alice's letters, which neither Carol nor the Undo edited, so, its named finding aside, its order blocks as at main; with the need of such an edit beside the carried letter taken away (a control), seed 700 passes too", async () => {
+  test("seed 235 reads Carol's carried a away from the place the run with no structural edit gives it, beside a letter her own edit deleted, which vouches for none of that edit's letters, so its order blocks worse than main on every surface; without the third writer's carried place (a control), it blocks too; seed 700's carried b stands between Alice's letters, which neither Carol nor the Undo edited, so, its named finding aside, its order blocks worse than main", async () => {
     const judged = await judgeSeed(235);
-    expect(judged.worse).toEqual([]);
-    expect(judged.stated).toContain(
-      "a carried character among the third writer's or the Undo's edits (worse than main)"
-    );
+    expect(judged.verdict.slice(0, 3)).toBe("(b)");
+    expect(
+      judged.findings.map(({ items, kind, surface }) => `${kind} ${items} ${surface}`)
+    ).toEqual([...judged.head.reads.keys()].map((surface) => `order c2:lacked ${surface}`));
+    const unplaced = await judgeSeed(235, "the third writer's carried place");
+    expect(surfacesOf(unplaced, "order")).not.toEqual([]);
     const beside = await judgeSeed(700, "named findings");
     expect(surfacesOf(beside, "order")).not.toEqual([]);
-    expect(beside.verdict.slice(0, 3)).toBe("(c)");
+    expect(beside.verdict.slice(0, 3)).toBe("(b)");
   });
 
   // Each named finding's read on alice, item by item, so that any move of it shows.
@@ -14805,30 +15820,6 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     string,
     string,
   ])[] = [
-    [
-      244,
-      undefined,
-      "c0:kept c1:kept o2:lacked",
-      "o0 e (by human:seed) | a0 c (by human:alice) | o1 b (by human:seed) | a1 a (by human:alice) | c0 Q (by human:carol) | c1 c (by human:carol) | o3 e (by human:seed) | o2 e (by human:seed)",
-      "o0 e (by human:seed) | a0 c (by human:alice) | a1 a (by human:alice) | c0 Q (by human:carol) | c1 c (by human:carol) | o1 b (by human:seed) | o2 e (by human:seed) | o3 e (by human:seed)",
-      "o0 e (by human:seed) | a0 c (by human:alice) | o1 b (by human:seed) | a1 a (by human:alice) | c0 Q (by human:carol) | c1 c (by human:carol) | o3 e (by human:seed)",
-    ],
-    [
-      481,
-      undefined,
-      "c0:lacked o4:kept",
-      "o0 b (by human:seed) | c0 a (by human:carol, strong) | c2 R (by human:carol, strong) | ? a (by human:seed) | o2 c (by human:seed) | a0 d (by human:alice, strong) | a1 d (by human:alice, strong) | o3 a (by human:seed) | o4 a (by human:seed) | a2 d (by human:seed)",
-      "o0 b (by human:seed) | a0 d (by human:alice, strong) | a1 d (by human:alice, strong) | c0 a (by human:alice, strong) | c2 R (by human:alice, strong) | a2 d (by human:seed) | break 1 BR | o1 a (by human:seed) | o2 c (by human:seed) | o3 a (by human:seed) | o4 a (by human:seed)",
-      "o0 b (by human:seed) | o1 a (by human:seed) | o2 c (by human:seed) | a0 d (by human:alice, strong) | a1 d (by human:alice, strong) | o3 a (by human:seed) | o4 a (by human:seed) | o5 d (by human:alice) | a2 d (by human:seed)",
-    ],
-    [
-      646,
-      undefined,
-      "c0:kept o2:lacked",
-      "o0 a (by human:alice) | o1 a (by human:alice) | a0 a (emphasis, by human:alice) | a1 a (emphasis, by human:alice) | c0 b (emphasis, by human:carol) | o3 a (by human:alice) | break BR | o4 a (by human:alice) | o2 b (by human:alice)",
-      "o0 a (by human:alice) | a0 a (emphasis, by human:alice) | a1 a (emphasis, by human:alice) | c0 b (emphasis, by human:carol) | break 1 BR | o1 a (by human:alice) | o2 b (by human:alice) | o3 a (by human:alice)",
-      "o0 a (by human:alice) | o1 a (by human:alice) | a0 a (emphasis, by human:alice) | a1 a (emphasis, by human:alice) | c0 b (emphasis, by human:carol) | o3 a (by human:alice) | break BR | o4 a (by human:alice)",
-    ],
     ...([undefined, { before: "nothing", marker: false }] as const).map(
       (controls) =>
         [
@@ -14849,7 +15840,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       )
       .join(" | ");
   for (const [run, controls, items, head, bare, main] of NAMED_READS) {
-    test(`seed ${run}${controls === undefined ? "" : `, ${JSON.stringify(controls)},`} reads the order pair ${items}, a named finding, as listed, and nothing blocks; with the list of named findings emptied (a control), that pair blocks as at main, and the pair with one item, the seed or the delivery other (a control) is no named finding`, async () => {
+    test(`seed ${run}${controls === undefined ? "" : `, ${JSON.stringify(controls)},`} reads the order pair ${items}, a named finding, as listed, and nothing blocks; with the list of named findings emptied (a control), that pair blocks worse than main, and the pair with one item, the seed or the delivery other (a control) is no named finding`, async () => {
       const judged = await judgeSeed(run, undefined, controls);
       expect(judged.findings).toEqual([]);
       expect(judged.named.map((each) => each.items?.join(" "))).toEqual(
@@ -14863,7 +15854,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       ]);
       const control = await judgeSeed(run, "named findings", controls);
       expect(surfacesOf(control, "order")).not.toEqual([]);
-      expect(control.verdict.slice(0, 3)).toBe("(c)");
+      expect(control.verdict.slice(0, 3)).toBe("(b)");
       const delivery = controls === undefined ? "its own delivery" : JSON.stringify(controls);
       const [finding] = judged.named;
       const [first, ...rest] = finding.items ?? [];
@@ -14879,10 +15870,13 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     });
   }
 
-  test("seed 1307 reads o2 once, at the copy's place, as at main, where the run with no structural edit reads it first in Bob's run under his authorship, written again by his own edit of a hard break: under an authored letter's spare that item of the run is left out of the order, and nothing blocks", async () => {
+  test("seed 1307 reads o2 once, at the copy's place, as at main, where the run with no structural edit reads it first in Bob's run under his authorship, written again by his own edit of a hard break: under an authored letter's spare that item of the run is left out of the order; the copy's o4, at main's place after the carry's twin of o4 and Bob's carried t0, keeps its pair with t0 against that run, which reads o4 first, so the order blocks worse than main on every surface, naming o4; treating no such letter as his own (a control), the order blocks naming o2", async () => {
     const judged = await judgeSeed(1307);
-    expect(judged.findings).toEqual([]);
     expect(judged.stated).toContain("an authored letter's spare");
+    expect(judged.verdict.slice(0, 3)).toBe("(b)");
+    expect(
+      judged.findings.map(({ items, kind, surface }) => `${kind} ${items} ${surface}`)
+    ).toEqual([...judged.head.reads.keys()].map((surface) => `order o4:kept ${surface}`));
     for (const surface of judged.head.reads.keys()) {
       const read = judged.head.reads.get(surface) ?? [];
       const ids = read.filter(({ id }) => judged.head.nameOf(id) === "o2").map(({ id }) => id);
@@ -14890,23 +15884,82 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       expect(ids).toHaveLength(1);
       expect(mainIds).toContain(ids[0]);
     }
-  });
-
-  test("seed 295 reads Carol's carried e c2 in the seed's look, at the place where main reads the e Bob deleted, so in main's read it stands beside an equal letter and its look passes in the looks' family; without main's read in that family (a control), the look blocks worse than main", async () => {
-    const judged = await judgeSeed(295);
-    expect(judged.worse).toEqual([]);
-    expect(judged.family).toBeGreaterThan(0);
-    const control = await judgeSeed(295, "looks in main");
-    expect(surfacesOf(control, "look")).not.toEqual([]);
+    const control = await judgeSeed(1307, "a typist's break letter");
+    expect(
+      control.findings.map(({ items, kind, surface }) => `${kind} ${items} ${surface}`)
+    ).toEqual([...control.head.reads.keys()].map((surface) => `order o2:kept ${surface}`));
     expect(control.verdict.slice(0, 3)).toBe("(b)");
   });
 
-  test("seeds 931 and 574 read Carol's later letter right after Alice's copy of the deleted c the fourth case matched Carol's c to, and Alice's a beside that copy on the other side of it than the run with no structural edit, under the fourth case's rest after its copy, worse than main, which loses them, and nothing blocks", async () => {
+  test("seed 295: Carol's page wrote her carried e c2 after the copy's e o1, which Bob deleted, and y-prosemirror's diff put her look on o1's item and the seed's look on the new e, by place; named by place, the new e stands for o1 and comes back as at main, c2 goes under the fourth case, and nothing blocks; named by the items the write added (a control), the new e is c2 in the seed's look, which passes in the looks' family", async () => {
+    const judged = await judgeSeed(295);
+    expect(judged.worse).toEqual([]);
+    expect(judged.stated).toContain("the second case's comeback");
+    for (const read of judged.head.reads.values()) {
+      const displaced = read.filter(({ id }) => judged.head.writtenFor(id)?.displaced === true);
+      expect(displaced.map(({ id }) => judged.head.nameOf(id))).toEqual(["o1"]);
+    }
+    const control = await judgeSeed(295, "the diff's new items by place");
+    expect(control.worse).toEqual([]);
+    expect(control.family).toBeGreaterThan(0);
+  });
+
+  test("seed 183: on every surface the head reads break 0, o0, o1, a0, a1, o3, c0, o4, where c0 is Carol's carried emphasised b on an item the carry's write did not add, under the name the record gives that place", async () => {
+    const judged = await judgeSeed(183);
+    for (const read of judged.head.reads.values()) {
+      expect(read.map(({ id }) => judged.head.nameOf(id))).toEqual([
+        "break 0",
+        "o0",
+        "o1",
+        "a0",
+        "a1",
+        "o3",
+        "c0",
+        "o4",
+      ]);
+    }
+  });
+
+  test("seed 1288: Carol's page wrote her carried a Q after o0, where y-prosemirror's diff kept the copy's a of o2 for her a and wrote Q and a new a after it; named by place, the new a stands for o2, which Bob deleted and main reads too, and comes back under the second case's comeback, and nothing blocks; named by the items the write added (a control), the new a is an a the record names no letter of, which blocks worse than main on every surface; Carol's Q stands in her authorship, the look the record gives it, where the run with no structural edit reads none, and without the record's look (a control), the Q blocks worse than main on every surface", async () => {
+    const judged = await judgeSeed(1288);
+    expect(judged.worse).toEqual([]);
+    expect(judged.stated).toContain("the second case's comeback");
+    for (const read of judged.head.reads.values()) {
+      const displaced = read.filter(({ id }) => judged.head.writtenFor(id)?.displaced === true);
+      expect(displaced.map(({ id }) => judged.head.nameOf(id))).toEqual(["o2"]);
+    }
+    const control = await judgeSeed(1288, "the diff's new items by place");
+    expect(control.findings.map(({ atMain, kind }) => `${kind} ${atMain}`)).toEqual(
+      [...control.head.reads.keys()].map(() => "extra false")
+    );
+    const unrecorded = await judgeSeed(1288, "looks by the record");
+    const looks = unrecorded.findings.filter(({ kind }) => kind === "look");
+    expect(looks.map(({ atMain, items }) => `${atMain} ${items}`)).toEqual(
+      looks.map(() => "false c2:lacked")
+    );
+    expect(surfacesOf(unrecorded, "look")).toEqual([...unrecorded.head.reads.keys()]);
+  });
+
+  test("seeds 931 and 574 read Carol's later letter right after Alice's copy of the deleted c the fourth case matched Carol's c to, and Alice's a beside that copy on the other side of it than the run with no structural edit, under the fourth case's rest after its copy, worse than main, which loses them, and nothing blocks; with the carry placing the run before the next matched letter that is not the page's own (a control), 931 no longer reads under the fourth case's rest after its copy, and the row fails", async () => {
     for (const run of [931, 574]) {
       const judged = await judgeSeed(run);
       expect(judged.worse).toEqual([]);
       expect(judged.stated).toContain("the fourth case's rest after its copy (worse than main)");
     }
+  });
+
+  test("seed 931: Carol's page carried one of her two Q's, c0 and c2, alike in letter and mark, and the carry's run list labels it c2, so the seed reads under the fourth case's rest after its copy; with the run list's choice moved outside that tie, to her c (a control), the write check blocks on every surface", async () => {
+    const judged = await judgeSeed(931);
+    const written = (played: Played) =>
+      (played.reads.get("server") ?? []).flatMap(({ id }) =>
+        played.writtenFor(id) === undefined ? [] : [played.nameOf(id)]
+      );
+    expect(written(judged.head)).toEqual(["c2"]);
+    expect(judged.verdict.slice(0, 3)).toBe("(f)");
+    const control = await judgeSeed(931, "the tie bound");
+    expect(written(control.head)).toEqual(["c1"]);
+    expect(surfacesOf(control, "write")).toEqual([...control.head.reads.keys()]);
+    expect(control.verdict.slice(0, 3)).toBe("(b)");
   });
 
   test("seed 260 reads o0, which Bob's Undo restored, twice: the carried item where the run with no structural edit reads it, and the copy's item where main does, each judged against its own run by item, under a restored character read twice, worse than main; with the two read alike (a control), the copy's letters block against main", async () => {
@@ -14918,20 +15971,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(control.verdict.slice(0, 3)).toBe("(b)");
   });
 
-  test("seed 1288 reads an a the record names no letter of past the record's room, a copy of an a a typist deleted, which the thirteenth case lets stand within its count, and Carol's Q in her authorship, the look the record gives it, where the run with no structural edit reads none, so nothing blocks; without the thirteenth case (a control), that a blocks as an extra on every surface, and without the record's look (a control), the Q blocks worse than main on every surface", async () => {
-    const judged = await judgeSeed(1288);
-    expect(judged.worse).toEqual([]);
-    expect(judged.stated).toContain("the thirteenth case");
-    const control = await judgeSeed(1288, "the thirteenth case's copies");
-    expect(surfacesOf(control, "extra")).toEqual([...control.head.reads.keys()]);
-    const unrecorded = await judgeSeed(1288, "looks by the record");
-    expect(
-      unrecorded.findings.map(({ atMain, items, kind }) => `${kind} ${atMain} ${items}`)
-    ).toEqual(unrecorded.findings.map(() => "look false c2:lacked"));
-    expect(surfacesOf(unrecorded, "look")).toEqual([...unrecorded.head.reads.keys()]);
-  });
-
-  test("a letter the record deletes and holds no entry of, which the head reads where main reads it too, comes back as at main, and its own order and look are judged against main: back in another place or another look than main's, it blocks worse than main; without that comeback's judging (a control), its delete keeps it from the copy's letters and the run with no structural edit lacks it, so nothing judges it", () => {
+  test("a letter the record deletes and holds no entry of, which the head reads where main reads it too, comes back as at main, and its own look is judged against main: in another look than main's, it blocks worse than main, and without that comeback's judging (a control), the run with no structural edit lacks it, so nothing judges its look; back in another place than main's, it blocks worse than main as an item of the copy the carry did not place, with or without that comeback's judging", () => {
     const token = (id: string, letter: string, look = `${letter}[]`): Token => ({
       id,
       letter,
@@ -14943,16 +15983,12 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       ["1:2", "o2"],
     ]);
     const played = (read: readonly Token[]): Played =>
-      ({
-        carries: () => new Map(),
+      stubbed({
         deletedNames: new Set(["o1"]),
         edited: new Map([["o1", ["delete"]]]),
-        later: new Set(),
         nameOf: (id: string) => names.get(id),
         reads: new Map([["server", read]]),
-        record: [],
-        unseen: new Set(),
-      }) as unknown as Played;
+      });
     const [o0, o1, o2] = [token("1:0", "a"), token("1:1", "b"), token("1:2", "c")];
     const bare = played([o0, o2]);
     const main = played([o0, o1, o2]);
@@ -14965,7 +16001,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(found(main)).toEqual([]);
     const elsewhere = played([o0, o2, o1]);
     expect(found(elsewhere)).toEqual(["order false o2:kept"]);
-    expect(found(elsewhere, "the comeback's order and look")).toEqual([]);
+    expect(found(elsewhere, "the comeback's order and look")).toEqual(["order false o2:kept"]);
     const marked = played([o0, token("1:1", "b", `b${JSON.stringify([["strong", {}]])}`), o2]);
     expect(found(marked)).toEqual(["look false o1:kept"]);
     expect(found(marked, "the comeback's order and look")).toEqual([]);
@@ -14974,7 +16010,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
   test("seeds 1257 and 1346, marker off, a reconnect whose server writes no marker bringing Alice's structural edit in its answer, lose a break Bob typed under the no-marker reading, and nothing blocks; without that limit (a control), the lost break blocks as at main on every surface", async () => {
     for (const run of [1257, 1346]) {
       const judged = await judgeSeed(run, undefined, NO_MARKER);
-      expect(judged.head.replacedUnmarked).toBe(true);
+      expect([...judged.head.unmarked]).toContain("Bob");
       expect(judged.worse).toEqual([]);
       expect(judged.stated).toContain("the no-marker reading");
       const control = await judgeSeed(run, "the no-marker reading", NO_MARKER);
@@ -14982,7 +16018,19 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     }
   });
 
-  test("a carried letter beside a stretch of letters equal to the stretch beside it stands under the run's place, as beside a run of equal letters, though it stands on the other side of that doubled stretch than the run with no structural edit; without stretches as runs (a control), the order blocks", () => {
+  test("seeds 37 and 41, marker off, where Carol types her letters offline, unseen by Alice, and her reconnect's answer, from a server that writes no marker, brings Alice's structural edit, lose those letters as main loses them, under the no-marker reading, and nothing blocks; without that limit (a control), the lost letters block as at main on every surface", async () => {
+    for (const run of [37, 41]) {
+      const judged = await judgeSeed(run, undefined, NO_MARKER);
+      expect([...judged.head.unmarked]).toContain("Carol");
+      expect(judged.worse).toEqual([]);
+      expect(judged.stated).toContain("the no-marker reading");
+      const control = await judgeSeed(run, "the no-marker reading", NO_MARKER);
+      expect(surfacesOf(control, "lost")).toEqual([...control.head.reads.keys()]);
+      expect(control.verdict.slice(0, 3)).toBe("(c)");
+    }
+  });
+
+  test("a character the page carries beside a run of equal characters that y-prosemirror's diff wrote by place, for two writers, stands at the run's place, though it stands at another place in that run than the run with no structural edit; where the diff wrote no letter of that run by place, with a third writer, as one of two carried characters side by side, or beside a stretch of letters equal to the stretch beside it, which is no run, it blocks; without the stated letter places (a control), it blocks", () => {
     const token = (id: string, letter: string): Token => ({ id, letter, look: `${letter}[]` });
     const names = new Map([
       ["1:0", "o0"],
@@ -14990,51 +16038,98 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       ["1:2", "o2"],
       ["1:3", "o3"],
       ["2:0", "c0"],
+      ["2:1", "c1"],
     ]);
-    const [o0, o1, o2, o3, c0] = [
+    const [o0, o1, o2, o3, c0, c1] = [
       token("1:0", "e"),
-      token("1:1", "b"),
+      token("1:1", "e"),
       token("1:2", "e"),
-      token("1:3", "b"),
+      token("1:3", "e"),
       token("2:0", "x"),
+      token("2:1", "y"),
     ];
-    const played = (read: readonly Token[]): Played =>
-      ({
-        carries: () => new Map([["2:0", "2:0"]]),
-        edited: new Map(),
-        later: new Set(),
+    const stretch = [token("1:0", "e"), token("1:1", "b"), token("1:2", "e"), token("1:3", "b")];
+    const played = (read: readonly Token[], fields: Partial<Played> = {}): Played =>
+      stubbed({
+        carries: (each) =>
+          new Map(each.flatMap(({ id }) => (id.startsWith("2:") ? [[id, id] as const] : []))),
+        movedByDiff: new Set(["o2"]),
         nameOf: (id: string) => names.get(id),
         reads: new Map([["server", read]]),
-        record: [{ carried: true, letter: "x", look: "x[]", name: "c0", needed: true }],
+        record: ["c0", "c1"].map((name) => ({
+          carried: true,
+          letter: name === "c0" ? "x" : "y",
+          look: name === "c0" ? "x[]" : "y[]",
+          name,
+          needed: true,
+        })),
         twoWriters: true,
-        unseen: new Set(),
-      }) as unknown as Played;
+        ...fields,
+      });
+    const order = (
+      bare: Played,
+      head: Played,
+      without?: Without,
+      main = played([o0, o1, o2, o3])
+    ) => orderOn({ bare, head, main, without }, "server").findings.map(({ kind }) => kind);
     const bare = played([o0, o1, c0, o2, o3]);
-    const main = played([o0, o1, o2, o3]);
     const head = played([o0, o1, o2, o3, c0]);
-    const order = (without?: Without) =>
-      orderOn({ bare, head, main, without }, "server").findings.map(({ kind }) => kind);
-    expect(order()).toEqual([]);
-    expect(order("stretch runs")).toEqual(["order"]);
+    expect(order(bare, head)).toEqual([]);
+    expect(order(bare, played([o0, o1, o2, o3, c0], { movedByDiff: new Set() }))).toEqual([
+      "order",
+    ]);
+    expect(order(bare, played([o0, o1, o2, o3, c0], { twoWriters: false }))).toEqual(["order"]);
+    expect(order(played([o0, o1, c0, c1, o2, o3]), played([o0, o1, o2, o3, c0, c1]))).toEqual([
+      "order",
+    ]);
+    const [s0, s1, s2, s3] = stretch;
+    expect(
+      order(played([s0, s1, c0, s2, s3]), played([s0, s1, s2, s3, c0]), undefined, played(stretch))
+    ).toEqual(["order"]);
+    expect(order(bare, head, "stated letter places")).toEqual(["order"]);
   });
 
-  test("an eighth-case pair neither of whose letters stands, or both, where the run with no structural edit reads it as stated, and a checked state other than the record's where that run keeps it, each block, as at main where main reads them so too; read as that run reads them, nothing blocks", () => {
-    const played = (
-      pairs: readonly (readonly PairState[])[] | undefined,
-      checked: string
-    ): Played =>
-      ({
+  test("an eighth-case pair neither of whose letters stands where the run with no structural edit reads one, or both of whose letters stand where that run reads one, blocks, as at main where main reads it so too, though another letter reads in another look; a checked state other than the record's where that run keeps it blocks too; read as that run reads them, nothing blocks", () => {
+    const names = new Map([
+      ["1:0", "o0"],
+      ["1:1", "o1"],
+      ["3:0", "a0"],
+      ["1:2", "o2"],
+    ]);
+    const token = (id: string, look: string): Token => ({ id, letter: look[0], look });
+    const [x, seedA, aliceA, y] = [
+      token("1:0", "x[]"),
+      token("1:1", "a[]"),
+      token("3:0", "a[]"),
+      token("1:2", "y[]"),
+    ];
+    const strongY = token("1:2", `y${JSON.stringify([["strong", {}]])}`);
+    const played = (read: readonly Token[], checked: string): Played =>
+      stubbed({
         aliceChecked: "true",
         checked: new Map([["server", checked]]),
-        fitting: new Set(pairs === undefined ? ["server"] : []),
-        pairStates: new Map(pairs === undefined ? [] : [["server", pairs]]),
-      }) as unknown as Played;
-    const bare = played(undefined, "true");
+        nameOf: (id: string) => names.get(id),
+        reads: new Map([["server", read]]),
+        record: [
+          { carried: false, letter: "x", look: "x[]", name: "o0", needed: true },
+          ...["o1", "a0"].map((name) => ({
+            carried: false,
+            case: "eighth",
+            letter: "a",
+            look: "a[]",
+            name,
+            needed: false,
+            pair: { atLeastOne: false, index: 0 },
+          })),
+          { carried: false, letter: "y", look: "y[]", name: "o2", needed: true },
+        ],
+      });
+    const bare = played([x, seedA, y], "true");
     const found = (head: Played, main = bare) =>
-      pairsAndAttributesOn({ bare, head, main }, "server").map(
+      pairsAndCheckedOn({ bare, head, main }, "server").map(
         ({ atMain, kind, reads }) => `${kind} ${atMain}: ${reads}`
       );
-    const dropped = played([["neither"]], "null");
+    const dropped = played([x, strongY], "null");
     expect(found(dropped)).toEqual([
       "pair false: neither letter of an eighth-case pair stands",
       "checked false: null, the record true",
@@ -15043,35 +16138,44 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       "pair true: neither letter of an eighth-case pair stands",
       "checked true: null, the record true",
     ]);
-    expect(found(played([["both"]], "true"))).toEqual([
+    expect(found(played([x, seedA, aliceA, strongY], "true"))).toEqual([
       "pair false: both letters of an eighth-case pair stand",
     ]);
-    expect(found(bare)).toEqual([]);
+    expect(found(played([x, aliceA, strongY], "true"))).toEqual([]);
   });
 
-  test("seed 1 finds nothing that blocks; read as a carry that writes its letters with their marks stripped (a control), its looks block, and as one that drops the item's checked state (a control), that state blocks, on every surface", async () => {
+  test("seed 1 finds nothing that blocks; read as a carry that gives the item a checked state other than the record's (a control), that state blocks on every surface", async () => {
     const seed = await judgeSeed(1);
     expect(seed.worse).toEqual([]);
     const surfaces = [...seed.head.reads.keys()];
-    const kinds = (head: Played, kind: Finding["kind"]) => [
-      ...new Set(
-        judged({ ...seed, head }).findings.flatMap((finding) =>
-          finding.kind === kind ? [finding.surface] : []
-        )
-      ),
-    ];
-    const stripped = new Map(
-      [...seed.head.reads].map(([surface, read]) => [
-        surface,
-        read.map((token) =>
-          token.letter === undefined ? token : { ...token, look: `${token.letter}[]` }
-        ),
-      ])
+    const other = seed.head.aliceChecked === "true" ? "false" : "true";
+    const checked = new Map(surfaces.map((surface) => [surface, other]));
+    expect(surfacesOf(judged({ ...seed, head: { ...seed.head, checked } }), "checked")).toEqual(
+      surfaces
     );
-    expect(kinds({ ...seed.head, reads: stripped }, "look")).toEqual(surfaces);
-    const dropped = seed.head.aliceChecked === "true" ? "false" : "true";
-    const checked = new Map(surfaces.map((surface) => [surface, dropped]));
-    expect(kinds({ ...seed.head, checked }, "checked")).toEqual(surfaces);
+  });
+
+  test("seed 26 finds nothing that blocks, where its page carries Carol's emphasised c outside any run of equal letters; read as a carry that writes the letters it carries with their marks stripped (a control), each such letter, which main lacks, blocks on its look on every surface", async () => {
+    const seed = await judgeSeed(26);
+    expect(seed.worse).toEqual([]);
+    const surfaces = [...seed.head.reads.keys()];
+    const stripped = new Map(
+      [...seed.head.reads].map(([surface, read]) => {
+        const carried = seed.head.carries(read);
+        return [
+          surface,
+          read.map((token) =>
+            token.letter === undefined || !carried.has(token.id)
+              ? token
+              : { ...token, look: `${token.letter}[]` }
+          ),
+        ] as const;
+      })
+    );
+    const found = judged({ ...seed, head: { ...seed.head, reads: stripped } }).findings;
+    expect(
+      found.filter(({ kind }) => kind === "look").map(({ items }) => items?.join(" "))
+    ).toEqual(surfaces.map(() => "c0:lacked"));
   });
 
   test("a look other than the run with no structural edit's passes, in the looks' family, on a letter that stands in a run of equal letters, and blocks on a letter that does not; without that exception (a control), it blocks in the run too", () => {
@@ -15086,12 +16190,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       ["1:2", "o2"],
     ]);
     const played = (read: readonly Token[]): Played =>
-      ({
-        edited: new Map(),
-        nameOf: (id: string) => names.get(id),
-        reads: new Map([["server", read]]),
-        record: [],
-      }) as unknown as Played;
+      stubbed({ nameOf: (id: string) => names.get(id), reads: new Map([["server", read]]) });
     const bare = played([
       token("1:0", "a", "seed"),
       token("1:1", "a", "seed"),
@@ -15126,12 +16225,7 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
       ["2:1", "c1"],
     ]);
     const played = (read: readonly Token[]): Played =>
-      ({
-        edited: new Map(),
-        nameOf: (id: string) => names.get(id),
-        reads: new Map([["server", read]]),
-        record: [],
-      }) as unknown as Played;
+      stubbed({ nameOf: (id: string) => names.get(id), reads: new Map([["server", read]]) });
     const bare = played([
       token("1:0", "e", "seed"),
       token("1:1", "b", "seed"),
@@ -15157,6 +16251,20 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     ...new Set(judged.findings.flatMap((each) => (each.kind === kind ? [each.surface] : []))),
   ];
 
+  /** The items `judged` finds lost on each surface it reads, sorted. */
+  const lostBySurface = (judged: {
+    readonly findings: readonly Finding[];
+    readonly head: Played;
+  }) =>
+    [...judged.head.reads.keys()].map((surface) => [
+      surface,
+      judged.findings
+        .flatMap((each) =>
+          each.kind === "lost" && each.surface === surface ? (each.items ?? []) : []
+        )
+        .sort(),
+    ]);
+
   test("seed 2 reads a letter a typist deleted come back, within the record's count of such letters, under the second case's comeback, and nothing blocks; without that case (a control), that letter blocks on every surface", async () => {
     const judged = await judgeSeed(2);
     expect(judged.worse).toEqual([]);
@@ -15165,20 +16273,22 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(surfacesOf(control, "extra")).toEqual([...control.head.reads.keys()]);
   });
 
-  test("seed 1166 reads, in the run of equal letters that holds the lost item, as many of that letter as the run with no structural edit, though another item of the run stands than there, which the equal letters' family alone states, and nothing blocks; compared by item (a control), the item lost blocks worse than main", async () => {
+  test("seed 1166 reads, in the run of equal letters that holds the lost item, as many of that letter as the run with no structural edit, though another item of the run stands than there, which the equal letters' family states, worse than main; both letters of its eighth-case pair stand where that run reads one, as at main, and block; compared by item (a control), the item lost blocks worse than main too", async () => {
     const judged = await judgeSeed(1166);
-    expect(judged.worse).toEqual([]);
-    expect([...new Set(judged.stated)]).toEqual(["the equal letters' family"]);
+    expect(judged.findings.map(({ atMain, kind }) => `${kind} ${atMain}`)).toEqual(
+      [...judged.head.reads.keys()].map(() => "pair true")
+    );
+    expect([...new Set(judged.stated)]).toEqual(["the equal letters' family (worse than main)"]);
     const control = await judgeSeed(1166, "equal letters by item");
     expect(surfacesOf(control, "lost")).not.toEqual([]);
     expect(control.verdict.slice(0, 3)).toBe("(b)");
   });
 
-  test("seed 1001 reads under the equal letters' family and the second case's comeback, and nothing blocks", async () => {
+  test("seed 1001 reads under the equal letters' family, worse than main, and the second case's comeback, and nothing blocks", async () => {
     const judged = await judgeSeed(1001);
     expect(judged.worse).toEqual([]);
     expect([...new Set(judged.stated)].sort()).toEqual([
-      "the equal letters' family",
+      "the equal letters' family (worse than main)",
       "the second case's comeback",
     ]);
   });
@@ -15212,12 +16322,589 @@ describe("generated: other writers type beside Bob's deletes, then a structural 
     expect(control.verdict.slice(0, 3)).toBe("(b)");
   });
 
-  test("seed 37, with a third writer or the typist's Undo, loses letters Bob or Carol typed as main loses them, under that family, and nothing blocks; without the family (a control), those losses block on every surface", async () => {
+  test("seed 37, with a third writer, carries Carol's R and Q, which Alice never had, to the place the run with no structural edit gives them: the head reads a0 d, o0 a, c0 R, c1 Q, o6 a, o7 d on every surface, and nothing is found or stated; with the carry taken away (a control), they are lost on every surface", async () => {
     const judged = await judgeSeed(37);
-    expect(judged.worse).toEqual([]);
-    expect(judged.stated).toContain("a third writer or the Undo");
-    const control = await judgeSeed(37, "the third-writer family");
+    for (const read of judged.head.reads.values()) {
+      expect(read.map(({ id, letter }) => `${judged.head.nameOf(id)} ${letter}`)).toEqual([
+        "a0 d",
+        "o0 a",
+        "c0 R",
+        "c1 Q",
+        "o6 a",
+        "o7 d",
+      ]);
+    }
+    expect(judged.verdict).toBe("pass");
+    expect(judged.findings).toEqual([]);
+    expect(judged.stated).toEqual([]);
+    const control = await judgeSeed(37, "the carry");
     expect(surfacesOf(control, "lost")).toEqual([...control.head.reads.keys()]);
+  });
+
+  test("beside a third writer or the typist's Undo, a carry that does nothing blocks on letters: judged on main's run, which has no carry (a control of the carry), seed 37, where Carol types a run of two letters, loses her c0 and c1 on every surface, and seed 70, with Bob's Undo, loses break 2 on every surface, letters the record and the run with no structural edit keep, as at main; with the third-writer family's bound taken away (a control), seed 37's losses read under that family", async () => {
+    const losses = async (run: number) => lostBySurface(await judgeSeed(run, "the carry"));
+    expect(await losses(37)).toEqual(
+      ["alice", "carol", "bob", "server"].map((surface) => [surface, ["c0:lacked", "c1:lacked"]])
+    );
+    expect(await losses(70)).toEqual(
+      ["alice", "bob", "server"].map((surface) => [surface, ["break 2:lacked"]])
+    );
+  });
+
+  test("seed 756, judged with no carry: Carol's paste reused o0's item, and every surface loses exactly her pasted c2 and break 0, as at main", async () => {
+    const control = await judgeSeed(756, "the carry");
+    expect(control.verdict.slice(0, 3)).toBe("(c)");
+    expect(lostBySurface(control)).toEqual(
+      [...control.head.reads.keys()].map((surface) => [surface, ["break 0:lacked", "c2:lacked"]])
+    );
+  });
+
+  test("seed 78 loses Carol's Q c0, as main loses it, beside letters only her own edit touched, which vouch for none of that edit's letters, so it blocks as at main on every surface; without the family (a control), it blocks too", async () => {
+    const judged = await judgeSeed(78);
+    expect(judged.verdict.slice(0, 3)).toBe("(c)");
+    expect(lostBySurface(judged)).toEqual(
+      [...judged.head.reads.keys()].map((surface) => [surface, ["c0:lacked"]])
+    );
+    const control = await judgeSeed(78, "the third-writer family");
+    expect(surfacesOf(control, "lost")).not.toEqual([]);
+  });
+
+  /**
+   * Reads written by hand for a row: each word `name=letter` is a token whose id is the name,
+   * with `@writer` for that writer's authorship mark, `*` for a strong mark and `_` for a hard
+   * break; a name read again ends in `'`, and an item the record names no letter of is `?k`.
+   */
+  const written = (words: string): Token[] =>
+    words.split(" ").map((word) => {
+      const [id, form] = word.split("=");
+      if (form === "_") return { id, letter: undefined, look: BREAK };
+      const [letter, by] = form.replace("*", "").split("@");
+      const marks = [
+        ...(by === undefined ? [] : [["proofAuthored", { by: `human:${by}`, id: null }]]),
+        ...(form.endsWith("*") ? [["strong", {}]] : []),
+      ];
+      return { id, letter, look: `${letter}${JSON.stringify(marks)}` };
+    });
+  const writtenRun = (words: string, fields: Partial<Played> = {}): Played =>
+    stubbed({
+      nameOf: (id: string) => (id.startsWith("?") ? undefined : id.replace(/'+$/, "")),
+      reads: new Map([["server", written(words)]]),
+      ...fields,
+    });
+  /** The record of the letters `words` writes, each needed, in its look. */
+  const recordOf = (words: string): Played["record"] =>
+    written(words).map(({ id, look }) => ({
+      carried: false,
+      letter: bareLook(look),
+      look,
+      name: id,
+      needed: true,
+    }));
+  /** A page's carry that wrote the items `ids`. */
+  const carrying =
+    (...ids: string[]) =>
+    (read: readonly Token[]) =>
+      new Map(read.flatMap(({ id }) => (ids.includes(id) ? [[id, id] as const] : [])));
+
+  test("an item the record names no letter of stands in for a lost letter only in the look the run with no structural edit gives that letter, and is then judged at that letter's place: Carol's strong x, lost, read as the seed's plain x at the end, blocks; read in her look at her x's place, it stands in for it and nothing blocks; with any item of that character standing in, as before (a control), the plain x at the end passes", () => {
+    const words = "o0=a c0=x@carol* o1=b";
+    const bare = writtenRun(words, { record: recordOf(words) });
+    const found = (heads: string) =>
+      judged({ bare, head: writtenRun(heads, { record: bare.record }), main: bare }).findings.map(
+        ({ kind }) => kind
+      );
+    expect(found("o0=a o1=b ?1=x@seed")).toEqual(["lost", "extra"]);
+    expect(found("o0=a ?1=x@carol* o1=b")).toEqual([]);
+  });
+
+  test("a name read more often than the record allows is extra by name, not netted against a lost letter of its writer: where Carol's x c0 reads twice and her x c1 is lost, the lost c1 blocks, and the second c0 reads once more under the thirteenth case; netted as one writer's letters, as before (a control), nothing blocks", () => {
+    const words = "o0=a c0=x o1=b c1=x o2=c";
+    const bare = writtenRun(words, { record: recordOf(words) });
+    const main = writtenRun("o0=a o1=b c1=x o2=c");
+    const head = writtenRun("o0=a c0=x c0'=x o1=b o2=c", { record: bare.record });
+    const found = judged({ bare, head, main });
+    expect(found.findings.map(({ items, kind }) => `${kind} ${items}`)).toEqual(["lost c1:kept"]);
+    expect(found.stated).toContain("the thirteenth case (worse than main)");
+  });
+
+  test("the thirteenth case lets a character Bob or Carol typed read once more, per name: Carol's x read twice stands under it, read three times blocks one extra, and Bob's hard break read twice blocks; without the case (a control), the x read twice blocks; counted by the group's names, breaks included, as before (a control), neither the x read three times nor the break blocks", () => {
+    const extras = (words: string, heads: string, without?: Without) => {
+      const bare = writtenRun(words, { record: recordOf(words) });
+      const head = writtenRun(heads, { record: bare.record });
+      const { findings, stated } = judged({ bare, head, main: bare, without });
+      return [findings.map(({ kind }) => kind), [...new Set(stated)]];
+    };
+    const words = "o0=a c0=x c1=x o1=b";
+    expect(extras(words, "o0=a c0=x c0'=x c1=x o1=b")).toEqual([
+      [],
+      ["the thirteenth case (worse than main)"],
+    ]);
+    expect(extras(words, "o0=a c0=x c0'=x c0''=x c1=x o1=b")).toEqual([
+      ["extra"],
+      ["the thirteenth case (worse than main)"],
+    ]);
+    expect(extras("o0=a b0=_ o1=b", "o0=a b0=_ o1=b b0'=_")).toEqual([["extra"], []]);
+    expect(extras(words, "o0=a c0=x c0'=x c1=x o1=b", "the thirteenth case's copies")).toEqual([
+      ["extra"],
+      [],
+    ]);
+  });
+
+  test("the thirteenth case takes no letter the record deletes: Bob's deleted q read once where main lacks it blocks extra, a late-deleted q read twice blocks one extra beside the late delete, and a q that comes back read twice blocks one extra beside the comeback; with the case open to a deleted name, as before (a control), each passes", () => {
+    const words = "o0=a o1=b";
+    const bare = writtenRun(words, { record: recordOf(words) });
+    const found = (heads: string, mains: string, fields: Partial<Played> = {}) => {
+      const head = writtenRun(heads, {
+        deletedNames: new Set(["b0"]),
+        record: bare.record,
+        ...fields,
+      });
+      const { findings, stated } = judged({ bare, head, main: writtenRun(mains) });
+      return [findings.map(({ kind }) => kind), [...new Set(stated)]];
+    };
+    expect(found("o0=a b0=q o1=b", words)).toEqual([["extra"], []]);
+    expect(
+      found("o0=a b0=q b0'=q o1=b", words, {
+        carries: carrying("b0", "b0'"),
+        lateDeleted: new Set(["b0"]),
+      })
+    ).toEqual([["extra"], ["the late delete (worse than main)"]]);
+    expect(found("o0=a b0=q b0'=q o1=b", "o0=a b0=q o1=b")).toEqual([
+      ["extra"],
+      ["the second case's comeback"],
+    ]);
+  });
+
+  test("a letter the record deletes comes back once where the head and main both read it, under the second case's comeback: Bob deleted o3, which main reads; a head that reads o1 twice and not o3 blocks on the extra o1, and one that reads o3 stands under the comeback; counted across the deleted letters of its writer and letter, as before (a control), the o1 read twice passes", () => {
+    const words = "o0=a o1=x o2=b";
+    const bare = writtenRun(words, { record: recordOf(words) });
+    const main = writtenRun("o0=a o1=x o2=b o3=x");
+    const found = (heads: string) => {
+      const head = writtenRun(heads, { deletedNames: new Set(["o3"]), record: bare.record });
+      const { findings, stated } = judged({ bare, head, main });
+      return [findings.map(({ kind }) => kind), [...new Set(stated)]];
+    };
+    expect(found("o0=a o1=x o2=b o1'=x")).toEqual([["extra"], []]);
+    expect(found("o0=a o1=x o2=b o3=x")).toEqual([[], ["the second case's comeback"]]);
+  });
+
+  test("a letter Bob typed that the record deletes and holds no entry of, which comes back where main reads it too, is judged against main for order and look: his b read where main reads it passes; read at the end, where main reads it after o0, it blocks; read strong where main reads it plain, it blocks; sent to the run with no structural edit, which lacks it, as before (a control), neither blocks", () => {
+    const bare = writtenRun("o0=a o1=c o2=d");
+    const main = writtenRun("o0=a b0=b o1=c o2=d");
+    const found = (heads: string) => {
+      const head = writtenRun(heads, {
+        deletedNames: new Set(["b0"]),
+        edited: new Map([["b0", ["delete"]]]),
+        twoWriters: true,
+      });
+      const judging = { bare, head, main };
+      return [...orderOn(judging, "server").findings, ...looksOn(judging, "server").findings].map(
+        ({ atMain, kind }) => `${kind} ${atMain}`
+      );
+    };
+    expect(found("o0=a b0=b o1=c o2=d")).toEqual([]);
+    expect(found("o0=a o1=c o2=d b0=b")).toEqual(["order false"]);
+    expect(found("o0=a b0=b* o1=c o2=d")).toEqual(["look false"]);
+  });
+
+  test("Bob's hard break that Alice never had, which Carol deleted and whose delete reached his page after the copy, reads once where main lacks it, under the late delete, worse than main; without that case (a control), it blocks", () => {
+    const words = "o0=a o1=b";
+    const bare = writtenRun(words, { record: recordOf(words) });
+    const head = writtenRun("o0=a b0=_ o1=b", {
+      carries: carrying("b0"),
+      deletedNames: new Set(["b0"]),
+      lateDeleted: new Set(["b0"]),
+      record: bare.record,
+    });
+    const found = (without?: Without) => {
+      const { findings, stated } = judged({ bare, head, main: bare, without });
+      return [findings.map(({ kind }) => kind), [...new Set(stated)]];
+    };
+    expect(found()).toEqual([[], ["the late delete (worse than main)"]]);
+    expect(found("the late delete")).toEqual([["extra"], []]);
+  });
+
+  test("the items main holds that the carry did not place stand in main's order, Alice's later letters among them: with her later y after o0, as main reads it, and Carol's carried x after o1, at its place among the copy's letters as the run with no structural edit gives it, nothing blocks; y and o1 swapped against main block worse than main, and x moved before o1 blocks; judged against that run, as before (a control), the first blocks as at main", () => {
+    const main = writtenRun("o0=a a0=y o1=b o2=c");
+    const head = (words: string) =>
+      writtenRun(words, { carries: carrying("c0"), later: new Set(["a0"]), twoWriters: true });
+    const found = (bare: Played, played: Played, without?: Without) =>
+      orderOn({ bare, head: played, main, without }, "server").findings.map(
+        ({ atMain, kind }) => `${kind} ${atMain}`
+      );
+    const bare = writtenRun("o0=a o1=b a0=y c0=x o2=c");
+    const placed = head("o0=a a0=y o1=b c0=x o2=c");
+    expect(found(bare, placed)).toEqual([]);
+    expect(found(bare, head("o0=a o1=b a0=y c0=x o2=c"))).toEqual(["order false"]);
+    expect(found(bare, head("o0=a a0=y c0=x o1=b o2=c"))).toEqual(["order false"]);
+    expect(found(bare, placed, "unplaced items against main")).toEqual(["order true"]);
+  });
+
+  test("a pair that holds an item the carry placed keeps the run with no structural edit as its reference, though main is the reference for the items main holds and the carry did not place: o1 and o0 swapped across Carol's carried x, into main's order, block, and so does the carry's o1, written again for its run, moved before o0 where the copy's o1 stands after it; with the items judged against main taken in the head's order across the whole run, or chosen by name (a control each), each passes", () => {
+    const found = (bare: string, main: string, head: string, carried: string) =>
+      orderOn(
+        {
+          bare: writtenRun(bare),
+          head: writtenRun(head, { carries: carrying(carried), twoWriters: true }),
+          main: writtenRun(main),
+        },
+        "server"
+      ).findings.map(({ atMain, kind }) => `${kind} ${atMain}`);
+    expect(found("o0=a o1=b c0=x", "o1=b o0=a", "o1=b o0=a c0=x", "c0")).toEqual([]);
+    expect(found("o0=a c0=x o1=b", "o1=b o0=a", "o1=b c0=x o0=a", "c0")).toEqual(["order false"]);
+    expect(found("o0=a o1=b", "o0=a o1=b", "o0=a o1'=b o1=b", "o1'")).toEqual([]);
+    expect(found("o0=a o1=b", "o0=a o1=b", "o1'=b o0=a o1=b", "o1'")).toEqual(["order false"]);
+  });
+
+  test("where the carry's write of a copy letter reads before the copy's own item, that copy letter keeps its pairs with carried items against the run with no structural edit: Bob's b in Alice's copy after Carol's carried x, where that run reads it before x, blocks, though the carry's twin of b reads before x; judged with the twin in the comparison alone, as before (a control), nothing blocks", () => {
+    const bare = writtenRun("o0=a b0=b c0=x o2=c");
+    const main = writtenRun("o0=a b0=b o2=c");
+    const twin = { displaced: false, letter: "b", look: "b[]", page: "Bob" };
+    const head = writtenRun("o0=a b0'=b c0=x b0=b o2=c", {
+      carries: carrying("c0"),
+      record: [{ carried: false, letter: "b", look: "b[]", name: "b0", needed: true }],
+      twoWriters: true,
+      writtenFor: (id) => (id === "b0'" ? twin : undefined),
+    });
+    expect(
+      orderOn({ bare, head, main }, "server").findings.map(({ kind, pairs }) => [kind, pairs])
+    ).toEqual([["order", [["c0:lacked", "b0:kept"]]]]);
+  });
+
+  test("an order finding against the run with no structural edit lists only pairs that hold an item judged against that run: where the head reads o1 a0 o0, that run o0 a0 o1 and main o0 o1, main's comparison lists o1 o0, and that run's lists o1 a0 and a0 o0", () => {
+    const order = orderOn(
+      {
+        bare: writtenRun("o0=a a0=x o1=b"),
+        head: writtenRun("o1=b a0=x o0=a"),
+        main: writtenRun("o0=a o1=b"),
+      },
+      "server"
+    );
+    expect(order.findings.map(({ pairs }) => pairs)).toEqual([
+      [["o1:kept", "o0:kept"]],
+      [
+        ["o1:kept", "a0:lacked"],
+        ["a0:lacked", "o0:kept"],
+      ],
+    ]);
+  });
+
+  test("in the third-writer family no item vouches for its own pair: Carol's c0, which the record holds only as carried, reads after o1 as main reads it, where the run with no structural edit reads it before o1; with c0 the only neighbour of o1 the family takes, the pair o1 c0 blocks", () => {
+    const record = [{ carried: true, letter: "x", look: "x[]", name: "c0", needed: true }];
+    const order = orderOn(
+      {
+        bare: writtenRun("o0=a c0=x o1=b o2=c"),
+        head: writtenRun("o0=a o1=b c0=x o2=c", { record }),
+        main: writtenRun("o0=a o1=b c0=x o2=c"),
+      },
+      "server"
+    );
+    expect(order.findings.map(({ kind, pairs }) => [kind, pairs])).toEqual([
+      ["order", [["o1:kept", "c0:kept"]]],
+    ]);
+    expect(order.stated).toEqual([]);
+  });
+
+  test("a letter Carol typed vouches for no letter of the same edit: with no carry, where her c0 and c1 were one edit, a head that keeps c0 and loses c1, as main does, loses c1 as at main; a head that reads her c0 c1 after o1, as main does, where the run with no structural edit reads them before o1, blocks as at main on the pair c1 o1, whose only other neighbour is c0", () => {
+    const edit = new Set(["c0", "c1"]);
+    const sameEdit = new Map([
+      ["c0", edit],
+      ["c1", edit],
+    ]);
+    const words = "o0=a c0=x c1=y o1=b";
+    const bare = writtenRun(words, { record: recordOf(words) });
+    const keeps = writtenRun("o0=a c0=x o1=b", { record: bare.record, sameEdit });
+    expect(
+      judged({ bare, head: keeps, main: keeps }).findings.map(
+        ({ atMain, items, kind }) => `${kind} ${items} ${atMain}`
+      )
+    ).toEqual(["lost c1:lacked true"]);
+    const record = [...edit].map((name) => ({
+      carried: true,
+      letter: name === "c0" ? "x" : "y",
+      look: `${name === "c0" ? "x" : "y"}[]`,
+      name,
+      needed: true,
+    }));
+    const moved = writtenRun(words, { record, sameEdit });
+    expect(
+      orderOn(
+        { bare: writtenRun("o0=a o1=b c0=x c1=y"), head: moved, main: moved },
+        "server"
+      ).findings.map(({ atMain, kind, pairs }) => [kind, atMain, pairs])
+    ).toEqual([
+      [
+        "order",
+        true,
+        [
+          ["c0:kept", "o1:kept"],
+          ["c1:kept", "o1:kept"],
+        ],
+      ],
+    ]);
+  });
+
+  test("a touch by Carol's own edit vouches for none of that edit's letters: judged with no carry, seed 143 loses her c1 beside o3, which her edit wrote again in its merge, and seed 432 loses her c2 beside o3, which her paste deleted, each as at main on every surface; seed 614's c0 and c1, beside o2, which her edit deleted and Bob's Undo restored, stand under the third-writer family", async () => {
+    for (const [run, letter] of [
+      [143, "c1:lacked"],
+      [432, "c2:lacked"],
+    ] as const) {
+      const control = await judgeSeed(run, "the carry");
+      expect(control.verdict.slice(0, 3)).toBe("(c)");
+      expect(lostBySurface(control)).toEqual(
+        [...control.head.reads.keys()].map((surface) => [surface, [letter]])
+      );
+    }
+    const restored = await judgeSeed(614, "the carry");
+    expect(restored.findings).toEqual([]);
+    expect(restored.stated).toContain("a third writer or the Undo");
+  });
+
+  test("a carried run and the items its writer never saw, typed at one place, stand in either order, each whole and in its own order, the run strictly between its nearest names on each side in its writer's view that the copy holds: Carol's p q after Alice's y z, which Carol never saw, between x and w, pass; past w, or split by y z, they block; with y z seen by Carol, or without the items the run's writer never saw in that exception (a control each), they block", () => {
+    const bare = writtenRun("o0=x c0=p c1=q a0=y a1=z o1=w");
+    const main = writtenRun("o0=x a0=y a1=z o1=w");
+    const head = (words: string, unseen = ["a0", "a1"]) =>
+      writtenRun(words, {
+        around: (name) =>
+          name.startsWith("c")
+            ? { left: "o0", right: "o1" }
+            : { left: undefined, right: undefined },
+        carries: carrying("c0", "c1"),
+        twoWriters: true,
+        unseenBy: new Map([["Carol", new Set(unseen)]]),
+      });
+    const order = (played: Played, without?: Without) => {
+      const { findings, stated } = orderOn({ bare, head: played, main, without }, "server");
+      return [findings.map(({ kind }) => kind), [...new Set(stated)]];
+    };
+    const either = head("o0=x a0=y a1=z c0=p c1=q o1=w");
+    expect(order(either)).toEqual([[], ["either order"]]);
+    expect(order(head("o0=x a0=y a1=z o1=w c0=p c1=q"))).toEqual([["order"], []]);
+    expect(order(head("o0=x a0=y c0=p a1=z c1=q o1=w"))).toEqual([["order"], []]);
+    expect(order(head("o0=x a0=y a1=z c0=p c1=q o1=w", []))).toEqual([["order"], []]);
+    expect(order(either, "either order by the record")).toEqual([["order"], []]);
+  });
+
+  test("an item the carry's write record names holds, as the write wrote it, the letter that one writer the record gives that name gave it, by that writer's page but where it stands by place for an item the write displaced, and that writer's mark but where the looks' family lets a look differ: seed 1288's three are so, and nothing blocks; an entry naming another item, one in another letter, one in another writer's mark where no looks rule lets it differ, one by another page in that writer's mark, one by another page in that page's mark, or a displaced one in another writer's mark with the family's run taken away (a control each), blocks on every surface; Carol's a c0, written and read in Bob's mark beside the seed's a, and the displaced a in Carol's mark pass the write check, and with the family's run taken away (a control) c0 blocks there and in its look", async () => {
+    const judged = await judgeSeed(1288);
+    const surfaces = [...judged.head.reads.keys()];
+    const found = (head: Played, without?: Without) =>
+      surfaces.flatMap(
+        (surface) =>
+          looksOn({ bare: judged.bare, head, main: judged.main, without }, surface).findings
+      );
+    const writes = (head: Played, without?: Without) =>
+      found(head, without).filter(({ kind }) => kind === "write");
+    expect(writes(judged.head)).toEqual([]);
+    const named = (judged.head.reads.get("server") ?? []).flatMap(({ id }) => {
+      const write = judged.head.writtenFor(id);
+      return write === undefined ? [] : [{ id, name: judged.head.nameOf(id), write }];
+    });
+    expect(
+      named.map(({ name, write }) => `${name} ${write.page} ${write.letter} ${write.displaced}`)
+    ).toEqual(["c0 Carol a false", "c2 Carol Q false", "o2 Carol a true"]);
+    const [typed, carried, displaced] = named;
+    const corrupt = (
+      id: string,
+      change: Partial<NonNullable<ReturnType<Played["writtenFor"]>>>
+    ): Played => ({
+      ...judged.head,
+      writtenFor: (each) => {
+        const write = judged.head.writtenFor(each);
+        return each === id && write !== undefined ? { ...write, ...change } : write;
+      },
+    });
+    const bobs = (look: string | undefined) => look?.replace("human:carol", "human:bob");
+    const another: Played = {
+      ...judged.head,
+      nameOf: (id) => (id === carried.id ? "c0" : judged.head.nameOf(id)),
+    };
+    expect(writes(another)).toHaveLength(surfaces.length);
+    expect(writes(corrupt(carried.id, { letter: "R" }))).toHaveLength(surfaces.length);
+    expect(writes(corrupt(carried.id, { look: bobs(carried.write.look) }))).toHaveLength(
+      surfaces.length
+    );
+    expect(writes(corrupt(carried.id, { page: "Bob" }))).toHaveLength(surfaces.length);
+    expect(
+      writes(corrupt(carried.id, { look: bobs(carried.write.look), page: "Bob" }))
+    ).toHaveLength(surfaces.length);
+    const misplaced = corrupt(displaced.id, {
+      look: displaced.write.look?.replace("human:seed", "human:carol"),
+    });
+    expect(writes(misplaced)).toEqual([]);
+    expect(writes(misplaced, "looks in a run")).toHaveLength(surfaces.length);
+    const restyled: Played = {
+      ...corrupt(typed.id, { look: bobs(typed.write.look) }),
+      reads: new Map(
+        [...judged.head.reads].map(([surface, read]) => [
+          surface,
+          read.map((token) =>
+            token.id === typed.id ? { ...token, look: bobs(token.look) ?? token.look } : token
+          ),
+        ])
+      ),
+    };
+    // The findings `head` adds to the plain head's, each once.
+    const beyond = (head: Played, without?: Without) => {
+      const plain = found(judged.head, without).map(({ kind, items }) => `${kind} ${items ?? ""}`);
+      return found(head, without).flatMap(({ kind, items }) => {
+        const k = plain.indexOf(`${kind} ${items ?? ""}`);
+        if (k < 0) return [`${kind} ${items ?? ""}`];
+        plain.splice(k, 1);
+        return [];
+      });
+    };
+    expect(beyond(restyled)).toEqual([]);
+    expect(beyond(restyled, "looks in a run")).toEqual(
+      surfaces.flatMap(() => ["write ", "look c0:lacked"])
+    );
+  });
+
+  test("a copy item that a recorded edit of a third writer touched, which the carry did not place, stands in main's order: Carol's format change of o1, read where main reads it but not where the run with no structural edit does, passes; judged against that run, as before (a control), it blocks as at main", () => {
+    const bare = writtenRun("o0=a o2=c o1=b");
+    const main = writtenRun("o0=a o1=b o2=c");
+    const head = writtenRun("o0=a o1=b o2=c", {
+      edited: new Map([["o1", ["format change"]]]),
+      twoWriters: true,
+    });
+    const order = (without?: Without) =>
+      orderOn({ bare, head, main, without }, "server").findings.map(
+        ({ atMain, items }) => `${items} ${atMain}`
+      );
+    expect(order()).toEqual([]);
+    expect(order("unplaced items against main")).toEqual(["o1:kept true"]);
+  });
+
+  test("an item main lacks is taken into main's read for its look only right before the item main holds that follows it in the head's read: Carol's carried a, written in the seed's look where the run with no structural edit reads it strong in her mark, before her x and then the seed's a, blocks; taken in before the next item main holds wherever it stands, as before (a control), its look passes in the looks' family", () => {
+    const bare = writtenRun("c0=a@carol* c1=x@carol o0=a@seed");
+    const head = writtenRun("c0=a@seed c1=x@carol o0=a@seed", { twoWriters: true });
+    const main = writtenRun("o0=a@seed");
+    expect(
+      looksOn({ bare, head, main }, "server").findings.map(({ items }) => items?.join(" "))
+    ).toEqual(["c0:lacked"]);
+  });
+
+  test("under the no-marker reading an item a typist typed is lost only as at main, and only where her page took the unmarked answer: Bob's hard break and Carol's letter, where main keeps them, block; where main loses them too, they read under that limit; where the answer brought no such page, they block; with no as-at-main condition, as before (a control), the first pass too", () => {
+    const words = "o0=a b0=_ c0=x@carol o1=b";
+    const bare = writtenRun(words, { record: recordOf(words) });
+    const head = (unmarked: string[]) =>
+      writtenRun("o0=a o1=b", {
+        record: bare.record,
+        twoWriters: true,
+        unmarked: new Set(unmarked),
+      });
+    const found = (played: Played, main: Played) => {
+      const { findings, stated } = lettersOn({ bare, head: played, main }, "server");
+      return [findings.map(({ atMain, items }) => `${items} ${atMain}`), [...new Set(stated)]];
+    };
+    expect(found(head(["Bob", "Carol"]), bare)).toEqual([["b0:kept false", "c0:kept false"], []]);
+    const lost = head(["Bob", "Carol"]);
+    expect(found(lost, lost)).toEqual([[], ["the no-marker reading"]]);
+    const neither = head([]);
+    expect(found(neither, neither)).toEqual([["b0:lacked true", "c0:lacked true"], []]);
+  });
+
+  test("beside a third writer or the Undo, an order pair that holds an item main lacks stands only at that family's carried place, whichever of the pair's items the comparison names: the page's carried y after Bob's z, which the record holds only as carried, where the run with no structural edit reads y first, beside the Undo's restore of the a before z but beside no such edit itself, blocks; judged by the item the comparison names alone, as before (a control), it passes", () => {
+    const bare = writtenRun("o0=a b2=y b1=z o1=b c1=c");
+    const main = writtenRun("o0=a b1=z o1=b c1=c");
+    const head = writtenRun("o0=a b1=z b2=y o1=b c1=c", {
+      carries: carrying("b2"),
+      record: [{ carried: true, letter: "z", look: "z[]", name: "b1", needed: true }],
+      thirdEdited: new Map([["o0", [new Set<string>()]]]),
+    });
+    expect(orderOn({ bare, head, main }, "server").findings.map(({ kind }) => kind)).toEqual([
+      "order",
+    ]);
+  });
+
+  test("beside a third writer or the Undo, a carried letter away from its place stands at that family's carried place only beside a letter that writer's or the Undo's recorded edits touched, which the page does not carry: right before Carol's x it stands; right after her x, which then is the other item of its pair and vouches for neither, it blocks, and between letters nobody edited it blocks; with the need of such a neighbour taken away (a control), it stands there too", () => {
+    const bare = writtenRun("o0=a b2=y o1=b o2=c o3=d c0=x");
+    const main = writtenRun("o0=a o1=b o2=c o3=d c0=x");
+    const order = (words: string, without?: Without) =>
+      orderOn(
+        {
+          bare,
+          head: writtenRun(words, {
+            carries: carrying("b2"),
+            thirdEdited: new Map([["o1", [new Set<string>()]]]),
+          }),
+          main,
+          without,
+        },
+        "server"
+      ).findings.map(({ kind }) => kind);
+    expect(order("o0=a o1=b o2=c o3=d b2=y c0=x")).toEqual([]);
+    expect(order("o0=a o1=b o2=c o3=d c0=x b2=y")).toEqual(["order"]);
+    expect(order("o0=a o1=b o2=c b2=y o3=d c0=x")).toEqual(["order"]);
+    expect(order("o0=a o1=b o2=c b2=y o3=d c0=x", "carried places beside any letter")).toEqual([]);
+  });
+
+  test("a carried run at the start of a gap of letters Alice typed before her structural edit that no typist saw stands there only before the whole gap, which keeps its order: read inside the gap it blocks, and read before the whole gap it passes; walked against the run in the other direction, as before (a control), the first passes and the second blocks", () => {
+    const bare = writtenRun("o0=a a1=p a2=q c2=x o1=b");
+    const main = writtenRun("o0=a a1=p a2=q o1=b");
+    const order = (words: string) =>
+      orderOn(
+        {
+          bare,
+          head: writtenRun(words, {
+            carries: carrying("c2"),
+            twoWriters: true,
+            unseen: new Set(["a1", "a2"]),
+          }),
+          main,
+        },
+        "server"
+      );
+    expect(order("o0=a a1=p c2=x a2=q o1=b").findings.map(({ kind }) => kind)).toEqual(["order"]);
+    const whole = order("o0=a c2=x a1=p a2=q o1=b");
+    expect([whole.findings, whole.stated]).toEqual([[], ["a run at a gap's start"]]);
+  });
+
+  test("the fourth case's rest after its copy is the typist's letters after the last one it matched, right after the copy of a deleted letter: Bob's later y z right after Alice's copy of the deleted e, with her m after them, stand under that case; right after another e of the copy, or with a letter he typed before the matched one, they block; with any equal letter main holds as the copy, as before (a control), both pass", () => {
+    const record: Played["record"] = [
+      ...recordOf("o0=e o1=x a0=m o3=w"),
+      { carried: false, case: "fourth", letter: "e", look: "e[]", name: "b5", needed: false },
+    ];
+    const bare = writtenRun("o0=e o1=x a0=m b4=q b5=e b6=y b7=z o3=w");
+    const main = writtenRun("o0=e o1=x o2=e a0=m o3=w");
+    const order = (words: string) =>
+      orderOn(
+        {
+          bare,
+          head: writtenRun(words, { deletedNames: new Set(["o2"]), record, twoWriters: true }),
+          main,
+        },
+        "server"
+      );
+    expect(order("o0=e o1=x o2=e b6=y b7=z a0=m o3=w").stated).toEqual([
+      "the fourth case's rest after its copy (worse than main)",
+    ]);
+    expect(order("o0=e b6=y b7=z o1=x o2=e a0=m o3=w").findings.map(({ kind }) => kind)).toEqual([
+      "order",
+    ]);
+    expect(
+      order("o0=e o1=x o2=e b4=q b6=y b7=z a0=m o3=w").findings.map(({ kind }) => kind)
+    ).toEqual(["order"]);
+  });
+
+  test("a carried item beside letters a rewrite around Bob's break wrote again may stand on either side of them, the carried items in their own order: y and z carried before the rewritten c, in their own order, stand under that stated place case, and y and z after it in the other order than the run with no structural edit block; without the case (a control), y and z before c block too; left out whatever their order, as before (a control), y and z after c in the other order pass", () => {
+    const bare = writtenRun("o0=a o2=c b2=y b3=z o1=b");
+    const main = writtenRun("o0=a o2=c o1=b");
+    const order = (heads: string, without?: Without) => {
+      const head = writtenRun(heads, {
+        carries: carrying("b2", "b3"),
+        edited: new Map([["o2", ["move by a break"]]]),
+        twoWriters: true,
+      });
+      const { findings, stated } = orderOn({ bare, head, main, without }, "server");
+      return [findings.map(({ kind }) => kind), [...new Set(stated)]];
+    };
+    expect(order("o0=a b2=y b3=z o2=c o1=b")).toEqual([
+      [],
+      ["a carried item beside rewritten letters"],
+    ]);
+    expect(order("o0=a o2=c b3=z b2=y o1=b")).toEqual([["order"], []]);
+    expect(order("o0=a b2=y b3=z o2=c o1=b", "rewritten stretches")).toEqual([["order"], []]);
   });
 
   test("a third writer's run and the letters Alice typed at its place unseen by that writer stand in either order, each whole and in its own order; a run split, or reversed, does not fit", () => {
@@ -17492,14 +19179,16 @@ describe("where the replacer's update arrives with collected items, the page's l
       );
     });
   }
+});
 
-  for (const [delivery, relay, kept] of [
-    ["on her reconnect", "sender", false],
-    ["on her reconnect", "room", false],
-    ["in one merged frame", "room", false],
-    ["in one merged frame", "sender", true],
+describe("where the replacer's update arrives with collected items, a collected item stands for the page's letter only where the delete set of the frame that brought it names that letter, so a letter the page typed unseen by the replacer and by the room is carried", () => {
+  for (const [delivery, relay] of [
+    ["on her reconnect", "sender"],
+    ["on her reconnect", "room"],
+    ["in one merged frame", "room"],
+    ["in one merged frame", "sender"],
   ] as const) {
-    test(`in dcc Alice types b at the end, and every page has it; Alice Tabs and types d in strong after the first c; Carol, who saw neither, selects the second c and types bQ over it, and gets Alice's writes ${delivery}, through the ${relay} relay: Carol's b and Q are ${kept ? "kept" : "lost"}`, async () => {
+    test(`in dcc Alice types b at the end, and every page has it; Alice Tabs and types d in strong after the first c; Carol, who saw neither, selects the second c and types bQ over it, and gets Alice's writes ${delivery}, through the ${relay} relay: Carol's b and Q are kept`, async () => {
       await withRoom(
         "- first\n- dcc\n",
         { author: SEED_AUTHOR, carol: true, clients: { alice: 2, bob: 3, carol: 4 }, relay },
@@ -17540,7 +19229,7 @@ describe("where the replacer's update arrives with collected items, the page's l
               liveTokens(doc, unit)
                 .filter(({ look }) => look.includes('"human:carol"'))
                 .map(({ letter }) => letter)
-            ).toEqual(kept ? ["b", "Q"] : []);
+            ).toEqual(["b", "Q"]);
           }
         }
       );

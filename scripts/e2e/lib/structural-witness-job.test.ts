@@ -8,14 +8,17 @@ import { libRowBoundMs, rowWaits } from "./row-waits";
 
 rowWaits(libRowBoundMs);
 
-const programs = ["bash", "tar", "gzip", "sleep", "timeout", "jq", "awk"];
+// bun, bunx and python3: the prelude's dispatch_driver_isolate_work links each from PATH, and
+// refuses where one is missing.
+const programs = ["bash", "tar", "gzip", "sleep", "timeout", "jq", "awk", "bun", "bunx", "python3"];
 const { test } = hostGate({ programs });
 const scratch = temporaryDirectories("structural-witness-job-test");
 /** Where the stand-in compare-controls.ts goes, which bun loads as a module. */
 const moduleScratch = temporaryDirectories("structural-witness-job-compare", {
   root: bunModuleRoot(),
 });
-const driverPath = join(import.meta.dir, "..", "structural-witness-job.sh");
+const repoRoot = join(import.meta.dir, "..", "..", "..");
+const driverPath = join(repoRoot, "scripts", "e2e", "structural-witness-job.sh");
 const driver = readFileSync(driverPath, "utf8");
 
 /** `text` cut from its first `from` to its first `to` after that, which must both be there. */
@@ -29,9 +32,10 @@ function between(text: string, from: string, to: string): string {
 }
 
 /**
- * What each Job's script runs before its first step, as the driver writes it: the two libraries,
- * then the heredoc IN_JOB_SCRIPT up to its cache code, which defines every step function, with the
- * Job's /work moved to `$SWJ_TEST_W`. The results upload is a no-op.
+ * What each Job's script runs before its first step, as the driver writes it: the libraries its
+ * job_libraries names, in its order, then the heredoc IN_JOB_SCRIPT up to its cache code, which
+ * defines every step function, with the Job's /work moved to `$SWJ_TEST_W`. The results upload is
+ * a no-op.
  */
 const prelude = (() => {
   const inJob = between(
@@ -41,9 +45,10 @@ const prelude = (() => {
   );
   if (!inJob.includes("\nW=/work\n"))
     throw new Error(`${driverPath}'s in-Job script sets no W=/work`);
-  const libraries = ["dispatch-driver.sh", "structural-witness-cache.sh"].map((file) =>
-    readFileSync(join(import.meta.dir, file), "utf8")
-  );
+  const libraries = between(driver, "\njob_libraries=(", ")\n")
+    .split(/\s+/)
+    .filter(Boolean)
+    .map((path) => readFileSync(join(repoRoot, path), "utf8"));
   return [
     ...libraries,
     inJob.replace("\nW=/work\n", "\nW=$SWJ_TEST_W\n"),

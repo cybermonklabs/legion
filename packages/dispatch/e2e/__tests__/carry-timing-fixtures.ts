@@ -10,10 +10,13 @@ import { join } from "node:path";
 import type { TemporaryDirectoryMaker } from "@legion/test-fixtures/temporary-directories";
 
 import {
+  ALIGNMENT_GATE_MS,
   ALIGNMENT_RUNS,
   type Baseline,
   C04D_E2_MEDIANS,
   CASES,
+  CONTROL_RUNS,
+  type CollectedPass,
   E2_GATES,
   type Measurement,
   PASSES,
@@ -74,15 +77,37 @@ export function flat(ms: (name: string) => number): Pass {
   return pass((name, gate) => runs(gate === "alignment" ? ALIGNMENT_RUNS : PLAN_RUNS, ms(name)));
 }
 
+/** The collected-answer case at `ms` a run and its control at `controlMs`, at their counts of runs. */
+export function collectedAt(ms: number, controlMs: number): CollectedPass {
+  return {
+    case: { sizes: {}, times: runs(ALIGNMENT_RUNS, ms) },
+    control: { sizes: {}, times: runs(CONTROL_RUNS, controlMs) },
+  };
+}
+
+/** A collected-answer case within its gate wherever a row's c04d7c22 scales it, at most to a
+ *  fifth, and its control over the unscaled gate. */
+const COLLECTED_WITHIN = collectedAt(1, ALIGNMENT_GATE_MS * 10);
+
 /** A measurer of `passes`, one each call, counting its calls, in a browser that sees `cores`
- *  cores, the e2 gates' 8 unless a row names others. */
-export function measurer(passes: (call: number) => Pass, cores = 8) {
+ *  cores, the e2 gates' 8 unless a row names others, with the collected-answer case `collected`
+ *  gives for the call. */
+export function measurer(
+  passes: (call: number) => Pass,
+  cores = 8,
+  collected: (call: number) => CollectedPass | undefined = () => COLLECTED_WITHIN
+) {
   const calls = { count: 0 };
-  const measure = async (): Promise<Measurement> => ({
-    browser: "chromium 0",
-    machine: { hardwareConcurrency: cores, userAgent: "test" },
-    pass: passes(calls.count++),
-  });
+  const measure = async (): Promise<Measurement> => {
+    const call = calls.count++;
+    const timed = collected(call);
+    return {
+      browser: "chromium 0",
+      ...(timed === undefined ? {} : { collected: timed }),
+      machine: { hardwareConcurrency: cores, userAgent: "test" },
+      pass: passes(call),
+    };
+  };
   return { calls, measure };
 }
 
