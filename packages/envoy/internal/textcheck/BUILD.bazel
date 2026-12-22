@@ -20,6 +20,7 @@ go_test(
         "lock_wait_reads_test.go",
         "parallel_rule_test.go",
         "refusal_codes_test.go",
+        "scenario_tags_test.go",
         "server_origins_test.go",
         "test_executables_test.go",
         "test_support_test.go",
