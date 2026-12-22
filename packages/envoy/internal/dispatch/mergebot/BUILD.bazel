@@ -155,6 +155,7 @@ go_test(
         "staging_fingerprint_test.go",
         "staging_gate_test.go",
         "staging_half_cooldown_test.go",
+        "staging_half_departure_test.go",
         "staging_half_obsolete_test.go",
         "staging_half_selection_test.go",
         "staging_intervals_test.go",
