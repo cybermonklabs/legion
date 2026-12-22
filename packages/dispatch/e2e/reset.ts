@@ -271,6 +271,9 @@ const tables = [
   "github_read_claims",
   "pull_request_attribution_moves",
   "pull_request_link_reads",
+  // A queued parent pull request move left by one scenario would send the next
+  // scenario's pass to GitHub for a row it never wrote.
+  "pull_request_moves_owed",
   "pull_request_reads_owed",
   "pull_request_reviews",
   "pull_request_window_checks",
@@ -537,6 +540,8 @@ const kept: Readonly<Record<string, string>> = {
   access_events_scrubbed:
     "a marker no code reads yet (migration 20261116085957_project_access_changes)",
   schema_migrations: "the schema's own rows: boot applies every version it does not hold",
+  release_pass_receipts:
+    "written only by release passes, at a step-off boot or by `migrate`, never by a scenario, as schema_migrations is written only by migrations: a reset empties the rows the passes work on, so nothing is owed after it, and emptied it would hold `migrate wait`, and a step-on process started without a migrate run, at not ready (internal/dispatch/readiness)",
   search_coverage_counts: keptCoverageCounts,
   search_coverage_deltas: keptCoverageCounts,
   text_trees:

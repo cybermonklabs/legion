@@ -9,8 +9,9 @@ import "context"
 const CommentAnchorArtifactFillBatch = 1000
 
 // FillCommentAnchorArtifacts fills comment_anchor_artifacts for the comments stored before its
-// triggers went live (migration 20261218171513), and answers how many comments it passed. The boot
-// runs it after the migrations and before the server listens (cmd/dispatch/startup_database.go):
+// triggers went live (migration 20261218171513), and answers how many comments it passed. The
+// release pass comment-anchor-artifacts-fill runs it after the migrations and before the release
+// serves (cmd/dispatch/release_passes.go):
 // GET /api/v2/issues/{key}/comments?artifact= reads that table alone, so a process serving with it
 // unfilled would answer the list without the comments stored before this release.
 //

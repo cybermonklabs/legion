@@ -68,16 +68,17 @@ title: Identity
   the person's request answers `401 NO_IDENTITY`, and their next sign-in replaces the value.
 
 - A refresh token stored in plain text (by the release before sealing, or by a task of it still serving during a roll or after a rollback) can be redeemed by anyone holding a copy of the row and the app client's secret until it expires, and forgetting it does not end it, so Dispatch retires it:
-  at every boot, after migrations, it revokes each plain-text token at the pool's revocation endpoint (the `revocation_endpoint` the issuer's discovery document names) as the app client, then clears it and its confirmation while the row still holds that value.
+  once the registry admits the process (step-on: once its readiness gate opens), the leased one-shot job `retire-plain-refresh-tokens` (`cmd/dispatch/boot_repairs.go`) revokes each plain-text token at the pool's revocation endpoint (the `revocation_endpoint` the issuer's discovery document names) as the app client, then clears it and its confirmation while the row still holds that value.
   A sign-in that replaces a plain-text token retires it the same way first.
   A sealed value is never sent to the pool, and a redirect from the revocation endpoint is a failure, never followed.
-  A token the boot cannot revoke, the issuer's discovery document not yet read included, stays in its row for the next boot and logs `msg="dispatch: the sign-in pool did not revoke a refresh token stored in plain text"` at ERROR with the email and the error (the pool's HTTP status, when it answered), never the token.
+  A token the job cannot revoke, the issuer's discovery document not yet read included, stays in its row for a later attempt and logs `msg="dispatch: the sign-in pool did not revoke a refresh token stored in plain text"` at ERROR with the email and the error (the pool's HTTP status, when it answered), never the token.
   A sign-in that cannot revoke the token it replaces goes on, since the person just signed in at the pool, and logs `msg="dispatch: a sign-in replaced a refresh token the pool did not revoke; sign this person out at the pool"` at ERROR with the email and the error:
-  no later boot will see that token, so signing the person out at the pool is the only way to end it.
-  The boot's retirement stops after 30 seconds, failing each token it has not revoked, and the start goes on;
-  it logs `msg="dispatch: retired the refresh tokens stored in plain text" retired=<n> failed=<n>`.
+  no later retirement will see that token, so signing the person out at the pool is the only way to end it.
+  Each attempt stops after 30 s, failing each token it has not revoked; startup never waits for it.
+  The job retries with backoff until an attempt has no database error and no failed token, or, with `DISPATCH_SIGNIN_ISSUER` unset, no database error.
+  An attempt logs `msg="dispatch: retired the refresh tokens stored in plain text" retired=<n> failed=<n>`, or the error at ERROR.
 
-  A database backup therefore holds no refresh token the pool would accept only once a boot of this release has retired every plain-text token, and then only for the tokens still in `people` when it ran:
+  A database backup therefore holds no refresh token the pool would accept only once this release's retirement has revoked every plain-text token, and then only for the tokens still in `people` when it ran:
   those stop working when the pool revokes them.
   A plain-text token that the release of [migration `0068`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/migrations/0068_people.up.sql) removed without revoking (a sign-in that replaced it, or a logout that cleared it) stays valid at the pool until it expires, in any backup that holds it.
 

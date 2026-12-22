@@ -14,8 +14,8 @@ const AgentActivityFillBatch = 1000
 // triggers went live, and answers how many sessions it counted into agent_activity: agent_roster
 // from the roster row stored before 20261218171505 (agent_roster_fill), and agent_activity for
 // every session that wrote an event or an ask before 20261218171502, 20261218171503 and
-// 20261218171504 (agent_activity_fill_batch). The boot runs it after the migrations and before the
-// server serves (cmd/dispatch/startup_database.go): both versions of the agents list read
+// 20261218171504 (agent_activity_fill_batch). The release pass agent-projection-fill runs it after
+// the migrations and before the release serves (cmd/dispatch/release_passes.go): both versions of the agents list read
 // agent_activity alone, and /api/v2's page reads agent_roster alone, so a process serving with them
 // unfilled would answer every earlier session with no open ask and no activity, and refuse every
 // page until the roster is stored again.
