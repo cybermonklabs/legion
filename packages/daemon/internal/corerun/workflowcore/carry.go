@@ -518,15 +518,23 @@ func ownApproval(row record.PhaseRow) bool {
 }
 
 // raised fails unless the run of o's role at o's place that raised its latest entry there holds the
-// entry o owes.
+// entry o owes. An owed role that no step of the line names any more, which a later version gave
+// another role, is read as the role of the step at o's place: the engine started that role, the
+// step's next attempt (its StartStep).
 func (c Core) raised(ctx context.Context, tx pgx.Tx, on owed, o workflow.Owe) error {
 	runs, err := c.store.EntryRuns(ctx, tx, []string{on.issue.Key})
 	if err != nil {
 		return err
 	}
-	if entry := entryAt(runs, on, o.Role); entry != o.Entry {
+	role := o.Role
+	if !slices.ContainsFunc(on.line.steps, func(step record.PlanStep) bool { return step.Role == role }) {
+		if step, ok := record.StepAt(on.line.steps, on.place); ok {
+			role = step.Role
+		}
+	}
+	if entry := entryAt(runs, on, role); entry != o.Entry {
 		return fmt.Errorf("start the %s's step at place %d of task %s of %s: the core owes entry %d, and the engine's start left that place's run at entry %d (0: no run, the step waits for its agent or for its task's join)",
-			o.Role, o.Place, o.Task, on.issue.Key, o.Entry, entry)
+			role, o.Place, o.Task, on.issue.Key, o.Entry, entry)
 	}
 	return nil
 }
