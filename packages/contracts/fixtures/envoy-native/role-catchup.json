@@ -1,0 +1,391 @@
+{
+  "description": "The ordered role catch-up (src/envoy-native-catchup.ts and native's catchup.go): requests on roleCatchupSubject (decodeRoleCatchupRequest, encodeRoleCatchupRequest) and their refusals, the catch-up frames of the first request in one chain, which buildServiceFrame makes, and answers to that request (decodeRoleCatchupAnswer, encodeRoleCatchupAnswer), each gap decoded with its gap digest, and their refusals. A sequence is a decimal string. A refusal's splice puts raw bytes, which a JSON string cannot hold, in place of the first of its at, and its reason, where it has one, ends each decoder's refusal.",
+  "requests": [
+    {
+      "name": "a request from a context of the holder's session naming project INFRA and its role, at the requested position 20",
+      "session": "ses_holder",
+      "context": "c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "subject": "envoy.catchup.v1.role.session.ses_holder.c20b9f433fbd8005ec339bde4e04de0363a672a4750190b6c8e6be7c6ebfbace",
+      "request": {
+        "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "project": "INFRA",
+        "role": "legion-infra-architect",
+        "position": "20"
+      },
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20}"
+    },
+    {
+      "name": "a request for a role of no project",
+      "session": "ses_holder",
+      "context": "d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+      "subject": "envoy.catchup.v1.role.session.ses_holder.d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4d4",
+      "request": {
+        "request": "1a2b3c4d5e6f708192a3b4c5d6e7f809",
+        "project": "_",
+        "role": "legion-reviewer",
+        "position": "0"
+      },
+      "encoded": "{\"v\":1,\"request\":\"1a2b3c4d5e6f708192a3b4c5d6e7f809\",\"project\":\"_\",\"role\":\"legion-reviewer\",\"position\":0}"
+    }
+  ],
+  "request_refusals": [
+    {
+      "name": "a request that lacks the project",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"role\":\"legion-infra-architect\",\"position\":20}"
+    },
+    {
+      "name": "a request that lacks the role",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"position\":20}"
+    },
+    {
+      "name": "a request that holds the project and the role in one field",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"role\":\"INFRA.legion-infra-architect\",\"position\":20}"
+    },
+    {
+      "name": "a role of two subject tokens",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"INFRA.legion-infra-architect\",\"position\":20}"
+    },
+    {
+      "name": "a project that is no project key",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"infra\",\"role\":\"legion-infra-architect\",\"position\":20}"
+    },
+    {
+      "name": "an empty role",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"\",\"position\":20}"
+    },
+    {
+      "name": "a request that lacks the requested position",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\"}"
+    },
+    {
+      "name": "a requested position written with a sign",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":-1}"
+    },
+    {
+      "name": "a request of another version",
+      "encoded": "{\"v\":2,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20}"
+    },
+    {
+      "name": "a request that lacks its id",
+      "encoded": "{\"v\":1,\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20}"
+    },
+    {
+      "name": "a field the request does not name",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architect\",\"position\":20,\"from\":null}"
+    },
+    {
+      "name": "a role holding an encoded surrogate",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"project\":\"INFRA\",\"role\":\"legion-infra-architectSPLICE\",\"position\":20}",
+      "splice": { "at": "SPLICE", "bytes": [237, 160, 128] },
+      "reason": "not UTF-8"
+    }
+  ],
+  "frames": [
+    {
+      "name": "the read's first frame, a role copy above the requested position, chained to that position",
+      "input": {
+        "kind": "catchup",
+        "stored": {
+          "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
+          "sequence": "22",
+          "stored_at_ns": "1765492620123456789",
+          "headers": [
+            ["Nats-TTL", "never"],
+            [
+              "Nats-Msg-Id",
+              "role-copy:276ad636d8d8d04ec13d7ae6c1ff6688d4a78dbd58ebcc8cba32261c952a1948"
+            ],
+            ["Nats-Expected-Last-Subject-Sequence", "20"],
+            [
+              "Envoy-Publication-Digest",
+              "276ad636d8d8d04ec13d7ae6c1ff6688d4a78dbd58ebcc8cba32261c952a1948"
+            ],
+            ["Envoy-Origin-Subject", "notifications.role.INFRA.legion-infra-architect"],
+            ["Envoy-Origin-Project", "INFRA"],
+            ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+            ["Envoy-Role-Predecessor", "20"]
+          ]
+        },
+        "read_stream_id": "0123456789abcdef0123456789abcdef",
+        "request_id": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "last_sequence": "20"
+      },
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        ["Nats-Subject", "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
+        ["Nats-Sequence", "22"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "20"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "catchup"],
+        ["Envoy-Frame-Request", "8c7b6a5948372615f4e3d2c1b0a99887"],
+        [
+          "Envoy-Publication-Digest",
+          "276ad636d8d8d04ec13d7ae6c1ff6688d4a78dbd58ebcc8cba32261c952a1948"
+        ],
+        ["Envoy-Origin-Subject", "notifications.role.INFRA.legion-infra-architect"],
+        ["Envoy-Origin-Project", "INFRA"],
+        ["Envoy-Role-Predecessor", "20"]
+      ],
+      "frame": {
+        "kind": "catchup",
+        "mailbox": "role",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
+        "sequence": "22",
+        "stored_at_ns": "1765492620123456789",
+        "last_sequence": "20",
+        "mailbox_stream_id": "0123456789abcdef0123456789abcdef",
+        "catchup_request_id": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "role_predecessor": "20",
+        "item": {
+          "type": "copy",
+          "copy": {
+            "publication_digest": "276ad636d8d8d04ec13d7ae6c1ff6688d4a78dbd58ebcc8cba32261c952a1948",
+            "origin_subject": "notifications.role.INFRA.legion-infra-architect",
+            "origin_project": "INFRA"
+          }
+        }
+      }
+    },
+    {
+      "name": "its next frame, the stored expired gap marker of the role message at 23",
+      "input": {
+        "kind": "catchup",
+        "stored": {
+          "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
+          "sequence": "25",
+          "stored_at_ns": "1765492620123456789",
+          "headers": [
+            ["Nats-TTL", "never"],
+            ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+            ["Envoy-Role-Predecessor", "22"],
+            ["Envoy-Marker", "gap"],
+            ["Envoy-Gap-Kind", "expired"],
+            ["Envoy-Gap-Seq", "23"]
+          ]
+        },
+        "read_stream_id": "0123456789abcdef0123456789abcdef",
+        "request_id": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "last_sequence": "22"
+      },
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        ["Nats-Subject", "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
+        ["Nats-Sequence", "25"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "22"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "catchup"],
+        ["Envoy-Frame-Request", "8c7b6a5948372615f4e3d2c1b0a99887"],
+        ["Envoy-Role-Predecessor", "22"],
+        ["Envoy-Marker", "gap"],
+        ["Envoy-Gap-Kind", "expired"],
+        ["Envoy-Gap-Seq", "23"]
+      ],
+      "frame": {
+        "kind": "catchup",
+        "mailbox": "role",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
+        "sequence": "25",
+        "stored_at_ns": "1765492620123456789",
+        "last_sequence": "22",
+        "mailbox_stream_id": "0123456789abcdef0123456789abcdef",
+        "catchup_request_id": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "role_predecessor": "22",
+        "item": {
+          "type": "gap",
+          "gap": {
+            "kind": "expired",
+            "form": "scalar",
+            "covered_seq": "23",
+            "digest": "2777555a2f3c5caa55deaf9f98b2fab6617f9de30e62a5da3257d3be11f293f6"
+          }
+        }
+      }
+    },
+    {
+      "name": "its last frame, a role copy whose predecessor is that marker",
+      "input": {
+        "kind": "catchup",
+        "stored": {
+          "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
+          "sequence": "27",
+          "stored_at_ns": "1765492620123456789",
+          "headers": [
+            ["Nats-TTL", "never"],
+            [
+              "Nats-Msg-Id",
+              "role-copy:86fa2f6573585f21820051f3118a96f07e58cbd33aaf67ec689eb98593aa2add"
+            ],
+            ["Nats-Expected-Last-Subject-Sequence", "25"],
+            [
+              "Envoy-Publication-Digest",
+              "86fa2f6573585f21820051f3118a96f07e58cbd33aaf67ec689eb98593aa2add"
+            ],
+            ["Envoy-Origin-Subject", "notifications.role.INFRA.legion-infra-architect"],
+            ["Envoy-Origin-Project", "INFRA"],
+            ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+            ["Envoy-Role-Predecessor", "25"]
+          ]
+        },
+        "read_stream_id": "0123456789abcdef0123456789abcdef",
+        "request_id": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "last_sequence": "25"
+      },
+      "headers": [
+        ["Nats-Stream", "ENVOY_MAILBOXES"],
+        ["Nats-Subject", "notifications.envoy.mailbox.role.INFRA.legion-infra-architect"],
+        ["Nats-Sequence", "27"],
+        ["Nats-Time-Stamp", "2025-12-11T22:37:00.123456789Z"],
+        ["Nats-Last-Sequence", "25"],
+        ["Envoy-Mailbox-Stream-Id", "0123456789abcdef0123456789abcdef"],
+        ["Envoy-Frame", "catchup"],
+        ["Envoy-Frame-Request", "8c7b6a5948372615f4e3d2c1b0a99887"],
+        [
+          "Envoy-Publication-Digest",
+          "86fa2f6573585f21820051f3118a96f07e58cbd33aaf67ec689eb98593aa2add"
+        ],
+        ["Envoy-Origin-Subject", "notifications.role.INFRA.legion-infra-architect"],
+        ["Envoy-Origin-Project", "INFRA"],
+        ["Envoy-Role-Predecessor", "25"]
+      ],
+      "frame": {
+        "kind": "catchup",
+        "mailbox": "role",
+        "subject": "notifications.envoy.mailbox.role.INFRA.legion-infra-architect",
+        "sequence": "27",
+        "stored_at_ns": "1765492620123456789",
+        "last_sequence": "25",
+        "mailbox_stream_id": "0123456789abcdef0123456789abcdef",
+        "catchup_request_id": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "role_predecessor": "25",
+        "item": {
+          "type": "copy",
+          "copy": {
+            "publication_digest": "86fa2f6573585f21820051f3118a96f07e58cbd33aaf67ec689eb98593aa2add",
+            "origin_subject": "notifications.role.INFRA.legion-infra-architect",
+            "origin_project": "INFRA"
+          }
+        }
+      }
+    }
+  ],
+  "answers": [
+    {
+      "name": "an answer naming its last frame's sequence, carrying an expired gap, a lost gap, a scalar retention gap, an expired gap at or below the requested position and the retention descriptor (10, 30]",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[{\"kind\":\"expired\",\"covered_seq\":23},{\"kind\":\"lost\",\"covered_seq\":26},{\"kind\":\"retention\",\"covered_seq\":24},{\"kind\":\"expired\",\"covered_seq\":18},{\"kind\":\"retention\",\"from\":10,\"through\":30}]}",
+      "answer": {
+        "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "mailbox_stream_id": "0123456789abcdef0123456789abcdef",
+        "last_seq": "27",
+        "gaps": [
+          {
+            "kind": "expired",
+            "form": "scalar",
+            "covered_seq": "23",
+            "digest": "2777555a2f3c5caa55deaf9f98b2fab6617f9de30e62a5da3257d3be11f293f6"
+          },
+          {
+            "kind": "lost",
+            "form": "scalar",
+            "covered_seq": "26",
+            "digest": "856f2da69d034fdd69d3302a2005ed52919e872dd4cc56c46adc8f512f83b5b4"
+          },
+          {
+            "kind": "retention",
+            "form": "scalar",
+            "covered_seq": "24",
+            "digest": "b34e0a266b1bb3142206e56031ee5a4372de7012dcce830dc82a3b1bbbf09b89"
+          },
+          {
+            "kind": "expired",
+            "form": "scalar",
+            "covered_seq": "18",
+            "digest": "7ab31afdf8980f2a0d47138c0c473812a17136e216c0c978e17db051a382ce7e"
+          },
+          {
+            "kind": "retention",
+            "form": "range",
+            "from": "10",
+            "through": "30",
+            "digest": "dd1a5d968ec2955d7e0327cb5f0d757a5337cf0d236362b0797725591a431834"
+          }
+        ]
+      }
+    },
+    {
+      "name": "an answer of a read that sent no frame, naming the requested position, with no gap",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":20,\"gaps\":[]}",
+      "answer": {
+        "request": "8c7b6a5948372615f4e3d2c1b0a99887",
+        "mailbox_stream_id": "0123456789abcdef0123456789abcdef",
+        "last_seq": "20",
+        "gaps": []
+      }
+    }
+  ],
+  "answer_refusals": [
+    {
+      "name": "the descriptor (30, 30]",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[{\"kind\":\"retention\",\"from\":30,\"through\":30}]}"
+    },
+    {
+      "name": "the reversed descriptor (35, 30]",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[{\"kind\":\"retention\",\"from\":35,\"through\":30}]}"
+    },
+    {
+      "name": "an expired gap in the range form",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[{\"kind\":\"expired\",\"from\":10,\"through\":30}]}"
+    },
+    {
+      "name": "a range without its end",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[{\"kind\":\"retention\",\"from\":10}]}"
+    },
+    {
+      "name": "a gap naming both a covered sequence and a range",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[{\"kind\":\"retention\",\"covered_seq\":24,\"from\":10,\"through\":30}]}"
+    },
+    {
+      "name": "a scalar gap covering sequence 0",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[{\"kind\":\"expired\",\"covered_seq\":0}]}"
+    },
+    {
+      "name": "a gap of a kind no role message has",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[{\"kind\":\"stream_replaced\",\"covered_seq\":24}]}"
+    },
+    {
+      "name": "a gap without its kind",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[{\"covered_seq\":24}]}"
+    },
+    {
+      "name": "a gap written as a handled message",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[{\"kind\":\"expired\",\"covered_seq\":23,\"publication_digest\":\"abababababababababababababababababababababababababababababababab\"}]}"
+    },
+    {
+      "name": "a last frame's sequence below the requested position",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":19,\"gaps\":[]}"
+    },
+    {
+      "name": "an answer to another request",
+      "encoded": "{\"v\":1,\"request\":\"1a2b3c4d5e6f708192a3b4c5d6e7f809\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[]}"
+    },
+    {
+      "name": "a mailbox stream identity that is no stream identity",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"mbx 1\",\"last_seq\":27,\"gaps\":[]}"
+    },
+    {
+      "name": "an answer without its gaps",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27}"
+    },
+    {
+      "name": "an answer of another version",
+      "encoded": "{\"v\":2,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdef\",\"last_seq\":27,\"gaps\":[]}"
+    },
+    {
+      "name": "a mailbox_stream_id holding a byte that is not UTF-8",
+      "encoded": "{\"v\":1,\"request\":\"8c7b6a5948372615f4e3d2c1b0a99887\",\"mailbox_stream_id\":\"0123456789abcdef0123456789abcdeSPLICE\",\"last_seq\":27,\"gaps\":[]}",
+      "splice": { "at": "SPLICE", "bytes": [255] },
+      "reason": "not UTF-8"
+    }
+  ]
+}
