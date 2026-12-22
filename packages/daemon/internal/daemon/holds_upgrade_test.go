@@ -339,6 +339,267 @@ func heldEntryWithPhasesRow(t *testing.T, completed bool) {
 	assertHeldUpgradeEpisode(t, pool, key, generation, wantSubject, start.OwedEffect)
 }
 
+// An earlier release stopped task a of an issue for its owner and held its task b for a failed
+// claim of b's tester. The issue's copy is held from whichever of the two that release ranked
+// first. The migration releases b, so the copy follows b where b runs, whichever hold the copy
+// named; where no released task runs, the copy keeps the owner's stop.
+func TestStoppedTaskCopyThroughMigration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		heldFrom phase.Phase
+		reason   string
+		bAtStep  bool
+		want     [3]string
+		wantB    string
+		starts   int
+	}{
+		{name: "stopped_copy_released_task_runs", heldFrom: phase.Implementing, reason: "task-stopped", bAtStep: true,
+			want: [3]string{"testing", "", ""}, wantB: "running", starts: 1},
+		{name: "failed_claim_copy_released_task_runs", heldFrom: phase.Testing, bAtStep: true,
+			want: [3]string{"testing", "", ""}, wantB: "running", starts: 1},
+		{name: "stopped_copy_no_released_task_runs", heldFrom: phase.Implementing, reason: "task-stopped",
+			want: [3]string{"held", "implementing", "task-stopped"}, wantB: "waiting"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stoppedTaskCopy(t, tc.heldFrom, tc.reason, tc.bAtStep, tc.want, tc.wantB, tc.starts)
+		})
+	}
+}
+
+// stoppedTaskCopy seeds an issue of two tasks: a stopped by its owner after its implementer's run
+// ended, and b held for a failed claim, at its tester's step 2 with that run open at entry 2 where
+// bAtStep, else at no act. The issue's copy is held from heldFrom for reason. It migrates once and
+// reads the copy (phase, held_from, hold_reason), b's state and the starts queued.
+func stoppedTaskCopy(t *testing.T, heldFrom phase.Phase, reason string, bAtStep bool, want [3]string, wantB string, starts int) {
+	t.Helper()
+	const key, work = "LEGION-412", "Test task b's revised behavior."
+	const generation, entry = 1, 2
+	ctx := t.Context()
+	st := openHeldUpgradePredecessor(t)
+	pool, records := st.Pool(), record.NewStore()
+	tester := mustClaimToken(t, key, claim.RoleTester)
+	now := time.Now().UTC()
+	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
+		ArtifactID: "two-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: now}
+	bPlace, bState := record.TaskPlace{}, record.TaskWaiting
+	if bAtStep {
+		bPlace, bState = record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning
+	}
+	tasks := []record.PlanTask{
+		{Issue: key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Implement task a.", State: record.TaskRunning,
+			Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}},
+		{Issue: key, Generation: generation, Task: "b", PlanVersion: 1, BlockText: work, State: bState, Place: bPlace},
+	}
+	steps := []record.PlanStep{
+		{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+		{Issue: key, Generation: generation, Task: "b", Position: 1, Role: "implementer", Type: "implementation"},
+		{Issue: key, Generation: generation, Task: "b", Position: 2, Role: "tester", Type: "testing"},
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two tasks",
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
+			Status: "in_progress", HandedOver: true}, phase.Implementing); err != nil {
+			return err
+		}
+		entries := map[string]record.RunEntry{"b": {Entry: entry, Task: work, Given: work, From: phase.Implementing}}
+		if err := seedRunningPlan(ctx, tx, records, version, tasks, steps, entries, map[string]claim.Token{"b": tester}); err != nil {
+			return err
+		}
+		runs, err := records.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		for _, run := range runs {
+			if run.Ref.Task().String() == "a" {
+				if _, _, err := records.EndRun(ctx, tx, run.Ref, ""); err != nil {
+					return err
+				}
+			}
+		}
+		a, err := recordtest.TaskOf(ctx, tx, records, key, generation, "a")
+		if err != nil {
+			return err
+		}
+		if err := records.StopTask(ctx, tx, a, "the owner stopped task a"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason=''
+			where issue=$1 and generation=$2 and task='b'`, key, generation); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `update issues set phase='held', held_from=$2, hold_reason=nullif($3,'')
+			where key=$1 and generation=$4`, key, string(heldFrom), reason, generation)
+		return err
+	}); err != nil {
+		t.Fatalf("load the predecessor's stopped and held tasks: %v", err)
+	}
+	if bAtStep {
+		failed := supervise.Claim{Token: tester, Project: "legion", Issue: key, Tree: key, TreeEpoch: 1,
+			Role: claim.RoleTester, Generation: 1, ServingGeneration: generation, State: supervise.StateFailed,
+			Failure: "the launch budget ran out", FailureCause: supervise.CauseLaunchRefused,
+			FailedAt: now, Budgets: supervise.Budgets{LaunchFailures: 3}}
+		if err := st.PutClaim(ctx, failed); err != nil {
+			t.Fatalf("record the failed testing claim: %v", err)
+		}
+	}
+	read := func(when string) ([3]string, string, string) {
+		t.Helper()
+		var copied [3]string
+		var a, b string
+		if err := pool.QueryRow(ctx, `select i.phase, coalesce(i.held_from, ''), coalesce(i.hold_reason, ''),
+			(select state from plan_tasks where issue=i.key and generation=i.generation and task='a'),
+			(select state from plan_tasks where issue=i.key and generation=i.generation and task='b')
+			from issues i where i.key=$1`, key).Scan(&copied[0], &copied[1], &copied[2], &a, &b); err != nil {
+			t.Fatalf("read %s %s: %v", key, when, err)
+		}
+		return copied, a, b
+	}
+	if copied, a, b := read("before the migration"); copied != [3]string{"held", string(heldFrom), reason} || a != "stopped" || b != "held" {
+		t.Fatalf("the predecessor holds %s as %v with task a %s and task b %s; want held from %s for %q, a stopped and b held",
+			key, copied, a, b, heldFrom, reason)
+	}
+	if rows := entryStartRows(t, pool, key); len(rows) != 0 {
+		t.Fatalf("the predecessor queued %d starts for %s; want none", len(rows), key)
+	}
+
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	copied, a, b := read("after the migration")
+	if a != "stopped" || b != wantB {
+		t.Fatalf("after the migration task a is %s and task b %s; want a still stopped and b %s", a, b, wantB)
+	}
+	rows := entryStartRows(t, pool, key)
+	if len(rows) != starts {
+		t.Fatalf("after the migration %s has %d ordinary queued starts; want %d", key, len(rows), starts)
+	}
+	if starts == 1 {
+		if start := rows[0].request; start.Role != claim.RoleTester || start.PlanTask != "b" || start.Entry != entry ||
+			start.Phase != phase.Testing || start.Task != work {
+			t.Fatalf("after the migration the queued start is %+v; want task b's testing work at entry %d", start, entry)
+		}
+	}
+	if copied != want {
+		t.Fatalf("after the migration %s stands %q, held from %q for %q, with task b %s; want %v (the copy held from %s for %q before)",
+			key, copied[0], copied[1], copied[2], b, want, heldFrom, reason)
+	}
+}
+
+// An earlier release held task b of an issue for a failed claim before b's first step, ranked it
+// first in the issue's copy, and its owner had stopped task a before a's first step. The
+// migration releases b to wait at no act, so the copy stands held for a's stop, from the phase
+// record.TaskStanding gives a stopped task at no act: admitted where the record knows its hold's
+// origin, and no phase where it does not (record.PlanTask.HoldOriginUnknown).
+func TestStoppedTaskAtNoActCopyThroughMigration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		originUnknown bool
+		want          [3]string
+	}{
+		{name: "origin_known", want: [3]string{"held", "admitted", "task-stopped"}},
+		{name: "origin_unknown", originUnknown: true, want: [3]string{"held", "", "task-stopped"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			stoppedTaskAtNoActCopy(t, tc.originUnknown, tc.want)
+		})
+	}
+}
+
+// stoppedTaskAtNoActCopy seeds an issue of two tasks at no act: a stopped by its owner, its hold's
+// origin unknown where originUnknown, and b held for a failed claim, the hold the issue's copy names
+// (from admitted, or from no phase where originUnknown, as the step-run upgrade keeps the two
+// alike). It migrates once and reads the copy (phase, held_from, hold_reason).
+func stoppedTaskAtNoActCopy(t *testing.T, originUnknown bool, want [3]string) {
+	t.Helper()
+	const key = "LEGION-413"
+	const generation = 1
+	ctx := t.Context()
+	st := openHeldUpgradePredecessor(t)
+	pool, records := st.Pool(), record.NewStore()
+	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
+		ArtifactID: "two-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+	tasks := []record.PlanTask{
+		{Issue: key, Generation: generation, Task: "a", PlanVersion: 1, BlockText: "Implement task a.", State: record.TaskWaiting},
+		{Issue: key, Generation: generation, Task: "b", PlanVersion: 1, BlockText: "Implement task b.", State: record.TaskWaiting},
+	}
+	steps := []record.PlanStep{
+		{Issue: key, Generation: generation, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+		{Issue: key, Generation: generation, Task: "b", Position: 1, Role: "implementer", Type: "implementation"},
+	}
+	heldFrom := any("admitted")
+	if originUnknown {
+		heldFrom = nil
+	}
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "two tasks",
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
+			Status: "in_progress", HandedOver: true}, phase.Admitted); err != nil {
+			return err
+		}
+		a, err := recordtest.TaskOf(ctx, tx, records, key, generation, "a")
+		if err != nil {
+			return err
+		}
+		if err := records.StopTask(ctx, tx, a, "the owner stopped task a"); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update plan_tasks set hold_origin_unknown=$3
+			where issue=$1 and generation=$2 and task='a'`, key, generation, originUnknown); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason=''
+			where issue=$1 and generation=$2 and task='b'`, key, generation); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `update issues set phase='held', held_from=$2, hold_reason=null where key=$1 and generation=$3`,
+			key, heldFrom, generation)
+		return err
+	}); err != nil {
+		t.Fatalf("load the predecessor's stopped and held tasks at no act: %v", err)
+	}
+	read := func(when string) ([3]string, string, string) {
+		t.Helper()
+		var copied [3]string
+		var a, b string
+		if err := pool.QueryRow(ctx, `select i.phase, coalesce(i.held_from, ''), coalesce(i.hold_reason, ''),
+			(select state from plan_tasks where issue=i.key and generation=i.generation and task='a'),
+			(select state from plan_tasks where issue=i.key and generation=i.generation and task='b')
+			from issues i where i.key=$1`, key).Scan(&copied[0], &copied[1], &copied[2], &a, &b); err != nil {
+			t.Fatalf("read %s %s: %v", key, when, err)
+		}
+		return copied, a, b
+	}
+	if copied, a, b := read("before the migration"); copied[0] != "held" || copied[1] != want[1] || copied[2] != "" || a != "stopped" || b != "held" {
+		t.Fatalf("the predecessor holds %s as %v with task a %s and task b %s; want held from %q for b's failed claim, a stopped and b held",
+			key, copied, a, b, want[1])
+	}
+
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	copied, a, b := read("after the migration")
+	if a != "stopped" || b != "waiting" {
+		t.Fatalf("after the migration task a is %s and task b %s; want a still stopped and b waiting at no act", a, b)
+	}
+	if rows := entryStartRows(t, pool, key); len(rows) != 0 {
+		t.Fatalf("after the migration %s has %d ordinary queued starts; want none", key, len(rows))
+	}
+	if copied != want {
+		t.Fatalf("after the migration %s stands %q, held from %q for %q; want %v, the standing record.TaskStanding gives task a",
+			key, copied[0], copied[1], copied[2], want)
+	}
+}
+
 func TestHeldReviewHandoffRecoveryThroughMigration(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -1016,5 +1277,139 @@ func legacyChildMirror(t *testing.T, r *leftRig, status string, seq int64) {
 			Status: record.Carry(status), Parent: record.Carry(leftRoot)})
 	}); err != nil {
 		t.Fatalf("write Dispatch's %s of %s at %d: %v", status, leftChild, seq, err)
+	}
+}
+
+// An earlier release held a task before any entry reached its step: held from that step's phase
+// for a failed claim, with no run at its place, no phases row and no start saved. The migration
+// holds the step's fresh start for its agent, and after the boot, with the obligation points that
+// fell due by then delivered as the outbox's first sweep delivers them, the step starts once: the
+// start a retry of a step no run entered owes (core/workflow's retryJudge, enterFresh). A task held
+// at its first step and one held at a later step are each read.
+func TestUnenteredHeldStepStartsOnceAfterTheMigration(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		place int
+		at    phase.Phase
+		role  claim.Role
+	}{
+		{name: "first_step", place: 1, at: phase.Implementing, role: claim.RoleImplementer},
+		{name: "later_step", place: 2, at: phase.Testing, role: claim.RoleTester},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			unenteredHeldStep(t, tc.place, tc.at, tc.role)
+		})
+	}
+}
+
+// unenteredHeldStep seeds the earlier writer's row: an issue of one task, its owner's steps
+// implementer then tester, the task held at place with no run, no phases row and no start saved, the
+// issue held from at, its status the one at shows. It migrates, boots, delivers each obligation
+// point due by then, and reads the starts queued.
+func unenteredHeldStep(t *testing.T, place int, at phase.Phase, role claim.Role) {
+	t.Helper()
+	const key, task = "LEGION-414", "default"
+	const generation = 1
+	ctx := t.Context()
+	st := openHeldUpgradePredecessor(t)
+	pool, records := st.Pool(), record.NewStore()
+	version := record.PlanVersion{Issue: key, Generation: generation, Version: 1, Source: record.PlanSourceOwner,
+		ArtifactID: "one-task-plan", GivenBy: mustClaimToken(t, key, claim.RoleArchitect), GivenAt: time.Now().UTC()}
+	tasks := []record.PlanTask{{Issue: key, Generation: generation, Task: task, PlanVersion: 1, BlockText: "Make the change.",
+		State: record.TaskWaiting}}
+	steps := []record.PlanStep{
+		{Issue: key, Generation: generation, Task: task, Position: 1, Role: "implementer", Type: "implementation"},
+		{Issue: key, Generation: generation, Task: task, Position: 2, Role: "tester", Type: "testing"},
+	}
+	status := workflow.PhaseStatus(at)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := records.PutPlan(ctx, tx, version, tasks, steps); err != nil {
+			return err
+		}
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: key, Project: "LEGION", Tree: key, Title: "one task",
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Generation: generation,
+			Status: status, DispatchStatus: status, HandedOver: true}, phase.Admitted); err != nil {
+			return err
+		}
+		id, err := recordtest.TaskOf(ctx, tx, records, key, generation, task)
+		if err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, id, record.TaskPlace{Kind: record.PlaceStep, Position: place}, record.TaskRunning); err != nil {
+			return err
+		}
+		if _, err := records.AssignTaskBranch(ctx, tx, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update plan_tasks set state='held', hold_reason=''
+			where issue=$1 and generation=$2 and task=$3`, key, generation, task); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `update issues set phase='held', held_from=$2, hold_reason=null where key=$1 and generation=$3`,
+			key, string(at), generation); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `insert into issue_holds(issue,held_at) values ($1,now() - interval '1 hour')`, key)
+		return err
+	}); err != nil {
+		t.Fatalf("load the predecessor's step held before any entry: %v", err)
+	}
+	var state, kind string
+	var position, runs, rows int
+	if err := pool.QueryRow(ctx, `select t.state, t.running_kind, t.position,
+		(select count(*) from step_starts s where s.issue=t.issue), (select count(*) from phases p where p.issue=t.issue)
+		from plan_tasks t where t.issue=$1 and t.generation=$2 and t.task=$3`, key, generation, task).
+		Scan(&state, &kind, &position, &runs, &rows); err != nil {
+		t.Fatalf("read the predecessor's held task: %v", err)
+	}
+	if state != "held" || kind != "step" || position != place || runs != 0 || rows != 0 {
+		t.Fatalf("the predecessor's task is %s at %s %d with %d runs and %d phases rows; want held at step %d with none",
+			state, kind, position, runs, rows, place)
+	}
+
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if starts := entryStartRows(t, pool, key); len(starts) != 0 {
+		t.Fatalf("the migration queued %d starts for %s; want the step's start held for its agent", len(starts), key)
+	}
+	w := coreRuntime(t, pool, entryEngine(t))
+	if err := w.booted(ctx, 1); err != nil {
+		t.Fatalf("apply the boot: %v", err)
+	}
+	points, err := pool.Query(ctx, `select payload from outbox where kind='core_point' and issue=$1 and next_at <= now() order by id`, key)
+	if err != nil {
+		t.Fatalf("read the points due of %s: %v", key, err)
+	}
+	var due []record.CorePoint
+	for points.Next() {
+		var payload []byte
+		var p record.CorePoint
+		if err := points.Scan(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal(payload, &p); err != nil {
+			t.Fatalf("decode a point of %s: %v", key, err)
+		}
+		due = append(due, p)
+	}
+	points.Close()
+	if err := points.Err(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range due {
+		if err := w.deliverCorePoint(ctx, key, p); err != nil {
+			t.Fatalf("deliver the %s point %d of %s: %v", p.Point, p.ID, key, err)
+		}
+	}
+	starts := entryStartRows(t, pool, key)
+	if len(starts) != 1 {
+		t.Fatalf("after the migration, the boot and the %d points due by then, %s has %d ordinary queued starts; want one start of the %s's step %d",
+			len(due), key, len(starts), role, place)
+	}
+	if start := starts[0].request; start.Role != role || start.PlanTask != task || start.Phase != at || start.Entry < 1 {
+		t.Fatalf("the queued start is %+v; want the %s's fresh start of step %d of task %s at an entry of its own", start, role, place, task)
 	}
 }

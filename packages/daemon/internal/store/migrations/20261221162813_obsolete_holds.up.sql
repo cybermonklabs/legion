@@ -97,6 +97,7 @@ declare
   v_open bigint;
   v_queue_phase text;
   v_rejudge_review boolean;
+  v_fresh boolean;
   v_claim_state text;
   v_given bigint;
   v_delivered_rows bigint[];
@@ -184,6 +185,7 @@ begin
         continue;
       end if;
       v_rejudge_review := w.running_kind='step' and m.phase='reviewing' and m.role='reviewer';
+      v_fresh := false;
       select * into r from step_starts s where (s.issue,s.generation,s.task,s.kind,s.place) =
         (w.issue,w.generation,w.task,w.running_kind,m.position) order by s.starts desc limit 1;
       v_has_run := found;
@@ -324,10 +326,14 @@ begin
           -- A step no entry of its role reached, held with no start saved, has nothing of the release
           -- before to keep: it waits for its agent below as a step held before its start does, and
           -- its start carries no move back, reason or report, as that release's retry started it.
+          -- That retry entered the step at once where its agent was free (the core's enterFresh), so
+          -- the wait's work point is due at once: the outbox's first sweep hands the free agent on,
+          -- and a busy agent's start waits behind it as any held start does.
           if w.running_kind <> 'step' then
             raise exception 'obsolete hold before a worker entry has no saved wait inputs: issue %, generation %, task %, kind %, place %',
               w.issue,w.generation,w.task,w.running_kind,m.position;
           end if;
+          v_fresh := true;
         end if;
         v_kind := 'start';
         v_subject := format('%s/%s/%s/%s/agent-wait',w.issue,w.task,m.place,m.role);
@@ -412,6 +418,11 @@ begin
         v_owner := case when v_owner ~ '^[A-Z][A-Z0-9]*-[0-9]+$' then 'legion-' || w.project_token || '-' || lower(v_owner) || '-architect' else '' end;
         v_work_point := v_at + case when v_kind='step' then 120000 else 900000 end;
         v_deadline := v_work_point + 1900000;
+        if v_fresh then
+          -- The fresh start's agent is handed on at once where it is free; its deadline stays the
+          -- one its bound gives it.
+          v_work_point := v_at;
+        end if;
         v_entries := v_entries || jsonb_build_array(jsonb_build_object(
           'ID',jsonb_build_object('Kind',v_kind,'Subject',v_subject,'Episode',v_episode),'Owner',v_owner,'Created',v_at,
           'WorkPoint',v_work_point,'AlertPoint',v_deadline-20000,'OutagePoint',v_deadline-10000,'Deadline',v_deadline,
@@ -509,16 +520,21 @@ update plan_tasks t set state=case when t.running_kind='' then 'waiting' else 'r
   hold_reason='',hold_origin_unknown=false
 from obsolete_hold_tasks h where (t.issue,t.generation,t.task)=(h.issue,h.generation,h.task);
 
+-- A copy held for an owner's stop of a task that ranked first is recomputed too: a task this
+-- migration released and that runs stands the issue at its phase, and with none running the
+-- stopped task keeps the copy held for its stop. A held copy is held from the phase of its task's
+-- place, admitted at no act, or from no phase where the task's hold came from none the record knows
+-- (plan_tasks.hold_origin_unknown), as record.TaskStanding gives it.
 with standing as (
   select h.issue,h.generation,h.held_copy,h.old_place,
-    best.state,best.phase,best.hold_reason,best.role,i.children_wait_start is not null as child_wait,
+    best.state,best.phase,best.hold_reason,best.role,best.origin_unknown,i.children_wait_start is not null as child_wait,
     not h.unplanned as planned
   from obsolete_hold_issues h join issues i on i.key=h.issue and i.generation=h.generation
   left join lateral (
     select t.state, (case t.running_kind when 'retro' then 'retro' when 'merge' then 'merging'
       when 'step' then coalesce(p.phase,'step') else 'admitted' end) as phase,
       case when t.state='stopped' then 'task-stopped' else t.hold_reason end as hold_reason,
-      case when t.running_kind='step' then s.role end as role
+      case when t.running_kind='step' then s.role end as role, t.hold_origin_unknown as origin_unknown
     from plan_tasks t left join plan_steps s on (s.issue,s.generation,s.task,s.position)=(t.issue,t.generation,t.task,t.position)
     left join obsolete_hold_phases p on p.role=case when s.agent_key='owner' then 'architect' else s.role end
     where (t.issue,t.generation)=(h.issue,h.generation) and t.state in ('running','held','stopped')
@@ -537,11 +553,11 @@ with standing as (
   from standing s
 )
 update issues i set phase=r.new_phase,
-  held_from=case when r.new_phase='held' then nullif(r.phase,'admitted') end,
+  held_from=case when r.new_phase='held' and not coalesce(r.origin_unknown,false) then r.phase end,
   hold_reason=case when r.new_phase='held' then nullif(r.hold_reason,'') end,
   observed_step_role=case when r.new_phase='step' then coalesce(r.role,'') else '' end
 from released r where (i.key,i.generation)=(r.issue,r.generation)
-  and (r.held_copy or i.phase in ('planning','implementing','testing','reviewing','step','accepting','retro','merging'));
+  and (r.held_copy or i.phase in ('held','planning','implementing','testing','reviewing','step','accepting','retro','merging'));
 
 -- Neither old notice can be decoded after its writer and kind are removed. Their queue rows are
 -- not the approval or workflow records that prompted them.
