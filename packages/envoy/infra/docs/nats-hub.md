@@ -1068,6 +1068,13 @@ enforces the order; the services' own check does, and fails closed: a move in th
 stops the services at their next reconnect, until releases that pass the image deploy, and loses
 no write.
 
+Whether a NATS release carries the fix is decided by the test that each service's go-live read
+applies to NATS's published releases, the go-live read's test: "NATS says so of that release or
+of an earlier published release of its line, where its notes name the closing or a backport pull
+request, or its tag holds the closing pull request's merge commit". The merge group's judge reads
+no release notes and checks the records below only against each other, so each statement that
+this test decides is checked by a reviewer.
+
 - The order: each service's release whose rule passes the new image is deployed first, and the
   hub moves after, so no service is refused by its hub mid-move.
 - The module move, for every pin move to another NATS release, a rollback included. Envoy's tests
@@ -1081,12 +1088,13 @@ no write.
   `lastseqfault.Run` requires of the server it links. It also ports the hooks to the release
   (`packages/envoy/internal/testnats/testdata/hooked/v<release>/`) and updates the fault cases'
   expected outcomes, dropping the earlier declarations on the run that links the release, while
-  build (2)'s run (below) keeps them until its window ends. The one exception to the module going
-  first is an incident rollback to the hub's previous pin, whose release's fault cases already
-  ran: it may go first, with the module pull request following, and the gap between the two is a
-  residual risk. Where the rule holds a service on a list of patched builds that names only the
-  patched build, a rollback to a stock release fails closed for that service, which refuses the
-  hub until a release it passes runs again.
+  build (2)'s run (below) keeps them until its window ends. Where `go.mod` names a NATS release with
+  no `replace`, the moving pull request's reviewer also checks that release by the go-live read's
+  test. The one exception to the module going first is an incident rollback to the hub's previous
+  pin, whose release's fault cases already ran: it may go first, with the module pull request
+  following, and the gap between the two is a residual risk. Where the rule holds a service on a
+  list of patched builds that names only the patched build, a rollback to a stock release fails
+  closed for that service, which refuses the hub until a release it passes runs again.
 - The regression run: the module pull request's merge-group run of `lastseqfault_test` and
   `lastseqfault_listener_test`. The pin pull request is approved only once that pull request
   merged with a clean run. Where the run's linked nats-server is at or above the rule's minimum,
@@ -1106,16 +1114,18 @@ no write.
   that pull request also lists the cut by its `version` and `git_commit`; only while the rule is
   unset may it go without a listing. Each pull request that makes the `replace` name a cut of the
   release line writes that cut's record,
-  `packages/envoy/internal/testnats/testdata/hooked/cuts/<the cut's 7-character commit>`, which
-  states the cut's base NATS release and whether the cut carries the fix's member, as the release
-  line's member list does, and which the cut's reviewer checks. A cut is listed only once it
-  carries the fix and is confirmed: its whole diff from the stock release reviewed, the fix's
-  member under these conditions and each other member cited to its own review; the fix shown on
-  the cut's build with no test hooks, under real file-system and compressed-store failures, on a
-  lone server and a replicated stream; the guarded writers themselves run against the stock and
-  the patched server; and the original record kept, not only an error or a timeout given to the
-  second writer. The hub's pin moves to the cut only once the cut is listed and each service has
-  released with that list.
+  `packages/envoy/internal/testnats/testdata/hooked/cuts/<the cut's 7-character commit>`, with two
+  statements, both of which the cut's reviewer checks: whether the cut carries the fix's member, a
+  statement that matches the knives series' member list, and whether its base carries the fix, a
+  statement that matches the go-live read's test for the cut's `VERSION`. The record does not state
+  the base release, which is `VERSION` in nats-server's `server/const.go` at the cut's commit, in
+  the linked module's copy. A cut is listed only once it carries the fix and is confirmed: its whole
+  diff from the stock release reviewed, the fix's member under these conditions and each other
+  member cited to its own review; the fix shown on the cut's build with no test hooks, under real
+  file-system and compressed-store failures, on a lone server and a replicated stream; the guarded
+  writers themselves run against the stock and the patched server; and the original record kept, not
+  only an error or a timeout given to the second writer. The hub's pin moves to the cut only once
+  the cut is listed and each service has released with that list.
 - The record and the hold, in the pull request that first lists a cut carrying the fix: it writes
   or completes the answered ask's record in `asks` and the rule's hold, both naming each service
   whose declarations on build (2) the answered ask covers. A listed patched build checks no
@@ -1124,16 +1134,19 @@ no write.
   service whose rows land on `main` later declares its harm on build (2), and its declaring pull
   request adds that service to the record and to the hold.
 - Build (2), from each pull request that makes `go.mod` name a release that carries the fix, a cut
-  carrying the fix's member or a NATS release at or above the first one a shipped-fix record
-  names, until `General` or the minimum is set. In that window the merge group runs the fault
-  cases on two hooked builds: the linked release, where no trial of Envoy's own code may show
-  harm, and build (2), the build without the fix, where the declarations apply. Each such pull
-  request makes its release's build (2): for a cut on a release without the fix, the cut with the
-  fix's member reverted by the fix's own diff, kept beside the hooks as
-  `v<base>/loadlastseq-fix.patch`, with its hooks; for a fixed NATS release or a cut on one, NATS's
-  last release without the fix. The pull request that moves Envoy's nats-server to a release that
-  NATS says carries the fix writes that release's shipped-fix record in `asks`
-  (`asks.AnswerMinimum`, with the release's `version` and `git_commit`).
+  carrying the fix's member or a NATS release at or above the first fixed release that the
+  shipped-fix record of that release's line names in its `FirstFixed`, until `General` or the
+  minimum is set. In that window the merge group runs the fault cases on two hooked builds: the
+  linked release, where no trial of Envoy's own code may show harm, and build (2), the build without
+  the fix, where the declarations apply. Each such pull request makes its release's build (2): for a
+  cut on a release without the fix, the cut with the fix's member reverted by the fix's own diff,
+  kept beside the hooks as `v<base>/loadlastseq-fix.patch`, with its hooks; for a fixed NATS release
+  or a cut on one, NATS's last release without the fix. The pull request that first moves Envoy's
+  nats-server, or its `replace`, to a release of a line that NATS says carries the fix, or to a cut
+  on such a release's base, writes that line's shipped-fix record in `asks` where the line has none:
+  `asks.AnswerMinimum`, `Build` (the release's `version` and `git_commit`), the line (its major and
+  minor version) and `FirstFixed`, the first published release of the line that carries the fix,
+  which the record's reviewer checks by the go-live read's test.
 - Any edit to the rule: its minimum, its patched builds or its refused list. An edit that a
   running check must hold first reaches each service's release before the pin moves. A patched
   build leaves the list only by a reviewed pull request, because the build must not serve again,
