@@ -1538,8 +1538,7 @@ func (r *tasksRig) retroOf(c *stepClaimant, step taskStep) {
 	c.endTurn()
 }
 
-// mergeOf is the merge of the pull request of step's task, the task that merges: GitHub merges it
-// into main, closes it, and Envoy relays its merge; the issue then reaches done.
+// mergeOf is the last merge in a walk whose issue can close without another report.
 func (r *tasksRig) mergeOf(step taskStep) {
 	r.t.Helper()
 	r.mergeTaskPull(step)
