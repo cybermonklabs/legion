@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
@@ -29,8 +31,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // heldAda is the person the Dispatch stand-in answers held once a test holds her; servedBob is the
@@ -89,7 +93,9 @@ type holdBroker struct {
 	client   *ciphertest.Client
 }
 
-func newHoldBroker(t *testing.T) *holdBroker {
+// newHoldBroker is a holdBroker over a fresh test server; each of adjust is applied last to the
+// api.Deps it registers, for a test that wires one dependency otherwise.
+func newHoldBroker(t *testing.T, adjust ...func(*api.Deps)) *holdBroker {
 	t.Helper()
 	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{heldAda: projectaccess.MemberFull, servedBob: projectaccess.MemberFull})
 	account := &brokerAccount{bearer: dispatch.Token}
@@ -105,6 +111,9 @@ func newHoldBroker(t *testing.T) *holdBroker {
 		// One provider, as cmd/cipherd builds one: the machine login's approval records the device
 		// code that this provider's token endpoint redeems.
 		d.MachineLogin.OAuth = d.OAuth
+		for _, change := range adjust {
+			change(d)
+		}
 	})
 	client := ciphertest.NewClient(t, ts.URL, strings.TrimPrefix(ts.URL, "http://"))
 	client.UIToken, client.DPoP = ts.uiToken, cipherclient.NewDPoPTransport
@@ -365,6 +374,72 @@ func TestHeldSessionRereadIsRefused(t *testing.T) {
 	b.refuseAccount()
 	status, body = reread(ada, adaKey)
 	expectUncheckable(t, "ada's session's reread while Dispatch refuses the broker's account", heldAda, status, body)
+}
+
+// enrollmentReads is a pgx.QueryTracer over the broker's enrollment service that counts, while
+// armed, the statements that read the enrollments table.
+type enrollmentReads struct {
+	armed atomic.Bool
+	reads atomic.Int32
+}
+
+func (e *enrollmentReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if e.armed.Load() && strings.Contains(data.SQL, "from enrollments") {
+		e.reads.Add(1)
+	}
+	return ctx
+}
+
+func (*enrollmentReads) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// during counts the enrollment reads run makes, the tracer armed for run alone.
+func (e *enrollmentReads) during(run func()) int32 {
+	e.reads.Store(0)
+	e.armed.Store(true)
+	defer e.armed.Store(false)
+	run()
+	return e.reads.Load()
+}
+
+// TestAHeldSessionRequestReadsItsEnrollmentOnce: a session's request whose person Dispatch holds
+// reads its enrollment row once, in its proof's verification (enroll.Service.Lookup), and the hold
+// step asks about the operator that one read found, on a session route (refuseHeldProof) and on a
+// reread the session signs (rereadSecret); each is refused 403 MEMBERSHIP_HELD all the same. The
+// broker's enrollment service runs on a traced store, armed for each request alone; the request
+// is answered before it writes anything, so no other statement of it reads the table.
+//
+// Control: the hold step reading the enrollment's operator a second time
+// (enroll.Service.EnrollmentOperator, as it did), and each row counts two reads.
+func TestAHeldSessionRequestReadsItsEnrollmentOnce(t *testing.T) {
+	t.Parallel()
+	tracer := &enrollmentReads{}
+	b := newHoldBroker(t, func(d *api.Deps) {
+		traced, err := store.Open(testwait.Context(t), d.Enroll.Store.Pool.Config().ConnString(), func(c *pgxpool.Config) { c.ConnConfig.Tracer = tracer })
+		if err != nil {
+			t.Fatalf("open a traced store on the test schema: %v", err)
+		}
+		t.Cleanup(traced.Close)
+		d.Enroll.Store = traced
+	})
+	ada, adaKey := b.newSessionEnrollment(t, "session-"+t.Name()+"-ada", heldAda)
+	b.hold()
+	for _, row := range []struct {
+		what string
+		send func() (int, []byte)
+	}{
+		{"ada's secret request", func() (int, []byte) { return b.ask(t, ada, adaKey) }},
+		{"ada's session's reread", func() (int, []byte) {
+			return b.session(t, adaKey, ada, http.MethodPost, "/v1/secrets/WORKER_TOKEN/reread", nil)
+		}},
+	} {
+		var status int
+		var body []byte
+		reads := tracer.during(func() { status, body = row.send() })
+		expectRefused(t, row.what+" while Dispatch holds her", heldAda, status, body)
+		if reads != 1 {
+			t.Errorf("%s read the enrollments table %d times, want once: the hold step asks about the operator its proof's verification read", row.what, reads)
+		}
+	}
 }
 
 // TestHeldLauncherRouteIsRefused: a machine login whose credential names a person Dispatch holds

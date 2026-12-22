@@ -80,8 +80,9 @@ func (s *server) callerStillResolves(r *http.Request) error {
 // upgrade spent (ciphertoken.Verifier.LiveUntil). It spends nothing of the source address's
 // introspection bucket, so a stranger who empties the bucket of an address that every client
 // behind one load balancer shares closes no socket opened from it. A token the broker revoked or
-// that expired is refused once the answer the verifier remembers runs out
-// (ciphertoken.AffirmativeCacheTTL). register sets server.brokerTokenHeartbeat to it.
+// that expired is refused once the answer the verifier remembers runs out: its introspection's
+// send plus the validity it names (ciphertoken.Introspection.ValidFor, at most
+// oauthwire.MaxValidFor). register sets server.brokerTokenHeartbeat to it.
 func (s *server) brokerTokenStillLive(r *http.Request) error {
 	if s.deps.BrokerTokens == nil {
 		return errNoBrokerConfigured()
@@ -195,7 +196,8 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 // Each refusal is its own code, and none of them repeats the token the caller presented:
 //
 //   - 401 BROKER_TOKEN_NOT_ACTIVE — the broker answered that the token is not live (unknown,
-//     revoked or expired).
+//     revoked or expired), or answered it live with a valid_for of 0 because the token names no
+//     expiry or expires within the broker's margin (ciphertoken.Exhausted).
 //   - 401 BROKER_TOKEN_PROOF_INVALID — the proof did not meet RFC 9449 Section 4.3: a bad
 //     signature, a method or target URI that is not this request's, an 'iat' outside the window,
 //     a missing or wrong 'ath', or a proof presented twice (a proof is single use by its 'jti'
@@ -221,12 +223,18 @@ var issueCreateScopes = []string{model.ScopeIssueCreate}
 //     https://cybermonklabs.github.io/legion/dispatch/reference/configuration/). It carries the
 //     wait in Retry-After as well as in its prose, as the broker's own 429s do.
 //   - 503 BROKER_UNAVAILABLE — no usable broker answer was obtained, or local proof-verification
-//     infrastructure failed. Replay-store errors can occur after the broker judged the token live.
-//     Like OIDC_ISSUER_UNAVAILABLE, a 503 asks callers to retry instead of discarding a possibly
-//     live token as refused. A broker-provided wait (ciphertoken.RetryAfter) is carried in
-//     Retry-After, rounded up to whole seconds. For example, the broker answers 503 with a wait
-//     when it cannot read the key set of Dispatch's own account token's issuer. Without a
-//     broker-provided wait, no Retry-After is supplied.
+//     infrastructure failed. No usable answer is no answer at all; a live answer that names no
+//     valid_for (a broker built before it) or a count outside 0 to 8 (ciphertoken.ValidFor); one
+//     that ran out before the request was admitted, which Dispatch counts from its own
+//     introspection's send, the second answer it asks for when the first runs out while the
+//     proof's replay record is written included (ciphertoken.Exhausted); or a live answer with a
+//     valid_for of 0 because its person's not-held deadline has passed
+//     (ciphertoken.ErrStandingLapsed). The token was then never judged. Replay-store errors can
+//     occur after the broker judged the token live. Like OIDC_ISSUER_UNAVAILABLE, a 503 asks
+//     callers to retry instead of discarding a possibly live token as refused. A broker-provided
+//     wait (ciphertoken.RetryAfter) is carried in Retry-After, rounded up to whole seconds. For
+//     example, the broker answers 503 with a wait when it cannot read the key set of Dispatch's
+//     own account token's issuer. Without a broker-provided wait, no Retry-After is supplied.
 func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	if s.deps.BrokerTokens == nil {
 		return model.Actor{}, false, errNoBrokerConfigured()

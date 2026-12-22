@@ -104,7 +104,7 @@ func TestAPersonsGrantListHoldsOnlyTheGrantsThatPersonApprovedOrHolds(t *testing
 	}
 	remember(revoked, "revoked grant approved by A", false, false)
 	pod, key = service("expired")
-	expiredRequest, err := m.Create(t.Context(), pod, signRequestFor(t, m, key, 120, "A_KEY"), "")
+	expiredRequest, err := m.Create(t.Context(), fixturePrincipal(t, m, pod), signRequestFor(t, m, key, 120, "A_KEY"), "")
 	if err != nil {
 		t.Fatalf("create the grant to expire: %v", err)
 	}

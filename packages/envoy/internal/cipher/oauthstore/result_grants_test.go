@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 )
 
 // entryDigest stands for the results entry a grant is made under: 64 hex digits, as the column
@@ -21,7 +22,7 @@ func resultGrant(hash string, expires time.Time) oauthstore.MintedGrant {
 	return oauthstore.MintedGrant{
 		ID: uuid.NewString(), PlaceholderSHA256: hash, Subject: "workflow-results:o/r/.github/workflows/ci-results.yaml",
 		Session: "ci-results:o/r/.github/workflows/ci-results.yaml", Principal: "workflow-results:o/r/.github/workflows/ci-results.yaml",
-		Scopes: []string{"results"}, Extra: map[string]any{"ci": map[string]any{"check_run_id": "97"}, "person": "ada@example.com"},
+		Scopes: []string{"results"}, Claims: oauthwire.Claims{CI: &oauthwire.CIRun{CheckRunID: "97"}, Person: "ada@example.com"},
 		EntryDigest: entryDigest, ExpiresAt: expires.UTC().Truncate(time.Microsecond),
 	}
 }

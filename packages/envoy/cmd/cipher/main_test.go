@@ -538,8 +538,8 @@ func newProofKey(t *testing.T) *proofKey {
 // from BROKER_PUBLIC_URL. A client that signed anything else is refused.
 func (k *proofKey) verify(r *http.Request, publicURL string) error {
 	verifier := &proof.Verifier{Skew: time.Minute,
-		Lookup: func(_ context.Context, id string) (string, bool, error) {
-			return k.thumbprint, id == testEnrollmentID, nil
+		Lookup: func(_ context.Context, id string) (proof.Enrollment, bool, error) {
+			return proof.Enrollment{Thumbprint: k.thumbprint}, id == testEnrollmentID, nil
 		},
 		Replay: func(context.Context, string, time.Time) (bool, error) { return true, nil }}
 	_, err := verifier.Verify(r.Context(), r.Header.Get("Proof"), r.Method, publicURL+r.URL.Path, time.Now())

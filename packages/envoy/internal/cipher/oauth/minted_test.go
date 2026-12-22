@@ -24,8 +24,8 @@ import (
 func mintedGrant(scope string, expires time.Time) oauthstore.MintedGrant {
 	return oauthstore.MintedGrant{
 		ID: uuid.NewString(), Subject: person, Session: "ses_minted_test", Principal: person, Scopes: []string{scope},
-		Extra: map[string]any{
-			oauth.ClaimSession: "ses_minted_test", oauth.ClaimPerson: person, oauth.ClaimProjectScope: oauthwire.ProjectScopePerson,
+		Claims: oauthwire.Claims{
+			Session: "ses_minted_test", Person: person, ProjectScope: oauthwire.ProjectScopePerson,
 		},
 		ExpiresAt: expires.UTC().Truncate(time.Second),
 	}
