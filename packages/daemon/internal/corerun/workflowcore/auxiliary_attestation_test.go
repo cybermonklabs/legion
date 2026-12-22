@@ -93,6 +93,16 @@ func TestAnAuxiliaryRunKeepsTheOriginalTaskAndReportAcrossLoads(t *testing.T) {
 		!open.OpenRuns[0].Auxiliary || open.OpenRuns[0].Entry != 6 {
 		t.Fatalf("starting the extra step changed standing or lost its open run: %s runs=%+v", describeTasks(open), open.OpenRuns)
 	}
+	r.write(func(ctx context.Context, tx pgx.Tx) error {
+		ordinary, found, err := records.LatestRun(ctx, tx, issueKey, contractStep(place).StepPlace("t"))
+		if err != nil {
+			return err
+		}
+		if !found || ordinary.Entry.Entry != 5 || ordinary.AuxiliaryRead != nil {
+			t.Fatalf("ordinary lookup borrowed T's latest extra entry: %+v (found %t)", ordinary, found)
+		}
+		return nil
+	})
 	const recorded = "extra-report"
 	r.apply("extra-at-ht-complete", workflow.NewReport(ms(epoch), workflow.Report{Key: "extra-report", Task: "t", Claim: worker,
 		Role: workflow.Tester, Entry: 6, Serving: generation, Generation: generation, Commit: "ht", Verdict: workflow.VerdictPass, Record: recorded,
