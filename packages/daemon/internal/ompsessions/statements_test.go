@@ -36,7 +36,7 @@ const connName = "Conn"
 
 // constructorName is the one function that builds a Conn. The helper opens a new connection only in
 // place of one that ended, inside the Conn it was handed, and builds none.
-const constructorName = "ConnectURL"
+const constructorName = "connectSessionURL"
 
 // connMethods are the methods of Conn that may reach its connection: they close it, and say
 // whether it is closed, and run no statement.

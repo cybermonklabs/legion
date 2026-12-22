@@ -462,6 +462,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		LaunchSecrets:           launchSecretNames(cfg, lookup),
 		ProvidersSecrets:        providersSecrets(cfg, lookup),
 		SessionStore:            k.SessionStore,
+		CaptureSessionEvidence:  k.CaptureSessionEvidence,
 		Setup:                   k.Setup,
 		TestPostgres:            k.TestPostgres,
 		TestPostgresDisk:        testPostgresDisk,

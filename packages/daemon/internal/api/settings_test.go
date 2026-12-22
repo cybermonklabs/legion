@@ -125,6 +125,7 @@ var settingsEmitted = map[string]string{
 	"Kubernetes.Resources":                           "runtime.kubernetes.resources",
 	"Kubernetes.AgentSecrets":                        "runtime.kubernetes.agent_secrets",
 	"Kubernetes.SessionStore":                        "runtime.kubernetes.session_store (the kind alone: neither the Secret key nor the instance and login behind it is emitted)",
+	"Kubernetes.CaptureSessionEvidence":              "runtime.kubernetes.capture_session_evidence",
 	"Kubernetes.Plugins":                             "runtime.kubernetes.plugins",
 	"Kubernetes.Setup":                               "runtime.kubernetes.setup",
 	"Kubernetes.TestPostgres":                        "runtime.kubernetes.test_postgres",
@@ -476,8 +477,8 @@ func TestSettingsOfAKubernetesConfigurationNamesEveryKeyAndNoSecret(t *testing.T
 	kubernetesKeys := keysOf(t, runtimeKeys["kubernetes"])
 	assertKeys(t, "settings.runtime.kubernetes", kubernetesKeys, []string{
 		"namespace", "image", "storage_class", "issue_volume", "scheduling", "resources", "session_store",
-		"agent_secrets", "plugins", "setup", "test_postgres", "test_postgres_disk", "repository_cache", "idle_release",
-		"memory_guard", "volume_trim", "sandbox",
+		"capture_session_evidence", "agent_secrets", "plugins", "setup", "test_postgres", "test_postgres_disk",
+		"repository_cache", "idle_release", "memory_guard", "volume_trim", "sandbox",
 	})
 	assertKeys(t, "settings.runtime.kubernetes.volume_trim", keysOf(t, kubernetesKeys["volume_trim"]), []string{
 		"enabled", "high_percent", "low_percent", "min_age_minutes", "interval_seconds",
