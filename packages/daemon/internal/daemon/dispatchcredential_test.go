@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -66,10 +70,11 @@ func mintsTheDaemonsToken(int64) (int, map[string]any) {
 	}
 }
 
-// credentialRequest is one request as credentialDispatch received it.
+// credentialRequest is one request as credentialDispatch received it, at the time it arrived.
 type credentialRequest struct {
 	method, target, body string
 	header               http.Header
+	at                   time.Time
 }
 
 // credentialDispatch is a stand-in for Dispatch: GET /api/v1/whoami answers whoami, the issue list
@@ -87,7 +92,7 @@ func newCredentialDispatch(t *testing.T, whoami map[string]any) *credentialDispa
 	d.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		d.mu.Lock()
-		d.requests = append(d.requests, credentialRequest{method: r.Method, target: r.URL.String(), body: string(body), header: r.Header.Clone()})
+		d.requests = append(d.requests, credentialRequest{method: r.Method, target: r.URL.String(), body: string(body), header: r.Header.Clone(), at: time.Now()})
 		d.mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
@@ -143,7 +148,7 @@ func brokerConfig(url string) config.Config {
 // settledDispatch is the Dispatch transport boot settles for cfg (settleCredentials), with no Envoy
 // bearer and no release: what openWorkflow's client sends through.
 func settledDispatch(ctx context.Context, cfg config.Config, getenv func(string) string, log *slog.Logger) (http.RoundTripper, error) {
-	settled, err := settleCredentials(ctx, cfg, "", "", getenv, log)
+	settled, err := settleCredentials(ctx, cfg, "", "", contractDeclarationEvery, getenv, log)
 	return settled.dispatch, err
 }
 
@@ -172,7 +177,7 @@ func TestTheBrokerSettingRefusesABootWithoutThePodIdentity(t *testing.T) {
 		t.Run(missing, func(t *testing.T) {
 			env := podIdentity(t, broker.url)
 			delete(env, missing)
-			transport, err := settledDispatch(context.Background(), brokerConfig(dispatchServer.URL), getenvOf(env), quietLogger())
+			transport, err := settledDispatch(t.Context(), brokerConfig(dispatchServer.URL), getenvOf(env), quietLogger())
 			if err == nil || !strings.Contains(err.Error(), want) || transport != nil {
 				t.Fatalf("dispatchCredential without %s = %v, %v; want the boot refused naming it (%q)", missing, transport, err, want)
 			}
@@ -267,7 +272,7 @@ func TestTheBootRefusesAnEntryDispatchWouldRefuse(t *testing.T) {
 			whoami := daemonWhoami("EXAMPLE")
 			tc.change(whoami)
 			dispatchServer := newCredentialDispatch(t, whoami)
-			transport, err := settledDispatch(context.Background(), brokerConfig(dispatchServer.URL), getenvOf(podIdentity(t, broker.url)), quietLogger())
+			transport, err := settledDispatch(t.Context(), brokerConfig(dispatchServer.URL), getenvOf(podIdentity(t, broker.url)), quietLogger())
 			if tc.want == "" {
 				if err != nil || transport == nil {
 					t.Fatalf("dispatchCredential for the daemon's own whoami = %v, %v; want the boot on", transport, err)
@@ -302,7 +307,7 @@ func TestTheDaemonsClientNamesTheSessionItsTokenProves(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
 			cfg := brokerConfig(dispatchServer.URL)
-			transport, err := settledDispatch(context.Background(), cfg, getenvOf(podIdentity(t, broker.url)), quietLogger())
+			transport, err := settledDispatch(t.Context(), cfg, getenvOf(podIdentity(t, broker.url)), quietLogger())
 			if err != nil {
 				t.Fatalf("dispatchCredential: %v", err)
 			}
@@ -334,6 +339,88 @@ func TestTheDaemonsClientNamesTheSessionItsTokenProves(t *testing.T) {
 	}
 }
 
+// The daemon's Dispatch client, built as the boot builds it, states the daemon's own API contract
+// (api.DaemonAPIVersion) in Legion-Daemon-Contract on every request it sends: the boot's whoami, a
+// read of a version with its blocks, a plain read and a write. Dispatch takes the number from the
+// daemon's authenticated requests to tell whether every daemon that reads a document reads a typed
+// block that holds a list, and counts a daemon that states none as one that does not. The fault is
+// a client built without the contract: every request then states none.
+func TestTheDaemonsClientStatesItsContractOnEveryRequest(t *testing.T) {
+	t.Parallel()
+	broker := newCredentialBroker(t, mintsTheDaemonsToken)
+	dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
+	cfg := brokerConfig(dispatchServer.URL)
+	transport, err := settledDispatch(t.Context(), cfg, getenvOf(podIdentity(t, broker.url)), quietLogger())
+	if err != nil {
+		t.Fatalf("dispatchCredential: %v", err)
+	}
+	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	ctx := context.Background()
+	// The stand-in answers `{}`, so each read fails to decode what it wanted; what is held here is
+	// the request each sent.
+	_, _ = client.VersionBlocks(ctx, "doc-1", 2)
+	_, _ = client.Approval(ctx, "doc-1")
+	if err := client.PostMessage(ctx, "EXAMPLE-1", "The daemon's notice.", ""); err != nil {
+		t.Fatalf("post a message on EXAMPLE-1: %v", err)
+	}
+	want := strconv.Itoa(api.DaemonAPIVersion())
+	sent := map[string]bool{}
+	for _, request := range dispatchServer.received() {
+		sent[request.method+" "+request.target] = true
+		if got := request.header.Get(dispatch.DaemonContractHeader); got != want {
+			t.Errorf("%s %s states %s %q, want the daemon's contract %s", request.method, request.target, dispatch.DaemonContractHeader, got, want)
+		}
+	}
+	for _, request := range []string{"GET /api/v1/whoami", "GET /api/v1/artifacts/doc-1/versions/2?blocks=true", "GET /api/v1/artifacts/doc-1", "POST /api/v1/issues/EXAMPLE-1/messages"} {
+		if !sent[request] {
+			t.Errorf("Dispatch received no %s; it received %v", request, slices.Sorted(maps.Keys(sent)))
+		}
+	}
+}
+
+// The daemon declares its contract to Dispatch again each period after the boot's whoami
+// (declareContract): a GET /api/v1/whoami with the boot's credential and client, so with the
+// daemon's own contract and its broker token under DPoP beside a proof, and no other request
+// beside it. A paused or idle daemon sends nothing else, and Dispatch's list gate reads the
+// contract it last recorded of each daemon, from the daemon's own requests alone. The credential
+// settles as the boot settles it, with a period of 100 ms, against a stand-in that records each
+// request; the test sends none of its own. The next whoami comes no sooner than one period after
+// the boot's, and the wait for it is many periods, so a loaded runner's late tick still counts.
+// The faults are a boot that declares once, where no second whoami ever comes, and a repeat
+// through a client without the boot's credential, which Dispatch takes from no daemon.
+func TestTheDaemonDeclaresItsContractAgainEachPeriod(t *testing.T) {
+	t.Parallel()
+	const period = 100 * time.Millisecond
+	broker := newCredentialBroker(t, mintsTheDaemonsToken)
+	dispatchServer := newCredentialDispatch(t, daemonWhoami("EXAMPLE"))
+	if _, err := settleCredentials(t.Context(), brokerConfig(dispatchServer.URL), "", "", period, getenvOf(podIdentity(t, broker.url)), quietLogger()); err != nil {
+		t.Fatalf("settle the daemon's credentials: %v", err)
+	}
+	for wait := time.Now().Add(50 * period); len(dispatchServer.received()) < 2 && time.Now().Before(wait); {
+		time.Sleep(period / 10)
+	}
+	requests := dispatchServer.received()
+	if len(requests) < 2 {
+		t.Fatalf("Dispatch received %d requests in %s, want the boot's whoami and a second one each %s", len(requests), 50*period, period)
+	}
+	want := strconv.Itoa(api.DaemonAPIVersion())
+	for _, request := range requests {
+		if request.method+" "+request.target != "GET /api/v1/whoami" {
+			t.Errorf("Dispatch received %s %s, want only the whoami", request.method, request.target)
+		}
+		if got := request.header.Get(dispatch.DaemonContractHeader); got != want {
+			t.Errorf("%s %s states %s %q, want the daemon's contract %s", request.method, request.target, dispatch.DaemonContractHeader, got, want)
+		}
+		if request.header.Get("Authorization") != "DPoP "+daemonBrokerToken || request.header.Get("DPoP") == "" {
+			t.Errorf("%s %s carried Authorization %q and DPoP %q, want the boot's broker token under DPoP beside a proof",
+				request.method, request.target, request.header.Get("Authorization"), request.header.Get("DPoP"))
+		}
+	}
+	if gap := requests[1].at.Sub(requests[0].at); gap < period {
+		t.Errorf("the second whoami came %s after the boot's, want one period, %s, or more", gap, period)
+	}
+}
+
 // TestTheDaemonNeverSendsTheTransitionToken: under dispatch_token_broker a transition file holds the
 // shared Dispatch token a launch into a pod built before the setting gets, and the daemon's own
 // client never presents it: boot plans no bearer for its own calls (plan holds none), and every
@@ -361,11 +448,11 @@ func TestTheDaemonNeverSendsTheTransitionToken(t *testing.T) {
 	if _, err := prepare(cfg, quietLogger(), overrides{environ: tmuxBootEnviron(cfg.StateDir, environ...)}); err != nil {
 		t.Fatalf("prepare: %v", err)
 	}
-	transport, err := settledDispatch(context.Background(), cfg, getenvOf(env), quietLogger())
+	transport, err := settledDispatch(t.Context(), cfg, getenvOf(env), quietLogger())
 	if err != nil {
 		t.Fatalf("dispatchCredential: %v", err)
 	}
-	client := dispatch.New(cfg.DispatchURL, transport)
+	client := dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), transport)
 	issue := cfg.Project + "-1"
 	if _, err := client.ListIssues(context.Background(), cfg.Project, nil); err != nil {
 		t.Fatalf("list the project's issues: %v", err)
@@ -425,7 +512,7 @@ func TestTheBootLogNamesTheDispatchCredential(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			var logged testlog.Buffer
-			if _, err := settledDispatch(context.Background(), tc.cfg, getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewJSONHandler(&logged, nil))); err != nil {
+			if _, err := settledDispatch(t.Context(), tc.cfg, getenvOf(podIdentity(t, broker.url)), slog.New(slog.NewJSONHandler(&logged, nil))); err != nil {
 				t.Fatalf("dispatchCredential: %v", err)
 			}
 			var lines []map[string]any
@@ -481,7 +568,7 @@ func TestTheDaemonRenewsItsDispatchTokenOffTheRequestPath(t *testing.T) {
 	// the renewal has until the call, less the second exp rounds to, to land: 8 s for the timer's
 	// wake and one trade, whatever boot's own trade took.
 	booted := time.Now()
-	client := dispatch.New(dispatchServer.URL, transport)
+	client := dispatch.New(dispatchServer.URL, api.DaemonAPIVersion(), transport)
 	// presented makes one Dispatch call, answering the token it carried and when it was sent.
 	presented := func() (string, time.Time) {
 		t.Helper()
