@@ -32,8 +32,8 @@ go_test(
 # role-epoch --depth ci --enforce-limit` with the settings `models select` gives, from the root:
 # Quint's tests and simulation, the replay of the model against internal/store's claims and the
 # planted faults, each of which must break its property. Its data are roleepoch_test, the manifest
-# and models under tests/models and the models command; exclusive, so it runs alone, with a
-# 25-minute deadline.
+# and models under tests/models and the models command; exclusive-if-local, so it runs alone, with
+# a 25-minute deadline.
 # keep
 step_test(
     name = "formal_model_role-epoch",
@@ -55,7 +55,8 @@ step_test(
     ],
     deadline = 1500,
     tags = [
-        "exclusive",
+        "cpu:16",
+        "exclusive-if-local",
         "no-sandbox",
         "requires-network",
     ],
