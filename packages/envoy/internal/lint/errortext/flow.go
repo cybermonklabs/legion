@@ -36,6 +36,7 @@ type analysisState struct {
 	returns       map[*ssa.Function][]flow
 	imports       map[*types.Func][]flow
 	closures      map[*ssa.Function]*ssa.MakeClosure
+	calls         map[token.Pos]*ssa.Call            // the package's calls, by their opening parenthesis
 	writers       map[*types.Func]*refusalWriterFact // functions of this package that write a refusal from their parameters
 	writerImports map[*types.Func]*refusalWriterFact // the same, read from the facts of the packages this one imports
 }

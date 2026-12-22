@@ -44,6 +44,9 @@ type sink struct {
 	kind    sinkKind
 	fixed   string             // name of the code a wrapperSink writes where code is -1
 	writer  *refusalWriterFact // the wrapper a wrapperSink calls
+	// returns holds the results of a call that builds a refusal rather than writes it: bit i is
+	// result i. 0 where the call writes the refusal itself.
+	returns uint64
 }
 
 type sinkKind uint8
@@ -81,7 +84,8 @@ func directSink(callee *types.Func, last int) (sink, bool) {
 		case "writeVersionedError":
 			return sink{message: last, code: 3, kind: messageSink}, true
 		case "errorf":
-			return sink{message: 1, code: 0, kind: formatSink}, true
+			// Its result is the refusal a handler returns, which writeHandlerError writes.
+			return sink{message: 1, code: 0, kind: formatSink, returns: 1 << 0}, true
 		case "testHookFailure":
 			return sink{message: last, code: 0, kind: messageSink}, true
 		case "writeHandlerError", "writeAuthenticationError":
@@ -138,6 +142,9 @@ func (a *analysisState) refusalSites() map[token.Pos]site {
 				return true
 			}
 			kind, refusal := a.refusalSink(call, callee)
+			if refusal && a.dropped(call, kind) {
+				return true
+			}
 			if !refusal {
 				if callee.Pkg().Path() != "log/slog" || !isLogCall(callee.Name()) {
 					return true
@@ -203,6 +210,16 @@ func run(pass *analysis.Pass) (any, error) {
 	// diagnostics. Only Dispatch writes the refusals checked here.
 	if !dispatch {
 		return nil, nil
+	}
+	a.calls = make(map[token.Pos]*ssa.Call)
+	for _, fn := range functions {
+		for _, block := range fn.Blocks {
+			for _, inst := range block.Instrs {
+				if call, ok := inst.(*ssa.Call); ok {
+					a.calls[call.Pos()] = call
+				}
+			}
+		}
 	}
 	sites := a.refusalSites()
 	for a.deriveWriters(functions, sites) {

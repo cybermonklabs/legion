@@ -1,6 +1,7 @@
 package errortext
 
 import (
+	"go/ast"
 	"go/token"
 	"go/types"
 	"math/bits"
@@ -13,8 +14,10 @@ import (
 
 // A refusalWriterFact marks a function that writes a refusal whose message it takes from its own
 // parameters, as unavailable does with its message and writeAmbiguousTarget with the message and
-// candidates of its body. A call to it is a sink like the writer it wraps: the text of the
-// arguments named here must not be error text. The fact crosses packages for an exported function.
+// candidates of its body, or that builds one and returns it, as parseRequestRef returns the
+// refusal errorf builds from the value it reads. A call to it is a sink like the writer it wraps:
+// the text of the arguments named here must not be error text. The fact crosses packages for an
+// exported function.
 type refusalWriterFact struct {
 	// Message holds the parameters whose text reaches the refusal: bit i is the call's
 	// argument i, not counting a method's receiver, as sink.message counts.
@@ -24,6 +27,9 @@ type refusalWriterFact struct {
 	Code int
 	// Fixed is the name of the code the function always writes, where Code is -1.
 	Fixed string
+	// Returns holds the results that carry each refusal the function makes, as sink.returns
+	// does: 0 where it writes one, or one leaves it otherwise.
+	Returns uint64
 }
 
 func (*refusalWriterFact) AFact()         {}
@@ -37,6 +43,7 @@ func (w *refusalWriterFact) sink() sink {
 		kind:    wrapperSink,
 		fixed:   w.Fixed,
 		writer:  w,
+		returns: w.Returns,
 	}
 }
 
@@ -79,6 +86,7 @@ func (a *analysisState) deriveWriters(functions []*ssa.Function, sites map[token
 		if fn.Signature.Recv() != nil {
 			receiver = 1
 		}
+		returns, known := uint64(0), false
 		for _, block := range fn.Blocks {
 			for _, inst := range block.Instrs {
 				call, ok := inst.(ssa.CallInstruction)
@@ -95,8 +103,11 @@ func (a *analysisState) deriveWriters(functions []*ssa.Function, sites map[token
 				if message == (flow{}) {
 					continue
 				}
+				if !known {
+					returns, known = returned(fn, sites), true
+				}
 				code, fixed := a.writtenCode(fn, call.Common(), s, receiver)
-				learned = a.addWriter(obj, message, code, fixed) || learned
+				learned = a.addWriter(obj, message, code, fixed, returns) || learned
 			}
 		}
 	}
@@ -124,12 +135,13 @@ func (a *analysisState) writtenCode(fn *ssa.Function, call *ssa.CallCommon, s si
 }
 
 // addWriter records that obj writes a refusal from the parameters message names, with the code
-// the refusal names. A function that writes several codes names none. It reports whether that
-// changed what is known of obj.
-func (a *analysisState) addWriter(obj *types.Func, message flow, code int, fixed string) bool {
+// the refusal names, or returns it by the results returns names. A function that writes several
+// codes names none, and one that writes any refusal returns none. It reports whether that changed
+// what is known of obj.
+func (a *analysisState) addWriter(obj *types.Func, message flow, code int, fixed string, returns uint64) bool {
 	w := a.writers[obj]
 	if w == nil {
-		a.writers[obj] = &refusalWriterFact{Message: message, Code: code, Fixed: fixed}
+		a.writers[obj] = &refusalWriterFact{Message: message, Code: code, Fixed: fixed, Returns: returns}
 		return true
 	}
 	next := *w
@@ -137,11 +149,116 @@ func (a *analysisState) addWriter(obj *types.Func, message flow, code int, fixed
 	if code != w.Code || fixed != w.Fixed {
 		next.Code, next.Fixed = -1, ""
 	}
+	if returns == 0 || w.Returns == 0 {
+		next.Returns = 0
+	} else {
+		next.Returns |= returns
+	}
 	if next == *w {
 		return false
 	}
 	*w = next
 	return true
+}
+
+// returned is the results of fn that carry the refusals it makes: 0 where it writes one, or one
+// leaves it another way, to a call, a store or a function literal of its own, which might write it.
+func returned(fn *ssa.Function, sites map[token.Pos]site) (results uint64) {
+	if slices.ContainsFunc(fn.AnonFuncs, func(anon *ssa.Function) bool { return makesRefusal(anon, sites) }) {
+		return 0
+	}
+	for _, block := range fn.Blocks {
+		for _, inst := range block.Instrs {
+			call, ok := inst.(ssa.CallInstruction)
+			if !ok {
+				continue
+			}
+			s, ok := sites[call.Pos()]
+			if !ok || s.sink.kind == logSink {
+				continue
+			}
+			built, ok := call.(*ssa.Call)
+			if !ok || s.sink.returns == 0 {
+				return 0
+			}
+			reached, other := refusalUses(built, s.sink.returns)
+			if other {
+				return 0
+			}
+			results |= reached
+		}
+	}
+	return results
+}
+
+// makesRefusal reports whether fn, or a function literal in it, writes or builds a refusal.
+func makesRefusal(fn *ssa.Function, sites map[token.Pos]site) bool {
+	for _, block := range fn.Blocks {
+		for _, inst := range block.Instrs {
+			if call, ok := inst.(ssa.CallInstruction); ok {
+				if s, ok := sites[call.Pos()]; ok && s.sink.kind != logSink {
+					return true
+				}
+			}
+		}
+	}
+	return slices.ContainsFunc(fn.AnonFuncs, func(anon *ssa.Function) bool { return makesRefusal(anon, sites) })
+}
+
+// dropped reports whether the refusal call builds goes nowhere: no write, return or other call
+// reads it, as when its caller checks err != nil and moves on. Such a call answers no refusal.
+func (a *analysisState) dropped(call *ast.CallExpr, s sink) bool {
+	if s.returns == 0 {
+		return false
+	}
+	built, ok := a.calls[call.Lparen]
+	if !ok {
+		return false
+	}
+	results, other := refusalUses(built, s.returns)
+	return results == 0 && !other
+}
+
+// refusalUses is where the refusal that call builds, in the results held names, goes in the
+// function that makes the call: the results of that function it is returned as, and whether
+// anything else reads it.
+func refusalUses(call *ssa.Call, held uint64) (results uint64, other bool) {
+	var values []ssa.Value
+	if _, tuple := call.Type().(*types.Tuple); !tuple {
+		values = append(values, call)
+	} else {
+		for _, inst := range *call.Referrers() {
+			if extract, ok := inst.(*ssa.Extract); ok && held&(1<<extract.Index) != 0 {
+				values = append(values, extract)
+			}
+		}
+	}
+	seen := make(map[ssa.Value]bool)
+	for len(values) != 0 {
+		value := values[len(values)-1]
+		values = values[:len(values)-1]
+		if seen[value] {
+			continue
+		}
+		seen[value] = true
+		for _, inst := range *value.Referrers() {
+			switch inst := inst.(type) {
+			case *ssa.BinOp:
+				// A comparison, as err != nil makes, reads none of the refusal.
+			case *ssa.Return:
+				for i, result := range inst.Results {
+					if result == value {
+						results |= 1 << i
+					}
+				}
+			case *ssa.MakeInterface, *ssa.ChangeInterface, *ssa.ChangeType, *ssa.Phi:
+				values = append(values, inst.(ssa.Value))
+			default:
+				other = true
+			}
+		}
+	}
+	return results, other
 }
 
 // exportWriters makes the writers that another package can call known to the packages that

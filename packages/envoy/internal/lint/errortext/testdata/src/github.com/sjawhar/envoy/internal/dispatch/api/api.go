@@ -22,12 +22,19 @@ const code = "REFUSED"
 func writeError(http.ResponseWriter, *http.Request, apicode.Code, string)                    {}
 func writeErrorAt(http.ResponseWriter, *http.Request, apicode.Code, int, string)             {}
 func writeVersionedError(http.ResponseWriter, *http.Request, int, apicode.Code, int, string) {}
+func writeHandlerError(http.ResponseWriter, *http.Request, error)                            {}
 func testHookFailure(apicode.Code, string)                                                   {}
-func errorf(apicode.Code, string, ...any)                                                    {}
+
+// apiError is the refusal a handler returns, which writeHandlerError writes.
+type apiError struct{}
+
+func (*apiError) Error() string { return "refused" }
+
+func errorf(apicode.Code, string, ...any) *apiError { return nil }
 
 func writes(w http.ResponseWriter, r *http.Request, err error, b bool) {
-	writeError(w, r, code, err.Error()) // want `error text in a refusal message`
-	errorf(code, "x: %v", err)          // want `error text in a refusal message`
+	writeError(w, r, code, err.Error())                 // want `error text in a refusal message`
+	writeHandlerError(w, r, errorf(code, "x: %v", err)) // want `error text in a refusal message`
 	msg := "a: " + err.Error()
 	writeError(w, r, code, msg) // want `error text in a refusal message`
 	msg = "fixed"
@@ -39,7 +46,7 @@ func writes(w http.ResponseWriter, r *http.Request, err error, b bool) {
 	apirefusal.Render(1, code, err.Error())                                   // want `error text in a refusal message`
 	apirefusal.WriteAt(w, r, 1, code, 400, err.Error())                       // want `error text in a refusal message`
 	testHookFailure(code, err.Error())                                        // want `error text in a refusal message`
-	errorf(code, "%s", reason.Reason(err))                                    // want `error text in a refusal message`
+	writeHandlerError(w, r, errorf(code, "%s", reason.Reason(err)))           // want `error text in a refusal message`
 }
 
 type badBody struct{ Code, Error string }
@@ -85,13 +92,13 @@ func github(w http.ResponseWriter, r *http.Request, status *githubapp.StatusErro
 	apirefusal.Write(w, r, 1, code, fmt.Sprintf("GitHub status: %d", status.Status)) // allowed: numeric status
 }
 
-func postgres(r *http.Request, err *pgconn.PgError) {
-	errorf(code, "detail: %s", err.Detail)                         // want `error text in a refusal message`
-	errorf(code, "url already linked: %s", reason.Cut(err.Detail)) // want `error text in a refusal message`
-	errorf(code, "%s", texttesthelper.Text(err))                   // want `error text in a refusal message`
-	errorf(code, "%s", texttesthelper.Text("metadata"))            // allowed: no error passed to the formatter
-	errorf(code, "url already linked: %s", r.URL.String())         // allowed: caller's request URL
-	errorf(code, "constraint: %s", err.ConstraintName)             // allowed: Postgres metadata, not its words
+func postgres(w http.ResponseWriter, r *http.Request, err *pgconn.PgError) {
+	writeHandlerError(w, r, errorf(code, "detail: %s", err.Detail))                         // want `error text in a refusal message`
+	writeHandlerError(w, r, errorf(code, "url already linked: %s", reason.Cut(err.Detail))) // want `error text in a refusal message`
+	writeHandlerError(w, r, errorf(code, "%s", texttesthelper.Text(err)))                   // want `error text in a refusal message`
+	writeHandlerError(w, r, errorf(code, "%s", texttesthelper.Text("metadata")))            // allowed: no error passed to the formatter
+	writeHandlerError(w, r, errorf(code, "url already linked: %s", r.URL.String()))         // allowed: caller's request URL
+	writeHandlerError(w, r, errorf(code, "constraint: %s", err.ConstraintName))             // allowed: Postgres metadata, not its words
 }
 
 func logs(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err error, status int) {
