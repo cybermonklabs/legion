@@ -26,12 +26,22 @@ import (
 
 // s5Sibling is how a case places task b beside task a, whose own pull request merges to main: still
 // at work, so a's merge is before the last (early); done at its merge with its own pull request
-// merged, so a's is the last; at its merge with its own pull request merged too; or absent, so a is
-// the plan's one task.
+// merged, so a's is the last; at its merge with its own pull request merged too; never started
+// (unstarted: s5UnstartedB); or absent, so a is the plan's one task.
 type s5Sibling struct {
 	name  string
 	b     *planTask
 	early bool
+	// unstarted seeds b with no branch and no pull request: b holds no implementation work.
+	unstarted bool
+}
+
+// s5UnstartedB is b waiting at no act, never started, with no branch, pull request or run: the one
+// unfinished task a version of the plan may drop, since Legion refuses a version that removes a task
+// with implementation work (removalRefusal, intake.TaskWorkRemoved). A waiting b needing nothing
+// would start at a's take (writeTake's startReady), so a case that cancels it stops it first.
+func s5UnstartedB() s5Sibling {
+	return s5Sibling{name: "unstarted", early: true, unstarted: true, b: s5BesideA(record.TaskWaiting, record.TaskPlace{})}
 }
 
 func s5BesideA(state record.TaskState, place record.TaskPlace) *planTask {
@@ -57,10 +67,10 @@ func s5TaskA(state record.TaskState, place record.TaskPlace) planTask {
 
 // s5Merges seeds issue's plan at its generation: a, and the sibling's b where it has one, each
 // needing no other task, so each merges its own pull request; each task's own open pull request on
-// a branch of its own (#44 for a, #45 for b, at head-<task>, into main); a task at its merge with
-// its steps passed at that head; the run started on the line of the retro beside the merge; and the
-// pull request of each task of merged, and of a b done at its merge, merged to main (merge-<task>,
-// at stepClock). It answers each task's pull request as seeded.
+// a branch of its own (#44 for a, #45 for b, at head-<task>, into main), but none for an unstarted
+// b; a task at its merge with its steps passed at that head; the run started on the line of the
+// retro beside the merge; and the pull request of each task of merged, and of a b done at its merge,
+// merged to main (merge-<task>, at stepClock). It answers each task's pull request as seeded.
 func s5Merges(t *testing.T, pool *pgxpool.Pool, issue record.Issue, a planTask, sibling s5Sibling, merged ...string) map[string]record.PullRequest {
 	t.Helper()
 	tasks := []planTask{a}
@@ -80,6 +90,9 @@ func s5Merges(t *testing.T, pool *pgxpool.Pool, issue record.Issue, a planTask, 
 			return err
 		}
 		for i, task := range tasks {
+			if sibling.unstarted && task.id == sibling.b.id {
+				continue
+			}
 			branch, err := records.AssignTaskBranch(ctx, tx, storedTaskID(t, tx, records, issue.Key, issue.Generation, task.id))
 			if err != nil {
 				return err
@@ -100,7 +113,9 @@ func s5Merges(t *testing.T, pool *pgxpool.Pool, issue record.Issue, a planTask, 
 		pulls[id] = pr
 	}
 	for _, task := range tasks {
-		seedPR(t, pool, pulls[task.id])
+		if pr, ok := pulls[task.id]; ok {
+			seedPR(t, pool, pr)
+		}
 	}
 	return pulls
 }

@@ -16,15 +16,18 @@ import (
 
 // S5 (INFRA-3570, s5-plan.md:74,103,105,173): once no task of an issue stands at its merge, the
 // workflow core's issue-final decision alone moves the issue into verifying. Task a takes its own
-// merge early, while b still works, and then the owner cancels b: b's stop, and version 2 of the
-// plan, which holds a alone. No task is left at its merge, so no merge recheck of a task can move
-// the issue; where a link or this process's boot held the close, the door that clears the last hold
-// (the link's merge by GitHub's event, the read of the link merged, the boot) enters the issue into
-// verifying once, with no second take, no merger and no second taken merge.
+// merge early, while b, which never started (s5UnstartedB), is unfinished, and the owner cancels b:
+// b's stop, before a's merge, and version 2 of the plan, which holds a alone. b holds no
+// implementation work, which a version may not remove (removalRefusal). No task is left at its
+// merge, so no merge recheck of a task can move the issue; where a link or this process's boot held
+// the close, the door that clears the last hold (the link's merge by GitHub's event, the read of the
+// link merged, the boot) enters the issue into verifying once, with no second take, no merger and no
+// second taken merge.
 //
-// Controls: b still selected and running, so the issue has unfinished work, and another hold of the
-// close that still stands (the boot, still to apply after the link merged; or an open link the boot
-// finds), so the issue cannot verify. Where the boot was the hold left, its fact then verifies once.
+// Controls: b still selected and running at its first step, so the issue has unfinished work, and
+// another hold of the close that still stands (the boot, still to apply after the link merged; or
+// an open link the boot finds), so the issue cannot verify. Where the boot was the hold left, its
+// fact then verifies once.
 //
 // The fault it catches: the recheck of the issue's merges returning when no task stands at its merge
 // (recheckMerges before the issue-final decision), under which a, the plan's last selected task,
@@ -80,7 +83,14 @@ func TestLinkOrBootClearsAnIssueWithNoMergeCandidate(t *testing.T) {
 			t.Parallel()
 			pool, engine := migratedPool(t), noCheckEngine()
 			root := stepRoot(t, pool, phase.Implementing)
-			pulls := s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), s5Siblings()[0])
+			sibling, b := s5Siblings()[0], record.TaskRunning
+			if tc.cancel {
+				sibling, b = s5UnstartedB(), record.TaskStopped
+			}
+			pulls := s5Merges(t, pool, root, s5TaskA(record.TaskRunning, s5AtMergePlace), sibling)
+			if tc.cancel {
+				stopTasks(t, pool, root.Key, root.Generation, "b")
+			}
 			apply := applyFacts(t, pool, engine)
 			if tc.link {
 				linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
@@ -91,11 +101,10 @@ func TestLinkOrBootClearsAnIssueWithNoMergeCandidate(t *testing.T) {
 			own := pulls["a"]
 			mustSpend(t, "GitHub's merge of a's own pull request", apply("s5-no-candidate-a-merged", intake.PullRequestMerged{Repo: own.Repo,
 				Number: own.Number, MergeSHA: "merge-a", HeadSHA: "head-a", MergedAt: stepClock.Add(30 * time.Minute)}))
-			if a, b := mergeTaskState(t, pool, root, "a"), mergeTaskState(t, pool, root, "b"); a != record.TaskDone || b != record.TaskRunning {
-				t.Fatalf("premise: after a's merge a stands %q and b %q, want a done early and b running", a, b)
+			if gotA, gotB := mergeTaskState(t, pool, root, "a"), mergeTaskState(t, pool, root, "b"); gotA != record.TaskDone || gotB != b {
+				t.Fatalf("premise: after a's merge a stands %q and b %q, want a done early and b %q", gotA, gotB, b)
 			}
 			if tc.cancel {
-				stopTasks(t, pool, root.Key, root.Generation, "b")
 				mustTake(t, "version 2, which drops b", apply("s5-no-candidate-version-2", laterVersion(t, root.Key, root.Generation, 2,
 					plan.Task{ID: "a", Text: "Do a.", Steps: []plan.Step{{Role: "implementer"}}})))
 				if n := s5PlanTasks(t, pool, root, "b"); n != 0 {
