@@ -81,7 +81,7 @@ func explainCmd(ctx context.Context, args []string) error {
 	result := Explain{At: now.UTC()}
 	for range *runs {
 		var plan []byte
-		if err := conn.QueryRow(ctx, "explain (analyze, buffers, format json) "+query, stepArgs(now, now)...).Scan(&plan); err != nil {
+		if err := conn.QueryRow(ctx, "explain (analyze, buffers, format json) "+query, stepArgs(query, now, now)...).Scan(&plan); err != nil {
 			return fmt.Errorf("explain the step's query: %w", err)
 		}
 		var parsed []struct {
