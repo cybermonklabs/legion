@@ -24,7 +24,7 @@ go_library(
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
         "//packages/daemon/internal/core",
-        "//packages/daemon/internal/core/workflow/attesttarget",
+        "//packages/daemon/internal/core/jjrevset",
     ],
 )
 
@@ -42,6 +42,7 @@ go_test(
         "busy_entry_told_record_test.go",
         "busy_reentry_hold_test.go",
         "draft_linked_table_test.go",
+        "first_join_table_test.go",
         "first_start_table_test.go",
         "gate_read_asked_test.go",
         "late_report_table_test.go",
@@ -67,6 +68,7 @@ go_test(
         "step_attest_test.go",
         "step_held_test.go",
         "step_merger_test.go",
+        "step_pull_request_own_row_test.go",
         "step_review_test.go",
         "step_settle_test.go",
         "step_techread_test.go",
@@ -74,6 +76,9 @@ go_test(
         "step_tree_test.go",
         "take_own_pull_table_test.go",
         "unread_return_table_test.go",
+        "verifying_held_release_table_test.go",
+        "verifying_returns_lacking_table_test.go",
+        "verifying_wait_table_test.go",
         "waiting_attester_on_main_table_test.go",
         "words_test.go",
     ],

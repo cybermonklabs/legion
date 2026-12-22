@@ -446,9 +446,9 @@ func stateCarryingEveryDeclaredValue(t *testing.T) State {
 	modeWords := []config.ExperimentMode{config.ExperimentOff, config.ExperimentOn, config.ExperimentRandom}
 	heldWords := []record.HeldReason{record.HeldTreeClosed, record.HeldTreeParked, record.HeldLabelOff,
 		record.HeldAncestry, record.HeldRootAwaitingPerson, record.HeldAwaitingChildren, record.HeldDesignGate,
-		record.HeldDispatchBlocker, record.HeldChildrenFirst, record.HeldAcceptedAncestor, record.HeldChildrenBeforeRetro,
+		record.HeldDispatchBlocker, record.HeldChildrenFirst, "accepted_ancestor", record.HeldChildrenBeforeRetro,
 		record.HeldTaskStopped, record.HeldCloseWaits, record.HeldAtWork, record.HeldUnclassified}
-	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, record.HoldForChildren}
+	holdWords := []record.HoldReason{record.HoldEscalated, record.HoldTaskStopped, record.HoldForChildren, record.HoldPlanSinks}
 	roleWords := []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester,
 		claim.RoleReviewer, claim.RoleMerger}
 	stallWords := []record.ArchitectStallArm{record.ArchitectTookNothing, record.ArchitectClaimUnreachable,
@@ -2373,17 +2373,26 @@ type answerField struct {
 // census below reads the fixture bodies rather than the records, so the three stay entries here.
 // They go with the key, when the loader stops accepting it.
 //
-// The other two are the end of the pause the controller's pause answers (contract 178): that
+// Two more are the end of the pause the controller's pause answers (contract 178): that
 // answer is the pause the route began (pauseProject, pauseViewOf), which no resume has ended, so
 // no body of it carries `endedAt` or `endedBy`. Both are realised by the resume's answer, whose
 // pause is ended, and by the refusal's `lastPause`.
+//
+// The last is the `cycle` of a wave release's held child. api.HeldChild is record.BlockedIssue,
+// whose `cycle` blockedCycleAndMergeReadContract added for the state's `admission.blocked`, which
+// realises it, but release_children judges its children's blocked_by links alone
+// (releaseOutcome) and builds each held row from them, so no body of that answer carries one.
 var excludedDeclaredFields = map[answerField]string{
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:      deploysNeverFilled,
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:  deploysNeverFilled,
-	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "step"}}:      deploysNeverFilled,
-	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedAt"}}: pauseNeverEnded,
-	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedBy"}}: pauseNeverEnded,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "repo"}}:         deploysNeverFilled,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "workflow"}}:     deploysNeverFilled,
+	{answer: AnswerState, field: declaredField{typ: "api.DeploySettings", name: "step"}}:         deploysNeverFilled,
+	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedAt"}}:    pauseNeverEnded,
+	{answer: AnswerProjectPause, field: declaredField{typ: "api.PauseView", name: "endedBy"}}:    pauseNeverEnded,
+	{answer: AnswerWaveRelease, field: declaredField{typ: "record.BlockedIssue", name: "cycle"}}: heldChildNamesNoCycle,
 }
+
+// heldChildNamesNoCycle is the reason of the wave release's entry.
+const heldChildNamesNoCycle = "release_children builds each held child from its blocked_by links alone (releaseOutcome), so it names no children-first cycle, which only the state's `admission.blocked` and the tick notice carry"
 
 // pauseNeverEnded is the reason the two entries of the pause's answer share.
 const pauseNeverEnded = "the pause the route answers is the one it began, which no resume has ended, so no body of the answer carries an end (pauseProject)"

@@ -18,7 +18,7 @@ import (
 )
 
 // The owner's stop of one task of a plan of several stops that task alone, and the other task
-// goes on: tasks a, `implementer:a tester:at`, and b, `implementer reviewer`, need nothing, and c,
+// goes on: tasks a, `implementer:a tester:a`, and b, `implementer reviewer`, need nothing, and c,
 // which needs both, waits, so c is the task that merges. a's own tester attests it, so the version
 // below, which changes only a's text, is no change of a task no step attests (plan.UnattestedSince).
 // The first step starts a and b, each under its own agent, so the implementer's phases row runs
@@ -47,7 +47,7 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 	root := stepRoot(t, pool, phase.Admitted)
 	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a", "tester:at"}, agents: []claim.Agent{"impl-a", "test-a"}, state: record.TaskWaiting},
+		planTask{id: "a", steps: []string{"implementer:a", "tester:a"}, agents: []claim.Agent{"impl-a", "impl-a"}, state: record.TaskWaiting},
 		planTask{id: "b", steps: []string{"implementer:b", "reviewer"}, agents: []claim.Agent{"impl-b", "reviewer"}, state: record.TaskWaiting},
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
 	firstStep(t, pool, engine, root.Key)
@@ -109,7 +109,7 @@ func TestAStoppedTaskLeavesTheOtherTasksRunning(t *testing.T) {
 	b, mark := tasks["b"], lastOutboxID(t, pool)
 
 	bBlock := plan.Task{ID: "b", Text: "Do b.", Steps: []plan.Step{{Role: "implementer", Key: "b"}, {Role: "reviewer"}}}
-	aBlock := keyed(t, "a", " Again.", []string{"implementer:a", "tester:at"})
+	aBlock := keyed(t, "a", " Again.", []string{"implementer:a", "tester:a"})
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, aBlock, bBlock, block("c", "", "a", "b"))))
 
 	tasks = tasksOf(t, pool, engine, root.Key)
@@ -159,7 +159,7 @@ func seedAToE(t *testing.T, pool *pgxpool.Pool, root record.Issue) {
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskWaiting},
 		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting},
-		planTask{id: "c", steps: []string{"implementer:c", "tester:ct"}, agents: []claim.Agent{"impl-c", "test-c"}, needs: []string{"b"}, state: record.TaskWaiting},
+		planTask{id: "c", steps: []string{"implementer:c", "tester:c"}, agents: []claim.Agent{"impl-c", "impl-c"}, needs: []string{"b"}, state: record.TaskWaiting},
 		planTask{id: "d", steps: []string{"implementer:d"}, agents: []claim.Agent{"impl-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting},
 		planTask{id: "e", steps: []string{"tester"}, agents: []claim.Agent{"tester"}, needs: []string{"d"}, state: record.TaskWaiting})
 }
@@ -270,7 +270,7 @@ func TestALaterVersionAddsChangesAndRemovesTasks(t *testing.T) {
 		planTask{id: "z", steps: []string{"implementer:z", "tester:zt"}, agents: []claim.Agent{"impl-c", "test-z"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
 	apply := applyFacts(t, pool, engine)
 	aBlock := keyed(t, "a", "", []string{"implementer:a", "reviewer:ar"})
-	fBlock := keyed(t, "f", "", []string{"implementer:f", "tester:ft"})
+	fBlock := keyed(t, "f", "", []string{"implementer:f", "tester:f"})
 	gChanged := keyed(t, "g", "", []string{"implementer:g", "reviewer:gr"}, "a")
 	zBlock := keyed(t, "z", "", []string{"implementer:z", "tester:zt"}, "f", "g")
 
@@ -349,7 +349,7 @@ func TestAVersionThatChangesTheStoppedTaskStartsItAgain(t *testing.T) {
 	mark := lastOutboxID(t, pool)
 
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-		block("a", ""), block("b", ""), keyed(t, "c", " Again.", []string{"implementer:c", "tester:ct"}, "b"), block("d", "", "a", "c"), keyed(t, "e", "", []string{"tester"}, "d"))))
+		block("a", ""), block("b", ""), keyed(t, "c", " Again.", []string{"implementer:c", "tester:c"}, "b"), block("d", "", "a", "c"), keyed(t, "e", "", []string{"tester"}, "d"))))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "c", record.TaskRunning, stepPlace(1))
@@ -450,7 +450,7 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"reviewer:a"}, agents: []claim.Agent{"rev-a"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "b", steps: []string{"tester:b"}, agents: []claim.Agent{"test-b"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "c", steps: []string{"implementer:c", "tester:ct"}, agents: []claim.Agent{"impl-c", "test-c"}, needs: []string{"a", "b"}, state: state, place: place},
+		planTask{id: "c", steps: []string{"implementer:c", "tester:c"}, agents: []claim.Agent{"impl-c", "impl-c"}, needs: []string{"a", "b"}, state: state, place: place},
 		planTask{id: "d", steps: []string{"tester:d"}, agents: []claim.Agent{"test-d"}, needs: []string{"c"}, state: record.TaskWaiting})
 	if state.RunningOrHeld() {
 		seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -461,7 +461,7 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 	result := applyFacts(t, pool, engine)("new-base", laterVersion(t, root.Key, root.Generation, 2,
 		keyed(t, "a", "", []string{"reviewer:a"}),
 		keyed(t, "b", "", []string{"tester:b"}),
-		keyed(t, "c", "", []string{"implementer:c", "tester:ct"}, "a", "b")))
+		keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "a", "b")))
 	_, kept := tasksOf(t, pool, engine, root.Key)["d"]
 	if state == record.TaskWaiting {
 		mustTake(t, "new base of the waiting task", result)

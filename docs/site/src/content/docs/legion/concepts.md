@@ -148,6 +148,9 @@ gate and asks you nothing. The architect above it reviews each version of the ch
 question only you can answer goes up to the root's architect, which asks it on the root. Until the
 child's first phase starts, the architect above it keeps the child.
 
+A ready child can start after an ancestor signs off, without waiting for the ancestor to merge.
+The child's dependencies, the tree's design gate and admission capacity still apply.
+
 **The children do the work first.** An issue starts no phase of its own while Dispatch shows an
 open child under it, a child the architect has filed and not released yet included. Before its
 first phase, the architect is told so once, with a notice naming each open child and the Dispatch
@@ -192,11 +195,12 @@ The table below lists the default steps. A role keeps its session between its as
 after its issue leaves the workflow, so its next task reaches
 the same session. Under the Kubernetes runtime the pod is shorter-lived than the session: the
 daemon releases an issue's pod once no role of it has a turn in progress or a turn due for ten
-minutes and no working copy or bookmark of its workspace holds a commit that origin does not hold,
-nor the working copy a change, and the next wake for one of its roles — a
-task, a notice, a message to the role or to its session, or a CI settlement on a pull request's
-head — brings the pod back and resumes the same sessions where they stopped. A commit that no
-working copy and no bookmark reaches, such as a side head, is not kept.
+minutes and its workspace read finds neither a working-copy change nor a commit that origin does
+not hold under a working copy, bookmark, local tag or locally made side head. A release that retains
+the disk follows its retained-volume rule. The next wake for one of its roles — a task, a notice, a
+message to the role or to its session, or a CI settlement on a pull request's head — brings the pod
+back and resumes the same sessions where they stopped. A commit that an origin fetch left visible
+after origin rewrote or deleted its branch may not be kept.
 
 | Phase | Worker | What it does | GitHub identity |
 | --- | --- | --- | --- |
@@ -242,7 +246,9 @@ A step of such a role runs in the phase `step`: its agent does what the block's 
 Any other step may carry a key after its role, as in `planner:a implementer:a tester reviewer`.
 This records that one agent works those steps.
 A key holds lowercase letters, digits and hyphens, starts with a letter and holds at most 32 bytes.
-Legion refuses an attester that shares an implementation key with work it attests. The owner must still assign work so that an agent does not pass work it wrote.
+The owner gives a tester or reviewer that reads the work a key no implementation step holds.
+An agent passes no work it wrote.
+The owner keeps that rule, which Legion does not check.
 Legion stores each key's identity and reserves the name it held across plan versions.
 An agent with no key belongs to its task and step.
 An agent that needs a reserved name instead gets a numbered name such as `implementer-2`.
@@ -265,13 +271,6 @@ A later version must not remove a selected task's last implementation step while
 A task with an implementation step attests its own work, so it cannot name `attests`.
 An issue that started before task attestations keeps its original completion rules.
 Give a later plan for that run without `attests`.
-
-Registration refuses a step that shares an implementation key with a task it attests, unless the version can change neither task and the step already attested that task.
-It also refuses a step that gains a done input.
-An existing attester may keep its existing done inputs.
-Steps the version cannot change stay as registered.
-An owner can correct a waiting task's shared key in the same version.
-A refusal keeps the plan in force and starts no steps.
 
 The owner writes the plan as the issue's `plan.md` document, with a `plan_task` block for each task,
 such as `:::plan_task{#a steps="implementer reviewer"}`, whose text says what the task must deliver, and
@@ -311,6 +310,7 @@ Legion refuses a new plan that leaves an implementation task with no attester, a
 The refusal names the task and how to attest it.
 The daemon logs the issue, version and reason for each task in the `plan_refused_unattested` event.
 Legion judges this rule when it records the version, against the plan in force then, after the checks above: a plan that both breaks one of those checks and leaves a task unattested is refused for the first, and for the second when it is given again.
+A step the version keeps as Legion stored it is judged at the type its role had when it was stored, as the work is judged when it runs, so a role whose type the deployment changed since attests only where its stored type does; a step the version writes takes its role's type now.
 For an issue whose experiment group runs the project's default steps, the version is refused `PLAN_NOT_TAKEN`, as any version that changes more than the text of the task `default` is.
 A plan given before the issue's work starts, over a plan in force that only earlier owners gave, is a new plan, since the issue's first step passes that plan over.
 A give again of the version in force, and a later version that leaves such a task of the plan in force as it was (a task the version does not change, unattested there too), are taken, and the daemon logs one warning, event `plan_would_refuse`, naming the issue, the version, the task and the same reason; a later release refuses them too.
@@ -320,7 +320,6 @@ no steps, runs the project's default steps, `projects.<KEY>.default_steps` in `l
 which are `planner implementer tester reviewer acceptance:owner` unless the project sets others;
 so does an issue whose work started before its owner gave it a plan, until the owner stops that
 task with `stop_task` and gives a plan whose one task replaces it.
-If an attester in `default_steps` shares an implementation step's key, `legion config check` fails and the daemon does not start.
 Set `default_steps` only once every daemon that reads the file runs a release that knows it: an
 earlier daemon refuses the whole file (`Unknown key "projects.<KEY>.default_steps"`).
 A version of `plan.md` that Dispatch serves as a stored file's bytes, one the document keeps from the file it was before a Markdown upload under `plan.md` made it the plan, is no plan: `register_plan` refuses it `409 PLAN_VERSION_STORED_FILE`, which names the version and asks for a version of the plan written as Markdown, and records nothing, never a plan with no tasks.
@@ -363,7 +362,7 @@ An implementation author's pass is not independent evidence.
 With no reviewer step, no reviewer approves the head, so on a base that
 requires an approving review the merger waits and tells the architect which review is missing.
 The implementer then writes the pull request body's `Look at first` and `Not proven / risk` lines
-at each round, and before each completion, its retro's included, answers and resolves each bot
+at its handoff in each round, and before each completion, its retro's included, answers and resolves each bot
 review thread still open, naming each one it declined to the architect. With no acceptance step,
 the last step passing starts the merger and the retro together, and the retro reports a requirement
 it finds unmet as a defect to the architect of the tree's root; a parent that gets there while
@@ -985,13 +984,21 @@ A child held at `admitted` under its root starts at the root's merge, and the ro
 for it.
 Each read of the checks also reads the issue's children from Dispatch, so a child that the
 architect files holds the close as soon as Dispatch holds it.
+A read of the checks that fails is made again 1 s later, then twice as long after each failure, up to an hour.
+A recorded result, a new version or an approval of the Verification document, or another event that changes what the close waits for makes it at once, and so does Legion's hourly tick.
+When a read of the project's checks answers, each read that began failing since the previous answer is made at once, and such a read that was in flight then and fails is made again on the short backoff, within 64 s.
+So after an outage in which every read of the project failed, a close waits about a minute at most after the project's first read that answers.
+That first read can itself come up to an hour after the outage ends, where no event asks for a read sooner.
+A read that kept failing while other reads answered, as one issue's results can, is made at its own hourly retry or at Legion's hourly tick, so its close can wait up to an hour after its route recovers.
+A read that nothing will use is not made.
+When the issue leaves the workflow, the read that waits to run is dropped, unless an open production check of the issue will read it at its next look.
 A role's word that the issue is done closes nothing: the close reads the checks.
 
 An `after_merge` read counts when its first matching repository and base-branch basis names the recorded merge.
 It also counts at a later merge on that same repository and base when the daemon proves that the later merge contains the recorded one.
 The proof binds both merge commits, the repository and the base branch to that read.
 A missing or failed proof leaves a different merge unread.
-Legion reads again on its existing backoff.
+Legion reads again within the hour.
 Dispatch's basis and computed result stay unchanged, so a counted fail still starts the next change.
 A `before_merge` check still needs its pass at the recorded primary pull request's final head.
 A pass at an independent repair's head cannot replace it.
@@ -1283,8 +1290,9 @@ published to your deploy role, with no reply awaited), reads whether production 
 and ends one of three ways:
 `pass`, once the agent drove the change in production through a user's own access path, drove each
 requirement of the issue only the deploy can show as the requirement names it, and recorded a
-result of each check the look's task names, naming what woke the look, with each result's line on
-the pull request;
+result of each check the look's task names, naming what woke the look (Dispatch keeps the results:
+the pull request's one `Checks:` line names `dispatch results --issue <KEY>`, which shows them, and
+the pull request's full head commit);
 `pending`, when production does not carry the merge yet, or an observation a requirement names has
 not happened yet;
 or `fail`, a requirement observed as not met, or a defect of the change, naming the issue, the pull

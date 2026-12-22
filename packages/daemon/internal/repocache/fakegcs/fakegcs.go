@@ -512,7 +512,7 @@ func (r *Running) Wait() error {
 
 // Close stops the double: it ends every request's context, then stops the server with Shutdown, on
 // a context already ended so that it waits for no request, before Close, so that no handler starts
-// on a connection the stop closed after reading its request's headers (docs/testing.md, "A fake HTTP
+// on a connection the stop closed after reading its request's headers (docs/testing/a-fake-http-server-whose-client-gives-up-on-requests.md, "A fake HTTP
 // server whose client gives up on requests"), and waits for the serving goroutine to return.
 func (r *Running) Close() error {
 	r.cancel()

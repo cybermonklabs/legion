@@ -1,15 +1,18 @@
-"""dispatch_checkout_builds: the two builds of this tree's envoy-dispatch that
-dispatch_checkout_builds_test runs, made once by an action Bazel caches rather than in the test
-(checkout-builds.sh): one with a block schema manifest a version ahead, swapped in by a Go overlay
-(older_build_test.go), and one stamped with the commit of the files it is built from
-(legion_observations_process_test.go).
+"""dispatch_checkout_builds: the three builds of this tree's envoy-dispatch that
+dispatch_checkout_builds_test and dispatch_merge_bot_runtime_test run, made once by one action
+Bazel caches rather than in the tests (checkout-builds.sh): one with a block schema manifest a
+version ahead, swapped in by a Go overlay (older_build_test.go); one stamped with the commit of the
+files it is built from (legion_observations_process_test.go, and the merge bot runtime proof's
+server); and that stamped build with the merge bot's step-completion log, swapped in by a Go
+overlay of its bot.go (the merge bot runtime proof's inactive cases). The three share the action's
+Go build cache.
 
-Neither is a go_binary: an overlay replaces a file a package embeds, and that commit is known only
-once the files are read, never at analysis. The action reaches no network: its modules come from
-@go_module_proxy, the declared GOPROXY=file:// tree of every module go.work's modules require. It
-runs the host's tar and git, which its key does not hold: the commit git writes for the files, with
-a fixed author, committer, date and message, is fixed by git's object format, so the declared files
-are a sound key for it."""
+None is a go_binary: an overlay replaces a file a package embeds or compiles, and that commit is
+known only once the files are read, never at analysis. The action reaches no network: its modules
+come from @go_module_proxy, the declared GOPROXY=file:// tree of every module go.work's modules
+require. It runs the host's tar and git, which its key does not hold: the commit git writes for the
+files, with a fixed author, committer, date and message, is fixed by git's object format, so the
+declared files are a sound key for it."""
 
 # Before these builds became an action, the test's Go processes held 5,216 MB at once in
 # run 50601219288's test-arm64 (3), 08:35:10Z. Reserve that peak with a tenth more and two CPUs.
@@ -55,7 +58,7 @@ def _dispatch_checkout_builds_impl(ctx):
         execution_requirements = {"block-network": "1"},
         mnemonic = "DispatchCheckoutBuilds",
         resource_set = _checkout_builds_resources,
-        progress_message = "Building the newer-schema and the stamped envoy-dispatch of %{label}",
+        progress_message = "Building the stamped, the newer-schema and the merge bot step-logging envoy-dispatch of %{label}",
     )
     return [DefaultInfo(files = depset([output]), runfiles = ctx.runfiles(files = [output]))]
 
@@ -82,5 +85,5 @@ dispatch_checkout_builds = rule(
         "_proxy": attr.label(default = "@go_module_proxy//:proxy", allow_single_file = True),
     },
     toolchains = ["@rules_go//go:toolchain"],
-    doc = "envoy-dispatch-newer, envoy-dispatch-observations and COMMIT, built once from the package's main in this tree (checkout-builds.sh).",
+    doc = "envoy-dispatch-observations, COMMIT, envoy-dispatch-newer with newer-blocks.json, and envoy-dispatch-runtime-inactive, built once from the package's main in this tree (checkout-builds.sh).",
 )

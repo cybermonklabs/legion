@@ -65,7 +65,7 @@ func TestADefectAVersionGivesBackJoinsTheOpenChange(t *testing.T) {
 		t.Fatalf("defect %d after the return = %+v, want it carried by the change, generation %d, for a", id, row, changeGeneration)
 	}
 	mustTake(t, "the owner's stop of a", rig.fact(ownersStop(t, rig.issue(waitRoot), "a")))
-	mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, changeGeneration, 2, block("b", ""), keyed(t, "c", "", []string{"implementer:c", "tester:ct"}, "b"))))
+	mustTake(t, "version 2", rig.fact(laterVersion(t, waitRoot, changeGeneration, 2, block("b", ""), keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "b"))))
 	if row := defect("after version 2 removed a"); row.carriedBy != 0 || row.merged || row.withdrawn {
 		t.Fatalf("defect %d after version 2 = %+v, want it given back: open and carried by no generation", id, row)
 	}

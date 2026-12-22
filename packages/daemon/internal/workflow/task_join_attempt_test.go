@@ -32,7 +32,7 @@ func TestALateEndOfAnEarlierJoinDoesNotEndTheNextJoinsWait(t *testing.T) {
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskDone, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, state: record.TaskDone, place: stepPlace(1)},
-		planTask{id: "d", steps: []string{"implementer:d", "tester:dt"}, agents: []claim.Agent{"impl-d", "test-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting})
+		planTask{id: "d", steps: []string{"implementer:d", "tester:d"}, agents: []claim.Agent{"impl-d", "impl-d"}, needs: []string{"a", "c"}, state: record.TaskWaiting})
 	seedTaskBranch(t, pool, root.Key, "a", "legion/"+root.Key)
 	seedTaskBranch(t, pool, root.Key, "c", "legion/"+root.Key+".c")
 	apply := applyFactsRaw(t, pool, engine)
@@ -52,7 +52,7 @@ func TestALateEndOfAnEarlierJoinDoesNotEndTheNextJoinsWait(t *testing.T) {
 
 	joinFactSpent(t, "the owner's stop of d", apply("stop-d", ownersStop(t, issueOf(t, pool, engine, root.Key), "d")))
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-		roleBlock("a", "implementer", ""), roleBlock("c", "implementer", ""), keyed(t, "d", " Again.", []string{"implementer:d", "tester:dt"}, "a", "c"))))
+		roleBlock("a", "implementer", ""), roleBlock("c", "implementer", ""), keyed(t, "d", " Again.", []string{"implementer:d", "tester:d"}, "a", "c"))))
 
 	if got := tasksOf(t, pool, engine, root.Key)["d"].JoinAttempt; got != 2 {
 		t.Fatalf("d's start again queued join attempt %d, want 2", got)

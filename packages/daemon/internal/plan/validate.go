@@ -372,12 +372,20 @@ func Validate(p Plan, d Deployment) []Refusal {
 
 // Unattested is each task of p with a step of the type implementation whose work no step attests
 // (unattestedTasks), in task order, bounded as reasons bounds each kind, since each implementation
-// task has at least one attesting step. The configuration loader warns of each in a project's
-// default steps; the workflow refuses each in a first plan, warns of each in the version in force
-// given again, and judges a later version against the plan in force (UnattestedSince).
-func Unattested(p Plan, d Deployment) []Refusal {
+// task has at least one attesting step. Each step has the type its role has among the roles of p
+// and d (RolesOf), as for a plan whose steps are all written anew: the configuration loader warns
+// of each in a project's default steps, and the workflow refuses each in a first plan.
+// UnattestedKept judges a plan whose stored steps the workflow keeps, and UnattestedSince a later
+// version against the plan in force.
+func Unattested(p Plan, d Deployment) []Refusal { return UnattestedKept(p, d, nil) }
+
+// UnattestedKept is Unattested where each step of a task kept holds has the type kept gives it, the
+// type stored with the step, which the engine judges it at (record.AttestingStep), and every other
+// step the type its role has. The workflow warns of each in the version in force given again, all
+// of whose stored steps it keeps.
+func UnattestedKept(p Plan, d Deployment, kept StepTypes) []Refusal {
 	var found reasons
-	for _, task := range unattestedTasks(p, RolesOf(p, d)) {
+	for _, task := range unattestedTasks(p, RolesOf(p, d), kept) {
 		task.add(p, &found)
 	}
 	return found.refusals()

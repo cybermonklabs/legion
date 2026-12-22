@@ -151,13 +151,13 @@ func TestAStoppedTaskStartsAgainOnlyWhereItsNeedsAreDone(t *testing.T) {
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer:b", "tester:bt"}, agents: []claim.Agent{"impl-b", "test-b"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "b", steps: []string{"implementer:b", "tester:b"}, agents: []claim.Agent{"impl-b", "impl-b"}, state: record.TaskRunning, place: stepPlace(1)},
 		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"impl-c"}, needs: []string{"a", "b", "d"}, state: record.TaskWaiting},
-		planTask{id: "d", steps: []string{"implementer:d", "tester:dt"}, agents: []claim.Agent{"impl-d", "test-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
+		planTask{id: "d", steps: []string{"implementer:d", "tester:d"}, agents: []claim.Agent{"impl-d", "impl-d"}, needs: []string{"a"}, state: record.TaskRunning, place: stepPlace(1)})
 	stopTasks(t, pool, root.Key, root.Generation, "b", "d")
 
-	given := laterVersion(t, root.Key, root.Generation, 2, block("a", ""), keyed(t, "b", " Again.", []string{"implementer:b", "tester:bt"}), block("c", "", "a", "b", "d"),
-		keyed(t, "d", " Again.", []string{"implementer:d", "tester:dt"}, "a"))
+	given := laterVersion(t, root.Key, root.Generation, 2, block("a", ""), keyed(t, "b", " Again.", []string{"implementer:b", "tester:b"}), block("c", "", "a", "b", "d"),
+		keyed(t, "d", " Again.", []string{"implementer:d", "tester:d"}, "a"))
 	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", given))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
@@ -192,11 +192,11 @@ func TestAStoppedTaskAtNoActKeepsItsPassWhenItStartsAgain(t *testing.T) {
 	root := stepRoot(t, pool, phase.Implementing)
 	seedTasks(t, pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer:a"}, agents: []claim.Agent{"impl-a"}, state: record.TaskRunning, place: stepPlace(1)},
-		planTask{id: "b", steps: []string{"implementer:b", "tester:bt"}, agents: []claim.Agent{"impl-b", "test-b"}, needs: []string{"a"}, state: record.TaskWaiting})
+		planTask{id: "b", steps: []string{"implementer:b", "tester:b"}, agents: []claim.Agent{"impl-b", "impl-b"}, needs: []string{"a"}, state: record.TaskWaiting})
 	stopTasks(t, pool, root.Key, root.Generation, "b")
 
 	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2, block("a", ""),
-		keyed(t, "b", " Again.", []string{"implementer:b", "tester:bt"}, "a"))))
+		keyed(t, "b", " Again.", []string{"implementer:b", "tester:b"}, "a"))))
 
 	tasks := tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
@@ -255,7 +255,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 							engine := returnEngine()
 							root := stepRoot(t, pool, phase.Merging)
 							seedTasks(t, pool, root.Key, root.Generation,
-								planTask{id: "a", steps: []string{"implementer:a", "tester:test-a"}, agents: []claim.Agent{"implementer", "tester"},
+								planTask{id: "a", steps: []string{"implementer:a", "tester:a"}, agents: []claim.Agent{"implementer", "tester"},
 									state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}})
 							const text = "The retry still runs after its budget expires."
 							const earlier = "An earlier generation's unrelated report."
@@ -280,13 +280,17 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 							apply := applyFacts(t, pool, engine)
 							mustTake(t, "the owner's stop of a", apply("stop-a", ownersStop(t, root, "a")))
 							fixing := func(text string) plan.Task {
-								return keyed(t, selection.task, text, []string{"implementer:" + selection.task, "tester:test-" + selection.task}, "need")
+								return keyed(t, selection.task, text, []string{"implementer:" + selection.task, "tester:" + selection.task}, "need")
 							}
 							// Every task's own tester attests its implementation, so each is done at its tester's pass.
-							need := keyed(t, "need", "", []string{"implementer:need", "tester:test-need"})
-							sibling := keyed(t, "sibling", "", []string{"implementer:sibling", "tester:test-sibling"}, "need")
+							need := keyed(t, "need", "", []string{"implementer:need", "tester:need"})
+							sibling := keyed(t, "sibling", "", []string{"implementer:sibling", "tester:sibling"}, "need")
+							// close, needing the fixing task and the sibling and never started, is the
+							// version's one task that no task needs, as intake requires (record.HoldPlanSinks);
+							// its own tester attests it, since the version adds it.
+							closing := keyed(t, "close", "", []string{"implementer:close", "tester:ct"}, selection.task, "sibling")
 							// The internal fact exercises needs without changing register_plan's public gate.
-							given := laterVersion(t, root.Key, root.Generation, 2, fixing(" Fix the retry."), need, sibling)
+							given := laterVersion(t, root.Key, root.Generation, 2, fixing(" Fix the retry."), need, sibling, closing)
 							mustTake(t, "version 2", apply("version-2", given))
 							fixText := given.Plan.Tasks[0].Text
 
@@ -302,7 +306,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 								}
 								return tasks
 							}
-							tasks := identity(selection.task, "need", "sibling")
+							tasks := identity(selection.task, "close", "need", "sibling")
 							assertTask(t, tasks, selection.task, record.TaskWaiting, record.TaskPlace{})
 							assertTask(t, tasks, "need", record.TaskRunning, stepPlace(1))
 							// The need is another task that starts in the same fact, after the restart carried the defect.
@@ -431,7 +435,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 							switch row.how {
 							case stoppedThenLaterVersion:
 								mustTake(t, "the owner's stop of the waiting fixing task", apply("stop-fixing", ownersStop(t, root, selection.task)))
-								again := laterVersion(t, root.Key, root.Generation, 3, fixing(" Fix the retry and its budget."), need, sibling)
+								again := laterVersion(t, root.Key, root.Generation, 3, fixing(" Fix the retry and its budget."), need, sibling, closing)
 								mustTake(t, "version 3", apply("version-3", again))
 								fixText = again.Plan.Tasks[0].Text
 							case stoppedThenTodo:
@@ -443,7 +447,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 								mustTake(t, "the person's todo", apply("todo", personsTodo(root.Key)))
 							case removedBesideAnother:
 								mustTake(t, "version 3", apply("version-3", laterVersion(t, root.Key, root.Generation, 3, need, sibling,
-									keyed(t, "c", "", []string{"implementer:c", "tester:test-c"}, "sibling"))))
+									keyed(t, "c", "", []string{"implementer:c", "tester:c"}, "sibling"))))
 								assertTask(t, identity("c", "need", "sibling"), "c", record.TaskWaiting, record.TaskPlace{})
 								defectStands("after a version removed the task a return carried it for", 0, false)
 								if held {
@@ -489,8 +493,8 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 								if held {
 									mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
 								}
-								replacing := laterVersion(t, root.Key, root.Generation, 3, keyed(t, "d", " Fix the retry.", []string{"implementer:d", "tester:test-d"}),
-									keyed(t, "e", "", []string{"implementer:e", "tester:test-e"}, "d"))
+								replacing := laterVersion(t, root.Key, root.Generation, 3, keyed(t, "d", " Fix the retry.", []string{"implementer:d", "tester:d"}),
+									keyed(t, "e", "", []string{"implementer:e", "tester:e"}, "d"))
 								mustTake(t, "version 3", apply("version-3", replacing))
 								tasks = identity("d", "e")
 								assertTask(t, tasks, "d", record.TaskRunning, stepPlace(1))
@@ -509,7 +513,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 								return
 							}
 							if row.how != needFinishes {
-								tasks = identity(selection.task, "need", "sibling")
+								tasks = identity(selection.task, "close", "need", "sibling")
 								assertTask(t, tasks, selection.task, record.TaskWaiting, record.TaskPlace{})
 								assertTask(t, tasks, "need", record.TaskRunning, stepPlace(1))
 								if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, selection.task); len(starts) != 0 {
@@ -524,7 +528,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 							taskPull("need")
 							passes("need")
 
-							tasks = identity(selection.task, "need", "sibling")
+							tasks = identity(selection.task, "close", "need", "sibling")
 							assertTask(t, tasks, "need", record.TaskDone, stepPlace(2))
 							assertTask(t, tasks, selection.task, record.TaskRunning, stepPlace(1))
 							for _, start := range startsOfTask(t, pool, root.Key, claim.RoleImplementer, "need") {
@@ -533,7 +537,7 @@ func TestARestartedTaskDisclosesCarriedDefectsAfterItsNeedsAreDone(t *testing.T)
 							if held {
 								noChildHold()
 							}
-							tasks = identity(selection.task, "need", "sibling")
+							tasks = identity(selection.task, "close", "need", "sibling")
 							assertTask(t, tasks, selection.task, record.TaskRunning, stepPlace(1))
 							if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Implementing || issue.ChildrenWait != nil {
 								t.Fatalf("after readiness and any child wait: issue %+v, task %+v; want implementing with no held start",
@@ -565,7 +569,7 @@ func TestAChildHeldRestartDisclosesItsCarriedDefect(t *testing.T) {
 	engine := returnEngine()
 	root := stepRoot(t, pool, phase.Merging)
 	seedTasks(t, pool, root.Key, root.Generation,
-		planTask{id: "a", steps: []string{"implementer:a", "tester:test-a"}, agents: []claim.Agent{"implementer", "tester"},
+		planTask{id: "a", steps: []string{"implementer:a", "tester:a"}, agents: []claim.Agent{"implementer", "tester"},
 			state: record.TaskRunning, place: record.TaskPlace{Kind: record.PlaceMerge}})
 	const text = "The retry still runs after its budget expires."
 	const earlier = "An earlier generation's unrelated report."
@@ -587,7 +591,7 @@ func TestAChildHeldRestartDisclosesItsCarriedDefect(t *testing.T) {
 	apply := applyFacts(t, pool, engine)
 	mustTake(t, "the owner's stop of a", apply("stop-a", ownersStop(t, root, "a")))
 	mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
-	fixing := keyed(t, "a", " Fix the retry.", []string{"implementer:a", "tester:test-a"})
+	fixing := keyed(t, "a", " Fix the retry.", []string{"implementer:a", "tester:a"})
 	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, fixing)))
 
 	issue := issueOf(t, pool, engine, root.Key)

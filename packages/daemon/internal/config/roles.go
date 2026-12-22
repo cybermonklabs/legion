@@ -318,8 +318,9 @@ func checkDeploymentRoleKeys(cfg Config) ([]string, error) {
 
 // checkDefaultSteps holds each project's `default_steps` to the checks a plan of the one task
 // `default` with those steps passes against the deployment's roles, Legion's and those of `roles`
-// (plan.Refusals and plan.DefaultAttesterRefusals), so the steps a task with none runs are steps
-// this release carries out. A refusal names the project and then gives each reason. Steps that leave the
+// (plan.Refusals: plan.Supported, then plan.Validate), so the steps a task with none runs are
+// steps this release carries out. The projects are judged in the order of their keys, and a
+// refusal names the key, then gives every reason of both checks. Steps it takes that leave the
 // task with a step of the type implementation that no step attests (plan.Unattested) give one
 // warning line naming the key, which boot logs and `legion config check` prints (Config.Warnings):
 // this release takes such steps, so a deployment learns what a release that refuses them would
@@ -336,8 +337,7 @@ func checkDefaultSteps(cfg Config) ([]string, error) {
 		}
 		field := projectField(key, cfg.Projects[key])
 		task := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
-		refusals := append(plan.Refusals(task, deployment), plan.DefaultAttesterRefusals(steps, deployment)...)
-		if len(refusals) > 0 {
+		if refusals := plan.Refusals(task, deployment); len(refusals) > 0 {
 			reasons := make([]string, len(refusals))
 			for i, refusal := range refusals {
 				reasons[i] = refusal.Reason
