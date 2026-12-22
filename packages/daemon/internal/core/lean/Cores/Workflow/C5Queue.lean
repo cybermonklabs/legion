@@ -334,7 +334,8 @@ theorem OccupantBefore.trans {a b c : AgentOccupant} (ab : OccupantBefore a b)
 
 theorem put_occupants_pairwise {l : List AgentOccupant} (hl : l.Pairwise OccupantBefore) (v : AgentOccupant) :
     (put l v compareOccupants).Pairwise OccupantBefore := by
-  refine put_pairwise (fun _ _ => Iff.rfl) (fun _ _ _ => OccupantBefore.trans) ?_ ?_ hl v
+  refine put_pairwise (R := OccupantBefore) (cmp := compareOccupants) (fun _ _ => Iff.rfl)
+    (fun _ _ _ ab bc => OccupantBefore.trans ab bc) ?_ ?_ hl v
   · intro a b hlt heq
     have hgt : compareOccupants a b = .gt := by
       cases h : compareOccupants a b
@@ -355,13 +356,21 @@ theorem occupant_unique {l : List AgentOccupant} (hl : l.Pairwise OccupantBefore
   | nil => simp at ha
   | cons x l ih =>
     rw [List.pairwise_cons] at hl
-    rcases List.mem_cons.mp ha with rfl | ha <;> rcases List.mem_cons.mp hb with rfl | hb
-    · rfl
-    · have := hl.1 b hb
-      exact absurd this (by change compare (x.task, x.place) (b.task, b.place) ≠ .lt; simp [h])
-    · have := hl.1 a ha
-      exact absurd this (by change compare (x.task, x.place) (a.task, a.place) ≠ .lt; simp [h])
-    · exact ih hl.2 ha hb
+    rcases List.mem_cons.mp ha with hxa | ha
+    · rcases List.mem_cons.mp hb with hxb | hb
+      · exact hxa.trans hxb.symm
+      · subst a
+        have hb' := hl.1 b hb
+        change compare (x.task, x.place) (b.task, b.place) = .lt at hb'
+        rw [h, Std.compare_self] at hb'
+        cases hb'
+    · rcases List.mem_cons.mp hb with hxb | hb
+      · subst b
+        have ha' := hl.1 a ha
+        change compare (x.task, x.place) (a.task, a.place) = .lt at ha'
+        rw [← h, Std.compare_self] at ha'
+        cases ha'
+      · exact ih hl.2 ha hb
 
 end OccupantOrder
 

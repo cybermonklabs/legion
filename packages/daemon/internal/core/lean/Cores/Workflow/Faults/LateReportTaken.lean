@@ -90,6 +90,7 @@ reviewer's report arrives after that, with its row still uncompleted (`lateRevie
 def cTask : Task :=
   { (default : Task) with
     id := "c", line := [reviewStep, mergeStep], «at» := 1, state := TaskRunning, needs := ["a"],
+    attestationTargets := some ["a"],
     wait := WaitAttestation, joinedHead := "c1", joinedInputs := [{ key := "a", head := "a1" }], joinAttempt := 1,
     pullState := PullRequestOpen, pullHead := "c1" }
 
@@ -154,6 +155,12 @@ theorem controls :
       reviewerRun lateReport true true = "" ∧
     attestCodeOld { lateState with tasks := [{ aTask with pullState := PullRequestOpen }, cTask] } cTask reviewerRow
       reviewerRun lateReport true true = "" := by
+  decide +kernel
+
+/-- A dependency omitted from the plan's attestation targets does not receive a return. -/
+example :
+    let unnamed := { lateState with tasks := [aTask, { cTask with attestationTargets := none }] }
+    (step unnamed (NewReport 200 lateReport)).1.tasks.getD 0 default = aTask := by
   decide +kernel
 
 /-- The rule 14c of 498990ec refuses the late report that main takes. -/

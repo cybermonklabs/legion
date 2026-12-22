@@ -319,6 +319,7 @@ theorem testingEvent_settles (K R : Stepping → Prop) (Q : State × List Effect
     (hMerge : e.cause = CauseMergeReturn → R (ciMergeReturn { s, effects := [], «at» } e.wait))
     (hReview : e.cause = CauseCIReview → R (ciReviewResult { s, effects := [], «at» } e.wait.task))
     (hReturn : e.cause = CauseCIStepReturn → R (ciStepReturn { s, effects := [], «at» } e.wait))
+    (hFixBound : ∀ st, R st → R (ciFixBound st e.wait))
     (hbounds : ∀ (st : Stepping) (ws : List TestingWait), R st → R { st with s.waitBounds := ws })
     (hQ : ∀ st, R st → Q (st.s, st.effects)) : Q (testingEvent s «at» e) := by
   have hD : R (testingDispatch s «at» e) := by
@@ -333,7 +334,11 @@ theorem testingEvent_settles (K R : Stepping → Prop) (Q : State × List Effect
   unfold testingEvent
   dsimp only
   split
-  · exact hQ _ (hbounds _ _ hD)
+  · apply hQ
+    apply hbounds
+    split
+    · exact hFixBound _ hD
+    · exact hD
   · exact hQ _ hD
 
 /-- The `testing` event keeps every property its decisions, the settle of the attestations and the drop of a pending
@@ -344,9 +349,10 @@ theorem testingEvent_keeps (K : Stepping → Prop) (Q : State × List Effect →
     (hMerge : e.cause = CauseMergeReturn → K (ciMergeReturn { s, effects := [], «at» } e.wait))
     (hReview : e.cause = CauseCIReview → K (ciReviewResult { s, effects := [], «at» } e.wait.task))
     (hReturn : e.cause = CauseCIStepReturn → K (ciStepReturn { s, effects := [], «at» } e.wait))
+    (hFixBound : ∀ st, K st → K (ciFixBound st e.wait))
     (hbounds : ∀ (st : Stepping) (ws : List TestingWait), K st → K { st with s.waitBounds := ws })
     (hQ : ∀ st, K st → Q (st.s, st.effects)) : Q (testingEvent s «at» e) :=
-  testingEvent_settles K K Q s «at» e h0 hdec hsettle (fun _ h => h) hMerge hReview hReturn hbounds hQ
+  testingEvent_settles K K Q s «at» e h0 hdec hsettle (fun _ h => h) hMerge hReview hReturn hFixBound hbounds hQ
 
 end Workflow.TestingFrame
 

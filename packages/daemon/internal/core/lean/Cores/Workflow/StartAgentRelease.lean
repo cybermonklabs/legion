@@ -193,7 +193,7 @@ theorem ready_facts {s : State} {i : Nat} {w : AgentWaiter} {t : Task} (hk : s.r
   intro b hb hbt hbc
   cases hm : agentsMatch (startIdentity s t (stepAt t t.«at»).1 w.claim) ⟨b.agent, b.claimAgent⟩
   · rfl
-  · exact (hnr ⟨b, hb, fun h => hbt (h.trans hid.symm), hbc, (sameAgent_iff _ _).2 hm⟩).elim
+  · exact (hnr (Or.inr ⟨b, hb, Or.inl (fun h => hbt (h.trans hid.symm)), hbc, (sameAgent_iff _ _).2 hm⟩)).elim
 
 /-! ## Occupants put in by task, without a forget -/
 
@@ -222,7 +222,7 @@ theorem PutAgents.keep {L R : List AgentOccupant} {x : String} (h : PutAgents L 
   · exact mem_put_of_ne ha (by rw [hv]; exact hax)
 
 theorem PutAgents.sorted {L R : List AgentOccupant} {x : String} (h : PutAgents L R x)
-    (hl : L.Pairwise (fun a b => a.task < b.task)) : R.Pairwise (fun a b => a.task < b.task) := by
+    (hl : L.Pairwise OccupantBefore) : R.Pairwise OccupantBefore := by
   rcases h with rfl | ⟨v, -, rfl⟩
   · exact hl
   · exact put_pairwise_task hl v

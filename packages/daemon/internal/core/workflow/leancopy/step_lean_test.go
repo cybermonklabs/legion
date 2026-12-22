@@ -6320,6 +6320,44 @@ func TestStepAgreesWithLean(t *testing.T) {
 			}
 		}
 	})
+	t.Run("ci_repair_reservation_is_separate_from_primary_place", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, agent string
+			wantStart   bool
+		}{
+			{name: "different_agent", agent: "reviewer", wantStart: true},
+			{name: "same_agent", agent: "implementer"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				start := workflow.State{Issue: genIssue, Generation: 3, LeavesCI: true, RunningAgentsKnown: true,
+					Tasks: []workflow.Task{{ID: "a", At: 2, State: workflow.TaskRunning, Wait: workflow.WaitAgent, BranchHead: "head",
+						Line: []workflow.LineStep{
+							{Phase: workflow.Implementing, Role: workflow.Implementer, Claim: "impl", Agent: "implementer", Implements: true},
+							{Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "review", Agent: tc.agent},
+						}}},
+					Tested: []workflow.TestedStates{{Task: "a", Head: "head", SetKnown: true, Checks: []string{"unit"},
+						States: []workflow.CheckState{{Check: "unit", State: "no", CICase: "failure", Ended: true}}}}}
+				events := []workflow.Event{workflow.NewSettle(100), workflow.NewAwaitAgent(200,
+					workflow.Owe{Task: "a", Place: 2, Phase: workflow.Reviewing, Role: workflow.Reviewer, Claim: "review"})}
+				_, effects := goAnswers(start, events)
+				if !slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectOweTask && e.Owe.Place == 1
+				}) {
+					t.Fatalf("control: settle did not start the repair at place 1: %+v", effects[0])
+				}
+				gotStart := slices.ContainsFunc(effects[1], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectOweTask && e.Owe.Place == 2
+				})
+				if gotStart != tc.wantStart {
+					t.Fatalf("primary start=%t, want %t: %+v", gotStart, tc.wantStart, effects[1])
+				}
+				d, err := compareWithLean(leancopy.Copy, goWorkflow, start, events, nil)
+				if err != nil || d != nil {
+					t.Fatalf("disagreement=%v error=%v", d, err)
+				}
+			})
+		}
+	})
 	for _, c := range stepCases() {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
