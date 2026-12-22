@@ -642,7 +642,7 @@ const expected: Record<string, readonly ExpectedRow[]> = {
       text: 'User set the goal: "Count the letters of a.txt"\nUser set goal status: "active".',
     },
   ],
-  // The tools a recorded 0.171.0 session declared (smoke/rollout-0.171.0-tui.jsonl, line 3).
+  // The tools a recorded 0.171.0 session declared (rollout-0.171.0-tui.jsonl, line 3).
   "at_01a24e2c-9594-7013-a50a-6b05cc69879e": [
     {
       origin: "Codex tools",
@@ -3297,7 +3297,7 @@ async function childPageOf(
 
 /** A recorded Codex 0.171.0 terminal session with multi-agent V2 on, on a gpt-6 model, whose
  *  model sets V2 (`multi_agent_version` `v2`, its tools declared on its line 3). */
-const V2_TERMINAL = fixtureLines("smoke", "rollout-0.171.0-tui.jsonl")
+const V2_TERMINAL = fixtureLines("rollout-0.171.0-tui.jsonl")
 /** A recorded Codex 0.171.0 terminal session on gpt-5.5 with `[features] multi_agent_v2 = true`,
  *  whose one turn starts a subagent with `spawn_agent` and waits for it with `wait_agent`, and
  *  that subagent's own rollout, a fork of the session's history: run
