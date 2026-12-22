@@ -4774,7 +4774,8 @@
             "defaultBranch": "main",
             "architect": {
               "session": "ses_legion_1_architect",
-              "state": "idle",
+              "state": "running",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none",
               "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -4878,7 +4879,8 @@
             "status": "unrecorded",
             "architect": {
               "session": "",
-              "state": "launching",
+              "state": "starting",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none"
             },
@@ -5224,7 +5226,8 @@
             "defaultBranch": "main",
             "architect": {
               "session": "ses_legion_1_architect",
-              "state": "idle",
+              "state": "running",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none",
               "lastTurnStart": "2026-11-18T16:03:00Z",
@@ -5328,7 +5331,8 @@
             "status": "unrecorded",
             "architect": {
               "session": "",
-              "state": "launching",
+              "state": "starting",
+              "inTurn": false,
               "pluginContract": 0,
               "updateState": "none"
             },
