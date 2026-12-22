@@ -250,6 +250,7 @@ begin
         ('daemon_boot', 'exclusive', '{}'),
         ('dispatch_issue_refills', 'exclusive', '{}'),
         ('project_pauses', 'exclusive', '{}'),
+        ('project_releases', 'exclusive', '{}'),
         ('project_p0_bound_changes', 'exclusive', '{}'),
         ('state_admission_blocks', 'exclusive', '{}'),
         ('design_changes', 'exclusive', '{}'),

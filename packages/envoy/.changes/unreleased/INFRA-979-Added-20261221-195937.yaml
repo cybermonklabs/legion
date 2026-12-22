@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The event store can read an issue's parent, root and depth at a given time with
+  `events.issue_roots`, and its first recorded start with `events.first_starts`.
+  Both views include the Dispatch history load. Their `_public` views do not
+  expose links to private projects. After the migration, run the issue facts
+  fill in REFERENCE.md to recover parents from the events already stored.
+time: 2026-12-21T19:59:37Z
+custom:
+    Issue: INFRA-979
