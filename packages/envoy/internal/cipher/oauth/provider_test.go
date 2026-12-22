@@ -334,12 +334,12 @@ func TestDeviceAuthorizationOmitsTheCompleteURI(t *testing.T) {
 func TestARefusedDeviceRequestStoresNothing(t *testing.T) {
 	t.Parallel()
 	f := newFixture(t)
-	f.refuse = &oauth.Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID", Message: "the request object does not verify"}
+	const explanation = "the request object does not verify"
+	f.refuse = &oauth.Refusal{Status: http.StatusBadRequest, Code: "REQUEST_INVALID", Message: explanation}
 	status, headers, body := f.post(t, "/device_authorization", url.Values{"client_id": {oauthwire.ClientID}, "scope": {"machine"}}, nil)
-	description, _ := body["error_description"].(string)
-	if status != http.StatusBadRequest || body["error"] != "invalid_request" || body["code"] != "REQUEST_INVALID" ||
-		!strings.HasPrefix(description, "REQUEST_INVALID: ") {
-		t.Fatalf("refused request = %d %v, want 400 invalid_request with broker code REQUEST_INVALID", status, body)
+	if status != http.StatusBadRequest || len(body) != 3 || body["error"] != "invalid_request" ||
+		body["code"] != "REQUEST_INVALID" || body["error_description"] != "REQUEST_INVALID: "+explanation {
+		t.Fatalf("refused request = %d %v, want 400 with only error=invalid_request, code=REQUEST_INVALID, and error_description=%q", status, body, "REQUEST_INVALID: "+explanation)
 	}
 	if got := headers.Get("Content-Type"); got != "application/json" {
 		t.Errorf("refusal Content-Type = %q, want application/json", got)
