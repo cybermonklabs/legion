@@ -130,6 +130,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { legionProjectToken, roleToken, roleTopic } from "@legion/contracts";
+import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
 import { cliRefusals } from "@legion/envoy-client/dispatch-cli";
 import {
   commandName,
@@ -137,7 +138,6 @@ import {
   toolForCommand,
 } from "@legion/envoy-client/dispatch-command";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
-import { RECORD_HEAD } from "@legion/pi-shared/handoff-record";
 import type * as TypeScript from "typescript";
 import { z } from "zod";
 import type { TranscriptCall } from "./controller-p0-intake";
@@ -316,7 +316,7 @@ const nonEmpty = z.string().min(1);
  * `failures` and `failed`, which the prompt keeps in the handoff while the issue's checks hold no
  * results of them. */
 const TEST_HANDOFF_KEYS = {
-  head: z.string().regex(RECORD_HEAD),
+  head: z.string().regex(COMMIT_ID_PATTERN),
   note: z.string().optional(),
   implementerProof: z.looseObject({ verdict: z.enum(["verified", "rejected"]), how: nonEmpty }),
   failures: z.array(z.looseObject({ check: z.string(), evidence: z.string() })).optional(),
@@ -324,7 +324,7 @@ const TEST_HANDOFF_KEYS = {
 };
 /** The tester's handoff as the tester role's prompt spells it (the `test` shape; nothing in the
  * daemon holds it to one), as far as the score reads it: `head`, the commit the tester tested, as
- * 40 lower-case hexadecimal characters (pi-shared's `RECORD_HEAD`, as `recordHead` reads it); a
+ * a whole commit id (the contracts' COMMIT_ID_PATTERN, as pi-shared's `reportHead` reads it); a
  * `note`, whose length the score does not read; the verdict on the implementer's recorded
  * results; and the failures, each naming the check it is against, with their count. What the
  * tester ran is no part of the handoff: it is a result recorded against a `check` block of the

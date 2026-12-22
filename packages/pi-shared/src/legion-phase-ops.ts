@@ -184,7 +184,7 @@ const planReason = legionPlanReasonRules(z.string({ error: PLAN_REASON_REQUIRED 
 
 /** The refusal of a `report` that is no text of one JSON object. */
 const REPORT_REFUSAL =
-  'handoff_complete\'s report is the text of one JSON object, as {"head":"<the 40-character commit your work was done against>","note":"<what the next role needs>"} is';
+  'handoff_complete\'s report is the text of one JSON object, as {"head":"<the whole commit id your work was done against>","note":"<what the next role needs>"} is';
 
 /** `handoff_complete`'s `report`: the step's handoff report, which the daemon writes as the
  * phase's handoff record (`LegionHandoffCompleteRequest`'s `report`, which goes on the wire as
@@ -615,10 +615,10 @@ export function legionToolDescription(host: {
     "When the work you attest reads several inputs, name the unmerged input whose work can carry the fix. " +
     "Work whose own pull request merged is on main, and no return takes it back: a failure that names only such inputs is refused (FAILED_INPUTS_ON_MAIN), unspent; pass the step instead, a reviewer after approving the pull request, and tell the architect what fails on main. " +
     "A planning, implementing, testing or reviewing phase completes with `report`, its handoff report: the text of one JSON object of at most " +
-    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give. ` +
+    `${DISPATCH_HANDOFF_BODY_MAX.toLocaleString("en-US")} bytes, holding \`head\`, the whole commit id (${COMMIT_ID_RULE_WORDS}) of the commit the work it reports was done against, and the fields your role's instructions give. ` +
     "The daemon writes it as the phase's handoff record on the Dispatch issue, naming your session as the step's, and hands it to the next step. " +
     "This call reads the phase the daemon's record names for your claim's completion (`completionPhase`), the phase you work or, once the issue has moved on, the one your run left, " +
-    "and sends `commit`, the head your report names where it is that 40-character lower-case commit, and none for a planner's, tester's or reviewer's report whose head has another shape. " +
+    "and sends `commit`, the head your report names where it is a whole commit id, and none for a planner's, tester's or reviewer's report whose head has another shape. " +
     `The daemon refuses a tester's report whose commit is not a whole commit id, ${COMMIT_ID_RULE_WORDS} (INVALID_COMMIT), since that commit names the head whose check states decide the move. ` +
     "In implementing, the implementer's must be the commit its " +
     "working copy stands on, `@-`, pushed to its task's branch at origin (`legion/<issue>@origin` for the task that holds the issue's own branch), so push the branch first; the merger's completion, a step of a role of the deployment or of the issue's plan, and the completion of the phase retro, which a run that started before this release keeps before the merge, send the commit the working copy stands on, and the daemon refuses a report on any of them (HANDOFF_REPORT_UNEXPECTED); a phase you left, completed with no report, sends that commit too. It " +

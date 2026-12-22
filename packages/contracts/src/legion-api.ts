@@ -3465,18 +3465,18 @@ export function legionHandoffReportRules(
  * (`HANDOFF_REPORT_UNEXPECTED`). A completion sent again at the same key with another report is
  * refused `HANDOFF_RETRY_CHANGED`, and one whose record Dispatch did not take
  * `DISPATCH_WRITE_FAILED`, which the same completion sent again cures. `commit` on such a
- * completion is the head the report names (`head`, the 40-character lower-case commit the work the
- * report covers was done against), which is what a completion of an earlier phase entry is taken
- * at. The plugin refuses the implementer's completion before it goes when its `implement` report
- * names no head, when the commit its task's working copy stands on (`@-`, in the directory the
- * task's `Working copy:` line names, `"$LEGION_WORKSPACE"` for the task that holds the issue's own
- * branch) is not on its task's branch at origin (`legion/<issue>@origin` for that task), and when
- * the report's head is not that pushed `@-`; a report naming no head leaves the planner's, the
- * tester's and the reviewer's completion without one. Retro and every completion of a phase its
- * role does not work report the commit the workspace stands on instead, the merger's reports the
- * head the merger merged, and a check report or a report of the retro after a close carries
- * neither commit nor report (nothing was pushed), so both are optional here, and the daemon
- * requires each where it applies. A named check report with either of these phase fields is
+ * completion is the head the report names (`head`, the whole commit id, COMMIT_ID_PATTERN, of the
+ * commit the work the report covers was done against), which is what a completion of an earlier
+ * phase entry is taken at. The plugin refuses the implementer's completion before it goes when its
+ * `implement` report names no head, when the commit its task's working copy stands on (`@-`, in
+ * the directory the task's `Working copy:` line names, `"$LEGION_WORKSPACE"` for the task that
+ * holds the issue's own branch) is not on its task's branch at origin (`legion/<issue>@origin` for
+ * that task), and when the report's head is not that pushed `@-`; a report naming no head leaves
+ * the planner's, the tester's and the reviewer's completion without one. Retro and every completion
+ * of a phase its role does not work report the commit the workspace stands on instead, the
+ * merger's reports the head the merger merged, and a check report or a report of the retro after a
+ * close carries neither commit nor report (nothing was pushed), so both are optional here, and the
+ * daemon requires each where it applies. A named check report with either of these phase fields is
  * refused (`CHECK_PHASE_FIELDS_UNEXPECTED`).
  * The daemon refuses the implementer's completion of implementing, and records nothing, when the
  * open pull request on its task's branch is against another branch than the task's base, for a

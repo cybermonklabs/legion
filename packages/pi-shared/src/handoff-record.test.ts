@@ -35,6 +35,8 @@ const TIP = "210d53a9d1b109df97fbb5dd5041d659dbab1323";
  * branch's tip `TIP`, so a completion carrying it carries what the report says and not what jj
  * answered. */
 const HEAD = "9f2c81d4e6b70a35c9d8e1f4a2b6038d5c7e9a14";
+/** A head of a SHA-256 repository, whose whole commit id is 64 lower-case hexadecimal characters. */
+const SHA256_HEAD = "5d0f3c8a92e14b7d6a0c5e3f81b29d4a7c6e0f1b3a5d8c2e9f4b7a1d0c3e6f8b";
 const REMOTE = 'remote_bookmarks(exact:"legion/LEGION-208", exact:"origin")';
 /** A handoff report as a file-backed role writes it: its stamps and the head its work was done
  * against, which `head` may be left out of or given any shape. */
@@ -281,6 +283,28 @@ test("a report naming no head, or one of another shape, leaves those three witho
       ).resolves.toEqual({ report });
       expect(calls).toEqual([]);
     }
+  }
+});
+
+// The daemon takes a tester's commit of either length (commitid.Valid) and refuses any other
+// shape (INVALID_COMMIT), so the tester's completion sends the head its report names exactly where
+// it is a whole commit id, and sends no commit for a head that is not one.
+test("a tester's report sends its head as the commit exactly where it is a whole commit id", async () => {
+  const tester = { phase: "testing", completionPhase: "testing", role: "tester", env } as const;
+  for (const head of [HEAD, SHA256_HEAD]) {
+    const { jj, calls } = fakeJj();
+    const report = body(head);
+    await expect(findHandoffReport({ ...tester, jj, report })).resolves.toEqual({
+      commit: head,
+      report,
+    });
+    expect(calls).toEqual([]);
+  }
+  for (const head of [HEAD.toUpperCase(), HEAD.slice(0, 39), `${HEAD}\n`]) {
+    const { jj, calls } = fakeJj();
+    const report = body(head);
+    await expect(findHandoffReport({ ...tester, jj, report })).resolves.toEqual({ report });
+    expect(calls).toEqual([]);
   }
 });
 
@@ -584,7 +608,7 @@ test("an implementer whose report names no readable head is refused naming what 
       const { jj, calls } = fakeJj();
       await expect(findHandoffReport({ ...IMPLEMENTING, phase, env, jj, report })).rejects.toThrow(
         new Error(
-          'your implement report names no head: complete again with the report\'s `head` set to the 40-character lower-case commit you pushed as `@-`, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded'
+          'your implement report names no head: complete again with the report\'s `head` set to the whole commit id (40 lowercase hex characters, or 64 for a SHA-256 repository) of the commit you pushed as `@-`, as `jj -R "$LEGION_WORKSPACE" log -r @- --no-graph -T commit_id` prints it once the push succeeded'
         )
       );
       expect(calls).toEqual([]);
@@ -598,7 +622,7 @@ test("a phase the role works with no report is refused naming the report", async
     findHandoffReport({ phase: "testing", completionPhase: "testing", role: "tester", env, jj })
   ).rejects.toThrow(
     new Error(
-      "the tester's completion of testing carries its test report: call handoff_complete again with `report`, the text of one JSON object holding `head`, the 40-character lower-case commit the work it reports was done against, and the fields your role's instructions give"
+      "the tester's completion of testing carries its test report: call handoff_complete again with `report`, the text of one JSON object holding `head`, the whole commit id (40 lowercase hex characters, or 64 for a SHA-256 repository) of the commit the work it reports was done against, and the fields your role's instructions give"
     )
   );
   expect(calls).toEqual([]);
@@ -820,9 +844,8 @@ test("an implementer standing on another commit than the merged head of its dele
 
 test("an implementer whose branch is not on origin and whose pull request has no merged head is refused naming the push", async () => {
   // No pull request, an open one and one closed without a merge, each at `@-`, and merged ones
-  // whose record holds no head or a head that is no commit's 40 lower-case hexadecimal
-  // characters: a branch not on origin is a push the round forgot, and the branch is not read
-  // again.
+  // whose record holds no head or a head that is no whole commit id: a branch not on origin is a
+  // push the round forgot, and the branch is not read again.
   const cases: readonly LegionIssue["pullRequest"][] = [
     undefined,
     { ...MERGED, state: "open" },
