@@ -87,7 +87,7 @@ func emptyDatabase(t *testing.T) string {
 	t.Cleanup(admin.Close)
 
 	name := "legion_store_test_" + randomSuffix(t)
-	// A file copy of template1 (docs/testing.md, "A database a Go test creates").
+	// A file copy of template1 (docs/testing/a-database-a-go-test-creates.md, "A database a Go test creates").
 	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
 		t.Fatalf("create %s: %v", name, err)
 	}
@@ -853,6 +853,15 @@ func applyVersion(t *testing.T, store *Store, version int) {
 // claims.start_obligation: the store's read and write of a claim name it, so a fixture below it
 // that reads or writes a claim through the store applies it first (applyVersion).
 const claimStartObligationVersion = 20261217084906
+
+// claimWakePlaceVersion and claimAnsweredModelVersion are the versions of
+// 20261220022004_claim_wake_place and 20261220022005_claim_answered_model, which add
+// claims.wake_place and claims.answered_model: the store's read and write of a claim name both,
+// so a fixture below them that reads or writes a claim through the store applies them first.
+const (
+	claimWakePlaceVersion     = 20261220022004
+	claimAnsweredModelVersion = 20261220022005
+)
 
 // coreAgentWaitVersion is the version of 20261217084907_core_agent_wait, which adds
 // plan_tasks.agent_wait_effect: record's reads of a plan's tasks and of an issue's running steps

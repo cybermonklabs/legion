@@ -1092,98 +1092,102 @@ func proofFiles() map[string]string {
 	}
 }
 
+// TestTheProofRowsCoverEveryPairAndEveryFixedRuleOfTheRealNotes reads the checkout's module
+// (realEnvoy) and copies its every tracked file, so dispatch-modules_real_test runs it, the one
+// target that holds the module's files; TestTheProofRowsCoverEveryPairAndEveryFixedRule holds the
+// same rules over fixture trees.
+func TestTheProofRowsCoverEveryPairAndEveryFixedRuleOfTheRealNotes(t *testing.T) {
+	t.Parallel()
+	repo, err := findRepository(realEnvoy(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := makeProof(repo, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, problem := range p.problems {
+		t.Errorf("prove: %s", problem)
+	}
+	var table strings.Builder
+	p.print(&table)
+	for _, line := range strings.Split(strings.TrimSpace(table.String()), "\n") {
+		if !strings.HasPrefix(line, "run ") {
+			t.Log(line)
+		}
+	}
+	in := newProofInventory(t, p)
+	in.all(t)
+	in.report(t)
+	requireNamedGaps(t, in)
+
+	for _, name := range []string{contractPrefix + "api", contractPrefix + "asks", contractPrefix + "documents"} {
+		if !slices.Contains(p.runs[1].Rules, name) {
+			t.Errorf("Rules over run 2's tree = %v, want %s, a scratch contract's rule", p.runs[1].Rules, name)
+		}
+		if !slices.ContainsFunc(p.runs[1].Rows, func(r *proofRow) bool {
+			return slices.ContainsFunc(r.Imports, func(imp string) bool { return slices.Contains(r.Expected(imp), name) })
+		}) {
+			t.Errorf("no row of run 2 holds a refusal by %s", name)
+		}
+	}
+
+	t.Run("weborigin dropped from dispatch-lib", func(t *testing.T) {
+		restore := editTree(t, p, 1, tables.ArchitectureDir+"/dispatch-lib.md", func(text string) string {
+			return strings.Replace(text, "depends_on: [clock, weborigin]", "depends_on: [clock]", 1)
+		})
+		problems := recheck(t, p, 1)
+		restore()
+		recheck(t, p, 1)
+		if got := holding(problems, `"lib to internal/weborigin"`, "and the row's literal is a pass"); len(got) != 1 {
+			t.Errorf("with weborigin dropped from dispatch-lib's depends_on, prove's problems are %q; want the row lib to internal/weborigin named, whose literal is a pass", problems)
+		}
+	})
+
+	t.Run("one contract's rule removed from write's output", func(t *testing.T) {
+		restore := editTreeSections(t, p, 2, func(rules []rule, exclusions []exclusion) ([]rule, []exclusion) {
+			return slices.DeleteFunc(rules, func(r rule) bool { return r.Name == contractPrefix+"asks" }), exclusions
+		})
+		problems := recheck(t, p, 2)
+		restore()
+		recheck(t, p, 2)
+		if got := holding(problems, "Rules names the rule "+contractPrefix+"asks", "write made no such rule"); len(got) != 1 {
+			t.Errorf("with %sasks removed from run 2's lint file, prove's problems are %q; want that rule named", contractPrefix, problems)
+		}
+	})
+
+	t.Run("no zz_pgx.go in the use cases", func(t *testing.T) {
+		without := newProofInventory(t, withRows(p, func(r *proofRow) bool { return r.Kind != kindUsecasePgx }))
+		without.ruleFiles()
+		var usecases []string
+		for _, name := range without.ruleNames() {
+			if strings.HasPrefix(name, usecasePrefix) {
+				usecases = append(usecases, name)
+			}
+		}
+		if len(usecases) < 4 {
+			t.Errorf("Rules over the runs' trees name the use cases %v; want the scratch ones, zzalpha, zzbeta and zzgroup-zzop among them", usecases)
+		}
+		for _, name := range usecases {
+			if len(holding(without.gapsOf(kindUsecasePgx), name+" has no row")) == 0 {
+				t.Errorf("with no zz_pgx.go, the inventory does not name %s: %q", name, without.gapsOf(kindUsecasePgx))
+			}
+		}
+	})
+
+	t.Run("one contract's zz_http.go left out", func(t *testing.T) {
+		without := newProofInventory(t, withRows(p, func(r *proofRow) bool {
+			return r.Kind != kindContractHTTP || !strings.HasSuffix(r.Name, contractPrefix+"asks")
+		}))
+		without.ruleFiles()
+		if got := without.gapsOf(kindContractHTTP); len(got) != 1 || !strings.Contains(got[0], contractPrefix+"asks has no row") {
+			t.Errorf("with asks' contract's zz_http.go left out, the inventory names %q; want %sasks alone", got, contractPrefix)
+		}
+	})
+}
+
 func TestTheProofRowsCoverEveryPairAndEveryFixedRule(t *testing.T) {
 	t.Parallel()
-
-	t.Run("the real notes", func(t *testing.T) {
-		t.Parallel()
-		repo, err := findRepository(realEnvoy(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		p, err := makeProof(repo, t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, problem := range p.problems {
-			t.Errorf("prove: %s", problem)
-		}
-		var table strings.Builder
-		p.print(&table)
-		for _, line := range strings.Split(strings.TrimSpace(table.String()), "\n") {
-			if !strings.HasPrefix(line, "run ") {
-				t.Log(line)
-			}
-		}
-		in := newProofInventory(t, p)
-		in.all(t)
-		in.report(t)
-		requireNamedGaps(t, in)
-
-		for _, name := range []string{contractPrefix + "api", contractPrefix + "asks", contractPrefix + "documents"} {
-			if !slices.Contains(p.runs[1].Rules, name) {
-				t.Errorf("Rules over run 2's tree = %v, want %s, a scratch contract's rule", p.runs[1].Rules, name)
-			}
-			if !slices.ContainsFunc(p.runs[1].Rows, func(r *proofRow) bool {
-				return slices.ContainsFunc(r.Imports, func(imp string) bool { return slices.Contains(r.Expected(imp), name) })
-			}) {
-				t.Errorf("no row of run 2 holds a refusal by %s", name)
-			}
-		}
-
-		t.Run("weborigin dropped from dispatch-lib", func(t *testing.T) {
-			restore := editTree(t, p, 1, tables.ArchitectureDir+"/dispatch-lib.md", func(text string) string {
-				return strings.Replace(text, "depends_on: [clock, weborigin]", "depends_on: [clock]", 1)
-			})
-			problems := recheck(t, p, 1)
-			restore()
-			recheck(t, p, 1)
-			if got := holding(problems, `"lib to internal/weborigin"`, "and the row's literal is a pass"); len(got) != 1 {
-				t.Errorf("with weborigin dropped from dispatch-lib's depends_on, prove's problems are %q; want the row lib to internal/weborigin named, whose literal is a pass", problems)
-			}
-		})
-
-		t.Run("one contract's rule removed from write's output", func(t *testing.T) {
-			restore := editTreeSections(t, p, 2, func(rules []rule, exclusions []exclusion) ([]rule, []exclusion) {
-				return slices.DeleteFunc(rules, func(r rule) bool { return r.Name == contractPrefix+"asks" }), exclusions
-			})
-			problems := recheck(t, p, 2)
-			restore()
-			recheck(t, p, 2)
-			if got := holding(problems, "Rules names the rule "+contractPrefix+"asks", "write made no such rule"); len(got) != 1 {
-				t.Errorf("with %sasks removed from run 2's lint file, prove's problems are %q; want that rule named", contractPrefix, problems)
-			}
-		})
-
-		t.Run("no zz_pgx.go in the use cases", func(t *testing.T) {
-			without := newProofInventory(t, withRows(p, func(r *proofRow) bool { return r.Kind != kindUsecasePgx }))
-			without.ruleFiles()
-			var usecases []string
-			for _, name := range without.ruleNames() {
-				if strings.HasPrefix(name, usecasePrefix) {
-					usecases = append(usecases, name)
-				}
-			}
-			if len(usecases) < 4 {
-				t.Errorf("Rules over the runs' trees name the use cases %v; want the scratch ones, zzalpha, zzbeta and zzgroup-zzop among them", usecases)
-			}
-			for _, name := range usecases {
-				if len(holding(without.gapsOf(kindUsecasePgx), name+" has no row")) == 0 {
-					t.Errorf("with no zz_pgx.go, the inventory does not name %s: %q", name, without.gapsOf(kindUsecasePgx))
-				}
-			}
-		})
-
-		t.Run("one contract's zz_http.go left out", func(t *testing.T) {
-			without := newProofInventory(t, withRows(p, func(r *proofRow) bool {
-				return r.Kind != kindContractHTTP || !strings.HasSuffix(r.Name, contractPrefix+"asks")
-			}))
-			without.ruleFiles()
-			if got := without.gapsOf(kindContractHTTP); len(got) != 1 || !strings.Contains(got[0], contractPrefix+"asks has no row") {
-				t.Errorf("with asks' contract's zz_http.go left out, the inventory names %q; want %sasks alone", got, contractPrefix)
-			}
-		})
-	})
 
 	t.Run("a fixture note set with one more module, nest and file claim", func(t *testing.T) {
 		t.Parallel()

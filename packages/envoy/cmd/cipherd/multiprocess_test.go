@@ -859,14 +859,12 @@ func TestTwoBrokers(t *testing.T) {
 	// read (its 200 here), tells every other pod serving the same database to do the same, over
 	// Postgres LISTEN/NOTIFY (internal/cipher/reread).
 	//
-	// The row is the production story with its control placed before the act: the store is
-	// retagged, a fresh session is STILL granted the secret by B, and only then is A told to
-	// reread. That control shows the write alone did not change B's answer.
+	// Retagging the store alone does not make B read it. The row checks that B still grants the
+	// secret after the write, before it asks A to reread.
 	//
-	// B must log its completed fan-out reread and read a secret from the store before the
-	// row asks again. A's reread commits a policy revision before it notifies B, so an early
-	// ask could make B catch up on its own. A whole-namespace load may also narrow the secret,
-	// but it cannot stand in for the receiving listener's reread.
+	// Wait for B to report the peer-triggered reread and describe a secret in the store.
+	// A whole-namespace load is not evidence of either. B must also serve at least the revision
+	// A committed with the retag before the next ask, since asking could make B catch up on its own.
 	//
 	// Every ask comes from a session enrolled for the first time. requests.Machine.Create hands
 	// a still-live grant back for an exact name-set match against the SAME enrollment before it
@@ -920,10 +918,24 @@ func TestTwoBrokers(t *testing.T) {
 				multiprocessSecret, a.Addr, status, body)
 		}
 		rereadAt := time.Now()
+		// A's response follows the commit and publication of the policy with the new tags.
+		committed := gauge(t, &fleetProcess{brokerProcess: pair.Processes[0]}, "broker_policy_revision")
+		if committed == 0 {
+			t.Fatalf("A (%s) answered its reread of %s with 200 but exports broker_policy_revision 0; want the revision it committed",
+				a.Addr, multiprocessSecret)
+		}
 
 		waitForB()
 		t.Logf("B (%s) logged its reread of %s on A's fan-out %s after A (%s) answered its own",
 			b.Addr, multiprocessSecret, time.Since(rereadAt).Round(time.Millisecond), a.Addr)
+
+		// The record means the listener returned success. Check the revision before the ask,
+		// because the ask itself can load the namespace when B is behind. A reload cannot lower
+		// B's served revision, so it does not invalidate this check.
+		if served := gauge(t, &fleetProcess{brokerProcess: pair.Processes[1]}, "broker_policy_revision"); served < committed {
+			t.Fatalf("B (%s) logged its reread of %s on A's fan-out but publishes policy revision %v; want at least %v, the revision A (%s) committed with the retag:\n%s",
+				b.Addr, multiprocessSecret, served, committed, a.Addr, pair.Processes[1].Log())
+		}
 
 		// What B answers a fresh session now is pinned, not merely "something other than
 		// granted": the secret is now another person's agent-tier secret, so the policy turns

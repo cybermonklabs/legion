@@ -178,15 +178,19 @@ The next generation uses the daemon's record, which can lag GitHub after a push.
 The claim's row keeps the head each launch was given (`claims.review_launch_head` and `claims.review_launch_generation`), so a daemon that restarts goes on sending a live review role its tasks in the process it found while the head has not moved; only a process an earlier release launched, whose row records no head, is started again at its next task.
 The task or message goes to that generation once it is ready.
 A relaunch whose launch still gives the review role another head is not raised a second time for that head: the task waits, with one error line, until the record holds another head.
-A review role's phase task adopts no working copy, and its turns, sends and background jobs hold another role's adoption of the shared checkout as every role's do.
 For idle release and replacement, `sandbox.Runtime.WorkspaceWork` first asks the role's own shim to read its workspace.
 A built-in reviewer whose recorded plugin contract equals this daemon's uses that answer directly.
 Each role of type `review` that the deployment or the issue's plan defines (the plan's type decides for a name both define) uses its own shim's answer directly, regardless of its recorded contract.
 A legacy or unrecorded-contract built-in reviewer can retain `LEGION_WORKSPACE` pointing at its retired private clone.
 If that reviewer's shim reports no work, the launcher also reads the ordinary issue workspace in the same recorded pod, with the same merged heads.
-A work-bearing or failed shim read returns directly.
+A work-bearing shim answer or a failed attempt to read returns directly.
+If the shim is too old to support the request, the daemon tries [another reader in the same pod](a-pod-no-reader-can-read.md).
 
 The launcher also reads the issue workspace when no role process runs there.
+When an older shim or launcher answers clean without affirming that its read counts side heads, the daemon asks the same pod's launcher for its all-head read.
+An all-head reply must affirm that scope.
+If no launcher can make it, the read fails rather than proving the disk clean; a partial read is not a no-reader decline and cannot be confirmed away.
+The all-head fallback also counts commits a fetch left visible, so it can keep a pod for those commits.
 The launcher read covers the other roles' private paths and the retired review-clone root.
 In a gVisor pod the read uses its own user, mount, PID and IPC namespaces.
 In a microVM pod it keeps the container's `/proc`, as the role does, and the launcher clears the read's user namespace when it ends ([Pods in microVMs](pods-in-microvms.md#pods-in-microvms)).

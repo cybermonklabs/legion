@@ -30,6 +30,7 @@ const REASONS = {
   18: "18. A thread whose root its author deleted takes no reply: Dispatch refuses one (409 POST_DELETED), so the card draws its reply only while the root stands (`ThreadCard`'s `rootDeleted`). A delete that lands while the reply is open unmounts it as opening another thread does, and what it held stays under the thread's reply send name, as the closed card says (`keptReply`). The delete is its author's, not a move of the margin's or the reader's, and Dispatch takes no reply to a deleted root, so no row makes it.",
   19: "19. A thread whose suggestion was accepted or rejected takes no new reply, so the card draws its reply composer only while no decided suggestion stands with no send of the reply held (`ThreadCard`'s `decidedWithNoSend`). A decision that lands while a reply is typed and never sent unmounts the composer, and the card draws that reply's words with Discard my draft, open or closed (`KeptReplyToDecided`), which `ThreadCard.test.tsx`'s 'unsent work' rows prove; a reply whose send is out or refused keeps its composer.",
   20: "20. `MarginColumn` starts the address's reader-act watch before the margin loads and passes it as `addressActs`: from the reader's first act it ends what of the address's landing and of the margin's arrival would take the focus - the linked thread's expansion, a held compose's reveal, a held reply's thread, and the opening of Details or of the phone's review panel - and leaves the landing's scroll of its card and its quote, a composer's address and its draft as they were. No mount ends, as (12) and (15) say.",
+  21: "21. `MarginColumn` mounts the margin on the first route where the margin draws - a route with a margin, the new issue page's Details, or any route below the compact layout - and keeps it mounted from then on (`useMarginNeeded`). Before that no composer of the margin exists, and every compose, reply and editor the margin holds is on a route where it draws, which mounted it already; so the latch mounts none of them late, and once set it unmounts none.",
 } as const;
 
 /** The rows that end a newer compose offering the earlier compose's draft beside its field. */
@@ -149,16 +150,22 @@ export const coverage: readonly CoverageEntry[] = [
     'MarginSheet | MarginComposerSlot | address prop | hidden={tab.value !== "comments"}',
     { reason: REASONS[4] }
   ),
-  ...answers(
-    "Margin | MarginSheet | early return | if (!isCompactViewport && !hasMargin) return …",
-    { reason: REASONS[5] }
-  ),
+  ...answers("Margin | MarginSheet | early return | if (!draws) return …", { reason: REASONS[5] }),
   ...answers("Margin | MarginSheet | address prop | collapsed={railShown}", { reason: REASONS[4] }),
   ...answers(
     "Margin | MarginSheet | address prop | model={model}",
     cells(`${HOST} · document left, then back (the margin's compose)`)
   ),
   ...answers("MarginColumn | Margin | address prop | <Margin {...props}>", { reason: REASONS[5] }),
+  ...answers(
+    "MarginColumn | Margin | early return | if (!useMarginNeeded(useMarginLayout(props))) return …",
+    { reason: REASONS[21] }
+  ),
+  ...answers(
+    "MarginColumn | Margin | form | if (!useMarginNeeded(useMarginLayout(props))) return …",
+    { reason: REASONS[21] }
+  ),
+  ...answers("useMarginNeeded | - | form | if (!needed && layout.draws)", { reason: REASONS[21] }),
   ...answers("MarginColumn | Margin | address prop | addressActs={addressActs}", {
     reason: REASONS[20],
   }),
@@ -300,7 +307,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[4] },
     { reason: REASONS[5] }
   ),
-  ...answers("Margin | MarginSheet | form | if (!isCompactViewport && !hasMargin) return …", {
+  ...answers("Margin | MarginSheet | form | if (!draws) return …", {
     reason: REASONS[5],
   }),
   ...answers("Margin | MarginSheet | form | collapsed={railShown}", { reason: REASONS[4] }),

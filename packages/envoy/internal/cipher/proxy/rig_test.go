@@ -444,10 +444,34 @@ func (c *logCapture) writtenLines(t *testing.T) []map[string]any {
 	return logtest.JSONLines(t, c.written.String())
 }
 
-// calls is every line one call to a bound host logged that the airlock carried or failed. Records
-// answers a slice of its own, so a row reads the lines written so far while the proxy goes on
-// writing.
-func (c *logCapture) calls() []logLine { return c.lines(callMessage) }
+// calls is every line one call to a bound host logged that the airlock carried or failed, the
+// command's own calls: an owner lookup the proxy made for one of them writes a line of the same
+// message marked owner_lookup, which ownerLookups reads. Records answers a slice of its own, so a
+// row reads the lines written so far while the proxy goes on writing.
+func (c *logCapture) calls() []logLine { return c.callLines(false) }
+
+// ownerLookups is every call line of an owner lookup the proxy sent GitHub (owner_lookup).
+func (c *logCapture) ownerLookups() []logLine { return c.callLines(true) }
+
+// callLines is the call lines of owner lookups, or of every other call.
+func (c *logCapture) callLines(lookups bool) []logLine {
+	var lines []logLine
+	for _, line := range c.lines(callMessage) {
+		if (line.fields["owner_lookup"] == true) == lookups {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// ownerLookupsAtLeast is ownerLookups once there are n of them.
+func (c *logCapture) ownerLookupsAtLeast(t *testing.T, n int) []logLine {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("the proxy to write at least %d owner lookup lines", n), func() ([]logLine, bool) {
+		lines := c.ownerLookups()
+		return lines, len(lines) >= n
+	})
+}
 
 // refusals is every refusal record the proxy wrote (refuse), read the same way: a refused call to
 // a bound host writes one in place of its call line, and a refusal of the outer server writes
@@ -516,7 +540,10 @@ func (c *logCapture) lines(message string) []logLine {
 // to be written.
 func (c *logCapture) callsAtLeast(t *testing.T, n int) []logLine {
 	t.Helper()
-	return c.linesAtLeast(t, callMessage, n)
+	return testwait.Until(t, fmt.Sprintf("the proxy to write at least %d %q lines", n, callMessage), func() ([]logLine, bool) {
+		lines := c.calls()
+		return lines, len(lines) >= n
+	})
 }
 
 // rig is one row's whole world: the proxy, what it dials, what it may resolve, the stand-in
