@@ -585,7 +585,7 @@ func noticeGrant(t *testing.T, ctx context.Context, sup *supervisor, grants *cre
 	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: token}); err != nil {
 		t.Fatalf("spawn the %s: %v", role, err)
 	}
-	readyUpAs(ctx, t, machine, token, "ses-"+string(role))
+	readyUpAs(ctx, t, machine, token, "ses-"+root.Key+"-"+string(role))
 	grant, err := grants.Mint(machine.Claim())
 	if err != nil {
 		t.Fatalf("mint the %s's grant: %v", role, err)
