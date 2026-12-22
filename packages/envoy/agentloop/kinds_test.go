@@ -246,6 +246,50 @@ func TestOpenAIChatSendsEffortOffAsNone(t *testing.T) {
 	}
 }
 
+// A model configured for no reasoning at all reaches Anthropic Messages with thinking disabled and
+// the low effort beside it: thinking disabled alone still let claude-opus-5-5 reason for seconds
+// before its first text, and the low effort is what stops that.
+func TestAnthropicSendsEffortOffAsThinkingDisabledAtLowEffort(t *testing.T) {
+	t.Parallel()
+	s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5}, anthropicText("The note says plum.")))
+	f := newFixture(t, s, AnthropicMessages, 1)
+	f.req.Model.Effort = "off"
+	if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
+		t.Fatalf("result %+v, %v", result, err)
+	}
+	got := s.requests()
+	if len(got) != 1 {
+		t.Fatalf("%d model calls, want 1", len(got))
+	}
+	body := got[0].decoded(t)
+	config, _ := body["output_config"].(map[string]any)
+	if thinking := body["thinking"]; !reflect.DeepEqual(thinking, map[string]any{"type": "disabled"}) || config["effort"] != "low" {
+		t.Errorf("the call's thinking is %v and its output_config %v, want thinking disabled and effort low", thinking, body["output_config"])
+	}
+}
+
+// A run that names a session sends it to the gateway as the x-litellm-session-id header, which
+// keeps the session's calls on one upstream account and so on the prompt cache that account
+// holds; a run that names none sends no such header.
+func TestARunNamesItsSessionToTheGateway(t *testing.T) {
+	t.Parallel()
+	for _, session := range []string{"dispatch-model-aid-1f2e", ""} {
+		s := newStandIn(t, anthropicStream("end_turn", anthropicUsage{Input: 10, Output: 5}, anthropicText("The note says plum.")))
+		f := newFixture(t, s, AnthropicMessages, 1)
+		f.req.Session = session
+		if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
+			t.Fatalf("result %+v, %v", result, err)
+		}
+		got := s.requests()
+		if len(got) != 1 {
+			t.Fatalf("%d model calls, want 1", len(got))
+		}
+		if header := got[0].header.Get("X-Litellm-Session-Id"); header != session {
+			t.Errorf("a run naming the session %q sent the x-litellm-session-id header %q", session, header)
+		}
+	}
+}
+
 // A model configured for no reasoning at all reaches the Messages API with its thinking disabled
 // and at the lowest effort that API takes, low: a model that always thinks, such as claude-opus-5-5
 // behind the operator's LiteLLM gateway, has its disabled thinking dropped and runs adaptive

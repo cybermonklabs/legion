@@ -12,8 +12,10 @@
 # - `server`: the run records, the lines `msg="dispatch: model aid run"` of Dispatch's container
 #   logs in the project LOGGING_PROJECT, read with `gcloud logging read` and split by their `build`,
 #   the server's commit. Its outcomes are the record's own; its times `first_text_ms` and
-#   `whole_ms` of each run whose outcome is SHOWN_OUTCOME, and `refined_ms` of each that refined.
-#   The record carries no queue time until something measures a call's wait for the pacer.
+#   `whole_ms` of each run whose outcome is SHOWN_OUTCOME, and `refined_ms` of each that refined;
+#   and `queued_ms`, how long each run's model calls waited for the pacer, with how many runs
+#   waited at all, over the records that carry it: a build before the record carried it prints
+#   `queued: not recorded`.
 #
 # AFTER_BUILD names the after window's builds and BEFORE_BUILD the before window's, each a build or
 # several split by commas; BEFORE_BUILD may be `none`, where no build before records the measure.
@@ -131,8 +133,8 @@ rum_read() {
 }
 
 # record_read AID SHOWN: the run records of AID into $work/records ({build, at, outcome,
-# first_text_ms, whole_ms, refined_ms}), the times only of a run whose outcome is SHOWN. A read
-# that fails cannot measure.
+# first_text_ms, whole_ms, refined_ms, queued_ms}), the words' times only of a run whose outcome is
+# SHOWN, and queued_ms of every run whose record carries it. A read that fails cannot measure.
 record_read() {
   if [[ -n "${FIXTURE:-}" ]]; then
     cp "$FIXTURE/log-$1.txt" "$work/log" 2>/dev/null || unknown "the run records of $1: no saved lines $FIXTURE/log-$1.txt"
@@ -149,7 +151,8 @@ record_read() {
     | {build, at: (.started | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601), outcome,
        first_text_ms: (if .outcome == $shown then (.first_text_ms | tonumber) else null end),
        whole_ms: (if .outcome == $shown then (.whole_ms | tonumber) else null end),
-       refined_ms: (if .outcome == $shown and (.refined_ms | tonumber) > 0 then (.refined_ms | tonumber) else null end)}
+       refined_ms: (if .outcome == $shown and (.refined_ms | tonumber) > 0 then (.refined_ms | tonumber) else null end),
+       queued_ms: (if .queued_ms == null then null else (.queued_ms | tonumber) end)}
   ' "$work/log" >"$work/records" || unknown "the run records of $1: a line is not one the server writes"
 }
 
@@ -176,6 +179,12 @@ window() {
     | "\($aid) \($label) \($builds): \(if $all == 0 then "no record" else $counts end); "
       + "failed share \(if $all == 0 then "none" else "\(($failed * 1000 / $all | round) / 10)%" end); "
       + ([$times | split(" ")[] | figure(.)] | join("; "))
+      + (if $mode != "server" then ""
+         else [$rows[] | .queued_ms | select(. != null)] as $q
+           | if ($q | length) == 0 then "; queued: not recorded"
+             else "; \(figure("queued_ms")), waited in \([$q[] | select(. > 0)] | length) of \($q | length) runs"
+             end
+         end)
       + "\t\($shownCount)\t\([$rows[].at] | min // 0)\t\($all)"
   ' "$work/records")"
   printf '%s\n' "${line%%$'\t'*}"

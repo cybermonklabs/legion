@@ -3072,6 +3072,17 @@ export class DispatchApiClient {
     return this.response(`/api/github/rest/${path.replace(/^\/+/, "")}`, init);
   }
 
+  /** A read of one of Dispatch's event streams (`GET .../stream`): the response, its body the
+   *  caller's to read as `text/event-stream` (`readEventStream`), sent with the headers every read
+   *  carries and `lastEventId` as `Last-Event-ID` where given. A stream is quiet while nothing
+   *  changes, and Dispatch ends each one at its own bound, so no deadline holds it; `signal` ends
+   *  it. */
+  readStream(path: string, signal: AbortSignal, lastEventId?: string): Promise<Response> {
+    const headers: [string, string][] = [["Accept", "text/event-stream"]];
+    if (lastEventId !== undefined) headers.push(["Last-Event-ID", lastEventId]);
+    return this.response(path, { headers, signal }, null);
+  }
+
   /** `GET /api/v1/credential-requests?approver=me`: every request the viewer may decide - the
    *  ones naming the viewer, and the ones any signed-in person may decide - as the Inbox's
    *  credential-requests section lists them, each secret request with the secrets broker's page
