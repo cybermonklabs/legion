@@ -499,13 +499,19 @@ func RunningChange(held, next Plan, task string, at int) *Refusal {
 // keepsStarted says whether next's steps of a task, was in held and now in next, keep what the task
 // started, standing at its step at (RunningChange): every step before at as it was, with each role
 // those steps name the same (sameRoles), and at at a step whose role runs as the role held there
-// runs as. At no step (at 0) every step and role stays.
+// runs as. At no step (at 0) every step and role stays. A block that names no steps runs the
+// project's default steps, which neither block lists, so where both name none nothing of the steps
+// changes, and where only one names some the task's steps change wherever it stands; at never
+// indexes such a block.
 func keepsStarted(held, next Plan, was, now Task, at int) bool {
+	if len(was.Steps) == 0 && len(now.Steps) == 0 {
+		return true
+	}
 	kept := len(was.Steps)
 	if at > 0 {
 		kept = at - 1
 	}
-	if kept > len(now.Steps) || !slices.Equal(was.Steps[:kept], now.Steps[:kept]) ||
+	if kept > len(was.Steps) || kept > len(now.Steps) || !slices.Equal(was.Steps[:kept], now.Steps[:kept]) ||
 		!sameRoles(Task{Steps: was.Steps[:kept]}, rolesByName(held), rolesByName(next)) {
 		return false
 	}
