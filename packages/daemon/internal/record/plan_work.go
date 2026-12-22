@@ -1,6 +1,7 @@
 package record
 
 import (
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/taskwork"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
@@ -84,6 +85,8 @@ const (
 	ReviewNeedsPullRequest ReviewMode = iota
 	ReviewNoWork
 	ReviewBranch
+	ReviewNoTarget
+	ReviewLatestTaskPullRequest
 )
 
 // ReviewModeWithoutPullRequest classifies a task when no pull request decides its review.
@@ -93,12 +96,51 @@ func (p *StoredPlan) ReviewModeWithoutPullRequest(id string) ReviewMode {
 		return ReviewNeedsPullRequest
 	}
 	work := p.workGraph()
+	hasWork := work.HasWork(task)
 	switch {
-	case !work.HasWork(task):
+	case !hasWork:
 		return ReviewNoWork
-	case task.SkipsMerge:
+	case !taskwork.ReviewNeedsPullRequest(hasWork, task.SkipsMerge):
 		return ReviewBranch
 	default:
 		return ReviewNeedsPullRequest
 	}
+}
+
+// ReviewModeForRun selects the review path after the run's pull request and any assignment have
+// been resolved. An idle preliminary role may follow its own later pull request, but only a
+// recorded review after the last implementation can review an unmerged branch.
+func (p *StoredPlan) ReviewModeForRun(role claim.Role, id string, run *Run, hasPullRequest bool) ReviewMode {
+	if hasPullRequest {
+		return ReviewNeedsPullRequest
+	}
+	if role == claim.RoleReviewer {
+		return p.ReviewModeWithoutPullRequest(id)
+	}
+	if run.Role != role || !claim.IsPlanRoleName(role) || run.Ref.Kind() != PlaceStep || p == nil {
+		return ReviewNoTarget
+	}
+	steps := p.Steps[id]
+	for i := range steps {
+		if steps[i].Type != plan.TypeImplementation {
+			continue
+		}
+		position := run.Ref.Position()
+		if position < steps[i].Position && run.Mark == RunEnded {
+			place := TaskPlace{Kind: PlaceStep, Position: position}
+			if current := p.taskRow(id); current != nil && current.Place.Rank() > place.Rank() {
+				return ReviewLatestTaskPullRequest
+			}
+		}
+		if position <= steps[i].Position || run.Kept.Type != "" && !run.IsPlanReviewStep() {
+			return ReviewNoTarget
+		}
+		if run.ReviewsAfterImplementation(steps) {
+			return p.ReviewModeWithoutPullRequest(id)
+		}
+		// A review between implementations, or one without an immutable type from a
+		// legacy run, still requires a pull request. Neither can certify a branch.
+		return ReviewNeedsPullRequest
+	}
+	return ReviewNoTarget
 }

@@ -174,6 +174,10 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	if r.ReturnTo > 0 {
 		if words := returnRefusal(s.Issue, t, place, reported, r.ReturnTo); words != "" {
+			if reported == Reviewing && r.Role == Reviewer && r.Verdict == VerdictFail &&
+				s.PullRequest.State == "" && s.PullRequest.Head == "" && noWork(s.Tasks, t) {
+				return st.refuse(409, "RETURN_REFUSED", words)
+			}
 			return st.refuseSpent(r, "RETURN_REFUSED", words)
 		}
 	}
@@ -265,22 +269,13 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		case VerdictPass:
 			st.moveOn(ti, carried, ended, worked)
 		case VerdictFail:
-			step, _ := stepAt(t, t.At)
-			if r.ReturnTo == 0 && (stands == Testing || step.Type == TypeTesting || step.Type == TypeReview) && noWork(s.Tasks, t) {
-				worked.Result = ResultFailed
-				st.moveOn(ti, carried, ended, worked)
-			} else {
-				st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
-			}
+			st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
 		}
 	case stands == Reviewing && reportDecidesReview(s, t) && row.Record != "" &&
 		(row.Verdict == VerdictPass || row.Verdict == VerdictFail):
-		if row.Verdict == VerdictFail && !noWork(s.Tasks, t) {
+		if row.Verdict == VerdictFail {
 			st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
 		} else {
-			if row.Verdict == VerdictFail {
-				worked.Result = ResultFailed
-			}
 			st.moveOn(ti, carried, ended, worked)
 		}
 	case stands == Reviewing:

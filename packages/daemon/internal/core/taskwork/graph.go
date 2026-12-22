@@ -60,3 +60,9 @@ func (g *Graph[T]) needsWork(needs []string) bool {
 	}
 	return false
 }
+
+// ReviewNeedsPullRequest reports whether a task needs a pull request to review its work.
+// A real pull request or review assignment takes precedence over this plan fact.
+func ReviewNeedsPullRequest(hasWork, skipsMerge bool) bool {
+	return hasWork && !skipsMerge
+}

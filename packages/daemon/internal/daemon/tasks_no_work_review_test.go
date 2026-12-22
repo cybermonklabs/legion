@@ -14,13 +14,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// Without work of its own or from another task, the reviewer finishes on its verdict. A fail
-// moves on to the owner with the report: there is no implementation to return or attest.
+// Without work of its own or from another task, the reviewer's report decides the round.
 func TestRegisteredNoWorkReviewFinishesOnItsVerdict(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct{ name, verdict string }{
-		{"approve", "pass"},
-		{"changes", "fail"},
+	for _, tc := range []struct {
+		name, verdict string
+		returnTo      *int
+	}{
+		{name: "approve", verdict: "pass"},
+		{name: "retry review", verdict: "fail"},
+		{name: "return to tester", verdict: "fail", returnTo: new(1)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
@@ -32,22 +35,51 @@ func TestRegisteredNoWorkReviewFinishesOnItsVerdict(t *testing.T) {
 			reviewer := r.worker(claim.RoleReviewer)
 			reviewer.take()
 			report := handoffReport(r.key, reviewer.session, "review")
-			if status, body := r.complete(reviewer, api.HandoffCompleteRequest{Summary: "Reviewed the starting state", Verdict: tc.verdict, Report: report}); status != http.StatusOK {
+			if status, body := r.complete(reviewer, api.HandoffCompleteRequest{
+				Summary: "Reviewed the starting state", Verdict: tc.verdict, Report: report, ReturnTo: tc.returnTo,
+			}); status != http.StatusOK {
 				t.Fatalf("the reviewer's %s completion = %d %s, want 200", tc.verdict, status, body)
 			}
 			reviewer.endTurn()
-			r.waitPhase(phase.Accepting)
 
 			handoff, err := r.handoffRecorded(r.key, "review", reviewer.session, report)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if row := r.phaseOf(claim.RoleReviewer); !row.Completed() || row.Verdict != tc.verdict || row.HandoffRecord != handoff.ID {
-				t.Fatalf("the reviewer's row = %+v, want a completed %s verdict with handoff %s", row, tc.verdict, handoff.ID)
+			wantReturns := 0
+			if tc.verdict == "fail" {
+				wantReturns = 1
+				assertNoWorkReturnCount(t, r, wantReturns)
+				if tc.returnTo == nil {
+					r.waitPhase(phase.Reviewing)
+					if got := reviewer.take().Message; !strings.Contains(got, report) || !strings.Contains(got, "Reviewer's verdict: fail.") {
+						t.Fatalf("the reviewer retry got %q, want the exact failure report %q", got, report)
+					}
+				} else {
+					r.waitPhase(phase.Testing)
+					tester := r.worker(claim.RoleTester)
+					if got := tester.take().Message; !strings.Contains(got, report) || !strings.Contains(got, "Reviewer's verdict: fail.") {
+						t.Fatalf("the earlier tester got %q, want the exact review failure report %q", got, report)
+					}
+					r.finish(tester, "test", api.HandoffCompleteRequest{Summary: "Retested the starting state", Verdict: "pass", Commit: stepRecordsHead}, phase.Reviewing)
+					reviewer.take()
+				}
+				report = strings.Replace(report, "written by ", "approved by ", 1)
+				if status, body := r.complete(reviewer, api.HandoffCompleteRequest{
+					Summary: "Approved the starting state", Verdict: "pass", Report: report,
+				}); status != http.StatusOK {
+					t.Fatalf("the reviewer's passing retry = %d %s, want 200", status, body)
+				}
+				reviewer.endTurn()
+			}
+			r.waitPhase(phase.Accepting)
+			if row := r.phaseOf(claim.RoleReviewer); !row.Completed() || row.Verdict != "pass" || row.HandoffReport != report ||
+				tc.verdict == "pass" && row.HandoffRecord != handoff.ID {
+				t.Fatalf("the reviewer's row = %+v, want a completed pass with report %q", row, report)
 			}
 			notice := r.waitArchitectNotices(r.key, string(record.OwnerStepNotice), 1)[0]
-			if task := string(notice.Payload); !strings.Contains(task, report) || !strings.Contains(task, "Reviewer's verdict: "+tc.verdict) {
-				t.Fatalf("the owner's acceptance task = %q, want the reviewer's %s verdict and report %q", task, tc.verdict, report)
+			if task := string(notice.Payload); !strings.Contains(task, report) || !strings.Contains(task, "Reviewer's verdict: pass") {
+				t.Fatalf("the owner's acceptance task = %q, want the reviewer's pass and report %q", task, report)
 			}
 
 			if into := r.signOff(r.key); into != phase.Verifying && into != phase.Done {
@@ -70,8 +102,8 @@ func TestRegisteredNoWorkReviewFinishesOnItsVerdict(t *testing.T) {
 				Scan(&pulls, &attestations, &pass); err != nil {
 				t.Fatal(err)
 			}
-			if pulls != 0 || attestations != 0 || pass != 0 {
-				t.Errorf("pull requests = %d, attestations = %d, returns = %d, want none", pulls, attestations, pass)
+			if pulls != 0 || attestations != 0 || pass != wantReturns {
+				t.Errorf("pull requests = %d, attestations = %d, returns = %d, want 0, 0, %d", pulls, attestations, pass, wantReturns)
 			}
 			if issue := recordOf(t, r.st.Pool(), r.records, r.key); issue.ClosedOnChecksAt == nil || issue.Merge.Merged() {
 				t.Errorf("%s closed on its checks at %v, merge %+v; want a close on checks with no merge", r.key, issue.ClosedOnChecksAt, issue.Merge)
@@ -80,7 +112,7 @@ func TestRegisteredNoWorkReviewFinishesOnItsVerdict(t *testing.T) {
 	}
 }
 
-func TestRegisteredNoWorkTesterFailureReachesOwnerAcceptance(t *testing.T) {
+func TestRegisteredNoWorkTesterFailureRetriesWithItsReport(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	r.givePlan("tester", "acceptance:owner")
@@ -104,22 +136,25 @@ func TestRegisteredNoWorkTesterFailureReachesOwnerAcceptance(t *testing.T) {
 		t.Fatalf("the tester's failure completion = %d %s, want 200", status, body)
 	}
 	tester.endTurn()
-	r.waitPhase(phase.Accepting)
+	assertNoWorkReturnCount(t, r, 1)
+	r.waitPhase(phase.Testing)
 
 	if _, err := r.handoffRecorded(r.key, "test", tester.session, report); err != nil {
 		t.Fatal(err)
 	}
-	notice := r.waitArchitectNotices(r.key, string(record.OwnerStepNotice), 1)[0]
-	if task := string(notice.Payload); !strings.Contains(task, "\n"+report+"\n") || !strings.Contains(task, "Tester's verdict: fail.") {
-		t.Fatalf("the owner's acceptance task = %q, want the tester's failure and exact report %q", task, report)
+	if got := tester.take().Message; !strings.Contains(got, "\n"+report+"\n") || !strings.Contains(got, "Tester's verdict: fail.") {
+		t.Fatalf("the tester retry got %q, want the exact failure report %q", got, report)
 	}
 	r.waitSteps("the failed tester run", func(read stepRecordsRead) error {
 		run := read.find("step", 1, 1)
-		if run.EndedAt == nil || run.Result != "failed" || run.ReturnedTo != nil {
-			return fmt.Errorf("the tester's run = %+v, want it ended failed without a return", run)
+		if run.EndedAt == nil || run.Result != "failed" || run.ReturnedTo == nil || *run.ReturnedTo != 1 {
+			return fmt.Errorf("the tester's run = %+v, want it ended failed and returned to step 1", run)
 		}
 		return nil
 	})
+	r.finish(tester, "test", api.HandoffCompleteRequest{
+		Summary: "The starting state passed on retry", Verdict: "pass", Commit: stepRecordsHead,
+	}, phase.Accepting)
 
 	if into := r.signOff(r.key); into != phase.Verifying && into != phase.Done {
 		t.Fatalf("the owner's sign-off moved %s into %s, want verifying or done", r.key, into)
@@ -132,11 +167,23 @@ func TestRegisteredNoWorkTesterFailureReachesOwnerAcceptance(t *testing.T) {
 			testerStarts++
 		}
 	}
-	if launches := r.launchesOfRole(claim.RoleTester); testerStarts != 1 || len(launches) != 1 {
-		t.Errorf("step starts = %v, tester launches = %v, want one tester start and launch", starts, launches)
+	if testerStarts != 2 {
+		t.Errorf("step starts = %v, want two tester entries and no other tester retry", starts)
 	}
 	if issue := recordOf(t, r.st.Pool(), r.records, r.key); issue.ClosedOnChecksAt == nil || issue.Merge.Merged() {
 		t.Errorf("%s closed on its checks at %v, merge %+v; want a close on checks with no merge", r.key, issue.ClosedOnChecksAt, issue.Merge)
+	}
+}
+
+func assertNoWorkReturnCount(t *testing.T, r *ownerStepsRig, want int) {
+	t.Helper()
+	var count int
+	if err := r.st.Pool().QueryRow(t.Context(), `select pass from plan_tasks where issue = $1 and task = 'a'
+		and generation = (select generation from issues where key = $1)`, r.key).Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != want {
+		t.Fatalf("task a of %s recorded %d returns, want %d", r.key, count, want)
 	}
 }
 

@@ -118,11 +118,6 @@ func (p completionPosition) stepRole(role claim.Role) claim.Role {
 	return role
 }
 
-func (p *completionPosition) isCustomBranchReview() bool {
-	return p.run.AuxiliaryRead == nil && p.run.ReviewsAfterImplementation(p.steps) &&
-		p.plan.ReviewModeWithoutPullRequest(p.task) == record.ReviewBranch
-}
-
 // runPlace is the place of role's run where the task stands (record.RunPlaceAt, by the rule of
 // roleRow), and whether the task gives role one.
 func (p completionPosition) runPlace(role claim.Role) (record.StepPlace, bool) {
@@ -278,21 +273,16 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 			if pr := pos.pullRequest; pr != nil && record.LeftBehind(issue, pr, s.renames.Same) {
 				pos.pullRequest = nil
 			}
-			if pos.pullRequest == nil {
-				switch {
-				case pos.stepRole(role) == claim.RoleReviewer && (pos.phase == phase.Reviewing || pos.completion == phase.Reviewing):
-					mode := pos.plan.ReviewModeWithoutPullRequest(pos.task)
-					if mode != record.ReviewNeedsPullRequest {
-						assignment, err := record.ActiveReviewAssignment(ctx, s.records, tx, key)
-						if err != nil {
-							return err
-						}
-						if assignment == nil {
-							pos.reviewMode = mode
-						}
-					}
-				case pos.isCustomBranchReview():
-					pos.reviewMode = record.ReviewBranch
+			worker := pos.stepRole(role)
+			if worker == claim.RoleReviewer && (pos.phase == phase.Reviewing || pos.completion == phase.Reviewing) ||
+				pos.run.AuxiliaryRead == nil && claim.IsPlanRoleName(worker) {
+				pr, _, err := record.SelectReviewPullRequest(ctx, s.records, tx, key, worker, pos.pullRequest)
+				if err != nil {
+					return err
+				}
+				switch mode := pos.plan.ReviewModeForRun(worker, pos.task, &pos.run, pr != nil); mode {
+				case record.ReviewBranch, record.ReviewNoWork:
+					pos.reviewMode = mode
 				}
 			}
 			if pr := pos.pullRequest; pr != nil {

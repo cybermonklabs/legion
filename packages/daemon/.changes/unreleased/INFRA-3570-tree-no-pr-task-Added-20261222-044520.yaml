@@ -1,10 +1,11 @@
 kind: Added
 body: |-
     An architect can register a task with no implementation or input work, such as `acceptance:owner` alone or a task that needs only other tasks with no work. It gets no task branch, starts no join, and opens no pull request. A dependent waits for its last step to pass and joins no commit from it, even if a report named a commit.
-    A built-in reviewer of a task with no work and no pull request finishes on its own verdict. By default a failed test or review of a task with no work sends the report to the next step without returning work. A review of a pull request still needs the normal pull request decision.
+    A reviewer of a task with no work and no pull request decides the round with its own verdict. A failed step that attests nothing returns to its named earlier step. Without a named return or earlier implementation, it runs again itself as one return. A review of a pull request still needs the normal pull request decision.
     An architect can use a custom role of type implementation in place of `implementer`. That role handles the retro where the task merges. A completed implementation that still needs a pull request names its actual worker in the architect's missing-pull-request notice.
     A task can explicitly decline a merge with `merges: false`. Once all tasks finish and no task merges, the issue enters verifying and closes on its goal's checks. Legion starts no merger, retro, or production check for a merge that did not happen.
     A built-in or custom reviewer of working code in a task marked `merges: false` reviews the pushed branch head without a pull request. Its pass attests that head. Its fail returns the work. A dependent merge still requires a current pass.
+    Implementation that skips merging must report the pushed task head. An absent branch or different head is refused with HANDOFF_BRANCH_HEAD.
 time: 2026-12-22T04:45:20Z
 custom:
     Issue: INFRA-3570

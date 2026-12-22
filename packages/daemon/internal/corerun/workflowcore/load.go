@@ -195,6 +195,9 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	switch e.Kind {
 	case workflow.EventReport:
 		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)
+		if err == nil && e.Report.Role == workflow.Reviewer && s.PullRequest.State != workflow.PullRequestOpen {
+			_, s.ReviewAssigned, err = record.SelectReviewPullRequest(ctx, c.store, tx, issue.Key, claim.RoleReviewer, nil)
+		}
 		if err == nil {
 			s.Receipts, err = receipts(ctx, tx, *issue, e.Report)
 		}

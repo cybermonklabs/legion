@@ -114,6 +114,55 @@ func loadedTasks(s workflow.State) []loadedTask {
 	return tasks
 }
 
+func TestAssignmentKeepsAReviewOnItsPullRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		assigned bool
+		wantAt   int64
+	}{
+		{name: "without a pull request", wantAt: 2},
+		{name: "assigned pull request", assigned: true, wantAt: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newRig(t, phase.Admitted, nil)
+			const head = "1111111111111111111111111111111111111111"
+			r.write(func(ctx context.Context, tx pgx.Tx) error {
+				if err := putContractPlan(ctx, tx, true, contractTask{id: "a", roles: []string{"reviewer", "tester"}}); err != nil {
+					return err
+				}
+				if err := standTask(ctx, tx, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.TaskRunning); err != nil {
+					return err
+				}
+				if !tc.assigned {
+					return nil
+				}
+				var treeRun uint64
+				if err := tx.QueryRow(ctx, `select tree_generation from issues where key = $1`, issueKey).Scan(&treeRun); err != nil {
+					return err
+				}
+				return record.NewStore().PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: issueKey,
+					Generation: 7, TreeGeneration: treeRun, Repo: "sjawhar/other", Number: 863, Head: head,
+					AssignedBy: "legion-legion-legion-208-architect", AssignedAt: epoch.Add(-time.Minute)})
+			})
+			report := workflow.NewReport(workflowcore.TimeOf(epoch), workflow.Report{
+				Key: "review", Task: "a", Role: workflow.Reviewer, OwnClaim: true, Generation: 7,
+				Commit: head, Verdict: workflow.VerdictPass, Body: "Reviewed the assigned work",
+				Record: "review-handoff", Session: "ses-reviewer",
+			})
+			loaded := r.load(report)
+			if len(loaded.Tasks) != 1 || loaded.Tasks[0].At != 1 || loaded.PullRequest.State != "" {
+				t.Fatalf("fixture has %d tasks or the wrong initial review (pull request %+v)", len(loaded.Tasks), loaded.PullRequest)
+			}
+			next, _ := workflow.Step(loaded, report)
+			if got := next.Tasks[0].At; got != tc.wantAt {
+				t.Fatalf("review moved to %d, want %d", got, tc.wantAt)
+			}
+		})
+	}
+}
+
 // mergeContractBroken is each part of the Lean copy's MergeContract (Cores/Workflow/DoneKept.lean)
 // that s breaks, naming its task, each read as the copy states it:
 //   - last: a merge is the last place of its task's line;

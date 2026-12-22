@@ -44,11 +44,14 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 		name                 string
 		planned, next        planwords.Type
 		after, prepared      bool
+		between, legacyType  bool
 		reviewer, failedRead bool
 		first, then          launchWant
 	}{
 		{name: "a plan critic before the implementer", planned: planwords.TypeReview, first: headless},
 		{name: "a plan critic after the implementer without a pull request", planned: planwords.TypeReview, after: true, first: refused},
+		{name: "a plan critic between implementation steps without a pull request", planned: planwords.TypeReview, after: true, between: true, first: refused},
+		{name: "a plan critic after implementation with a legacy run type", planned: planwords.TypeReview, after: true, legacyType: true, first: refused},
 		{name: "a plan testing role after the implementer", planned: planwords.TypeTesting, after: true, first: writer},
 		{name: "a plan critic before the implementer with a pull request", planned: planwords.TypeReview, prepared: true, first: toldHead},
 		{name: "a plan critic after the implementer with a pull request", planned: planwords.TypeReview, after: true, prepared: true, first: toldHead},
@@ -66,6 +69,9 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 			words := "critic implementer"
 			if tc.after {
 				words = "implementer critic"
+			}
+			if tc.between {
+				words += " implementer"
 			}
 			issue := record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
 				Project: "CAPTURE", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "U"}
@@ -139,7 +145,11 @@ func TestAReviewRoleBeforeTheImplementerLaunchesWithNoPullRequest(t *testing.T) 
 				}
 				if tc.after {
 					var err error
-					firstRun, err = startCritic(ctx, tx, task, critic, 1)
+					runType := critic
+					if tc.legacyType {
+						runType = ""
+					}
+					firstRun, err = startCritic(ctx, tx, task, runType, 1)
 					return err
 				}
 				return nil

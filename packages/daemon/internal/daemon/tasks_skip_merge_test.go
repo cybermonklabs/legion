@@ -248,7 +248,7 @@ Write a.txt on the task branch.
 	}
 }
 
-func TestAWorklessReviewerCannotReturnToAPlanStep(t *testing.T) {
+func TestAWorklessReviewerMustGiveAVerdictAndReturnOnlyToAnEarlierStep(t *testing.T) {
 	t.Parallel()
 	r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	r.givePlan("tester", "reviewer", "acceptance:owner")
@@ -257,15 +257,32 @@ func TestAWorklessReviewerCannotReturnToAPlanStep(t *testing.T) {
 	r.work(claim.RoleTester, "test", api.HandoffCompleteRequest{Summary: "Tested the starting state", Verdict: "pass", Commit: stepRecordsHead}, phase.Reviewing)
 	reviewer := r.worker(claim.RoleReviewer)
 	reviewer.take()
+	report := handoffReport(r.key, reviewer.session, "review")
+	if status, body := r.complete(reviewer, api.HandoffCompleteRequest{
+		Summary: "Reviewed the starting state", Report: report,
+	}); status != http.StatusBadRequest || !strings.Contains(body, "REVIEWER_VERDICT_REQUIRED") {
+		t.Fatalf("workless review without a verdict = %d %s, want 400 REVIEWER_VERDICT_REQUIRED", status, body)
+	}
 	failed := api.HandoffCompleteRequest{
-		Summary: "The starting state needs attention", Verdict: "fail", Report: handoffReport(r.key, reviewer.session, "review"), ReturnTo: new(1),
+		Summary: "The starting state needs attention", Verdict: "fail", Report: report, ReturnTo: new(2),
 	}
 	if status, body := r.complete(reviewer, failed); status != http.StatusConflict || !strings.Contains(body, "RETURN_REFUSED") {
-		t.Fatalf("workless review with a return step = %d %s, want 409 RETURN_REFUSED", status, body)
+		t.Fatalf("workless review returning to its own step = %d %s, want 409 RETURN_REFUSED", status, body)
 	}
-	failed.ReturnTo = nil
-	if status, body := r.complete(reviewer, failed); status != http.StatusOK {
-		t.Fatalf("workless review without a return step = %d %s, want 200", status, body)
+	var handoffs []ownerStepsHandoff
+	if err := r.personRead("/api/v1/issues/"+r.key+"/handoffs", &handoffs); err != nil {
+		t.Fatal(err)
+	}
+	if len(handoffs) != 1 || handoffs[0].Phase != "test" {
+		t.Fatalf("the refused reviews left Dispatch handoffs %+v, want only the earlier test report", handoffs)
+	}
+	if got := r.d.state().Issues[r.key].Phase; got != phase.Reviewing {
+		t.Fatalf("the refused reviews moved into %s, want reviewing", got)
+	}
+	if status, body := r.complete(reviewer, api.HandoffCompleteRequest{
+		Summary: "Reviewed the starting state", Verdict: "pass", Report: report,
+	}); status != http.StatusOK {
+		t.Fatalf("workless review with a pass and no return step = %d %s, want 200", status, body)
 	}
 	reviewer.endTurn()
 	r.waitPhase(phase.Accepting)

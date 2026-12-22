@@ -14,7 +14,7 @@ func noWorkIssue(attests bool) State {
 	}
 }
 
-func TestNoWorkPlanRoleFailureAdvancesWithItsReport(t *testing.T) {
+func TestNoWorkPlanRoleFailureRetriesWithItsReport(t *testing.T) {
 	t.Parallel()
 	for _, stepType := range []string{TypeTesting, TypeReview} {
 		t.Run(stepType, func(t *testing.T) {
@@ -29,18 +29,19 @@ func TestNoWorkPlanRoleFailureAdvancesWithItsReport(t *testing.T) {
 			r.Summary = "The starting state failed.\nSee the failed check."
 
 			got, effects := Step(s, NewReport(200, r))
-			if d := got.Tasks[0]; d.At != 2 || d.Pass != 0 {
-				t.Fatalf("the failed step left d at %d, pass %d; want place 2 and no return", d.At, d.Pass)
+			if d := got.Tasks[0]; d.At != 1 || d.Pass != 1 {
+				t.Fatalf("the failed step left d at %d, pass %d; want a counted return to place 1", d.At, d.Pass)
 			}
 			pos := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectOweTask })
 			want := Handoff{Role: "auditor", Head: "h2", Verdict: VerdictFail, Summary: r.Summary}
-			if countKind(effects, EffectOweTask) != 1 || effects[pos].Owe.Place != 2 || effects[pos].Owe.Report != want {
-				t.Errorf("effects = %s, want only one start of place 2 with report %+v", encoded(effects), want)
+			if countKind(effects, EffectOweTask) != 1 || effects[pos].Owe.Place != 1 || effects[pos].Owe.Entry != 2 ||
+				!effects[pos].Owe.MovedBack || effects[pos].Owe.Report != want {
+				t.Errorf("effects = %s, want only one retry at place 1 with report %+v", encoded(effects), want)
 			}
 			pos = slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectEndStep })
 			if countKind(effects, EffectEndStep) != 1 || effects[pos].Step.Place != 1 || effects[pos].Step.Result != ResultFailed ||
-				effects[pos].Step.ReturnedTo != 0 {
-				t.Errorf("effects = %s, want place 1 ended failed without a return", encoded(effects))
+				effects[pos].Step.ReturnedTo != 1 {
+				t.Errorf("effects = %s, want place 1 ended failed with a return to itself", encoded(effects))
 			}
 		})
 	}

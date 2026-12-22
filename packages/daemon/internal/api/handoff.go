@@ -435,15 +435,16 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			"An extra attestation can name failed inputs, but cannot choose a return step.")
 		return
 	}
-	if reviewMode == record.ReviewNoWork && req.ReturnTo != nil {
-		s.writeFailure(w, r, http.StatusConflict, "RETURN_REFUSED", "This review has no implementation to return. Send the report without returnTo.")
-		return
-	}
-	// The step a failed step's task returns to is named by a fail alone, the tester's or a role of
-	// the issue's plan's (returnToRefusal), refused here on every other
-	// completion before anything is read or recorded.
+	// A named return belongs only to a failed step.
 	if refusal := returnToRefusal(req, req.Verdict == "fail", fmt.Sprintf("this completion of phase %s of %s", stands, grant.Issue)); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
+		return
+	}
+	if reviewerCompletion && reviewMode == record.ReviewNoWork && req.ReturnTo != nil &&
+		position.run.Ref.Kind() == record.PlaceStep && *req.ReturnTo >= position.run.Ref.Position() {
+		s.writeFailure(w, r, http.StatusConflict, "RETURN_REFUSED", fmt.Sprintf(
+			"returnTo is %d, and this review is step %d. Name an earlier step or send the report without returnTo; nothing was recorded.",
+			*req.ReturnTo, position.run.Ref.Position()))
 		return
 	}
 	// A wake is a production check's pending report alone: it names when that check's next look is

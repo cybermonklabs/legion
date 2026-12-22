@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
@@ -127,4 +129,18 @@ func ActiveReviewAssignment(ctx context.Context, store Store, tx pgx.Tx, issue s
 		return nil, nil
 	}
 	return assignment, nil
+}
+
+// SelectReviewPullRequest gives an open pull request of the run precedence over an issue-wide
+// assignment. Only the built-in reviewer selects the assignment without naming it explicitly.
+func SelectReviewPullRequest(ctx context.Context, store Store, tx pgx.Tx, issue string, role claim.Role, own *PullRequest) (*PullRequest, bool, error) {
+	if role != claim.RoleReviewer || own != nil && own.State == PullRequestOpen {
+		return own, false, nil
+	}
+	assignment, err := ActiveReviewAssignment(ctx, store, tx, issue)
+	if err != nil || assignment == nil {
+		return own, false, err
+	}
+	pr := assignment.PullRequest()
+	return &pr, true, nil
 }

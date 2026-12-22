@@ -74,14 +74,16 @@ type State struct {
 	Evidence    []Attestation
 	Told        []Told
 	PullRequest PullRequest
-	Implementer string
-	MovedAt     core.Time
-	Tasks       []Task
-	Runs        []Run
-	Rows        []Row
-	Applied     []Applied
-	Owed        []Owed
-	LastEffect  core.EffectID
+	// ReviewAssigned is a real review target, not the task's own pull request.
+	ReviewAssigned bool `json:",omitempty"`
+	Implementer    string
+	MovedAt        core.Time
+	Tasks          []Task
+	Runs           []Run
+	Rows           []Row
+	Applied        []Applied
+	Owed           []Owed
+	LastEffect     core.EffectID
 
 	OutOfWorkflow bool
 

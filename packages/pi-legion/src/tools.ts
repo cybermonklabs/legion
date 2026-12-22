@@ -1118,10 +1118,9 @@ export function createLegionTool(deps: {
         "Each role appears once per task. A role block's id is its name, `type` its type, `model` its model and text its prompt. " +
         "Create a role block from the Dispatch block schema version that Dispatch's manifest names as `plan_role`'s `creatable_since`. " +
         "An earlier version that reads the block only reads a stored one. " +
-        "If a task has an `implementer` step, each other step of the type implementation comes before it. " +
-        "Each `tester`, `reviewer` or `acceptance:owner` step comes after it. These rules apply to built-in and plan roles alike. " +
-        "A task with no needs, or with a step of the type implementation, includes an `implementer` step. " +
-        "A task that tests or reviews other tasks may omit it. Such a task reads the pull request Legion opens from the joined work. " +
+        "A task can use built-in or plan-defined implementation steps. Testing and review steps that read its work follow the last implementation step. " +
+        "A task with no implementation step can read the work it joins from its needs. A task with no implementation or input work starts without a task branch or pull request. " +
+        "A failed step that attests nothing can name an earlier step. Without a named return or an earlier implementation step, it runs again itself, as one return. " +
         "A step may name a key after its role, as in `planner:k implementer:k tester reviewer`. Keys contain lowercase " +
         "letters, digits and hyphens, start with a letter, and have at most 32 bytes. Acceptance uses `owner`. Other roles " +
         "may use another key or no key. A key names one agent identity. Do not assign an implementation " +
@@ -1136,7 +1135,7 @@ export function createLegionTool(deps: {
         "A need alone adds no attestation. Legion refuses an `attests` reference that names no task in this plan, a task of another issue, or a task the listing task does not need. " +
         "The owner's acceptance attests nothing. Runs started before task attestations do not use `attests`. " +
         "A dependency's pass is not an attestation permitting merge. Independent tasks can run at the same time. " +
-        'Each task with `merges="true"`, and each task no other task needs, merges its own pull request and runs its own retro; a plan may have several such final tasks. ' +
+        'A task with work merges if it gives `merges="true"`, or if it is a top-level task that no other task needs and it omits `merges`. A task that gives `merges="false"` does not merge. Legion starts a retro only for a task that merges. ' +
         "If such a task has no implementation step, its owner performs the retro with handoff_complete, plan_rating and " +
         "plan_reason. A task with no explicit steps runs the project's default steps. Give the plan before the issue's " +
         "work starts: a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +

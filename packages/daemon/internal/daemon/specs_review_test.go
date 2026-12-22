@@ -490,6 +490,13 @@ func TestANonmergingReviewerLaunchesAtItsReviewTarget(t *testing.T) {
 // subsequently opened for its own task, never a sibling's. Later review runs retain their binding.
 func TestAnIdlePreImplementationCriticFollowsOnlyItsOwnTasksLaterPullRequest(t *testing.T) {
 	t.Parallel()
+	for _, typ := range []planwords.Type{planwords.TypeReview, planwords.TypeTesting} {
+		t.Run(string(typ), func(t *testing.T) { checkIdlePreImplementationCritic(t, typ) })
+	}
+}
+
+func checkIdlePreImplementationCritic(t *testing.T, typ planwords.Type) {
+	t.Helper()
 	ctx := t.Context()
 	pool := isolatedOutboxPool(t)
 	seedTasks(t, pool, []string{"a", "b"}, "b", openOn(42, "legion/CAPTURE-1", "head-a"))
@@ -510,15 +517,15 @@ func TestAnIdlePreImplementationCriticFollowsOnlyItsOwnTasksLaterPullRequest(t *
 		}
 		if _, err := tx.Exec(ctx, `update plan_steps set
 			role = case position when 1 then 'critic' else 'coder' end,
-			type = case position when 1 then 'review' else 'implementation' end
-			where issue = 'CAPTURE-1' and generation = 1 and task = 'b' and position in (1, 2)`); err != nil {
+			type = case position when 1 then $1 else 'implementation' end
+			where issue = 'CAPTURE-1' and generation = 1 and task = 'b' and position in (1, 2)`, string(typ)); err != nil {
 			return err
 		}
 		at := time.Now().UTC()
 		preliminary, err := records.StartRun(ctx, tx, storedTaskID(t, tx, records, "CAPTURE-1", 1, "b"),
 			record.TaskPlace{Kind: record.PlaceStep, Position: 1}, record.RunStart{Claim: token, StartedAt: at,
 				Record: func(record.StepRef) record.StepRecord {
-					return record.StepRecord{Task: "b", Step: 1, Kind: record.PlaceStep, Role: "critic", Type: "review", Agent: string(token), Generation: 1, StartedAt: &at}
+					return record.StepRecord{Task: "b", Step: 1, Kind: record.PlaceStep, Role: "critic", Type: string(typ), Agent: string(token), Generation: 1, StartedAt: &at}
 				}})
 		if err != nil {
 			return err

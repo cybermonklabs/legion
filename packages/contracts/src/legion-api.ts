@@ -3541,6 +3541,11 @@ export function legionHandoffReportRules(
  * for a task without a pull request when it has no work or skips merging (`REVIEWER_VERDICT_REQUIRED`).
  * The built-in reviewer leaves `verdict` empty for a pull request. A check report gives `pass`,
  * `pending` or `fail` (`CHECK_VERDICT_REQUIRED`). Other completions leave it empty.
+ * A branch review reports the commit named at its launch. The commit must still be the
+ * task branch's pushed head (`ATTESTATION_OLD_HEAD`). A branch read failure leaves the report
+ * unrecorded (`ATTESTATION_READ_FAILED`). A failed review that attests nothing may name an
+ * earlier step in `returnTo`. It runs again itself if no return is named and no implementation
+ * step precedes it. The daemon refuses an invalid destination (`RETURN_REFUSED`).
  * The field stays a string on the wire. `wakeAt` is the check report's alone (contract 54).
  * It asks the daemon to wake the checking agent for its next look. A pending report on a look
  * other than the last must name it (`CHECK_WAKE_REQUIRED`). No other verdict or phase completion

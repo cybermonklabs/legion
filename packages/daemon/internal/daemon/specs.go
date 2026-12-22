@@ -523,40 +523,29 @@ func (w *workflowRuntime) recordedReviewTarget(ctx context.Context, issue string
 		if err != nil || (target.pr != nil && target.pr.State == record.PullRequestOpen) {
 			return err
 		}
-		if role == claim.RoleReviewer && target.reviews {
-			target.pr, target.assigned, err = w.assignedReviewPR(ctx, tx, issue, target.pr)
+		if target.reviews {
+			target.pr, target.assigned, err = record.SelectReviewPullRequest(ctx, w.records, tx, issue, role, target.pr)
 		}
 		if err != nil || target.pr != nil || run.Ref.Kind() != record.PlaceStep {
 			return err
-		}
-		customReview := run.IsPlanReviewStep()
-		if role != claim.RoleReviewer && !customReview {
-			return nil
 		}
 		task := run.Ref.Task()
 		stored, err := w.records.Plan(ctx, tx, issue, task.Generation())
 		if err != nil || stored == nil {
 			return err
 		}
-		if customReview {
-			// A preliminary review can finish before the task opens its own pull request.
-			// Once the task advances, an idle launch can follow that pull request.
-			if run.Mark == record.RunEnded && precedesItsImplementation(stored, task.String(), run.Ref.Position()) {
-				target.pr, err = w.records.PullRequestRowOfTask(ctx, tx, task)
-				target.reviews = target.pr != nil
-				return err
-			}
-			target.reviews = run.ReviewsAfterImplementation(stored.Steps[task.String()])
-			if !target.reviews {
-				return nil
-			}
-		}
-		switch stored.ReviewModeWithoutPullRequest(task.String()) {
+		switch stored.ReviewModeForRun(role, task.String(), &run, false) {
+		case record.ReviewLatestTaskPullRequest:
+			target.pr, err = w.records.PullRequestRowOfTask(ctx, tx, task)
+			target.reviews = target.pr != nil
+			return err
 		case record.ReviewBranch:
-		case record.ReviewNoWork:
-			target.reviews = false
+			target.reviews = true
+		case record.ReviewNeedsPullRequest:
+			target.reviews = true
 			return nil
 		default:
+			target.reviews = false
 			return nil
 		}
 		planned, _ := stored.TaskOf(task.String())
@@ -601,28 +590,6 @@ func (w *workflowRuntime) runReviewPR(ctx context.Context, tx pgx.Tx, held *reco
 	}
 	pr, err = w.records.PullRequestRowOfRun(ctx, tx, run.Ref)
 	return pr, run, pr != nil || !claim.IsPlanRoleName(role), err
-}
-
-// A still-current assignment takes precedence over the run's merged or closed pull request.
-func (w *workflowRuntime) assignedReviewPR(ctx context.Context, tx pgx.Tx, issue string, selected *record.PullRequest) (pr *record.PullRequest, assigned bool, err error) {
-	assignment, err := record.ActiveReviewAssignment(ctx, w.records, tx, issue)
-	if err != nil || assignment == nil {
-		return selected, false, err
-	}
-	assignedPR := assignment.PullRequest()
-	return &assignedPR, true, nil
-}
-
-// precedesItsImplementation distinguishes a headless preliminary review whose task has advanced
-// from a review after implementation. A task with no implementation gives neither relation.
-func precedesItsImplementation(planned *record.StoredPlan, task string, position int) bool {
-	current, found := planned.TaskOf(task)
-	if !found || current.Place.Rank() <= (record.TaskPlace{Kind: record.PlaceStep, Position: position}).Rank() {
-		return false
-	}
-	steps := planned.Steps[task]
-	at := slices.IndexFunc(steps, func(step record.PlanStep) bool { return step.Type == stepplan.TypeImplementation })
-	return at >= 0 && position < steps[at].Position
 }
 
 // At a branch review the delivery fence reads the branch again, so a reused reviewer cannot

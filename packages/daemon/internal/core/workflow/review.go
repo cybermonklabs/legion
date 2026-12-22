@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/legion/daemon/internal/core"
+	"github.com/sjawhar/legion/daemon/internal/core/taskwork"
 )
 
 // ReviewDecision is the decision of a review round: the reviewer's row holds the one of the task's
@@ -321,7 +322,8 @@ func reviewedConflictingHead(row Row, pr PullRequest) bool {
 }
 
 func reportDecidesReview(s State, t Task) bool {
-	return s.PullRequest.State == "" && s.PullRequest.Head == "" && (t.SkipsMerge || noWork(s.Tasks, t))
+	return !s.ReviewAssigned && s.PullRequest.State == "" && s.PullRequest.Head == "" &&
+		!taskwork.ReviewNeedsPullRequest(!noWork(s.Tasks, t), t.SkipsMerge)
 }
 
 // settleRound acts on what the review round of the task at ti comes to after its reviewer's
