@@ -674,8 +674,8 @@ func (m *sessionDelivery) repairRegistered(ctx context.Context, d *listenerDeps,
 		lost = cmp.Or(lost, err)
 		result.confirmed = false
 		result.revision = want.revision
-		// Only registeredTargetBuilt goes on to the write below; each of the three findings
-		// that build no target leaves the fence something different (registeredFinding).
+		// Only registeredTargetBuilt goes on to the write below; each finding that builds no
+		// target leaves the fence something different (registeredFinding).
 		switch found {
 		case registeredRecordGone:
 			m.registrations.mark(sessionID)
@@ -784,7 +784,7 @@ type registeredConsumer struct {
 
 // registeredFinding is what registeredTarget found of a session's record and interest row, which
 // is what a repair's pass answers its fence with (repairRegistered, filterWriteOutcome). The
-// four findings that build no target are four different things to that caller and not one
+// findings that build no target are different things to that caller and not one
 // false: each answers the fence with an outcome of its own (filterWriteSessionGone,
 // filterWriteSettled, filterWriteHeld, filterWriteNotMade), since a session the bucket holds no
 // record of is gone, and the heartbeat the fence's other line promises is one that session will
@@ -818,13 +818,13 @@ const (
 )
 
 // registeredTarget reads sessionID's record and interest row from the bucket and builds what they
-// ask of its consumer. It answers which of the five it found (registeredFinding): the target,
-// built from a record that records consumer delivery and the row read beside it; a bucket that
-// holds no record of the session; a record that records no consumer delivery and so names no
-// consumer to repair; a row missing while the session is not gone, which the read held; or a read
-// that did not answer, after which the bucket's ask is unknown. The caller leaves the consumer as
-// it is for the four that build no target, and tells them apart in what it leaves the fence
-// driving it (repairRegistered).
+// ask of its consumer. It answers what it found (registeredFinding): the target, built from a
+// record that records consumer delivery and the row read beside it; a bucket that holds no record
+// of the session; a record that records no consumer delivery and so names no consumer to repair; a
+// row missing while the session is not gone, which the read held; or a read that did not answer,
+// after which the bucket's ask is unknown. The caller leaves the consumer as it is for each finding
+// that builds no target, and tells them apart in what it leaves the fence driving it
+// (repairRegistered).
 //
 // A record the bucket does not hold is session.SessionRegistry.Refresh's nats.ErrKeyNotFound,
 // which is also its answer for a delete or purge marker, for a record past its TTL and for a
@@ -870,9 +870,9 @@ const (
 // The line names the session, which is what an operator reading a pause in its delivery has to go
 // on. A record the bucket does not hold and one that records no consumer delivery are the bucket's
 // answers and no failure, so neither is logged here. An interest row missing while the session is
-// not gone holds the repair as registeredReadFailed, logged by holdForMissingRow as a repair
-// after after: a target built from it would filter the consumer on the agent subject alone, or
-// create it so.
+// not gone holds the repair as registeredHeld, logged by holdForMissingRow as a repair after
+// after: a target built from it would filter the consumer on the agent subject alone, or create it
+// so.
 func (m *sessionDelivery) registeredTarget(ctx context.Context, d *listenerDeps, sessionID string, ackFloor uint64, after string) (registeredConsumer, registeredFinding, error) {
 	entry, err := d.sessions.Refresh(ctx, sessionID)
 	switch {

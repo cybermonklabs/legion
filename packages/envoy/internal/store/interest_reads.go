@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -29,6 +30,15 @@ var ErrMalformedInterest = errors.New("malformed interest record")
 // wrapping this error, so every writer replaces it with the session's own row, under the
 // session's own key, as it replaces a record it cannot decode.
 var ErrInterestUnbound = errors.New("the interest record is no row of its key")
+
+// ErrInterestRefusedUnread is a bucket read whose direct get answered a value that is no row of
+// its key this build can take (rowOf), and whose read of the key again from the stream's leader
+// (bus.KeyValue.ReadStored) did not answer; the error wrapping it carries that read's failure, so a
+// lost connection still reads as one. It is never ErrMalformedInterest: the leader may hold a row
+// this build decodes, and a removal of every topic deletes a record it reads as malformed
+// (removeInterestTopics). A caller that holds a read of the row missing as its own case, as the
+// listener's relay restart does, can read this as one.
+var ErrInterestRefusedUnread = errors.New("the direct get answered a value that is no row of the key, and its read again from the leader did not answer")
 
 // boundInterest decodes value, the record stored under key, as key's interest row, keeping the
 // keys this build does not name (decodeInterestValue): a value that does not decode is the decode
@@ -227,13 +237,25 @@ func (r *Registry) readInterest(ctx context.Context, sessionID string, read inte
 		}
 		value, revision = leader.Value, leader.Revision
 	} else {
+		// refused records that the direct get answered a value rowOf refused, which the leader read
+		// after it is to confirm: a failure of that read alone is ErrInterestRefusedUnread. The call
+		// may run on a goroutine of its own beside the bound (bus.BoundedOn).
+		var refused atomic.Bool
 		stored, answered, err := bus.BoundedOn(ctx, kv, func() (bus.LatestEntry, error) {
 			if latest {
 				return latestStored(ctx, kv, sessionID)
 			}
-			entry, err := kv.ReadStored(ctx, sessionID, rowOf(sessionID))
+			row := rowOf(sessionID)
+			entry, err := kv.ReadStored(ctx, sessionID, func(value []byte) bool {
+				taken := row(value)
+				refused.Store(!taken)
+				return taken
+			})
 			return bus.LatestEntry{Entry: entry}, err
 		})
+		if (!answered || err != nil) && refused.Load() && !errors.Is(err, nats.ErrKeyNotFound) {
+			err = fmt.Errorf("%w: %w", ErrInterestRefusedUnread, err)
+		}
 		if !answered {
 			return storedRow{}, 0, fmt.Errorf("read %s's interest record: %w", sessionID, err)
 		}

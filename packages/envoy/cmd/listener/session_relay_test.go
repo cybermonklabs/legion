@@ -1060,23 +1060,26 @@ func TestARestartWhoseSettleOutlivesItsCallBudgetStillPulls(t *testing.T) {
 // (SetInfoFault), which comes after its read of the session's stored topics, the row loses the
 // session's row and has the proxy withhold the leader reads of it. The settle's own read after the
 // write is a direct get, which reads a value that is no row of the session again from the leader
-// (store.Registry.RefreshAt, bus.KeyValue.ReadStored), and the case lets that read through: the
-// next leader read is the judgement of the missing row. Once that is held, the row moves the
-// relay's clock to the end of the restart's call budget, which ends the read.
+// (store.Registry.RefreshAt, bus.KeyValue.ReadStored). The undecodable case lets that read through,
+// so the next leader read is the judgement of the missing row; the unread case withholds that
+// read itself, after the direct get met the value it refused (store.ErrInterestRefusedUnread). Once
+// a leader read is held, the row moves the relay's clock to the end of the restart's call budget,
+// which ends the read.
 func TestARestartWhoseSettleCannotJudgeTheRowItFoundGoneStartsNoPull(t *testing.T) {
 	t.Parallel()
+	undecodable := func(kv natsgo.KeyValue, sessionID string) error {
+		_, err := kv.Put(sessionID, []byte("{no interest row"))
+		return err
+	}
 	for _, loss := range []struct {
 		name string
 		lose func(kv natsgo.KeyValue, sessionID string) error
-		// own is how many leader reads of the row the settle's own read makes before the
-		// judgement's.
+		// own is how many leader reads of the row the case lets through before it withholds one.
 		own int
 	}{
 		{"deleted", func(kv natsgo.KeyValue, sessionID string) error { return kv.Delete(sessionID) }, 0},
-		{"undecodable", func(kv natsgo.KeyValue, sessionID string) error {
-			_, err := kv.Put(sessionID, []byte("{no interest row"))
-			return err
-		}, 1},
+		{"undecodable", undecodable, 1},
+		{"undecodable_unread", undecodable, 0},
 	} {
 		t.Run(loss.name, func(t *testing.T) {
 			t.Parallel()

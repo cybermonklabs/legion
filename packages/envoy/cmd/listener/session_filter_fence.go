@@ -192,16 +192,16 @@ const filterFenceAttempts = 5
 // write followed.
 //
 // judge, set by the relay restart's settle alone, judges a read after a write that answers a row
-// missing - none at all, or one this build cannot decode - from the leaders (leaderRow,
-// holdForMissingRow), as a rebuild judges one. The restart is the one writer a pull follows, and a
-// delete or purge is answered at revision 0, as a row never stored is (store.Registry.RefreshAt),
-// so a newer row the bucket took under the restart's write and then lost leaves no higher revision
-// behind, though it may have named a topic the restart's filter does not, whose messages the pull
-// would move the consumer past. A row the leader holds goes on to the move below at the leader's
-// revision; a hold ends the loop on errFilterHeld, a gone session ends it settled, and a leader
-// read that did not answer ends it on errFilterMissingUnjudged. Every other writer starts no pull
-// and passes no judge: a missing answer is a revision like any other to it, and one of 0 ends its
-// loop (rowMovedUnder).
+// missing - none at all, one this build cannot decode, or a value its direct get refused whose read
+// again from the leader did not answer (store.ErrInterestRefusedUnread) - as a rebuild judges one
+// (leaderRow). The restart is the one writer a pull follows, and a delete or purge is answered at
+// revision 0, as a row never stored is (store.Registry.RefreshAt), so a newer row the bucket took
+// under the restart's write and then lost leaves no higher revision behind, though it may have
+// named a topic the restart's filter does not, whose messages the pull would move the consumer
+// past. A row the judgement finds goes on to the move below at its revision; a hold ends the loop
+// on errFilterHeld, a gone session ends it settled, and a judgement that did not answer ends it on
+// errFilterMissingUnjudged. Every other writer starts no pull and passes no judge: a missing answer
+// is a revision like any other to it, and one of 0 ends its loop (rowMovedUnder).
 func fenceFilterWrite(ctx context.Context, logger *logging.Logger, registry *store.Registry, sessionID, after string, judge rebuildReader, write func() (uint64, filterWriteOutcome)) error {
 	// stands is the revision of the row whose filter is on the consumer, and landed says a pass
 	// put one there, which stands alone cannot: a write built for a session the bucket holds no
@@ -241,7 +241,7 @@ func fenceFilterWrite(ctx context.Context, logger *logging.Logger, registry *sto
 		stands, landed = wrote, true
 		var err error
 		_, newest, err = storedTopics(ctx, registry, sessionID)
-		judged := judge != nil && errors.Is(err, errInterestRowMissing)
+		judged := judge != nil && (errors.Is(err, errInterestRowMissing) || errors.Is(err, store.ErrInterestRefusedUnread))
 		if judged {
 			var read rebuildRead
 			_, newest, read, err = judge(ctx)
@@ -276,7 +276,7 @@ func fenceFilterWrite(ctx context.Context, logger *logging.Logger, registry *sto
 // former holder, roleSetHandler) names it, and the rest have nothing to add. errFilterHeld and
 // errFilterMissingUnjudged follow a row the bucket no longer answers, which the relay restart
 // pulls under neither of: a pass held over it and marked the session (holdForMissingRow), or its
-// judgement from the leaders did not answer (fenceFilterWrite's judge).
+// judgement did not answer (fenceFilterWrite's judge).
 var (
 	errFilterSessionGone     = errors.New("the bucket holds no record of the session, so the filter a write of this loop left stands on a consumer no session reads")
 	errFilterNotWritten      = errors.New("no write of the newest interest row's filter landed, so the consumer keeps the filter it had")
@@ -330,7 +330,7 @@ func (m *sessionDelivery) filterUnconfirmed(sessionID string) {
 // (holdForMissingRow), or that same lagging copy answering for a key it has not got yet. A writer
 // that starts no pull leaves the filter its write set, naming what the session followed when the
 // write read its row, and the delete of a session's record takes its consumer with it anyway
-// (deleteConsumer). The relay restart's settle judges an answer of no row from the leaders instead
+// (deleteConsumer). The relay restart's settle judges an answer of no row instead
 // (fenceFilterWrite's judge).
 //
 // Of the two answers below wrote, only the 0 is one a test of this build can produce, and
@@ -492,9 +492,9 @@ var errNoSessionConsumers = errors.New("this listener holds no session-consumer 
 // one the stream does not hold is left to the session's next registration, so the server's
 // answer for a consumer that is gone (bus.ErrSessionConsumerNotFound) is logged by nothing here
 // and ends the fence, there being no consumer for a filter of any row to stand on
-// (filterWriteSettled). after names what the write follows, for the log, and row reads the row:
-// by a direct get (bucketRow), or from the leaders (leaderRow) for the relay restart's settle,
-// which hands the fence that same reader to judge a missing row with.
+// (filterWriteSettled). after names what the write follows, for the log, and row reads the row
+// (bucketRow, or leaderRow for the relay restart's settle, which gives the fence the same reader to
+// judge with).
 //
 // A row it found missing holds the pass (holdForMissingRow, which logs it) where the session is not
 // gone: it sends nothing and ends the fence (filterWriteHeld), so the filter the consumer has

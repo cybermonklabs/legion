@@ -2109,9 +2109,9 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	if err == nil && settleLost != nil {
 		return bus.SessionConsumerStart{}, nil, m.connectionLost(run, "settle the session's filter", settleLost, true)
 	}
-	// The settle found the row missing after this restart read it and held over it, or could not
-	// read it from the leaders, so the filter the restart wrote may be an older row's than one the
-	// bucket lost (fenceFilterWrite's judge). The consumer stays at the floor the restart put it at.
+	// The settle found the row missing after this restart read it, and held over it or could not
+	// judge it, so the filter the restart wrote may be an older row's than one the bucket lost
+	// (fenceFilterWrite's judge). The consumer stays at the floor the restart put it at.
 	if err == nil && holds {
 		return bus.SessionConsumerStart{}, nil, relayRetry
 	}
@@ -2267,9 +2267,8 @@ func (m *sessionRelays) connectionLost(run *relayRun, doing string, err error, o
 // again from the newest row (fenceFilterWrite), since the restart's write may be an older row's
 // filter over the one a registration on another listener set. The correction is a filter update
 // and no second restart: the consumer the restart left keeps the position it has, which is where
-// the restart put it. Every read of the row after the restart's write that is no direct get - the
-// judgement of a row the bucket answers missing, and each corrective pass - is from the leaders
-// (leaderRow).
+// the restart put it. The fence's judgement of a missing row and each corrective pass read the row
+// with one reader (leaderRow).
 //
 // The caller holds the session's lock, as it does for the restart's own call, so the corrections
 // are ordered with every other consumer call this listener makes for the session, and each one
@@ -2279,7 +2278,7 @@ func (m *sessionRelays) connectionLost(run *relayRun, doing string, err error, o
 // have created the consumer on the filter it carried (restart, consumerCallAnswered).
 //
 // holds says the restart must start no pull: the settle found the row missing, and held over it
-// (errFilterHeld) or could not read it from the leaders (errFilterMissingUnjudged). lost is the
+// (errFilterHeld) or could not judge it (errFilterMissingUnjudged). lost is the
 // first error of a request of the fence whose connection was lost (bus.ErrRequestLostWithConnection),
 // a correction's or the fence's own read of the bucket after a write, and nil for every other end:
 // on it the restart returns relayReconnected, and the relay restarts once the connection is back,
