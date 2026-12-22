@@ -35,15 +35,10 @@ export default defineConfig({
   globalSetup:
     process.env.MODULE_TIMING_SETUP_THROW === "1"
       ? "./throwing-setup.ts"
-      : process.env.MODULE_TIMING_LIFECYCLE === "1" || process.env.MODULE_TIMING_AMBIGUOUS === "1"
+      : process.env.MODULE_TIMING_LIFECYCLE === "1"
         ? "./global-setup.ts"
         : undefined,
-  globalTeardown:
-    process.env.MODULE_TIMING_AMBIGUOUS === "1"
-      ? "./global-setup.ts"
-      : process.env.MODULE_TIMING_LIFECYCLE === "1"
-        ? "./global-teardown.ts"
-        : undefined,
+  globalTeardown: process.env.MODULE_TIMING_LIFECYCLE === "1" ? "./global-teardown.ts" : undefined,
   retries: 0,
   // A fixture run given `--reporter=json` reads its report from stdout. Under GitHub Actions
   // the git-commit-info plugin writes a line to stdout when a `git` call passes its 3-second
