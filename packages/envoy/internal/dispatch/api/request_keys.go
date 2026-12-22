@@ -1531,7 +1531,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 // (keyedRoute.brokerRelay), a refusal the broker wrote, under the broker's rule
 // (replayedBrokerRefusal), and on any other route, or for a refusal of a broker route that
 // Dispatch wrote itself (404 FEATURE_OFF for a Dispatch with no broker), a refusal whose code is
-// one of upstreamRefusalMessages with that code's fixed message and every other member as it was
+// one of upstreamRefusalMessages as that code with its fixed message and no other member
 // (replayedUpstreamRefusal). On a route the rules of /api/v2 bind, a refusal an earlier build kept
 // as {code, error} is answered as the problem of its code and status (keptProblem). Each rewrite
 // keeps the stored status and headers, but the body's length, which the new body does not have,
