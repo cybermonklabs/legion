@@ -68,8 +68,8 @@ type Input struct {
 // (mergewindow, lend); a layer below it that is not ready, or not on the list, makes it and each
 // layer between them wait (LeftOutWaitsForLayer, the layer below in Behind). In land mode, until
 // the repository's stack route is proven (StacksProven), every layer of a GitHub stack, its bottom
-// included, is left out (LeftOutStackNotProven) whatever its other facts, and the other pull
-// requests go as before; stage and print take stacks whatever StacksProven says.
+// included, is left out (LeftOutStackNotProven) with its own readiness recorded. The other pull
+// requests go as before. Stage and print take stacks whatever StacksProven says.
 //
 // A land-mode group built while its snapshot's rules are not cut over (rulesetCutOver) says so
 // (WaitsRulesetNotCutOver) and holds the members it would hold otherwise: its staging runs, and
@@ -130,30 +130,35 @@ func Build(in Input) Group {
 			decided[number] = true
 			return false
 		}
-		if in.Mode == ModeLand && !in.StacksProven && (pr.Stack != nil || len(trunk.Run) > 1 || len(uppers[number]) > 0) {
-			left(number, LeftOut{Reason: LeftOutStackNotProven})
-			return false
-		}
 		if in.Mode == ModeLand {
 			if order, ok := in.PersonOrders[number]; ok && order.Head == pr.Head && liftsHold(in.Evaluation, admission, order) {
 				admission.Kind = mergewindow.Free
 			}
 		}
 		readiness := Ready(pr, admission, in.Results[number], in.Snapshot.RequiredChecks, in.Snapshot.Rules.CheckApps, in.Snapshot.DefaultBranch, in.Snapshot.ApprovalCheck)
-		if !readiness.Ready {
+		switch run := trunk.Run; {
+		case !readiness.Ready:
+		case slices.Contains(in.Excluded[number], pr.Head):
+			readiness = Readiness{Reason: LeftOutLeftStaging}
+		case !trunk.Known || run == nil || len(run) > 1 && len(uppers[run[len(run)-2]]) > 1:
+			readiness = notRead(LeftOutFactStack)
+		}
+		stackNotProven := in.Mode == ModeLand && !in.StacksProven && (pr.Stack != nil || len(trunk.Run) > 1 || len(uppers[number]) > 0)
+		if !readiness.Ready || stackNotProven {
 			out := LeftOut{Reason: readiness.Reason, Check: readiness.Check, Fact: readiness.Fact}
 			if out.Reason == LeftOutWaitsForLayer {
 				out.Behind = lowers[number]
 			}
+			if stackNotProven {
+				out.Reason = LeftOutStackNotProven
+				out.OwnReadiness = string(readiness.Reason)
+				if readiness.Ready {
+					out.OwnReadiness = OwnReadinessReady
+				} else if readiness.Reason == LeftOutCIOKNotPassed {
+					out.Check = CIOKCheck
+				}
+			}
 			left(number, out)
-			return false
-		}
-		if slices.Contains(in.Excluded[number], pr.Head) {
-			left(number, LeftOut{Reason: LeftOutLeftStaging})
-			return false
-		}
-		if run := trunk.Run; !trunk.Known || run == nil || len(run) > 1 && len(uppers[run[len(run)-2]]) > 1 {
-			left(number, LeftOut{Reason: LeftOutFactNotRead, Fact: LeftOutFactStack})
 			return false
 		}
 		ready[number] = true

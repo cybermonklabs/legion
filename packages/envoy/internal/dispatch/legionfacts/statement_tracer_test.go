@@ -10,13 +10,15 @@ import (
 )
 
 // timedStatement is one statement a traced pool ran (timedTracer): its SQL, the arguments it
-// bound, when it started and when it ended on the client, and the error it ended with, nil where it
+// bound, when it started and when it ended on the client, the rows it answered (its command tag's
+// count, which for a select is the rows it returned), and the error it ended with, nil where it
 // ended well. End is the zero time for a statement that has not ended yet.
 type timedStatement struct {
 	SQL   string
 	Args  []any
 	Start time.Time
 	End   time.Time
+	Rows  int64
 	Err   error
 }
 
@@ -46,8 +48,9 @@ func (r *timedTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx
 	return context.WithValue(ctx, r, place)
 }
 
-// TraceQueryEnd records the moment the statement at the place its context carries ended, and its
-// error. The key is the tracer itself, so a context another tracer marked names no place here.
+// TraceQueryEnd records the moment the statement at the place its context carries ended, the rows
+// its command tag counts, and its error. The key is the tracer itself, so a context another
+// tracer marked names no place here.
 func (r *timedTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
 	place, marked := ctx.Value(r).(int)
 	if !marked {
@@ -55,7 +58,7 @@ func (r *timedTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.T
 	}
 	ended := time.Now()
 	r.mu.Lock()
-	r.statements[place].End, r.statements[place].Err = ended, data.Err
+	r.statements[place].End, r.statements[place].Rows, r.statements[place].Err = ended, data.CommandTag.RowsAffected(), data.Err
 	r.mu.Unlock()
 }
 

@@ -146,7 +146,7 @@ type runtimeScenario struct {
 	// Pulls is how many pull requests the scenario opens, 3 where it is 0, each editing a file of
 	// its own (runtimePullFile).
 	Pulls int
-	// OneIssue titles every pull request for ACME-1, so all of them are that issue's.
+	// OneIssue declares ACME-1 in every pull request body, so all of them claim that issue.
 	OneIssue bool
 	// Verification is ACME-1's Verification document, which the real CLI writes once the server
 	// is healthy and before any pull request is published; none where it is "".
@@ -212,9 +212,12 @@ func (h *mergeBotRuntime) writerApp() (int64, string) {
 	return 1, "runtime"
 }
 
-// runtimeSource is the checkout's root, which the staging proof builds its server and worker from
-// with the host go, stamps with the checkout's commit, and runs the dispatch command of: under
-// Bazel, the checkout the runfiles link to (testcheckout).
+// runtimeSource is the checkout's root, under Bazel the checkout the runfiles link to
+// (testcheckout): the staging proof reads its files and runs its dispatch command. Under go test
+// the proof also builds its server, worker and checker from it with the host go and stamps the
+// server with the checkout's commit. Under Bazel they are the declared builds
+// (DISPATCH_MERGE_BOT_RUNTIME_*), and only a planted control builds its server and worker from the
+// checkout.
 func runtimeSource(t *testing.T) string {
 	t.Helper()
 	dir, err := testcheckout.Find()
@@ -222,6 +225,29 @@ func runtimeSource(t *testing.T) string {
 		t.Fatal(err)
 	}
 	return filepath.Clean(filepath.Join(dir, "../../../.."))
+}
+
+// runtimeDeclaredBinary resolves a Bazel-declared command, or leaves a go test run to build it.
+// A configured but missing command fails rather than falling back to a build.
+func runtimeDeclaredBinary(t *testing.T, variable, name string) (string, bool) {
+	t.Helper()
+	value, configured := os.LookupEnv(variable)
+	if !configured {
+		return "", false
+	}
+	root := os.Getenv("TEST_SRCDIR")
+	if root == "" || !filepath.IsLocal(filepath.FromSlash(value)) {
+		t.Fatalf("%s=%q must name a runfile under TEST_SRCDIR (%q)", variable, value, root)
+	}
+	path := filepath.Join(root, filepath.FromSlash(value), name)
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatalf("read declared runtime binary %s: %v", path, err)
+	}
+	if !info.Mode().IsRegular() || info.Mode()&0111 == 0 {
+		t.Fatalf("declared runtime binary %s is not executable", path)
+	}
+	return path, true
 }
 
 func runtimeJSON(t *testing.T, value any) []byte {
@@ -382,7 +408,11 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 			if extra, held := scenario.ExtraChecks[p.Number][check]; held {
 				conclusion = extra
 			}
-			if err := ci.Record(t.Context(), contracts.CIObservation{Owner: owner, Repo: name, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}); err != nil {
+			observation := contracts.CIObservation{Owner: owner, Repo: name, Number: strconv.Itoa(p.Number), SHA: p.Head, CheckName: check, CheckRunID: uint64(p.Number*10 + i), Status: "completed", Conclusion: conclusion, ObservedAt: time.Now().UTC().Format(time.RFC3339Nano)}
+			if check == "ci-ok" || check == "pr-title" {
+				observation.AppID = contracts.GithubActionsAppID
+			}
+			if err := ci.Record(t.Context(), observation); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -394,7 +424,10 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	// grant's placeholder for its profile's token.
 	h.broker = accountsessiontest.NewProcessRig(t, brokertokens.Account)
 	h.broker.Upstream(strings.TrimPrefix(github.URL, "http://"), http.HandlerFunc(h.serveGitHub))
-	worker := cmdtest.BuildCommand(t, cmdtest.Command{Name: "merge-window-runtime", Dir: "../merge-window", Flags: h.overlayFlags("worker")})
+	worker, declared := runtimeDeclaredBinary(t, "DISPATCH_MERGE_BOT_RUNTIME_WORKER", "")
+	if !declared || *mergeBotRuntimeControl != "" {
+		worker = cmdtest.BuildCommand(t, cmdtest.Command{Name: "merge-window-runtime", Dir: "../merge-window", Flags: h.overlayFlags("worker")})
+	}
 	cmd := exec.Command(worker)
 	cmd.Env = append(h.origin.Environment(), "PATH="+os.Getenv("PATH"), "GOMAXPROCS=4", "MERGE_WINDOW_ORIGIN="+h.origin.URL(), "MERGE_WINDOW_GIT_DIR="+t.TempDir(), "MERGE_WINDOW_LISTEN=127.0.0.1:0", "MERGE_WINDOW_PARALLEL=2")
 	// The worker leads a process group of its own, so the test's end kills with it the git
@@ -448,9 +481,17 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		_, _ = w.Write(answer)
 	}})
 	h.workerURL = proxy.URL
-	flags := []string{"-ldflags", "-X main.buildCommit=" + h.origin.Git(t, h.root, "rev-parse", "HEAD")}
-	flags = append(flags, h.overlayFlags("server")...)
-	h.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-merge-bot-runtime", Flags: flags})
+	server := "envoy-dispatch-observations"
+	if h.mode == "print" && strings.HasPrefix(h.scenario.Name, "inactive-") {
+		server = "envoy-dispatch-runtime-inactive"
+	}
+	var declaredServer bool
+	h.binary, declaredServer = runtimeDeclaredBinary(t, "DISPATCH_MERGE_BOT_RUNTIME_BUILDS", server)
+	if !declaredServer || *mergeBotRuntimeControl != "" {
+		command := cmdtest.StampedCommand("envoy-dispatch-merge-bot-runtime", h.origin.Git(t, h.root, "rev-parse", "HEAD"), serverTag)
+		command.Flags = append(command.Flags, h.overlayFlags("server")...)
+		h.binary = cmdtest.BuildCommand(t, command)
+	}
 	// The case's one Dispatch process slot (dispatchSlots), reserved before the server starts: the
 	// cases run beside other tests, and the server's start waits for no slot.
 	dispatchSlots.reserve(t, 1)
@@ -461,6 +502,17 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		t.Fatal(err)
 	}
 	h.startServer()
+	if declaredServer && *mergeBotRuntimeControl == "" {
+		dir := filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(os.Getenv("DISPATCH_MERGE_BOT_RUNTIME_BUILDS")))
+		stamp, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
+		if err != nil {
+			t.Fatalf("read declared runtime server's commit: %v", err)
+		}
+		want := strings.TrimSpace(string(stamp))
+		if got := defectsServerCommit(t, h.process); !fullCommit.MatchString(want) || got != want {
+			t.Fatalf("runtime server reports commit %q; its declared build names %q", got, want)
+		}
+	}
 	if scenario.Verification != "" {
 		h.cli("artifact", "--issue", "ACME-1", "--name", "verification.md", "--content", scenario.Verification)
 	}
@@ -593,7 +645,7 @@ func (h *mergeBotRuntime) publishPullAction(p runtimePull, action string) {
 			break
 		}
 	}
-	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": "", "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
+	h.publish("pull_request", map[string]any{"action": action, "number": p.Number, "repository": repo, "pull_request": map[string]any{"number": p.Number, "state": "open", "title": h.pullTitle(p.Number), "body": h.pullBody(p.Number), "updated_at": h.day, "user": map[string]any{"login": "octocat"}, "head": map[string]any{"sha": p.Head, "ref": fmt.Sprintf("feature-%d", p.Number), "repo": repo}, "base": map[string]any{"ref": p.BaseRef, "sha": base, "repo": repo}}})
 }
 
 // publishApproval publishes alice's approval of p at its head as GitHub delivers a submitted
@@ -627,13 +679,19 @@ func (h *mergeBotRuntime) awaitStagingClaims(n int) {
 	}
 }
 
-// pullTitle is the title of pull request number, which attributes it to its issue: ACME-<number>,
-// or ACME-1 where the scenario opens every pull request for one issue (runtimeScenario.OneIssue).
+// pullTitle includes the issue key as a mention. The body, not the title, claims the issue.
 func (h *mergeBotRuntime) pullTitle(number int) string {
 	if h.scenario.OneIssue {
 		return fmt.Sprintf("ACME-1: Runtime member %d", number)
 	}
 	return fmt.Sprintf("ACME-%d: Runtime member", number)
+}
+
+func (h *mergeBotRuntime) pullBody(number int) string {
+	if h.scenario.OneIssue {
+		number = 1
+	}
+	return fmt.Sprintf("Dispatch: ACME-%d", number)
 }
 
 // listings is how many times the GitHub stand-in was asked to list a commit's check runs, whatever
