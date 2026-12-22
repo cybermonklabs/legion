@@ -4150,6 +4150,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     missing: string | undefined;
   }
   let relay: Relay | undefined;
+  // A listener can roll back between two registrations. It cannot redirect an established
+  // direct-reply client to the parent by omitting the capability on a later answer.
+  let listenerAdvertisedSubagentDirect = false;
   // A stopped relay can still record refusals in its own transcript, but a replaced one cannot.
   let stoppedRelay: Relay | undefined;
   const relayOpen = (owner: Relay): boolean =>
@@ -4512,7 +4515,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     result: SubscribeResult
   ): void => {
     if (sessionID !== registeredSession || relay !== asked) return;
-    asked.subagentDirect = result.subagentDirect === true;
+    listenerAdvertisedSubagentDirect ||= result.subagentDirect === true;
+    asked.subagentDirect = listenerAdvertisedSubagentDirect;
     asked.delivery.answered(result.delivery);
   };
 
@@ -7681,13 +7685,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       child.opening = inTopicTurns(
         [topic],
         async () => {
-          let legacy = false;
           try {
             await ledgerFollowedChanged();
             if (parentOpen() && target.open()) {
               const answer = await registerSession();
               if (parentOpen() && target.open() && directSubagents.get(topic) === child) {
-                legacy = answer.subagentDirect !== true;
                 if (answer.subagentDirect && answer.topics.includes(topic)) return address;
               }
             }
@@ -7701,7 +7703,6 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               error: messageFor(error),
             })
           );
-          if (legacy && parentOpen() && target.open()) return parentID;
           throw new Error(directAddressError);
         },
         sharedInterestTurns
@@ -7853,10 +7854,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     deliver: (frame, direct) => {
       const rendered = direct ?? renderInbound(frame.data, subagentID, frame.subject);
       if (rendered.skip || rendered.delivery !== undefined) return;
-      const identity = ClaimIdentitySchema.safeParse(rendered.envelope);
-      const claim = delivered.claim(
-        identity.success ? identity.data : { event_id: `${frame.streamID}:${frame.streamSeq}` }
-      );
+      const parsed = ClaimIdentitySchema.safeParse(rendered.envelope);
+      const identity = parsed.success
+        ? parsed.data
+        : { event_id: `${frame.streamID}:${frame.streamSeq}` };
+      if (direct && delivered.pending(identity)) {
+        throw new Error("the task subagent is still writing this direct Envoy message");
+      }
+      const claim = delivered.claim(identity);
       if (claim === undefined) return;
       const subagentDelivery = `${frame.streamID}:${frame.streamSeq}`;
       const written = Promise.withResolvers<void>();
