@@ -303,6 +303,26 @@ func Live(ctx context.Context, db store.Queryer) ([]Process, error) {
 	return collectLive(rows)
 }
 
+// EveryLiveServes reports whether every live process (Live) serves commit, comparing each
+// process's commit with it as it is: an unstamped build's empty commit is one build with every
+// other unstamped one, so a fleet of test binaries or devbox builds serves one build, and a fleet
+// that mixes stamped and unstamped processes does not. A step whose effect a process of another
+// build would undo or misread waits while this answers false: the check states settler's backlog
+// (api's checkStatesSettler.pass) and the move of the parent pull requests
+// (delivery.Reconcile.ReadParentPullRequests).
+func EveryLiveServes(ctx context.Context, db store.Queryer, commit string) (bool, error) {
+	live, err := Live(ctx, db)
+	if err != nil {
+		return false, err
+	}
+	for _, process := range live {
+		if process.Commit != commit {
+			return false, nil
+		}
+	}
+	return true, nil
+}
+
 // QueueLive queues in b the read Live makes, for a caller that sends it beside other reads in one
 // round trip: once b has run, live holds what Live would have returned. The fleet guard of an ask
 // block's write is its one caller (docs' blockWriteReads).
