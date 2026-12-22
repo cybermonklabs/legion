@@ -71,12 +71,14 @@ type EventStoreArgs struct {
 
 	// The instance: its type (unset: m7g.large), its AMI (unset: the latest Amazon Linux 2023 of the
 	// type's architecture, read at each preview and ignored once the instance exists), and the data
-	// volume's size in GiB. ssmSessions attaches AWS's AmazonSSMManagedInstanceCore to the
-	// instance's role, so an operator can open a shell on it through Session Manager.
-	InstanceType string `pulumi:"instanceType,optional"`
-	AmiId        string `pulumi:"amiId,optional"`
-	DiskSizeGb   *int   `pulumi:"diskSizeGb,optional"`
-	SsmSessions  bool   `pulumi:"ssmSessions,optional"`
+	// volume's size in GiB. amiId is an Input, since a deployment may make the AMI in the same
+	// program, such as a copy encrypted under a key of its own. ssmSessions attaches AWS's
+	// AmazonSSMManagedInstanceCore to the instance's role, so an operator can open a shell on it
+	// through Session Manager.
+	InstanceType string             `pulumi:"instanceType,optional"`
+	AmiId        pulumi.StringInput `pulumi:"amiId,optional"`
+	DiskSizeGb   *int               `pulumi:"diskSizeGb,optional"`
+	SsmSessions  bool               `pulumi:"ssmSessions,optional"`
 
 	// What the instance's role takes, as for NatsServiceArgs: a permissions boundary, an IAM path
 	// ("/" unset) and a prefix of its physical name (unset, Pulumi names it from its logical name).
@@ -164,8 +166,8 @@ func resolveEventStore(name string, args *EventStoreArgs) (eventStoreSettings, e
 	if err := validateTaskIngress(1, nil, args.Clients, args.IngressCidrBlocks, true); err != nil {
 		return eventStoreSettings{}, err
 	}
-	if args.AmiId != "" && !amiIdShape.MatchString(args.AmiId) {
-		return eventStoreSettings{}, core.InputErrorf("amiId", "amiId %q is not an AMI id, ami- and 8 or 17 hex digits", args.AmiId)
+	if ami, ok := args.AmiId.(pulumi.String); ok && !amiIdShape.MatchString(string(ami)) {
+		return eventStoreSettings{}, core.InputErrorf("amiId", "amiId %q is not an AMI id, ami- and 8 or 17 hex digits", string(ami))
 	}
 	s := eventStoreSettings{
 		instanceType:     cmp.Or(args.InstanceType, defaultEventStoreInstanceType),
@@ -317,13 +319,13 @@ func NewEventStore(ctx *pulumi.Context, name string, args *EventStoreArgs, opts 
 		// The interface and the volume are one instance's at a time: the old one goes first.
 		pulumi.DeleteBeforeReplace(true),
 	}
-	if args.AmiId == "" {
+	if args.AmiId == nil {
 		// The default AMI is the latest one, read at each preview: a new release must not replace
 		// the instance at the next update.
 		instanceOpts = append(instanceOpts, pulumi.IgnoreChanges([]string{"ami"}))
 	}
 	instance, err := ec2.NewInstance(ctx, name+"-instance", &ec2.InstanceArgs{
-		Ami:                eventStoreAmi(ctx, args.AmiId, s.instanceType, invoke),
+		Ami:                eventStoreAmi(ctx, name, args.AmiId, s.instanceType, invoke),
 		InstanceType:       pulumi.String(s.instanceType),
 		IamInstanceProfile: profile.Name,
 		PrimaryNetworkInterface: ec2.InstancePrimaryNetworkInterfaceArgs{
@@ -423,14 +425,21 @@ func newEventStoreGroup(ctx *pulumi.Context, name string, vpcId pulumi.StringInp
 	return group.ID().ToStringOutput(), append(rules, egress), nil
 }
 
-// eventStoreAmi is amiId, or, when it is empty, the latest Amazon Linux 2023 AMI of instanceType's
-// architecture, arm64 when the type runs it and x86_64 otherwise, each read through the component's
-// aws provider (ec2:DescribeInstanceTypes, then ssm:GetParameter of AWS's public parameter). The
-// provider marks every parameter's value sensitive, and the SDK then the whole read, but a public
-// AMI's id is no secret: a preview shows it.
-func eventStoreAmi(ctx *pulumi.Context, amiId, instanceType string, invoke pulumi.InvokeOption) pulumi.StringInput {
-	if amiId != "" {
-		return pulumi.String(amiId)
+// eventStoreAmi is amiId, refused once it resolves to no AMI id, or, when it is unset, the latest
+// Amazon Linux 2023 AMI of instanceType's architecture, arm64 when the type runs it and x86_64
+// otherwise, each read through the component's aws provider (ec2:DescribeInstanceTypes, then
+// ssm:GetParameter of AWS's public parameter). The provider marks every parameter's value
+// sensitive, and the SDK then the whole read, but a public AMI's id is no secret: a preview shows
+// it.
+func eventStoreAmi(ctx *pulumi.Context, name string, amiId pulumi.StringInput, instanceType string, invoke pulumi.InvokeOption) pulumi.StringInput {
+	if amiId != nil {
+		return amiId.ToStringOutput().ApplyT(func(ami string) (string, error) {
+			if !amiIdShape.MatchString(ami) {
+				return "", fmt.Errorf("%s %s: %w", eventStoreType, name,
+					core.InputErrorf("amiId", "amiId %q is not an AMI id, ami- and 8 or 17 hex digits", ami))
+			}
+			return ami, nil
+		}).(pulumi.StringOutput)
 	}
 	arch := ec2.GetInstanceTypeOutput(ctx, ec2.GetInstanceTypeOutputArgs{InstanceType: pulumi.String(instanceType)}, invoke).
 		SupportedArchitectures().ApplyT(func(archs []string) string {

@@ -256,7 +256,7 @@ func TestEventStoreReplacesItsInstanceAroundTheVolumeAndInterface(t *testing.T) 
 func TestEventStoreNamingItsPlacementReadsNothing(t *testing.T) {
 	args := exampleStoreArgs()
 	args.AvailabilityZone = pulumi.String("example-region-1b")
-	args.AmiId = "ami-0fedcba9876543210"
+	args.AmiId = pulumi.String("ami-0fedcba9876543210")
 	m := newStoreMocks()
 	answer := m.CallResult
 	var reads []string
@@ -273,7 +273,8 @@ func TestEventStoreNamingItsPlacementReadsNothing(t *testing.T) {
 }
 
 // Without amiId the instance runs the latest Amazon Linux 2023 of its type's architecture and
-// ignores a later release; a given amiId is followed.
+// ignores a later release; a given amiId is followed, and one that is no AMI id is refused once it
+// resolves, as an AMI the same program makes resolves.
 func TestEventStoreAmi(t *testing.T) {
 	children, _ := mustRunStore(t, minimalStoreArgs())
 	require.Equal(t, latestArm64Ami, inputsOf(t, children, "example-store-instance")["ami"])
@@ -282,10 +283,14 @@ func TestEventStoreAmi(t *testing.T) {
 	require.False(t, children["example-store-instance"].Inputs["ami"].IsSecret(), "a public AMI id is no secret in a preview")
 
 	args := minimalStoreArgs()
-	args.AmiId = "ami-0fedcba9876543210"
+	args.AmiId = pulumi.String("ami-0fedcba9876543210")
 	children, _ = mustRunStore(t, args)
 	require.Equal(t, "ami-0fedcba9876543210", inputsOf(t, children, "example-store-instance")["ami"])
 	require.Empty(t, children["example-store-instance"].RPC.GetIgnoreChanges())
+
+	args.AmiId = pulumi.String("example-image").ToStringOutput()
+	_, _, err := runStore(t, args)
+	require.ErrorContains(t, err, `envoy-infra:aws:EventStore example-store: amiId "example-image" is not an AMI id`)
 }
 
 // The store's group admits ClickHouse's two ports from its clients and CIDR blocks alone, never
@@ -399,7 +404,7 @@ func TestEventStoreRefusals(t *testing.T) {
 		{"availabilityZone", func(a *envoyaws.EventStoreArgs) {
 			a.VpcId, a.SubnetId, a.NatsSecurityGroupId, a.AvailabilityZone = nil, nil, nil, pulumi.String("example-region-1b")
 		}},
-		{"amiId", func(a *envoyaws.EventStoreArgs) { a.AmiId = "ubuntu" }},
+		{"amiId", func(a *envoyaws.EventStoreArgs) { a.AmiId = pulumi.String("ubuntu") }},
 		{"diskSizeGb", func(a *envoyaws.EventStoreArgs) { a.DiskSizeGb = pulumi.IntRef(5) }},
 		{"iamPath", func(a *envoyaws.EventStoreArgs) { a.IamPath = "store" }},
 		{"baseTags", func(a *envoyaws.EventStoreArgs) { a.BaseTags = map[string]string{"service": "x"} }},
@@ -413,9 +418,10 @@ func TestEventStoreRefusals(t *testing.T) {
 	}
 }
 
-// The plugin's Construct takes every Input field of the store from another resource, and, under
-// preview, unknown: the instance's user data then depends on that resource, and is unknown rather
-// than refused.
+// The plugin's Construct takes every Input field of the store from another resource, amiId among
+// them, as a deployment's own copy of an AMI gives it, and, under preview, unknown: the instance's
+// user data and AMI then depend on that resource, and are unknown rather than refused, and the
+// given AMI is followed, not ignored as the default one is.
 func TestEventStoreConstructTakesInputsFromAnotherResource(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -423,16 +429,21 @@ func TestEventStoreConstructTakesInputsFromAnotherResource(t *testing.T) {
 		dryRun bool
 	}{{"known", fromUpstream, false}, {"unknown under preview", unknownFromUpstream, true}} {
 		t.Run(tc.name, func(t *testing.T) {
+			args := exampleStoreArgs()
+			args.AmiId = pulumi.String("ami-0fedcba9876543210")
 			m := newStoreMocks()
-			_, err := pulumitest.Construct(t, m, eventStoreType, "example-store", inputs(t, exampleStoreArgs(), tc.value), tc.dryRun,
+			_, err := pulumitest.Construct(t, m, eventStoreType, "example-store", inputs(t, args, tc.value), tc.dryRun,
 				map[tokens.Package]p.ProviderReference{
 					"aws":    {Urn: resource.URN(providerURN), ID: "example-aws-id"},
 					"random": {Urn: "urn:pulumi:s::p::pulumi:providers:random::example-random", ID: "example-random-id"},
 				})
 			require.NoError(t, err)
 			instance := childrenOf(t, m)["example-store-instance"]
-			require.Contains(t, instance.RPC.GetPropertyDependencies()["userDataBase64"].GetUrns(), string(upstream))
-			require.Equal(t, tc.dryRun, instance.Inputs["userDataBase64"].ContainsUnknowns())
+			for _, input := range []string{"userDataBase64", "ami"} {
+				require.Contains(t, instance.RPC.GetPropertyDependencies()[input].GetUrns(), string(upstream), input)
+				require.Equal(t, tc.dryRun, instance.Inputs[resource.PropertyKey(input)].ContainsUnknowns(), input)
+			}
+			require.Empty(t, instance.RPC.GetIgnoreChanges())
 		})
 	}
 }

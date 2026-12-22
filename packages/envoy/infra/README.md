@@ -5295,7 +5295,7 @@ them but `clients` and `ingressCidrBlocks`.
 | `availabilityZone` | the subnet's, read | The subnet's Availability Zone, which the data volume is made in; only with `subnetId`. Given, the component reads no subnet. |
 | `clients`, `ingressCidrBlocks` | none | `{key, securityGroupId}` groups and IPv4 CIDR blocks admitted on 8123 and 9000, as for `aws:NatsService`. Unset, the group admits nothing. |
 | `instanceType` | `m7g.large` | A Nitro type with at least 8 GiB of memory. |
-| `amiId` | the latest Amazon Linux 2023 | An Amazon Linux 2023 AMI of the type's architecture. |
+| `amiId` | the latest Amazon Linux 2023 | An Amazon Linux 2023 AMI of the type's architecture. It may come from another resource of the program, such as a copy of the AMI encrypted under a key of yours; one that resolves to no AMI id is refused then. |
 | `diskSizeGb` | `100` | The data volume's size, 10 to 16384 GiB. A larger size resizes the volume in place and replaces the instance, whose boot grows the filesystem to it; it never shrinks. |
 | `ssmSessions` | `false` | Attach `AmazonSSMManagedInstanceCore`, so an operator opens a shell on the instance with Session Manager. |
 | `permissionsBoundaryArn`, `iamPath`, `namePrefix` | none, `/`, none | What the instance's role takes, as for `aws:NatsService`. |
@@ -5317,9 +5317,10 @@ Before it registers anything, each naming its input: an `image` or `readerImage`
 missing `natsUrls` or `natsSeedSecretArn`; `vpcId` or `subnetId` alone; `natsSecurityGroupId` or
 `availabilityZone` without them; a `clients` key that is not a distinct lowercase key, a client with no group, a
 repeated literal group, and an `ingressCidrBlocks` entry that is not a distinct IPv4 network
-address; an `amiId` that is not an AMI id; a `diskSizeGb` outside 10 to 16384; the role settings
-and tags the Envoy components refuse, and a component name too long for the role; and any value
-holding an nkey seed. `natsUrls` is checked once it resolves, as the listener checks it.
+address; a literal `amiId` that is not an AMI id; a `diskSizeGb` outside 10 to 16384; the role
+settings and tags the Envoy components refuse, and a component name too long for the role; and any
+value holding an nkey seed. `natsUrls`, and an `amiId` from another resource, are checked once they
+resolve, as the listener checks `natsUrls`.
 
 ### Replacing the instance, and removing the store
 
