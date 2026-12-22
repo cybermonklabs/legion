@@ -477,8 +477,13 @@ func (st *stepping) enterReady(t Task, step LineStep, claim string, movedBack bo
 		MovedBack: movedBack, Report: carried, Reason: reason, Failed: failed, FromAgentWait: fromAgent, Fresh: fresh}, Merge: merge.Key})
 	st.rememberRunningAgent(t, step, claim)
 	st.tellEnded(ended)
+	// A take CloseHeld holds tells the owner what holds it, and the task keeps the merge as its
+	// witness without taking it, so no move back returns it while the hold stands (R7, R12).
 	if step.Phase == Merging && merge.mergedToMain() {
 		st.emit(Effect{Kind: EffectTellCloseHolds, Merge: merge.Key})
+		if ti, found := taskIndex(st.s.Tasks, t.ID); found {
+			st.keepWitness(ti, merge.Key)
+		}
 	}
 }
 

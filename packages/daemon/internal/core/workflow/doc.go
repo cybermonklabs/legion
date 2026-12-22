@@ -94,8 +94,9 @@
 //     branch-ranked fields. The merge reads the selected pull request (selectedPull): DepartingPull
 //     where Known, else the branch-ranked fields. TakenMerge is the task's witness that its work is
 //     on main, not a record that its merge step ran: the pull request whose merge the task took, or
-//     its own pull request whose merge to main was observed before its merge place or ended its held
-//     completion as work on main; the first one stays. MergeNoticePhase is the phase the event's
+//     its own pull request whose merge to main was observed before its merge place, ended its held
+//     completion as work on main, or was selected for a take CloseHeld holds; the first one stays.
+//     MergeNoticePhase is the phase the event's
 //     task stood at before the implementing gate (the engine's TaskScope.at()), which only the early
 //     merge notice's words read. Its work is on main (onMain) by each of three ways: its own
 //     branch-ranked pull request merged to main (PullState merged, not PullMergedIntoIssueBase), a
@@ -744,7 +745,9 @@
 // other task unfinished (lastToFinish; s5-plan.md:58-60,66: a link or boot hold holds only the
 // issue-final take) (the engine's mergeClosesAtMove; where CloseHeld holds it, the merger is owed
 // as at any place, and after the move's phase-finished notice tell_close_holds has the runner tell
-// the owner what holds the close, as the engine's closeMerged does through tellHolds): its role's
+// the owner what holds the close, as the engine's closeMerged does through tellHolds, and T keeps
+// that pull request as TakenMerge unless it holds one already, untaken, so no move back returns it
+// while the hold stands): its role's
 // row there loses its completion; no entry rises and no task is owed; every task still owed for
 // that place and role is mooted as entry superseded; T stands done at its merge, in verifying where
 // no other task is unfinished (lastToFinish), and keeps that pull request as TakenMerge unless it
@@ -849,7 +852,8 @@
 //     and Generation of the merge run OpenRuns holds there (else the place's claim); T stands done,
 //     or verifying where it is the last to finish, with it as TakenMerge unless T holds one already,
 //     raising no entry and starting nothing. Where CloseHeld holds that take, tell_close_holds names
-//     it. Nothing else follows: no notice and no gate.
+//     it and T keeps it as TakenMerge unless T holds one already, untaken, the take still coming once
+//     the hold clears. Nothing else follows: no notice and no gate.
 //   - Elsewhere, where p's pull request is named, merged and Own (the one PullRequest holds): a
 //     merge into another issue's branch reaches only the implementing gate above, and only outside a
 //     batch (merge). A merge to main outside a batch (merge) applies the gate, then tells notice

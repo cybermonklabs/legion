@@ -191,8 +191,8 @@ func TestAnOwnMergeObservationTakesOnlyItsMergingTask(t *testing.T) {
 		if !slices.Equal(effectKinds(effects), []EffectKind{EffectTellCloseHolds}) || effects[0].Merge != s5Key7 {
 			t.Fatalf("held own merge emitted %+v; want only tell_close_holds of o/r#7", effects)
 		}
-		if a := held.Tasks[0]; a.State != TaskRunning || a.At != 6 || a.TakenMerge != (PullRequestKey{}) {
-			t.Fatalf("held own merge left a %s at %d with taken merge %+v; want it running at its merge, nothing taken", a.State, a.At, a.TakenMerge)
+		if a := held.Tasks[0]; a.State != TaskRunning || a.At != 6 || a.TakenMerge != s5Key7 {
+			t.Fatalf("held own merge left a %s at %d with taken merge %+v; want it running at its merge, nothing taken, o/r#7 kept as its witness", a.State, a.At, a.TakenMerge)
 		}
 		held.CloseHeld = false
 		next, effects := s5Step(t, held, s5MergeFact(CauseMergeRecheck, held.PullRequest))
@@ -355,9 +355,16 @@ func TestTakeKeepsEvidenceWhenTheSelectedMergeDiffersFromBranchRanking(t *testin
 				}
 				if tc.stacked || tc.closeHeld && !tc.siblingRunning {
 					s5RequireNoTake(t, effects)
-					if a.State != TaskRunning || a.At != 6 || a.TakenMerge != (PullRequestKey{}) || onMain(a) {
-						t.Errorf("held or stacked selection left a %s at %d with taken merge %+v and onMain=%t; want it at its merge without on-main evidence",
-							a.State, a.At, a.TakenMerge, onMain(a))
+					// A held take keeps the selected merge as the task's witness without taking it, so
+					// no move back returns its work on main (R7, R12); a stacked selection is no merge
+					// of its work and keeps none.
+					witness, onMainWant := s5Key7, true
+					if tc.stacked {
+						witness, onMainWant = PullRequestKey{}, false
+					}
+					if a.State != TaskRunning || a.At != 6 || a.TakenMerge != witness || onMain(a) != onMainWant {
+						t.Errorf("held or stacked selection left a %s at %d with taken merge %+v and onMain=%t; want it at its merge with taken merge %+v and onMain=%t",
+							a.State, a.At, a.TakenMerge, onMain(a), witness, onMainWant)
 					}
 					if hold := slices.IndexFunc(effects, func(f Effect) bool { return f.Kind == EffectTellCloseHolds }); tc.closeHeld != (hold >= 0) ||
 						hold >= 0 && effects[hold].Merge != s5Key7 {

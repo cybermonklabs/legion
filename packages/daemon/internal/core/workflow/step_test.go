@@ -1635,11 +1635,14 @@ func sequences() []sequence {
 			},
 		},
 		{
-			name:    "a move into merging over a merge already made owes the merger where the issue's set holds the close, and has the owner told what holds it",
-			control: "the take of a merge already made reads no hold of the issue's set; or the move that owes the merger tells no hold of the close",
+			name:    "a move into merging over a merge already made owes the merger where the issue's set holds the close, has the owner told what holds it, and keeps the merge as the task's witness",
+			control: "the take of a merge already made reads no hold of the issue's set; or the move that owes the merger tells no hold of the close; or the held take keeps no witness",
 			start:   with(mergedAtRetro(), func(s *State) { s.CloseHeld = true }),
 			steps: []step{
-				{NewReport(300, retroReport(4, "fit")), retroOwesMerger(with(mergedAtRetro(), func(s *State) { s.CloseHeld = true })), retroOwesMergerEffects()},
+				{NewReport(300, retroReport(4, "fit")), retroOwesMerger(with(mergedAtRetro(), func(s *State) {
+					s.CloseHeld = true
+					s.Tasks[0].TakenMerge = PullRequestKey{Repo: "acme/widgets", Number: 12}
+				})), retroOwesMergerEffects()},
 			},
 		},
 		{
