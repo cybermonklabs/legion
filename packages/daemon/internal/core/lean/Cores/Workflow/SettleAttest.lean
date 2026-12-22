@@ -1546,8 +1546,9 @@ theorem rejoin_exact (x : Stepping) (n : Nat) (hn : n < x.s.tasks.length)
     ∃ l, (rejoinAttester x n c).effects = x.effects ++ l ∧ AsksJoin (x.s.tasks.getD n default) l := by
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
-  generalize hT : x.s.tasks.getD n default = T at hi hok
-  generalize hS : stepAt T (firstAttesting T) = p at hok
+  generalize hT : x.s.tasks.getD n default = T at hi hok ⊢
+  simp only [hi, Bool.false_eq_true, ↓reduceIte]
+  generalize hS : stepAt T (firstAttesting T) = p at hok ⊢
   obtain ⟨step, ok⟩ := p
   dsimp only at hok
   subst hok
@@ -1603,6 +1604,7 @@ theorem rejoin_verifying (x : Stepping) (n : Nat) {c : Bool} (hi : implements (x
   unfold rejoinAttester
   dsimp only [Id.run, pure, bind]
   generalize hT : x.s.tasks.getD n default = T at hi hok ⊢
+  simp only [hi, Bool.false_eq_true, ↓reduceIte]
   generalize hS : stepAt T (firstAttesting T) = p at hok ⊢
   obtain ⟨step, ok⟩ := p
   dsimp only at hok ⊢
@@ -1621,6 +1623,7 @@ theorem rejoin_full (x : Stepping) (n : Nat) {c : Bool} (hi : implements (x.s.ta
   · unfold rejoinAttester rejoinedFrom
     dsimp only [Id.run, pure, bind]
     generalize hT : x.s.tasks.getD n default = T at hi hok ⊢
+    simp only [hi, Bool.false_eq_true, ↓reduceIte]
     generalize hS : stepAt T (firstAttesting T) = p at hok ⊢
     obtain ⟨step, ok⟩ := p
     dsimp only at hok ⊢
@@ -1631,32 +1634,22 @@ theorem rejoin_full (x : Stepping) (n : Nat) {c : Bool} (hi : implements (x.s.ta
   · rw [rejoin_verifying x n hi hok hv, rejoinedFrom_verifying x n hv]
 
 theorem rejoin_noop (x : Stepping) (n : Nat) {c : Bool}
-    (hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2 = false) :
+    (hok : let t := x.s.tasks.getD n default
+      (stepAt t (if implements t then t.«at» else firstAttesting t)).2 = false) :
     rejoinAttester x n c = x := by
   unfold rejoinAttester
-  dsimp only [Id.run, pure, bind]
-  generalize x.s.tasks.getD n default = T at hok ⊢
-  generalize stepAt T (firstAttesting T) = p at hok ⊢
-  obtain ⟨step, ok⟩ := p
-  dsimp only at hok ⊢
-  subst hok
-  simp
+  dsimp only [Id.run, pure, bind] at hok ⊢
+  rw [hok]
+  rfl
 
 /-- While a task of `x` verifies, the rejoin moves nothing: it is `x`, or the wait for that verifying. -/
 theorem rejoin_of_verifying (x : Stepping) (n : Nat) (hv : aTaskVerifies x.s.tasks = true) (c : Bool := false) :
     rejoinAttester x n c = x ∨ rejoinAttester x n c = waitVerifying x n := by
-  cases hok : (stepAt (x.s.tasks.getD n default) (firstAttesting (x.s.tasks.getD n default))).2
-  · exact Or.inl (rejoin_noop x n hok)
-  cases hi : implements (x.s.tasks.getD n default)
-  · exact Or.inr (rejoin_verifying x n hi hok hv)
-  · left
-    unfold rejoinAttester
-    dsimp only [Id.run, pure, bind]
-    generalize x.s.tasks.getD n default = T at hi ⊢
-    generalize stepAt T (firstAttesting T) = p
-    obtain ⟨step, ok⟩ := p
-    dsimp only
-    simp [hi]
+  unfold rejoinAttester
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact Or.inl rfl
+  · simp [hv]
 
 /-- No pass of the attestation settle writes a verifying task: the finish takes passed tasks, a rejoin of a stepping a
 task of which verifies leaves the task or holds a passed or waiting one, and a move takes a running one. -/

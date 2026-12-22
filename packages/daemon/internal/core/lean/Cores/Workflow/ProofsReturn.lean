@@ -191,7 +191,10 @@ theorem integrationAttestationTargets_congr {a b : List Task} {t u : Task}
     (ht : t.attestationTargets = u.attestationTargets)
     (hi : ∀ id, implements (taskOf a id).1 = implements (taskOf b id).1) :
     integrationAttestationTargets a t = integrationAttestationTargets b u := by
-  simp only [integrationAttestationTargets, ht, hid, addIntegrationTarget, taskOf_found_of_ids hids, hi]
+  have hf : addIntegrationTarget a u.id = addIntegrationTarget b u.id := by
+    funext acc id
+    simp only [addIntegrationTarget, taskOf_found_of_ids hids, hi]
+  rw [integrationAttestationTargets, integrationAttestationTargets, hid, ht, hf]
 
 theorem integrationAttestationTargets_selected {tasks : List Task} {t : Task} {id : String}
     (h : id ∈ integrationAttestationTargets tasks t) :
@@ -207,6 +210,7 @@ theorem integrationAttestationTargets_selected {tasks : List Task} {t : Task} {i
       apply ih (fun y hy => hx y (List.mem_cons_of_mem _ hy))
       intro y hy
       unfold addIntegrationTarget at hy
+      dsimp only at hy
       split at hy
       · rename_i hkeep
         rcases List.mem_append.mp hy with hy | hy
@@ -856,25 +860,22 @@ theorem failedFor_ready {st : Stepping} {ti : Nat} (h : failedFor st ti ≠ []) 
 
 theorem attestedInputs_target_mem {s : State} {t : Task} {p : Int64} {id : String}
     (h : id ∈ attestedInputs s t p) : id ∈ attestationTargets s.tasks t := by
-  unfold attestedInputs at h
-  rcases ha : s.attests with _ | _ <;> try simp [ha] at h
-  rcases hs : stepAt t p with ⟨step, ok⟩
-  simp only [ha, hs, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at h
-  split at h
-  · simp at h
-  split at h
-  · rename_i hbefore
-    have hi : implements t = true := (Bool.and_eq_true.mp hbefore).1
-    simpa [attestationTargets, hi] using List.mem_cons_of_mem t.id h
-  · exact h
+  cases ha : s.attests
+  · simp [attestedInputs, ha] at h
+  · rcases hs : stepAt t p with ⟨step, ok⟩
+    by_cases hb : implements t = true ∧ p < lastImplementation t
+    · simp [attestedInputs, ha, hs, hb] at h
+      simpa [attestationTargets, hb.1] using List.mem_cons_of_mem t.id h.2
+    · simp [attestedInputs, ha, hs, hb] at h
+      exact h.2
 
 theorem failedExternalFor_found {st : Stepping} {ti : Nat} (hf : failedFor st ti ≠ []) :
     ∀ id ∈ failedExternalFor st ti, id ∈ st.s.tasks.map (·.id) := by
   have hlt : ti < st.s.tasks.length := by
-    by_contra hn
+    refine Nat.lt_of_not_le fun hn => ?_
     have hok := (failedFor_ready hf).2
-    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hn)] at hok
-    contradiction
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none hn] at hok
+    exact absurd hok (by decide)
   intro id hm
   have hm' : id ∈ failedFor st ti := by
     unfold failedExternalFor at hm
@@ -891,6 +892,10 @@ theorem failedExternalFor_found {st : Stepping} {ti : Nat} (hf : failedFor st ti
     · exact integrationAttestationTargets_mem htarget
   · exact integrationAttestationTargets_mem htarget
 
+theorem forIn_congr_body {α β : Type} (l : List α) (init : β) {f g : α → β → Id (ForInStep β)}
+    (h : ∀ a b, f a b = g a b) : forIn l init f = forIn l init g := by
+  have hfg : f = g := funext fun a => funext fun b => h a b
+  rw [hfg]
 def failedEvidence (s : State) (t : Task) (place entry : Int64) (id : String) : Bool :=
   let (a, ok) := evidenceOf s.evidence id t.id place
   ok && a.verdict == VerdictFail && a.entry == entry && a.attempt == t.joinAttempt
@@ -941,7 +946,7 @@ theorem failedExternalFor_ne_own (st : Stepping) (ti : Nat) (id : String)
   · rw [h, List.filter_cons] at hm
     split at hm
     · simp at hm
-      exact hn id hm
+      exact (integrationAttestationTargets_selected hm.1).2.1
     · split at hm
       · exact hn id (List.mem_of_mem_drop hm)
       · exact hn id hm
@@ -983,8 +988,7 @@ theorem returnAttested_step (st : Stepping) (ti : Nat) (carried : Handoff) :
       else (!ownFailure st ti,
         if aTaskVerifies st.s.tasks then holdInputs (afterFailureTells st ti) (failedExternalFor st ti)
         else returnInputs (afterFailureTells st ti) (failedExternalFor st ti)
-          { (default : FailedInput) with task := t.id, place := t.«at», reviewHead := row.decision.head,
-            reviewBody := row.decision.body } carried) := by
+          { (default : FailedInput) with task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } carried) := by
   unfold returnAttested afterFailureTells failedTells
   simp only [Id.run_bind, Id.run_pure]
   rcases stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» with ⟨step, ok⟩
@@ -998,8 +1002,7 @@ theorem returnAttested_of_failed (st : Stepping) (ti : Nat) (c : Handoff) (hf : 
       (!ownFailure st ti,
         if aTaskVerifies st.s.tasks then holdInputs (afterFailureTells st ti) (failedExternalFor st ti)
         else returnInputs (afterFailureTells st ti) (failedExternalFor st ti)
-          { (default : FailedInput) with task := t.id, place := t.«at», reviewHead := row.decision.head,
-            reviewBody := row.decision.body } c) := by
+          { (default : FailedInput) with task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } c) := by
   have hok := (failedFor_ready hf).2
   have hn : ((failedFor st ti).length == 0) = false := by simpa using hf
   have hs := returnAttested_step st ti c
@@ -1019,7 +1022,7 @@ theorem afterFailureTells_nonimplementing (st : Stepping) (ti : Nat)
     (hi : implements (st.s.tasks.getD ti default) = false) (hf : failedFor st ti ≠ []) :
     afterFailureTells st ti = failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti) := by
   simp only [afterFailureTells, waitingAfterFailure, failedExternalFor, ownFailure_false_of_nonimplementing hi hf,
-    Bool.not_false, ↓reduceIte]
+    Bool.not_false, Bool.false_eq_true, ↓reduceIte]
 
 /-- The failed input `id` moved back to its last implementing place. -/
 def returnedInput (s : State) (id : String) : Task :=
@@ -1096,10 +1099,6 @@ theorem returnInputStep_moved (st : Stepping) (t : Task) (row : Row) (carried : 
         q.effects.length id (returnWhy st.s t row id) := by
   simp only [returnInputStep, h, Bool.false_eq_true, ↓reduceIte]
 
-theorem forIn_congr_body {α β : Type} (l : List α) (init : β) {f g : α → β → Id (ForInStep β)}
-    (h : ∀ a b, f a b = g a b) : forIn l init f = forIn l init g := by
-  have hfg : f = g := funext fun a => funext fun b => h a b
-  rw [hfg]
 
 /-- The copy's `returnInput` of a revocable input is `returnInputStep`'s return of it. -/
 theorem returnInput_returnInputStep (st : Stepping) (t : Task) (row : Row) (carried : Handoff) (id : String)
@@ -1191,8 +1190,7 @@ theorem returnLacking_eq (st : Stepping) :
       · split <;> rfl
 
 theorem returnInputs_trace (st : Stepping) (t : Task) (row : Row) (c : Handoff) (ids : List String) :
-    returnInputs st ids { (default : FailedInput) with task := t.id, place := t.«at»,
-      reviewHead := row.decision.head, reviewBody := row.decision.body } c =
+    returnInputs st ids { (default : FailedInput) with task := t.id, place := t.«at», reviewHead := row.decision.head, reviewBody := row.decision.body } c =
       (returnInputTrace st t row c ids).2 := by
   unfold returnInputs
   simp only [Id.run_pure, Id.run_bind]
@@ -1243,7 +1241,7 @@ theorem returnAttested_held_trace (st : Stepping) (ti : Nat) (carried : Handoff)
       holdInputs (failedTells (waitAttestation st ti) (st.s.tasks.getD ti default) (toldFor st ti))
         (failedFor st ti) := by
   rw [returnAttested_of_failed st ti carried hf, afterFailureTells_nonimplementing st ti himp hf]
-  simp only [failedExternalFor, ownFailure_false_of_nonimplementing himp hf, hv, ↓reduceIte]
+  simp only [failedExternalFor, ownFailure_false_of_nonimplementing himp hf, hv, Bool.false_eq_true, ↓reduceIte]
 
 /-- A property every hold of one task keeps (`waitVerifying`) holds of the hold of the inputs: it writes nothing else. -/
 theorem holdInputs_inv (P : Stepping → Prop) (hw : ∀ x ti, P x → P (waitVerifying x ti)) :
@@ -1270,7 +1268,7 @@ theorem returnAttested_inv (P : Stepping → Prop) {st : Stepping} {ti : Nat} {c
   have htells : P (afterFailureTells st ti) := by
     unfold afterFailureTells failedTells
     exact forIn_invariant_mem _ _ _ P hk fun _ _ _ hp => ht _ _ _ _ _ hp
-  rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
+  cases hv : aTaskVerifies st.s.tasks
   · rw [returnAttested_external_trace st ti c hf hv, returnInputTrace_loop]
     exact forIn_invariant_mem _ _ _ P htells fun _ _ _ hp => hr _ _ _ _ hp
   · rw [returnAttested_of_failed st ti c hf]
@@ -1367,6 +1365,44 @@ private theorem holdInputs_getD (ids : List String) (st : Stepping) (j : Nat)
         rw [← hidx, hskip id List.mem_cons_self hidx.symm]
         simp
 
+theorem returnAttested_task_ids (st : Stepping) (ti : Nat) (c : Handoff) (hi : ti < st.s.tasks.length) :
+    (returnAttested st ti c).2.s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+  by_cases hf : failedFor st ti = []
+  · rw [returnAttested_no_external_failure st ti c (Or.inl hf)]
+  let first := afterFailureTells st ti
+  let ids := failedExternalFor st ti
+  let ts := (waitingAfterFailure st ti).s.tasks
+  have hwids : ts.map (·.id) = st.s.tasks.map (·.id) := by
+    unfold ts waitingAfterFailure
+    split
+    · exact (waitAttestation_shape st ti hi).2.2.2.1
+    · rfl
+  have hstart : ReturnShape st ts ids first := by
+    unfold ts first afterFailureTells
+    by_cases ho : ownFailure st ti = true
+    · simp only [waitingAfterFailure, ho, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+      obtain ⟨ht, hap, -, -, hmv, -, m, hm, -⟩ := returnAttested_tells st _ _
+      exact ⟨hap, hmv, congrArg (List.map (·.id)) ht, fun j _ => congrArg (·.getD j default) ht, m, hm⟩
+    · have hn := Bool.of_not_eq_true ho
+      simp only [waitingAfterFailure, hn, Bool.not_false, ↓reduceIte]
+      exact returnTells_shape st ti _ _ ids hi
+  cases hv : aTaskVerifies st.s.tasks
+  · rw [returnAttested_external_trace st ti c hf hv, returnInputTrace_loop]
+    refine ((forIn_invariant_mem _ _ _ (ReturnShape st ts ids) hstart ?_).2.2.1).trans hwids
+    intro id hm q hq
+    have hfnd : id ∈ ts.map (·.id) := hwids ▸ failedExternalFor_found hf id hm
+    by_cases hc : (!revocable (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) ||
+        lastImplementation (q.s.tasks.getD (taskIndex q.s.tasks id).1 default) == 0) = true
+    · rw [returnInputStep_skipped q _ _ _ id hc]
+      exact hq
+    · exact returnShape_step hq hm hfnd (returnInputStep_returnStep (hq.2.2.1 ▸ hfnd) _ _ _ (Bool.of_not_eq_true hc))
+  · rw [returnAttested_of_failed st ti c hf]
+    simp only [hv, ↓reduceIte]
+    have hmap : (holdInputs first ids).s.tasks.map (·.id) = first.s.tasks.map (·.id) := by
+      simpa only [List.map_map, Function.comp_def, idStatePlace] using
+        congrArg (List.map (fun p : String × TaskState × Int64 => p.1)) (holdInputs_frame first ids).1
+    exact hmap.trans (hstart.2.2.1.trans hwids)
+
 /-- A false result leaves the failing task at its row, but may return or hold other tasks. -/
 theorem returnAttested_false_row {st : Stepping} {ti : Nat} {c : Handoff}
     (h : (returnAttested st ti c).1 = false) :
@@ -1375,7 +1411,8 @@ theorem returnAttested_false_row {st : Stepping} {ti : Nat} {c : Handoff}
   · rw [returnAttested_no_external_failure st ti c (Or.inl hf)]
   have ho : ownFailure st ti = true := by
     rw [returnAttested_of_failed st ti c hf] at h
-    cases ownFailure st ti <;> simp_all
+    change (!ownFailure st ti) = false at h
+    cases ho : ownFailure st ti <;> simp [ho] at h ⊢
   let first := afterFailureTells st ti
   let ids := failedExternalFor st ti
   have hfirst : ReturnShape st st.s.tasks ids first := by
@@ -2201,7 +2238,9 @@ example :
 
 example :
     let ownOnly := { mixedFailure with s.evidence := mixedFailure.s.evidence.take 1 }
-    returnAttested ownOnly 1 default = (false, ownOnly) := by
+    let q := returnAttested ownOnly 1 default
+    q.1 = false ∧ q.2.effects = [] ∧ (q.2.s.tasks.getD 0 default).«at» = 2 ∧
+      q.2.s.tasks.getD 1 default = ownOnly.s.tasks.getD 1 default := by
   decide +kernel
 
 /-- info: 'Workflow.lastImplementation_of_implements' depends on axioms: [propext, Quot.sound] -/

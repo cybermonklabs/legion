@@ -677,7 +677,7 @@ theorem waits_returnAttested {st : Stepping} {ti : Nat} {c : Handoff}
     show Waits s r (tellInputHead p _ _ _ _).s.tasks
     rw [(SettleFrame.same_tellInputHead _ _ _ _ _).1]
     exact hp
-  rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
+  cases hv : aTaskVerifies st.s.tasks
   · rw [returnAttested_external_trace st ti c hf hv, returnInputTrace_loop]
     exact forIn_keep (fun q : Stepping => Waits s r q.s.tasks) htells fun _ _ p hp => waits_returnInputStep hp
   · rw [returnAttested_of_failed st ti c hf]
@@ -802,7 +802,7 @@ theorem ids_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) (hN : (ids s
     show ids (tellInputHead q _ _ _ _).s.tasks = _
     rw [(SettleFrame.same_tellInputHead _ _ _ _ _).1]
     exact hq
-  rcases Bool.eq_false_or_eq_true (aTaskVerifies st.s.tasks) with hv | hv
+  cases hv : aTaskVerifies st.s.tasks
   · rw [returnAttested_external_trace st ti c hf hv, returnInputTrace_loop]
     exact forIn_keep (fun q : Stepping => ids q.s.tasks = ids st.s.tasks) htells fun a ha q hq =>
       (ids_returnInputStep q _ _ _ a (by rw [hq]; exact failedExternalFor_found hf a ha) (by rw [hq]; exact hN)).trans hq

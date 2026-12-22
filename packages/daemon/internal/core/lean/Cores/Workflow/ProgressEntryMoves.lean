@@ -755,13 +755,14 @@ theorem inputTail_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keep
     (why : FailedInput) (carried : Handoff) {k : Nat} (hkk : (taskIndex st.s.tasks id).1 = k)
     (hk : k < st.s.tasks.length) (hid : input.id = (st.s.tasks.getD k default).id)
     (hl : input.line = (st.s.tasks.getD k default).line) (hn : input.needs = (st.s.tasks.getD k default).needs)
+    (hAT : input.attestationTargets = (st.s.tasks.getD k default).attestationTargets)
     (hheld : input.agentHeldByChildren = (st.s.tasks.getD k default).agentHeldByChildren)
     (hrun : input.state = TaskRunning) (hw : input.wait = "") (hstep : (stepAt input input.«at»).2 = true)
     (hPQ : ∀ x ∈ P, x.1 ≠ input.id → x ∈ Q) : Keeps Q (Rows.inputTail st id input why carried) := by
   rw [inputTail_loop, hkk]
   refine markAgentWait_keeps (Keeps.fr ?_ (fr_oweFailed _ _ _ _)) _ _ _
   have hK1 : Keeps ((input.id, input.«at») :: P) { st with s.tasks := putTask st.s.tasks k input } := by
-    refine putTask_keeps h hk input hid hl hn ?_ (always_of_ne (by rw [hrun]; decide))
+    refine putTask_keeps h hk input hid hl hn hAT ?_ (always_of_ne (by rw [hrun]; decide))
       (fun _ _ _ _ => Or.inl ⟨⟨hrun, hw⟩, hstep⟩) (fun x hx _ => List.mem_cons_of_mem _ hx)
       (Or.inl ⟨List.mem_cons_self, by rw [hw]; decide⟩)
     intro hI
@@ -808,7 +809,8 @@ theorem returnInput_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Ke
   have hLt : (leftFrom st (st.s.tasks.getD k default) place).s.tasks = st.s.tasks := by
     rw [leftFrom_leavesFor]; exact LeavesFor_tasks _ _ _
   refine inputTail_keeps (k := k) hLK id _ why carried (by rw [hLt]; exact hk) (by rw [hLt]; exact hi)
-    (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) rfl rfl hplace
+    (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl) (by rw [hLt]; try rfl)
+    (by rw [hLt]; try rfl) rfl rfl hplace
     fun x hx hne => ?_
   rcases List.mem_cons.mp hx with rfl | hx
   · exact absurd rfl hne
@@ -917,7 +919,8 @@ theorem returnAttested_false_keeps {P : List (String × Int64)} {st : Stepping} 
   have he := returnAttested_of_failed st ti c hf
   have ho : ownFailure st ti = true := by
     rw [he] at hfalse
-    cases ownFailure st ti <;> simp_all
+    change (!ownFailure st ti) = false at hfalse
+    cases ho : ownFailure st ti <;> simp [ho] at hfalse ⊢
   have hT : Keeps P (afterFailureTells st ti) := by
     unfold afterFailureTells waitingAfterFailure failedTells
     simp only [ho, Bool.not_true, Bool.false_eq_true, ↓reduceIte]

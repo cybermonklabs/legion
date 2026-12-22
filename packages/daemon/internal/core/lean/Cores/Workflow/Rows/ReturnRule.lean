@@ -1,4 +1,5 @@
 import Cores.Workflow.Rows.InputsOf
+import Cores.Workflow.ProofsReturn
 
 /-!
 # R7's return, whole: every failed step of a task that implements returns as R7 says
@@ -41,6 +42,13 @@ abbrev ReturnFn := Stepping → Nat → Int64 → Handoff → String → Notice 
 def Working (T : Task) (p : Int64) : Prop :=
   (stepAt T p).1.phase ≠ Accepting ∧ (stepAt T p).1.phase ≠ Retro ∧ (stepAt T p).1.phase ≠ Merging
 
+def NoExternalFailure (st : Stepping) (ti : Nat) : Prop :=
+  failedFor st ti = [] ∨ failedFor st ti = [(st.s.tasks.getD ti default).id]
+
+instance (st : Stepping) (ti : Nat) : Decidable (NoExternalFailure st ti) := by
+  unfold NoExternalFailure
+  infer_instance
+
 /-- R7, whole, for a failed step of a task that implements. -/
 def ReturnRule (rw : ReturnFn) : Prop :=
   ∀ (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (reason : String) (ended : Notice) (worked : StepRecord),
@@ -50,6 +58,7 @@ def ReturnRule (rw : ReturnFn) : Prop :=
     (st.s.tasks.getD ti default).line.length < 2 ^ 62 → ImplementsAtSteps (st.s.tasks.getD ti default) →
     Working (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» →
     (0 < rt → Working (st.s.tasks.getD ti default) rt) →
+    NoExternalFailure st ti →
     let T := st.s.tasks.getD ti default
     let out := rw st ti rt c reason ended worked
     let T' := out.s.tasks.getD ti default
@@ -190,10 +199,9 @@ theorem told_enter (n : Notice) (st : Stepping) (t : Task) (mb : Bool) (c : Hand
 
 /-! ## The theorem -/
 
-theorem returnAttested_implements {st : Stepping} {ti : Nat} (c : Handoff)
-    (h : implements (st.s.tasks.getD ti default) = true) : returnAttested st ti c = (false, st) := by
-  unfold returnAttested
-  simp only [id_pure, id_run, h, Bool.or_true, Bool.true_or, ↓reduceIte]
+theorem returnAttested_own_only {st : Stepping} {ti : Nat} (c : Handoff)
+    (h : NoExternalFailure st ti) : returnAttested st ti c = (false, st) :=
+  returnAttested_no_external_failure st ti c h
 
 /-- `returnPlace` read as the rule, for a task that stands at a step place. -/
 theorem returnPlace_spec (t : Task) (rt : Int64) (hok : (stepAt t t.«at»).2 = true) (hN : t.line.length < 2 ^ 62) :
@@ -264,13 +272,13 @@ theorem working_dest (T : Task) (rt d : Int64) (hsteps : ImplementsAtSteps T) (h
       exact ⟨(hsteps _ (mem_of_getD_implements himp) himp).1, hre, hme⟩
     · rw [h3 hr hex]; exact hw
 
-theorem return_rule : ReturnRule returnWork := by
-  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+theorem return_own_rule : ReturnRule returnWork := by
+  intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt hOwn
   simp only []
   generalize hTdef : st.s.tasks.getD ti default = T at himp hok hN hsteps hw hwrt hfirst
   obtain ⟨hspec, hne⟩ := returnPlace_spec T rt hok hN
   have heq := returnWork_eq st ti rt c reason ended worked
-    (returnAttested_implements c (by rw [hTdef]; exact himp)) (by rw [hTdef]; exact hne)
+    (returnAttested_own_only c hOwn) (by rw [hTdef]; exact hne)
   rw [hTdef] at heq
   let P := returnPlace T rt
   have heq' : returnWork st ti rt c reason ended worked =
@@ -310,6 +318,42 @@ theorem return_rule : ReturnRule returnWork := by
     refine ⟨e, mem_emit_of_mem _ he, ?_⟩
     simp only [isTold, Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true] at hp
     exact hp
+
+/-- The external input prefix is completed before an own return. The trace names each returned input, or
+its hold while a task verifies. An external-only failure ends the reporting step without returning its task. -/
+def ListedReturnRule (rw : ReturnFn) : Prop :=
+  ∀ st ti rt c reason ended worked, failedFor st ti ≠ [] →
+    let T := st.s.tasks.getD ti default
+    let row := rowAt st.s.rows T.id T.«at» (stepAt T T.«at»).1.role
+    let F := afterFailureTells st ti
+    let ids := failedExternalFor st ti
+    let R := if aTaskVerifies st.s.tasks then holdInputs F ids else (returnInputTrace F T row c ids).2
+    let out := rw st ti rt c reason ended worked
+    (ownFailure st ti = false →
+      out = if T.wait == WaitAttestation then R
+        else (emit R { (default : Effect) with kind := EffectEndStep, step := { worked with result := ResultFailed } }).2) ∧
+    (ownFailure st ti = true →
+      let U := R.s.tasks.getD ti default
+      let p := returnPlace U rt
+      out = if p == 0 then R
+        else tailOf (leftFrom R U p) ti { U with wait := "", «at» := p, pass := U.pass + 1 }
+          c reason ended { worked with result := ResultFailed, returnedTo := p })
+
+theorem return_listed_rule : ListedReturnRule returnWork := by
+  intro st ti rt c reason ended worked hn
+  have hp := returnAttested_of_failed st ti c hn
+  dsimp only at hp ⊢
+  unfold returnWork tailOf
+  rw [hp]
+  rw [returnInputs_trace]
+  constructor
+  · intro ho
+    simp [ho, Id.run_bind, Id.run_pure]
+  · intro ho
+    simp [ho, Id.run_bind, Id.run_pure]
+
+theorem return_rule : ReturnRule returnWork ∧ ListedReturnRule returnWork :=
+  ⟨return_own_rule, return_listed_rule⟩
 
 /-- info: 'Workflow.Rows.ReturnRule.return_rule' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms return_rule

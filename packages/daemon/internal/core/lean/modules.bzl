@@ -1608,6 +1608,7 @@ MODULES = {
         "Cores.Workflow.Rows.Frame",
     ],
     "Cores.Workflow.Rows.ReturnRule": [
+        "Cores.Workflow.ProofsReturn",
         "Cores.Workflow.Rows.InputsOf",
     ],
     "Cores.Workflow.Rows.ReturnWhole": [
