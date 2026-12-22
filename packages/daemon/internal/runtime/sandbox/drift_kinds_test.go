@@ -6,6 +6,7 @@ package sandbox
 // (dispatch://INFRA-4754 R1, R3, R4, R5).
 
 import (
+	"errors"
 	"slices"
 	"strconv"
 	"strings"
@@ -110,11 +111,6 @@ func facetCases() map[string]facetCase {
 		"the exchange identity": {before: enrolled, now: func(o *Options) {
 			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour,
 				ExchangeAudience: testExchangeAudience}
-		}, kind: runtime.DriftExchangeIdentityServed},
-		"the exchange identity required for session evidence": {before: enrolled, now: func(o *Options) {
-			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets",
-				TokenExpiry: time.Hour, ExchangeAudience: testExchangeAudience}
-			o.CaptureSessionEvidence = true
 		}, kind: runtime.DriftExchangeIdentityServed},
 		// The same pod under a deployment that trades every role's Dispatch credential through the
 		// broker and names no transition token: a launch into it is refused until a round replaces
@@ -313,6 +309,42 @@ func TestAStartKeepsAnIssuePodWithDrainingDrift(t *testing.T) {
 				t.Errorf("the tester reads %+v, want it alive at its locator %+v", observed, loc)
 			}
 		})
+	}
+}
+
+// Evidence leaves exchange-identity drift draining, so it does not open a replacement
+// round over running work. A new Oh My Pi start in that pod still waits until the pod
+// is released or replaced: it cannot capture evidence without a named session.
+// Test it separately from facetCases, whose draining cases all permit a new start.
+func TestSessionEvidenceDrainsOldPodsButWaitsForAKeptPodWithoutExchangeIdentity(t *testing.T) {
+	t.Parallel()
+	tc := facetCases()["the exchange identity"]
+	served := tc.now
+	tc.now = func(o *Options) {
+		served(o)
+		o.CaptureSessionEvidence = true
+	}
+	g, r2, loc := tc.staged(t)
+	ageBy(t, g, r2, loc.Sandbox.Name, 30*24*time.Hour)
+	if drifted := tc.drift(t, g, r2, loc); !slices.Equal(drifted.Kinds(), []runtime.DriftKind{tc.kind}) || drifted.Breaks() {
+		t.Fatalf("PodDrift = %+v, want reasons of the one draining kind %q", drifted, tc.kind)
+	}
+	spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	g.launcher(spec.Claim)
+	_, err := r2.Spawn(g.ctx, spec)
+	var wait *runtime.AwaitingPodRound
+	if !errors.As(err, &wait) || wait.Pod.Sandbox == nil || wait.Pod.Sandbox.PodUID != loc.Sandbox.PodUID ||
+		!strings.Contains(err.Error(), "capture_session_evidence") {
+		t.Fatalf("the %s's start = %v, want an evidence wait naming the tester's kept pod %s", spec.Role, err, loc.Sandbox.PodUID)
+	}
+	if state, connected := r2.launchers.state(workerToken, loc.Sandbox.PodUID); !connected || state.Child == nil ||
+		state.Child.Generation != loc.Sandbox.Generation {
+		t.Errorf("the tester's launcher reports %+v (connected %t), want its generation %d still running", state, connected, loc.Sandbox.Generation)
+	}
+	observed := readopt(t, g.ctx, r2, loc)
+	i := slices.IndexFunc(observed, func(o runtime.Observation) bool { return o.Locator.Claim == workerToken })
+	if i < 0 || observed[i].Kind != runtime.Alive || observed[i].Locator != loc {
+		t.Errorf("the tester reads %+v, want it alive at its locator %+v", observed, loc)
 	}
 }
 
