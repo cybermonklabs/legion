@@ -343,6 +343,7 @@ func TestACitationReachesNobody(t *testing.T) {
 }
 
 func TestAReferenceImageOnlySuppressesMentionsWhenDrawnAsAnImage(t *testing.T) {
+	t.Parallel()
 	image := "![" + bobLink + "][logo]"
 	const definition = "[logo]: /logo.png"
 	for _, row := range []struct {
