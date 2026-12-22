@@ -100,7 +100,8 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	if consumed, err := e.ownNextChangeWrite(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}
-	if consumed, err := e.rejectStaleHandover(ctx, tx, *issue, fact); err != nil || consumed {
+	consumed, handing, err := e.rejectStaleHandover(ctx, tx, *issue, fact)
+	if err != nil || consumed {
 		return intake.Result{}, err
 	}
 	// Admission, which runs after this handler, records every newer observation of a recorded
@@ -241,7 +242,14 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 	// ordinary edit or historical daemon echo carries no such proof, and a proof the record has
 	// already applied, which a listing prepared from an older record can carry, is spent however
 	// new the listing: replayed, it would land over what the record committed since.
-	if fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) {
+	//
+	// Nor is the event of a hand-over whose fence holds (handing), though Dispatch showed the todo
+	// before it: a person's todo of a member Dispatch stopped in backlog in a tree that has closed
+	// comes before the hand-over it asks for (admit's handOverClosedTreesReturns), and the write's
+	// event, which brings the label, is admission's to take as the hand-over (applyObservation).
+	// Kept here, the event's sequence would fence admission from it and the member would stay in
+	// its closed tree.
+	if fact.Status == issue.DispatchStatus && !statusMoved(issue, fact) && !handing {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	// The event of a close_root's own done write, which reaches Dispatch before the close's fact,
@@ -585,43 +593,44 @@ func (e *Engine) askAncestorsReadOnShownChange(ctx context.Context, tx pgx.Tx, i
 // arrived after its root came back. The durable hand-over fence is checked in intake's serialized
 // transaction, not before the outbox PATCH: otherwise the reopen and this event could both act on
 // the child. Keep the child in its live tree, reassert its workflow status, and fence admission
-// from seeing this todo by recording the event sequence.
+// from seeing this todo by recording the event sequence. Where the fence holds, it consumes
+// nothing and answers handing: the todo is the hand-over's own event, which admission takes.
 //
 // It runs before dispatchIssue's sequence fence, so the todo can reach it after a newer event of
 // the child was applied: delivered late, or replayed from a message the intake gave up on, however
 // late. Such a todo is still consumed, its fence row deleted and the status reasserted, but it
 // records nothing on the child: the newer event's title, sequence and Dispatch status stand, and
 // the sequence they hold already fences admission from it.
-func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (bool, error) {
+func (e *Engine) rejectStaleHandover(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) (consumed, handing bool, err error) {
 	if !fact.DaemonActor || !fact.HandedOver || fact.Status != "todo" {
-		return false, nil
+		return false, false, nil
 	}
 	handover, err := e.store.Handover(ctx, tx, issue.Key)
 	if err != nil || handover == nil {
-		return false, err
+		return false, false, err
 	}
 	root, err := e.store.Issue(ctx, tx, handover.Tree)
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	if !handover.Cancelled && issue.Tree == handover.Tree && root != nil && root.LingersAt(handover.Generation) {
-		return false, nil
+		return false, true, nil
 	}
 	if err := e.store.DeleteHandover(ctx, tx, issue.Key); err != nil {
-		return false, err
+		return false, false, err
 	}
 	if !issue.Outdates(record.EventSeq, fact.Seq) {
 		if err := e.keepStatus(ctx, tx, issue, fact); err != nil {
-			return false, err
+			return false, false, err
 		}
 	}
 	if issue.Status != fact.Status {
 		if err := e.enqueue(ctx, tx, issue.Key, record.ReassertStatusWrite(issue.Status, fact.Status, fact.Seq)); err != nil {
-			return false, err
+			return false, false, err
 		}
 	}
 	e.logOnCommit(ctx, "workflow: rejected stale hand-over event", "issue", issue.Key, "tree", handover.Tree, "linger", handover.Generation)
-	return true, nil
+	return true, false, nil
 }
 
 // observeAncestorInBacklog records the ancestor bit fact carries (intake.DispatchIssue
