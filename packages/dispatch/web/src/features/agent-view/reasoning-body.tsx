@@ -6,12 +6,14 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useReducer,
   useRef,
   useState,
 } from "react";
 
 import { type NearCards, useCardNear } from "../../lib/near-cards";
 import { rumTracking } from "../../lib/rum";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { markdownClassName } from "../refs/markdown-engine";
 import { WHOLE_TEXT } from "../refs/task-comments";
@@ -161,6 +163,7 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
   const [lineHeld, setLineHeld] = useState(false);
   const [drawn, setDrawn] = useState<DrawnBody | null>(null);
   const [readerIn, setReaderIn] = useState(false);
+  const [, scrollEnded] = useReducer((count: number) => count + 1, 0);
   // Whether the part was last drawn as its held block, so its turn coming near swaps its body in
   // under a hold on the reader's line; a body already drawn would have no paint to let that go.
   const drawnHeld = useRef(false);
@@ -214,7 +217,20 @@ export function ReasoningBody({ text }: { text: string }): ReactNode {
     };
   }, [markdown, readerIn, width]);
   const elementTiming = rumTracking() && markdown.trim() !== "" ? "agent-live-content" : undefined;
-  drawnHeld.current = !near && !readerIn && !running;
+  // A held part whose turn comes near while the reader's own scroll may still be moving the page
+  // keeps its held block until that scroll ends: the follow hook writes nothing meanwhile
+  // (`theReaderIsScrolling`), so a body swapped in then would move the reader's line for the
+  // frames until it does. A press or a find jump is no such scroll, and swaps at once.
+  const waitsForTheScroll =
+    near && drawnHeld.current && !readerIn && !running && theReaderIsScrolling();
+  useEffect(() => {
+    if (!waitsForTheScroll) return;
+    const stop = watchTheReadersScroll(scrollEnded);
+    // The scroll can end between this render and its effect, with no keeper left to tell.
+    if (!theReaderIsScrolling()) scrollEnded();
+    return stop;
+  }, [waitsForTheScroll]);
+  drawnHeld.current = (!near || waitsForTheScroll) && !readerIn && !running;
   if (drawnHeld.current) {
     const size =
       drawn !== null && drawn.text === markdown && drawn.width === width

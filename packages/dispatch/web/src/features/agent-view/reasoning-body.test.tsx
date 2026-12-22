@@ -14,6 +14,7 @@ import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { installResizeObserver } from "../../__tests__/scroll-box";
 import type { NearCards } from "../../lib/near-cards";
 import * as readersPlace from "../doc/readers-place";
+import { theReaderIsScrolling, watchTheReadersScroll } from "../doc/readers-scroll";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { markdownWorkerThreshold } from "../refs/markdown-worker-threshold";
 import { installFakeParseWorker, restoreParseWorker } from "../refs/parse-worker-fixture";
@@ -224,6 +225,30 @@ test("a held part holds the reader's line from its turn coming near until after 
   } finally {
     keeper.mockRestore();
     view.unmount();
+  }
+});
+
+test("a held part whose turn comes near while the reader's own scroll may still be moving the page keeps its held block until that scroll ends", async () => {
+  const worker = installFakeParseWorker();
+  const { cards, comeNear } = nearCards();
+  // The follow hook's own watch, which the live view always holds.
+  const stopWatching = watchTheReadersScroll(() => {});
+  const view = render(<Thread cards={cards} holdLine={() => () => {}} />);
+
+  try {
+    await act(() => worker.waitForRequests(1));
+    window.dispatchEvent(new Event("wheel"));
+    expect(theReaderIsScrolling()).toBe(true);
+
+    act(() => comeNear("held"));
+    expect(view.container.querySelector("[data-markdown-held]")?.textContent).toBe(HELD);
+
+    // Two frames with no scroll end the reader's scroll, and the body swaps in then.
+    await waitFor(() => expect(theReaderIsScrolling()).toBe(false));
+    await waitFor(() => expect(view.container.querySelector("[data-markdown-held]")).toBeNull());
+  } finally {
+    view.unmount();
+    stopWatching();
   }
 });
 
