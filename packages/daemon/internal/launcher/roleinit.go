@@ -450,6 +450,10 @@ const roleNamespaceDrain = 2 * time.Second
 // under load the row's descendant can take longer than two seconds to run the trap the row reads.
 var roleDrainBound = roleNamespaceDrain
 
+// coverAdminDir is the platform's admin-directory cover. A role-init control leaves it
+// reachable to prove that verification refuses an unmasked admin socket before starting a role.
+var coverAdminDir = mountAdminDir
+
 // roleDrainEmptied and roleDrainBounded begin the line role-init logs when its wait over a role's
 // namespace ends (endRoleProcesses): the role's processes left on its SIGTERM, or the bound,
 // roleDrainBound, came first and the kill ends what is left. Each line goes on with the span

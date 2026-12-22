@@ -133,8 +133,8 @@ func (r jjRead) withRevset(verb, revset, template string) (string, error) {
 // at that import can still prove they were fetched. Only an import directly after the initial
 // workspace's creation, whose parent is the root operation, and whose recorded command is
 // the clone's `jj git init --colocate` supplies that proof. Pruning can reparent a later import
-// onto that workspace operation, so its graph shape alone does not establish initial provenance. Without proof the candidate counts as work, including when
-// operation history has been pruned. r is the read's jj (jjRead); every command here is
+// onto that workspace operation, so its graph shape alone does not establish initial provenance. Without proof the candidate counts as work, including
+// when operation history has been pruned. r is the read's jj (jjRead); every command here is
 // --ignore-working-copy, after the read's one snapshot.
 func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
 	listed, err := r.run(r.command("log", "-R", r.dir, "--ignore-working-copy", "-r", lessMerged(sideHeadCandidates, mergedHeads), "--no-graph", "-T", `commit_id ++ "\n"`)...)
@@ -169,7 +169,7 @@ func ownSideHeads(r jjRead, mergedHeads []string) ([]string, error) {
 	}
 	var initialImport string
 	if slices.ContainsFunc(candidates, func(id string) bool { return madeBy[id] == "" }) {
-		imports, err := r.run(r.command("op", "log", "-R", r.dir, "--ignore-working-copy", "--no-graph", "-T", `if(description == "import git refs" && attributes.starts_with("args: jj git init --colocate ") && stringify(parents.map(|p| p.description()).join(",")) == "add workspace 'default'" && stringify(parents.map(|p| p.parents().map(|g| g.root()).join(",")).join(",")) == "true", id ++ "\n")`)...)
+		imports, err := r.run(r.command("op", "log", "-R", r.dir, "--ignore-working-copy", "--no-graph", "-T", `if(description == "import git refs" && attributes.contains(" git init --colocate ") && stringify(parents.map(|p| p.description()).join(",")) == "add workspace 'default'" && stringify(parents.map(|p| p.parents().map(|g| g.root()).join(",")).join(",")) == "true", id ++ "\n")`)...)
 		if err != nil {
 			return nil, fmt.Errorf("read the initial Git import: %w", err)
 		}

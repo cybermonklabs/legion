@@ -1277,10 +1277,7 @@ func hideAdminSocket(dir string) error {
 	return verifyAdminSocketCover(dir)
 }
 
-// coverAdminDir mounts the empty read-only filesystem hideAdminSocket puts over vwsd's admin
-// directory. It is a variable so a test can leave the directory reachable and prove role-init
-// refuses to start the role on an unmasked admin directory (verifyAdminSocketCover).
-var coverAdminDir = func(dir string) error {
+func mountAdminDir(dir string) error {
 	return unix.Mount("tmpfs", dir, "tmpfs", unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "size=4k,mode=0555")
 }
 
