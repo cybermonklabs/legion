@@ -680,15 +680,12 @@ test("the taking architect can keep the parent and sees that the work is a takeo
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   });
-  await expect(
-    tool.execute(
-      "",
-      { op: "take_in", issue: "LEGION-210", operation },
-      undefined,
-      undefined,
-      context()
-    )
-  ).resolves.toMatchObject({ details: { operation, state: "taken", kind: "takeover" } });
+  const input = { op: "take_in", issue: "LEGION-210", operation };
+  const parsed = (tool.parameters as z.ZodType<Record<string, unknown>>).parse(input);
+  expect(parsed).toEqual(input);
+  await expect(tool.execute("", parsed, undefined, undefined, context())).resolves.toMatchObject({
+    details: { operation, state: "taken", kind: "takeover" },
+  });
   expect(calls.at(-1)).toEqual([
     "takeIn",
     { grantId: "grant-208", issue: "LEGION-210", includeChildren: false, operation },
@@ -709,7 +706,7 @@ test("the managing architect acknowledges the exact takeover terms", async () =>
     message: "When the takeover settles, your architect claim ends and its session is forgotten.",
   };
   const { calls, daemon } = recordingDaemon({ answers: { acknowledgeTakeover: answer } });
-  const run = (session: LegionToolSession, input: Record<string, unknown>) =>
+  const toolForSession = (session: LegionToolSession) =>
     createLegionTool({
       pi,
       daemon,
@@ -719,22 +716,31 @@ test("the managing architect acknowledges the exact takeover terms", async () =>
       branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => session,
-    }).execute("", { op: "acknowledge_takeover", ...input }, undefined, undefined, context());
+    });
 
-  await expect(run(claimSession("architect"), terms)).resolves.toMatchObject({ details: answer });
-  expect(calls.at(-1)).toEqual(["acknowledgeTakeover", { grantId: "grant-208", ...terms }]);
+  const tool = toolForSession(claimSession("architect"));
+  const schema = tool.parameters as z.ZodType<Record<string, unknown>>;
+  const run = (tool: RegisteredTool, input: Record<string, unknown>) =>
+    tool.execute("", input, undefined, undefined, context());
   const { parent: _parent, ...keepParent } = terms;
-  await expect(run(claimSession("architect"), keepParent)).resolves.toMatchObject({
-    details: answer,
-  });
-  expect(calls.at(-1)).toEqual(["acknowledgeTakeover", { grantId: "grant-208", ...keepParent }]);
+  for (const requestedTerms of [terms, keepParent]) {
+    const input = { op: "acknowledge_takeover", ...requestedTerms };
+    const parsed = schema.parse(input);
+    expect(parsed).toEqual(input);
+    await expect(run(tool, parsed)).resolves.toMatchObject({ details: answer });
+    expect(calls.at(-1)).toEqual(["acknowledgeTakeover", { grantId: "grant-208", ...requestedTerms }]);
+  }
 
   const beforeRefusals = calls.length;
-  await expect(run(claimSession("implementer"), terms)).resolves.toMatchObject({
+  await expect(
+    run(toolForSession(claimSession("implementer")), { op: "acknowledge_takeover", ...terms })
+  ).resolves.toMatchObject({
     isError: true,
     content: [{ text: "acknowledge_takeover is not available to a phase-worker session" }],
   });
-  await expect(run(claimSession("architect"), { ...terms, revision: -1 })).resolves.toMatchObject({
+  await expect(
+    run(tool, { op: "acknowledge_takeover", ...terms, revision: -1 })
+  ).resolves.toMatchObject({
     isError: true,
     content: [{ text: "acknowledge_takeover's revision must be a non-negative integer" }],
   });
