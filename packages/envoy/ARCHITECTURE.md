@@ -31,6 +31,13 @@ The three share one module, which pins their dependency versions, and one image;
   A logical-replication apply into a database a server serves fires no statement trigger, so it leaves its writes to ten of the twelve counted tables unmarked, and a schema change made outside Dispatch's migrations to a counted table (a child table attached, a column swapped) or to a function the count calls marks nothing either: after either, the operator inserts `('everything', '')` into `backlink_pending`.
   A migration that changes a counted table's inheritance or columns, or a function the count calls, inserts that row in its last statement.
 
+- A document write spells its markdown, pmdoc's search for a spelling that reads back as the written tree, before it takes its issue's owner lock, holding no lock and no database connection, so a slow spelling holds back no other writer of that issue (`internal/dispatch/docs`).
+  Under the lock the write only reuses a spelling of the same tree and seeds; where the tree changed, its transaction rolls back and the write spells and tries again, at most three times, after which a request spells once under the lock and a settlement defers its version.
+  So a try's effects before its commit are the transaction's own, which the rollback undoes, and what must outlive a try, such as the spelling it reuses, is kept by the write's run outside the transaction.
+  A settlement versions the tree it read: edits that land in the room while it spells are the next settlement's, and only another write's commit, a repair due in a room that changed or an update past the decode cap start it again.
+  A search for spellings runs only within a place, a bounded share of the container's CPU, and stops at a work bound and at a hold bound; past the hold bound the write stores the hold path's rendering, or the outcome of the renderer before this one, so no write is refused for its spelling.
+  The `spellguard` build tag checks on every path that no search runs outside a place.
+
 - An index no statement reads any longer is dropped by the store, in the release after the one that stopped reading it and only once every process of an earlier build has ended (`internal/dispatch/store/README.md`, "Retired indexes").
   Each process drops it concurrently in the background once it serves, never in a migration, since a drop waits for every transaction on its table and for the maintenance that holds it.
   A rebuild of the database's indexes must read the store's retired-index list and rebuild no index on it.
