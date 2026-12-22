@@ -79,17 +79,17 @@ func markWhileAWriteHolds(t *testing.T, st *Store, what string, config *pgxpool.
 	return testwait.Receive(t, what+"'s answer", marked)
 }
 
-// A message mark answers the mark that stands once its update has ended, read after that update
-// (MarkClaimMessageTx), never the claim as it stood when the update began. Here the claim holds a
-// standing mark, and the machine's write that retires the claim holds the claim's row while a mark
-// at an earlier time, which would replace the standing one, waits on it. The retirement clears the
-// mark, and the waiting update, which reads the row again once the retirement commits, writes
-// nothing to a retired claim. The mark then answers none, as the claim holds none. Its caller tells
-// the claim's machine the mark it answers (supervise.MessageMarked), and a retired claim told the
-// cleared mark would put its next run's first wake in the message queue. A read in the update's
-// own statement would answer the cleared mark, since it reads the rows as they stood when the
-// statement began, before the retirement committed.
-func TestAMessageMarkThatWaitsOnTheClaimsRetirementAnswersNoMark(t *testing.T) {
+// A message mark answers the mark that stands once its update has ended (MarkClaimMessageTx),
+// never the claim as it stood when the update began. Here the claim holds a standing mark, and the
+// machine's write that ends the claim's session, after a turn that began past the waiting mark,
+// holds the claim's row while an earlier mark waits on it. The end of the session clears the
+// standing mark (PutClaim's move into queued), and the waiting update, which reads the row again
+// once that write commits, finds no mark and writes its own, which stands behind the later turn: a
+// queued claim takes a mark, since a message to a root architect whose session ended starts it
+// again. The mark answers the one it wrote, and the claim holds it. Had the end kept the standing
+// mark, the waiting update would find it standing past the later turn, write nothing, and answer
+// the standing mark.
+func TestAMessageMarkThatWaitsOnTheEndOfTheClaimsSessionMarksTheQueuedClaim(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	st := migratedStore(t)
@@ -104,25 +104,26 @@ func TestAMessageMarkThatWaitsOnTheClaimsRetirementAnswersNoMark(t *testing.T) {
 		t.Fatalf("the first mark answers %s, %v; want the mark it wrote, %s", got, err, standing)
 	}
 
-	c.State = supervise.StateRetired
+	c.State, c.Locator, c.LastTurnStart = supervise.StateQueued, nil, turn.Add(90*time.Second)
+	waited := turn.Add(time.Minute)
 	var mark time.Time
 	err := markWhileAWriteHolds(t, st, "the earlier mark", nil, func(ctx context.Context, tx pgx.Tx) error {
-		return st.PutClaimTx(ctx, tx, c)
+		return st.putClaim(ctx, tx, c)
 	}, func(pool *Pool) error {
 		var err error
-		mark, err = MarkClaimMessage(ctx, pool, c.Token, turn.Add(time.Minute))
+		mark, err = MarkClaimMessage(ctx, pool, c.Token, waited)
 		return err
 	})
-	if err != nil || !mark.IsZero() {
-		t.Fatalf("the mark that waited on the retirement answers %s, %v; want no mark: the claim retired, and a retired claim holds none",
-			mark, err)
+	if err != nil || !mark.Equal(waited) {
+		t.Fatalf("the mark that waited on the end of the session answers %s, %v; want the mark it wrote, %s: the end cleared the standing one",
+			mark, err, waited)
 	}
 	claims, err := everyStoredClaim(ctx, st)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := claims[0]; got.State != supervise.StateRetired || !got.MessageMarkAt.IsZero() {
-		t.Fatalf("the claim is %s holding mark %s; want it retired holding none", got.State, got.MessageMarkAt)
+	if got := claims[0]; got.State != supervise.StateQueued || !got.MessageMarkAt.Equal(waited) {
+		t.Fatalf("the claim is %s holding mark %s; want it queued holding %s", got.State, got.MessageMarkAt, waited)
 	}
 }
 
@@ -184,7 +185,7 @@ func TestAMarkOfAClaimRunsAtReadCommittedWhateverTheDatabasesDefault(t *testing.
 			t.Fatal(err)
 		}
 		c.LastTurnStart = at.Add(-time.Hour)
-		return func(ctx context.Context, tx pgx.Tx) error { return st.PutClaimTx(ctx, tx, c) }
+		return func(ctx context.Context, tx pgx.Tx) error { return st.putClaim(ctx, tx, c) }
 	}
 	// atRepeatableRead answers an error where pool's transactions do not default to repeatable
 	// read, which would leave this test proving nothing.

@@ -40,7 +40,7 @@ func TestASweepInsideALaunchsReplacementLeavesItsRecordStanding(t *testing.T) {
 		}
 		rig.s.forgetLaunchRound(podUpdateIssue, podUpdateRound)
 		if claims, err := rig.sup.EveryClaimOfProject(rig.ctx); err == nil {
-			if _, err := rig.s.finishReplacements(rig.ctx, claims); err == nil {
+			if _, err := rig.s.finishNow(rig.ctx, claims); err == nil {
 				var n int
 				if err := rig.pool.QueryRow(rig.ctx, `select count(*) from pod_replacements`).Scan(&n); err == nil {
 					mu.Lock()
@@ -54,7 +54,7 @@ func TestASweepInsideALaunchsReplacementLeavesItsRecordStanding(t *testing.T) {
 
 	token := rig.tokens[claim.RoleImplementer]
 	rig.intoRoundPod(claim.RoleImplementer)
-	rig.handle(claim.RoleImplementer, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator})
+	rig.handle(claim.RoleImplementer, supervise.RequestSpawn{Claim: token, Exempt: true})
 	mu.Lock()
 	standing := midLaunch
 	mu.Unlock()

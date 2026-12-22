@@ -29,7 +29,7 @@ func (r *outbox) architectNoticeJob(row record.OutboxRow, payload record.Notice,
 	published, key := payload.Published(row.ID)
 	var owner supervise.Claim
 	return noticeJob{
-		target: target, kind: noticeKindOf(payload.Kind), escalation: payload, wakeMark: row.HeldByPause,
+		target: target, kind: noticeKindOf(payload.Kind), escalation: payload,
 		origin:    cmp.Or(payload.ResendOf, row.ID),
 		checksRed: payload.ChecksRed,
 		what:      fmt.Sprintf("the %s notice of %s", payload.Kind, row.Issue),

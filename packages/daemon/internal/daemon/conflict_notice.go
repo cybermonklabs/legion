@@ -63,7 +63,7 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 			if err != nil {
 				return err
 			}
-			if !supervise.FailedOrRetired(held.State) {
+			if held.State != supervise.StateFailed {
 				current = held.Generation
 			}
 			return workflow.ConflictNoticeEnded(ctx, r.records, tx, row.Issue, notice, token, delivered, told, current, r.now().UTC())
@@ -86,8 +86,8 @@ func (r *outbox) conflictRoleMessage(ctx context.Context, row record.OutboxRow, 
 }
 
 // recipientRole is the role of token's claim: the role of the step its agent runs, as the claim's
-// machine holds it, or as its stored claim records it once its machine was evicted (heldClaim),
-// which its pod-update sweep and its delivery gate judge it by (podClaimRoles,
+// machine holds it, or as its stored claim records it where the supervisor holds no machine of it
+// (heldClaim), which its pod-update sweep and its delivery gate judge it by (podClaimRoles,
 // supervise.Deps.DeliveryWaits), and, where the store holds no claim of token, its slot's name,
 // which is the role of a claim named for its role. A numbered agent's slot (`critic-2`) names no
 // role, and a row to it is delivered only to a claim this daemon supervises (deliverHeld).

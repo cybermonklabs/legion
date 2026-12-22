@@ -37,7 +37,7 @@ function snapshot(...types: readonly string[]): RunningAsyncJobs {
 
 // The report the daemon reads: a backgrounded shell command and a subagent are two kinds of work
 // that hold the pod; once both have ended the same session reports none, and the daemon may
-// release it.
+// replace or close it.
 test("the report names the background work running, and none once it has ended", () => {
   const noWake = { nextReminderAt: null };
 

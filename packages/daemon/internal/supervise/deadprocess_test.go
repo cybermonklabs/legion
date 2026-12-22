@@ -99,7 +99,7 @@ func TestReadProcessAnswersEachVerdictAndRecordsProcessGone(t *testing.T) {
 			}
 			h.wantCalls("Spawn", 1)
 			h.wantCalls("Resume", 0)
-			h.wantCalls("Suspend", 0)
+			h.wantCalls("Stop", 0)
 		})
 	}
 }
@@ -153,7 +153,7 @@ func TestReadProcessAsksNothingOfAClaimWithNoProcessOrADeadProcessAParkedLaunchR
 	t.Parallel()
 	t.Run("a claim that records no process", func(t *testing.T) {
 		h := newHarness(t)
-		h.reach(StateSuspended)
+		h.ended()
 		if c := h.claim(); c.Locator != nil {
 			t.Fatalf("the suspended claim records %+v, want the process it let go", c.Locator)
 		}
@@ -225,32 +225,32 @@ func workingOverADeadProcessTheTakeBackMissed(t *testing.T) (*harness, runtime.L
 	return h, dead
 }
 
-// A suspension of a claim stored working that no process stands behind lands where it arrives
-// rather than being held (holdSuspension): there is no turn to cut off and no process to protect,
-// and held instead it would wait for a turn that never ends. This is the suspension the fresh
-// session posts, which may not be held at all (RequestSuspend.NeverHold, api's
-// suspendForFreshSession): refused here, the claim it is asked over would have no door left.
+// The daemon's end of a claim stored working that no process stands behind lands where it arrives
+// rather than answering ErrInTurn (endSession, deadTurn): there is no turn to cut off and no
+// process to protect, and answered ErrInTurn instead it would wait for a turn that never ends.
 //
-// What runs is the take-back of the dead turn and the stop, in that order (suspendOverADeadProcess,
-// letProcessGoFor): the task goes back unconfirmed under its id, the process is let go, the claim
-// is suspended by whoever asked, and nothing is charged.
-func TestASuspendOverADeadProcessLandsWhereItArrives(t *testing.T) {
+// What runs is the take-back of the dead turn and the stop, in that order (endOverADeadProcess,
+// ended): the task goes back unconfirmed under its id, the process is let go, the claim is queued
+// with its session kept, and nothing is charged.
+//
+// The negative control is endSession answering ErrInTurn for every claim stored working (deadTurn
+// dropped): the end then changes nothing and this test reads the claim still working.
+func TestAnEndOverADeadProcessLandsWhereItArrives(t *testing.T) {
 	t.Parallel()
 	h, dead := workingOverADeadProcessTheTakeBackMissed(t)
 	held := h.pending().ID
 
-	err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-		By: SuspendedByOperator, NeverHold: true})
+	err := h.handle(RequestEnd{Claim: testToken, Reason: "a fresh session was asked for"})
 
 	if err != nil {
-		t.Fatalf("the suspension of a claim over a dead process returned %v, want it landed", err)
+		t.Fatalf("the end of a claim over a dead process returned %v, want it landed", err)
 	}
-	h.wantState(StateSuspended)
+	h.wantState(StateQueued)
 	c := h.claim()
-	if c.Locator != nil || c.SuspensionHeld || c.SuspendedBy != SuspendedByOperator {
-		t.Fatalf("the suspended claim is %+v, want its process let go, nothing held, and the operator named as the source", c)
+	if c.Locator != nil {
+		t.Fatalf("the ended claim is %+v, want its process let go", c)
 	}
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != dead {
+	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != dead {
 		t.Errorf("the runtime was asked to stop %+v, want the dead process the claim recorded, %+v", suspend.Locator, dead)
 	}
 	if p := h.pending(); p.ID != held || !p.ConfirmedAt.IsZero() || !p.Interrupted {
@@ -259,17 +259,17 @@ func TestASuspendOverADeadProcessLandsWhereItArrives(t *testing.T) {
 	h.wantBudgets(Budgets{})
 	h.wantCalls("Spawn", 1)
 	h.wantCalls("Resume", 0)
-	if stored := h.store.load(testToken); stored.State != StateSuspended {
-		t.Errorf("the stored claim is %s, want the suspension written", stored.State)
+	if stored := h.store.load(testToken); stored.State != StateQueued || stored.Session != session {
+		t.Errorf("the stored claim is %s with session %q, want the end written queued with the session kept", stored.State, stored.Session)
 	}
 }
 
 // The same claim after a daemon restart. The restart rebuilds the machine from the store alone,
 // which holds no report of the dead process (Claim.ProcessGone is memory only), so the claim
-// reads plain working and its suspension is held as any claim in a turn's is. The read of the
-// process is what tells the two apart, and the row is driven after it: that is the order the
-// route takes, reading the process before it posts the suspension.
-func TestASuspendOverADeadProcessAfterARestartLandsOnceTheReadFindsItGone(t *testing.T) {
+// reads plain working and the daemon's end of it answers ErrInTurn as any claim in a turn's does.
+// The read of the process is what tells the two apart, and the row is driven after it: that is the
+// order the route takes, reading the process before it posts the end.
+func TestAnEndOverADeadProcessAfterARestartLandsOnceTheReadFindsItGone(t *testing.T) {
 	t.Parallel()
 	h, dead := workingOverADeadProcessTheTakeBackMissed(t)
 	h.restart()
@@ -283,16 +283,15 @@ func TestASuspendOverADeadProcessAfterARestartLandsOnceTheReadFindsItGone(t *tes
 		t.Fatalf("the read of the restored claim's process answered %q, want %q", got, ProcessGone)
 	}
 
-	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-		By: SuspendedByOperator, NeverHold: true}); err != nil {
-		t.Fatalf("the suspension of the restored claim returned %v, want it landed", err)
+	if err := h.handle(RequestEnd{Claim: testToken, Reason: "a fresh session was asked for"}); err != nil {
+		t.Fatalf("the end of the restored claim returned %v, want it landed", err)
 	}
 
-	h.wantState(StateSuspended)
-	if c := h.claim(); c.Locator != nil || c.SuspensionHeld {
-		t.Fatalf("the suspended claim is %+v, want its process let go and nothing held", c)
+	h.wantState(StateQueued)
+	if c := h.claim(); c.Locator != nil {
+		t.Fatalf("the ended claim is %+v, want its process let go", c)
 	}
-	if suspend := h.wantCalls("Suspend", 1)[0]; suspend.Locator != dead {
+	if suspend := h.wantCalls("Stop", 1)[0]; suspend.Locator != dead {
 		t.Errorf("the runtime was asked to stop %+v, want the dead process the claim recorded, %+v", suspend.Locator, dead)
 	}
 	if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.Interrupted {
@@ -302,20 +301,20 @@ func TestASuspendOverADeadProcessAfterARestartLandsOnceTheReadFindsItGone(t *tes
 }
 
 // The recovery's read can be the first report of a death there is: no sweep has reported it yet,
-// or a restart forgot the one that did. No death was judged then (died), so the suspension that
-// lands over the process does died's work for it (suspendOverADeadProcess): once its suspension is
-// written it sends the clean stop of the dead process's Envoy session (sessionGone), and it takes
-// the dead turn's task back with the note of the end the read found (goneDeath's OutOfMemory). It
-// records that end as the death it is (recordEnd, endDied), so the task goes back behind the
-// record's sentence naming the death. A pod that ran out of memory is the commonest end of a
-// process in that window, so both verdicts of gone are asked, in both windows.
+// or a restart forgot the one that did. No death was judged then (died), so the end that lands
+// over the process does died's work for it (endOverADeadProcess): once its end is written it sends
+// the clean stop of the dead process's Envoy session (sessionGone), and it takes the dead turn's
+// task back with the note of the end the read found (goneDeath's OutOfMemory). It records that end
+// as the death it is (recordEnd, endDied), so the task goes back behind the record's sentence
+// naming the death. A pod that ran out of memory is the commonest end of a process in that
+// window, so both verdicts of gone are asked, in both windows.
 //
-// The negative controls are the stop dropped from the suspension, where the listener would keep
-// the dead session's role and issue claims while the fresh session forgets its id; the verdict's
+// The negative controls are the stop dropped from the end, where the listener would keep the dead
+// session's role and issue claims while the fresh session forgets its id; the verdict's
 // OutOfMemory not recorded, where the out-of-memory row would send the task back without its
-// note; and the end left to the stop's let-go, which records it as a suspension, where the task
-// would be sent again saying a suspension ended a process that had died.
-func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsNote(t *testing.T) {
+// note; and the end left to the stop's let-go, which records it as the daemon's end, where the
+// task would be sent again saying the daemon ended a process that had died.
+func TestAnEndOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsNote(t *testing.T) {
 	t.Parallel()
 	for _, window := range []struct {
 		name    string
@@ -350,12 +349,11 @@ func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsN
 					t.Fatalf("the read of the claim's process answered %q, want %q", got, ProcessGone)
 				}
 
-				if err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-					By: SuspendedByOperator, NeverHold: true}); err != nil {
-					t.Fatalf("the suspension over the process the read found gone returned %v, want it landed", err)
+				if err := h.handle(RequestEnd{Claim: testToken, Reason: "a fresh session was asked for"}); err != nil {
+					t.Fatalf("the end over the process the read found gone returned %v, want it landed", err)
 				}
 
-				h.wantState(StateSuspended)
+				h.wantState(StateQueued)
 				if !slices.Equal(*stopped, []string{session}) {
 					t.Errorf("stopped sessions %v, want the dead process's own session once", *stopped)
 				}
@@ -390,16 +388,16 @@ func TestASuspendOverAProcessTheReadFoundGoneStopsTheDeadSessionAndKeepsTheEndsN
 	}
 }
 
-// The row of TestBootBudgetASuspensionSentWithSessionNotHeldAsksNoHoldAndSendsNoStop
-// (sessiongone_test.go) over a process a read found gone: the boot's suspension
-// of a claim stored working whose process the last report found gone takes the dead turn's task
-// back and lets the process go (suspendOverADeadProcess), and sends that process's session no
-// clean stop of its own, asking the store no hold for one, since its sender read that the claim
-// holds no name it records (SuspendSessionNotHeld). A restart forgets the gone report, so the row
-// restarts first and reads the process after the restart.
+// The row of TestBootBudgetASessionConflictAsksNoHoldAndSendsNoStop (sessiongone_test.go) over a
+// process a read found gone: the boot's failure of a claim stored working whose process the last
+// report found gone takes the dead turn's task back and lets the process go (failSessionConflict,
+// fail), and sends that process's session no clean stop, asking the store no hold for one. A
+// restart forgets the gone report, so the row restarts first and reads the process after the
+// restart.
 //
-// The control: the field set but read nowhere asks the store once and sends one clean stop.
-func TestBootBudgetASuspensionSentWithSessionNotHeldOverAProcessTheReadFoundGoneAsksNoHoldAndSendsNoStop(t *testing.T) {
+// The control: a failure whose process stop carries the claim's session asks the store once and
+// sends one clean stop.
+func TestBootBudgetASessionConflictOverAProcessTheReadFoundGoneAsksNoHoldAndSendsNoStop(t *testing.T) {
 	t.Parallel()
 	h, stopped := sessionStops(t)
 	h.reach(StateWorking)
@@ -409,32 +407,32 @@ func TestBootBudgetASuspensionSentWithSessionNotHeldOverAProcessTheReadFoundGone
 		t.Fatalf("the read of the restored claim's process answered %q, want %q", got, ProcessGone)
 	}
 
-	if err := h.handle(SuspendSessionNotHeld(h.token, notHeldReason)); err != nil {
-		t.Fatalf("the boot's suspension over the process the read found gone returned %v, want it landed", err)
+	if err := h.handle(SessionConflict{Claim: h.token, Reason: conflictReason}); err != nil {
+		t.Fatalf("the boot's failure over the process the read found gone returned %v, want it landed", err)
 	}
 
-	h.wantState(StateSuspended)
+	h.wantState(StateFailed)
 	if p := h.pending(); !p.ConfirmedAt.IsZero() || !p.Interrupted {
-		t.Errorf("the claim holds %+v, want the dead turn's task back unconfirmed and interrupted, as a suspension over a dead process leaves it", p)
+		t.Errorf("the claim holds %+v, want the dead turn's task back unconfirmed and interrupted", p)
 	}
 	wantNoHoldAskedNorStop(t, h, asks(), *stopped)
 }
 
-// The take-back is written before the stop is sent (suspendOverADeadProcess), and the stop waits
-// for the suspension's record after it: a take-back the store will not write ends the suspension
-// with nothing stopped, so the clean stop of the dead process's Envoy session is not sent either,
-// and the task is left exactly as it stood for the next request to take back. What becomes of its
-// last death's cause, which the suspension set from the read, turns on the rule: a take-back the
-// rule refuses puts it back (Claim.LastDeathCause), and one whose write the rule owes keeps it, a
-// true account of the death, and owes the claim write that records it. That next request, with the
-// store answering again — and, after a refusal, which builds the machine again over its row as a
-// daemon start builds it, once the process is read again — lands the suspension, records the read's
-// cause and sends the stop once. The claim died once and was relaunched before all this, a minute
-// before the read, so the death it holds carries a cause of its own and a time off the clock: an
-// undo that zeroed the time, or stamped the clock, fails. The negative controls are the stop sent
-// before the take-back's write, which leaves the session stopped behind a refused suspension, and
-// the cause not put back, which leaves the claim naming a death it did not take back.
-func TestASuspendOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *testing.T) {
+// The take-back is written before the stop is sent (endOverADeadProcess), and the stop waits for
+// the end's record after it: a take-back the store will not write ends the decision with nothing
+// stopped, so the clean stop of the dead process's Envoy session is not sent either, and the task
+// is left exactly as it stood for the next request to take back. What becomes of its last death's
+// cause, which the end set from the read, turns on the rule: a take-back the rule refuses puts it
+// back (Claim.LastDeathCause), and one whose write the rule owes keeps it, a true account of the
+// death, and owes the claim write that records it. That next request, with the store answering
+// again — and, after a refusal, which builds the machine again over its row as a daemon start
+// builds it, once the process is read again — lands the end, records the read's cause and sends
+// the stop once. The claim died once and was relaunched before all this, a minute before the read,
+// so the death it holds carries a cause of its own and a time off the clock: an undo that zeroed
+// the time, or stamped the clock, fails. The negative controls are the stop sent before the
+// take-back's write, which leaves the session stopped behind a refused end, and the cause not put
+// back, which leaves the claim naming a death it did not take back.
+func TestAnEndOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range claimWriteFailures() {
 		t.Run(tc.name, func(t *testing.T) {
@@ -462,8 +460,7 @@ func TestASuspendOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *test
 			}
 			h.store.fail("PutDelivery", tc.err)
 
-			err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-				By: SuspendedByOperator, NeverHold: true})
+			err := h.handle(RequestEnd{Claim: testToken, Reason: "a fresh session was asked for"})
 
 			if !errors.Is(err, tc.err) {
 				t.Fatalf("the suspension whose take-back the store did not take returned %v, want the store's error", err)
@@ -472,7 +469,7 @@ func TestASuspendOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *test
 				t.Errorf("stopped sessions %v after the failed take-back, want none: nothing was stopped", *stopped)
 			}
 			h.wantState(StateWorking)
-			h.wantCalls("Suspend", 0)
+			h.wantCalls("Stop", 0)
 			if p := h.pending(); p.ID != held.ID || p.ConfirmedAt.IsZero() || p.Interrupted {
 				t.Errorf("the claim holds %+v, want the dead turn's task as it stood, %+v", p, held)
 			}
@@ -503,11 +500,10 @@ func TestASuspendOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *test
 					t.Fatalf("the read of the rebuilt claim's process answered %q, want %q", got, ProcessGone)
 				}
 			}
-			if err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-				By: SuspendedByOperator, NeverHold: true}); err != nil {
+			if err := h.handle(RequestEnd{Claim: testToken, Reason: "a fresh session was asked for"}); err != nil {
 				t.Fatalf("the suspension asked again once the store answers returned %v, want it landed", err)
 			}
-			h.wantState(StateSuspended)
+			h.wantState(StateQueued)
 			if !slices.Equal(*stopped, []string{session}) {
 				t.Errorf("stopped sessions %v, want the dead process's own session once", *stopped)
 			}
@@ -522,14 +518,14 @@ func TestASuspendOverADeadProcessWhoseTakeBackTheStoreRefusesSendsNoStop(t *test
 	}
 }
 
-// A claim whose process is running keeps the answers it has today, which is what the landing
-// above turns on: a suspension that may be held is held for the turn's end, and one that may not
-// be held is refused, recording nothing (holdSuspension, RequestSuspend.NeverHold). The api's
-// TestAFreshSessionIsRefusedForAClaimInATurn rests on that refusal.
+// A claim whose process is running is in a turn, which is what the landing above turns on: the
+// daemon's end answers ErrInTurn and changes nothing, and a fresh session is refused, recording
+// nothing (endSession, freshSessionOf). The api's TestAFreshSessionIsRefusedForAClaimInATurn rests
+// on that refusal.
 //
 // The read of the process is the whole of what separates this claim from the one above: both are
 // stored working with a process recorded, and this one's runs.
-func TestASuspendIsHeldOverALiveTurnWhereADeadProcessWouldLandIt(t *testing.T) {
+func TestAnEndOfALiveTurnChangesNothingWhereADeadProcessWouldLandIt(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	h.reach(StateWorking)
@@ -538,37 +534,32 @@ func TestASuspendIsHeldOverALiveTurnWhereADeadProcessWouldLandIt(t *testing.T) {
 		t.Fatalf("the read of a live claim's process answered %q, want %q", got, ProcessRuns)
 	}
 
-	if err := h.handle(RequestSuspend{Claim: testToken, Reason: "LEGION-209 left implementing",
-		By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the suspension of a claim in a turn returned %v, want ErrSuspendHeld", err)
+	if err := h.handle(RequestEnd{Claim: testToken, Reason: "LEGION-209 left implementing"}); !errors.Is(err, ErrInTurn) {
+		t.Fatalf("the end of a claim in a turn returned %v, want ErrInTurn", err)
 	}
 	h.wantState(StateWorking)
-	h.wantCalls("Suspend", 0)
-	if c := h.claim(); !c.SuspensionHeld {
-		t.Fatalf("the claim is %+v, want the suspension held for the turn's end", c)
-	}
+	h.wantCalls("Stop", 0)
 
 	var refused *RefusedError
-	err := h.handle(RequestSuspend{Claim: testToken, Reason: "a fresh session was asked for",
-		By: SuspendedByOperator, NeverHold: true})
+	err := h.handle(RequestFreshSession{Claim: testToken, By: AskedByOperator})
 
 	if !errors.As(err, &refused) || refused.State != StateWorking {
-		t.Fatalf("the suspension that may not be held returned %v, want a refusal naming %s", err, StateWorking)
+		t.Fatalf("the fresh session of a claim in a turn returned %v, want a refusal naming %s", err, StateWorking)
 	}
 	h.wantState(StateWorking)
-	h.wantCalls("Suspend", 0)
-	if c := h.claim(); c.SuspensionHeldBy != SuspendedByDaemon {
-		t.Fatalf("the claim is %+v, want the daemon's hold untouched by the refusal", c)
+	h.wantCalls("Stop", 0)
+	if got := h.claim(); got.Session != session || got.Abandoned.Session != "" {
+		t.Fatalf("the refused claim holds session %q, abandoned %+v; want its session kept and nothing left behind", got.Session, got.Abandoned)
 	}
 }
 
-// Two claims stored working over a process the daemon has found gone keep their suspension held
-// all the same, because neither is this row's to end (holdSuspension). A claim whose session is
-// being compacted has an agent that is busy and an end of its own to give the claim back to
+// Two claims stored working over a process the daemon has found gone answer the daemon's end with
+// ErrInTurn all the same, because neither is this row's to end (deadTurn). A claim whose session
+// is being compacted has an agent that is busy and an end of its own to give the claim back to
 // (compactEnded), and a claim whose paced launch waits over its process has a turn coming that
 // replaces that process (launchWaits, wakeNow). The read records the gone verdict in both — it
-// judges nothing else, so it drops no compaction and runs no launch — and the suspension waits.
-func TestASuspendIsHeldForACompactionOrAParkedLaunchOverADeadProcess(t *testing.T) {
+// judges nothing else, so it drops no compaction and runs no launch — and the end changes nothing.
+func TestAnEndOfACompactionOrAParkedLaunchOverADeadProcessChangesNothing(t *testing.T) {
 	t.Parallel()
 	t.Run("a session in a compaction", func(t *testing.T) {
 		h := newHarness(t)
@@ -584,14 +575,13 @@ func TestASuspendIsHeldForACompactionOrAParkedLaunchOverADeadProcess(t *testing.
 			t.Fatalf("the claim is %+v, want the gone verdict recorded and the compaction still in flight", c)
 		}
 
-		if err := h.handle(RequestSuspend{Claim: testToken, Reason: "LEGION-209 left implementing",
-			By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
-			t.Fatalf("the suspension of a claim in a compaction returned %v, want ErrSuspendHeld", err)
+		if err := h.handle(RequestEnd{Claim: testToken, Reason: "LEGION-209 left implementing"}); !errors.Is(err, ErrInTurn) {
+			t.Fatalf("the end of a claim in a compaction returned %v, want ErrInTurn", err)
 		}
 		h.wantState(StateWorking)
-		h.wantCalls("Suspend", 0)
-		if c := h.claim(); !c.SuspensionHeld {
-			t.Fatalf("the claim is %+v, want the suspension held for the compaction's end", c)
+		h.wantCalls("Stop", 0)
+		if c := h.claim(); !c.Compacting {
+			t.Fatalf("the claim is %+v, want its compaction still in flight", c)
 		}
 	})
 
@@ -603,14 +593,13 @@ func TestASuspendIsHeldForACompactionOrAParkedLaunchOverADeadProcess(t *testing.
 		h.observe(runtime.Gone)
 		waiting := h.wantWaitingWake(WakeLaunch)
 
-		if err := h.handle(RequestSuspend{Claim: testToken, Reason: "LEGION-209 left implementing",
-			By: SuspendedByDaemon}); !errors.Is(err, ErrSuspendHeld) {
-			t.Fatalf("the suspension of a claim whose launch waits over its process returned %v, want ErrSuspendHeld", err)
+		if err := h.handle(RequestEnd{Claim: testToken, Reason: "LEGION-209 left implementing"}); !errors.Is(err, ErrInTurn) {
+			t.Fatalf("the end of a claim whose launch waits over its process returned %v, want ErrInTurn", err)
 		}
 		h.wantState(StateWorking)
-		h.wantCalls("Suspend", 0)
-		if c := h.claim(); !c.SuspensionHeld || c.Locator == nil || *c.Locator != dead {
-			t.Fatalf("the claim is %+v, want the suspension held over the dead process the park kept, %+v", c, dead)
+		h.wantCalls("Stop", 0)
+		if c := h.claim(); c.Locator == nil || *c.Locator != dead {
+			t.Fatalf("the claim is %+v, want the dead process the park kept, %+v", c, dead)
 		}
 		h.wantWakeDueAt(waiting)
 	})

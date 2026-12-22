@@ -15,14 +15,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/pgplan"
 )
 
-// pagedListSeed writes 2,500 claims of project legion and 3,000 of project other, a retired and
-// a failed legion claim among them past the first 1,000, and two claims whose tokens differ only
+// pagedListSeed writes 2,500 claims of project legion and 3,000 of project other, an over and a
+// failed legion claim among them past the first 1,000, and two claims whose tokens differ only
 // where one holds `a-c` and the other `ab`, which Go's byte order and a database collation can put
-// in either order.
-const pagedListSeed = `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
+// in either order. The over claim is queued on LEGION-2500, a done issue the seed writes, whose
+// tree is neither open nor lingering, so the shown claims leave it out.
+const pagedListSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq)
+	values ('LEGION-2500', 'LEGION-2500', 'legion', 'finished issue 2500', 'done', 0, 'done', 'z', 0);
+insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 select format('legion-legion-legion-%s-implementer', 1000 + n), 'legion', 'LEGION-' || (1000 + n), 'LEGION-' || (1000 + n),
-	'implementer', 0, '', '', case n when 1500 then 'retired' when 1600 then 'failed' else 'idle' end, 0, 0, 0, 0
+	'implementer', 0, '', '', case n when 1500 then 'queued' when 1600 then 'failed' else 'idle' end, 0, 0, 0, 0
 from generate_series(1, 2498) as n;
 insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 	launch_failures, prompt_failures, prompt_retires, uncertain_streak) values
@@ -142,10 +145,10 @@ func TestTheOperatorClaimsRouteAnswersOneTokenOrOneIssue(t *testing.T) {
 		t.Errorf("token= of another project's claim answered %v, want none", got)
 	}
 	h.supervisor.claimsReads()
-	// LEGION-2000's retired claims sort after the 500 PoisonClaims poisons (LEGION-1000 to 1099).
+	// LEGION-2000's over claims sort after the 500 PoisonClaims poisons (LEGION-1000 to 1099).
 	issue := listClaims(t, h, "?issue=LEGION-2000")
 	if len(issue.Claims) != 5 {
-		t.Errorf("issue= of LEGION-2000 answered %d claims, want its five retired ones", len(issue.Claims))
+		t.Errorf("issue= of LEGION-2000 answered %d claims, want its five over ones", len(issue.Claims))
 	}
 	if reads := h.supervisor.claimsReads(); !slices.Equal(reads, []string{"IssueClaims(LEGION-2000)"}) {
 		t.Errorf("issue= made the claims reads %q, want one IssueClaims", reads)
@@ -229,7 +232,7 @@ func TestTheOperatorsCloseReadsOnlyItsTreesLiveClaims(t *testing.T) {
 	if reads := h.supervisor.claimsReads(); !slices.Equal(reads, []string{"TreeLiveClaims(LEGION-208)", "TreeLiveClaims(LEGION-208)"}) {
 		t.Errorf("the close made the claims reads %q, want the tree's live claims twice and nothing else", reads)
 	}
-	if other := h.stored("legion-legion-legion-300-architect"); other.State == "retired" {
-		t.Error("the close of LEGION-208 retired LEGION-300's architect")
+	if other := h.stored("legion-legion-legion-300-architect"); other.State == "queued" {
+		t.Error("the close of LEGION-208 ended LEGION-300's architect's session")
 	}
 }

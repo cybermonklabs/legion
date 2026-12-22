@@ -12,13 +12,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
@@ -96,7 +97,7 @@ func TestNoticePublishFailureSharesProjectOutage(t *testing.T) {
 func TestNoticeWakeFailureSharesProjectOutage(t *testing.T) {
 	t.Parallel()
 	for _, queued := range []bool{false, true} {
-		name := "wake_reservation_failed"
+		name := "start_failed"
 		if queued {
 			name = "start_already_queued"
 		}
@@ -105,28 +106,29 @@ func TestNoticeWakeFailureSharesProjectOutage(t *testing.T) {
 			r := newCoreRig(t, false, false)
 			board := &refusingNoticeBoard{postingDispatch: postingDispatch{t: t}}
 			r.runner.dispatch = board
-			architectClaimSuspendedBy(t, r.sup, noticeOutageIssue, supervise.SuspendedByReleased)
+			architectClaimOn(t, r.sup, noticeOutageIssue, supervise.StateQueued, "ses_arch")
 			topic := architectTopic(t, noticeOutageIssue)
 			r.listener.unhold(topic)
-			const cause = "the delivery wake reservation is unavailable"
-			wake := &noticeOutageWakeStore{pool: r.pool, err: errors.New(cause)}
+			const cause = "the start's read of the role is unavailable"
+			wake := &noticeOutageStartRecords{Store: r.runner.records, err: errors.New(cause)}
 			if queued {
-				wake.result, wake.err = store.DeliveryWake{StartQueued: true}, nil
+				r.queueStartLater(noticeOutageIssue)
+				wake.err = nil
 			}
-			r.runner.trees = wake
+			r.runner.records = wake
 			id := r.queue(noticeOutageIssue, phaseFinished)
 			r.run()
 			r.after(noticeOutageRetry)
 			r.run()
 			if keeps := r.listener.keepsTo(topic); len(keeps) != 1 || wake.calls < 2 {
-				t.Fatalf("Envoy got %v keep requests and Legion attempted %d wake reservations; want one kept publish and repeated wake attempts", keeps, wake.calls)
+				t.Fatalf("Envoy got %v keep requests and Legion attempted %d starts; want one kept publish and repeated start attempts", keeps, wake.calls)
 			}
 			if _, held := outboxRowOf(t, r.pool, id); !held {
 				t.Fatal("the notice must still be queued while its recipient has not started")
 			}
 			if queued {
-				if !strings.Contains(r.logged.String(), "waits for the start queued for LEGION-1's architect") {
-					t.Fatalf("the fixture did not reach the startup wait:\n%s", r.logged.String())
+				if starts := architectStartsOf(t, r.pool, noticeOutageIssue); len(starts) != 1 {
+					t.Fatalf("starts of the architect = %+v, want the one already queued: the notice queues no second one", starts)
 				}
 			} else {
 				checkNoticeOperationFailureLog(r, id, cause)
@@ -134,12 +136,12 @@ func TestNoticeWakeFailureSharesProjectOutage(t *testing.T) {
 			}
 
 			// Envoy kept the notice but nobody started to take it. At the notice's
-			// bound the wake is no longer owed, even though it never succeeded.
+			// bound the start is no longer owed, even though it never succeeded.
 			before := wake.calls
 			r.after(noticeBound + time.Minute)
 			r.run()
 			if _, held := outboxRowOf(t, r.pool, id); held || wake.calls != before || board.postsTo(noticeOutageIssue) != 1 || alertsKeyed(r.alerts, id) != 1 {
-				t.Errorf("after the notice's bound: row held %t, wake attempts %d (was %d), posts %d, alerts %d; want no wake retry, one post and one alert, and the row finished",
+				t.Errorf("after the notice's bound: row held %t, start attempts %d (was %d), posts %d, alerts %d; want no start retry, one post and one alert, and the row finished",
 					held, wake.calls, before, board.postsTo(noticeOutageIssue), alertsKeyed(r.alerts, id))
 			}
 			if queued {
@@ -275,17 +277,18 @@ func checkNoticeOperationFailureLog(r *coreRig, id int64, cause string) {
 	r.t.Errorf("notice %d's failure %q had no warning or error; want more than a routine wait:\n%s", id, cause, logs)
 }
 
-type noticeOutageWakeStore struct {
-	outboxTrees
-	pool   *store.Pool
-	result store.DeliveryWake
-	err    error
-	calls  int
+// noticeOutageStartRecords is the record store whose read of a role's run, the core's start's read
+// of the claim it starts (startSessionEnded), answers err, counting the calls.
+type noticeOutageStartRecords struct {
+	record.Store
+	err   error
+	calls int
 }
 
-func (s *noticeOutageWakeStore) Pool() *store.Pool { return s.pool }
-
-func (s *noticeOutageWakeStore) TakeDeliveryWake(context.Context, string, string, claim.Token, claim.Role, uint64, time.Time, int64) (store.DeliveryWake, error) {
+func (s *noticeOutageStartRecords) RoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, issue record.Issue, role claim.Role) (record.RoleRun, error) {
 	s.calls++
-	return s.result, s.err
+	if s.err != nil {
+		return record.RoleRun{}, s.err
+	}
+	return s.Store.RoleRun(ctx, tx, token, issue, role)
 }

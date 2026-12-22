@@ -34,7 +34,7 @@ func TestTheOutboxPublishesNothingToTheRoleOfAClaimThatDoesNotHoldItsSession(t *
 	_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{launched: true}, []supervise.Claim{
 		{Token: mustClaimToken(t, "LEGION-941", claim.RoleImplementer), Tree: "LEGION-941", Issue: "LEGION-941", Role: claim.RoleImplementer, Session: "ses_941", State: supervise.StateReady},
 		{Token: mustClaimToken(t, "LEGION-942", claim.RoleImplementer), Tree: "LEGION-942", Issue: "LEGION-942", Role: claim.RoleImplementer, Session: "ses_942", State: supervise.StateReady},
-		{Token: mustClaimToken(t, "LEGION-944", claim.RoleTester), Tree: "LEGION-944", Issue: "LEGION-944", Role: claim.RoleTester, Session: "ses_944", State: supervise.StateRetired},
+		{Token: mustClaimToken(t, "LEGION-944", claim.RoleTester), Tree: "LEGION-944", Issue: "LEGION-944", Role: claim.RoleTester, Session: "ses_944", State: supervise.StateQueued},
 	}, "ses_942", "ses_944")
 	held, unheld, retired := mustClaimToken(t, "LEGION-941", claim.RoleImplementer), mustClaimToken(t, "LEGION-942", claim.RoleImplementer), mustClaimToken(t, "LEGION-944", claim.RoleTester)
 
@@ -133,12 +133,19 @@ func TestTheOutboxKeepsNothingForTheRoleOfAClaimThatDoesNotHoldItsSession(t *tes
 	}
 }
 
-// A processless claim must not forget a session another claim holds while the listener still
-// names that session for its role. Starting with a queued claim lets the notice core try to
-// publish, so the test observes the session gate rather than the issue fallback for a suspended
-// claim. Bypassing mayForget opens the gate to the shared session; warning by row instead of
-// by claim logs twice when two kinds of row take turns.
-func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T) {
+// A claim's fresh session leaves behind a session another claim holds, which opens the claim's
+// role topic, since a claim recording no session holds what it records, and the Envoy listener
+// still names that session as the role's holder while the other claim's process lives under it (as
+// after a rollback). So the fresh session waits until the listener no longer does (supervise's
+// mayForget, review round 16 of #4220): while it names the session the fresh session is refused and
+// the claim's role messages are not published, and the gate writes its Warn once while two rows of
+// the claim take turns. Starting with a queued claim lets the notice core try to publish, so the
+// test observes the session gate rather than the issue fallback. Once the role has no holder the
+// fresh session goes on, and each row reaches the fresh session that holds the role.
+//
+// The controls: mayForget admitting every leave opens the gate to the shared session; warning by
+// row instead of by claim logs twice when two kinds of row take turns.
+func TestAFreshSessionWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	const issue = "LEGION-942"
@@ -195,27 +202,24 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 		}
 	}
 
-	forget := supervise.RequestForgetSession{Claim: contained, Session: shared, By: supervise.SuspendedByOperator}
-	forgot := m.Handle(ctx, forget)
+	asked := supervise.RequestFreshSession{Claim: contained, By: supervise.AskedByOperator}
+	refused := m.Handle(ctx, asked)
 	for range 2 {
 		for _, row := range rows {
 			executeWaiting(row)
 		}
 	}
-	if attempts, sent := listener.snapshot(); attempts != 0 || !errors.Is(forgot, supervise.ErrForgetWaitsForRole) {
-		t.Fatalf("while %s holds the role, forget = %v, listener got %d publishes (%+v); want a refusal and no publish", shared, forgot, attempts, sent)
+	if attempts, sent := listener.snapshot(); attempts != 0 || !errors.Is(refused, supervise.ErrForgetWaitsForRole) {
+		t.Fatalf("while %s holds the role, the fresh session = %v, listener got %d publishes (%+v); want a refusal and no publish", shared, refused, attempts, sent)
 	}
-	if !strings.Contains(forgot.Error(), "legion claims suspend") {
-		t.Fatalf("the refused forget = %v, want it to name the suspend that stops the process under %s", forgot, shared)
+	if !strings.Contains(refused.Error(), "legion claims stop") {
+		t.Fatalf("the refused fresh session = %v, want it to name the stop that ends the process under %s", refused, shared)
 	}
 	if c := m.Claim(); c.State != supervise.StateQueued || c.Session != shared || c.Locator != nil {
-		t.Fatalf("after the refused forget and notice attempts: state %s, session %q, locator %v; want the same processless claim", c.State, c.Session, c.Locator)
+		t.Fatalf("after the refused fresh session and notice attempts: state %s, session %q, locator %v; want the same processless claim", c.State, c.Session, c.Locator)
 	}
 	if starts := startRequestsOf(t, runner.pool, issue); len(starts) != 0 {
 		t.Fatalf("while the claim records the shared session, queued starts = %+v, want none", starts)
-	}
-	if _, _, woke, err := trees.OpenPodResume(ctx, "legion", issue, contained); err != nil || woke {
-		t.Fatalf("while the claim records the shared session, pod resume = %t, %v; want none", woke, err)
 	}
 	if spawns, resumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")); spawns != 0 || resumes != 0 {
 		t.Fatalf("while the claim records the shared session: %d spawns, %d resumes; want neither", spawns, resumes)
@@ -226,18 +230,16 @@ func TestAForgetWaitsUntilTheListenerNoLongerNamesTheSharedSession(t *testing.T)
 	}
 
 	listener.free(string(contained))
-	if err := m.Handle(ctx, forget); err != nil {
-		t.Fatalf("the forget once the listener names no holder of the role = %v, want it admitted", err)
-	}
-	if got := m.Claim().Session; got != "" {
-		t.Fatalf("after the forget the claim records session %q, want none", got)
-	}
 	sup.deps.Conns.(*fake.Conns).Register(contained, fake.NewConn())
-	if err := m.Handle(ctx, supervise.RequestSpawn{Claim: contained}); err != nil {
-		t.Fatalf("spawn the implementer's fresh session: %v", err)
+	if err := m.Handle(ctx, asked); err != nil {
+		t.Fatalf("the fresh session once the listener names no holder of the role = %v, want it admitted", err)
+	}
+	m.Wait()
+	if got := m.Claim().Session; got == shared {
+		t.Fatalf("after the fresh session the claim records session %q, want it left behind", got)
 	}
 	if spawns, resumes := len(rt.CallsOf("Spawn")), len(rt.CallsOf("Resume")); spawns != 1 || resumes != 0 {
-		t.Fatalf("launch after the forget: %d spawns, %d resumes; want one fresh spawn and no resume", spawns, resumes)
+		t.Fatalf("launch of the fresh session: %d spawns, %d resumes; want one fresh spawn and no resume", spawns, resumes)
 	}
 	generation := m.Claim().Generation
 	for _, ev := range []supervise.Event{
@@ -330,7 +332,7 @@ func TestTheControllerRoleTopicIsHeldOnlyToTheDaemonsOwnController(t *testing.T)
 	t.Run("controller: operator, a retired launched claim not holding its session", func(t *testing.T) {
 		t.Parallel()
 		_, publisher, runner := heldTopicsRig(t, heldTopicsOptions{controllerSession: "ses_operator"}, []supervise.Claim{
-			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateRetired},
+			{Token: controller, Role: claim.RoleController, Session: "ses_controller", State: supervise.StateQueued},
 		}, "ses_controller")
 		publishAndTake(t, runner, publisher)
 	})

@@ -63,12 +63,12 @@ func TestANoticeItsRecipientCannotTakeReachesItsIssuePageAndOneAlertLive(t *test
 	p.step("one-alert-per-notice", func() {
 		p.oneAlert(absent)
 	})
-	p.step("a-suspended-architect-the-same", func() {
-		token := p.token(p.suspendedIssue, claim.RoleArchitect)
-		if held := p.claim(token); held.State != string(supervise.StateSuspended) || held.SuspendedBy != string(supervise.SuspendedByOperator) {
-			p.fails("operator-suspension", "%s is %s by %s, want suspension by the operator", token, held.State, held.SuspendedBy)
+	p.step("a-failed-architect-the-same", func() {
+		token := p.token(p.failedIssue, claim.RoleArchitect)
+		if held := p.claim(token); held.State != string(supervise.StateFailed) {
+			p.fails("failed-architect", "%s is %s, want it failed", token, held.State)
 		}
-		n := p.raise(p.suspendedIssue, false)
+		n := p.raise(p.failedIssue, false)
 		deadline := n.raised.Add(liveNoticeIssueBudget)
 		p.noPublish(n, deadline)
 		p.issueMessage(n, n.raised, deadline)
@@ -152,7 +152,7 @@ type noticeCoreLive struct {
 	pub                                       *rigPublishes
 	alerts                                    *pubsubStandin
 	alertRoute                                *alertline.Route
-	absentIssue, suspendedIssue, runningIssue string
+	absentIssue, failedIssue, runningIssue string
 	architect, controller                     claim.Token
 	rows                                      []liveNotice
 }
@@ -209,7 +209,7 @@ func startNoticeCoreLive(t *testing.T) *noticeCoreLive {
 
 	dispatchCall(t, r.scratch.base, http.MethodPost, "/api/v1/projects", map[string]string{"key": r.cfg.Project, "name": "Notice core live rig"}, nil)
 	p.absentIssue = p.scratchIssue("Architect absent")
-	p.suspendedIssue = p.scratchIssue("Architect suspended by the operator")
+	p.failedIssue = p.scratchIssue("Architect failed")
 	p.runningIssue = p.scratchIssue("Architect running")
 	p.architect = r.token(p.runningIssue, claim.RoleArchitect)
 	p.seedUnavailable()
@@ -233,7 +233,7 @@ func (p *noticeCoreLive) scratchIssue(title string) string {
 
 func (p *noticeCoreLive) seedUnavailable() {
 	ctx := p.t.Context()
-	keys := []string{p.absentIssue, p.suspendedIssue}
+	keys := []string{p.absentIssue, p.failedIssue}
 	if err := store.Transact(ctx, p.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 		for _, key := range keys {
 			if _, err := seedIssueAt(ctx, tx, p.records, record.Issue{Key: key, Tree: key,
@@ -252,12 +252,11 @@ func (p *noticeCoreLive) seedUnavailable() {
 			p.t.Fatalf("open %s's lifecycle: %v", key, err)
 		}
 	}
-	token := p.token(p.suspendedIssue, claim.RoleArchitect)
-	if _, err := p.st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: p.project, Tree: p.suspendedIssue, Issue: p.suspendedIssue,
-		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateSuspended,
-		SuspendedBy: supervise.SuspendedByOperator, Session: "ses_notice_core_suspended",
-		BootTokenHash: supervise.HashBootToken(randomSuffix(p.t))}); err != nil {
-		p.t.Fatalf("record the operator-suspended architect: %v", err)
+	token := p.token(p.failedIssue, claim.RoleArchitect)
+	if _, err := p.st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: p.project, Tree: p.failedIssue, Issue: p.failedIssue,
+		Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1, State: supervise.StateFailed,
+		Session: "ses_notice_core_failed", BootTokenHash: supervise.HashBootToken(randomSuffix(p.t))}); err != nil {
+		p.t.Fatalf("record the failed architect: %v", err)
 	}
 }
 

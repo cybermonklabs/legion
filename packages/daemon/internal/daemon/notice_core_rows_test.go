@@ -344,10 +344,10 @@ var phaseFinished = record.Notice{Kind: "phase-finished", Role: claim.RoleReview
 
 func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 	t.Parallel()
-	t.Run("F1 a notice to an architect an operator suspended is written on its issue at once", func(t *testing.T) {
+	t.Run("F1 a notice to an architect that failed is written on its issue at once", func(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, false, true)
-		suspendedArchitect(t, r.sup, "LEGION-1", supervise.SuspendedByOperator)
+		failedArchitect(t, r.sup, "LEGION-1")
 		r.listener.unhold(architectTopic(t, "LEGION-1"))
 		id := r.queue("LEGION-1", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"})
 		r.run()
@@ -391,19 +391,10 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 		r.report(intake.NoticeReportExpired, topic, published.key)
 		r.onItsIssue("LEGION-1", "pull-request-missing", id)
 	})
-	t.Run("F4 a notice to a retired architect is written on its issue", func(t *testing.T) {
-		t.Parallel()
-		r := newCoreRig(t, false, true)
-		architectClaimOn(t, r.sup, "LEGION-1", supervise.StateRetired, "ses_arch")
-		r.listener.unhold(architectTopic(t, "LEGION-1"))
-		id := r.queue("LEGION-1", phaseFinished)
-		r.run()
-		r.onItsIssue("LEGION-1", "phase-finished", id)
-	})
-	t.Run("F5 a notice to an architect suspended with its lingering tree is written on its issue", func(t *testing.T) {
+	t.Run("F5 a notice to an architect whose session ended with its lingering tree is written on its issue", func(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, true, true)
-		architectClaimOn(t, r.sup, "LEGION-1", supervise.StateSuspended, "ses_arch")
+		architectClaimOn(t, r.sup, "LEGION-1", supervise.StateQueued, "ses_arch")
 		id := r.queue("LEGION-1", phaseFinished)
 		r.run()
 		r.onItsIssue("LEGION-1", "phase-finished", id)
@@ -498,10 +489,10 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 		r.after(noticeLag)
 		r.onItsIssue("LEGION-1", "phase-finished", id)
 	})
-	t.Run("F12 an owner notice to a suspended owner is written on its issue in its own run", func(t *testing.T) {
+	t.Run("F12 an owner notice to a failed owner is written on its issue in its own run", func(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, false, true)
-		owner := suspendedArchitect(t, r.sup, "LEGION-2", supervise.SuspendedByOperator)
+		owner := failedArchitect(t, r.sup, "LEGION-2")
 		r.listener.unhold(architectTopic(t, "LEGION-2"))
 		id := r.queue("LEGION-2", record.Notice{Kind: record.CoreObligationOwnerNotice, Role: claim.RoleArchitect, Claim: owner,
 			Obligation: &record.ObligationRef{Kind: "step", Subject: "LEGION-2/a", Episode: 7}, Reason: "the step's work point came"})
@@ -535,10 +526,10 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 			t.Fatalf("%d alerts accepted for outbox/%d, want one", accepted, id)
 		}
 	})
-	t.Run("U1 a disk notice to a retired architect is written on its issue with one alert and no controller copy", func(t *testing.T) {
+	t.Run("U1 a disk notice to a failed architect is written on its issue with one alert and no controller copy", func(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, false, true)
-		architectClaimOn(t, r.sup, "LEGION-1", supervise.StateRetired, "ses_arch")
+		architectClaimOn(t, r.sup, "LEGION-1", supervise.StateFailed, "ses_arch")
 		r.listener.unhold(architectTopic(t, "LEGION-1"))
 		id := r.queue("LEGION-1", record.Notice{Kind: record.WorkspaceKeptNotice, Role: claim.RoleArchitect, Reason: "the pod holds unpushed work"})
 		key := fmt.Sprintf("legion/LEGION/outbox/%d/%d", id, rowCreatedAt(t, r.pool, id).UnixMicro())
@@ -562,13 +553,14 @@ func TestTheNoticeCoreDecidesEachOfTodaysPlantedRows(t *testing.T) {
 	})
 }
 
-// suspendedArchitect creates issue's architect claim suspended by by, and answers its token.
-func suspendedArchitect(t *testing.T, sup *supervisor, issue string, by supervise.SuspendSource) claim.Token {
+// failedArchitect creates issue's architect claim failed, with no start of it queued, and answers
+// its token.
+func failedArchitect(t *testing.T, sup *supervisor, issue string) claim.Token {
 	t.Helper()
 	token := mustClaimToken(t, issue, claim.RoleArchitect)
 	if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-1", Issue: issue,
-		Role: claim.RoleArchitect, State: supervise.StateSuspended, SuspendedBy: by, Session: "ses_" + strings.ToLower(issue)}, ""); err != nil {
-		t.Fatalf("create the suspended architect of %s: %v", issue, err)
+		Role: claim.RoleArchitect, State: supervise.StateFailed, Session: "ses_" + strings.ToLower(issue)}, ""); err != nil {
+		t.Fatalf("create the failed architect of %s: %v", issue, err)
 	}
 	return token
 }
@@ -616,10 +608,10 @@ func runOnce(t *testing.T, runner *outbox) {
 
 func TestTheNoticeCoreDecidesTodaysRoleMessageRows(t *testing.T) {
 	t.Parallel()
-	t.Run("R1 a role message to a released role is kept for it and the role woken", func(t *testing.T) {
+	t.Run("R1 a role message to a role whose session ended is kept for it and the role started", func(t *testing.T) {
 		t.Parallel()
 		runner, _, pool, listener, clock := roleRig(t)
-		recordedReleasedClaim(t, runner, claim.RoleImplementer)
+		recordedQueuedClaim(t, runner, claim.RoleImplementer)
 		topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer))
 		listener.unhold(topic)
 		enqueueOutbox(t, pool, runner.records, mustOutboxRow(t, "LEGION-208", record.RoleMessage{Role: string(mustClaimToken(t, "LEGION-208", claim.RoleImplementer)),
@@ -627,10 +619,13 @@ func TestTheNoticeCoreDecidesTodaysRoleMessageRows(t *testing.T) {
 		runOnce(t, runner)
 		published := listener.to(topic)
 		if len(published) != 1 || !published[0].keep {
-			t.Fatalf("published to the released role %+v, want one publish that asks Envoy to keep it", published)
+			t.Fatalf("published to the role whose session ended %+v, want one publish that asks Envoy to keep it", published)
 		}
-		if wakes := podResumes(t, pool, "LEGION-208"); wakes != 1 {
-			t.Fatalf("recorded wakes = %d, want the one the core's start took", wakes)
+		if starts := startRequestsOf(t, pool, "LEGION-208"); len(starts) > 1 {
+			t.Fatalf("starts of the role = %+v, want at most the one the core's start queued", starts)
+		}
+		if held := runner.supervisedClaim(mustClaimToken(t, "LEGION-208", claim.RoleImplementer)); held.State == supervise.StateQueued && len(startRequestsOf(t, pool, "LEGION-208")) == 0 {
+			t.Fatalf("the role is still queued with no start of it queued, want the core's start taken")
 		}
 	})
 	t.Run("R2 a hook prompt no session took is written on its issue at the core's bound, and the controller gets nothing", func(t *testing.T) {
@@ -661,11 +656,11 @@ func TestTheNoticeCoreDecidesTodaysRoleMessageRows(t *testing.T) {
 		row   string
 		claim func(t *testing.T, sup *supervisor)
 	}{
-		{"R3 a conflict notice to a retired phase owner is written on its issue", func(t *testing.T, sup *supervisor) {
+		{"R3 a conflict notice to a failed phase owner is written on its issue", func(t *testing.T, sup *supervisor) {
 			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester),
 				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1,
-				State: supervise.StateRetired, Session: "ses-tester"}, ""); err != nil {
-				t.Fatalf("create the retired tester: %v", err)
+				State: supervise.StateFailed, Session: "ses-tester"}, ""); err != nil {
+				t.Fatalf("create the failed tester: %v", err)
 			}
 		}},
 		{"R3 a conflict notice to a phase owner nobody holds is written on its issue at once", func(*testing.T, *supervisor) {}},

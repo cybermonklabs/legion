@@ -260,9 +260,9 @@ each role gets a config home of its own at `~/.config`, a copy of the shared one
 the copy holds a `.legion-config-home-complete` file once whole, and one without it is made again), with any mount under the shared config home bound back on top.
 A git `core.fsmonitor` or a jj alias one role writes in its own `~/.config` so never runs in a sibling's git or jj;
 a jj setting it plants in the issue clone's `.jj/repo/config.toml`, or a git setting in the clone's `.git/config` other than the two the git pins below hold, does.
-A pod projects the directories its role bundles held at creation.
+A pod projects the directories shared by its role Apps at creation.
 A later installation can put a new directory in a role's Secret, but the existing pod cannot project it.
-The drift check compares the pod against the directories shared by the role Apps; an added directory is available once a replacement pod projects it.
+The drift check compares the pod against the directories shared by the role Apps. A missing owner opens no update round; the issue's next pod projects the new directory ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 An owner whose every lease GitHub refuses is in no bundle, so no pod could project it, and the next pod would lack it too.
 The daemon keeps one record per project of what its mints found refused, so the drift check never asks a pod for such a directory, and the next mint that answers for such an owner clears the record.
 Both role Apps are public GitHub Apps, so any GitHub account can install them, and a daemon that mints with its own App key counts every installation: it keeps no list of owners.

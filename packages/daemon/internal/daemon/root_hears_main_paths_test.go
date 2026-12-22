@@ -284,7 +284,7 @@ func (r *mainPathRig) runSuspend() {
 	r.t.Helper()
 	var row record.OutboxRow
 	if err := r.pool.QueryRow(r.ctx, `select id, kind, issue, payload from outbox
-		where issue = $1 and kind = 'supervise' and payload->>'op' = 'suspend' and payload->>'role' = 'architect' order by id desc limit 1`,
+		where issue = $1 and kind = 'supervise' and payload->>'op' = 'end_session' and payload->>'role' = 'architect' order by id desc limit 1`,
 		r.key).Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
 		r.t.Fatalf("read the architect's suspend row: %v", err)
 	}
@@ -293,8 +293,8 @@ func (r *mainPathRig) runSuspend() {
 		r.t.Fatalf("run the architect suspend row %d: %v", row.ID, err)
 	}
 	r.waitMachine()
-	if got := r.machine().Claim().State; got != supervise.StateSuspended {
-		r.t.Fatalf("the architect after its tree's suspend = %s, want %s", got, supervise.StateSuspended)
+	if got := r.machine().Claim().State; got != supervise.StateQueued {
+		r.t.Fatalf("the architect after its tree's suspend = %s, want %s", got, supervise.StateQueued)
 	}
 }
 

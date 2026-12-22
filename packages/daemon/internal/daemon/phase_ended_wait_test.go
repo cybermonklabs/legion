@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/notify"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -95,129 +94,89 @@ func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 	requireSays(t, messages[0], "tester", "LEGION-208", endedByTheWait.Reason)
 }
 
-// keptReleasedRows are two of the three kinds of kept role message, as a released-role test
-// enqueues and reads them: a hook prompt to the implementer of an issue in implementing, and a
-// phase-ended message to the tester of an issue in testing. Under the core both end as every notice
-// its recipient cannot take ends, written on its issue with the message's words. The third kind,
-// the review round cap's prompt, takes the same flow.
-var keptReleasedRows = []struct {
-	kind    string
-	role    claim.Role
-	at      phase.Phase
-	rows    record.OutboxKind
-	words   string
-	enqueue func(t *testing.T, runner *outbox, pool *store.Pool, made time.Time)
-}{
-	{
-		kind: "a hook prompt", role: claim.RoleImplementer, at: phase.Implementing, rows: record.OutboxKindHookPrompt, words: firedHook.Prompt,
-		enqueue: func(t *testing.T, runner *outbox, pool *store.Pool, made time.Time) {
-			hookRowMadeAt(t, runner, pool, firedHook, made)
-		},
-	},
-	{
-		kind: "a phase-ended message", role: claim.RoleTester, at: phase.Testing, rows: record.OutboxKindPhaseEnded, words: endedByTheWait.Reason,
-		enqueue: phaseEndedRowMadeAt,
-	},
-}
-
-// A kept role message to a released role waits only while a start of that role can come. While the
-// issue is in the workflow and its tree does not linger, the released claim is one Legion can start,
-// so the core publishes the message and starts the role at its first attempt, and the row waits for
-// the woken session. An issue that has left the workflow is not eligible: the core writes the
-// message on its issue at once, publishes nothing and wakes nothing. Each row is the other's
-// control. Under the core the bound runs from the raise, and the out-of-workflow row moves to its
-// issue at once.
-func TestAKeptRoleMessageToAReleasedRoleWaitsPastItsHourOnlyWhileAWakeCanCome(t *testing.T) {
-	t.Parallel()
-	for _, message := range keptReleasedRows {
-		for _, tc := range []struct {
-			name   string
-			status string
-			ends   bool
-		}{
-			{name: "the workflow still wakes the role", status: "in_progress"},
-			{name: "the issue has left the workflow", status: "backlog", ends: true},
-		} {
-			t.Run(message.kind+": "+tc.name, func(t *testing.T) {
-				t.Parallel()
-				publisher := &holderPublisher{}
-				logs := &syncBuffer{}
-				runner, _, pool := runnerIn(t, message.at, tc.status, publisher, slog.New(slog.NewJSONHandler(logs, nil)))
-				outputs := captureNoticeOutputs(t, runner)
-				holdSlot(t, pool, "LEGION-208")
-				publisher.setAbsent(notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", message.role)))
-				machine := recordedReleasedClaim(t, runner, message.role)
-				message.enqueue(t, runner, pool, time.Now().Add(-2*time.Hour))
-
-				drainAt(t, runner, 0, "the row's first attempt")
-				if tc.ends {
-					if left := rowsOf(t, pool, message.rows); left != 0 {
-						t.Fatalf("%s rows left = %d, want the row written on its issue at once: no start comes to a role of an issue out of the workflow", message.rows, left)
-					}
-					if attempts, _ := publisher.snapshot(); attempts != 0 {
-						t.Fatalf("publish attempts = %d, want none for an issue out of the workflow", attempts)
-					}
-					if held := machine.Claim(); !held.Released() {
-						t.Fatalf("the %s is %s by %s, want it left released: the issue is out of the workflow", message.role, held.State, held.SuspendedBy)
-					}
-					messages := outputs.requireCount(t, "LEGION-208", 1)
-					requireSays(t, messages[0], message.words)
-					return
-				}
-				if left := rowsOf(t, pool, message.rows); left != 1 {
-					t.Fatalf("%s rows left = %d after the first attempt, want the row waiting while its released role is woken", message.rows, left)
-				}
-				if held := machine.Claim(); held.Released() {
-					t.Fatalf("UNKNOWN: the %s is still %s by %s after the first attempt, so the row woke nothing and the wait tests nothing", message.role, held.State, held.SuspendedBy)
-				}
-				drainAt(t, runner, 2*time.Minute, "the row's attempt while the woken role launches")
-				t.Logf("the woken %s is %s at the row's second attempt", message.role, machine.View().State)
-				if left := rowsOf(t, pool, message.rows); left != 1 {
-					t.Fatalf("%s rows left = %d, want the row waiting for the woken session", message.rows, left)
-				}
-				outputs.requireCount(t, "LEGION-208", 0)
-			})
-		}
-	}
-}
-
-// A role whose claim failed or was retired has no session coming back for it, so its phase-ended
-// message goes on its issue at once without publishing to the role. An evicted retired claim
-// gives the same result when the daemon reads it from the store.
+// A role whose claim failed, or whose claim is over (queued on an issue that left the workflow for
+// good, the store's mark claims.over), has no session coming back for it, so its phase-ended
+// message goes on its issue at once, before anything publishes to the role. An over claim's row
+// ends so whether the daemon holds the claim's machine or holds none and reads the stored claim.
+// A queued claim of an issue in the workflow holds its role and its next start comes back to it,
+// so its row publishes and waits for a session to take the message. Each row is the others'
+// control: a rule that ended no queued claim's row fails the over rows, and one that ended every
+// queued claim's row fails the queued row.
 func TestAPhaseEndedMessageToARoleThatIsNotComingEndsAtOnce(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		state   supervise.ClaimState
-		evicted bool
+		name string
+		// claim makes the tester's claim on the runner's issue.
+		claim func(t *testing.T, runner *outbox, sup *supervisor, pool *store.Pool)
+		// ended is what the claim is where its row goes on its issue at once, "" for a row that waits.
+		ended string
 	}{
-		{state: supervise.StateFailed},
-		{state: supervise.StateRetired},
-		{state: supervise.StateRetired, evicted: true},
+		{name: "failed", ended: "failed to start", claim: func(t *testing.T, _ *outbox, sup *supervisor, _ *store.Pool) {
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleTester),
+				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1,
+				State: supervise.StateFailed}, ""); err != nil {
+				t.Fatalf("create the failed tester's claim: %v", err)
+			}
+		}},
+		{name: "over", ended: "is over", claim: func(t *testing.T, runner *outbox, _ *supervisor, pool *store.Pool) {
+			recordedQueuedClaim(t, runner, claim.RoleTester)
+			if _, err := pool.Exec(context.Background(), `update issues set status = 'done' where key = 'LEGION-208'`); err != nil {
+				t.Fatalf("close LEGION-208: %v", err)
+			}
+			var over bool
+			if err := pool.QueryRow(context.Background(), `select over from claims where token = $1`,
+				string(mustClaimToken(t, "LEGION-208", claim.RoleTester))).Scan(&over); err != nil || !over {
+				t.Fatalf("the tester's claim reads over = %t (%v) once LEGION-208 is done, want it over", over, err)
+			}
+		}},
+		{name: "over, its machine not held", ended: "is over", claim: func(t *testing.T, runner *outbox, sup *supervisor, pool *store.Pool) {
+			st, ok := runner.trees.(*store.Store)
+			if !ok {
+				t.Fatalf("the runner's trees are a %T, want the store that holds the claim's row", runner.trees)
+			}
+			sup.store = st
+			token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
+			if err := st.PutClaim(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+				Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1, State: supervise.StateQueued}); err != nil {
+				t.Fatalf("store the queued tester's claim: %v", err)
+			}
+			if _, err := pool.Exec(context.Background(), `update issues set status = 'done' where key = 'LEGION-208'`); err != nil {
+				t.Fatalf("close LEGION-208: %v", err)
+			}
+			var over bool
+			if err := pool.QueryRow(context.Background(), `select over from claims where token = $1`, string(token)).Scan(&over); err != nil || !over {
+				t.Fatalf("the tester's claim reads over = %t (%v) once LEGION-208 is done, want it over", over, err)
+			}
+			if _, held := sup.Machine(token); held {
+				t.Fatalf("the supervisor holds a machine of %s, want none: the row must read the stored claim", token)
+			}
+		}},
+		{name: "queued, its issue in the workflow", claim: func(t *testing.T, runner *outbox, _ *supervisor, _ *store.Pool) {
+			recordedQueuedClaim(t, runner, claim.RoleTester)
+		}},
 	} {
-		state := tc.state
-		name := string(state)
-		if tc.evicted {
-			name += " and evicted"
-		}
-		t.Run(name, func(t *testing.T) {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			runner, sup, pool, publisher, _, _ := unheldTesterRunner(t)
 			outputs := captureNoticeOutputs(t, runner)
-			token := mustClaimToken(t, "LEGION-208", claim.RoleTester)
-			if tc.evicted {
-				evictedRetiredClaim(t, sup, pool, token, claim.RoleTester)
-			} else if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token,
-				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1, ServingGeneration: 1,
-				State: state}, ""); err != nil {
-				t.Fatalf("create the %s tester's claim: %v", state, err)
-			}
+			tc.claim(t, runner, sup, pool)
 			phaseEndedRowMadeAt(t, runner, pool, time.Now().Add(-time.Minute))
 
 			drainAt(t, runner, 0, "the row's first attempt")
-			if attempts, _ := publisher.snapshot(); attempts != 0 {
-				t.Fatalf("publish attempts = %d, want none to a role whose claim is %s", attempts, state)
+			attempts, _ := publisher.snapshot()
+			left := rowsOf(t, pool, record.OutboxKindPhaseEnded)
+			if tc.ended == "" {
+				if attempts != 1 || left != 1 {
+					t.Fatalf("publish attempts = %d, rows left = %d; want one publish and the row waiting for a session to take the message",
+						attempts, left)
+				}
+				outputs.requireCount(t, "LEGION-208", 0)
+				return
 			}
-			if left := rowsOf(t, pool, record.OutboxKindPhaseEnded); left != 0 {
+			if attempts != 0 {
+				t.Fatalf("publish attempts = %d, want none to a role whose claim is %s", attempts, tc.ended)
+			}
+			if left != 0 {
 				t.Fatalf("phase-ended rows left = %d, want the row ended at once", left)
 			}
 			messages := outputs.requireCount(t, "LEGION-208", 1)

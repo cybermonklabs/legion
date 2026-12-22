@@ -25,7 +25,7 @@ import (
 // claim's machine published (supervise.Machine.View) and the model that answered last in that
 // session (supervise.Machine.LastAnswer). It reaches the supervisor through the outbox attach
 // stored, so a fact the boot applies before attach reads nothing, as does a claim this daemon does
-// not supervise. A retired claim whose machine the supervisor evicted is read from the store
+// not supervise. An over claim whose machine the supervisor evicted is read from the store
 // instead (storedStepAgent), so the end names what the held machine named. Neither read of
 // the machine waits on a decision in flight, so the engine's transaction may make them. The session
 // is read on both sides of the model, and a model read while the session changed is left out, so
@@ -69,12 +69,12 @@ func (w *workflowRuntime) stepAgent(ctx context.Context, tx pgx.Tx, token claim.
 
 // storedStepAgent is stepAgent's read of a claim whose machine the supervisor does not hold: the
 // stored claim, read in the fact's transaction tx under a savepoint, as sessionHeld reads, so a
-// read that fails names nothing and leaves the fact's transaction as it was. Only a retired claim
-// is named, since the supervisor evicts only a retired claim's machine; any other claim it does not
-// hold is one this daemon does not supervise, which reads nothing. The session is named on the
-// held machine's check (sessionHeld, which a held machine asks only where it has not seen the
-// answer), and the model is the one the machine kept with the claim's retirement
-// (supervise.Claim.AnsweredModel), which the held machine named (LastAnswer). The engine always
+// read that fails names nothing and leaves the fact's transaction as it was. Only an over claim
+// is named (supervise.ClaimOver), since the supervisor evicts only an over claim's machine; any
+// other claim it does not hold is one this daemon does not supervise, which reads nothing. The
+// session is named on the held machine's check (sessionHeld, which a held machine asks only where
+// it has not seen the answer), and the model is the one the machine kept with the claim's last
+// write (supervise.Claim.AnsweredModel), which the held machine named (LastAnswer). The engine always
 // passes its fact's transaction; with none this reads nothing.
 func (w *workflowRuntime) storedStepAgent(ctx context.Context, tx pgx.Tx, r *outbox, token claim.Token) workflow.StepAgent {
 	if tx == nil || r.supervisor.store == nil {
@@ -85,7 +85,8 @@ func (w *workflowRuntime) storedStepAgent(ctx context.Context, tx pgx.Tx, r *out
 		w.log.Warn("legion step record names no agent: the read of its claim failed", "claim", string(token), "error", err)
 		return workflow.StepAgent{}
 	}
-	if !found || c.State != supervise.StateRetired {
+	// #8921 port: evicts once the claim is over (follow-up commit on this rehearsal)
+	if !found || !supervise.ClaimOver(&c) {
 		return workflow.StepAgent{}
 	}
 	session := c.Session

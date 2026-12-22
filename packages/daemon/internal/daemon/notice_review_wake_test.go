@@ -15,18 +15,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
-func TestAReleasedMergeForwardNoticeCannotWakeThroughTheClosedDesignGate(t *testing.T) {
+func TestAMergeForwardNoticeToAWorkerWhoseSessionEndedCannotStartItThroughTheClosedDesignGate(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-208"
 	publisher := &holderPublisher{}
 	asked := implementersAsk()
 	runner, _, pool, _ := mergeForwardRunner(t, publisher, &asked)
 	runner.gatedSteps = config.DesignGateRootIssues.Steps()
-	machine := recordedReleasedClaim(t, runner, claim.RoleImplementer)
+	machine := recordedQueuedClaim(t, runner, claim.RoleImplementer)
 	topic := notify.RoleTopicPrefix + string(machine.Claim().Token)
 	publisher.setAbsent(topic)
 	approved := 3
@@ -38,10 +39,15 @@ func TestAReleasedMergeForwardNoticeCannotWakeThroughTheClosedDesignGate(t *test
 	wantKey := rowKey(t, pool, id)
 	drainAt(t, runner, 0, "the ask while its tree's gate is closed")
 	if attempts, _ := publisher.snapshot(); attempts != 0 {
-		t.Errorf("the closed gate allowed %d publish attempts; a kept copy can wake a released agent", attempts)
+		t.Errorf("the closed gate allowed %d publish attempts; a kept copy can start a worker whose session ended", attempts)
 	}
-	if !machine.Claim().Released() {
-		t.Fatal("the closed gate allowed the worker to resume")
+	if held := machine.Claim(); held.State != supervise.StateQueued {
+		t.Fatalf("the closed gate allowed the worker to start: it is %s", held.State)
+	}
+	for _, start := range startRequestsOf(t, pool, issue) {
+		if start.Role == claim.RoleImplementer && start.WakeKind != "" {
+			t.Fatalf("the closed gate let the notice queue a start of the worker: %+v", start)
+		}
 	}
 	if _, found := outboxRowOf(t, pool, id); !found {
 		t.Fatal("the closed gate dropped the original ask rather than holding it")

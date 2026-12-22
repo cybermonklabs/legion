@@ -48,7 +48,7 @@ func TestAKeptVolumeOutlivesAnInitContainerTheKubeletLost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
 			old := g.spawn(workerSpec(t))
-			if err := g.r.Suspend(g.ctx, old); err != nil {
+			if err := g.r.Stop(g.ctx, old); err != nil {
 				t.Fatal(err)
 			}
 			before := g.sandbox(name)
@@ -78,7 +78,7 @@ func TestAKeptVolumeOutlivesAnInitContainerTheKubeletLost(t *testing.T) {
 	t.Run("workspace-init ended 137 with the reason Error", func(t *testing.T) {
 		g := newRig(t, nil, withOptions(keptVolumes(SandboxMicroVM)))
 		old := g.spawn(workerSpec(t))
-		if err := g.r.Suspend(g.ctx, old); err != nil {
+		if err := g.r.Stop(g.ctx, old); err != nil {
 			t.Fatal(err)
 		}
 		before := g.sandbox(name)

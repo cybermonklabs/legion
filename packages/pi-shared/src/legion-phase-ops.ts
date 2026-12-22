@@ -64,7 +64,6 @@ export interface ClaimCapability {
  */
 export const PHASE_OPS = [
   "read_record",
-  "read_release_records",
   "handoff_complete",
   "request_backward_move",
   "ready_for_update",
@@ -101,14 +100,6 @@ const rfc3339String = (op: PhaseOp, field: string, message: string) =>
     (value) => value.trim() === "" || LegionInstant.safeParse(value).success,
     { error: message }
   );
-
-/** `read_release_records`' window: the instant it reads from (`LegionReleaseRecordsRequest`'s
- * `since`). */
-const windowStart = rfc3339String(
-  "read_release_records",
-  "since",
-  "read_release_records' since is an RFC 3339 time, as 2026-11-02T09:00:00Z is"
-);
 
 /** `handoff_complete`'s `wake_at`: when the checking agent asks to be woken for its next look
  * (`LegionHandoffCompleteRequest`'s `wakeAt`, which is what goes on the wire). */
@@ -288,9 +279,6 @@ export const PhaseOpArguments = z.discriminatedUnion(
         .string({ error: "read_record's issue is an issue key, as LEGION-208 is" })
         .optional(),
     }),
-    operation("read_release_records", {
-      since: windowStart,
-    }),
     operation("declare_wait", {
       waiting_on: requiredString("declare_wait", "waiting_on"),
       wake_at: rfc3339String(
@@ -363,8 +351,8 @@ export const PhaseOpArguments = z.discriminatedUnion(
       return_to: returnTo("request_backward_move").optional(),
       // The task of the issue's plan the move is of (entry 20261130093045, owner-acts-task): an
       // architect names the task it returns from accepting where two or more tasks of the issue
-      // each have a step that started and has not ended (entry 20261214162916) or two or more stand
-      // at accepting, and a phase worker may name the task of its own step. The daemon judges it
+      // each have a step that started and has not ended, or two or more tasks that are not stopped
+      // stand at accepting. A phase worker may name the task of its own step. The daemon judges it
       // (TASK_REQUIRED, TASK_NOT_AT_PHASE, TASK_NOT_GRANTS); a blank one is refused here.
       task: z
         .string({ error: BACKWARD_TASK_REFUSAL })
@@ -479,9 +467,9 @@ function hostField(api: SchemaApi<z.ZodType>, name: string, declared: z.core.$Zo
   throw new Error(`phase op field ${name} has a kind phaseOpParameters does not map`);
 }
 
-/** The `legion` tool's sentences on `read_record`, `read_release_records`,
- * `request_backward_move`, `report_defect`, `read_build` and `submit_review`, which a host whose
- * tool states them passes as `before` and `after` (`legionToolDescription`). */
+/** The `legion` tool's sentences on `read_record`, `request_backward_move`, `report_defect`,
+ * `read_build` and `submit_review`, which a host whose tool states them passes as `before` and
+ * `after` (`legionToolDescription`). */
 export const PHASE_OP_SENTENCES = {
   readRecord:
     "read_record returns the record of `issue` from the daemon's record route for that issue, your own issue when you leave `issue` out. " +
@@ -500,16 +488,9 @@ export const PHASE_OP_SENTENCES = {
     "`submittedReviews` lists, newest first, each review the daemon posted as the review App for a claim of the issue (`submit_review`): " +
     "the pull request (`repo`, `number`), `reviewId`, `event`, the `head` it read, the `claim` and `session` whose review it is, the round's `entry` and `submittedAt`. " +
     "Nothing else says that a review App review is a role's. ",
-  readReleaseRecords:
-    "read_release_records returns this deployment's idle-release records from `since` (an RFC 3339 time) on, read with this session's own claim: " +
-    "every release, resume and hold the daemon recorded, and over them the counts of releases, of the releases among them that suspended no " +
-    "role, of resumes by wake kind and of holds by reason, the pod-hours released, the share of releases woken again within ten minutes, and " +
-    "the median, 90th percentile and maximum seconds from a wake to the woken role's first turn. A wake that a project pause held is " +
-    "counted as `heldByPause` and left out of those seconds, since its wait measures the pause. A release that suspended no role is woken by " +
-    "nothing, so the pod-hours released and the woken share count the releases that suspended a role alone. ",
   requestBackwardMove:
     "request_backward_move returns an issue to an earlier phase (`to`, `reason`, `return_to`, `task`). A phase worker moves its own issue. " +
-    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task, and an architect's move that names none is refused TASK_REQUIRED, naming the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more stand at accepting. " +
+    "The architect that owns an issue in accepting moves it, named by `issue`, back to the phase of an earlier step of its task; `task` names the task, and an architect's move that names none is refused TASK_REQUIRED, naming the tasks, where two or more tasks of the issue each have a step that started and has not ended, or two or more tasks that are not stopped stand at accepting. " +
     "A move back counts no review round: only a review's request for changes or the fail of a step of the type review counts one. " +
     "A move to `step` goes to the one earlier step that runs as `step`. Where two do, `return_to` names the one, by its place in the task. ",
   reportDefect:
@@ -599,7 +580,7 @@ export const NOT_CURRENT_STEP_INSTRUCTION =
  * then `handoff_complete`'s contract, then `after`, then where a question for another role goes,
  * `envoyPublish` being the host's name for Envoy's publish tool. `before` and `after` are whole
  * sentences, each ending in a space: the host's sentences on its other operations, and on
- * `read_record`, `read_release_records` and `request_backward_move` when it states them
+ * `read_record` and `request_backward_move` when it states them
  * (`PHASE_OP_SENTENCES`).
  */
 export function legionToolDescription(host: {
@@ -769,9 +750,6 @@ export interface PhaseOpRuntime {
   /** How `handoff_complete` waits out a daemon restart (`retryWhileDaemonRestarts`): the host's
    * sentence to the agent, and a test's clock. */
   readonly restart?: DaemonRestartRetry;
-  /** The clock `read_release_records` measures a release the daemon has not resumed yet against,
-   * `Date` itself unless a test hands it another. */
-  readonly now?: () => Date;
 }
 
 /** A grant for one write of the claim's session, minted on `/grants`' session form with the
@@ -879,13 +857,13 @@ export async function readBuild(runtime: {
 
 /**
  * Runs one phase op and answers its JSON result: `{ record }` for `read_record`, of the issue it
- * names or of the claim's own when it names none, the window's records and their counts for
- * `read_release_records`, the daemon's answer for `handoff_complete`, `report_defect` and
- * `submit_review`, `{}` for `request_backward_move`, this process's build and the daemon's stated
- * contract for `read_build`, and `{}` for `ready_for_update`, or `{ note }` when its branch-head
- * lookup failed. A refusal throws before any write, minting nothing and posting nothing: each
- * problem `PhaseOpArguments` finds, joined by `; `, a field the operation does not take named
- * first, then a root architect's completion that carries no plan_rating and plan_reason (one that
+ * names or of the claim's own when it names none, the daemon's answer for `handoff_complete`,
+ * `report_defect` and `submit_review`, `{}` for `request_backward_move`, this process's build and
+ * the daemon's stated contract for `read_build`, and `{}` for `ready_for_update`, or `{ note }`
+ * when its branch-head lookup failed. A refusal throws before any write, minting nothing and
+ * posting nothing: each problem `PhaseOpArguments` finds, joined by `; `, a field the operation
+ * does not take named first, then a root architect's completion that carries no plan_rating and
+ * plan_reason (one that
  * carries both is the report of the retro it does as an owner, which goes on to the daemon),
  * then each problem with the operation's own fields, a lone plan rating or reason, a report that
  * is no JSON object or is too long, an invalid verdict, a phase call's pending, wake_at or
@@ -941,8 +919,6 @@ export async function executePhaseOp(
       const issue = named !== "" ? named : claim.issue;
       return { record: await recordFrom(daemon, claim, issue) };
     }
-    case "read_release_records":
-      return releaseRecords(runtime, args.since);
     case "declare_wait": {
       const answer = await daemon.declareWait({
         claimToken: claim.claimToken,
@@ -1119,151 +1095,6 @@ export async function executePhaseOp(
       );
     }
   }
-}
-
-/** A release woken again within this of its release is churn: the pod was given up and paid for
- * again at once (`docs/kubernetes/idle-release.md`, "Idle release"). */
-const WOKEN_SOON_MS = 10 * 60 * 1000;
-
-/** How many rows of each `key`, the key's own order kept. */
-const countedBy = <Row>(
-  rows: readonly Row[],
-  key: (row: Row) => string
-): Readonly<Record<string, number>> => {
-  const counts: Record<string, number> = {};
-  for (const row of rows) counts[key(row)] = (counts[key(row)] ?? 0) + 1;
-  return counts;
-};
-
-/** The nearest-rank percentile of `sorted`, ascending: the smallest value `share` of the rows
- * are at or below. Null for no rows, which is a window nothing was measured in rather than a
- * zero. */
-const percentile = (sorted: readonly number[], share: number): number | null =>
-  sorted.length === 0 ? null : (sorted[Math.max(Math.ceil(share * sorted.length), 1) - 1] ?? null);
-
-/**
- * `read_release_records`: the window's records from the daemon, with the numbers a report of the
- * deployment's idle release is written from, so an agent counts nothing itself. The claim's own
- * token and secret authenticate the read, as every other claim route is authenticated, and they
- * never leave this process.
- *
- * A release that suspended no role is known by the empty `roles` list the record already carries:
- * every release of the rule that reclaims an issue pod no claim can use is one, and so is the
- * rare idle release whose stops suspended nobody. No role of it is ever woken, so nothing records
- * when its issue's pod came back, and the three measurements of a release's life leave it out.
- * `counts.releases` counts every release and `counts.releasesSuspendingNoRole` counts these.
- *
- * `podHoursReleased` is how long the released pods were gone: from each release that suspended a
- * role to the first wake of its pod, and to `asOf` for one nothing has woken yet, since that pod
- * is gone now. A pod's roles wake one resume each, so the first of them ends the release. A
- * resume names the release it ended, except a wake a project pause held, which names none
- * (`release` 0, `PodRecords.TakePodWake` in `packages/daemon/internal/store/wake_take.go`). A held
- * wake therefore ends every release of its issue that came before it, where no resume that names the
- * release came sooner: a pod released before a pause and woken during it would otherwise be
- * charged to `asOf` at every read, for ever. The release ends at the wake's own moment, which is
- * when the pod was wanted again. The pod stays gone from there until the project runs again, and
- * that time is the pause's, as the wake's seconds to its first turn are. A release that
- * suspended no role is charged nothing, because charging it that way would bill the fleet from
- * its moment to the moment of every later read, for ever, though an operator's retry may have
- * rebuilt the pod a minute later.
- * `wokenWithinTenMinutes` counts the releases a wake followed that soon, a held wake as any
- * other, the churn of releasing a pod that was wanted again at once, over the releases that
- * suspended a role alone: a release no wake can reach belongs in neither half of that share,
- * which it would otherwise lower for ever. `wakeToFirstTurnSeconds` measures each resume no pause
- * held that the daemon has seen a first turn for, `withoutFirstTurn` counting the rest of the
- * resumes no pause held, and reports the nearest-rank median and 90th percentile and the
- * maximum; it reads the resume rows, of which a release that suspended no role has none, so it
- * leaves those releases out by its own shape. A resume that carries `pause` is a wake a project
- * pause held (`api.ResumeRecord`): it waited until the project ran again, so its seconds to the
- * first turn would measure the pause and not the pod's return. `heldByPause` counts those
- * resumes, and they are in neither `measured` nor `withoutFirstTurn`.
- */
-async function releaseRecords(
-  runtime: PhaseOpRuntime,
-  since: string
-): Promise<Readonly<Record<string, unknown>>> {
-  const { claim } = runtime;
-  const records = await runtime.daemon.releaseRecords({
-    claimToken: claim.claimToken,
-    secret: claim.secret,
-    since,
-  });
-  const asOf = runtime.now?.() ?? new Date();
-  const wokenAt = new Map<number, number>();
-  const heldWakes = new Map<string, number[]>();
-  for (const resume of records.resumes) {
-    const at = Date.parse(resume.at);
-    // A wake a pause held names no release, so it is kept under its issue for the releases of
-    // that issue below.
-    if (resume.pause !== undefined) {
-      const held = heldWakes.get(resume.issue);
-      if (held === undefined) heldWakes.set(resume.issue, [at]);
-      else held.push(at);
-      continue;
-    }
-    if (resume.release === 0) continue;
-    const first = wokenAt.get(resume.release);
-    if (first === undefined || at < first) wokenAt.set(resume.release, at);
-  }
-  let releasedMs = 0;
-  let wokenSoon = 0;
-  let suspendedNoRole = 0;
-  for (const release of records.releases) {
-    // The empty role list is the whole mark of a release no wake can reach, so it is counted
-    // here and measured nowhere.
-    if (release.roles.length === 0) {
-      suspendedNoRole += 1;
-      continue;
-    }
-    const from = Date.parse(release.at);
-    let woken = wokenAt.get(release.id);
-    for (const at of heldWakes.get(release.issue) ?? []) {
-      if (at >= from && (woken === undefined || at < woken)) woken = at;
-    }
-    releasedMs += Math.max((woken ?? asOf.getTime()) - from, 0);
-    if (woken !== undefined && woken - from <= WOKEN_SOON_MS) wokenSoon += 1;
-  }
-  const wakeable = records.releases.length - suspendedNoRole;
-  let heldByPause = 0;
-  let withoutFirstTurn = 0;
-  const waits: number[] = [];
-  for (const resume of records.resumes) {
-    // A wake a project pause held is counted here and measured nowhere, whether or not its
-    // first turn has come: its wait is the pause's.
-    if (resume.pause !== undefined) heldByPause += 1;
-    else if (resume.firstTurnAt === undefined) withoutFirstTurn += 1;
-    else waits.push((Date.parse(resume.firstTurnAt) - Date.parse(resume.at)) / 1000);
-  }
-  waits.sort((one, other) => one - other);
-  const whole = (value: number | null) => (value === null ? null : Math.round(value));
-  return {
-    since,
-    asOf: asOf.toISOString(),
-    releases: records.releases,
-    resumes: records.resumes,
-    holds: records.holds,
-    counts: {
-      releases: records.releases.length,
-      releasesSuspendingNoRole: suspendedNoRole,
-      resumes: records.resumes.length,
-      resumesByKind: countedBy(records.resumes, (resume) => resume.kind),
-      holds: records.holds.length,
-      holdsByReason: countedBy(records.holds, (hold) => hold.reason),
-    },
-    podHoursReleased: Math.round((releasedMs / 3_600_000) * 100) / 100,
-    wokenWithinTenMinutes: {
-      releases: wokenSoon,
-      share: wakeable === 0 ? 0 : Math.round((wokenSoon / wakeable) * 1000) / 1000,
-    },
-    wakeToFirstTurnSeconds: {
-      measured: waits.length,
-      withoutFirstTurn,
-      heldByPause,
-      median: whole(percentile(waits, 0.5)),
-      p90: whole(percentile(waits, 0.9)),
-      max: whole(waits.at(-1) ?? null),
-    },
-  };
 }
 
 /** The rating of the plan a completion carries, under the daemon's names: the two together, which

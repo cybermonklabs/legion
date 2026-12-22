@@ -3,8 +3,7 @@ package daemon
 // podkeep_notice.go holds the words of the controller's pod-wait-held notice of a round something
 // holds back: how the notice opens (podWaitLead), what it says the pod was made without or before
 // (podMadeList), and what it says of each holder, a decline on record (podWaitDeclinedRoundWords,
-// declinedHold), the hold of a pause that has ended (podWaitPauseHeldWords) and the project's
-// round limits (podWaitLimitHeldWords).
+// declinedHold) and the project's round limits (podWaitLimitHeldWords).
 
 import (
 	"fmt"
@@ -111,7 +110,7 @@ func declinedHold(declined pods.IdleDecline) workflow.IdleHold {
 // runtime.ErrAwaitsPodUpdate says it for the outbox's wait of a start on a task's branch
 // (taskBranchWaitsForItsPod); "before it could prepare the recorded review commits of " the role
 // of each wait for those commits (podWaiter.reviewCommits); and, where the runtime read no lack of
-// a wait (unownedPodWaiters), or
+// a wait, or
 // read the role alone of a wait the zero reading judged in a slot of another name
 // (podWaiter.unasked), whose role can be the plan's rather than the deployment's, "without a slot,
 // a role or a task branch this start needs", which names no cause the runtime or the reading
@@ -166,20 +165,6 @@ func podMadeList(waiters []podWaiter) string {
 		made = append(made, "without a slot, a role or a task branch this start needs")
 	}
 	return strings.Join(made, ", and ")
-}
-
-// podWaitPauseHeldWords is what the controller is told of waiters, the waits on pod of issue, while
-// the hold of a pause that has ended keeps the pod (tellPauseHeldWait): who waits and why
-// (podWaitLead), what holds the round back, and what ends the hold. The controller agent reads it
-// in its session and people read it in its history, so it follows ASD-STE100.
-func podWaitPauseHeldWords(issue, pod string, waiters []podWaiter) string {
-	return fmt.Sprintf("%s Only the update round of the pod ends this wait. "+
-		"The pause of the project ended, but its hold of the pod stands, because no role of the pod has become ready in it since then. "+
-		"While the hold stands, the daemon does not open or continue the update round of the pod. "+
-		"The hold ends when a role that the pod has becomes ready in the pod, for example after `legion claims resume`, or when the pod is deleted. "+
-		"Then the daemon opens or continues the update round. The round asks each role to push, and replaces the pod only if its read finds no work that origin does not hold. "+
-		"You are told this once.",
-		podWaitLead(issue, pod, waiters))
 }
 
 // podWaitLimitHeldWords is what the controller is told of waiters, the waits on pod of issue, while

@@ -290,7 +290,7 @@ func TestTheCopiesAClaimsJobsMayRunInOutliveARefusedWriteAndEndWithItsProcess(t 
 		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
 	}
 	s := &refusingStore{memStore: h.store, err: checkRefusal(), now: h.clock.Now}
-	h.deps.Store, h.deps.PauseStopped = s, s.PauseStopped
+	h.deps.Store = s
 	h.restart()
 	h.reach(StateReady)
 	h.wantWorkedCopies(nil, "before any phase task")

@@ -118,8 +118,7 @@ func (r *outbox) mergeQueueRead(ctx context.Context, row record.OutboxRow, paylo
 // it, as the message says. It stops nothing it reaches, as a hook prompt stops nothing.
 //
 // Nothing else tells a merger of this removal: its pull request waits out of the queue with nobody
-// to enqueue it again or send the issue back, and a merger whose pod was released would learn of
-// it only when the release's backstop wakes it. The message waits for the session of the merger's
+// to enqueue it again or send the issue back. The message waits for the session of the merger's
 // current launch: a copy stored for the session of an earlier launch, whose stop has not reached
 // the listener, would tell the merger of the new launch nothing.
 //
@@ -191,9 +190,9 @@ type heldMessage struct {
 // deliverHeld runs m through the notice core (runRoleNotice), the delivery a merge-queue removal, a
 // merge-forward message and a conflict notice share once each has read what ends its row before
 // the core raises it. The core publishes m's message to the role's topic and asks Envoy to keep it
-// for the role's next session, starts a released role, and writes the message on its issue with one
-// alert when the role cannot take it (a failed or retired claim among them) or no session took it
-// by the core's bound.
+// for the role's next session, starts a role whose session ended where a start can bring it back,
+// and writes the message on its issue with one alert when the role cannot take it (a failed claim
+// among them) or no session took it by the core's bound.
 //
 // What holds a publish (heldMessageHold) and a start (heldStartHold) leaves it owed for the row's
 // next attempt. The delivery credits the launch read at the publish if the listener named that
@@ -249,10 +248,10 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 // heldMessageHold is what holds a publish of m to its role's session at an attempt, nil once it may
 // go. A message whose producer's rule no longer holds (m.stale) is held for good. A review role the
 // deployment or the issue's plan defines whose issue pod's role-init prepares no recorded review
-// commits for it receives nothing there (supervise.Deps.DeliveryWaits). A kept publish can wake
-// a released role, so it must pass the same gate as the explicit start. A failed or retired claim
-// with a replacement queued also passes that gate and then waits for the new launch to register.
-// Otherwise an existing launch must register and be at least the launch named by the row.
+// commits for it receives nothing there (supervise.Deps.DeliveryWaits). A failed claim with a
+// replacement queued passes the start's gate and then waits for the new launch to register.
+// Otherwise an existing launch must register and be at least the launch named by the row; a queued
+// claim that has launched is a session the daemon ended, and its role's topic is published to.
 // A review role's registered launch must also work at the recorded head (reviewerAtRecordedHead).
 func (r *outbox) heldMessageHold(ctx context.Context, row record.OutboxRow, m heldMessage, startHold func(context.Context) error) error {
 	if m.stale != "" {
@@ -267,10 +266,7 @@ func (r *outbox) heldMessageHold(ctx context.Context, row record.OutboxRow, m he
 			return reviewWait
 		}
 	}
-	if held.Released() {
-		return startHold(ctx)
-	}
-	if supervise.FailedOrRetired(held.State) {
+	if held.State == supervise.StateFailed {
 		if err := startHold(ctx); err != nil {
 			return err
 		}
@@ -283,7 +279,9 @@ func (r *outbox) heldMessageHold(ctx context.Context, row record.OutboxRow, m he
 		return wait.Errorf("%s waits for its %s's claim's first launch to register its session: no launch of that claim holds the role yet",
 			m.what, m.role)
 	}
-	if supervise.Unregistered(held.State) {
+	// A queued claim that has launched is a session the daemon ended, which registered: its role's
+	// topic is published to, and the listener holds the message for the session's next start.
+	if supervise.Unregistered(held.State) && (held.State != supervise.StateQueued || !held.Launched()) {
 		return wait.Errorf("%s waits for its %s's launch %d, which is %s, to register its session: a publish now would reach an earlier launch's session or none",
 			m.what, m.role, held.Generation, held.State)
 	}
@@ -311,24 +309,16 @@ func (r *outbox) heldMessageHold(ctx context.Context, row record.OutboxRow, m he
 	return nil
 }
 
-// heldStartHold is what holds the core's start of m's released role: a released merger is held by
-// the rule that holds its start (mergerWaitsForTheDesignGate: the design gate, and the news of the
-// approved design it is owed), and a released role of another kind while the root's design gate is
-// closed (designGateClosed), since a role the gate holds may not know the gate closed, and woken by
-// this message it would work against the gate.
+// heldStartHold is what holds the core's start of m's role: a merger is held by the rule that
+// holds its start (mergerWaitsForTheDesignGate: the design gate, and the news of the approved design
+// it is owed), since a merger the gate holds may not know the gate closed, and started by this
+// message it would work against the gate.
 func (r *outbox) heldStartHold(ctx context.Context, m heldMessage) error {
 	if m.stale != "" {
-		return wait.Errorf("%s is no longer owed (%s): its released %s is not woken for it", m.what, m.stale, m.role)
+		return wait.Errorf("%s is no longer owed (%s): its %s is not started for it", m.what, m.stale, m.role)
 	}
 	if m.role == claim.RoleMerger {
 		return r.mergerWaitsForTheDesignGate(ctx, m.issue, m.role)
-	}
-	closed, err := r.designGateClosed(ctx, m.issue)
-	if err != nil {
-		return err
-	}
-	if closed {
-		return wait.Errorf("%s waits for the design gate of %s to open before it wakes the released %s", m.what, m.issue.Tree, m.role)
 	}
 	return nil
 }

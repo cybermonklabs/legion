@@ -104,6 +104,7 @@ import {
   olderOf,
   phaseLink,
   ROLE_WORDS,
+  roleWordsOf,
   roundsTrack,
   shellPollsOf,
   shellRoutesOf,
@@ -377,7 +378,7 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
         .map(
           (role) =>
             new RegExp(
-              `^${literal(role.role)}\\b[\\s\\S]*\\b${ROLE_WORDS[role.state] ?? "in another state"}$`,
+              `^${literal(role.role)}\\b[\\s\\S]*\\b${roleWordsOf({ state: role.state, in_turn: role.inTurn })}$`,
               "i"
             )
         )

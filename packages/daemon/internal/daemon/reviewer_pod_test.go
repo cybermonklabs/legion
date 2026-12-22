@@ -282,7 +282,9 @@ func TestAHeldRowEndsItsOwnHoldWhenItEndsUndelivered(t *testing.T) {
 	token := mustClaimToken(t, "LEGION-208", "critic")
 	retired := liveClaim(1, token, sup.deps.PluginContract)
 	retired.Token, retired.Project, retired.Tree, retired.Issue, retired.Role = token, "legion", "LEGION-208", "LEGION-208", "critic"
-	retired.State = supervise.StateRetired
+	// A failed claim ends a held row undelivered (deliverHeld); a claim whose session ended is still
+	// the role's holder and keeps its messages for its next start.
+	retired.State = supervise.StateFailed
 	if _, _, err := createPinnedForTest(t, sup, t.Context(), retired, ""); err != nil {
 		t.Fatal(err)
 	}

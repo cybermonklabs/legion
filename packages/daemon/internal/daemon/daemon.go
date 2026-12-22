@@ -57,7 +57,7 @@ const (
 	// the daemon makes itself — the machines' own events, the workflow's outbox, the controller
 	// keeper — and the boot's own steps, so work that answers to its context ends at once. The API's
 	// drain, which starts with the stop, gets the budget's first four fifths (8 s): a decision a
-	// route asked for runs on until the drain ends, so an operator's suspension whose process is
+	// route asked for runs on until the drain ends, so an operator's stop whose process is
 	// already exiting is recorded rather than undone at the next boot. The last fifth leaves room
 	// for the work the drain's end cuts short to return before the budget runs out. A commit whose
 	// caller's context the stop or the drain's end cancels waits at most pg.CommitSettleBound
@@ -463,8 +463,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	// The workflow reads the machines' clock (overrides.clock, the wall clock in production), so a
 	// test clock moves the engine's deadlines and the idle, wake and stuck passes with the
 	// machines.
-	// The workflow and supervision share the reader of the issue's plan roles and their Apps, with
-	// the type of each role of the deployment, which names it to a token_command.
+	// Supervision reads the issue's plan roles and their Apps through these readers, with the type
+	// of each role of the deployment, which names it to a token_command.
 	planRole := planRoleOf(st)
 	claimApps := roleApps(plan.deploymentApps, planRole)
 	claimApps.Types = appauth.TypesOf(cfg.Roles)
@@ -514,8 +514,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		plan.knownIdentity = workflow.knownIdentity
 		plan.repository, plan.launchRepository = workflow.issueRepository, workflow.issueLaunchRepository
 		// The repository the record holds for an issue, which the update-round sweep reads a pod
-		// built from the repository the issue has left by (supervision.repositoryDrift) and the
-		// idle rule's repository hold reads through it (supervision.podRepositoryDrifted). It is
+		// built from the repository the issue has left by (supervision.repositoryDrift). It is
 		// on the plan, as every other answer the workflow lends supervision is, so a supervision
 		// built from this plan holds it however it was built: a relaunched one of a test's rig
 		// copies the plan and would otherwise read no drift at all.
@@ -577,13 +576,13 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		st.PublishRoleHolders(workflow.wakeRoleHolders)
 		st.ReleaseLeftSessionClaims(workflow.wakeClaimRelease)
 		plan.providerErrorRunReached = workflow.providerErrorRunReached
-		// The project's pause runs its stops on this runtime's outbox, so
-		// it is built with the workflow, before supervision: the machines are handed its flag, its
-		// stop transaction and its let-out stamp (openSupervision), the Kubernetes runtime's
-		// repository cache sweep reads its flag through the holder the runtime's factory closed
-		// over (plan.pauseFlag), which newProjectPause fills before the runtime is built, and the
-		// boot loads its flag before any claim is restored (supervision.start).
-		pauses, err := newProjectPause(ctx, cfg, st, plan.project, workflow, plan.clock, log, plan.pauseFlag)
+		// The project's pause runs its stops on this runtime's outbox, so it is built with the
+		// workflow, before supervision: the machines are handed its flag and its stop transaction
+		// (openSupervision), the Kubernetes runtime's repository cache sweep reads its flag through
+		// the holder the runtime's factory closed over (plan.pauseFlag), which newProjectPause fills
+		// before the runtime is built, and the boot loads its flag before any claim is restored
+		// (supervision.start).
+		pauses, err := newProjectPause(cfg, st, workflow, plan.clock, log, plan.pauseFlag)
 		if err != nil {
 			workflow.stop()
 			st.Close()
@@ -717,6 +716,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		boot, cancelAfterModelFallback = bootBudget(ctx)
 		defer cancelAfterModelFallback()
 	}
+	s.wrapRuntime(o.wrapRuntime)
 	// The deployment's capability report: a gap is logged here, shown in
 	// `legion state` and named to the controller on every tick, and never refused.
 	s.reportCapabilities()
@@ -748,20 +748,26 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// TestRunExitsAtOnceWhenPostgresRefusesThePassword,
 		// TestRunRefusesAnUnreachablePostgresByHostAndNotByPassword).
 		plan.nats.log(log)
-		// The open of the uncounted runs, the repair of the open production checks, the three
-		// probes and the cutover repair after them run one after another on this goroutine, so they
-		// share one hold mark (a sequential flow); whether the daemon is stopping is still read from
-		// ctx.
+		// The open of the pause `start_paused` asks for, the open of the uncounted runs, the repair
+		// of the open production checks and the three probes after them run one after another on
+		// this goroutine, so they share one hold mark (a sequential flow); whether the daemon is
+		// stopping is still read from ctx.
 		probing := pg.Track(ctx, pg.ClassBoot)
+		var err error
+		if cfg.StartPaused {
+			err = workflow.pauses.openStartPause(probing)
+		}
 		// The runs no start of this release counted, which an earlier release began, get their
 		// open row first (openUncountedRuns): before the listing's reconcile, the boot's first
 		// admission pass, and before any fact, so the settle of each fact ends such a run as an
 		// open run, and a fact its agent's request applies waits for that agent's stream. It is
 		// one Postgres transaction with a bound of its own, and a failure of it stops the boot as
 		// the reconcile's own transaction's does.
-		opening, cancelOpening := context.WithTimeout(probing, programbound.Of(&bootTimeout))
-		err := workflow.openUncountedRuns(opening)
-		cancelOpening()
+		if err == nil {
+			opening, cancelOpening := context.WithTimeout(probing, programbound.Of(&bootTimeout))
+			err = workflow.openUncountedRuns(opening)
+			cancelOpening()
+		}
 		// The repair of the open production checks (repairOpenChecks, which runs
 		// workflow.Engine.RepairOpenChecks) runs beside the open of the uncounted runs and for the
 		// same reason: before the listing's reconcile, whose leaves read a check's generation, and
@@ -854,18 +860,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			}
 			err = bootprobe.Run(probing, "catch up the check states the daemon missed", readinessRetry, log,
 				readinessAttempt(workflow.checkStatesAttempt(probing), bound, dispatch.Unreachable))
-		}
-		// The repair of the mergers the `awaiting_merge` cutover left stopped is a boot step of its
-		// own (repairCutoverMergers): after the listing's reconcile,
-		// which is the boot's first admission pass, and after the roots' catch-up, and before attach
-		// and the consumers, so no consumer's fact and no wake of this boot comes before it. It is
-		// one Postgres transaction, and a failure of it stops the boot as the reconcile's own
-		// transaction's does; its bound is its own, so a database that stops answering cannot hang
-		// the boot.
-		if err == nil {
-			repair, cancelRepair := context.WithTimeout(probing, programbound.Of(&bootTimeout))
-			err = workflow.repairCutoverMergers(repair)
-			cancelRepair()
 		}
 		if err != nil {
 			// The mark's lane stops first: supervision's stop has no bound (stopGatewayClassMarks).

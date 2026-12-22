@@ -30,7 +30,7 @@ func TestAKeptPodsNoticeGoesOnItsIssueWhenNoArchitectWillHearIt(t *testing.T) {
 		onIssue int
 	}{
 		{"its_architect_failed", supervise.StateFailed, false, true, 1},
-		{"its_tree_lingers_and_its_architect_stopped_with_it", supervise.StateSuspended, true, true, 1},
+		{"its_tree_lingers_and_its_architect_stopped_with_it", supervise.StateQueued, true, true, 1},
 		{"control:_its_architect_holds_its_role", supervise.StateWorking, false, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

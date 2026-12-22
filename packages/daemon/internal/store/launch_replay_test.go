@@ -19,17 +19,20 @@ const launchReplaySource = "supervise"
 // whose claims all launched once has them; and second launches whose fact never applied, as a stop
 // between a launch row's insert and its fact leaves them:
 //   - the live implementer of LEGION-7's;
-//   - a retired claim's of the 10,000 retired claims of other issues (legion-legion-legion-1000-architect),
+//   - an over claim's of the 10,000 over claims of other issues (legion-legion-legion-1000-architect),
 //     which only an uncounted step row names: a place a rollback's roll forward marked uncounted in a
 //     tree that has closed since, which the boot never opens (workflow's OpenUncountedRuns opens one
 //     only for a live issue), so no run of it can be split;
-//   - a retired tester's (legion-legion-legion-1001-tester) that an open run of LEGION-1001 names, as
-//     an operator's stop leaves a worker;
+//   - an over tester's (legion-legion-legion-1001-tester) that an open run of LEGION-1001 names, as
+//     the over mark, which ends no run, leaves the run of the step its claim worked;
 //   - a live claim's of project other (legion-other-other-1-implementer), which an open run of
 //     OTHER-1 names;
-//   - a retired claim's of project other (legion-other-other-2-implementer), which an open run of
-//     OTHER-2 names: another project's daemon, sharing the database, replays it, never this one.
-const launchSeed = `update claims set state = 'retired' where token = 'legion-other-other-2-implementer';
+//   - an over claim's of project other (legion-other-other-2-implementer, queued on OTHER-2, an
+//     issue the seed writes done), which an open run of OTHER-2 names: another project's daemon,
+//     sharing the database, replays it, never this one.
+const launchSeed = `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq) values
+	('OTHER-2', 'OTHER-2', 'other', 'an issue of project other that left the workflow done', 'done', 1, 'done', 'other-000002', 0);
+update claims set state = 'queued' where token = 'legion-other-other-2-implementer';
 insert into claim_launches (claim, generation, role_profile) select token, 1, 'default' from claims;
 insert into processed_events (source, event_id) select 'supervise', 'launch-started:' || token || ':1' from claims;
 insert into claim_launches (claim, generation, role_profile) values
@@ -52,7 +55,7 @@ analyze processed_events;
 analyze step_starts`
 
 // planRunning is the claims an open run of this project names in the launch fixture: LEGION-41's
-// two live implementers (planSeed) and the retired tester of LEGION-1001 (launchSeed). The closed
+// two live implementers (planSeed) and the over tester of LEGION-1001 (launchSeed). The closed
 // tree's uncounted row and the open runs of project other name none the read may take.
 const planRunning = 3
 
@@ -73,10 +76,10 @@ func launchReplayRows() []planRow {
 
 // The boot replays the launches whose process-start fact never applied and can still act: the
 // fact splits only an open run of its claim (workflow's splitAtProfile). So it reads a live
-// claim's, and a retired claim's that an open run of this project names, and no retired claim's
+// claim's, and an over claim's that an open run of this project names, and no over claim's
 // that no open run names (one only a closed tree's uncounted row names among them), no claim's of
-// another project (a retired one that its project's open run names among them), and none whose
-// fact applied. The fixture holds 10,000 retired claims of other issues, each with a launch row.
+// another project (an over one that its project's open run names among them), and none whose
+// fact applied. The fixture holds 10,000 over claims of other issues, each with a launch row.
 func TestTheBootReplaysTheUnappliedLaunchesOfLiveAndRunningClaimsOnly(t *testing.T) {
 	t.Parallel()
 	f := newPlanFixture(t, pgplan.ClaimsFixture, planSeed, launchSeed)

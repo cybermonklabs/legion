@@ -319,15 +319,15 @@ func TestAnAdoptingSendPromptsWhileAnAdmissionHoldsTheSupervisorsLock(t *testing
 	}
 }
 
-// An operator suspends a claim while its adoption runs. The suspension lets the process go and
-// clears the repository its launch recorded, before the adoption ends and gives its slot back. The
-// slot is the clone's the send named when it took it, so the release gives back that slot, and a
-// claim of another issue of the same repository is sent its task, at most one retry later (as the
-// next sweep makes). The control subtest makes no suspension.
-func TestASuspensionDuringAnAdoptionLeavesTheCloneFree(t *testing.T) {
+// An operator stops a claim while its adoption runs. The stop lets the process go and clears the
+// repository its launch recorded, before the adoption ends and gives its slot back. The slot is the
+// clone's the send named when it took it, so the release gives back that slot, and a claim of
+// another issue of the same repository is sent its task, at most one retry later (as the next sweep
+// makes). The control subtest makes no stop.
+func TestAStopDuringAnAdoptionLeavesTheCloneFree(t *testing.T) {
 	t.Parallel()
-	for _, suspend := range []bool{false, true} {
-		t.Run(fmt.Sprintf("suspend=%v", suspend), func(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		t.Run(fmt.Sprintf("stop=%v", stop), func(t *testing.T) {
 			t.Parallel()
 			rig := newIssueRig(t)
 			gate := rig.gateAdoptions()
@@ -345,13 +345,12 @@ func TestASuspensionDuringAnAdoptionLeavesTheCloneFree(t *testing.T) {
 				t.Fatalf("SETUP: deliver the planner's task: %v", err)
 			}
 			testwait.Receive(t, "the planner's adoption to reach the runtime", gate.entered)
-			if suspend {
-				if err := planning.Handle(rig.ctx, supervise.RequestSuspend{Claim: planner, Reason: "an operator suspends the planner",
-					By: supervise.SuspendedByOperator, Asked: true}); err != nil && !errors.Is(err, supervise.ErrSuspendHeld) {
-					t.Fatalf("SETUP: suspend the planner: %v", err)
+			if stop {
+				if err := planning.Handle(rig.ctx, supervise.RequestStop{Claim: planner, By: supervise.AskedByOperator, Asked: true}); err != nil {
+					t.Fatalf("SETUP: stop the planner: %v", err)
 				}
-				if v := planning.View(); v.State != supervise.StateSuspended || v.WorkingRepository != nil {
-					t.Fatalf("SETUP: the planner is %s with repository %v after its suspension, want suspended with none", v.State, v.WorkingRepository)
+				if v := planning.View(); v.State != supervise.StateQueued || v.WorkingRepository != nil {
+					t.Fatalf("SETUP: the planner is %s with repository %v after its stop, want queued with none", v.State, v.WorkingRepository)
 				}
 			}
 			close(gate.release)

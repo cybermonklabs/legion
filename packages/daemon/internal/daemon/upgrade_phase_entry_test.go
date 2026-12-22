@@ -189,7 +189,6 @@ type upgradeShape struct {
 	claimed       bool
 	serving       string
 	state         supervise.ClaimState
-	suspendedBy   supervise.SuspendSource
 	session       string
 	delivery      string
 	owedTask      string
@@ -208,7 +207,7 @@ type upgradeShape struct {
 // write of any other kind — so what each shape is sent is the migration's fill read by
 // workflow.OwedEntry and nothing else.
 //
-// The ten shapes are the states that record can be in at the moment the daemon stops, and each
+// The nine shapes are the states that record can be in at the moment the daemon stops, and each
 // answers the one question this change exists to answer: is this role holding the work its phases
 // row names?
 //
@@ -224,16 +223,12 @@ type upgradeShape struct {
 //     matches neither statement, so the claim stands at given_entry 0 under a row at entry 1 and
 //     the sweep sends that entry's work. Its completion is accepted besides, where the release
 //     before this one refused it for an assignment it was never given.
-//  4. A claim an operator suspended is sent nothing whatever entry it stands on: `legion claims
-//     suspend` suspended that worker, and an operator's suspension holds against every rule of
-//     the daemon's (supervise.Claim.RuleHolds, supervise.SuspendedByOperator).
-//  5. A claim the idle release suspended (supervise.SuspendedByReleased) that was never given its
-//     entry is behind like any other: no wake is armed for work it was never given, so the sweep
-//     sends that entry's work, and the start it writes is the one the outbox resumes the released
-//     pod with (supervise.Claim.RuleMayResume, the StateSuspended arm of the outbox's start).
-//  6. A role the daemon holds no claim row of was given nothing at all, and is sent that entry's
+//  4. A claim queued with its session kept, as an end of its session leaves it, that was never
+//     given its entry is behind like any other: the sweep sends that entry's work, and that start
+//     resumes the session the claim kept.
+//  5. A role the daemon holds no claim row of was given nothing at all, and is sent that entry's
 //     work.
-//  7. A role whose start row was still owed at the upgrade — a supervise start marked needsSlot,
+//  6. A role whose start row was still owed at the upgrade — a supervise start marked needsSlot,
 //     the row a stopped tree waits on — is sent nothing, and the row it already owes is what
 //     starts it: the fill stamps entry 1 into that row's own payload, so the sweep reads the
 //     entry as already carried and writes no second start of the same work (workflow.OwedEntry).
@@ -244,23 +239,23 @@ type upgradeShape struct {
 //     The three roles the sweep does send are sent the line the daemon composes for a worker
 //     already in its phase (workflow's Engine.ResumeTask), since the release before this one
 //     recorded no task of the entry it was handed.
-//  8. A claim that confirmed its phase's assignment and whose issue still owes a start carrying
+//  7. A claim that confirmed its phase's assignment and whose issue still owes a start carrying
 //     that same token is the retry of a phase the role never left: the release before this one
 //     wrote such a start — its own restart, and the slot repair that went through it
 //     (ResumeSlottedWorker) — and decided it by its outbox row, having no entry to decide it by.
 //     The fill stamps that row with entry 1 and the resend mark, so the claim it reaches, which
 //     the fill put at given_entry 1, takes the row's own task instead of declining it as work it
-//     was already given (supervise.Machine.queue). That row runs here as the seventh shape's
+//     was already given (supervise.Machine.queue). That row runs here as the sixth shape's
 //     does, and what it hands the claim is read off the claim. The sweep sends this role
 //     nothing: it holds the entry its phases row names.
-//  9. A role whose issue owes two starts — an older one under a token the phases row no longer
+//  8. A role whose issue owes two starts — an older one under a token the phases row no longer
 //     names, which a lane held when the daemon stopped, and the one the current token wrote
 //     beside it — takes its entry's work from the row of the current token. Both the task the
 //     fill writes on the phases row and the number it stamps into a payload are matched on that
 //     token, so the two read one row, where the task taken by age alone would be the work of an
 //     entry the role has left under a row carrying the work it is on. The older row stands as it
 //     stood, at no entry and with no mark.
-//  10. A claim never given its entry whose issue owes the very row the claim has already queued a
+//  9. A claim never given its entry whose issue owes the very row the claim has already queued a
 //     task from is the third shape with that row still standing: the release before this one
 //     wrote the new task over the row in place, keeping its id, so the claim recognises the row
 //     and the task on it reached nobody. The fill stamps that row with entry 1 and no resend
@@ -314,10 +309,8 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 			wantGiven: 1},
 		{key: "UPGRADE-803", title: "the claim never given it", assignment: "a-803-entered-again",
 			claimed: true, serving: "a-803-handed-out", state: supervise.StateReady, session: "ses-803", wantResume: true},
-		{key: "UPGRADE-804", title: "the claim an operator suspended", assignment: "a-804",
-			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByOperator, session: "ses-804"},
-		{key: "UPGRADE-805", title: "the claim an idle release suspended", assignment: "a-805",
-			claimed: true, state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased, session: "ses-805", wantResume: true},
+		{key: "UPGRADE-805", title: "the claim whose session ended", assignment: "a-805",
+			claimed: true, state: supervise.StateQueued, session: "ses-805", wantResume: true},
 		{key: "UPGRADE-806", title: "the role with no claim row", assignment: "a-806", wantResume: true},
 		{key: "UPGRADE-807", title: "the role whose start was still owed", assignment: "a-807",
 			claimed: true, state: supervise.StateReady, session: "ses-807",
@@ -395,10 +388,10 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		if shape.claimed {
 			if _, err := pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 				state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, capability_hash,
-				serving_generation, serving_assignment, suspended_by)
-				values ($1, $2, $3, $4, 'tester', 1, $5, '', $6, 0, 0, 0, 0, $7, 1, $8, $9)`,
+				serving_generation, serving_assignment)
+				values ($1, $2, $3, $4, 'tester', 1, $5, '', $6, 0, 0, 0, 0, $7, 1, $8)`,
 				string(tokens[shape.key]), project, root.Key, shape.key, shape.session, string(shape.state),
-				[]byte("capability-"+shape.key), shape.serving, string(shape.suspendedBy)); err != nil {
+				[]byte("capability-"+shape.key), shape.serving); err != nil {
 				t.Fatalf("record the claim of %s: %v", shape.key, err)
 			}
 		}
@@ -610,17 +603,12 @@ func TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames(t *t
 		t.Fatalf("sweeps applied = %d, want the %d the ticker applied: a later sweep must be read as writing nothing more, and one owed nothing takes no fact", n, sweeps)
 	}
 
-	// The two suspensions the sweep told apart, read back as the rules that decide them read them:
-	// the operator's holds every start the daemon queues, and the idle release's is resumed by the
-	// start the sweep wrote (the StateSuspended arm of the outbox's start case).
+	// The claim whose session ended is still queued on the session it kept: the sweep wrote its
+	// start and nothing else, and that start, which the outbox runs, is what resumes the session.
 	held := claimsByToken(t, st)
-	if c := held[tokens["UPGRADE-804"]]; !c.RuleHolds() {
-		t.Fatalf("the claim of UPGRADE-804 = state %q suspended by %q, want the operator's suspension: it is why the sweep sends it nothing",
-			c.State, c.SuspendedBy)
-	}
-	if c := held[tokens["UPGRADE-805"]]; !c.Released() || !c.RuleMayResume() {
-		t.Fatalf("the claim of UPGRADE-805 = state %q suspended by %q, want the idle release's suspension: the start the sweep wrote resumes its pod",
-			c.State, c.SuspendedBy)
+	if c := held[tokens["UPGRADE-805"]]; c.State != supervise.StateQueued || c.Session != "ses-805" {
+		t.Fatalf("the claim of UPGRADE-805 = state %q on session %q, want %q on ses-805: the sweep writes a start, and only that start resumes the session the claim kept",
+			c.State, c.Session, supervise.StateQueued)
 	}
 
 	// The start UPGRADE-807 still owed runs, as the outbox runs it, and the entry its payload

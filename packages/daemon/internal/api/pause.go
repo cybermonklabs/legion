@@ -111,12 +111,11 @@ type ProjectResumeResponse struct {
 
 // PauseFailure is the refusal of a pause, a resume, or a turn while the project is paused: the
 // Failure every workflow route refuses with, and what the refusal names beside its sentence. A
-// PAUSE_UNAVAILABLE names the setting that turns the pause off (absent for a daemon with no
-// workflow, whose sentence says why); a PROJECT_ALREADY_PAUSED and a PROJECT_PAUSED name the pause
-// that stands; a PROJECT_NOT_PAUSED names the project's last pause, where one has ended.
+// PAUSE_UNAVAILABLE is a daemon with no workflow, whose sentence says why; a
+// PROJECT_ALREADY_PAUSED and a PROJECT_PAUSED name the pause that stands; a PROJECT_NOT_PAUSED
+// names the project's last pause, where one has ended.
 type PauseFailure struct {
 	Failure
-	Setting   string     `json:"setting,omitempty"`
 	Pause     *PauseView `json:"pause,omitempty"`
 	LastPause *PauseView `json:"lastPause,omitempty"`
 }
@@ -207,21 +206,13 @@ func (s *server) pauseProject(w http.ResponseWriter, r *http.Request, answer Ans
 		return
 	}
 	began, err := s.pause.Pause(r.Context(), by, reason)
-	var (
-		unavailable *pause.UnavailableError
-		standing    *store.AlreadyPausedError
-	)
+	var standing *store.AlreadyPausedError
 	switch {
 	case err == nil:
 		s.writeAnswer(w, r, answer, http.StatusOK, ProjectPauseResponse{Pause: pauseViewOf(began)})
 	case errors.Is(err, pause.ErrReasonRequired):
 		s.writeFailure(w, r, http.StatusBadRequest, pause.CodeReasonRequired,
 			"a pause needs a reason: say in reason why the project is paused; nothing was paused")
-	case errors.As(err, &unavailable):
-		s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, PauseFailure{
-			Failure: Failure{Code: pause.CodeUnavailable, Error: unavailable.Error() + "; nothing was paused"},
-			Setting: string(unavailable.Setting),
-		})
 	case errors.As(err, &standing):
 		view := pauseViewOf(standing.Standing)
 		s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, PauseFailure{

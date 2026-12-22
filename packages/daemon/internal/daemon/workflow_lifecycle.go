@@ -291,10 +291,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 		return nil
 	})
 	group.Go(func() error {
-		w.tickWakes(pg.Worker(running, pg.ClassSupervise))
-		return nil
-	})
-	group.Go(func() error {
 		select {
 		case err := <-w.failed:
 			return fmt.Errorf("workflow supervision fact: %w", err)

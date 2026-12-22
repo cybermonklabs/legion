@@ -4,13 +4,13 @@
 # one task of a scratch project in a pod Agent Sandbox v1.0.3's controller runs under gVisor. The
 # task's implementer holds work it has not pushed, and a person's question on the task is open in
 # the daemon's record. No controller runs. Part 1 upgrades the daemon and its worker image (the
-# daemon stops and boots again on another image), which drains: the idle release refuses the pod
-# while the work is unpushed, releases it once the role pushed, and the implementer comes back in
-# its session in a pod of the new image whose workspace holds the work. Part 2 names a second
-# implementer in the task's plan, a slot the pod was built without: the daemon opens an update
-# round itself, whose read keeps the pod while new work is unpushed and ends with no replacement;
-# once the role pushed in a later turn, a second round replaces the pod and the implementer resumes
-# in its session with both works. The driver is
+# daemon stops and boots again on another image), which drains: no round opens and no pod is
+# released for idle time, so the task stays in its pod on the old image with its session and its
+# unpushed work. Part 2 names a second implementer in the task's plan, a slot the pod was built
+# without: the daemon opens an update round itself, whose read keeps the pod while the work is
+# unpushed and ends with no replacement; once the role pushed in a later turn, a second round
+# replaces the pod by one of the new image and the implementer resumes in its session with the
+# work. The driver is
 # packages/daemon/internal/daemon/automatic_upgrade_live_test.go (-tags e2e); scripts/e2e/docs/automatic-upgrade-kind.md
 # lists its steps and its controls.
 #
@@ -67,9 +67,9 @@ test_name=TestAnAutomaticUpgradeKeepsAndResumesTheTaskLive
 # same table.
 declare -A control_step=(
   [controller-minute]=part1-the-controller-agrees-the-upgrade-minute
-  [replace-unsafe]=part1-the-unsafe-release-is-refused-and-the-pod-kept
-  [discard-task]=part1-the-task-resumes-in-its-session
-  [discard-work]=part1-the-work-is-recovered-after-the-release
+  [replace-unsafe]=part2-the-first-round-keeps-the-pod-with-unpushed-work
+  [discard-task]=part2-the-task-resumes-in-its-session-with-its-work
+  [discard-work]=part2-the-task-resumes-in-its-session-with-its-work
 )
 usage() { echo "usage: $0 [--positive | --control <$(printf '%s|' "${!control_step[@]}" | sed 's/|$//')>]" >&2; }
 runs=(positive controller-minute replace-unsafe discard-task discard-work)

@@ -27,7 +27,7 @@ func failWorkerClaim(t *testing.T, pool *pgxpool.Pool, key string, role claim.Ro
 		t.Fatal(err)
 	}
 	inTx(t, pool, func(tx pgx.Tx) {
-		if _, err := tx.Exec(context.Background(), `update claims set state = 'failed', suspended_by = '', failure_cause = 'provider_error',
+		if _, err := tx.Exec(context.Background(), `update claims set state = 'failed', failure_cause = 'provider_error',
 			failure = 'a provider error that cannot clear ended this claim''s turn', held_for = $2 where token = $1`, string(token), heldFor); err != nil {
 			t.Fatalf("fail the %s of %s: %v", role, key, err)
 		}
@@ -48,7 +48,7 @@ func TestTheRepairStartsAWorkerAnEarlierDaemonHeldForCyberPolicy(t *testing.T) {
 		t.Helper()
 		pool := migratedPool(t)
 		seedSlotRepairRow(t, pool, slotRepairRow{root: root, key: member, stands: phase.Testing, generation: 1,
-			state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByDaemon, taskGeneration: 1, confirmed: true})
+			state: supervise.StateQueued, taskGeneration: 1, confirmed: true})
 		failWorkerClaim(t, pool, member, claim.RoleTester, heldFor)
 		return pool
 	}

@@ -371,11 +371,9 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 // Here the child's parent is a child of the root, in implementing. The release of an open child
 // under it holds the parent in awaiting_children (dispatch://INFRA-3320), and that move tells the
 // architect above the child first, with the awaiting-children notice of the parent; the child's
-// start is the one other notice it gets. The parent's architect works, or the idle release took
-// its pod, or it failed. A released claim still owns its role: Envoy keeps both notices
-// for that role before the architect registers again. The architect takes the original
-// copies after registration, so the daemon sends neither again nor through another role.
-// A failed claim holds no role, so both notices go to the root's architect instead.
+// start is the one other notice it gets. The parent's architect works, or it failed. A failed
+// claim holds no role, so both notices go on up to the root's architect instead. The architect
+// takes the original copies, so the daemon sends neither again nor through another role.
 func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 	t.Parallel()
 	const (
@@ -383,14 +381,11 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 		parentSession = "ses-parent-architect"
 	)
 	for _, tc := range []struct {
-		name     string
-		state    supervise.ClaimState
-		by       supervise.SuspendSource
-		released bool
-		above    string
+		name  string
+		state supervise.ClaimState
+		above string
 	}{
 		{name: "the parent's architect works", state: supervise.StateWorking, above: parent},
-		{name: "the parent's architect is released", state: supervise.StateSuspended, by: supervise.SuspendedByReleased, released: true, above: parent},
 		{name: "the parent's architect failed", state: supervise.StateFailed, above: doorRoot},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -399,17 +394,14 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 			holdSlot(t, rig.pool, parent)
 			held, _, err := createPinnedForTest(t, rig.sup, rig.ctx, supervise.Claim{Token: mustClaimToken(t, parent, claim.RoleArchitect), Project: "legion",
 				Tree: doorRoot, Issue: parent, Role: claim.RoleArchitect, Generation: 1, ServingGeneration: 1,
-				State: tc.state, SuspendedBy: tc.by, Session: parentSession, SessionFile: doorSessionFile(parentSession)}, "")
+				State: tc.state, Session: parentSession, SessionFile: doorSessionFile(parentSession)}, "")
 			if err != nil {
 				t.Fatalf("create the architect of %s: %v", parent, err)
 			}
-			if got := held.Claim(); got.State != tc.state || got.Released() != tc.released {
-				t.Fatalf("the architect of %s is %s by %s, want %s (released %t)", parent, got.State, got.SuspendedBy, tc.state, tc.released)
+			if got := held.Claim(); got.State != tc.state {
+				t.Fatalf("the architect of %s is %s, want %s", parent, got.State, tc.state)
 			}
 			topic := architectTopic(t, tc.above)
-			if tc.released {
-				rig.published.setAbsent(topic)
-			}
 			board := &childArchitectDispatch{outboxDispatch: rig.dispatch}
 			rig.runner.dispatch = board
 			alerts := &pubsubStandin{}
@@ -433,12 +425,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 
 			kept := rig.published.keptCopies()
 			attempts, delivered := rig.published.snapshot()
-			if tc.released {
-				if len(kept) != 2 || len(rig.noticesTo(parent)) != 0 {
-					t.Fatalf("before registration the listener kept %+v and stored %+v for %s's architect, want only two kept copies",
-						kept, rig.noticesTo(parent), parent)
-				}
-			} else if len(kept) != 0 {
+			if len(kept) != 0 {
 				t.Fatalf("the listener kept %+v, want both notices stored for the live architect of %s", kept, tc.above)
 			}
 			var started, waiting []record.Notice
@@ -457,9 +444,6 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 				}
 				if !ok || !published.keep {
 					t.Fatalf("published %+v to %s, want a notice with a keep window", published, topic)
-				}
-				if tc.released && published.holder != "" {
-					t.Fatalf("published %+v to %s, want no holder before registration", published, topic)
 				}
 				if notice.Kind == want.Kind {
 					if published.key != startedKey {
@@ -480,23 +464,7 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 				t.Fatalf("the architect of %s was published %+v beside the child's start, want the one awaiting-children notice of %s", tc.above, waiting, parent)
 			}
 
-			var taking supervise.Claim
-			if tc.released {
-				launch := held.Claim()
-				if !supervise.Unregistered(launch.State) || launch.Generation != 2 || launch.Released() {
-					t.Fatalf("after the wake, %s's architect is %s at launch %d, want unregistered launch 2", parent, launch.State, launch.Generation)
-				}
-				rig.sup.deps.Conns.(*fake.Conns).Register(launch.Token, fake.NewConn())
-				comesUp(t, held, false)
-				taking = held.Claim()
-				if taking.State != supervise.StateRegistered || taking.Generation != launch.Generation || taking.Session != parentSession {
-					t.Fatalf("%s's architect registered as %+v, want launch %d on %s", parent, taking, launch.Generation, parentSession)
-				}
-				rig.published.holds(string(taking.Token), taking.Session)
-				rig.published.setAbsent()
-			}
-
-			// Retry the original rows before any take; registration alone must not republish them.
+			// Retry the original rows before any take: a stored notice is not published again.
 			due, err := rig.pool.Exec(rig.ctx, `update outbox set next_at = now() where id in ($1, $2)`, waitingID, startedID)
 			if err != nil || due.RowsAffected() != 2 {
 				t.Fatalf("make both original notice rows due before their takes: %d rows, %v", due.RowsAffected(), err)
@@ -507,19 +475,8 @@ func TestAChildsStartTellsTheArchitectAboveItOnce(t *testing.T) {
 					t.Fatalf("notice row %d ended before a take", id)
 				}
 			}
-			if tc.released {
-				for _, published := range kept {
-					reportNoticeTakenBy(t, rig.runner, published, taking, rig.runner.now())
-				}
-				rig.drain()
-				for _, id := range []int64{waitingID, startedID} {
-					if _, queued := outboxRowOf(t, rig.pool, id); queued {
-						t.Fatalf("original notice row %d is still queued after its take", id)
-					}
-				}
-			}
 			if got, _ := rig.published.snapshot(); got != attempts {
-				t.Fatalf("retry and take changed publish attempts from %d to %d, want no duplicate notices", attempts, got)
+				t.Fatalf("the retry changed publish attempts from %d to %d, want no duplicate notices", attempts, got)
 			}
 			for _, post := range board.posts {
 				for _, id := range []int64{waitingID, startedID} {

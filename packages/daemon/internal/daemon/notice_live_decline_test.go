@@ -22,7 +22,7 @@ func TestALeftPodDeclineDoesNotStartAClaimOrBypassAPause(t *testing.T) {
 		ordinary bool
 	}{
 		{name: "absent"},
-		{name: "suspended", state: supervise.StateSuspended},
+		{name: "session_ended", state: supervise.StateQueued},
 		{name: "running_but_paused", state: supervise.StateWorking, paused: true},
 		{name: "ordinary_notice_to_a_parked_running_role", state: supervise.StateWorking, ordinary: true},
 	} {
@@ -62,8 +62,8 @@ func TestALeftPodDeclineDoesNotStartAClaimOrBypassAPause(t *testing.T) {
 			if posts := r.dispatch.postsOn(issue); len(posts) != 1 || !strings.Contains(posts[0], idleRigUnpushed.Commits[0]) {
 				t.Errorf("Dispatch received %q, want the decline's words once on its issue", posts)
 			}
-			if starts := outboxRows(t, r.pool); starts != 0 || podResumes(t, r.pool, issue) != 0 {
-				t.Errorf("queued %d rows or resumed the planner; the issue fallback must not start it", starts)
+			if starts := outboxRows(t, r.pool); starts != 0 {
+				t.Errorf("queued %d rows; the issue fallback must not start the planner", starts)
 			}
 			if got := r.listener.to("notifications.role." + string(token)); len(got) != 0 {
 				t.Errorf("the unavailable or paused planner got %+v; want no publish", got)
@@ -116,12 +116,12 @@ func TestALiveOnlyNoticeDoesNotChangeAnotherNoticesEligibility(t *testing.T) {
 	if _, found := outboxRowOf(t, r.pool, liveOnly); found {
 		t.Fatalf("live-only notice %d remains after its exact take", liveOnly)
 	}
-	if attempts := r.listener.to(topic); len(attempts) != 2 || podResumes(t, r.pool, issue) != 0 {
-		t.Fatalf("after the two notices settled: publishes %+v, want exactly the original two and no resume", attempts)
+	if attempts := r.listener.to(topic); len(attempts) != 2 {
+		t.Fatalf("after the two notices settled: publishes %+v, want exactly the original two", attempts)
 	}
 }
 
-func TestALiveOnlyFallbackDoesNotFinishAnOrdinaryNoticeToAReleasedRole(t *testing.T) {
+func TestALiveOnlyFallbackDoesNotFinishAnOrdinaryNoticeToARoleWhoseSessionEnded(t *testing.T) {
 	t.Parallel()
 	const issue = "LEGION-2"
 	const session = "ses_planner"
@@ -139,16 +139,17 @@ func TestALiveOnlyFallbackDoesNotFinishAnOrdinaryNoticeToAReleasedRole(t *testin
 	r.run()
 	sent := r.listener.to(topic)
 	if len(sent) != 2 || sent[0].key != rowKey(t, r.pool, liveOnly) || sent[1].key != rowKey(t, r.pool, ordinary) {
-		t.Fatalf("before release: stored %+v; want both notices under their original keys", sent)
+		t.Fatalf("before the session ended: stored %+v; want both notices under their original keys", sent)
 	}
 
-	// Recover the same claim as an idle release left it, while the original copies still await takes.
-	released, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	held.State, held.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByReleased
-	if _, _, err := createPinnedForTest(t, released, t.Context(), held, ""); err != nil {
+	// Recover the same claim as the end of its session left it, queued with that session kept, while
+	// the original copies still await takes.
+	ended, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	held.State = supervise.StateQueued
+	if _, _, err := createPinnedForTest(t, ended, t.Context(), held, ""); err != nil {
 		t.Fatal(err)
 	}
-	r.runner.supervisor = released
+	r.runner.supervisor = ended
 	r.clock = r.clock.Add(time.Minute)
 	row, found := outboxRowOf(t, r.pool, liveOnly)
 	if !found {
@@ -168,9 +169,6 @@ func TestALiveOnlyFallbackDoesNotFinishAnOrdinaryNoticeToAReleasedRole(t *testin
 		t.Fatalf("issue fallback after the delayed take = %q, want only the live-only notice %d", posts, liveOnly)
 	}
 	if rows := outboxRows(t, r.pool); rows != 0 {
-		t.Fatalf("%d outbox rows after the ordinary notice's take, want none", rows)
-	}
-	if podResumes(t, r.pool, issue) != 0 {
-		t.Fatal("the live-only notice woke the released planner")
+		t.Fatalf("%d outbox rows after the ordinary notice's take, want none: the live-only notice starts nothing", rows)
 	}
 }

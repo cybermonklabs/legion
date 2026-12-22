@@ -42,29 +42,29 @@ var testLines = [][]phase.Phase{
 // rows.
 func todaysTable() []Row {
 	rows := []Row{
-		{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: phase.Planning, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Planning, Trigger: TriggerPlannerCompleted, Guard: allow, To: phase.Implementing, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Implementing, Trigger: TriggerImplementationReady, Guard: func(s Snapshot) bool { return s.HasOpenOrMergedPR }, To: phase.Testing, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Testing, Trigger: TriggerTesterPassed, Guard: allow, To: phase.Reviewing, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Testing, Trigger: TriggerTesterFailed, Guard: allow, To: phase.Implementing, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Reviewing, Trigger: TriggerReviewApproved, Guard: allow, To: phase.Accepting, Effects: []EffectKind{EffectNotice}},
-		{From: phase.Accepting, Trigger: TriggerSignOff, Guard: allow, To: phase.Retro, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Reviewing, Trigger: TriggerReviewRejected, Guard: allow, To: phase.Implementing, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Retro, Trigger: TriggerRetroCompleted, Guard: allow, To: phase.Merging, Effects: []EffectKind{EffectStart, EffectNotice}},
-		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: func(s Snapshot) bool { return !s.CloseWaits }, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
-		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: func(s Snapshot) bool { return s.CloseWaits }, To: phase.Verifying, Effects: []EffectKind{EffectNotice}},
-		{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done, Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}},
+		{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: phase.Planning},
+		{From: phase.Planning, Trigger: TriggerPlannerCompleted, Guard: allow, To: phase.Implementing},
+		{From: phase.Implementing, Trigger: TriggerImplementationReady, Guard: func(s Snapshot) bool { return s.HasOpenOrMergedPR }, To: phase.Testing},
+		{From: phase.Testing, Trigger: TriggerTesterPassed, Guard: allow, To: phase.Reviewing},
+		{From: phase.Testing, Trigger: TriggerTesterFailed, Guard: allow, To: phase.Implementing},
+		{From: phase.Reviewing, Trigger: TriggerReviewApproved, Guard: allow, To: phase.Accepting},
+		{From: phase.Accepting, Trigger: TriggerSignOff, Guard: allow, To: phase.Retro},
+		{From: phase.Reviewing, Trigger: TriggerReviewRejected, Guard: allow, To: phase.Implementing},
+		{From: phase.Retro, Trigger: TriggerRetroCompleted, Guard: allow, To: phase.Merging},
+		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: func(s Snapshot) bool { return !s.CloseWaits }, To: phase.Done},
+		{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: func(s Snapshot) bool { return s.CloseWaits }, To: phase.Verifying},
+		{From: phase.Verifying, Trigger: TriggerChecksPassed, Guard: allow, To: phase.Done},
 	}
 	for _, text := range phase.BackwardPairs() {
 		from, to, _ := phase.ParsePair(text)
-		rows = append(rows, Row{From: from, Trigger: TriggerBackward, Guard: allow, To: to, Effects: []EffectKind{EffectStart, EffectNotice}})
+		rows = append(rows, Row{From: from, Trigger: TriggerBackward, Guard: allow, To: to})
 	}
 	return rows
 }
 
 // An issue with no plan rows moves by the table its walk reads (todaysWalk, Walk.table), and that
-// table is today's, row for row and in today's order: the same phases, trigger, target and
-// effects, and a guard that answers every snapshot as today's does (the one guard that reads
+// table is today's, row for row and in today's order: the same phases, trigger and target, and a
+// guard that answers every snapshot as today's does (the one guard that reads
 // anything reads the pull request).
 func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	t.Parallel()
@@ -75,8 +75,8 @@ func TestAWalkWithNoPlanRowsMovesByTodaysTable(t *testing.T) {
 	snapshots := []Snapshot{{}, {HasOpenOrMergedPR: true}, {GateOpen: true}, {HasOpenOrMergedPR: true, GateOpen: true}, {CloseWaits: true}, {HasOpenOrMergedPR: true, CloseWaits: true}}
 	for i := range want {
 		g, w := got[i], want[i]
-		if g.From != w.From || g.Trigger != w.Trigger || g.To != w.To || !slices.Equal(g.Effects, w.Effects) {
-			t.Fatalf("row %d = %s/%s -> %s %v, want today's %s/%s -> %s %v", i, g.From, g.Trigger, g.To, g.Effects, w.From, w.Trigger, w.To, w.Effects)
+		if g.From != w.From || g.Trigger != w.Trigger || g.To != w.To {
+			t.Fatalf("row %d = %s/%s -> %s, want today's %s/%s -> %s", i, g.From, g.Trigger, g.To, w.From, w.Trigger, w.To)
 		}
 		if g.Guard == nil {
 			t.Fatalf("row %d (%s/%s) has no guard", i, g.From, g.Trigger)
@@ -353,7 +353,7 @@ func validateTable(line []phase.Phase, rows []Row) error {
 					continue
 				}
 				hasRow = true
-				if row.To == "" || row.Guard == nil || len(row.Effects) == 0 {
+				if row.To == "" || row.Guard == nil {
 					return fmt.Errorf("%s/%s is not a complete transition row", current, trigger)
 				}
 				if want, ok := wantTarget(line, current, trigger); ok && row.To != want {

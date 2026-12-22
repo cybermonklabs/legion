@@ -57,8 +57,8 @@ func TestAReleaseMarkNamesItsRuleWith20261111001612(t *testing.T) {
 		t.Fatalf("mark the idle release standing before the migration: %v", err)
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate through the release's kind: %v", err)
+	if applied := migrateThrough(t, store, releaseKindVersion); applied != 1 {
+		t.Fatalf("migrate through the release's kind applied %d migrations, want it alone", applied)
 	}
 
 	var kind string

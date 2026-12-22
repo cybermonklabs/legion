@@ -78,7 +78,7 @@ func TestTheReadyOfTheLaunchAnAskWasDeliveredToSendsNothing(t *testing.T) {
 	id := mergeForwardRowID(t, pool)
 	wantKey := rowKey(t, pool, id)
 	failed := machine.Claim()
-	if err := machine.Handle(t.Context(), supervise.RequestAskedRetry{Claim: failed.Token, By: supervise.SuspendedByOperator}); err != nil {
+	if err := machine.Handle(t.Context(), supervise.RequestAskedRetry{Claim: failed.Token, By: supervise.AskedByOperator}); err != nil {
 		t.Fatal(err)
 	}
 	machine.Wait()
@@ -126,7 +126,7 @@ func TestAnAskDeliveredWhileTheListenerNamesNoHolderIsToldItsLaunchOnce(t *testi
 			t.Parallel()
 			runner, pool, publisher, machine := failedWithTheAsk(t, phase.Testing, implementersAsk(), owedAsk)
 			failed := machine.Claim()
-			if err := machine.Handle(t.Context(), supervise.RequestAskedRetry{Claim: failed.Token, By: supervise.SuspendedByOperator}); err != nil {
+			if err := machine.Handle(t.Context(), supervise.RequestAskedRetry{Claim: failed.Token, By: supervise.AskedByOperator}); err != nil {
 				t.Fatal(err)
 			}
 			machine.Wait()

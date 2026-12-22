@@ -26,10 +26,9 @@ var unansweredPrompt = fmt.Errorf("worker-stream: prompt: %w: %w", runtime.ErrPr
 // The send of a phase task is still minting the role's identity when the compaction is taken, and
 // the adoption of the working copy that follows runs out its wait: no prompt frame was written.
 // The task is not sent, so it stays owed and unconfirmed (refused): an unrelated turn under the
-// compaction is not taken for its own, since no prompt of it exists, and the idle release that
-// follows keeps the task as it keeps any owed task. Kept as a prompt the handoff held, the task
-// was confirmed by that unrelated turn and retired at the release, never having run.
-func TestASendWhoseAdoptionRunsOutUnderTheHandoffStaysOwedThroughAnotherTurnAndAnIdleRelease(t *testing.T) {
+// compaction is not taken for its own, since no prompt of it exists. Kept as a prompt the handoff
+// held, the task was confirmed by that unrelated turn, never having run.
+func TestASendWhoseAdoptionRunsOutUnderTheHandoffStaysOwedThroughAnotherTurn(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)
 	minting, minted := make(chan struct{}, 1), make(chan struct{})
@@ -77,14 +76,8 @@ func TestASendWhoseAdoptionRunsOutUnderTheHandoffStaysOwedThroughAnotherTurnAndA
 		t.Fatalf("compact: %v", err)
 	}
 	h.m.Wait()
-	h.must(RequestSuspend{Claim: testToken, By: SuspendedByReleased})
-	h.wantState(StateSuspended)
-
-	if p := h.claim().Pending; p == nil || p.Task != "the task" || !p.ConfirmedAt.IsZero() {
-		t.Fatalf("after the idle release the claim holds %+v, want the task still owed and unconfirmed", p)
-	}
 	if stored := h.store.load(h.token).Pending; stored == nil || stored.Task != "the task" || !stored.ConfirmedAt.IsZero() {
-		t.Fatalf("after the idle release the store holds %+v, want the task still owed and unconfirmed", stored)
+		t.Fatalf("after the compaction the store holds %+v, want the task still owed and unconfirmed", stored)
 	}
 	h.wantPrompts(0)
 }

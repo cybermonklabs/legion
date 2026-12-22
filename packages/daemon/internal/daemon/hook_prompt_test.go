@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -111,32 +110,7 @@ func TestAHookPromptAListenerKeepsEndsTheRow(t *testing.T) {
 	}
 }
 
-// A released role's prompt is kept by Envoy before the restarted session holds the role.
-// The wake happens once, and the outbox keeps the prompt until the restarted session takes it.
-func TestAHookPromptForAReleasedPodIsKeptForItsWokenSession(t *testing.T) {
-	t.Parallel()
-	keptAcrossTheWake(t, firedHook, claim.RoleImplementer, firedHook.Message("LEGION-208"))
-}
 
-// A released role's resume can wait for its turn in the wake pacing, which over a wave is more
-// than an hour away, and meanwhile the claim reads launching with no process (supervise's
-// waitOnMachine). Under the core the first attempt publishes the prompt kept, once, whatever the
-// park, and the row waits for Envoy's receipt as a routine wait, publishing nothing more. A park
-// longer than the core's bound outlasts the keep, so the core writes the prompt on its issue at the
-// bound; the wake still launches at its turn (keptAfterTheParkedWake).
-func TestAHookPromptWaitsOutTheParkedWakeOfItsReleasedPod(t *testing.T) {
-	t.Parallel()
-	keptAfterTheParkedWake(t, firedHook, claim.RoleImplementer, firedHook.Message("LEGION-208"))
-}
-
-// The turn a parked resume waits for lives in the machine's memory alone, and an operator's
-// resume ends the park long before it: the request drops the waiting wake and launches at once
-// (supervise's dropWakeFor). The prompt was published kept at the first attempt, the attempt at
-// the bound publishes nothing more, and Envoy hands the launched session the kept copy, whose
-// receipt ends the row (keptAfterAnOperatorsResume).
-func TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *testing.T) {
-	t.Parallel()
-	keptAfterAnOperatorsResume(t, firedHook, claim.RoleImplementer, firedHook.Message("LEGION-208"))
 }
 
 // storingListener is the listener's publish route as a stream that stores a message once per
@@ -407,162 +381,38 @@ func noTopicAlerts(t *testing.T, log *slog.Logger) *alertline.Route {
 	return route
 }
 
-// releasedClaim creates role's claim on LEGION-208 as an idle release left it: suspended with the
-// source `released`, its session intact, and nothing but a wake to bring its pod back.
-func releasedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {
+// queuedClaim creates role's claim on the rig's issue, queued with its session kept.
+func queuedClaim(t *testing.T, sup *supervisor, role claim.Role) *supervise.Machine {
 	t.Helper()
 	machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", role),
 		Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: role, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased,
+		State:   supervise.StateQueued,
 		Session: "ses-" + string(role), SessionFile: t.TempDir() + "/session.jsonl"}, "")
 	if err != nil {
-		t.Fatalf("create the released %s's claim: %v", role, err)
+		t.Fatalf("create the queued %s's claim: %v", role, err)
 	}
-	if held := machine.Claim(); !held.Released() {
-		t.Fatalf("the %s is %s by %s, want it released", role, held.State, held.SuspendedBy)
+	if held := machine.Claim(); held.State != supervise.StateQueued {
+		t.Fatalf("the %s is %s, want it queued", role, held.State)
 	}
 	return machine
 }
 
-// recordedReleasedClaim is releasedClaim with the claim's row in the rig's database too, suspended
-// with the source `released`, as the store's own tests put it (store.Store.PutClaim). A daemon's
-// supervisor writes the row of every claim it holds (supervisor.Create, store.Store.AdmitClaim),
-// and a delivery wake takes nothing for a claim the record holds no row of
-// (store.Store.TakeDeliveryWake). The rig's supervisor writes its claims to a store of its own
-// (outboxClaimStore), so the row is put here, in the store the runner reads.
-func recordedReleasedClaim(t *testing.T, runner *outbox, role claim.Role) *supervise.Machine {
+// recordedQueuedClaim is queuedClaim with the claim's row in the rig's database too, as the
+// store's own tests put it (store.Store.PutClaim). A daemon's supervisor writes the row of every
+// claim it holds (supervisor.Create, store.Store.AdmitClaim); the rig's supervisor writes its
+// claims to a store of its own (outboxClaimStore), so the row is put here, in the store the runner
+// reads.
+func recordedQueuedClaim(t *testing.T, runner *outbox, role claim.Role) *supervise.Machine {
 	t.Helper()
-	machine := releasedClaim(t, runner.supervisor, role)
+	machine := queuedClaim(t, runner.supervisor, role)
 	st, ok := runner.trees.(*store.Store)
 	if !ok {
-		t.Fatalf("the runner's trees are a %T, want the store the delivery wake reads the claim's row from", runner.trees)
+		t.Fatalf("the runner's trees are a %T, want the store that reads the claim's row", runner.trees)
 	}
 	if err := st.PutClaim(context.Background(), machine.Claim()); err != nil {
-		t.Fatalf("record the released %s's claim: %v", role, err)
+		t.Fatalf("record the queued %s's claim: %v", role, err)
 	}
 	return machine
-}
-
-// keptAcrossTheWake drives one row for role's released claim on LEGION-208 against a listener that
-// keeps a kept publish for the role's next holder (holderPublisher with keeps), as the listener of
-// cybermonklabs/legion#4079 answers a released role whose woken session has not claimed it yet.
-//
-// Under the core a released claim is one Legion can start, so the first attempt publishes message
-// kept, once, and starts the role, which the wake does; the row then waits, as a routine wait to
-// the core's bound, for Envoy's receipt that the woken session took the copy, and an attempt
-// before it publishes nothing more. The receipt ends the row (keptOnce).
-func keptAcrossTheWake(t *testing.T, payload record.OutboxPayload, role claim.Role, message string) {
-	t.Helper()
-	ctx := context.Background()
-	publisher := &holderPublisher{keeps: true}
-	runner, _, pool := hookRunner(t, publisher)
-	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", role))
-	publisher.setAbsent(topic)
-	machine := recordedReleasedClaim(t, runner, role)
-	row := mustOutboxRow(t, "LEGION-208", payload, time.Now().Add(-time.Minute))
-	enqueueOutbox(t, pool, runner.records, row)
-	row.ID = noticeRowID(t, pool)
-	row.CreatedAt = rowCreatedAt(t, pool, row.ID)
-
-	if err := runner.RunOnce(ctx); err != nil {
-		t.Fatalf("the row's first attempt: %v", err)
-	}
-	if held := machine.Claim(); held.Released() {
-		t.Fatalf("the %s is %s by %s after the first attempt, want the core's start to have woken it", role, held.State, held.SuspendedBy)
-	}
-	// The row's next attempt, past its backoff: the core holds the copy Envoy keeps, so nothing more
-	// is published, and the row waits for Envoy's receipt.
-	runner.now = func() time.Time { return time.Now().Add(time.Minute) }
-	heldForTheReceipt(t, runner, row)
-	keptOnce(t, runner, publisher, pool, role, record.OutboxPublishKey(row.ID, row.CreatedAt), topic, message, "the first attempt")
-}
-
-// heldForTheReceipt runs row's executor once more under a lease of its own and fails the test
-// unless it answers the routine wait the core makes for Envoy's receipt or dead letter
-// (routineWait): settle warns at every attempt from the seventh of a wait that is not routine,
-// about once a minute over a keep of an hour.
-func heldForTheReceipt(t *testing.T, runner *outbox, row record.OutboxRow) {
-	t.Helper()
-	row.LeaseToken = leaseOutboxRow(t, runner.pool, row.ID)
-	waited := runner.execute(context.Background(), row)
-	if !errors.Is(waited, wait.ErrWaiting) || !routineWait(waited) || !strings.Contains(waited.Error(), "Envoy's dead letter or receipt") {
-		t.Fatalf("the row's attempt before Envoy's receipt answers %v, want the routine wait for that receipt", waited)
-	}
-}
-
-const (
-	// parkedTurn is how far ahead the wake pacing of parkTheWake gives every wake its turn.
-	parkedTurn = 2 * time.Hour
-	// parkFound is how far ahead of the wall clock the runner's clock reads at the row's attempt
-	// after the first: past the backoff the first attempt set, which is never above 64 s
-	// (fault.Backoff).
-	parkFound = 2 * time.Minute
-)
-
-// parkedWake is one row for a released claim on LEGION-208 whose resume the wake pacing parked,
-// as parkTheWake leaves it: the runner, its database and the listener of keptAcrossTheWake, the
-// claim's machine and the clock its timers wait on, the row as it was queued under its id, the
-// role's topic, and the wake's turn.
-type parkedWake struct {
-	t         *testing.T
-	runner    *outbox
-	pool      *store.Pool
-	publisher *holderPublisher
-	machine   *supervise.Machine
-	clock     *heldClock
-	row       record.OutboxRow
-	topic     string
-	turn      time.Time
-}
-
-// parkTheWake queues one row for role's released claim on LEGION-208 and runs its first attempt,
-// against the listener keptAcrossTheWake meets. The pacing lets the first wake's place out
-// parkedTurn ahead (parkedFor) and the machines' clock fires a timer only when the test fires it
-// (heldClock), so the resume the core's start makes waits, its claim launching with no process and
-// its view naming the waiting launch.
-//
-// Under the core the first attempt publishes the message kept, once, whatever the start's park:
-// Envoy keeps it for the role's next session, and a keep that ends before the pod comes back is
-// Envoy's dead letter, which moves the notice on to its issue. The row's next attempt, parkFound
-// on, publishes nothing more.
-func parkTheWake(t *testing.T, payload record.OutboxPayload, role claim.Role) *parkedWake {
-	t.Helper()
-	publisher := &holderPublisher{keeps: true}
-	runner, sup, pool := hookRunner(t, publisher)
-	// A machine takes its deps where it is built, so the clock and the pacing go in before the
-	// claim is created.
-	clock := &heldClock{}
-	sup.deps.Clock = clock
-	sup.deps.WakePace = parkedFor(clock, parkedTurn)
-	topic := notify.RoleTopicPrefix + string(mustClaimToken(t, "LEGION-208", role))
-	publisher.setAbsent(topic)
-	machine := recordedReleasedClaim(t, runner, role)
-	row := mustOutboxRow(t, "LEGION-208", payload, time.Now().Add(-time.Minute))
-	enqueueOutbox(t, pool, runner.records, row)
-	row.ID = noticeRowID(t, pool)
-	row.CreatedAt = rowCreatedAt(t, pool, row.ID)
-	p := &parkedWake{t: t, runner: runner, pool: pool, publisher: publisher, machine: machine, clock: clock, row: row, topic: topic}
-
-	drainAt(t, runner, 0, "the row's first attempt")
-	held := machine.View()
-	if held.State != supervise.StateLaunching || held.Locator != nil ||
-		held.WakeWaiting == nil || held.WakeWaiting.Kind != supervise.WakeLaunch {
-		t.Fatalf("the %s is %s recording %+v with wake %+v after the first attempt, want it launching with no process under the resume the pacing parked",
-			role, held.State, held.Locator, held.WakeWaiting)
-	}
-	p.turn = held.WakeWaiting.At.UTC()
-	kept := publisher.keptCopies()
-	if attempts, _ := publisher.snapshot(); attempts != 1 || len(kept) != 1 {
-		t.Fatalf("the first attempt made %d publishes and Envoy keeps %d, want the one publish, kept for the role's next session", attempts, len(kept))
-	}
-	if key := record.OutboxPublishKey(row.ID, row.CreatedAt); kept[0].key != key {
-		t.Fatalf("Envoy kept the notice under key %q, want its row's key %q", kept[0].key, key)
-	}
-	drainAt(t, runner, parkFound, "the row's next attempt")
-	if attempts, _ := publisher.snapshot(); attempts != 1 {
-		t.Fatalf("the attempts while the wake is parked made %d publishes, want the first attempt's one: the core holds the kept copy", attempts)
-	}
-	return p
 }
 
 // drainAt drains runner's outbox with its clock held ahead of the wall clock by ahead, past the
@@ -575,89 +425,4 @@ func drainAt(t *testing.T, runner *outbox, ahead time.Duration, what string) tim
 		t.Fatalf("%s: %v", what, err)
 	}
 	return at
-}
-
-// keptAfterTheParkedWake drives one row for role's released claim on LEGION-208 through a resume
-// the wake pacing parks (parkTheWake) for parkedTurn, which is longer than the core's bound.
-// Under the core the copy Envoy keeps was published at the first attempt with the time left to the
-// core's bound as its keep; the row waits for Envoy's receipt through the park, as a routine wait,
-// and publishes nothing more. No session takes the copy by the bound, so the core moves the
-// message on: it is written on its issue with message's words, once, and nothing is published
-// again. The wake still runs at its turn and the resume launches; the woken session reads its
-// task, and the message it missed stands on the issue.
-func keptAfterTheParkedWake(t *testing.T, payload record.OutboxPayload, role claim.Role, message string) {
-	t.Helper()
-	p := parkTheWake(t, payload, role)
-	outputs := captureNoticeOutputs(t, p.runner)
-	heldForTheReceipt(t, p.runner, p.row)
-	drainAt(p.t, p.runner, parkFound+parkedWakeBound+time.Minute, "the row's attempt inside the core's bound")
-	if left := outboxRows(t, p.pool); left != 1 {
-		t.Fatalf("outbox rows inside the core's bound = %d, want the row held for Envoy's receipt", left)
-	}
-	drainAt(p.t, p.runner, parkedTurn+time.Minute, "an attempt past the core's bound and the wake's turn")
-	if attempts, _ := p.publisher.snapshot(); attempts != 1 {
-		t.Fatalf("the attempts while the wake waits made %d publishes, want the first attempt's one: the core holds the kept copy", attempts)
-	}
-	if bodies := outputs.requireCount(t, "LEGION-208", 1); !strings.Contains(bodies[0], string(role)) {
-		t.Fatalf("messages on the issue = %q, want one naming the %s", bodies, role)
-	}
-	// The wake's turn, the one timer armed for the moment the pacing gave: the resume launches.
-	if fired := p.clock.fireAt(p.turn); fired != 1 {
-		t.Fatalf("fired %d timers for the wake's turn, want the one the pacing armed", fired)
-	}
-	if held := p.machine.View(); held.WakeWaiting != nil || held.Locator == nil {
-		t.Fatalf("the %s is %s recording %+v with wake %+v after the wake's turn, want the resume launched", role, held.State, held.Locator, held.WakeWaiting)
-	}
-	if attempts, _ := p.publisher.snapshot(); attempts != 1 {
-		t.Fatalf("%d publishes after the resume, want the first attempt's one", attempts)
-	}
-}
-
-// keptAfterAnOperatorsResume drives one row for role's released claim on LEGION-208 to the park
-// the wake pacing makes of its resume (parkTheWake), and then resumes the claim as an operator does
-// through the API's resume route (supervise.RequestResume): the request drops the waiting wake and
-// launches at once (supervise's dropWakeFor), the pacing's timer never fired. Under the core the
-// first attempt published the message kept, the attempt at the bound publishes nothing more, and
-// Envoy hands the launched session the kept copy, whose receipt ends the row (keptOnce).
-func keptAfterAnOperatorsResume(t *testing.T, payload record.OutboxPayload, role claim.Role, message string) {
-	t.Helper()
-	p := parkTheWake(t, payload, role)
-	if err := p.machine.Handle(context.Background(), supervise.RequestResume{Claim: mustClaimToken(t, "LEGION-208", role), By: supervise.SuspendedByOperator}); err != nil {
-		t.Fatalf("the operator's resume of the parked %s: %v", role, err)
-	}
-	if held := p.machine.View(); held.WakeWaiting != nil || held.Locator == nil {
-		t.Fatalf("the %s is %s recording %+v with wake %+v after the operator's resume, want the resume launched at once", role, held.State, held.Locator, held.WakeWaiting)
-	}
-	drainAt(p.t, p.runner, parkFound+parkedWakeBound, "the row's attempt at the bound")
-	keptOnce(t, p.runner, p.publisher, p.pool, role, record.OutboxPublishKey(p.row.ID, p.row.CreatedAt), p.topic, message, "the first attempt")
-}
-
-// keptOnce checks that Envoy kept one copy under key, the session's receipt ends the row, and
-// the first attempt started the role's pod once.
-func keptOnce(t *testing.T, runner *outbox, publisher *holderPublisher, pool *store.Pool, role claim.Role, key, topic, message, what string) {
-	t.Helper()
-	attempts, delivered := publisher.snapshot()
-	kept := publisher.keptCopies()
-	if attempts != 1 || len(delivered) != 0 || len(kept) != 1 {
-		t.Fatalf("%s made %d publishes, %d delivered and %d kept, want the one publish, kept for the role's next holder: a keep: false publish meets the no-holder answer and the message is kept nowhere",
-			what, attempts, len(delivered), len(kept))
-	}
-	if kept[0].topic != topic || !kept[0].keep || kept[0].message != message || kept[0].payload != any(message) {
-		t.Fatalf("the listener keeps %#v, want the message to %s, published with keep:\n\t%q", kept[0], topic, message)
-	}
-	if kept[0].key != key {
-		t.Fatalf("the message went under key %q, want its row's own, %q, which a retry of the row repeats", kept[0].key, key)
-	}
-	if left := outboxRows(t, pool); left != 1 {
-		t.Fatalf("outbox rows left before Envoy's receipt = %d, want the row held for it", left)
-	}
-	// Envoy hands the role's session the kept copy, and that session's receipt follows.
-	publisher.setAbsent()
-	sessionsTakeDelivered(t, runner, kept, runner.now())
-	if left := outboxRows(t, pool); left != 0 {
-		t.Fatalf("outbox rows left after Envoy's receipt = %d, want the row ended", left)
-	}
-	if resumes := podResumes(t, pool, "LEGION-208"); resumes != 1 {
-		t.Fatalf("recorded resumes of the %s = %d, want the one start the row's first attempt made", role, resumes)
-	}
 }

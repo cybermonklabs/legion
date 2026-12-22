@@ -762,7 +762,7 @@ func TestAListedSummaryPastItsMatchedTodoRecordsTheObservationWithTheStatusKept(
 func suspendsOf(key string, generation uint64) []string {
 	var rows []string
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer, claim.RoleMerger} {
-		rows = append(rows, superviseRow(key, "suspend", role, "", generation, false))
+		rows = append(rows, superviseRow(key, "end_session", role, "", generation, false))
 	}
 	return rows
 }

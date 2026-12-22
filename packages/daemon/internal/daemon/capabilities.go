@@ -67,7 +67,7 @@ func (s *supervision) deployment() capabilities.Deployment {
 // reason, the repository caches statuses names as their last health reads found them (caches),
 // and the live sessions' reports of the live rows (LEGION-663). A session is live when its claim
 // is ready, working or idle with a process, and its report is that process's: a report from a
-// claim since relaunched, suspended or retired names a session that no longer runs and
+// claim since relaunched or queued names a session that no longer runs and
 // contributes nothing, until the new process reports. The claims are read as their machines last
 // published them (supervise.Machine.View), never waiting on a decision in flight, so the tick and
 // the state route read the deployment while a relaunch waits on its pods; the sessions are in

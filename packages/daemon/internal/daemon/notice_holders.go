@@ -28,14 +28,12 @@ func (r *outbox) projectPaused(ctx context.Context, tx pgx.Tx) (bool, error) {
 }
 
 // roleHolder is what the core is told of token's holder: its state as this daemon supervises the
-// claim, and whether its issue is eligible. A claim that runs a session is running; a released
-// claim, a tree root's architect its own exit suspended (supervise.Claim.ExitSuspended, which a
-// delivery resumes by rule, claimWakeOf), a claim whose launch is under way, and an ended or absent
-// claim whose start that brings it work is queued are startable; any other suspended claim, or one
-// a decision in flight is stopping, is suspended; a failed or retired claim with no such start
-// queued cannot be started; and a token with no claim and no start queued has no holder. An issue
-// is eligible while it is recorded and in the workflow, its tree does not linger, and its project
-// is not paused.
+// claim, and whether its issue is eligible. A claim that runs a session is running; a claim whose
+// session ended (queued with its session kept), a claim whose launch is under way, and a failed or
+// absent claim whose start that brings it work is queued are startable; a claim a decision in
+// flight is stopping is suspended; a failed claim with no such start queued cannot be started; and
+// a token with no claim and no start queued has no holder. An issue is eligible while it is
+// recorded and in the workflow, its tree does not linger, and its project is not paused.
 func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, paused bool) (notice.Holder, error) {
 	key, ok := token.IssueKey()
 	if !ok {
@@ -64,7 +62,7 @@ func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, p
 		return notice.Holder{}, err
 	}
 	var coming bool
-	if held.State == "" || supervise.FailedOrRetired(held.State) {
+	if held.State == "" || held.State == supervise.StateFailed {
 		var recorded *record.RoleClaim
 		coming, recorded, err = r.startQueued(ctx, tx, token, *issue)
 		if err != nil {
@@ -83,7 +81,7 @@ func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, p
 			}
 		}
 	}
-	if !eligible && !paused && held.State != "" && !supervise.FailedOrRetired(held.State) {
+	if !eligible && !paused && held.State != "" && held.State != supervise.StateFailed {
 		check, err := workflow.CheckWakeOf(ctx, r.records, tx, *issue, token, time.Time{})
 		if err != nil {
 			return notice.Holder{}, err
@@ -98,7 +96,7 @@ func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, p
 		}
 	}
 	switch {
-	case held.State == "" || supervise.FailedOrRetired(held.State):
+	case held.State == "" || held.State == supervise.StateFailed:
 		switch {
 		case coming:
 			state = notice.Startable
@@ -107,9 +105,7 @@ func (r *outbox) roleHolder(ctx context.Context, tx pgx.Tx, token claim.Token, p
 		default:
 			state = notice.NotStartable
 		}
-	case held.Released(), held.ExitSuspended() && claim.IsTreeArchitect(held.Role, held.Issue, held.Tree):
-		state = notice.Startable
-	case held.Stopping, held.State == supervise.StateSuspended:
+	case held.Stopping:
 		state = notice.Suspended
 	case runsNoticeSession(held):
 		state = notice.Running
@@ -134,7 +130,7 @@ func (r *outbox) startQueued(ctx context.Context, tx pgx.Tx, token claim.Token, 
 	if err != nil {
 		return false, nil, fmt.Errorf("read the starts of %s: %w", token, err)
 	}
-	return run.HasQueuedWorkStart(), run.Claim, nil
+	return run.StartQueued(), run.Claim, nil
 }
 
 // controllerHolder is what the core is told of the project's controller: no holder while no

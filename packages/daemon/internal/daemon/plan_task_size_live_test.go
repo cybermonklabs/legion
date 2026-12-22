@@ -230,7 +230,7 @@ func TestPlanTaskSizeLive(t *testing.T) {
 		implementer := r.worker(claim.RoleImplementer)
 		_ = implementer.take()
 		before := observeSizeRun(r, implementer)
-		if before.State != string(supervise.StateWorking) || before.Session == "" || before.Entry == 0 || before.Worker != implementer.token {
+		if before.State != supervise.StateWorking || before.Session == "" || before.Entry == 0 || before.Worker != implementer.token {
 			t.Fatalf("the implementer is not held working at an entry of its own claim %s: %+v", implementer.token, before)
 		}
 		first := requireSizeDocument(r, conn, artifact, 1, "45")
@@ -717,7 +717,8 @@ func requireSizeRegistration(r *ownerStepsRig, version, status int, body string)
 
 // sizeRunObservation is where task a of the walk's issue stands and who works it: the task's row
 // and its steps' rows, the implementer's phase row and run entry, the worker its run names, the
-// claim's session, state and locator, the step starts, and the runtime's launches of the claim.
+// claim's session, stored state and locator, the step starts, and the runtime's launches of the
+// claim.
 type sizeRunObservation struct {
 	Task    string
 	Steps   string
@@ -725,7 +726,7 @@ type sizeRunObservation struct {
 	Entry   int64
 	Worker  claim.Token
 	Session string
-	State   string
+	State   supervise.ClaimState
 	Locator string
 	Spawn   int
 	Resume  int
@@ -733,7 +734,8 @@ type sizeRunObservation struct {
 }
 
 // observeSizeRun reads sizeRunObservation of worker, the implementer, from the daemon's store,
-// its runtime and its operator API, which must agree with the store.
+// its runtime and its operator API, which must agree with the store: the same session, and the
+// stored state's word and turn (claimHeldIn).
 func observeSizeRun(r *ownerStepsRig, worker *stepClaimant) sizeRunObservation {
 	r.t.Helper()
 	got := sizeRunObservation{Task: r.taskRow("a"), Spawn: r.launchCount(worker.token, "Spawn"), Resume: r.launchCount(worker.token, "Resume"), Starts: r.stepStarts()}
@@ -753,7 +755,7 @@ func observeSizeRun(r *ownerStepsRig, worker *stepClaimant) sizeRunObservation {
 		r.t.Fatal(err)
 	}
 	view := r.d.claim(worker.token)
-	if view.Session != got.Session || view.State != got.State {
+	if view.Session != got.Session || !claimHeldIn(view, got.State, nil) {
 		r.t.Fatalf("the operator API and the store differ on the implementer: API %+v, store %+v", view, got)
 	}
 	return got

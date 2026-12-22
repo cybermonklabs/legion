@@ -244,12 +244,8 @@ func TestRestartRetainsTreeCleanupReservation(t *testing.T) {
 	}
 }
 
-// The reserved cleanup waits, releasing nothing, while any stored claim of the tree has not
-// retired; once every claim retired it releases the tree and confirms. A later cleanup of that
-// reservation releases nothing and answers that the cleanup is confirmed, before and after the
-// tree's next epoch opens. A retained claim token is then no authority to launch a later tree
-// lifetime: re-admission writes the same token only after that confirmation, and its persisted
-// TreeEpoch changes with the newly opened lifecycle.
+// Cleanup waits for the tree's running or starting claims. After confirmation, a second cleanup
+// releases nothing. A fresh admission rebinds the retained claim token to the next epoch.
 func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T) {
 	t.Parallel()
 	store := migratedStore(t)
@@ -260,21 +256,25 @@ func TestReservedCleanupWaitsForEveryClaimAndTheNextEpochRebindsIt(t *testing.T)
 	if err != nil || first.TreeEpoch != 1 {
 		t.Fatalf("first claim = %+v, err %v", first, err)
 	}
+	first.State, first.Generation = supervise.StateLaunching, 1
+	if err := store.PutClaim(ctx, first); err != nil {
+		t.Fatal(err)
+	}
 	lifecycle, reserved, err := store.ReserveWorkflowTreeCleanup(ctx, "legion", rootIssue, 1)
 	if err != nil || !reserved {
 		t.Fatalf("reserve = reserved %t, err %v", reserved, err)
 	}
 	releaser := &countingReleaser{}
 	err = store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser)
-	if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), string(c.Token)+":queued") || releaser.calls != 0 {
-		t.Fatalf("cleanup with a queued claim = %v after %d releases; want a wait naming it and no release", err, releaser.calls)
+	if !errors.Is(err, wait.ErrWaiting) || !strings.Contains(err.Error(), string(c.Token)+":launching") || releaser.calls != 0 {
+		t.Fatalf("cleanup with a launching claim = %v after %d releases; want a wait naming it and no release", err, releaser.calls)
 	}
-	first.State = supervise.StateRetired
+	first.State = supervise.StateQueued
 	if err := store.PutClaim(ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser); err != nil || releaser.calls != 1 {
-		t.Fatalf("cleanup once every claim retired = %v after %d releases; want one release and a confirmation", err, releaser.calls)
+		t.Fatalf("cleanup once every claim's session ended = %v after %d releases; want one release and a confirmation", err, releaser.calls)
 	}
 	if err := store.CleanupReservedTree(ctx, "legion", rootIssue, lifecycle.Epoch, releaser); !errors.Is(err, treelifecycle.ErrLifecycleClosed) || releaser.calls != 1 {
 		t.Fatalf("cleanup of a confirmed reservation = %v after %d releases; want the confirmed cleanup's answer and no second release", err, releaser.calls)

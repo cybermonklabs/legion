@@ -355,7 +355,9 @@ func (c *convergeClaimant) endTurn() {
 		c.send(shimwire.PromptResult{ID: prompt, AgentInvoked: true})
 	}
 	testwait.Eventually(t, fmt.Sprintf("the %s out of its turn", c.role), func() bool {
-		return c.p.d.claim(c.token).State == string(supervise.StateIdle)
+		return claimHeldIn(c.p.d.claim(c.token), supervise.StateIdle, func() supervise.ClaimState {
+			return storedClaimState(t, c.p.st.Pool(), c.token)
+		})
 	})
 }
 
@@ -700,10 +702,10 @@ func (r *phaseEntryConvergeLive) aDeletedStartRowLosesNoWork() {
 	t := r.t
 	ctx := context.Background()
 	implementer := r.token(claim.RoleImplementer)
-	before := r.d.claim(implementer)
-	if before.State != string(supervise.StateIdle) || before.Pending != nil {
-		t.Fatalf("the implementer is %s holding %+v, want it idle with no task: the row this step deletes is the only work owed to it",
-			before.State, before.Pending)
+	before, stored := r.d.claim(implementer), storedClaimState(t, r.st.Pool(), implementer)
+	if !claimHeldIn(before, supervise.StateIdle, func() supervise.ClaimState { return stored }) || before.Pending != nil {
+		t.Fatalf("the implementer is %s (inTurn %t), %s in the store, holding %+v, want it idle with no task: the row this step deletes is the only work owed to it",
+			before.State, before.InTurn, stored, before.Pending)
 	}
 
 	// The reviewer, on the start the move to reviewing wrote. Its own backward move is what

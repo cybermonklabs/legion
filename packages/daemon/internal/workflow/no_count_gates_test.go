@@ -1,11 +1,8 @@
 package workflow
 
 import (
-	"context"
 	"strconv"
 	"testing"
-
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -17,20 +14,6 @@ import (
 // build that stopped the work at any count the daemon keeps would stop it well before the last
 // move.
 const noGateMoves = 30
-
-// startWriteMark is when the issue's start row was last written: the number an insert of an
-// outbox row takes, which the start record.Store.EnqueueStart writes in place of the one the
-// issue owes takes afresh with it. It is what tells the start one move wrote from the start of
-// the move before it, which it takes out while no lane has delivered it, carrying that row's
-// creation time, which holds the issue's place in the waiting line.
-func startWriteMark(t *testing.T, pool *pgxpool.Pool, id int64) int64 {
-	t.Helper()
-	var mark int64
-	if err := pool.QueryRow(context.Background(), "select write_mark from outbox where id = $1", id).Scan(&mark); err != nil {
-		t.Fatalf("read the write mark of start row %d: %v", id, err)
-	}
-	return mark
-}
 
 // No count the daemon keeps gates the work: whatever the counts read, the move back hands the
 // work to the next role and the issue goes on.
@@ -89,12 +72,13 @@ func TestNoCountGatesTheWork(t *testing.T) {
 			t.Fatalf("after move %d, %s, the issue holds %d start rows, want the one this move wrote: %+v", move, kind, len(starts), starts)
 		}
 		start := starts[0]
-		written := startWriteMark(t, pool, start.id)
-		if written <= mark {
-			t.Fatalf("move %d, %s, wrote no start of its own: the row the outbox would deliver is still the one written before this move (write mark %d, and the move before it wrote %d), so this move handed the work to nobody",
-				move, kind, written, mark)
+		// A move's start is a row of its own: record.Store.EnqueueStart takes out the start the
+		// issue owes and inserts the move's under that row's created_at, so the row's id is new.
+		if start.id <= mark {
+			t.Fatalf("move %d, %s, wrote no start of its own: the row the outbox would deliver is still the one written before this move (row %d, and the move before it wrote %d), so this move handed the work to nobody",
+				move, kind, start.id, mark)
 		}
-		mark = written
+		mark = start.id
 		if start.role != recordtest.LineRole(to) || start.stands != to || start.task == "" {
 			t.Fatalf("move %d, %s, wrote the start %+v, want the %s's, carrying a task and naming the %s phase it is for", move, kind, start, recordtest.LineRole(to), to)
 		}

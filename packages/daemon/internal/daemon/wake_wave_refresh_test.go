@@ -310,12 +310,25 @@ func awaitFullGate(t *testing.T, d *daemon) bool {
 // the operator's own claim list rather than from the state body: the rule requirement R4 states —
 // a recorded session, a process that holds a capability, a recorded contract that is not this
 // daemon's, no pod update round, and a launch that installs a plugin — read off a surface of its
-// own, so that the count the state serves is checked against something other than itself.
+// own, so that the count the state serves is checked against something other than itself. The
+// list serves the claim's word: running is an agent that holds a capability whatever its turn, and
+// starting holds one only once it is registered, which the store tells apart (holdsCapability).
+// The store is read once a listing, the first time a starting claim asks it.
 func staleClaimsListed(t *testing.T, d *daemon) int {
 	t.Helper()
+	claims := d.claims()
+	var stored map[claim.Token]supervise.ClaimState
+	storedOf := func(token claim.Token) func() supervise.ClaimState {
+		return func() supervise.ClaimState {
+			if stored == nil {
+				stored = storedClaimStates(t, d, claims)
+			}
+			return stored[token]
+		}
+	}
 	left := 0
-	for _, c := range d.claims() {
-		if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !supervise.HoldsCapability(supervise.ClaimState(c.State)) {
+	for _, c := range claims {
+		if c.Session == "" || c.PluginContract == api.DaemonAPIVersion() || !holdsCapability(c, storedOf(c.Token)) {
 			continue
 		}
 		if supervise.IsPodRound(c.UpdateRound) || c.Role == refreshNoInstallRole {
@@ -324,6 +337,42 @@ func staleClaimsListed(t *testing.T, d *daemon) int {
 		left++
 	}
 	return left
+}
+
+// holdsCapability is supervise.HoldsCapability of c as the operator's list serves it: ready, idle or
+// working, which the word and the turn name, or registered, which stored, the state the store
+// holds, tells apart from the other states of starting.
+func holdsCapability(c api.OperatorClaim, stored func() supervise.ClaimState) bool {
+	return claimHeldIn(c, supervise.StateReady, nil) || claimHeldIn(c, supervise.StateWorking, nil) ||
+		claimHeldIn(c, supervise.StateRegistered, stored)
+}
+
+// storedClaimStates is the state the run's database holds for each of claims, by token, read in
+// one query.
+func storedClaimStates(t *testing.T, d *daemon, claims []api.OperatorClaim) map[claim.Token]supervise.ClaimState {
+	t.Helper()
+	tokens := make([]string, 0, len(claims))
+	for _, c := range claims {
+		tokens = append(tokens, string(c.Token))
+	}
+	rows, err := d.storePool().Query(t.Context(), "select token, state from claims where token = any($1)", tokens)
+	if err != nil {
+		t.Fatalf("read the stored states of the listed claims: %v", err)
+	}
+	defer rows.Close()
+	states := make(map[claim.Token]supervise.ClaimState, len(claims))
+	for rows.Next() {
+		var token claim.Token
+		var state supervise.ClaimState
+		if err := rows.Scan(&token, &state); err != nil {
+			t.Fatalf("read a stored state of the listed claims: %v", err)
+		}
+		states[token] = state
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the stored states of the listed claims: %v", err)
+	}
+	return states
 }
 
 // claimsLeftToRefresh is `claimsToRefresh` of the state body at this moment, with the claim list's
@@ -434,9 +483,9 @@ func baselineRootLaunches(t *testing.T) []time.Duration {
 //     after the moment it would run with no stale claim in the rig (baselineRootLaunches).
 //  4. The whole wave is refreshed within about the number of stale claims divided by the rate,
 //     counted in rounds of the gate (refreshWaveRounds, which states the margin and why).
-//  5. A credit a suspension takes away, by dropping an admitted refresh wake, is back within one
-//     sweep, with the wave still draining: the one sweep after it admits another claim on it,
-//     though that sweep read its claims before the suspension.
+//  5. A credit an operator's stop takes away, by dropping an admitted refresh wake, is back
+//     within one sweep, with the wave still draining: the one sweep after it admits another claim
+//     on it, though that sweep read its claims before the stop.
 //  6. `claimsToRefresh` of the state body equals the stale set at every reading, leaves out the
 //     claim in a round and the claim no install reaches, and is zero when the wave has drained.
 //
@@ -493,7 +542,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 	}
 	for _, turn := range turns {
 		testwait.Eventually(t, fmt.Sprintf("%s to stand in its turn with its agent connected", turn.token), func() bool {
-			return d.claim(turn.token).State == string(supervise.StateWorking)
+			return claimHeldIn(d.claim(turn.token), supervise.StateWorking, nil)
 		})
 	}
 
@@ -567,7 +616,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 			}
 			for _, turn := range turns {
 				testwait.Eventually(t, fmt.Sprintf("the turn of %s to end", turn.token), func() bool {
-					return d.claim(turn.token).State == string(supervise.StateIdle)
+					return claimHeldIn(d.claim(turn.token), supervise.StateIdle, nil)
 				})
 				turnsEnded++
 				if !full {
@@ -603,7 +652,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		// its turn and its credit, and the process the wake's turn lets go is the dead one.
 		//
 		// What does take a credit out of the gate is every path that drops a waiting wake
-		// without running it (letGo), and an operator's suspension of such a claim is one of
+		// without running it (letGo), and an operator's stop of such a claim is one of
 		// them: it ends the very process the refresh wake was parked over. The credit comes
 		// back inside that same decision, which ends with no refresh wake of this machine's own
 		// waiting (supervise's endRefreshLane, Machine.unlock), and the next sweep's pass is
@@ -637,31 +686,31 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 			}
 
 			// The credit the dropped wake gives back, and the pass that spends it on another
-			// claim: the release inside the suspension's own decision, then one sweep's
+			// claim: the release inside the stop's own decision, then one sweep's
 			// admission. The test holds the sweep (rt.gateSweeps) and lets exactly one through
 			// once the wake is seen gone, so what it reads is that one pass and nothing of the
 			// machine's load: the sweep's ticker is the wall clock's, and a count of sweeps
 			// between two readings of the state also counts how long the admitted claim's own
 			// decision ran and how long each reading took (dispatch://INFRA-3904).
 			//
-			// The sweep let through is the one that read its claims before the suspension, the
-			// hardest pass to get right: its snapshot still reads the suspended claim idle and
+			// The sweep let through is the one that read its claims before the stop, the
+			// hardest pass to get right: its snapshot still reads the stopped claim idle and
 			// stale, and the pass must read each claim as its machine holds it now
-			// (refreshStalePlugins), or it posts the credit to the suspended claim, whose machine
+			// (refreshStalePlugins), or it posts the credit to the stopped claim, whose machine
 			// gives it back only as it decides that post, and the pass refuses every claim after
 			// it.
 			sweeps := rt.gateSweeps()
 			sweeps.awaitSweep(t, "a sweep to read its claims and wait at its reconciliation")
-			status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(drained)+"/suspend", nil, true)
+			status, body := d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(drained)+"/stop", nil, true)
 			if status != http.StatusOK {
-				t.Fatalf("the suspend of %s, which holds an admitted refresh wake, = %d; body %s", drained, status, body)
+				t.Fatalf("the stop of %s, which holds an admitted refresh wake, = %d; body %s", drained, status, body)
 			}
-			testwait.Eventually(t, fmt.Sprintf("the refresh wake of %s to go with the process its suspension ended", drained), func() bool {
+			testwait.Eventually(t, fmt.Sprintf("the refresh wake of %s to go with the process its stop ended", drained), func() bool {
 				return !claimsOfWakes(refreshWakesWaiting(t, d))[drained]
 			})
 			sweeps.letOne(t)
 			sweeps.awaitSweep(t, "the sweep let through to end its pass and the next sweep to wait at the gate")
-			testwait.Eventually(t, fmt.Sprintf("the credit the suspension of %s took away to come back at the one sweep after it and admit another claim", drained), func() bool {
+			testwait.Eventually(t, fmt.Sprintf("the credit the stop of %s took away to come back at the one sweep after it and admit another claim", drained), func() bool {
 				return len(refreshWakesWaiting(t, d)) == testWakeRate
 			})
 			sweeps.open()
@@ -706,8 +755,8 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 		if got := rt.launchesOf(each.token); got != 0 {
 			t.Fatalf("%s was relaunched %d times, want none: the lane passes it over while %s", each.token, got, each.why)
 		}
-		if c := d.claim(each.token); c.PluginContract != supervise.PodUpdateContract-1 || c.State != string(supervise.StateIdle) {
-			t.Fatalf("%s is %s on contract %d after the wave, want it left idle on the contract the boot found: %s", each.token, c.State, c.PluginContract, each.why)
+		if c := d.claim(each.token); c.PluginContract != supervise.PodUpdateContract-1 || !claimHeldIn(c, supervise.StateIdle, d.stored(each.token)) {
+			t.Fatalf("%s is served %s (inTurn %t) on contract %d after the wave, want it left idle on the contract the boot found: %s", each.token, c.State, c.InTurn, c.PluginContract, each.why)
 		}
 	}
 
@@ -741,7 +790,7 @@ func TestTheRefreshLaneHoldsOneMinuteOfThePacingWhileAWholeFleetsWaveDrains(t *t
 	// The four counts, recorded, and a zero of any of them failing: the stale claims the lane read
 	// at the boot, the roots whose first launch was measured, the turns that ended during the
 	// wave, and the claims refreshed.
-	t.Logf("check c-bound: %d stale claims at the boot, %d roots measured, %d turns ended during the wave, %d claims refreshed in %d rounds of the gate (%d admissions); the credit the suspension of %s took away came back at the one sweep let through after it, and the latest root launch ran %s behind the same launch with no stale claim, within the %s this case allows",
+	t.Logf("check c-bound: %d stale claims at the boot, %d roots measured, %d turns ended during the wave, %d claims refreshed in %d rounds of the gate (%d admissions); the credit the stop of %s took away came back at the one sweep let through after it, and the latest root launch ran %s behind the same launch with no stale claim, within the %s this case allows",
 		staleAtBoot, len(rootMoments), turnsEnded, len(refreshed), rounds, admitted, drained, worst, behind)
 	for _, count := range []struct {
 		what string

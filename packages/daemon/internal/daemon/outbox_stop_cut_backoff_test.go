@@ -17,9 +17,9 @@ import (
 // An operator's stop that lands in the backoff between two tries of a launch an outbox start row
 // runs holds as one that lands in a try's start does. The backoff runs on the start's context, so
 // the stop cuts it; the launch's error carries the stop's cause wherever the cut lands
-// (supervise.ErrStartStopped), so the row finishes rather than being retried over the claim the
-// stop retired. A cause carried only from a try's start would leave this cut a plain context
-// error, and the row's retry would launch the retired claim again with fresh budgets.
+// (supervise.ErrStartStopped), so the row finishes rather than relaunching the stopped claim.
+// A cause carried only from a try's start would leave this cut a plain context error and the
+// outbox would retry the row.
 func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -70,7 +70,7 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 	}
 	stopped := make(chan error, 1)
 	go func() {
-		stopped <- m.Handle(context.Background(), supervise.RequestStop{Claim: token, By: supervise.SuspendedByOperator, Asked: true})
+		stopped <- m.Handle(context.Background(), supervise.RequestStop{Claim: token, By: supervise.AskedByOperator, Asked: true})
 	}()
 	select {
 	case err := <-stopped:
@@ -84,8 +84,8 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 		t.Fatalf("the outbox's run of the start row = %v", err)
 	}
 	m.Wait()
-	if got := m.Claim().State; got != supervise.StateRetired {
-		t.Fatalf("after the stop the claim is %s, want retired", got)
+	if got := m.Claim().State; got != supervise.StateQueued {
+		t.Fatalf("after the stop the claim is %s, want queued", got)
 	}
 	if rows := outboxRows(t, pool); rows != 0 {
 		t.Errorf("the start row whose backoff the stop cut is left for a retry: %d rows, want 0", rows)
@@ -96,7 +96,7 @@ func TestAnOperatorsStopInTheBackoffBetweenTriesHoldsWhenTheOutboxRunsAgain(t *t
 		t.Fatalf("the outbox's next run = %v", err)
 	}
 	m.Wait()
-	if got, n := m.Claim().State, len(rt.CallsOf("Spawn")); got != supervise.StateRetired || n != 1 {
-		t.Fatalf("after the outbox's next run the claim is %s after %d spawns, want retired after 1: the start row the stop cut relaunched the claim it retired", got, n)
+	if got, n := m.Claim().State, len(rt.CallsOf("Spawn")); got != supervise.StateQueued || n != 1 {
+		t.Fatalf("after the outbox's next run the claim is %s after %d spawns, want queued after 1", got, n)
 	}
 }

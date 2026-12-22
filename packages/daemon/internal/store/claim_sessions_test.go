@@ -148,7 +148,7 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 		}
 	})
 
-	t.Run("a hold survives its claim's retirement and its row", func(t *testing.T) {
+	t.Run("a hold survives its claim's session end and its row", func(t *testing.T) {
 		ctx := context.Background()
 		store := migratedStore(t)
 		retired := tmuxClaim(first)
@@ -159,12 +159,12 @@ func TestTheFirstClaimHoldsASessionId(t *testing.T) {
 		if holder := holdOne(ctx, t, store, project, first, sessionHold("ses_retired")); holder != first {
 			t.Fatalf("the claim holding its session answers %q", holder)
 		}
-		retired.State, retired.Locator, retired.CapabilityHash = supervise.StateRetired, nil, nil
+		retired.State, retired.Locator, retired.CapabilityHash = supervise.StateQueued, nil, nil
 		if err := store.PutClaim(ctx, retired); err != nil {
-			t.Fatalf("write the retirement: %v", err)
+			t.Fatalf("write the session's end: %v", err)
 		}
 		if holder := holdOne(ctx, t, store, project, second, sessionHold("ses_retired")); holder != first {
-			t.Fatalf("another claim holding the retired claim's session answers %q; want %s", holder, first)
+			t.Fatalf("another claim holding the ended claim's session answers %q; want %s", holder, first)
 		}
 		if _, err := store.Pool().Exec(ctx, `delete from claims where token = $1`, string(first)); err != nil {
 			t.Fatalf("delete the claim's row: %v", err)
@@ -808,7 +808,7 @@ func TestTheBootHoldsAProjectOfProductionSizeInAFewStatements(t *testing.T) {
 		session, session_file, state, failure, launch_failures, prompt_failures, prompt_retires, uncertain_streak,
 		abandoned_session)
 		select 'legion-LEGION-' || n || '-implementer', 'legion', 'LEGION-' || n, 'LEGION-' || n, 'implementer', 1,
-			s, '/state/sessions/--w--/2026-11-16T00-00-00-000Z_' || s || '.jsonl', 'retired', '', 0, 0, 0, 0,
+			s, '/state/sessions/--w--/2026-11-16T00-00-00-000Z_' || s || '.jsonl', 'queued', '', 0, 0, 0, 0,
 			case when n % 2 = 0 then jsonb_build_object('session', a,
 				'sessionFile', '/state/sessions/--w--/2026-11-15T00-00-00-000Z_' || a || '.jsonl',
 				'why', 'a retry asked for a new session', 'at', '2026-11-16T00:00:00Z') end

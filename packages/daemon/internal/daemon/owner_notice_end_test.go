@@ -156,7 +156,7 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 	start := func(t *testing.T) *acceptanceRig {
 		r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour)})
 		r.sweep(base, stepped)
-		if told, _ := r.told(); told != 1 {
+		if told := r.told(); told != 1 {
 			t.Fatalf("the pass past the bound queued %d owner-steps, want one", told)
 		}
 		return r
@@ -169,16 +169,16 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 			t.Fatalf("the run's notice ended at %s, want %s", got, ended)
 		}
 		r.sweep(ended.Add(ownerBound-time.Minute), stepped)
-		if told, _ := r.told(); told != 0 {
+		if told := r.told(); told != 0 {
 			t.Fatalf("the pass within the bound of the notice's end queued %d owner-steps, want none", told)
 		}
 		r.sweep(ended.Add(ownerBound+time.Minute), stepped)
-		if told, _ := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
+		if told := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
 			t.Fatalf("the pass past the bound of the notice's end queued %d owner-steps and %d starts, want one owner-step and no start",
 				told, architectStarts(t, r.pool, r.issue.Key))
 		}
 		r.sweep(ended.Add(ownerBound+2*time.Minute), stepped)
-		if told, _ := r.told(); told != 1 {
+		if told := r.told(); told != 1 {
 			t.Fatalf("the pass while the owner-step is queued left %d owner-steps, want the one", told)
 		}
 	}
@@ -187,7 +187,7 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 		r := start(t)
 		at := base.Add(time.Minute)
 		r.deliver(at, &outboxPublisher{})
-		if told, _ := r.told(); told != 0 {
+		if told := r.told(); told != 0 {
 			t.Fatalf("%d owner-steps are queued after the publish, want none", told)
 		}
 		toldOnceAfter(t, r, at)
@@ -224,7 +224,7 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 		sessionsTakeDelivered(t, runner, delivered, published)
 		finished := published.Add(ownerBound / 2)
 		r.sweep(published.Add(ownerBound), stepped)
-		if told, _ := r.told(); told != 0 {
+		if told := r.told(); told != 0 {
 			t.Fatalf("the pass at the publish plus the bound queued %d owner-steps, want none: the notice ended at its finish", told)
 		}
 		toldOnceAfter(t, r, finished)
@@ -235,7 +235,7 @@ func TestAnUnheardTellingIsToldOnceMoreAfterTheBound(t *testing.T) {
 		stalled := claimDueOutboxRow(t, r.pool, r.records, base.Add(time.Minute))
 		finished := stalled.LeaseUntil.Add(time.Second)
 		r.deliver(finished, &outboxPublisher{})
-		if told, _ := r.told(); told != 0 {
+		if told := r.told(); told != 0 {
 			t.Fatalf("%d owner-steps are queued after worker B's finish, want none", told)
 		}
 		if err := r.runner(&heldClock{at: finished.Add(ownerBound / 2)}, &outboxPublisher{}).finish(r.ctx, stalled); err != nil {
@@ -274,11 +274,11 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 	toldOnceAfterTheEnd := func(t *testing.T, r *acceptanceRig) {
 		t.Helper()
 		r.sweep(left.Add(ownerBound-time.Minute), stepped)
-		if told, _ := r.told(); told != 0 {
+		if told := r.told(); told != 0 {
 			t.Fatalf("the pass within the bound of the notice's end queued %d owner-steps, want none", told)
 		}
 		r.sweep(left.Add(ownerBound+time.Minute), stepped)
-		if told, _ := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
+		if told := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
 			t.Fatalf("the pass past the bound of the notice's end queued %d owner-steps and %d starts, want one owner-step and no start",
 				told, architectStarts(t, r.pool, r.issue.Key))
 		}
@@ -287,11 +287,11 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 		t.Parallel()
 		r := queued(t)
 		r.sweep(base, stepped)
-		if told, _ := r.told(); told != 1 {
+		if told := r.told(); told != 1 {
 			t.Fatalf("the pass while the first owner-step is queued left %d owner-steps, want that one alone", told)
 		}
 		r.deliver(left, &outboxPublisher{})
-		if told, _ := r.told(); told != 0 {
+		if told := r.told(); told != 0 {
 			t.Fatalf("%d owner-steps are queued after the first one left, want none", told)
 		}
 		toldOnceAfterTheEnd(t, r)
@@ -307,7 +307,7 @@ func TestASilenceSweptWhileItsAcceptanceNoticeWaitsIsToldOnceItLeaves(t *testing
 		if _, err := intake.ApplyFact(r.ctx, r.pool, "supervise", minted[0].ID, minted[0].Fact, ownerEngine(t, r.st, r.records, left.Add(time.Minute))); err != nil {
 			t.Fatalf("apply the delayed fact %s: %v", minted[0].ID, err)
 		}
-		if told, _ := r.told(); told != 0 {
+		if told := r.told(); told != 0 {
 			t.Fatalf("the fact minted before the notice ended and applied after it queued %d owner-steps, want none", told)
 		}
 		toldOnceAfterTheEnd(t, r)
@@ -345,7 +345,7 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 			publisher := &outboxPublisher{err: tc.refusal}
 			at := base.Add(time.Minute)
 			for attempt := 0; ; attempt++ {
-				if told, _ := r.told(); told == 0 {
+				if told := r.told(); told == 0 {
 					break
 				}
 				if attempt > 3 {
@@ -360,18 +360,18 @@ func TestARefusedNoticeIsToldOnceMoreAfterTheBound(t *testing.T) {
 			}
 			publisher.refuseWith(nil)
 			r.sweep(ended.Add(ownerBound-time.Minute), stepped)
-			if told, _ := r.told(); told != 0 {
+			if told := r.told(); told != 0 {
 				t.Fatalf("the pass within the bound of the refusal queued %d owner-steps, want none", told)
 			}
 			r.sweep(ended.Add(ownerBound+time.Minute), stepped)
-			if told, _ := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
+			if told := r.told(); told != 1 || architectStarts(t, r.pool, r.issue.Key) != 0 {
 				t.Fatalf("the pass past the bound of the refusal queued %d owner-steps and %d starts, want one owner-step and no start",
 					told, architectStarts(t, r.pool, r.issue.Key))
 			}
 			before := len(publisher.publishes())
 			r.deliver(ended.Add(ownerBound+2*time.Minute), publisher)
 			published := publisher.publishes()
-			if told, _ := r.told(); told != 0 || len(published) != before+1 || published[len(published)-1].message != "owner-step on LEGION-208" {
+			if told := r.told(); told != 0 || len(published) != before+1 || published[len(published)-1].message != "owner-step on LEGION-208" {
 				t.Fatalf("after the cause cleared %d owner-steps are queued and the publishes are %+v, want the owner-step published", told, published[before:])
 			}
 		})
@@ -544,9 +544,9 @@ func TestEveryEndOfAnOwnerStepRowMarksTheEndOfItsNotice(t *testing.T) {
 // architect runs, the row is published to that claim's role topic, and no publish goes to the
 // root's architect.
 //
-// Under the core an operator-suspended architect cannot take the notice, so the core writes it on
-// the child's issue at once with one alert, and nothing is published to either architect. A
-// published row ends at Envoy's receipt.
+// Under the core an architect whose claim failed, with no start of it queued, cannot take the
+// notice, so the core writes it on the child's issue at once with one alert, and nothing is
+// published to either architect. A published row ends at Envoy's receipt.
 //
 // The control: the route of every other notice (record.OwningArchitect) publishes the row to the
 // root's architect.
@@ -560,9 +560,9 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 			t.Fatalf("supervise the root's architect: %v", err)
 		}
 	}
-	t.Run("its own architect suspended by the operator", func(t *testing.T) {
+	t.Run("its own architect failed", func(t *testing.T) {
 		t.Parallel()
-		c := newEndCase(t, endAtChild, supervise.StateSuspended, 1)
+		c := newEndCase(t, endAtChild, supervise.StateFailed, 1)
 		superviseRoot(t, c.sup)
 		enqueueOutbox(t, c.pool, c.records, mustOutboxRow(t, c.key, ownerStepOf("default", 1), c.at.Add(-time.Minute)))
 		publisher := &outboxPublisher{}
@@ -574,7 +574,7 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 		}
 		posts := runner.dispatch.(*noticeDispatch).postsOn(c.key)
 		if topics := publisher.topics(); len(topics) != 0 || len(posts) != 1 || !strings.Contains(posts[0], "owner-step: ") || outboxRows(t, c.pool) != 0 {
-			t.Fatalf("while the child's own architect is suspended the outbox published to %q, wrote %q on %s and holds %d rows; want nothing published, the owner-step written on the child's issue once and the row ended",
+			t.Fatalf("while the child's own architect has failed the outbox published to %q, wrote %q on %s and holds %d rows; want nothing published, the owner-step written on the child's issue once and the row ended",
 				publisher.topics(), posts, c.key, outboxRows(t, c.pool))
 		}
 	})
@@ -599,40 +599,6 @@ func TestAChildsOwnerStepWaitsForItsOwnArchitect(t *testing.T) {
 			t.Fatalf("%d rows are left after Envoy's receipt, want none", rows)
 		}
 	})
-}
-
-// backstop_minutes is below worker_silence_minutes, and the owner reported no wait. The backstop
-// the release of the owner's pod arms fires before the silence bound: no owner-step is queued, no
-// wake is spent, and the backstop is armed again where the bound ends. On a clock moved past the
-// bound, its fire queues exactly one owner-step and the wake of the owner's claim, with no act of
-// the operator.
-//
-// The control: a fire that does not read the silence bound tells the step and spends the wake at
-// its first fire, before the bound.
-func TestAReleasedOwnersBackstopWaitsOutTheSilenceBound(t *testing.T) {
-	t.Parallel()
-	base := time.Now().UTC().Truncate(time.Second)
-	since := base.Add(-5 * time.Minute)
-	r := newOwnerRig(t, ownerAt{state: supervise.StateSuspended, by: supervise.SuspendedByReleased, stepped: since, started: since})
-	r.releaseWith(10 * time.Minute)
-	r.fire(base.Add(10 * time.Minute))
-	if told, wakes := r.told(); told != 0 || wakes != 0 {
-		t.Fatalf("the fire before the silence bound queued %d owner-steps and %d wakes, want none", told, wakes)
-	}
-	again := r.backstops()
-	if len(again) != 1 {
-		t.Fatalf("after the fire the owner has the open backstops %v, want the one armed again", again)
-	}
-	bound := since.Add(ownerBound)
-	for _, due := range again {
-		if !due.Equal(bound) {
-			t.Fatalf("the backstop is armed again for %s, want the end of the silence bound %s", due, bound)
-		}
-	}
-	r.fire(bound.Add(time.Minute))
-	if told, wakes := r.told(); told != 1 || wakes != 1 {
-		t.Fatalf("the fire past the silence bound queued %d owner-steps and %d wakes, want one of each", told, wakes)
-	}
 }
 
 // upgradeRig is a store the release before this one wrote: LEGION-208 a root in implementing, and
@@ -672,7 +638,7 @@ func newUpgradeRig(t *testing.T, state supervise.ClaimState, agentIsAbove bool) 
 		t.Fatalf("upgrade the earlier writer's acceptance: %v", err)
 	}
 	r.st = outboxTreeStore(t, r.pool, root.Key)
-	putOwnerClaim(t, r.st, r.own, root.Key, upgradeChild, state, "", "ses-child")
+	putOwnerClaim(t, r.st, r.own, root.Key, upgradeChild, state, "ses-child")
 	return r
 }
 

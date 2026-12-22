@@ -426,24 +426,6 @@ func (w *workflowRuntime) repairOwnersAcceptances(ctx context.Context) error {
 	return nil
 }
 
-// repairCutoverMergers applies the boot's one-time repair of the mergers the `awaiting_merge`
-// cutover left stopped (intake.CutoverMergerRepair, workflow's cutoverMergerRepair), under the
-// one event id the project keeps for it, so processed_events records that it ran and a later
-// boot's apply is a duplicate that repairs nothing. run applies
-// it after the listing's reconcile and the roots' catch-up and before the consumers start, so no
-// wake of the boot comes before it. A duplicate runs no handler, and the boot still writes its one
-// record of the repair, so this logs it: the repair owed a start to no merger.
-func (w *workflowRuntime) repairCutoverMergers(ctx context.Context) error {
-	result, err := intake.ApplyFact(ctx, w.pool, "daemon", "cutover-merger-repair:"+w.dispatchProject, intake.CutoverMergerRepair{}, w.handlers...)
-	if err != nil {
-		return fmt.Errorf("apply the cutover merger repair of %s: %w", w.dispatchProject, err)
-	}
-	if result.Duplicate {
-		w.log.Info("cutover merger repair: owed a start to 0 mergers; the repair ran at an earlier boot", "count", 0, "issues", []string{})
-	}
-	return nil
-}
-
 // openUncountedRuns gives each run no start of this release counted, which an issue of the
 // project stands in at the boot, an open row in step_starts (workflow's OpenUncountedRuns), in one
 // transaction of its own under the lock every fact applies under. run runs it before the listing's

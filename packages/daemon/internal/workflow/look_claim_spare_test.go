@@ -41,7 +41,7 @@ func TestTheMergesCloseSparesTheClaimTheLookRunsOn(t *testing.T) {
 	if !started {
 		t.Fatalf("look 1 did not start on %s: the case's premise", second)
 	}
-	for _, op := range []string{"issue_close", "suspend"} {
+	for _, op := range []string{"issue_close", "end_session"} {
 		for _, row := range superviseRowsOf(t, rig.pool, "LEGION-209", op) {
 			token, err := row.ClaimOf("legion", "LEGION-209")
 			if err != nil {

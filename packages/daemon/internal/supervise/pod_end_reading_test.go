@@ -99,7 +99,7 @@ func TestAnEndTheDaemonItselfMadeIsChargedTheDeathItAlwaysWas(t *testing.T) {
 		displaced bool
 		want      Budgets
 	}{
-		{name: "an issue close or idle release teardown", want: Budgets{LaunchFailures: 1, Deaths: 1}},
+		{name: "an issue close", want: Budgets{LaunchFailures: 1, Deaths: 1}},
 		{name: "a relaunch's replacement of the pod", displaced: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -605,10 +605,8 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 		cause     string
 	}{
 		{name: "an end from outside the pod in a turn", reading: runtime.PodEndNotOurs, cause: endFromOutside},
-		{name: "an end from outside the pod in a turn a suspension is held for", held: true, reading: runtime.PodEndNotOurs, cause: endFromOutside},
 		{name: "an end from outside the pod with no work outstanding", idle: true, reading: runtime.PodEndNotOurs, cause: endFromOutside},
 		{name: "the daemon's replacement of the pod in a turn", displaced: true, cause: endDisplaced},
-		{name: "the daemon's replacement of the pod in a turn a suspension is held for", held: true, displaced: true, cause: endDisplaced},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -622,8 +620,8 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 			}
 			h.reportActivity("subagent")
 			if tc.held {
-				held := RequestSuspend{Claim: h.token, By: SuspendedByOperator, Reason: "the operator is draining the daemon"}
-				if err := h.handle(held); !errors.Is(err, ErrSuspendHeld) {
+				held := RequestEnd{Claim: h.token, Reason: "the tree lingers"}
+				if err := h.handle(held); !errors.Is(err, ErrInTurn) {
 					t.Fatalf("the suspension answered %v, want it held for the turn's end", err)
 				}
 			}
@@ -636,8 +634,8 @@ func TestAnEndFromOutsideThePodIsToldAsSuchAndOnlyTheDaemonsReplacementAsAReplac
 			h.wantEndedLine(tc.cause)
 			sent := len(h.prompts())
 			if tc.held {
-				h.wantState(StateSuspended)
-				h.must(RequestResume{Claim: h.token, By: SuspendedByOperator})
+				h.wantState(StateQueued)
+				h.must(RequestSpawn{Claim: h.token, Exempt: true})
 				h.reach(StateReady)
 			} else {
 				h.relaunched()

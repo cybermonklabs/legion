@@ -65,7 +65,7 @@ func steppedAt(t *testing.T, pool *pgxpool.Pool, token claim.Token, at time.Time
 func seedPhaseWorker(t *testing.T, pool *pgxpool.Pool, key, rank string, stands phase.Phase, role claim.Role, lastStep time.Time) {
 	t.Helper()
 	working := seedQuietRoot(t, pool, key, rank, stands)
-	token := putWorkerClaim(t, pool, key, key, role, working.Generation, supervise.StateReady, "")
+	token := putWorkerClaim(t, pool, key, key, role, working.Generation, supervise.StateReady)
 	steppedAt(t, pool, token, lastStep)
 }
 

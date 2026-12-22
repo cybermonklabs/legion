@@ -244,7 +244,7 @@ type Issue struct {
 	// fact, and a copy read before the clear would otherwise owe the members a second return.
 	MembersOwed bool
 	// TreeGeneration is the tree's run, read on a tree root: what fences each member's idle
-	// release, its suspension and its design-news credits, and the run of the tree's architect.
+	// release, the end of its sessions and its design-news credits, and the run of the tree's architect.
 	// A root's next change raises the root's Generation and leaves it, so the members and the
 	// tree's architect run on. Only a rerun of the whole tree raises it (ClearTreeGeneration). A
 	// record starts at its own generation where it gives none, and it is read through TreeRun,

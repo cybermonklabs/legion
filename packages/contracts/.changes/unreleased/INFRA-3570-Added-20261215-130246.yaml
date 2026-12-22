@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The claim view of `LegionStateResponse` and `LegionIssueRecordResponse` reads three optional keys of daemon API contract entry `20261222043508` (`claim-registration-view`): `registrationDeadline`, a timestamp; `launchFailures`, a non-negative integer; and `launchFailureLimit`, a positive integer. The daemon serves them only while it watches a starting agent's process for registration, and serves none of them to a caller below the entry.
+time: 2026-12-15T13:02:46Z
+custom:
+  Issue: INFRA-3570

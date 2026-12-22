@@ -15,7 +15,7 @@ import { budgetLabel } from "./capability-report";
  * - A held report keeps the `measuredAt` of the measurement that made it, and `measuredAt` is what
  *   the daemon ranks reports by, so a report held through a long turn reaches the daemon carrying
  *   its own older time rather than the time it left.
- * - A ready the daemon refuses — a suspended, retired or unregistered claim among the reasons — is
+ * - A ready the daemon refuses — a queued, retired or unregistered claim among the reasons — is
  *   this machine's refusal path, never a silent success: the report is dropped, the refusal is
  *   logged with the claim and the issue, and the next attempt measures afresh.
  * - "Every row present" is read over the session's own six rows, which mirror the daemon's live

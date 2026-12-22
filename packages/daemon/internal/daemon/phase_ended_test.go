@@ -20,37 +20,6 @@ import (
 var endedByTheWait = record.PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
 	Reason: "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo)"}
 
-// A released role's woken session claims its role only after the core has published: the message
-// is published with keep, the listener keeps it for the role's next holder, which the woken session
-// is, and the pod is woken once. Published with keep: false, the message would meet the no-holder
-// answer and be kept nowhere, and the stopped worker would go on with the phase the wait ended.
-// The first attempt publishes and wakes together, and the row ends at Envoy's receipt that the
-// woken session took the kept copy (keptAcrossTheWake).
-func TestAPhaseEndedMessageForAReleasedPodIsKeptForItsWokenSession(t *testing.T) {
-	t.Parallel()
-	keptAcrossTheWake(t, endedByTheWait, claim.RoleTester, endedByTheWait.Message("LEGION-208"))
-}
-
-// A phase-ended message to a released role whose resume the wake pacing parks, as a hook prompt
-// is (TestAHookPromptWaitsOutTheParkedWakeOfItsReleasedPod). Under the core the first attempt
-// publishes the message kept, once, the row waits for Envoy's receipt through the park as a
-// routine wait, and a park longer than the core's bound sees the message written on its issue at
-// the bound (keptAfterTheParkedWake).
-func TestAPhaseEndedMessageWaitsOutTheParkedWakeOfItsReleasedPod(t *testing.T) {
-	t.Parallel()
-	keptAfterTheParkedWake(t, endedByTheWait, claim.RoleTester, endedByTheWait.Message("LEGION-208"))
-}
-
-// An operator's resume of a released role whose resume the wake pacing parked launches the claim
-// at once (supervise's dropWakeFor), as for a hook prompt
-// (TestAHookPromptFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound). The message was published
-// kept at the first attempt, the attempt at the bound publishes nothing more, and the receipt ends
-// the row (keptAfterAnOperatorsResume).
-func TestAPhaseEndedMessageFollowsAnOperatorsResumeOfItsParkedWakeWithinTheBound(t *testing.T) {
-	t.Parallel()
-	keptAfterAnOperatorsResume(t, endedByTheWait, claim.RoleTester, endedByTheWait.Message("LEGION-208"))
-}
-
 // A relaunch the wake pacing parks over a process the claim still records holds no phase-ended
 // row, as it holds no hook prompt (TestARelaunchParkedOverALiveProcessHoldsNoRow): the claim's live
 // session can take a publish now, so the row's first attempt publishes the message to the

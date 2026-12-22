@@ -105,16 +105,12 @@ type noticeJob struct {
 	supersededCatchUp bool
 	liveOnly          bool
 	checksRed         *record.ChecksRedBasis
-	// wakeMark is the pause the row was held by, which a start of its role wakes it under
-	// (wakeForDelivery).
-	wakeMark int64
-	// startHold is what holds the core's start of the target at an attempt, a released role's
-	// design gate among them: a wait error leaves the start owed for the row's next attempt. nil
-	// holds nothing.
+	// startHold is what holds the core's start of the target at an attempt, a merger's design gate
+	// among them: a wait error leaves the start owed for the row's next attempt. nil holds nothing.
 	startHold func(ctx context.Context) error
-	// wakeKind is the wake the core's start of a role takes: "" for the outbox's own delivery wake
-	// (wakeForDelivery), pods.WakeRoleMessage for the workflow's wake of a role message
-	// (roleMessageWake).
+	// wakeKind is the message the core's start of a role names: pods.WakeRoleMessage for a role
+	// message, which starts at once (roleMessageWake), and "" for every other message, whose start
+	// first waits for a launch the wake pacing parked (startTarget).
 	wakeKind string
 }
 

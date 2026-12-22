@@ -44,7 +44,7 @@ func newCreditRig(t *testing.T) *creditRig {
 	// The root stands in reviewing, and its holder took the version the gate stands at, so the
 	// child's holder is the one row the tree owes anything.
 	r.told(reconcileRoot, record.AudienceHolder, 5)
-	r.token = r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, "", 1)
+	r.token = r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
 	r.store = outboxTreeStore(t, r.pool)
 	return r
 }

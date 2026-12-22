@@ -154,31 +154,16 @@ func TestAHookPromptNoSessionHeldForAnHourEndsWithAMessageOnTheIssue(t *testing.
 	}
 }
 
-// A failed or retired claim cannot take its prompt. The daemon posts the prompt on its issue
-// and sends one alert without publishing to the role. An evicted retired claim gives the same
-// result when the daemon reads it from the store.
+// A failed claim cannot take its prompt. The daemon posts the prompt on its issue and sends one
+// alert without publishing to the role. A queued claim, whose session ended and was kept, holds its
+// role and is started again, so it is not such a role.
 func TestAHookPromptToARoleThatIsNotComingEndsAtOnceWithAMessageOnTheIssue(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		state   supervise.ClaimState
-		evicted bool
-	}{
-		{state: supervise.StateFailed},
-		{state: supervise.StateRetired},
-		{state: supervise.StateRetired, evicted: true},
-	} {
-		state := tc.state
-		name := string(state)
-		if tc.evicted {
-			name += " and evicted"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, state := range []supervise.ClaimState{supervise.StateFailed} {
+		t.Run(string(state), func(t *testing.T) {
 			runner, sup, pool, publisher, _ := unheldHookRunner(t)
 			outputs := captureNoticeOutputs(t, runner)
-			token := mustClaimToken(t, "LEGION-208", claim.RoleImplementer)
-			if tc.evicted {
-				evictedRetiredClaim(t, sup, pool, token, claim.RoleImplementer)
-			} else if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token,
+			if _, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: mustClaimToken(t, "LEGION-208", claim.RoleImplementer),
 				Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleImplementer, Generation: 1, ServingGeneration: 1,
 				State: state}, ""); err != nil {
 				t.Fatalf("create the %s implementer's claim: %v", state, err)
@@ -243,29 +228,26 @@ func TestEachHookPromptItsRoleCannotTakeIsWrittenOnItsIssueOnce(t *testing.T) {
 	}
 }
 
-// A released role's woken session can claim its role only after several of the row's attempts.
-// The prompt reaches it once, the pod is woken once, and nothing is posted on the issue. Under the
-// core the first attempt publishes the prompt with a keep time and starts the role: Envoy keeps it
-// for the role's next session, the attempts before the claim publish nothing more, and once the
-// woken session holds the role Envoy hands it the kept copy, whose receipt ends the row.
-func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testing.T) {
+// A queued role, whose session ended and was kept, takes its prompt only once its next session
+// holds the role, which can come after several of the row's attempts. Under the core the first
+// attempt publishes the prompt with a keep time: Envoy keeps it for the role's next session, the
+// attempts before that publish nothing more, and once a session holds the role Envoy hands it the
+// kept copy, whose receipt ends the row. Nothing is posted on the issue.
+func TestAHookPromptReachesItsQueuedRoleAfterAClaimSlowerThanTwoRetries(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	runner, _, pool, publisher, topic := unheldHookRunner(t)
 	outputs := captureNoticeOutputs(t, runner)
-	machine := recordedReleasedClaim(t, runner, claim.RoleImplementer)
+	recordedQueuedClaim(t, runner, claim.RoleImplementer)
 	hookRowMadeAt(t, runner, pool, firedHook, time.Now().Add(-time.Minute))
 
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("the row's first attempt: %v", err)
 	}
 	if attempts, delivered := publisher.snapshot(); attempts != 1 || len(delivered) != 0 || len(publisher.keptCopies()) != 1 {
-		t.Fatalf("the first attempt made %d publishes, %d delivered, %d kept; want the one publish, kept, beside the start", attempts, len(delivered), len(publisher.keptCopies()))
+		t.Fatalf("the first attempt made %d publishes, %d delivered, %d kept; want the one publish, kept", attempts, len(delivered), len(publisher.keptCopies()))
 	}
-	if held := machine.Claim(); held.Released() {
-		t.Fatalf("the implementer is %s by %s after the first attempt, want the core's start to have woken it", held.State, held.SuspendedBy)
-	}
-	// Two attempts, each past the row's backoff, while the woken session has claimed nothing.
+	// Two attempts, each past the row's backoff, while no session has claimed the role.
 	for step := 1; step <= 2; step++ {
 		drainAt(t, runner, time.Duration(step)*time.Minute, "an attempt before the claim")
 		if attempts, _ := publisher.snapshot(); attempts != 1 {
@@ -275,7 +257,7 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 			t.Fatalf("after attempt %d: hook-prompt rows left = %d, want the row still waiting", step+1, left)
 		}
 	}
-	// The woken session holds the role now, and Envoy hands it the kept copy.
+	// A session holds the role now, and Envoy hands it the kept copy.
 	publisher.setAbsent()
 	kept := publisher.keptCopies()
 	if kept[0].topic != topic || kept[0].message != firedHook.Message("LEGION-208") {
@@ -286,9 +268,6 @@ func TestAHookPromptReachesItsWokenRoleAfterAClaimSlowerThanTwoRetries(t *testin
 		t.Fatalf("hook-prompt rows left = %d after Envoy's receipt, want the row finished", left)
 	}
 	outputs.requireCount(t, "LEGION-208", 0)
-	if resumes := podResumes(t, pool, "LEGION-208"); resumes != 1 {
-		t.Fatalf("recorded resumes = %d, want the one start the row's first attempt made", resumes)
-	}
 }
 
 // A hook prompt that ends undelivered tells no other agent: it is written on its issue, and the

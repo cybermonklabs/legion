@@ -60,12 +60,12 @@ func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.
 		claim supervise.Claim
 	}{
 		{"a spawn of a queued claim", supervise.Claim{State: supervise.StateQueued}},
-		{"a resume by rule of a claim the daemon suspended", supervise.Claim{State: supervise.StateSuspended, Generation: 1,
-			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl", SuspendedBy: supervise.SuspendedByDaemon}},
+		{"a resume by rule of a claim the daemon suspended", supervise.Claim{State: supervise.StateQueued, Generation: 1,
+			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}},
 		{"a retry of a failed claim", supervise.Claim{State: supervise.StateFailed, Generation: 1,
 			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl",
 			Failure: "launch failures ran out", FailureCause: supervise.CauseNeverRegistered, FailedAt: time.Now().UTC()}},
-		{"a retry of a retired claim", supervise.Claim{State: supervise.StateRetired, Generation: 1,
+		{"a retry of a retired claim", supervise.Claim{State: supervise.StateQueued, Generation: 1,
 			Session: "ses-implementer", SessionFile: "/tmp/implementer.jsonl"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -149,9 +149,9 @@ func TestAStartRowWhoseClaimTheMachineFindsLeftEndsOnceWithoutARetry(t *testing.
 				t.Fatalf("the runtime started %d processes for a start the issue left, want none", started)
 			}
 			got := startLeftWithin(t, "the implementer's claim, read through its machine's lock", machine.Claim)
-			if got.State != before.State || got.SuspendedBy != before.SuspendedBy || got.Failure != before.Failure || got.Session != before.Session {
-				t.Fatalf("the claim after the refused start = %s by %q, failure %q, session %q; want it as it was: %s by %q, failure %q, session %q",
-					got.State, got.SuspendedBy, got.Failure, got.Session, before.State, before.SuspendedBy, before.Failure, before.Session)
+			if got.State != before.State || got.Failure != before.Failure || got.Session != before.Session {
+				t.Fatalf("the claim after the refused start = %s, failure %q, session %q; want it as it was: %s, failure %q, session %q",
+					got.State, got.Failure, got.Session, before.State, before.Failure, before.Session)
 			}
 		})
 	}

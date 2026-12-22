@@ -57,7 +57,7 @@ type idleRigListener struct {
 // the wake report of a pod woken only by that report, as a message routed straight onto the
 // stream wakes one, comes ten seconds after the message rather than a minute after it, and the
 // pod comes back after its launch on top of that. The held-stop pod's stop lasts longer than this
-// wait (idleRigStopDelay), so the listener's report of its stored copy comes during the release,
+// wait, so the listener's report of its stored copy comes during the release,
 // as the send route's report does.
 const idleRigAgentWait = 10 * time.Second
 

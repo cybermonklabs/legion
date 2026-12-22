@@ -13,8 +13,8 @@ import (
 // holder is told. It is how the daemon reaches a worker with something to read rather than a task
 // to do - a settled head's check results, which move nothing (workflow's tellChecks).
 // A conflict notice (Conflict set) describes an ongoing conflict, not a past event. Its row waits
-// for the recipient's session, wakes a released role, and is checked against the current issue,
-// pull request and the notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
+// for the recipient's session, and is checked against the current issue, pull request and the
+// notice's owner on the record (PullRequest.ConflictNotice) at each attempt.
 type RoleMessage struct {
 	Role     string            `json:"role"`
 	Body     string            `json:"body"`

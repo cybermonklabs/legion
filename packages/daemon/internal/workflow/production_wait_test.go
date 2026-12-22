@@ -541,7 +541,7 @@ func TestNothingOfThePodIsDeletedInVerifying(t *testing.T) {
 	rig.read(waitRoot, answerOf(waitRoot, nil, noResult("c-after", waitRootMerge)))
 	wake := rig.now.Add(time.Hour)
 	rig.report(waitRoot, 1, "pending", "production runs yesterday's build", &wake)
-	if suspended := superviseRequests(t, rig.pool, "suspend"); len(suspended) != 0 {
+	if suspended := superviseRequests(t, rig.pool, "end_session"); len(suspended) != 0 {
 		t.Fatalf("suspend rows after the look's end = %v, want the checking session kept live", suspended)
 	}
 	rig.lastLook(waitRoot)

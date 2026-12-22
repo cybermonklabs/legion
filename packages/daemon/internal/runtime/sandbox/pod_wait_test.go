@@ -58,7 +58,7 @@ func refusalContext(t *testing.T, g *rig) context.Context {
 func podBuiltBeforeChecker(t *testing.T, g *rig) runtime.Locator {
 	t.Helper()
 	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
-	if err := g.r.Suspend(g.ctx, loc); err != nil {
+	if err := g.r.Stop(g.ctx, loc); err != nil {
 		t.Fatal(err)
 	}
 	broker := g.opts.AgentSecrets
@@ -238,10 +238,10 @@ func TestAPodBuiltBeforeARoleDriftsOnItsRoles(t *testing.T) {
 	}
 }
 
-// A launch the supervisor makes itself — an operator's resume of a deployment role's claim, which
-// reaches the runtime with no outbox row to wait on — meets the same refusal through
-// Resume, and its text names the pod and the role, so the operator who reads the claim's last
-// start failure can tell which pod holds the role back. The resume runs under refusalBound.
+// A launch the supervisor makes itself — the relaunch of a deployment role's claim after its
+// process died — resumes its saved session with no outbox row to wait on. It meets the same
+// refusal through Resume, and its text names the pod and role, so the operator can tell which pod
+// holds the role back. The resume runs under refusalBound.
 func TestALaunchTheSupervisorMakesIntoAPodBuiltWithoutItsRoleIsRefusedNamingThePodAndTheRole(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)

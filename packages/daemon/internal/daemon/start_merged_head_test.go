@@ -322,7 +322,7 @@ func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *te
 					attempt, len(calls), method)
 			}
 		}
-		if held := r.claimOf(key, claim.RoleImplementer); held.State != supervise.StateSuspended {
+		if held := r.claimOf(key, claim.RoleImplementer); held.State != supervise.StateQueued {
 			t.Fatalf("after attempt %d the implementer's claim is %s, want it still suspended: no role starts while the start waits", attempt, held.State)
 		}
 		r.wantNothingSent(key, claim.RoleImplementer)

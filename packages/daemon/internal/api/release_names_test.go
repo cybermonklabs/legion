@@ -32,7 +32,7 @@ func TestTheReleaseNamesRouteFreesOnlyWhatTheBrokerCarriesNothingOf(t *testing.T
 	h, broker := sessionHoldHarness(t)
 	owner, boot := h.podRole("LEGION-901", claim.RoleImplementer, 1)
 	h.readyAt(owner, "ses_first", h.registered(boot, "ses_first"))
-	boot = h.freshSession(owner, "ses_first", 2)
+	boot = h.freshSession(owner, 2)
 	h.readyAt(owner, "ses_second", h.registered(boot, "ses_second"))
 	// Another role, so the broker recorder tells the two claims' enrollments apart (enrolledAs).
 	other, otherBoot := h.podRole("LEGION-902", claim.RoleTester, 1)

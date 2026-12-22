@@ -80,15 +80,23 @@ var (
 	GateClosed = json.RawMessage(`"closed"`)
 )
 
-// FieldChange is one field a write moved. Role names the claim's role on a claim change, and is
-// empty on a change of any other field; Step names the design gate's step (record.DesignStep) on a
-// designGate change, and is empty on a change of any other field. Old and New are the field's
-// values before and after the write, each encoded as the state route serves it at that issue: a
-// phase string, a tree key, a slot's index, the waitingOn object, a claim's state, the running
-// step's role, or null where the issue holds none (and as Old on the issue's first write); a
-// designGate change's are GateOpen, GateClosed or Null, which the route serves no member of. They
-// are raw JSON so that a null stays null and a value is the route's own encoding. A change carries
-// both, so a nil value is refused: null is written as null (Null).
+// FieldInTurn is the field a published change names beside a claim's from the daemon API's
+// claim-words entry on: whether the claim of its role is in a turn, true, false, or null where the
+// issue holds no claim of that role. No row queues it: a row's claim change keeps the stored states
+// it moved between, and the lane's executor reads the claim's word and this field from them
+// (api.StateChangesAt), so it is no member of Fields.
+const FieldInTurn Field = "inTurn"
+
+// FieldChange is one field a write moved. Role names the claim's role on a claim change and on an
+// inTurn change, and is empty on a change of any other field; Step names the design gate's step
+// (record.DesignStep) on a designGate change, and is empty on a change of any other field. Old and
+// New are the field's values before and after the write: in a row, a phase string, a tree key, a
+// slot's index, the waitingOn object, the state a claim is stored in, the running step's role, or
+// null where the issue holds none (and as Old on the issue's first write); in a published change,
+// each as the state route serves it at that issue, a claim's word and its inTurn among them
+// (api.StateChangesAt); a designGate change's are GateOpen, GateClosed or Null, which the route
+// serves no member of. They are raw JSON so that a null stays null and a value is the route's own
+// encoding. A change carries both, so a nil value is refused: null is written as null (Null).
 type FieldChange struct {
 	Field Field           `json:"field"`
 	Role  claim.Role      `json:"role,omitempty"`

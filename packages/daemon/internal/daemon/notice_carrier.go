@@ -24,6 +24,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // carryNoticeFallback returns a hold when the carrier did not take its effect and
@@ -148,25 +150,88 @@ func (r *outbox) escalate(ctx context.Context, row record.OutboxRow, n record.No
 	return outcome, err
 }
 
-// startTarget carries out the core's start of t: a released claim of a role is woken. A role
-// message's start takes the workflow's wake of a role message (roleMessageWake), the wake Envoy's
-// report of a kept message takes, whose start row gives
-// the role its task; every other start takes the outbox's own delivery wake (wakeForDelivery). A
-// start that cannot be taken now, a release of the issue still standing among them, fails the
-// attempt, and the start is carried out at the row's next one.
+// startTarget carries out the core's start of t, which the core asks for before the publish once
+// roleHolder read the role's claim as one Legion can start. A claim whose session ended (queued,
+// its session kept) is started by one start row of its role (startSessionEnded); a start already
+// queued for the role, or a launch under way, takes the start instead, so many notices make one
+// start. A role message besides tells the role of the message as Envoy's report of a message held
+// for it does (roleMessageWake), which moves a launch waiting in the pacing ahead of the launches
+// that carry no message. A start of any other message first waits for a launch the wake pacing
+// parked over no process (parkedLaunch), as the delivery waited for it. A start that cannot be
+// taken now fails the attempt, and the start is carried out at the row's next one.
 func (r *outbox) startTarget(ctx context.Context, t notice.Target, job noticeJob) error {
 	if t.Controller() {
 		return errors.New("the notice core cannot start a controller")
 	}
 	token := claim.Token(t.Role())
+	if job.wakeKind != pods.WakeRoleMessage {
+		if launch := r.claimLaunchOf(token); launch.parked {
+			return r.parkedWait(launch.turn, fmt.Sprintf("%s waits for %s's reserved launch", job.what, token))
+		}
+	}
+	if err := r.startSessionEnded(ctx, token, job.what); err != nil {
+		return err
+	}
 	if job.wakeKind == pods.WakeRoleMessage {
 		return r.roleMessageWake(ctx, token, job.what)
 	}
-	_, turn, err := r.wakeForDelivery(ctx, token, job.what, job.wakeMark)
-	if err == nil && !turn.IsZero() {
-		return r.parkedWait(turn, fmt.Sprintf("%s waits for %s's reserved launch", job.what, token))
+	return nil
+}
+
+// startSessionEnded queues one start of token's claim where its session ended (queued, its session
+// kept) and its issue can run it: the issue and its tree's root are in the workflow, backlog not
+// among it, and the tree does not linger. The start resumes the session the claim kept
+// (workflow.SessionEndedStartRow). A start that brings the role work, already queued
+// (record.RoleRun.StartQueued), takes the start, and a claim that is not queued (launching,
+// running, failed) or keeps no session starts nothing here.
+func (r *outbox) startSessionEnded(ctx context.Context, token claim.Token, what string) error {
+	if r.pool == nil || r.records == nil {
+		return nil
 	}
-	return err
+	held, err := r.heldClaim(ctx, nil, token)
+	if err != nil {
+		return err
+	}
+	if held.State != supervise.StateQueued || held.Session == "" {
+		return nil
+	}
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := r.records.Issue(ctx, tx, held.Issue)
+		if err != nil || issue == nil {
+			return err
+		}
+		root := issue
+		if issue.Tree != "" && issue.Tree != issue.Key {
+			if root, err = r.records.Issue(ctx, tx, issue.Tree); err != nil {
+				return err
+			}
+		}
+		if root == nil || !record.InWorkflow(*issue) || !record.InWorkflow(*root) || root.Lingers() {
+			return nil
+		}
+		run, err := r.records.RoleRun(ctx, tx, token, *issue, held.Role)
+		if err != nil {
+			return err
+		}
+		if run.StartQueued() {
+			return nil
+		}
+		named, err := record.SuperviseClaimNamed(r.project, issue.Key, held.Role, token)
+		if err != nil {
+			return err
+		}
+		start, err := record.NewOutboxRow(issue.Key, workflow.SessionEndedStartRow(*issue, held.Role, named, pods.WakeRoleMessage, string(token)), r.now())
+		if err != nil {
+			return err
+		}
+		if err := r.records.Enqueue(ctx, tx, start); err != nil {
+			return err
+		}
+		pg.OnCommit(ctx, func() {
+			r.log.Info("outbox notice starts the role whose session ended", "issue", issue.Key, "claim", string(token), "what", what)
+		})
+		return nil
+	})
 }
 
 func (r *outbox) noticeOnIssue(ctx context.Context, row record.OutboxRow, job noticeJob) error {

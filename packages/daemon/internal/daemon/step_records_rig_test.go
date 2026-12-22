@@ -1400,6 +1400,12 @@ type stepClaimant struct {
 	// inTurn is whether the session is in a turn the walk began on it (send's agent_start, until
 	// its agent_end): a task the daemon sends meanwhile joins that turn (workAlone).
 	inTurn bool
+	// busyTurn is whether the agent is in a turn of its own, one no task of the daemon's began (an
+	// Envoy message's), from before it says ready (workerInATurn) until endBusyTurn: serve answers
+	// each get_state streaming and each prompt busy (busyAnswer), as Oh My Pi refuses a prompt while
+	// a turn streams, and busied counts those refusals. mu guards both.
+	busyTurn bool
+	busied   int
 	// startMark is the length of the rig's log when send last began a turn of the walk's, once every
 	// turn alone queued before it had written its frames (send): the daemon's next start line of the
 	// claim after the mark is that turn's (ownTurnStarted). It is -1 where that agent_start found
@@ -1469,12 +1475,31 @@ func (r *stepRecordsRig) worker(role claim.Role) *stepClaimant {
 // registered, or the launch the daemon makes now, registered and ready under a session of its own.
 // Its shim counts the agent's calls (dialCountingShim).
 func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
-	t := r.t
-	t.Helper()
+	r.t.Helper()
 	token := r.tokenOf(issue, role)
 	if c, ok := r.claims[token]; ok {
 		return c
 	}
+	return r.launched(token, issue, role, false)
+}
+
+// workerInATurn is role's claimant on the walk's issue, from the launch the daemon makes now, whose
+// agent is in a turn of its own as it says ready (stepClaimant.busyTurn): the daemon's send of a
+// task is answered busy, and the task stays unsent until the turn ends (endBusyTurn).
+func (r *stepRecordsRig) workerInATurn(role claim.Role) *stepClaimant {
+	r.t.Helper()
+	token := r.tokenOf(r.key, role)
+	if _, ok := r.claims[token]; ok {
+		r.t.Fatalf("%s is registered already, so its agent cannot be in a turn of its own as it says ready", token)
+	}
+	return r.launched(token, r.key, role, true)
+}
+
+// launched is the claimant of token, role's claim of issue, on the launch the daemon makes now:
+// registered and ready under a session of its own, its agent in a turn of its own where busyTurn.
+func (r *stepRecordsRig) launched(token claim.Token, issue string, role claim.Role, busyTurn bool) *stepClaimant {
+	t := r.t
+	t.Helper()
 	r.awaitLaunch(token)
 	launch := lastLaunch(t, r.rt, token)
 	r.built.mu.Lock()
@@ -1485,7 +1510,7 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 		model = stepRecordsModel
 	}
 	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: r.newSession(string(role)), model: model,
-		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
+		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8), busyTurn: busyTurn}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
@@ -1596,7 +1621,7 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypeNegotiateProtocol, Success: true})
 		case shimwire.GetState:
 			c.mu.Lock()
-			streaming := len(c.open) > 0 || c.aloneTurns.streaming()
+			streaming := len(c.open) > 0 || c.aloneTurns.streaming() || c.busyTurn
 			c.mu.Unlock()
 			data, _ := json.Marshal(shimwire.StateData{IsStreaming: &streaming})
 			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypeGetState, Success: true, Data: data})
@@ -1625,6 +1650,16 @@ func (c *stepClaimant) serve(sh *shim, d *daemon) {
 				reply(c.readTotals(f.ID))
 			}
 		case shimwire.Prompt:
+			c.mu.Lock()
+			busy := c.busyTurn
+			if busy {
+				c.busied++
+			}
+			c.mu.Unlock()
+			if busy {
+				reply(busyAnswer(f))
+				continue
+			}
 			reply(shimwire.Response{ID: f.ID, Command: shimwire.TypePrompt, Success: true})
 			if c.workAlone(sh, d, reply, f) {
 				continue
@@ -1979,21 +2014,21 @@ func (c *stepClaimant) ownTurnStarted() {
 }
 
 // waitState waits for the daemon to hold the claim in state, both as its machine publishes the
-// claim and as its store holds it. A machine publishes a claim before the write that keeps it
-// (supervise's putClaim and putClaimAndPending), and a restart's stop ends a write still in flight,
-// so a walk that went on at the published state alone could stop the daemon while its store still
-// held the claim as it was: the next boot reads only the store, and relaunches at once a claim of
-// another plugin contract that it reads out of a turn (supervise's refreshPlugin), under a boot
-// token the pane does not hold (refusedHello).
+// claim (the operator's view, claimHeldIn) and as its store holds it. A machine publishes a claim
+// before the write that keeps it (supervise's putClaim and putClaimAndPending), and a restart's
+// stop ends a write still in flight, so a walk that went on at the published state alone could stop
+// the daemon while its store still held the claim as it was: the next boot reads only the store,
+// and relaunches at once a claim of another plugin contract that it reads out of a turn
+// (supervise's refreshPlugin), under a boot token the pane does not hold (refusedHello).
 func (c *stepClaimant) waitState(state supervise.ClaimState) {
 	c.r.t.Helper()
-	var published string
+	var served api.OperatorClaim
 	var stored supervise.ClaimState
 	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
-		published, stored = c.r.d.claim(c.token).State, storedClaimState(c.r.t, c.r.st.Pool(), c.token)
-		return published == string(state) && stored == state
+		served, stored = c.r.d.claim(c.token), storedClaimState(c.r.t, c.r.st.Pool(), c.token)
+		return claimHeldIn(served, state, func() supervise.ClaimState { return stored })
 	}) {
-		c.r.t.Fatalf("%s is %s, and %s in the store, want %s in both", c.token, published, stored, state)
+		c.r.t.Fatalf("%s is served %s (inTurn %t), and %s in the store, want %s in both", c.token, served.State, served.InTurn, stored, state)
 	}
 }
 
@@ -2036,6 +2071,30 @@ func (c *stepClaimant) endTurn() {
 	for _, id := range ended {
 		c.send(shimwire.PromptResult{ID: id, AgentInvoked: true, Status: "completed"})
 	}
+}
+
+// endBusyTurn ends the agent's turn of its own that held it busy (busyTurn), as Oh My Pi ends a
+// turn no prompt began: the turn's report (settle), sent while the turn is still open, then the
+// agent_end, with no prompt's result. The daemon then sends the task it held again.
+func (c *stepClaimant) endBusyTurn() {
+	c.mu.Lock()
+	busy, sh := c.busyTurn, c.sh
+	c.mu.Unlock()
+	if !busy {
+		c.r.t.Fatalf("%s's agent is in no turn of its own to end", c.token)
+	}
+	c.reportActivity(c.r.d, sh, claim.BackgroundWork{})
+	c.mu.Lock()
+	c.busyTurn = false
+	c.mu.Unlock()
+	c.send(shimwire.AgentEnd{})
+}
+
+// busyRefusals is how many prompts the agent answered busy in its turn of its own (busyTurn).
+func (c *stepClaimant) busyRefusals() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.busied
 }
 
 // grant is a capability grant minted for this session now, as its `legion` tool mints one per

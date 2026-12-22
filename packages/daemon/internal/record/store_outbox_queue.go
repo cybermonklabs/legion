@@ -301,15 +301,6 @@ const phaseStartRow = `kind = 'supervise'
 // later one, which would delete the later task with nothing to re-place it: the issue's pending
 // delivery holds the resume pass off (StillWorked) and every completion of it is refused.
 //
-// Every insert takes a fresh number from outbox_write_mark_seq through the column's own default.
-// A row written over the one an issue owed keeps the created_at that holds its place in the
-// line, so its created_at says when the issue first came to wait and nothing about when this
-// payload was written; the write mark says the second, which is what the stop rule needs of it
-// (admit's stopOutlivedStart, and store's putClaim for what the sequence orders). A row that
-// carried the earlier row's mark would hand that rule a start written after an operator's stop
-// under the number the row took before it, and the rule would end the start the retry had just
-// written.
-//
 // Everything else of the replaced row rides over unchanged — its attempts, when it is next due
 // and the error it last recorded — so a row backing off keeps its backoff and carries the later
 // task into it. Its wait for the issue's pod (outbox.awaits_pod_since, which RetryOutbox writes)
@@ -324,9 +315,9 @@ const phaseStartRow = `kind = 'supervise'
 // replaces it: the start at the branch is part of the wait the replaced row held, which the row
 // written takes over. The replaced row may already have been queued to its worker — RetryOutbox
 // hands a row back after a failure that follows its delivery — so its start at the branch may
-// have run. That costs nothing: the send reads the issue's mark of the generation whose start at
-// the branch ran (Issue.BranchStartedGeneration) and skips a start that already ran. It rides over
-// whatever role the row written starts, since every role of the issue works the one working copy.
+// have run. That costs nothing: a start of a working copy already at the branch moves nothing
+// (workspace.StartAtBranch). It rides over whatever role the row written starts, since each role's
+// session starts its own working copy at the branch.
 // A row that names a place of its own keeps it, and a replaced row of another generation gives
 // none.
 //
@@ -414,7 +405,7 @@ func (s *Postgres) OwedStarts(ctx context.Context, tx pgx.Tx, project string) ([
 	var owed []OwedStart
 	for rows.Next() {
 		var start OwedStart
-		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.WriteMark, &start.Role, &start.Phase,
+		if err := rows.Scan(&start.Issue, &start.CreatedAt, &start.ID, &start.Role, &start.Phase,
 			&start.Generation, &start.LeaseToken, &start.Claim, &start.Stands, &start.OwedEffect); err != nil {
 			return nil, fmt.Errorf("list the starts %s owes its workers: %w", project, err)
 		}

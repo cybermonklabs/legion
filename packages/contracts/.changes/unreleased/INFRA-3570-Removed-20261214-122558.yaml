@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  `LegionStateResponse` no longer reads `strandedClaims`, the report of claims nothing would wake, which the daemon no longer serves (daemon API contract entry `20261222043509`, `claim-suspension-removed`). `LegionAgentActionResponse` is the answer of the controller's `stop` and `retry` alone, since `POST /legion/v1/agents/suspend` and `/resume` are removed routes, and `LegionClaimRequest` and `LegionFreshSessionResponse` no longer describe a suspension of the operator's or the controller's. The `suspendedBy` enumeration still admits `operator` and `controller`, and `why.state` still admits `claim_stopped`, because the daemon's rows of those fields record every value a reader from their contract on admits.
+time: 2026-12-14T12:25:58Z
+custom:
+    Issue: INFRA-3570

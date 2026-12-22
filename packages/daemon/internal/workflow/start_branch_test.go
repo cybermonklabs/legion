@@ -229,7 +229,7 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 							return resumeText(s.issue, at)
 						}, kind == "retry")
 					case "resume":
-						_, err := engine.startSuspendedOwner(ctx, tx, suspendedOwner{scope: s, role: role, root: issue}, record.Run{})
+						_, err := engine.startQueuedOwner(ctx, tx, queuedOwner{scope: s, role: role, root: issue}, record.Run{})
 						return err
 					case "silence repair":
 						return engine.repairSilence(ctx, tx, s, issue, record.RoleRun{Claim: &record.RoleClaim{}},

@@ -1,0 +1,22 @@
+{
+  "answers": [
+    {
+      "answer": "refusal",
+      "removeKeyPaths": [
+        "setting"
+      ]
+    },
+    {
+      "answer": "release-records",
+      "change": "remove"
+    }
+  ],
+  "routes": [
+    {
+      "route": "POST /legion/v1/claims/release-records",
+      "change": "remove"
+    }
+  ],
+  "answerRows": [],
+  "enumeratedRows": []
+}

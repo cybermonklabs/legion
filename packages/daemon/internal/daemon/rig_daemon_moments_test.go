@@ -250,23 +250,22 @@ func (r *rigDaemon) transfer(file rigWorldFile, switchMoment func()) (replaced s
 
 // freshRigMoment is the controller's fresh session of role's claim, once the daemon holds it out of
 // any turn: ready, as an architect that has had no prompt yet is, or idle, both as its machine
-// publishes the claim and as its store holds it (stepClaimant.waitState). With no switchMoment, the
-// fresh launch is a fake pane of the rig's own, which registers and says ready (worker) as the real
-// pane does in TestRigDaemonLive, so the claim's ready follows the earlier launch's turn. It answers
-// the session the fresh one replaced.
+// publishes the claim (the operator's view, claimHeldIn) and as its store holds it
+// (stepClaimant.waitState). With no switchMoment, the fresh launch is a fake pane of the rig's own,
+// which registers and says ready (worker) as the real pane does in TestRigDaemonLive, so the
+// claim's ready follows the earlier launch's turn. It answers the session the fresh one replaced.
 func (r *rigDaemon) freshRigMoment(role claim.Role, switchMoment func()) string {
 	r.t.Helper()
 	old := r.worker(role)
-	var published string
+	var served api.OperatorClaim
 	var stored supervise.ClaimState
-	outOfTurn := func(state supervise.ClaimState) bool {
-		return state == supervise.StateReady || state == supervise.StateIdle
-	}
 	if !testwait.Holds(stepRecordsWait, 20*time.Millisecond, func() bool {
-		published, stored = r.d.claim(old.token).State, storedClaimState(r.t, r.st.Pool(), old.token)
-		return outOfTurn(supervise.ClaimState(published)) && outOfTurn(stored)
+		served, stored = r.d.claim(old.token), storedClaimState(r.t, r.st.Pool(), old.token)
+		read := func() supervise.ClaimState { return stored }
+		return claimHeldIn(served, supervise.StateReady, read) || claimHeldIn(served, supervise.StateIdle, read)
 	}) {
-		r.t.Fatalf("%s is %s, and %s in the store, want ready or idle in both before its fresh session", old.token, published, stored)
+		r.t.Fatalf("%s is served %s (inTurn %t), and %s in the store, want ready or idle in both before its fresh session",
+			old.token, served.State, served.InTurn, stored)
 	}
 	before := len(launchesSince(r.rt, old.token, 0))
 	if switchMoment != nil {
@@ -665,7 +664,7 @@ func testRigRetroAfterClose(t *testing.T) {
 	// which stops the pane's process. The pane's turn ends with that process. A turn-end report would
 	// race the close: one that lands first is taken, and one that lands after it is refused. So the
 	// test waits for the close, and then the fake pane exits with its claim.
-	implementer.waitState(supervise.StateRetired)
+	implementer.waitState(supervise.StateQueued)
 	implementer.closeConn()
 	t.Logf("the retro after a close: %s's report_defect answered 409 DEFECT_ISSUE_CLOSED, handoff_complete answered 200, and the retro's end closed its agent's claim", r.key)
 }

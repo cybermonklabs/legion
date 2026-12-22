@@ -36,10 +36,8 @@ import (
 // before anything was asked — a claim in no state to be compacted, a Claude Code claim, a role
 // the request may not name — a take that did not happen at all
 // (supervise.ErrCompactNotTaken), an end the store would not write
-// (supervise.ErrCompactNotEnded), a claim that lost its process under the compaction, which
-// was given back nothing and sent nothing (supervise.ErrCompactProcessGone), and an end that
-// found a suspension held over the claim, which took the claim in place of its agent
-// (supervise.ErrCompactSuspended).
+// (supervise.ErrCompactNotEnded), and a claim that lost its process under the compaction, which
+// was given back nothing and sent nothing (supervise.ErrCompactProcessGone).
 type CompactResponse struct {
 	Compacted bool   `json:"compacted"`
 	Reason    string `json:"reason,omitempty"`
@@ -58,14 +56,12 @@ const reasonBound = 200
 const (
 	// claimNotRunning: no agent runs behind the claim, so there is no session to compact, and
 	// what starts the agent again is what reaches it — fresh_session for a workflow role, the
-	// daemon's controller keeper for the project's own controller (startsAgain, startsAgainName),
-	// and the holder's resume for an agent a suspension outranking the caller holds
-	// (holdSentences). Two claims take it: one that is suspended, failed or retired, and one
-	// stored working that the read of its process at the request finds nothing behind, which
-	// runs no agent either however the record reads (refuseState, refuseWorkingClaim). The
-	// project's own controller in that second window is named the operator's suspend and
-	// resume instead, since its keeper ends a controller turn only past
-	// controller_turn_bound_minutes (refuseDeadController).
+	// daemon's controller keeper for the project's own controller (startsAgain, startsAgainName).
+	// Two claims take it: one that is queued or failed, and one stored working that
+	// the read of its process at the request finds nothing behind, which runs no agent either
+	// however the record reads (refuseState, refuseWorkingClaim). The project's own controller in
+	// that second window is named the operator's stop instead, since its keeper ends a controller
+	// turn only past controller_turn_bound_minutes (refuseDeadController).
 	claimNotRunning = "CLAIM_NOT_RUNNING"
 	// claimNotOnOmp: the role runs on Claude Code, which has no Oh My Pi session at all.
 	claimNotOnOmp = "CLAIM_NOT_ON_OMP"
@@ -88,30 +84,18 @@ const compactInstructions = "Write the summary as text. " +
 // compactOp is the compaction in the words its own refusals name it by, which both of its doors
 // give: the role `controller` the controller's door may not name (claimCompact), the claim in a
 // turn, in which Oh My Pi refuses the handoff a compaction asks for, and the states a compaction
-// does reach (refuseState). Those states are the two the machine itself takes a compaction in,
-// which is all a compaction reaches live, so reaches and liveStates name the same pair here where
-// the fresh session's differ (supervise.TakesCompaction, agentAction). The type is every agent
-// action's own (agentAction, freshsession.go).
-//
-// It is the one action the agent door lets the controller past a suspension that outranks
-// it (controllerPassesHold): a compaction stops, takes over and lifts no suspension, so the
-// operator's suspension is no refusal of it. An agent that suspension holds is answered by the
-// compaction's own refusals of its claim as it stands: a landed one runs no session to compact,
-// and a held one is the held suspension's refusal (refuseState, refuseHeldSuspension). Each of
-// them names the operator's resume as what starts that agent again, since the controller's
-// fresh session would be refused that suspension at the door (holdSentences).
+// does reach (refuseState). Those states are the two the machine itself takes a compaction in
+// (supervise.TakesCompaction). The type is every agent action's own (agentAction,
+// freshsession.go).
 var compactOp = agentAction{
-	name:                 "a compaction",
-	invalidRole:          "the controller does not compact its own session",
-	controllerPassesHold: true,
-	cutsTheTurn:          "Oh My Pi refuses a compaction's handoff in that turn",
-	reaches:              "A compaction reaches an agent that is ready or idle",
-	liveStates:           "ready or idle",
+	name:        "a compaction",
+	invalidRole: "the controller does not compact its own session",
+	cutsTheTurn: "Oh My Pi refuses a compaction's handoff in that turn",
+	reaches:     "A compaction reaches an agent that is ready or idle",
 }
 
 // claimCompact is the agent door's compaction (compact). The effect is the operator's own, and so
-// are its refusals and its answer; only the authentication differs (agentDoor), which lets the
-// controller past the operator's suspension (compactOp).
+// are its refusals and its answer; only the authentication differs (agentDoor).
 func (s *server) claimCompact(w http.ResponseWriter, r *http.Request) {
 	target, ok := s.agentDoor(w, r, compactOp)
 	if !ok {
@@ -142,7 +126,7 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
-	answer, ok := s.compact(w, r, m, token, supervise.SuspendedByOperator)
+	answer, ok := s.compact(w, r, m, token, supervise.AskedByOperator)
 	if !ok {
 		return
 	}
@@ -161,14 +145,14 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 // is the length of the transcript the provider is asked to read — where a fresh session keeps
 // nothing at all.
 //
-// It reaches a claim whose agent is ready or idle and no suspension is held over, which is the
+// It reaches a claim whose agent is ready or idle, which is the
 // pair of states the machine itself takes a compaction in (supervise's onCompact rows). The
 // machine is the one judge of which states take a compaction: this route asks for it and
 // reports the refusal the machine answered, written from the state that refusal names and,
 // for a claim stored working, from a read of that claim's process made at the request
-// (refuseState, refuseWorkingClaim). Six are refused:
+// (refuseState, refuseWorkingClaim). Five are refused:
 //
-//   - a claim that is suspended, failed or retired runs no agent at all, so there is no session
+//   - a claim that is queued or failed runs no agent at all, so there is no session
 //     to ask (startsAgain). Such a claim is started again rather than compacted, and the refusal
 //     names what does start it, which the claim's role decides: fresh_session for every
 //     workflow role, and the daemon's controller keeper for the project's own controller, which
@@ -184,22 +168,15 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 //     happen and that nothing of it changed, in the code of a claim with no state the daemon
 //     can act on, since nothing found a turn running (claimUnsettled, refuseUnreadableProcess,
 //     refuseUnrecordedProcess);
-//   - a claim a suspension is held over waits for that hold's end rather than for anything the
-//     compaction could do, and it is refused in whatever state the hold found it: working,
-//     still coming up under a hold held for its launch, and ready or idle under a stop the
-//     runtime refused, which is the one such claim the machine's own take reaches
-//     (refuseHeldSuspension, supervise's holdSuspendUntilReady, suspendHeld). The machine
-//     refuses that last one in its state as it refuses every other held claim, so one sentence
-//     answers the hold at both doors (supervise's compactStart);
-//   - a claim between states has no settled agent to ask: one queued, one with a launch in
-//     flight, and one stored working under a launch the daemon's wake pacing parks, which is
+//   - a claim between states has no settled agent to ask: one with a launch in flight, and one
+//     stored working under a launch the daemon's wake pacing parks, which is
 //     told of that launch (claimUnsettled, refuseParkedRelaunch);
 //   - a claim stored working that the read finds no process behind has no agent to ask
 //     either: whatever its session was doing, nothing runs it now, and no launch is coming for
 //     it, since the relaunch that was to replace that process did not run. Such a claim is not
 //     sent back to a list, because nothing comes for it on its own; it is named what acts on
-//     it, which is the fresh session for every workflow role and the operator's suspend and
-//     resume for the project's own controller (refuseState, startsAgainName, freshSession,
+//     it, which is the fresh session for every workflow role and the daemon's controller keeper
+//     for the project's own controller (refuseState, startsAgainName, freshSession,
 //     refuseDeadController);
 //   - a claim whose role runs on the Claude Code backend has no Oh My Pi session to compact at
 //     all, and this route refuses it itself, since no state of the claim says which harness it
@@ -222,13 +199,9 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 // controller's claim belongs to no issue (agentDoor, claimCompact).
 //
 // So what the refusals of this door name as starting a controller claim again is never the fresh
-// session: it is that keeper for a controller suspended, failed or retired, and the operator's own
-// suspend and resume for one whose claim is stored working over a dead process, which the keeper
-// ends only past its turn bound (startsAgainName, refuseState, refuseHeldSuspension,
-// refuseDeadController). For the same reason an agent the operator's suspension holds is named the
-// operator's resume as what starts it under the controller's compaction (by, whose resume that
-// suspension refuses: supervise.Claim.HeldAgainst), rather than the fresh session the agent door
-// would refuse the controller (holdSentences).
+// session: it is that keeper for a controller queued or failed, and the operator's
+// stop for one whose claim is stored working over a dead process, which the keeper ends only past
+// its turn bound (startsAgainName, refuseState, refuseDeadController).
 //
 // A compaction that ran puts the claim's run of provider-error turns back to zero, and the
 // ladder's wait goes with it, so the owed task goes now rather than at the end of a wait
@@ -243,10 +216,9 @@ func (s *server) compactClaim(w http.ResponseWriter, r *http.Request) {
 //
 // While the project is paused, a claim that is not the project's controller is refused
 // PROJECT_PAUSED at both doors before anything is asked of it, and nothing of it changes
-// (refusedWhilePaused). The controller's compaction passes the agent door's hold check
-// (agentAction.controllerPassesHold) and meets the pause here.
+// (refusedWhilePaused).
 func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
-	by supervise.SuspendSource) (CompactResponse, bool) {
+	by supervise.Asker) (CompactResponse, bool) {
 	if c := m.Claim(); s.backend != nil {
 		backend, err := s.backend(r.Context(), c.Issue, c.Role)
 		if err != nil {
@@ -310,28 +282,15 @@ func (s *server) compact(w http.ResponseWriter, r *http.Request, m *supervise.Ma
 		s.writeFailure(w, r, http.StatusConflict, compactionFailed, fmt.Sprintf(
 			"%s lost its process while its session was being compacted: it was not given back, and the task it owes was not sent. %s", token, askAgainLater))
 		return CompactResponse{}, false
-	case errors.Is(err, supervise.ErrCompactSuspended):
-		// The compaction ran, and the end of it found a suspension held over the claim: the
-		// hold ran there and left the claim suspended, or the claim is working for a turn Oh
-		// My Pi started under the compaction and the hold waits for that turn's end. The claim
-		// was given back to neither its agent nor its task, so the caller is told that rather
-		// than a recovery that landed. What becomes of the owed task is the hold's own, written
-		// once on supervise.ErrCompactSuspended, and the answer carries none of it: what the
-		// caller asked for did not happen, and the claim's own state says what it is now.
-		s.log.Warn("api: a suspension held over the claim ended its compaction", "claim", token)
-		s.writeFailure(w, r, http.StatusConflict, compactionFailed, fmt.Sprintf(
-			"%s's session was compacted, and a suspension held over the claim ended that compaction rather than the claim coming back: it was not given back, and the task it owes was not sent. %s", token, askAgainLater))
-		return CompactResponse{}, false
 	default:
 		var refused *supervise.RefusedError
 		if errors.As(err, &refused) {
 			// The machine takes no compaction in the state it names: a claim in a turn, one
-			// already being compacted, one whose relaunch waits its paced turn, one a
-			// suspension is held over whatever it is working under (refuseHeldSuspension),
-			// one whose agent is not running, one between states. The answer is written from
+			// already being compacted, one whose relaunch waits its paced turn, one whose agent
+			// is not running, one between states. The answer is written from
 			// that state, the published view, and for a claim stored working a read of its
 			// process made now (refuseState).
-			return CompactResponse{}, s.refuseState(w, r, m, token, refused.State, m.View(), by)
+			return CompactResponse{}, s.refuseState(w, r, m, token, refused.State, m.View())
 		}
 		// Oh My Pi refused the handoff or made no document, the wait for it ran out, or the transport
 		// failed. The claim is back and whatever task it owes has gone again, so the caller is
@@ -361,22 +320,15 @@ func boundReason(text string) string {
 
 // refuseState is the refusal the machine answered a compaction with, in the words of the state
 // that refusal names (supervise.RefusedError.State). view is the claim as its machine last
-// published it, for the things the state alone does not say: whether a suspension is held over
-// the claim (supervise.Claim.SuspensionHeld, refuseHeldSuspension), whether a working claim is
+// published it, for the things the state alone does not say: whether a working claim is
 // working because its session is being compacted rather than because a turn is
 // (supervise.Claim.Compacting), and the claim's role, which decides what a refusal may name as
-// starting it again (startsAgainName). by is the caller: the operator's suspension refuses the
-// controller's resume_agent (supervise.Claim.HeldAgainst), and an agent that suspension holds,
-// held or landed, is named the operator's resume as what starts it (refuseHeldSuspension,
-// refuseNotRunning). A claim stored working is read once more, at the runtime and now, because
-// what stands behind it is the one thing neither the state nor the view says: that read is this
-// door's as much as the fresh session's, and it is a decision of the claim, which is why this is
-// a method (refuseWorkingClaim).
+// starting it again (startsAgainName). A claim stored working is read once more, at the runtime
+// and now, because what stands behind it is the one thing neither the state nor the view says:
+// that read is this door's as much as the fresh session's, and it is a decision of the claim,
+// which is why this is a method (refuseWorkingClaim).
 //
-// The hold is read first and without the state, because a hold outlives the state it arrived
-// in: it is held over a launch that has not registered and still stands when that launch
-// reaches shim_connected and registered (supervise's holdSuspendUntilReady), and what such a
-// claim waits for is the hold's end rather than the launch's. A compaction in flight is read
+// A compaction in flight is read
 // before the shared read and answered here in its own words, which is the whole answer to a
 // caller asking for a compaction of a claim being compacted already. Every other answer of the
 // shared read is that read's own refusal, given word for word at both doors: the turn's for a
@@ -385,7 +337,7 @@ func boundReason(text string) string {
 // (refuseWorkingClaim).
 //
 // A claim the machine refused as working that the view, read after that refusal, no longer
-// shows working — its turn ended, or another request suspended it — is answered as one that
+// shows working — its turn ended, or another request stopped it — is answered as one that
 // moved under the request, with nothing of it changed (refuseMovedClaim), rather than read:
 // the shared read is for claims still stored working (its answers assume a working claim, or
 // report that its own running read left it no longer working).
@@ -394,16 +346,12 @@ func boundReason(text string) string {
 // no session to compact, so it answers as it answers every claim that runs none: the code of a
 // claim not running, naming what starts the claim again, which for every workflow role is the
 // fresh session (claimNotRunning, startsAgainName). The project's own controller is named the
-// operator's suspend and resume there rather than its keeper, which ends a controller stored
-// working only past its turn bound (refuseDeadController). A caller told to ask again would wait for
-// a claim nothing is bringing back. It always reports false, so a caller returns it as its own
-// answer.
+// operator's stop there rather than its keeper, which ends a controller stored working only past
+// its turn bound (refuseDeadController). A caller told to ask again would wait for a claim
+// nothing is bringing back. It always reports false, so a caller returns it as its own answer.
 func (s *server) refuseState(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token,
-	state supervise.ClaimState, view supervise.ClaimView, by supervise.SuspendSource) bool {
-	hold := view.HeldAgainst(by)
+	state supervise.ClaimState, view supervise.ClaimView) bool {
 	switch {
-	case view.SuspensionHeld:
-		return s.refuseHeldSuspension(w, r, token, state, view.Role, compactOp, hold)
 	case state == supervise.StateWorking && view.State != supervise.StateWorking:
 		s.refuseMovedClaim(w, r, token, compactOp)
 	case state == supervise.StateWorking && view.Compacting:
@@ -417,9 +365,9 @@ func (s *server) refuseState(w http.ResponseWriter, r *http.Request, m *supervis
 			s.refuseDeadController(w, r, token)
 			return false
 		}
-		s.refuseNotRunning(w, r, token, overADeadProcess, view.Claim, hold)
+		s.refuseNotRunning(w, r, token, overADeadProcess, view.Claim)
 	case startsAgain(state):
-		s.refuseNotRunning(w, r, token, string(state), view.Claim, hold)
+		s.refuseNotRunning(w, r, token, string(state), view.Claim)
 	default:
 		s.writeFailure(w, r, http.StatusConflict, claimUnsettled, fmt.Sprintf(
 			"%s is %s. %s. %s", token, state, compactOp.reaches, askAgainLater))
@@ -434,25 +382,14 @@ func (s *server) refuseState(w http.ResponseWriter, r *http.Request, m *supervis
 const overADeadProcess = "stored working over a process that is no longer running"
 
 // refuseNotRunning is the compaction's refusal of a claim that runs no agent, which is one
-// sentence for the two it gives it to: a claim that is suspended, failed or retired, and one
+// sentence for the two it gives it to: a claim that is queued or failed, and one
 // stored working that the read of its process found nothing behind (refuseState). doing is
 // what that claim is, in the words the sentence reads it as — the state for the first, and
 // what the read found for the second (overADeadProcess). There is no session to compact either
 // way, so both are named what starts the claim again, which the claim's role decides
 // (claimNotRunning, startsAgainName). The one claim of the second window it is not given to is
 // the project's own controller, which has a sentence of its own (refuseDeadController).
-//
-// hold is the refusal the caller's resume meets (supervise.Claim.HeldAgainst), nil where there is
-// none. The operator's suspension refuses the controller's fresh session too, so an agent it holds
-// is named the operator's resume instead under the controller's compaction, in the words every
-// refusal of a hold gives it (holdSentences).
-func (s *server) refuseNotRunning(w http.ResponseWriter, r *http.Request, token claim.Token, doing string, c supervise.Claim,
-	hold error) {
-	if _, heldBy, lifts, held := holdSentences(token, hold); held {
-		s.writeFailure(w, r, http.StatusConflict, claimNotRunning, fmt.Sprintf(
-			"%s is %s, so it runs no Oh My Pi session to compact; it is %s. %s", token, doing, heldBy, lifts))
-		return
-	}
+func (s *server) refuseNotRunning(w http.ResponseWriter, r *http.Request, token claim.Token, doing string, c supervise.Claim) {
 	s.writeFailure(w, r, http.StatusConflict, claimNotRunning, fmt.Sprintf(
 		"%s is %s, so it runs no Oh My Pi session to compact; %s starts it again instead",
 		token, doing, startsAgainName(c.Role)))
@@ -464,17 +401,14 @@ func (s *server) refuseNotRunning(w http.ResponseWriter, r *http.Request, token 
 // turn has been open longer than `controller_turn_bound_minutes` (the daemon's controllerKeeper,
 // dispatch://INFRA-2045 R2), and the fresh session refuses the controller in every state
 // (freshSession's NOT_THE_CONTROLLER).
-// What starts it is the operator, in two commands. `legion claims suspend` takes the claim out
-// of working: the machine lands a suspension where it arrives on a claim whose process a read
-// has found gone, and this refusal's own read has just found it so (supervise's holdSuspension,
-// suspendOverADeadProcess). `legion claims resume` then starts it, because the keeper's resume
-// is the rule's, which an operator's own suspension holds (supervise.Claim.RuleHolds). The
-// sentence names both commands and says why each is the operator's, and nothing of what the
-// suspension will meet when it comes, which is the machine's to decide then (askAgainLater).
+// What starts it now is the operator's stop (`legion claims stop`), which ends the claim's session
+// and leaves it queued, and the keeper then launches a queued controller. The sentence names the
+// command and says why it is the operator's, and nothing of what the stop will meet when it comes,
+// which is the machine's to decide then (askAgainLater).
 func (s *server) refuseDeadController(w http.ResponseWriter, r *http.Request, token claim.Token) {
 	s.writeFailure(w, r, http.StatusConflict, claimNotRunning, fmt.Sprintf(
-		"%s is %s, so it runs no Oh My Pi session to compact. The daemon's controller keeper ends a controller stored working only once its turn has been open longer than controller_turn_bound_minutes, and does not resume one an operator suspended, so the operator starts it again now: `legion claims suspend --claim %s`, then `legion claims resume --claim %s`",
-		token, overADeadProcess, token, token))
+		"%s is %s, so it runs no Oh My Pi session to compact. The daemon's controller keeper ends a controller stored working only once its turn has been open longer than controller_turn_bound_minutes, so the operator starts it again now: `legion claims stop --claim %s`, after which the keeper launches the queued controller",
+		token, overADeadProcess, token))
 }
 
 // freshSessionName is the operation a refusal of a compaction names as the one that reaches the
@@ -482,17 +416,13 @@ func (s *server) refuseDeadController(w http.ResponseWriter, r *http.Request, to
 const freshSessionName = "fresh_session (`legion claims retry --fresh-session`)"
 
 // controllerKeeperName is what starts the project's own controller again, in the words the
-// fresh session's own refusal of the controller gives it (freshSession). It names the one state
-// the keeper does not start, because the keeper's resume is the rule's: a controller an operator
-// suspended stands until that operator resumes it, and a refusal that named the keeper alone
-// would leave the operator waiting on a resume that never comes (the daemon's controllerKeeper,
-// supervise.Claim.RuleHolds). The keeper launches a queued controller, resumes one the daemon
-// suspended, and retries one that failed or retired.
-const controllerKeeperName = "the daemon's controller keeper (whose resume an operator's own suspension holds)"
+// fresh session's own refusal of the controller gives it (freshSession). The keeper launches a
+// queued controller and retries one that failed (the daemon's controllerKeeper).
+const controllerKeeperName = "the daemon's controller keeper"
 
 // startsAgainName is what a refusal names as starting the claim again once its process is gone —
-// a claim that is suspended, failed or retired (startsAgain) — which the claim's role decides.
-// Every workflow role's is the fresh session, which reaches all three of those states
+// a claim that is queued or failed (startsAgain) — which the claim's role decides.
+// Every workflow role's is the fresh session, which reaches both of those states
 // (freshSessionOp). The project's own controller's is the daemon's controller keeper: the fresh
 // session refuses every controller, since stopping its process and starting it again is its
 // keeper's alone (freshSession's NOT_THE_CONTROLLER), so a controller sent to the fresh session is

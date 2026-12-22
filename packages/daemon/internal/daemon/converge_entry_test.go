@@ -364,7 +364,7 @@ func TestTheEntrySweepAppliesNoFactForARolePastThePhaseItsIssueStandsIn(t *testi
 	// the implementer's step, which raised an entry above the one the implementer's claim was given.
 	seedEntryRun(t, pool, member.Key, claim.RoleImplementer, record.RunEntry{Entry: 3,
 		Task: "Implement the member. Issue: " + member.Key + ". Phase: implementing."}, time.Time{})
-	held(implementer, claim.RoleImplementer, supervise.StateRetired, 1)
+	held(implementer, claim.RoleImplementer, supervise.StateQueued, 1)
 	held(tester, claim.RoleTester, supervise.StateIdle, entry)
 	testerEntry(entry)
 

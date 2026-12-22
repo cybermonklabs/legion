@@ -117,7 +117,7 @@ A writer audience added, dropped or changed is a moved session store (`movedSess
 
 The Sandbox is the claim's alone, where an issue's is its tree's.
 A release of the claim (a switch back, or `legion claims stop`) deletes it, and its role Secret and volume with it.
-The orphan sweep keeps it while the controller's claim is not retired, running or suspended, so a suspended controller's session survives, and deletes it once the claim is retired.
+The orphan sweep keeps it while the controller's claim row stands, since that claim is never over and a queued claim is known to the sweep with no process, and deletes it once the row is gone.
 The sweep reads the claim from the store again under the pod's launch turn, so a controller launched after the sweep read the daemon's claims keeps its Sandbox.
 Either delete runs under the pod's launch turn and only at the version of the Sandbox it was decided on:
 a controller relaunched into the Sandbox since has written it, so the delete is refused, the daemon logs `sandbox runtime: kept a sandbox written since its
@@ -133,13 +133,13 @@ Wakes reach it as they reach the operator's controller: the daemon publishes eac
 
 **Switching back.**
 To hand the controller back to a person, set `controller: operator` (or drop the key), drop `runtime.kubernetes.resources.controller` and `runtime.kubernetes.pod.controller_service_account`, which the daemon refuses at boot unless `controller: daemon`, and restart the daemon.
-At boot, before it re-adopts or relaunches anything, that daemon stops the controller's claim the earlier boot left, unless it is retired already:
-its Sandbox is released and the claim retires, logged as `controller: stopping the controller an earlier boot under controller: daemon launched; this daemon
+At boot, before it re-adopts or relaunches anything, that daemon stops the controller's claim the earlier boot left, unless it stands queued already:
+its Sandbox is released and the claim stands queued with its session kept, logged as `controller: stopping the controller an earlier boot under controller: daemon launched; this daemon
 leaves the controller to its operator`.
-Then, whether it stopped the claim at this boot or found it retired, it ends the controller record's registration while the record still names that claim's session, minting it a capability nobody holds, logged as `controller: ending the registration of the
+Then, whether it stopped the claim at this boot or found it queued, it ends the controller record's registration while the record still names that claim's session, minting it a capability nobody holds, logged as `controller: ending the registration of the
 controller an earlier boot under controller: daemon launched; this daemon leaves the controller to
 its operator`; a record naming another session, the operator's controller's once it has registered, or none, is left as it is.
-An unfiltered `legion claims list` does not show a retired controller, because that claim has no tree.
+An unfiltered `legion claims list` shows the controller's claim, which is never over; the token-keyed read answers it alone.
 To read it, set `DAEMON_URL` to the daemon's reachable URL, `OPERATOR_TOKEN_FILE` to the operator-token file, and `PROJECT_TOKEN` to the project token.
 With shell tracing off, send the token-keyed request:
 
@@ -153,7 +153,7 @@ The file store left a residual here — a controller whose session died with its
 — and the table closes it: a session outlives the pod and the volume it ran on, so the claim this daemon stops still records the session the record names.
 A daemon that cannot stop the claim refuses to boot, naming it (`stop legion-<project>-controller, …`), with the record untouched;
 one that stopped it but cannot end its registration refuses naming it too (`end the registration of
-legion-<project>-controller, …`), and the next boot, finding the claim retired, ends it.
+legion-<project>-controller, …`), and the next boot, finding the claim queued, ends it.
 The claim route refuses a launch of that claim on such a daemon (409, `legion-<project>-controller is a
 launch of the daemon's own controller, and this daemon leaves the controller to its operator
 (controller: operator)`), and the token of an earlier launch is an invalid boot token, so no pod of the daemon's can replace the operator's registration.
@@ -166,7 +166,7 @@ A `legion claims stop` of the controller under `controller: daemon` releases it 
 **Rolling back the image.**
 A daemon built before LEGION-592 cannot run against a database a `controller: daemon` daemon used:
 it lists the controller's claim as an issue keyed `""`, which every agent's plugin refuses.
-Nothing deletes a claim row, and a switch back only retires this one, while that release lists every claim of its project whatever its state or role.
+Nothing deletes a claim row, and a switch back only stops this one, while that release lists every claim of its project whatever its state or role.
 With the row present, every agent's `read_record` fails, and the operator's controller cannot claim, since its boot check reads the project from `GET /healthz` before it registers and that release answers that route without a `project` (`packages/pi-legion/src/controller-session.ts`).
 So the fallback from `controller: daemon` is `controller: operator` on this release, never the previous image.
 A revert that cannot be avoided goes in this order:
@@ -176,15 +176,15 @@ A revert that cannot be avoided goes in this order:
    Restart this release with that file and let it boot once.
    Do not skip this boot: only this release ends the stopped controller's registration.
    It also releases the controller's Sandbox and volume itself, which the earlier release's orphan sweep would otherwise do at its first boot:
-   that sweep counts no retired claim as known, so it takes a retired claim's Sandbox as readily as one whose row is gone.
-   The boot is done when the token-keyed operator read above shows `legion-<project>-controller` as `retired`.
+   once step 3 below has deleted the claim's row, that sweep takes its Sandbox as one whose row is gone.
+   The boot is done when the token-keyed operator read above shows `legion-<project>-controller` as `queued`.
    If the boot is refused, stop here and follow the refusal's entry in troubleshooting.
 
 2. Stop that daemon before modifying the row: the earlier release must not run beside it for the same project, and a running daemon may reload and write the claim.
 
 3. Read the row, then delete it.
    `<project>` is the project's token: `project` in `legion.yaml` lowercased, with every character outside `a-z0-9` dropped, so `project: LEGION` gives `legion-legion-controller`.
-   Run `select token, state from claims where token = 'legion-<project>-controller';` and check it returns exactly one row, in state `retired`.
+   Run `select token, state from claims where token = 'legion-<project>-controller';` and check it returns exactly one row, in state `queued`, or `retired` once the way back of migration `20261222043505_claims_over` has run.
    Then run `delete from claims where token = 'legion-<project>-controller';` and check it answers `DELETE 1`;
    its pending delivery, if any, goes with it (`on delete cascade`).
    Delete by token, never by role: several projects' daemons can share the database.

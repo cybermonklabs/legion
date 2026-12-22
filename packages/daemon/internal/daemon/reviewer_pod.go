@@ -174,9 +174,10 @@ func (p *reviewRolePods) held(issue, pod string) reviewHolds {
 	return oldest
 }
 
-// keepOnly ends every hold of a claim that is not live among groups, the sweep's claims by issue
-// (podUpdateGroups, which leaves out retired claims), and forgets each issue left with no hold: a
-// claim that failed or retired holds nothing, whatever was held for it.
+// keepOnly ends every hold of a claim that is not among groups, the sweep's claims by issue
+// (podUpdateGroups, which leaves out over claims), or that runs nothing (supervise.RunsNothingState:
+// queued or failed), and forgets each issue left with no hold: such a claim holds nothing, whatever
+// was held for it.
 func (p *reviewRolePods) keepOnly(groups map[string][]supervise.Claim) {
 	if p == nil {
 		return
@@ -186,7 +187,7 @@ func (p *reviewRolePods) keepOnly(groups map[string][]supervise.Claim) {
 	maps.DeleteFunc(p.waiting, func(issue string, held reviewPodWait) bool {
 		maps.DeleteFunc(held.holds, func(key reviewHoldKey, _ time.Time) bool {
 			return !slices.ContainsFunc(groups[issue], func(c supervise.Claim) bool {
-				return c.Token == key.token && !supervise.FailedOrRetired(c.State)
+				return c.Token == key.token && !supervise.RunsNothingState(c.State)
 			})
 		})
 		return len(held.holds) == 0
@@ -195,7 +196,7 @@ func (p *reviewRolePods) keepOnly(groups map[string][]supervise.Claim) {
 
 // releaseReviewHold ends the hold of the row id names for token's claim on the pod of issue
 // (reviewRolePods.release), where the outbox's held row ended undelivered: deliverHeld's end for a
-// claim that failed or retired, and a conflict notice or a merge-forward message the workflow no
+// claim that failed, and a conflict notice or a merge-forward message the workflow no
 // longer owes. A supervisor with no review holds holds nothing.
 func (r *outbox) releaseReviewHold(issue string, token claim.Token, id int64) {
 	if r.supervisor != nil {

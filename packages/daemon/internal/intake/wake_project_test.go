@@ -107,12 +107,13 @@ func consumeWake(t *testing.T, delivery *wakeDelivery, spec ConsumerSpec, pool s
 // R6: a daemon reads every report on the wake subject, and a role report of another project is
 // no fact. The consumer acknowledges it with no transaction, so it runs no handler and leaves no
 // processed_events row. The control is a role report of INFRA's own role, consumed the same way:
-// it runs the handler once and leaves its row. An agent report names a session and no project,
-// and a listener_ready report names neither, so both are wakes whatever project the daemon serves
-// (TestDecodeTheListenerWakeReport). The daemon's project is INFRA, whose token is infra. A role
-// is read in either form of its name: the token alone, or a project and then the token. A role of
-// INFRA named under INFRA is a wake of its token. Named as a project and then the token, a role of
-// another project is no fact, and so is a role named under another project.
+// it runs the handler once and leaves its row. An agent report names a session and no project, so
+// it is a wake whatever project the daemon serves, and a listener_ready report, which names
+// neither, is no fact (TestDecodeTheListenerWakeReport). The daemon's project is INFRA, whose
+// token is infra. A role is read in either form of its name: the token alone, or a project and
+// then the token. A role of INFRA named under INFRA is a wake of its token. Named as a project and
+// then the token, a role of another project is no fact, and so is a role named under another
+// project.
 func TestAWakeReportForAnotherProjectIsNoFact(t *testing.T) {
 	t.Parallel()
 	at := time.Date(2026, 11, 2, 9, 0, 0, 0, time.UTC)

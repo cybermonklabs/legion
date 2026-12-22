@@ -110,7 +110,7 @@ type fleetRig struct {
 	grants  *credential.Grants
 	// api is the daemon's own HTTP handler over the same store: the completion route under test.
 	api http.Handler
-	// handoffs is the Dispatch that route reads a completion's handoff record back from.
+	// handoffs is the Dispatch to which the completion route writes the worker's report.
 	handoffs *fleetHandoffs
 	tokens   map[fleetClaim]claim.Token
 	// workers is the connection each claim's agent is reached over, which records every prompt
@@ -222,9 +222,6 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 		// without it would share that mark (Machine.worker) and collide with the rig's own reads.
 		Worker: func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
 	}
-	if wire != nil {
-		wire(sup)
-	}
 	t.Cleanup(sup.stop)
 	stored, err := sup.EveryClaimOfProject(ctx)
 	if err != nil {
@@ -241,7 +238,7 @@ func newWiredFleetRig(t *testing.T, wire fleetWiring, issues ...fleetIssue) *fle
 	records := record.NewStore()
 	rig := &fleetRig{t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), sup: sup, rt: rt, pool: pool, records: records, clock: clock,
 		grants: credential.New(nil), handoffs: &fleetHandoffs{handoffs: map[string]dispatch.Handoff{}},
-		tokens: tokens, workers: workers, pods: pods, noPod: map[string]bool{}, wire: wire}
+		tokens: tokens, workers: workers, pods: pods, noPod: map[string]bool{}}
 	rig.s = &supervision{
 		cfg: config.Config{Project: "LEGION", PodUpdateGrace: podUpdateGrace},
 		log: quietLogger(), plan: plan{clock: clock, project: podUpdateProject, pluginRelaunchable: true, orphanSweep: orphanSweepInterval,
@@ -278,22 +275,21 @@ func (r *fleetRig) driftsBy(issue string, reasons ...runtime.DriftReason) {
 	}
 }
 
-// tick is one orphan sweep over every claim the store holds, which is what the daemon's own tick
-// puts to the round. The claims of an issue podless says records no pod are read with none, as
-// every sweep between an operator's suspension and the next launch reads them (supervise's
-// letGo).
+// tick runs a full scheduler walk over all claims and waits for its operations.
 func (r *fleetRig) tick() {
 	r.t.Helper()
-	claims, err := r.sup.EveryClaimOfProject(r.ctx)
-	if err != nil {
-		r.t.Fatalf("read the claims for the sweep: %v", err)
-	}
-	for i := range claims {
-		if r.noPod[claims[i].Issue] {
-			claims[i].Locator = nil
+	r.s.walkFrom(r.ctx, func() []supervise.Claim {
+		claims, err := r.sup.EveryClaimOfProject(r.ctx)
+		if err != nil {
+			r.t.Fatalf("read the claims for the sweep: %v", err)
 		}
-	}
-	r.s.reconcilePodUpdates(r.ctx, claims)
+		for i := range claims {
+			if r.noPod[claims[i].Issue] {
+				claims[i].Locator = nil
+			}
+		}
+		return claims
+	})
 }
 
 // podless makes every later sweep read the claims of issue as recording no pod, which is what a
@@ -322,11 +318,6 @@ func (r *fleetRig) restart() *fleetRig {
 	sup := newSupervisor(r.ctx, st, podUpdateProject, "LEGION", r.t.TempDir(), quietLogger())
 	sup.deps = r.sup.deps
 	sup.deps.Runtime, sup.deps.Conns, sup.deps.Store = rt, conns, st
-	// The copy carries the first supervisor's wiring, whose answers read that supervisor's
-	// machines, so it is set again over this one's.
-	if r.wire != nil {
-		r.wire(sup)
-	}
 	r.t.Cleanup(sup.stop)
 	stored, err := sup.EveryClaimOfProject(r.ctx)
 	if err != nil {
@@ -342,7 +333,7 @@ func (r *fleetRig) restart() *fleetRig {
 	}
 	next := &fleetRig{t: r.t, ctx: r.ctx, sup: sup, rt: rt, pool: r.pool, records: r.records, clock: r.clock,
 		grants: r.grants, handoffs: r.handoffs, tokens: r.tokens, workers: workers, pods: r.pods,
-		noPod: maps.Clone(r.noPod), wire: r.wire}
+		noPod: maps.Clone(r.noPod)}
 	next.s = &supervision{
 		cfg: r.s.cfg, log: quietLogger(), plan: r.s.plan, runtime: rt, supervisor: sup,
 		refreshGate: supervise.NewRefreshGate(0),
@@ -648,9 +639,8 @@ func (r *fleetRig) assertNoRootLeftTheWorkflow(issues ...string) {
 			r.t.Errorf("the round queued the Dispatch status %q for %s; it parks no issue", status, issue)
 		}
 		architect := r.claimOf(issue, claim.RoleArchitect)
-		if architect.State == supervise.StateSuspended || architect.SuspendedBy != "" || architect.SuspensionHeld {
-			r.t.Errorf("%s's architect is %s, suspended by %q (held %t); the round suspends no root",
-				issue, architect.State, architect.SuspendedBy, architect.SuspensionHeld)
+		if architect.State == supervise.StateQueued {
+			r.t.Errorf("%s's architect is %s; the round ends no root's session", issue, architect.State)
 		}
 	}
 }

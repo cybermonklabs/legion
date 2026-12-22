@@ -16,7 +16,7 @@ import (
 
 // The lead of a tree nobody has architected, shared by every pinning of that shape.
 const freshLead = "LEGION-208 is yours and its tree is open at generation 2, holding an admission slot while nothing in it runs. " +
-	"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and every child of your decomposition filed, then"
+	"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and its plan given, then"
 
 // The lead of a tree that ran at an earlier generation, shared the same way.
 const readmittedLead = "LEGION-208 is yours and its tree ran at an earlier generation and is open again at generation 2, " +
@@ -179,7 +179,7 @@ func TestTheArchitectTaskOfEachShape(t *testing.T) {
 			name:  "a tree nobody has architected at generation 1, a member of which runs",
 			start: ArchitectStart{Root: firstGenerationRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
 			want: "LEGION-208 is yours and its tree is open at generation 1, holding an admission slot. " +
-				"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and every child of your decomposition filed, then" +
+				"Take it up in this turn, as your role says: claim it in Dispatch, have its root spec written and its plan given, then" +
 				" request approval of its primary document and register that step of its design gate." + gateStandingClosing,
 		},
 		{
@@ -354,8 +354,8 @@ var shapeLabels = []string{ArchitectFreshTreeLabel, ArchitectCarriedPhaseLabel, 
 // Every label is a label of one shape: a task carries its own shape's label, carries no other
 // shape's, and ends with its own shape's closing sentence. The closing of a root whose design gate
 // is open, held to its place and its form alone (openGateClosing), ends its task after its
-// instructions and is no other shape's. The decomposition is asked for by the one shape that opens
-// a tree.
+// instructions and is no other shape's. The root's plan is asked for by the one shape that opens a
+// tree.
 func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 	t.Parallel()
 	for i, label := range shapeLabels {
@@ -364,23 +364,23 @@ func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 				t.Fatalf("the label %q holds the label %q, so a test cannot tell the two shapes apart", label, other)
 			}
 		}
-		if strings.Contains(label, ArchitectDecompositionLabel) || strings.Contains(ArchitectDecompositionLabel, label) {
-			t.Fatalf("the label %q and the decomposition label %q hold one another", label, ArchitectDecompositionLabel)
+		if strings.Contains(label, ArchitectPlanLabel) || strings.Contains(ArchitectPlanLabel, label) {
+			t.Fatalf("the label %q and the plan label %q hold one another", label, ArchitectPlanLabel)
 		}
 	}
 	for _, tc := range []struct {
-		name       string
-		start      ArchitectStart
-		label      string
-		closing    string
-		decomposes bool
+		name     string
+		start    ArchitectStart
+		label    string
+		closing  string
+		asksPlan bool
 	}{
 		{
-			name:       "a tree nobody has architected",
-			start:      ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}},
-			label:      ArchitectFreshTreeLabel,
-			closing:    freshClosing,
-			decomposes: true,
+			name:     "a tree nobody has architected",
+			start:    ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}},
+			label:    ArchitectFreshTreeLabel,
+			closing:  freshClosing,
+			asksPlan: true,
 		},
 		{
 			name: "a root a hand-over carried in",
@@ -419,8 +419,8 @@ func TestTheArchitectTaskLabelsOfEachShape(t *testing.T) {
 					t.Fatalf("the task %q carries another shape's label %q", task, other)
 				}
 			}
-			if asks := strings.Contains(task, ArchitectDecompositionLabel); asks != tc.decomposes {
-				t.Fatalf("the task %q asks for a decomposition = %v, want %v", task, asks, tc.decomposes)
+			if asks := strings.Contains(task, ArchitectPlanLabel); asks != tc.asksPlan {
+				t.Fatalf("the task %q asks for the root's plan = %v, want %v", task, asks, tc.asksPlan)
 			}
 			if tc.closing == "" {
 				// Catches: an open gate's task that stops at its instructions, or that ends on another
@@ -502,7 +502,7 @@ func TestTheArchitectTaskShapeRule(t *testing.T) {
 			name:  "a root re-admitted while a member of its tree runs, whose architect claim served nothing",
 			start: ArchitectStart{Root: admittedRoot(), Gate: record.TreeGate{Steps: specGated}, MembersRun: true},
 			label: ArchitectReadmittedLabel,
-			never: []string{ArchitectFreshTreeLabel, ArchitectDecompositionLabel, "while nothing in it runs", freshClosing},
+			never: []string{ArchitectFreshTreeLabel, ArchitectPlanLabel, "while nothing in it runs", freshClosing},
 		},
 		{
 			name:  "a root at generation 1 while a member of its tree runs, whose architect claim served nothing",
@@ -579,19 +579,19 @@ func TestTheArchitectTaskShapeRule(t *testing.T) {
 			}(),
 			label: RequestInstructionLabel,
 			also:  []string{ArchitectCarriedPhaseLabel},
-			never: []string{ArchitectDecompositionLabel},
+			never: []string{ArchitectPlanLabel},
 		},
 		{
 			name:  "a requested change of a root no hand-over carried in",
 			start: ArchitectStart{Root: rootAt(phase.Reviewing), Requested: true, Gate: record.TreeGate{Steps: specGated, Rows: approvedSpec()}},
 			label: RequestInstructionLabel,
-			never: []string{ArchitectCarriedPhaseLabel, ArchitectDecompositionLabel},
+			never: []string{ArchitectCarriedPhaseLabel, ArchitectPlanLabel},
 		},
 		{
 			name:  "a requested change of a carried root standing at admitted",
 			start: ArchitectStart{Root: admittedRoot(), Carried: true, Requested: true, Gate: record.TreeGate{Steps: specGated}},
 			label: RequestInstructionLabel,
-			never: []string{ArchitectCarriedPhaseLabel, ArchitectFreshTreeLabel, ArchitectDecompositionLabel},
+			never: []string{ArchitectCarriedPhaseLabel, ArchitectFreshTreeLabel, ArchitectPlanLabel},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -946,7 +946,7 @@ const restingOnTheRoot = "These roots rest on the approval of LEGION-208 and are
 // and whether or not a decision is left, so a task with no decision left still names them.
 func TestTheArchitectTaskNamesTheRootsRestingOnItInEveryShape(t *testing.T) {
 	t.Parallel()
-	for _, label := range append(slices.Clone(shapeLabels), ArchitectDecompositionLabel) {
+	for _, label := range append(slices.Clone(shapeLabels), ArchitectPlanLabel) {
 		if strings.Contains(restingOnTheRoot, label) {
 			t.Fatalf("the resting roots' text carries the label %q, so a task would carry a shape's label it is not of", label)
 		}

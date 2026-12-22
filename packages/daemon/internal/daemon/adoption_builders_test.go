@@ -170,7 +170,7 @@ func (r *adoptionRig) live(tree, issue string, role claim.Role) supervise.Claim 
 func (r *adoptionRig) suspended(tree, issue string, role claim.Role) supervise.Claim {
 	r.t.Helper()
 	c := r.live(tree, issue, role)
-	c.State, c.SuspendedBy, c.Locator = supervise.StateSuspended, supervise.SuspendedByDaemon, nil
+	c.State, c.Locator = supervise.StateQueued, nil
 	return c
 }
 

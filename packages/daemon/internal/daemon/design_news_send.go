@@ -462,7 +462,9 @@ func sameOpening(a, b *record.DeliveryOpening) bool {
 }
 
 // readNewsTree is the tree whose root is root, gated on steps as the deployment names them, read
-// once for every listener of it; nil when the record holds no such root.
+// once for every listener of it; nil when the record holds no such root. Its holders are named by
+// the owner walk over the architect claims the record holds (record.ArchitectRuns, NewsClaims'
+// own), as the reconcile names them.
 func readNewsTree(ctx context.Context, tx pgx.Tx, records record.Store, steps []record.DesignStep, trees map[string]*newsTree,
 	root string) (*newsTree, error) {
 	if tree, read := trees[root]; read {
@@ -635,9 +637,8 @@ func (m memberDraft) told(recorded newsRecorded) workflow.NewsMember {
 // the reconcile queues a news-only start for (holderTold). A claim that a news-only start reaches
 // but that holds such a task gets no start until a turn takes that task, so the agent's news waits
 // for it (workflow.NewsWaitsForTask). Otherwise the next start of its phase tells it
-// (workflow.NewsAtNextStart): a claim owed its phase start (workflow.OwedEntry), none at all, one
-// retired or failed, or one a suspension that holds (the operator's or the controller's) is
-// over. A member in accepting is answered by the architect that owns it
+// (workflow.NewsAtNextStart): a claim owed its phase start (workflow.OwedEntry), none at all, or
+// one queued or failed. A member in accepting is answered by the architect that owns it
 // (record.NewsClaims.HolderOf, the owner walk): the root architect itself
 // (workflow.NewsYouAnswer), or a child's architect, whose claim is told as any holder's is
 // (holderTold) and which the summary names as the one told (memberTelling.architect). Who holds

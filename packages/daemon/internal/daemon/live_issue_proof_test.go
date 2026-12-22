@@ -458,7 +458,7 @@ func (c *liveClaimant) startTurn(prompt string) {
 	c.sh.send(shimwire.AgentStart{})
 	c.turn = prompt
 	testwait.Eventually(t, fmt.Sprintf("the %s's turn running", c.role), func() bool {
-		return c.p.d.claim(c.token).State == string(supervise.StateWorking)
+		return claimHeldIn(c.p.d.claim(c.token), supervise.StateWorking, nil)
 	})
 }
 
@@ -478,7 +478,9 @@ func (c *liveClaimant) endTurn() {
 	}
 	c.turn = ""
 	testwait.Eventually(t, fmt.Sprintf("the %s out of its turn", c.role), func() bool {
-		return c.p.d.claim(c.token).State == string(supervise.StateIdle)
+		return claimHeldIn(c.p.d.claim(c.token), supervise.StateIdle, func() supervise.ClaimState {
+			return storedClaimState(t, c.p.st.Pool(), c.token)
+		})
 	})
 }
 

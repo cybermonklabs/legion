@@ -16,7 +16,7 @@ import (
 )
 
 // pruning is store with a claim's secret files — and its gh directory (runtime.GHConfigDir) —
-// removed whenever the claim is written with no process — suspended, failed, retired, or between
+// removed whenever the claim is written with no process — queued, failed, or between
 // one launch and the next. The runtime writes a pane's files and never removes them; the daemon,
 // which knows when a claim's process ends, does. A launch writes its files after the claim is
 // persisted without a locator, so a relaunch's own files are never the ones removed.

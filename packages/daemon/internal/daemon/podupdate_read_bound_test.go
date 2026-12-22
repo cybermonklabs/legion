@@ -17,9 +17,9 @@ type deadlineReader struct {
 	bounded  bool
 }
 
-func (r *deadlineReader) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *deadlineReader) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	r.deadline, r.bounded = ctx.Deadline()
-	return r.Runtime.PodWorkspaceWork(ctx, issue, allHeads, mergedHeads)
+	return r.Runtime.PodWorkspaceWork(ctx, issue, mergedHeads)
 }
 
 type slowWorkspaceReader struct {
@@ -27,7 +27,7 @@ type slowWorkspaceReader struct {
 	dirty bool
 }
 
-func (r *slowWorkspaceReader) PodWorkspaceWork(ctx context.Context, issue string, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *slowWorkspaceReader) PodWorkspaceWork(ctx context.Context, issue string, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	timer := time.NewTimer(100 * time.Millisecond)
 	defer timer.Stop()
 	select {
@@ -49,7 +49,7 @@ func TestRoundWaitsForASlowWorkspaceReadAndKeepsUncommittedWork(t *testing.T) {
 				plan:    plan{project: "legion", orphanSweep: 10 * time.Millisecond},
 				runtime: reader, supervisor: &supervisor{store: st}, log: quietLogger(),
 			}
-			read := s.readPodWorkspace(context.Background(), "LEGION-8", supervise.PodRound("pod-a"), runtime.Known{}, viaIssue, time.Now(), false)
+			read := s.readPodWorkspace(context.Background(), "LEGION-8", supervise.PodRound("pod-a"), runtime.Known{}, viaIssue, time.Now())
 			if read.err != nil {
 				t.Fatalf("the slow workspace read failed: %v", read.err)
 			}
@@ -73,7 +73,7 @@ func TestAPodWorkspaceReadIsBoundedByItsRoundBudget(t *testing.T) {
 		s := &supervision{cfg: config.Config{SlowCommandTimeout: tc.slow}, plan: plan{project: "legion", orphanSweep: sweep}, runtime: reader,
 			supervisor: &supervisor{store: st}, log: quietLogger()}
 		start := time.Now()
-		s.readPodWorkspace(context.Background(), "LEGION-8", supervise.PodRound("pod-a"), runtime.Known{}, viaIssue, start, false)
+		s.readPodWorkspace(context.Background(), "LEGION-8", supervise.PodRound("pod-a"), runtime.Known{}, viaIssue, start)
 		if !reader.bounded {
 			t.Fatal("the daemon gave the read no deadline")
 		}

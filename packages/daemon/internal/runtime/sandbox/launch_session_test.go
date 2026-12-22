@@ -76,7 +76,7 @@ func TestTheLaunchSessionRecordFollowsTheKeyAndTheProcess(t *testing.T) {
 		}
 	})
 	for name, letGo := range map[string]func(g *rig, loc runtime.Locator) error{
-		"suspended": func(g *rig, loc runtime.Locator) error { return g.r.Suspend(g.ctx, loc) },
+		"suspended": func(g *rig, loc runtime.Locator) error { return g.r.Stop(g.ctx, loc) },
 		"released": func(g *rig, loc runtime.Locator) error {
 			return g.r.Release(g.ctx, runtime.Known{Claim: loc.Claim, Locator: &loc})
 		},

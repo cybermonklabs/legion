@@ -207,7 +207,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 // worker image's own claude-envoy. No install reaches it (specs.stalePluginInstall installs none
 // for that backend, and no npm install reaches the image's own) and no relaunch moves it, because
 // the launch keeps the pod the claim already runs in: only a new image carries another
-// claude-envoy, which the pod its issue gets after its idle release brings.
+// claude-envoy, which reaches the issue when its pod is next made.
 //
 // Under tmux a Claude Code role is exempt from nothing. Its pane loads the claude-envoy held at
 // LEGION_CLAUDE_PLUGIN_DIR (resolveClaude; tmux's ClaudeLaunch, whose MCP configuration and
@@ -297,13 +297,7 @@ func podStarts(cfg config.Config, clock supervise.Clock, settle time.Duration) *
 	return supervise.NewPodStarts(clock)
 }
 
-// gatewayClassWriter is the runtime's write of the gateway-class mark: rt itself under
-// `runtime: kubernetes`, where rt writes it (runtime.GatewayClassWriter, the Sandbox runtime), and
-// none otherwise. tmux runs every role in a pane of the host's, with no pod template to mark, so
-// under it the boot queues no row for the mark, no launch tells of one, no runner of the
-// gateway-class lane of its own starts, and a gateway_class row that PutStanding queued finishes
-// with no act (outbox.gatewayClass). Every part of the daemon that writes or queues the mark reads
-// this one rule, as the idle release reads idleRelease, so none decides otherwise.
+// Only Kubernetes pods have a gateway-class mark to update.
 func gatewayClassWriter(cfg config.Config, rt runtime.Runtime) (runtime.GatewayClassWriter, bool) {
 	if cfg.Runtime.Name != "kubernetes" {
 		return nil, false

@@ -360,8 +360,8 @@ func RolesOf(p Plan, d Deployment) map[string]RoleDef {
 
 // Defines says whether a step of the deployment can name role: one of Legion's own step roles or a
 // role its settings define, or, where a reader adds them (RolesOf), a role an issue's plan defines.
-// A role it does not define is one a daemon restarted without, whose step no role may start (the
-// workflow's Walk.lostAt) and whose claim no message reaches.
+// A role it does not define is one a daemon restarted without, whose step fails to start with
+// that reason (internal/daemon's specs.lostRole) and whose claim no message reaches.
 func (d Deployment) Defines(role string) bool {
 	_, defined := d.Roles[role]
 	return defined

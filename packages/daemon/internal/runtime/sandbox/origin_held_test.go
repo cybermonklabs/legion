@@ -174,11 +174,9 @@ func TestAReadAfterAFetchWithADepthCountsNoneOfMainsHistory(t *testing.T) {
 	}
 }
 
-// The read of a disk a project's pause holds (workspace.ReadAllWork) counts every visible commit
-// that origin's branches and tags do not reach, and its jj half read main's history as work after a
-// fetch with a depth in the same way. It leaves out what origin's refs reach in Git, with the same
-// controls.
-func TestAPausedDisksReadAfterAFetchWithADepthCountsNoneOfMainsHistory(t *testing.T) {
+// The launcher reads the same repository history when no role runs. Keep the same depth-fetch
+// controls at that boundary as for the shim.
+func TestALauncherReadAfterAFetchWithADepthCountsNoneOfMainsHistory(t *testing.T) {
 	t.Parallel()
 	for _, tc := range depthFetchCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -188,12 +186,14 @@ func TestAPausedDisksReadAfterAFetchWithADepthCountsNoneOfMainsHistory(t *testin
 			if tc.unpushed {
 				want = []string{f.commit("not on origin")}
 			}
-			_, _, work, err := f.readAllWork()
+			g := newRig(t, nil, withOriginTips(f), withWorkspaceReading(f.launcherRead))
+			loc := g.spawn(workerSpec(t))
+			work, err := g.r.PodWorkspaceWork(g.ctx, testTree, nil)
 			if err != nil {
 				t.Fatalf("the read: %v", err)
 			}
-			if !slices.Equal(work, want) {
-				t.Errorf("the read lists %v as work, want %v", work, want)
+			if !slices.Equal(work.Commits, want) || work.Count != len(want) || work.PodUID != loc.Sandbox.PodUID {
+				t.Errorf("the launcher read = %+v, want the work %v in pod %s", work, want, loc.Sandbox.PodUID)
 			}
 		})
 	}
@@ -221,10 +221,9 @@ type depthFetchCase struct {
 // holds a commit jj lists, since Git's walk from origin passes over a commit it lacks without a
 // word. The clone here is made with a depth, so it lacks the commit between main's tip and an older
 // branch that it fetched whole and that the workspace starts at; origin then deleted that branch.
-// jj lists the older branch's commits as work, which origin holds under main. Both reads fail and
-// name the fetch that brings the history in, so the pod is kept for a read that could not be made,
-// with no commit answered as held by origin or as work. The control, jj's own listing, shows the
-// commits each read had to decide.
+// jj lists the older branch's commits as work, which origin holds under main. The workspace
+// read and the launcher both fail with the fetch that brings the history in, so the pod stays
+// because the read could not be made. The control shows the commits each read had to decide.
 func TestAReadWhoseCloneLacksTheHistoryUnderItsShallowTipFails(t *testing.T) {
 	t.Parallel()
 	f := newRemoteFixture(t, "first", "older")
@@ -245,10 +244,14 @@ func TestAReadWhoseCloneLacksTheHistoryUnderItsShallowTipFails(t *testing.T) {
 	if listed = strings.TrimSpace(listed); listed != "older\nfirst" {
 		t.Fatalf("jj lists %q as work, want the older branch's commits, older and first, for the read to decide", listed)
 	}
-	for name, read := range map[string]func() (string, bool, []string, error){"the read": func() (string, bool, []string, error) { return f.readWork(nil) }, "the paused disk's read": f.readAllWork} {
-		if _, _, work, err := read(); err == nil || !strings.Contains(err.Error(), "git fetch --unshallow origin") {
-			t.Errorf("%s answered the work %v and %v, want a failure that names `git fetch --unshallow origin`", name, work, err)
-		}
+	if _, _, work, err := f.readWork(nil); err == nil || !strings.Contains(err.Error(), "git fetch --unshallow origin") {
+		t.Errorf("the workspace answered work %v and %v, want a failure that names `git fetch --unshallow origin`", work, err)
+	}
+	g := newRig(t, nil, withWorkspaceReading(f.launcherRead))
+	loc := g.spawn(workerSpec(t))
+	work, err := g.r.PodWorkspaceWork(g.ctx, testTree, nil)
+	if err == nil || !strings.Contains(err.Error(), "git fetch --unshallow origin") || work.HoldsWork() || work.PodUID != loc.Sandbox.PodUID {
+		t.Errorf("the launcher read = %+v, %v; want a failure that names `git fetch --unshallow origin` and pod %s", work, err, loc.Sandbox.PodUID)
 	}
 }
 
@@ -283,14 +286,6 @@ func newDepthFetchFixture(t *testing.T, tc depthFetchCase) *originFixture {
 	return f
 }
 
-// readAllWork is the read of a disk a project's pause holds (workspace.ReadAllWork) in the
-// fixture's workspace.
-func (f *originFixture) readAllWork() (string, bool, []string, error) {
-	return workspace.ReadAllWork(func(args ...string) (string, error) {
-		return workspace.RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), f.env, f.ws, nil, args)
-	}, "jj", f.ws, f.t.TempDir(), nil)
-}
-
 // The read through a pod's launcher, where no role process runs (PodWorkspaceWork), is weighed
 // against origin as a role's read is: the commit a tag pushed after the last fetch holds is left
 // out by a second read through the launcher, whose frame carries the merged heads the caller gave,
@@ -303,13 +298,10 @@ func TestAReadThroughThePodsLauncherLeavesOutTheWorkATagAtOriginHolds(t *testing
 	unpushed := f.commit("unpushed")
 	f.git(f.clone, "push", "--quiet", "origin", preserved+":refs/tags/preserve/"+testTree+"/keep")
 	merged := strings.Repeat("a", 40)
-	g := newRig(t, nil, withOriginTips(f), withWorkspaceReading(func(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
-		answer, _ := shimwire.AnswerWorkspaceWork(request, func() (string, bool, []string, error) { return f.readWork(request.MergedHeads) })
-		return answer
-	}))
+	g := newRig(t, nil, withOriginTips(f), withWorkspaceReading(f.launcherRead))
 	loc := g.spawn(workerSpec(t))
 
-	work, err := g.r.PodWorkspaceWork(g.ctx, testTree, false, []string{merged})
+	work, err := g.r.PodWorkspaceWork(g.ctx, testTree, []string{merged})
 	if err != nil {
 		t.Fatalf("the read through the launcher: %v", err)
 	}
@@ -567,6 +559,13 @@ func (f *originFixture) readWork(heads []string) (string, bool, []string, error)
 	return workspace.ReadWork(func(args ...string) (string, error) {
 		return workspace.RunCommand(context.Background(), procgroup.NoReaper, time.Minute, time.Now(), f.env, f.ws, nil, args)
 	}, "jj", f.ws, f.t.TempDir(), heads)
+}
+
+func (f *originFixture) launcherRead(request shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult {
+	answer, _ := shimwire.AnswerWorkspaceWork(request, func() (string, bool, []string, error) {
+		return f.readWork(request.MergedHeads)
+	})
+	return answer
 }
 
 // read is readWork answered as a shim answers it (shimwire.AnswerWorkspaceWork): the first

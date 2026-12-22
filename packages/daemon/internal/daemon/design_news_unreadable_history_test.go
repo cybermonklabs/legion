@@ -42,7 +42,7 @@ func TestAnUnreadableReviewHistoryIsReadAgainOnceDispatchAnswers(t *testing.T) {
 			r := newNewsReconcileRig(t)
 			root := r.member(reconcileRoot, "", phase.Reviewing)
 			r.told(reconcileRoot, record.AudienceHolder, -1)
-			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateQueued, "", 0)
+			r.holder(reconcileRoot, claim.RoleReviewer, supervise.StateQueued, 0)
 			answers := false
 			r.client.before = func(artifact string, version int) (int, error) {
 				if !answers {
@@ -87,7 +87,7 @@ func TestAnUnreadableReviewHistoryIsReadAgainOnceDispatchAnswers(t *testing.T) {
 			answers = true
 			root.Phase = phase.Merging
 			putOutboxIssue(t, r.pool, r.records, root)
-			r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, "", 0)
+			r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, 0)
 			if err := r.reconcile(0); err != nil {
 				t.Fatalf("reconcile the tree's news once Dispatch answers: %v", err)
 			}

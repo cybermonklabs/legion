@@ -498,23 +498,12 @@ func pullRequestIssueScope(ctx context.Context, store record.Store, tx pgx.Tx, p
 	return s, err == nil, err
 }
 
-// settlementReach resolves the task whose branch pr holds, with its running steps, for
-// tellChecks and settlementWakeRoles. selected is true where that task exists; callers read its
-// standing from the returned scope and never rewrite the issue's aggregate standing. Otherwise
-// the settlement reaches the whole issue and its running steps, as a task-empty pull request or
-// a branch no one task holds does. A task-empty pull request needs no plan read.
-func (e *Engine) settlementReach(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest) (scope TaskScope, steps []record.RunningStep, selected bool, err error) {
-	if pr.Task == "" {
-		return scope, issue.Running, false, nil
-	}
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
-	if err != nil {
-		return scope, issue.Running, false, err
-	}
-	return e.settlementReachOn(ctx, tx, issue, pr, stored)
-}
-
-// settlementReachOn reuses the plan a caller also needs to select the implementation worker.
+// settlementReachOn resolves the task whose branch pr holds, with its running steps, for
+// tellChecks, on the plan stored that the caller also reads to select the implementation worker.
+// selected is true where that task exists; callers read its standing from the returned scope and
+// never rewrite the issue's aggregate standing. Otherwise the settlement reaches the whole issue
+// and its running steps, as a task-empty pull request, an issue with no plan, or a branch no one
+// task holds does.
 func (e *Engine) settlementReachOn(ctx context.Context, tx pgx.Tx, issue record.Issue, pr record.PullRequest, stored *record.StoredPlan) (scope TaskScope, steps []record.RunningStep, selected bool, err error) {
 	if pr.Task == "" || stored == nil {
 		return scope, issue.Running, false, nil
@@ -536,7 +525,7 @@ func (e *Engine) settlementReachOn(ctx context.Context, tx pgx.Tx, issue record.
 // ScopeOfStep reads the scope of step for admission's send of a phase worker's owed entry
 // (resumeSlottedWorkers, sendPhaseEntry), using its run's plan rows in tx. Its shared builder
 // (scopeOfStepOn) also serves the silence repair (phaseWorkerRecord), the boot's resume
-// (suspendedPhaseOwners), and the ready of a claim (readyWorkerTask) on plans each reads once:
+// (queuedPhaseOwners), and the ready of a claim (readyWorkerTask) on plans each reads once:
 // the resume for each running step of the issue it resumes, and the ready for the ask and
 // the hold too (claimReady).
 func (e *Engine) ScopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep) (TaskScope, error) {

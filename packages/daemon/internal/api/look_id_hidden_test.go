@@ -164,7 +164,6 @@ func newLookIDFixture(t *testing.T, sent bool) *lookIDFixture {
 		Record:            record.NewStore(),
 		Releaser:          h.runtime,
 		Trees:             h.store,
-		ReleaseRecords:    h.store,
 		ClaimActivity:     h.store,
 		Handlers:          []intake.Handler{engine},
 		Dispatch:          h.handoffs,
@@ -391,22 +390,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 				})
 			},
 		},
-		"POST /legion/v1/claims/release-records": {
-			search: func(t *testing.T) {
-				rec := readOnlySent.h.request(http.MethodPost, "/legion/v1/claims/release-records", ReleaseRecordsRequest{
-					ClaimToken: readOnlySent.token, Secret: readOnlySent.secret, Since: readOnlySent.openedAt.Add(-time.Hour).Format(time.RFC3339),
-				}, nil)
-				if rec.Code != http.StatusOK {
-					t.Fatalf("claims/release-records = %d, want 200: %s", rec.Code, rec.Body)
-				}
-				assertBodyHidesLookID(t, "after send 200", rec)
-				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
-					return f.h.request(http.MethodPost, "/legion/v1/claims/release-records", ReleaseRecordsRequest{
-						ClaimToken: f.token, Secret: "wrong-secret", Since: f.openedAt.Format(time.RFC3339),
-					}, nil)
-				})
-			},
-		},
 		"POST /legion/v1/claims/wait": {
 			search: func(t *testing.T) {
 				// A declaration answers the wait on the claim's stored run with the id of the delivery
@@ -516,43 +499,6 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 				})
 			},
 		},
-		"POST /legion/v1/operator/claims/{token}/suspend": {
-			search: func(t *testing.T) {
-				for _, sent := range []bool{false, true} {
-					stage := "before send"
-					if sent {
-						stage = "after send"
-					}
-					f := newLookIDFixture(t, sent)
-					rec := f.h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token)+"/suspend", nil)
-					assertBodyHidesLookID(t, stage, rec)
-				}
-			},
-		},
-		"POST /legion/v1/operator/claims/{token}/resume": {
-			search: func(t *testing.T) {
-				for _, sent := range []bool{false, true} {
-					stage := "before send"
-					if sent {
-						stage = "after send"
-					}
-					f := newLookIDFixture(t, sent)
-					// Refusal while not suspended.
-					assertBodyHidesLookID(t, stage+" refusal", f.h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token)+"/resume", nil))
-					if sent {
-						// Suspend first, then resume to inspect the OperatorClaim body.
-						if suspended := f.h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token)+"/suspend", nil); suspended.Code != http.StatusOK && suspended.Code != http.StatusAccepted {
-							t.Fatalf("suspend (%s) = %d, want 200 or 202: %s", stage, suspended.Code, suspended.Body)
-						}
-						rec := f.h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token)+"/resume", nil)
-						if rec.Code != http.StatusOK && rec.Code != http.StatusAccepted {
-							t.Fatalf("resume (%s) = %d, want 200 or 202: %s", stage, rec.Code, rec.Body)
-						}
-						assertBodyHidesLookID(t, stage+" resumed", rec)
-					}
-				}
-			},
-		},
 		"POST /legion/v1/operator/claims/{token}/stop": {
 			search: func(t *testing.T) {
 				for _, sent := range []bool{false, true} {
@@ -587,62 +533,11 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 				}
 			},
 		},
-		"POST /legion/v1/operator/claims/{token}/forget-session": {
-			search: func(t *testing.T) {
-				// Refusal on live claim, and 200 OperatorClaim on suspended claim carrying pending look task.
-				assertBodyHidesLookID(t, "before send refusal", readOnlyUnsent.h.operator(http.MethodPost,
-					"/legion/v1/operator/claims/"+string(readOnlyUnsent.token)+"/forget-session", ForgetSessionRequest{Session: readOnlyUnsent.session}))
-				f := newLookIDFixture(t, true)
-				_ = f.h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token)+"/suspend", nil)
-				rec := f.h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token)+"/forget-session", ForgetSessionRequest{Session: f.session})
-				if rec.Code != http.StatusOK {
-					t.Fatalf("forget-session on suspended claim = %d, want 200: %s", rec.Code, rec.Body)
-				}
-				assertBodyHidesLookID(t, "after send suspended", rec)
-			},
-		},
 		"POST /legion/v1/operator/claims/{token}/release-names": {
 			search: func(t *testing.T) {
 				checkReadBoth(t, func(f *lookIDFixture, _ string) *httptest.ResponseRecorder {
 					return f.h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(f.token)+"/release-names", nil)
 				})
-			},
-		},
-		"POST /legion/v1/agents/suspend": {
-			search: func(t *testing.T) {
-				for _, sent := range []bool{false, true} {
-					stage := "before send"
-					if sent {
-						stage = "after send"
-					}
-					f := newLookIDFixture(t, sent)
-					grant := controllerGrant(t, f.h)
-					rec := f.h.request(http.MethodPost, "/legion/v1/agents/suspend", ClaimRequest{
-						GrantID: grant.GrantID, Issue: hiddenCheckChild, Role: string(claim.RoleTester),
-					}, nil)
-					assertBodyHidesLookID(t, stage, rec)
-				}
-			},
-		},
-		"POST /legion/v1/agents/resume": {
-			search: func(t *testing.T) {
-				f := newLookIDFixture(t, true)
-				grant := controllerGrant(t, f.h)
-				assertBodyHidesLookID(t, "refusal while live", f.h.request(http.MethodPost, "/legion/v1/agents/resume", ClaimRequest{
-					GrantID: grant.GrantID, Issue: hiddenCheckChild, Role: string(claim.RoleTester),
-				}, nil))
-				if suspended := f.h.request(http.MethodPost, "/legion/v1/agents/suspend", ClaimRequest{
-					GrantID: grant.GrantID, Issue: hiddenCheckChild, Role: string(claim.RoleTester),
-				}, nil); suspended.Code != http.StatusOK && suspended.Code != http.StatusAccepted {
-					t.Fatalf("suspend = %d, want 200 or 202: %s", suspended.Code, suspended.Body)
-				}
-				resumed := f.h.request(http.MethodPost, "/legion/v1/agents/resume", ClaimRequest{
-					GrantID: grant.GrantID, Issue: hiddenCheckChild, Role: string(claim.RoleTester),
-				}, nil)
-				if resumed.Code != http.StatusOK && resumed.Code != http.StatusAccepted {
-					t.Fatalf("resume = %d, want 200 or 202: %s", resumed.Code, resumed.Body)
-				}
-				assertBodyHidesLookID(t, "resumed", resumed)
 			},
 		},
 		"POST /legion/v1/agents/stop": {
@@ -684,41 +579,47 @@ func TestEveryRouteIsSearchedForTheLookID(t *testing.T) {
 		},
 
 		// --- Non-read routes (each explicitly classified with its reason) ---
-		"POST /legion/v1/claims/register":              {notRead: "registers a launching process and returns only its claim's token, tree, issue, role and generation, its session secret, the task agents its role's prompts dispatch and the session it replaces"},
-		"POST /legion/v1/claims/ready":                 {notRead: "marks a claim ready for prompts and answers 204 with no body"},
-		"POST /legion/v1/claims/ready-for-update":      {notRead: "signals a pod-update readiness ack and answers 204 with no body"},
-		"POST /legion/v1/claims/exit":                  {notRead: "records a claim's own exit report and answers 204 with no body"},
-		"POST /legion/v1/claims/turn-outcome":          {notRead: "records a turn-outcome report and returns only the claim's refused run and whether the report failed the claim"},
-		"POST /legion/v1/claims/activity":              {notRead: "records a claim's background activity heartbeat and answers 204 with no body"},
-		"POST /legion/v1/grants":                       {notRead: "mints a short-lived credential grant and returns only its grantId and expiry"},
-		"POST /legion/v1/repositories/visibility":      {notRead: "returns only a served repository's visibility and when GitHub was read, reading no task or check"},
-		"POST /legion/v1/controller/secret":            {notRead: "serves a controller startup secret from the daemon's secrets store, reading no claim or check"},
-		"POST /legion/v1/controller/notice":            {notRead: "serves a published controller notice, reading no claim or check"},
-		"POST /legion/v1/controller/github-credential": {notRead: "mints the controller's GitHub App credential, reading no claim or check"},
-		"POST /legion/v1/issues/status":                {notRead: "writes an issue's Dispatch status and answers an empty object or refusal"},
-		"POST /legion/v1/issues/pod-update":            {notRead: "opens an issue's pod-update round and returns only the round's id, its reasons and whether this request opened it"},
-		"POST /legion/v1/gates/register":               {notRead: "registers a design-gate artifact version and answers an empty object or refusal"},
-		"POST /legion/v1/plans/register":               {notRead: "registers a plan artifact version and answers an empty object or refusal"},
-		"POST /legion/v1/tasks/stop":                   {notRead: "stops a parent's phase task for open children and answers an empty object or refusal"},
-		"POST /legion/v1/waves/release":                {notRead: "releases a wave of child issues and returns only the keys of the children released and started, and of each child held with the issues it waits on"},
-		"POST /legion/v1/phase/backward":               {notRead: "moves an issue backward to an earlier phase and answers an empty object or refusal"},
-		"POST /legion/v1/phase/retry":                  {notRead: "retries a held phase and answers an empty object or refusal"},
-		"POST /legion/v1/escalations":                  {notRead: "queues an architect's escalation to the controller and answers an empty object or refusal"},
-		"POST /legion/v1/stall/stopped":                {notRead: "queues a root architect's stopped stall watch as an alert and answers an empty object or refusal"},
-		"POST /legion/v1/signoff":                      {notRead: "records an architect's sign-off and answers an empty object or refusal"},
-		"POST /legion/v1/roots/close":                  {notRead: "closes a root issue and answers an empty object or refusal"},
-		"POST /legion/v1/children/park":                {notRead: "removed route that always refuses with a static message"},
-		"POST /legion/v1/children/rerun":               {notRead: "re-enters a done child issue and answers an empty object or refusal"},
-		"POST /legion/v1/reviews/assign":               {notRead: "records an architect's review assignment and answers an empty object or refusal"},
-		"POST /legion/v1/reviews/submit":               {notRead: "posts the review a reviewer submits and returns only the review's id and the head it was posted at"},
-		"POST /legion/v1/intake/replay":                {notRead: "replays intake give-ups and returns only each replayed record's id, consumer, stream sequence, outcome and error, and how many remain"},
-		"POST /legion/v1/intake/discard":               {notRead: "discards intake give-ups and returns only the id of each record it closed"},
-		"POST /legion/v1/defects/report":               {notRead: "records a defect of the change and returns only the defect's id, its state and the next change that carries it"},
-		"POST /legion/v1/defects/withdraw":             {notRead: "withdraws a reported defect and returns only the defect's id and its state"},
-		"POST /legion/v1/project/pause":                {notRead: "pauses the project and returns only the pause record"},
-		"POST /legion/v1/project/resume":               {notRead: "resumes the paused project and returns only the pause record"},
-		"POST /legion/v1/project/p0-bound":             {notRead: "sets the project's P0 bound and returns only the bound"},
-		"POST /legion/v1/project/p0-bound/clear":       {notRead: "clears the project's P0 bound and returns only the bound"},
+		"POST /legion/v1/claims/register":                        {notRead: "registers a launching process and returns only its claim's token, tree, issue, role and generation, its session secret, the task agents its role's prompts dispatch and the session it replaces"},
+		"POST /legion/v1/claims/ready":                           {notRead: "marks a claim ready for prompts and answers 204 with no body"},
+		"POST /legion/v1/claims/ready-for-update":                {notRead: "signals a pod-update readiness ack and answers 204 with no body"},
+		"POST /legion/v1/claims/exit":                            {notRead: "records a claim's own exit report and answers 204 with no body"},
+		"POST /legion/v1/claims/turn-outcome":                    {notRead: "records a turn-outcome report and returns only the claim's refused run and whether the report failed the claim"},
+		"POST /legion/v1/claims/activity":                        {notRead: "records a claim's background activity heartbeat and answers 204 with no body"},
+		"POST /legion/v1/claims/release-records":                 {notRead: "removed route that always refuses with a static message"},
+		"POST /legion/v1/grants":                                 {notRead: "mints a short-lived credential grant and returns only its grantId and expiry"},
+		"POST /legion/v1/controller/secret":                      {notRead: "serves a controller startup secret from the daemon's secrets store, reading no claim or check"},
+		"POST /legion/v1/controller/notice":                      {notRead: "serves a published controller notice, reading no claim or check"},
+		"POST /legion/v1/controller/github-credential":           {notRead: "mints the controller's GitHub App credential, reading no claim or check"},
+		"POST /legion/v1/issues/status":                          {notRead: "writes an issue's Dispatch status and answers an empty object or refusal"},
+		"POST /legion/v1/issues/pod-update":                      {notRead: "opens an issue's pod-update round and returns only the round's id, its reasons and whether this request opened it"},
+		"POST /legion/v1/gates/register":                         {notRead: "registers a design-gate artifact version and answers an empty object or refusal"},
+		"POST /legion/v1/plans/register":                         {notRead: "registers a plan artifact version and answers an empty object or refusal"},
+		"POST /legion/v1/tasks/stop":                             {notRead: "stops a parent's phase task for open children and answers an empty object or refusal"},
+		"POST /legion/v1/waves/release":                          {notRead: "releases a wave of child issues and returns only the keys of the children released and started, and of each child held with the issues it waits on"},
+		"POST /legion/v1/phase/backward":                         {notRead: "moves an issue backward to an earlier phase and answers an empty object or refusal"},
+		"POST /legion/v1/phase/retry":                            {notRead: "retries a held phase and answers an empty object or refusal"},
+		"POST /legion/v1/escalations":                            {notRead: "queues an architect's escalation to the controller and answers an empty object or refusal"},
+		"POST /legion/v1/stall/stopped":                          {notRead: "queues a root architect's stopped stall watch as an alert and answers an empty object or refusal"},
+		"POST /legion/v1/signoff":                                {notRead: "records an architect's sign-off and answers an empty object or refusal"},
+		"POST /legion/v1/roots/close":                            {notRead: "closes a root issue and answers an empty object or refusal"},
+		"POST /legion/v1/children/park":                          {notRead: "removed route that always refuses with a static message"},
+		"POST /legion/v1/agents/suspend":                         {notRead: "removed route that always refuses with a static message"},
+		"POST /legion/v1/agents/resume":                          {notRead: "removed route that always refuses with a static message"},
+		"POST /legion/v1/operator/claims/{token}/suspend":        {notRead: "removed route that always refuses with a static message"},
+		"POST /legion/v1/operator/claims/{token}/resume":         {notRead: "removed route that always refuses with a static message"},
+		"POST /legion/v1/operator/claims/{token}/forget-session": {notRead: "removed route that always refuses with a static message"},
+		"POST /legion/v1/children/rerun":                         {notRead: "re-enters a done child issue and answers an empty object or refusal"},
+		"POST /legion/v1/intake/replay":                          {notRead: "replays intake give-ups and returns only each replayed record's id, consumer, stream sequence, outcome and error, and how many remain"},
+		"POST /legion/v1/intake/discard":                         {notRead: "discards intake give-ups and returns only the id of each record it closed"},
+		"POST /legion/v1/defects/report":                         {notRead: "records a defect of the change and returns only the defect's id, its state and the next change that carries it"},
+		"POST /legion/v1/defects/withdraw":                       {notRead: "withdraws a reported defect and returns only the defect's id and its state"},
+		"POST /legion/v1/project/pause":                          {notRead: "pauses the project and returns only the pause record"},
+		"POST /legion/v1/project/resume":                         {notRead: "resumes the paused project and returns only the pause record"},
+		"POST /legion/v1/project/p0-bound":                       {notRead: "sets the project's P0 bound and returns only the bound"},
+		"POST /legion/v1/project/p0-bound/clear":                 {notRead: "clears the project's P0 bound and returns only the bound"},
+		"POST /legion/v1/repositories/visibility":                {notRead: "returns only a served repository's visibility and when GitHub was read, reading no task or check"},
+		"POST /legion/v1/reviews/assign":                         {notRead: "records an architect's review assignment and answers an empty object or refusal"},
+		"POST /legion/v1/reviews/submit":                         {notRead: "posts the review a reviewer submits and returns only the review's id and the head it was posted at"},
 		"POST /legion/v1/operator/claims/{token}/close": {
 			search: func(t *testing.T) {
 				// Refusal on a non-root workflow claim carrying a pending look task.

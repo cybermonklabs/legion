@@ -55,22 +55,16 @@ const PodUpdateContract = 46
 // (holdStaleRelaunch, which turnEnded runs back through here), because a worker the lane asks
 // nothing is exactly the worker whose unpushed turn this relaunch would throw
 // away — the harm the wait exists to end, measured live on 2026-10-30, when an issue's claims
-// came up on the previous image. The wait costs nothing: such a claim holds no round open,
-// nothing else of its pod waits on it, and the machine already waits a turn out this way for a
-// held suspension. It is not unbounded either: the turn ends, or the process dies or is
-// suspended, and letGo drops the mark with it. A suspension already held for that same turn
-// (holdSuspension) changes none of this: the relaunch waits as it does for any other turn, and
-// the turn's end runs the suspension rather than the relaunch (turnEnded), which stops the
-// process this lane would have replaced and launches nothing in its place. Nothing is lost by
+// came up on the previous image. The wait costs nothing: such a claim holds no round open and
+// nothing else of its pod waits on it. It is not unbounded either: the turn ends, or the process
+// dies or its session is ended, and letGo drops the mark with it. Nothing is lost by
 // waiting — the claim's next resume comes up on this daemon's plugin by itself — and what the
 // wait keeps is the turn the relaunch would otherwise have cut, which is the whole point of the
-// lane. A held suspension outside a turn, one a launch retained, is relaunched where it stands:
-// replaceProcess ends that hold in a suspension rather than a launch (endHeld), and the
-// suspension, not this lane, decides what follows. The other caller of relaunchStale is the
-// stale registration (staleRegistration), whose claim is registering rather than in a turn.
+// lane. The other caller of relaunchStale is the stale registration (staleRegistration), whose
+// claim is registering rather than in a turn.
 //
-// A claim whose process holds no capability is decided nothing (HoldsCapability): a suspended, a
-// failed, a launching or a queued claim has no process to replace, and the one its next launch
+// A claim whose process holds no capability is decided nothing (HoldsCapability): a failed, a
+// launching or a queued claim has no process to replace, and the one its next launch
 // starts speaks this daemon's contract by itself, so a relaunch raised here would start a
 // process nobody asked for — an operator's suspension ended by a lane that only meant to change
 // a plugin. The controller's claim is no exception: what it is spared is the wait for its turn,
@@ -248,14 +242,10 @@ func (m *Machine) holdStaleRelaunch(trigger string) {
 // because none is written until the launch starts; staleRegistration's own guard is what answers
 // it, and stops a second relaunch being raised over the wake the first one parked.
 func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger string) error {
-	if m.held == nil {
-		if err := m.checkLaunch(ctx); err != nil {
-			// The relaunch reserves nothing, so the credit it was admitted on goes back at the
-			// end of this decision, which raised no wake (endRefreshLane): this return is as far
-			// as it gets, and the next sweep raises it again once the refusal clears
-			// (refreshStalePlugins in internal/daemon).
-			return err
-		}
+	if err := m.checkLaunch(ctx); err != nil {
+		// The relaunch reserves nothing: this return is as far as it gets, and the claim's
+		// next post, turn's end or task raises it again.
+		return err
 	}
 	m.log.Warn("supervise: the process speaks another plugin contract; relaunching it onto the current plugin",
 		"incarnation", m.claim.Locator.Incarnation, "pluginContract", m.claim.PluginContract,
@@ -275,12 +265,11 @@ func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger stri
 // lets staleRegistration read a registration that still differs after it as the second stale one
 // in a row and charge the claim toward failed. That is why nothing of the claim is written here.
 // This call can end with no launch at all — the take-back the replacement makes first can fail
-// (interrupted), the lifecycle recheck every launch makes can refuse it (launchAfter's
-// checkLaunch), and a held suspension ends it in a suspension instead (endHeld) — and the launch
-// it does raise can wait tens of minutes for its turn in the wake pacing and be abandoned at
-// that turn (reserveWake, runWake). Each of those leaves the claim's process where it was, or
-// suspended, with nothing relaunched and the mark exactly as it found it, and the next
-// stale-plugin pass raises the relaunch again (refreshPlugin, the daemon's refreshStalePlugins).
+// (interrupted), and the lifecycle recheck every launch makes can refuse it (launchAfter's
+// checkLaunch) — and the launch it does raise can wait tens of minutes for its turn in the wake
+// pacing and be abandoned at that turn (reserveWake, runWake). Each of those leaves the claim's
+// process where it was, with nothing relaunched and the mark exactly as it found it, and the
+// claim's next post, turn's end or task raises the relaunch again (refreshPlugin, sendPending).
 // The mark costs no write of its own either: the launch that commits it writes the claim as it
 // starts (commitPluginRelaunch, launchTries).
 //
@@ -289,14 +278,6 @@ func (m *Machine) relaunchStale(ctx context.Context, kind WakeKind, trigger stri
 // takes it onto the wake it parks, and launchNow consumes it where no gate held it
 // (takePluginRelaunch) — and an intent no launch took is dropped where every decision ends, so
 // this function drops none of its own (endRefreshLane).
-//
-// One relaunch ends with no mark: the one a held suspension ends in a suspension (endHeld). The
-// resume of that claim raises a launch of its own from the top, where the operator or the rule
-// asks for it (revive, launchAfter), rather than carrying this one on, and it can come hours
-// later or after a restart, which no intent of this machine outlives. So that claim comes back
-// unmarked, and a resumed process that still speaks another contract is relaunched once more
-// uncharged. That is one relaunch, not a loop: the relaunch that follows marks the claim where
-// it starts its process, and the registration after it is the second in a row.
 //
 // The launch it raises lets the stale process go as one that ran an older plugin
 // (endStalePlugin), and records what that process ended where it lets it go: here, or at the
@@ -522,7 +503,7 @@ func (m *Machine) staleRegistration(ctx context.Context, got int) error {
 		return nil
 	}
 	if !installs {
-		m.log.Warn("supervise: this claim's launch installs no plugin, so no relaunch can move its contract; the registration stands, and the pod its issue gets after its idle release brings the new image",
+		m.log.Warn("supervise: this claim's launch installs no plugin, so no relaunch can move its contract; the registration stands, and a new image reaches the issue when its pod is next made",
 			"pluginContract", got, "daemonApiVersion", m.deps.PluginContract)
 		return nil
 	}

@@ -574,7 +574,7 @@ func (s *supervisor) ShownClaims(ctx context.Context) ([]supervise.Claim, error)
 	return s.store.ShownClaims(ctx, s.project, s.dispatchProject, time.Now().UTC())
 }
 
-// LiveClaims is every claim of this daemon's project that is not retired (store.LiveClaims).
+// LiveClaims is every claim of this daemon's project that is not over (store.LiveClaims).
 func (s *supervisor) LiveClaims(ctx context.Context) ([]supervise.Claim, error) {
 	return s.store.LiveClaims(ctx, s.project)
 }
@@ -585,7 +585,7 @@ func (s *supervisor) IssueClaims(ctx context.Context, issue string) ([]supervise
 	return s.store.IssueClaims(ctx, s.project, issue)
 }
 
-// TreeLiveClaims is every claim of tree under this daemon's project that is not retired
+// TreeLiveClaims is every claim of tree under this daemon's project that is not over
 // (store.TreeLiveClaims).
 func (s *supervisor) TreeLiveClaims(ctx context.Context, tree string) ([]supervise.Claim, error) {
 	return s.store.TreeLiveClaims(ctx, s.project, tree)
@@ -624,10 +624,10 @@ func (s *supervisor) Step(ctx context.Context, token claim.Token) (supervise.Ste
 // restore builds the machine of every claim the store held at boot, and reports the claims whose
 // launch the last daemon began and never finished: live with no locator — launching, its process,
 // if one opened at all, never recorded, or in any later live state a daemon wrote with no process
-// recorded — or a launch it released at boot and stopped before the relaunch wrote its next
-// generation (supervise.Claim.ReleasedLaunch); supervise.Claim.UnfinishedLaunch reads both. Each
-// is put back to launch_uncertain, which is what it is: the daemon cannot yet say whether a
-// process runs for it. Every boot claim is normalized before the store and NewMachine see it, so
+// recorded (supervise.Claim.UnfinishedLaunch). Each is restored launching, a starting state: the
+// daemon cannot yet say whether a process runs for it, and the boot's pass over unfinished launches
+// (launchUnfinished) reads the runtime for it and either records it running or relaunches it.
+// Every boot claim is normalized before the store and NewMachine see it, so
 // state a claim holds only with a recorded process cannot survive a repair. Each repair is logged
 // with the state it was stored in, and written back into claims, so the boot's later passes over
 // them (refreshStalePlugins, replayTerminal) read it as restored rather than as a live claim with
@@ -642,14 +642,15 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		// Before the repair below moves a ready, working or idle claim to launch_uncertain: the
+		// Before the repair below moves a ready, working or idle claim back to launching: the
 		// start failure goes by the state the claim's agent last reached.
 		dropped := supervise.DropStaleStartFailure(&c)
-		repaired := c.UnfinishedLaunch()
+		unfinishedLaunch := c.UnfinishedLaunch()
+		repaired := unfinishedLaunch && c.State != supervise.StateLaunching
 		if repaired {
-			s.log.Warn("supervise: restoring a launch the previous daemon did not finish as launch_uncertain; no process is recorded for it",
+			s.log.Warn("supervise: restoring a launch the previous daemon did not finish as launching; no process is recorded for it",
 				"claim", c.Token, "stored", c.State, "generation", c.Generation)
-			c.State = supervise.StateLaunchUncertain
+			c.State = supervise.StateLaunching
 		}
 		enrollment, normalized := supervise.NormalizeClaim(&c)
 		normalized = normalized || repaired || dropped
@@ -665,7 +666,7 @@ func (s *supervisor) restore(ctx context.Context, claims []supervise.Claim) ([]c
 		if enrollment != nil {
 			go supervise.RevokeEnrollment(s.ctx, s.deps, s.log.With("claim", string(c.Token)), *enrollment)
 		}
-		if c.State == supervise.StateLaunchUncertain {
+		if unfinishedLaunch {
 			unfinished = append(unfinished, c.Token)
 		}
 		m, err := supervise.NewMachine(s.ctx, s.deps, c)
@@ -1225,13 +1226,15 @@ func claimOf(ev supervise.Event) claim.Token {
 	return ""
 }
 
-// knownClaims is what the orphan sweep is told of: every claim that is not retired, with its
-// process when one runs. A suspended or failed claim is known with no locator, so a runtime that
-// deletes what belongs to no known claim leaves what such a claim still holds.
-func knownClaims(claims []supervise.Claim) []runtime.Known {
-	var known []runtime.Known
+// knownClaims is what the orphan sweep is told of: every claim of claims whose token is not unread,
+// with its process when one runs. A queued or failed claim is known with no locator, so a runtime
+// that deletes what belongs to no known claim leaves what such a claim still holds. unread is the
+// tokens of the sweep list's machine-only entries (sweepClaims), which the live read did not hold:
+// an over claim's, whose resources go, or a claim's made after the read, which the next sweep knows.
+func knownClaims(claims []supervise.Claim, unread map[claim.Token]bool) []runtime.Known {
+	known := make([]runtime.Known, 0, max(0, len(claims)-len(unread)))
 	for _, c := range claims {
-		if c.State != supervise.StateRetired {
+		if !unread[c.Token] {
 			known = append(known, runtime.Known{Claim: c.Token, Locator: c.Locator})
 		}
 	}

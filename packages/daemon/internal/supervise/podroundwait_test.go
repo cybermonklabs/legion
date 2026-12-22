@@ -98,10 +98,9 @@ func TestAWaitForAPodRoundIsNotChargedToTheClaim(t *testing.T) {
 // through. The pod is the refusal's own locator (runtime.AwaitingPodRound), reported by Claim and
 // by the view the sweep reads without waiting on the machine (View, Machine.AwaitsPod), from the
 // refusal that begins the wait, through the next minute's retry — while that retry's own start
-// runs, too — and until a start goes through, which records its process and names no pod. A
-// suspension ends the wait, and the pod with it: an operator's is held for the wait's retry
-// (holdSuspendUntilReady), which suspends the claim in place of launching it. The store is never
-// written the pod.
+// runs, too — and until a start goes through, which records its process and names no pod. The
+// daemon's end ends the wait at once, and the pod with it: the claim is queued with no launch under
+// way. The store is never written the pod.
 func TestAWaitForAPodRoundNamesThePodItWaitsOn(t *testing.T) {
 	t.Parallel()
 	const podUID = "6b0f2d4e-8a17-4c39-b5e2-1d9a7c3f0e58"
@@ -167,14 +166,9 @@ func TestAWaitForAPodRoundNamesThePodItWaitsOn(t *testing.T) {
 		t.Fatalf("the second death's relaunch answered %v, want the runtime's wait for the pod's round", err)
 	}
 	wantAwaits(&awaited, "at a new wait's refusal,")
-	if err := h.handle(RequestSuspend{Claim: testToken, By: SuspendedByOperator}); !errors.Is(err, ErrSuspendHeld) {
-		t.Fatalf("the operator's suspension of the waiting claim answered %v, want it held for the wait's retry", err)
-	}
-	wantAwaits(&awaited, "while the operator's suspension is held for the retry,")
-	h.advance(podRoundRetry)
-	h.wantState(StateSuspended)
-	h.wantCalls("Resume", 4)
-	wantAwaits(nil, "once the retry ran the held suspension,")
+	h.must(RequestEnd{Claim: testToken})
+	h.wantState(StateQueued)
+	wantAwaits(nil, "once the daemon's end let the waiting launch go,")
 }
 
 // A wait for a pod's round began at the refusal that first named its pod (Claim.AwaitsPodSince):

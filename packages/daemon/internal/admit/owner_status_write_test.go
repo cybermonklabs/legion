@@ -375,9 +375,9 @@ func (r *ownerRig) assertLeft(key, status string) {
 	if writes := payloadsOf[record.StatusWrite](rows); len(writes) != 0 {
 		r.t.Fatalf("status writes queued for %s after the move to %s = %+v, want none: the daemon sets nothing back over the move", key, status, writes)
 	}
-	op, other, kind, releases := record.SuperviseOp("suspend"), record.SuperviseOp("issue_close"), record.NoticeKind("child-status"), 1
+	op, other, kind, releases := record.SuperviseOp("end_session"), record.SuperviseOp("issue_close"), record.NoticeKind("child-status"), 1
 	if status == record.DoneStatus {
-		op, other, kind, releases = "issue_close", "suspend", "child-closed", 0
+		op, other, kind, releases = "issue_close", "end_session", "child-closed", 0
 	}
 	if got := rolesOf(rows, op); !sameRoles(got, claim.Roles) {
 		r.t.Fatalf("%s requests for %s after the move to %s = %v, want one for each role %v", op, key, status, got, claim.Roles)
@@ -415,7 +415,7 @@ func (r *ownerRig) assertSetBack(before record.Issue, status string, fact intake
 	if writes, want := payloadsOf[record.StatusWrite](rowsFor(rows, key)), []record.StatusWrite{record.ReassertStatusWrite(before.Status, status, fact.Seq)}; !reflect.DeepEqual(writes, want) {
 		r.t.Fatalf("status writes queued for %s after the write of %s = %+v, want the set-back alone, %+v", key, status, writes, want)
 	}
-	for _, op := range []record.SuperviseOp{"suspend", "issue_close", "tree_close"} {
+	for _, op := range []record.SuperviseOp{"end_session", "issue_close", "tree_close"} {
 		if roles := rolesOf(rows, op); len(roles) != 0 {
 			r.t.Fatalf("%s requests after the write of %s on %s = %v, want none", op, status, key, roles)
 		}
@@ -471,7 +471,7 @@ func TestASubArchitectsDoneOnAnIssueUnderItsOwnStands(t *testing.T) {
 		state supervise.ClaimState
 	}{
 		{name: "its claim running", state: supervise.StateWorking},
-		{name: "its own claim suspended", state: supervise.StateSuspended},
+		{name: "its own claim suspended", state: supervise.StateQueued},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := seedOwnerTree(t, nil)
@@ -743,7 +743,7 @@ func TestAnIssueUnderTheChildRunsOnAfterTheOwningArchitectsDone(t *testing.T) {
 			t.Fatalf("%s under %s after its done = %#v, want it as it was, %#v", key, ownerChild, got, before[key])
 		}
 		of := rowsFor(rows, key)
-		for _, op := range []record.SuperviseOp{"suspend", "issue_close", "tree_close"} {
+		for _, op := range []record.SuperviseOp{"end_session", "issue_close", "tree_close"} {
 			if roles := rolesOf(of, op); len(roles) != 0 {
 				t.Fatalf("%s requests for %s under %s after its done = %v, want none", op, key, ownerChild, roles)
 			}
@@ -842,7 +842,7 @@ func TestTheOwningArchitectsMoveInALingeringTreeIsAPersonsMove(t *testing.T) {
 // A person's done on a merged child that waits in verifying closes it before its checks close it,
 // with its production check open (workflow's personClosedPast, then its leave). The owner's backlog
 // on it, which the architect's texts tell it not to write, gets what a person's backlog on the same
-// record gets: the other claims of the child are suspended, while the checking role's claim and
+// record gets: the sessions of the child's other claims end, while the checking role's claim and
 // the pod stay and the check runs on, since a park of a merged closed child keeps a running check
 // (workflow's leave).
 func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove(t *testing.T) {
@@ -881,11 +881,10 @@ func TestTheOwningArchitectsMoveOfAChildAPersonClosedAfterItsMergeIsAPersonsMove
 		return outcome{child: withoutMovement(issue(t, rig.pool, ownerChild)), check: check, rows: rows}, rows[len(before):]
 	}
 	person, added := move("")
-	suspended := rolesOf(rowsFor(added, ownerChild), "suspend")
-	if len(suspended) == 0 || slices.Contains(suspended, claim.RoleTester) || len(payloadsOf[record.IssueSuspend](rowsFor(added, ownerChild))) != 0 ||
-		person.check == nil || !person.check.Open() {
-		t.Fatalf("the rows a person's backlog on %s added = %#v, with its check %+v, want the other claims suspended, the tester's claim and the pod kept and the check open: the comparison would be of two writes that did nothing",
-			ownerChild, added, person.check)
+	if ended := rolesOf(rowsFor(added, ownerChild), "end_session"); !slices.Contains(ended, claim.RoleImplementer) || slices.Contains(ended, claim.RoleTester) ||
+		len(payloadsOf[record.IssueSuspend](rowsFor(added, ownerChild))) != 0 {
+		t.Fatalf("the rows a person's backlog on %s added = %#v, want the implementer's session ended, the tester's claim kept for its running check and no "+
+			"release of the pod: the comparison would be of two writes that did nothing", ownerChild, added)
 	}
 	if owner, _ := move(rootArchitect); !reflect.DeepEqual(owner, person) {
 		t.Fatalf("the owning architect's backlog on %s, which a person closed after its merge before its checks closed it, left %+v, want what a person's left, %+v", ownerChild, owner, person)

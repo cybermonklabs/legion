@@ -138,9 +138,13 @@ export type SeededPhase = LegionPhase | "awaiting_merge" | typeof UNLISTED;
  *  `UNLISTED`. */
 export type SeededClaimState = LegionClaimState | typeof UNLISTED;
 
+/** One role's claim: its state, and, for a claim a daemon at or above its API's claim-words entry
+ *  serves, whether it is in a turn (`in_turn.<role>`); left out, the role carries no such field,
+ *  as a daemon before that entry serves none. */
 export interface SeededRole {
   readonly role: string;
   readonly state: SeededClaimState;
+  readonly inTurn?: boolean;
 }
 
 /** One issue's Legion state. `phase` null is an issue the daemon records no phase of, so the
@@ -152,13 +156,15 @@ export interface LegionStateSeed {
 }
 
 /** A role holding each claim state the daemon names (`LEGION_CLAIM_STATES`), in the order the
- *  contract takes from the daemon, and one it does not: the agents part reads each in its role
- *  words, and leaves out `retired`. */
+ *  contract takes from the daemon, a role `running` in a turn beside the one out of a turn, and one
+ *  state it does not name: the agents part reads each in its role words, and leaves out
+ *  `retired`. A role's name is its state's, each `_` and space a `-`. */
 export const EVERY_CLAIM_STATE: readonly SeededRole[] = [
   ...LEGION_CLAIM_STATES.map((state) => ({
-    role: `role-${state.replaceAll("_", "-")}`,
+    role: `role-${state.replaceAll(/[_ ]/g, "-")}`,
     state,
   })),
+  { role: "role-running-in-turn", state: "running", inTurn: true },
   { role: "role-unlisted", state: UNLISTED },
 ];
 
@@ -176,6 +182,9 @@ export async function seedLegionState(key: string, legion: LegionStateSeed): Pro
   }
   await writeLegionState(key, {
     claims: Object.fromEntries(legion.roles.map(({ role, state }) => [role, state])),
+    inTurn: Object.fromEntries(
+      legion.roles.flatMap(({ role, inTurn }) => (inTurn === undefined ? [] : [[role, inTurn]]))
+    ),
     configured: legion.configured,
     phase: legion.phase,
   });

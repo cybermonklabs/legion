@@ -14,11 +14,11 @@ import (
 // decides (runNotice): a role message, a conflict notice, a phase-ended message, a hook or cap
 // prompt, an update round's ask, a merge-forward message and a merge-queue removal. The core
 // publishes it to the role's topic and asks Envoy to keep it for the role's next session for the
-// part of Envoy's keep left (publishKeptNotice, the core's KeepFor), starts a released role, and
-// writes it on its issue with one alert when the role cannot take it (a failed or retired claim, a
-// role nobody holds, a suspended claim, an issue out of the workflow, a paused project, a refusal
-// of the publish), at Envoy's dead letter of its copy and when no session took it by the core's
-// bound. No agent carries it for the role, the controller included.
+// part of Envoy's keep left (publishKeptNotice, the core's KeepFor), starts a role whose session
+// ended (startTarget), and writes it on its issue with one alert when the role cannot take it (a
+// failed claim, a role nobody holds, a claim a decision in flight is stopping, an issue out of the
+// workflow, a paused project, a refusal of the publish), at Envoy's dead letter of its copy and when
+// no session took it by the core's bound. No agent carries it for the role, the controller included.
 type roleNotice struct {
 	token    claim.Token
 	role     claim.Role
@@ -37,11 +37,10 @@ type roleNotice struct {
 	// machine (an update round's ask), asking Envoy to keep it for keep; nil publishes the message
 	// kept.
 	publish func(ctx context.Context, role, key string, keep time.Duration) (deliveryAnswer, error)
-	// startHold holds the start of a released role (a design gate); nil holds nothing.
+	// startHold holds the core's start of the role (a merger's design gate); nil holds nothing.
 	startHold func(ctx context.Context) error
-	// wakeKind is the wake the core's start of a released role takes for the message: "" for the
-	// outbox's own delivery wake (wakeForDelivery), pods.WakeRoleMessage for a message to the role's
-	// topic whose wake is Envoy's report of a kept message, through the workflow (roleMessageWake).
+	// wakeKind is the message the core's start of the role names (noticeJob.wakeKind):
+	// pods.WakeRoleMessage for a message to the role's topic, "" for every other.
 	wakeKind       string
 	acceptedLaunch func(notify.Delivery) uint64
 	// ended records how the message left the core, once the core holds it no more; nil records
@@ -96,7 +95,6 @@ func (r *outbox) runRoleNotice(ctx context.Context, row record.OutboxRow, m role
 			return nil
 		},
 		startHold: m.startHold,
-		wakeMark:  row.HeldByPause,
 		wakeKind:  m.wakeKind,
 	})
 }

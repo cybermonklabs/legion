@@ -319,7 +319,7 @@ func TestAFactThatWritesNoRecordJudgesNoAdmissionBlock(t *testing.T) {
 	// The report is applied by an engine that holds the daemon's pod tables (workflow.Config.Pods,
 	// the store's PodRecordsOf), as the daemon's engine does, built otherwise as passCounted builds
 	// the admission's engine: an engine with no pod tables applies no listener report at all.
-	token := putWorkerClaim(t, pool, worker, worker, claim.RoleImplementer, 1, supervise.StateWorking, "")
+	token := putWorkerClaim(t, pool, worker, worker, claim.RoleImplementer, 1, supervise.StateWorking)
 	pods, err := claimStore(t, pool).PodRecordsOf(testProject)
 	if err != nil {
 		t.Fatalf("the pod records of %s: %v", testProject, err)

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 type refusingNoticeBoard struct {
@@ -228,7 +229,7 @@ func testNoticeStartRetries(t *testing.T) {
 	records := record.NewStore()
 	issue := noticeTree(t, pool, records, false)
 	supervisor, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	token := architectClaimSuspendedBy(t, supervisor, issue.Key, supervise.SuspendedByExit)
+	token := exitedRootArchitect(t, supervisor)
 	listener := &holderPublisher{keeps: true}
 	listener.setAbsent(architectTopic(t, issue.Key))
 	clock := time.Now().UTC().Truncate(time.Millisecond)
@@ -236,21 +237,20 @@ func testNoticeStartRetries(t *testing.T) {
 	runner := &outbox{pool: pool, records: records, notices: listener, supervisor: supervisor, project: "legion", dispatchProject: "LEGION",
 		log: quietLogger(), now: now, coreNow: now, owedDelivered: tellCoreNothing, corePoint: refuseCorePoint}
 	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.Notice{Kind: "phase-finished", Reason: "The phase ended."}, clock))
-	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
-		Role: claim.RoleArchitect, Generation: issue.Generation, ExitWake: true, WakeKind: pods.WakeRoleMessage, WakeDetail: string(token)}, clock.Add(time.Hour)))
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, workflow.SessionWakeRow(issue, pods.WakeRoleMessage, string(token)), clock.Add(time.Hour)))
 	runNoticeRuntime(t, runner)
-	if !runner.supervisedClaim(token).ExitSuspended() || len(listener.keptCopies()) != 1 {
-		t.Fatalf("while another start is queued: claim %+v, kept %d; want no second start and one kept notice",
-			runner.supervisedClaim(token), len(listener.keptCopies()))
+	if held := runner.supervisedClaim(token); held.State != supervise.StateQueued || len(architectStartsOf(t, pool, issue.Key)) != 1 || len(listener.keptCopies()) != 1 {
+		t.Fatalf("while another start is queued: claim %+v, starts %d, kept %d; want no second start and one kept notice",
+			held, len(architectStartsOf(t, pool, issue.Key)), len(listener.keptCopies()))
 	}
 	if _, err := pool.Exec(t.Context(), `delete from outbox where issue = $1 and kind = 'supervise'`, issue.Key); err != nil {
 		t.Fatal(err)
 	}
 	clock = clock.Add(time.Minute)
 	runNoticeRuntime(t, runner)
-	if runner.supervisedClaim(token).ExitSuspended() || len(listener.keptCopies()) != 1 {
-		t.Fatalf("the owed start did not resume the architect without publishing again: claim %+v, kept %d",
-			runner.supervisedClaim(token), len(listener.keptCopies()))
+	if held := runner.supervisedClaim(token); (held.State == supervise.StateQueued && len(architectStartsOf(t, pool, issue.Key)) == 0) || len(listener.keptCopies()) != 1 {
+		t.Fatalf("the owed start did not start the architect without publishing again: claim %+v, starts %d, kept %d",
+			held, len(architectStartsOf(t, pool, issue.Key)), len(listener.keptCopies()))
 	}
 }
 

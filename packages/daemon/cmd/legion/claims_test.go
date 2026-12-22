@@ -171,7 +171,7 @@ func (s *memoryClaims) IssueClaims(_ context.Context, issue string) ([]supervise
 }
 
 func (s *memoryClaims) TreeLiveClaims(_ context.Context, tree string) ([]supervise.Claim, error) {
-	return s.supervisedWhere(func(c supervise.Claim) bool { return c.Tree == tree && c.State != supervise.StateRetired }), nil
+	return s.supervisedWhere(func(c supervise.Claim) bool { return c.Tree == tree && c.State != supervise.StateQueued }), nil
 }
 
 func (s *memoryClaims) GrantClaim(_ context.Context, issue, tree, session string) (supervise.Claim, bool, error) {
@@ -586,7 +586,7 @@ func TestClaimsSpawnPostsTheClaimWithTheOperatorBearer(t *testing.T) {
 	if spawns := d.runtime.CallsOf("Spawn"); len(spawns) != 1 || spawns[0].Spec.Claim != architectClaim {
 		t.Fatalf("spawns = %+v, want one launch of %s", spawns, architectClaim)
 	}
-	if want := "legion-legion-legion-208-architect architect LEGION-208 launching - 1 0 - - - -\n"; out != want {
+	if want := "legion-legion-legion-208-architect architect LEGION-208 starting - 1 0 - - - -\n"; out != want {
 		t.Fatalf("stdout = %q, want %q", out, want)
 	}
 }
@@ -642,15 +642,15 @@ func TestClaimsDeliverPostsTheTask(t *testing.T) {
 	if answered.Pending == nil || answered.Pending.Task != "Review the plan." {
 		t.Fatalf("the daemon answered pending %+v, want the task queued", answered.Pending)
 	}
-	if want := "legion-legion-legion-208-architect architect LEGION-208 launching - 1 0 - - - -\n"; out != want {
+	if want := "legion-legion-legion-208-architect architect LEGION-208 starting - 1 0 - - - -\n"; out != want {
 		t.Fatalf("stdout = %q, want %q", out, want)
 	}
 }
 
-// suspend, resume, and stop each post their request, with no body, to the claim's route, and
-// print the claim as the request left it. The stop is a worker's: the tree's root claim ends only
-// when its tree closes, and the daemon refuses the operator's stop of it.
-func TestClaimsSuspendResumeAndStopDriveTheClaim(t *testing.T) {
+// stop posts its request, with no body, to the claim's route, and prints the claim as the request
+// left it. The daemon stops a worker's claim and the tree's root claim alike: each is released, its
+// session ended and the claim left queued.
+func TestClaimsStopDrivesTheClaim(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
 	d.succeed(d.spawnArgs()...)
@@ -662,10 +662,11 @@ func TestClaimsSuspendResumeAndStopDriveTheClaim(t *testing.T) {
 	for _, step := range []struct {
 		action, method, want string
 		claim                legionclaim.Token
+		calls                int
 	}{
-		{"suspend", "Suspend", "legion-legion-legion-208-architect architect LEGION-208 suspended - 1 " + thisBinarysContract + " - - - -\n", architectClaim},
-		{"resume", "Resume", "legion-legion-legion-208-architect architect LEGION-208 launching - 2 " + thisBinarysContract + " - - - -\n", architectClaim},
-		{"stop", "Release", "legion-legion-legion-209-implementer implementer LEGION-209 retired - 1 0 - - - -\n", workerClaim},
+		{"stop", "Release", "legion-legion-legion-209-implementer implementer LEGION-209 queued - 1 0 - - - -\n", workerClaim, 1},
+		// The root registered (d.ready), so its line carries the plugin contract it declared.
+		{"stop", "Release", "legion-legion-legion-208-architect architect LEGION-208 queued - 1 " + thisBinarysContract + " - - - -\n", architectClaim, 2},
 	} {
 		out := d.succeed(append(append([]string{step.action}, d.reach()...), "--claim", string(step.claim))...)
 
@@ -677,8 +678,9 @@ func TestClaimsSuspendResumeAndStopDriveTheClaim(t *testing.T) {
 		if out != step.want {
 			t.Fatalf("%s stdout = %q, want %q", step.action, out, step.want)
 		}
-		if calls := runtimeCallsOf(t, d.runtime, step.method, 1); len(calls) != 1 {
-			t.Fatalf("after %s the runtime saw %v, want one %s", step.action, d.runtime.Methods(), step.method)
+		if calls := runtimeCallsOf(t, d.runtime, step.method, step.calls); len(calls) != step.calls || calls[step.calls-1].Released.Claim != step.claim {
+			t.Fatalf("after %s of %s the runtime saw %v, want %d %s calls, the last of %s",
+				step.action, step.claim, d.runtime.Methods(), step.calls, step.method, step.claim)
 		}
 	}
 }
@@ -719,7 +721,7 @@ func TestClaimsRetryPostsToTheClaimsRetryRoute(t *testing.T) {
 	if len(seen.body) != 0 {
 		t.Fatalf("retry sent a body %q, want none", seen.body)
 	}
-	if want := "legion-legion-legion-208-architect architect LEGION-208 launching - 4 0 - - - -\n"; out != want {
+	if want := "legion-legion-legion-208-architect architect LEGION-208 starting - 4 0 - - - -\n"; out != want {
 		t.Fatalf("retry stdout = %q, want %q", out, want)
 	}
 	if spawns := runtimeCallsOf(t, d.runtime, "Spawn", 4); len(spawns) != 4 {
@@ -730,40 +732,6 @@ func TestClaimsRetryPostsToTheClaimsRetryRoute(t *testing.T) {
 
 	if want := "the daemon answered 409 Conflict: retry refused: the claim is launching (the claim has not failed)"; code != 1 || out != "" || !strings.Contains(errb, want) {
 		t.Fatalf("retry of the launching claim: exit %d, stdout %q, stderr %q; want 1 naming %q", code, out, errb, want)
-	}
-}
-
-// forget-session posts the exact session the operator is abandoning and prints the failed claim as
-// the daemon left it.
-func TestClaimsForgetSessionPostsToTheClaimRoute(t *testing.T) {
-	t.Parallel()
-	d := newOperatorDaemon(t)
-	d.succeed(d.spawnArgs()...)
-	d.ready(architectClaim)
-	refused := fake.SpawnResult{Err: errors.New("the session table holds no such session")}
-	d.runtime.ScriptResume(refused, refused)
-	machine, _ := d.claimSupervisor.Machine(architectClaim)
-	if err := machine.Handle(context.Background(), supervise.RuntimeObservation{Observation: runtime.Observation{
-		Locator: *machine.Claim().Locator, Kind: runtime.Gone,
-	}}); err == nil {
-		t.Fatal("the missing-session relaunches answered no error")
-	}
-
-	session := machine.Claim().Session
-	out := d.succeed(append(append([]string{"forget-session"}, d.reach()...), "--claim", string(architectClaim), "--session", session)...)
-
-	seen := d.lastOperatorRequest()
-	wantOperatorRequest(t, seen, http.MethodPost, "/legion/v1/operator/claims/"+string(architectClaim)+"/forget-session")
-	var sent api.ForgetSessionRequest
-	decodeStrict(t, seen.body, &sent)
-	if sent.Session != session {
-		t.Fatalf("forget-session sent %+v, want %s", sent, session)
-	}
-	// The claim carries why it failed: its process was found gone and the relaunches the runtime
-	// refused spent the launch budget, which fails it under the death rather than under the
-	// refusals (supervise.Claim.PendingCause).
-	if want := "legion-legion-legion-208-architect architect LEGION-208 failed died 3 " + thisBinarysContract + " - - - -\n"; out != want {
-		t.Fatalf("forget-session stdout = %q, want %q", out, want)
 	}
 }
 
@@ -789,10 +757,10 @@ func TestClaimsReleaseNamesPostsToTheClaimRoute(t *testing.T) {
 	}
 }
 
-// retry --failed lists the claims and retries every one the daemon holds failed, in its token
-// order, printing each retried claim as --claim prints it, and asks nothing of a claim that has not
-// failed; with none failed it retries nothing and exits 0. --claim and --failed name what to retry,
-// so the command takes exactly one of them.
+// retry --failed lists the claims and retries every one that failed to start, as the operator's
+// list words it, in its token order, printing each retried claim as --claim prints it (starting,
+// its relaunch under way), and asks nothing of any other claim; with none failed it retries nothing
+// and exits 0. --claim and --failed name what to retry, so the command takes exactly one of them.
 func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
 	t.Parallel()
 	d := newOperatorDaemon(t)
@@ -815,7 +783,7 @@ func TestClaimsRetryFailedRetriesEveryFailedClaim(t *testing.T) {
 	if want := []string{"GET /legion/v1/operator/claims", "POST /legion/v1/operator/claims/" + string(architectClaim) + "/retry"}; !slices.Equal(asked, want) {
 		t.Fatalf("retry --failed asked %q, want %q", asked, want)
 	}
-	if want := "legion-legion-legion-208-architect architect LEGION-208 launching - 4 0 - - - -\n"; out != want {
+	if want := "legion-legion-legion-208-architect architect LEGION-208 starting - 4 0 - - - -\n"; out != want {
 		t.Fatalf("retry --failed stdout = %q, want %q", out, want)
 	}
 
@@ -855,8 +823,8 @@ func TestClaimsListPrintsOneLinePerClaim(t *testing.T) {
 	out := d.succeed(append([]string{"list"}, d.reach()...)...)
 
 	wantOperatorRequest(t, d.lastOperatorRequest(), http.MethodGet, "/legion/v1/operator/claims")
-	want := "legion-legion-legion-208-architect architect LEGION-208 ready - 1 " + thisBinarysContract + " - - - -\n" +
-		"legion-legion-legion-209-implementer implementer LEGION-209 launching - 1 0 - - - -\n" +
+	want := "legion-legion-legion-208-architect architect LEGION-208 running - 1 " + thisBinarysContract + " - - - -\n" +
+		"legion-legion-legion-209-implementer implementer LEGION-209 starting - 1 0 - - - -\n" +
 		podUpdateNotSwept + "\n"
 	if out != want {
 		t.Fatalf("stdout = %q, want %q", out, want)
@@ -1047,20 +1015,20 @@ func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 		want string
 	}{
 		{
-			// A suspend of a launching claim is held until the agent is ready, so a resume, which a
-			// claim that is not suspended refuses, is the request its state refuses.
+			// The launched architect has not failed, so its retry is the request its state
+			// refuses.
 			name: "a request the claim's state refuses",
 			args: func(d *operatorDaemon) []string {
-				return append(append([]string{"resume"}, d.reach()...), "--claim", string(architectClaim))
+				return append(append([]string{"retry"}, d.reach()...), "--claim", string(architectClaim))
 			},
-			want: "the daemon answered 409 Conflict: resume refused: the claim is launching",
+			want: "the daemon answered 409 Conflict: retry refused: the claim is launching",
 		},
 		{
 			name: "the same refusal under --json",
 			args: func(d *operatorDaemon) []string {
-				return append(append([]string{"resume", "--json"}, d.reach()...), "--claim", string(architectClaim))
+				return append(append([]string{"retry", "--json"}, d.reach()...), "--claim", string(architectClaim))
 			},
-			want: "the daemon answered 409 Conflict: resume refused: the claim is launching",
+			want: "the daemon answered 409 Conflict: retry refused: the claim is launching",
 		},
 		{
 			name: "a claim the daemon does not hold",
@@ -1068,13 +1036,6 @@ func TestClaimsPrintsTheDaemonsRefusalAndFails(t *testing.T) {
 				return append(append([]string{"stop"}, d.reach()...), "--claim", "legion-legion-legion-1-tester")
 			},
 			want: "the daemon answered 404 Not Found: no claim legion-legion-legion-1-tester",
-		},
-		{
-			name: "the operator's stop of the tree's root claim",
-			args: func(d *operatorDaemon) []string {
-				return append(append([]string{"stop"}, d.reach()...), "--claim", string(architectClaim))
-			},
-			want: "the daemon answered 409 Conflict: stop refused: the tree's root claim ends only when its tree closes; suspend it to stop its process once its agent has registered; no workflow issue backs its tree, so legion claims close ends it",
 		},
 		{
 			name: "a spawn the daemon cannot name",
@@ -1161,8 +1122,6 @@ func TestClaimsRefusesAMissingFlagBeforeReachingTheDaemon(t *testing.T) {
 	}{
 		{"spawn", [][2]string{{"operator-token-file", token}, {"tree", "LEGION-208"}, {"issue", "LEGION-208"}, {"role", "architect"}}},
 		{"deliver", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}, {"task", "Review the plan."}}},
-		{"suspend", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
-		{"resume", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
 		{"stop", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
 		{"retry", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
 		{"close", [][2]string{{"operator-token-file", token}, {"claim", string(architectClaim)}}},
@@ -1233,8 +1192,6 @@ func TestClaimsRefusesAnOperatorTokenFileItCannotRead(t *testing.T) {
 	for _, sub := range [][]string{
 		{"spawn", "--tree", "LEGION-208", "--issue", "LEGION-208", "--role", "architect", "--prompt-file", prompt},
 		{"deliver", "--claim", string(architectClaim), "--task", "Review the plan."},
-		{"suspend", "--claim", string(architectClaim)},
-		{"resume", "--claim", string(architectClaim)},
 		{"stop", "--claim", string(architectClaim)},
 		{"retry", "--claim", string(architectClaim)},
 		{"close", "--claim", string(architectClaim)},
@@ -1290,6 +1247,8 @@ func TestClaimsWithoutAKnownSubcommandIsAUsageError(t *testing.T) {
 	}{
 		{nil, "legion claims [command]"},
 		{[]string{"frobnicate"}, `legion claims: unknown command "frobnicate" for "legion claims"`},
+		{[]string{"suspend"}, `legion claims: unknown command "suspend" for "legion claims"`},
+		{[]string{"resume"}, `legion claims: unknown command "resume" for "legion claims"`},
 	} {
 		var out, errb bytes.Buffer
 		code := run(context.Background(), append([]string{"legion", "claims"}, testCase.args...), &out, &errb)
@@ -1313,30 +1272,8 @@ func TestClaimsRefusesAPositionalArgument(t *testing.T) {
 	d.wantNothingReached()
 }
 
-func TestClaimsForgetSessionRequiresTheRecordedSession(t *testing.T) {
-	t.Parallel()
-	d := newOperatorDaemon(t)
-
-	code, out, errb := d.claims(append(append([]string{"forget-session"}, d.reach()...), "--claim", string(architectClaim))...)
-
-	if code != 2 || out != "" || !strings.Contains(errb, "legion claims forget-session: --session is required") {
-		t.Fatalf("forget-session without --session: exit %d, stdout %q, stderr %q; want usage failure naming --session", code, out, errb)
-	}
-	d.wantNothingReached()
-}
-
-// INFRA-945 R6: the one line a claim prints as says when the claim's idle pod was released, so an
-// operator reading `legion claims list` does not read it as a suspension someone must lift. A
-// claim of an agent the project's controller suspended says so too (#4065), so the operator
-// tells that suspension from its own: the controller's resume_agent lifts the controller's
-// suspension, where the operator's own is the operator's alone to lift. Every other claim prints
-// the state it is in, suspended by an operator among them. None of the four is in an update
-// round, in a tool call or refused by the leak check, so each line ends in the round, head, call
-// and leak-check cause columns' `-`, and none carries a failure record — the failed one is a
-// claim served by a
-// daemon older than that record — so each prints `-` for the cause beside its state as well
-// (TestTheClaimsListPrintsTheCause reads a line that carries one).
-func TestClaimLineNamesAReleasedClaimApartFromASuspendedAndAFailedOne(t *testing.T) {
+// A claim's line names its state, including queued and failed claims.
+func TestClaimLineNamesQueuedAndFailedClaims(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name  string
@@ -1344,22 +1281,10 @@ func TestClaimLineNamesAReleasedClaimApartFromASuspendedAndAFailedOne(t *testing
 		want  string
 	}{
 		{
-			name: "released",
-			claim: api.OperatorClaim{Token: "legion-legion-legion-208-implementer", Role: "implementer", Issue: "LEGION-208",
-				State: "suspended", SuspendedBy: "released", Generation: 3, PluginContract: api.DaemonAPIVersion()},
-			want: "legion-legion-legion-208-implementer implementer LEGION-208 suspended:released - 3 " + thisBinarysContract + " - - - -\n",
-		},
-		{
-			name: "suspended by the operator",
+			name: "queued, its session ended",
 			claim: api.OperatorClaim{Token: "legion-legion-legion-209-tester", Role: "tester", Issue: "LEGION-209",
-				State: "suspended", SuspendedBy: "operator", Generation: 1, PluginContract: api.DaemonAPIVersion()},
-			want: "legion-legion-legion-209-tester tester LEGION-209 suspended - 1 " + thisBinarysContract + " - - - -\n",
-		},
-		{
-			name: "suspended by the controller",
-			claim: api.OperatorClaim{Token: "legion-legion-legion-211-merger", Role: "merger", Issue: "LEGION-211",
-				State: "suspended", SuspendedBy: "controller", Generation: 4, PluginContract: api.DaemonAPIVersion()},
-			want: "legion-legion-legion-211-merger merger LEGION-211 suspended:controller - 4 " + thisBinarysContract + " - - - -\n",
+				State: "queued", Session: "ses_tester", Generation: 1, PluginContract: api.DaemonAPIVersion()},
+			want: "legion-legion-legion-209-tester tester LEGION-209 queued - 1 " + thisBinarysContract + " - - - -\n",
 		},
 		{
 			name: "failed",

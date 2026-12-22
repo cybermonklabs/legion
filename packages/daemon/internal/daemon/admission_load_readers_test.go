@@ -36,8 +36,8 @@ const (
 	loadCompletionMsg = "api: handoff completion answered"
 	// loadBehindMsg is intake's line for a durable consumer behind its stream (intake's lagWatch).
 	loadBehindMsg = "intake: a durable consumer is behind its stream; every event it has not reached yet waits for it"
-	// loadListenerOldMsg is the idle release's refusal for an old listener report (wake.go's
-	// listenerLive).
+	// loadListenerOldMsg is the idle release's refusal for an old listener report, as an earlier
+	// release wrote it in the production logs this reads.
 	loadListenerOldMsg = "idle release: the Envoy listener's newest report is too old to release a pod on; a released pod would not be woken by a role or agent message"
 	// The base arm's stage sample calibrates handler cost at X; the head supplies no such sample.
 	loadStageMsg = "intake: fact stage timing"
@@ -62,12 +62,6 @@ const (
 	// loadOpenedRunsMsg is the boot's line for the runs it opened that no start of this release
 	// counted (internal/daemon's openUncountedRuns), with their count.
 	loadOpenedRunsMsg = "opened the runs a start of an earlier release began"
-	// loadCutoverRepairMsg opens the boot's line of the cutover merger repair (workflow's
-	// cutoverMergerRepair), which goes on with the count of mergers it owed a start;
-	// loadCutoverDuplicate ends the line of a boot that took the repair as a duplicate, since an
-	// earlier boot ran it (internal/daemon's repairCutoverMergers).
-	loadCutoverRepairMsg = "cutover merger repair: owed a start to "
-	loadCutoverDuplicate = "; the repair ran at an earlier boot"
 	// loadNotStoredMsg is intake's line for a delivered Dispatch fact it dropped because its
 	// read-back found no event Dispatch stores of its event_id, or because its event_id names none
 	// (intake's dropNotStored): load the rig published that the daemon never applied.
@@ -664,20 +658,6 @@ func (l loadLine) openedRuns() (loadOpenedRuns, error) {
 	return o, err
 }
 
-// loadCutoverRepair is one boot's line of the cutover merger repair: the count of mergers it owed
-// a start, and whether the boot took the repair as a duplicate.
-type loadCutoverRepair struct {
-	At        time.Time
-	Count     int
-	Duplicate bool
-}
-
-func (l loadLine) cutoverRepair() (loadCutoverRepair, error) {
-	c := loadCutoverRepair{At: l.Time, Duplicate: strings.HasSuffix(l.Msg, loadCutoverDuplicate)}
-	err := l.field("count", &c.Count)
-	return c, err
-}
-
 // loadNotStored is one line of a Dispatch fact the daemon dropped as not stored (loadNotStoredMsg):
 // the envelope's event_id, the issue and project its subject names, and the sequence its payload
 // claims.
@@ -721,7 +701,6 @@ type loadLog struct {
 	ConfirmFails  []loadConfirmFailure
 	Waits         []loadWaits
 	OpenedRuns    []loadOpenedRuns
-	Repairs       []loadCutoverRepair
 	NotStored     []loadNotStored
 	Minutes       []loadMinuteReading
 	Acks          []loadAckReading
@@ -823,11 +802,6 @@ func (g *loadLog) add(line loadLine) error {
 		}
 	default:
 		switch {
-		case strings.HasPrefix(line.Msg, loadCutoverRepairMsg):
-			var c loadCutoverRepair
-			if c, err = line.cutoverRepair(); err == nil {
-				g.Repairs = append(g.Repairs, c)
-			}
 		case strings.HasPrefix(line.Msg, loadRankFallbackMsg):
 			g.RankFallbacks++
 		default:

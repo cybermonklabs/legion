@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -1903,7 +1904,6 @@ func TestANextChangesBranchWithLaterCommitsTellsTheOwnerAndTheWorkerToMergeItsBa
 	if !strings.Contains(ownerLast, "main") || !strings.Contains(ownerLast, branch) {
 		t.Fatalf("the last sentence of the owner's notice = %q, want it to name both main and %s", ownerLast, branch)
 	}
-
 	before, found := strings.CutSuffix(prompt.Message, held)
 	if held == "" || !found || before == "" || !strings.Contains(before, "main") || !strings.Contains(before, branch) {
 		t.Fatalf("the planner's first task of the next change is %q, want the task its claim holds, %q, after words that name main and %s",
@@ -1982,8 +1982,9 @@ func TestAProductionRepairSurvivesACheckReadBeforeItsOwnPullRequest(t *testing.T
 				stopTheTask(r.stepRecordsRig)
 				planner.endTurn()
 				r.awaitIssue(r.key, "the owner's stop of the repair", inPhase(phase.Held))
-				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the stopped planner to be suspended", func() bool {
-					return r.d.claim(planner.token).State == "suspended"
+				testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the stopped planner's session to end, its claim queued with the session kept", func() bool {
+					c := r.d.claim(planner.token)
+					return claimHeldIn(c, supervise.StateQueued, nil) && c.Session != ""
 				})
 				owner.holds(r.key, record.HoldTaskStopped)
 			} else {

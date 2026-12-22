@@ -544,7 +544,8 @@ func carriesExchangeIdentity(pod corev1.PodSpec, broker *AgentSecrets) bool {
 //
 // Where a round covers the pod (roundCovers), everything else a running pod cannot be changed to
 // carry is drift, not a moved address (driftedInPod, podShapeDrift): a kind of it the pod's roles
-// keep working under drains, and the pod keeps working until a release of it; a kind that breaks
+// keep working under drains, and the pod keeps working until it is next made (the daemon replaces
+// one on an older image at a quiet moment, internal/daemon's replaceQuietPod); a kind that breaks
 // opens an update round, which asks its workers to do the steps of an update message first
 // (supervise.UpdateTask) before the pod is replaced.
 //

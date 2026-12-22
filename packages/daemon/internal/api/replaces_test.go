@@ -75,17 +75,14 @@ func wantReplaces(t *testing.T, what string, keys map[string]any, want string) {
 }
 
 // abandon has the operator start the claim on a new session, as the fresh-session recovery
-// does: suspended, its session forgotten, and resumed. It returns the boot token of the launch
-// that follows, and fails unless the claim records session as the one it abandoned.
+// does: its process let go, its session left behind, and a new agent launched in one decision
+// (supervise.RequestFreshSession). It returns the boot token of the launch that follows, and
+// fails unless the claim records session as the one it abandoned.
 func (h *harness) abandon(token claim.Token, session string) string {
 	h.t.Helper()
-	h.suspend(token)
 	m, _ := h.supervisor.Machine(token)
-	if err := m.Handle(h.ctx, supervise.RequestForgetSession{Claim: token, Session: session, By: supervise.SuspendedByOperator}); err != nil {
-		h.t.Fatalf("forget %s's session %s: %v", token, session, err)
-	}
-	if err := m.Handle(h.ctx, supervise.RequestResume{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
-		h.t.Fatalf("resume %s: %v", token, err)
+	if err := m.Handle(h.ctx, supervise.RequestFreshSession{Claim: token, By: supervise.AskedByOperator}); err != nil {
+		h.t.Fatalf("fresh session of %s: %v", token, err)
 	}
 	if got := m.Claim().Abandoned.Session; got != session {
 		h.t.Fatalf("%s abandoned %q, want %s", token, got, session)

@@ -38,6 +38,10 @@ export interface LegionStateSeed {
    *  included. */
   readonly waitingOn?: Readonly<Record<string, unknown>> | null;
   readonly claims?: Readonly<Record<string, string>>;
+  /** Whether each role's claim is in a turn, as a daemon at or above its API's claim-words entry
+   *  serves it beside the claim's word (`in_turn.<role>`), for each role named; a role left out
+   *  carries no such field, as a daemon before that entry serves none. */
+  readonly inTurn?: Readonly<Record<string, boolean>>;
   readonly admission?: LegionAdmissionSeed | null;
   readonly read?: { readonly ok: true } | { readonly ok: false; readonly error: string };
 }
@@ -49,10 +53,11 @@ export interface LegionStateSeed {
  * - the project's daemon setting in `legion_settings`, named with an address nothing answers,
  *   where `configured` is not false and the project names none yet;
  * - one `legion_observations` row for each field that moved against `legion_current`, which the
- *   trigger `legion_observations_current` keeps: the issue's `phase`, `slot`, `waiting_on` and
- *   `claim.<role>`, each the JSON the sampler stores (`legion.State.Observations`), and the
- *   project's `admission` under the empty issue key; a `null` row for each field whose newest row
- *   holds a value and that this state does not carry, a claim gone among them
+ *   trigger `legion_observations_current` keeps: the issue's `phase`, `slot`, `waiting_on`,
+ *   `claim.<role>` and `in_turn.<role>`, each the JSON the sampler stores
+ *   (`legion.State.Observations`), and the project's `admission` under the empty issue key; a
+ *   `null` row for each field whose newest row holds a value and that this state does not carry, a
+ *   claim gone among them
  *   (`recordObservations`). A phase stored over another is one Dispatch saw start, so a row seeds
  *   the phase before first where its block reads "since" rather than "since before";
  * - a `legion_reads` row that says how the read went, in the same statement, so the two commit
@@ -75,6 +80,9 @@ export async function seedLegionState(key: string, legion: LegionStateSeed): Pro
     ["waiting_on", legion.waitingOn ?? null],
     ...Object.entries(legion.claims ?? {}).map(
       ([role, state]) => [`claim.${role}`, state] as const
+    ),
+    ...Object.entries(legion.inTurn ?? {}).map(
+      ([role, inTurn]) => [`in_turn.${role}`, inTurn] as const
     ),
   ];
   const found = [

@@ -54,7 +54,7 @@ const (
 const processReadBound = 5 * time.Second
 
 // ReadProcess asks the runtime about the process the claim records, now, and answers what it
-// found. It is no event and no row, as ReleaseUncertainLaunch and PodUpdateTold are neither: it
+// found. It is no event and no row, as ReleaseUnfinishedLaunch and PodUpdateTold are neither: it
 // takes the machine's lock, reads, and answers. The lock is what makes the answer one the caller
 // can act on — the claim cannot move under the read, and the machine's fence drops any report of
 // another incarnation — and it is held through the publish, because the read can change what the
@@ -170,8 +170,8 @@ func (m *Machine) ReadProcess(ctx context.Context) ProcessRead {
 				"incarnation", m.claim.Locator.Incarnation, "error", clearErr)
 		}
 	}
-	// The give-back can let the process go, as a held suspension it runs does, so the log names
-	// the process the read was of.
+	// The give-back can let the process go, as a stale plugin's relaunch it runs does, so the log
+	// names the process the read was of.
 	incarnation := m.claim.Locator.Incarnation
 	if clearErr == nil && observation.Kind == runtime.Alive {
 		if err := m.returnDroppedCompaction(ctx, observation.Kind, true); err != nil {

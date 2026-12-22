@@ -473,26 +473,26 @@ func seedSuspendedAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim
 	t.Helper()
 	token := agentClaim(t, key, agent)
 	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
-		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
-		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
+		values ($1, 'legion', $2, $2, $3, 1, 'ses', '/sessions/ses.jsonl', 'queued', 0, 0, 0, 0)`,
 		string(token), key, string(role)); err != nil {
 		t.Fatalf("seed the suspended claim of %s on %s: %v", agent, key, err)
 	}
 	return token
 }
 
-// bootOwners is the suspended phase owners the boot's resume reads now (suspendedPhaseOwners).
-func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []suspendedOwner {
+// bootOwners is the suspended phase owners the boot's resume reads now (queuedPhaseOwners).
+func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []queuedOwner {
 	t.Helper()
 	var owners phaseOwners
 	if err := pgx.BeginFunc(t.Context(), pool, func(tx pgx.Tx) error {
 		var err error
-		owners, err = engine.suspendedPhaseOwners(t.Context(), tx)
+		owners, err = engine.queuedPhaseOwners(t.Context(), tx)
 		return err
 	}); err != nil {
 		t.Fatalf("read the boot's owners: %v", err)
 	}
-	return owners.suspended
+	return owners.queued
 }
 
 // A step that waits is no running step, so no reader that gives work reaches it: task m does its
@@ -509,7 +509,7 @@ func bootOwners(t *testing.T, pool *pgxpool.Pool, engine *Engine) []suspendedOwn
 // control: the issue's read of its running steps without the filter of the wait, so a's step is
 // read as k's: the failed claim holds a, whose step never started, and k's completion makes a
 // done and leaves m at work), and a boot that reads the owner of a step of one of several tasks
-// from the role's phases row (its control: suspendedPhaseOwners reading workers.of(step.Role),
+// from the role's phases row (its control: queuedPhaseOwners reading workers.of(step.Role),
 // under which the boot names the implementer's own claim, which works no step).
 func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	t.Parallel()

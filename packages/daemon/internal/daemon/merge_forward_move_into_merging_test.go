@@ -108,8 +108,7 @@ func retroCompletes(t *testing.T, pool *store.Pool, engine *workflow.Engine) {
 // the record names no launch it was told at. The merger that has been ready at its launch since
 // before the move, whose ready came in retro and sent nothing, is told the ask once at the move,
 // by a row the executor delivers to that launch's session, and the workflow logs the send with
-// that launch. The move resumes a released merger too. Its ask waits for the new launch to
-// register, and the ready of that launch adds no second row before the take.
+// that launch.
 func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 	t.Parallel()
 	token := mustClaimToken(t, "LEGION-208", claim.RoleMerger)
@@ -157,49 +156,5 @@ func TestTheMoveIntoMergingTellsTheMergersLaunchTheAskItOwes(t *testing.T) {
 		if len(asked) != 1 || asked[0]["launch"] != float64(1) {
 			t.Fatalf("the engine logged %v, want one %q line naming launch 1", asked, mergerAskedAtEntryText)
 		}
-	})
-
-	t.Run("a released merger the ask wakes", func(t *testing.T) {
-		t.Parallel()
-		runner, sup, pool, publisher, engine, _ := askOwedInRetro(t)
-		machine := releasedClaim(t, sup, claim.RoleMerger)
-		if launch, state := storedMergerClaim(t, pool); launch != 1 || state != supervise.StateSuspended {
-			t.Fatalf("before the move the store holds the merger %s at launch %d, want it released at launch 1", state, launch)
-		}
-		publisher.setAbsent(architectTopic(t, "LEGION-208"), topic)
-
-		retroCompletes(t, pool, engine)
-		id := mergeForwardRowID(t, pool)
-		wantKey := rowKey(t, pool, id)
-		drainAt(t, runner, 0, "the attempts after the move into merging")
-		machine.Wait()
-		if held := machine.Claim(); !supervise.Unregistered(held.State) || held.Released() || held.Generation != 2 {
-			t.Fatalf("after the move's attempts the merger is %s at launch %d, want launch 2 waiting to register", held.State, held.Generation)
-		}
-		if attempts, stored := publisher.snapshot(); attempts != 0 || len(stored) != 0 || mergeForwardRowID(t, pool) != id {
-			t.Fatalf("before registration: %d attempts, stored %+v; want the original ask row %d waiting without a publish", attempts, stored, id)
-		}
-		// The woken launch registers the session its claim records and comes ready while the
-		// move's row is still queued, and that session then holds the role.
-		sup.deps.Conns.(*fake.Conns).Register(token, fake.NewConn())
-		comesUp(t, machine, true)
-		publisher.setAbsent(architectTopic(t, "LEGION-208"))
-		publisher.holdBy(func() string { return machine.View().Claim.Session })
-		drainAt(t, runner, 10*time.Minute, "the woken session holds the role")
-		attempts, stored := publisher.snapshot()
-		live := machine.Claim()
-		if attempts != 1 || len(stored) != 1 || stored[0].topic != topic || stored[0].key != wantKey ||
-			stored[0].holder != live.Session || live.Session == "" || mergeForwardRowID(t, pool) != id {
-			t.Fatalf("stored %+v after %d attempts; want one copy of row %d still owed to launch 2's session %q", stored, attempts, id, live.Session)
-		}
-		if credited := recordedSentLaunch(t, pool); credited != 0 {
-			t.Fatalf("storage credited launch %d before its take", credited)
-		}
-		sessionsTakeDelivered(t, runner, stored, runner.now())
-		drainAt(t, runner, 20*time.Minute, "a later attempt after the take")
-		if later, _ := publisher.snapshot(); later != attempts {
-			t.Fatalf("published %d times after the take; want only the original publish", later)
-		}
-		askToldOnce(t, pool, publisher, mergersOwedAsk, live.Generation)
 	})
 }

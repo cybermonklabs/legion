@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -28,8 +27,8 @@ func TestASpecDecisionNobodyInItsTreeTakesIsWrittenOnItsIssueAndKeptForTheNextSt
 		name    string
 		lingers bool
 	}{
-		{"an operator suspended the architect of a running tree", false},
-		{"an operator suspended the architect of a parked tree", true},
+		{"the architect of a running tree failed", false},
+		{"the architect of a parked tree failed", true},
 	} {
 		for _, decision := range []record.Notice{
 			{Kind: "design-approved", Version: 3, Actor: "user:alice", Ref: "dispatch://LEGION-1/spec", Review: review, Artifact: "artifact-1"},
@@ -39,7 +38,7 @@ func TestASpecDecisionNobodyInItsTreeTakesIsWrittenOnItsIssueAndKeptForTheNextSt
 			t.Run(tc.name+"/"+string(decision.Kind), func(t *testing.T) {
 				t.Parallel()
 				r := newCoreRig(t, tc.lingers, true)
-				suspendedArchitect(t, r.sup, "LEGION-1", supervise.SuspendedByOperator)
+				failedArchitect(t, r.sup, "LEGION-1")
 				r.listener.unhold(architectTopic(t, "LEGION-1"))
 				id := r.queue("LEGION-1", decision)
 				r.run()
@@ -66,7 +65,7 @@ func TestASpecDecisionNobodyInItsTreeTakesIsWrittenOnItsIssueAndKeptForTheNextSt
 	t.Run("control: another notice written on its issue keeps nothing", func(t *testing.T) {
 		t.Parallel()
 		r := newCoreRig(t, false, true)
-		suspendedArchitect(t, r.sup, "LEGION-1", supervise.SuspendedByOperator)
+		failedArchitect(t, r.sup, "LEGION-1")
 		r.listener.unhold(architectTopic(t, "LEGION-1"))
 		id := r.queue("LEGION-1", record.Notice{Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: "no pull request"})
 		r.run()

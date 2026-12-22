@@ -521,8 +521,8 @@ test("a notice whose claim changed while the publisher was built is not sent und
 // tells the owner the daemon names, as the reminder does. The daemon's state golden holds such a
 // child: LEGION-220, of LEGION-208's tree, whose implementer works while its own architect's claim
 // has failed (workflow's claimFailed tells the architect above it). The daemon's owner walk
-// (record.OwnerWalk.Architect, which the owed route answers with) passes over a failed or retired
-// architect and names the one above it, here the tree's, so its owed answer for that implementer
+// (record.OwnerWalk.Architect, which the owed route answers with) passes over an architect whose
+// claim failed to start and names the one above it, here the tree's, so its owed answer for that implementer
 // names LEGION-208's architect. The control is the answer for the same child with its own
 // architect live, which names that architect: a teller that always told the tree's architect would
 // pass the first. An answer that names none, and a daemon that does not answer inside the bound,
@@ -535,7 +535,7 @@ test("a phase worker falls back to the tree's architect, as the reminder does", 
     throw new Error("the state golden holds no LEGION-220 with an architect claim of its own");
   }
   expect(child.tree).toBe("LEGION-208");
-  expect(architect.state).toBe("failed");
+  expect(architect.state).toBe("failed to start");
   const toldWith = async (owner: string) => {
     const rig = tellerRig({
       session: {

@@ -1,0 +1,18 @@
+kind: Removed
+body: >-
+  The daemon no longer releases an issue pod for idle time while a claim is live, and no longer
+  wakes a worker by an hourly backstop. Live agents stay running between turns, and the silence
+  sweep stays the recovery for a missed delivery. The release of a pod no claim owns and the close
+  of a departed child's pod stay, each
+  after a fixed ten minutes. `runtime.kubernetes.idle_release` (`idle_minutes`, `backstop_minutes`)
+  is no setting any more: a file that still carries it loads with a warning. `POST
+  /legion/v1/claims/release-records` and the `read_release_records` tool are removed. A project pause
+  now holds on every runtime: it stops each live agent keeping its session and holds no pod, and
+  `legion project resume` starts each agent it stopped whose issue is still in the workflow, never
+  one in backlog. A new image reaches an issue's pod when that pod is next made: after a backlog and
+  `todo`, a pod loss, or an update round that breaking drift opens. Migration
+  `20261222043459_backstop_wakes_removed` deletes each start a backstop queued before the upgrade,
+  and the daemon refuses a queued row of the idle release or its backstop.
+time: 2026-12-14T12:23:00Z
+custom:
+    Issue: idle-release-removed

@@ -64,9 +64,9 @@ func TestTheStateReportsTheLowestContractOfTheClaimsThatHoldAProcess(t *testing.
 			Runtime: runtime.RuntimeTmux, Claim: "legion-legion-legion-211-architect", Incarnation: "31881:9442101",
 			Tmux: &runtime.TmuxLocator{Window: "@4", Pane: "%12"},
 		}},
-		claimWithoutLocator("legion-legion-legion-207-tester", supervise.StateSuspended, 36),
+		claimWithoutLocator("legion-legion-legion-207-tester", supervise.StateQueued, 36),
 		claimWithoutLocator("legion-legion-legion-207-reviewer", supervise.StateFailed, 38),
-		claimWithoutLocator("legion-legion-legion-207-merger", supervise.StateRetired, 41),
+		claimWithoutLocator("legion-legion-legion-207-merger", supervise.StateQueued, 41),
 	}
 
 	reported, carried := lowestServed(t, stateFrom(t, populatedState(t), "192.0.2.1:41000", claims))
@@ -75,7 +75,7 @@ func TestTheStateReportsTheLowestContractOfTheClaimsThatHoldAProcess(t *testing.
 		t.Fatal("the state reports no lowest plugin contract, want the lowest of the claims that hold a process")
 	}
 	if reported != lowest {
-		t.Errorf("the lowest plugin contract = %d, want %d: a suspended, failed or retired claim holds no process and lowers it by nothing, and a claim recording none moves it either way",
+		t.Errorf("the lowest plugin contract = %d, want %d: a queued or failed claim holds no process and lowers it by nothing, and a claim recording none moves it either way",
 			reported, lowest)
 	}
 }
@@ -91,9 +91,9 @@ func TestTheStateReportsNoLowestContractWhereNoClaimHoldsAProcess(t *testing.T) 
 	}{
 		{name: "no claim at all"},
 		{name: "every claim stopped", claims: []supervise.Claim{
-			claimWithoutLocator("legion-legion-legion-207-tester", supervise.StateSuspended, 36),
+			claimWithoutLocator("legion-legion-legion-207-tester", supervise.StateQueued, 36),
 			claimWithoutLocator("legion-legion-legion-207-reviewer", supervise.StateFailed, 38),
-			claimWithoutLocator("legion-legion-legion-207-merger", supervise.StateRetired, 41),
+			claimWithoutLocator("legion-legion-legion-207-merger", supervise.StateQueued, 41),
 		}},
 		{name: "a running claim recording no contract", claims: []supervise.Claim{
 			claimInPod("legion-legion-legion-208-planner", statePodUID, 0),

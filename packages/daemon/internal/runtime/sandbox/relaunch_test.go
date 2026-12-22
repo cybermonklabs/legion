@@ -1205,7 +1205,7 @@ func TestTheSecretsHoldTheLaunchsCredentialsWhenRunningIsPatched(t *testing.T) {
 	spec := workerSpec(t)
 	firstToken := spec.BootToken
 	first := g.spawn(spec)
-	if err := g.r.Suspend(g.ctx, first); err != nil {
+	if err := g.r.Stop(g.ctx, first); err != nil {
 		t.Fatal(err)
 	}
 	spec.Generation, spec.BootToken = 2, "boot-g2"
@@ -1329,7 +1329,7 @@ func TestAPatchIsFencedToTheSandboxItRead(t *testing.T) {
 // would otherwise see no Sandbox (a Probe answering Gone), the Suspended copy a first launch creates,
 // or, for a relaunch over a Sandbox already Running (a Resume after a death, the
 // registration-deadline relaunch, a retry), the Running copy from before the relaunch, which the
-// store then replaces with the relaunch's Suspended patch — and a Suspend that found the pod gone
+// store then replaces with the relaunch's Suspended patch — and a Stop that found the pod gone
 // would read that as already Suspended and write nothing.
 func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T) {
 	t.Parallel()

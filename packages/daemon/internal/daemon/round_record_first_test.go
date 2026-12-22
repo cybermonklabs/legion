@@ -89,7 +89,7 @@ func TestATurnThatStartsWhileTheRecordIsWrittenRefusesTheReplacement(t *testing.
 					if err != nil {
 						return
 					}
-					rig.s.reconcilePodUpdates(sweepCtx, claims)
+					rig.s.walkNow(sweepCtx, claims)
 				}
 			}()
 			t.Cleanup(func() { letGo(); <-swept })

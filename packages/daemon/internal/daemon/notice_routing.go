@@ -98,14 +98,18 @@ func (r *outbox) stillOwed(ctx context.Context, tx pgx.Tx, row record.OutboxRow,
 	return nil
 }
 
-// noticeRoute is what routes a notice of a tree: the tree's project token, its root, and every
-// issue of the tree whose key makes a claim token, by key. An issue whose key makes no claim token
-// owns nothing, so it is left out: a walk that meets it ends at the root, and an earlier notice of
-// it holds nothing back.
+// noticeRoute is what routes a notice of a tree: the tree's project token, its root, every issue
+// of the tree whose key makes a claim token, by key, and coming, which says of each architect of
+// the tree whose session had ended when the route was read (record.SessionEnded) whether a start
+// that brings it work was queued (architectsComing), as the owner walk weighs such a claim
+// (ownerRuns).
+// An issue whose key makes no claim token owns nothing, so it is left out: a walk that meets it
+// ends at the root, and an earlier notice of it holds nothing back.
 type noticeRoute struct {
 	project string
 	root    record.Issue
 	issues  map[string]record.Issue
+	coming  map[claim.Token]bool
 }
 
 // treeSnapshot is one read of the notice's route and its issue's current wait.
@@ -250,8 +254,9 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 }
 
 // readNoticeRoute reads in tx the tree of the issue key names, and returns the issue as the tree's
-// own issue set holds it with the tree's route. A notice is unroutable when its issue is not
-// recorded, has no tree or no recorded root, or its keys make no claim token.
+// own issue set holds it with the tree's route, the starts queued for its architects whose sessions
+// ended among it (architectsComing). A notice is unroutable when its issue is not recorded, has no
+// tree or no recorded root, or its keys make no claim token.
 func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string) (record.Issue, noticeRoute, error) {
 	if !claim.IsIssueKey(key) {
 		return record.Issue{}, noticeRoute{}, fmt.Errorf("%w: %q is not an issue key", errNoticeUnroutable, key)
@@ -279,6 +284,9 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string) (re
 	if route.root, ok = route.issues[recorded.Tree]; !ok {
 		return record.Issue{}, noticeRoute{}, fmt.Errorf("%w: the root %s of %s is not recorded", errNoticeUnroutable, recorded.Tree, key)
 	}
+	if route.coming, err = r.architectsComing(ctx, tx, route.project, route.issues); err != nil {
+		return record.Issue{}, noticeRoute{}, err
+	}
 	return route.issues[key], route, nil
 }
 
@@ -290,9 +298,9 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string) (re
 // the owner of its issue's acceptance by rule (record.OwnerClaim), the issue's own architect,
 // whether its claim runs or not, since the acceptance is that owner's and no architect above it
 // is told it: it waits for that claim, as a catch-up does. Every other notice
-// goes to the architect that owns its issue (record.OwningArchitect), by runs, from the issue's
-// parent for a notice the architect above it must hear (record.NoticeStartsAtParent). project is
-// the tree's claim project token.
+// goes to the architect that owns its issue (record.OwningArchitect), by runs, the outbox's
+// ownerRuns over the tree's route, from the issue's parent for a notice the architect above it must
+// hear (record.NoticeStartsAtParent). project is the tree's claim project token.
 func noticeArchitect(project string, tree map[string]record.Issue, issue record.Issue, notice record.Notice, runs func(claim.Token) bool) (claim.Token, error) {
 	if notice.Kind == record.CoreObligationOwnerNotice {
 		ownerProject, ok := notice.Claim.Project()
@@ -309,15 +317,16 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 }
 
 // holdsRole is whether held's claim keeps its role through the decision in flight: the record's
-// rule holds (supervise.HoldsRole: it has not ended, and it is not suspended unless the idle
-// release suspended it), and that decision is not stopping its process for good
-// (supervise.ClaimView's Stopping) — a suspension, a failure, a release. The owner walk reads it,
-// so no notice but a catch-up is routed to a sub-architect whose session is being stopped: such a
-// notice goes on up the tree while the stop runs. It goes on up after the stop too, unless the
-// stop is the idle release's, whose released claim holds its role again (supervise.HoldsRole). A
-// catch-up waits for the architect of its own issue (noticeArchitect).
+// rule holds (supervise.HoldsRole: it has not failed), and that decision is not
+// stopping its process (supervise.ClaimView's Stopping) — an end, a failure, a release. The owner
+// walk reads it (ownerRuns), so no notice but a catch-up is routed to a sub-architect whose session
+// is being stopped: such a notice goes on up the tree while the stop runs, since a notice published
+// to the role topic of a session being stopped is lost with that session (LEGION-650). Once an end
+// has left the claim queued over the session it kept, the claim holds its role again, but the owner
+// walk passes over it while no start that brings it work is queued (record.WalkHolds). A catch-up
+// waits for the architect of its own issue (noticeArchitect).
 func holdsRole(held supervise.ClaimView) bool {
-	return supervise.HoldsRole(held.State, held.SuspendedBy) && !held.Stopping
+	return supervise.HoldsRole(held.State) && !held.Stopping
 }
 
 // supervisedClaim returns the supervised machine's published view, or the zero view.
@@ -361,8 +370,35 @@ func (r *outbox) heldClaim(ctx context.Context, tx pgx.Tx, token claim.Token) (s
 	return supervise.ClaimView{Claim: c}, nil
 }
 
-// holdsItsRole is holdsRole for token's claim: the outbox's runs for the owner walk
-// (record.OwningArchitect).
-func (r *outbox) holdsItsRole(token claim.Token) bool {
-	return holdsRole(r.supervisedClaim(token))
+// architectsComing is record.StartsComing over tree for each architect whose session has ended
+// (record.SessionEnded) as its machine's live view holds it (supervisedClaim): the starts the owner
+// walk weighs such a claim by (ownerRuns), read in tx.
+func (r *outbox) architectsComing(ctx context.Context, tx pgx.Tx, project string, tree map[string]record.Issue) (map[claim.Token]bool, error) {
+	return record.StartsComing(ctx, r.records, tx, project, tree, func(token claim.Token) bool {
+		held := r.supervisedClaim(token)
+		return record.SessionEnded(held.State, held.Session)
+	})
+}
+
+// ownerRuns is the outbox's runs for the owner walk (record.OwningArchitect) of a notice: whether
+// token's claim holds its role as its machine's live view holds it (holdsRole), by the walk's one
+// rule (record.WalkHolds) over coming, the starts read for the claims whose sessions had ended
+// (architectsComing, noticeRoute.coming). A claim whose session ended after that read reads as one
+// no start is coming for. A reader in a transaction weighs the claims the store records by the same
+// rule (record.ArchitectRuns).
+func (r *outbox) ownerRuns(coming map[claim.Token]bool) func(claim.Token) bool {
+	return func(token claim.Token) bool {
+		held := r.supervisedClaim(token)
+		return record.WalkHolds(holdsRole(held), held.State, held.Session, coming[token])
+	}
+}
+
+// liveOwnerRuns is ownerRuns as record.OwnerRuns, for a start's read of the news it carries
+// (owedToClaim): the starts it weighs are read in tx (architectsComing).
+func (r *outbox) liveOwnerRuns(ctx context.Context, tx pgx.Tx, project string, tree map[string]record.Issue) (func(claim.Token) bool, error) {
+	coming, err := r.architectsComing(ctx, tx, project, tree)
+	if err != nil {
+		return nil, err
+	}
+	return r.ownerRuns(coming), nil
 }

@@ -63,7 +63,7 @@ Each issue pod therefore runs watchman as jj's file monitor for the issue's work
 
 - **What walks the tree once more.**
   A jj snapshot made without watchman leaves no clock in the tree state, and the next jj command through watchman then reads the whole tree once.
-  The launcher's own workspace read, which decides whether the pod still holds unpushed work ([Idle release](idle-release.md#idle-release)), is such a snapshot on purpose: it runs jj with no configuration a role wrote, and it does not lean on watchman to find work it would otherwise lose.
+  The launcher's own workspace read, which decides whether the pod still holds unpushed work ([Releasing a pod nothing uses](releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)), is such a snapshot on purpose: it runs jj with no configuration a role wrote, and it does not lean on watchman to find work it would otherwise lose.
   So does a role's jj run with `--config fsmonitor.backend=none`.
 
 - **inotify.**
