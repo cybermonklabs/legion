@@ -700,8 +700,7 @@ func (s *Store) PodSessionChild(ctx context.Context, principal, podUID, session 
 	}
 	rows, err := s.db(ctx).Query(ctx, `select p.session, p.registrar
 		from oauth_pod_sessions p join pod_session_registrars b on b.session_name = p.session and b.registrar = p.registrar
-		where p.pod_uid = $1 and p.expires_at > now() and p.released_at is null and p.jkt is null and b.child_pod_uid is null
-		for share of p`, podUID)
+		where p.pod_uid = $1 and p.expires_at > now() and p.released_at is null and p.jkt is null and b.child_pod_uid is null`, podUID)
 	if err != nil {
 		return "", "", false, fmt.Errorf("read the pod's own session registration: %w", err)
 	}
@@ -721,6 +720,19 @@ func (s *Store) PodSessionChild(ctx context.Context, principal, podUID, session 
 		return "", "", false, nil
 	}
 	parent, registrar = parents[0][0], parents[0][1]
+	// The one parent's row alone is locked, so a pod with two candidates, which has no children,
+	// locks nothing a batch release could take in the other order. The lock waits for a release
+	// or a renewal in flight and reads the row again as it committed.
+	var held int
+	err = s.db(ctx).QueryRow(ctx, `select 1 from oauth_pod_sessions
+		where pod_uid = $1 and session = $2 and registrar = $3 and expires_at > now() and released_at is null and jkt is null
+		for share`, podUID, parent, registrar).Scan(&held)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "", "", false, nil
+	case err != nil:
+		return "", "", false, fmt.Errorf("lock the pod's own session registration: %w", err)
+	}
 	ours := childMarks{pod: podUID, parent: parent, principal: principal}
 	bound, child, err := s.childBinding(ctx, session)
 	switch {
