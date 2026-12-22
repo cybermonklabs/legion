@@ -230,7 +230,8 @@ func runNotices(t *testing.T, runner *outbox, pool *store.Pool, ids ...int64) {
 	for _, id := range ids {
 		var row record.OutboxRow
 		var kind string
-		if err := pool.QueryRow(ctx, `select id, kind, issue, payload from outbox where id = $1`, id).Scan(&row.ID, &kind, &row.Issue, &row.Payload); err != nil {
+		if err := pool.QueryRow(ctx, `select id, kind, issue, payload, created_at from outbox where id = $1`, id).
+			Scan(&row.ID, &kind, &row.Issue, &row.Payload, &row.CreatedAt); err != nil {
 			t.Fatalf("read outbox row %d: %v", id, err)
 		}
 		row.Kind, row.LeaseToken = record.OutboxKind(kind), leaseOutboxRow(t, pool, id)

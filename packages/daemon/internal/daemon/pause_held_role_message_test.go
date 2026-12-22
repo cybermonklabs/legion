@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 // R4 of dispatch://INFRA-3759: a resume launches each session the pause held something for,
@@ -205,6 +206,11 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheR
 	const body = "The checks of your head settled."
 	message := r.enqueue(issue, record.RoleMessage{Role: string(worker), Body: body})
 	attempts := heldRowAttempts(t, r, message)
+	// The first resume can queue a wake, but the second pause must precede its launch.
+	// Spend the open burst without moving the clock; runPacing later lets the wake out.
+	if _, out := r.supervisor().deps.WakePace.Pacer.Join(wakepace.Second).Let(); !out {
+		t.Fatal("the fresh bucket did not let its burst out")
+	}
 	r.resumeProject()
 	testwait.Eventually(t, "the held role message's first attempt after the first resume", func() bool { return attempts() != 0 })
 	if attempts() == -1 {
@@ -213,6 +219,9 @@ func TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheR
 	second := r.pauseProject()
 	if n := r.makeDue(record.OutboxKindRoleMessage, issue); n != 1 {
 		t.Fatalf("%d role message rows of %s made due while the second pause stands, want the held one", n, issue)
+	}
+	if launches := r.rt.launchesOf(worker); len(launches) != 0 {
+		t.Fatalf("the implementer already launched before the second resume: %+v", launches)
 	}
 	before := len(r.rt.launches())
 	r.resumeProject()

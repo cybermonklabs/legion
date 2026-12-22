@@ -144,7 +144,7 @@ func catchUpRows(t *testing.T, db interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
 }, root string) []record.OutboxRow {
 	t.Helper()
-	rows, err := db.Query(context.Background(), `select id, kind, issue, payload from outbox
+	rows, err := db.Query(context.Background(), `select id, kind, issue, payload, created_at from outbox
 		where kind = $1 and issue = $2 and payload->>'kind' = 'catch-up' order by id`, string(record.OutboxKindNotice), root)
 	if err != nil {
 		t.Fatalf("read the catch-ups of %s: %v", root, err)
@@ -153,7 +153,7 @@ func catchUpRows(t *testing.T, db interface {
 	var held []record.OutboxRow
 	for rows.Next() {
 		var row record.OutboxRow
-		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload); err != nil {
+		if err := rows.Scan(&row.ID, &row.Kind, &row.Issue, &row.Payload, &row.CreatedAt); err != nil {
 			t.Fatalf("scan a catch-up of %s: %v", root, err)
 		}
 		held = append(held, row)

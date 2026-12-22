@@ -1245,11 +1245,18 @@ func (r *dequeueRig) requireRemovalFallback(t *testing.T, issue dequeueIssue, ro
 		t.Fatalf("Dispatch messages on %s = %q, want one with the removal's original text and row marker", issue.key, posts)
 	}
 	_, alerts := r.alerts.state()
+	key := fmt.Sprintf("legion/LEGION/outbox/%d", row)
 	alerts = slices.DeleteFunc(alerts, func(a map[string]string) bool {
-		return !strings.HasSuffix(a["key"], "/"+record.NoticeID(row))
+		return a["key"] != key && !strings.HasPrefix(a["key"], key+"/")
 	})
 	if len(alerts) != 1 || !strings.Contains(alerts[0]["instructions"], text) {
 		t.Fatalf("alerts of removal %d = %v, want one with the removal's original text", row, alerts)
+	}
+	date, _ := strings.CutPrefix(alerts[0]["key"], key+"/")
+	created, err := strconv.ParseInt(date, 10, 64)
+	if err != nil || created <= 0 || strconv.FormatInt(created, 10) != date ||
+		alerts[0]["once_id"] != alerts[0]["key"] {
+		t.Fatalf("alert of removal %d has key %q and once_id %q, want the same dated key in both", row, alerts[0]["key"], alerts[0]["once_id"])
 	}
 	for _, publish := range r.listener.accepted(notify.RoleTopicPrefix + string(claim.ControllerToken(r.project))) {
 		if strings.Contains(publish.Message, text) {

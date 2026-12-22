@@ -22,6 +22,7 @@ func TestANoticeWithoutAnAlertTopicSettlesAfterOneLogLine(t *testing.T) {
 	r.runner.alerts = route
 	const issue = "LEGION-1"
 	id := r.queue(issue, phaseFinished)
+	wantKey := fmt.Sprintf("outbox/%d/%d", id, rowCreatedAt(t, r.pool, id).UnixMicro())
 	r.run()
 	r.after(time.Minute)
 
@@ -30,8 +31,8 @@ func TestANoticeWithoutAnAlertTopicSettlesAfterOneLogLine(t *testing.T) {
 	}
 	lines := loggedMessages(t, r.logged.String(), "legion alert")
 	lines = slices.DeleteFunc(lines, func(line map[string]any) bool { return line["msg"] != "legion alert" })
-	if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["kind"] != string(phaseFinished.Kind) || lines[0]["key"] != fmt.Sprintf("outbox/%d", id) {
-		t.Errorf("without an alert topic, got alert lines %+v; want one WARN naming phase-finished and its notice key", lines)
+	if len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["kind"] != string(phaseFinished.Kind) || lines[0]["key"] != wantKey {
+		t.Errorf("without an alert topic, got alert lines %+v; want one WARN naming phase-finished and key %q", lines, wantKey)
 	}
 	if diagnostic := loggedMessages(t, r.logged.String(), alertline.NoRecipientMessage); len(diagnostic) != 1 || diagnostic[0]["level"] != "ERROR" {
 		t.Errorf("the no-topic route wrote %+v; want its single distinct missing-recipient diagnostic", diagnostic)

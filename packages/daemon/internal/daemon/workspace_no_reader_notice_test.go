@@ -92,6 +92,8 @@ func TestANoticeOfAPodNoPathCanReadRecordsHowItEndedForEachRecipient(t *testing.
 			ids := observed()
 			architectRow.ID, architectRow.LeaseToken = ids.Architect.OutboxID, leaseOutboxRow(t, pool, ids.Architect.OutboxID)
 			controllerRow.ID, controllerRow.LeaseToken = ids.Controller.OutboxID, leaseOutboxRow(t, pool, ids.Controller.OutboxID)
+			architectRow.CreatedAt = rowCreatedAt(t, pool, architectRow.ID)
+			controllerRow.CreatedAt = rowCreatedAt(t, pool, controllerRow.ID)
 
 			// A publish its holder answered 200 holder leaves its notice held for Envoy's receipt,
 			// so the row waits, and the architect's record holds no outcome yet: Envoy only stored
