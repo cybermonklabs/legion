@@ -929,6 +929,18 @@ theorem covers_unbacked_approval_recovery :
       out.2.any (fun e => e.kind == EffectOweTask && e.owe.role == Reviewer && e.owe.place == 4) = true := by
   decide +kernel
 
+/-- Removing the stale tester may expose a reviewer rerun required by an unbacked approval. -/
+example :
+    let st : Stepping := {
+      s := { atMergeYes with rows := [], tasks := [{ task with «at» := 6, reruns := [3] }] },
+      effects := [], «at» := 300 }
+    let w : StepRecord := { (default : StepRecord) with task := "a", role := Tester, place := 3, entry := 1 }
+    let out := rerunPassed st 0 3 w
+    out.s.tasks.map (fun t => (t.«at», t.reruns)) = [(6, [4])] ∧
+      out.effects.any (fun e => e.kind == EffectOweTask && e.owe.role == Reviewer && e.owe.place == 4) = true ∧
+      (out.effects.headD default).step.result = ResultPassed := by
+  decide +kernel
+
 /-- Own, naming no task of the state: PullRequest becomes p's and nothing more changes. -/
 theorem covers_no_task :
     namedTask held (prEvent "z" "h9" true).pullRequest = none ∧

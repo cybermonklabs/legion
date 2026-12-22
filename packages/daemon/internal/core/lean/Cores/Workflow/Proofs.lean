@@ -11935,20 +11935,21 @@ theorem clauseDefer_any (hv : Valid s r) (hd : DeferredRound s t r) :
 
 
 /-- What a stale step's pass at the merge leaves, from the stepping `B`, `p` the passed place: where `p` heads the
-reruns of the task `T` at `i`, every task as it stood but `T`, which keeps its place and leaves `p` from its reruns
-(`Rows.passedRerun`), and `T`'s run ends passed right after `B`'s effects; what follows (the next stale step's start, or
-with none left the merger's tell, A8) moves no task, but where that was the last rerun of a task whose own pull request
-merged to main with no close held (`Rows.rerunTakes`), the merge already made is taken: `T`, verifying, is written at
-the index of its id (CoreDeletions-2's bc1627a4; Go `approval.go:224-247` at 1d26d7c0). Where `p` does not head them,
-no task moves and the effects only grow. -/
+reruns, remove `p` and end the run with `w`'s result, defaulting to passed. At a merge already made,
+the task is written with state verifying. Otherwise the next stale step is owed and the merger checks
+the approval. Recovery may write the same task again but preserves its frame. Where `p` does not head
+the reruns, no task moves and the effects only grow. -/
 def RerunPassesFrom (B : Stepping) (i : Nat) (p : Int64) (w : StepRecord) (pre : Stepping) : Prop :=
   ((B.s.tasks.getD i default).reruns.head? = some p →
-    (pre.s.tasks = putTask B.s.tasks i (Rows.passedRerun B i) ∨
+    ((let ended := Rows.rerunEnded B i w
+      Rows.rerunTakes B i w = false ∧
+        pre.s.tasks = (tellMerger (oweRerun ended i (Rows.passedRerun B i).rerunWhy) i).s.tasks ∧
+        Rows.Frame i (putTask B.s.tasks i (Rows.passedRerun B i)) pre.s.tasks) ∨
       Rows.rerunTakes B i w = true ∧
         pre.s.tasks = putTask (putTask B.s.tasks i (Rows.passedRerun B i))
           (taskIndex (putTask B.s.tasks i (Rows.passedRerun B i)) (Rows.passedRerun B i).id).1
           { Rows.passedRerun B i with state := TaskVerifying }) ∧
-    ∃ l, Same pre.effects (B.effects ++ endStepOf { w with result := ResultPassed } :: l)) ∧
+    ∃ l, Same pre.effects (B.effects ++ endStepOf (Rows.rerunResult w) :: l)) ∧
   ((B.s.tasks.getD i default).reruns.head? ≠ some p → pre.s.tasks = B.s.tasks ∧ B.effects <+: pre.effects)
 
 /-- What a stale step's fail at the merge leaves: its task returned out of the merge owing no rerun (LEGION's Q2: "that
@@ -12025,7 +12026,7 @@ theorem rerunPassed_passes {B Y : Stepping} {i : Nat} {p : Int64} {w : StepRecor
     rw [Rows.rerunPassed_eq] at ht he
     simp only [hc, Bool.false_eq_true, ↓reduceIte] at ht he
     have hsame : ∀ l, (Rows.rerunEnded B i w).effects ++ l = Y.effects →
-        ∃ l, Same Y.effects (B.effects ++ endStepOf { w with result := ResultPassed } :: l) := by
+        ∃ l, Same Y.effects (B.effects ++ endStepOf (Rows.rerunResult w) :: l) := by
       intro l hl
       refine ⟨l, ?_⟩
       unfold Same
@@ -12038,8 +12039,11 @@ theorem rerunPassed_passes {B Y : Stepping} {i : Nat} {p : Int64} {w : StepRecor
       · obtain ⟨l, hl⟩ := List.IsPrefix.trans (Rows.ext_takeMerge _ _ _ _ _ (List.prefix_refl _)) he
         exact hsame l hl
     · simp only [htk, Bool.false_eq_true, ↓reduceIte] at ht he
-      refine ⟨Or.inl ?_, ?_⟩
-      · rw [ht, Rows.tellMerger_tasks, Rows.oweRerun_tasks, Rows.rerunEnded_tasks]
+      refine ⟨Or.inl ⟨Bool.eq_false_iff.mpr htk, ht, ?_⟩, ?_⟩
+      · rw [ht]
+        have hf := Rows.tellMerger_frame (oweRerun (Rows.rerunEnded B i w) i (Rows.passedRerun B i).rerunWhy) i
+        rw [Rows.oweRerun_tasks, Rows.rerunEnded_tasks] at hf
+        exact hf
       · obtain ⟨l, hl⟩ := List.IsPrefix.trans
           (Rows.ext_tellMerger _ i (Rows.ext_oweRerun _ i _ (List.prefix_refl _))) he
         exact hsame l hl
