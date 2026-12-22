@@ -270,10 +270,12 @@ func (r *issueReconcileRig) refresh(t *testing.T) (stop func()) {
 		defer close(done)
 		r.w.refreshRepositories(ctx)
 	}()
-	stop = sync.OnceFunc(func() {
+	// stop waits outside any sync.OnceFunc, which turns the t.FailNow of a wait that gives up into
+	// a panic; a cancel and a receive from a closed channel can each run more than once.
+	stop = func() {
 		cancel()
-		<-done
-	})
+		testwait.Receive(t, "the refresher to end", done)
+	}
 	t.Cleanup(stop)
 	return stop
 }

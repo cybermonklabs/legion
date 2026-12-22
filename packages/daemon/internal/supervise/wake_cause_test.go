@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -212,7 +213,7 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	refusedJoin := h.wantJoinLine(refused, "other", 0, 0, 0, 1)
 	refused.deps.Store = &refusableCheckLaunchStore{memStore: h.store, refuse: true}
 	h.clock.Advance(waitingAt(t, refused).Sub(h.clock.Now()))
-	refused.Wait()
+	testwait.Returns(t, "the refused machine's decisions in flight to end", refused.Wait)
 	h.wantStarts(refusedToken, 0)
 	dropped = h.oneLineOf(refusedToken, "the drop line of the lifecycle refusal", dropFields...)
 	wantTime(t, dropped, "due", field(t, refusedJoin, "due").Time())
@@ -245,12 +246,12 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	// The next turn is the second message wake's, and the one after it the other queue's, whose
 	// timer arms the turn behind it held back.
 	h.clock.Advance(waitingAt(t, second).Sub(h.clock.Now()))
-	second.Wait()
+	testwait.Returns(t, "the second machine's decisions in flight to end", second.Wait)
 	h.wantStarts(nextMessage, 1)
 	h.wantStarts(otherToken, 0)
 	hold.Store(int64(turnHeld))
 	h.clock.Advance(waitingAt(t, other).Sub(h.clock.Now()))
-	other.Wait()
+	testwait.Returns(t, "the other machine's decisions in flight to end", other.Wait)
 	hold.Store(0)
 	h.wantStarts(otherToken, 1)
 
@@ -271,10 +272,10 @@ func TestAPacedWakeLogsEachCauseOfItsWait(t *testing.T) {
 	// The turn behind it comes two intervals after the moment the limiter reserved for it.
 	reserved := waitingAt(t, behind)
 	h.clock.Advance(reserved.Sub(h.clock.Now()))
-	behind.Wait()
+	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
 	h.wantStarts(behindToken, 0)
 	h.clock.Advance(turnHeld)
-	behind.Wait()
+	testwait.Returns(t, "the behind machine's decisions in flight to end", behind.Wait)
 	h.wantStarts(behindToken, 1)
 	ran = h.ranLineOf(behindToken)
 	if got := field(t, ran, "turnLate").Duration(); got != turnHeld {
@@ -418,7 +419,7 @@ func TestAWakeRanLineReadsWhenItsWorkStarted(t *testing.T) {
 	slowDue := field(t, h.wantJoinLine(slow, "other", 0, 0, 0, 1), "due").Time()
 	late.Store(true)
 	h.clock.Advance(slowDue.Sub(h.clock.Now()))
-	slow.Wait()
+	testwait.Returns(t, "the slow machine's decisions in flight to end", slow.Wait)
 	h.wantStarts(lateToken, 1)
 	ran = h.ranLineOf(lateToken)
 	if got := field(t, ran, "laterThanDue").Duration(); got != decisionLate {
@@ -472,7 +473,7 @@ func TestEveryLoggedJoinThatNeverRunsWritesOneDropLine(t *testing.T) {
 	heldJoin := h.wantJoinLine(held, "other", 0, 0, 0, 1)
 	flag.set(pause)
 	h.clock.Advance(waitingAt(t, held).Sub(h.clock.Now()))
-	held.Wait()
+	testwait.Returns(t, "the held machine's decisions in flight to end", held.Wait)
 	flag.set(0)
 	h.wantStarts(heldToken, 0)
 	if got := held.Claim(); got.State != StateSuspended || held.View().WakeWaiting != nil {
@@ -594,7 +595,7 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 	forgotJoin := h.wantJoinLine(forgot, "other", 0, 0, 0, 1)
 	h.mustPostTo(forgot, RequestForgetSession{Claim: forgotToken, Session: forgot.Claim().Session, By: SuspendedByOperator})
 	h.clock.Advance(waitingAt(t, forgot).Sub(h.clock.Now()))
-	forgot.Wait()
+	testwait.Returns(t, "the forgot machine's decisions in flight to end", forgot.Wait)
 	ranOnce(forgotToken, forgotJoin)
 
 	held := h.machineFor(wakeClaim(heldToken, StateQueued))
@@ -603,7 +604,7 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 	flag.set(7)
 	flag.clearAfterNextRead()
 	h.clock.Advance(waitingAt(t, held).Sub(h.clock.Now()))
-	held.Wait()
+	testwait.Returns(t, "the held machine's decisions in flight to end", held.Wait)
 	ranOnce(heldToken, heldJoin)
 
 	gated := h.machineFor(wakeClaim(gatedToken, StateQueued))
@@ -615,7 +616,7 @@ func TestAWakeTakenUpAgainAtItsPlaceWritesNoDropLine(t *testing.T) {
 	flag.set(8)
 	flag.clearAfterNextRead()
 	h.clock.Advance(waitingAt(t, gated).Sub(h.clock.Now()))
-	gated.Wait()
+	testwait.Returns(t, "the gated machine's decisions in flight to end", gated.Wait)
 	ranOnce(gatedToken, gatedJoin)
 }
 
