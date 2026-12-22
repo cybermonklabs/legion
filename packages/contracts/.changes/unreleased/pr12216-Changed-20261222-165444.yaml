@@ -3,6 +3,7 @@ body: >-
     The Dispatch issue update contract explains how to retry an unreadable or changing
     Verification check read (ISSUE_CHECKS_UNREADABLE or ISSUE_CHECKS_CHANGED), and when
     to save links, repository, or parent separately before closing (ISSUE_CLOSE_BASIS_CHANGED).
+    The status-change request accepts proposed links, repository, and parent on a dry run only.
 time: 2026-12-22T16:54:44.884894123Z
 custom:
     Issue: pr12216
