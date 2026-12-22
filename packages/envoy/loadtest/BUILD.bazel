@@ -249,6 +249,23 @@ go_test(
 # test leg that runs it and what it tests; each runs through harness.sh, from a copy of its
 # runfiles under $TEST_TMPDIR, and each takes its paths from its own (BASH_SOURCE[0]).
 
+# Exercise the document edit and anchor parsers without a live service.
+# gazelle:exclude replay_anchor_test.go
+# gazelle:exclude replay_edit_test.go
+# keep
+go_test(
+    name = "loadtest_replay_edits_test",
+    srcs = [
+        "replay_anchor_test.go",
+        "replay_edit_test.go",
+    ],
+    embed = [":loadtest_lib"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/pmdoc/pmdoctest",
+    ],
+)
+
 # common.sh, which each script under test sources, and the stack.sh its functions run, which
 # sources replay.sh and scripts/e2e/lib/nats-server.sh.
 # keep
