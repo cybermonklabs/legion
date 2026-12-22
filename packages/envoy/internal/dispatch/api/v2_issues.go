@@ -302,6 +302,11 @@ type issueReadV2 struct {
 	// /api/v1/issues/{key}/legion answers and a legion_issue live view carries (readLegionIssue),
 	// so its runs_revision is the one that view moves on.
 	Legion *legionIssueResponse `json:"legion,omitempty"`
+	// StartWait names what holds a Todo child that has not been observed starting, with include=legion.
+	// It depends on this issue read's status, not only on the daemon state in the Legion live view.
+	StartWait string `json:"start_wait,omitempty" enum:"daemon_not_configured,daemon_unreachable,dependency,capacity,approval,held,awaiting_daemon"`
+	// StartHoldReason is the daemon's reason word for a held Todo child, if the daemon reported one.
+	StartHoldReason string `json:"start_hold_reason,omitempty"`
 	// ComponentsReasonTree is the tree of the reason the issue's attachment gives for touching no
 	// component (Components.Reason, of mode `none`), for a caller that sent Dispatch-Trees: 1, as
 	// GET /api/v1/issues/{key} answers it (issueDetail).
@@ -839,12 +844,14 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		answer.Reach = &reach
 	}
 	if wants("legion") {
-		state, err := s.readLegionIssue(r.Context(), key)
+		state, err := s.readLegionIssue(r.Context(), key, &parts.issue)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		answer.Legion = &state
+		answer.StartWait = state.startWait
+		answer.StartHoldReason = state.startHoldReason
 	}
 	if parts.issue.Components.Mode == "none" {
 		reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))

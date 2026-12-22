@@ -357,7 +357,7 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 				return issueWriteResult{}, err
 			}
 		}
-		if _, err := normalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
+		if labels, err = normalizeLabels(*input.Labels, replacementLabelLimit(own)); err != nil {
 			return issueWriteResult{}, err
 		}
 	}
@@ -450,6 +450,13 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		if err := s.refuseP0BeforeSettlement(ctx, call.writer, key, p0); err != nil {
 			return issueWriteResult{}, err
 		}
+		var replacement *[]string
+		if input.Labels != nil {
+			replacement = &labels
+		}
+		if err := s.refuseUnauthorizedCloseBeforeSettlement(ctx, call, parentProvided, parent, replacement, labelsAdd); err != nil {
+			return issueWriteResult{}, err
+		}
 		// Before the transaction, which settlement's own would queue behind on the issue's owner
 		// lock.
 		s.settleIssueBeforeClose(call.outliving, key)
@@ -504,18 +511,18 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	// which every write of an issue's links takes, so two such writes of one issue merge one after
 	// the other and each keeps the change of the other.
 	dependencyWrite := waitsProvided || changesBlockers || parentProvided || priorityProvided || input.RefuseOpenForeignChildren
-	ruleClose := closes && s.deps.ParentStatusRule.On()
+	ruleStatus := input.Status != nil && s.deps.ParentStatusRule.On()
+	var checkStatusRights bool
 	// The lock step below reads each target's and the parent's project again, and asks
 	// access.CredentialCovers about each of another project before any lock is taken
 	// (lockIssueDependencyWrite).
-	if dependencyWrite || ruleClose || input.Rank != nil {
-		var project string
+	var project string
+	if dependencyWrite || ruleStatus || input.Rank != nil {
 		if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&project); err != nil {
 			return issueWriteResult{}, err
 		}
-		if ruleClose && s.deps.ParentStatusRule.holds(project) {
-			dependencyWrite = true
-		}
+		checkStatusRights = ruleStatus && s.deps.ParentStatusRule.holds(project)
+		dependencyWrite = dependencyWrite || (closes && checkStatusRights)
 		if dependencyWrite {
 			if err := lockIssueDependencyWrite(ctx, tx, project, callerProject, targets, parentKey); err != nil {
 				return issueWriteResult{}, err
@@ -582,6 +589,15 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	named := make([]string, 0, 3+len(inheriting))
 	if parent != nil {
 		named = append(named, *parent)
+		if checkStatusRights {
+			// The dependency lock holds the proposed parent's chain still while we collect the
+			// owner locks that keep the labels and role holders of its part in this project in place.
+			var ancestors []string
+			if err := tx.QueryRow(ctx, `select `+sameProjectAncestorsTerm("$1", "$2"), *parent, project).Scan(&ancestors); err != nil {
+				return issueWriteResult{}, err
+			}
+			named = append(named, ancestors...)
+		}
 	}
 	if input.Rank != nil {
 		if input.Rank.After != nil {
@@ -601,14 +617,11 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	// While R24 holds in some project, a status write other than a close needs the owner lock of
-	// every issue above the issue: when it reopens the issue, it moves
-	// the closed issues of such a project above it. chain is those issues, parent first, and is
-	// nil for every other write.
+	// A listed child's status depends on its chain in its own project even when the child is open.
+	// A reopen can also change the chain in a project that does not itself hold the rule.
 	var chain []string
 	if input.Status != nil || parentProvided {
-		chainOnReopen := s.deps.ParentStatusRule.On() && input.Status != nil && !closes
-		chain, err = lockPatchOwnersAndParent(ctx, tx, key, chainOnReopen, named...)
+		chain, err = lockPatchOwnersAndParent(ctx, tx, key, ruleStatus && !closes, checkStatusRights, named...)
 	} else {
 		err = lockPatchOwners(ctx, tx, key, named...)
 	}
@@ -750,12 +763,24 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if input.Status != nil {
 		statusAfter = &status
 	}
-	// R24, while it holds in some project, judges the plan of every write of the status or the
-	// parent (parentStatusConflictOf): a close of an issue of such a project, and a move under a
-	// closed issue that one of such a project holds. With it off, the PATCH judges no plan. So the
-	// rule alone judges a close with include_children, whoever writes it.
+	plan := issueWritePlanOfPatch(before, statusAfter, parentProvided, parent)
+	statusAuthority, err := s.authorizeChildStatus(ctx, tx, call.writer, plan.steps[0], labelsAfter, true)
+	if err != nil {
+		return issueWriteResult{}, err
+	}
+	if reopen == reopenAsController && s.deps.ParentStatusRule.holds(before.Project) {
+		// decidePatchReopen matched the status binding, and reopen.recheck holds it until commit.
+		statusAuthority.controller = true
+	}
+	var labelController bool
+	if input.Labels != nil {
+		labelController, err = checkLegionLabelRemoval(ctx, tx, call.writer, before.Key, before.Project, before.Labels, labels, statusAuthority.controller)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	if s.deps.ParentStatusRule.On() {
-		conflict, err := parentStatusConflictOf(ctx, tx, issueWritePlanOfPatch(before, statusAfter, parentProvided, parent), s.deps.ParentStatusRule.holds, callerProject)
+		conflict, err := parentStatusConflictOf(ctx, tx, plan, s.deps.ParentStatusRule.holds, callerProject)
 		if err != nil {
 			return issueWriteResult{}, err
 		}
@@ -820,7 +845,16 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	if input.Title != nil {
 		set("title", *input.Title)
 	}
-	if input.Status != nil {
+	writeStatus := input.Status != nil
+	if checkStatusRights && status == "todo" && !statusChanged && before.Parent != nil && call.writeID == "" {
+		// A replay is not another start request. A marked write still owes its receipt event.
+		managed, err := legionManagedStatus(ctx, tx, key)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		writeStatus = !managed
+	}
+	if writeStatus {
 		args = append(args, status)
 		placeholder := "$" + strconv.Itoa(len(args))
 		sets = append(sets, "status = "+placeholder, "closed_at = case when "+placeholder+" = 'done' then now() else null end")
@@ -945,6 +979,22 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 	}
 	if err := reopen.recheck(ctx, tx, call.writer, before.Project); err != nil {
 		return issueWriteResult{}, err
+	}
+	if reopen != reopenAsController && (statusAuthority.controller || labelController) {
+		matched, err := lockProjectStatusControllerMatch(ctx, tx, call.writer, before.Project)
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		switch {
+		case matched:
+		case labelController:
+			return issueWriteResult{}, legionLabelRefusal(key)
+		case statusAuthority.controllerGranted:
+			return issueWriteResult{}, statusWriteRefusal(fmt.Sprintf("%s stays %s: the writer no longer holds the project's controller role.", key, before.Status))
+		default:
+			// The binding moved after it named the writer, and the write needed no controller.
+			statusAuthority.controller = false
+		}
 	}
 	// A move between equal neighbours writes its run's new ranks first, with the issue's own update
 	// after them: the transaction takes its id here, in the write phase, and holds none through the
@@ -1087,6 +1137,10 @@ func (s *server) writeIssueAttempt(ctx context.Context, call issueWriteCall) (is
 		return issueWriteResult{}, err
 	}
 	payload.P0Role = p0Role
+	payload.StatusRights = statusAuthority.marked
+	if statusAuthority.controller {
+		payload.StatusRole = "controller"
+	}
 	// The marked status write's UUID goes on this payload alone, which only the write's own issue
 	// event below carries: every other event the write appends builds a payload of its own.
 	payload.WriteID = call.writeID
