@@ -126,9 +126,10 @@ func (v *issueVolume) startPacksCache(t *testing.T, bucket bool) (*packsCacheRun
 			t.Errorf("cache exited %d once stopped, stderr %q", code, stderr.String())
 		}
 	})
-	// Each wait, and each request within it, ends when what is left of the test binary's deadline
-	// less 30 s has passed, so a cache that never answers fails the row by name.
-	wait := testwait.Bounded(t, 1<<60, 30*time.Second)
+	// Each of the two waits below takes testwait.Remaining's bound, and every request within them
+	// shares one context that ends that bound from here, so a cache that never answers fails the
+	// row by name.
+	wait := testwait.Remaining(t)
 	bounded, boundedCancel := context.WithTimeout(context.Background(), wait)
 	t.Cleanup(boundedCancel)
 	address := ""
@@ -238,8 +239,9 @@ func requirePrintsNoSecret(t *testing.T, cache *packsCacheRun, stdout, stderr st
 // for the history (vouchedLine). A provision with no cache named prints the line it
 // did before the bucket and no source. No provision prints the cache's bearer, the provisioning
 // token, or a signed address's query or signature.
+//
+//nolint:paralleltest // its cache rows set STORAGE_EMULATOR_HOST for the whole process (startPacksCache), which the cache's bucket reads there as Google's clients do.
 func TestWorkspaceInitProvisionReportsPackSource(t *testing.T) {
-	// Not parallel: its cache rows set STORAGE_EMULATOR_HOST for the whole process (startPacksCache), which the cache's bucket reads there as Google's clients do.
 	t.Run("a bucket whose every object holds fills the clone", func(t *testing.T) {
 		v := newIssueVolume(t).withRemote(t, "main")
 		cache, _ := v.startPacksCache(t, true)

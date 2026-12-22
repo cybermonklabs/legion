@@ -44,8 +44,9 @@ import (
 //   - Under that grant, a start whose context's deadline falls while the refused delete waits
 //     opens its three consumers, ends at that deadline, before the delete's own bound, and logs the
 //     warn line: the delete was not answered in time, and the daemon starts.
+//
+//nolint:paralleltest // its third and fifth rows bound the start on the wall clock (previousConsumerDeleteBound, deleteBoundMargin), which the load of tests beside it can cross.
 func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
-	// Not parallel: its third and fifth rows bound the start on the wall clock (previousConsumerDeleteBound, deleteBoundMargin), which the load of tests beside it can cross.
 
 	t.Run("a start deletes its project's earlier consumer and keeps every other", func(t *testing.T) {
 		ctx := context.Background()
@@ -191,7 +192,7 @@ func TestAStartDeletesTheConsumersOfItsEarlierReleasesAndNoOther(t *testing.T) {
 			done <- err
 		}()
 		// A start that ends before NATS refuses its delete sent no delete that could wait, and
-		// fails the row at once rather than holding the wait to the binary's deadline.
+		// fails the row at once rather than holding the wait until testwait.Eventually gives up.
 		subject := consumerDeleteSubject(earlier[0])
 		var ended error
 		endedFirst := false

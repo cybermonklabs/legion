@@ -720,6 +720,15 @@
                             }
                           },
                           {
+                            "name": "DISPATCH_PUSH_VAPID_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_PUSH_VAPID_KEY",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
                             "name": "DISPATCH_SIGNIN_CLIENT_SECRET",
                             "valueFrom": {
                               "secretKeyRef": {
@@ -747,6 +756,10 @@
                           {
                             "name": "DISPATCH_LISTEN_HOST",
                             "value": "0.0.0.0"
+                          },
+                          {
+                            "name": "DISPATCH_NATIVE_REMOVAL_STEP",
+                            "value": "off"
                           },
                           {
                             "name": "NATS_URLS",
@@ -2323,6 +2336,7 @@
             "customTimeouts": {},
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-agent-token",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-password",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-signing-key"
@@ -2337,7 +2351,7 @@
               },
               "stringData": {
                 "4dabf18193072939515e22adb298388d": "1b47061264138c4ac30d75fd1eb44270",
-                "value": "<secret sha256:20663761654ea5add34a9c2279aae574022ed8279aaf08fbbd9e91c8f46ee924>"
+                "value": "<secret sha256:b642174ceebfe3b772fae31625b601eccc42bc49e3e90c3978a55fc2fc0dc73b>"
               }
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
@@ -2347,6 +2361,7 @@
               "metadata": {},
               "stringData": {
                 "urns": [
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-agent-token",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-password",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-signing-key"
@@ -2643,6 +2658,40 @@
             "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "custom": true,
+            "customTimeouts": {},
+            "dependencies": [
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
+            ],
+            "name": "example-dispatch-merge-bot-runner",
+            "object": {
+              "apiVersion": "v1",
+              "automountServiceAccountToken": false,
+              "kind": "ServiceAccount",
+              "metadata": {
+                "name": "merge-bot-runner",
+                "namespace": "example-dispatch"
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "automountServiceAccountToken": {},
+              "kind": {},
+              "metadata": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:core/v1:ServiceAccount",
+            "version": "4.35.0"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-merge-bot-runner"
         },
         {
           "register": {
@@ -3267,6 +3316,7 @@
             "name": "example-dispatch-kubernetes",
             "object": {
               "enableConfigMapMutable": true,
+              "enableSecretMutable": true,
               "enableServerSideApply": true,
               "kubeconfig": {
                 "$lines": [
@@ -3299,6 +3349,7 @@
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
             "propertyDependencies": {
               "enableConfigMapMutable": {},
+              "enableSecretMutable": {},
               "enableServerSideApply": {},
               "kubeconfig": {
                 "urns": [
@@ -3311,6 +3362,33 @@
             "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "additionalSecretOutputs": [
+              "base64",
+              "hex"
+            ],
+            "custom": true,
+            "customTimeouts": {},
+            "name": "example-dispatch-push-vapid-key",
+            "object": {
+              "length": 32
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "length": {}
+            },
+            "protect": true,
+            "provider": "urn:pulumi:s::p::pulumi:providers:random::random-example::",
+            "supportsResultReporting": true,
+            "type": "random:index/randomBytes:RandomBytes",
+            "version": "4.21.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key"
         },
         {
           "register": {
@@ -4241,6 +4319,15 @@
                             }
                           },
                           {
+                            "name": "DISPATCH_PUSH_VAPID_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_PUSH_VAPID_KEY",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
                             "name": "DISPATCH_SIGNIN_CLIENT_SECRET",
                             "valueFrom": {
                               "secretKeyRef": {
@@ -4268,6 +4355,10 @@
                           {
                             "name": "DISPATCH_LISTEN_HOST",
                             "value": "0.0.0.0"
+                          },
+                          {
+                            "name": "DISPATCH_NATIVE_REMOVAL_STEP",
+                            "value": "off"
                           },
                           {
                             "name": "NATS_URLS",
@@ -5853,6 +5944,7 @@
             "customTimeouts": {},
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-agent-token",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-password",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-signing-key"
@@ -5867,7 +5959,7 @@
               },
               "stringData": {
                 "4dabf18193072939515e22adb298388d": "1b47061264138c4ac30d75fd1eb44270",
-                "value": "<secret sha256:20663761654ea5add34a9c2279aae574022ed8279aaf08fbbd9e91c8f46ee924>"
+                "value": "<secret sha256:b642174ceebfe3b772fae31625b601eccc42bc49e3e90c3978a55fc2fc0dc73b>"
               }
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
@@ -5877,6 +5969,7 @@
               "metadata": {},
               "stringData": {
                 "urns": [
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-agent-token",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-password",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-signing-key"
@@ -6173,6 +6266,40 @@
             "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "custom": true,
+            "customTimeouts": {},
+            "dependencies": [
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
+            ],
+            "name": "example-dispatch-merge-bot-runner",
+            "object": {
+              "apiVersion": "v1",
+              "automountServiceAccountToken": false,
+              "kind": "ServiceAccount",
+              "metadata": {
+                "name": "merge-bot-runner",
+                "namespace": "example-dispatch"
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "automountServiceAccountToken": {},
+              "kind": {},
+              "metadata": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:core/v1:ServiceAccount",
+            "version": "4.35.0"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-merge-bot-runner"
         },
         {
           "register": {
@@ -6797,6 +6924,7 @@
             "name": "example-dispatch-kubernetes",
             "object": {
               "enableConfigMapMutable": true,
+              "enableSecretMutable": true,
               "enableServerSideApply": true,
               "kubeconfig": {
                 "$lines": [
@@ -6829,6 +6957,7 @@
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
             "propertyDependencies": {
               "enableConfigMapMutable": {},
+              "enableSecretMutable": {},
               "enableServerSideApply": {},
               "kubeconfig": {
                 "urns": [
@@ -6841,6 +6970,33 @@
             "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "additionalSecretOutputs": [
+              "base64",
+              "hex"
+            ],
+            "custom": true,
+            "customTimeouts": {},
+            "name": "example-dispatch-push-vapid-key",
+            "object": {
+              "length": 32
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "length": {}
+            },
+            "protect": true,
+            "provider": "urn:pulumi:s::p::pulumi:providers:random::random-example::",
+            "supportsResultReporting": true,
+            "type": "random:index/randomBytes:RandomBytes",
+            "version": "4.21.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key"
         },
         {
           "register": {
@@ -7513,6 +7669,7 @@
             "name": "example-nats-kubernetes",
             "object": {
               "enableConfigMapMutable": true,
+              "enableSecretMutable": true,
               "enableServerSideApply": true,
               "kubeconfig": {
                 "4dabf18193072939515e22adb298388d": "1b47061264138c4ac30d75fd1eb44270",
@@ -7522,6 +7679,7 @@
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
             "propertyDependencies": {
               "enableConfigMapMutable": {},
+              "enableSecretMutable": {},
               "enableServerSideApply": {},
               "kubeconfig": {}
             },
@@ -9210,6 +9368,7 @@
             "name": "example-nats-kubernetes",
             "object": {
               "enableConfigMapMutable": true,
+              "enableSecretMutable": true,
               "enableServerSideApply": true,
               "kubeconfig": {
                 "4dabf18193072939515e22adb298388d": "1b47061264138c4ac30d75fd1eb44270",
@@ -9219,6 +9378,7 @@
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
             "propertyDependencies": {
               "enableConfigMapMutable": {},
+              "enableSecretMutable": {},
               "enableServerSideApply": {},
               "kubeconfig": {}
             },
@@ -11575,6 +11735,7 @@
             "name": "example-nats-kubernetes",
             "object": {
               "enableConfigMapMutable": true,
+              "enableSecretMutable": true,
               "enableServerSideApply": true,
               "kubeconfig": {
                 "4dabf18193072939515e22adb298388d": "1b47061264138c4ac30d75fd1eb44270",
@@ -11584,6 +11745,7 @@
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:ClusteredNatsHub::example-clustered-hub",
             "propertyDependencies": {
               "enableConfigMapMutable": {},
+              "enableSecretMutable": {},
               "enableServerSideApply": {},
               "kubeconfig": {}
             },
@@ -12344,6 +12506,15 @@
                             }
                           },
                           {
+                            "name": "DISPATCH_PUSH_VAPID_KEY",
+                            "valueFrom": {
+                              "secretKeyRef": {
+                                "key": "DISPATCH_PUSH_VAPID_KEY",
+                                "name": "example-dispatch-dispatch"
+                              }
+                            }
+                          },
+                          {
                             "name": "DISPATCH_SIGNIN_CLIENT_SECRET",
                             "valueFrom": {
                               "secretKeyRef": {
@@ -12371,6 +12542,10 @@
                           {
                             "name": "DISPATCH_LISTEN_HOST",
                             "value": "0.0.0.0"
+                          },
+                          {
+                            "name": "DISPATCH_NATIVE_REMOVAL_STEP",
+                            "value": "off"
                           },
                           {
                             "name": "NATS_URLS",
@@ -13940,6 +14115,7 @@
             "customTimeouts": {},
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-agent-token",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-password",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-signing-key"
@@ -13954,7 +14130,7 @@
               },
               "stringData": {
                 "4dabf18193072939515e22adb298388d": "1b47061264138c4ac30d75fd1eb44270",
-                "value": "<secret sha256:20663761654ea5add34a9c2279aae574022ed8279aaf08fbbd9e91c8f46ee924>"
+                "value": "<secret sha256:b642174ceebfe3b772fae31625b601eccc42bc49e3e90c3978a55fc2fc0dc73b>"
               }
             },
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
@@ -13964,6 +14140,7 @@
               "metadata": {},
               "stringData": {
                 "urns": [
+                  "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-agent-token",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-password",
                   "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomPassword:RandomPassword::example-dispatch-signing-key"
@@ -14214,6 +14391,40 @@
             "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-listener"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "custom": true,
+            "customTimeouts": {},
+            "dependencies": [
+              "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch"
+            ],
+            "name": "example-dispatch-merge-bot-runner",
+            "object": {
+              "apiVersion": "v1",
+              "automountServiceAccountToken": false,
+              "kind": "ServiceAccount",
+              "metadata": {
+                "name": "merge-bot-runner",
+                "namespace": "example-dispatch"
+              }
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "apiVersion": {},
+              "automountServiceAccountToken": {},
+              "kind": {},
+              "metadata": {}
+            },
+            "provider": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes::example-dispatch-kubernetes-id",
+            "supportsResultReporting": true,
+            "type": "kubernetes:core/v1:ServiceAccount",
+            "version": "4.35.0"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$kubernetes:core/v1:ServiceAccount::example-dispatch-merge-bot-runner"
         },
         {
           "register": {
@@ -14841,6 +15052,7 @@
             "name": "example-dispatch-kubernetes",
             "object": {
               "enableConfigMapMutable": true,
+              "enableSecretMutable": true,
               "enableServerSideApply": true,
               "kubeconfig": {
                 "$lines": [
@@ -14873,6 +15085,7 @@
             "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
             "propertyDependencies": {
               "enableConfigMapMutable": {},
+              "enableSecretMutable": {},
               "enableServerSideApply": {},
               "kubeconfig": {
                 "urns": [
@@ -14885,6 +15098,33 @@
             "version": "4.35.0"
           },
           "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$pulumi:providers:kubernetes::example-dispatch-kubernetes"
+        },
+        {
+          "register": {
+            "acceptResources": true,
+            "acceptSecrets": true,
+            "acceptsByteString": true,
+            "additionalSecretOutputs": [
+              "base64",
+              "hex"
+            ],
+            "custom": true,
+            "customTimeouts": {},
+            "name": "example-dispatch-push-vapid-key",
+            "object": {
+              "length": 32
+            },
+            "parent": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch::example-dispatch",
+            "propertyDependencies": {
+              "length": {}
+            },
+            "protect": true,
+            "provider": "urn:pulumi:s::p::pulumi:providers:random::random-example::",
+            "supportsResultReporting": true,
+            "type": "random:index/randomBytes:RandomBytes",
+            "version": "4.21.2"
+          },
+          "urn": "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$random:index/randomBytes:RandomBytes::example-dispatch-push-vapid-key"
         },
         {
           "register": {
