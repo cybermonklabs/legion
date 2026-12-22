@@ -29,7 +29,7 @@ import (
 
 const (
 	clientTestSecret   = "TEST_AUTO_SECRET"
-	clientTestValue    = "test-auto-secret-v1\n"
+	clientTestValue    = "test-auto-secret-v1"
 	clientReleaseBound = 40 * time.Second
 	clientCommandBound = 2 * time.Minute
 )
@@ -310,12 +310,13 @@ type clientRun struct {
 func (r clientRun) String() string {
 	return fmt.Sprintf("exit %v, stdout %q, stderr %q", r.err, r.stdout, r.stderr)
 }
-func (r clientRun) served() bool      { return r.err == nil && r.stdout == clientTestValue }
+func (r clientRun) served() bool      { return r.err == nil && r.stdout == clientTestValue+"\n" }
 func (r clientRun) firstLine() string { first, _, _ := strings.Cut(r.stdout, "\n"); return first }
 func (r clientRun) expectHeld(t *testing.T, code string) {
 	t.Helper()
 	var exited *exec.ExitError
-	if !errors.As(r.err, &exited) || !strings.Contains(r.stderr, code) || !strings.Contains(r.stderr, "signs in to Dispatch") || strings.Contains(r.stdout, clientTestValue) {
+	if !errors.As(r.err, &exited) || !strings.Contains(r.stderr, code) || !strings.Contains(r.stderr, "signs in to Dispatch") ||
+		strings.Contains(r.stdout, clientTestValue) || strings.Contains(r.stderr, clientTestValue) {
 		t.Errorf("during the hold: %s; want a nonzero exit with %s and the sign-in instruction, without the secret", r, code)
 	}
 }
