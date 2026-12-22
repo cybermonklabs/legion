@@ -16,23 +16,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
-// The ready and the failure of a claim whose latest run is of a task a later version removed each
-// apply, as the boot's replay of a stored claim applies them (the daemon's applyTerminal, under the
-// source and event id it uses), the shape that stopped INFRA's daemon on 2026-12-19 (INFRA-8856's
-// planner and its removed task servers; cybermonklabs/legion#10487 tested it first). Task a runs
-// its tester's step, and b stopped at its planner's step, which the planner's own claim ran and
-// ended. Then b's rows go, as a version that removes b writes them (record.Store.DeleteTasks), so
-// the planner's latest run names a task the plan no longer holds. A version that removes a task
-// also closes its pull request and deletes its row (closeRemovedPullRequests), so nobody owes that
-// task's merge forward: the ready asks and holds nothing and tells nobody, the failure's
-// worker-died notice names no owed merge, and each skipped step writes one WARN line through the
-// engine's logger naming task b and the planner's claim.
-//
-// The fault it catches is a fact that fails on that run's task: it never applies, and the daemon
-// exits at each boot that replays it. Its controls are askAgain's old error, which fails the ready,
-// and owedAskClause's, which fails the failure; the notices' control is askAgain and
-// holdSentWorker telling the architect, which #10897 did; the logger's control is the line written
-// through slog's default logger, which leaves the buffer empty.
+// A boot must replay a ready or failure even if an older release removed the task named by the
+// claim's last run. Its merge-forward request must not go to another task or stop the boot.
 func TestAStoredReadyOrFailureOfAClaimWhoseLastRunsTaskWasRemovedApplies(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

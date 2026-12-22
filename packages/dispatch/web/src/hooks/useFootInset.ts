@@ -18,26 +18,23 @@ import { putTheBoxAt } from "../features/doc/readers-place";
  * flow - unless it is sticky to the top (`position: sticky` with a `top` other than `auto`,
  * whatever its `bottom` says), which never counts.
  *
- * The elements of the layers above `page` are floats, all fixed. A float sits 1rem above the
- * property of the layer below its own, and never lower than its floor. Its floor is the custom
- * property `--foot-floor`, which its own classes set per breakpoint and its `bottom` reads. A float
- * that sets no floor has a floor of 0. So the hook places a float's band from that property, its
- * floor and its height, and never measures how high the float stands. Its left and right edges do
- * not depend on the property, so the hook holds them as it measures the float. A float with no box
- * counts nothing.
+ * The elements of the layers above `page` are fixed floats. Each sits 1rem above its own
+ * `--foot-layer-inset` and never lower than `--foot-floor`, which its classes set per breakpoint.
+ * The hook places a float from its inset, floor and height without measuring how high it stands.
+ * Its left and right edges do not depend on the inset. A float with no box counts nothing.
  *
- * Each layer's property, on the document element, is chosen for the floats of the layer above it
- * (`publish`): the lowest value at which each of those floats sits in a free band. A free band
- * keeps 1rem away from every page element and every float of a lower layer. So a float sits on
- * its floor under every obstacle it clears, or 1rem above an obstacle. Where no band is free, the
- * property is the highest value at which the floats stay on the screen, or else 0. A property is
- * unset while it holds 0. No page element's band is capped: every page element is bounded - the
- * live view's message box at 40dvh, the Agents section at 50vh, a composer a host's frame fixes
- * at the foot at the screen's height less 6rem (`FOOT_COMPOSER_FRAME_BOUND`) - so a band holds
- * the floats wherever the window is tall enough, and the fallback only keeps them on the screen.
+ * Each layer's floats take the lowest inset at which they all keep 1rem away from every page
+ * element and every lower float (`publishFloats`): on its floor below the obstacles it clears,
+ * or 1rem above an obstacle. If no band is free, the hook uses the highest inset that keeps the
+ * floats on screen, or 0. The hook writes it on each float so moving an obstacle does not
+ * invalidate the style of unrelated content.
+ * No page element's band is capped here. The live view's message box stops at 40dvh
+ * (`AgentThread`), the Agents section at 50vh (`BroadcastComposer`), and a composer fixed in
+ * its frame at the screen's height less 6rem (`FOOT_COMPOSER_FRAME_BOUND`). Those bounds leave
+ * room for the floats when the window is tall enough; the fallback only keeps them on screen.
  *
- * - `page` (`--foot-page-inset`): the page's own foot controls. Each keeps its own place, and the
- *   page lays them out against each other.
+ * - `page`: the page's own foot controls. Each keeps its own place, and the page lays them out
+ *   against each other.
  *   - The docked composer below `sm`, and a composer a host's frame fixes at the foot: a phone
  *     thread's and a phone reply's in the Conversation, and a phone margin thread's (`ThreadCard`'s
  *     composer frame), all through `MentionComposer`. From `sm` up the docked composer sticks to
@@ -65,22 +62,17 @@ import { putTheBoxAt } from "../features/doc/readers-place";
  *     `MentionComposer` inside it is neither docked nor framed, so it registers nothing itself.
  *     The frame's column takes the end room for the outline above the wrapper, not below it
  *     (below, "Why the room goes above an element sticky to the document's foot").
- * - `banner` (`--foot-banner-inset`): the update banner (`DeploymentResilience`), which reads the
- *   page layer's property and has no floor.
- * - `status` (`--foot-status-inset`): the shell's status corner - Pending changes, the note on
- *   drafts the tab cannot keep, and the connection pill (`app.tsx`). It reads the banner layer's
- *   property, and its floor is 5rem below `xl` and 0 from `xl` up.
- * - `top` (`--foot-top-inset`): the Conversation's `Jump to latest` (`ConversationTab`) while it
- *   shows, with a floor of 5rem, 9rem from `sm` up and 6rem from `xl` up. It reads the status
- *   layer's property.
- * - `chord` (no property): the chord indicator (`ChordIndicator`) while a chord is pending, with a
- *   floor of 8rem, and 4rem from `xl` up. It reads the top layer's property, so it stands above
- *   `Jump to latest` while both show: both keep to the right edge of the page, where in one layer
- *   they would stand in one band, one over the other. No float sits above it, so this layer
- *   publishes no property. It gives no end room (`room: false`): it shows for a second, between
- *   two keys, and room that came and went with it would move content under the reader - where
- *   the browser's scroll anchoring holds the reader at the end of the document, the room scrolls
- *   the page by its height as it comes, and the reader then stands in it, so it stays after the
+ * - `banner`: the update banner (`DeploymentResilience`), with no floor.
+ * - `status`: the shell's status corner - Pending changes, the note on drafts the tab cannot keep,
+ *   and the connection pill (`app.tsx`). Its floor is 5rem below `xl` and 0 from `xl` up.
+ * - `top`: the Conversation's `Jump to latest` (`ConversationTab`), with a floor of 5rem, 9rem
+ *   from `sm` up and 6rem from `xl` up.
+ * - `chord`: the chord indicator (`ChordIndicator`) while a chord is pending, with a floor of 8rem,
+ *   and 4rem from `xl` up. It stands above `Jump to latest` while both show: both keep to the right
+ *   edge, where in one layer they would overlap. It gives no end room (`room: false`): it shows for
+ *   a second, and if room came and went with it, that could move content under the reader. Where
+ *   the browser anchors the reader at the end of the document, the room scrolls the page by its
+ *   height as it comes, and the reader then stands in it, so it stays after the
  *   indicator has gone (below, "Why room the reader stands in stays"). For that second it lies
  *   over what is under it, as a tooltip does.
  *
@@ -393,12 +385,12 @@ import { putTheBoxAt } from "../features/doc/readers-place";
  * one, while it holds no room of its own, reads 0, never the room of the scroller around it. The
  * spacer takes its own scroller's value by `inherit`, which reaches that scroller alone.
  */
-export const FOOT_LAYERS = [
-  { name: "page", property: "--foot-page-inset", room: true },
-  { name: "banner", property: "--foot-banner-inset", room: true },
-  { name: "status", property: "--foot-status-inset", room: true },
-  { name: "top", property: "--foot-top-inset", room: true },
-  { name: "chord", property: null, room: false },
+const FOOT_LAYERS = [
+  { name: "page", room: true },
+  { name: "banner", room: true },
+  { name: "status", room: true },
+  { name: "top", room: true },
+  { name: "chord", room: false },
 ] as const;
 
 /** The name of one layer of `FOOT_LAYERS`. */
@@ -450,7 +442,7 @@ const pageBands = new Map<Element, PageBand>();
 const topWriters = new Map<string, Set<Element>>();
 
 /** The floats of each layer above `page` that have a box. */
-const layerFloats = new Map<FootLayer, Map<Element, Float>>();
+const layerFloats = new Map<FootLayer, Map<HTMLElement, Float>>();
 
 /** Every float that has a box, at the properties `publish` last chose. */
 let placedFloats: readonly PlacedFloat[] = [];
@@ -539,8 +531,8 @@ const watchedWidths = new Map<Element, number>();
  *  set. */
 let layoutTimer: ReturnType<typeof setTimeout> | undefined;
 
-function floatsOf(layer: FootLayer): Map<Element, Float> {
-  const floats = layerFloats.get(layer) ?? new Map<Element, Float>();
+function floatsOf(layer: FootLayer): Map<HTMLElement, Float> {
+  const floats = layerFloats.get(layer) ?? new Map<HTMLElement, Float>();
   layerFloats.set(layer, floats);
   return floats;
 }
@@ -566,10 +558,16 @@ function floorOf(element: Element): number {
   return floor[2] === "px" ? size : size * remPixels();
 }
 
+export const LAYER_INSET = "--foot-layer-inset";
+
 /** Reads a float's box and floor, or drops it if it has no height. Reports whether it changed. */
-function measureFloat(floats: Map<Element, Float>, element: Element): boolean {
+function measureFloat(floats: Map<HTMLElement, Float>, element: HTMLElement): boolean {
   const { height, left, right } = element.getBoundingClientRect();
-  if (height <= 0) return floats.delete(element);
+  if (height <= 0) {
+    if (!floats.delete(element)) return false;
+    element.style.removeProperty(LAYER_INSET);
+    return true;
+  }
   const floor = floorOf(element);
   const held = floats.get(element);
   if (
@@ -1405,33 +1403,24 @@ function followFloats(placed: readonly PlacedFloat[], moved: boolean): void {
 }
 
 /**
- * Publishes every layer's property, from the bottom up (`FOOT_LAYERS` says what each holds). The
- * obstacles start as the page bands. For each layer that has a property, it chooses that property
- * for the floats of the layer above (`freeInset`), writes it, and adds those floats' bands at that
- * property to the obstacles of the layers higher up. The gap is 1rem. Returns the placed
- * floats for the pass over the scrollers below them.
- *
- * It measures nothing. A published property moves the floats that read it, but the hook places a
- * float's band from that property, not from where the float is. No page element reads a layer's
- * property, so a published one moves none. End room in a scroller can move a page element the
- * scroller holds that is not fixed: that is why a scroller has a ceiling (`FOOT_LAYERS`).
+ * Places floats from the bottom up, treating their computed bands as obstacles for higher layers.
+ * No page element reads the inset, so setting it moves only floats. End room in a scroller can
+ * still move a non-fixed page element it holds: that is why the scroller has a ceiling (`FOOT_LAYERS`).
  */
 function publishFloats(): PlacedFloat[] {
-  const style = document.documentElement.style;
   const gap = remPixels();
   const screen = window.innerHeight;
   const obstacles: Band[] = [...pageBands.values()];
   const placed: PlacedFloat[] = [];
-  for (const [index, { property }] of FOOT_LAYERS.entries()) {
-    if (property === null) break;
-    const above = FOOT_LAYERS[index + 1];
-    const floats = floatsOf(above.name);
+  for (const { name, room } of FOOT_LAYERS) {
+    if (name === "page") continue;
+    const floats = floatsOf(name);
     const inset = freeInset([...floats.values()], obstacles, gap, screen);
-    writePixels(style, property, inset);
     for (const [element, float] of floats) {
+      writePixels(element.style, LAYER_INSET, inset);
       const band = floatBand(float, inset, gap);
       obstacles.push(band);
-      placed.push({ band, element, left: float.left, right: float.right, room: above.room });
+      placed.push({ band, element, left: float.left, right: float.right, room });
     }
   }
   return placed;
@@ -1445,7 +1434,7 @@ function publish(moved = false): void {
 
 /**
  * While `active`, makes `ref`'s element a foot element of `layer` (`FOOT_LAYERS` says what that
- * means), and publishes every layer's property again each time it measures the element.
+ * means), and places the floats again each time it measures the element.
  *
  * A page element is measured whenever it or the screen changes size - a refusal's row grows a
  * composer upward, a widening moves it - and the hook holds its band: its box's top and bottom
@@ -1585,7 +1574,7 @@ export function useFootInset(
       window.removeEventListener("resize", measure);
       cancelAnimationFrame(frame);
       pageBands.delete(element);
-      floats.delete(element);
+      if (floats.delete(element)) element.style.removeProperty(LAYER_INSET);
       if (topProperty !== undefined) {
         const writers = topWriters.get(topProperty);
         writers?.delete(element);
