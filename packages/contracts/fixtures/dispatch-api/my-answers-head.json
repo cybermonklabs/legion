@@ -70,7 +70,7 @@
         "session": "session-owner-proxy",
         "token_name": "owner-proxy"
       },
-      "waiting_on_person": "bob"
+      "waiting_on_person": "alice"
     },
     {
       "answer": {

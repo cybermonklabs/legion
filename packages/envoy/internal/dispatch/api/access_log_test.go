@@ -820,6 +820,7 @@ func TestEachOwnWriteThatDismissesNamesItsCountOnItsLine(t *testing.T) {
 				if dismissed := dismissRows(t, f.handler, f.database, "alice", inboxDismissReplyPrefix+ask.ID); dismissed != 1 {
 					t.Fatalf("alice's dismissal of %s changed %d threads, want 1", ask.ID, dismissed)
 				}
+				handAskOn(t, f.handler, ask.ID, "alice", "bob")
 				answerAskForChange(t, f.handler, ask.ID, "alice", "Ship", nil)
 				return f.answeredWrite(t, ask.ID)
 			}},
@@ -1120,7 +1121,7 @@ func TestAMarksRequestThatAsksToDismissAndDismissesNoneNamesZero(t *testing.T) {
 
 // An own answer that waited for a restore of its thread names the dismissal it then wrote: its line
 // names inbox_dismissed=1, and the thread is dismissed at the answer's moment. Alice has dismissed
-// the thread of an ask on an issue, and a restore of it, through POST /api/v1/me/inbox/dismiss and
+// the thread of a question she already answered, and a restore of it, through POST /api/v1/me/inbox/dismiss and
 // through the filter form of PATCH /api/v2/me/marks, is held before its commit: the test holds the
 // owner lock of the issue's project, which the restore takes for the thread's event only once it
 // has cleared the thread's mark (commitInboxMarks). Her answer then waits before its dismissal
@@ -1157,10 +1158,14 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 			testcleanup.Add(t, listener.Close)
 			handler, database, deps := newTestServer(t, testServerOptions{envoyURL: listener.URL})
 			issue := createInteractionIssue(t, handler, project, "Restores beside own answers", "A spec")
-			assignIssue(t, handler, issue.Key, "bob")
 			f := &ownDismissFixture{handler: handler, database: database, issue: issue.Key}
 			ask := f.createAsk(t, "bob", "v1")
-			f.seedAskWithReaderThread(t, issue.Key, ask.ID)
+			first := answerAskForChange(t, handler, ask.ID, "alice", "Hold", nil)
+			// An open ask addressed to alice is not a Reply thread the filter can restore.
+			// After her first answer, her thread can be dismissed and restored as she changes it.
+			createThreadComment(t, handler, issue.Key, map[string]any{"body": "Has the test passed?", "ask_id": ask.ID}, "alice")
+			sessionComment(t, handler, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "The test passed.", "ask_id": ask.ID})
+			f.requireInboxThread(t, ask.ID)
 			if dismissed := dismissRows(t, handler, database, "alice", inboxDismissReplyPrefix+ask.ID); dismissed != 1 {
 				t.Fatalf("alice's dismissal of the ask's thread changed %d threads, want 1", dismissed)
 			}
@@ -1177,7 +1182,7 @@ func TestAnOwnAnswerThatWaitedForARestoreNamesTheDismissalItWrote(t *testing.T) 
 				t.Fatalf("the restore answered %d %s before it queued behind %s's owner lock", response.Code, response.Body.String(), project)
 			}
 			answer := serveRequest(t, answerHandler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer",
-				map[string]any{"selected": []string{"Ship"}, "expected_edited_at": ask.EditedAt}, "alice")
+				map[string]any{"selected": []string{"Ship"}, "expected_edited_at": ask.EditedAt, "expected_answer_at": timestampValue(first.Answer.At)}, "alice")
 			if response, early := storetest.WaitForQueuedBehind(t, hold.tx, answerPID, answer); early {
 				t.Fatalf("the answer answered %d %s before it queued behind the restore", response.Code, response.Body.String())
 			}

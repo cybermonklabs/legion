@@ -17,9 +17,13 @@ Two Jobs on the MultiKueue manager, in the namespace `builds`, and one program r
   (`preview-instance.ts`), and a Tailscale node, `tag:dispatch-preview`, that serves it at
   `https://dispatch-preview-infra-6968.<tailnet>/` through `preview-proxy.ts`. The pod runs until
   its Job is deleted, or for 6 hours. Its data dies with it.
-- **Copy** (`preview-copy.ts`, from a dev box): reads production with `dispatch api` and writes
-  into the harness itself, reached by `kubectl port-forward`, through the browser suite's client
-  (`e2e/api.ts`), as the people and sessions who wrote each item.
+- **Copy** (`preview-copy.ts`, from a dev box): reads production with `dispatch api` and reaches
+  the preview harness through `kubectl port-forward`.
+  It creates asks and comments through the browser suite's client (`e2e/api.ts`).
+  It replays recorded answers, replacements and declines through the harness's
+  `POST /api/v1/asks/{id}/_test/decision-history` hook, using the copied ask's ID and preserving
+  the recorded actor and timestamp without changing the addressee.
+  The hook requires `DISPATCH_TEST_HOOKS=1`, which the preview harness sets and production does not.
 
 ## The copy scope
 

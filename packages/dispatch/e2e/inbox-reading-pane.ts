@@ -467,7 +467,7 @@ export async function seedOpenPage(): Promise<OpenPageSeed> {
     { options: [{ label: "Yes" }, { label: "No" }], question: "Should the talk be recorded?" },
     session
   );
-  await handAskOn(runbookDecision.id, "alice");
+  await handAskOn(runbookDecision.id, "alice", { login: "bob" });
 
   // The session's reply in question 8's thread, after alice's answer: her Reply thread.
   await createComment(

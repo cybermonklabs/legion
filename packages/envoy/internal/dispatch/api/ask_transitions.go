@@ -36,7 +36,7 @@ type askTransition struct {
 	// (docs.Ledger.PlanSettle, queued on ledger), and leaves what that write states on the ask's
 	// node in held: closeAskTx queues its append under the transition's event, right after that
 	// event.
-	Apply func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error)
+	Apply func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, addressee string, held *graphstore.Uncaused) (model.Ask, error)
 	// Payload builds the event's payload from the one every transition carries (the ask after
 	// the transition, whose thread_logins the event's insert reads); nil appends that payload as
 	// it is.
@@ -65,6 +65,8 @@ type answerOptions struct {
 	ReplacesAnswer *time.Time
 	WriteBlock     func(context.Context, pgx.Tx, model.Ask, model.AskAnswer) error
 	NamedTargets   []string
+	// Only the offline importer supplies the recorded time of an existing answer.
+	historicalAt *time.Time
 }
 
 // answerTransition records a human answer. Approval asks have their review options and always name
@@ -80,7 +82,7 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 	return askTransition{
 		EventType:      "ask.answered",
 		ReplacesAnswer: options.ReplacesAnswer,
-		Apply: func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
+		Apply: func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, addressee string, held *graphstore.Uncaused) (model.Ask, error) {
 			if options.Revision != nil && !stringPointersEqual(options.Revision.EditedAt, ask.EditedAt) {
 				return model.Ask{}, errorf(
 					apicode.AskEdited,
@@ -97,6 +99,8 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 					return model.Ask{}, errorf(apicode.NotAnswerer, "only the person who gave the current answer may change it")
 				}
 				previousAnswer = ask.Answer
+			} else if err := authorizeNewAnswer(actor, addressee, options); err != nil {
+				return model.Ask{}, err
 			}
 			hasText := text != nil && strings.TrimSpace(*text) != ""
 			switch ask.Kind {
@@ -126,9 +130,15 @@ func answerTransition(actor model.Actor, selected []string, text *string, option
 			// not this host's: each process's host keeps its own clock, and this `at` is compared
 			// with times the database stamped: the carry rule holds it against an approval's
 			// created_at (docs.carryVerdict).
-			answeredAt, err := ledger.Now(ctx)
-			if err != nil {
-				return model.Ask{}, err
+			var answeredAt time.Time
+			if options.historicalAt != nil {
+				answeredAt = *options.historicalAt
+			} else {
+				var err error
+				answeredAt, err = ledger.Now(ctx)
+				if err != nil {
+					return model.Ask{}, err
+				}
 			}
 			// Act comes from the actor actingPerson handed the handler: the answer is the
 			// person's, and the agent that made it for them is named beside it. A browser's
@@ -287,25 +297,7 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 		Revision:       &answerRevision{EditedAt: expectedEditedAt},
 		ReplacesAnswer: replacesAnswer,
 		NamedTargets:   named,
-		WriteBlock: func(ctx context.Context, tx pgx.Tx, ask model.Ask, answer model.AskAnswer) error {
-			if ask.BlockID == nil {
-				return nil
-			}
-			// A copy of this ask on another document of its owner shows its state, so the
-			// answer settles each copy again; the copies' pending rows are taken before this
-			// document's (docs.SettleCopiesOf).
-			if err := s.deps.Docs.SettleCopiesOf(ctx, ask); err != nil {
-				return err
-			}
-			// The answer is held on the ask's node alone. While a process of the release before
-			// serves, whose page reads it from the block, the block is kept in step with it.
-			// kept for one release: roll-window-attributes
-			// kept for one release: stored-ask-state
-			ask.State, ask.Answer = asks.StateAnswered, &answer
-			// kept for one release: roll-window-attributes
-			// kept for one release: stored-ask-state
-			return s.deps.Docs.KeepAskBlockInStep(ctx, ask, actor)
-		},
+		WriteBlock:     s.answerBlockWriter(actor),
 	})
 	// The approve scope an approval request's answer needs (approvalAnswerRefusal) cannot be
 	// checked at the gate: an ask's kind is known only once its row is read, and reading it before
@@ -323,27 +315,59 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 	// keyed answer is refused before that, ahead of the keyed layer, so no key is looked up, claimed
 	// or replayed for an ask the token may not answer (gateApproveOnlyAskAnswer).
 	applyAnswer := transition.Apply
-	transition.Apply = func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
+	transition.Apply = func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask, addressee string, held *graphstore.Uncaused) (model.Ask, error) {
 		if err := approveOnlyAnswerRefusal(approveOnly, ask.Kind); err != nil {
 			return model.Ask{}, err
 		}
 		if err := approvalAnswerRefusal(ask, actor); err != nil {
 			return model.Ask{}, err
 		}
-		return applyAnswer(ctx, tx, ledger, ask, held)
+		return applyAnswer(ctx, tx, ledger, ask, addressee, held)
 	}
-	// An approval ask's answer is a review of every document it names, each pinned to the version
-	// its question named: that document's latest settled one, which every version write moves the
-	// request to, and the one the human reviewed (revision). A request naming a spec and its
-	// issue's Verification document writes one review on each (approvalDocuments). The reviews are
-	// queued on the ledger in the order the request names the documents (queueApprovalReviews), as
-	// the document header's review is, so the write phase writes the rows and appends their events
-	// in that order and this route publishes them.
-	transition.After = func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) ([]*model.Event, error) {
+	transition.After = s.approvalAnswerReviews(actor)
+	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, transition, readBack)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return model.Ask{}, false
+	}
+	return ask, true
+}
+
+func authorizeNewAnswer(actor model.Actor, addressee string, options answerOptions) error {
+	if options.historicalAt != nil {
+		return nil
+	}
+	return requireAskAddressee(actor, addressee)
+}
+
+func (s *server) answerBlockWriter(actor model.Actor) func(context.Context, pgx.Tx, model.Ask, model.AskAnswer) error {
+	return func(ctx context.Context, _ pgx.Tx, ask model.Ask, answer model.AskAnswer) error {
+		if ask.BlockID == nil {
+			return nil
+		}
+		// A copy on another document displays the same answer. Settle its pending edits
+		// before taking the source document's pending rows.
+		if err := s.deps.Docs.SettleCopiesOf(ctx, ask); err != nil {
+			return err
+		}
+		// A release that still reads the answer from the block needs it kept in step.
+		// kept for one release: roll-window-attributes
+		// kept for one release: stored-ask-state
+		ask.State, ask.Answer = asks.StateAnswered, &answer
+		// kept for one release: roll-window-attributes
+		// kept for one release: stored-ask-state
+		return s.deps.Docs.KeepAskBlockInStep(ctx, ask, actor)
+	}
+}
+
+// An approval answer is also a review of every document the request names, each
+// at its requested version. Queue those records in the request's document order.
+func (s *server) approvalAnswerReviews(actor model.Actor) func(context.Context, pgx.Tx, *docs.Ledger, model.Ask) ([]*model.Event, error) {
+	return func(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, ask model.Ask) ([]*model.Event, error) {
 		if ask.Kind != "approval" {
 			return nil, nil
 		}
-		state, reason, err := reviewFromAnswer(input.Selected, input.Text)
+		state, reason, err := reviewFromAnswer(ask.Answer.Selected, ask.Answer.Text)
 		if err != nil {
 			return nil, err
 		}
@@ -356,17 +380,8 @@ func (s *server) recordAnswer(w http.ResponseWriter, r *http.Request, actor mode
 			return nil, fmt.Errorf("the approval request %s names no entry for the document %s it was opened on", ask.ID, artifact.ID)
 		}
 		_, reviewEvents, err := s.queueApprovalReviews(ctx, tx, ledger, artifact, ask.Approval, *lead, state, actor, reason, new(ask.ID))
-		if err != nil {
-			return nil, err
-		}
-		return reviewEvents, nil
+		return reviewEvents, err
 	}
-	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, transition, readBack)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return model.Ask{}, false
-	}
-	return ask, true
 }
 
 // approvalAnswerRefusal is the refusal of actor's answer to ask, and nil where actor may answer it:
@@ -466,7 +481,7 @@ func (s *server) recordResolution(w http.ResponseWriter, r *http.Request, actor 
 	person, pod := s.callerHoldsScope(r, model.ScopePerson), personPodRequest(r)
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
-		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
+		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, _ string, held *graphstore.Uncaused) (model.Ask, error) {
 			// An approval request waits on its person's review, so closing it without an answer
 			// is the asking session's act or the person's, by editAsk's rule for a reword: another
 			// session, on a credential without the person scope, is refused. It is decided here,
@@ -592,7 +607,7 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 	// person's words is refused for how they open.
 	ask, err := s.closeAsk(r.Context(), r.PathValue("id"), actor, askTransition{
 		EventType: "ask.resolved",
-		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, held *graphstore.Uncaused) (model.Ask, error) {
+		Apply: func(ctx context.Context, tx pgx.Tx, _ *docs.Ledger, ask model.Ask, addressee string, held *graphstore.Uncaused) (model.Ask, error) {
 			// The kind is refused here, inside Apply, for the reason recordAnswer states for its
 			// own kind-dependent refusal: an ask's kind is known only once its row is read, and
 			// a read before the transaction would decide on a row another writer could still
@@ -602,6 +617,9 @@ func (s *server) recordDecline(w http.ResponseWriter, r *http.Request, actor mod
 				return model.Ask{}, errorf(apicode.AskNotDeclinable,
 					"an approval request is answered with %s or %s; it is not declined",
 					docs.ApprovalOptionApprove, docs.ApprovalOptionRequestChanges)
+			}
+			if err := requireAskAddressee(actor, addressee); err != nil {
+				return model.Ask{}, err
 			}
 			if err := s.writeClosedBlockState(ctx, ask, actor); err != nil {
 				return model.Ask{}, err
@@ -772,7 +790,7 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 	if err := s.requireOpenOwner(ctx, tx, own); err != nil {
 		return model.Ask{}, "", err
 	}
-	ask, document, scope, err := readTransitionAsk(ctx, tx, ledger, id)
+	ask, document, scope, addressee, err := readTransitionAsk(ctx, tx, ledger, id)
 	if err != nil {
 		return model.Ask{}, "", err
 	}
@@ -798,15 +816,16 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 	default:
 		return model.Ask{}, "", errorf(apicode.AskStateInvalid, "ask has an invalid state")
 	}
-	applied, err := transition.Apply(ctx, tx, ledger, ask, held)
+	applied, err := transition.Apply(ctx, tx, ledger, ask, addressee, held)
 	return applied, scope, err
 }
 
 // readTransitionAsk is transitionAskTx's read phase once it holds the ask's owner lock, sent in tx
 // as one batch, one round trip, since each read needs only the ask's id and none needs another's
 // answer: the ask's row, its scope and the document a write of it would write (askDocument) as
-// readAskForTransition reads them, with the transaction's now() and the issue, project and name of
-// the document that holds the ask's block beside them; the ask's opened event
+// readAskForTransition reads them, with the addressee used to authorize a first answer or decline,
+// the transaction's now() and the issue, project and name of the document that holds the ask's
+// block; the ask's opened event
 // (events.QueueOpenedEventIDs); and the reads the ledger's plans of the ask make
 // (docs.Ledger.QueueAskReads), what its row and node hold of its answer state and its part index.
 // The ledger is given that now() (docs.Ledger.SeedNow), the time an answer records, so no later
@@ -825,32 +844,32 @@ func (s *server) transitionAskTx(ctx context.Context, tx pgx.Tx, ledger *docs.Le
 // which readAskForTransition reads from the row: here they go out beside the row, so they take id
 // as uuid.Parse spells it, and every caller's id is one it parses (the routes canonicalize the
 // path's id, canonicalizeUUIDPath, and the review route passes a row's).
-func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string) (model.Ask, *askDocument, string, error) {
+func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id string) (model.Ask, *askDocument, string, string, error) {
 	canonical := id
 	if parsed, err := uuid.Parse(id); err == nil {
 		canonical = parsed.String()
 	}
 	var ask model.Ask
-	var scope, blockIssue, blockName *string
+	var scope, blockIssue, blockName, addressee *string
 	var block, approval askDocument
 	var blockProject string
 	var now time.Time
 	opened := make(map[string]int64, 1)
 	b := &pgx.Batch{}
-	b.Queue(askForTransitionSelect+`, now(), ba.issue_key, coalesce(ba.project_key, ''), ba.name`+askForTransitionFrom, id).QueryRow(func(row pgx.Row) error {
+	b.Queue(askForTransitionSelect+`, now(), ba.issue_key, coalesce(ba.project_key, ''), ba.name, `+askedOfPersonExpression+askForTransitionFrom, id).QueryRow(func(row pgx.Row) error {
 		var err error
-		ask, err = scanAskRow(row, append(askDocumentTargets(&block, &approval), &scope, &now, &blockIssue, &blockProject, &blockName)...)
+		ask, err = scanAskRow(row, append(askDocumentTargets(&block, &approval), &scope, &now, &blockIssue, &blockProject, &blockName, &addressee)...)
 		return err
 	})
 	events.QueueOpenedEventIDs(ctx, b, []string{canonical}, opened)
 	if err := ledger.QueueAskReads(b, canonical); err != nil {
-		return model.Ask{}, nil, "", err
+		return model.Ask{}, nil, "", "", err
 	}
 	if err := tx.SendBatch(ctx, b).Close(); err != nil {
-		return model.Ask{}, nil, "", err
+		return model.Ask{}, nil, "", "", err
 	}
 	if err := applyOpenedEventIDs([]*model.Ask{&ask}, opened); err != nil {
-		return model.Ask{}, nil, "", err
+		return model.Ask{}, nil, "", "", err
 	}
 	ledger.SeedNow(now)
 	if ask.BlockArtifact != nil && blockName != nil {
@@ -859,7 +878,14 @@ func readTransitionAsk(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, id s
 			Primary: ask.BlockArtifact.Primary,
 		})
 	}
-	return ask, documentOfAsk(ask, &block, &approval), deref(scope), nil
+	return ask, documentOfAsk(ask, &block, &approval), deref(scope), deref(addressee), nil
+}
+
+func requireAskAddressee(actor model.Actor, addressee string) error {
+	if addressee == "" || actor.Kind != "user" || actor.ID != addressee {
+		return errorf(apicode.AskNotAddressee, "only the person the ask waits on may answer or decline it")
+	}
+	return nil
 }
 
 func selectedOptions(options []model.AskOption, selected []string) bool {

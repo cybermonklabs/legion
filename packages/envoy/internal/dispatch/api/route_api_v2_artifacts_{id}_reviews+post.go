@@ -15,7 +15,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"state, or a version that is an integer below 1, is 400 INVALID_REVIEW (a version that is no integer 400 " +
 			"INVALID_JSON). The review records the document's latest settled version, or, with an approval ask " +
 			"open, the version that ask names for it, and then answers that ask, preserving its thread, and reviews every " +
-			"document it named, each at the version it names. version is the version the caller read, a guard: a review " +
+			"document it named, each at the version it names. A review " +
+			"of an open approval ask by anyone but the person the ask waits on is 403 ASK_NOT_ADDRESSEE. " +
+			"version is the version the caller read, a guard: a review " +
 			"that would record another is 409 REVIEW_VERSION_MOVED, naming the version it would record, with nothing " +
 			"written. Answers 201 the review of this document. An approval is 409 SPEC_FORM when a text of a covered " +
 			"document that it reviews breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text and " +
@@ -38,6 +40,7 @@ var _ = declareRow(func(s *server) routeRow {
 			valuePastBoundRefusal, noSettledVersionRefusal, reviewInvalidRefusal,
 			reasonMissingRefusal,
 			{Condition: apicode.ReviewedVersionMoved, Code: apicode.ReviewVersionMoved},
+			{Condition: apicode.AskDecisionByNonAddressee, Code: apicode.AskNotAddressee},
 			specFormBrokenRefusal,
 		},
 	}

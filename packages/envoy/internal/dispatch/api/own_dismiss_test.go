@@ -89,6 +89,7 @@ func newOwnDismissFixture(t *testing.T) *ownDismissFixture {
 	handler, database, _ := newTestServer(t, testServerOptions{
 		envoyURL: listener.URL, parentStatusRuleProjects: []string{"OWND"},
 	})
+	seedPeople(t, database, "carol")
 	issue := createInteractionIssue(t, handler, "OWND", "Own answers and replies", "A spec")
 	assignIssue(t, handler, issue.Key, "bob")
 	document := createProjectDocument(t, handler, "OWND", "Runbook", "# Runbook\n\nStep one.\n")
@@ -160,6 +161,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			drive: func(t *testing.T) ownWrite {
 				ask := f.createAsk(t, "bob", "v1")
 				f.seedAskWithReaderThread(t, f.issue, ask.ID)
+				handAskOn(t, f.handler, ask.ID, "carol", "bob")
 				answerAskForChange(t, f.handler, ask.ID, "carol", "Ship", nil)
 				return ownWrite{person: "alice", rootID: ask.ID}
 			}},
@@ -167,6 +169,7 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			drive: func(t *testing.T) ownWrite {
 				ask := f.createAsk(t, "bob", "v1")
 				f.seedAskWithReaderThread(t, f.issue, ask.ID)
+				handAskOn(t, f.handler, ask.ID, "alice", "bob")
 				response := answerAsToken(t, f.handler, ask.ID, f.token, actingSession, map[string]any{"selected": []string{"Ship"}})
 				requireOwnWriteStatus(t, response, http.StatusOK)
 				return ownWrite{person: "alice", rootID: ask.ID}
@@ -375,6 +378,7 @@ func (f *ownDismissFixture) answer(version string) func(*testing.T) ownWrite {
 	return func(t *testing.T) ownWrite {
 		ask := f.createAsk(t, "bob", "v1")
 		f.seedAskWithReaderThread(t, f.issue, ask.ID)
+		handAskOn(t, f.handler, ask.ID, "alice", "bob")
 		if version == "v1" {
 			answerAskForChange(t, f.handler, ask.ID, "alice", "Ship", nil)
 		} else {
@@ -399,6 +403,7 @@ func (f *ownDismissFixture) review(project, version, state string) func(*testing
 		assignIssue(t, f.handler, issue.Key, "bob")
 		request := requestApproval(t, f.handler, issue.PrimaryArtifactID)
 		f.seedAskWithReaderThread(t, issue.Key, request.ID)
+		handAskOn(t, f.handler, request.ID, "alice", "bob")
 		if version == "v1" {
 			reviewDocument(t, f.handler, issue.PrimaryArtifactID, "alice", state, reason)
 		} else {
@@ -413,12 +418,13 @@ func (f *ownDismissFixture) review(project, version, state string) func(*testing
 	}
 }
 
-// decline declines bob's ask as alice, through POST /api/v1/asks/{id}/decline or the declined
+// decline declines the ask as alice, through POST /api/v1/asks/{id}/decline or the declined
 // state of PUT /api/v2/asks/{id}/state, once the ask's thread is in her Inbox.
 func (f *ownDismissFixture) decline(version string) func(*testing.T) ownWrite {
 	return func(t *testing.T) ownWrite {
 		ask := f.createAsk(t, "bob", "v1")
 		f.seedAskWithReaderThread(t, f.issue, ask.ID)
+		handAskOn(t, f.handler, ask.ID, "alice", "bob")
 		var response *httptest.ResponseRecorder
 		if version == "v1" {
 			response = dispatchRequest(t, f.handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/decline", map[string]any{"note": "Not mine to answer."}, "alice")
@@ -499,6 +505,7 @@ func (f *ownDismissFixture) answeredAskReply(t *testing.T) ownWrite {
 	t.Helper()
 	ask := f.createAsk(t, "bob", "v1")
 	f.seedAskWithReaderThread(t, f.issue, ask.ID)
+	handAskOn(t, f.handler, ask.ID, "alice", "bob")
 	answerAskForChange(t, f.handler, ask.ID, "alice", "Ship", nil)
 	requireOwnDismissal(t, f, f.answeredWrite(t, ask.ID))
 	sessionComment(t, f.handler, "/api/v1/issues/"+f.issue+"/comments", map[string]any{"body": "The canary is out.", "ask_id": ask.ID})
@@ -728,6 +735,7 @@ func requireOwnDismissalClears(t *testing.T) {
 	createThreadComment(t, f.handler, f.issue, map[string]any{"body": "Do we keep the flag?", "ask_id": ask.ID}, "alice")
 	createThreadComment(t, f.handler, f.issue, map[string]any{"body": "One release more.", "ask_id": ask.ID}, "carol")
 	f.requireInboxThread(t, ask.ID)
+	handAskOn(t, f.handler, ask.ID, "alice", "bob")
 	answerAskForChange(t, f.handler, ask.ID, "alice", "Ship", nil)
 	requireOwnDismissal(t, f, f.answeredWrite(t, ask.ID))
 	if changed := dismissRows(t, f.handler, f.database, "carol", inboxDismissReplyPrefix+ask.ID); changed != 1 {
@@ -809,6 +817,7 @@ func TestAnOwnWriteOnAThreadTheInboxDoesNotListWritesNoDismissal(t *testing.T) {
 	}{
 		{"answer", func(t *testing.T) (string, string, string) {
 			ask := f.createAsk(t, "bob", "v1")
+			handAskOn(t, f.handler, ask.ID, "alice", "bob")
 			answerAskForChange(t, f.handler, ask.ID, "alice", "Ship", nil)
 			return ask.ID, path, "ask_id"
 		}},
@@ -816,6 +825,7 @@ func TestAnOwnWriteOnAThreadTheInboxDoesNotListWritesNoDismissal(t *testing.T) {
 			issue := createInteractionIssue(t, f.handler, "OWNH", "An approval without replies", "A spec")
 			assignIssue(t, f.handler, issue.Key, "bob")
 			ask := requestApproval(t, f.handler, issue.PrimaryArtifactID)
+			handAskOn(t, f.handler, ask.ID, "alice", "bob")
 			reviewDocument(t, f.handler, issue.PrimaryArtifactID, "alice", "approved", "")
 			f.answeredWrite(t, ask.ID)
 			return ask.ID, "/api/v1/issues/" + issue.Key + "/comments", "ask_id"

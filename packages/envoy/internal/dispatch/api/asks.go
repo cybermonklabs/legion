@@ -1587,7 +1587,7 @@ var (
 			pa.id is not null, pa.slug, pa.name, pa_deletion.deleted_at, pa_deletion.deleted_by,
 			` + askScopeColumn
 	askForTransitionFrom = `
-		` + askRowFrom + askScopeJoin + `
+		` + askRowFrom + askScopeJoin + askedOfPersonJoins + `
 		left join artifact_deletions ba_deletion on ba_deletion.artifact_id = ba.id
 		left join artifact_deletions pa_deletion on pa_deletion.artifact_id = pa.id
 		where a.id = $1

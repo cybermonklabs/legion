@@ -219,6 +219,7 @@ func (f *oneVersionReadFixture) document(t *testing.T, spec readDocumentSpec) te
 		awaitAskBlockOpened(t, published, document.artifactID, "transport")
 		awaitIndexedAskBlock(t, f.handler, document.artifactID, "transport", "Which transport?")
 		document.askID = blockAskID(t, f.handler, document.issueKey, "transport")
+		handAskOn(t, f.handler, document.askID, "bob", "alice")
 	}
 	if spec.noToken {
 		if _, err := f.database.Pool.Exec(context.Background(), `

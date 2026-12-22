@@ -498,6 +498,7 @@ func TestAChangeMovesOnlyTheChangedNode(t *testing.T) {
 	session := []string{"session:" + sessionActor()["id"].(string)}
 	alice, bob := []string{"user:alice"}, []string{"user:bob"}
 	issue, blockRef := createShipItSpec(t, handler, "CORE")
+	assignIssue(t, handler, issue.Key, "bob")
 	issueRef, specRef := "dispatch://"+issue.Key, "dispatch://"+issue.Key+"/spec"
 	otherRef := specRef + "#b-" + blockIDsByText(t, handler, issue.PrimaryArtifactID)["Other paragraph."]
 	ofIssue := &model.NodeParent{Kind: "issue", ID: issue.Key, Ref: issueRef}

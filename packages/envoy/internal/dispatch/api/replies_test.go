@@ -221,6 +221,7 @@ func TestMyRepliesListsAnAnswerSomeoneElseGave(t *testing.T) {
 	if page := getMyReplies(t, handler, "alice", ""); page.Total != 0 {
 		t.Fatalf("before the answer: %#v, want nothing (an open ask the Inbox lists)", page)
 	}
+	assignIssue(t, handler, issue.Key, "bob")
 	answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+ask.ID+"/answer", map[string]any{
 		"selected": []string{"eu-west-1"}, "text": "Closest to the users.",
 	}, "bob")

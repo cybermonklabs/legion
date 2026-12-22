@@ -186,7 +186,7 @@ func TestAskAskedOf(t *testing.T) {
 		}
 		// Handed back to the issue's own assignee the stored field is empty, and the answer
 		// still names the person: the expression every read shares resolves it.
-		handedBack := handAskOn(t, handler, askID, "alice", "alice")
+		handedBack := handAskOn(t, handler, askID, "alice", "bob")
 		if handedBack.AskedOf != nil || handedBack.WaitingOnPerson != "alice" || handedBack.WaitingOn != "human" {
 			t.Fatalf("the hand-back answered asked_of=%v waiting_on_person=%q waiting_on=%q, want nothing stored and alice",
 				handedBack.AskedOf, handedBack.WaitingOnPerson, handedBack.WaitingOn)
@@ -490,7 +490,7 @@ func TestAskAskedOf(t *testing.T) {
 		}
 		if answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+anchored.ID+"/answer", map[string]any{
 			"text": "The fox.", "expected_edited_at": readBlockAsk(t, handler, anchored.ID).EditedAt,
-		}, "alice"); answered.Code != http.StatusOK {
+		}, "bob"); answered.Code != http.StatusOK {
 			t.Fatalf("answer the ask: status=%d body=%s", answered.Code, answered.Body.String())
 		}
 

@@ -1036,6 +1036,11 @@ var unknownIDRouteProbes = map[string]unknownIDRouteProbe{
 	// The agree mark refuses a body that names no answer before it reads the ask.
 	"PUT /api/v1/asks/{id}/agreement": {body: map[string]any{"answer_event_id": 1, "agreed": true}},
 	"POST /api/v1/asks/{id}/resolve":  {body: map[string]any{"kind": "resolved", "reason": "Settled elsewhere."}},
+	"POST /api/v1/asks/{id}/_test/decision-history": {bearer: true, at: func(t *testing.T, database queryer) any {
+		return historicalAskDecision{Answer: &model.AskAnswer{
+			User: "alice", Selected: []string{"Yes"}, At: databaseNow(t, database),
+		}}
+	}},
 	// The route judges a snooze against the database's now() (putAskSnooze), so the snooze is set
 	// past the run on that clock.
 	"PUT /api/v1/me/asks/{id}/snooze": {at: func(t *testing.T, database queryer) any {

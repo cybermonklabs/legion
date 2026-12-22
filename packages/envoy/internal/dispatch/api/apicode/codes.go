@@ -201,6 +201,8 @@ var (
 	AskIDInput                     = both("ASK_ID_INPUT", http.StatusBadRequest)
 	AskKindFixed                   = both("ASK_KIND_FIXED", http.StatusConflict)
 	AskKindInput                   = both("ASK_KIND_INPUT", http.StatusBadRequest)
+	AskHandOnToSelf                = both("ASK_HAND_ON_TO_SELF", http.StatusForbidden)
+	AskNotAddressee                = both("ASK_NOT_ADDRESSEE", http.StatusForbidden)
 	AskNotDeclinable               = both("ASK_NOT_DECLINABLE", http.StatusConflict)
 	AskNotOpen                     = both("ASK_NOT_OPEN", http.StatusConflict)
 	AskResolved                    = both("ASK_RESOLVED", http.StatusConflict)

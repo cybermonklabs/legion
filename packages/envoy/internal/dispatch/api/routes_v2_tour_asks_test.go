@@ -75,7 +75,7 @@ func asksTourSteps() []tourStep {
 		},
 		{
 			Method: http.MethodPatch, Pattern: "/asks/{id}", Name: "a hand-on", Status: http.StatusOK,
-			Setup: onAsk(nil, map[string]any{"asked_of": "alice"}), Missing: askMissing,
+			Setup: onAsk(nil, map[string]any{"asked_of": "bob"}), Missing: askMissing,
 		},
 		{
 			Method: http.MethodDelete, Pattern: "/asks/{id}/followers/{session_id}", Status: http.StatusNoContent,

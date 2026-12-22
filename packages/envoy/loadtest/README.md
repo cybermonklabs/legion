@@ -95,7 +95,7 @@ same step before and after its change, and compares the two rows.
 | `replay-2026-10-26.json` | The replay manifest (The replay, below): the bundle's and the seed dump's parts, each a file artifact of the replay's issue (`LOADTEST_REPLAY_ISSUE`; the manifest names no issue) with its slug, version, bytes and sha256 |
 | `replay_seed_plan.go` | What the replay seed sends, decided from the bundle alone: issue numbers and placeholders (`-keys-file`), which comments are recreated and in what order, the sentences an anchor may fall back to, approval and issue-field mappings |
 | `replay_anchor.go` | The rest of the seed's pure decisions: `chooseAnchor`, where an anchor lands (its logged quote, else a sentence of its logged block or of the nearest surviving one), which the replay source calls as `substituteAnchor`; and `planHistory`, the size of every synthetic version so each changes as many bytes as production's, built from a padding paragraph and a removed run of sections |
-| `replay_seed.go` | `loadgen replay-seed`: recreates a bundle's state through Dispatch's API, mapping every logged id to its local one in `public.loadtest_replay_ids` and each anchor's rule in `public.loadtest_replay_anchors` as it goes, so a killed seed resumes; `-ops-log` writes one CSV row per write with Dispatch's CPU ticks around it |
+| `replay_seed.go` | `loadgen replay-seed`: recreates a bundle's state, mapping logged IDs to local IDs in `public.loadtest_replay_ids` and each anchor's rule in `public.loadtest_replay_anchors` as it goes, so a killed seed resumes; `-ops-log` records write latency and Dispatch's CPU ticks for HTTP writes |
 | `replay_seed_asks.go` | The seed's step 4 and step 5: an issue's asks (each one's thread, its answer and the version the answer landed at) and then its fields and claim |
 | `replay_seed_ids.go` | `public.loadtest_replay_ids`, the cached logged-to-local id map the seed writes as it goes and a resumed seed reads |
 | `replay_check.go` | `loadgen replay-check-seed` (each seeded document's version, version size changes, open anchored items, text and anchors against the bundle, the open-anchored-root distribution of the window's written documents, and `-out`, the results file stack.sh keeps) and `replay-checksum` (row counts and an md5 of the versions and comment bodies) |
@@ -2375,12 +2375,17 @@ documents (81 MB of markdown), 28 files, 18,899 open comments (10,350 of them an
 answered asks, 8 resolved typed ask blocks, 5,379 window events, 65 created documents, 109 created
 specs, 385 block maps and a roster of 452 sessions. No document version lacks a size.
 
-**The seed** (`stack.sh replay-seed --bundle DIR`, `loadgen replay-seed`) recreates the bundle's
-state through Dispatch's API with Dispatch at 35efd326, production's commit on 2026-10-26
-(migration 0114). The dump is at a migration no newer than main's, so every later commit migrates
-it forward in `replay-prepare`. Every issue is recreated at its number, and every logged id is
-mapped to its local one in `public.loadtest_replay_ids` as it goes, so a killed seed resumes
-(`--resume`). Each anchor's rule is recorded in `public.loadtest_replay_anchors`. What it writes:
+**The seed** (`loadgen replay-seed`) recreates the bundle's state on a load-test stack. It creates
+issues at their logged numbers and maps each logged ID to its local ID in `public.loadtest_replay_ids`
+as it goes, so a killed seed resumes. It records each anchor's rule in `public.loadtest_replay_anchors`.
+On a current stack it imports recorded answers, including approval answers, through the test-only
+decision-history route, preserving the answering person and timestamp without changing the ask's addressee.
+For that seed process, give the scratch stack `DISPATCH_TEST_HOOKS=1` in its `LOADTEST_DISPATCH_ENV` file.
+The operations log records those writes as `answer-import`; timed replay still sends ordinary live HTTP requests.
+
+`stack.sh replay-seed --bundle DIR` specifically builds Dispatch at 35efd326 (migration 0114) and
+uses `-pinned-seed-0114` to keep that benchmark's original HTTP seed path and dump format.
+`replay-prepare` migrates the dump forward. What the seed writes:
 
 - **History at real sizes** (`planHistory`). A document gets production's version count, and
   version n changes as many bytes as production's version n did. Each version before the restore

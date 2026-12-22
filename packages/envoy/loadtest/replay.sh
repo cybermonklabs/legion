@@ -192,7 +192,7 @@ cmd_replay_seed() {
   start_dispatch "$dispatch_log" "$binary" "$REPLAY_DB"
 
   note "replaying the bundle's state into $REPLAY_DB; log $LOGS/replay-seed.log"
-  local args=(replay-seed -bundle "$bundle" -db "$REPLAY_DB")
+  local args=(replay-seed -bundle "$bundle" -db "$REPLAY_DB" -pinned-seed-0114)
   [ -z "$keys" ] || args+=(-keys-file "$keys")
   loadgen "${args[@]}" "${extra[@]}" 2>&1 | tee "$LOGS/replay-seed.log" >&2
   local seed_seconds=$((SECONDS - started))

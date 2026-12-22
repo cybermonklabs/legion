@@ -232,7 +232,7 @@ func TestEveryAnswerAPersonsPagesShowReadsTheAsksNode(t *testing.T) {
 		"question": "Which region?", "options": regions,
 	}, "bob"))
 	aliceAsk := created("alice's ask", dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
-		"question": "Which zone?", "options": regions,
+		"question": "Which zone?", "options": regions, "asked_of": "bob",
 	}, "alice"))
 	sessionAsk := created("the session's ask", sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{
 		"question": "Which cache?", "actor": sessionActor(),

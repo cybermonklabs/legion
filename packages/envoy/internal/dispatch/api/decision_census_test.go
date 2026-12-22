@@ -177,6 +177,7 @@ func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
 	ctx := context.Background()
 	createReferenceAPIProject(t, handler, "CORE")
 	issue := createSpecIssue(t, handler, "CORE", "A spec.\n")
+	assignIssue(t, handler, issue.Key, "bob")
 	uploadAs(t, handler, issue.Key, "asks.md", ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n", "alice")
 	settleIssue(t, documents, issue.Key)
 	askID := blockAskID(t, handler, issue.Key, "a1")
@@ -212,6 +213,7 @@ func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the reopen: %v", err)
 	}
+	assignIssue(t, handler, issue.Key, "alice")
 	bobNamed("after the reopen")
 	report := requireTheCensusAgreesOver(t, database, "after the reopen", graphstore.KindPerson)
 	for _, kind := range report.Kinds {

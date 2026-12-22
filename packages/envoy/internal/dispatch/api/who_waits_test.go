@@ -216,7 +216,7 @@ func TestOneExpressionDecidesWhoWaits(t *testing.T) {
 	writeInThread("/api/v1/issues/"+mixedCaseIssue, mixedCase)
 	documentAsk := createSnoozeAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", "Handed to alice on a document")
 	writeInThread("/api/v1/artifacts/"+document.ID, documentAsk)
-	handAskOn(t, handler, documentAsk, "alice", "alice")
+	handAskOn(t, handler, documentAsk, "alice", "bob")
 	documentUnhanded := createSnoozeAsk(t, handler, "/api/v1/artifacts/"+document.ID+"/asks", "On a document without an explicit recipient")
 	// A question on an issue nobody holds, handed to the very person that issue's project
 	// defaults to: the hand-on stores the login instead of emptying the field, since only the

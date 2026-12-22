@@ -28,6 +28,7 @@ func TestTheRepliesReadShowsTheSharedAnswerCases(t *testing.T) {
 	cases := answercases.Read(t, "../model/testdata/cases/ask-answer-lines.json")
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "Answer lines", "A spec")
+	assignIssue(t, handler, issue.Key, "bob")
 	requireLine := func(name, askID, how, want string) {
 		t.Helper()
 		row := replyRow(t, getMyReplies(t, handler, "alice", ""), askID)

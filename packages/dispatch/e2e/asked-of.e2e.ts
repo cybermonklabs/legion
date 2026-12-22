@@ -232,7 +232,6 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await expect(bobIssueCard).toBeVisible();
     await expect(bobIssueCard.getByTestId(`turn-${moved.id}`)).toHaveCount(0);
     await expect(handOnControl(bobIssueCard)).toHaveCount(1);
-    await bobIssue.close();
 
     // 5. The control is on the card wherever the card renders an open ask: in the Inbox's view
     // below the column's width (pressed above), on the reading column's card, on the issue page,
@@ -298,10 +297,11 @@ test("a person hands an ask to another person and it moves between the two Inbox
     await handTo(aliceCard, "bob");
     await expect(inboxRow(bobPage, moved.id)).toBeVisible();
     await expect(inboxRow(alicePage, moved.id)).toHaveCount(0);
-    await handTo(aliceCard, "alice");
+    await handTo(bobIssueCard, "alice");
     await expect
       .poll(async () => (await getAsk(moved.id, { login: "alice" })).ask.asked_of ?? null)
       .toBeNull();
+    await bobIssue.close();
     await expect(inboxRow(alicePage, moved.id)).toBeVisible();
     await expect(inboxRow(bobPage, moved.id)).toHaveCount(0);
 

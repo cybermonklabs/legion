@@ -106,7 +106,9 @@ The [read-only token gate](#read-only-tokens) runs first and can refuse the requ
 The initial gate on `POST /api/v1/asks/{id}/answer` and `PUT /api/v2/asks/{id}/state` with `answered` needs only `person`.
 The transaction (`recordAnswer`) reads the ask's kind before it checks `approve`.
 On an approval ask, it refuses a token that lacks `approve` with `403 OAUTH_SCOPE_REQUIRED` and leaves the request open.
-A person can make these calls from a browser session or with a personal token they gave `approve`.
+The first answer to an ask, a decline, and a review that would answer an open approval ask are refused with `403 ASK_NOT_ADDRESSEE` when the authenticated person is not the person the ask waits on.
+For a token acting on a person's behalf, Dispatch checks the person the token represents, not the agent session.
+Handing an open ask to another signed-in person still needs `person`; naming yourself is `403 ASK_HAND_ON_TO_SELF`.
 A decision's Keep (`POST /api/v1/artifacts/{id}/blocks/{block_id}/keep`, and `PUT /api/v2/issues/{key}/decisions/{block_id}/state` with `kept`) needs `approve` because it records that the person agreed with the decision and takes it out of what waits on their review, so a personal token holding `person` alone is refused it too.
 
 Routes that declare `CreatesCredential` or `CreatesCredentialStates` in [`packages/envoy/internal/dispatch/api`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api) refuse a confirmed box sign-in's token with `403 BROWSER_SIGN_IN_REQUIRED`.

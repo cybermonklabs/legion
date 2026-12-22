@@ -53,7 +53,7 @@
 #                           into bin/dispatch-seed[-stock]; on database dispatch_replay_build (dropped
 #                           and recreated, or kept with --resume) start it while Postgres, the proxy,
 #                           NATS and the listener run, run `loadgen replay-seed -bundle DIR -db
-#                           dispatch_replay_build [-keys-file FILE] ARGS`, wait for Dispatch to owe no
+#                           dispatch_replay_build -pinned-seed-0114 [-keys-file FILE] ARGS`, wait for Dispatch to owe no
 #                           work and go idle, stop it, vacuum, pg_dump the database (the smallest of
 #                           gzip:9 and the zstd levels this pg_dump accepts), split it into 24 MiB
 #                           parts linux-replay-seed-0114.dump.partNN under DIR of --out (default

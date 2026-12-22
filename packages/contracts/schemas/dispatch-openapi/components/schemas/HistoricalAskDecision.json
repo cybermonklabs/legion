@@ -1,0 +1,11 @@
+{
+  "properties": {
+    "answer": {
+      "$ref": "#/components/schemas/AskAnswer"
+    },
+    "resolution": {
+      "$ref": "#/components/schemas/AskResolution"
+    }
+  },
+  "type": "object"
+}

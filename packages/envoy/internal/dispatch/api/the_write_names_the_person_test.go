@@ -101,7 +101,7 @@ func TestTheWriteNamesThePerson(t *testing.T) {
 	// A request whose document the human has already approved at its current version settles:
 	// it answers no question at all, and so names nobody.
 	answered := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+documentRequest.ID+"/answer",
-		map[string]any{"selected": []string{"Approve"}}, "alice")
+		map[string]any{"selected": []string{"Approve"}}, "bob")
 	if answered.Code != http.StatusOK {
 		t.Fatalf("approve the project document: status=%d body=%s", answered.Code, answered.Body.String())
 	}

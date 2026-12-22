@@ -570,18 +570,20 @@ var (
 	// AskAnsweredBefore is a resolve or a decline of an ask already answered.
 	AskAnsweredBefore = Condition{"ask answered before"}
 	// AnsweredFirstByAnother is a first answer to an ask somebody answered first.
-	AnsweredFirstByAnother  = Condition{"ask answered first by another"}
-	AskResolvedBefore       = Condition{"ask resolved before"}
-	AnswerMoved             = Condition{"answer changed since it was read"}
-	ApprovalAnsweredBefore  = Condition{"answer change of an approval"}
-	QuestionEditedSinceRead = Condition{"question edited since it was read"}
-	ApprovalDeclined        = Condition{"decline of an approval request"}
-	RevisionMissing         = Condition{"answer naming no revision"}
-	AnswerInvalid           = Condition{"answer invalid"}
-	ResolutionInvalid       = Condition{"resolution invalid"}
-	NotTheAnswerer          = Condition{"answer change by another than the answerer"}
-	FollowerSessionBlank    = Condition{"follower session blank"}
-	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
+	AnsweredFirstByAnother    = Condition{"ask answered first by another"}
+	AskResolvedBefore         = Condition{"ask resolved before"}
+	AnswerMoved               = Condition{"answer changed since it was read"}
+	ApprovalAnsweredBefore    = Condition{"answer change of an approval"}
+	QuestionEditedSinceRead   = Condition{"question edited since it was read"}
+	ApprovalDeclined          = Condition{"decline of an approval request"}
+	RevisionMissing           = Condition{"answer naming no revision"}
+	AnswerInvalid             = Condition{"answer invalid"}
+	ResolutionInvalid         = Condition{"resolution invalid"}
+	NotTheAnswerer            = Condition{"answer change by another than the answerer"}
+	AskDecisionByNonAddressee = Condition{"first answer or decline by a person the ask does not wait on"}
+	AskHandOnNamesCaller      = Condition{"hand-on names the caller as the new addressee"}
+	FollowerSessionBlank      = Condition{"follower session blank"}
+	FollowOfAnotherSession    = Condition{"follow of another session without the person scope"}
 )
 
 // The conditions of what a search, a going request, a related search and an opened hit name.

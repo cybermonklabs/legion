@@ -1,10 +1,10 @@
 package main
 
-// loadgen replay-seed: recreates a replay bundle's state (replay_bundle.go) on a load-test stack
-// through Dispatch's API, as replay_seed_plan.go decides it. Every logged id is mapped to the
-// local one in public.loadtest_replay_ids the moment the local object exists, so a killed seed
-// resumes where it stopped. It logs keys, ids, statuses, Dispatch's error codes, sizes and
-// counts, never a text.
+// loadgen replay-seed recreates a replay bundle's state on a load-test stack. It uses Dispatch's
+// API for ordinary writes and the scratch history hook for historical answers. It maps each
+// logged id to the local one in public.loadtest_replay_ids as soon as the object exists, so a
+// killed seed resumes where it stopped. It logs keys, ids, statuses, error codes, sizes and
+// counts, never text.
 
 import (
 	"context"
@@ -76,8 +76,9 @@ func runReplaySeed(args []string) error {
 	bundleDir := fs.String("bundle", "", "replay bundle directory")
 	keysFile := fs.String("keys-file", "", "issue keys to seed (others become placeholders)")
 	workers := fs.Int("workers", 3, "issues seeded in parallel")
-	opsLog := fs.String("ops-log", "", "CSV file with one row per write")
+	opsLog := fs.String("ops-log", "", "CSV file with one row per HTTP write or historical answer import")
 	rngSeed := fs.Uint64("rng-seed", 1, "seed of the fallback-anchor and file-byte generators")
+	pinned0114 := fs.Bool("pinned-seed-0114", false, "use historical HTTP writes only for the pinned migration 0114 seed")
 	if err := parseArgs(fs, args); err != nil {
 		return err
 	}
@@ -117,12 +118,17 @@ func runReplaySeed(args []string) error {
 		return err
 	}
 	defer pool.Close()
-	s := &replaySeeder{
-		b: b, api: newAPI(ep.dispatch, ep.token, *workers*2+2), pool: pool, rngSeed: *rngSeed,
-		dispatchPID: ep.pids["dispatch"], workers: *workers,
-		lg: log.New(os.Stderr, "replay-seed ", log.LstdFlags), start: time.Now(),
-		marks: map[string]int{}, counts: map[string]int{}, rules: map[string]int{}, skipped: map[string]int{},
+	if *pinned0114 {
+		var migration int64
+		if err := pool.QueryRow(ctx, `select coalesce(max(version), 0) from public.schema_migrations`).Scan(&migration); err != nil {
+			return fmt.Errorf("verify migration for -pinned-seed-0114: %w", err)
+		}
+		if migration != 114 || *df.db != "dispatch_replay_build" {
+			return fmt.Errorf("-pinned-seed-0114 requires database dispatch_replay_build at migration 0114; got database %q at migration %d", *df.db, migration)
+		}
 	}
+	s := newReplaySeeder(ep, pool, *workers, *rngSeed, *pinned0114)
+	s.b = b
 	if *opsLog != "" {
 		f, err := os.Create(*opsLog)
 		if err != nil {
@@ -134,6 +140,15 @@ func runReplaySeed(args []string) error {
 		defer s.ops.Flush()
 	}
 	return s.run(ctx, plans)
+}
+
+func newReplaySeeder(ep endpoints, pool *pgxpool.Pool, workers int, rngSeed uint64, pinned0114 bool) *replaySeeder {
+	return &replaySeeder{
+		api: newAPI(ep.dispatch, ep.token, workers*2+2), pool: pool, rngSeed: rngSeed,
+		dispatchPID: ep.pids["dispatch"], workers: workers, pinned0114: pinned0114,
+		lg: log.New(os.Stderr, "replay-seed ", log.LstdFlags), start: time.Now(),
+		marks: map[string]int{}, counts: map[string]int{}, rules: map[string]int{}, skipped: map[string]int{},
+	}
 }
 
 // withDatabase is the Postgres URL with its database replaced.
@@ -151,6 +166,7 @@ type replaySeeder struct {
 	b           *replayBundle
 	api         *api
 	pool        *pgxpool.Pool
+	pinned0114  bool
 	ids         *idStore
 	rngSeed     uint64
 	dispatchPID int

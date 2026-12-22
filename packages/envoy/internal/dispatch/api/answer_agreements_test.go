@@ -176,7 +176,7 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 	tokenAnswer(t, handler, personAsk, personOnly.Token, "session-helper", "Yes")
 	browserAsk := openAskAs(t, handler, issue.Key, "session-asking", "Answered in the browser?")
 	handAskOn(t, handler, browserAsk, "bob", "alice")
-	browserAnswer(t, handler, browserAsk, "alice", "Yes", nil)
+	browserAnswer(t, handler, browserAsk, "bob", "Yes", nil)
 	legacyAsk := openAskAs(t, handler, issue.Key, "session-asking", "Answered by an act that recorded no scopes?")
 	tokenAnswer(t, handler, legacyAsk, legacy.Token, "session-legacy", "No")
 	goneAsk := openAskAs(t, handler, issue.Key, "session-asking", "Answered through a token no row holds?")
@@ -214,7 +214,7 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 	requireEventID(t, "the person token's answer", personRow, answerEventIDsOf(t, database, personAsk)[0])
 	requireThroughToken(t, "the person token's answer", personRow, "session-helper", "helper", []string{model.ScopePerson})
 
-	browserRow := doneRowOf(t, page, browserAsk, "answer")
+	browserRow := doneRowOf(t, doneAnswers(t, handler, "bob"), browserAsk, "answer")
 	requireEventID(t, "the browser's answer", browserRow, answerEventIDsOf(t, database, browserAsk)[0])
 	if browserRow.ThroughToken != nil {
 		t.Fatalf("the browser's answer carries through_token %+v, want none: the person answered in the browser", *browserRow.ThroughToken)
@@ -844,7 +844,7 @@ func normalizeMyAnswers(t *testing.T, encoded []byte) []byte {
 // The answers read as the head serves it, recorded for the web half of dispatch://INFRA-8121:
 // packages/contracts/fixtures/dispatch-api/my-answers-head.json holds GET /api/v1/me/answers's
 // body for a person with an answer they gave in the browser, an answer the owner proxy gave
-// through their approve token on an ask handed to bob (through_token, event_id, waiting_on_person),
+// through their approve token (through_token, event_id, waiting_on_person),
 // and a reply, and my-answers-head-v2.json beside it GET /api/v2/me/answers's body for the same
 // rows, which carries none of the three. Their ids, times and event ids are replaced by stand-ins
 // that keep the order of the times and of the event ids (normalizeMyAnswers). A web unit test
@@ -859,7 +859,6 @@ func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
 	browserAsk := openAskAs(t, handler, issue.Key, "session-asking", "Which transport?")
 	browserAnswer(t, handler, browserAsk, "alice", "Yes", nil)
 	proxyAsk := openAskAs(t, handler, issue.Key, "session-asking", "Which region?")
-	handAskOn(t, handler, proxyAsk, "bob", "alice")
 	if answered := answerAsToken(t, handler, proxyAsk, proxy.Token, "session-owner-proxy", map[string]any{
 		"selected": []string{"No"}, "text": "The owner proxy's answer.",
 	}); answered.Code != http.StatusOK {
@@ -882,8 +881,8 @@ func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
 	}
 	requireThroughToken(t, "the owner proxy's answer", doneRowOf(t, page, proxyAsk, "answer"), "session-owner-proxy", "owner-proxy",
 		[]string{model.ScopePerson, model.ScopeApprove})
-	if row := doneRowOf(t, page, proxyAsk, "answer"); row.EventID == nil || row.WaitingOnPerson == nil || *row.WaitingOnPerson != "bob" {
-		t.Fatalf("the owner proxy's answer = %+v, want its event_id and bob as the person its ask waits on", row)
+	if row := doneRowOf(t, page, proxyAsk, "answer"); row.EventID == nil || row.WaitingOnPerson == nil || *row.WaitingOnPerson != "alice" {
+		t.Fatalf("the owner proxy's answer = %+v, want its event_id and alice as the person its ask waits on", row)
 	}
 	if row := doneRowOf(t, page, browserAsk, "answer"); row.EventID == nil || row.ThroughToken != nil {
 		t.Fatalf("alice's own answer = %+v, want its event_id and no through_token", row)

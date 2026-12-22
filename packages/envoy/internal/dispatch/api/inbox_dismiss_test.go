@@ -406,6 +406,7 @@ func TestDismissLeavesAnAskThreadWhoseAnswerChanged(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
 	issue := createInteractionIssue(t, handler, "TEST", "A changed answer", "A spec")
+	assignIssue(t, handler, issue.Key, "bob")
 	// Alice asks, which is what gives her a row in the ask's own thread (migration 0096's
 	// insert branch), and Bob answers, the write that makes that row unread.
 	created := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/asks", map[string]any{

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *replaySeeder) ask(ctx context.Context, key string, docs map[string]*issueDoc, a *replayAsk, thread []commentStep, orphans *[]localComment) error {
@@ -133,7 +135,7 @@ func questionBody(a *replayAsk) (who, map[string]any, error) {
 	return w, body, nil
 }
 
-// answerBody is the body that answers question ask a, whose edited_at is editedAt.
+// answerBody is the pinned migration 0114 request body, with its required revision.
 func answerBody(a *replayAsk, editedAt json.RawMessage) map[string]any {
 	body := map[string]any{"selected": nonNil(a.Answer.Selected), "expected_edited_at": editedAt}
 	if a.Answer.Text != nil {
@@ -151,9 +153,8 @@ func askResolveBody(a *replayAsk) (who, map[string]any, error) {
 	return w, withActor(map[string]any{"kind": a.Resolution.Kind, "reason": a.Resolution.Reason}, actor), nil
 }
 
-// answer re-sends an answered ask's answer as the answering user: an approval through a review, a
-// question (a typed ask block's too) through POST /asks/{id}/answer. A typed ask block's answer
-// rewrites its block, which Dispatch versions once settled; history waits for that version.
+// answer imports the recorded answer without changing the ask's addressee. Document history
+// waits for the version that settles a typed ask block's answer.
 func (s *replaySeeder) answer(ctx context.Context, key string, docs map[string]*issueDoc, a *replayAsk, local string) error {
 	if _, ok := s.ids.get(idAnswer, a.ID); ok {
 		return nil
@@ -166,41 +167,64 @@ func (s *replaySeeder) answer(ctx context.Context, key string, docs map[string]*
 		return err
 	}
 	if state == "open" {
-		w := who{person: a.Answer.User}
-		if a.Approval != nil {
-			body, err := reviewFor(a.Answer)
-			if err != nil {
-				return fmt.Errorf("ask %s: %w", a.ID, err)
+		var doc *issueDoc
+		switch {
+		case a.Approval != nil:
+			doc = docs[a.Approval.ArtifactID]
+			if doc == nil {
+				return fmt.Errorf("ask %s: an answered approval request names no seeded document", a.ID)
 			}
-			d := docs[a.Approval.ArtifactID]
-			if _, err := s.write(ctx, seedWrite{kind: "answer", issue: key, docBytes: len(d.text), docID: d.local, step: "review", logged: a.ID,
-				method: "POST", path: "/api/v1/artifacts/" + d.local + "/reviews", w: w, body: jsonBody(body)}); err != nil {
-				return err
-			}
-			return s.ids.put(ctx, idAnswer, a.ID, local)
-		}
-		var block *issueDoc
-		if a.BlockID != nil {
+		case a.BlockID != nil:
 			if a.BlockArtifactID == nil || docs[*a.BlockArtifactID] == nil {
 				return fmt.Errorf("ask %s: an answered typed ask block names no seeded document", a.ID)
 			}
-			block = docs[*a.BlockArtifactID]
+			doc = docs[*a.BlockArtifactID]
 		}
-		editedAt, err := s.askEditedAt(ctx, a.ID, local)
-		if err != nil {
-			return err
-		}
-		body := answerBody(a, editedAt)
-		docBytes, docID := 0, ""
-		if block != nil {
-			docBytes, docID = len(block.text), block.local
-		}
-		if _, err := s.write(ctx, seedWrite{kind: "answer", issue: key, docBytes: docBytes, docID: docID, step: "answer", logged: a.ID,
-			method: "POST", path: "/api/v1/asks/" + local + "/answer", w: w, body: jsonBody(body)}); err != nil {
-			return err
+		if s.pinned0114 {
+			if err := s.answerPinned0114(ctx, key, a, local, doc); err != nil {
+				return err
+			}
+		} else {
+			answer := a.Answer
+			body := jsonBody(map[string]any{"answer": model.AskAnswer{
+				User: answer.User, Selected: answer.Selected, Text: answer.Text, At: answer.At, Act: answer.Act,
+			}})
+			docBytes, docID := 0, ""
+			if doc != nil {
+				docBytes, docID = len(doc.text), doc.local
+			}
+			if _, err := s.write(ctx, seedWrite{kind: "answer-import", issue: key, docBytes: docBytes, docID: docID, step: "answer-import", logged: a.ID,
+				method: "POST", path: "/api/v1/asks/" + local + "/_test/decision-history", body: body}); err != nil {
+				return err
+			}
 		}
 	}
 	return s.ids.put(ctx, idAnswer, a.ID, local)
+}
+
+// answerPinned0114 preserves the benchmark's HTTP path on the pinned pre-authority server.
+func (s *replaySeeder) answerPinned0114(ctx context.Context, key string, a *replayAsk, local string, doc *issueDoc) error {
+	w := who{person: a.Answer.User}
+	if a.Approval != nil {
+		body, err := reviewFor(a.Answer)
+		if err != nil {
+			return fmt.Errorf("ask %s: %w", a.ID, err)
+		}
+		_, err = s.write(ctx, seedWrite{kind: "answer", issue: key, docBytes: len(doc.text), docID: doc.local, step: "review", logged: a.ID,
+			method: "POST", path: "/api/v1/artifacts/" + doc.local + "/reviews", w: w, body: jsonBody(body)})
+		return err
+	}
+	editedAt, err := s.askEditedAt(ctx, a.ID, local)
+	if err != nil {
+		return err
+	}
+	docBytes, docID := 0, ""
+	if doc != nil {
+		docBytes, docID = len(doc.text), doc.local
+	}
+	_, err = s.write(ctx, seedWrite{kind: "answer", issue: key, docBytes: docBytes, docID: docID, step: "answer", logged: a.ID,
+		method: "POST", path: "/api/v1/asks/" + local + "/answer", w: w, body: jsonBody(answerBody(a, editedAt))})
+	return err
 }
 
 // resolveAsk resolves a resolved typed ask block as its resolving actor through POST

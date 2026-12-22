@@ -15,6 +15,8 @@ import (
 	"path/filepath"
 	"slices"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // A replay bundle is one project's Dispatch state at an instant `at` plus every write of its issues
@@ -237,10 +239,11 @@ type replayAskOption struct {
 
 // replayAskAnswer is a human's answer to an answered ask.
 type replayAskAnswer struct {
-	User     string    `json:"user"`
-	Selected []string  `json:"selected,omitempty"`
-	Text     *string   `json:"text,omitempty"`
-	At       time.Time `json:"at"`
+	User     string          `json:"user"`
+	Selected []string        `json:"selected,omitempty"`
+	Text     *string         `json:"text,omitempty"`
+	At       time.Time       `json:"at"`
+	Act      *model.ActorAct `json:"act,omitempty"`
 }
 
 // replayAskResolution is how and by whom an ask was resolved: kind is resolved or retracted.

@@ -19,6 +19,11 @@ let dir: string;
 let writes: Write[];
 let preview: Server<undefined>;
 let issues: number;
+let signIns: string[];
+
+const copiedAnswerAsk = "55555555-5555-4555-8555-000000000001";
+const copiedDeclineAsk = "55555555-5555-4555-8555-000000000002";
+const copiedFilteredAsk = "55555555-5555-4555-8555-000000000003";
 
 /** A key of Tailscale's auth-key shape, put together here so the file holds none. */
 const canary = ["tskey", "auth", "kAbCdEfGh1CNTRL", "0123456789abcdef"].join("-");
@@ -110,6 +115,7 @@ beforeEach(async () => {
   dir = await mkdtemp(join(tmpdir(), "preview-copy-"));
   writes = [];
   issues = 0;
+  signIns = [];
   await writeFile(join(dir, "fixtures.json"), JSON.stringify(fixtures));
   // `dispatch api --path /api/v1/<path>`: the fixture at <path>, and each read recorded.
   await writeFile(
@@ -123,6 +129,7 @@ beforeEach(async () => {
       const url = new URL(request.url);
       if (url.pathname === "/auth/_dev/signin") {
         const login = url.searchParams.get("login") ?? "";
+        signIns.push(login);
         return new Response(null, {
           headers: { location: "/", "set-cookie": `${cookieOf(login)}; Path=/; HttpOnly` },
           status: 302,
@@ -141,6 +148,17 @@ beforeEach(async () => {
       });
       if (request.method === "POST" && path === "issues")
         return Response.json({ key: `INFRA-${++issues}` });
+      if (request.method === "POST" && path === "issues/INFRA-2/asks") {
+        const ids: Record<string, string> = {
+          "Which option now?": copiedAnswerAsk,
+          "Can you answer?": copiedDeclineAsk,
+          "Can you share that?": copiedFilteredAsk,
+        };
+        return Response.json({ asked_of: owner, id: ids[JSON.parse(text).question] });
+      }
+      if (/^asks\/[^/]+\/_test\/decision-history$/.test(path)) {
+        return new Response(null, { status: 204 });
+      }
       return Response.json({ id: `copy-${writes.length}` });
     },
   });
@@ -225,4 +243,98 @@ test("the copy writes the issue at its key, as its people and sessions, and send
     "message: credential shape": 1,
   });
   expect(summary.issues["INFRA-2"].refused).toEqual([]);
+});
+
+test("the copy replays answers, replacements and declines as recorded, without making the authors addressees", async () => {
+  const first = {
+    act: { scopes: ["person"], session: "historical-session", session_proven: true },
+    at: "2026-01-01T00:00:07.12Z",
+    selected: ["A"],
+    text: null,
+    user: "earlier-author@example.test",
+  };
+  const replacement = {
+    at: "2026-01-01T00:00:07.123456Z",
+    selected: ["B"],
+    text: "Reconsidered.",
+    user: "replacement-author@example.test",
+  };
+  const decline = {
+    actor: { id: "earlier-decliner@example.test", kind: "user" },
+    at: "2026-01-01T00:00:08Z",
+    dispatch_words: "The person chose not to answer this question.",
+    kind: "declined",
+    reason: "Please ask someone else.",
+  };
+  const question = {
+    asked_of: owner,
+    author: { id: "s-1", kind: "session" },
+    created_at: "2026-01-01T00:00:05Z",
+    kind: "question",
+    multiple: false,
+    options: [{ label: "A" }, { label: "B" }],
+    urgency: "normal",
+  };
+  await writeFile(
+    join(dir, "fixtures.json"),
+    JSON.stringify({
+      ...fixtures,
+      "issues/INFRA-2/asks?thread=1": [
+        {
+          ...question,
+          answer: replacement,
+          id: "00000000-0000-4000-8000-000000000001",
+          question: "Which option now?",
+          thread: {
+            answers: [{ ...first, id: "read-only-display-id" }, replacement],
+          },
+        },
+        {
+          ...question,
+          id: "00000000-0000-4000-8000-000000000002",
+          question: "Can you answer?",
+          resolution: decline,
+          thread: { answers: [] },
+        },
+        {
+          ...question,
+          id: "00000000-0000-4000-8000-000000000003",
+          question: "Can you share that?",
+          thread: { answers: [{ ...first, user: canary }] },
+        },
+      ],
+    })
+  );
+  const result = await copy({ issues: ["INFRA-2"], public_projects: ["INFRA"] });
+  expect(result.code).toBe(0);
+  expect(result.stderr).toBe("");
+  expect(writes.filter((w) => w.path === "issues/INFRA-2/asks")).toHaveLength(3);
+  expect(writes.filter((w) => w.path.startsWith("asks/"))).toEqual([
+    {
+      authorization: "Bearer e2e-token",
+      body: { answer: first },
+      cookie: null,
+      method: "POST",
+      path: `asks/${copiedAnswerAsk}/_test/decision-history`,
+    },
+    {
+      authorization: "Bearer e2e-token",
+      body: { answer: replacement },
+      cookie: null,
+      method: "POST",
+      path: `asks/${copiedAnswerAsk}/_test/decision-history`,
+    },
+    {
+      authorization: "Bearer e2e-token",
+      body: { resolution: decline },
+      cookie: null,
+      method: "POST",
+      path: `asks/${copiedDeclineAsk}/_test/decision-history`,
+    },
+  ]);
+  expect(signIns).not.toContain(first.user);
+  expect(signIns).not.toContain(replacement.user);
+  expect(signIns).not.toContain(decline.actor.id);
+  expect(result.stdout).toContain('"answer: credential shape":1');
+  expect(result.stdout).toContain('"refused":[]');
 });

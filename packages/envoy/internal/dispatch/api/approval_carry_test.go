@@ -282,6 +282,11 @@ func indexedDecisionBlocks(t *testing.T, handler http.Handler, issueKey, artifac
 // this one changes.
 func answerDecisionBlock(t *testing.T, handler http.Handler, askID, login string, selected []string, text string, replaces *time.Time) {
 	t.Helper()
+	if replaces == nil {
+		if ask := readBlockAsk(t, handler, askID); ask.WaitingOnPerson != login {
+			handAskOn(t, handler, askID, login, ask.WaitingOnPerson)
+		}
+	}
 	body := map[string]any{"selected": selected, "expected_edited_at": nil}
 	if text != "" {
 		body["text"] = text

@@ -105,6 +105,7 @@ func TestAnOwnDeclineIsDatedByTheDatabaseClock(t *testing.T) {
 	f := &ownDismissFixture{handler: handler, database: database, issue: issue.Key}
 	ask := f.createAsk(t, "bob", "v1")
 	f.seedAskWithReaderThread(t, issue.Key, ask.ID)
+	handAskOn(t, handler, ask.ID, "alice", "bob")
 
 	ctx := t.Context()
 	callHandler, callPID := oneConnectionHandler(t, deps)

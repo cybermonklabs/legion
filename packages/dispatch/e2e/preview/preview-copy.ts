@@ -1,17 +1,16 @@
-/** Copies production issues into a running preview (README.md, "Copy"), through the routes a
- *  person or an agent writes through, never by SQL:
+/** Copies production issues into a running preview (README.md, "Copy").
  *
  *    bun e2e/preview/preview-copy.ts --scope e2e/preview/scope.json --preview http://127.0.0.1:8766/
  *
  *  The preview address is the harness itself, reached by `kubectl port-forward` (README.md, "Run
  *  it"). Production is read with GETs alone, by `dispatch api`, which carries the caller's own
- *  credential; this program reads no token and sends none to the preview. Every preview read and
- *  write goes through the browser suite's client, e2e/api.ts. What it copies, for each issue of the
- *  scope, in the order production wrote it: the issue at its own key (the keys below it that the
- *  scope does not name are "Not in this copy" placeholders, closed), its spec and its Verification
- *  document at their newest text, its asks with their answers and resolutions, its comments with
- *  their replies, anchors and resolutions, its messages, and the results recorded on its checks. A
- *  comment or an ask on any other document, a child, a file and an image are left out and counted.
+ *  credential; this program reads no production token and sends none to the preview. Ordinary
+ *  writes use the browser suite's client, e2e/api.ts. Recorded answers and declines use the
+ *  harness's decision-history hook. The copy takes each scoped issue at its own key, its spec
+ *  and Verification document at their newest text, its asks with their answers and resolutions,
+ *  its comments with their replies, anchors and resolutions, its messages, and its check results.
+ *  Closed placeholders fill unscoped keys below the issue. Children, files, images, and comments
+ *  or asks on other documents are left out and counted.
  *
  *  What it never copies, each checked before the write: an issue of a project that the scope's
  *  `public_projects` does not name (the run stops, and nothing of the issue is read), a deleted or
@@ -24,6 +23,7 @@
 import { parseArgs } from "node:util";
 import type { Result } from "../../web/src/api/paths";
 import type { Actor } from "../../web/src/api/types";
+import { compareTimestamps } from "../../web/src/lib/timestamps";
 
 type Scope = { public_projects: string[]; issues: string[] };
 /** A writer as e2e/api.ts's calls take one: a person by dev sign-in, a session by the bearer. */
@@ -41,6 +41,14 @@ type Checks = Result<"/api/v1/issues/{key}/results", "get">;
 type Blocks = Result<"/api/v1/artifacts/{id}/blocks", "get">;
 type DocumentText = Result<"/api/v1/issues/{key}/artifacts/{slug}/text", "get">;
 type Projects = Result<"/api/v1/projects", "get">;
+type HistoricalDecision =
+  | { answer: Pick<NonNullable<Ask["answer"]>, "act" | "at" | "selected" | "text" | "user"> }
+  | {
+      resolution: Pick<
+        NonNullable<Ask["resolution"]>,
+        "actor" | "at" | "dispatch_words" | "kind" | "reason"
+      >;
+    };
 
 const LOADER: Writer = {
   actor: {
@@ -195,6 +203,26 @@ async function written<B extends object, T>(
 function said(error: unknown): string {
   if (error instanceof api.ApiError) return `${error.status} ${error.code}`.trim();
   return error instanceof Error ? error.message : String(error);
+}
+
+// The hook authenticates the harness bearer but takes the recorded actor inside the decision.
+async function importDecision(id: string, body: HistoricalDecision): Promise<true> {
+  const response = await fetch(
+    `${api.baseUrl}/api/v1/asks/${encodeURIComponent(id)}/_test/decision-history`,
+    {
+      body: JSON.stringify(body),
+      headers: {
+        Authorization: `Bearer ${api.e2eAgentToken}`,
+        "Content-Type": "application/json",
+      },
+      method: "POST",
+      redirect: "error",
+    }
+  );
+  await response.body?.cancel();
+  if (response.status !== 204)
+    throw new Error(`historical decision import returned HTTP ${response.status}`);
+  return true;
 }
 
 // ---------- ids: production -> copy ----------
@@ -442,35 +470,23 @@ async function copyIssue(key: string): Promise<void> {
         count(t.copied, "ask");
       });
     }
-    for (const answer of ask.thread?.answers ?? []) {
+    const history = ask.thread?.answers ?? [];
+    for (const answer of history.length > 0 ? history : ask.answer ? [ask.answer] : []) {
       at(answer.at, `answer ${ask.id.slice(0, 8)}`, async () => {
         if (skipped.has(ask.id)) return;
         const copy = ids.get(ask.id);
         if (copy === undefined) throw new Error("the ask is not in the copy");
-        const selected = answer.selected ?? [];
-        const text = typeof answer.text === "string" ? rewrite(answer.text) : null;
-        // A document version that settles after the ask was read moves the ask (409 ASK_EDITED):
-        // the answer is sent again against the ask as it then reads.
-        for (let attempt = 1; ; attempt++) {
-          const now = (await api.getAsk(copy, LOADER)).ask;
-          const body = {
-            expected_answer_at: now.answer?.at ?? null,
-            expected_edited_at: now.edited_at ?? null,
-            selected,
-            text,
-          };
-          try {
-            const sent = await written(key, "answer", body, { login: answer.user }, (b, w) =>
-              api.answerAsk(copy, b, w)
-            );
-            if (sent !== undefined) count(t.copied, "answer");
-            break;
-          } catch (error) {
-            if (!(error instanceof api.ApiError) || error.code !== "ASK_EDITED" || attempt === 3)
-              throw error;
-            await Bun.sleep(500 * attempt);
-          }
-        }
+        const body = {
+          answer: {
+            act: answer.act,
+            at: answer.at,
+            selected: answer.selected ?? [],
+            text: typeof answer.text === "string" ? rewrite(answer.text) : null,
+            user: answer.user,
+          },
+        };
+        const sent = await written(key, "answer", body, LOADER, (b) => importDecision(copy, b));
+        if (sent !== undefined) count(t.copied, "answer");
       });
     }
     if (ask.resolution) {
@@ -479,11 +495,22 @@ async function copyIssue(key: string): Promise<void> {
         if (skipped.has(ask.id)) return;
         const copy = ids.get(ask.id);
         if (copy === undefined) throw new Error("the ask is not in the copy");
-        const writer = writerOf(resolution.actor);
         const sent =
           resolution.kind === "declined"
-            ? await written(key, "resolution", { note: resolution.reason ?? "" }, writer, (b, w) =>
-                api.declineAsk(copy, b, w)
+            ? await written(
+                key,
+                "resolution",
+                {
+                  resolution: {
+                    actor: resolution.actor,
+                    at: resolution.at,
+                    dispatch_words: resolution.dispatch_words,
+                    kind: resolution.kind,
+                    reason: rewrite(resolution.reason ?? ""),
+                  },
+                },
+                LOADER,
+                (b) => importDecision(copy, b)
               )
             : await written(
                 key,
@@ -492,7 +519,7 @@ async function copyIssue(key: string): Promise<void> {
                   kind: resolution.kind === "withdrawn" ? "retracted" : resolution.kind,
                   reason: rewrite(resolution.reason ?? ""),
                 },
-                writer,
+                writerOf(resolution.actor),
                 (b, w) => api.resolveAsk(copy, b, w)
               );
         if (sent !== undefined) count(t.copied, "resolution");
@@ -622,7 +649,7 @@ async function copyIssue(key: string): Promise<void> {
     }
   }
 
-  events.sort((a, b) => (a.at === b.at ? a.order - b.order : a.at < b.at ? -1 : 1));
+  events.sort((a, b) => compareTimestamps(a.at, b.at) || a.order - b.order);
   for (const event of events) {
     try {
       await event.run();

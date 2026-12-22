@@ -111,6 +111,10 @@ func (s *server) handAskOn(w http.ResponseWriter, r *http.Request, actor model.A
 		writeError(w, r, apicode.AskNotOpen, "only open asks may be handed to another person")
 		return model.Ask{}, false
 	}
+	if askedOf == actor.ID {
+		writeError(w, r, apicode.AskHandOnToSelf, "you can only hand an ask to another person")
+		return model.Ask{}, false
+	}
 	// Whom the ask waited on before this write, read under the owner's lock through the
 	// expression every reader of that person shares - so its joins are that expression's own
 	// (askedOfPersonJoins): the ask's issue, its own document and their project - and the

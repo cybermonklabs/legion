@@ -136,7 +136,7 @@ func TestTheV1AskAnswersKeepTheirBytes(t *testing.T) {
 
 	answeredRes := dispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+patchedAsk+"/answer", map[string]any{
 		"selected": []string{"Yes"}, "text": "Done.", "expected_edited_at": patchedEditedAt,
-	}, "alice")
+	}, "bob")
 	record("write-answer.json", "POST /api/v1/asks/{id}/answer", answeredRes, http.StatusOK)
 
 	resolvedAsk := openPlain("Resolve me?")
