@@ -150,7 +150,7 @@ func ParseRenderingWithBlockIDs(markdown string, mint func() string) (*Node, err
 // position, type and text hash, and neither reads the other's rows as misaligned with the body.
 func ParseWithSourceStarts(markdown string) (*Node, []int, error) {
 	var starts []int
-	doc, err := parseMarkdown(blockReader, markdown, fromStart, keepLeadingMark, true, "", NewWriteBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
+	doc, err := parseMarkdown(blockReader, markdown, fromStart, dropLeadingMark, true, "", NewWriteBudget(), func(doc *Node, root ast.Node, _ []byte, rest int, offsets markdownOffsets) {
 		starts = startsInMarkdown(sourceStarts(doc, root, rest), offsets)
 	})
 	if err != nil {
