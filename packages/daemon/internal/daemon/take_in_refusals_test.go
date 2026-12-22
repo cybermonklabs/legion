@@ -40,13 +40,26 @@ func TestRefusedTakeInStillLetsIndependentAdmissionPromote(t *testing.T) {
 
 func TestTakeInKeepsAPlanFromAnotherTree(t *testing.T) {
 	t.Parallel()
-	r := newTakeInRig(t, 2, nil)
+	var takeIns, takeovers atomic.Int32
+	r := newTakeInRig(t, 2, func(board *scratchDispatch) string {
+		return takeInProxy(t, board, func(proxy *httputil.ReverseProxy) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				switch {
+				case takeInPOST(req):
+					takeIns.Add(1)
+				case req.Method == http.MethodPost && strings.HasPrefix(req.URL.Path, "/api/v2/issues/") && strings.HasSuffix(req.URL.Path, "/takeover"):
+					takeovers.Add(1)
+				}
+				proxy.ServeHTTP(w, req)
+			})
+		})
+	})
 	root, other := r.key, r.issues[1].key
 	child := newTakeInChild(r)
 	path := "/api/v1/issues/" + child
 	r.person(http.MethodPatch, path, map[string]any{"parent": other, "status": "backlog"}, http.StatusOK, nil)
 	r.on(other)
-	artifact := r.documentOf(child, "plan.md", planOf("implementer"))
+	artifact := r.documentOf(child, "plan.md", planOf("implementer", "tester"))
 	if status, body := r.registerPlanOf(child, artifact, 1); status != http.StatusOK {
 		t.Fatalf("register plan in %s = %d %s, want 200", other, status, body)
 	}
@@ -54,6 +67,10 @@ func TestTakeInKeepsAPlanFromAnotherTree(t *testing.T) {
 	before := r.storedPlan(child, 0)
 	owner := r.workerOf(root, claim.RoleArchitect)
 	takeOver(r, takeoverTerms{Issue: child, Tree: root, Parent: root, Operation: uuid.NewString()}, owner, &root)
+	if takeovers.Load() == 0 || takeIns.Load() != 0 {
+		t.Fatalf("taking over a selected plan called Dispatch's takeover route %d times and its take-in route %d times; want only the takeover route",
+			takeovers.Load(), takeIns.Load())
+	}
 	assertTakeoverJoined(r, child, root, 1)
 	assertTakeoverPlanKept(r, child, before)
 	if got := r.storedPlan(child, 0); !slices.Contains(got.Version.Givers(), owner.token) {

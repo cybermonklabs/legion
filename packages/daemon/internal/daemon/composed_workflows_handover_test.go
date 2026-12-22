@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -39,7 +40,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const handoverStartFailure = "the reviewer process could not start"
+const (
+	handoverStartFailure = "the reviewer process could not start"
+	handoverTakingRepo   = "acme/coordinator"
+	handoverDueDate      = "2030-01-01"
+	handoverDefectText   = "The text report drops empty index entries."
+)
 
 type composedHandoverRig struct {
 	*composedTakeover
@@ -109,7 +115,7 @@ func composedHandover(t *testing.T) {
 	base.cfg.LaunchFailureLimit = 1
 	base.restart()
 	r := &composedHandoverRig{composedTakeover: base, repo: repo, hub: hub, pods: pods, board: board.Pool(), notices: notices}
-	taker := r.admitCLI("Coordinator")
+	taker := r.admitCLI("Coordinator", "--repo", handoverTakingRepo)
 	r.openTakeoverGate(taker)
 	parked := r.handoverIndependent(taker)
 	live := r.handoverLive(taker)
@@ -162,10 +168,10 @@ func (r *composedHandoverRig) initialPlan(key string, tasks ...string) string {
 func (r *composedHandoverRig) handoverIndependent(taker string) map[string]any {
 	t := r.t
 	t.Helper()
-	key := r.admitCLI("Indexer")
+	key := r.admitCLI("Indexer", "--repo", liveRepo, "--due-date", handoverDueDate)
 	artifact := r.initialPlan(key, handoverTask(key, "retained", "implementer tester reviewer"),
-		handoverTask(key, "unclaimed", "implementer", "retained"),
-		handoverTask(key, "publish", "implementer", "unclaimed"))
+		handoverTask(key, "unclaimed", "implementer tester", "retained"),
+		handoverTask(key, "publish", "implementer tester", "unclaimed"))
 	implementer := r.workerFor(key, "retained", 1)
 	implementation := r.takeStep(implementer, "retained", 1)
 	commit := r.pushWork(key, implementation)
@@ -215,7 +221,24 @@ func (r *composedHandoverRig) handoverIndependent(taker string) map[string]any {
 		r.repo.Head(t, implementation.branch) != commit || !reflect.DeepEqual(asks, r.asks(key)) {
 		t.Fatal("the retained plan, failed position, unclaimed task, branch and pending question must all exist before handover")
 	}
+	if err := store.Transact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := record.NewStore().PutDefect(ctx, tx, record.Defect{
+			Issue: key, Generation: generation, Kind: record.DefectKindDefect, Text: handoverDefectText,
+			Role: claim.RoleTester, Head: commit, ReportedAt: time.Now(),
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("seed a defect on %s: %v", key, err)
+	}
 	before := r.savedWork(key)
+	if repo := r.dispatchIssueSnapshot(taker)["resolved_repo"]; repo != handoverTakingRepo {
+		t.Fatalf("taking tree %s resolves to %v, want %s", taker, repo, handoverTakingRepo)
+	}
+	if before.issue["repo"] != liveRepo || before.issue["resolved_repo"] != liveRepo || before.issue["due_date"] != handoverDueDate ||
+		len(before.defects) != 1 || before.defects[0].ID == 0 || before.defects[0].Text != handoverDefectText ||
+		before.defects[0].Head != commit || !before.defects[0].Open() {
+		t.Fatalf("independent issue %s has no distinct repository, due date or open defect: %+v", key, before)
+	}
 	op := uuid.NewString()
 	r.reserve(key, taker, taker, op)
 	r.settledHandover(key, op)
@@ -223,7 +246,7 @@ func (r *composedHandoverRig) handoverIndependent(taker string) map[string]any {
 		current := r.record(key)
 		return current.Tree == taker || current.Generation != before.generation
 	})
-	r.expectSavedWork(key, before, taker)
+	after := r.expectSavedWork(key, before, taker)
 	receipt := r.expectManager(key, taker, taker, op, before.generation, false)
 	if after := r.awaitStep(key, "retained", 2, tester.session, "passed"); after.ID != verdict.ID || after.EndCommit != verdict.EndCommit {
 		t.Fatalf("handover preservation: saved position, branch, attempt or verdict changed on %s: before %+v, after %+v", key, verdict, after)
@@ -231,7 +254,8 @@ func (r *composedHandoverRig) handoverIndependent(taker string) map[string]any {
 	return map[string]any{"issue": key, "operation": op, "receipt_event": receipt.ID, "generation": generation,
 		"old_manager_session": old, "parent": taker, "plan": artifact, "plan_version": 1, "unclaimed_task": "unclaimed",
 		"failed_task": "retained", "failed_place": 3, "failed_step": failedStep.ID, "branch": implementation.branch, "commit": commit,
-		"tester_verdict_step": verdict.ID, "question": asks[0].ID}
+		"tester_verdict_step": verdict.ID, "question": asks[0].ID, "defect": after.defects[0],
+		"dispatch_issue_before": before.issue, "dispatch_issue_after": after.issue}
 }
 
 func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
@@ -239,17 +263,20 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 	t.Helper()
 	parent := r.createCLI("Distribution")
 	key := r.admitCLI("Compressor", "--parent", parent)
-	artifact := r.initialPlan(key, handoverTask(key, "reviewable", "implementer acceptance:owner"),
-		handoverTask(key, "continuing", "implementer:continuing"),
-		handoverTask(key, "integration", "implementer", "reviewable", "continuing"))
+	artifact := r.initialPlan(key, handoverTask(key, "reviewable", "implementer tester acceptance:owner"),
+		handoverTask(key, "continuing", "implementer:continuing tester:verifycontinuing"),
+		handoverTask(key, "integration", "implementer tester", "reviewable", "continuing"))
 	first := r.workerFor(key, "reviewable", 1)
 	implemented := r.takeStep(first, "reviewable", 1)
-	r.completeStep(first, implemented, r.pushWork(key, implemented), "implement", "")
+	reviewableCommit := r.pushWork(key, implemented)
+	r.completeStep(first, implemented, reviewableCommit, "implement", "")
+	reviewableTester := r.workerFor(key, "reviewable", 2)
+	r.completeStep(reviewableTester, r.takeStep(reviewableTester, "reviewable", 2), reviewableCommit, "test", "pass")
 	worker := r.workerFor(key, "continuing", 1)
 	working := r.takeStep(worker, "continuing", 1)
 	attempt := r.attempt(key, "continuing", 1)
 	if attempt.ID == "" || attempt.Claim != worker.launch.Claim || attempt.Starts != 1 || attempt.Run != "open" ||
-		r.count(`select count(*) from plan_tasks where issue = $1 and task = 'reviewable' and state = 'running' and position = 2`, key) != 1 {
+		r.count(`select count(*) from plan_tasks where issue = $1 and task = 'reviewable' and state = 'running' and position = 3`, key) != 1 {
 		t.Fatalf("the live source must have a first running attempt and an acceptance ready for sign-off: %+v", attempt)
 	}
 	pod := r.d.claim(worker.launch.Claim).Locator
@@ -259,14 +286,14 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 	old := r.architects[key].session
 	oldTopic := notify.RoleTopicPrefix + string(r.architectToken(key))
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the acceptance to reach the original architect before handover", func() bool {
-		return r.count(`select count(*) from step_starts where issue = $1 and task = 'reviewable' and place = 2 and owner_told_session = $2`, key, old) == 1
+		return r.count(`select count(*) from step_starts where issue = $1 and task = 'reviewable' and place = 3 and owner_told_session = $2`, key, old) == 1
 	})
 	writer := cliShell{t: t, dir: t.TempDir(), base: r.baseURL, session: old, token: r.scratch.token}
 	ref := "dispatch://" + key + "/artifact/plan-md#b-"
 	ops, err := json.Marshal([]map[string]any{
-		{"op": "insert", "after": "end", "markdown": handoverTask(key, "added", "implementer:added acceptance:owner", "continuing")},
+		{"op": "insert", "after": "end", "markdown": handoverTask(key, "added", "implementer:added tester:verifyadded acceptance:owner", "continuing")},
 		{"op": "retype", "block": "integration", "type": "plan_task", "attributes": map[string]any{
-			"needs": []string{ref + "reviewable", ref + "continuing", ref + "added"}, "steps": "implementer",
+			"needs": []string{ref + "reviewable", ref + "continuing", ref + "added"}, "steps": "implementer tester",
 		}},
 	})
 	if err != nil {
@@ -303,7 +330,7 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 		GrantID: r.grant(key), Issue: key, Tree: taker, Operation: op, Revision: &firstRevision,
 	}, false)
 	var ack api.AcknowledgeTakeoverResponse
-	if status != http.StatusOK || json.Unmarshal(body, &ack) != nil || ack.Operation != op || ack.State != record.TakeInAcknowledged {
+	if status != http.StatusOK || json.Unmarshal(body, &ack) != nil || ack.Operation != op || ack.State != "acknowledged" {
 		t.Fatalf("acknowledge-takeover of %s = %d %s", key, status, body)
 	}
 	r.reserve(key, taker, "", op)
@@ -329,7 +356,7 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 	r.receipts.release(key)
 	r.settledHandover(key, op)
 	testwait.Eventually(t, "the takeover to commit and lose the outbox finish", func() bool { return r.lostRow.Load() == row })
-	r.expectSavedWork(key, before, key)
+	after := r.expectSavedWork(key, before, key)
 	receipt := r.expectManager(key, taker, parent, op, before.generation, true)
 	r.replay(key)
 	r.waitOutboxGone(row)
@@ -367,6 +394,8 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 	if r.record(key).Tree != key {
 		t.Fatal("the environment moved with the reviewable task's acceptance still open")
 	}
+	continuingTester := r.workerFor(key, "continuing", 2)
+	r.completeStep(continuingTester, r.takeStep(continuingTester, "continuing", 2), commit, "test", "pass")
 	status, body = r.d.request(http.MethodPost, "/legion/v1/tasks/stop", api.TaskStopRequest{
 		GrantID: r.grant(taker), Issue: key, Task: "reviewable",
 	}, false)
@@ -409,7 +438,10 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 	}
 	// Hold the notice at the listener until the daemon brings its role's new holder up.
 	r.notices.refuseFirstOf(oldTopic, noticeSummary(record.OwnerStepNotice, key), 100)
-	r.completeStep(addedWorker, addedStep, r.pushWork(key, addedStep), "implement", "")
+	addedCommit := r.pushWork(key, addedStep)
+	r.completeStep(addedWorker, addedStep, addedCommit, "implement", "")
+	addedTester := r.workerFor(key, "added", 2)
+	r.completeStep(addedTester, r.takeStep(addedTester, "added", 2), addedCommit, "test", "pass")
 	fresh := r.freshArchitect(key, taker, old)
 	r.notices.mu.Lock()
 	direct := slices.Clone(r.notices.accepted[noticeMark:])
@@ -423,7 +455,8 @@ func (r *composedHandoverRig) handoverLive(taker string) map[string]any {
 		"old_manager_session": old, "worker_session": worker.session, "worker_claim": worker.launch.Claim, "pod": pod.Sandbox.PodUID,
 		"continuing_step": attempt.ID, "attempt": attempt.Starts, "commit": commit, "plan": artifact, "added_step": added.ID,
 		"new_architect_session": fresh,
-		"outbox_replayed":       row, "ownership_revision": 1, "old_plan_status": oldPlanStatus, "old_sign_off_status": oldSignOffStatus}
+		"dispatch_issue_before": before.issue, "dispatch_issue_after": after.issue,
+		"outbox_replayed": row, "ownership_revision": 1, "old_plan_status": oldPlanStatus, "old_sign_off_status": oldSignOffStatus}
 }
 
 // fencedOldManager is whether a late command of the old manager was refused by the takeover's
@@ -446,7 +479,7 @@ func (r *composedHandoverRig) freshArchitect(key, tree, old string) string {
 	t.Helper()
 	token := r.architectToken(key)
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the added task to reach its own architect's acceptance", func() bool {
-		return r.count(`select count(*) from step_starts where issue = $1 and task = 'added' and place = 2 and claim = $2 and run = 'open'`, key, token) == 1
+		return r.count(`select count(*) from step_starts where issue = $1 and task = 'added' and place = 3 and claim = $2 and run = 'open'`, key, token) == 1
 	})
 	var launch runtime.SpawnSpec
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "the taken issue to start its architect for acceptance", func() bool {
@@ -474,7 +507,7 @@ func (r *composedHandoverRig) freshArchitect(key, tree, old string) string {
 	r.notices.refuseFirstOf(notify.RoleTopicPrefix+string(token), noticeSummary(record.OwnerStepNotice, key), 0)
 	r.ready(key)
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, "acceptance of the added task to reach the fresh architect", func() bool {
-		return r.count(`select count(*) from step_starts where issue = $1 and task = 'added' and place = 2 and owner_told_session = $2`, key, fresh) == 1
+		return r.count(`select count(*) from step_starts where issue = $1 and task = 'added' and place = 3 and owner_told_session = $2`, key, fresh) == 1
 	})
 	if c := r.d.claim(token); c.Session != fresh || c.Session == old || c.Tree != tree {
 		t.Fatalf("the new architect belongs to the wrong session or environment: %s, %+v", tree, c)
@@ -562,6 +595,8 @@ type handoverSavedWork struct {
 	claims     string
 	launches   int
 	checkPass  int
+	issue      map[string]any
+	defects    []record.Defect
 }
 
 func (r *composedHandoverRig) savedWork(key string) handoverSavedWork {
@@ -586,8 +621,15 @@ func (r *composedHandoverRig) savedWork(key string) handoverSavedWork {
 			launches++
 		}
 	}
+	defects, err := store.ReadOnly(r.t.Context(), r.pool, "read the defects of "+key, func(ctx context.Context, tx pgx.Tx) ([]record.Defect, error) {
+		return record.NewStore().Defects(ctx, tx, key)
+	})
+	if err != nil {
+		r.t.Fatal(err)
+	}
 	return handoverSavedWork{
 		generation: i.Generation, tree: i.Tree, branches: refs, launches: launches, asks: r.asks(key),
+		issue: r.dispatchIssueSnapshot(key), defects: defects,
 		version: r.count(`select coalesce(max(version), 0) from issue_plans where issue = $1 and generation = $2`, key, i.Generation),
 		tasks: read(`select coalesce(jsonb_agg(jsonb_build_array(generation, task, block_id, state, position, running_kind, branch, passed_head, hold_reason, needs, plan_version)
 			order by generation, task), '[]')::text from plan_tasks where issue = $1`),
@@ -600,7 +642,20 @@ func (r *composedHandoverRig) savedWork(key string) handoverSavedWork {
 	}
 }
 
-func (r *composedHandoverRig) expectSavedWork(key string, before handoverSavedWork, tree string) {
+func (r *composedHandoverRig) dispatchIssueSnapshot(key string) map[string]any {
+	r.t.Helper()
+	var issue map[string]any
+	dispatchCallAs(r.t, r.baseURL, http.MethodGet, "/api/v1/issues/"+key, nil, &issue, asPerson)
+	if issue["key"] != key {
+		r.t.Fatalf("Dispatch issue snapshot read %v, want %s", issue["key"], key)
+	}
+	delete(issue, "parent")
+	delete(issue, "last_seq")
+	delete(issue, "updated_at")
+	return issue
+}
+
+func (r *composedHandoverRig) expectSavedWork(key string, before handoverSavedWork, tree string) handoverSavedWork {
 	r.t.Helper()
 	after := r.savedWork(key)
 	if before.generation != after.generation || after.tree != tree || before.version != after.version ||
@@ -610,6 +665,13 @@ func (r *composedHandoverRig) expectSavedWork(key string, before handoverSavedWo
 	if !reflect.DeepEqual(before.asks, after.asks) || before.claims != after.claims || before.launches != after.launches || before.checkPass != after.checkPass {
 		r.t.Fatalf("handover changed the questions or claims, launched a process or pod, or created a check pass on %s\nbefore %+v\nafter  %+v", key, before, after)
 	}
+	if !reflect.DeepEqual(before.issue, after.issue) {
+		r.t.Fatalf("handover changed Dispatch fields other than parent, sequence and update time on %s\nbefore %+v\nafter  %+v", key, before.issue, after.issue)
+	}
+	if !reflect.DeepEqual(before.defects, after.defects) {
+		r.t.Fatalf("handover changed the recorded defects on %s\nbefore %+v\nafter  %+v", key, before.defects, after.defects)
+	}
+	return after
 }
 
 func (r *composedHandoverRig) dispatchCount(query string, args ...any) int {

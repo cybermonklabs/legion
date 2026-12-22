@@ -79,6 +79,7 @@ It creates its issues, plans and question through the CLI, and registers and com
   The next reviewer cannot start, a dependent task remains unclaimed, and a question stays open.
   A person parks the root and its architect's claim ends.
   Another tree takes over the work under a new parent at the same generation.
+  It keeps the issue's own repository, which differs from the taking tree's, and the seeded defect remains open.
 
 - A second root has a live architect and a worker in a confirmed step.
   A request without the architect's acknowledgement returns HTTP 409 and changes no claim, record, reservation or Dispatch event.
@@ -90,9 +91,10 @@ It creates its issues, plans and question through the CLI, and registers and com
   The new manager registers a version with an added task, which runs and reaches acceptance under a fresh architect session.
 
 The proof compares task positions, Git branch heads, step attempts, verdicts and open questions across the transfer.
+It compares the complete Dispatch issue reads apart from parent, sequence and update time, and reads the recorded defects before and after.
 It requires one managing owner and no new branch, run, pod launch, claim or check pass from the transfer.
 The daemon keeps a temporary management row while the live workflow has open steps.
-`handover-complete.json` names the rows and records their operation, generation, receipt and step IDs.
+`handover-complete.json` records each row's operation, generation, receipt and step IDs, the compared Dispatch fields and the independent root's defect.
 `producer-manifest.json` records the handover harness hash.
 
 ## Reader and writer capture
