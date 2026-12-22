@@ -21,6 +21,7 @@ import (
 )
 
 func TestRefusedTakeInStillLetsIndependentAdmissionPromote(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, code string
 		status     int
@@ -62,6 +63,7 @@ func TestRefusedTakeInStillLetsIndependentAdmissionPromote(t *testing.T) {
 }
 
 func TestPendingTakeInSettlesWhenDispatchRefuses(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, code                string
 		closeSource, closeTarget  bool
