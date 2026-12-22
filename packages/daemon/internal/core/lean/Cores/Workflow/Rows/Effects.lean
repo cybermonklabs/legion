@@ -59,12 +59,7 @@ theorem count_mootAgentTask (p : Effect → Bool) (hm : ∀ e : Effect, e.kind =
       exact hq
 
 theorem count_forget (p : Effect → Bool) (st : Stepping) (task : String) :
-    count p (forgetRunningAgent st task) = count p st := by
-  unfold forgetRunningAgent
-  split
-  · rfl
-  · dsimp only
-    split <;> rfl
+    count p (forgetRunningAgent st task) = count p st := rfl
 
 theorem count_remember (p : Effect → Bool) (st : Stepping) (t : Task) (step : LineStep) (claim : String) :
     count p (rememberRunningAgent st t step claim) = count p st := by

@@ -162,6 +162,7 @@ theorem t_moves_only_held (reaches : Notice → Prop) (h : NextMove reaches s t)
     subst this
     exact hB
   | report hi _ => exact absurd hi hni
+  | ciRepair p h => exact (show NoRepairMove s t from by decide +kernel).not_at p h
   | read ha _ => exact absurd ha hna
   | join _ hj => exact absurd (hw.symm.trans hj) (by decide)
   | waitsOn ha _ _ => exact absurd ha hna

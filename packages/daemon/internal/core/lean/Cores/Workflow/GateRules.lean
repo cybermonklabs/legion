@@ -44,7 +44,9 @@ instance (s : State) (t : Task) : Decidable (AttestationComplete s t) := by
 
 /-- `T` made done where it passed and its attestation is complete in `s`. -/
 def finished (s : State) (T : Task) : Task :=
-  if T.state = TaskPassed ∧ AttestationComplete s T then { T with state := TaskDone, wait := "" } else T
+  if T.state = TaskPassed ∧ (ciBlocked s T = false ∧ AttestationComplete s T) then
+    { T with state := TaskDone, wait := "" }
+  else T
 
 /-! ## The rounds that make tasks done -/
 
@@ -81,7 +83,8 @@ and R24 at v104 and v105) or `t`'s attestation is complete: its own head is curr
 current, every attester of `t` and of each input they co-read covered its inputs, and its join holds the head at which
 each input was attested by an attester that does not read `t` (`AttestationComplete`). -/
 def GateOpen (s : State) (t : Task) : Prop :=
-  (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧ (onMain t = true ∨ AttestationComplete s t)
+  (∀ u ∈ s.tasks, u.id ≠ t.id → inputDone u = true) ∧
+    (onMain t = true ∨ ciBlocked s t = false ∧ AttestationComplete s t)
 
 instance (s : State) (t : Task) : Decidable (GateOpen s t) := by unfold GateOpen; infer_instance
 
@@ -492,25 +495,26 @@ theorem gate_iff (st : Stepping) (ti : Nat) : (mergeAttested st ti).1 = true ↔
       have := List.any_eq_false.mp ha' u (by rw [hQt]; exact hu)
       simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, Bool.not_eq_true', not_and, Bool.not_eq_false] at this
       exact this hne
-    have hconj : ∀ q : State, ((onMain t || (passedHeadCurrent q t && inputsDone q.tasks t &&
+    have hconj : ∀ q : State, ((onMain t || (!ciBlocked q t && passedHeadCurrent q t && inputsDone q.tasks t &&
         joinedCurrent q.tasks t && taskAttested q t.id && attesterCovered q t && containsAttestationHeads q t)) = true ↔
-        (onMain t = true ∨ AttestationComplete q t)) := by
+        (onMain t = true ∨ ciBlocked q t = false ∧ AttestationComplete q t)) := by
       intro q
       unfold AttestationComplete
-      simp only [Bool.or_eq_true, Bool.and_eq_true]
+      simp only [Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true']
       constructor
-      · rintro (h | ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩)
+      · rintro (h | ⟨⟨⟨⟨⟨⟨hc, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩)
         · exact Or.inl h
-        · exact Or.inr ⟨h2, h3, h4, h5, h6, h1⟩
-      · rintro (h | ⟨h2, h3, h4, h5, h6, h1⟩)
+        · exact Or.inr ⟨hc, h2, h3, h4, h5, h6, h1⟩
+      · rintro (h | ⟨hc, h2, h3, h4, h5, h6, h1⟩)
         · exact Or.inl h
-        · exact Or.inr ⟨⟨⟨⟨⟨h1, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
+        · exact Or.inr ⟨⟨⟨⟨⟨⟨hc, h1⟩, h2⟩, h3⟩, h4⟩, h5⟩, h6⟩
     rw [hconj]
-    have hQ : (onMain t = true ∨ AttestationComplete G.s t) ↔
-        (onMain t = true ∨ AttestationComplete F.s t) := by
+    have hQ : (onMain t = true ∨ ciBlocked G.s t = false ∧ AttestationComplete G.s t) ↔
+        (onMain t = true ∨ ciBlocked F.s t = false ∧ AttestationComplete F.s t) := by
       rcases hGs with h | h
       · rw [h]
-      · rw [h, complete_lastEffect]
+      · have hb : ciBlocked { F.s with lastEffect := F.s.lastEffect + 1 } t = ciBlocked F.s t := rfl
+        rw [h, complete_lastEffect, hb]
     rw [hQ]
     exact ⟨fun h => ⟨hall, h⟩, fun h => h.2⟩
 

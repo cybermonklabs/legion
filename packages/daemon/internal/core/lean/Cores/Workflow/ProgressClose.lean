@@ -404,9 +404,10 @@ theorem held_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : Exc
     · obtain ⟨v, hv, hid, hvs⟩ := hI.2.2.2.2 a ha.1
       have : u = v := eq_of_ids_nodup hN hu hv (hua.trans hid.symm)
       subst this
-      rcases hvs with ⟨hidle, hstep⟩ | ⟨hs', hw'⟩
+      rcases hvs with ⟨⟨hidle, hstep⟩ | ⟨hs', hw'⟩, -⟩ | hrepair
       · exact idle_direct hI hC hR hu hidle (not_unstarted_of_step hstep)
       · exact NextMove.join hs' hw'
+      · exact NextMove.ciRepair a.place hrepair
     · obtain ⟨hji, hg, hch, hinv, hf, hrun, -, -⟩ := hj
       obtain ⟨-, -, hwait, hat⟩ := invalidAgentWait_keeps hinv
       obtain ⟨hb, hm, hid⟩ := C5Frames.taskIndex_found hf

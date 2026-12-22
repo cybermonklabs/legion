@@ -44,6 +44,74 @@ def MergeForward.asked (m : MergeForward) : String :=
 
 def implements (t : Task) : Bool :=
   t.line.any fun step => step.implements
+def stateYes : String := "yes"
+def checkStateOf (states : List CheckState) (check : String) : CheckState × Bool := Id.run do
+  for s in states do
+    if s.check == check then
+      return (s, true)
+  return (default, false)
+
+def testedStatesOf (tested : List TestedStates) (task head : String) : TestedStates × Bool := Id.run do
+  for ts in tested do
+    if ts.task == task && ts.head == head then
+      return (ts, true)
+  return (default, false)
+
+
+def WaitCI : String := "ci"
+def ToldCIFix : String := "ci-fix"
+def ToldCIFixAt : String := "ci-fix-at"
+def ToldCIFailure : String := "ci-failure"
+def ToldCIAttester : String := "ci-attester"
+def ToldCIStep : String := "ci-step"
+def NoticeCIFailed : String := "ci-failed"
+def EffectCIMergedDefect : EffectKind := "ci-merged-defect"
+
+/-- `ci_fix.go:44-52`: prefer an open pull head, then the observed branch head, even if it was deleted. -/
+def ciHead (t : Task) : String :=
+  if t.pullState == PullRequestOpen && t.pullHead != "" then t.pullHead
+  else if t.branchHeadKnown || t.branchHead != "" then t.branchHead
+  else ([t.joinedHead, t.passedHead, t.pullHead].find? (· != "")).getD ""
+
+/-- `ci_fix.go:73-84`: a known check set and its CI outcomes are needed to finish. -/
+def ciWaitsForChecks (ts : TestedStates) : Bool :=
+  (ts.head != "" && !ts.setKnown) || ts.checks.any fun check =>
+    let (state, held) := checkStateOf ts.states check
+    !held || state.ciCase != "" && state.state != stateYes
+
+/-- `ci_fix.go:58-71`: the last pass waits for repair or for checks at the task head. -/
+def ciBlocked (s : State) (t : Task) : Bool :=
+  if !s.leavesCI then false
+  else if t.ciFix.isSome then true
+  else
+    let head := ciHead t
+    if head == "" then false
+    else
+      let (ts, known) := testedStatesOf s.tested t.id head
+      !known || ciWaitsForChecks ts
+
+/-- `ci_fix.go:107-111`: both ended and ClassFail in `packages/envoy/cievidence/conclusion.go:54-67`. -/
+def ciJobFailed (state : CheckState) : Bool :=
+  state.state != stateYes && state.ended &&
+    ["failure", "timed_out", "startup_failure", "action_required", "stale"].contains state.ciCase
+
+/-- `ci_fix.go:95-105`: ended failed CI checks, in the check set's order. -/
+def ciFailures (s : State) (t : Task) : List String :=
+  let ts := (testedStatesOf s.tested t.id (ciHead t)).1
+  if !ts.setKnown || ts.head == "" then []
+  else ts.checks.filter fun check =>
+    let (state, held) := checkStateOf ts.states check
+    held && ciJobFailed state
+
+/-- `ci_fix.go:110-112`: the mark of one check at one task head in this generation. -/
+def ciMark (s : State) (t : Task) (kind head check : String) : Told :=
+  { kind, key := s!"{s.issue}:{appendInt s.generation 0}:{t.id}:{head}:{check}" }
+
+/-- `ci_fix.go:287-295`: an attester's fail naming inputs after the CI notice at this head. -/
+def ciInputFailure (s : State) (t : Task) (r : Report) : Bool :=
+  s.leavesCI && r.verdict == VerdictFail && !r.failedTasks.isEmpty && !implements t && r.commit == ciHead t &&
+    let markPrefix := ciMark s t ToldCIAttester r.commit ""
+    s.told.any fun mark => mark.kind == markPrefix.kind && markPrefix.key.toList.isPrefixOf mark.key.toList
 
 def stepsPassed (t : Task) : Bool :=
   t.state == TaskPassed || t.state == TaskVerifying || t.state == TaskDone
@@ -599,7 +667,7 @@ def attestationOf (s : State) (t : Task) (row : Row) (entry : Run) (r : Report) 
     return ([], code, words)
   else if r.role == Reviewer && failed.length > 0 && row.decision.state == DecisionApproved then
     return ([], "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords)
-  else if !late && onMainFailure s failed then
+  else if !late && onMainFailure s failed && !ciInputFailure s t r then
     return ([], "FAILED_INPUTS_ON_MAIN", onMainWords t.id failed)
   else if inputs.length == 0 && !(stepAt t t.«at»).1.implements || late then
     return ([], "", "")
@@ -1002,7 +1070,7 @@ def finishPass (st : Stepping) : Stepping := Id.run do
       i := i + 1
       continue
     st := queueAttestationRead st round t
-    if !inputsDone round.tasks t || !joinedCurrent round.tasks t || !taskAttested round t.id ||
+    if ciBlocked round t || !inputsDone round.tasks t || !joinedCurrent round.tasks t || !taskAttested round t.id ||
         !attesterCovered round t || !containsAttestationHeads round t || !passedHeadCurrent round t then
       i := i + 1
       continue
@@ -1047,7 +1115,7 @@ def mergeAttested (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
   for u in st.s.tasks do
     if u.id != t.id && !inputDone u then
       return (false, st)
-  return ((onMain t || (passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
+  return ((onMain t || (!ciBlocked st.s t && passedHeadCurrent st.s t && inputsDone st.s.tasks t && joinedCurrent st.s.tasks t &&
     taskAttested st.s t.id && attesterCovered st.s t && containsAttestationHeads st.s t)), st)
 
 /-- Go's `waitAttestation`: the task waits for its attestation. It withdraws the starts still owed at its place and

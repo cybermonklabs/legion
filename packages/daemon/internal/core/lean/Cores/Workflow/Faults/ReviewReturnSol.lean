@@ -33,8 +33,11 @@ def wrongPayload (e : Effect) : Effect :=
            «open» := default }
 
 def wrongReturnStarts : ReturnFn := fun st ti rt c reason ended worked =>
-  let out := returnWork st ti rt c reason ended worked
-  { out with effects := out.effects.map wrongPayload }
+  match deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c worked with
+  | some deferred => deferred
+  | none =>
+    let out := returnWork st ti rt c reason ended worked
+    { out with effects := out.effects.map wrongPayload }
 
 theorem wrong_count (id : String) (l : List Effect) :
     (l.map wrongPayload).countP (isStart id) = l.countP (isStart id) := by
@@ -46,8 +49,10 @@ theorem wrong_ends {l : List Effect} {d : Int64} (h : EndsFailed l d) : EndsFail
 
 theorem wrong_starts_satisfy_return_rule : ReturnRule wrongReturnStarts := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hd, hp, hs, hc0, he, hn⟩ :=
-    return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  have h := return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  cases hCI : deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c worked <;>
+    simp only [wrongReturnStarts, hCI] at h ⊢
+  obtain ⟨hd, hp, hs, hc0, he, hn⟩ := h
   refine ⟨hd, hp, ?_, hc0, wrong_ends he, ?_⟩
   · change starts _ st < ((returnWork st ti rt c reason ended worked).effects.map wrongPayload).countP (isStart _)
     rw [wrong_count]
@@ -120,13 +125,18 @@ theorem duplicate_last {l : List Effect} {e : Effect} (hl : l.getLast? = some e)
         exact hi
 
 def duplicateReturnStarts : ReturnFn := fun st ti rt c reason ended worked =>
-  let out := returnWork st ti rt c reason ended worked
-  { out with effects := duplicateStarts out.effects }
+  match deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c worked with
+  | some deferred => deferred
+  | none =>
+    let out := returnWork st ti rt c reason ended worked
+    { out with effects := duplicateStarts out.effects }
 
 theorem duplicate_starts_satisfy_return_rule : ReturnRule duplicateReturnStarts := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hd, hp, hs, hc0, ⟨e, he, hek, her, hed⟩, hn⟩ :=
-    return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  have h := return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  cases hCI : deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c worked <;>
+    simp only [duplicateReturnStarts, hCI] at h ⊢
+  obtain ⟨hd, hp, hs, hc0, ⟨e, he, hek, her, hed⟩, hn⟩ := h
   refine ⟨hd, hp, ?_, hc0, ⟨e, duplicate_last he hek, hek, her, hed⟩, ?_⟩
   · change starts _ st < (duplicateStarts _).countP (isStart _)
     rw [duplicate_count]

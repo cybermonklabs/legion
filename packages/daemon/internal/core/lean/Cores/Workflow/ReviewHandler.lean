@@ -757,6 +757,7 @@ then the merge. It stands at its review. -/
 def reviewer : Task :=
   { (default : Task) with
     id := "m", line := [reviewStep, mergeStep], «at» := 1, state := TaskRunning, needs := ["a"],
+    attestationTargets := some ["a"],
     joinedHead := "m1", joinedInputs := [{ key := "a", head := "a1" }], joinAttempt := 1,
     pullState := PullRequestOpen, pullHead := "m1" }
 
@@ -804,6 +805,13 @@ theorem handler_leaves_unstood :
     (afterReview.tasks.getD 0 default).state = TaskRunning ∧ (afterReview.tasks.getD 0 default).«at» = 1 ∧
     (evidenceOf afterReview.evidence "a" "m" 1).1.verdict = VerdictFail ∧
     afterReview.movedAt = 200 := by
+  decide +kernel
+
+/-- A dependency is not an attestation target unless the plan names it as one. -/
+example :
+    let unnamed := { reviewer with attestationTargets := none }
+    let out := reviewFact { reviewing with tasks := [inputA, unnamed] } 200 changesRequested
+    out.tasks.getD 0 default = inputA ∧ (evidenceOf out.evidence "a" "m" 1).1.verdict = "" := by
   decide +kernel
 
 /-- info: 'Workflow.ReviewHandler.handler_leaves_unstood' depends on axioms: [propext, Classical.choice, Quot.sound] -/

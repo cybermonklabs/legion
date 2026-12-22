@@ -220,12 +220,7 @@ theorem opensIn_waitAgent {issue owner : String} (st : Stepping) (t : Task) (ste
       fun _ => ⟨rfl, rfl, rfl⟩⟩⟩
 
 theorem opensIn_forget {issue owner : String} (st : Stepping) (task : String) (h : OpensIn issue owner st) :
-    OpensIn issue owner (forgetRunningAgent st task) := by
-  unfold forgetRunningAgent
-  split
-  · exact h
-  · dsimp only
-    split <;> exact h
+    OpensIn issue owner (forgetRunningAgent st task) := h
 
 theorem opensIn_remember {issue owner : String} (st : Stepping) (t : Task) (step : LineStep) (claim : String)
     (h : OpensIn issue owner st) : OpensIn issue owner (rememberRunningAgent st t step claim) := by

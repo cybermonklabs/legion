@@ -222,6 +222,10 @@ theorem implementationInputs_rej {a b : List Task} (h : RejoinLe a b) (t : Task)
   congr 1
   exact forIn_congr_ids h.ids _ _ fun u v r huv => by simp only [huv]
 
+theorem RejoinLe.implementsOf {a b : List Task} (h : RejoinLe a b) (id : String) :
+    implements (Workflow.taskOf b id).1 = implements (Workflow.taskOf a id).1 := by
+  rcases (h.taskOf id).2 with he | he | he <;> rw [he] <;> rfl
+
 /-- Where the join of `t` is ready, each task it joins passed. -/
 theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
     ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
@@ -306,7 +310,7 @@ structure Rej (sa sb : State) : Prop where
 theorem attestedInputs_rej {sa sb : State} (h : Rej sa sb) (t : Task) (p : Int64) :
     attestedInputs sb t p = attestedInputs sa t p := by
   unfold attestedInputs
-  rw [h.attests, integrationAttestationTargets_congr h.tasks.ids rfl rfl (implementationInputs_rej h.tasks t)]
+  rw [h.attests, integrationAttestationTargets_congr h.tasks.ids rfl rfl h.tasks.implementsOf]
 
 theorem attesterCovered_rejoined (s : State) (u : Task) : attesterCovered s (Rejoined u) = attesterCovered s u := rfl
 
@@ -656,7 +660,7 @@ theorem attestedPass_rej {sa sb : State} (h : Rej sa sb) (required : List String
           · rfl
         rw [hsame]
         unfold attestationTargets
-        rw [integrationAttestationTargets_congr h.tasks.ids rfl rfl (implementationInputs_rej h.tasks v)]
+        rw [integrationAttestationTargets_congr h.tasks.ids rfl rfl h.tasks.implementsOf]
       simp only [hl, htargets, hcov]
       by_cases hc : attesterCovered sb v = true
       · simp only [hc, attesterCovered_rej h v hc]

@@ -127,7 +127,11 @@ def StepCloseOK (s : State) (e : Event) (f : Effect) : Prop :=
     f.close = { kind := ObligationStep, subject := subjectOf s.issue o.task o.place o.role o.entry,
                 episode := o.effect, outcome := f.close.outcome } ∧
     (f.close.outcome = Core.Delivered ∧ e.kind = EventDelivered ∧ o.effect = e.effect ∨
-     f.close.outcome = Core.Advanced ∧ e.kind = EventReport ∧ Taken s e.report ∧ runMatch s e.report o = true)
+     f.close.outcome = Core.Advanced ∧ e.kind = EventReport ∧ Taken s e.report ∧ runMatch s e.report o = true ∨
+     f.close.outcome = Core.Advanced ∧ e.kind = EventReport ∧
+        ∃ fix, ConsumedRepair s e.report fix ∧
+          (repairReportRefusal s (Case.task s e.report) fix e.report).1 = "" ∧
+          repairOwedMatch (Case.task s e.report) fix o = true)
 
 /-- The events at which a held start can end in `started`: an agent-available fact of the state's
 generation, or the start's own work point. -/
@@ -174,12 +178,12 @@ the wait's release owes a fresh entry). -/
 def AttestWaitCause (s : State) (e : Event) (o : Owed) : Prop :=
   MergeEntered s e o.task (o.place + 1) ∧ C5Frames.RoleNamed s o.task o.place o.role
 
-/-- The step moves `o`'s task off `o`'s place: the event enters that task at another place (`C5Frames.EnteredByEvent`),
-in a state whose tasks have distinct ids. LEGION's decision of 2026-12-19 04:37:14Z (#10082 design row 3): an owe at a
-place is mooted, no longer wanted, in the same step its task leaves that place by any move (a move on, a return to
-another place, an input's return), so no obligation outlives its task's standing. -/
+/-- An ordinary move withdraws the owe of the place it leaves. `ci_fix.go:324-350` also withdraws the
+matching merge owe when it returns the task to its first attester, without requiring a different place. -/
 def LeaveCause (s : State) (e : Event) (o : Owed) : Prop :=
-  C5Frames.DistinctTasks s → ∃ p, p ≠ o.place ∧ C5Frames.EnteredByEvent s e o.task p
+  (C5Frames.DistinctTasks s → ∃ p, p ≠ o.place ∧ C5Frames.EnteredByEvent s e o.task p) ∨
+    (o ∈ s.owed ∧ e.kind = EventTesting ∧ e.testing.cause = CauseMergeReturn ∧
+      ∃ p, C5Frames.CIMergeReturnEntry s e.testing.wait o.task o.place p)
 
 /-- `o` is owed for a run a settle ends: an `end_step` of `o`'s task, role and entry, `stopped`, at a `Settle` or
 a `SettleStart`, where `o`'s entry is above 0 (`doc.go`, "A Settle at time t": "each task Owed still holds for it
@@ -2065,11 +2069,9 @@ theorem int64_add_one_ne (x : Int64) : x + 1 ≠ x := by
   simp at h2
   omega
 
-/-- The withdrawal of the place a task leaves (LEGION's decision of 2026-12-19 04:37:14Z): each start it moots, no
-longer wanted, is owed to the task `id` at `p`, which the event moves that task off (`hleft`: it enters it at another
-place). -/
-theorem ok_moot_left {st : Stepping} {id : String} {p : Int64} (h : Ok s e A st)
-    (hleft : C5Frames.DistinctTasks s → ∃ q, q ≠ p ∧ C5Frames.EnteredByEvent s e id q) :
+/-- Withdraw the owes at a task/place where the event has authority to make them no longer wanted. -/
+theorem ok_moot_place {st : Stepping} {id : String} {p : Int64} (h : Ok s e A st)
+    (hcause : ∀ o ∈ st.s.owed, o.task = id → o.place = p → LeaveCause s e o) :
     Ok s e A (mootOwed st (fun o => o.task == id && o.place == p) Core.NoLongerWanted) := by
   refine ok_of_block (m := fun o => o.task == id && o.place == p) (by_ := Core.NoLongerWanted) (tail := []) h
     ?_ ?_ ?_ ?_ ?_ trivial (by simp) ?_ ?_ ?_ (WaitersFrom.of_eq (by simp only [mootOwed_eq]))
@@ -2081,13 +2083,28 @@ theorem ok_moot_left {st : Stepping} {id : String} {p : Int64} (h : Ok s e A st)
   · intro o ho
     simp only [mootOwed_eq, List.mem_filter] at ho
     exact Or.inl ho.1
-  · intro o _ hmo
+  · intro o ho hmo
     simp only [Bool.and_eq_true, beq_iff_eq] at hmo
-    refine Or.inr (Or.inr ⟨rfl, fun hd => ?_⟩)
-    obtain ⟨q, hq, hE⟩ := hleft hd
-    exact ⟨q, by rw [hmo.2]; exact hq, by rw [hmo.1]; exact hE⟩
+    exact Or.inr (Or.inr ⟨rfl, hcause o ho hmo.1 hmo.2⟩)
   · simpa only [mootOwed_eq] using h.lines
   · simpa only [mootOwed_eq] using h.pull
+
+/-- An ordinary move withdraws the existing owe as it leaves its place. -/
+theorem ok_moot_left {st : Stepping} {id : String} {p : Int64} (h : Ok s e A st)
+    (hleft : C5Frames.DistinctTasks s → ∃ q, q ≠ p ∧ C5Frames.EnteredByEvent s e id q) :
+    Ok s e A (mootOwed st (fun o => o.task == id && o.place == p) Core.NoLongerWanted) :=
+  ok_moot_place h fun o _ hi hp => Or.inl fun hd => by
+    rw [hi, hp]
+    exact hleft hd
+
+/-- The CI command withdraws its merge entry's owes under the same guards that authorize its attester entry. -/
+theorem ok_moot_mergeReturn {st : Stepping} {id : String} {p target : Int64} (h : Ok s e A st)
+    (hsource : st.s.owed = s.owed)
+    (he : e.kind = EventTesting) (hc : e.testing.cause = CauseMergeReturn)
+    (hentry : C5Frames.CIMergeReturnEntry s e.testing.wait id p target) :
+    Ok s e A (mootOwed st (fun o => o.task == id && o.place == p) Core.NoLongerWanted) :=
+  ok_moot_place h fun o ho hi hp =>
+    Or.inr ⟨by simpa only [hsource] using ho, he, hc, target, by rw [hi, hp]; exact hentry⟩
 
 /-- A return's leaving of its place (`leftFrom`): to another place, the withdrawal `ok_moot_left` keeps, where the
 event enters the task at another place (`hleft`); to its own place, nothing. -/
@@ -2916,10 +2933,11 @@ theorem Ok.settleAttestations {st : Stepping} (h : Ok s e A st) (hset : SettleOK
 theorem report_cases (s : State) (r : Report) :
     InvalidReturnTo r ∨ NoRun s r ∨ StaleAttempt s r ∨
       (Serves s r ∧
-        (r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed)) ∨
+        (r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨
+          (Case.task s r).state = TaskPassed ∧ PrimaryReport s r)) ∨
       AnotherAuthor s r ∨ RunSuperseded s r ∨ StaleEntryAhead s r ∨ StaleEntryBehind s r ∨ StalePlace s r ∨
       (Judged s r ∧ RefusedLater s r) ∨
-      Taken s r := by
+      (∃ f, ConsumedRepair s r f) ∨ Taken s r := by
   by_cases h0 : r.returnTo < 0
   · exact Or.inl h0
   have hF : Fresh s r := Int64.not_lt.mp h0
@@ -2935,10 +2953,19 @@ theorem report_cases (s : State) (r : Report) :
   rcases hS with hS | hS | hS
   · exact Or.inr (Or.inl hS)
   · exact Or.inr (Or.inr (Or.inl hS))
-  by_cases hx : r.role = Architect ∨ (taskIndex s.tasks (scopeTask s r)).2 = false ∨ (Case.task s r).state = TaskPassed
-  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, hx⟩)))
-  simp only [not_or, Bool.not_eq_false] at hx
-  have hO : OfTask s r := ⟨hS, hx.1, hx.2.1, hx.2.2⟩
+  by_cases ha : r.role = Architect
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, Or.inl ha⟩)))
+  by_cases hnf : (taskIndex s.tasks (scopeTask s r)).2 = false
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, Or.inr (Or.inl hnf)⟩)))
+  have hf : (taskIndex s.tasks (scopeTask s r)).2 = true := Bool.not_eq_false.mp hnf
+  cases hRepair : repairReportOf s (Case.task s r) r
+  case some f =>
+    exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+      (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨f, hS, ha, hf, hRepair⟩))))))))))
+  have hPrimary : PrimaryReport s r := hRepair
+  by_cases hp : (Case.task s r).state = TaskPassed
+  · exact Or.inr (Or.inr (Or.inr (Or.inl ⟨hS, Or.inr (Or.inr ⟨hp, hPrimary⟩)⟩)))
+  have hO : OfTask s r := ⟨hS, ha, hf, hp, hPrimary⟩
   by_cases hw : (Case.task s r).id ≠ "" ∧ Case.worker s r ≠ "" ∧ r.claim ≠ "" ∧ r.claim ≠ Case.worker s r
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨hO, hw⟩))))
   have hwd : (Case.task s r).id = "" ∨ Case.worker s r = "" ∨ r.claim = "" ∨ r.claim = Case.worker s r := by
@@ -2961,8 +2988,8 @@ theorem report_cases (s : State) (r : Report) :
   by_cases hRL : RefusedLater s r
   · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl
       ⟨⟨hW, h5a, h5b, h9⟩, hRL⟩)))))))))
-  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
-      ⟨⟨hW, h5a, h5b, h9⟩, hRL⟩)))))))))
+  · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+      ⟨⟨hW, h5a, h5b, h9⟩, hRL⟩))))))))))
 
 /-! ## The effects of every step -/
 
@@ -3013,7 +3040,7 @@ theorem ok_takenWith {t : Core.Time} {row : Row} (hT : Taken s e.report) (he : e
     obtain ⟨o, ho, hfo⟩ := mem_emitted hf
     obtain ⟨hol, hm⟩ := List.mem_filter.mp ho
     have hfc : f.close = (closeOf s.issue Core.Advanced o).close := by rw [hfo]
-    exact Or.inl ⟨o, hol, by rw [hfc]; rfl, Or.inr ⟨by rw [hfc]; rfl, he, hT, hm⟩⟩
+    exact Or.inl ⟨o, hol, by rw [hfc]; rfl, Or.inr (Or.inl ⟨by rw [hfc]; rfl, he, hT, hm⟩)⟩
   · intro f hf hk
     simp only [List.nil_append] at hf
     exact absurd ((mem_emitted_close hf).symm.trans hk) (by decide)

@@ -41,13 +41,18 @@ theorem poison_ends {l : List Effect} {d : Int64} (h : EndsFailed l d) : EndsFai
   exact ⟨poisonOpen e, by simp only [List.getLast?_map, he, Option.map_some], hk, hr, hd⟩
 
 def poisonedReturn : ReturnFn := fun st ti rt c reason ended worked =>
-  let out := returnWork st ti rt c reason ended worked
-  { out with effects := out.effects.map poisonOpen }
+  match deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c worked with
+  | some deferred => deferred
+  | none =>
+    let out := returnWork st ti rt c reason ended worked
+    { out with effects := out.effects.map poisonOpen }
 
 theorem poisoned_return_rule : ReturnRule poisonedReturn := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hd, hp, hs, hc0, he, hn⟩ :=
-    return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  have h := return_rule st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  cases hCI : deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c worked <;>
+    simp only [poisonedReturn, hCI] at h ⊢
+  obtain ⟨hd, hp, hs, hc0, he, hn⟩ := h
   refine ⟨hd, hp, ?_, hc0, poison_ends he, ?_⟩
   · change starts _ st < ((returnWork st ti rt c reason ended worked).effects.map poisonOpen).countP (isStart _)
     rw [poison_count]
@@ -58,8 +63,10 @@ theorem poisoned_return_rule : ReturnRule poisonedReturn := by
 
 theorem poisoned_return_exact : ReturnExactR2 poisonedReturn := by
   intro st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
-  obtain ⟨hs, hw, ho⟩ :=
-    returnExact_r2 return_exact st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  have h := returnExact_r2 return_exact st ti rt c reason ended worked hti hfirst himp hok hN hsteps hw hwrt
+  cases hCI : deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c worked <;>
+    simp only [poisonedReturn, hCI] at h ⊢
+  obtain ⟨hs, hw, ho⟩ := h
   refine ⟨fun id => ?_, ?_, fun h => poison_opens (ho h)⟩
   · change ((returnWork st ti rt c reason ended worked).effects.map poisonOpen).countP (isStart id) = _
     rw [poison_count]

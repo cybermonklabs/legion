@@ -145,7 +145,7 @@ theorem attestedInputs_shape {s s' : State} (ha : s.attests = s'.attests) (h : s
   unfold attestedInputs
   rw [ha, stepAt_shape htu, implements_shape htu, lastImplementation_shape htu, (shape_eq htu).1,
     integrationAttestationTargets_congr (ids_of_shape h) (shape_eq htu).2.1 (shape_targets htu)
-      (implementationInputs_shape h htu)]
+      (fun id => implements_shape (taskOf_shape h id).2)]
 
 /-- What every attester reads, and the passes it holds at a head, are the same in two states of the same attests,
 shapes and evidence. -/

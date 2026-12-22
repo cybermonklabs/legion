@@ -86,6 +86,41 @@ def ReportTaken (s : State) (t : Task) : Prop :=
 
 instance (s : State) (t : Task) : Decidable (ReportTaken s t) := by unfold ReportTaken; infer_instance
 
+/-- `ci_fix.go`: an active repair can receive its owed start or report from its own matching open run. -/
+def RepairCanMoveAt (s : State) (t : Task) (place : Int64) : Prop :=
+  match t.ciFix with
+  | none => False
+  | some f => CIFix.runsAt t.ciFix place f.entry = true ∧
+      ((∃ o ∈ s.owed, repairOwedMatch t f o = true) ∨
+        ∃ r ∈ s.openRuns, r.task = t.id ∧ r.place = place ∧ r.entry = f.entry ∧
+          r.role = (stepAt t place).1.role ∧ r.generation = s.generation)
+
+instance (s : State) (t : Task) (place : Int64) : Decidable (RepairCanMoveAt s t place) := by
+  unfold RepairCanMoveAt
+  split <;> infer_instance
+
+/-- The task has no matching repair delivery or report; the only possible repair place is the recorded one. -/
+def NoRepairMove (s : State) (t : Task) : Prop :=
+  match t.ciFix with
+  | none => True
+  | some f => ¬ RepairCanMoveAt s t f.place
+
+instance (s : State) (t : Task) : Decidable (NoRepairMove s t) := by
+  unfold NoRepairMove
+  split <;> infer_instance
+
+theorem NoRepairMove.not_at {s : State} {t : Task} (h : NoRepairMove s t) (p : Int64) :
+    ¬ RepairCanMoveAt s t p := by
+  intro hP
+  cases hf : t.ciFix with
+  | none => simpa only [RepairCanMoveAt, hf] using hP
+  | some f =>
+    have hp : f.place = p := by
+      simp only [RepairCanMoveAt, hf, CIFix.runsAt, Option.any_some, Bool.and_eq_true, beq_iff_eq] at hP
+      exact hP.1.1.1.1
+    exact (show ¬ RepairCanMoveAt s t f.place by simpa only [NoRepairMove, hf] using h) (hp.symm ▸ hP)
+
+
 /-! ## M2: a held start and what holds its agent -/
 
 /-- The agent the held start at index `i` waits for, as `agentWaitReady` reads it (`Step.lean:161-168`): the agent its
@@ -110,7 +145,9 @@ instance (s : State) (t : Task) (i : Nat) : Decidable (HeldStart s t i) := by un
 /-- An occupant of the running steps holds the agent the held start at index `i` waits for (`agentRunning`'s branch
 over the record's running steps, `Step.lean:40-45`). -/
 def OccupantHolds (s : State) (i : Nat) (a : AgentOccupant) : Prop :=
-  a ∈ s.runningAgents ∧ a.task ≠ (s.agentWaiters.getD i default).task ∧ a.childrenHeld = false ∧
+  a ∈ s.runningAgents ∧
+    (a.task ≠ (s.agentWaiters.getD i default).task ∨ a.place ≠ (s.agentWaiters.getD i default).place) ∧
+    a.childrenHeld = false ∧
     agentsMatch (heldIdentity s i) { planned := a.agent, claim := a.claimAgent } = true
 
 instance (s : State) (i : Nat) (a : AgentOccupant) : Decidable (OccupantHolds s i a) := by
@@ -243,6 +280,8 @@ inductive NextMove (reaches : Notice → Prop) (s : State) : Task → Prop
       NextMove reaches s t
   /-- M3 -/
   | report {t : Task} : Idle t → ReportOwed s t → NextMove reaches s t
+  /-- A CI repair has its own place, so its start or report can be the task's next move even while the primary waits. -/
+  | ciRepair {t : Task} (place : Int64) : RepairCanMoveAt s t place → NextMove reaches s t
   /-- M4 -/
   | read {t : Task} : Attesting t → ReadDue s t → NextMove reaches s t
   /-- M5 -/
@@ -550,18 +589,28 @@ join the core asked after it ran (`rejoinAttester`, `Attest.lean:805-820`, leave
 started stands at no step and runs nothing, so it is no occupant. The record's running
 steps (`pods.RunningColumn`, `pods/pods.go:385`, read at every load by `corerun/workflowcore/load.go:99-107`) list a
 task whose `step_wait` is empty, and the core forgets an occupant where its task waits for its agent or its
-attestation, or finishes. M2 reads the occupant's task as the one that holds the agent. The occupants are in strictly
-ascending task order, one per task (the column orders by task; `put` and `forgetRunningAgent` find a task's occupant
-only in such a list). Every occupant, one held for its children too (LEGION 2026-12-18 08:34Z, decision 11): the
+attestation, or finishes. The snapshot is ordered by task and place and can also hold a repair at its implementation
+place (`agent_wait.go:76-101`). Every occupant, one held for its children too: the
 loader drops every running step of the task the children wait holds before it marks a step held for children
 (`record/record_holds.go:341-347`, `besidesChildrenWait`, through `record/store.go:632-638` and
 `corerun/workflowcore/load.go:101-109` at daemon-cutover 3e5132c7), so Go never loads an occupant held for its
 children. -/
+def PrimaryOccupantUnique (s : State) (a : AgentOccupant) (t : Task) : Prop :=
+  CIFix.runsAt t.ciFix a.place 0 = false ∧
+    ∀ b ∈ s.runningAgents, b.task = t.id → CIFix.runsAt t.ciFix b.place 0 = false → b = a
+
+instance (s : State) (a : AgentOccupant) (t : Task) : Decidable (PrimaryOccupantUnique s a t) := by
+  unfold PrimaryOccupantUnique
+  infer_instance
+
+/-- `pods.RunningColumn` (`pods.go:451-486`) reads the one primary and separately includes a running repair.
+`forgetRunningAgent` retains every active repair (`agent_wait.go:76-91`). -/
 def Occupants (s : State) : Prop :=
-  s.runningAgents.Pairwise (fun a b => a.task < b.task) ∧
+  s.runningAgents.Pairwise OccupantBefore ∧
   ∀ a ∈ s.runningAgents,
     ∃ t ∈ s.tasks, t.id = a.task ∧
-      (Idle t ∧ (stepAt t t.«at»).2 = true ∨ t.state = TaskRunning ∧ t.wait = WaitJoin)
+      (((Idle t ∧ (stepAt t t.«at»).2 = true) ∨ t.state = TaskRunning ∧ t.wait = WaitJoin) ∧
+        PrimaryOccupantUnique s a t ∨ RepairCanMoveAt s t a.place)
 
 /-- The invariant a fact keeps, the proof's: the contract, no forbidden hold, every task's history, and the running
 steps. The statement starts from `InvL` (`ProgressStated.lean`), without `NoHolds` and `OwesApart`. -/
@@ -739,13 +788,15 @@ verifying while a task of `s` verifies); where it is not given, `decide +kernel`
 theorem not_nextMove {reaches : Notice → Prop} {s : State} {t : Task} (hI : ¬ Idle t)
     (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent)) (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin))
     (hR : ¬ (Attesting t ∧ ReadDue s t)) (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u)
-    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel) :
+    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel)
+    (hFix : NoRepairMove s t := by decide +kernel) :
     ¬ NextMove reaches s t := by
   intro h
   cases h with
   | owed hi _ => exact hI hi
   | held _ hs hw _ _ _ _ => exact hA ⟨hs, hw⟩
   | report hi _ => exact hI hi
+  | ciRepair place h => exact hFix.not_at place h
   | read ha hr => exact hR ⟨ha, hr⟩
   | join hs hw => exact hJ ⟨hs, hw⟩
   | waitsOn _ hw _ => exact hW _ (waitsFor_cases hw).1 (waitsFor_cases hw).2

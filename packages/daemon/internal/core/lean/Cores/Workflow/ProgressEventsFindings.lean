@@ -127,6 +127,7 @@ theorem apart_no_progress (reaches : Notice → Prop) :
     obtain ⟨r, hm, -⟩ := hs
     rw [hr] at hm
     exact absurd hm (List.not_mem_nil)
+  | ciRepair p h => exact (show NoRepairMove (factOf step apart0 apartActs 101 [] []) idleTask from by kdecide).not_at p h
   | read ha _ => exact hA ha
   | join _ hj => exact absurd hj (by kdecide)
   | waitsOn ha _ _ => exact hA ha

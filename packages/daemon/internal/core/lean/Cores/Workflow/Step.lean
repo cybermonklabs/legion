@@ -37,29 +37,33 @@ def startIdentity (s : State) (t : Task) (step : LineStep) (claim : String) : Ag
     | some o => { a with claim := o.claimAgent }
     | none => a
 
-def agentRunning (s : State) (except : String) (identity : AgentIdentity) : Bool := Id.run do
+/-- The place `agent_wait.go:63-68` reads when the running snapshot is unknown. -/
+def runningPrimaryPlace (t : Task) : Int64 :=
+  let (step, ok) := stepAt t t.«at»
+  if ok && t.state == TaskHeldForChildren && step.phase == Merging && !t.ownersRetro then lastImplementation t
+  else t.«at»
+
+/-- `agent_wait.go:59-63`: an active repair occupies its own implementation agent. -/
+def repairRunningAs (t : Task) (identity : AgentIdentity) : Bool :=
+  t.ciFix.any fun f =>
+    CIFix.runsAt t.ciFix f.place 0 &&
+      let (step, ok) := stepAt t f.place
+      ok && agentsMatch identity (agentOfStep step f.claim)
+
+/-- `agent_wait.go:47-76`: the excluded reservation is exactly the requested task and place. -/
+def agentRunning (s : State) (exceptTask : String) (exceptPlace : Int64) (identity : AgentIdentity) : Bool :=
   if s.runningAgentsKnown then
-    for running in s.runningAgents do
-      if running.task != except && !running.childrenHeld &&
-          agentsMatch identity { planned := running.agent, claim := running.claimAgent } then
-        return true
-    return false
-  for task in s.tasks do
-    let mut place := task.«at»
-    let mut step := (stepAt task place).1
-    let mut ok := (stepAt task place).2
-    if ok && task.state == TaskHeldForChildren && step.phase == Merging && !task.ownersRetro then
-      place := lastImplementation task
-      let next := stepAt task place
-      step := next.1
-      ok := next.2
-    if !ok || task.id == except || (task.state != TaskRunning && task.state != TaskHeld &&
-        task.state != TaskHeldForChildren) || task.wait != "" || task.agentHeldByChildren ||
-        step.owner || step.phase == Merging then
-      continue
-    if agentsMatch identity (agentOfStep step (claimOf s task place)) then
-      return true
-  return false
+    s.runningAgents.any fun a =>
+      (a.task != exceptTask || a.place != exceptPlace) && !a.childrenHeld &&
+        agentsMatch identity { planned := a.agent, claim := a.claimAgent }
+  else s.tasks.any fun t =>
+    repairRunningAs t identity ||
+      let place := runningPrimaryPlace t
+      let (step, ok) := stepAt t place
+      ok && (t.id != exceptTask || t.«at» != exceptPlace) &&
+        (t.state == TaskRunning || t.state == TaskHeld || t.state == TaskHeldForChildren) &&
+        t.wait == "" && !t.agentHeldByChildren && !step.owner && step.phase != Merging &&
+        agentsMatch identity (agentOfStep step (claimOf s t place))
 
 /-- Go's `rememberRunningAgent` (`agent_wait.go`): the task occupies the agent its step runs as at its place. The
 claim agent it records is the one the start runs as (`startIdentity`), so a run stored under an agent-named claim
@@ -70,7 +74,7 @@ def rememberRunningAgent (st : Stepping) (t : Task) (step : LineStep) (claim : S
     let a := startIdentity st.s t step claim
     let occupant : AgentOccupant :=
       { task := t.id, place := t.«at», agent := a.planned, claimAgent := a.claim, childrenHeld := false }
-    { st with s.runningAgents := put st.s.runningAgents occupant fun a b => compare a.task b.task }
+    { st with s.runningAgents := put st.s.runningAgents occupant compareOccupants }
 
 def rememberHeldRetroAgent (st : Stepping) (task : String) : Stepping := Id.run do
   if !st.s.runningAgentsKnown then return st
@@ -167,7 +171,7 @@ def agentWaitReady (s : State) (index : Nat) : Bool := Id.run do
   let (step, found) := stepAt t w.place
   let identity : AgentIdentity :=
     if found then startIdentity s t step w.claim else { planned := w.agent, claim := w.claimAgent }
-  if agentRunning s w.task identity then return false
+  if CIFix.runsAt t.ciFix w.place 0 || agentRunning s w.task w.place identity then return false
   for earlier in s.agentWaiters.take index do
     if earlier.generation != s.generation || earlier.childrenHeld || invalidAgentWait s earlier != "" then continue
     let (ti, ok) := taskIndex s.tasks earlier.task
@@ -186,7 +190,7 @@ def agentBusyUnder (s : State) (t : Task) (step : LineStep) (claim : String) (id
     Bool := Id.run do
   if t.id == "" || claim == "" || step.phase == Merging || step.owner then
     return false
-  if agentRunning s t.id identity then return true
+  if CIFix.runsAt t.ciFix t.«at» 0 || agentRunning s t.id t.«at» identity then return true
   if s.runningAgentsKnown then
     for w in s.agentWaiters do
       if w.task != t.id && w.generation == s.generation && !w.childrenHeld &&
@@ -282,16 +286,221 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
     return tellEnded st ended
   return enterReady st t step claim movedBack carried reason ended false default
 
+/-- Go's `lastReport` (`settle.go`). -/
+def lastReport (s : State) (t : Task) : Handoff :=
+  let place := stepCount t
+  let (step, ok) := stepAt t place
+  if !ok then default
+  else
+    let row := rowAt s.rows t.id place step.role
+    let (word, writer) := handoffOf step.phase
+    let word := if writer != step.role then "" else word
+    { word, version := row.version, role := row.role, session := row.session, head := row.commit,
+      verdict := row.verdict, summary := row.summary, body := row.report, record := row.record }
+
+/-- `ci_fix.go:118-124`. -/
+def ciTell (st : Stepping) (place : Int64) (t : Task) (why : String) : Stepping :=
+  let (step, ok) := stepAt t place
+  if !ok then st else
+    let tell : Tell := { claim := claimOf st.s t place, role := step.role, task := t.id, why }
+    (emit st { (default : Effect) with kind := EffectTell, tell }).2
+
+/-- Go's `strings.TrimSpace` removes Unicode White_Space at both ends. -/
+private def goTrimSpace (s : String) : String :=
+  let space := fun (c : Char) =>
+    let n := c.toNat
+    n == 0x20 || (0x09 ≤ n && n ≤ 0x0d) || n == 0x85 || n == 0xa0 || n == 0x1680 ||
+      (0x2000 ≤ n && n ≤ 0x200a) || n == 0x2028 || n == 0x2029 || n == 0x202f || n == 0x205f || n == 0x3000
+  String.ofList ((s.toList.dropWhile space).reverse.dropWhile space).reverse
+
+/-- `ci_fix.go:351-356`. -/
+def ciReportText (r : Handoff) : String :=
+  if r.body == "" && r.summary == "" then "" else
+    "\n\nThe " ++ r.role ++ " reported:\n" ++ goTrimSpace (r.summary ++ "\n" ++ r.body)
+
+/-- `ci_fix.go:126-128`: `%q` on a string slice quotes each element. -/
+def ciBrief (t : Task) (head : String) (checks : List String) : String :=
+  s!"Task {t.id}: CI checks {fmtStrings (checks.map goQuote)} failed at {head}."
+
+/-- `ci_fix.go:130-138`. -/
+def ciOwner (st : Stepping) (t : Task) (head check : String) (detail : String := "") : Stepping :=
+  let mark := ciMark st.s t ToldCIFailure head check
+  if st.s.told.contains mark then st else
+    let notice : Notice := { (default : Notice) with
+      to := st.s.owner
+      kind := NoticeCIFailed
+      task := t.id
+      place := t.«at»
+      why := ciBrief t head [check] ++ detail }
+    (emit { st with s.told := putTold st.s.told mark } { (default : Effect) with kind := EffectNotice, notice }).2
+
+/-- `ci_fix.go:398-400`: only newly emitted starts of this task carry the recheck flag. -/
+def markCIRecheck (task : String) (e : Effect) : Effect :=
+  if e.owe.task == task && (e.kind == EffectOweTask || e.kind == EffectAwaitAgent) then
+    { e with owe.ciRecheck := true }
+  else e
+
+/-- `ci_fix.go:394-402`: start with `enter` and mark the new start effects only. -/
+def enterCI (st : Stepping) (t : Task) (movedBack : Bool) (reason : String) : Stepping :=
+  let next := enter st t movedBack default reason default
+  let effects := (next.effects.drop st.effects.length).map (markCIRecheck t.id)
+  { next with effects := st.effects ++ effects }
+
+/-- `ci_fix.go:624-629`: return the primary cursor and enter the chosen step after the repair. -/
+def returnAfterCI (st : Stepping) (ti : Nat) (t : Task) (target : Int64) (reason : String) : Stepping :=
+  let t := { t with «at» := target, wait := "", state := TaskRunning, pass := t.pass + 1 }
+  enterCI { st with s.tasks := putTask st.s.tasks ti t } t true reason
+
+/-- `ci_fix.go:475-480`: the earliest explicit return, or the first one named. -/
+def earlierCIPlace (a b : Int64) : Int64 := if a == 0 then b else min a b
+
+/-- `ci_fix.go:420-426`: a repair can wake only an actual attesting step. -/
+def ciAttestingPlace (t : Task) : Int64 :=
+  let place := firstAttesting t
+  let (step, ok) := stepAt t place
+  if ok && step.attests then place else 0
+
+/-- `ci_fix.go:387-392`. -/
+def wakeCIAttester (st : Stepping) (ti : Nat) (t : Task) (place : Int64) (why : String) : Stepping :=
+  let t := { t with «at» := place, state := TaskRunning, wait := "" }
+  let st := { st with s.tasks := putTask st.s.tasks ti t }
+  ciTell (enterCI st t false "Follow the separate failure notice for this task.") place t why
+
+/-- `ci_fix.go:358-385`. -/
+def ciAttester (st : Stepping) (ti : Nat) (t : Task) (head : String) (failed : List String) (finished : Bool) :
+    Stepping := Id.run do
+  let mut st := st
+  let place := ciAttestingPlace t
+  let mut fresh := []
+  for check in failed do
+    if finished || place == 0 then st := ciOwner st t head check
+    if place != 0 && !(st.s.told.contains (ciMark st.s t ToldCIAttester head check)) then
+      fresh := fresh ++ [check]
+  if fresh.isEmpty || t.wait == WaitJoin || t.wait == WaitVerifying then return st
+  if !finished && (t.«at» != place || t.wait != "") then return st
+  for check in fresh do
+    st := { st with s.told := putTold st.s.told (ciMark st.s t ToldCIAttester head check) }
+  let why := ciBrief t head fresh ++ " Investigate the failure. If it concerns work you attest, fail this step and name only the affected input tasks."
+  return if finished then wakeCIAttester st ti t place why else ciTell st place t why
+
+/-- `ci_fix.go:258-260`: distinguish the reading of a check from earlier readings at the same head. -/
+def ciFixAt (s : State) (t : Task) (head check : String) : Told :=
+  let ts := (testedStatesOf s.tested t.id (ciHead t)).1
+  let seq := (checkStateOf ts.states check).1.seq
+  ciMark s t ToldCIFixAt head (appendInt seq 0 ++ ":" ++ check)
+
+/-- `ci_fix.go:225-256`: attach newly failed checks, then start the original implementer when it is free. -/
+def addFixChecks (st : Stepping) (ti : Nat) (f : CIFix) (t : Task) (failed : List String) : Stepping := Id.run do
+  let mut st := st
+  let mut next := f
+  for check in failed do
+    let mark := ciMark st.s t ToldCIFix f.head check
+    if st.s.told.contains mark || next.checks.contains check then continue
+    next := { next with checks := next.checks ++ [check] }
+    st := { st with s.told := putTold (putTold st.s.told mark) (ciFixAt st.s t f.head check) }
+    if next.entry > 0 then
+      st := ciTell st f.place t (ciBrief t f.head [check] ++ " Take this check in the same fix.")
+  st := { st with s.tasks := putTask st.s.tasks ti { t with ciFix := some next } }
+  if next.entry > 0 || next.checks.isEmpty then return st
+  let step := (stepAt t f.place).1
+  if agentRunning st.s "" 0 (agentOfStep step f.claim) then return st
+  let entry := max (highestEntry st.s.runs step.role) (roleEntry st.s.entries step.role) + 1
+  let run : Run := { (default : Run) with
+    task := t.id
+    place := f.place
+    role := step.role
+    claim := f.claim
+    entry
+    phase := step.phase
+    given := true }
+  st := { st with
+    s.runs := putRun st.s.runs run
+    s.tasks := putTask st.s.tasks ti { t with ciFix := some { next with entry } } }
+  st := rememberRunningAgent st { (default : Task) with id := t.id, «at» := f.place } step f.claim
+  let reason := ciBrief t f.head next.checks ++
+    " Use the task's working copy at this head. Read the job log. Fix failures caused by this change. Push a repair to the task branch. " ++
+    "For a failure outside the change, push nothing. Record that failure before a rerun. Rerun the job at most once at this head." ++
+    ciReportText next.stepReport
+  return owe st EffectOweTask { (default : Owe) with
+    claim := f.claim
+    role := step.role
+    task := t.id
+    place := f.place
+    entry
+    phase := step.phase
+    fixHead := f.head
+    fixChecks := next.checks
+    reason }
+
+/-- `ci_fix.go:167-173,192-199`: tell the worker each ended failure once for this entry and head. -/
+def tellCIStepFailures (st : Stepping) (t : Task) (head : String) (place entry : Int64) (failed : List String) :
+    Stepping :=
+  failed.foldl (fun st check =>
+    let mark := ciMark st.s t ToldCIStep head (appendInt entry 0 ++ ":" ++ check)
+    if st.s.told.contains mark then st else
+      ciTell { st with s.told := putTold st.s.told mark } place t (ciBrief t head [check])) st
+
+/-- `ci_fix.go:177-223`: settle a task with no current repair. `resume` applies an already cleared pass. -/
+def settleTaskCIWithoutFix (resume : Stepping → Nat → Handoff → Stepping) (st : Stepping) (ti : Nat)
+    (t : Task) (head : String) (failed : List String) : Stepping := Id.run do
+  let mut st := st
+  if failed.isEmpty then
+    if t.wait == WaitCI && !ciBlocked st.s t then return resume st ti (lastReport st.s t)
+    return st
+  let i := t.line.findIdx? (·.implements)
+  let first := i.elim 0 fun n => Int64.ofNat (n + 1)
+  let step := (stepAt t t.«at»).1
+  let finished := t.state == TaskPassed || t.wait == WaitCI || waitsAtMergeGate t
+  if step.phase == Retro || step.phase == Merging then
+    return failed.foldl (fun st check => ciOwner st t head check) st
+  if step.implements && !finished then
+    let entry := (entryRun st.s.runs t.id t.«at» step.role).1.entry
+    return tellCIStepFailures st t head t.«at» entry failed
+  if first == 0 then return ciAttester st ti t head failed finished
+  if finished || (t.«at» > first && isStepPlace t t.«at») then
+    let mut fresh := []
+    for check in failed do
+      if !(st.s.told.contains (ciMark st.s t ToldCIFix head check)) then
+        fresh := fresh ++ [check]
+      else if finished && !(st.s.told.contains (ciFixAt st.s t head check)) then
+        st := ciOwner st t head check
+    if fresh.isEmpty then return st
+    let f : CIFix := { (default : CIFix) with place := first, head, claim := claimOf st.s t first }
+    st := addFixChecks st ti f t fresh
+    if ((st.s.tasks.getD ti default).ciFix.getD default).entry == 0 then
+      st := ciTell st first t (ciBrief t head fresh ++ " A fix is waiting for you to finish your other step.")
+    if !finished then
+      st := ciTell st t.«at» t (ciBrief t head fresh ++
+        " The implementer is taking the fix. Continue at the commit your step names; leave these failures to the fix and do not push to the task branch.")
+  return st
+
+/-- `ci_fix.go:153-176`: keep the current repair, or clear an unstarted repair for an old head. -/
+def settleTaskCI (resume : Stepping → Nat → Handoff → Stepping) (st : Stepping) (ti : Nat) (task : Task) :
+    Stepping :=
+  let head := ciHead task
+  let failed := ciFailures st.s task
+  match task.ciFix with
+  | none => settleTaskCIWithoutFix resume st ti task head failed
+  | some f =>
+    if f.endHead != "" then st
+    else if f.entry == 0 && f.head != head then
+      let t := { task with ciFix := none }
+      let target := if f.received then earlierCIPlace f.returnTo f.place else f.returnTo
+      if target != 0 then
+        returnAfterCI st ti t target ("The task head changed before its CI fix started." ++ ciReportText f.stepReport)
+      else settleTaskCIWithoutFix resume { st with s.tasks := putTask st.s.tasks ti t } ti t head failed
+    else if f.head == head then addFixChecks st ti f task failed
+    else tellCIStepFailures st task head f.place f.entry failed
+
 /-- Go's `moveOn`: the run of the step it left ends as `worked` says, passed unless the caller named
 another result. A task that moves on, or finishes past its last place, leaves its place: each start still owed to it
 there is mooted, no longer wanted, before the move writes it (LEGION's decision of 2026-12-19 04:37:14Z, #10082
 design row 3: no obligation outlives its task's standing). -/
-def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
-  let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
+def moveOnPrimary (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (held, st) := passAttested st ti
   if held then
-    if !waited then
+    if !waited && worked.role != "" then
       return (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
     return st
   let mut st := st
@@ -306,8 +515,186 @@ def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (work
     t := { t with «at» := t.«at» + 1 }
     st := { st with s.tasks := putTask st.s.tasks ti t }
     st := enter st t false carried "" ended
-  st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
+  if worked.role != "" then
+    st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
   return st
+
+/-- `ci_fix.go:437-442`: the caller has cleared the CI gate and repair. -/
+def resumeCIPass (st : Stepping) (ti : Nat) (carried : Handoff) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  moveOnPrimary { st with s.tasks := putTask st.s.tasks ti { t with wait := "" } } ti carried default default
+
+/-- `ci_fix.go:140-151`: settle each live task's CI in task order. -/
+def settleCI (st : Stepping) : Stepping := Id.run do
+  if !st.s.leavesCI || st.s.outOfWorkflow || st.s.lingers || st.s.treeWaits then return st
+  let mut st := st
+  for ti in [0:st.s.tasks.length] do
+    let t := st.s.tasks.getD ti default
+    if (t.state == TaskRunning || t.state == TaskPassed) && !onMain t then
+      st := settleTaskCI resumeCIPass st ti t
+  return st
+
+/-- `ci_fix.go:512-538`: join the completed repair with the primary step's deferred move. -/
+def afterCIFix (st : Stepping) (ti : Nat) : Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let some f := t.ciFix | return st
+  if f.endHead == "" || (!f.deferred && t.wait != WaitCI && t.state != TaskPassed && !waitsAtMergeGate t) then
+    return st
+  let target := if (f.head != f.endHead || f.received) && isStepPlace t (f.place + 1) then
+    earlierCIPlace f.returnTo (f.place + 1) else f.returnTo
+  let mut t := { t with ciFix := none }
+  if target != 0 then
+    if target > f.place && f.head != f.endHead && f.report.verdict != VerdictFail then
+      t := { t with passedHead := f.endHead, passedHeadOnMain := false }
+    return returnAfterCI st ti t target ("Continue the task at " ++ f.endHead ++ " after its CI fix." ++
+      ciReportText f.report ++ ciReportText f.stepReport)
+  if f.head != f.endHead && f.report.verdict != VerdictFail && (t.state == TaskPassed || waitsAtMergeGate t) then
+    t := { t with passedHead := f.endHead, joinedHead := f.endHead, passedHeadOnMain := false }
+  let st := { st with s.tasks := putTask st.s.tasks ti t }
+  if f.deferred && (st.s.attests || isStepPlace t (t.«at» + 1) || !ciBlocked st.s t) then
+    return resumeCIPass st ti f.stepReport
+  return st
+
+/-- `ci_fix.go:480-510`. -/
+def deferCITransition (st : Stepping) (ti : Nat) (target : Int64) (carried : Handoff) (worked : StepRecord) :
+    Option Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  let some f := t.ciFix | return none
+  if target == 0 && f.endHead == "" && isStepPlace t (t.«at» + 1) &&
+      !(stepAt t (t.«at» + 1)).1.implements then return none
+  let mut next := { f with deferred := true, stepReport := carried }
+  let mut worked := worked
+  let mut st := st
+  if target != 0 then
+    worked := { worked with result := ResultFailed }
+    if target == f.place && f.endHead == "" then
+      next := { next with received := true }
+      if f.entry > 0 then st := ciTell st f.place t (ciReportText carried)
+    else
+      next := { next with returnTo := earlierCIPlace next.returnTo target }
+  st := { st with s.tasks := putTask st.s.tasks ti { t with ciFix := some next, wait := WaitCI } }
+  st := forgetRunningAgent st t.id
+  if worked.entry > 0 then
+    st := (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2
+  return some (afterCIFix st ti)
+
+/-- `step.go:332`: a non-attesting plan holds its final, unmerged pass until CI clears. -/
+def parksCIPass (s : State) (t : Task) : Bool :=
+  !s.attests && isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1) && !onMain t && ciBlocked s t
+
+/-- `ci_fix.go:496-504`: keep the last completion at its place and end that run once. -/
+def parkCIPass (st : Stepping) (ti : Nat) (t : Task) (ended : Notice) (worked : StepRecord) : Stepping :=
+  let parked := { t with wait := WaitCI }
+  let st := forgetRunningAgent { st with s.tasks := putTask st.s.tasks ti parked } t.id
+  if t.wait != WaitCI && worked.entry > 0 then
+    tellEnded (emit st { (default : Effect) with kind := EffectEndStep, step := worked }).2 ended
+  else st
+
+/-- `step.go:326-335`: first defer to a repair; otherwise park the last pass if its check gate holds. -/
+def moveOnCI (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) :
+    Option Stepping :=
+  match deferCITransition st ti 0 carried worked with
+  | some next => some next
+  | none =>
+    let t := st.s.tasks.getD ti default
+    if parksCIPass st.s t then
+      let parked := parkCIPass st ti t ended worked
+      some (settleTaskCI resumeCIPass parked ti (parked.s.tasks.getD ti default))
+    else none
+
+/-- `step.go:322-358`: apply the CI move before trying the primary move. -/
+def moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping :=
+  let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
+  match moveOnCI st ti carried ended worked with
+  | some next => next
+  | none => moveOnPrimary st ti carried ended worked
+
+/-- `step.go` calls `reportCIFix` before classifying the primary report; `ci_fix.go:444-448` matches its run. -/
+def repairReportOf (s : State) (t : Task) (r : Report) : Option CIFix :=
+  if s.lingers || s.outOfWorkflow || (t.state != TaskRunning && t.state != TaskPassed) then none
+  else t.ciFix.filter fun f => CIFix.runsAt t.ciFix f.place r.entry && r.entry == f.entry &&
+    r.claim == f.claim && (stepAt t f.place).1.role == r.role
+
+/-- `ci_fix.go:154-174`: after a same-head report, read the rerun or ask for its bound. -/
+def checkUnchangedFix (st : Stepping) (t : Task) (f : CIFix) : Stepping := Id.run do
+  if f.endHead != f.head || ciHead t != f.head then return st
+  let ts := (testedStatesOf st.s.tested t.id f.head).1
+  let mut st := st
+  for check in f.checks do
+    if st.s.told.contains (ciMark st.s t ToldCIFailure f.head check) then continue
+    let state := (checkStateOf ts.states check).1
+    if state.state == stateYes then continue
+    if ciJobFailed state then
+      st := ciOwner st t f.head check
+    else
+      st := askTestingBound st { (default : TestingWait) with
+        task := t.id
+        entry := f.entry
+        completed := st.«at»
+        tested := f.head
+        fixCheck := check
+        generation := st.s.generation }
+  return st
+
+/-- `ci_fix.go:176-192`: a rerun bound may tell the owner once for the unchanged task and head. -/
+def ciFixBound (st : Stepping) (w : TestingWait) : Stepping := Id.run do
+  if !st.s.leavesCI || st.s.outOfWorkflow || st.s.lingers || st.s.generation != w.generation then return st
+  let (t, ok) := taskOf st.s.tasks w.task
+  if !ok || (t.state != TaskRunning && t.state != TaskPassed) || onMain t || ciHead t != w.tested then return st
+  let ts := (testedStatesOf st.s.tested t.id w.tested).1
+  if !ts.setKnown || !ts.checks.contains w.fixCheck then return st
+  let state := (checkStateOf ts.states w.fixCheck).1
+  return if state.state == stateYes then st
+    else ciOwner st t w.tested w.fixCheck " Dispatch still has no passing result after the fix."
+
+/-- `ci_fix.go:519-530`: a matching repair report can still be refused before ending its step. -/
+def repairReportRefusal (s : State) (t : Task) (f : CIFix) (r : Report) : String × String :=
+  let current := ciHead t
+  if current == "" || r.commit != current then
+    ("HANDOFF_CI_HEAD_CHANGED", s!"Task {t.id} no longer holds repair commit {r.commit}. Complete again at its current head.")
+  else if r.returnTo > 0 then
+    let words := returnRefusal s.issue t f.place (stepAt t f.place).1.phase r.returnTo
+    if words == "" then ("", "") else ("RETURN_REFUSED", words)
+  else ("", "")
+
+/-- `ci_fix.go`: the repair spends only the owe for its task, implementation place, and entry. -/
+def repairOwedMatch (t : Task) (f : CIFix) (o : Owed) : Bool :=
+  o.task == t.id && o.place == f.place && o.entry == f.entry
+
+/-- `ci_fix.go:449-471`: spend the matched repair report, not the primary step's report. -/
+def reportCIFix (st : Stepping) (ti : Nat) (t : Task) (f : CIFix) (r : Report) : Stepping := Id.run do
+  let head := r.commit
+  let report : Handoff := { (default : Handoff) with
+    role := r.role
+    summary := r.summary
+    body := r.body
+    head
+    verdict := r.verdict
+    version := r.version
+    session := r.session }
+  let mut next := { f with endHead := head, report }
+  let mut result := ResultPassed
+  if r.verdict == VerdictFail then
+    result := ResultFailed
+    next := { next with returnTo := earlierCIPlace f.returnTo (if r.returnTo == 0 then f.place else r.returnTo) }
+  let mut st := closeOwed (spend st r) (repairOwedMatch t f) Core.Advanced
+  let step : StepRecord := { (default : StepRecord) with
+    task := t.id
+    place := f.place
+    role := r.role
+    claim := r.claim
+    entry := f.entry
+    result
+    record := r.record
+    commit := head
+    fixChecks := next.checks }
+  st := (emit st { (default : Effect) with kind := EffectEndStep, step }).2
+  if st.s.runningAgentsKnown then
+    if let some i := st.s.runningAgents.findIdx? (fun a => a.task == t.id && a.place == f.place) then
+      st := { st with s.runningAgents := st.s.runningAgents.take i ++ st.s.runningAgents.drop (i + 1) }
+  st := { st with s.tasks := putTask st.s.tasks ti { t with ciFix := some next } }
+  st := checkUnchangedFix st t next
+  return afterCIFix st ti
 
 /-- Go's backward search, in `returnAttested`, of the effects from `from` on for the last `owe_task`
 of `id`, which then carries `why`. -/
@@ -427,6 +814,8 @@ is mooted, no longer wanted, before the return writes it (`leftFrom`, LEGION 202
 own place, the step run again, leaves nothing, and its entry withdraws the start owed there as any entry does. -/
 def returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Stepping := Id.run do
+  let current := st.s.tasks.getD ti default
+  if let some next := deferCITransition st ti (returnPlace current returnTo) carried worked then return next
   let waited := (st.s.tasks.getD ti default).wait == WaitAttestation
   let (returned, st) := returnAttested st ti carried
   if returned then
@@ -834,27 +1223,148 @@ def testingEventStep (st : Stepping) (ti : Nat) (e : TestingEvent) : Bool × Ste
     return (false, st)
   return decideTesting st ti e.cause
 
+/-- `ci_fix.go:262-285`: return a blocked merge to its first attester, not to already merged inputs. -/
+def ciMergeReturn (st : Stepping) (w : TestingWait) : Stepping := Id.run do
+  let (ti, ok) := taskIndex st.s.tasks w.task
+  if !ok || st.s.outOfWorkflow || st.s.lingers then return st
+  let t := st.s.tasks.getD ti default
+  if t.state != TaskRunning || standing t != Merging || implements t || onMain t || ciHead t != w.tested then
+    return st
+  let (entry, found) := entryRun st.s.runs t.id t.«at» Merger
+  let place := ciAttestingPlace t
+  if !found || entry.entry != w.entry || place == 0 then return st
+  let told := (ciFailures st.s t ++ [""]).foldl (fun marks check =>
+    putTold marks (ciMark st.s t ToldCIAttester w.tested check)) st.s.told
+  let st := mootOwed { st with s.told := told } (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
+  let step : StepRecord := { (default : StepRecord) with
+    task := t.id
+    place := t.«at»
+    role := Merger
+    claim := entry.claim
+    entry := entry.entry
+    result := ResultFailed
+    commit := w.tested }
+  let st := (emit st { (default : Effect) with kind := EffectEndStep, step }).2
+  return wakeCIAttester st ti t place (s!"Task {t.id} cannot merge at {w.tested}: {w.reason}. Investigate and name only the affected inputs in a failed attestation.")
+
+/-- `ci_fix.go:313-319`. -/
+def ciReviewHead (fixHead endHead current : String) : String :=
+  if endHead != "" && endHead != current && fixHead != current then "" else fixHead
+
+/-- `ci_fix.go:321-349`: decide the completed review at its pinned head. -/
+def ciReviewResult (st : Stepping) (task : String) : Stepping := Id.run do
+  let (ti, ok) := taskIndex st.s.tasks task
+  if !ok || st.s.lingers || st.s.outOfWorkflow then return st
+  let t := st.s.tasks.getD ti default
+  let some f := t.ciFix | return st
+  if t.state != TaskRunning || t.wait != "" || standing t != Reviewing then return st
+  let row := rowAt st.s.rows t.id t.«at» Reviewer
+  if row.completed == 0 || row.decision.state == "" || row.decision.head != ciReviewHead f.head f.endHead (ciHead t) then
+    return st
+  let report : Handoff := {
+    word := (handoffOf Reviewing).1
+    role := row.role
+    version := row.version
+    session := row.session
+    head := row.commit
+    summary := row.summary
+    body := row.report
+    verdict := row.verdict }
+  let entry := (entryRun st.s.runs t.id t.«at» Reviewer).1
+  let (ended, worked) := endingOf st.s t Reviewing row entry
+  if row.decision.state == DecisionApproved then
+    let (approved, st) := approveAttestation st t row
+    return if approved then moveOn st ti report ended worked else st
+  if row.decision.state == DecisionChangesRequested then
+    let report := { report with summary := goTrimSpace (report.summary ++ "\n" ++ row.decision.body) }
+    return returnWork st ti row.returnTo report row.decision.body ended worked
+  return st
+
+/-- `ci_fix.go:404-422`. -/
+def ciStepReturn (st : Stepping) (w : TestingWait) : Stepping := Id.run do
+  let (ti, ok) := taskIndex st.s.tasks w.task
+  if !ok || st.s.outOfWorkflow || st.s.lingers then return st
+  let t := st.s.tasks.getD ti default
+  let (step, ok) := stepAt t t.«at»
+  if !ok || t.ciFix.isNone || w.number ≤ 0 || w.number ≥ t.«at» then return st
+  let (entry, found) := entryRun st.s.runs t.id t.«at» step.role
+  if !found || entry.entry != w.entry then return st
+  let carried : Handoff := { (default : Handoff) with role := step.role, summary := w.reason }
+  let worked := (endingOf st.s t step.phase (rowAt st.s.rows t.id t.«at» step.role) entry).2
+  return (deferCITransition st ti w.number carried { worked with claim := entry.claim }).getD st
+
+/-- `ci_fix.go:297-311`: record failures of already merged inputs as defects. -/
+def ciMergedDefects (st : Stepping) (t : Task) (r : Report) : Bool × Stepping := Id.run do
+  let mut st := st
+  let mut all := true
+  for id in r.failedTasks do
+    let (input, ok) := taskOf st.s.tasks id
+    if !ok || !onMain input then
+      all := false
+      continue
+    let body := s!"Task {t.id} reported a CI failure of input {id}, which is already on main." ++
+      ciReportText { (default : Handoff) with role := r.role, summary := r.summary, body := r.body }
+    let message : Message := { (default : Message) with role := r.role, body }
+    let step : StepRecord := { (default : StepRecord) with commit := r.commit }
+    st := (emit st { (default : Effect) with kind := EffectCIMergedDefect, message, step }).2
+    let notice : Notice := { (default : Notice) with
+      to := st.s.owner
+      kind := "defect-reported"
+      task := t.id
+      place := t.«at»
+      why := body }
+    st := (emit st { (default : Effect) with kind := EffectNotice, notice }).2
+  return (all, st)
+
+def reportCIMergedDefects (st : Stepping) (t : Task) (r : Report) : Bool × Stepping :=
+  if ciInputFailure st.s t r then ciMergedDefects st t r else (false, st)
+
+/-- A marked CI input failure keeps the verdict in the report rather than handing it to a serial check decision. -/
+def reportTesterRecord (ciFail : Bool) (t : Task) (r : Report) (reported : Phase) (row : Row)
+    (kept : List Attestation) : Row × List Attestation :=
+  if ciFail then
+    ({ row with serial := 0, serialKnown := false, returnTo := 0, testedHead := "" }, kept)
+  else testerRecord t r reported row kept
+
 /-- Go's `testingEvent` (`testing.go`) up to its drop: each task's step (`testingEventStep`) in task order, and the
 attestations settled where a decision moved a task. Go writes this inline in `testingEvent`; the copy names it so that
 `TestingRules.wait_bound_drops_its_wait` reads the drop alone. -/
 def testingDecisions (s : State) («at» : Core.Time) (e : TestingEvent) : Stepping := Id.run do
   let mut st : Stepping := { s, effects := [], «at» }
+  st := settleCI st
   let mut moved := false
   for ti in [0:st.s.tasks.length] do
     let (decided, next) := testingEventStep st ti e
     st := next
     if decided then
       moved := true
-  if moved then
+  if moved || st.s.leavesCI then
     st := settleAttestations st
   return st
 
-/-- Go's `testingEvent` (`testing.go`): the decisions (`testingDecisions`), then a wait's bound drops that wait from the
-pending bounds, last. -/
+/-- `testing.go:366-405`: repair commands take their own branch before testing decisions. -/
+def testingDispatch (s : State) («at» : Core.Time) (e : TestingEvent) : Stepping :=
+  let init : Stepping := { s, effects := [], «at» }
+  if e.cause == CauseMergeReturn then ciMergeReturn init e.wait
+  else if e.cause == CauseCIReview then ciReviewResult init e.wait.task
+  else if e.cause == CauseCIStepReturn then ciStepReturn init e.wait
+  else testingDecisions s «at» e
+
+/-- A testing wait bound drops the matching wait after it decides (`testing.go:407-409`). -/
 def testingEvent (s : State) («at» : Core.Time) (e : TestingEvent) : State × List Effect :=
-  let st := testingDecisions s «at» e
-  let st := if e.cause == CauseWaitBound then { st with s.waitBounds := st.s.waitBounds.filter (· != e.wait) } else st
+  let st := testingDispatch s «at» e
+  let st := if e.cause == CauseWaitBound then
+    let st := if e.wait.fixCheck != "" then ciFixBound st e.wait else st
+    { st with s.waitBounds := st.s.waitBounds.filter (· != e.wait) }
+  else st
   (st.s, st.effects)
+
+def branchOnlyImplementation (s : State) (t : Task) : Bool :=
+  s.leavesCI && s.attests && t.id != "" && !merges t && s.pullRequest.state == "" && t.pullState == "" &&
+    (t.branchHeadKnown || t.branchHead != "")
+
+def branchCompletionChanged (s : State) (t : Task) (r : Report) : Bool :=
+  branchOnlyImplementation s t && (t.branchHead == "" || t.branchHead != r.commit)
 
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
@@ -886,6 +1396,11 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   if !found then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (noStepOfPlanWords r.role s.issue)
   let t := s.tasks.getD ti default
+  if let some f := repairReportOf s t r then
+    let (code, words) := repairReportRefusal s t f r
+    if code == "HANDOFF_CI_HEAD_CHANGED" then return refuse st 409 code words
+    if code != "" then return refuseSpent st r code words
+    return settleStep (settleCI (reportCIFix st ti t f r))
   if t.state == TaskPassed then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (passedWords t.id s.issue)
   let stands := standing t
@@ -934,6 +1449,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let current := reported == stands
   if !current && !leftItsPhase s t row entry r then
     return refuseSpent st r "HANDOFF_NOT_CURRENT_PHASE" (notCurrentPhaseWords r.role stands s.issue)
+  if current && stands == Implementing && branchCompletionChanged s t r then
+    return refuse st 409 "HANDOFF_BRANCH_HEAD_CHANGED"
+      (s!"Task {t.id} no longer holds completion commit {r.commit}. Complete again at its current branch head.")
   if s.lingers then
     return refuseSpent st r "TREE_LINGERING" (lingeringWords s.tree r.role reported s.issue)
   if r.returnTo > 0 then
@@ -969,8 +1487,9 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   row := { row with claim := r.claim, commit := r.commit, verdict := r.verdict, summary := r.summary }
   row := { row with record := r.record, version := r.version, report := r.body, session := r.session }
   row := { row with completed := «at», failedTasks := r.failedTasks }
-  let statesRecord := statesDecide r && reported == Testing
-  let (recorded, kept) := testerRecord t r reported row kept
+  let ciFail := ciInputFailure st.s t r
+  let statesRecord := statesDecide r && reported == Testing && !ciFail
+  let (recorded, kept) := reportTesterRecord ciFail t r reported row kept
   row := recorded
   if endsRetro then
     row := { row with rating := r.rating, reason := r.reason }
@@ -1016,7 +1535,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   else if stands == Implementing then
     if r.gitHubUnread && pr.state == PullRequestOpen && pr.head != r.commit then
       st := tellPullRequestAtAnotherHead st t r.commit pr
-    else if appliesImplementation pr then
+    else if branchOnlyImplementation s t || appliesImplementation pr then
       st := moveOn st ti carried ended worked
   else if stands == Testing || stands == StepPhase then
     if stands == StepPhase then
@@ -1026,9 +1545,11 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     else if r.verdict == VerdictPass then
       st := moveOn st ti carried ended worked
     else if r.verdict == VerdictFail then
-      st := returnWork st ti r.returnTo carried "" ended worked
+      let (mergedDefects, next) := reportCIMergedDefects st t r
+      st := if mergedDefects then moveOn next ti carried ended { worked with result := ResultFailed }
+        else returnWork next ti r.returnTo carried "" ended worked
   else if stands == Reviewing then
-    st := settleRound st ti row before «at» carried ended worked
+    st := if t.ciFix.isSome then ciReviewResult st t.id else settleRound st ti row before «at» carried ended worked
   if stands == Retro && r.rating != 0 then
     st := (emit st { (default : Effect) with
       kind := EffectRateRetro
@@ -1128,6 +1649,11 @@ def stepStanding (t : Task) : Int64 × Bool :=
   else if !(stepAt t t.«at»).2 then (0, false)
   else (t.«at», true)
 
+/-- `settle.go:197-200`: a running or passed task can still run its CI repair at another place. -/
+def activeCIRun (s : State) (t : Task) (r : OpenRun) : Bool :=
+  !s.lingers && !s.outOfWorkflow && (t.state == TaskRunning || t.state == TaskPassed) &&
+    CIFix.runsAt t.ciFix r.place r.entry
+
 /-- Go's `runOver` (`settle.go`): `starting` is the place a start runs again, where a settle before a
 start names one. -/
 def runOver (s : State) (r : OpenRun) (starting : Option StartPlace) : Bool :=
@@ -1139,9 +1665,11 @@ def runOver (s : State) (r : OpenRun) (starting : Option StartPlace) : Bool :=
     if !ok then true
     else
       let t := s.tasks.getD ti default
-      let (place, stands) := stepStanding t
-      if !stands || place != r.place then true
-      else s.lingers && ((stepAt t place).1.phase != Merging || s.mergeCannotLand)
+      if activeCIRun s t r then false
+      else
+        let (place, stands) := stepStanding t
+        if !stands || place != r.place then true
+        else s.lingers && ((stepAt t place).1.phase != Merging || s.mergeCannotLand)
 
 /-- Go's `endedInStep` (`settle.go`): an end_step of `r`'s task and place among the first `settled`
 effects, those written before `endOverRuns` began. -/
@@ -1177,18 +1705,6 @@ def endOverRuns (st : Stepping) (starting : Option StartPlace) : Stepping := Id.
   if kept.length != st.s.openRuns.length then
     st := { st with s.openRuns := kept }
   return st
-
-/-- Go's `lastReport` (`settle.go`). -/
-def lastReport (s : State) (t : Task) : Handoff :=
-  let place := stepCount t
-  let (step, ok) := stepAt t place
-  if !ok then default
-  else
-    let row := rowAt s.rows t.id place step.role
-    let (word, writer) := handoffOf step.phase
-    let word := if writer != step.role then "" else word
-    { word, version := row.version, role := row.role, session := row.session, head := row.commit,
-      verdict := row.verdict, summary := row.summary, body := row.report, record := row.record }
 
 /-- Go's `releaseHeldRetro` (`settle.go`). -/
 def releaseHeldRetro (st : Stepping) : Stepping := Id.run do
@@ -1323,7 +1839,7 @@ def returnLacking (st : Stepping) : Stepping := Id.run do
 first, then the attestation settle and the passes after it. -/
 def settle (s : State) (at_ : Core.Time) : State × List Effect :=
   let st : Stepping := { s, effects := [], «at» := at_ }
-  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (releaseVerifying st)) none)))
+  let st := returnLacking (joinCarried (releaseHeldRetro (endOverRuns (settleAttestations (settleCI (releaseVerifying st))) none)))
   (st.s, st.effects)
 
 /-- Go's `settleStart` (`settle.go`): the run end alone, before a start runs `starting` again. -/

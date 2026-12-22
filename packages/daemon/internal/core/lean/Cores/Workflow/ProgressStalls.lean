@@ -136,13 +136,14 @@ unstarted, so idle), and M6 needs a next move of another task of `s`. By inducti
 theorem no_move_all {reaches : Notice → Prop} {s : State}
     (h : ∀ x ∈ s.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
       ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x) ∧
-      ¬ (x.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying)) :
+      ¬ (x.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) ∧ NoRepairMove s x) :
     ∀ x, NextMove reaches s x → x ∉ s.tasks := by
   intro x hx
   induction hx with
   | owed hi _ => exact fun hm => (h _ hm).1 hi
   | held _ hs hw => exact fun hm => (h _ hm).2.1 ⟨hs, hw⟩
   | report hi _ => exact fun hm => (h _ hm).1 hi
+  | ciRepair p hFix => exact fun hm => (h _ hm).2.2.2.2.2.not_at p hFix
   | read ha hr => exact fun hm => (h _ hm).2.2.2.1 ⟨ha, hr⟩
   | join hs hw => exact fun hm => (h _ hm).2.2.1 ⟨hs, hw⟩
   | waitsOn _ hw _ ih => exact fun _ => ih hw.mem
@@ -150,14 +151,14 @@ theorem no_move_all {reaches : Notice → Prop} {s : State}
   | mergeQueued hq => exact fun hm => (h _ hm).1 hq.1
   | needsWait hu => exact fun hm => (h _ hm).1 hu.idle
   | startReady _ hu => exact fun hm => (h _ hm).1 hu.idle
-  | heldByVerifying hw hv => exact fun hm => (h _ hm).2.2.2.2 ⟨hw, hv⟩
+  | heldByVerifying hw hv => exact fun hm => (h _ hm).2.2.2.2.1 ⟨hw, hv⟩
 
 /-- A task idle at a step that is neither an acceptance, an implementation nor a merge, at a place above 0, has no next
 move where no start is owed to it and its run's report is not owed: M7's notices need an acceptance, an implementation
 or a merge, M8 a merge, and M6 for an unstarted task and M9 need it at place 0. -/
 theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Idle t) (hO : ¬ StartOwed s t)
     (hR : ¬ ReportOwed s t) (hA : phaseAt t ≠ Accepting) (hP : phaseAt t ≠ Implementing) (hM : phaseAt t ≠ Merging)
-    (h0 : t.«at» ≠ 0) : ¬ NextMove reaches s t := by
+    (h0 : t.«at» ≠ 0) (hFix : NoRepairMove s t := by decide +kernel) : ¬ NextMove reaches s t := by
   have hs : t.state = TaskRunning := hI.1
   have hw : t.wait = "" := hI.2
   have hnp : t.state ≠ TaskPassed := by rw [hs]; decide +kernel
@@ -167,6 +168,7 @@ theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
   | owed _ ho => exact hO ho
   | held _ _ hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
   | report _ hr => exact hR hr
+  | ciRepair p h => exact hFix.not_at p h
   | read ha _ => rcases ha with ha | ha
                  · exact hnp ha
                  · exact hna ha.2
@@ -192,7 +194,8 @@ pull request is neither open, merged nor closed: M7's merge notices read its own
 task and M9 need it at place 0, where no step, so no merge, stands. -/
 theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (hI : Idle t) (hO : ¬ StartOwed s t)
     (hR : ¬ ReportOwed s t) (hM : phaseAt t = Merging) (hOp : t.pullState ≠ PullRequestOpen)
-    (hMg : t.pullState ≠ PullRequestMerged) (hCl : t.pullState ≠ PullRequestClosed) (h0 : t.«at» ≠ 0) :
+    (hMg : t.pullState ≠ PullRequestMerged) (hCl : t.pullState ≠ PullRequestClosed) (h0 : t.«at» ≠ 0)
+    (hFix : NoRepairMove s t := by decide +kernel) :
     ¬ NextMove reaches s t := by
   have hs : t.state = TaskRunning := hI.1
   have hw : t.wait = "" := hI.2
@@ -205,6 +208,7 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
   | owed _ ho => exact hO ho
   | held _ _ hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
   | report _ hr => exact hR hr
+  | ciRepair p h => exact hFix.not_at p h
   | read ha _ => rcases ha with ha | ha
                  · exact hnp ha
                  · exact hna ha.2
@@ -232,9 +236,10 @@ the concrete state. -/
 theorem stuck_of {s : State} {t : Task} (hI : ¬ Idle t) (hA : ¬ (t.state = TaskRunning ∧ t.wait = WaitAgent))
     (hJ : ¬ (t.state = TaskRunning ∧ t.wait = WaitJoin)) (hR : ¬ (Attesting t ∧ ReadDue s t))
     (hW : ∀ u ∈ s.tasks, ¬ WaitsForCases s t u)
-    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel) :
+    (hV : ¬ (t.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying) := by decide +kernel)
+    (hFix : NoRepairMove s t := by decide +kernel) :
     ∀ reaches, ¬ NextMove reaches s t :=
-  fun _ => not_nextMove hI hA hJ hR hW hV
+  fun _ => not_nextMove hI hA hJ hR hW hV hFix
 
 /-! ## The steps -/
 

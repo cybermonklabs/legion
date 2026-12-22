@@ -255,16 +255,17 @@ func PutCheckState(w *leancodec.Writer, c workflow.CheckState) {
 	w.String(c.Reason)
 	w.String(c.CICase)
 	w.Bool(c.Ended)
+	w.Int64(c.Seq)
 }
 
 func GetCheckState(r *leancodec.Reader) workflow.CheckState {
-	return workflow.CheckState{Check: r.String(), State: r.String(), Reason: r.String(), CICase: r.String(), Ended: r.Bool()}
+	return workflow.CheckState{Check: r.String(), State: r.String(), Reason: r.String(), CICase: r.String(), Ended: r.Bool(), Seq: r.Int64()}
 }
 
 func MarkCheckState(at int64, c workflow.CheckState) workflow.CheckState {
 	return workflow.CheckState{Check: leancodec.MarkString(at+1, c.Check), State: leancodec.MarkString(at+2, c.State),
 		Reason: leancodec.MarkString(at+3, c.Reason), CICase: leancodec.MarkString(at+4, c.CICase),
-		Ended: leancodec.MarkBool(at+5, c.Ended)}
+		Ended: leancodec.MarkBool(at+5, c.Ended), Seq: leancodec.MarkInt64(at+6, c.Seq)}
 }
 
 func PutFailingCheck(w *leancodec.Writer, c workflow.FailingCheck) {
@@ -292,18 +293,24 @@ func PutTestingWait(w *leancodec.Writer, t workflow.TestingWait) {
 	w.String(t.Tested)
 	w.String(t.Repo)
 	w.Int64(t.Number)
+	w.String(t.Reason)
+	w.String(t.FixCheck)
+	w.Int64(t.Generation)
 }
 
 func GetTestingWait(r *leancodec.Reader) workflow.TestingWait {
 	return workflow.TestingWait{Task: r.String(), Entry: r.Int64(), Completed: core.Time(r.Int64()), Record: r.String(),
-		Serial: r.Int64(), Tested: r.String(), Repo: r.String(), Number: r.Int64()}
+		Serial: r.Int64(), Tested: r.String(), Repo: r.String(), Number: r.Int64(), Reason: r.String(),
+		FixCheck: r.String(), Generation: r.Int64()}
 }
 
 func MarkTestingWait(at int64, t workflow.TestingWait) workflow.TestingWait {
 	return workflow.TestingWait{Task: leancodec.MarkString(at+1, t.Task), Entry: leancodec.MarkInt64(at+2, t.Entry),
 		Completed: core.Time(leancodec.MarkInt64(at+3, int64(t.Completed))), Record: leancodec.MarkString(at+4, t.Record),
 		Serial: leancodec.MarkInt64(at+5, t.Serial), Tested: leancodec.MarkString(at+6, t.Tested),
-		Repo: leancodec.MarkString(at+7, t.Repo), Number: leancodec.MarkInt64(at+8, t.Number)}
+		Repo: leancodec.MarkString(at+7, t.Repo), Number: leancodec.MarkInt64(at+8, t.Number),
+		Reason: leancodec.MarkString(at+9, t.Reason), FixCheck: leancodec.MarkString(at+10, t.FixCheck),
+		Generation: leancodec.MarkInt64(at+11, t.Generation)}
 }
 
 func PutTestingEvent(w *leancodec.Writer, e workflow.TestingEvent) {
@@ -653,6 +660,9 @@ func PutTask(w *leancodec.Writer, t workflow.Task) {
 	w.String(t.PullRepo)
 	w.Int64(t.PullNumber)
 	w.Int64(int64(t.PullReadAt))
+	w.String(t.BranchHead)
+	w.Bool(t.BranchHeadKnown)
+	putCIFix(w, t.CIFix)
 	PutForward(w, t.Forward)
 	w.Bool(t.AttestationTargets != nil)
 	if t.AttestationTargets != nil {
@@ -670,7 +680,8 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 		PullState:    r.String(), PullHead: r.String(), PullMergeForward: GetMergeForward(r),
 		PullMergedIntoIssueBase: r.Bool(), AgentHeldByChildren: r.Bool(), PassedHeadOnMain: r.Bool(),
 		ReadCompared: leancodec.ReadList(r, GetInput), ReadComparedKnown: r.Bool(), PullRepo: r.String(), PullNumber: r.Int64(),
-		PullReadAt: core.Time(r.Int64()), Forward: GetForward(r)}
+		PullReadAt: core.Time(r.Int64()), BranchHead: r.String(), BranchHeadKnown: r.Bool(),
+		CIFix: getCIFix(r), Forward: GetForward(r)}
 	if r.Bool() {
 		t.AttestationTargets = leancodec.ReadList(r, (*leancodec.Reader).String)
 		if t.AttestationTargets == nil {
@@ -681,7 +692,7 @@ func GetTask(r *leancodec.Reader) workflow.Task {
 }
 
 func MarkTask(at int64, t workflow.Task) workflow.Task {
-	targets := leancodec.MarkList(at+28, t.AttestationTargets, leancodec.MarkString)
+	targets := leancodec.MarkList(at+31, t.AttestationTargets, leancodec.MarkString)
 	if t.AttestationTargets != nil && targets == nil {
 		targets = []string{}
 	}
@@ -705,8 +716,50 @@ func MarkTask(at int64, t workflow.Task) workflow.Task {
 		PullRepo:                leancodec.MarkString(at+24, t.PullRepo),
 		PullNumber:              leancodec.MarkInt64(at+25, t.PullNumber),
 		PullReadAt:              core.Time(leancodec.MarkInt64(at+26, int64(t.PullReadAt))),
-		Forward:                 MarkForward(at+27, t.Forward),
+		BranchHead:              leancodec.MarkString(at+27, t.BranchHead),
+		BranchHeadKnown:         leancodec.MarkBool(at+28, t.BranchHeadKnown),
+		CIFix:                   markCIFix(at+29, t.CIFix),
+		Forward:                 MarkForward(at+30, t.Forward),
 		AttestationTargets:      targets}
+}
+
+func putCIFix(w *leancodec.Writer, f *workflow.CIFix) {
+	w.Bool(f != nil)
+	if f == nil {
+		return
+	}
+	w.Int64(f.Place)
+	w.Int64(f.Entry)
+	w.String(f.Claim)
+	w.String(f.Head)
+	leancodec.List(w, f.Checks, (*leancodec.Writer).String)
+	w.String(f.EndHead)
+	w.Bool(f.Received)
+	w.Int64(f.ReturnTo)
+	PutHandoff(w, f.Report)
+	w.Bool(f.Deferred)
+	PutHandoff(w, f.StepReport)
+}
+
+func getCIFix(r *leancodec.Reader) *workflow.CIFix {
+	if !r.Bool() {
+		return nil
+	}
+	return &workflow.CIFix{Place: r.Int64(), Entry: r.Int64(), Claim: r.String(), Head: r.String(),
+		Checks: leancodec.ReadList(r, (*leancodec.Reader).String), EndHead: r.String(), Received: r.Bool(),
+		ReturnTo: r.Int64(), Report: GetHandoff(r), Deferred: r.Bool(), StepReport: GetHandoff(r)}
+}
+
+func markCIFix(at int64, f *workflow.CIFix) *workflow.CIFix {
+	if f == nil {
+		return nil
+	}
+	return &workflow.CIFix{Place: leancodec.MarkInt64(at+1, f.Place), Entry: leancodec.MarkInt64(at+2, f.Entry),
+		Claim: leancodec.MarkString(at+3, f.Claim), Head: leancodec.MarkString(at+4, f.Head),
+		Checks: leancodec.MarkList(at+5, f.Checks, leancodec.MarkString), EndHead: leancodec.MarkString(at+6, f.EndHead),
+		Received: leancodec.MarkBool(at+7, f.Received), ReturnTo: leancodec.MarkInt64(at+8, f.ReturnTo),
+		Report: MarkHandoff(at+9, f.Report), Deferred: leancodec.MarkBool(at+10, f.Deferred),
+		StepReport: MarkHandoff(at+11, f.StepReport)}
 }
 
 func PutForward(w *leancodec.Writer, f workflow.Forward) {
@@ -1090,12 +1143,14 @@ func PutStepRecord(w *leancodec.Writer, s workflow.StepRecord) {
 	w.Int64(s.Rating)
 	w.String(s.Reason)
 	w.Int64(s.Generation)
+	leancodec.List(w, s.FixChecks, (*leancodec.Writer).String)
 }
 
 func GetStepRecord(r *leancodec.Reader) workflow.StepRecord {
 	return workflow.StepRecord{Task: r.String(), Place: r.Int64(), Role: r.String(), Claim: r.String(),
 		Entry: r.Int64(), Result: r.String(), ReturnedTo: r.Int64(), Record: r.String(), Commit: r.String(),
-		Rating: r.Int64(), Reason: r.String(), Generation: r.Int64()}
+		Rating: r.Int64(), Reason: r.String(), Generation: r.Int64(),
+		FixChecks: leancodec.ReadList(r, (*leancodec.Reader).String)}
 }
 
 func MarkStepRecord(at int64, s workflow.StepRecord) workflow.StepRecord {
@@ -1104,7 +1159,8 @@ func MarkStepRecord(at int64, s workflow.StepRecord) workflow.StepRecord {
 		Entry: leancodec.MarkInt64(at+5, s.Entry), Result: leancodec.MarkString(at+6, s.Result),
 		ReturnedTo: leancodec.MarkInt64(at+7, s.ReturnedTo), Record: leancodec.MarkString(at+8, s.Record),
 		Commit: leancodec.MarkString(at+9, s.Commit), Rating: leancodec.MarkInt64(at+10, s.Rating),
-		Reason: leancodec.MarkString(at+11, s.Reason), Generation: leancodec.MarkInt64(at+12, s.Generation)}
+		Reason: leancodec.MarkString(at+11, s.Reason), Generation: leancodec.MarkInt64(at+12, s.Generation),
+		FixChecks: leancodec.MarkList(at+13, s.FixChecks, leancodec.MarkString)}
 }
 
 func PutPullRequestKey(w *leancodec.Writer, k workflow.PullRequestKey) {
@@ -1238,6 +1294,9 @@ func PutOwe(w *leancodec.Writer, o workflow.Owe) {
 	w.Bool(o.MovedBack)
 	PutHandoff(w, o.Report)
 	w.String(o.Reason)
+	w.String(o.FixHead)
+	leancodec.List(w, o.FixChecks, (*leancodec.Writer).String)
+	w.Bool(o.CIRecheck)
 	PutFailedInput(w, o.Failed)
 	w.Bool(o.Resent)
 	w.Bool(o.FromAgentWait)
@@ -1246,7 +1305,8 @@ func PutOwe(w *leancodec.Writer, o workflow.Owe) {
 func GetOwe(r *leancodec.Reader) workflow.Owe {
 	return workflow.Owe{Claim: r.String(), Role: r.String(), Task: r.String(), Place: r.Int64(),
 		Phase: workflow.Phase(r.String()), Entry: r.Int64(), MovedBack: r.Bool(), Report: GetHandoff(r),
-		Reason: r.String(), Failed: GetFailedInput(r), Resent: r.Bool(), FromAgentWait: r.Bool()}
+		Reason: r.String(), FixHead: r.String(), FixChecks: leancodec.ReadList(r, (*leancodec.Reader).String),
+		CIRecheck: r.Bool(), Failed: GetFailedInput(r), Resent: r.Bool(), FromAgentWait: r.Bool()}
 }
 
 func MarkOwe(at int64, o workflow.Owe) workflow.Owe {
@@ -1254,8 +1314,10 @@ func MarkOwe(at int64, o workflow.Owe) workflow.Owe {
 		Task: leancodec.MarkString(at+3, o.Task), Place: leancodec.MarkInt64(at+4, o.Place),
 		Phase: workflow.Phase(leancodec.MarkString(at+5, string(o.Phase))), Entry: leancodec.MarkInt64(at+6, o.Entry),
 		MovedBack: leancodec.MarkBool(at+7, o.MovedBack), Report: MarkHandoff(at+8, o.Report),
-		Reason: leancodec.MarkString(at+9, o.Reason), Failed: MarkFailedInput(at+10, o.Failed), Resent: leancodec.MarkBool(at+11, o.Resent),
-		FromAgentWait: leancodec.MarkBool(at+12, o.FromAgentWait)}
+		Reason: leancodec.MarkString(at+9, o.Reason), FixHead: leancodec.MarkString(at+10, o.FixHead),
+		FixChecks: leancodec.MarkList(at+11, o.FixChecks, leancodec.MarkString), CIRecheck: leancodec.MarkBool(at+12, o.CIRecheck),
+		Failed: MarkFailedInput(at+13, o.Failed), Resent: leancodec.MarkBool(at+14, o.Resent),
+		FromAgentWait: leancodec.MarkBool(at+15, o.FromAgentWait)}
 }
 
 func PutFailedInput(w *leancodec.Writer, f workflow.FailedInput) {

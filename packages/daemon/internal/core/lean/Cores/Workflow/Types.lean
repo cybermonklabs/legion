@@ -215,6 +215,38 @@ structure Forward where
   carries : Bool
   deriving DecidableEq, Repr, Inhabited
 
+structure Handoff where
+  word : String
+  version : Int64
+  role : String
+  session : String
+  head : String
+  verdict : String
+  summary : String
+  body : String
+  /-- The reporting row's `record` (Go `Handoff.Record`), empty for the handoff from a testing check-state decision. -/
+  record : String := ""
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.CIFix` (`ci_fix.go:22-36`): an implementation run at a second place on the task. -/
+structure CIFix where
+  place : Int64
+  entry : Int64
+  claim : String
+  head : String
+  checks : List String
+  endHead : String
+  received : Bool
+  returnTo : Int64
+  report : Handoff
+  deferred : Bool
+  stepReport : Handoff
+  deriving DecidableEq, Repr, Inhabited
+
+/-- `workflow.(*CIFix).runsAt` (`ci_fix.go:38-40`). -/
+def CIFix.runsAt (f : Option CIFix) (place entry : Int64) : Bool :=
+  f.any fun x => x.place == place && x.entry > 0 && x.endHead == "" && (entry == 0 || x.entry == entry)
+
 structure Task where
   id : String
   line : List LineStep
@@ -261,6 +293,9 @@ structure Task where
   /-- When GitHub last answered a read of the task's own pull request at the head the record holds
   (`record.PullRequest.StateReadAt`): every move of that head clears it. -/
   pullReadAt : Core.Time := 0
+  branchHead : String := ""
+  branchHeadKnown : Bool := false
+  ciFix : Option CIFix := none
   /-- The loader's answer, of the task's own pull request, to whether only merges of main lead from one head to another
   (`record.PullRequest.ForwardRead`): the answer to the read a pass of the task asked (`EffectReadForward`), `from` ""
   where none is. -/
@@ -332,18 +367,6 @@ structure Owed where
   role : String
   entry : Int64
   deriving DecidableEq, Repr, Inhabited
-structure Handoff where
-  word : String
-  version : Int64
-  role : String
-  session : String
-  head : String
-  verdict : String
-  summary : String
-  body : String
-  /-- The reporting row's `record` (Go `Handoff.Record`), empty for the handoff from a testing check-state decision. -/
-  record : String := ""
-  deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.FailedInput` (`attest.go`). -/
 structure FailedInput where
@@ -375,6 +398,9 @@ structure Owe where
   movedBack : Bool
   report : Handoff
   reason : String
+  fixHead : String := ""
+  fixChecks : List String := []
+  ciRecheck : Bool := false
   failed : FailedInput
   resent : Bool
   fromAgentWait : Bool := false
@@ -437,6 +463,7 @@ structure CheckState where
   reason : String
   ciCase : String
   ended : Bool
+  seq : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.TestedStates`: what the record holds of the issue's check states at the head a waiting tester's report
@@ -470,6 +497,9 @@ structure TestingWait where
   tested : String
   repo : String
   number : Int64
+  reason : String := ""
+  fixCheck : String := ""
+  generation : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 structure State where
@@ -535,6 +565,9 @@ def CauseHeadMove : String := "head-move"
 def CauseHeadRead : String := "head-read"
 def CauseHeadUnread : String := "head-unread"
 def CauseWaitBound : String := "wait-bound"
+def CauseMergeReturn : String := "merge-return"
+def CauseCIReview : String := "ci-review"
+def CauseCIStepReturn : String := "ci-step-return"
 
 /-- `workflow.StartPlace`: the task and place a start runs again, and, where the start runs a run's own entry once
 more (the engine's `startAgainAt`, a relaunch on another role profile, the rule LEGION accepted at 2026-12-17T02:45Z),
@@ -755,6 +788,7 @@ structure StepRecord where
   rating : Int64
   reason : String
   generation : Int64 := 0
+  fixChecks : List String := []
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Tell` (`attest.go`). -/

@@ -567,11 +567,28 @@ open SettleRules SettleKeeps SettlePasses
 
 /-! ## A `Settle` -/
 
+theorem settleCI_ids (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
+    (settleCI st).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
+  unfold settleCI
+  simp only [Std.Legacy.Range.forIn_eq_forIn_range', Id.run_bind, Id.run_pure]
+  split
+  · rfl
+  · have hn : [:st.s.tasks.length].size = st.s.tasks.length := by simp [Std.Legacy.Range.size]
+    rw [hn]
+    refine forIn_range_induct _ _ _ (fun (_ : Nat) (b : Stepping) => b.s.tasks.map (·.id) = st.s.tasks.map (·.id)) rfl ?_
+    intro i b hi hb
+    dsimp only
+    split
+    · have hlen := SettleFrame.length_of_ids hb
+      have h := SettleFrame.settleTaskCI_ids b i (by rwa [hlen]) (by rwa [hb])
+      exact ⟨_, rfl, h.trans hb⟩
+    · exact ⟨_, rfl, hb⟩
+
 /--
 doc.go "A Settle at time t": where no task verifies, each task that waits for a verifying waits again as it did before
-the hold (`VerifyingReleased`); then the attestations settle (`AttestationsRepeated`: its pass, what `settle_moves`
-states, keeping the event's time, `OpenRuns` and the settings, repeated until a pass changes nothing); then each open
-run that is over ends, in `OpenRuns`' order
+the hold (`VerifyingReleased`); then CI repairs and waits settle (`settleCI`, `settle.go:37-40`); then the attestations
+settle (`AttestationsRepeated`: its pass, what `settle_moves` states, keeping the event's time, `OpenRuns` and the
+settings, repeated until a pass changes nothing); then each open run that is over ends, in `OpenRuns`' order
 (`RunsEnded`); then each task held for its children at its retro, or at its merge on the line of the retro beside
 the merge, is released where OutOfWorkflow, Lingers and TreeWaits are false (`HeldReleased`); then each carried join
 is made again where Lingers is false (`JoinedAgain`); then each task whose own head's read lacks an input, and each
@@ -586,29 +603,31 @@ one's.
 theorem settle_passes (s : State) (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     ∃ R A B C D : Stepping,
       VerifyingReleased { s, effects := [], «at» := t } R ∧
-      AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
+      AttestationsRepeated (settleCI R) A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
         JoinedAgain C D ∧ settle s t = ((returnLacking D).s, (returnLacking D).effects) := by
-  have hNR : ((releaseVerifying { s, effects := [], «at» := t }).s.tasks.map (·.id)).Nodup := by
-    rw [releaseVerifying_ids]
-    exact hN
-  have hR := runsEnded_endOverRuns (settleAttestations (releaseVerifying { s, effects := [], «at» := t })) none
-  have hNB : ((endOverRuns (settleAttestations (releaseVerifying { s, effects := [], «at» := t }))
-      none).s.tasks.map (·.id)).Nodup := by
+  let released := releaseVerifying { s, effects := [], «at» := t }
+  have hNR : ((settleCI released).s.tasks.map (·.id)).Nodup := by
+    have hR : (released.s.tasks.map (·.id)).Nodup := by
+      unfold released
+      rwa [releaseVerifying_ids]
+    rwa [settleCI_ids released hR]
+  have hR := runsEnded_endOverRuns (settleAttestations (settleCI released)) none
+  have hNB : ((endOverRuns (settleAttestations (settleCI released)) none).s.tasks.map (·.id)).Nodup := by
     rw [hR]
-    show ((settleAttestations (releaseVerifying { s, effects := [], «at» := t })).s.tasks.map (·.id)).Nodup
+    show ((settleAttestations (settleCI released)).s.tasks.map (·.id)).Nodup
     rw [(SettleFrame.settled_settle _ hNR).2.2.1]
     exact hNR
   exact ⟨_, _, _, _, _, rfl, copy_repeated _ hNR, hR, heldReleased_releaseHeldRetro _ hNB,
     joinedAgain_joinCarried _, rfl⟩
 
 /-- `settle_passes` over a step function `f`: doc.go "A Settle at time t", at every input with distinct task ids and
-every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the six passes in their order from the
+every event of kind `Settle`, whatever its other fields, `f`'s answer to it is the passes in their order from the
 event's time, the run end ending only the runs that are over. -/
 def SettlePassesAt (f : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventSettle → (s.tasks.map (·.id)).Nodup →
     ∃ R A B C D : Stepping,
       VerifyingReleased { s, effects := [], «at» := e.«at» } R ∧
-      AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
+      AttestationsRepeated (settleCI R) A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
         JoinedAgain C D ∧ f s e = ((returnLacking D).s, (returnLacking D).effects)
 
 /-- `SettlePassesAt` read at `NewSettle t`. -/
@@ -616,7 +635,7 @@ theorem SettlePassesAt.at_newSettle {f : State → Event → State × List Effec
     (t : Core.Time) (hN : (s.tasks.map (·.id)).Nodup) :
     ∃ R A B C D : Stepping,
       VerifyingReleased { s, effects := [], «at» := t } R ∧
-      AttestationsRepeated R A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
+      AttestationsRepeated (settleCI R) A ∧ RunsEnded none A B ∧ HeldReleased B C ∧
         JoinedAgain C D ∧ f s (NewSettle t) = ((returnLacking D).s, (returnLacking D).effects) :=
   h s (NewSettle t) rfl hN
 
