@@ -38,7 +38,7 @@ import {
   probePaintInputs,
   readPaintInputs,
 } from "./paint-probes";
-import { type SeededDocument, seedDocument, storeVersion, WITH_TREES } from "./seed";
+import { type SeededDocument, seedDocument, storeUncountedVersion, WITH_TREES } from "./seed";
 import {
   type EditorState,
   expectBoxAndBlock,
@@ -268,7 +268,9 @@ export async function seedOriginDocuments(names: readonly string[]): Promise<See
   const documents: SeededOrigin[] = [];
   for (const name of names) {
     const created = await createIssueArtifact(owner.key, { content: "", name: `${name}.md` });
-    await storeVersion(created.artifact.id, documentSource(originCase(name).source));
+    // An origin's source may hold block HTML, which renders no tree, and an issue document has no
+    // task count to record, so it is stored uncounted.
+    await storeUncountedVersion(created.artifact.id, documentSource(originCase(name).source));
     documents.push({ id: created.artifact.id, name });
   }
   for (const { id } of documents) await searchable(ORIGIN_QUERY, "document", id);
