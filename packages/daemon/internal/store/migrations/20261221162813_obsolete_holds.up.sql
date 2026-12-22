@@ -99,6 +99,9 @@ declare
   v_rejudge_review boolean;
   v_fresh boolean;
   v_claim_state text;
+  v_released boolean;
+  v_same_tree boolean;
+  v_released_owed boolean;
   v_given bigint;
   v_delivered_rows bigint[];
   v_claim_prefix text;
@@ -265,7 +268,8 @@ begin
             w.issue,w.generation,w.task,m.position,r.branch,w.work_branch;
         end if;
         select c.state, case when c.role = m.role then c.given_entry else coalesce((c.role_entries->m.role->>'given')::bigint,0) end,
-          c.delivered_rows into v_claim_state,v_given,v_delivered_rows from claims c where c.token = r.claim;
+          c.delivered_rows, c.state = 'suspended' and c.suspended_by = 'released', c.tree = w.tree
+          into v_claim_state,v_given,v_delivered_rows,v_released,v_same_tree from claims c where c.token = r.claim;
         if exists (select 1 from core_live_obligations l join core_effects e
           on e.core = l.core and e.subject = l.issue and e.id = l.episode
           where l.core='workflow' and l.project=w.project and l.issue=w.issue and l.generation=w.generation and l.kind='step'
@@ -289,7 +293,10 @@ begin
           and not coalesce((v_start.payload->>'resumeTask')::boolean,false)
           and (v_claim_state is distinct from 'failed' or not coalesce((v_start.payload->>'ruleResume')::boolean,false))
           and (coalesce(v_given,0) < r.entry or coalesce((v_start.payload->>'resendEntry')::boolean,false));
-        if v_group_end > w.position and coalesce(v_claim_state,'') <> 'failed' and not v_keep_queue then
+        -- A claim the idle rule released holds the entry it was given in its own tree, or a later
+        -- one, and is sent its run's entry otherwise, as a failed claim is (admit's entryCovered).
+        v_released_owed := coalesce(v_released,false) and not (v_given > r.entry or v_same_tree and v_given = r.entry);
+        if v_group_end > w.position and coalesce(v_claim_state,'') <> 'failed' and not v_released_owed and not v_keep_queue then
           -- A task-wide hold does not say to take work from a sibling still on its own entry.
           continue;
         end if;
@@ -505,9 +512,14 @@ begin
       select 1 from plan_steps s where (s.issue,s.generation,s.task)=(w.issue,w.generation,w.task)
         and s.position between w.position and v_group_end and not s.position=any(w.join_reported)
         and not exists (select 1 from step_starts member_run join claims c on c.token=member_run.claim
+          cross join lateral (select case when c.role=member_run.role then c.given_entry
+            else coalesce((c.role_entries->member_run.role->>'given')::bigint,0) end as given) g
           where (member_run.issue,member_run.generation,member_run.task,member_run.kind,member_run.place)=(s.issue,s.generation,s.task,'step',s.position)
-            and member_run.run='open' and c.state in ('ready','working','idle','launching','registered','shim_connected'))) then
-      -- Every unreported member has a live claim; no claim needs a new start.
+            and member_run.run='open' and (c.state in ('ready','working','idle','launching','registered','shim_connected')
+              or c.state='suspended' and c.suspended_by='released'
+                and (g.given>member_run.entry or c.tree=w.tree and g.given=member_run.entry)))) then
+      -- Every unreported member has a live claim, or one the idle rule released that holds its
+      -- entry; no claim needs a new start.
       continue;
     elsif v_group_end>w.position and v_has_member_run and not v_join_recovered then
       raise exception 'obsolete hold cannot identify the interrupted joined member: issue %, generation %, task %, group %–%',
