@@ -59,6 +59,7 @@ go_test(
     name = "admit_test",
     timeout = "eternal",  # keep
     srcs = [
+        "accepting_parent_repository_test.go",
         "admission_block_test.go",
         "admit_test.go",
         "adopt_test.go",
