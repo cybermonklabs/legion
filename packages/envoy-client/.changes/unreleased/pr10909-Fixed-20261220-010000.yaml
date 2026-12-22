@@ -1,9 +1,10 @@
 kind: Fixed
 body: |-
   CI result tests wait for positive log and exit-marker observations until the row's deadline.
-  Every way out of the gated step's release stops its process group, each wait for the step ends
-  at the row's deadline, and the first error is the one thrown; output-read failures are observed
-  without replacing the caller's promise.
+  The rows that wait on a job's step run it in a process group that ends with the test process,
+  however it ends, and end that group on every way out. Each wait while the step lives ends at the
+  row's deadline, a wait for an effect of the step fails at once with the step's output when its
+  end rules that effect out, and the first error is the one thrown.
 time: 2026-12-20T01:00:00Z
 custom:
   Issue: pr10909
