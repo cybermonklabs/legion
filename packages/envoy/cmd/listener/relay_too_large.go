@@ -77,13 +77,13 @@ type relayTooLargePayload struct {
 
 // publishTooLargeNotice publishes the notice of msg (relayTooLargeNotice) on frame, the frame the
 // bus refused for its size with refusal, in place of its data, so it goes under the frame's own
-// headers and reply subject (publishFrame), and writes one line naming the message. The frame's
-// size and the max payload it was held to are the refusal's own, so the notice and the line name
-// the numbers the refusal was made on, and so is the room the notice may take: the refusal counted
-// the frame's data and headers (bus.MessageBytes), so its size less the data is the headers the
-// notice goes under. A notice that cannot fit (errRelayNoticeTooLarge) and a notice that cannot be
-// published are the frame's failure, which the relay answers as every failed publish: a restart at
-// the ack floor.
+// headers and the notice reply subject sendFrame gave it (noticeReply), and writes one line naming
+// the message. The frame's size and the max payload it was held to are the refusal's own, so the
+// notice and the line name the numbers the refusal was made on, and so is the room the notice may
+// take: the refusal counted the frame's data and headers (bus.MessageBytes), so its size less the
+// data is the headers the notice goes under. A notice that cannot fit (errRelayNoticeTooLarge) and
+// a notice that cannot be published are the frame's failure, which the relay answers as every
+// failed publish: a restart at the ack floor.
 func (m *sessionRelays) publishTooLargeNotice(ctx context.Context, sessionID string, frame *nats.Msg, msg bus.SessionMessage, streamID string, refusal *bus.MessageTooLargeError) error {
 	room := refusal.MaxPayload - (refusal.Size - int64(len(frame.Data)))
 	notice, payload, err := relayTooLargeNotice(msg, streamID, refusal.Size, refusal.MaxPayload, room, contracts.NowMillis())
