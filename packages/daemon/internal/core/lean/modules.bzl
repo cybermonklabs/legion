@@ -1864,6 +1864,7 @@ MODULES = {
     ],
     "Cores.Workflow.ProofsReturn": [
         "Cores.Workflow.ProofsAttest",
+        "Cores.Workflow.Rows.Frame",
     ],
     "Cores.Workflow.ProofsSettle": [
         "Cores.Workflow.ProofsAttest",

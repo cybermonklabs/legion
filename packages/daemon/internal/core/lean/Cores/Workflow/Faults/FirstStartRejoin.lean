@@ -42,9 +42,9 @@ def firstStartCase (head : String) : State :=
                completed := 50 }]
     lastEffect := 10 }
 
-/-- The copy's `settleAttestations` with its first rejoin clause as before the decision: no `t.«at» != 0`; its move on
-binds the approval as at c2101c3a (`moveOnWithApproval`, the pull request of the selected run). -/
-def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
+/-- The copy's `settlePass` with its first rejoin clause as before the decision: no `t.«at» != 0`; its move on binds the
+approval as at c2101c3a (`moveOnWithApproval`, the pull request of the selected run). -/
+def oldSettlePass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
   let mut st := finishAttested st
@@ -82,6 +82,19 @@ def oldSettleAttestations (st : Stepping) : Stepping := Id.run do
                                      head := row.commit, verdict := row.verdict, summary := row.summary,
                                      body := row.report } ended worked approvedHead pull
   return st
+
+/-- The copy's `settleRounds` (`Step.lean:1100-1106`) over `oldSettlePass`. -/
+def oldSettleRounds : Nat → Stepping → Stepping
+  | 0, st => st
+  | fuel + 1, st =>
+    let next := oldSettlePass st
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks &&
+        verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
+    else oldSettleRounds fuel next
+
+/-- The copy's `settleAttestations` (`Step.lean:1112-1113`) over `oldSettlePass`. -/
+def oldSettleAttestations (st : Stepping) : Stepping :=
+  oldSettleRounds (st.s.tasks.length + 1) st
 
 /-- The plant: the copy's settle, its attestation pass the one before the decision. -/
 def plant (s : State) (at_ : Core.Time) : State × List Effect :=

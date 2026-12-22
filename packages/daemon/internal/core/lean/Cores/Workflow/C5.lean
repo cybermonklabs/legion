@@ -4177,8 +4177,8 @@ theorem resetApproval_ids (st : Stepping) (ti : Nat) (why : String) (stale : Lis
     · exact rerunAgain_ids _ _ _ _ _
     · rfl
 
-/-- Since c2101c3a `resetOn`'s arm for an approval that reads no first keeps why the approval last reset, or else
-writes the event's reason (a write of the pull request alone), then runs the stale steps again. -/
+/-- Since a0b5c07f `resetOn`'s arm for an approval that reads no writes the event's reason (a write of the pull request
+alone), then runs the stale steps again. -/
 theorem resetOn_ids (st : Stepping) (ti : Nat) (o : OwnEvent) :
     (resetOn st ti o).s.tasks.map (·.id) = st.s.tasks.map (·.id) := by
   unfold resetOn
@@ -4187,7 +4187,7 @@ theorem resetOn_ids (st : Stepping) (ti : Nat) (o : OwnEvent) :
     split
     · exact resetApproval_ids _ _ _ _ _
     · split
-      · split <;> exact rerunAgain_ids _ _ _ _ _
+      · exact rerunAgain_ids _ _ _ _ _
       · rfl
   · rfl
 
@@ -4338,7 +4338,7 @@ theorem Ok.rerunAgainR {st : Stepping} {ti : Nat} {why : String} {stale : List I
     Ok s e A (rerunAgain st ti why stale newCommit) := by
   have hB : Ok s e A (bindMergePull st ti) := Ok.bindMergePull h
   have hBt := Rows.boundTasks_getD st.s.tasks ti
-  rw [← Rows.bindMergePull_tasks] at hBt
+  rw [← Rows.bindMergePull_tasks st ti] at hBt
   have hid : ((bindMergePull st ti).s.tasks.getD ti default).id = (st.s.tasks.getD ti default).id := by
     rcases hBt with hb | hb <;> rw [hb] <;> rfl
   have hmem : st.s.tasks.getD ti default ∈ s.tasks ∨ (st.s.tasks.getD ti default).reruns = [] := by
@@ -4389,17 +4389,9 @@ theorem Ok.resetApproval {st : Stepping} {ti : Nat} {why : String} {stale : List
       exact hstale.2 p hp
     · exact ok_write h h.lines fun hp => hp
 
-/-- Since c2101c3a `resetOn`'s arm for an approval that reads no keeps why it last reset, or else writes the event's
-reason (`approval.go:307-314`): a write of the pull request's `resetWhy` alone, which `Ok` does not read. -/
-theorem Ok.resetWhy {st : Stepping} {why : String} {c : Prop} [Decidable c] (h : Ok s e A st) :
-    Ok s e A (if c then { st with s.pullRequest.resetWhy := why } else st) := by
-  split
-  · exact ok_write h h.lines fun hp => hp
-  · exact h
-
 /-- R13 v117: a reset event resets the approval, or, where it reads no, runs the stale steps again at a head change
-without a forward merge of main at the merge (since c2101c3a whether or not a rerun is owed, `approval.go:307-314`),
-with the stale steps read on the input's tasks; any other event changes nothing. -/
+without a forward merge of main at the merge (since a0b5c07f `resetAtMerge`, held there included, and owed for this
+event's reason), with the stale steps read on the input's tasks; any other event changes nothing. -/
 theorem Ok.resetOn {st : Stepping} {ti : Nat} {o : OwnEvent} (h : Ok s e A st) (hev : e.kind = EventPullRequest)
     (htasks : st.s.tasks = s.tasks) : Ok s e A (resetOn st ti o) := by
   unfold Workflow.resetOn
@@ -4408,10 +4400,8 @@ theorem Ok.resetOn {st : Stepping} {ti : Nat} {o : OwnEvent} (h : Ok s e A st) (
     split
     · exact Ok.resetApproval h hev (staleOK_of htasks)
     · split
-      · refine Ok.rerunAgain (Ok.resetWhy h) hev ⟨?_, fun p hp => ?_⟩
-        · split <;> exact htasks
-        · have hp' := C5Frames.stalePlaces_testing hp
-          split <;> exact hp'
+      · refine Ok.rerunAgain (ok_write h h.lines fun hp => hp) hev ⟨htasks, fun p hp => ?_⟩
+        exact C5Frames.stalePlaces_testing hp
       · exact h
   · exact h
 

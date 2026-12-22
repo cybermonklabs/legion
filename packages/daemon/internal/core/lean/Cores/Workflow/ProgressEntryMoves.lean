@@ -1074,12 +1074,66 @@ theorem grows_moveOn (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Not
     · exact hp
     · exact hp.trans (grows_emit _ _)
 
-/-- `moveOn` keeps the invariant: where the gate holds the task it waits for its attestation (carried); else at its
-line's end it is passed or done, waiting for nothing (carried), or it enters its next step (`enter_keeps`). Its
-exemptions leave the list. The task leaves its merge only owing no rerun (`hmr`: the settle skips a merge with reruns,
-`Step.lean:787-791`, and a report moves a task on only at a phase that is no merge), so the task it writes off its
-merge owes none (`RerunsAtMerge`). -/
-theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
+/-- The bind of an approval (`bindFrom`, `GateRules.lean`) is the emit of its `EffectBindApproval`, or nothing where
+it binds no head (Go `core/workflow/step.go:344-346` at c2101c3a). -/
+theorem bindFrom_eq_emit (B : Stepping) (T : Task) (head : String) (w : StepRecord) (pull : Int64) :
+    bindFrom B T head w pull =
+      if (head != "") = true then
+        (emit B { (default : Effect) with
+          kind := EffectBindApproval,
+          bind := { task := T.id, head := head, entry := w.entry, pullRequest := pull } }).2
+      else B := by
+  unfold bindFrom
+  by_cases hh : (head != "") = true
+  · simp only [if_pos hh]
+    all_goals rfl
+  · simp only [if_neg hh]
+    all_goals rfl
+
+/-- The bind of an approval only adds its effect. -/
+theorem grows_bindFrom (B : Stepping) (T : Task) (head : String) (w : StepRecord) (pull : Int64) :
+    Grows B (bindFrom B T head w pull) := by
+  rw [bindFrom_eq_emit]
+  split
+  · exact grows_emit _ _
+  · exact Grows.refl _
+
+/-- The bind of an approval keeps the invariant: it writes no task, row, run or owed task, and emits one effect. -/
+theorem bindFrom_keeps {P : List (String × Int64)} {B : Stepping} (h : Keeps P B) (T : Task) (head : String)
+    (w : StepRecord) (pull : Int64) : Keeps P (bindFrom B T head w pull) := by
+  rw [bindFrom_eq_emit]
+  split
+  · exact emit_keeps h _
+  · exact h
+
+/-- A move on that may bind an approval (Go `moveOnWithApproval`, `core/workflow/step.go:332-359` at c2101c3a) only
+adds effects. -/
+theorem grows_moveOnBound (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
+    (head : String) (pull : Int64) : Grows st (moveOnWithApproval st ti carried ended worked head pull) := by
+  have hp := grows_passAttested st ti
+  cases hheld : (passAttested st ti).1
+  · rw [moveOnBound_through hheld]
+    dsimp only
+    generalize (passAttested st ti).2 = B0 at hp
+    have hpB := hp.trans (grows_bindFrom B0 (B0.s.tasks.getD ti default) head (workedEnd worked) pull)
+    generalize bindFrom B0 (B0.s.tasks.getD ti default) head (workedEnd worked) pull = B at hpB
+    have hL := hpB.trans (grows_leaves B (B.s.tasks.getD ti default).id (B.s.tasks.getD ti default).«at»)
+    split
+    · exact (((hL.trans (grows_forgetRunningAgent _ _)).trans (grows_tasks _ _)).trans
+        (grows_tellEnded _ _)).trans (grows_emit _ _)
+    · exact ((hL.trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
+  · rw [moveOnBound_held hheld]
+    split
+    · exact hp
+    · exact hp.trans (grows_emit _ _)
+
+/-- A move on keeps the invariant, whatever approval it binds (Go `moveOnWithApproval`, `core/workflow/step.go:332-359`
+at c2101c3a; the bind, `bindFrom_keeps`, writes no task): where the gate holds the task it waits for its attestation
+(carried); else at its line's end it is passed or done, waiting for nothing (carried), or it enters its next step
+(`enter_keeps`). Its exemptions leave the list. The task leaves its merge only owing no rerun (`hmr`: the settle skips a
+merge with reruns, and a report moves a task on only at a phase that is no merge), so the task it writes off its merge
+owes none (`RerunsAtMerge`). -/
+theorem moveOnWithApproval_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length)
     (hT : (st.s.tasks.getD ti default).state = TaskRunning ∧
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true ∨
@@ -1088,9 +1142,10 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
         0 < (st.s.tasks.getD ti default).line.length)
     (hmr : standing (st.s.tasks.getD ti default) = Merging → (st.s.tasks.getD ti default).reruns = [])
     (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) (carried : Handoff) (ended : Notice)
-    (worked : StepRecord) : Keeps Q (moveOn st ti carried ended worked) := by
+    (worked : StepRecord) (head : String) (pull : Int64) :
+    Keeps Q (moveOnWithApproval st ti carried ended worked head pull) := by
   rcases h with hb | hI
-  · exact Or.inl (hb.grows (grows_moveOn st ti carried ended worked))
+  · exact Or.inl (hb.grows (grows_moveOnBound st ti carried ended worked head pull))
   have h : Keeps P st := Or.inr hI
   have hc := (invAt_iff.mp hI).1
   have hTm : st.s.tasks.getD ti default ∈ st.s.tasks := getD_mem hi
@@ -1099,9 +1154,17 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
   · have hpa := (passAttested_keeps h hi hT hmr).1
     obtain ⟨hlen, hfs⟩ := passAttested_task st ti hi hT
     obtain ⟨hw', hid', hl', -, hat', hst', -, -, hrr'⟩ := hfs hheld
-    rw [moveOn_through hheld]
+    rw [moveOnBound_through hheld]
     dsimp only
-    generalize (passAttested st ti).2 = B at hpa hlen hw' hid' hl' hat' hst' hrr' ⊢
+    generalize (passAttested st ti).2 = B0 at hpa hlen hw' hid' hl' hat' hst' hrr' ⊢
+    -- the approval's bind, where there is one, writes no task (`bindFrom_keeps`)
+    have hpaB := bindFrom_keeps hpa (B0.s.tasks.getD ti default) head (workedEnd worked) pull
+    generalize hBdef : bindFrom B0 (B0.s.tasks.getD ti default) head (workedEnd worked) pull = B at hpaB ⊢
+    have hBt : B.s.tasks = B0.s.tasks := by rw [← hBdef]; rfl
+    simp only [← hBt] at hlen hw' hid' hl' hat' hst' hrr'
+    clear hpa
+    have hpa := hpaB
+    clear hpaB
     generalize hT0 : st.s.tasks.getD ti default = T at hT hPQ hTm hN62 hpa hid' hl' hat' hst' hrr' hmr
     have hiB : ti < B.s.tasks.length := by rw [hlen]; exact hi
     generalize hT' : B.s.tasks.getD ti default = T' at hw' hid' hl' hat' hst' hrr' ⊢
@@ -1213,11 +1276,24 @@ theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P
       rcases List.mem_cons.mp hx with rfl | hx
       · exact absurd hid'.symm hne
       · exact hPQ x hx (by rw [← hid']; exact hne)
-  · rw [moveOn_held hheld]
+  · rw [moveOnBound_held hheld]
     have hk := passAttested_held_keeps h hi hT hPQ hheld
     split
     · exact hk
     · exact emit_keeps hk _
+
+/-- `moveOn` keeps the invariant: `moveOnWithApproval_keeps` binding no approval. -/
+theorem moveOn_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
+    (hi : ti < st.s.tasks.length)
+    (hT : (st.s.tasks.getD ti default).state = TaskRunning ∧
+        (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true ∨
+      (st.s.tasks.getD ti default).state = TaskPassed ∧
+        Int64.ofNat (st.s.tasks.getD ti default).line.length < (st.s.tasks.getD ti default).«at» + 1 ∧
+        0 < (st.s.tasks.getD ti default).line.length)
+    (hmr : standing (st.s.tasks.getD ti default) = Merging → (st.s.tasks.getD ti default).reruns = [])
+    (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) (carried : Handoff) (ended : Notice)
+    (worked : StepRecord) : Keeps Q (moveOn st ti carried ended worked) :=
+  moveOnWithApproval_keeps h hi hT hmr hPQ carried ended worked "" 0
 
 /-! ## Exemptions of an id no task has -/
 
@@ -1581,8 +1657,10 @@ theorem grows_waitVerifying (x : Stepping) (ti : Nat) : Grows x (waitVerifying x
   · exact Grows.refl _
   · exact ⟨[], by simp, Or.inl rfl⟩
 
-/-- `returnAttested` only adds effects. -/
-theorem grows_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) : Grows st (returnAttested st ti c).2 := by
+/-- `returnAttested` only adds effects (since S3's Go c2101c3a with the return's `reason`, the review words of a return
+that carries no report). -/
+theorem grows_returnAttested (st : Stepping) (ti : Nat) (c : Handoff) (reason : String) :
+    Grows st (returnAttested st ti c reason).2 := by
   unfold returnAttested
   simp only [Id.run_pure, Id.run_bind]
   split
@@ -1606,8 +1684,8 @@ invariant reads; each returned input is entered (`returnInputs_keeps`). -/
 theorem returnAttested_true_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
     (hstep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
-    (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) (c : Handoff) :
-    (returnAttested st ti c).1 = true → Keeps Q (returnAttested st ti c).2 := by
+    (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) (c : Handoff) (reason : String) :
+    (returnAttested st ti c reason).1 = true → Keeps Q (returnAttested st ti c reason).2 := by
   unfold returnAttested
   simp only [Id.run_pure, Id.run_bind]
   split
@@ -1638,12 +1716,13 @@ inputs, the task waits for its attestation, carried, so its exemptions leave the
 theorem returnAttested_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
     (hstep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
-    (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) (c : Handoff) :
-    Keeps P (returnAttested st ti c).2 ∧ ((returnAttested st ti c).1 = true → Keeps Q (returnAttested st ti c).2) := by
-  refine ⟨?_, returnAttested_true_keeps h hi hrun hstep hPQ c⟩
-  cases hr : (returnAttested st ti c).1
+    (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) (c : Handoff) (reason : String) :
+    Keeps P (returnAttested st ti c reason).2 ∧
+      ((returnAttested st ti c reason).1 = true → Keeps Q (returnAttested st ti c reason).2) := by
+  refine ⟨?_, returnAttested_true_keeps h hi hrun hstep hPQ c reason⟩
+  cases hr : (returnAttested st ti c reason).1
   · rw [returnAttested_false hr]; exact h
-  · exact returnAttested_true_keeps h hi hrun hstep (fun x hx _ => hx) c hr
+  · exact returnAttested_true_keeps h hi hrun hstep (fun x hx _ => hx) c reason hr
 
 /-! ## `returnWork` -/
 
@@ -1679,7 +1758,8 @@ theorem returnTarget_step {t : Task} (h : returnTarget t ≠ 0) : (stepAt t (ret
     exact isStepPlace_step (firstImpl_step t t.line 1 q hf)
 
 theorem returnWork_zero {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String} {n : Notice}
-    {w : StepRecord} (h : returnAttested st ti c = (false, st)) (h0 : targetOf (st.s.tasks.getD ti default) rt = 0) :
+    {w : StepRecord} (h : returnAttested st ti c reason = (false, st))
+    (h0 : targetOf (st.s.tasks.getD ti default) rt = 0) :
     returnWork st ti rt c reason n w = st := by
   unfold returnWork
   rw [h]
@@ -1690,17 +1770,17 @@ theorem returnWork_zero {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {r
 /-- `returnWork` only adds effects. -/
 theorem grows_returnWork (st : Stepping) (ti : Nat) (returnTo : Int64) (carried : Handoff) (reason : String)
     (ended : Notice) (worked : StepRecord) : Grows st (returnWork st ti returnTo carried reason ended worked) := by
-  cases hr : (returnAttested st ti carried).1
-  · have he : returnAttested st ti carried = (false, st) := Prod.ext hr (returnAttested_false hr)
+  cases hr : (returnAttested st ti carried reason).1
+  · have he : returnAttested st ti carried reason = (false, st) := Prod.ext hr (returnAttested_false hr)
     by_cases h0 : targetOf (st.s.tasks.getD ti default) returnTo = 0
     · rw [returnWork_zero he h0]; exact Grows.refl _
     · rw [returnWork_back he h0]
       exact (((grows_leavesFor _ _ _).trans (grows_tasks _ _)).trans (grows_enter _ _ _ _ _ _)).trans (grows_emit _ _)
-  · have he : returnAttested st ti carried = (true, (returnAttested st ti carried).2) := Prod.ext hr rfl
+  · have he : returnAttested st ti carried reason = (true, (returnAttested st ti carried reason).2) := Prod.ext hr rfl
     rw [returnWork_returned he]
     split
-    · exact grows_returnAttested st ti carried
-    · exact (grows_returnAttested st ti carried).trans (grows_emit _ _)
+    · exact grows_returnAttested st ti carried reason
+    · exact (grows_returnAttested st ti carried reason).trans (grows_emit _ _)
 
 /-- `returnWork` keeps the invariant: where `returnAttested` returns failed inputs the task waits for its attestation
 (carried); else the task leaves its place where it returns to another (`LeavesFor`: each start owed to it there is
@@ -1720,8 +1800,8 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
   · exact Or.inl (hb.grows (grows_returnWork st ti returnTo carried reason ended worked))
   have h : Keeps P st := Or.inr hI
   have hc := (invAt_iff.mp hI).1
-  cases hr : (returnAttested st ti carried).1
-  · have he : returnAttested st ti carried = (false, st) := Prod.ext hr (returnAttested_false hr)
+  cases hr : (returnAttested st ti carried reason).1
+  · have he : returnAttested st ti carried reason = (false, st) := Prod.ext hr (returnAttested_false hr)
     have h0 : targetOf (st.s.tasks.getD ti default) returnTo ≠ 0 := targetOf_ne _ (at_ne_zero_of_stepAt hT.2)
     rw [returnWork_back he h0]
     dsimp only
@@ -1780,9 +1860,9 @@ theorem returnWork_keeps {P Q : List (String × Int64)} {st : Stepping} (h : Kee
     rcases List.mem_cons.mp hx with rfl | hx
     · exact absurd rfl hne
     · exact hPQ x hx hne
-  · have he : returnAttested st ti carried = (true, (returnAttested st ti carried).2) := Prod.ext hr rfl
+  · have he : returnAttested st ti carried reason = (true, (returnAttested st ti carried reason).2) := Prod.ext hr rfl
     rw [returnWork_returned he]
-    have hk := (returnAttested_keeps h hi hT.1 hT.2 hPQ carried).2 hr
+    have hk := (returnAttested_keeps h hi hT.1 hT.2 hPQ carried reason).2 hr
     split
     · exact hk
     · exact emit_keeps hk _

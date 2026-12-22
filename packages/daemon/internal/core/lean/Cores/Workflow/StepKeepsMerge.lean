@@ -701,8 +701,9 @@ theorem Stays.enterReady {x : Stepping} {t : Task} {step : LineStep} {claim reas
       | exact ht
       | exact HoldsOf.free ht
 
-/-- S3 (points 1-3): the start of the first stale step keeps every task as it stood. -/
-theorem Stays.oweRerun {x : Stepping} {ti : Nat} {why : String} (h : Stays id x) : Stays id (oweRerun x ti why) := by
+/-- S3 (points 1-3): the start of the first stale step keeps every task as it stood. Since 08819779 it reads why from
+the task (`Task.rerunWhy`). -/
+theorem Stays.oweRerun {x : Stepping} {ti : Nat} (h : Stays id x) : Stays id (oweRerun x ti) := by
   unfold Workflow.oweRerun
   dsimp only
   split
@@ -736,11 +737,14 @@ theorem free_clear' (x : Stepping) (ti j : Nat) (hj : j = ti) :
   subst hj
   exact free_clear x j
 
-theorem HoldsOf.drop {t : Task} (h : HoldsOf id t) : HoldsOf id { t with reruns := t.reruns.drop 1 } := fun hu => by
+/-- The task a stale step's pass writes (`Rows.passedRerun`: its reruns but the first, and since 08819779 no reason
+where none is left) holds where the task it was written from holds. -/
+theorem HoldsOf.passed {x : Stepping} {ti : Nat} (h : HoldsOf id (x.s.tasks.getD ti default)) :
+    HoldsOf id (Rows.passedRerun x ti) := fun hu => by
   rcases h hu with hm | hr
   · exact Or.inl (hm.congr rfl rfl rfl)
   · right
-    show t.reruns.drop 1 = []
+    show (x.s.tasks.getD ti default).reruns.drop 1 = []
     rw [hr]
     rfl
 
@@ -751,8 +755,8 @@ theorem Stays.rerunPassed {x : Stepping} {ti : Nat} {place : Int64} {w : StepRec
     Stays id (rerunPassed x ti place w) := by
   rcases Rows.rerunPassed_tasks x ti place w with e | e | ⟨ht, -, e⟩
   · exact Stays.tasks h e
-  · exact Stays.ofList (StaysIn.set h (HoldsOf.drop (h.getD ti))) e
-  · have h1 : StaysIn id (putTask x.s.tasks ti (Rows.passedRerun x ti)) := StaysIn.set h (HoldsOf.drop (h.getD ti))
+  · exact Stays.ofList (StaysIn.set h (HoldsOf.passed (h.getD ti))) e
+  · have h1 : StaysIn id (putTask x.s.tasks ti (Rows.passedRerun x ti)) := StaysIn.set h (HoldsOf.passed (h.getD ti))
     show StaysIn id _
     rw [e]
     exact StaysIn.set h1 (HoldsOf.free (Rows.rerunTakes_reruns ht))
@@ -1273,33 +1277,32 @@ theorem Stays.roundAfter {y : Stepping} {ti : Nat} {by_ : String} (h : Stays id 
 
 theorem allAt_of {l l' : List Task} (h : AllAt id l) (e : l' = l) : AllAt id l' := by rw [e]; exact h
 
-/-- A reset's rerun joins the stale places to the reruns of the task at `ti` (A5, R13), which stands where the step's
-input stood it, so where it has the tracked id it stands at its merge; it withdraws starts and writes no other task. -/
-theorem Stays.rerunAgain {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (hA : AllAt id x.s.tasks) : Stays id (rerunAgain x ti why stale newCommit) := by
-  have h : Stays id x := AllAt.stays hA
-  have hput : ∀ P : Stepping, P.s.tasks = x.s.tasks → ∀ Q : Stepping,
-      Q.s.tasks = putTask P.s.tasks ti
-        { x.s.tasks.getD ti default with reruns := joinReruns (x.s.tasks.getD ti default) stale } →
-      Stays id Q := by
-    intro P hP Q hQ
-    refine Stays.ofList ?_ hQ
-    rw [putTask]
-    by_cases hi : ti < P.s.tasks.length
-    · refine StaysIn.set (show StaysIn id P.s.tasks by rw [hP]; exact h) ?_
-      exact HoldsOf.atMerge (AllAt.getD hA (hP ▸ hi)) rfl rfl rfl rfl
-    · rw [List.set_eq_of_length_le (Nat.le_of_not_gt hi), hP]
-      exact h
-  unfold Workflow.rerunAgain
-  obtain ⟨ow, L, ws, E, -, hs⟩ := supersedeReruns_eq x (x.s.tasks.getD ti default)
-  simp only [hs]
-  have key : ∀ (c : Bool) (X : Stepping), Stays id X →
-      Stays id (if c = true then Workflow.oweRerun X ti why else X) := by
-    intro c X hX
+/-- A reset's rerun joins the stale places to the reruns of the task at `ti` (A5, R13), which stands at its merge where
+it has the tracked id (`hat`); since 08819779 it first binds that task's merge to its own pull request
+(`bindMergePull`, which writes its merge binding alone); it writes no other task (`Rows.rerunAgain_tasks`). -/
+theorem Stays.rerunAgainAt {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (h : Stays id x) (hat : ti < x.s.tasks.length → AtOf id (x.s.tasks.getD ti default)) :
+    Stays id (rerunAgain x ti why stale newCommit) := by
+  have hB : StaysIn id (Rows.boundTasks x.s.tasks ti) := by
+    unfold Rows.boundTasks
+    dsimp only
     split
-    · exact Stays.oweRerun hX
-    · exact hX
-  exact Stays.tellMerger (key _ _ (hput _ rfl _ rfl))
+    · exact h
+    · exact StaysIn.set h (HoldsOf.fields (h.getD ti) rfl rfl rfl rfl rfl)
+  refine Stays.ofList ?_ (Rows.rerunAgain_tasks x ti why stale newCommit)
+  have hlen := (Rows.boundTasks_frame x.s.tasks ti).1
+  unfold putTask
+  by_cases hi : ti < x.s.tasks.length
+  · refine StaysIn.set hB ?_
+    rcases Rows.boundTasks_getD x.s.tasks ti with hb | hb <;> rw [hb] <;>
+      exact HoldsOf.atMerge (hat hi) rfl rfl rfl rfl
+  · rw [List.set_eq_of_length_le (by omega)]
+    exact hB
+
+/-- `rerunAgainAt` where every task of the tracked id stands at its merge, as the step's input stood them. -/
+theorem Stays.rerunAgain {x : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
+    (hA : AllAt id x.s.tasks) : Stays id (rerunAgain x ti why stale newCommit) :=
+  Stays.rerunAgainAt (AllAt.stays hA) fun hi => AllAt.getD hA hi
 
 /-- A reset of the approval runs the stale steps again where the task stands at its merge (`Stays.rerunAgain`; Go
 095e77b9); the approval it writes is no task. -/
@@ -1313,9 +1316,9 @@ theorem Stays.resetApproval {x : Stepping} {ti : Nat} {why : String} {stale : Li
     · exact Stays.rerunAgain hA
     · exact AllAt.stays hA
 
-/-- Since c2101c3a `resetOn`'s arm for an approval that reads no acts on any head change without a forward merge of
-main at the merge, first keeping why the approval last reset or else writing the event's reason (a write of the pull
-request alone). -/
+/-- Since a0b5c07f `resetOn`'s arm for an approval that reads no acts on a head change without a forward merge of main
+at the merge (`resetAtMerge`, held there included), writing the event's reason (a write of the pull request alone) and
+running the stale steps again. -/
 theorem Stays.resetOn {x : Stepping} {ti : Nat} {o : OwnEvent} (hA : AllAt id x.s.tasks) :
     Stays id (resetOn x ti o) := by
   unfold Workflow.resetOn
@@ -1324,7 +1327,7 @@ theorem Stays.resetOn {x : Stepping} {ti : Nat} {o : OwnEvent} (hA : AllAt id x.
     split
     · exact Stays.resetApproval hA
     · split
-      · split <;> exact Stays.rerunAgain hA
+      · exact Stays.rerunAgain hA
       · exact AllAt.stays hA
   · exact AllAt.stays hA
 

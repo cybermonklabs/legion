@@ -78,9 +78,14 @@ makes the old form false, since the expiry tells the owner and settles no round 
 plants the expiry read as a change). Restated for Go 08819779 (old form of the expiry clause: where the tree does not
 linger and the task's round stands, the owner told on the row as it is, `tellDeferredReviewExpired`, and the row kept):
 08819779 makes that form false, since the expiry ends the row's wait wherever the task stands
-(`Faults/ExpiryKeepsWait.lean` plants the kept wait). -/
+(`Faults/ExpiryKeepsWait.lean` plants the kept wait). Restated for Go 08819779 (old form: no premise on a replacement):
+every pull request event first applies the replacement rule to its task (`PullRequestRules.replacedPrefix`), which
+reads the state's pull request and the task and none of the event's, and so changes a task that holds a replacement at
+its merge whatever pull request the event names; the guarantee is stated where the event's task holds none
+(`Faults/ReplacementInherits.lean`). -/
 def OwnOnly (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventPullRequest → ¬ Own s e.pullRequest →
+    replacedAtMerge (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = false →
     (e.pullRequest.cause = "" → stepFn s e = (s, [])) ∧
     (e.pullRequest.cause ≠ "" → e.pullRequest.cause ≠ CauseReview →
       e.pullRequest.cause ≠ CauseDeferredReviewExpired →
@@ -106,14 +111,14 @@ theorem changeOn_foreign (st : Stepping) (ti : Nat) (p : PullRequestEvent)
   | mk li found => cases found <;> rfl
 
 /-- The copy meets `OwnOnly`. -/
-theorem own_only : OwnOnly step := fun s e hk hn => by
+theorem own_only : OwnOnly step := fun s e hk hn hr0 => by
   have hb : State.ownsPullRequest s e.pullRequest.pullRequest = false := by
     simpa [PullRequestRules.own_iff] using hn
   refine ⟨fun hc => ?_, fun hc hr hx => ?_, fun hrv => ?_, fun hx => ?_⟩
-  · rw [pull_request_event_rule s e hk hc]
+  · rw [pull_request_event_rule_unreplaced s e hk hc hr0]
     unfold outcome
     simp only [hn, not_false_eq_true, ↓reduceIte]
-  · rw [pull_request_round_event s e hk hc]
+  · rw [pull_request_round_event_unreplaced s e hk hc hr0]
     unfold roundEvent settled roundSkips
     have hrb : (e.pullRequest.cause == CauseReview) = false := by simpa using hr
     have hxb : (e.pullRequest.cause == CauseDeferredReviewExpired) = false := by simpa using hx
@@ -139,10 +144,10 @@ theorem own_only : OwnOnly step := fun s e hk hn => by
             rw [changeOn_foreign _ _ _ hb]
   · have hc : e.pullRequest.cause ≠ "" := by
       rw [hrv]; decide
-    exact pull_request_round_event s e hk hc
+    exact pull_request_round_event_unreplaced s e hk hc hr0
   · have hc : e.pullRequest.cause ≠ "" := by
       rw [hx]; decide
-    rw [pull_request_round_event s e hk hc]
+    rw [pull_request_round_event_unreplaced s e hk hc hr0]
     unfold roundEvent expired
     have hxb : (e.pullRequest.cause == CauseDeferredReviewExpired) = true := by simpa using hx
     simp only [hxb, ↓reduceIte]
@@ -154,10 +159,12 @@ theorem own_only : OwnOnly step := fun s e hk hn => by
         rfl
 
 /-- An implementing gate's own pull request event (no `cause`) that changes anything, the state or the effects, is of
-the task's own pull request. -/
+the task's own pull request, where the event's task holds no replacement at its merge (restated for Go 08819779, as
+`OwnOnly` is). -/
 theorem changes_only_own (s : State) (e : Event) (hk : e.kind = EventPullRequest) (hc0 : e.pullRequest.cause = "")
+    (hr : replacedAtMerge (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = false)
     (hc : step s e ≠ (s, [])) : Own s e.pullRequest :=
-  if h : Own s e.pullRequest then h else absurd ((own_only s e hk h).1 hc0) hc
+  if h : Own s e.pullRequest then h else absurd ((own_only s e hk h hr).1 hc0) hc
 
 /-! ## The table: the Go note's cases -/
 

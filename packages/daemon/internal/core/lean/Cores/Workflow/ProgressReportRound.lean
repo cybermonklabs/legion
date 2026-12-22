@@ -9,8 +9,10 @@ runs again at the merge (`reviewRerun`) it passes that rerun (`rerunPassed`), el
 rejection that returns work writes the failing evidence (`rejectedAttestation`) and returns the task (`returnWork`, to
 the step `returnPlace` names), at a rerun out of the merge's reruns first (`clearReruns`); one that returns nothing
 tells the reviewer once (`tellRejection`, the clarification included). An approval passes a rerun (`rerunPassed`), or
-writes the passing evidence (`approveAttestation`) and moves the task on (`moveOn`), or waits. A stuck round tells the
-owner and the reviewer, and writes the round's row or linked pull request (`tellStuckMergeState`, `stuckRound`). Each
+writes the passing evidence (`approveAttestation`) and moves the task on, binding the approval (`moveOnWithApproval`,
+since S3's Go c2101c3a), or waits. A stuck round tells the owner and the reviewer, and writes the round's row or linked
+pull request (`tellStuck`: `tellStuckMergeState`, `stuckRound`). Since main's a9cc8390 a return on a fact of GitHub
+that holds a passed input for a verifying holds the attester too (`waitVerifying`, which writes its wait alone). Each
 exit that moves no task opens the round at the reviewer's completion (`roundOpens`, `openRound`: an effect and the
 task's `round`, which the invariant does not read). Each write but the moves keeps every field the invariant reads
 (`ProgressEntry.Fr`); the moves are `ProgressEntry`'s, of the round's task, which the writes before them leave as it
@@ -50,8 +52,8 @@ macro "fr_step" : tactic => `(tactic| first
   | with_reducible refine Fr.trans ?_ (fr_told _ _)
   | with_reducible refine Fr.trans ?_ (fr_evidence _ _))
 
-theorem fr_tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String)
-    (words : String → String → String) : Fr st (tellReviewerOnce st t row other kind words) := by
+theorem fr_tellReviewerOnce (st : Stepping) (t : Task) (row : Row) (other : Nat) (kind : String) (prompt : Bool)
+    (words : String → String → String) : Fr st (tellReviewerOnce st t row other kind prompt words) := by
   unfold tellReviewerOnce
   dsimp only [Id.run, pure, bind]
   repeat' split
@@ -65,13 +67,15 @@ theorem fr_tellClarification (st : Stepping) (t : Task) (row : Row) (inputs : Li
   repeat' split
   all_goals repeat' fr_step
 
-theorem fr_tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) :
-    Fr st (tellRejection st t row other) := by
+theorem fr_tellRejection (st : Stepping) (t : Task) (row : Row) (other : Nat) (by_ : String) :
+    Fr st (tellRejection st t row other by_) := by
   unfold tellRejection
   split
   · split
-    · exact fr_tellClarification _ _ _ _
-    · exact fr_tellReviewerOnce _ _ _ _ _ _
+    · split
+      · exact fr_tellClarification _ _ _ _
+      · exact Fr.refl _
+    · exact fr_tellReviewerOnce _ _ _ _ _ _ _
   · exact Fr.refl _
 
 theorem fr_tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (rd : Round) (by_ : String) :
@@ -103,6 +107,15 @@ theorem fr_stuckRound (st : Stepping) (t : Task) (row : Row) (rd : Round) (by_ :
   all_goals first
     | with_reducible exact fr_rec _ _ _ _ _
     | with_reducible exact (fr_rec _ _ _ _ _).trans (fr_emit _ _)
+
+/-- The tell of a stuck round (`tellStuck`, Go `core/workflow/review.go:468-474` at c2101c3a): on its merge state or on
+its other causes. -/
+theorem fr_tellStuck (st : Stepping) (t : Task) (row : Row) (rd : Round) (by_ : String) :
+    Fr st (tellStuck st t row rd by_) := by
+  unfold tellStuck
+  split
+  · exact fr_tellStuckMergeState _ _ _ _ _
+  · exact fr_stuckRound _ _ _ _ _
 
 /-- The round's open (since c2101c3a the generic `EffectOpen` of kind `round`, `roundEffect`) and its episode recorded
 as the task's `round`, which no part of the invariant reads. -/
@@ -283,7 +296,7 @@ theorem settleRound_keeps_of
       (st.s.tasks.getD ti default).state = TaskRunning →
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
       (standing (st.s.tasks.getD ti default) = Merging → (st.s.tasks.getD ti default).reruns = []) →
-      ∀ c n w, ProgressEntry.Keeps P (moveOn st ti c n w))
+      ∀ c n w hd pl, ProgressEntry.Keeps P (moveOnWithApproval st ti c n w hd pl))
     (hRet : ∀ {P Q : List (String × Int64)} {st : Stepping} {ti : Nat}, ProgressEntry.Keeps P st →
       ti < st.s.tasks.length → (st.s.tasks.getD ti default).state = TaskRunning →
       (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true →
@@ -314,28 +327,30 @@ theorem settleRound_keeps_of
     obtain ⟨-, -, -, m4⟩ := fr_moves f hi hr hok
     rw [(view_eq (view_getD f.1.tasks ti)).2.2.2.2.2.2.2.2.2.2]
     exact hmr (m4.symm.trans hm) (Bool.of_not_eq_true hnr)
-  have hM : ∀ X : Stepping, Fr st X → ¬ reviewRerun (st.s.tasks.getD ti default) = true → ∀ c' n' w',
-      ProgressEntry.Keeps P (moveOn X ti c' n' w') := by
-    intro X f hnr c' n' w'
+  have hM : ∀ X : Stepping, Fr st X → ¬ reviewRerun (st.s.tasks.getD ti default) = true → ∀ c' n' w' hd pl,
+      ProgressEntry.Keeps P (moveOnWithApproval X ti c' n' w' hd pl) := by
+    intro X f hnr c' n' w' hd pl
     obtain ⟨m1, m2, m3, -⟩ := fr_moves f hi hr hok
-    exact hMove (h.fr f) m1 m2 m3 (hoff X f hnr) c' n' w'
+    exact hMove (h.fr f) m1 m2 m3 (hoff X f hnr) c' n' w' hd pl
+  have hM0 : ∀ X : Stepping, Fr st X → ¬ reviewRerun (st.s.tasks.getD ti default) = true → ∀ c' n' w',
+      ProgressEntry.Keeps P (moveOn X ti c' n' w') := fun X f hnr c' n' w' => hM X f hnr c' n' w' "" 0
   have hP : ∀ X : Stepping, Fr st X → standing (st.s.tasks.getD ti default) = Merging → ∀ place w',
       ProgressEntry.Keeps P (rerunPassed X ti place w') := by
     intro X f hs place w'
     obtain ⟨m1, m2, m3, m4⟩ := fr_moves f hi hr hok
     exact hPass (h.fr f) m1 m2 m3 (m4.trans hs) place w'
-  have hRt : ∀ X : Stepping, Fr st X → ¬ reviewRerun (st.s.tasks.getD ti default) = true → ∀ reason,
-      ProgressEntry.Keeps P (returnWork X ti 0 c reason n w) := by
-    intro X f hnr reason
+  have hRt : ∀ X : Stepping, Fr st X → ¬ reviewRerun (st.s.tasks.getD ti default) = true → ∀ c' reason,
+      ProgressEntry.Keeps P (returnWork X ti 0 c' reason n w) := by
+    intro X f hnr c' reason
     obtain ⟨m1, m2, m3, -⟩ := fr_moves f hi hr hok
-    exact hRet (h.fr f) m1 m2 m3 (hoff X f hnr) (fun x hx _ => hx) c reason n w
-  have hB : ∀ X : Stepping, Fr st X → ∀ reason,
-      ProgressEntry.Keeps P (returnWork (clearReruns X ti) ti 0 c reason n w) := by
-    intro X f reason
+    exact hRet (h.fr f) m1 m2 m3 (hoff X f hnr) (fun x hx _ => hx) c' reason n w
+  have hB : ∀ X : Stepping, Fr st X → ∀ c' reason,
+      ProgressEntry.Keeps P (returnWork (clearReruns X ti) ti 0 c' reason n w) := by
+    intro X f c' reason
     obtain ⟨m1, m2, m3, -⟩ := fr_moves f hi hr hok
     have hg := getD_clearReruns (st := X) m1
     refine hRet (clearReruns_keepsEx (h.fr f) m1 m2) (by rw [length_clearReruns]; exact m1) (by rw [hg]; exact m2)
-      (by rw [hg, stepAt_reruns]; exact m3) (fun _ => by rw [hg]; all_goals rfl) ?_ c reason n w
+      (by rw [hg, stepAt_reruns]; exact m3) (fun _ => by rw [hg]; all_goals rfl) ?_ c' reason n w
     intro x hx hne
     rcases List.mem_cons.mp hx with rfl | hx
     · exact (hne (by rw [hg])).elim
@@ -350,22 +365,25 @@ theorem settleRound_keeps_of
   obtain ⟨ab, A2⟩ := A
   dsimp only at frj fra ⊢
   repeat' split
-  -- a rejection on work on main: the pass of its rerun, or the move on, after the reviewer is told
-  · exact hP _ (fr_tellRejection _ _ _ _) (hstand ‹_›) _ _
-  · exact hM _ (fr_tellRejection _ _ _ _) ‹_› _ _ _
-  -- a rejection that returns nothing tells the reviewer; one that returns work returns the task, at a rerun out of the
-  -- merge's reruns first
-  · exact (h.fr frj).fr ((fr_tellRejection _ _ _ _).trans (fr_roundOpens _ _ _ _))
-  · exact hB _ frj _
-  · exact hRt _ frj ‹_› _
-  -- an approval: the pass of a rerun, or the wait, or the move on
-  · exact hP _ (Fr.refl _) (hstand ‹_›) _ _
-  · exact (h.fr fra).fr (fr_roundOpens _ _ _ _)
-  · exact hM _ fra ‹_› _ _ _
-  -- a stuck round tells; any other round opens
-  · exact h.fr ((fr_tellStuckMergeState _ _ _ _ _).trans (fr_roundOpens _ _ _ _))
-  · exact h.fr ((fr_stuckRound _ _ _ _ _).trans (fr_roundOpens _ _ _ _))
-  · exact h.fr (fr_roundOpens _ _ _ _)
+  -- a rejection on work on main: outside the completion the reviewer is told alone; at it the pass of its rerun, or the
+  -- move on, after the reviewer is told. A rejection that returns nothing tells the reviewer; one that returns work
+  -- returns the task, at a rerun out of the merge's reruns first, carrying no handoff where the reviewer has none yet,
+  -- and holds it for a verifying where a passed input is held (a9cc8390). An approval passes a rerun, waits, or moves
+  -- on binding the approval (c2101c3a). A stuck round tells; any other round opens.
+  all_goals first
+    | exact h.fr (fr_tellRejection _ _ _ _ _)
+    | exact hP _ (fr_tellRejection _ _ _ _ _) (hstand ‹_›) _ _
+    | exact hM0 _ (fr_tellRejection _ _ _ _ _) ‹_› _ _ _
+    | exact (h.fr frj).fr ((fr_tellRejection _ _ _ _ _).trans (fr_roundOpens _ _ _))
+    | exact waitVerifying_keeps (hB _ frj _ _) _
+    | exact hB _ frj _ _
+    | exact waitVerifying_keeps (hRt _ frj ‹_› _ _) _
+    | exact hRt _ frj ‹_› _ _
+    | exact hP _ (Fr.refl _) (hstand ‹_›) _ _
+    | exact (h.fr fra).fr (fr_roundOpens _ _ _)
+    | exact hM _ fra ‹_› _ _ _ _ _
+    | exact h.fr ((fr_tellStuck _ _ _ _ _).trans (fr_roundOpens _ _ _))
+    | exact h.fr (fr_roundOpens _ _ _)
 
 /-- info: 'Workflow.ProgressReport.settleRound_keeps_of' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms settleRound_keeps_of
@@ -387,7 +405,8 @@ theorem settleRound_keeps
     (row : Row) (by_ : String) (at' : Core.Time) (c : Handoff) (n : Notice) (w : StepRecord) :
     ProgressEntry.Keeps P (settleRound st ti row by_ at' c n w) :=
   settleRound_keeps_of
-    (fun h hi hr hok hmr c n w => moveOn_keeps h hi (Or.inl ⟨hr, hok⟩) hmr (fun _ hx _ => hx) c n w)
+    (fun h hi hr hok hmr c n w hd pl =>
+      moveOnWithApproval_keeps h hi (Or.inl ⟨hr, hok⟩) hmr (fun _ hx _ => hx) c n w hd pl)
     (fun h hi hr hok hmr hPQ c reason n w =>
       returnWork_keeps h hi ⟨hr, hok⟩ (fun h0 => absurd h0 (by decide)) hmr hPQ c reason n w)
     hPass h hi hr hok hmr row by_ at' c n w

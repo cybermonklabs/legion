@@ -736,13 +736,13 @@ def waitRead (s : State) (t : Core.Time) (r : Report) : List Effect :=
 `core/workflow/review.go:546-548` at c2101c3a): kind `round` (`ObligationRound`), subject `roundSubject`, owed by the
 issue's owner with the start limit. `roundEffect x T` is it at the episode `openRound` emits it with, the effect's own id
 (`roundEffect_open`). -/
-def roundOpen (x : State) (T : Task) (k : Core.EffectID) : Effect :=
+def roundOpenOf (x : State) (T : Task) (k : Core.EffectID) : Effect :=
   { (default : Effect) with
     kind := EffectOpen
     «open» := { kind := ObligationRound, subject := roundSubject x.issue T.id, episode := k, owner := x.owner,
                 workLimit := Core.StartBound, «until» := 0 } }
 
-theorem roundEffect_open (x : State) (T : Task) : roundEffect x T = roundOpen x T (x.lastEffect + 1) := rfl
+theorem roundEffect_open (x : State) (T : Task) : roundEffect x T = roundOpenOf x T (x.lastEffect + 1) := rfl
 
 /-- The round a review round that answers nothing asks, at the episode `k`, read in the state `x`: one where `T` stands
 at its review, runs, waits for nothing and is owed to no one once rule 17 closed the run's waits, and its round, read in
@@ -752,7 +752,7 @@ def roundOfK (s : State) (r : Report) (x : State) (k : Core.EffectID) : List Eff
       (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true ∧
       roundStands (x.tasks.getD (Case.index s r) default) = true ∧
       roundWaits x (x.tasks.getD (Case.index s r) default) = false then
-    [roundOpen x (Case.task s r) k]
+    [roundOpenOf x (Case.task s r) k]
   else []
 
 /-- LEGION's progress decision of 2026-12-17 23:07Z (INFRA-3570), with INFRA-6532 spec R7 revised 2026-12-19: the round
@@ -762,7 +762,7 @@ owed to no one once rule 17 closed the run's waits, and its round, read in the s
 next move is GitHub's answer. It names no work limit of its own (the owner's ask d5dc55fd). Restated for S3's Go
 c2101c3a (old form: `[roundEffect (Case.task s r) (worked s t r)]`, the `EffectRound` with the reviewer's claim, `T`'s
 task, place and entry, and the words to the reviewer): the core opens the round itself, the generic `EffectOpen` of kind
-`round` (`roundOpen`), whose episode is the open's own id, the round the task holds in `x` (`RoundOn`). -/
+`round` (`roundOpenOf`), whose episode is the open's own id, the round the task holds in `x` (`RoundOn`). -/
 def roundOf (s : State) (_t : Core.Time) (r : Report) (x : State) : List Effect :=
   roundOfK s r x (x.tasks.getD (Case.index s r) default).round
 
@@ -1224,19 +1224,19 @@ def Enters (s : State) (t : Core.Time) (r : Report) (s' : State) (effs : List Ef
 
 /-- The head an approved review binds as the approval of the task's own pull request: the decision's head of the row
 the reviewer's completion writes (Go `core/workflow/review.go:443` at c2101c3a), none at any other phase. -/
-def approvedHead (s : State) (t : Core.Time) (r : Report) : String :=
+def reviewApprovedHead (s : State) (t : Core.Time) (r : Report) : String :=
   if Case.stands s r = Reviewing then (completedRow s t r).decision.head else ""
 
 /-- The pull request an approved review binds the approval of: the task's own, at a reviewer's completion. -/
-def approvedPull (s : State) (r : Report) : Int64 :=
+def reviewApprovedPull (s : State) (r : Report) : Int64 :=
   if Case.stands s r = Reviewing then s.pullRequest.number else 0
 
 /-- The stepping a valid passing report moves on from: rule 17's taken step (`takenR`), then, at an approved review, the
 bind of its approval (`bindFrom`: `EffectBindApproval`, S3's Go c2101c3a `core/workflow/step.go:344-346`), which writes
 no task, row or pull request; at any other phase `takenR` itself (`bound_off`). -/
 def bound (s : State) (t : Core.Time) (r : Report) : Stepping :=
-  bindFrom (takenR s t r) (roundTask s r) (approvedHead s t r) { worked s t r with result := ResultPassed }
-    (approvedPull s r)
+  bindFrom (takenR s t r) (roundTask s r) (reviewApprovedHead s t r) { worked s t r with result := ResultPassed }
+    (reviewApprovedPull s r)
 
 /-- Clause 7's outcome: the move on of a valid passing report, from the step rule 17 took, `T` with its wait left (at a
 reviewer's completion its round cleared, INFRA-6532 spec R7 revised 2026-12-19: `takenR`, `roundTask`). Restated for
@@ -3090,7 +3090,7 @@ theorem rerunStart_at (st : Stepping) (view : Task) (step : LineStep) (claim rea
   · exact holdRerun_at _ _ _ _ _
   · exact enterReady_at _ _ _ _ _ _ _ _
 
-theorem oweRerun_at (st : Stepping) (ti : Nat) (why : String) : (oweRerun st ti why).«at» = st.«at» := by
+theorem oweRerun_at (st : Stepping) (ti : Nat) : (oweRerun st ti).«at» = st.«at» := by
   unfold oweRerun
   dsimp only
   split
@@ -3099,11 +3099,38 @@ theorem oweRerun_at (st : Stepping) (ti : Nat) (why : String) : (oweRerun st ti 
     · exact (rerunStart_at _ _ _ _ _).trans (forgetRunningAgent_at _ _)
     · rfl
 
+theorem rerunAgain_at (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (nc : Bool) :
+    (rerunAgain st ti why stale nc).«at» = st.«at» := by
+  have hb : (bindMergePull st ti).«at» = st.«at» := by
+    unfold bindMergePull; dsimp only; split <;> rfl
+  have hs : ∀ X : Stepping, ∀ u : Task, (supersedeReruns X u).«at» = X.«at» := fun X u => by
+    obtain ⟨ow, L, ws, E, -, h⟩ := supersedeReruns_eq X u
+    rw [h]
+  have hite : ∀ {c : Prop} [Decidable c] {A B : Stepping} {x : Core.Time}, A.«at» = x → B.«at» = x →
+      (if c then A else B).«at» = x := by
+    intro c _ A B x hA hB
+    split
+    · exact hA
+    · exact hB
+  unfold rerunAgain bindReruns
+  dsimp only
+  rw [tellMerger_at]
+  refine hite ?_ ?_
+  · rw [oweRerun_at]
+    exact (hs _ _).trans hb
+  · exact (hs _ _).trans hb
+
+/-- Since a0b5c07f what follows an entry may run a recorded reset again (`rerunAgain`). -/
 theorem afterEntry_at (st : Stepping) (t : Task) (step : LineStep) : (afterEntry st t step).«at» = st.«at» := by
   unfold afterEntry
+  dsimp only
   split
-  · rw [tellMerger_at, oweRerun_at]
   · rfl
+  · split
+    · split
+      · rfl
+      · exact rerunAgain_at _ _ _ _ _
+    · rw [tellMerger_at, oweRerun_at]
 
 theorem enterRest_at (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice) :
     (enterRest st t mb c reason n).«at» = st.«at» := by
@@ -4506,7 +4533,7 @@ theorem reviewRound_takenR (h : Case.stands s r = Reviewing) (hlt : Case.index s
 
 /-- At any phase but review a move on binds no approval: it moves on from `takenR` itself. -/
 theorem bound_off (h : Case.stands s r ≠ Reviewing) : bound s t r = takenR s t r := by
-  unfold bound approvedHead approvedPull
+  unfold bound reviewApprovedHead reviewApprovedPull
   rw [if_neg h, if_neg h]
   exact bindFrom_none _ _ _ _
 
@@ -4562,7 +4589,7 @@ theorem afterTaken_moves (hv : Valid s r) (ha : s.attests = false) (hp : Passing
         (by rw [takenR_getD hlt]; exact reviewRerun_of_reviewing (roundTask_standing.trans h))
         (by rw [reviewRound_takenR h hlt]; exact RoundRules.copy_outcome hround),
       moveOnWithApproval_off (by rw [takenR_attests]; exact ha), takenR_getD hlt, workedEnd_worked, hpr]
-    unfold bound approvedHead approvedPull
+    unfold bound reviewApprovedHead reviewApprovedPull
     rw [if_pos h, if_pos h]
 
 theorem report_finish0 {E : Stepping} {endE : Effect}
@@ -4864,8 +4891,8 @@ theorem roundList_of {s : State} {r : Report} {X : Stepping} (hN : NoTaskMoves s
     roundList X (Case.index s r) = roundOfK s r X.s (roundIdOf X (Case.index s r)) := by
   obtain ⟨hid, hat, hst, hw⟩ := noTaskMoves_getD hN (Case.index s r)
   have he : roundEffect X.s (X.s.tasks.getD (Case.index s r) default) =
-      roundOpen X.s (Case.task s r) (X.s.lastEffect + 1) := by
-    unfold roundEffect roundOpen
+      roundOpenOf X.s (Case.task s r) (X.s.lastEffect + 1) := by
+    unfold roundEffect roundOpenOf
     rw [hid]
   have hd : roundDue X (Case.index s r) = true ↔ ((Case.task s r).state = TaskRunning ∧ (Case.task s r).wait = "" ∧
       (owedLeft s r).all (fun o => o.task != (Case.task s r).id) = true) := by
@@ -4881,7 +4908,7 @@ theorem roundList_of {s : State} {r : Report} {X : Stepping} (hN : NoTaskMoves s
         !roundWaits X.s (X.s.tasks.getD (Case.index s r) default)) = true := by
       simp only [Bool.and_eq_true, Bool.not_eq_true']
       exact ⟨⟨hd.2 ⟨hc.1, hc.2.1, hc.2.2.1⟩, hc.2.2.2.1⟩, hc.2.2.2.2⟩
-    have hl : roundList X (Case.index s r) = [roundOpen X.s (Case.task s r) (X.s.lastEffect + 1)] := by
+    have hl : roundList X (Case.index s r) = [roundOpenOf X.s (Case.task s r) (X.s.lastEffect + 1)] := by
       unfold roundList roundGuard
       rw [if_pos h1, he]
     have hk : roundIdOf X (Case.index s r) = X.s.lastEffect + 1 := by
@@ -8427,15 +8454,36 @@ theorem Al.rerunStart {st : Stepping} {view : Task} {step : LineStep} {claim rea
   · exact Al.holdRerun h
   · exact Al.enterReady h
 
-theorem Al.oweRerun {st : Stepping} {ti : Nat} {why : String} (h : Al L st) : Al L (oweRerun st ti why) := by
+theorem Al.oweRerun {st : Stepping} {ti : Nat} (h : Al L st) : Al L (oweRerun st ti) := by
   ok_unfold [Workflow.oweRerun]
   repeat' al_step
 
-theorem Al.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Al L st) : Al L (afterEntry st t step) := by
-  unfold Workflow.afterEntry
+/-- 08819779: the bind of a task to its own pull request at its merge writes no effect. -/
+theorem Al.bindMergePull {st : Stepping} {ti : Nat} (h : Al L st) : Al L (bindMergePull st ti) := by
+  unfold Workflow.bindMergePull
+  dsimp only
   split
-  · exact Al.tellMerger (Al.oweRerun h)
   · exact h
+  · exact h
+
+theorem Al.supersedeReruns {st : Stepping} {t : Task} (h : Al L st) : Al L (supersedeReruns st t) := by
+  ok_unfold [Workflow.supersedeReruns, Workflow.withdrawAgentWaits]
+  repeat' al_step
+
+theorem Al.bindReruns {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {nc : Bool} (h : Al L st) :
+    Al L (bindReruns st ti why stale nc) := by
+  ok_unfold [Workflow.bindReruns]
+  repeat' al_step
+
+theorem Al.rerunAgain {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {nc : Bool} (h : Al L st) :
+    Al L (rerunAgain st ti why stale nc) := by
+  unfold Workflow.rerunAgain
+  exact Al.tellMerger (Al.bindReruns (Al.bindMergePull h))
+
+/-- Since a0b5c07f what follows an entry may run a recorded reset again (`rerunAgain`). -/
+theorem Al.afterEntry {st : Stepping} {t : Task} {step : LineStep} (h : Al L st) : Al L (afterEntry st t step) := by
+  ok_unfold [Workflow.afterEntry]
+  repeat' al_step
 
 theorem Al.rerunPassed {st : Stepping} {ti : Nat} {place : Int64} {w : StepRecord} (h : Al L st) :
     Al L (rerunPassed st ti place w) := by
@@ -8803,12 +8851,22 @@ def ThroughFrom (s : State) (t : Core.Time) (r : Report) (B : Stepping) : Prop :
   (B.s.tasks.getD (Case.index s r) default).wait = "" ∧
   ∃ l, B.effects = closes s r ++ l ∧ ∀ f ∈ l, f.kind = EffectTell ∨ f.kind = EffectReadInputs
 
+/-- The pull request an approved review binds on an attesting plan: the task's own, as the review's attestation left it
+(Go `core/workflow/review.go:443` at c2101c3a reads it after `approveAttestation`); none at any other phase. -/
+def attestApprovedPull (s : State) (t : Core.Time) (r : Report) : Int64 :=
+  if Case.stands s r = Reviewing then (passBase s t r).s.pullRequest.number else 0
+
 /-- Clause 7 on an attesting plan (doc.go "To move on"): the pass the gate lets through moves T on from a stepping
-`B` that keeps the report's step, as clause 7 states, then the attestations settle. -/
+`B` that keeps the report's step, as clause 7 states, then the attestations settle. Restated for S3's Go c2101c3a (old
+form: `AdvancesFrom B …`): at an approved review the move first binds the approval of the decision's head (`bindFrom`,
+`EffectBindApproval`; nothing at any other phase, `bindFrom_none`), so T moves on from `B` once bound
+(`Faults/ApprovalUnbound.lean`). -/
 def AttestAdvancesWith (S : Stepping → State × List Effect → Prop) (s : State) (t : Core.Time) (r : Report)
     (out : State × List Effect) : Prop :=
   ∃ B pre : Stepping, ThroughFrom s t r B ∧
-    AdvancesFrom B (B.s.tasks.getD (Case.index s r) default) s t r pre.s pre.effects ∧ S pre out
+    AdvancesFrom (bindFrom B (B.s.tasks.getD (Case.index s r) default) (reviewApprovedHead s t r)
+        { worked s t r with result := ResultPassed } (attestApprovedPull s t r))
+      (B.s.tasks.getD (Case.index s r) default) s t r pre.s pre.effects ∧ S pre out
 
 /-- `AttestAdvancesWith` with the copy's settle (`Settles`). -/
 abbrev AttestAdvances := AttestAdvancesWith Settles
@@ -8970,19 +9028,34 @@ theorem settleRound_approvedK {st : Stepping} {ti : Nat} {row : Row} {by_ : Stri
   obtain ⟨b, st'⟩ := p
   cases b <;> rfl
 
+/-- Off a review step a move on binds no approval: `moveOnWithApproval` with `reviewApprovedHead` and
+`attestApprovedPull` is `moveOn`. -/
+theorem moveOnApproved_off (h : Case.stands s r ≠ Reviewing) (X : Stepping) (ti : Nat) (c : Handoff) (n : Notice)
+    (w : StepRecord) :
+    moveOnWithApproval X ti c n w (reviewApprovedHead s t r) (attestApprovedPull s t r) = moveOn X ti c n w := by
+  unfold reviewApprovedHead attestApprovedPull
+  rw [if_neg h, if_neg h]
+  rfl
+
+/-- A pass on an attesting plan moves on from `passBase`, binding at an approved review the approval of the decision's
+head (`moveOnWithApproval`, Go `core/workflow/review.go:443` at c2101c3a; old form: `moveOn (passBase s t r) …`). -/
 theorem afterTaken_passBase (hv : Valid s r) (ha : s.attests = true)
     (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false) (hp : PassingStep s t r) :
     afterTaken s t r = readStep s t r (rateStep s t r
-      (moveOn (passBase s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r))) := by
+      (moveOnWithApproval (passBase s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r)
+        (reviewApprovedHead s t r) (attestApprovedPull s t r))) := by
   have hc : Case.current s r = true := hv.2
   rcases hp with h | h | ⟨h, hlm, hg⟩ | ⟨hT, hpass⟩ | ⟨h, hround, hap⟩
-  · rw [afterTaken_planning hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h]; decide)
+  · rw [moveOnApproved_off (by rw [h]; decide),
+      afterTaken_planning hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h]; decide)
       (by rw [stands_beq h, stands_beq h]; decide)]
     simp only [passBase, stands_beq h]; rfl
-  · rw [afterTaken_planning hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h]; decide)
+  · rw [moveOnApproved_off (by rw [h]; decide),
+      afterTaken_planning hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h]; decide)
       (by rw [stands_beq h, stands_beq h]; decide)]
     simp only [passBase, stands_beq h]; rfl
-  · rw [afterTaken_implementing hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h]; decide)
+  · rw [moveOnApproved_off (by rw [h]; decide),
+      afterTaken_implementing hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h]; decide)
       (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide)]
     have hg' : (r.gitHubUnread && s.pullRequest.state == PullRequestOpen && s.pullRequest.head != r.commit) = false := by
       simpa [Bool.and_eq_true, beq_iff_eq, bne_iff_ne] using hg
@@ -8998,7 +9071,7 @@ theorem afterTaken_passBase (hv : Valid s r) (ha : s.attests = true)
       rcases hT with h | h <;> exact rerun_of_stands h (by decide)
     have hnv : (Case.stands s r == Reviewing) = false := by
       rcases hT with h | h <;> rw [stands_beq h] <;> decide
-    rw [afterTaken_testing hc hl hr hnv hpl hi ht]
+    rw [moveOnApproved_off (by simpa using hnv), afterTaken_testing hc hl hr hnv hpl hi ht]
     have hps : (r.verdict == VerdictPass) = true := by rw [hpass]; rfl
     simp only [hps, ↓reduceIte, passBase, ht]
   · have hrr : reviewRerun ((reviewBase s t r).s.tasks.getD (Case.index s r) default) = false :=
@@ -9006,7 +9079,9 @@ theorem afterTaken_passBase (hv : Valid s r) (ha : s.attests = true)
     have hout : (reviewRound (reviewBase s t r).s ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
         (completedRow s t r) t).outcome = .roundApproved := by
       rw [reviewRound_reviewBase]; exact RoundRules.copy_outcome hround
-    rw [afterTaken_reviewing hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h, stands_beq h]; decide)
+    rw [show reviewApprovedHead s t r = (completedRow s t r).decision.head from if_pos h,
+      show attestApprovedPull s t r = (passBase s t r).s.pullRequest.number from if_pos h,
+      afterTaken_reviewing hc hl (rerun_of_stands h (by decide)) (by rw [stands_beq h, stands_beq h]; decide)
       (by rw [stands_beq h]; decide) (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
       settleRound_approvedK hrr hout]
     have hap' : (approveAttestation (reviewBase s t r) ((reviewBase s t r).s.tasks.getD (Case.index s r) default)
@@ -9014,21 +9089,33 @@ theorem afterTaken_passBase (hv : Valid s r) (ha : s.attests = true)
     simp only [hap', ↓reduceIte, passBase, stands_beq h]
     rfl
 
-/-- A pass the merge's gate lets through, from a stepping `X` whose gate leaves the input's task ids: what clause 7
-states, from the stepping the gate leaves, in the stepping the step leaves before the settle. -/
-theorem advancesFrom_through {X : Stepping} (hv : Valid s r)
+/-- A pass the merge's gate lets through, from a stepping `X` whose gate leaves the input's task ids, by a move on that
+may bind an approval (`moveOnWithApproval`, since S3's Go c2101c3a): what clause 7 states, from the stepping the gate
+leaves once the approval is bound (`bindFrom`), in the stepping the step leaves before the settle. -/
+theorem advancesFrom_through_bound {X : Stepping} {hd : String} {pl : Int64} (hv : Valid s r)
     (hids : (passAttested X (Case.index s r)).2.s.tasks.map (·.id) = s.tasks.map (·.id))
     (hg : (passAttested X (Case.index s r)).1 = false)
     (hr0 : Case.stands s r = Reviewing →
       ((passAttested X (Case.index s r)).2.s.tasks.getD (Case.index s r) default).round = 0)
     (hm : afterTaken s t r = readStep s t r (rateStep s t r
-      (moveOn X (Case.index s r) (carried s t r) (ended s t r) (worked s t r)))) :
-    AdvancesFrom (passAttested X (Case.index s r)).2
+      (moveOnWithApproval X (Case.index s r) (carried s t r) (ended s t r) (worked s t r) hd pl))) :
+    AdvancesFrom (bindFrom (passAttested X (Case.index s r)).2
+        ((passAttested X (Case.index s r)).2.s.tasks.getD (Case.index s r) default) hd
+        { worked s t r with result := ResultPassed } pl)
       ((passAttested X (Case.index s r)).2.s.tasks.getD (Case.index s r) default) s t r
       (afterTaken s t r).s (afterTaken s t r).effects := by
   obtain ⟨hlt, hti⟩ := hv.found
-  rw [moveOn_through hg, workedEnd_worked] at hm
-  generalize (passAttested X (Case.index s r)).2 = B at hm hids hr0 ⊢
+  rw [moveOnBound_through hg, workedEnd_worked] at hm
+  generalize (passAttested X (Case.index s r)).2 = P at hm hids hr0 ⊢
+  have hBt : (bindFrom P (P.s.tasks.getD (Case.index s r) default) hd { worked s t r with result := ResultPassed }
+      pl).s.tasks = P.s.tasks := rfl
+  show AdvancesFrom (bindFrom P (P.s.tasks.getD (Case.index s r) default) hd
+      { worked s t r with result := ResultPassed } pl)
+    ((bindFrom P (P.s.tasks.getD (Case.index s r) default) hd { worked s t r with result := ResultPassed }
+      pl).s.tasks.getD (Case.index s r) default) s t r (afterTaken s t r).s (afterTaken s t r).effects
+  rw [← hBt] at hids hr0
+  generalize bindFrom P (P.s.tasks.getD (Case.index s r) default) hd { worked s t r with result := ResultPassed }
+    pl = B at hm hids hr0 ⊢
   have hT := getD_id_of_map hids (Case.index s r)
   have hlenB : Case.index s r < B.s.tasks.length := by
     have := congrArg List.length hids
@@ -9068,6 +9155,20 @@ theorem advancesFrom_through {X : Stepping} (hv : Valid s r)
     rw [hm]
     exact he
 
+/-- `advancesFrom_through_bound` for a move on that binds no approval (`moveOn`): the stepping the gate leaves itself. -/
+theorem advancesFrom_through {X : Stepping} (hv : Valid s r)
+    (hids : (passAttested X (Case.index s r)).2.s.tasks.map (·.id) = s.tasks.map (·.id))
+    (hg : (passAttested X (Case.index s r)).1 = false)
+    (hr0 : Case.stands s r = Reviewing →
+      ((passAttested X (Case.index s r)).2.s.tasks.getD (Case.index s r) default).round = 0)
+    (hm : afterTaken s t r = readStep s t r (rateStep s t r
+      (moveOn X (Case.index s r) (carried s t r) (ended s t r) (worked s t r)))) :
+    AdvancesFrom (passAttested X (Case.index s r)).2
+      ((passAttested X (Case.index s r)).2.s.tasks.getD (Case.index s r) default) s t r
+      (afterTaken s t r).s (afterTaken s t r).effects := by
+  have h := advancesFrom_through_bound (hd := "") (pl := 0) hv hids hg hr0 hm
+  rwa [bindFrom_none] at h
+
 /-- Clause 7 on an attesting plan: a valid pass of a plan, a retro, an implementation, a test or a step that the
 merge's gate lets through moves T on. -/
 theorem clause7_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r) (hp : PassingStep s t r)
@@ -9095,7 +9196,7 @@ theorem clause7_attest (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateRe
       ((passAttested (passBase s t r) (Case.index s r)).2.s.tasks.getD (Case.index s r) default).round = 0 :=
     fun hR => (passAttested_round hlen).trans (passBase_round hv ha hR)
   exact ⟨_, afterTaken s t r, hThrough,
-    advancesFrom_through hv hids hg hr0 (afterTaken_passBase (t := t) hv ha hl hp),
+    advancesFrom_through_bound hv hids hg hr0 (afterTaken_passBase (t := t) hv ha hl hp),
     by rw [reportPre_afterTaken hv.1]; rfl⟩
 
 theorem same_ne {effs l : List Effect} (h : Same effs l) (hl : l ≠ []) : effs ≠ [] := by

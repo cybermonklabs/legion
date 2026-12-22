@@ -52,8 +52,9 @@ theorem Still.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (
 /-- A taken report that moves its task keeps every property each of rule 17's writes, its moves and the end of the
 round's obligation keep: since S3 the pass of a rerun (`rerunPassed`, where the report is a rerun's, `Case.rerun`),
 of the merge's reruns (`clearReruns`, then `returnWork`), and the round settled once its obligation is cleared
-(`clearRound`, INFRA-6532 spec R7 revised 2026-12-19). A move on and a return leave a task that stands at no merge, and
-the round settles at the merge only as a rerun's at a reviewing step (each move's guard, `ReachAt`). -/
+(`clearRound`, INFRA-6532 spec R7 revised 2026-12-19; since S3's Go c2101c3a its stepping, `.2`). A move on and a
+return leave a task that stands at no merge, and the round settles at the merge only as a rerun's at a reviewing step
+(each move's guard, `ReachAt`). -/
 theorem ReachAt.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (f : Effect), K st → K (emit st f).2)
     (hmove : ∀ st c n w, Pre s t r st → Case.stands s r ≠ Merging → K st → K (moveOn st (Case.index s r) c n w))
     (hret : ∀ st c reason n w, Pre s t r st → Case.stands s r ≠ Merging → K st →
@@ -61,7 +62,7 @@ theorem ReachAt.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st
     (hround : ∀ st row by_ at' c n w, Pre s t r st →
       (Case.stands s r = Merging → Case.rerun s r = true ∧
         (stepAt (Case.task s r) (Case.place s r)).1.phase = Reviewing) → K st →
-      K (settleRound (clearRound st (Case.index s r)) (Case.index s r) row by_ at' c n w))
+      K (settleRound (clearRound st (Case.index s r)).2 (Case.index s r) row by_ at' c n w))
     (hpass : ∀ st place w, Pre s t r st → Case.rerun s r = true → K st →
       K (rerunPassed st (Case.index s r) place w))
     (hback : ∀ st c reason n w, Pre s t r st → K st →
@@ -82,8 +83,12 @@ theorem ReachAt.keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st
     · exact iha ‹_›
     · exact ihb ‹_›
 
-/-- **A taken report's output is a settled stepping that keeps every property rule 17's writes, its moves and the end
-of the round's obligation where `Moves` holds of a current report, and the settle keep.** -/
+/-- **A taken report's output is a stepping that keeps every property rule 17's writes, its moves and the end of the
+round's obligation where `Moves` holds of a current report, and the settle keep.** It is the settled stepping, or,
+where the reviewer's completion answered a round episode, that stepping with the episode's `answered` close last (an
+effect `hplain` keeps; Go `core/workflow/step.go:293-299` at c2101c3a). Restated for S3's Go c2101c3a (old form:
+`∃ st, K (settleAttestations st) ∧ report s t r = ((settleAttestations st).s, (settleAttestations st).effects)`),
+false where the completion closes a round episode after the settle (`Faults/RoundCloseRouted.lean`). -/
 theorem taken_keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (f : Effect), K st → K (emit st f).2)
     (hmove : Current s r → Moves s r → ∀ st c n w, Pre s t r st → Case.stands s r ≠ Merging → K st →
       K (moveOn st (Case.index s r) c n w))
@@ -92,21 +97,23 @@ theorem taken_keeps_of (hpre : ∀ st, Pre s t r st → K st) (hplain : ∀ st (
     (hround : Current s r → Moves s r → ∀ st row by_ at' c n w, Pre s t r st →
       (Case.stands s r = Merging → Case.rerun s r = true ∧
         (stepAt (Case.task s r) (Case.place s r)).1.phase = Reviewing) → K st →
-      K (settleRound (clearRound st (Case.index s r)) (Case.index s r) row by_ at' c n w))
+      K (settleRound (clearRound st (Case.index s r)).2 (Case.index s r) row by_ at' c n w))
     (hpass : Current s r → Moves s r → ∀ st place w, Pre s t r st → Case.rerun s r = true → K st →
       K (rerunPassed st (Case.index s r) place w))
     (hback : Current s r → Moves s r → ∀ st c reason n w, Pre s t r st → K st →
       K (returnWork (clearReruns st (Case.index s r)) (Case.index s r) r.returnTo c reason n w))
     (hwait : Current s r → Moves s r → ∀ st, K st → K (endRound st (Case.index s r)))
     (hsettle : ∀ st, K st → K (settleAttestations st)) (h : Taken s r) :
-    ∃ st, K (settleAttestations st) ∧
-      report s t r = ((settleAttestations st).s, (settleAttestations st).effects) := by
+    ∃ st, K st ∧ report s t r = (st.s, st.effects) := by
   by_cases hm : Current s r ∧ Moves s r
   · obtain ⟨st, hR, hout⟩ := report_takenAt (t := t) h
-    exact ⟨st, hsettle _ (ReachAt.keeps_of K hpre hplain (hmove hm.1 hm.2) (hret hm.1 hm.2) (hround hm.1 hm.2)
-      (hpass hm.1 hm.2) (hback hm.1 hm.2) (hwait hm.1 hm.2) hR), hout⟩
+    have hK := hsettle _ (ReachAt.keeps_of K hpre hplain (hmove hm.1 hm.2) (hret hm.1 hm.2) (hround hm.1 hm.2)
+      (hpass hm.1 hm.2) (hback hm.1 hm.2) (hwait hm.1 hm.2) hR)
+    rcases hout with hout | ⟨f, -, hout⟩
+    · exact ⟨_, hK, hout⟩
+    · exact ⟨_, hplain _ f hK, hout⟩
   · obtain ⟨st, hS, hout⟩ := report_still (t := t) h hm
-    exact ⟨st, hsettle _ (Still.keeps_of K hpre hplain hS), hout⟩
+    exact ⟨_, hsettle _ (Still.keeps_of K hpre hplain hS), hout⟩
 
 end
 

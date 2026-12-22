@@ -810,9 +810,10 @@ theorem frame_rerunStart (st : Stepping) (view : Task) (step : LineStep) (claim 
   · exact frame_holdRerun _ _ _ _ _ _ hti
   · exact frame_enterReady _ _ _ _ _ _ _ _ _ _ _ hti
 
-/-- S3: the rerun of a stale step of the task at `j` keeps every task as it stood. -/
-theorem same_oweRerun (st : Stepping) (j : Nat) (why : String)
-    (hj : taskIndex st.s.tasks (st.s.tasks.getD j default).id = (j, true)) : Same st (oweRerun st j why) := by
+/-- S3: the rerun of a stale step of the task at `j` keeps every task as it stood. Since 08819779 the rerun reads its
+reason off the task (`Task.rerunWhy`), so it takes none. -/
+theorem same_oweRerun (st : Stepping) (j : Nat)
+    (hj : taskIndex st.s.tasks (st.s.tasks.getD j default).id = (j, true)) : Same st (oweRerun st j) := by
   unfold oweRerun
   dsimp only
   split
@@ -824,50 +825,132 @@ theorem same_oweRerun (st : Stepping) (j : Nat) (why : String)
       have h := frame_rerunStart { st with s.runningAgents := ra } { st.s.tasks.getD j default with «at» := place }
         (stepAt (st.s.tasks.getD j default) place).1
         (claimOf st.s (st.s.tasks.getD j default) place)
-        (rerunWords (st.s.tasks.getD j default) why) j hj
+        (rerunWords (st.s.tasks.getD j default) (st.s.tasks.getD j default).rerunWhy) j hj
       exact ⟨rfl, h.1.1, h.1.2.1, h.1.2.2.2⟩
     · exact Same.refl _
 
-/-- S3: what follows the entry of the task `t` finds moves no task. -/
-theorem same_afterEntry (st : Stepping) (t : Task) (step : LineStep) (j : Nat)
-    (hti : taskIndex st.s.tasks t.id = (j, true)) : Same st (afterEntry st t step) := by
+/-- The withdrawal of the held starts `which` names keeps every task, the keys and `movedAt`, and only adds effects. -/
+theorem same_withdrawAgentWaits (st : Stepping) (which : AgentWaiter → Bool) (by_ : Core.Withdrawal) :
+    Same st (withdrawAgentWaits st which by_) := by
+  rw [withdrawAgentWaits_spec]
+  exact ⟨rfl, rfl, rfl, _, rfl⟩
+
+/-- A reset's withdrawal of the reruns' unrun starts keeps every task. -/
+theorem same_supersedeReruns (st : Stepping) (t : Task) : Same st (supersedeReruns st t) := by
+  unfold supersedeReruns
+  simp only [Id.run_bind, Id.run_pure]
+  refine Same.trans ?_ (same_withdrawAgentWaits _ _ _)
+  refine forIn_invariant _ _ _ (fun b => Same st b) (Same.refl _) ?_
+  intro place b hb
+  split
+  · exact hb.trans (same_mootOwed _ _ _)
+  · exact hb
+
+/-- 08819779: the bind of the task at `ti` to its own pull request at its merge writes that task alone, its id kept. -/
+theorem frame_bindMergePull (st : Stepping) (ti : Nat) : Frame ti st (bindMergePull st ti) := by
+  unfold bindMergePull
+  dsimp only
+  split
+  · exact Frame.refl _ _
+  · exact frame_set st ti _ rfl
+
+/-- A stepping that writes at most the task at `j` keeps where `j`'s task is found. -/
+theorem index_of_frame {j : Nat} {a b : Stepping} (h : Frame j a b)
+    (hj : taskIndex a.s.tasks (a.s.tasks.getD j default).id = (j, true)) :
+    taskIndex b.s.tasks (b.s.tasks.getD j default).id = (j, true) := by
+  rw [taskIndex_ids h.1.2.2.1, getD_id h.1.2.2.1]
+  exact hj
+
+/-- 08819779: the join of the stale steps of the task at `ti` writes that task alone, and the rerun it owes keeps every
+task. -/
+theorem frame_bindReruns (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (nc : Bool)
+    (hj : taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true)) :
+    Frame ti st (bindReruns st ti why stale nc) := by
+  have hS := same_supersedeReruns st (st.s.tasks.getD ti default)
+  unfold bindReruns
+  dsimp only
+  have hF : ∀ u : Task, u.id = (st.s.tasks.getD ti default).id →
+      Frame ti st { supersedeReruns st (st.s.tasks.getD ti default) with
+        s.tasks := putTask (supersedeReruns st (st.s.tasks.getD ti default)).s.tasks ti u } := fun u hu =>
+    (hS.whole.frame ti).trans (frame_set _ ti u (by rw [hS.1, hu]))
+  have hid : ∀ c : Prop, ∀ _ : Decidable c, ∀ a b : Task, a.id = (st.s.tasks.getD ti default).id →
+      b.id = (st.s.tasks.getD ti default).id → (if c then a else b).id = (st.s.tasks.getD ti default).id := by
+    intro c _ a b ha hb
+    split
+    · exact ha
+    · exact hb
+  refine frame_ite (fun _ => ?_) (fun _ => hF _ (hid _ _ _ _ rfl rfl))
+  exact Frame.same (hF _ (hid _ _ _ _ rfl rfl))
+    (same_oweRerun _ ti (index_of_frame (hF _ (hid _ _ _ _ rfl rfl)) hj))
+
+/-- 08819779: a reset's rerun (`rerunAgain`) writes the task at `ti` alone: the bind, the join of its stale steps, the
+rerun it owes and the merger's word. -/
+theorem frame_rerunAgain (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (nc : Bool)
+    (hj : taskIndex st.s.tasks (st.s.tasks.getD ti default).id = (ti, true)) :
+    Frame ti st (rerunAgain st ti why stale nc) := by
+  unfold rerunAgain
+  have hB := frame_bindMergePull st ti
+  exact Frame.same (hB.trans (frame_bindReruns _ ti why stale nc (index_of_frame hB hj))) (same_tellMerger _ _)
+
+/-- S3: what follows the entry of the task `t` writes that task alone. Since a0b5c07f (commit 250e434d) it may run a
+reset recorded before the merge again (`rerunAgain`), which writes the task (old form: `Same st (afterEntry st t step)`,
+false for that reset). -/
+theorem frame_afterEntry (st : Stepping) (t : Task) (step : LineStep) (j : Nat)
+    (hti : taskIndex st.s.tasks t.id = (j, true)) : Frame j st (afterEntry st t step) := by
   have hf : (taskIndex st.s.tasks t.id).2 = true := by rw [hti]
   have hj : taskIndex st.s.tasks (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).id =
       ((taskIndex st.s.tasks t.id).1, true) := by
     rw [taskIndex_found hf, hti]
+  rw [hti] at hj
   unfold afterEntry
-  split
-  · exact (same_oweRerun st _ _ hj).trans (same_tellMerger _ _)
-  · exact Same.refl _
+  dsimp only
+  rw [hti]
+  refine frame_ite (fun _ => Frame.refl _ _) (fun _ => ?_)
+  refine frame_ite (fun _ => frame_ite (fun _ => Frame.refl _ _) (fun _ => frame_rerunAgain _ _ _ _ _ hj))
+    (fun _ => ((same_oweRerun st _ hj).trans (same_tellMerger _ _)).whole.frame j)
 
 set_option maxHeartbeats 1000000 in
 theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
     (hf : (taskIndex st.s.tasks t.id).2 = true) (hN : (st.s.tasks.map (·.id)).Nodup) :
     Frame (taskIndex st.s.tasks t.id).1 st (enter st t mb c reason n) := by
   have hid := taskIndex_found hf
-  have hH : Frame (taskIndex st.s.tasks t.id).1 st (holdsStart (forgetRunningAgent st t.id) t mb c reason n).2 := by
-    have h := frame_holdsStart (forgetRunningAgent st t.id) t mb c reason n
-      (by rw [forgetRunningAgent_tasks]; exact hf)
-    rw [forgetRunningAgent_tasks] at h
-    exact ((same_forgetRunningAgent st t.id).whole.frame _).trans h
+  have hlt := taskIndex_bound hf
+  obtain ⟨k, hk⟩ : ∃ k, taskIndex st.s.tasks t.id = (k, true) := ⟨_, Prod.ext rfl hf⟩
+  rw [hk] at hid hlt ⊢
+  dsimp only at hid hlt ⊢
+  -- Since 08819779 `enter` first binds the task at its merge to its own pull request (`bindMergePull`), then holds or
+  -- enters the task as the bind left it.
+  have hF0 : Frame k st (bindMergePull (forgetRunningAgent st t.id) k) :=
+    ((same_forgetRunningAgent st t.id).whole.frame _).trans (frame_bindMergePull _ _)
+  have hBid : ((bindMergePull (forgetRunningAgent st t.id) k).s.tasks.getD k default).id = t.id := by
+    rw [getD_id hF0.1.2.2.1]; exact hid
+  have hBk : taskIndex (bindMergePull (forgetRunningAgent st t.id) k).s.tasks t.id = (k, true) := by
+    rw [taskIndex_ids hF0.1.2.2.1]; exact hk
   unfold enter
-  dsimp only [Id.run, pure, bind]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason n = p at hH ⊢
+  simp only [Id.run_bind, Id.run_pure, forgetRunningAgent_tasks, hk, ↓reduceIte]
+  try dsimp only [Id.run, pure, bind]
+  generalize bindMergePull (forgetRunningAgent st t.id) k = B at hF0 hBid hBk ⊢
+  generalize B.s.tasks.getD k default = T1 at hBid ⊢
+  have hH : Frame k st (holdsStart B T1 mb c reason n).2 := by
+    have h := frame_holdsStart B T1 mb c reason n (by rw [hBid, hBk])
+    rw [hBid, hBk] at h
+    exact hF0.trans h
+  rw [hBid]
+  generalize holdsStart B T1 mb c reason n = p at hH ⊢
   obtain ⟨b, st'⟩ := p
   cases b
   · dsimp only at hH ⊢
     simp only [Bool.false_eq_true, ↓reduceIte]
-    have hj : (st'.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).id = t.id := by
+    have hj : (st'.s.tasks.getD k default).id = t.id := by
       rw [getD_id hH.1.2.2.1]
       exact hid
-    have hl : (taskIndex st.s.tasks t.id).1 < st'.s.tasks.length := by
+    have hl : k < st'.s.tasks.length := by
       rw [hH.1.length]
-      exact taskIndex_bound hf
+      exact hlt
     have hn : (st'.s.tasks.map (·.id)).Nodup := by rw [hH.1.2.2.1]; exact hN
-    have hti : taskIndex st'.s.tasks t.id = ((taskIndex st.s.tasks t.id).1, true) := by
+    have hti : taskIndex st'.s.tasks t.id = (k, true) := by
       simpa only [hj] using taskIndex_nodup hn hl
-    have hti' : taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id =
-        ((taskIndex st.s.tasks t.id).1, true) := by
+    have hti' : taskIndex st'.s.tasks (st'.s.tasks.getD (taskIndex st'.s.tasks t.id).1 default).id = (k, true) := by
       rw [hti]
       dsimp only
       rw [hj]
@@ -884,7 +967,7 @@ theorem frame_enter (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
         · refine Frame.same hH ?_; repeat' same_step; try exact Same.refl _
         · simpa only [mootOwed_tasks] using hti'
     · refine hH.trans ((frame_enterReady _ _ _ _ _ _ _ _ _ _ _ hti').trans
-        ((same_afterEntry _ _ _ (taskIndex st.s.tasks t.id).1 ?_).whole.frame _))
+        (frame_afterEntry _ _ _ k ?_))
       rw [taskIndex_ids (frame_enterReady st' _ _ _ _ _ _ _ _ _ _ hti').1.2.2.1]
       exact hti'
   · exact hH.same (same_rememberHeldRetroAgent _ _)

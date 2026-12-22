@@ -156,7 +156,8 @@ def passOld (st : Stepping) (ti : Nat) : Bool × Stepping := Id.run do
     st := { st with s.tasks := putTask st.s.tasks ti t }
   return (false, st)
 
-/-- The copy's `moveOn` with `passOld`. -/
+/-- The copy's `moveOn` with `passOld`; past the pass, as the merged copy (`moveOnWithApproval` with no approval to
+bind: `moveOn` binds none), a task that leaves its place moots each start still owed to it there. -/
 def moveOnOld (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord) : Stepping :=
     Id.run do
   let worked := if worked.result == "" then { worked with result := ResultPassed } else worked
@@ -168,6 +169,7 @@ def moveOnOld (st : Stepping) (ti : Nat) (carried : Handoff) (ended : Notice) (w
     return st
   let mut st := st
   let mut t := st.s.tasks.getD ti default
+  st := mootOwed st (fun o => o.task == t.id && o.place == t.«at») Core.NoLongerWanted
   if t.«at» + 1 > Int64.ofNat t.line.length then
     t := { t with state := doneState st.s t }
     st := forgetRunningAgent st t.id

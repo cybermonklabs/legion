@@ -403,7 +403,7 @@ theorem report_invAt (parts : Parts) {s : State} {t : Core.Time} {r : Report} (h
         have hc0 := (invAt_iff.mp h).1
         have hrv := reviewRerun_of_settle hc0.contract.reviewingIsReviewer hc0.contract.rerunPlaces hTm
           (hc0.contract.parts.1.1.2.2 _ hTm) hg hs0
-        have he : reviewRerun ((clearRound X (Case.index s r)).s.tasks.getD (Case.index s r) default) =
+        have he : reviewRerun ((clearRound X (Case.index s r)).2.s.tasks.getD (Case.index s r) default) =
             reviewRerun (Case.task s r) :=
           reviewRerun_congr (c4.trans (C5Reach.standing_of_places hK.1 _))
             (((view_eq (view_getD f.1.tasks (Case.index s r))).2.2.2.2.2.2.2.2.2.2).trans (hq.keptReruns.getD _))

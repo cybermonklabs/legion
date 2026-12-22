@@ -101,10 +101,10 @@ def oldSettle (st : Stepping) : Stepping := Id.run do
                                      body := row.report } ended worked approvedHead pull
   return st
 
-/-- `settleAttestations` without ruling (A), as the Go at 621108f3: it rejoins by the copy's `rejoinAttester` and holds
-a person's approval on a row with no report, but does not rejoin a task whose row holds only the kept completion; its
+/-- `settlePass` without ruling (A), as the Go at 621108f3: it rejoins by the copy's `rejoinAttester` and holds a
+person's approval on a row with no report, but does not rejoin a task whose row holds only the kept completion; its
 move on binds the approval as at c2101c3a. -/
-def stalledSettle (st : Stepping) : Stepping := Id.run do
+def stalledPass (st : Stepping) : Stepping := Id.run do
   if !st.s.attests || st.s.lingers then
     return st
   let mut st := finishAttested st
@@ -145,6 +145,19 @@ def stalledSettle (st : Stepping) : Stepping := Id.run do
                                      head := row.commit, verdict := row.verdict, summary := row.summary,
                                      body := row.report } ended worked approvedHead pull
   return st
+
+/-- The copy's `settleRounds` (`Step.lean:1100-1106`) over `stalledPass`. -/
+def stalledRounds : Nat → Stepping → Stepping
+  | 0, st => st
+  | fuel + 1, st =>
+    let next := stalledPass st
+    if next.effects.length == st.effects.length && doneTasks next.s.tasks == doneTasks st.s.tasks &&
+        verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
+    else stalledRounds fuel next
+
+/-- `settleAttestations` without ruling (A): the copy's rounds (`Step.lean:1112-1113`) over `stalledPass`. -/
+def stalledSettle (st : Stepping) : Stepping :=
+  stalledRounds (st.s.tasks.length + 1) st
 
 /-! ## The state -/
 

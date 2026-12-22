@@ -314,15 +314,52 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
 
 end PullRequestRules
 
+/-- The prefix of every pull request event (Go `pullRequestStep`, `core/workflow/approval.go:752-772` at 08819779): the
+rule for a replacement pull request at the merge of the event's task (`resetForReplacement`), where the task is found,
+whatever the event's cause; its effects come before the event's. -/
+def replacedPrefix (s : State) («at» : Core.Time) (p : PullRequestEvent) : Stepping :=
+  if (taskIndex s.tasks p.task).2 = true then
+    resetForReplacement { s, effects := [], «at» } (taskIndex s.tasks p.task).1
+  else { s, effects := [], «at» }
+
+/-- Where the event's task holds no replacement at its merge, the prefix changes nothing. -/
+theorem replacedPrefix_unreplaced {s : State} {t : Core.Time} {p : PullRequestEvent}
+    (hr : replacedAtMerge (s.tasks.getD (taskIndex s.tasks p.task).1 default) = false) :
+    replacedPrefix s t p = { s, effects := [], «at» := t } := by
+  unfold replacedPrefix
+  split
+  · exact resetForReplacement_of_not _ _ hr
+  · rfl
+
+/-- The answer `out` of an event after the prefix `pre`: the prefix's effects first. -/
+def afterPrefix (pre : Stepping) (out : State × List Effect) : State × List Effect := (out.1, pre.effects ++ out.2)
+
+theorem afterPrefix_empty (s : State) (t : Core.Time) (out : State × List Effect) :
+    afterPrefix { s, effects := [], «at» := t } out = out := by
+  unfold afterPrefix
+  simp
+
 open PullRequestRules in
 /-- doc.go:667-674 over a step function `stepFn`: at every state `s` and every pull request event `e` of the implementing
 gate's own (`cause` ""), the output is the whole output the rule gives `e`'s pull request event at `e`'s time
 (`PullRequestRules.outcome`). S3 widens the event to "a pull request of task T changed as the round reads it"
 (`plan-one-decider-runner.md`, 1.4 row 3; LEGION's Q5, dispatch://INFRA-3570/comment/c09f8419-5c62-4204-981c-4a1ccdb21606):
-an event with a cause is the round's (`roundEvent`, `pull_request_round_event`), whose guarantees `Round.lean` states. -/
+an event with a cause is the round's (`roundEvent`, `pull_request_round_event`), whose guarantees `Round.lean` states.
+Restated for Go 08819779 (old form: `stepFn s e = outcome s e.«at» e.pullRequest`): every pull request event first
+applies the replacement rule to its task (`replacedPrefix`), so the rule's output is read on the state that rule leaves,
+after its effects (`afterPrefix`); where the task holds no replacement at its merge that is the old form
+(`rule_unreplaced`). 08819779 makes the old form false at a replacement (`Faults/ReplacementInherits.lean`). -/
 def PullRequestEventRule (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), e.kind = EventPullRequest → e.pullRequest.cause = "" →
-    stepFn s e = outcome s e.«at» e.pullRequest
+    stepFn s e = afterPrefix (replacedPrefix s e.«at» e.pullRequest)
+      (outcome (replacedPrefix s e.«at» e.pullRequest).s e.«at» e.pullRequest)
+
+/-- The rule's old form, where the event's task holds no replacement at its merge. -/
+theorem rule_unreplaced {f : State → Event → State × List Effect} (h : PullRequestEventRule f) (s : State) (e : Event)
+    (hk : e.kind = EventPullRequest) (hc : e.pullRequest.cause = "")
+    (hr : replacedAtMerge (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = false) :
+    f s e = PullRequestRules.outcome s e.«at» e.pullRequest := by
+  rw [h s e hk hc, replacedPrefix_unreplaced hr, afterPrefix_empty]
 
 /-- The rule states the whole output: two step functions that meet it agree at every pull request event. -/
 theorem rule_determines {f g : State → Event → State × List Effect} (hf : PullRequestEventRule f)
@@ -634,16 +671,34 @@ end PullRequestRules
 /-- The copy's `step` meets doc.go:667-674. -/
 theorem pull_request_event_rule : PullRequestEventRule step := by
   intro s e hk hc
-  have h : step s e = pullRequestEvent s e.«at» e.pullRequest := by
-    unfold step pullRequestStep
-    simp [hk, hc, EventPullRequest, EventReport, EventDelivered]
-  rw [h, PullRequestRules.pullRequestEvent_eq]
+  unfold step pullRequestStep replacedPrefix afterPrefix
+  simp [hk, hc, EventPullRequest, EventReport, EventDelivered, PullRequestRules.pullRequestEvent_eq]
 
-/-- S3: the copy's `step` at a widened pull request event (a `cause`) is the round's `roundEvent`. -/
+/-- The copy's `step` at the implementing gate's own event (no cause) whose task holds no replacement at its merge: the
+rule's output on the state as it is (the old form of `pull_request_event_rule`). -/
+theorem pull_request_event_rule_unreplaced (s : State) (e : Event) (hk : e.kind = EventPullRequest)
+    (hc : e.pullRequest.cause = "")
+    (hr : replacedAtMerge (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = false) :
+    step s e = PullRequestRules.outcome s e.«at» e.pullRequest :=
+  rule_unreplaced pull_request_event_rule s e hk hc hr
+
+/-- S3: the copy's `step` at a widened pull request event (a `cause`) is the round's `roundEvent`, after the replacement
+rule (`replacedPrefix`, Go `pullRequestStep` at 08819779). Restated for 08819779 (old form:
+`step s e = roundEvent s e.«at» e.pullRequest`, now `pull_request_round_event_unreplaced`). -/
 theorem pull_request_round_event (s : State) (e : Event) (hk : e.kind = EventPullRequest)
-    (hc : e.pullRequest.cause ≠ "") : step s e = roundEvent s e.«at» e.pullRequest := by
-  unfold step pullRequestStep
+    (hc : e.pullRequest.cause ≠ "") :
+    step s e = afterPrefix (replacedPrefix s e.«at» e.pullRequest)
+      (roundEvent (replacedPrefix s e.«at» e.pullRequest).s e.«at» e.pullRequest) := by
+  unfold step pullRequestStep replacedPrefix afterPrefix
   simp [hk, hc, EventPullRequest, EventReport, EventDelivered]
+
+/-- `pull_request_round_event` where the event's task holds no replacement at its merge: the round's event on the state
+as it is. -/
+theorem pull_request_round_event_unreplaced (s : State) (e : Event) (hk : e.kind = EventPullRequest)
+    (hc : e.pullRequest.cause ≠ "")
+    (hr : replacedAtMerge (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = false) :
+    step s e = roundEvent s e.«at» e.pullRequest := by
+  rw [pull_request_round_event s e hk hc, replacedPrefix_unreplaced hr, afterPrefix_empty]
 
 /-- The widened event `p` is a fact only the review round reads (`roundOnly`) of the task it names, whose round neither
 stands nor is held from its place: `roundEvent`'s guard, which returns the state with no effects (Go
@@ -686,7 +741,7 @@ theorem PullRequestRules.tellsMerger_tasks (s : State) (t : Core.Time) (p : Pull
     (PullRequestRules.tellsMerger s t p ti).1.tasks = s.tasks := by
   show (tellMerger { s := PullRequestRules.recorded s p, effects := [], «at» := t } ti).s.tasks = s.tasks
   unfold tellMerger
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
+  dsimp only [Id.run, pure, bind]
   repeat' split
   all_goals rfl
 
@@ -701,9 +756,14 @@ Commit, T's move (`moved`); where the pull request is settled against that Commi
 on main (`onMainApplied`) or as the completion's refusal (`refused`). Restated for S3 (main's form has no premise
 `e.pullRequest.cause = ""`): S3's widened event (a cause) is the review round's (`pull_request_round_event`), whose
 approval moves its task on without a gate row (`Round.lean`), as `PullRequestEventRule` is restated; off implementing
-the gate's event tells the merger and writes no task (`tellsMerger_tasks`). -/
+the gate's event tells the merger and writes no task (`tellsMerger_tasks`). Restated for Go 08819779 (old form: no
+premise on a replacement): every pull request event first applies the replacement rule to its task
+(`replacedPrefix`), which binds the task to its replacement and joins its reruns with no gate row, so the rule is stated
+where the event's task holds no replacement at its merge (`Faults/ReplacementInherits.lean`). -/
 def MovesOnOwnRow (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), e.kind = EventPullRequest → e.pullRequest.cause = "" → (stepFn s e).1.tasks ≠ s.tasks →
+  ∀ (s : State) (e : Event), e.kind = EventPullRequest → e.pullRequest.cause = "" →
+    replacedAtMerge (s.tasks.getD (taskIndex s.tasks e.pullRequest.task).1 default) = false →
+    (stepFn s e).1.tasks ≠ s.tasks →
     ∃ ti, namedTask s e.pullRequest = some ti ∧
       Judged (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default)) ∧
       (Progress.CompletionsCompleted s → (stepRow s (s.tasks.getD ti default)).completed ≠ 0) ∧
@@ -720,8 +780,8 @@ open PullRequestRules in
 /-- The copy's `step` meets LEGION's rule: a pull request event of the gate's own moves a task only on a completed row
 of the task's own current step. -/
 theorem pull_request_moves_on_own_row : MovesOnOwnRow step := by
-  intro s e hk hc
-  rw [pull_request_event_rule s e hk hc]
+  intro s e hk hc hr
+  rw [pull_request_event_rule_unreplaced s e hk hc hr]
   generalize e.«at» = t
   generalize e.pullRequest = p
   unfold outcome

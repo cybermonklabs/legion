@@ -304,7 +304,7 @@ theorem linesOk_eq {L : List (List LineStep)} {a b : List Task} (h : a = b) (hl 
 keeps the frame of what it leaves, whether or not the task stands at its merge (Go 095e77b9). Restated for S3's Go
 c2101c3a (old form: `{ yes := false }` where it read yes): the reset clears the approved head too (`Approval{}`). -/
 theorem resetApproval_frame (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool)
-    {m0 : String} {L : List (List LineStep)} (hm : HoldOr m0 st.s.pullRequest.mergerTold)
+    {m0 : String} {L : List (List LineStep)} (hm : MarkOk m0 L st.s.pullRequest.mergerTold)
     (hl : LinesOk L st.s.tasks) :
     Ak ⟨if st.s.pullRequest.approval.yes = true then { yes := false, head := "" } else st.s.pullRequest.approval, m0,
       L⟩ (resetApproval st ti why stale newCommit) := by
@@ -313,16 +313,16 @@ theorem resetApproval_frame (st : Stepping) (ti : Nat) (why : String) (stale : L
   · simp only [hy, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
     have h0 : Ak ⟨{ yes := false, head := "" }, m0, L⟩
         { st with s.pullRequest.approval := { yes := false, head := "" }, s.pullRequest.resetWhy := why } :=
-      ⟨rfl, fun _ => Or.inl hm, hl⟩
+      ⟨rfl, fun _ => hm, hl⟩
     split
     · exact Ak.rerunAgain h0
     · exact h0
   · have hn : st.s.pullRequest.approval.yes = false := by simpa using hy
     simp only [hn, Bool.not_false, ↓reduceIte, Bool.false_eq_true]
-    exact ⟨rfl, fun _ => Or.inl hm, hl⟩
+    exact ⟨rfl, fun _ => hm, hl⟩
 
 theorem resetApproval_no_frame (st : Stepping) (ti : Nat) (why : String) (stale : List Int64) (newCommit : Bool)
-    {m0 : String} {L : List (List LineStep)} (hm : HoldOr m0 st.s.pullRequest.mergerTold)
+    {m0 : String} {L : List (List LineStep)} (hm : MarkOk m0 L st.s.pullRequest.mergerTold)
     (hl : LinesOk L st.s.tasks) :
     ∃ A', Ak ⟨A', m0, L⟩ (resetApproval st ti why stale newCommit) ∧ A'.yes = false := by
   refine ⟨_, resetApproval_frame st ti why stale newCommit hm hl, ?_⟩
@@ -334,7 +334,7 @@ theorem resetApproval_no_frame (st : Stepping) (ti : Nat) (why : String) (stale 
 without a forward merge of main at the merge keeps or writes why and runs the stale steps again (`rerunAgain`), keeping
 it; of another event, the stepping as it was. -/
 theorem resetOn_frame (st : Stepping) (ti : Nat) (x : OwnEvent) {m0 : String} {L : List (List LineStep)}
-    (hm : HoldOr m0 st.s.pullRequest.mergerTold) (hl : LinesOk L st.s.tasks) :
+    (hm : MarkOk m0 L st.s.pullRequest.mergerTold) (hl : LinesOk L st.s.tasks) :
     ∃ A', Ak ⟨A', m0, L⟩ (resetOn st ti x) ∧
       ((resetBy x).isSome = true → A'.yes = false) ∧ ((resetBy x).isSome = false → A' = st.s.pullRequest.approval) := by
   unfold resetOn
@@ -349,13 +349,13 @@ theorem resetOn_frame (st : Stepping) (ti : Nat) (x : OwnEvent) {m0 : String} {L
       have hn : st.s.pullRequest.approval.yes = false := by simpa using hy
       refine ⟨st.s.pullRequest.approval, ?_, fun _ => hn, fun h => by simp [hx] at h⟩
       refine ak_ite (Ak.rerunAgain (ak_ite ?_ ?_)) ?_
-      all_goals exact ⟨rfl, fun _ => Or.inl hm, hl⟩
+      all_goals exact ⟨rfl, fun _ => hm, hl⟩
   · rename_i hx
-    exact ⟨_, ⟨rfl, fun _ => Or.inl hm, hl⟩, fun h => (by rw [hx] at h; cases h), fun _ => rfl⟩
+    exact ⟨_, ⟨rfl, fun _ => hm, hl⟩, fun h => (by rw [hx] at h; cases h), fun _ => rfl⟩
 
 /-- `startApproval` sets yes only where its decision approves the head; it clears the approval or keeps it otherwise. -/
 theorem startApproval_frame (st : Stepping) (d : ReviewDecision) (rv : Review) {m0 : String}
-    {L : List (List LineStep)} (hm : HoldOr m0 st.s.pullRequest.mergerTold) (hl : LinesOk L st.s.tasks) :
+    {L : List (List LineStep)} (hm : MarkOk m0 L st.s.pullRequest.mergerTold) (hl : LinesOk L st.s.tasks) :
     ∃ A', Ak ⟨A', m0, L⟩ (startApproval st d rv) ∧
       (A'.yes = true → st.s.pullRequest.approval.yes = true ∨
         d.state = DecisionApproved ∧ d.head ≠ "" ∧ d.head = st.s.pullRequest.head) ∧
@@ -366,7 +366,7 @@ theorem startApproval_frame (st : Stepping) (d : ReviewDecision) (rv : Review) {
   · simp only [hd, beq_self_eq_true, ↓reduceIte]
     by_cases hh : (d.head == "" || d.head != st.s.pullRequest.head) = true
     · simp only [hh, ↓reduceIte]
-      exact ⟨_, ⟨rfl, fun _ => Or.inl (Or.inl hm), hl⟩, fun h => Or.inl h, fun h => by simp_all⟩
+      exact ⟨_, ⟨rfl, fun _ => hm, hl⟩, fun h => Or.inl h, fun h => by simp_all⟩
     · simp only [hh, Bool.false_eq_true, ↓reduceIte]
       simp only [Bool.or_eq_true, beq_iff_eq, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at hh
       exact ⟨{ yes := true, head := d.head }, ⟨rfl, fun h => (by cases h), hl⟩,
@@ -375,10 +375,10 @@ theorem startApproval_frame (st : Stepping) (d : ReviewDecision) (rv : Review) {
     simp only [hd', Bool.false_eq_true, ↓reduceIte]
     by_cases hr : (st.s.pullRequest.approval.yes && (resetBy (.review rv)).isSome) = true
     · simp only [hr, ↓reduceIte]
-      exact ⟨{ yes := false, head := "" }, ⟨rfl, fun _ => Or.inl (Or.inl hm), hl⟩, fun h => (by cases h),
+      exact ⟨{ yes := false, head := "" }, ⟨rfl, fun _ => hm, hl⟩, fun h => (by cases h),
         fun _ _ => rfl⟩
     · simp only [hr, Bool.false_eq_true, ↓reduceIte]
-      refine ⟨_, ⟨rfl, fun _ => Or.inl (Or.inl hm), hl⟩, fun h => Or.inl h, fun _ hs => ?_⟩
+      refine ⟨_, ⟨rfl, fun _ => hm, hl⟩, fun h => Or.inl h, fun _ hs => ?_⟩
       simp only [Bool.and_eq_true, hs, and_true] at hr
       simpa using hr
 
@@ -386,7 +386,7 @@ theorem startApproval_frame (st : Stepping) (d : ReviewDecision) (rv : Review) {
 alone writes kept): where `carries` holds, the approval reads yes at the head the move starts from; else it is the
 approval as it was, and the reviewer's step may run again (`rerunAgain`). -/
 theorem carry_frame (st : Stepping) (ti : Nat) (p : PullRequestEvent) {m0 : String} {L : List (List LineStep)}
-    (hm : HoldOr m0 st.s.pullRequest.mergerTold) (hl : LinesOk L st.s.tasks) :
+    (hm : MarkOk m0 L st.s.pullRequest.mergerTold) (hl : LinesOk L st.s.tasks) :
     Ak ⟨if carries st.s ti p = true then { yes := true, head := st.s.pullRequest.head } else st.s.pullRequest.approval,
       m0, L⟩
       (carryLegacyApproval { st with s.pullRequest := taken st.s.pullRequest p } ti st.s.pullRequest.head) := by
@@ -403,7 +403,7 @@ theorem carry_frame (st : Stepping) (ti : Nat) (p : PullRequestEvent) {m0 : Stri
       rfl
     simp only [hc, Bool.false_eq_true, ↓reduceIte] at hA
     subst hA
-    exact ⟨rfl, fun _ => Or.inl (Or.inl hm), hl⟩
+    exact ⟨rfl, fun _ => hm, hl⟩
   · next hg =>
     simp only [Bool.not_eq_true] at hg
     split
@@ -524,7 +524,7 @@ theorem rvOk_keep {st : Stepping} {rv : Review} {m0 : String} {L : List (List Li
 theorem rvOk_resetOn {st : Stepping} {rv : Review} {m0 : String} {L : List (List LineStep)} (X : Stepping) (ti : Nat)
     (x : OwnEvent) (ha : X.s.pullRequest.approval = st.s.pullRequest.approval) (hm : X.s.pullRequest.mergerTold = m0)
     (hl : LinesOk L X.s.tasks) : RvOk st rv m0 L (resetOn X ti x) := by
-  obtain ⟨A', hA, hs, hn⟩ := resetOn_frame X ti x (m0 := m0) (Or.inl hm) hl
+  obtain ⟨A', hA, hs, hn⟩ := resetOn_frame X ti x (m0 := m0) (Or.inl (Or.inl hm)) hl
   refine ⟨A', hA, fun h => ?_⟩
   cases hx : (resetBy x).isSome
   · rw [hn hx, ha] at h
@@ -537,7 +537,7 @@ theorem rvOk_startApproval {st : Stepping} {rv : Review} {m0 : String} {L : List
     (hm : X.s.pullRequest.mergerTold = m0) (hh : X.s.pullRequest.head = st.s.pullRequest.head)
     (hl : LinesOk L X.s.tasks) (hd : d.state = DecisionApproved → rv.state = DecisionApproved ∧ d.head = rv.head) :
     RvOk st rv m0 L (startApproval X d rv) := by
-  obtain ⟨A', hA, himp, -⟩ := startApproval_frame X d rv (m0 := m0) (Or.inl hm) hl
+  obtain ⟨A', hA, himp, -⟩ := startApproval_frame X d rv (m0 := m0) (Or.inl (Or.inl hm)) hl
   refine ⟨A', hA, fun h => ?_⟩
   rcases himp h with h1 | ⟨h1, h2, h3⟩
   · rw [ha] at h1
@@ -708,14 +708,14 @@ theorem reviewOn_reset (s : State) (t : Core.Time) (ti : Nat) (rv : Review) (ho 
     rcases hr with ⟨h, -⟩ | ⟨h, -⟩ <;> simp [h, DecisionChangesRequested]
   have hno : ∀ X : Stepping, NoOk (resetOn X ti (.review rv)) := fun X => by
     obtain ⟨A', hA, hs, -⟩ := resetOn_frame X ti (.review rv) (m0 := X.s.pullRequest.mergerTold)
-      (L := X.s.tasks.map (·.line)) (Or.inl rfl) (linesOk_self X.s)
+      (L := X.s.tasks.map (·.line)) (Or.inl (Or.inl rfl)) (linesOk_self X.s)
     unfold NoOk
     rw [hA.1]
     exact hs hsome
   have hstart : ∀ (X : Stepping) (d : ReviewDecision), d.state ≠ DecisionApproved →
       NoOk (startApproval X d rv) := fun X d hd => by
     obtain ⟨A', hA, -, h3⟩ := startApproval_frame X d rv (m0 := X.s.pullRequest.mergerTold)
-      (L := X.s.tasks.map (·.line)) (Or.inl rfl) (linesOk_self X.s)
+      (L := X.s.tasks.map (·.line)) (Or.inl (Or.inl rfl)) (linesOk_self X.s)
     unfold NoOk
     rw [hA.1]
     exact h3 hd hsome
@@ -763,13 +763,13 @@ theorem reviewOn_reset (s : State) (t : Core.Time) (ti : Nat) (rv : Review) (ho 
 /-- `resetOn` of the change of the task's own pull request from `old` to the stepping's: the approval is cleared where it
 read yes and the change is a reset event, else as it was. -/
 theorem resetOn_change_frame (X : Stepping) (ti : Nat) (old : PullRequest) (w : Bool) {m0 : String}
-    {L : List (List LineStep)} (hm : HoldOr m0 X.s.pullRequest.mergerTold) (ha : X.s.pullRequest.approval = old.approval)
+    {L : List (List LineStep)} (hm : MarkOk m0 L X.s.pullRequest.mergerTold) (ha : X.s.pullRequest.approval = old.approval)
     (hl : LinesOk L X.s.tasks) :
     Ak ⟨if ((resetBy (.change old X.s.pullRequest w)).isSome && old.approval.yes) = true then
         { yes := false, head := "" } else old.approval, m0, L⟩ (resetOn X ti (.change old X.s.pullRequest w)) := by
   unfold resetOn
   cases hr : resetBy (.change old X.s.pullRequest w) with
-  | none => exact ⟨ha, fun _ => Or.inl (Or.inl hm), hl⟩
+  | none => exact ⟨ha, fun _ => hm, hl⟩
   | some v =>
     obtain ⟨why, testing⟩ := v
     dsimp only
@@ -783,13 +783,13 @@ theorem resetOn_change_frame (X : Stepping) (ti : Nat) (old : PullRequest) (w : 
       have hx : X.s.pullRequest.approval.yes = false := by rw [ha]; exact hn
       simp only [Option.isSome_some, Bool.true_and, hn, hx, Bool.false_eq_true, ↓reduceIte]
       refine ak_ite (Ak.rerunAgain (ak_ite ?_ ?_)) ?_
-      all_goals exact ⟨ha, fun _ => Or.inl (Or.inl hm), hl⟩
+      all_goals exact ⟨ha, fun _ => hm, hl⟩
 
 /-- A change of a pull request (any cause but a review): the approval `changedOn` leaves on the task's own pull request
 where the event reaches it, else the approval as it was; the merger's mark is the input's, a hold where it reads no, or
 a merge on a line with no reviewer's step; the tasks stand on the input's lines. -/
 theorem changeOn_frame (st : Stepping) (ti : Nat) (p : PullRequestEvent) {m0 : String} {L : List (List LineStep)}
-    (hm : HoldOr m0 st.s.pullRequest.mergerTold) (hl : LinesOk L st.s.tasks) :
+    (hm : MarkOk m0 L st.s.pullRequest.mergerTold) (hl : LinesOk L st.s.tasks) :
     Ak ⟨if State.ownsPullRequest st.s p.pullRequest = true then changedOn st.s ti p else st.s.pullRequest.approval,
       m0, L⟩ (changeOn st ti p) := by
   unfold changeOn
@@ -812,8 +812,8 @@ theorem changeOn_frame (st : Stepping) (ti : Nat) (p : PullRequestEvent) {m0 : S
       · rw [if_neg hh]
         simp only [Bool.not_eq_true] at hh
         simp only [hh, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-        exact ⟨rfl, fun _ => Or.inl (Or.inl hm), hl⟩
-  · split <;> exact ⟨rfl, fun _ => Or.inl (Or.inl hm), hl⟩
+        exact ⟨rfl, fun _ => hm, hl⟩
+  · split <;> exact ⟨rfl, fun _ => hm, hl⟩
 
 /-- The gate's own event as the frame reads it: `changed` on the task's own pull request, else nothing. -/
 theorem pullRequestEvent_kept (s : State) (t : Core.Time) (p : PullRequestEvent) :
@@ -878,7 +878,7 @@ theorem roundEvent_change_read (s : State) (t : Core.Time) (p : PullRequestEvent
         exact pullRequestEvent_kept s t p
       · simp only [hs, ↓reduceIte, Bool.false_eq_true]
         have h := changeOn_frame { s, effects := [], «at» := t } ti p (m0 := s.pullRequest.mergerTold)
-          (L := s.tasks.map (·.line)) (Or.inl rfl) (linesOk_self s)
+          (L := s.tasks.map (·.line)) (Or.inl (Or.inl rfl)) (linesOk_self s)
         exact keptAs_of (ak_ite h (Ak.roundAfter h))
 
 /-- The widened event of a change (any cause but a review, `roundEvent`): nothing where the round's guard skips it

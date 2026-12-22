@@ -322,7 +322,9 @@ theorem settleRound_keeps_merge : SettleKeepsMerge settleRound := by
     · rw [e, hX]; exact Or.inl hstand
     · have hti' : ti < X.s.tasks.length := by rw [hX]; exact hti
       rw [e, putTask, SettleFrame.getD_set_self hti']
-      exact Or.inl ((standing_reruns _ _).trans (by rw [hX]; exact hstand))
+      -- Since 08819779 the passed task may also drop its reruns' reason (`Rows.passedRerun`), which `standing` reads not.
+      exact Or.inl ((show standing (Rows.passedRerun X ti) = standing (X.s.tasks.getD ti default) from rfl).trans
+        (by rw [hX]; exact hstand))
     · rw [e]
       exact Or.inr (Rows.reruns_take ht hlt _)
   have hrej := (rejectedAttestation_shape st (st.s.tasks.getD ti default) row).1

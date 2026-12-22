@@ -17,9 +17,12 @@ set_option linter.unusedSimpArgs false
 def taskWithId (s : State) (id : String) : Option Task := s.tasks.find? (·.id == id)
 
 /-- S3 (LEGION, 2026-12-17 23:31Z, point 3: "Its held start is keyed to its own place"): `t` stands at its merge,
-waits for nothing itself, and the first of its stale steps is at `place`. -/
+running or held, waits for nothing itself, and the first of its stale steps is at `place`. Restated for Go a0b5c07f
+(commit 94eeafa5, `core/workflow/approval.go:10-17`; old form: `t.state = TaskRunning`): a hold keeps the rerun's held
+start as it keeps a step's, so a held task at its merge still holds it (`rerunWaits`). -/
 def RerunWaitsAt (t : Task) (place : Int64) : Prop :=
-  t.state = TaskRunning ∧ t.wait = "" ∧ (stepAt t t.«at»).1.phase = Merging ∧ t.reruns.head? = some place
+  (t.state = TaskRunning ∨ t.state = TaskHeld) ∧ t.wait = "" ∧ (stepAt t t.«at»).1.phase = Merging ∧
+    t.reruns.head? = some place
 
 instance (t : Task) (place : Int64) : Decidable (RerunWaitsAt t place) := by unfold RerunWaitsAt; infer_instance
 
@@ -226,7 +229,7 @@ theorem sameAgent_iff (a b : AgentIdentity) : SameAgent a b ↔ agentsMatch a b 
 
 theorem rerunWaits_iff (t : Task) (place : Int64) : rerunWaits t place = true ↔ RerunWaitsAt t place := by
   unfold rerunWaits RerunWaitsAt
-  simp [Bool.and_eq_true, beq_iff_eq, and_assoc]
+  simp [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, and_assoc]
 
 /-- The stale rule is the copy's `invalidAgentWait`. -/
 theorem staleWait_eq (s : State) (w : AgentWaiter) : staleWait s w = invalidAgentWait s w := by

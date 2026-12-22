@@ -380,22 +380,6 @@ theorem oweRerun_tasks (st : Stepping) (ti : Nat) : (oweRerun st ti).s.tasks = s
   · rfl
   · split <;> rfl
 
-/-- What follows an entry writes at most the task it entered, keeping its key: since a0b5c07f (Go commit 250e434d) an
-entry of a merge whose approval reset before any was given resets it (`rerunAgain`). Old form `afterEntry_tasks`:
-`(afterEntry st t step).s.tasks = st.s.tasks`, false since a0b5c07f for that reset. -/
-theorem afterEntry_frame (st : Stepping) (t : Task) (step : LineStep) :
-    Frame (taskIndex st.s.tasks t.id).1 st.s.tasks (afterEntry st t step).s.tasks := by
-  unfold afterEntry
-  dsimp only
-  split
-  · exact Frame.refl _ _
-  · split
-    · split
-      · exact Frame.refl _ _
-      · exact rerunAgain_frame _ _ _ _ _
-    · rw [tellMerger_tasks, oweRerun_tasks]
-      exact Frame.refl _ _
-
 /-- S3: the withdrawal of a reset's unrun rerun starts writes no task. -/
 theorem supersedeReruns_tasks (st : Stepping) (t : Task) : (supersedeReruns st t).s.tasks = st.s.tasks := by
   unfold supersedeReruns
@@ -493,6 +477,22 @@ theorem rerunAgain_frame (st : Stepping) (ti : Nat) (why : String) (stale : List
   rw [rerunAgain_tasks]
   exact (boundTasks_frame st.s.tasks ti).trans (Frame.put rfl)
 
+/-- What follows an entry writes at most the task it entered, keeping its key: since a0b5c07f (Go commit 250e434d) an
+entry of a merge whose approval reset before any was given resets it (`rerunAgain`). Old form `afterEntry_tasks`:
+`(afterEntry st t step).s.tasks = st.s.tasks`, false since a0b5c07f for that reset. -/
+theorem afterEntry_frame (st : Stepping) (t : Task) (step : LineStep) :
+    Frame (taskIndex st.s.tasks t.id).1 st.s.tasks (afterEntry st t step).s.tasks := by
+  unfold afterEntry
+  dsimp only
+  split
+  · exact Frame.refl _ _
+  · split
+    · split
+      · exact Frame.refl _ _
+      · exact rerunAgain_frame _ _ _ _ _
+    · rw [tellMerger_tasks, oweRerun_tasks]
+      exact Frame.refl _ _
+
 /-- S3: a reset writes the task at `ti` alone, where the approval read yes and the task stood at its merge (Go
 095e77b9); anywhere else it writes no task. Old form, before 08819779: the second disjunct `= putTask st.s.tasks ti {
 st.s.tasks.getD ti default with reruns := joinReruns (st.s.tasks.getD ti default) stale }`; false since 08819779 for
@@ -509,32 +509,35 @@ theorem resetApproval_tasks (st : Stepping) (ti : Nat) (why : String) (stale : L
     · exact Or.inr (rerunAgain_tasks _ _ _ _ _)
     · exact Or.inl rfl
 
-/-- S3 (Go 095e77b9): where the approval reads yes and the task at `ti` stands at its merge, a reset clears the approval
-(since c2101c3a `Approval{}`, its approved head with it) and runs the stale steps again (`rerunAgain`). -/
+/-- S3 (Go 095e77b9): where the approval reads yes and the task at `ti` is at its merge (`resetAtMerge`, since
+a0b5c07f also held there), a reset clears the approval (since c2101c3a `Approval{}`, its approved head with it) and runs
+the stale steps again (`rerunAgain`). -/
 theorem resetApproval_merging {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
     (hyes : st.s.pullRequest.approval.yes = true) (hstand : standing (st.s.tasks.getD ti default) = Merging) :
     resetApproval st ti why stale newCommit =
       rerunAgain { st with s.pullRequest.approval := { yes := false, head := "" }, s.pullRequest.resetWhy := why } ti
         why stale newCommit := by
-  have hc : (standing (st.s.tasks.getD ti default) == Merging) = true := beq_iff_eq.mpr hstand
+  have hc : resetAtMerge (st.s.tasks.getD ti default) = true := by
+    simp only [resetAtMerge, beq_iff_eq.mpr hstand, Bool.true_or]
   unfold resetApproval
   simp only [hyes, hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
 
-/-- S3 (Go 095e77b9): where the task at `ti` does not stand at its merge, a reset writes the approval (since c2101c3a
-`Approval{}`) and why it reset alone: it joins no reruns and owes nothing. -/
+/-- S3 (Go 095e77b9): where the task at `ti` is not at its merge, a reset writes the approval (since c2101c3a
+`Approval{}`) and why it reset alone: it joins no reruns and owes nothing. Old form: the premise `standing
+(st.s.tasks.getD ti default) ≠ Merging`; since a0b5c07f (Go commit 250e434d) a task held at its merge also counts as at
+it (`resetAtMerge`), so a held task at its merge step reruns there. -/
 theorem resetApproval_off {st : Stepping} {ti : Nat} {why : String} {stale : List Int64} {newCommit : Bool}
-    (hstand : standing (st.s.tasks.getD ti default) ≠ Merging) :
+    (hstand : resetAtMerge (st.s.tasks.getD ti default) = false) :
     resetApproval st ti why stale newCommit = st ∨
       resetApproval st ti why stale newCommit =
         { st with s.pullRequest.approval := { yes := false, head := "" }, s.pullRequest.resetWhy := why } := by
-  have hc : (standing (st.s.tasks.getD ti default) == Merging) = false := by simpa using hstand
   cases hy : st.s.pullRequest.approval.yes
   · left
     unfold resetApproval
     simp only [hy, Bool.not_false, ↓reduceIte]
   · right
     unfold resetApproval
-    simp only [hy, hc, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    simp only [hy, hstand, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
 
 /-- S3: what follows an entry at a step that is no merge changes nothing. -/
 theorem afterEntry_of_ne (st : Stepping) (t : Task) (step : LineStep) (h : step.phase ≠ Merging) :
@@ -751,20 +754,24 @@ theorem oweCarriedReruns_of_none (st : Stepping)
     have hrep : replacedAtMerge (st.s.tasks.getD ti default) = false := by
       rcases hg ti with ⟨-, hrep⟩ | hs
       · exact hrep
-      · unfold replacedAtMerge
-        simp [hs]
+      · -- `simp` would rewrite `getD` to `[ti]?.getD` before it reads `hs`; rewrite with the `==` fact instead.
+        have hb : (standing (st.s.tasks.getD ti default) == Merging) = false := beq_eq_false_iff_ne.mpr hs
+        unfold replacedAtMerge
+        (rw [hb]) <;> rfl
     have hrs : resetsForReplacement st ti = false := by
       unfold resetsForReplacement
-      simp [hrep]
+      dsimp only
+      (rw [hrep]) <;> rfl
     unfold oweCarriedRerun
     dsimp only
-    rw [if_neg (by simp [hrs])]
+    rw [if_neg (by rw [hrs]; decide)]
     rcases hg ti with ⟨hr, -⟩ | hs
     · rw [hr]
       rfl
-    · split
+    · have hb : (standing (st.s.tasks.getD ti default) != Merging) = true := bne_iff_ne.mpr hs
+      split
       · rfl
-      · rw [if_pos (by simp [hs])]
+      · rw [if_pos (by rw [hb, Bool.or_true, Bool.true_or])]
   unfold oweCarriedReruns
   generalize List.range st.s.tasks.length = l
   induction l with
@@ -784,20 +791,52 @@ theorem enterReady_frame (st : Stepping) (t : Task) (step : LineStep) (claim : S
     tellEnded_tasks, owe_tasks, rememberRunningAgent_tasks, mootOwed_tasks, mootAgentTask_tasks, takeMerge_tasks]
   repeat' (first | apply Frame.ite | exact Frame.refl _ _ | exact Frame.put hk)
 
-/-- `enter` writes at most the task at its id's index, keeping its key. -/
+/-- `afterEntry_frame` at an index named apart. -/
+theorem afterEntry_frame_at {X : Stepping} {t : Task} {step : LineStep} {k : Nat}
+    (hk : (taskIndex X.s.tasks t.id).1 = k) : Frame k X.s.tasks (afterEntry X t step).s.tasks := by
+  rw [← hk]
+  exact afterEntry_frame X t step
+
+/-- `enter` writes at most the task at its id's index, keeping its key. Since 08819779 it first binds that task's
+merge to its own pull request (`bindMergePull`, a write of its merge binding alone) and reads the task again. -/
 theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (ended : Notice)
     (hk : key t = key (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default)) :
     Frame (taskIndex st.s.tasks t.id).1 st.s.tasks (enter st t mb c reason ended).s.tasks := by
-  have h1 := holdsStart_frame (forgetRunningAgent st t.id) t mb c reason ended
-    (by rw [forgetRunningAgent_tasks]; exact hk)
-  rw [forgetRunningAgent_tasks] at h1
   unfold enter
   simp only [Id.run_bind, Id.run_pure, id_pure, id_run]
-  generalize holdsStart (forgetRunningAgent st t.id) t mb c reason ended = p at h1 ⊢
+  rw [forgetRunningAgent_tasks]
+  have hBf : Frame (taskIndex st.s.tasks t.id).1 st.s.tasks
+      (if (taskIndex st.s.tasks t.id).snd = true then
+        bindMergePull (forgetRunningAgent st t.id) (taskIndex st.s.tasks t.id).fst
+      else forgetRunningAgent st t.id).s.tasks := by
+    split
+    · rw [bindMergePull_tasks, forgetRunningAgent_tasks]
+      exact boundTasks_frame _ _
+    · rw [forgetRunningAgent_tasks]
+      exact Frame.refl _ _
+  generalize (if (taskIndex st.s.tasks t.id).snd = true then
+      bindMergePull (forgetRunningAgent st t.id) (taskIndex st.s.tasks t.id).fst
+    else forgetRunningAgent st t.id) = B at hBf ⊢
+  have hid0 : (st.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).id = t.id := (congrArg (·.1) hk).symm
+  have hT : key (if (taskIndex st.s.tasks t.id).snd = true then
+      B.s.tasks.getD (taskIndex st.s.tasks t.id).fst default else t) =
+      key (B.s.tasks.getD (taskIndex st.s.tasks t.id).1 default) := by
+    split
+    · rfl
+    · exact hk.trans (hBf.key_eq _).symm
+  generalize (if (taskIndex st.s.tasks t.id).snd = true then
+      B.s.tasks.getD (taskIndex st.s.tasks t.id).fst default else t) = T at hT ⊢
+  have hTid : T.id = t.id := (congrArg (·.1) (hT.trans (hBf.key_eq _))).trans hid0
+  have hkB : taskIndex B.s.tasks T.id = taskIndex st.s.tasks t.id := by
+    rw [hBf.taskIndex, hTid]
+  have h1 := holdsStart_frame B T mb c reason ended (by rw [hkB]; exact hT)
+  rw [hkB] at h1
+  refine hBf.trans ?_
+  generalize holdsStart B T mb c reason ended = p at h1 ⊢
   obtain ⟨holds, st2⟩ := p
   dsimp only at h1 ⊢
-  have hi : taskIndex st2.s.tasks t.id = taskIndex st.s.tasks t.id := h1.taskIndex t.id
-  have hself := taskIndex_getD_self st2.s.tasks t.id
+  have hi : taskIndex st2.s.tasks T.id = taskIndex st.s.tasks t.id := (h1.taskIndex T.id).trans hkB
+  have hself := taskIndex_getD_self st2.s.tasks T.id
   rw [hi] at hself
   rw [hi]
   split
@@ -819,6 +858,7 @@ theorem enter_frame (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
             (st2.s.tasks.getD (taskIndex st.s.tasks t.id).1 default).«at»)
           mb c reason ended false default (by rw [hself])
         rw [hself] at this
-        rw [afterEntry_tasks]; exact this
+        -- Since a0b5c07f what follows the entry may reset the entered task (`afterEntry_frame`).
+        exact this.trans (afterEntry_frame_at (by rw [this.taskIndex]; exact hself))
 
 end Workflow.Rows
