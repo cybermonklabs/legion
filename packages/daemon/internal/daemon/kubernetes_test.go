@@ -103,6 +103,24 @@ func TestTheSandboxOptionsCarryTheConfigsProjectAsTheDispatchProject(t *testing.
 	}
 }
 
+func TestSandboxOptionsReadProjectRulesRetirementOptIn(t *testing.T) {
+	t.Parallel()
+	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
+	for _, target := range []string{"", "example-config"} {
+		var env map[string]string
+		if target != "" {
+			env = map[string]string{"LEGION_RETIRE_PROJECT_RULES_CONFIGMAP": target}
+		}
+		opts, err := sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, lookup(env), quietLogger())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if opts.RetireProjectRulesConfigMap != target {
+			t.Errorf("retirement target = %q, want %q", opts.RetireProjectRulesConfigMap, target)
+		}
+	}
+}
+
 // noRepositories is a cache set that names none, for a test whose runtime makes no cache.
 func noRepositories() []ghrepo.Repository { return nil }
 
