@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
-	"sync/atomic"
+	"sync"
 	"testing"
 	"time"
 
@@ -67,12 +67,18 @@ func TestGitHubQuotaBlockedObservationDoesNotBlockRegistration(t *testing.T) {
 	t.Parallel()
 	now := time.Unix(24680, 0).UTC()
 	accounting := make(chan struct{})
-	var reads atomic.Int32
+	var clockMu sync.Mutex
+	var readsUntilAccounting int
 	counter := NewCounterWithClock(func() time.Time {
 		// The response first timestamps quota arrival, then reads the accounting clock.
 		// Start registration from that second read while the quota update is held below.
-		if reads.Add(1) == 2 {
-			close(accounting)
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		if readsUntilAccounting > 0 {
+			readsUntilAccounting--
+			if readsUntilAccounting == 0 {
+				close(accounting)
+			}
 		}
 		return now
 	})
@@ -91,7 +97,9 @@ func TestGitHubQuotaBlockedObservationDoesNotBlockRegistration(t *testing.T) {
 	header.Set("X-RateLimit-Remaining", "75")
 	header.Set("X-RateLimit-Reset", strconv.FormatInt(now.Add(time.Minute).Unix(), 10))
 	transport := counter.CountingTransport("", nativeTransport(func(*http.Request) (*http.Response, error) {
-		reads.Store(0)
+		clockMu.Lock()
+		readsUntilAccounting = 2
+		clockMu.Unlock()
 		return &http.Response{StatusCode: http.StatusOK, Header: header, Body: http.NoBody}, nil
 	}))
 
