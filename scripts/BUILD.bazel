@@ -43,7 +43,6 @@ tool_harness_test(
     size = "large",
     src = "e2e/pod-airlock.sh",
     data = _AIRLOCK_COMMANDS + [
-        "e2e/pod-airlock-net.py",
         "//packages/envoy/scripts:airlock_stack",
         "//scripts/e2e/lib:transcript.sh",
     ],

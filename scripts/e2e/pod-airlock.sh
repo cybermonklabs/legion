@@ -5,8 +5,8 @@
 # rests on. It starts packages/envoy/scripts/dev-airlock.sh with DEV_AIRLOCK_PROXIED_GITHUB=1, so
 # two brokers sit behind one API front and one proxy front and the stand-in GitHub answers
 # github.com, api.github.com and uploads.github.com on 127.0.0.7:443, with each installation token
-# lasting 5m30s. Only the processes inside the test's namespaces see GitHub's names point at
-# the stand and trust its authority. The PostgreSQL service stays outside.
+# lasting 5m30s. Only the direct clients and the brokers resolve GitHub to the stand.
+# The test does not change the host's trust store, name service or network settings.
 #
 # Each check prints `== <name>`, then what it observed, then `ok <name>` or `FAIL <name>: <why>`:
 #
@@ -23,7 +23,7 @@
 #       within about a minute of its first: a token lasts 5m30s, and a broker serves a scope's
 #       token only while 5 minutes of it remain.
 #
-# Run `bazel test //scripts:pod_airlock_test` on Linux with unprivileged user namespaces.
+# Run `bazel test //scripts:pod_airlock_test` on Linux.
 # Bazel supplies the six broker programs, gh and PostgreSQL. POD_AIRLOCK_EVIDENCE (under TMPDIR,
 # printed) keeps the transcript, each check's observations, the brokers' logs and the stand's
 # calls. No file there holds a token: the stand's calls (/calls/github) name each credential by its
@@ -37,9 +37,6 @@ set -euo pipefail
 if [ -z "${TEST_SRCDIR:-}" ]; then
   cd "$(dirname "$0")/../.."
   exec bazel test //scripts:pod_airlock_test
-fi
-if [ -z "${POD_AIRLOCK_CA_FILE:-}" ]; then
-  exec python3 "$(dirname "$0")/pod-airlock-net.py" "$0"
 fi
 
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
@@ -126,8 +123,9 @@ brokers=("$AIRLOCK_DIR"/broker1.log "$AIRLOCK_DIR"/broker2.log)
 for log in "${brokers[@]}"; do [ -f "$log" ] || unknown "the stack wrote no broker log at $log"; done
 echo "pod-airlock: the stack is up (API $AGENT_SECRETS_URL, proxy $AIRLOCK_PROXY_URL)"
 
-# The namespace owns this copy of the trust store, including for direct calls in c3.
-cat "$PROXY_STANDS_CA_CERT_FILE" >>"$POD_AIRLOCK_CA_FILE"
+# The brokers use dev-airlock's own resolver. Pin each direct call to the same
+# stand and trust only its CA, without changing the machine's resolver or trust.
+direct=(--noproxy '*' --cacert "$PROXY_STANDS_CA_CERT_FILE" --resolve "api.github.com:443:$AIRLOCK_GITHUB_PROXIED_ADDRESS")
 export GH_CONFIG_DIR=$work/gh-config GH_NO_UPDATE_NOTIFIER=1 GH_PROMPT_DISABLED=1
 mkdir -p "$GH_CONFIG_DIR"
 
@@ -163,7 +161,7 @@ mint() {
       "$AIRLOCK_GITHUB_URL/app/installations/$AIRLOCK_POD_GITHUB_INSTALLATION/access_tokens" | jq -er .token
 }
 status_of() { # <token> <url>: the HTTP status of one GET, with no redirect followed
-  printf 'Authorization: Bearer %s' "$1" | curl -sS -o /dev/null -w '%{http_code}' -H @- "$2"
+  printf 'Authorization: Bearer %s' "$1" | curl "${direct[@]}" -sS -o /dev/null -w '%{http_code}' -H @- "$2"
 }
 
 # --- c1 ---
@@ -178,7 +176,9 @@ ls_remote() { # <token or "">: whether git's ls-remote of the repository over gi
   local helper=()
   # shellcheck disable=SC2016 # the helper's own shell expands these, not this one
   [ -z "$1" ] || helper=(-c 'credential.helper=!f() { if [ "$1" = get ]; then printf "username=x-access-token\npassword=%s\n" "$LS_REMOTE_TOKEN"; fi; }; f')
-  LS_REMOTE_TOKEN=$1 GIT_TERMINAL_PROMPT=0 git -c credential.helper= "${helper[@]}" ls-remote "https://github.com/$OWNER/$REPOSITORY.git" 2>/dev/null | grep -q 'refs/heads/main'
+  LS_REMOTE_TOKEN=$1 GIT_TERMINAL_PROMPT=0 GIT_SSL_CAINFO="$PROXY_STANDS_CA_CERT_FILE" \
+    git -c http.proxy= -c "http.curloptResolve=github.com:443:$AIRLOCK_GITHUB_PROXIED_ADDRESS" \
+    -c credential.helper= "${helper[@]}" ls-remote "https://github.com/$OWNER/$REPOSITORY.git" 2>/dev/null | grep -q 'refs/heads/main'
 }
 c1_mark=$(calls_count)
 c1_git_minted=no c1_git_unminted=no c1_git_none=no
@@ -190,9 +190,9 @@ c1_read_unminted=$(status_of ghs_minted_by_nobody "https://api.github.com/repos/
 c1_log_contents=$(status_of "$minted" "https://api.github.com/repos/$OWNER/$REPOSITORY/actions/jobs/1/logs")
 c1_log_actions=$(status_of "$log_reader" "https://api.github.com/repos/$OWNER/$REPOSITORY/actions/jobs/1/logs")
 c1_log_unminted=$(status_of ghs_minted_by_nobody "https://api.github.com/repos/$OWNER/$REPOSITORY/actions/jobs/1/logs")
-c1_location=$(printf 'Authorization: Bearer %s' "$log_reader" | curl -sS -o /dev/null -w '%{redirect_url}' -H @- \
+c1_location=$(printf 'Authorization: Bearer %s' "$log_reader" | curl "${direct[@]}" -sS -o /dev/null -w '%{redirect_url}' -H @- \
   "https://api.github.com/repos/$OWNER/$REPOSITORY/actions/jobs/1/logs")
-c1_target=$(curl -sS "$c1_location" 2>&1 || true)
+c1_target=$(curl "${direct[@]}" -sS "$c1_location" 2>&1 || true)
 c1_refused=$(calls_since "$c1_mark" | jq -s '[.[] | select(.minted == false and .status == 401)] | length')
 observe c1 "git ls-remote: minted token lists main=$c1_git_minted, unminted token=$c1_git_unminted, no token=$c1_git_none"
 observe c1 "GET repos/$OWNER/$REPOSITORY: minted token $c1_read_minted, unminted token $c1_read_unminted"
@@ -239,14 +239,16 @@ c3_mark=$(calls_count)
 c3_status=0
 # shellcheck disable=SC2016 # the child shell agent-secrets runs expands these, not this one
 agent-secrets POD_GITHUB_WRITE=GH_TOKEN --target "$OWNER/$REPOSITORY" --reason "pod-airlock c3" -- \
-  sh -c 'printf %s "$GH_TOKEN" | sha256sum | cut -d" " -f1 >"$1"; exec env -u HTTPS_PROXY -u https_proxy -u ALL_PROXY -u all_proxy -u SSL_CERT_FILE -u SSL_CERT_DIR gh api "repos/$2"' \
-  c3 "$work/c3.sha256" "$OWNER/$REPOSITORY" >/dev/null 2>"$work/c3.err" || c3_status=$?
+  sh -c 'printf %s "$GH_TOKEN" | sha256sum | cut -d" " -f1 >"$1"
+    shift
+    printf "Authorization: Bearer %s" "$GH_TOKEN" | curl -fsS -H @- "$@"' \
+  c3 "$work/c3.sha256" "${direct[@]}" "https://api.github.com/repos/$OWNER/$REPOSITORY" >/dev/null 2>"$work/c3.err" || c3_status=$?
 c3_sha=$(cat "$work/c3.sha256" 2>/dev/null || true)
 c3_stand=$(calls_since "$c3_mark" | jq -sc '[.[] | select(.path == "/repos/'"$OWNER/$REPOSITORY"'") | {host, minted, status, token_sha256}]')
-observe c3 "gh, given the placeholder with no proxy, exited $c3_status; its stderr: $(tr '\n' ' ' <"$work/c3.err")"
+observe c3 "the direct read with the placeholder exited $c3_status; its stderr: $(tr '\n' ' ' <"$work/c3.err")"
 observe c3 "the placeholder's SHA-256 is ${c3_sha:0:12}...; the stand's calls of the read: $(jq -c 'map(.token_sha256 |= .[0:12])' <<<"$c3_stand")"
 if [ "$c3_status" = 0 ]; then
-  fail c3 "gh exited 0 with the placeholder sent straight to GitHub; want GitHub's refusal"
+  fail c3 "the direct read succeeded with the placeholder; want GitHub's refusal"
 elif [ -z "$c3_sha" ] || [ "$(jq --arg sha "$c3_sha" '[.[] | select(.token_sha256 == $sha and .minted == false and .status == 401 and .host == "api.github.com")] | length' <<<"$c3_stand")" -ne 1 ]; then
   fail c3 "the stand recorded $c3_stand; want one 401 under the placeholder's SHA-256, a credential it never minted"
 else
