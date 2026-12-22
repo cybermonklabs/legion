@@ -688,28 +688,38 @@ func RoundOnly(cause string) bool {
 // Settle the round from the updated record. A decisive answer ends a deferred
 // technical read before deciding what notice to tell. The engine asks for the
 // read itself, so the core does not ask for it here too. A task whose step waits for a verifying
-// runs no round (reviewOn): no fact settles one.
+// runs no round (reviewOn): no fact settles one. A merge-state read that ends its deferred read
+// still ends that wait and tells why the round stands stuck, as the read's expiry does
+// (deferredReviewExpired) and as main's engine does on that read (finishDeferredReview, which the
+// guard of #11141 in settleReview does not reach).
 func (st *stepping) roundAfter(ti int, by string) {
-	if t := st.s.Tasks[ti]; roundStands(t) && !st.s.Lingers && t.Wait != WaitVerifying {
+	if t := st.s.Tasks[ti]; roundStands(t) && !st.s.Lingers {
 		place := rolePlace(t, Reviewer)
 		row := rowAt(st.s.Rows, t.ID, place, Reviewer)
 		pr := st.s.PullRequest
-		if by == CauseMergeState && deferredFor(row, pr) &&
+		readEnds := by == CauseMergeState && deferredFor(row, pr) &&
 			(pr.Mergeability == MergeabilityMergeable ||
-				conflictRound(pr) && pr.Mergeability == MergeabilityConflicting && pr.HeadChecks == HeadChecksConcluded) {
+				conflictRound(pr) && pr.Mergeability == MergeabilityConflicting && pr.HeadChecks == HeadChecksConcluded)
+		if readEnds {
 			st.s.Rows = putRow(st.s.Rows, withoutDeferred(row))
 		}
 		row = rowAt(st.s.Rows, t.ID, place, Reviewer)
-		word, writer := handoffOf(Reviewing)
-		if writer != row.Role {
-			word = ""
+		if t.Wait == WaitVerifying {
+			if r := reviewRound(st.s, t, row, st.at); readEnds && r.outcome == roundStuck {
+				st.tellStuck(t, row, r, summaryOf(by))
+			}
+		} else {
+			word, writer := handoffOf(Reviewing)
+			if writer != row.Role {
+				word = ""
+			}
+			entry, _ := entryRun(st.s.Runs, t.ID, place, Reviewer)
+			view := t
+			view.At = place
+			ended, worked := endingOf(st.s, view, Reviewing, row, entry)
+			st.settleRound(ti, row, summaryOf(by), st.at, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session,
+				Head: row.Commit, Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
 		}
-		entry, _ := entryRun(st.s.Runs, t.ID, place, Reviewer)
-		view := t
-		view.At = place
-		ended, worked := endingOf(st.s, view, Reviewing, row, entry)
-		st.settleRound(ti, row, summaryOf(by), st.at, Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session,
-			Head: row.Commit, Verdict: row.Verdict, Summary: row.Summary, Body: row.Report}, ended, worked)
 	}
 	st.endRound(ti)
 }

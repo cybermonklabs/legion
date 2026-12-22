@@ -393,7 +393,10 @@ func reviewedConflictingHead(row Row, pr PullRequest) bool {
 // passes" means that run passes, so the rerun is read before the work on main (LEGION 2026-12-18
 // 15:32Z): the rejected rerun on work already on main is rerunPassed, the reviewer is still told
 // once that the failure is main's, the next stale step runs, and the merger is told only once every
-// stale step passed again (R24's order; A8).
+// stale step passed again (R24's order; A8). A request for changes on a fact of GitHub that holds a
+// passed input for a verifying (returnInput) holds the attester too, waiting for that verifying
+// (heldInput, waitVerifying), as main's engine returnAttested does (#11141); at the reviewer's
+// completion it waits for its attestation, as main's core does there.
 func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carried Handoff, ended Notice, worked StepRecord) {
 	t := st.s.Tasks[ti]
 	r := reviewRound(st.s, t, row, at)
@@ -431,6 +434,9 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 			carried = Handoff{}
 		}
 		st.returnWork(ti, 0, carried, r.body, ended, worked)
+		if by != byCompletion && heldInput(st.s, ti) {
+			st.waitVerifying(ti)
+		}
 	case roundApproved:
 		if reviewRerun(t) {
 			st.rerunPassed(ti, rolePlace(t, Reviewer), worked)
@@ -447,6 +453,22 @@ func (st *stepping) settleRound(ti int, row Row, by string, at core.Time, carrie
 	default:
 		st.roundOpens(ti, by)
 	}
+}
+
+// heldInput says whether an input the step of the task at index ti failed at its entry and join
+// attempt (failedInputs) stands passed and waits for a verifying while a task verifies: the hold
+// returnInput puts on each input it would return then.
+func heldInput(s State, ti int) bool {
+	t := s.Tasks[ti]
+	step, ok := stepAt(t, t.At)
+	if !ok || !aTaskVerifies(s.Tasks) {
+		return false
+	}
+	entry, _ := entryRun(s.Runs, t.ID, t.At, step.Role)
+	return slices.ContainsFunc(failedInputs(s, t, t.At, entry.Entry), func(id string) bool {
+		input, _ := taskOf(s.Tasks, id)
+		return input.State == TaskPassed && input.Wait == WaitVerifying
+	})
 }
 
 // Only a completion can open a round; other events settle the episode it opened.
