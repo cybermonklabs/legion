@@ -98,13 +98,15 @@ func TestEachIntakeGrantAllowsEachCallItsProgramMakes(t *testing.T) {
 	bodyStore, err := bodies.Open(js, bus.IntakeBodiesBucket)
 	require.NoError(t, err)
 	payload := bytes.Repeat([]byte("a nonempty body\n"), 50_000)
-	identity, err := delivery.NewIdentity(delivery.GitHub, "receiver-deletes", strings.Repeat("a", 64))
+	d := delivery.Delivery{Route: delivery.GitHub, SenderID: "receiver-deletes", Digest: strings.Repeat("a", 64)}
+	identity, err := d.Identity()
 	require.NoError(t, err)
 	name := delivery.ObjectName(identity, "attempt")
 	require.NoError(t, bodyStore.Put(testwait.Context(t), name, payload))
 	require.NoError(t, bodyStore.Delete(testwait.Context(t), name))
 	for _, route := range []delivery.Route{delivery.GitHub, delivery.Slack} {
-		identity, err := delivery.NewIdentity(route, "example-sender", strings.Repeat("a", 64))
+		d := delivery.Delivery{Route: route, SenderID: "example-sender", Digest: strings.Repeat("a", 64)}
+		identity, err := d.Identity()
 		require.NoError(t, err)
 		subject := delivery.Subject(identity, "attempt-1")
 		_, err = js.Publish(subject, []byte("stored delivery"), nats.Context(testwait.Context(t)))
