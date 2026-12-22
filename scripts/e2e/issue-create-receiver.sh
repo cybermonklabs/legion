@@ -89,18 +89,18 @@ if [ -z "$base_bin" ]; then
   mkdir "$work/base"
   (set -o pipefail; git -C "$root" archive "$base_commit" | tar -x -C "$work/base") || fail 'cannot archive the pre-migration producer'
   base_bin=$work/bin/dispatch-base
-  go -C "$work/base/packages/envoy" build -buildvcs=false -o "$base_bin" ./cmd/dispatch
+  go -C "$work/base/packages/envoy" build -buildvcs=false -tags testhooks -o "$base_bin" ./cmd/dispatch
 else base_bin=$(absolute_binary "$base_bin"); fi
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/dispatch-head
-  go -C "$root/packages/envoy" build -buildvcs=false -o "$dispatch_bin" ./cmd/dispatch
+  go -C "$root/packages/envoy" build -buildvcs=false -tags testhooks -o "$dispatch_bin" ./cmd/dispatch
 else dispatch_bin=$(absolute_binary "$dispatch_bin"); fi
 if [ -z "$broker_bin" ]; then
   broker_bin=$work/bin/broker
   go -C "$root/packages/envoy" build -buildvcs=false -o "$broker_bin" ./cmd/cipherd
 else broker_bin=$(absolute_binary "$broker_bin"); fi
 # Compile the driver once. Controls replace only the real binary their patch mutates.
-go -C "$root/packages/envoy" test -c -tags e2e -o "$work/bin/receiver.test" ./cmd/dispatch
+go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "$work/bin/receiver.test" ./cmd/dispatch
 
 run_case() {
   local label=$1 binary=$2 broker=${3:-$broker_bin}
@@ -147,7 +147,7 @@ for control in v1-only owner unknown-off no-person backfill other-project pod-na
     go -C "$work/source/packages/envoy" build -buildvcs=false -o "$broker" ./cmd/cipherd || fail 'control did not build; no behavioral result'
   else
     binary=$work/bin/dispatch-$control
-    go -C "$work/source/packages/envoy" build -buildvcs=false -o "$binary" ./cmd/dispatch || fail 'control did not build; no behavioral result'
+    go -C "$work/source/packages/envoy" build -buildvcs=false -tags testhooks -o "$binary" ./cmd/dispatch || fail 'control did not build; no behavioral result'
   fi
   patch --batch --fuzz=0 -R -p1 -d "$work/source" <"$fixture" || fail 'control source restore failed'
   status=0
@@ -161,8 +161,12 @@ for control in v1-only owner unknown-off no-person backfill other-project pod-na
     unknown-off) assertion='ASSERT yes-refuses-before-serving: startup did not terminate within 15s' ;;
     no-person) assertion='ASSERT on-person-v1-root FAIL' ;;
     backfill) assertion='ASSERT migration-preserves-every-token-scope: before and after differ' ;;
-    other-project) assertion='ASSERT on-controller-other-project-v1-root FAIL' ;;
-    # The issue pod's create can fail for any reason; the cause must be the scope the broker gave it.
+    # Require the controller's create in the other project to have succeeded, not failed otherwise.
+    other-project)
+      assertion='ASSERT on-controller-other-project-v1-root FAIL'
+      cause='ASSERT on-controller-other-project-v1-root ok=false {"status":201'
+      ;;
+    # Require the broker to have granted the issue pod issue-create, besides the failed create.
     pod-name)
       assertion='ASSERT on-issue-pod-v1-root FAIL'
       cause='ASSERT issue-pod-real-credential-scopes ok=false {"status":200,"scopes":["issue-create"]'

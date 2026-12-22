@@ -38,8 +38,8 @@ For prebuilt binaries, the build commands are:
 ```sh
 cd /path/to/checkout
 # The producer tree is an archive of BASE_COMMIT, not a checkout changed by the proof.
-go -C /path/to/producer/packages/envoy build -buildvcs=false -o /path/to/bin/dispatch-base ./cmd/dispatch
-go -C packages/envoy build -buildvcs=false -o /path/to/bin/dispatch-head ./cmd/dispatch
+go -C /path/to/producer/packages/envoy build -buildvcs=false -tags testhooks -o /path/to/bin/dispatch-base ./cmd/dispatch
+go -C packages/envoy build -buildvcs=false -tags testhooks -o /path/to/bin/dispatch-head ./cmd/dispatch
 go -C packages/envoy build -buildvcs=false -o /path/to/bin/broker ./cmd/cipherd
 BASE_BIN=/path/to/bin/dispatch-base DISPATCH_BIN=/path/to/bin/dispatch-head BROKER_BIN=/path/to/bin/broker \
   bash scripts/e2e/issue-create-receiver.sh
@@ -75,7 +75,7 @@ A local issuer signs each pod's tokens, one for the registration audience and on
 The broker reads the pod's name and uid from `kubernetes.io` → `pod`, where the API server writes them.
 The proof needs no cluster: for an account `BROKER_EXCHANGE_ACCOUNTS` lists, the broker decides from the token's signed claims and the pod's registration alone and reads nothing from the cluster, so the proof runs on a hosted runner with no container.
 
-No daemon runs, because the daemon launches pods only through a cluster's API and this proof has no cluster; [`issue-create-production-kind.sh`](issue-create-production-kind.md) runs the real daemon on a kind cluster.
+No daemon runs, because the daemon launches pods only through a cluster's API and this proof has no cluster.
 The client registers each pod's session as the daemon's registrar does, at `POST /v1/oauth/exchange/pod-sessions` under the registrar's own token, with the body the daemon sends (`podSessionBody` in `packages/daemon/internal/cipher/client.go`): the pod's registration token, the session name, the thumbprint of the role's own key and the launch generation.
 The daemon never registers a session without a thumbprint, and the broker grants `issue-create` only on a registration bound to the key the trade proves.
 Each pod's role then exchanges its exchange-audience token through the production client, proved with its own key, and the real `dispatch` command trades the same way.
@@ -120,11 +120,12 @@ A pull request that changes a patch, this driver or the code a patch applies to 
 | `unknown-off` | `ASSERT yes-refuses-before-serving: startup did not terminate within 15s` |
 | `no-person` | `ASSERT on-person-v1-root FAIL` |
 | `backfill` | `ASSERT migration-preserves-every-token-scope: before and after differ` |
-| `other-project` | `ASSERT on-controller-other-project-v1-root FAIL` |
-| `pod-name` | `ASSERT on-issue-pod-v1-root FAIL` |
+| `other-project` | `ASSERT on-controller-other-project-v1-root FAIL`, and its record with status 201 |
+| `pod-name` | `ASSERT on-issue-pod-v1-root FAIL`, and `ASSERT issue-pod-real-credential-scopes ok=false` with the scopes `["issue-create"]` |
 
-`other-project` removes the refusal of an `issue-create` credential that names another project than the create's.
-`pod-name` is a broker control: the broker grants `issue-create` to every pod of an account `BROKER_EXCHANGE_ISSUE_CREATE_PODS` lists, whatever the pod's name, so the issue pod creates.
+`other-project` removes the refusal of an `issue-create` credential that names another project than the create's, so the controller's create in `RCVO` succeeds.
+`pod-name` is a broker control: the broker grants `issue-create` to every pod of an account `BROKER_EXCHANGE_ISSUE_CREATE_PODS` lists, whatever the pod's name, so the issue pod holds the scope and creates.
+The second part of those two rows is the control's cause: it keeps a create that fails for another reason from counting.
 
 The v1-only patch is literal: it moves the refusal into the v1 handler, with no invented external bypass.
 The actual CLI posts external creates to v1, so this mutation still refuses them; v2 exposes the missing common refusal.
