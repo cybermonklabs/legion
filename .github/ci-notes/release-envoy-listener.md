@@ -8,11 +8,22 @@ value, and a comment inside a `run:` body stays beside its command, in the workf
 In the text moved here, "this workflow" and "this file" refer to
 `.github/workflows/release-envoy-listener.yaml`.
 
-## What the image check covers
+## What the push paths list, and why
 
-`.github/scripts/check-image-trigger-paths.sh` fails the build when the image target's declared data misses a file the image build reads.
-The workflow runs on every push to main (no path filter); the `tree_tested` gate skips the production image pushes and `release_publish` on untested prefix trees.
-Each build's version step decides which commits cut a version.
+Every file packages/envoy/docker/Dockerfile builds from: the Go module, the Dockerfile and its own
+ignore file, Dockerfile.dockerignore, which BuildKit reads in place of the root .dockerignore
+(packages/envoy/**), the web stage's frozen install (the root manifest, lockfile, patches and every
+root workspace's package.json), the Bun pin that stage holds its own Bun to, the sources it builds
+the SPA and the Go contracts from, and this workflow. A commit touching only one of them would
+otherwise publish no image, so no pin could name it.
+.github/scripts/check-image-trigger-paths.sh fails the build when this list misses a file the image
+build reads. Of the envoy-infra module (packages/envoy/infra), which release-envoy-infra.yaml
+releases, the image builds /usr/local/bin/envoy-infra from go.mod, go.sum and non-test Go sources.
+The image's build stage makes a workspace of the Envoy and envoy-infra modules alone for that
+build, and reads no go.work of the repository.
+The root .dockerignore stays on the list
+for the merge window's image (packages/envoy/docker/merge-window.Dockerfile), which this workflow
+also builds from the root context and which has no ignore file of its own.
 
 ## Why only the newest waiting push builds, and why a dispatch is never replaced
 
@@ -22,8 +33,8 @@ default queue (no `queue:` key) keeps one run waiting and replaces it with the n
 never cancels the running one. A replaced run is cancelled having started no job at all, so it costs
 no runner minute, and the push that replaced it holds its commit: what the replaced commit loses is
 an image and a version number of its own, never its change (release-push.sh version counts every
-commit since the newest tag, and packages/envoy/deploy/scripts/autodeploy.sh deploys the commit
-whose image the `latest` tag names, so the next release carries every older commit's
+commit since the newest tag, and packages/envoy/deploy/scripts/autodeploy.sh deploys the newest of
+main's last 30 commits that has a published image, so the next release carries every older commit's
 change). That sentence is this repository's one copy of the reasoning: the Confirm the version step
 of release_publish, `.github/scripts/release-push.sh#restart)` and
 .github/scripts/check-release-credentials.sh's rule 4 point to this section instead of restating it,
@@ -73,7 +84,8 @@ script changes an artifact this release publishes, and the target lists decide t
 take a patch release; packages/envoy/infra is excluded, since release-envoy-infra.yaml releases it
 and no archive this workflow releases compiles it in. The image does, as /usr/local/bin/envoy-infra:
 a push that changes only the module's files the image builds from publishes the image under its
-commit and moves `latest`, and cuts no legion-envoy-v release.
+commit and moves `latest`, as every push matching the push paths does, and cuts no legion-envoy-v
+release.
 
 ## What the targets job reads and derives, and why it is a build job
 
@@ -550,6 +562,10 @@ holds contents: write, the deploy key and the rest, so it runs no script to deri
 tags and reads back, and takes it from targets' output, which `needs` carries only to a job naming
 targets directly.
 
+`latest` is not covered by this own-release guarantee. Determine latest can select a newer run's
+index before that run attests it. The walk checks tag existence only; this change provides no
+attestation check for consumers of `latest`.
+
 ## Why release_publish queues every run
 
 release_publish runs one at a time, and every run's turn comes: `queue: max` keeps up to 100 jobs
@@ -558,12 +574,12 @@ pending in the group, first in, first out, where the default keeps one and cance
 jobs it needs end, not in commit order, so with the default an older commit's job could cancel a
 newer one's, leaving that commit in no release and its run merely cancelled; "Confirm the version"
 also leaves a commit to a later run, which must then come to its turn. Its "Determine latest" step
-moves `latest` forward only, to this run's own commit, and release_build bumps the version
+walks forward through already-published commits for `latest`, and release_build bumps the version
 from the last tag to HEAD.
 
 ## What each scope of release_publish is for
 
-In release_publish, packages: write moves the `latest` tag to this run's own image, when its commit descends from the one `latest` names
+In release_publish, packages: write moves the `latest` tag to the newest already-published image
 (`docker buildx imagetools create`, in Advance latest image) and tags the release's Envoy index with
 its version (Tag the Envoy image with the release version); contents: write creates and uploads
 the GitHub release (`release-push.sh release`); id-token and attestations: write are for the
@@ -621,19 +637,21 @@ manifests, and that new index has no attestation.
 
 So once the GitHub release of `legion-envoy-vX.Y.Z` exists, Tag the Envoy image with the release
 version tags `envoy:X.Y.Z` on this run's attested index, as release.yaml's worker_image_release tags
-the worker image: it verifies the index's attestation, and writes the tag once with
-`--prefer-index=false`, which with one source writes a copy of the source's manifest rather than a
-new index. A registry can answer `not found`, or the digest a tag named before, for a moment after
-it writes the tag, so the step reads the tag up to six times, after waits of 1, 2, 4, 8 and 16
-seconds, and fails unless one of those reads names the index's digest. It tags only the index this
-run built and attested, so `envoy:X.Y.Z` is the build of the commit `legion-envoy-vX.Y.Z` names.
-The merge-window image gets no version tag: its pin follows the commit
+the worker image: it verifies the index's attestation, makes the tag with `--prefer-index=false`,
+which with one source writes a copy of the source's manifest rather than a new index, and fails
+unless the tag names that same digest. A registry can answer `not found`, or the digest a tag named
+before, for a moment after it writes the tag, so the step reads the tag up to six times, after waits
+of 1, 2, 4, 8 and 16 seconds, and fails unless one of those reads names the digest; it writes the
+tag once. It tags only the index this run built and attested, never a
+newer one that Determine latest picked, so `envoy:X.Y.Z` is the build of the commit
+`legion-envoy-vX.Y.Z` names. The merge-window image gets no version tag: its pin follows the commit
 of the Dispatch release it is paired with, not a release order of its own. `latest` and its
 annotation stay as they are for their readers. A failure of this step leaves the release whole. A
 failed attestation check comes before any registry write, so this attempt writes no version tag,
 though one that an earlier attempt of the same release wrote stays. From `imagetools create` on, a
-failure can leave the tag written: a client error after the registry accepted the write, or six
-reads that each found another digest or nothing buildx could read.
+failure can leave the tag written: a client error after the registry accepted the write, a
+read-back that found no tag in all six reads, or a digest mismatch, which leaves the tag naming
+another digest.
 
 ## Why release_publish dispatches the Dispatch builds of ci-caches.yaml
 

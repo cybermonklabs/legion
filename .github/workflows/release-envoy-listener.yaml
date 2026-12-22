@@ -51,7 +51,7 @@ env:
 jobs:
   # A release is cut only from a main commit whose tree a passing CI run tested.
   # Off main the check skips and its output is empty, so off-main candidate builds proceed.
-  # why: .github/ci-notes/release.md#why-a-release-is-cut-only-from-a-tested-tree
+  # why: .github/scripts/release-tree-check.sh
   tree_tested:
     uses: ./.github/workflows/release-tree-tested.yaml
     permissions:

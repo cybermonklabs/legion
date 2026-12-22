@@ -51,6 +51,8 @@ repo="cybermonklabs/legion"
 # It applies --jq filters by piping fixture data through real jq, so the script's own
 # select(.head_commit.tree_id == ...) runs against the fixture and chooses the right answer.
 # STUB_CHECK_RUNS_<sha> variables provide per-commit check-run responses.
+# STUB_EVENT_FIELDS_<run id> holds the event-fields.json of that run's event-fields artifact;
+# `gh run download` of a run with none, or of another artifact name, fails as gh does.
 stub_dir="$work/stub"
 mkdir -p "$stub_dir"
 cat > "$stub_dir/gh" << 'STUB'
@@ -67,7 +69,25 @@ while [ $i -lt ${#a[@]} ]; do
 done
 
 d=""
-if [ "${a[0]}" = run ]; then
+if [ "${a[0]} ${a[1]:-}" = "run download" ]; then
+  var="STUB_EVENT_FIELDS_${a[2]}"
+  name="" dir=""
+  i=3
+  while [ $i -lt ${#a[@]} ]; do
+    case "${a[$i]}" in
+      -n) name="${a[$((i+1))]}" ;;
+      -D) dir="${a[$((i+1))]}" ;;
+    esac
+    i=$((i+1))
+  done
+  if [ "$name" != event-fields ] || [ -z "${!var:-}" ] || [ -z "$dir" ]; then
+    echo "no valid artifacts found to download" >&2
+    exit 1
+  fi
+  mkdir -p "$dir"
+  printf '%s\n' "${!var}" > "$dir/event-fields.json"
+  exit 0
+elif [ "${a[0]}" = run ]; then
   d="${STUB_MG_RUNS:-[]}"
 elif [ "${a[0]}" = api ]; then
   # Find URL: first positional after "api", skipping flag+value pairs.
@@ -119,13 +139,26 @@ staging_push_response() {
       check_suite_id: $suite}]}'
 }
 
-# Train dispatch CI run, on train_branch unless a second argument names another branch.
+# Train dispatch CI run: train_dispatch_response <tree> [<branch>] [<actor>] [<triggering actor>]
+# [<attempt>]. By default on train_branch, started and last run by a train actor, attempt 1.
 train_dispatch_response() {
   jq -n --argjson id "$train_run_id" --arg branch "${2:-$train_branch}" \
     --arg head "$train_head" --arg tree "$1" --argjson suite "$train_suite" \
+    --arg actor "${3:-sjawhar-agent[bot]}" --arg triggering "${4:-sjawhar-agent[bot]}" \
+    --argjson attempt "${5:-1}" \
     '{"workflow_runs": [{id: $id, event: "workflow_dispatch", head_branch: $branch,
       head_sha: $head, head_commit: {tree_id: $tree}, conclusion: "success",
-      check_suite_id: $suite}]}'
+      check_suite_id: $suite, actor: {login: $actor}, triggering_actor: {login: $triggering},
+      run_attempt: $attempt}]}'
+}
+
+# event-fields.json as ci.yaml's "Record dispatch inputs" step writes it for a dispatch of <ref>:
+# event_fields <ref> [<job>] [<two-builds-previous>], each input empty unless given.
+event_fields() {
+  jq -nc --arg ref "$1" --arg job "${2:-}" --arg previous "${3:-}" \
+    '{event_name: "workflow_dispatch", sha: "", ref: $ref, pull_request: null,
+      inputs: {request_id: "", job: $job, fresh: "false", "daily-comparison": "false",
+               "migration-base": "", "two-builds-previous": $previous}}'
 }
 
 # Check-runs response with one passing ci-ok keyed to a suite.
@@ -142,14 +175,16 @@ passing_ci_ok() {
 no_runs='{"workflow_runs": []}'
 no_check_runs='{"check_runs": []}'
 
-# run_tree_check <COMMIT_SHA> <COMMIT_TREE>: runs the script with the stub.
+# run_tree_check <COMMIT_SHA> <COMMIT_TREE>: runs the script with the stub; out holds its
+# stdout and err its stderr.
 run_tree_check() {
   set +e
   out=$(COMMIT_SHA="$1" COMMIT_TREE="$2" GITHUB_REPOSITORY="$repo" \
     RELEASE_TREE_CHECK_GH="$stub_dir/gh" \
-    timeout 60 "$script_dir/release-tree-check.sh" 2>/dev/null)
+    timeout 60 "$script_dir/release-tree-check.sh" 2>"$work/err")
   status=$?
   set -e
+  err=$(<"$work/err")
 }
 
 # =============================================================================
@@ -239,6 +274,7 @@ STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree")
 export STUB_DISPATCH_RUNS
 export "STUB_CHECK_RUNS_${tested_sha}=$no_check_runs"
 export "STUB_CHECK_RUNS_${train_head}=$(passing_ci_ok_suite "ci-ok (dispatch)" "$train_suite")"
+export "STUB_EVENT_FIELDS_${train_run_id}=$(event_fields "refs/heads/$train_branch")"
 run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"
@@ -249,9 +285,46 @@ echo "case: a dispatch on the train's prefix in another letter case is NOT relea
 # (dispatch) the case above seeded counts only under the prefix as written.
 STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree" Force-March/gM77)
 export STUB_DISPATCH_RUNS
+export "STUB_EVENT_FIELDS_${train_run_id}=$(event_fields refs/heads/Force-March/gM77)"
 run_tree_check "$tested_sha" "$tested_tree"
 check "decides" "$(is "$status" 0)"
 check "not tested" "$(is "$out" "tested=false")"
+check "says the branch is no train's" "$(contains "$err" "a dispatch of Force-March/gM77, is on neither main nor a branch under force-march/")"
+
+echo "case: a train actor's re-run of a dispatch that named a job is NOT released"
+# Attempt 1, by an actor outside ci-route.sh's TRAIN_ACTORS, took the named route and skipped
+# ci-ok; attempt 2, a train actor's re-run of the named job, ran ci-ok again without targets,
+# and it passed over the named route's jobs. Only the inputs are the same in every attempt.
+STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree" "$train_branch" "legion-implementer[bot]" "sjawhar-agent[bot]" 2)
+export STUB_DISPATCH_RUNS
+export "STUB_EVENT_FIELDS_${train_run_id}=$(event_fields "refs/heads/$train_branch" test-x86_64)"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "says the dispatch named a job" "$(contains "$err" "was dispatched with job test-x86_64")"
+
+echo "case: a train dispatch that named two-builds-previous is NOT released"
+STUB_DISPATCH_RUNS=$(train_dispatch_response "$tested_tree")
+export STUB_DISPATCH_RUNS
+export "STUB_EVENT_FIELDS_${train_run_id}=$(event_fields "refs/heads/$train_branch" "" legion-envoy-v1.2.2)"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "says the dispatch named two-builds-previous" "$(contains "$err" "was dispatched with two-builds-previous legion-envoy-v1.2.2")"
+
+echo "case: a train dispatch whose event-fields artifact cannot be downloaded is NOT released"
+unset "STUB_EVENT_FIELDS_${train_run_id}"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "says it read no inputs" "$(contains "$err" "has no dispatch inputs to read from an event-fields artifact")"
+
+echo "case: a train dispatch whose event-fields artifact holds no inputs is NOT released"
+export "STUB_EVENT_FIELDS_${train_run_id}={\"event_name\": \"workflow_dispatch\"}"
+run_tree_check "$tested_sha" "$tested_tree"
+check "decides" "$(is "$status" 0)"
+check "not tested" "$(is "$out" "tested=false")"
+check "says it read no inputs" "$(contains "$err" "has no dispatch inputs to read from an event-fields artifact")"
 
 # =============================================================================
 echo "=== No runs at all ==="
@@ -306,6 +379,7 @@ bypass_dispatch=$(jq -n --argjson id "$bypass_run_id" --arg head "$bypass_sha" \
 export STUB_DISPATCH_RUNS="$bypass_dispatch"
 export "STUB_CHECK_RUNS_${bypass_sha}"
 export "STUB_CHECK_RUNS_${bypass_sha}=$(passing_ci_ok_suite ci-ok "$bypass_suite")"
+export "STUB_EVENT_FIELDS_${bypass_run_id}=$(event_fields refs/heads/main)"
 run_tree_check "$bypass_sha" "$bypass_tree"
 check "decides" "$(is "$status" 0)"
 check "tested" "$(is "$out" "tested=true")"

@@ -2,10 +2,22 @@
 # release-tree-check: decides whether a main commit's tree was tested by a passing CI run,
 # so that a release is cut only from a tree some CI run passed.
 #
-# The merge bot lands a tested group as one squash commit per PR on main. Each group's last
-# member's tree equals the tested tree; the earlier members' do not. release.yaml runs on
-# each push to main, so without this check a release tag can come from an untested prefix
-# tree. This script finds a successful CI run whose tested tree equals the commit's tree.
+# release-tree-tested.yaml runs it for each release workflow (release.yaml,
+# release-envoy-listener.yaml, release-envoy-infra.yaml). The jobs that publish packages, push
+# images or cut releases skip unless its output is tested=true; legion_build, the worker image's
+# build and the listener's image builds still run on an untested tree, and publish nothing. The
+# merge bot lands a tested group as one squash commit per pull request on main: the group's last
+# commit names the tested tree, the earlier ones do not, and each push to main starts the release
+# workflows, so without this check a release could come from an untested prefix tree. A group
+# whose staging run failed authorizes no release; its changes ship with the next tested tree,
+# since each package's version step takes every change since that package's last tag.
+#
+# The workflow runs this script on main alone, decided by the bash test
+# `[ "$GITHUB_REF" = refs/heads/main ]` in its ref step: an `if:` cannot make it, since GitHub's
+# expressions compare text ignoring case and `github.ref == 'refs/heads/main'` also holds on a
+# branch named `Main`, which a dispatch can run on (.github/ci-notes/release.md, "Why the ref job,
+# and not github.ref, decides main"). Off main the step is skipped and `tested` is empty, so the
+# jobs that need tested=true skip and off-main candidate builds proceed.
 #
 # A tree counts as tested when any of:
 #   A. the commit is the head of a merge-group CI run that concluded success, AND the commit
@@ -14,9 +26,30 @@
 #      passing ci-ok (or ci-ok (dispatch)) check run in its own check suite: a merge-bot
 #      staging push (automation/merge-bot/**), a train dispatch (force-march/**) or a
 #      bypass dispatch on main tested a tree this commit names. A dispatch counts only on
-#      main or on a branch under force-march/, each compared exactly: there alone a passing
-#      ci-ok shows that the dispatch named no job and no two-builds-previous.
-# why: .github/ci-notes/release.md#why-a-release-is-cut-only-from-a-tested-tree
+#      main or on a branch under force-march/, each compared exactly, and only when the
+#      inputs its event-fields artifact holds name no job and no two-builds-previous; a
+#      dispatch whose inputs cannot be read does not count.
+#
+# Why rule B reads a dispatch's inputs: a run does not record its route, and a dispatch that
+# names a job or two-builds-previous tests one class of tests or the release comparison alone.
+# A passing ci-ok does not show that it named neither: ci-route.sh reads the actor of the attempt
+# that runs targets, ci-ok's `if:` the actor of the attempt that runs ci-ok, and a re-run of some
+# jobs runs ci-ok again without targets. A train actor's dispatch of force-march/x that names a
+# job is refused; another actor's re-run of it takes the named route and skips ci-ok; the train
+# actor's re-run of the named job then runs ci-ok over the named route's jobs, and it passes. The
+# inputs are the same in every attempt; ci.yaml's targets job keeps them in the event-fields
+# artifact of every dispatch for 90 days, and main-bypass-check.sh's rule B reads them there too.
+# With both inputs empty, ci-route.sh routes main as full, and force-march/ as the train or
+# refuses it, whichever attempt ran targets. The branch is compared exactly, as ci-route.sh
+# compares it: ci.yaml's conditions ignore case and read a train actor's dispatch of
+# Force-March/x as the train too.
+#
+# A bypass push to main has no passing run of its tree yet, so its release skips. The bypass
+# check (main-bypass-check.yaml) dispatches ci.yaml on main's tip; once that run passes,
+# `gh workflow run release.yaml --ref main` releases it. A dispatch of a release workflow on an
+# untested tree fails tree_tested, unless its lost_races input marks release-push.sh's restart.
+# The next merge-bot group's last commit carries the bypass commit's changes and releases them
+# too.
 #
 # The ci-ok name follows ci.yaml's: plain "ci-ok" for merge-group events, push events (the
 # merge bot's staging) and main dispatches; "ci-ok (dispatch)" for the train's dispatches.
@@ -31,7 +64,7 @@
 #
 # Output on stdout: tested=true or tested=false (for $GITHUB_OUTPUT).
 # Reasoning on stderr.
-# Exit 0 on a decision; non-zero only on a bad input or a failed read.
+# Exit 0 on a decision; non-zero only on a bad input or a failed read of runs or check runs.
 #
 # Its tests are in release-tree-check.test.sh, which sets RELEASE_TREE_CHECK_GH to a stub.
 # Run from anywhere:
@@ -77,7 +110,8 @@ COMMIT_CI_OK=$(_gh api \
 since=$(date -u -d '3 days ago' +%F)
 tree_runs_rows=$(mktemp)
 TREE_RUNS_FILE=$(mktemp)
-trap 'rm -f "$tree_runs_rows" "$TREE_RUNS_FILE"' EXIT
+fields_dir=$(mktemp -d)
+trap 'rm -rf "$tree_runs_rows" "$TREE_RUNS_FILE" "$fields_dir"' EXIT
 : > "$tree_runs_rows"
 
 for event in push workflow_dispatch; do
@@ -89,6 +123,7 @@ for event in push workflow_dispatch; do
   listed=$(jq -c . <<<"$listed")
   while IFS= read -r run; do
     [ -n "$run" ] || continue
+    id=$(jq -r .id <<<"$run")
     head=$(jq -r .headSha <<<"$run")
     suite=$(jq -r .checkSuiteId <<<"$run")
     run_event=$(jq -r .event <<<"$run")
@@ -98,8 +133,23 @@ for event in push workflow_dispatch; do
     elif [[ $branch == force-march/* ]]; then
       ci_ok_name="ci-ok%20(dispatch)"
     else
-      echo "run $(jq -r .id <<<"$run"), a dispatch of $branch, is on neither main nor a branch under force-march/: not counted" >&2
+      echo "run $id, a dispatch of $branch, is on neither main nor a branch under force-march/: not counted" >&2
       continue
+    fi
+    if [ "$run_event" = workflow_dispatch ]; then
+      inputs=''
+      if _gh run download "$id" --repo "$GITHUB_REPOSITORY" -n event-fields -D "$fields_dir/$id" </dev/null >/dev/null; then
+        inputs=$(jq -c '.inputs | objects' "$fields_dir/$id/event-fields.json" 2>/dev/null) || inputs=''
+      fi
+      why=$(jq -r 'if . == null then "has no dispatch inputs to read from an event-fields artifact"
+        elif (.job // "") != "" then "was dispatched with job \(.job), which runs one job alone"
+        elif (.["two-builds-previous"] // "") != "" then
+          "was dispatched with two-builds-previous \(.["two-builds-previous"]), which runs the release comparison alone"
+        else empty end' <<<"${inputs:-null}")
+      if [ -n "$why" ]; then
+        echo "run $id on $branch $why: not counted" >&2
+        continue
+      fi
     fi
     ci_ok=$(_gh api \
       "repos/$GITHUB_REPOSITORY/commits/$head/check-runs?check_name=$ci_ok_name&filter=all&per_page=100" \
