@@ -137,8 +137,9 @@ go_tagged_test(
     of = "cistore_test",
     deadline = 2400,
     tag = "memory",
-    # Reserve room for both brokers and listener processes on shared CI runners.
-    tags = ["resources:memory:8000"],  # keep
+    # On Linux amd64 at e6d1744, process-tree readings with a 100 ms pause
+    # peaked at 6,472,948 KiB summed RSS. Reserve the peak plus 10%.
+    tags = ["resources:memory:7292"],  # keep
 )
 
 # keep
