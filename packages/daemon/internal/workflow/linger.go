@@ -1266,30 +1266,32 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // (claimFailed), and the merger holds that phase, so its own death leaves the issue held from
 // merging with its claim failed rather than held from a phase nobody works.
 func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record.Issue, members []record.Issue) ([]record.Issue, error) {
-	done := root.Status == "done"
 	var handed []record.Issue
 	for _, member := range members {
-		if member.Key == root.Key || record.OutOfWorkflow(member.Status) {
-			continue
+		keep, err := e.workSurvivesLinger(ctx, tx, root, member)
+		if err != nil {
+			return nil, err
 		}
-		if !done {
-			// The phase gate is this clause's own: a member held from merging keeps its merge open
-			// in the tree while that merge can land (mergeCanLand), and this clause does not hand it
-			// over.
-			if member.Phase != phase.Merging {
-				continue
-			}
-			toLand, err := e.mergeToLand(ctx, tx, member)
-			if err != nil {
-				return nil, err
-			}
-			if !toLand {
-				continue
-			}
+		if keep {
+			handed = append(handed, member)
 		}
-		handed = append(handed, member)
 	}
 	return handed, nil
+}
+
+// workSurvivesLinger decides which unfinished members would be handed over at close or resume
+// at their owed destination. A stopped root keeps only the merger of work that can still land.
+func (e *Engine) workSurvivesLinger(ctx context.Context, tx pgx.Tx, root, member record.Issue) (bool, error) {
+	if member.Key == root.Key || record.OutOfWorkflow(member.Status) {
+		return false, nil
+	}
+	if root.Status == record.DoneStatus {
+		return true, nil
+	}
+	if member.Phase != phase.Merging {
+		return false, nil
+	}
+	return e.mergeToLand(ctx, tx, member)
 }
 
 // mergeToLand says whether member, which awaits its merge, is left with a merge the close of its

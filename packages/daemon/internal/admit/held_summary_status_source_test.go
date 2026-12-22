@@ -143,13 +143,13 @@ func TestAHeldChildTodoRemainsUnprovenAfterAnAuthorlessTitleEdit(t *testing.T) {
 		t.Fatal("premise: the boot did not hold the listing behind the stream")
 	}
 
-	// Preparation can read Dispatch's row but skip the status history while the parent
-	// has no record. The view carries no editor or status writer.
+	// The edit is authorless; its prepared view carries the status author read from the log.
 	edit := intake.ObservedIssue(dispatch.Issue{Key: child, Parent: new(string(parent)), Title: "renamed",
 		Status: "todo", Rank: "C", ResolvedRepo: "acme/widgets", LastSeq: 3})
 	delivered := edit
 	delivered.Observed, delivered.Type, delivered.PersonActor = false, "issue.updated", "title-editor"
 	edit.Delivered = &delivered
+	edit.TakeStatusSource(intake.StatusChange{Seq: 2, Changed: true, Actor: dispatch.Actor{Kind: "session", ID: session}})
 	mirror := blockers.NewMirror(record.NewStore(), testProject)
 	applyWith(t, pool, "held-child-title-edit", edit, mirror, admission)
 	for _, key := range []string{parent, child} {

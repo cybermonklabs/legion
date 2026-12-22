@@ -69,6 +69,7 @@ type factRuns struct {
 	ends          map[runAt]StepEnd
 	closed        map[string]bool
 	closingOwed   map[string]bool
+	moveHandOvers []moveHandOver
 	unrested      []string
 	handOffs      []handOff
 	after         []afterStart
@@ -202,8 +203,16 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 				return err
 			}
 			moved, err := e.followOwedMoves(ctx, tx)
-			if err != nil || len(moved) == 0 {
+			if err != nil {
 				return err
+			}
+			if len(moved) == 0 {
+				dropped := runs.moveHandOvers
+				runs.moveHandOvers = nil
+				moved, err = e.restoreMoveHandOvers(ctx, tx, dropped)
+				if err != nil || len(moved) == 0 {
+					return err
+				}
 			}
 			for _, key := range moved {
 				delete(settled, key)
@@ -936,8 +945,8 @@ func (e *Engine) generationStarted(ctx context.Context, tx pgx.Tx, issue record.
 // still land there: while the linger runs and no fact has closed it, while member is left with a
 // merge to land (mergeToLand: the pull request of its task that merges is open, or a link of its
 // set holds its close), in merging or held from it for any reason, or where the close of root's
-// linger handed it over, whose re-admission ends the merge's run instead. An open pull request of
-// another task of member's plan is no merge that can land.
+// linger handed it over. A close that keeps the member for an owed move ends its merge run here
+// instead (closingOwed). An open pull request of another task is no merge that can land.
 func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, member, root record.Issue) (bool, error) {
 	if runs.closingOwed[member.Key] {
 		return false, nil

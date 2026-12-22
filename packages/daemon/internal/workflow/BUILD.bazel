@@ -68,6 +68,7 @@ go_library(
         "linger.go",
         "links.go",
         "look_id_boot.go",
+        "member_move_resume.go",
         "merge_forward.go",
         "merge_read.go",
         "merge_snapshot.go",

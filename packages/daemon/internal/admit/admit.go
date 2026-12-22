@@ -773,6 +773,12 @@ func (a *operation) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) 
 	if observation.OutdatedBy != 0 {
 		return a.issuePass(ctx, tx, reparents)
 	}
+	if observation.TodoSourceUnread && a.held(observation.Key) {
+		// A listing held the child after preparation. Its release can record the child, so
+		// this observation needs the todo's author before it can replace the held summary.
+		return nil, &intake.RetryLater{Waiting: true, Err: fmt.Errorf(
+			"prepare %s's todo again: a listing held the child after its status history was skipped", observation.Key)}
+	}
 	if observation.UnprovenChildTodo() {
 		a.refreshHeldSummary(observation)
 		return a.issuePass(ctx, tx, reparents)
@@ -4378,17 +4384,7 @@ func (a *Admission) refreshHeldSummary(observation intake.DispatchIssue) {
 		Parent: observation.Parent, Rank: observation.Rank, Priority: observation.Priority, Resolved: observation.Resolved, HandedOver: observation.HandedOver,
 		ResolvedRepo: observation.ResolvedRepo, Ancestry: observation.Ancestry,
 	}
-	source := &observation
-	if !observation.StatusChanged && !observation.StatusSourced && summary.Status == hold.summary.Status && hold.summary.StatusSourced {
-		// A same-status edit cannot replace the status author the listing already read.
-		source = &hold.summary
-	}
-	if observation.TodoSourceUnread && !source.StatusSourced {
-		// Leave the listing for the status event or a newer listing with a status source.
-		// An edit that skipped the history cannot supply a new todo for release.
-		return
-	}
-	summary.TakeObservedStatusSource(source)
+	summary.TakeObservedStatusSource(&observation)
 	a.stamps++
 	a.pending[observation.Key] = heldSummary{summary: summary, stamp: a.stamps}
 }
@@ -4714,15 +4710,11 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			return err
 		}
 	}
-	type roleToken struct {
-		role  claim.Role
-		token claim.Token
-	}
 	type midPhaseMember struct {
 		issue record.Issue
 		// Each owner starts its own task. Other claims only regain their sessions.
 		owners []workflow.OpenStepWorker
-		roles  []roleToken
+		roles  []record.IssueClaim
 		// carriedSlot is k12's exemption of the member's carried start, which the root's walk
 		// alone carries.
 		carriedSlot bool
@@ -4809,18 +4801,10 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			if ownerClaims[c.Token] || claim.IsTreeArchitect(c.Role, member.Key, member.Tree) {
 				continue
 			}
-			standing.roles = append(standing.roles, roleToken{role: c.Role, token: c.Token})
+			standing.roles = append(standing.roles, c)
 			keys = append(keys, record.RunKey(c.Token, member, c.Role))
 		}
-		rank := func(r claim.Role) int {
-			if i := slices.Index(claim.Roles, r); i >= 0 {
-				return i
-			}
-			return len(claim.Roles)
-		}
-		slices.SortStableFunc(standing.roles, func(x, y roleToken) int {
-			return cmp.Or(cmp.Compare(rank(x.role), rank(y.role)), cmp.Compare(string(x.role), string(y.role)), cmp.Compare(x.token, y.token))
-		})
+		workflow.SortKeptClaims(standing.roles)
 		members = append(members, standing)
 		return nil
 	}
@@ -4899,14 +4883,9 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			// Each start is the re-admission's, which a person's or the controller's todo made, so
 			// it names the root's re-admission and starts the hour of the claim's failed launches
 			// over once (record.SuperviseRequest.Readmission). It carries no work of a step.
-			if runs[other.token].Claim == nil {
+			run := runs[other.Token]
+			if run.Claim == nil {
 				continue
-			}
-			// The row names the claim beside its role by the one rule (record.SuperviseClaimNamed):
-			// none for the role's own token, so the role runs read it back as that claim's.
-			named, err := record.SuperviseClaimNamed(project, member.Key, other.role, other.token)
-			if err != nil {
-				return err
 			}
 			if !readOpen {
 				if open, err = a.store.OpenRuns(ctx, tx, []string{member.Key}); err != nil {
@@ -4914,17 +4893,11 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				}
 				readOpen = true
 			}
-			start := record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role, Claim: named,
-				Generation: member.GenerationOf("start", other.role), Readmission: root.Readmitted()}
-			// The start names the phase of the step the member stands at only where the claim runs
-			// that step's open run (standingRunPhase), as the member's own architect runs its
-			// acceptance's: the fence of a start that names a phase asks whether the claim's run of
-			// that phase still stands (record.Store.StepStands), so it holds the start to that run.
-			// Every other start names none, as a wake's start names none (workflow's wakeRow), since
-			// that fence would finish it unrun for a claim that runs no step. The generation fence
-			// holds it to the member's run.
-			start.Phase = standingRunPhase(open, member, other.token, start.Generation)
-			if !workflow.StartFor(runs[other.token], root, start.Generation, start.Phase) {
+			start, wanted, err := workflow.KeptClaimStart(project, member, root, other, run, open, root.Readmitted())
+			if err != nil {
+				return err
+			}
+			if !wanted {
 				continue
 			}
 			if err := a.enqueue(ctx, tx, member.Key, start, now); err != nil {
@@ -4933,31 +4906,6 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		}
 	}
 	return nil
-}
-
-// standingRunPhase is the phase of the open run that token runs of member at generation, where that
-// run is of the step member stands at (record.StandsAt, read from the run's stored role and place,
-// record.Run.Phase) and its current step is not held (Issue.Running); and "" where token runs no
-// such run. Another task can keep the issue running while this run's own task is held.
-func standingRunPhase(open []record.Run, member record.Issue, token claim.Token, generation uint64) phase.Phase {
-	stands := record.StandsAt(member)
-	if member.Phase != stands {
-		return ""
-	}
-	for _, run := range open {
-		if run.Claim != token || run.Ref.Generation() != generation {
-			continue
-		}
-		if at, ok := run.Phase(); !ok || at != stands {
-			continue
-		}
-		if slices.ContainsFunc(member.Running, func(step record.RunningStep) bool {
-			return !step.Held && step.Place.StepPlace(step.Task) == run.Ref.Place()
-		}) {
-			return stands
-		}
-	}
-	return ""
 }
 
 // owedEntryRole is one role the entry work is owed to: the issue whose current phase it is the

@@ -2796,18 +2796,16 @@ func (w *workflowRuntime) prepareIssueOn(ctx context.Context, issue intake.Dispa
 
 // takeChildTodoSource gives fact, an unrecorded todo child as Dispatch shows it at sequence at, the
 // author of that todo: event's own, where event, the delivered event, is that change, or else the
-// newest status change of the child's event log at or below at. The log is read only where this
-// event's apply can record the child: under a parent the workflow records (the workflow's
-// recordChildUnderLiveTree), or, labelled, as a root of its own (admission). No other child's
-// author decides anything, since nothing this event applies records it or tells anyone of it
-// (workflow's TellUnprovenChildTodo), so its log, which Dispatch can answer with a 500, is not
-// read and fails none of its events.
+// newest status change in the child's log at or below at. Read the log only for a labelled child,
+// one whose parent is recorded, or one held by a listing whose release can record its parent.
+// A hold that appears after preparation makes apply ask for fresh preparation. An unread log is
+// not a read that found no author, such as a log for a child created at todo.
 func (w *workflowRuntime) takeChildTodoSource(ctx context.Context, fact, event *intake.DispatchIssue, at int64) error {
 	if event.Status == "todo" && event.StatusChanged && event.Seq == at {
 		fact.TakeObservedStatusSource(event)
 		return nil
 	}
-	if !fact.HandedOver {
+	if !fact.HandedOver && (w.admission == nil || !w.admission.HoldsIssue(fact.Key)) {
 		parent, err := w.recordOf(ctx, fact.Parent)
 		if err != nil {
 			return fmt.Errorf("read the record of %s, the parent of the todo child %s: %w", fact.Parent, fact.Key, err)

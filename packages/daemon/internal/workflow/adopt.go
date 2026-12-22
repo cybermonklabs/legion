@@ -249,13 +249,12 @@ func (e *Engine) catchUpOnWhatTheTreeIsOwed(ctx context.Context, tx pgx.Tx, root
 }
 
 // AdoptMember follows member's committed Dispatch parent link, which fact, member's own event,
-// shows: member joins the tree of the parent the link names with every record beneath it
-// (subtreeOf), and no run opens. Each moved issue keeps its generation and plan, and a parked tree's
-// pause follows each that was in the workflow, so the move resumes none. Only a change to a member's
-// own link starts a move of its subtree: at the event that moved the link, or, where something held
-// the move back then, once nothing holds it (memberMoveOwed, followOwedMoves). The old tree's
-// linger holds the move back, and a reopen of its root ends the linger with its members in place.
-// Other holds include a parent the daemon has not
+// shows: the member joins the parent tree with the records beneath it, keeping their generations
+// and plans. A move after linger restores only work that would otherwise survive the close.
+// Other work stays paused. Only a change to the member's own link starts a move of its subtree,
+// immediately or after its hold ends (memberMoveOwed, followOwedMoves).
+// The old tree's linger holds the move back, and a reopen ends that linger with its members in
+// place. Other holds include a parent the daemon has not
 // recorded; a parent whose tree is not live; an admission slot an issue of the move holds, since
 // that work still belongs to the old tree; a run of an issue of the move that is open in its old
 // tree (JoinTree); a pending workflow summary on either the moving subtree or the destination
@@ -277,25 +276,26 @@ func (e *Engine) AdoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 		if err != nil || !owed {
 			return false, err
 		}
-		moved, err := e.adoptMember(ctx, tx, member, fact.Parent, fact.Seq, nil, nil)
+		moved, err := e.adoptMember(ctx, tx, member, fact.Parent, fact.Seq, nil, nil, true)
 		return len(moved) > 0, err
 	}
-	// A move the member owed under the link it leaves is owed no longer.
-	if err := e.forgetOwedMoves(ctx, tx, member.Key); err != nil {
+	// A new viable link replaces the old obligation. Only a final drop restores hand-over.
+	owed, err := e.forgetOwedMoves(ctx, tx, *member)
+	if err != nil {
 		return false, err
 	}
 	if fact.Parent == "" || fact.Parent == member.Tree {
-		return false, nil
+		return false, deferMoveHandOver(ctx, *member, owed)
 	}
-	moved, err := e.adoptMember(ctx, tx, member, fact.Parent, fact.Seq, &fact, nil)
+	moved, err := e.adoptMember(ctx, tx, member, fact.Parent, fact.Seq, &fact, nil, owed)
 	return len(moved) > 0, err
 }
 
-// memberMoveClosedLinger remembers that the source's linger closed over an owed move. A target
-// that cannot take it in the expiry's own transaction can still take its open change or resume
-// work when the pending hold ends.
+// memberMoveClosedLinger marks a close that kept members for their owed moves. A move that later
+// loses its destination falls back to the hand-over this close did not queue.
 const memberMoveClosedLinger = "member-move-closed-linger"
 
+// moveLingerID identifies the close by its root and generation, not the member's generation.
 func moveLingerID(root record.Issue) string {
 	return fmt.Sprintf("%s:%d", root.Key, root.Generation)
 }
@@ -322,18 +322,19 @@ func owedMember(id string) string {
 	return key
 }
 
-// forgetOwedMoves forgets every move the member keyed key owes (memberMoveOwed).
-func (e *Engine) forgetOwedMoves(ctx context.Context, tx pgx.Tx, key string) error {
-	ids, err := record.ProcessedUnder(ctx, tx, memberMoveOwed, key+":")
+// forgetOwedMoves clears this member's old move marks and reports whether its current link owed one.
+func (e *Engine) forgetOwedMoves(ctx context.Context, tx pgx.Tx, member record.Issue) (bool, error) {
+	ids, err := record.ProcessedUnder(ctx, tx, memberMoveOwed, member.Key+":")
 	if err != nil {
-		return err
+		return false, err
 	}
+	owed := member.Parent != nil && slices.Contains(ids, owedMoveID(member, *member.Parent))
 	for _, id := range ids {
 		if err := e.store.ForgetProcessed(ctx, tx, memberMoveOwed, id); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return nil
+	return owed, nil
 }
 
 // StageDispatchSummaries records which summaries will reach the workflow, before the listing
@@ -415,7 +416,7 @@ func (e *Engine) followOwedMoves(ctx context.Context, tx pgx.Tx) ([]string, erro
 		if member.Parent == nil || owedMoveID(member, *member.Parent) != id {
 			continue
 		}
-		took, err := e.adoptMember(ctx, tx, &member, *member.Parent, 0, nil, &slots)
+		took, err := e.adoptMember(ctx, tx, &member, *member.Parent, 0, nil, &slots, true)
 		if err != nil {
 			return moved, err
 		}
@@ -433,6 +434,7 @@ type moveSlots struct {
 	loaded bool
 }
 
+// read makes the first slot read of a sweep or reuses its snapshot until a move invalidates it.
 func (s *moveSlots) read(ctx context.Context, tx pgx.Tx, store record.Store) ([]record.Slot, error) {
 	if s == nil {
 		return store.Slots(ctx, tx)
@@ -453,7 +455,7 @@ func (s *moveSlots) read(ctx context.Context, tx pgx.Tx, store record.Store) ([]
 // for member, or zero during settlement. A blocked move remains owed, and a link that cannot
 // take the member into another tree owes nothing. At linger close, owing keeps the member for
 // that move instead of handing it over as a root.
-func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issue, parentKey string, through int64, fact *intake.DispatchIssue, slotRead *moveSlots) ([]string, error) {
+func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issue, parentKey string, through int64, fact *intake.DispatchIssue, slotRead *moveSlots, owed bool) ([]string, error) {
 	hold := func() ([]string, error) {
 		if fact == nil {
 			return nil, nil
@@ -462,10 +464,12 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 		return nil, err
 	}
 	drop := func() ([]string, error) {
-		if fact != nil {
-			return nil, nil
+		if fact == nil {
+			if _, err := e.forgetOwedMoves(ctx, tx, *member); err != nil {
+				return nil, err
+			}
 		}
-		return nil, e.forgetOwedMoves(ctx, tx, member.Key)
+		return nil, deferMoveHandOver(ctx, *member, owed)
 	}
 	parent, err := e.store.Issue(ctx, tx, parentKey)
 	if err != nil {
@@ -542,9 +546,10 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	if ahead {
 		return hold()
 	}
-	parked := record.ParkedPastLinger(*source, now)
+	parked := record.ParkedPastLinger(*source, now) ||
+		(source.Lingers() && !closedTree && record.OutOfWorkflow(source.Status))
 	moving[0].Parent = record.ParentOf(parentKey)
-	starts, err := e.carriedLingerWork(ctx, tx, moving, *source, parked, afterClose)
+	starts, err := e.carriedLingerWork(ctx, tx, moving, *source, parked)
 	if err != nil {
 		return nil, err
 	}
@@ -565,13 +570,13 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 		return hold()
 	}
 	if fact == nil {
-		if err := e.forgetOwedMoves(ctx, tx, member.Key); err != nil {
+		if _, err := e.forgetOwedMoves(ctx, tx, *member); err != nil {
 			return nil, err
 		}
 	}
 	*member = moving[0]
 	for _, i := range starts {
-		if err := e.restartMovedWork(ctx, tx, moving[i]); err != nil {
+		if err := e.resumeMovedMember(ctx, tx, moving[i], *root, closedTree); err != nil {
 			return nil, err
 		}
 	}
@@ -592,30 +597,40 @@ func (e *Engine) adoptMember(ctx context.Context, tx pgx.Tx, member *record.Issu
 	if !parked {
 		return keys, nil
 	}
-	reason := notice.Reason + ". No paused work started." + moverOf(fact)
+	reason := notice.Reason + "." + moverOf(fact)
+	if len(starts) == 0 {
+		reason += " No paused work started."
+	} else {
+		restarted := make([]string, len(starts))
+		for i, index := range starts {
+			restarted[i] = moving[index].Key
+		}
+		reason += " Restarted merger work for " + strings.Join(restarted, ", ") + "."
+	}
+	reason += " Other paused work stays paused; set only paused issues to todo to resume them."
 	return keys, e.enqueue(ctx, tx, member.Key, record.ControllerNotice{Kind: record.TreeMemberMovedNotice, Reason: reason})
 }
 
-// carriedLingerWork identifies working steps that the expired source would have handed over but
-// that should instead resume in the destination. A parked tree's ordinary work stays paused.
-func (e *Engine) carriedLingerWork(ctx context.Context, tx pgx.Tx, moving []record.Issue, source record.Issue, parked, afterClose bool) ([]int, error) {
+// carriedLingerWork uses the close's work rule once the deadline has passed. A run still open in
+// the old tree still holds the move (JoinTree), even after that deadline.
+func (e *Engine) carriedLingerWork(ctx context.Context, tx pgx.Tx, moving []record.Issue, source record.Issue, parked bool) ([]int, error) {
 	var starts []int
 	for i := range moving {
 		issue := &moving[i]
 		if record.OutOfWorkflow(issue.Status) {
 			continue
 		}
-		resume := afterClose && !parked
-		if afterClose && parked && issue.Phase == phase.Merging {
-			toLand, err := e.mergeToLand(ctx, tx, *issue)
+		var resume bool
+		if source.Lingers() {
+			var err error
+			resume, err = e.workSurvivesLinger(ctx, tx, source, *issue)
 			if err != nil {
 				return nil, err
 			}
-			resume = toLand
 		}
 		switch {
 		case resume:
-			if slices.ContainsFunc(issue.Running, issue.TakesWork) {
+			if issue.Phase != phase.Admitted && issue.Phase != phase.AwaitingChildren {
 				starts = append(starts, i)
 			}
 		case parked:
@@ -625,33 +640,84 @@ func (e *Engine) carriedLingerWork(ctx context.Context, tx pgx.Tx, moving []reco
 	return starts, nil
 }
 
-// restartMovedWork uses the normal carried phase start, including its child and slot checks.
-// A current run opened during this fact already followed the move and needs no replacement.
-func (e *Engine) restartMovedWork(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if finished, err := e.phaseFinished(ctx, tx, issue); err != nil || finished {
-		return err
+type moveHandOver struct {
+	key, tree string
+	placement int64
+}
+
+// deferMoveHandOver waits until the fact has applied its other changes, including a status move
+// on the same issue. A close that has not actually withheld hand-over owns its usual disposition.
+func deferMoveHandOver(ctx context.Context, member record.Issue, owed bool) error {
+	if !owed {
+		return nil
 	}
-	plan, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+	runs, err := factRunsOf(ctx)
 	if err != nil {
 		return err
 	}
-	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
-	if err != nil {
-		return err
-	}
-	workers, err := OpenStepWorkers(issue, plan, nil, runs)
-	if err != nil {
-		return err
-	}
-	for _, worker := range workers {
-		if worker.Run.Ref.Kind() != "" {
+	runs.moveHandOvers = append(runs.moveHandOvers, moveHandOver{member.Key, member.Tree, member.DesignNewsPlacement})
+	return nil
+}
+
+// restoreMoveHandOvers resolves only work the actual close kept for a move that is now cancelled.
+// A descendant or ancestor with its own surviving move still owns that part of the subtree.
+func (e *Engine) restoreMoveHandOvers(ctx context.Context, tx pgx.Tx, dropped []moveHandOver) ([]string, error) {
+	var restored []string
+	for _, move := range dropped {
+		member, err := e.store.Issue(ctx, tx, move.key)
+		if err != nil {
+			return nil, err
+		}
+		if member == nil || member.Tree != move.tree || member.DesignNewsPlacement != move.placement {
 			continue
 		}
-		if held, err := e.StartPromotedWorker(ctx, tx, worker.Scope, worker.Step.Role, false, nil); err != nil || held {
-			return err
+		root, err := e.store.Issue(ctx, tx, move.tree)
+		if err != nil {
+			return nil, err
+		}
+		if root == nil || !root.Lingers() {
+			continue
+		}
+		closed, err := e.store.Processed(ctx, tx, memberMoveClosedLinger, moveLingerID(*root))
+		if err != nil {
+			return nil, err
+		}
+		if !closed {
+			continue
+		}
+		members, err := e.store.TreeIssues(ctx, tx, root.Tree)
+		if err != nil {
+			return nil, err
+		}
+		owing, err := e.owing(ctx, tx, members)
+		if err != nil {
+			return nil, err
+		}
+		for _, child := range subtreeOf(*member, members) {
+			if owing[child.Key] {
+				continue
+			}
+			keep, err := e.workSurvivesLinger(ctx, tx, *root, child)
+			if err != nil {
+				return nil, err
+			}
+			if !keep {
+				continue
+			}
+			current, err := e.store.Handover(ctx, tx, child.Key)
+			if err != nil {
+				return nil, err
+			}
+			if current != nil && current.Tree == root.Tree && current.Generation == root.Generation {
+				continue
+			}
+			if err := e.handOver(ctx, tx, *root, child); err != nil {
+				return nil, err
+			}
+			restored = append(restored, child.Key)
 		}
 	}
-	return nil
+	return restored, nil
 }
 
 // owing is the key of each of members whose own move out of its tree is owed under the link its
@@ -733,15 +799,16 @@ func (e *Engine) JoinTree(ctx context.Context, tx pgx.Tx, issues []record.Issue,
 func moverOf(fact *intake.DispatchIssue) string {
 	switch {
 	case fact == nil:
-		return " The move waited until its parent was recorded, its old tree's linger had ended, its new tree was live, no issue of it " +
-			"held an admission slot and no run of it was open. Decide whether to resume paused work before setting any issue to todo."
+		return " The move waited for the old linger to end and the destination parent to be recorded in a live tree." +
+			" It also waited for pending Dispatch summaries on either side of the move, open runs, and slots." +
+			" A restart needs the destination tree running."
 	case fact.ParentChanged && fact.DispatchUser() != "":
-		return fmt.Sprintf(" %s moved it. Set paused issues to todo separately to resume them.", fact.DispatchUser())
+		return fmt.Sprintf(" %s moved it.", fact.DispatchUser())
 	case fact.ParentChanged && fact.PersonsOwnStatus() && fact.ActorSession != "":
-		return fmt.Sprintf(" A person moved it through session %s. Set paused issues to todo separately to resume them.", fact.ActorSession)
+		return fmt.Sprintf(" A person moved it through session %s.", fact.ActorSession)
 	case fact.ParentChanged && fact.StatusSession() != "":
-		return fmt.Sprintf(" Session %s requested the move. Decide whether to resume paused work before setting any issue to todo.", fact.StatusSession())
+		return fmt.Sprintf(" Session %s requested the move.", fact.StatusSession())
 	default:
-		return " Dispatch did not identify the mover in this observation. Decide whether to resume paused work before setting any issue to todo."
+		return " Dispatch did not identify the mover in this observation."
 	}
 }

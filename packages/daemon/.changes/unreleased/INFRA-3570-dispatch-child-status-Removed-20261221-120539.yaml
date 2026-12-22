@@ -5,18 +5,21 @@ body: |-
   entry 20261221115134, dispatch-child-status), and `legion issue status` is gone. Change a
   status in Dispatch with the caller's own credentials. The daemon still writes statuses when it
   completes work. A managing architect starts an unpaused, unstarted child by moving it to Todo
-  in Dispatch, and replay or restart does not start it again. A member whose own Dispatch parent
-  link moves under another tree, from a live, parked or closed tree, joins that tree with every
-  record beneath it, each at its own generation and with its existing records, and no paused work
-  resumes: a member out of the workflow at the move, and a member at work once no run of the moved
-  issues is open in its old tree and none holds an admission slot. A move the daemon cannot make yet,
+  in Dispatch, and replay or restart does not start it again. A deferred child takes the author
+  of its latest Todo from Dispatch, even when the older listing had another author. A member
+  whose own Dispatch parent link moves under another tree joins it with every record beneath it,
+  each at its own generation. A member out of the workflow can move at its link. Other members
+  wait until no run of the moved issues is open in the old tree and none holds an admission slot.
+  A move the daemon cannot make yet,
   because its old tree still lingers, its new parent is not recorded, its new tree is not live or
   a Dispatch summary still awaits application, is made at a later event. The summary can be of a
   moved issue, the destination parent or one of its ancestors in the new tree. A read that only
   refreshes the Dispatch mirror does not hold the move. The linger's close does not hand such a
-  member over as a root of its own. Any work the close would have handed over resumes under the
-  receiving tree, with any open next change intact. Only a change to the member's own link starts
-  a move of its subtree. This reverses the
+  member over as a root of its own. After the linger deadline, work that close would hand over
+  resumes in the receiving tree. An open next change stays intact. A parked tree's paused work
+  stays paused, aside from a merger with a pull request to land. If the move is cancelled after
+  the source closes, eligible work it still holds follows the normal hand-over rule. Only a
+  change to the member's own link starts a move of its subtree. This reverses the
   plan-before-adoption rule in contract entry 20261219151642, which let `register_plan` take a plan
   for a parked tree's member before its move applied. For an issue the daemon already records,
   `register_plan` uses its committed tree. Store migration
