@@ -476,6 +476,61 @@ test("order rejects the wrong report or a changed submitted order", async () => 
   );
 });
 
+test("single-node order reads the reviewer's GitHub receipt when Dispatch has no handoff", async () => {
+  const fixture = order("reviewer", reviewerOrder);
+  const manifest = fixture["manifest.json"] as { target: { mode: string } };
+  manifest.target.mode = "single-node";
+  const steps = fixture[stepsPath] as { tasks: { steps: Record<string, unknown>[] }[] };
+  Object.assign(steps.tasks[0]?.steps[0] ?? {}, {
+    report: null,
+    end_commit: commit,
+    repo,
+    pull_request: 7,
+  });
+  const reviewPath = "snapshots/completed/pr-7-reviews.json";
+  fixture[reviewPath] = [{ id: 55, commit_id: commit, state: "APPROVED", body: marker }];
+  fixture[workerTranscript] = {
+    entries: [
+      assistant([
+        { type: "toolCall", id: "review", name: "legion", arguments: { op: "submit_review" } },
+      ]),
+      toolResult("review", JSON.stringify({ reviewId: 55, head: commit })),
+    ],
+  };
+  await accepts("order-reviewer", fixture);
+  await refuses(
+    "order-reviewer",
+    { ...fixture, [reviewPath]: [{ id: 54, commit_id: commit, state: "APPROVED", body: marker }] },
+    /no review.*from the tested session/i
+  );
+  await refuses(
+    "order-reviewer",
+    {
+      ...fixture,
+      [reviewPath]: [{ id: 55, commit_id: "b".repeat(40), state: "APPROVED", body: marker }],
+    },
+    /no review.*from the tested session/i
+  );
+});
+
+test("single-node order resolves a Dispatch handoff written by the completed tester", async () => {
+  const fixture = order("tester", "implementer reviewer tester acceptance:owner");
+  const manifest = fixture["manifest.json"] as { target: { mode: string } };
+  manifest.target.mode = "single-node";
+  const steps = fixture[stepsPath] as { tasks: { steps: Record<string, unknown>[] }[] };
+  const id = "4fed459c-476f-42e1-b681-57c3533dcf8b";
+  Object.assign(steps.tasks[0]?.steps[0] ?? {}, { report: id });
+  const path = `snapshots/completed/handoff-bodies/${id}.json`;
+  const handoff = { id, issue_key: issue, step_session: "worker-session", body: marker };
+  fixture[path] = handoff;
+  await accepts("order-tester", fixture);
+  await refuses(
+    "order-tester",
+    { ...fixture, [path]: { ...handoff, step_session: "another-session" } },
+    /handoff.*tested session/i
+  );
+});
+
 test("order requires the completed worker's transcript and rejects waits authored by that worker", async () => {
   const missing = order("reviewer", reviewerOrder);
   delete missing[workerTranscript];

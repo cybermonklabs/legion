@@ -302,7 +302,10 @@ test("an explicit fixture driver uses the single-node prerequisites", () => {
     }
   );
   expect(result.exitCode).toBe(1);
-  expect(result.stdout.toString()).toContain("FAIL prerequisites: LEGION_E2E_MODEL_ROUTE");
+  const output = result.stdout.toString() + result.stderr.toString();
+  expect(output).toContain("FAIL prerequisites: LEGION_E2E_MODEL_ROUTE");
+  expect(output).not.toContain("register_fixture_runs: command not found");
+  expect(output).not.toContain("FAIL (teardown:");
 });
 
 test("fixture config can disable post-merge production work without changing the default", () => {

@@ -142,6 +142,7 @@ const RecordedOrder = z.object({
             .transform((value) => value ?? ""),
           end_commit: z.string().nullish(),
           repo: z.string().nullish(),
+          pull_request: z.number().int().positive().nullish(),
         })
       ),
     })
@@ -152,6 +153,21 @@ const ImplementationFile = z.object({
   commit: Commit,
   path: z.string(),
   text: z.string(),
+});
+const ReviewReceipt = z.object({ reviewId: z.number().int().positive(), head: Commit });
+const GitHubReviews = z.array(
+  z.object({
+    id: z.number().int().positive(),
+    commit_id: Commit,
+    state: z.string(),
+    body: z.string().nullish(),
+  })
+);
+const Handoff = z.object({
+  id: z.uuid(),
+  issue_key: Issue,
+  step_session: Session,
+  body: z.string(),
 });
 
 async function readEvidence(root: string, name: string): Promise<unknown> {
@@ -556,14 +572,64 @@ export async function readOrderCompletion(
   return { record, report };
 }
 
+async function orderReviewBody(
+  root: string,
+  snapshot: string,
+  pull: number,
+  head: string,
+  transcript: unknown
+) {
+  const pending = new Set<string>();
+  const approved = new Set<number>();
+  for (const { message } of stagingTranscript(transcript)) {
+    if (message?.role === "assistant") {
+      for (const { type, id, name, arguments: args } of messageParts(message)) {
+        if (type === "toolCall" && id && name === "legion" && args?.op === "submit_review") {
+          pending.add(id);
+        }
+      }
+    } else if (
+      message?.role === "toolResult" &&
+      message.toolCallId &&
+      pending.delete(message.toolCallId) &&
+      !message.isError
+    ) {
+      const text = messageParts(message)
+        .map((part) => part.text ?? "")
+        .join("");
+      let value: unknown;
+      try {
+        value = JSON.parse(text);
+      } catch {
+        continue;
+      }
+      const receipt = ReviewReceipt.safeParse(value);
+      if (receipt.success && receipt.data.head === head) approved.add(receipt.data.reviewId);
+    }
+  }
+  const reviews = GitHubReviews.parse(
+    await readEvidence(root, `${snapshot}/pr-${pull}-reviews.json`)
+  );
+  const matches = reviews.filter(
+    (review) => review.commit_id === head && review.state === "APPROVED" && approved.has(review.id)
+  );
+  if (matches.length !== 1 || !matches[0]?.body?.trim()) {
+    throw new Error(
+      "no review record from the tested session on the recorded pull request and head"
+    );
+  }
+  return matches[0].body;
+}
+
 async function checkOrder(
   root: string,
-  { issue, target: { repo } }: z.infer<typeof Manifest>,
+  { issue, target: { repo, mode } }: z.infer<typeof Manifest>,
   data: z.infer<typeof OrderCase>
 ): Promise<void> {
   const role = OrderRole.parse(data.case.slice("order-".length));
   const { record, report } = await readOrderCompletion(root, issue, role);
   const snapshot = "snapshots/completed";
+  const transcript = await readEvidence(root, `${snapshot}/sessions/${report.session}.json`);
   let received = report.report;
   if (role === "implementer") {
     if (!data.file || report.repo !== repo || !Commit.safeParse(report.end_commit).success) {
@@ -580,8 +646,35 @@ async function checkOrder(
       );
     }
     received = file.text;
+  } else if (mode === "single-node" && role === "reviewer") {
+    if (report.repo !== repo || !report.pull_request || !report.end_commit) {
+      throw new Error("the review step names no pull request and head in the test repository");
+    }
+    received = await orderReviewBody(
+      root,
+      snapshot,
+      report.pull_request,
+      Commit.parse(report.end_commit),
+      transcript
+    );
+    // A review writes to GitHub directly, not to the Dispatch handoff table.
+    report.report = received;
+  } else if (mode === "single-node") {
+    if (!z.uuid().safeParse(report.report).success) {
+      throw new Error("the completed role has no Dispatch handoff from the tested session");
+    }
+    const handoff = Handoff.parse(
+      await readEvidence(root, `${snapshot}/handoff-bodies/${report.report}.json`)
+    );
+    if (
+      handoff.id !== report.report ||
+      handoff.issue_key !== issue ||
+      handoff.step_session !== report.session
+    ) {
+      throw new Error("the Dispatch handoff does not belong to the tested session and issue");
+    }
+    received = handoff.body;
   }
-  const transcript = await readEvidence(root, `${snapshot}/sessions/${report.session}.json`);
   requireOrder({
     kind: role,
     task: "inventory",

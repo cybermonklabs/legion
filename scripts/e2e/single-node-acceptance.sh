@@ -326,6 +326,18 @@ remove_envoy() {
   }
 }
 
+register_fixture_runs() {
+  local manifest dir failed=0
+  shopt -s globstar nullglob
+  for manifest in "$evidence/runs/fixture"/**/manifest.json; do
+    dir=${manifest%/manifest.json}
+    if [ -d "$dir/.lock" ]; then rmdir "$dir/.lock" || failed=1; fi
+    run_dirs+=("$dir")
+  done
+  shopt -u globstar nullglob
+  return "$failed"
+}
+
 # teardown removes everything the run made, once, the agents first so nothing writes to GitHub
 # while its objects go: the agents, the run's GitHub objects (Dispatch still serves the runner),
 # the run's other services, every process carrying the run's mark, and the containers. It returns
@@ -891,18 +903,6 @@ else
 fi
 EOF
   chmod 0700 "$order_reader"
-}
-
-register_fixture_runs() {
-  local manifest dir failed=0
-  shopt -s globstar nullglob
-  for manifest in "$evidence/runs/fixture"/**/manifest.json; do
-    dir=${manifest%/manifest.json}
-    if [ -d "$dir/.lock" ]; then rmdir "$dir/.lock" || failed=1; fi
-    run_dirs+=("$dir")
-  done
-  shopt -u globstar nullglob
-  return "$failed"
 }
 
 run_fixture() {

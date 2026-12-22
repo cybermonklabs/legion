@@ -109,6 +109,8 @@ bun --no-install scripts/e2e/staging-workflow-read.ts --run-dir DIR --case guida
 
 - Order cases are `order-reviewer`, `order-tester`, `order-implementer`, and `order-planner`.
   The reader checks `snapshots/completed/steps.json` and the completed worker's raw transcript in `sessions/` against the submitted order and the inventory line saved in `case.json`.
+  For a single-node reviewer, the reader pairs the completed session's `submit_review` receipt with the approved review on the recorded pull request and head.
+  For testing and planning, it resolves the Dispatch handoff and checks the issue and step session before it reads the report body.
   For `order-implementer`, the writer also saves `snapshots/completed/implementation-file.json` with the repository, recorded commit, file path, and file contents from that commit.
   The implementation report does not replace this file receipt.
 
