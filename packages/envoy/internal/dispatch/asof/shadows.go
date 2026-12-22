@@ -86,6 +86,10 @@ func ShadowedTables() []string {
 //     that its accepted suggestion named (renameAcceptedVersion, api/comment_delete.go). A post
 //     deleted after the cut reads at the cut as deleted, with no part of its body (decision 14),
 //     so the version reads renamed at the cut too, as the present read gives it.
+//   - artifact_versions.markdown: the version pass's demotion (versions.DemoteStatement) sets it
+//     null where it stores the version's text as a delta in artifact_version_forms. A delta changes
+//     no version's text, which the accessor reads the same from either form, so the row as it
+//     stands reads right at the cut too.
 //
 // One writer changes a row with no record of when. The boot fill (docs.FillReviewContentHashes)
 // writes artifact_reviews.content_sha256, and its source backfill, into a review written before

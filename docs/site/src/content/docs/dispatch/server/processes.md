@@ -617,10 +617,13 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Stored versions.**
   A version row holds its whole text, or a delta (`artifact_version_forms.text_form` 2) against the version after it, and every reader of version text goes through one accessor (`internal/dispatch/versions`).
   The version form's metadata (the delta, the text's length and SHA-256, and the schema version) is stored in `artifact_version_forms`, keyed by the version row, with no foreign key (migration `20261222010748_artifact_versions_text_form`).
-  This release reads both forms and writes whole rows only, as every build before it does.
+  A version write stores a whole row, as every build before this release does, and the version pass that every process of this release runs (`versions.Pass`, [Backfills](/legion/dispatch/server/backfills/#the-version-pass)) then stores each older version as a delta.
   Every process of this release records that it reads delta rows in a registration table of its own, `server_process_version_forms`, keyed by its instance, with no foreign key: `version_forms = 2` (`processes.VersionForms`, migration `20261222010750_server_processes_version_forms`), written in the statement that writes its `server_processes` row and deleted with that row; a process of an earlier build writes no row there.
   Neither migration takes a lock on `artifact_versions` or `server_processes`: each creates a table of its own and alters no existing one, and a foreign key to either table would take `SHARE ROW EXCLUSIVE` on it, which waits behind the previous release's readers.
-  Once any build has written a delta row, the lowest build a rollback can go to is the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it (`internal/dispatch/files/backfill.go`, `nextVersion`).
+  The pass writes a delta row only while every live process has a row in `server_process_version_forms` (`processes.LackingVersionForms`): while a process of an earlier build is live, a call of the pass writes nothing and logs `dispatch: version pass waits for every live process to read delta rows`, naming each such process by its commit and instance, once each time that set changes.
+  So the first delta row is written once the roll has replaced every process of the earlier build.
+  From then on, the lowest build a rollback can go to is the first release that carries migration `20261222010750_server_processes_version_forms`: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it (`internal/dispatch/files/backfill.go`, `nextVersion`).
+  A deployment that must keep a rollback past that release open starts every process with `DISPATCH_VERSION_PASS=off`, which writes no delta row, until it no longer needs it.
   The two-build test reads every version the previous release wrote back through this release as the previous release answered it, and each build reads every version the other writes (`twobuild_versions_test.go`).
 
 - **NATS.**

@@ -314,6 +314,10 @@ type bootConfig struct {
 	// DecisionsStepInterval replaces the tick pause only for a test process.
 	// kept for one release: decisions-step
 	DecisionsStepInterval time.Duration
+	// VersionPassInterval replaces the version pass's waits, the one before its first call
+	// included (versionPassWaitsOf), only for a test process; only
+	// DISPATCH_TEST_VERSION_PASS_INTERVAL, under the test hooks, sets it.
+	VersionPassInterval time.Duration
 	// ArchitectureImportAtStart makes the architecture import run one pass as it starts rather than
 	// only after its jittered first tick; only DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1, under
 	// the test hooks, sets it.
@@ -448,6 +452,10 @@ type bootConfig struct {
 	// fill (texttreefill.Run), so it takes no lease of the fill's, stores no tree of the fill's,
 	// drops no version and moves no cursor. Unset or on, it starts the fill.
 	TextTreeFillOff bool
+	// VersionPassOff is DISPATCH_VERSION_PASS=off: this process does not start the version pass
+	// (startVersionPass), so it marks and claims no owed document and writes no delta row. Unset
+	// or on, it starts the pass.
+	VersionPassOff bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER (searchHedgeAfter): how long a search of the
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.

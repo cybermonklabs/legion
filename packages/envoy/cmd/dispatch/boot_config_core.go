@@ -129,6 +129,9 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.TextTreeFillOff, err = fillOff(env, "DISPATCH_TEXT_TREE_FILL"); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.VersionPassOff, err = fillOff(env, "DISPATCH_VERSION_PASS"); err != nil {
+		return bootConfig{}, err
+	}
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
 		return bootConfig{}, err
 	}
@@ -305,11 +308,12 @@ func apiV1End(env settingValues) (time.Time, error) {
 }
 
 // fillOff reads a background fill's switch once at boot, the setting name: DISPATCH_SEARCH_FILL for
-// the keyword fill, DISPATCH_TEXT_TREE_FILL for the display tree fill. On or unset starts the fill
-// at its saved cursor. Off takes no hold and starts no writer; boot logs the fill's deferred line
-// (searchFillDeferredLine with searchFillTableRows, or textTreeFillDeferredLine). Any other value
-// refuses boot, naming the variable. Present-time search does not read the keyword fill's tables.
-// Search at a cut uses Store.TextVersionsAt and requires the fill to reach the cut (api.search).
+// the keyword fill, DISPATCH_TEXT_TREE_FILL for the display tree fill, DISPATCH_VERSION_PASS for
+// the version pass. On or unset starts the fill at its saved cursor. Off takes no hold and starts
+// no writer; boot logs the fill's deferred line (searchFillDeferredLine with searchFillTableRows,
+// textTreeFillDeferredLine, or versionPassDeferredLine). Any other value refuses boot, naming the
+// variable. Present-time search does not read the keyword fill's tables. Search at a cut uses
+// Store.TextVersionsAt and requires the fill to reach the cut (api.search).
 func fillOff(env settingValues, name string) (bool, error) {
 	switch value := env.get(name); value {
 	case "", "on":

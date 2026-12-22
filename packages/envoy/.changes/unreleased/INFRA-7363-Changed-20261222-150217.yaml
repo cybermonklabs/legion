@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  Dispatch stores each older document version as a delta (`artifact_version_forms.text_form` 2), so a new version costs space in proportion to its change, and repacks the versions stored before this release; every version reads back as it did, through every route.
+  Every process runs the version pass (`versions.Pass`) with no lease: it marks each stored document owed once and each newly written version's document again, claims owed documents for 5 minutes, and writes each document under its room lock, keeping the newest version and a whole text within every 15 steps of a read.
+  It writes no delta row while a live process has no row in `server_process_version_forms`, a build before this one that would read a delta row as a file version, and logs `dispatch: version pass waits for every live process to read delta rows`, naming each such process.
+  Once it has written a delta row, the lowest build a rollback can go to is the first release that carries migration `20261222010750_server_processes_version_forms`.
+  Its first call runs 30 seconds after boot, and it waits 2 seconds after a call that changed rows or left claimable documents and 30 seconds otherwise.
+  `DISPATCH_VERSION_PASS=off`, read once at boot, starts no pass, and the process logs `dispatch: version pass deferred` once; `DISPATCH_TEST_VERSION_PASS_INTERVAL` replaces its waits in a test process.
+  It logs `dispatch: version pass` for each call that changed, marked or failed anything, `dispatch: version pass sweep finished` when its sweep of the stored documents ends, and `dispatch: version pass left` with the rows it still owes, counted at most once an hour.
+  The test hook `POST /api/v1/artifacts/_test/version-pass` runs the pass in its process until no document is owed and the sweep has finished, and answers its totals.
+  `envoy-dispatch versions-repack-check` repacks a copy of a database's documents with the most versions in a PostgreSQL cluster of its own and compares every version as the accessor reads it before and after, printing counts, byte totals and digests and never a version's text.
+  `scripts/corpus-copy.sh` now requires `artifact_version_forms` in a night's export and refuses a night that lacks it, naming the table, since a delta row restored without its form row would read as a file version.
+time: 2026-12-22T15:02:17Z
+custom:
+  Issue: INFRA-7363

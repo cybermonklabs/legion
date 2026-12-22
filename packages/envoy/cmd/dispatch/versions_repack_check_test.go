@@ -1,0 +1,140 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testtmp"
+)
+
+// repackCheckCounts is the line of counts versions-repack-check prints.
+var repackCheckCounts = regexp.MustCompile(`(?m)^versions-repack-check: documents=(\d+) versions=(\d+) old_form_before=(\d+) old_form_after=(\d+) changed=(\d+) longest_equal_run=(\d+)$`)
+
+// TestTheRepackCheckRepacksACopyAndPrintsNoText runs the real binary's versions-repack-check on a
+// source database of the test's own: three documents of 40 versions, one of them a project's
+// document, whose texts each hold the word zanzibar and the version's number. The command reads
+// the source's URL from a file, makes a PostgreSQL cluster of its own from the binaries pg_config
+// --bindir names, under the TMPDIR the test gives it, copies the documents there, runs the pass
+// and compares every version's manifest. It exits 0 with `versions-repack-check: ok`, rows in the
+// old form before and none after, never prints zanzibar, and leaves nothing under its TMPDIR.
+func TestTheRepackCheckRepacksACopyAndPrintsNoText(t *testing.T) {
+	t.Parallel()
+	pgConfig, err := exec.LookPath("pg_config")
+	if err != nil {
+		testdb.SkipOutsideCI(t, "no pg_config on the PATH names PostgreSQL's binaries for the repack check's cluster: %v", err)
+	}
+	bindir, err := exec.Command(pgConfig, "--bindir").Output()
+	if err != nil {
+		t.Fatalf("pg_config --bindir: %v", err)
+	}
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
+	source := storetest.Open(t)
+	ctx := context.Background()
+	if _, err := source.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example');
+		insert into issues (key, project_key, number, title, created_by, rank) values
+			('CORE-1', 'CORE', 1, 'One', '{"kind":"user","id":"alice"}', 'U'),
+			('CORE-2', 'CORE', 2, 'Two', '{"kind":"user","id":"alice"}', 'V')`); err != nil {
+		t.Fatalf("seed the source's project and issues: %v", err)
+	}
+	for _, document := range []struct {
+		issue *string
+		slug  string
+		// asBefore is whether version n holds the text of version n−1.
+		asBefore func(n int) bool
+	}{
+		{issue: new("CORE-1"), slug: "spec", asBefore: func(int) bool { return false }},
+		{slug: "handbook", asBefore: func(n int) bool { return n >= 11 && n <= 14 }},
+		{issue: new("CORE-2"), slug: "notes", asBefore: func(n int) bool { return n >= 31 && n <= 32 }},
+	} {
+		var artifact string
+		if err := source.Pool.QueryRow(ctx, `
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			values ($1, 'CORE', $2, $2 || '.md', 'doc', false, '{"kind":"user","id":"alice"}')
+			returning id::text`, document.issue, document.slug).Scan(&artifact); err != nil {
+			t.Fatalf("seed the document %s: %v", document.slug, err)
+		}
+		var text string
+		for n := 1; n <= 40; n++ {
+			if !document.asBefore(n) {
+				text = fmt.Sprintf("# The %s, zanzibar %d\n\nzanzibar holds line %d of %s, and its words change with %x.\n", document.slug, n, n, document.slug, n*7919)
+			}
+			statement, args, err := dispatchversions.Insert(dispatchversions.InsertParams{
+				Columns:       "artifact_id, number, authors",
+				Values:        `$1::uuid, $2, '[{"kind":"user","id":"alice"}]'`,
+				Args:          []any{artifact, n},
+				Markdown:      text,
+				SchemaVersion: 1,
+			})
+			if err != nil {
+				t.Fatalf("versions.Insert: %v", err)
+			}
+			if _, err := source.Pool.Exec(ctx, statement, args...); err != nil {
+				t.Fatalf("write version %d of the document %s: %v", n, document.slug, err)
+			}
+		}
+	}
+	urlFile := filepath.Join(t.TempDir(), "source-url")
+	if err := os.WriteFile(urlFile, []byte(source.Pool.Config().ConnString()+"\n"), 0o600); err != nil {
+		t.Fatalf("write the source's URL file: %v", err)
+	}
+	tmp := testtmp.Dir(t, "versions-repack-check-0123456789/socket/.s.PGSQL.5432")
+	home := t.TempDir()
+
+	command := exec.Command(binary, "versions-repack-check", "--source-url-file", urlFile,
+		"--pg-bin", strings.TrimSpace(string(bindir)), "--min-versions", "100")
+	command.Dir = home
+	command.Env = []string{"HOME=" + home, "XDG_CONFIG_HOME=" + home, "XDG_DATA_HOME=" + home, "TMPDIR=" + tmp}
+	output, err := command.CombinedOutput()
+	out := string(output)
+	t.Logf("versions-repack-check printed:\n%s", out)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		t.Fatalf("versions-repack-check exited %d, want 0", exit.ExitCode())
+	} else if err != nil {
+		t.Fatalf("run versions-repack-check: %v", err)
+	}
+	if strings.Contains(strings.ToLower(out), "zanzibar") {
+		t.Errorf("versions-repack-check printed a version's text")
+	}
+	if !strings.Contains(out, "\nversions-repack-check: ok\n") {
+		t.Errorf("versions-repack-check did not print `versions-repack-check: ok`")
+	}
+	counts := repackCheckCounts.FindStringSubmatch(out)
+	if counts == nil {
+		t.Fatalf("versions-repack-check printed no line of counts")
+	}
+	number := func(i int) int {
+		n, _ := strconv.Atoi(counts[i])
+		return n
+	}
+	if number(1) != 3 || number(2) != 120 {
+		t.Errorf("versions-repack-check copied %d documents of %d versions, want 3 of 120", number(1), number(2))
+	}
+	if number(3) == 0 || number(4) != 0 || number(5) != number(3) {
+		t.Errorf("versions-repack-check found %d rows in the old form before, %d after, and changed %d; want some before, every one changed and none after",
+			number(3), number(4), number(5))
+	}
+	if number(6) != 5 {
+		t.Errorf("versions-repack-check found a longest run of %d equal versions, want 5", number(6))
+	}
+	left, err := os.ReadDir(tmp)
+	if err != nil {
+		t.Fatalf("read the TMPDIR versions-repack-check ran with: %v", err)
+	}
+	for _, entry := range left {
+		t.Errorf("versions-repack-check left %s in its TMPDIR", entry.Name())
+	}
+}

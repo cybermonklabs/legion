@@ -210,6 +210,10 @@ func (startup *startupState) startStoreLoops() {
 		// Timer that stays.
 		go texttreefill.Run(ctx, database.Pool, textTreeFillLeases, buildCommit)
 	}
+	// Each older document version, the ones written before this release among them, stored as a
+	// delta against the version after it, by every process once no live process reads a delta row
+	// as a file version; DISPATCH_VERSION_PASS=off starts no pass (startVersionPass).
+	startVersionPass(ctx, boot, database, slog.Default())
 	// Freeze HNSW heaps before wraparound autovacuum is due, with no index pass.
 	// The worker owns one counted direct connection, not a shared request connection.
 	// Timer that stays.

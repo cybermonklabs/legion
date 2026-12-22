@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "changed": {
+      "type": "integer"
+    },
+    "documents": {
+      "type": "integer"
+    },
+    "failed": {
+      "type": "integer"
+    },
+    "repointed": {
+      "type": "integer"
+    },
+    "skipped": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "documents",
+    "changed",
+    "repointed",
+    "skipped",
+    "failed"
+  ],
+  "type": "object"
+}
