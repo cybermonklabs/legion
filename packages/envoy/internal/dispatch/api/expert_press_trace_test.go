@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -83,11 +84,12 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	// The comment list read once the writes changed it builds from the list its cold read kept: the
 	// session and the validator, then one read-only snapshot (its begin, the marks past the kept
 	// watermark, the marked rows, their side tables and its commit), then the trees of the new rows.
-	// The ask reads, the answers and the comment posts (an ask reply's among them) each first read
-	// the caller's viewer, one statement and one round trip, before the handler: the hidden-target
-	// check (withinSeenTarget). Here no project is private, so that viewer sees every row and the
-	// check reads nothing more; where one is, it reads whether the caller sees the ask or the issue
-	// too (seenAskStatement, seenIssueStatement).
+	// Each request also resolves its caller's viewer once, in the sight gate before its handler
+	// (holdToSight, access.VisibleProjectsSQL): one statement and one round trip of every count.
+	// The hidden-target check (withinSeenTarget) on the answers and the comment posts reads that
+	// same viewer, so it adds no statement here, where no project is private and that viewer sees
+	// every row; where one is, it reads whether the caller sees the ask or the issue too
+	// (seenAskStatement, seenIssueStatement).
 	// The change of the block's answer rewrites the answer's part, a block the ask's index held, so
 	// its batch ends with the mark of the replies naming that part (refs.ItemIndexing.Queue, one
 	// statement in the batch's last round trip); the first answer only adds the part, which no
@@ -95,45 +97,45 @@ func TestExpertPressStatementCounts(t *testing.T) {
 	rig.wantStatements = map[string]int{
 		"cookie-get-ask":             13,
 		"bearer-get-ask":             11,
-		expertPressColdComments:      5,
-		expertPressKeptComments:      8,
+		expertPressColdComments:      6,
+		expertPressKeptComments:      9,
 		"cookie-post-answer":         36,
 		"cookie-post-comment":        35,
-		expertPressSendName:          36,
+		expertPressSendName:          37,
 		expertPressBlockAnswer:       50,
 		expertPressBlockAnswerChange: 56,
 		expertPressAskReply:          37,
 		// The scope gate authenticates the cookie once and carries its caller to the handler.
-		// The Inbox resolves project visibility inside each data statement. The list's import
-		// shape (importFirst) sends the cookie's session-generation read,
-		// the exporting transaction's begin, snapshot export and ask statement, the
-		// importing transaction's begin, snapshot import and thread statement, and each
-		// transaction's rollback. The counts send the session-generation read and the two
-		// count statements, without a transaction. Display trees change none of these counts.
+		// The sight gate reads the viewer once. The two data statements also resolve project
+		// visibility inside their own reads. The list's import shape (importFirst) adds the
+		// exporting transaction's begin, snapshot export and ask statement, the importing
+		// transaction's begin, snapshot import and thread statement, and each transaction's
+		// rollback. Counts add the two count statements, without a transaction. Display
+		// trees change none of these counts.
 		// The list's other shape, the thread statement on the
 		// exporter's own transaction, is pinned on a pool of one connection
 		// (inbox.TestReadIsTwoStatementsOverOneSnapshot). The shared agent token holds no person
 		// scope, so the subtest reads as the page does, by the cookie.
-		meInboxCookieList:          9,
-		meInboxCookieListNoTrees:   9,
-		meInboxCookieCounts:        3,
-		meInboxCookieCountsNoTrees: 3,
+		meInboxCookieList:          10,
+		meInboxCookieListNoTrees:   10,
+		meInboxCookieCounts:        4,
+		meInboxCookieCountsNoTrees: 4,
 	}
 	rig.wantRoundTrips = map[string]int{
 		"cookie-get-ask":             11,
 		"bearer-get-ask":             9,
-		expertPressColdComments:      5,
-		expertPressKeptComments:      8,
+		expertPressColdComments:      6,
+		expertPressKeptComments:      9,
 		"cookie-post-answer":         12,
 		"cookie-post-comment":        11,
-		expertPressSendName:          21,
+		expertPressSendName:          22,
 		expertPressBlockAnswer:       17,
 		expertPressBlockAnswerChange: 21,
 		expertPressAskReply:          12,
-		meInboxCookieList:            9,
-		meInboxCookieListNoTrees:     9,
-		meInboxCookieCounts:          3,
-		meInboxCookieCountsNoTrees:   3,
+		meInboxCookieList:            10,
+		meInboxCookieListNoTrees:     10,
+		meInboxCookieCounts:          4,
+		meInboxCookieCountsNoTrees:   4,
 	}
 	reads, writes := smallExpertPressCases(issueKey, askID)
 	for _, cases := range [][]expertPressCase{reads, writes} {
@@ -149,7 +151,20 @@ func TestExpertPressStatementCounts(t *testing.T) {
 			{name: meInboxCookieCounts, method: http.MethodGet, path: "/api/v2/me/inbox?shape=counts", status: http.StatusOK},
 			{name: meInboxCookieCountsNoTrees, method: http.MethodGet, path: "/api/v2/me/inbox?shape=counts", status: http.StatusOK, withoutTrees: true},
 		} {
-			t.Run(tc.name, func(t *testing.T) { rig.request(t, tc) })
+			t.Run(tc.name, func(t *testing.T) {
+				_, trace := rig.traced(t, tc)
+				trace.mu.Lock()
+				defer trace.mu.Unlock()
+				viewerReads := 0
+				for _, event := range trace.events {
+					if event.kind == expertPressQuery && event.sql == access.VisibleProjectsSQL && !event.failed {
+						viewerReads++
+					}
+				}
+				if viewerReads != 1 {
+					t.Errorf("standalone viewer gate queries = %d, want 1", viewerReads)
+				}
+			})
 		}
 	})
 	rig.runPreparedWrites(t, issueKey, nil)
