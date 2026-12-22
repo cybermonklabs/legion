@@ -4382,7 +4382,7 @@ def PinnedRepairReview (s : State) (r : Report) : Prop :=
 
 /-- The taken row is present before the pinned decision, whose unmatched-head branch leaves it in place. -/
 def pinnedRepairReviewOut (s : State) (t : Core.Time) (r : Report) : State × List Effect :=
-  report.settleStep (readStep s t r (ciReviewResult (takenSt s t r) (Case.task s r).id))
+  report.settleStep (readStep s t r (rateStep s t r (ciReviewResult (takenSt s t r) (Case.task s r).id)))
 
 theorem report_pinnedRepairReview {s : State} {t : Core.Time} {r : Report} (h : PinnedRepairReview s r) :
     report s t r = pinnedRepairReviewOut s t r := by
@@ -4393,7 +4393,7 @@ theorem report_pinnedRepairReview {s : State} {t : Core.Time} {r : Report} (h : 
   rw [report_afterTaken hv.1, afterTaken_reviewing hc hl
     (by rw [stands_beq hs, stands_beq hs]; decide) (by rw [stands_beq hs]; decide)
     (by rw [stands_beq hs, stands_beq hs]; decide) (by rw [stands_beq hs]; decide)]
-  simp [pinnedRepairReviewOut, hfix, rateStep, hs, Reviewing, Retro]
+  simp only [pinnedRepairReviewOut, hfix, ↓reduceIte]
 
 theorem getD_id_of_noTaskMoves {a b : List Task} (h : NoTaskMoves a b) (i : Nat) :
     (b.getD i default).id = (a.getD i default).id := by

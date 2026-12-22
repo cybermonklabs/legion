@@ -1087,21 +1087,27 @@ private theorem settleTaskCIWithoutFix_ids (x : Stepping) (i : Nat) (t : Task) (
 theorem settleTaskCI_ids (x : Stepping) (i : Nat) (hi : i < x.s.tasks.length)
     (hn : (x.s.tasks.map (·.id)).Nodup) :
     (settleTaskCI resumeCIPass x i (x.s.tasks.getD i default)).s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
-  unfold settleTaskCI
-  split
-  · exact settleTaskCIWithoutFix_ids _ _ _ _ _ hi hn rfl
-  · split
+  let t := x.s.tasks.getD i default
+  change (settleTaskCI resumeCIPass x i t).s.tasks.map (·.id) = _
+  cases hf : t.ciFix with
+  | none =>
+    simp only [settleTaskCI, hf]
+    exact settleTaskCIWithoutFix_ids _ _ _ _ _ hi hn rfl
+  | some f =>
+    simp only [settleTaskCI, hf]
+    split
     · rfl
     · split
-      · split
+      · let target := if f.received then earlierCIPlace f.returnTo f.place else f.returnTo
+        let t' := { t with ciFix := none }
+        let q := { x with s.tasks := putTask x.s.tasks i t' }
+        change (if target != 0 then returnAfterCI x i t' target _
+          else settleTaskCIWithoutFix resumeCIPass q i t' _ _).s.tasks.map (·.id) = _
+        split
         · exact returnAfterCI_ids _ _ _ _ _ hi hn rfl
-        · let t := { x.s.tasks.getD i default with ciFix := none }
-          have h : (putTask x.s.tasks i t).map (·.id) = x.s.tasks.map (·.id) := map_id_set rfl
-          rw [settleTaskCIWithoutFix_ids]
-          · exact h
-          · simpa [putTask] using hi
-          · rwa [h]
-          · simp [putTask, getD_set_self hi]
+        · have h : q.s.tasks.map (·.id) = x.s.tasks.map (·.id) := map_id_set rfl
+          exact (settleTaskCIWithoutFix_ids _ _ _ _ _
+            (by simpa [q, putTask] using hi) (by rwa [h]) (by simp [q, putTask, getD_set_self hi])).trans h
       · split
         · exact addFixChecks_ids _ _ _ _ _ rfl
         · rw [tellCIStepFailures_tasks]
