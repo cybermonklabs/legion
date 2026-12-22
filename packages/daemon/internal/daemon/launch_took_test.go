@@ -39,7 +39,7 @@ func TestALaunchsOwnReplacementTellsTheArchitectWhatItTook(t *testing.T) {
 			t.Parallel()
 			rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
 			holder := &launchRounds{}
-			holder.bind(rig.s.roundPodEndsAtLaunch, rig.s.recordLaunchTakes, rig.s.tellLaunchTook)
+			holder.bind(rig.s.roundPodEndsAtLaunch, rig.s.recordLaunchTakes, rig.s.tellLaunchTook, rig.s.pauseStopCovers, rig.s.recordPauseStopKept)
 			taken := movedFacetTaken(rig, "launch-op-"+tc.name, tc.work, tc.err)
 			if err := holder.takes(rig.ctx, taken); err != nil {
 				t.Fatalf("the record of what the launch takes: %v", err)
