@@ -30,6 +30,7 @@ import {
 } from "@legion/envoy-client/session-answers"
 import {
   actOnAttempt,
+  frameOwnsHandoff,
   resetUserTurnAcceptsForTests,
   STOP_ANSWER_WINDOW_MS,
   stopAnswerOwed,
@@ -4162,6 +4163,102 @@ test("in a pane beside a bridge that takes receipts, the rows' answer to a Send'
   } finally {
     await session.router.idle()
     await sync.close()
+  }
+})
+
+// In a pane beside a bridge that takes receipts and names a line by its message's tag, the bridge
+// holds a Send's line and settles it before its row comes. An answer under the message's tag ties
+// no write to this attempt (`legacyAnswer`), so the Send's write turns unknown while this process
+// still awaits its row. A second frame of the same attempt passed its prepare before that, and its
+// accept returns after it. That frame hands the bridge no line and answers nothing: it goes back to
+// the listener unresolved, as a session that keeps records sends back the frame of a held record
+// whose write turned unknown (`decide`). Control: a frame's order that reads this process's hold
+// before the unknown write (`receipts-frame-hold-first`).
+test("in a pane beside a bridge that takes receipts, a second frame of a Send this process holds, whose write turns unknown during that frame's accept, goes back to the listener unresolved", async () => {
+  const directory = turnDirectory()
+  const key = `${MESSAGE}#1`
+  const stateFile = userTurnStateFile(directory, SESSION)
+  const state = userTurnState(
+    stateFile,
+    await readUserTurnState(stateFile),
+    undefined,
+    new Set(),
+    undefined,
+    { receiptBridge: true },
+  )
+  const stored = { message_id: MESSAGE, body: "ship it", delivery: "steer" }
+  const accepts: string[] = []
+  let acceptGate: Promise<void> | undefined
+  const accept = async (kind: string) => {
+    accepts.push(kind)
+    await acceptGate
+    return { ...stored, write_receipt: "pending" }
+  }
+  const decided = Promise.withResolvers<"taken">()
+  let lines = 0
+  const noLine = async (): Promise<never> => {
+    throw new Error("this session writes no line marked row_seen")
+  }
+  const router = createUserTurnRouter({
+    taken: async () => undefined,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: () => accept("accept"),
+        recoverMessageDelivery: () => accept("recover"),
+        confirmMessageDeliveryWritten: async () => ({ ...stored, write_receipt: "written" }),
+        getMessageThread: async () => {
+          throw new Error("Dispatch's thread cannot be read")
+        },
+      }) as unknown as DispatchClient,
+    effortPicked: () => undefined,
+    refreshSettings: () => undefined,
+    reply: async () => undefined,
+    session: modSession({ link: fakeMod().link, warn: () => undefined }),
+    sessionId: () => SESSION,
+    state,
+    warn: () => undefined,
+    inbox: {
+      rows: "message",
+      notification: async () => {
+        lines += 1
+        return { outcome: "held", code: "undecided", decided: decided.promise }
+      },
+      receipts: { bind: () => undefined, rowSeen: noLine, heldThrough: () => false },
+    },
+  })
+  try {
+    // The first frame's run ends at the bridge's answer that holds its line, as the channel's does.
+    const firstEnds = Promise.withResolvers<void>()
+    const first = await router.prepare(
+      frame(personSends("ship it", { eventId: "evt-first" })),
+      () => undefined,
+      () => undefined,
+      { handoffEnds: firstEnds.promise },
+    )
+    expect(await first?.handoff()).toMatchObject({ outcome: "held" })
+    firstEnds.resolve()
+    await until("the first frame's claim on the handoff to end", () => !frameOwnsHandoff(key))
+    expect(router.holdsAttempt(key)).toBe(true)
+    const released = Promise.withResolvers<void>()
+    acceptGate = released.promise
+    const second = router.prepare(
+      frame(personSends("ship it", { eventId: "evt-second" })),
+      () => undefined,
+      () => undefined,
+    )
+    await until("the second frame's accept", () => accepts.length === 2)
+    decided.resolve("taken")
+    await until("the Send's write to turn unknown", () => state.nativeUnknown(key))
+    expect(router.holdsAttempt(key)).toBe(true)
+    released.resolve()
+    const prepared = await second
+    expect(prepared).toBeDefined()
+    await expect(Promise.resolve(prepared?.handoff())).rejects.toBeInstanceOf(
+      UserTurnAcceptanceUnresolvedError,
+    )
+    expect(lines).toBe(1)
+  } finally {
+    await router.idle()
   }
 })
 
