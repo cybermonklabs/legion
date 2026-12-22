@@ -1077,6 +1077,13 @@ def waitsAtMergeGate (t : Task) : Bool :=
   t.wait == WaitAttestation && merges t && isStepPlace t t.«at» && !isStepPlace t (t.«at» + 1) &&
     t.«at» < Int64.ofNat t.line.length
 
+/-- Go's `passMoved` (`settle.go`): `t`'s pass went stale: `t` passed or waits at its merge's gate
+(`waitsAtMergeGate`), a read of its own joined head, the head of its last own pass, stands (`readStands`), and a commit
+that is no merge of main moved its own pull request off that head (`movedFrom`), so no read of that head makes it
+current (`passedHeadCurrent`) and its steps run again. -/
+def passMoved (s : State) (t : Task) : Bool :=
+  (t.state == TaskPassed || waitsAtMergeGate t) && readStands s t && movedFrom t t.joinedHead
+
 def doneState (s : State) (t : Task) : TaskState :=
   if s.attests && !merges t then TaskPassed else TaskDone
 
