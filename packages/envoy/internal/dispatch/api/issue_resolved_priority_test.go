@@ -1315,6 +1315,33 @@ var resolvedP0Requests = map[string]func(t *testing.T, rig *legionStatusRig){
 		requireP0Refusal(t, send(t, "/api/v2/issues/"+issue+"/take-ins", issueTakeInTestBody(root, nil, root, childStatusArchitect, false)))
 		requireChildStatusUnchanged(t, rig, before, issue, root)
 	},
+	"POST /api/v2/issues/{key}/takeovers": func(t *testing.T, rig *legionStatusRig) {
+		t.Helper()
+		root := rig.issue(t, []string{"legion"}, "", "in_progress")
+		requireTaken(t, "make the receiving tree P0", rig.asPerson(t, http.MethodPatch, "/api/v1/issues/"+root,
+			map[string]any{"priority": 0}), http.StatusOK)
+		rig.publishRoles(t, root, architectOf(childStatusArchitect))
+		send := issueTakeInKeyedDaemon(t, rig)
+		t.Run("moving the issue and its child under P0 needs p0", func(t *testing.T) {
+			issue := rig.issue(t, nil, "", "in_progress")
+			child := rig.issue(t, nil, issue, "triage")
+			keys := []string{issue, child, root}
+			before := childStatusSnapshotOf(t, rig, keys...)
+			body := issueTakeoverTestBody(root, root, childStatusArchitect, true, 0)
+			requireP0Refusal(t, send(t, "/api/v2/issues/"+issue+"/takeovers", body))
+			requireChildStatusUnchanged(t, rig, before, keys...)
+		})
+		t.Run("keeping the parent does not inherit P0", func(t *testing.T) {
+			issue := rig.issue(t, nil, "", "in_progress")
+			before := rig.readResolvedStates(t, issue)[issue]
+			body := issueTakeoverTestBody(nil, root, childStatusArchitect, false, 0)
+			requireTaken(t, "take over without reparenting", send(t, "/api/v2/issues/"+issue+"/takeovers", body), http.StatusOK)
+			after := rig.readResolvedStates(t, issue)[issue]
+			if !stringPointersEqual(after.parent, before.parent) || priorityName(after.resolved) != priorityName(before.resolved) {
+				t.Fatalf("takeover keeping the parent changed its priority lineage: before %s; after %s", before, after)
+			}
+		})
+	},
 }
 
 // resolvedP0Filters are the operations whose request body takes a priority or a parent that is no

@@ -197,6 +197,7 @@ var WritingSQLFunctions = []string{
 	"merge_window_event_rows", "merge_window_group_rows",
 	"merge_window_journal_claimed_dispatch_changes", "merge_window_journal_dispatch_changes",
 	"merge_window_workflow_rows", "messages_search_items_queue", "messages_search_term_queue",
+	"move_issue_authority_parent",
 	"priority_members_recompute", "priority_tuples_priority_members_recompute",
 	"project_access_question_revisions", "projects_question_revisions",
 	"projects_session_projects_swept", "pull_request_former_heads_close",

@@ -904,7 +904,8 @@ func issueTakeInTestBody(parent string, expected any, tree, session string, incl
 func issueTakeInKeyedDaemon(t *testing.T, rig *legionStatusRig) func(*testing.T, string, map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	caller := newBrokerCaller(t)
-	const token = "take-in-daemon-token"
+	// Each caller gets a new key, even when two routes share a rig and its introspection cache.
+	token := "take-in-daemon-token-" + caller.jkt
 	rig.broker.Says(token, liveDaemonToken(caller.jkt))
 	return func(t *testing.T, path string, body map[string]any) *httptest.ResponseRecorder {
 		t.Helper()
