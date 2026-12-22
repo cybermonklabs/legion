@@ -24,11 +24,20 @@
 package main
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
+	"net/http/cgi"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -92,10 +101,20 @@ func serve(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	servers := []*http.Server{{Handler: s.handler("tcp")}, {Handler: s.handler("socket")}}
+	// The repository's git over HTTPS: the daemon clones a workspace with GIT_ALLOW_PROTOCOL=https
+	// (internal/workspace), so a run maps GitHub's address to this one (url.<git_url>.insteadOf) and
+	// trusts ca.pem for it. git http-backend serves the bare repository, pushes included.
+	gitTLS, caFile, err := gitServer(dir, s.repo.Dir(), s.gitEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers := []*http.Server{{Handler: s.handler("tcp")}, {Handler: s.handler("socket")}, gitTLS.server}
 	go servers[0].Serve(tcp)
 	go servers[1].Serve(unix)
-	ready, err := json.Marshal(map[string]string{"url": "http://" + tcp.Addr().String(), "socket": socket, "bare": s.repo.Dir()})
+	go servers[2].ServeTLS(gitTLS.listener, "", "")
+	gitURL := "https://" + gitTLS.listener.Addr().String() + "/git/" + filepath.Base(s.repo.Dir())
+	ready, err := json.Marshal(map[string]string{"url": "http://" + tcp.Addr().String(), "socket": socket, "bare": s.repo.Dir(),
+		"git_url": gitURL, "ca": caFile})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,13 +124,66 @@ func serve(t *testing.T) {
 	if err := os.Rename(filepath.Join(dir, "ready.json.tmp"), filepath.Join(dir, "ready.json")); err != nil {
 		t.Fatal(err)
 	}
-	t.Logf("stand-in serves %s/%s at %s and %s; bare repository %s", owner, name, tcp.Addr(), socket, s.repo.Dir())
+	t.Logf("stand-in serves %s/%s at %s, %s and %s; bare repository %s", owner, name, tcp.Addr(), socket, gitURL, s.repo.Dir())
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, syscall.SIGTERM, syscall.SIGINT)
 	<-stop
 	for _, server := range servers {
 		_ = server.Close()
 	}
+}
+
+// tlsGit is the HTTPS git server of the stand-in and the listener it serves on.
+type tlsGit struct {
+	server   *http.Server
+	listener net.Listener
+}
+
+// gitServer serves the bare repository bare under /git/ over HTTPS on a loopback port, through git
+// http-backend with pushes taken (http.receivepack), under a certificate made for 127.0.0.1 alone
+// and written to dir/ca.pem, the file a run's git trusts for that address.
+func gitServer(dir, bare string, env []string) (tlsGit, string, error) {
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		return tlsGit{}, "", err
+	}
+	config := exec.Command(gitPath, "--git-dir", bare, "config", "http.receivepack", "true")
+	config.Env = env
+	if out, err := config.CombinedOutput(); err != nil {
+		return tlsGit{}, "", fmt.Errorf("git config http.receivepack: %v: %s", err, out)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tlsGit{}, "", err
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(time.Now().UnixNano()), Subject: pkix.Name{CommonName: "githubtest stand-in"},
+		NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(7 * 24 * time.Hour),
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, IsCA: true, BasicConstraintsValid: true,
+		KeyUsage:    x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		return tlsGit{}, "", err
+	}
+	caFile := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		return tlsGit{}, "", err
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return tlsGit{}, "", err
+	}
+	backend := &cgi.Handler{
+		Path: gitPath, Args: []string{"http-backend"}, Root: "/git",
+		Env: append([]string{"GIT_PROJECT_ROOT=" + filepath.Dir(bare), "GIT_HTTP_EXPORT_ALL=1"}, env...),
+	}
+	server := &http.Server{
+		Handler:   backend,
+		TLSConfig: &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}},
+	}
+	return tlsGit{server: server, listener: listener}, caFile, nil
 }
 
 // handler answers each request, and logs it as come over via.

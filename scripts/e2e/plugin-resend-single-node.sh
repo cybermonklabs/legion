@@ -223,12 +223,15 @@ start_standin() {
   await_start standin "$standin_pid" 60 "the GitHub stand-in to serve" test -s "$work/github/ready.json"
   github_api=$(jq -r .url "$work/github/ready.json")
   github_bare=$(jq -r .bare "$work/github/ready.json")
-  # Every git of the run (the daemon's workspace clones, each pane's pushes) reads the repository's
-  # GitHub addresses as the bare repository; each pane's gh reaches the stand-in's socket (ghshim).
+  github_git=$(jq -r .git_url "$work/github/ready.json")
+  # Every git of the run (the daemon's workspace clones, which take https alone, and each pane's
+  # pushes) reads the repository's GitHub addresses as the stand-in's HTTPS git, whose certificate
+  # it trusts for that address alone; each pane's gh reaches the stand-in's socket (ghshim).
   git config --file "$omp_home/.gitconfig" user.name "Scratch agent"
   git config --file "$omp_home/.gitconfig" user.email agent@scratch.invalid
+  git config --file "$omp_home/.gitconfig" "http.$github_git.sslCAInfo" "$(jq -r .ca "$work/github/ready.json")"
   for from in "https://github.com/$repo.git" "https://github.com/$repo" "git@github.com:$repo.git"; do
-    git config --file "$omp_home/.gitconfig" --add "url.file://$github_bare.insteadOf" "$from"
+    git config --file "$omp_home/.gitconfig" --add "url.$github_git.insteadOf" "$from"
   done
   cp "$svc/ghshim" "$work/bin/ghshim"
   jq -n --arg gh "$realbin/gh" --arg socket "$(jq -r .socket "$work/github/ready.json")" '{gh: $gh, socket: $socket}' >"$work/bin/ghshim.json"
