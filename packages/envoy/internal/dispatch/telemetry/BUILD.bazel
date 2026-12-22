@@ -114,6 +114,7 @@ CONTAINER_PARTS = {
         "TestTheRunnerRecordsWhenItAppliedEachVersion",
     ],
     "telemetry_containers_6_test": [
+        "TestAClosedPullRequestReadReadsTheKindTimeProjection",
         "TestADispatchRowOfNoProjectCarriesItsOwnerAndParties",
         "TestAGithubRateMessageTakenTwiceIsOneRowAndOneOnTheRetiredSubjectIsNone",
         "TestTheReferencePageListsEveryColumn",
@@ -240,6 +241,7 @@ go_test(
         "no_loss_test.go",
         "prerequisite_edges_test.go",
         "project_deploys_test.go",
+        "projection_by_kind_time_test.go",
         "repository_ci_test.go",
         "review_rounds_test.go",
         "store_schema_test.go",
