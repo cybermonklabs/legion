@@ -359,11 +359,13 @@ type Store interface {
 	PullRequestRowOfRun(ctx context.Context, tx pgx.Tx, ref StepRef) (*PullRequest, error)
 	PullRequestRowOfLatestRun(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (*PullRequest, bool, error)
 	MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue, task string) (*PullRequest, error)
-	// MergePullRequestRows is MergePullRequestRow of each task of issue that has a merge, in one read:
-	// each task of its plan at its generation that merges by itself, in task id order, and the one
-	// task of a run with no plan rows; a task with no own pull request adds none. It is the one read
-	// of every merge of a run's tasks (workflow's mergesOfRun). PutPullRequest refuses its records,
-	// naming the read.
+	// MergePullRequestRows is MergeRunPullRequestRow of each task of issue that has a merge, in one
+	// read of the rows and one of the runs: each task of its plan at its generation that merges by
+	// itself, in task id order, and the one task of a run with no plan rows. A task whose place has a
+	// run answers the pull request that run names (none where it names none); a task with no run
+	// there answers the row the branch ranks; each row names the task it was selected for. It is the
+	// one read of every merge of a run's tasks (workflow's mergesOfRun). PutPullRequest refuses its
+	// records, naming the read.
 	MergePullRequestRows(ctx context.Context, tx pgx.Tx, issue string) ([]PullRequest, error)
 	// MergeRunPullRequestRow is the row alone of the own pull request of task of issue, where task
 	// has a merge (MergePullRequest's rule), as the run of that task's place names it at the issue's

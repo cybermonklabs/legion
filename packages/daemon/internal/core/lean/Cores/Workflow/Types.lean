@@ -224,6 +224,19 @@ structure LineStep where
   key : String := ""
   deriving DecidableEq, Repr, Inhabited
 
+structure PullRequestKey where
+  repo : String
+  number : Int64
+  deriving DecidableEq, Repr, Inhabited
+
+/-- The pull request selected by the run. `known` distinguishes a recorded absence from no selection read. -/
+structure MergeEntryPull where
+  known : Bool
+  key : PullRequestKey
+  state : String
+  mergedIntoIssueBase : Bool
+  deriving DecidableEq, Repr, Inhabited
+
 /-- `workflow.Forward` (`attest.go`): Dispatch's answer to the read of whether only merges of main lead from `from` to
 `to` on a task's own pull request (`record.ForwardRead`, Dispatch's `base_merges_only`): `carries` where every commit
 `from..to` that main lacks is a merge commit of exactly two parents, one of them a commit of main, whatever tree it
@@ -295,6 +308,11 @@ structure Task where
   (`record.PullRequest.ForwardRead`): the answer to the read a pass of the task asked (`EffectReadForward`), `from` ""
   where none is. -/
   forward : Forward := default
+  departingPull : MergeEntryPull := default
+  takenMerge : PullRequestKey := default
+  mergeNoticePhase : Phase := ""
+  /-- Passed work whose ancestry was observed on main before the passed head changed. -/
+  wasOnMain : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -623,6 +641,7 @@ structure PullRequestEvent where
   task : String
   pullRequest : PullRequest
   tells : Bool
+  cause : String := ""
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Backward`: a move back (`request_backward_move`) of `task`, asked by the worker of its step in `role`,
@@ -763,6 +782,8 @@ def EffectJudgeClose : EffectKind := "judge_close"
 def EffectReadMergeState : EffectKind := "read_merge_state"
 def EffectTakeMerge : EffectKind := "take_merge"
 def EffectTellCloseHolds : EffectKind := "tell_close_holds"
+def EffectEnterVerifying : EffectKind := "enter_verifying"
+def EffectMergeWaiting : EffectKind := "merge_waiting"
 def EffectAwaitAgent : EffectKind := "await_agent"
 /-- A move back out of the retro or the merge carries the open defects of the task's generation (D7), which the start
 of the place it reaches names: the carrier records them before it carries that start. -/
@@ -772,15 +793,11 @@ nothing, its task running at its review and owed to no one; the composed route o
 the architect told at its deadline. -/
 def EffectRound : EffectKind := "round"
 
-structure PullRequestKey where
-  repo : String
-  number : Int64
-  deriving DecidableEq, Repr, Inhabited
-
 
 def NoticePhaseFinished : String := "phase-finished"
 def NoticePullRequestMissing : String := "pull-request-missing"
 def NoticeReviewStuck : String := "review-stuck"
+def NoticePullRequestMerged : String := "pr-merged"
 /-- Tells the architect that the core owes the entry of a step whose worker's sessions ended at least
 launch_failure_limit times at that run no more (`workerLostJudge`). -/
 def NoticeRestartsStopped : String := "worker-restarts-stopped"
