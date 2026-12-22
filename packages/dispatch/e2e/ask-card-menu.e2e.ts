@@ -164,9 +164,11 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await expectMenu(page, card, GROUPS, false);
   await clearSelection(page);
 
-  // Migrated cards display one readable urgency in the shared head. The upper stack owns the
-  // Dashboard and Threads hosts, which still draw their existing urgency word here.
-  if (ISSUE_PAGE_SURFACES.includes(surface)) {
+  // The decision shell owns its header. The upper stack owns Dashboard and Threads.
+  if (surface === "decision block") {
+    await expect(hand.frame).toHaveAttribute("data-dispatch-ask-urgency", "high");
+    await expect(hand.frame).toContainText("High");
+  } else if (ISSUE_PAGE_SURFACES.includes(surface)) {
     await expect(card.getByText("High", { exact: true })).toHaveCount(1);
   } else {
     const urgency = hand.frame.locator("[data-ask-head-urgency]");
