@@ -122,7 +122,7 @@ theorem fields_update {x : Stepping} {issue tree owner : String} {mergerOwed : L
     {treeWaits mergeCannotLand awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
     {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time}
     (h : Fields a x) :
-    Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, receipts, x.s.attests, x.s.evidence, told,
+    Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, receipts, x.s.attests, x.s.partsOnly, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
       x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand,
@@ -138,7 +138,7 @@ theorem fields_update_runs {x : Stepping} {issue tree owner : String} {mergerOwe
     {treeWaits mergeCannotLand awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
     {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time}
     (hr : RunsHeld x.s.runs runs) (h : Fields a x) :
-    Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, receipts, x.s.attests, x.s.evidence, told,
+    Fields a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, receipts, x.s.attests, x.s.partsOnly, x.s.evidence, told,
       x.s.pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect,
       x.s.outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, x.s.openChildren, x.s.beneath, x.s.resting, linked,
       x.s.closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand,

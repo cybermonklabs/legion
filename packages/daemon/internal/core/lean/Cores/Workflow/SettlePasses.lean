@@ -104,19 +104,22 @@ theorem pass_settled (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) :
     AttestationsSettled st (settlePass st) :=
   ⟨SettleKeeps.Kept.settlePass (SettleKeeps.Kept.refl st), settle_moves st hN⟩
 
-/-- One round of the attestations settle from `st` (`attestRound`): the owner's sign-off pass
-(`SignOffRules.SignOffsSettled`), then the pass of the attestations (`AttestationsSettled`) from the stepping the
-sign-off pass left, `A` the last; keeping what `SettleKeeps.Kept` names and the tasks' ids. -/
+/-- One round applies the exact part cut first, then the owner's sign-off pass and the attestation pass.
+The round keeps the state fields and task ids used by later passes. -/
 def RoundSettled (st A : Stepping) : Prop :=
   SettleKeeps.Kept st A ∧ A.s.tasks.map (·.id) = st.s.tasks.map (·.id) ∧
-    ∃ P, SignOffRules.SignOffsSettled st P ∧ AttestationsSettled P A
+    ∃ P, SignOffRules.SignOffsSettled (settleParts st) P ∧ AttestationsSettled P A
 
 /-- One round of the copy's settle meets `RoundSettled`. -/
 theorem round_settled (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) : RoundSettled st (attestRound st) := by
-  have hSN : ((settleSignOffs st).s.tasks.map (·.id)).Nodup := by
-    rw [SignOffRest.settleSignOffs_ids st hN]; exact hN
-  exact ⟨SettleKeeps.Kept.settlePass (SettleKeeps.Kept.settleSignOffs (SettleKeeps.Kept.refl st)),
-    SignOffRest.attestRound_ids st hN, settleSignOffs st, SignOffRules.signOffs_settled st hN, pass_settled _ hSN⟩
+  let a := settleParts st
+  have hP := (SettleFrame.settleParts_frame st hN).2.1
+  have hPN : (a.s.tasks.map (·.id)).Nodup := by rw [show a.s.tasks.map (·.id) = _ from hP]; exact hN
+  have hSN : ((settleSignOffs a).s.tasks.map (·.id)).Nodup := by
+    rw [SignOffRest.settleSignOffs_ids a hPN]; exact hPN
+  exact ⟨SettleKeeps.Kept.settlePass
+      (SettleKeeps.Kept.settleSignOffs (SettleKeeps.Kept.settleParts (SettleKeeps.Kept.refl st))),
+    SignOffRest.attestRound_ids st hN, settleSignOffs a, SignOffRules.signOffs_settled a hPN, pass_settled _ hSN⟩
 
 /-- The attestations settle from `st`: a chain of changing rounds, at most one more than the tasks,
 ending at a quiet round's input. The settle output `A` applies deferred verification there. -/
@@ -173,17 +176,19 @@ theorem AttestationsRepeated.still {st A : Stepping} (h : AttestationsRepeated s
     rw [h0] at h1 hne
     exact hne (hs _ h1)
 
-/-- Where the tree lingers, or the plan does not attest and no task stands signed off, the first
-round is quiet, so the settle only applies deferred verification. -/
+/-- If the part, sign-off and attestation passes cannot move anything, the settle only applies
+deferred verification. -/
 theorem AttestationsRepeated.idle {st A : Stepping} (h : AttestationsRepeated st A)
     (hi : st.s.lingers = true ∨
-      (st.s.attests = false ∧
+      (st.s.attests = false ∧ settleParts st = st ∧
         ∀ k < st.s.tasks.length, ¬ SignOffRules.SignedOff st.s (st.s.tasks.getD k default))) :
     A = verifyUnmerged st := by
   refine h.still fun y hy => ?_
   obtain ⟨-, -, P, hS, hP⟩ := hy
+  have hparts : settleParts st = st := hi.elim (settleParts_of_lingers st) (fun h => h.2.1)
+  rw [hparts] at hS
   have hP0 : P = st := by
-    rcases hi with hl | ⟨-, hn⟩
+    rcases hi with hl | ⟨-, -, hn⟩
     · exact hS.1 (Or.inl hl)
     · exact SignOffRules.signOffs_none hS hn
   rw [hP0] at hP
@@ -227,9 +232,12 @@ theorem settled_eq_pass {x y : Stepping} (hN : (x.s.tasks.map (·.id)).Nodup) (h
 theorem round_eq {x y : Stepping} (hN : (x.s.tasks.map (·.id)).Nodup) (h : RoundSettled x y) :
     y = attestRound x := by
   obtain ⟨-, -, P, hS, hP⟩ := h
-  rw [SignOffRules.signOffs_is_the_copy hN hS] at hP
-  have hSN : ((settleSignOffs x).s.tasks.map (·.id)).Nodup := by
-    rw [SignOffRest.settleSignOffs_ids x hN]; exact hN
+  let a := settleParts x
+  have hparts := (SettleFrame.settleParts_frame x hN).2.1
+  have hPN : (a.s.tasks.map (·.id)).Nodup := by rw [show a.s.tasks.map (·.id) = _ from hparts]; exact hN
+  rw [SignOffRules.signOffs_is_the_copy hPN hS] at hP
+  have hSN : ((settleSignOffs a).s.tasks.map (·.id)).Nodup := by
+    rw [SignOffRest.settleSignOffs_ids a hPN]; exact hPN
   rw [SettleRepeat.attestRound_eq]
   exact settled_eq_pass hSN hP
 

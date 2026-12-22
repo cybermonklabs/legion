@@ -437,9 +437,10 @@ theorem forIn_some_val {α R A : Type} (v : R) (f : α → Option R × A → Id 
     · rw [he] at hn
       exact (Option.some.inj hn).symm
 
-/-- Where the join of `t` is ready, each task it joins passed. -/
+/-- Each selected join input passed, or is a bound task whose child is ready. -/
 theorem joinIds_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
-    ∀ id ∈ joinIds tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
+    ∀ id ∈ joinIds tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true ∨
+      ((Workflow.taskOf tasks id).1.bound.child ≠ "" ∧ (Workflow.taskOf tasks id).1.boundReady = true) := by
   unfold joinInputs joinInputsAt at hr
   simp only [Id.run_bind] at hr
   revert hr
@@ -450,28 +451,42 @@ theorem joinIds_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t)
     have hv := forIn_some_val ([], false) _ (fun a acc => by
       dsimp only
       split
-      · exact Or.inr ⟨_, rfl⟩
-      · split <;> exact Or.inl ⟨_, rfl⟩) L [] r heq
+      · split
+        · exact Or.inr ⟨_, rfl⟩
+        · exact Or.inl ⟨_, rfl⟩
+      · split
+        · exact Or.inr ⟨_, rfl⟩
+        · split <;> exact Or.inl ⟨_, rfl⟩) L [] r heq
     rw [hv] at hr
     exact absurd hr (by decide)
   · rename_i heq
-    refine forIn_none_all (fun id => stepsPassed (Workflow.taskOf tasks id).1 = true) _ (fun a acc => ?_) L [] heq
+    refine forIn_none_all (fun id => stepsPassed (Workflow.taskOf tasks id).1 = true ∨
+      ((Workflow.taskOf tasks id).1.bound.child ≠ "" ∧ (Workflow.taskOf tasks id).1.boundReady = true))
+      _ (fun a acc => ?_) L [] heq
     dsimp only
     split
-    · exact Or.inr ⟨_, _, rfl⟩
-    · rename_i hc
-      refine Or.inl ⟨?_, ?_⟩
-      · simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hc
-        simpa using hc.1.2
-      · split <;> exact ⟨_, rfl⟩
+    · rename_i hb
+      split
+      · exact Or.inr ⟨_, _, rfl⟩
+      · rename_i hr
+        have hc : (Workflow.taskOf tasks a).1.bound.child ≠ "" := by
+          simpa only [Bool.and_eq_true, bne_iff_ne] using (Bool.and_eq_true.mp hb).2
+        exact Or.inl ⟨Or.inr ⟨hc, by simpa using hr⟩, _, rfl⟩
+    · split
+      · exact Or.inr ⟨_, _, rfl⟩
+      · rename_i hc
+        refine Or.inl ⟨Or.inl ?_, ?_⟩
+        · simp only [Bool.or_eq_true, Bool.not_eq_true', not_or] at hc
+          simpa using hc.1.2
+        · split <;> exact ⟨_, rfl⟩
 
-/-- Where the join of `t` is ready, every need and implementation input passed, including a need
-the join skips because it joins as nothing. -/
+/-- Each ready join candidate passed, including a skipped need, or is a ready bound part. -/
 theorem joinInputs_passed (tasks : List Task) (t : Task) (hr : (joinInputs tasks t).2 = true) :
-    ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true := by
+    ∀ id ∈ t.needs ++ implementationInputs tasks t, stepsPassed (Workflow.taskOf tasks id).1 = true ∨
+      ((Workflow.taskOf tasks id).1.bound.child ≠ "" ∧ (Workflow.taskOf tasks id).1.boundReady = true) := by
   intro id hid
   by_cases hc : joinsAsNothing (Workflow.taskOf tasks id).1 = true
-  · exact joinsAsNothing_passed hc
+  · exact Or.inl (joinsAsNothing_passed hc)
   · exact joinIds_passed tasks t hr id (List.mem_filter.mpr ⟨hid, by simpa using hc⟩)
 
 /-! ## What `taskAttested` false names -/

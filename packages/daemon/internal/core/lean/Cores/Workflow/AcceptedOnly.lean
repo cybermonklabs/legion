@@ -844,6 +844,7 @@ theorem pre_acc {t : Core.Time} {r : Report} {st : Stepping} (h : C5Reach.Pre s 
     unfold takenWith
     exact AccIn.closeOwed acc_nil
   | keep _ _ _ ih => exact AccIn.keepAttestations ih
+  | keepParts _ _ ih => exact ih
   | merger _ _ _ ih => exact AccIn.mergerCompleted ih
   | plain f hq _ ih => exact acc_quiet ih hq
   | rows _ _ ih => exact ih

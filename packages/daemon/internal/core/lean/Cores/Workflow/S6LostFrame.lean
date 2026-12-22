@@ -60,7 +60,7 @@ theorem lw_update {x : Stepping} {issue tree owner : String} {generation : Int64
     {closeHeld : Bool} {entries : List RoleEntry} {agentWaiters : List AgentWaiter} {runningAgentsKnown : Bool}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool}
     {ownState : String} {openStep : StepEntry} {effects : List Effect} {at' : Core.Time} (h : Lw W x) :
-    Lw W ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, evidence, told,
+    Lw W ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, x.s.partsOnly, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, mergerOwed,
@@ -554,6 +554,12 @@ theorem Lw.settleSignOffs {st : Stepping} (h : Lw W st) : Lw W (settleSignOffs s
 /-- The settle of the attestations writes no lost-worker point in its rounds or in deferred verification. -/
 theorem Lw.settleAttestations {st : Stepping} (h : Lw W st) : Lw W (settleAttestations st) :=
   SettleRepeat.settle_inv_of (Lw W) (fun _ hx => Lw.settlePass hx) (fun _ hx => Lw.settleSignOffs hx)
+    (fun y hy => SettleRepeat.settleParts_inv (Lw W)
+      (fun b i _ _ hb => by
+        unfold Workflow.returnSubOwner
+        apply Lw.enter
+        exact Lw.mootOwed hb)
+      (fun _ _ _ hb => lw_emit hb) y hy)
     (fun x hx => by
       unfold Workflow.verifyUnmerged
       split
@@ -629,6 +635,7 @@ theorem Reach.lw {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
     unfold takenWith
     exact Lw.closeOwed rfl
   | keep _ _ _ ih => exact Lw.keepAttestations ih
+  | keepParts _ _ ih => exact ih
   | merger _ _ _ ih => exact Lw.mergerCompleted ih
   | plain f _ _ ih => exact lw_emit ih
   | rows _ _ ih => exact ih

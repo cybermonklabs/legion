@@ -84,7 +84,7 @@ theorem runs_update_same {x : Stepping} {issue tree : String} {generation : Int6
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
     {mergeCannotLand : Bool} {awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
     {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
-    RunsAt a ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, evidence, told,
+    RunsAt a ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, x.s.partsOnly, evidence, told,
       pullRequest, implementer, movedAt, tasks, x.s.runs, rows, applied, owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, mergerOwed, awaitingPerson,
@@ -142,7 +142,7 @@ theorem runs_update_put {x : Stepping} {run : Run} {issue tree : String} {genera
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
     {mergeCannotLand : Bool} {awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
     {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
-    RunsAt a ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, evidence, told,
+    RunsAt a ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, x.s.partsOnly, evidence, told,
       pullRequest, implementer, movedAt, tasks, putRun x.s.runs run, rows, applied, owed, lastEffect,
       outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld,
       entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, mergerOwed,
@@ -164,7 +164,7 @@ theorem runs_update_map {x : Stepping} {issue tree : String} {generation : Int64
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits : Bool}
     {mergeCannotLand : Bool} {awaitingPerson : Bool} {ownState : String} {openStep : StepEntry}
     {lostWorkers : List LostWorker} {effects : List Effect} {at_ : Core.Time} (h : RunsAt a x) :
-    RunsAt a ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, evidence, told,
+    RunsAt a ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, x.s.partsOnly, evidence, told,
       pullRequest, implementer, movedAt, tasks, x.s.runs.map (fun run => { run with beforeWait := true }), rows, applied,
       owed, lastEffect, outOfWorkflow, ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath,
       resting, linked, closeHeld, entries, agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits,

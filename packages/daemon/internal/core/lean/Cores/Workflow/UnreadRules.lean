@@ -262,7 +262,8 @@ theorem merged_unread_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj 
     (ho : ownHeadCovered (st.s.tasks.getD j default) = false) :
     (returnLacking st).s.tasks.getD j default = st.s.tasks.getD j default ∧
     ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone ∧
-    inputDone (st.s.tasks.getD j default) = true ∧
+    inputDone (st.s.tasks.getD j default) =
+      (if (st.s.tasks.getD j default).bound.child != "" then (st.s.tasks.getD j default).boundReady else true) ∧
     ∀ u, inputsDone (st.s.tasks.set j { st.s.tasks.getD j default with state := TaskDone }) u =
       inputsDone st.s.tasks u := by
   have hr : returnsLacking st.s (st.s.tasks.getD j default) = false := by

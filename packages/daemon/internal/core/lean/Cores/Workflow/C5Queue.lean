@@ -185,10 +185,11 @@ theorem spec (x : List α) (v : β) (cmp : α → β → Ordering)
 
 end Queue
 
-/-- The copy's `put` keeps a list sorted by `R`, where `cmp` answers `.lt` exactly for `R`, `R` is transitive, a
-place neither below nor equal to `v` stands after it, and an equal place stands as `v` does. -/
-theorem put_pairwise {α : Type} [Inhabited α] {R : α → α → Prop} {cmp : α → α → Ordering}
-    (hlt : ∀ a b, cmp a b = .lt ↔ R a b) (htrans : ∀ a b c, R a b → R b c → R a c)
+/-- Replacing or inserting at the binary-search cut preserves a pairwise relation. The relation
+may allow equal keys; the search itself still uses a strict lower bound. -/
+theorem put_pairwise_of_lower_bound {α : Type} [Inhabited α] {R : α → α → Prop} {cmp : α → α → Ordering}
+    (hlt : ∀ a b, cmp a b = .lt → R a b) (htrans : ∀ a b c, R a b → R b c → R a c)
+    (hmono : ∀ a b c, R a b → cmp b c = .lt → cmp a c = .lt)
     (hgt : ∀ a b, cmp a b ≠ .lt → cmp a b ≠ .eq → R b a)
     (heq : ∀ a b, cmp a b = .eq → ∀ c, (R c a → R c b) ∧ (R a c → R b c))
     {l : List α} (hl : l.Pairwise R) (v : α) : (put l v cmp).Pairwise R := by
@@ -196,14 +197,14 @@ theorem put_pairwise {α : Type} [Inhabited α] {R : α → α → Prop} {cmp : 
     rw [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem h, Option.getD_some]
   have hR : ∀ q r (hq : q < l.length) (hr : r < l.length), q < r → R l[q] l[r] :=
     fun q r hq hr hqr => List.pairwise_iff_getElem.1 hl q r hq hr hqr
-  have hmono : ∀ q r, q ≤ r → r < l.length → cmp (l.getD r default) v = .lt → cmp (l.getD q default) v = .lt := by
+  have hsearch : ∀ q r, q ≤ r → r < l.length → cmp (l.getD r default) v = .lt → cmp (l.getD q default) v = .lt := by
     intro q r hqr hr h
     rcases Nat.lt_or_eq_of_le hqr with hqr | rfl
     · rw [hget q (by omega)]
       rw [hget r hr] at h
-      exact (hlt _ _).2 (htrans _ _ _ (hR q r (by omega) hr hqr) ((hlt _ _).1 h))
+      exact hmono _ _ _ (hR q r (by omega) hr hqr) h
     · exact h
-  obtain ⟨hle, hlo, hhi, hfound⟩ := Queue.spec l v cmp hmono
+  obtain ⟨hle, hlo, hhi, hfound⟩ := Queue.spec l v cmp hsearch
   unfold put
   generalize binarySearchFunc l v cmp = r at hle hlo hhi hfound ⊢
   obtain ⟨i, found⟩ := r
@@ -258,10 +259,94 @@ theorem put_pairwise {α : Type} [Inhabited α] {R : α → α → Prop} {cmp : 
       simp only [List.length_take] at hk
       have h := hlo k (by omega)
       rw [hget k (by omega)] at h
-      exact (hlt _ _).1 h
+      exact hlt _ _ h
     rcases List.mem_cons.1 hb with rfl | hb
     · exact hav
     · exact hsplit.2.2 a ha b hb
+
+/-- Strictly ordered insertion, used for the queue of held starts. -/
+theorem put_pairwise {α : Type} [Inhabited α] {R : α → α → Prop} {cmp : α → α → Ordering}
+    (hlt : ∀ a b, cmp a b = .lt ↔ R a b) (htrans : ∀ a b c, R a b → R b c → R a c)
+    (hgt : ∀ a b, cmp a b ≠ .lt → cmp a b ≠ .eq → R b a)
+    (heq : ∀ a b, cmp a b = .eq → ∀ c, (R c a → R c b) ∧ (R a c → R b c))
+    {l : List α} (hl : l.Pairwise R) (v : α) : (put l v cmp).Pairwise R :=
+  put_pairwise_of_lower_bound (fun a b => (hlt a b).1) htrans
+    (fun a b c hab hbc => (hlt a c).2 (htrans a b c hab ((hlt b c).1 hbc))) hgt heq hl v
+
+private theorem cmpThenTrans {α : Type} (f g : α → α → Ordering) [Std.TransCmp f] [Std.TransCmp g] :
+    Std.TransCmp (fun a b => (f a b).then (g a b)) where
+  eq_swap {a b} := by
+    rw [Std.OrientedCmp.eq_swap (cmp := f) (a := a) (b := b),
+      Std.OrientedCmp.eq_swap (cmp := g) (a := a) (b := b)]
+    cases f b a <;> cases g b a <;> rfl
+  isLE_trans {a b c} hab hbc := by
+    change ((f a b).then (g a b)).isLE at hab
+    change ((f b c).then (g b c)).isLE at hbc
+    change ((f a c).then (g a c)).isLE
+    have hab' : (f a b).isLE := by cases h : f a b <;> simp_all
+    have hbc' : (f b c).isLE := by cases h : f b c <;> simp_all
+    rcases Ordering.isLE_iff_eq_lt_or_eq_eq.mp hab' with ha | ha
+    · simp [Std.TransCmp.lt_of_lt_of_isLE ha hbc']
+    rcases Ordering.isLE_iff_eq_lt_or_eq_eq.mp hbc' with hb | hb
+    · simp [Std.TransCmp.lt_of_eq_of_lt ha hb]
+    · rw [Std.TransCmp.eq_trans ha hb]
+      exact Std.TransCmp.isLE_trans (cmp := g) (a := a) (b := b) (c := c)
+        (by simpa only [ha, Ordering.then] using hab) (by simpa only [hb, Ordering.then] using hbc)
+
+private theorem cmpOnTrans {α β : Type} [Ord β] [Std.TransOrd β] (field : α → β) :
+    Std.TransCmp (fun a b => compare (field a) (field b)) where
+  eq_swap := Std.OrientedCmp.eq_swap
+  isLE_trans := Std.TransOrd.isLE_trans
+
+abbrev rowKeyCompare (a b : Row) : Ordering :=
+  (compare a.task b.task).then ((compare a.place b.place).then (compare a.role b.role))
+
+private instance : Std.TransCmp rowKeyCompare := by
+  letI := cmpOnTrans Row.task
+  letI := cmpOnTrans Row.place
+  letI := cmpOnTrans Row.role
+  letI := cmpThenTrans (fun a b : Row => compare a.place b.place) (fun a b : Row => compare a.role b.role)
+  exact cmpThenTrans (fun a b : Row => compare a.task b.task)
+    (fun a b : Row => (compare a.place b.place).then (compare a.role b.role))
+
+/-- The loader orders rows by task, place and role (`workflowcore/load.go:707-709`). -/
+def RowsSorted (rows : List Row) : Prop :=
+  rows.Pairwise fun a b => (rowKeyCompare a b).isLE
+
+theorem RowsSorted.putRow {rows : List Row} (h : RowsSorted rows) (r : Row) :
+    RowsSorted (Workflow.putRow rows r) := by
+  change (put rows r rowKeyCompare).Pairwise (fun a b => (rowKeyCompare a b).isLE)
+  exact put_pairwise_of_lower_bound
+    (cmp := rowKeyCompare) (R := fun a b => (rowKeyCompare a b).isLE)
+    (fun _ _ => Ordering.isLE_of_eq_lt)
+    (fun _ _ _ => Std.TransCmp.isLE_trans (cmp := rowKeyCompare))
+    (fun _ _ _ => Std.TransCmp.lt_of_isLE_of_lt (cmp := rowKeyCompare))
+    (fun a b hn he => by
+      have hg : rowKeyCompare a b = .gt := by
+        cases hc : rowKeyCompare a b <;> simp_all
+      exact Ordering.isLE_of_eq_lt (Std.OrientedCmp.lt_of_gt hg))
+    (fun a b he c => ⟨
+      fun h => by simpa only [← Std.TransCmp.congr_right (cmp := rowKeyCompare) (a := c) he] using h,
+      fun h => by simpa only [← Std.TransCmp.congr_left (cmp := rowKeyCompare) (c := c) he] using h⟩) h r
+
+theorem RowsSorted.lowerBound {rows : List Row} (h : RowsSorted rows) (v : Row) :
+    ∀ i < (binarySearchFunc rows v rowKeyCompare).1, rowKeyCompare (rows.getD i default) v = .lt := by
+  refine (Queue.spec rows v rowKeyCompare ?_).2.1
+  intro i j hij hj hlt
+  rcases Nat.lt_or_eq_of_le hij with hij | rfl
+  · have hi : i < rows.length := Nat.lt_trans hij hj
+    have hij' := List.pairwise_iff_getElem.mp h i j hi hj hij
+    simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi, List.getElem?_eq_getElem hj,
+      Option.getD_some] at hlt ⊢
+    exact Std.TransCmp.lt_of_isLE_of_lt (cmp := rowKeyCompare) hij' hlt
+  · exact hlt
+
+theorem RowsSorted.mapKeys {rows : List Row} (h : RowsSorted rows) (f : Row → Row)
+    (hf : ∀ a b, rowKeyCompare (f a) (f b) = rowKeyCompare a b) :
+    RowsSorted (rows.map f) := by
+  unfold RowsSorted at *
+  rw [List.pairwise_map]
+  exact h.imp fun hh => by simpa only [hf] using hh
 
 /-! ## `waitAgent`'s insert -/
 

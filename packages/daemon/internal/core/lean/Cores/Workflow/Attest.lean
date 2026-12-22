@@ -137,19 +137,21 @@ def implementationInputs (tasks : List Task) (t : Task) : List String := Id.run 
       inputs := inputs ++ [u.id]
   return inputs
 
-/-- The step reads its plan's explicit implementing targets. Ordinary needs do not select
-attestation targets. A step also reads its own implementation strictly after the last
-implementation place (`workflow/attest.go`, `plannedAttestedInputs`). -/
-def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
+/-- Go's `plannedAttestedInputs` (`attest.go:421–427`): named targets in plan order, and
+the task's own implementation strictly after the last implementation place. -/
+def plannedAttestedInputs (tasks : List Task) (t : Task) (place : Int64) : List String :=
   let (step, ok) := stepAt t place
   let last := lastImplementation t
-  if !s.attests || !ok || !step.attests || step.role == "acceptance" || step.owner then []
+  if !ok || !step.attests || step.role == "acceptance" || step.owner then []
   else
     let own := if last != 0 && place > last then [t.id] else []
     let others := (t.attestationTargets.getD []).eraseDups.filter fun id =>
-      let (input, found) := taskOf s.tasks id
+      let (input, found) := taskOf tasks id
       id != t.id && found && implements input && !input.endedUnmerged
     own ++ others
+
+def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
+  if !s.attests then [] else plannedAttestedInputs s.tasks t place
 
 def taskAttestsInput (s : State) (t : Task) (id : String) : Bool :=
   (List.range t.line.length).any fun i => (attestedInputs s t (Int64.ofNat (i + 1))).contains id
@@ -196,10 +198,14 @@ theorem carriedUnmerged_passed {u : Task} (h : carriedUnmerged u = true) : steps
   simp only [Bool.and_eq_true] at h
   exact h.2
 
+/-- Go's `subOwnerTask` (`sub_owner.go:46-48`): only the first role designates a group. -/
+def subOwnerTask (t : Task) : Bool :=
+  t.line.head?.any fun step => step.role == SubOwner
+
 /-- Go's `noWork` (`attest.go:378-381`): a task with no needs, implementation, or pull request, on a
 nonempty line with no review step. -/
 def noWork (t : Task) : Bool :=
-  t.needs.isEmpty && !t.line.isEmpty && !implements t && t.pullState == "" && t.pullHead == "" &&
+  t.needs.isEmpty && !t.line.isEmpty && !subOwnerTask t && !implements t && t.pullState == "" && t.pullHead == "" &&
     !t.line.any (fun step => step.phase == Reviewing)
 
 /-- Go's `joinsAsNothing` (`attest.go:387-389`): a carried unmerged need, or a need with no work
@@ -223,6 +229,11 @@ def joinInputsAt (tasks : List Task) (t : Task) (ids : List String) : List Input
   let mut inputs : List Input := []
   for id in ids do
     let (need, ok) := taskOf tasks id
+    if ok && need.bound.child != "" then
+      if !need.boundReady then return ([], false)
+      for head in need.boundHeads do
+        inputs := putInput inputs { key := "sub-workflow:" ++ id ++ ":" ++ head.key, head := head.head }
+      continue
     if !ok || need.passedHead == "" || !stepsPassed need &&
         (!inputPassed need || !taskAttestsInput { (default : State) with attests := true, tasks } t id) then
       return ([], false)
@@ -774,10 +785,77 @@ issue reaches verifying, whose checks raise a defect of main's. It is done only 
 def standsOnMain (t : Task) : Bool :=
   stepsPassed t && onMain t
 
-/-- Go's `inputDone`: `need` holds no task that needs it, nor the merge's gate: it is done or verifying, or stands as on
-main (`standsOnMain`). -/
+/-- Go's `inputDone` (`attest.go:247`): a bound task uses its child's readiness; another task
+is ready once done, verifying or already on main. -/
 def inputDone (need : Task) : Bool :=
-  isDone need || standsOnMain need
+  if need.bound.child != "" then need.boundReady else isDone need || standsOnMain need
+
+/-- Go's `partOf` (`sub_owner.go:79-91`); the task count bounds the enclosing-group walk. -/
+def partOf (tasks : List Task) (group : String) : Nat → Task → Bool
+  | 0, _ => false
+  | n + 1, part =>
+    if part.partOf == group then true
+    else
+      let (parent, found) := taskOf tasks part.partOf
+      if found && parent.partOf != "" then partOf tasks group n parent else false
+
+/-- Go's `partsOf` (`sub_owner.go:50-77`): all descendants must be ready, but only direct part
+sinks contribute heads; every bound descendant contributes its report revision. -/
+def partsOf (tasks : List Task) (group : String) : List Task × PartsRead × Bool := Id.run do
+  let mut parts := []
+  let mut inputs := []
+  let mut bound := []
+  let mut ready := true
+  for t in tasks do
+    if t.partOf == "" || !partOf tasks group tasks.length t then continue
+    parts := parts ++ [t]
+    ready := ready && inputDone t
+    if t.bound.child != "" then bound := bound ++ [t.bound]
+    if t.partOf != group || tasks.any (fun sibling => sibling.partOf == group && sibling.needs.contains t.id) then
+      continue
+    if t.bound.child != "" then
+      for h in t.boundHeads do
+        inputs := inputs ++ [{ (default : PartInput) with task := t.id, repo := h.key, head := h.head }]
+    else if t.passedHead != "" then
+      inputs := inputs ++ [{ (default : PartInput) with task := t.id, head := t.passedHead }]
+  return (parts, { (default : PartsRead) with inputs := inputs, bound := bound }, ready)
+
+def PartInput.input (p : PartInput) : Input :=
+  { key := if p.repo == "" then p.task else "sub-workflow:" ++ p.task ++ ":" ++ p.repo, head := p.head }
+
+/-- Go's `checkPartsReport` (`sub_owner.go:93-127`): no report key is spent before this check. -/
+def checkPartsReport (s : State) (t : Task) (r : Report) : Option Refusal := Id.run do
+  let (parts, want, ready) := partsOf s.tasks t.id
+  let reject (code words : String) : Option Refusal := some { status := 409, code := code, words := words }
+  if parts.isEmpty then
+    return reject "TASK_HAS_NO_PARTS" s!"task {t.id} has no parts in the selected plan; register its parts before reporting"
+  if !ready then
+    let waiting := (parts.filter (fun p => !inputDone p)).map (·.id)
+    return reject "PARTS_NOT_DONE" s!"task {t.id} still waits for parts {String.intercalate ", " waiting}; report after they finish"
+  let notJoined := reject "PARTS_NOT_JOINED" s!"task {t.id} must report a commit checked to contain its part heads"
+  let some read := r.parts | return notJoined
+  if r.commit == "" || read.head != r.commit then return notJoined
+  if want.inputs != read.inputs || want.bound != read.bound then
+    return reject "REPORT_STALE" s!"the parts of task {t.id} changed during the read; report again against their current heads"
+  if !read.missing.isEmpty then
+    return reject "PARTS_NOT_JOINED" s!"the commit of task {t.id} lacks parts {String.intercalate ", " read.missing}; join their work or add a part that needs them and resolves the conflicts, then report again"
+  return none
+
+def partVisit (s : State) (t : Task) : String :=
+  s!"{s.issue}:{s.generation}:{t.id}:{t.pass}:"
+
+/-- Go's `partsReportVisit` (`sub_owner.go:147-155`): identify the completed stand-in report
+by its entry and row, independent of returns to later steps. -/
+def partsReportVisit (s : State) (t : Task) : String :=
+  let row := rowAt s.rows t.id 1 SubOwner
+  if row.completed == 0 then "" else
+    let run := (entryRun s.runs t.id 1 SubOwner).1
+    s!"{s.issue}:{s.generation}:{t.id}:{run.entry}:{row.completed}:{goQuote row.commit}:{goQuote row.record}:"
+
+/-- Go's `partFence` (`sub_owner.go:146-152`), which also distinguishes a same-head return. -/
+def partFence (parts : List Task) : String :=
+  String.join (parts.map fun p =>
+    s!"{goQuote p.id}:{p.pass}:{goQuote p.passedHead}:{goQuote p.bound.child}:{p.bound.reportRevision};")
 
 def inputsDone (tasks : List Task) (t : Task) : Bool :=
   t.needs.all fun id => (taskOf tasks id).2 && inputDone (taskOf tasks id).1
@@ -881,7 +959,9 @@ def gateInputReady (t : Task) : Bool :=
   inputDone t || (t.state == TaskPassed && t.passedHead != "" && !merges t)
 
 def gateInputsReady (tasks : List Task) (t : Task) : Bool :=
-  !tasks.any (fun u => u.id != t.id && !gateInputReady u && reads tasks t.id u.id)
+  !tasks.any (fun u =>
+    (u.partOf != "" && !inputDone u && partOf tasks t.id tasks.length u) ||
+    (u.id != t.id && !gateInputReady u && reads tasks t.id u.id))
 
 def readInputsReady (s : State) (t : Task) : Bool :=
   if waitsAtMergeGate t then gateInputsReady s.tasks t else inputsDone s.tasks t
@@ -889,7 +969,7 @@ def readInputsReady (s : State) (t : Task) : Bool :=
 /-- The current plan still names this input at the attester's recorded step. -/
 def attestationNamed (tasks : List Task) (a : Attestation) : Bool :=
   let (attester, found) := taskOf tasks a.attester
-  found && (attestedInputs { (default : State) with tasks := tasks, attests := true } attester a.position).contains a.task
+  found && (plannedAttestedInputs tasks attester a.position).contains a.task
 
 theorem implementationInputs_congr_needs {tasks : List Task} {t u : Task} (h : t.needs = u.needs) :
     implementationInputs tasks t = implementationInputs tasks u := by
@@ -948,6 +1028,11 @@ def readInputs (s : State) (t : Task) : List Input × Bool := Id.run do
   if !ready then
     return ([], false)
   let mut inputs := inputs
+  if subOwnerTask t then
+    let (_, read, ready) := partsOf s.tasks t.id
+    if !ready then return ([], false)
+    for p in read.inputs do
+      inputs := putInput inputs p.input
   for «in» in neededAttestationHeads s t do
     inputs := putInput inputs «in»
   return (inputs, true)
@@ -1103,6 +1188,12 @@ theorem doneState_noWork (s : State) (t : Task) (h : noWork t = true) : doneStat
 example : let s := { (default : State) with attests := true }
     doneState s acceptanceOnly = TaskDone ∧ doneState s implementingOnly = TaskPassed := by
   decide +kernel
+
+def checksOtherTasks (s : State) (t : Task) : Bool :=
+  t.partOf == "" && !s.partsOnly
+
+def otherTasksReady (s : State) (t : Task) : Bool :=
+  !checksOtherTasks s t || s.tasks.all (fun u => u.id == t.id || inputDone u)
 
 /-- The merge gate and whether its ancestry read is due (`workflow/attest.go`,
 `MergeGateJudgement`). Direct inputs can allow a read before transitive inputs are ready. -/

@@ -28,16 +28,17 @@ set_option linter.unusedSimpArgs false
 theorem view_eq {u v : Task} (h : view u = view v) :
     u.id = v.id ∧ u.needs = v.needs ∧ u.line = v.line ∧ u.passedHead = v.passedHead ∧
       u.joinedHead = v.joinedHead ∧ stepsPassed u = stepsPassed v ∧ u.endedUnmerged = v.endedUnmerged ∧
-      noWork u = noWork v := by
+      noWork u = noWork v ∧ u.bound.child = v.bound.child ∧ u.boundHeads = v.boundHeads ∧
+      u.boundReady = v.boundReady := by
   simp only [view, Prod.mk.injEq] at h
   exact ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2.1, h.2.2.2.2.2.1, h.2.2.2.2.2.2.1,
-    h.2.2.2.2.2.2.2.2⟩
+    h.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.1, h.2.2.2.2.2.2.2.2.2.2.1⟩
 
 theorem view_targets {u v : Task} (h : view u = view v) : u.attestationTargets = v.attestationTargets :=
-  congrArg (fun x => x.2.2.2.2.2.2.2.1) h
+  congrArg (fun x => x.2.2.2.2.2.2.2.2.2.2.2) h
 
 theorem joinsAsNothing_view {u v : Task} (h : view u = view v) : joinsAsNothing u = joinsAsNothing v := by
-  obtain ⟨-, -, -, hp, -, hs, he, hw⟩ := view_eq h
+  obtain ⟨-, -, -, hp, -, hs, he, hw, -, -, -⟩ := view_eq h
   simp only [joinsAsNothing, carriedUnmerged, hp, hs, he, hw]
 
 theorem ids_of_view {a b : List Task} (h : a.map view = b.map view) : a.map (·.id) = b.map (·.id) := by
@@ -166,8 +167,8 @@ theorem joinInputs_view {a b : List Task} (h : a.map view = b.map view) (t : Tas
   obtain ⟨v, ok'⟩ := q
   dsimp only at hok hv ⊢
   subst hok
-  obtain ⟨-, -, -, hp, hj, hs, -⟩ := view_eq hv
-  rw [hp, hj, hs]
+  obtain ⟨-, -, -, hp, hj, hs, -, -, hb, hh, hr⟩ := view_eq hv
+  rw [hp, hj, hs, hb, hh, hr]
 
 theorem joinedCurrent_view {a b : List Task} (h : a.map view = b.map view) (t : Task) :
     joinedCurrent a t = joinedCurrent b t := by

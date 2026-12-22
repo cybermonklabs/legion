@@ -180,7 +180,7 @@ theorem settle_passes_rejects : ¬ SettlePassesAt broken := by
   rw [show R = releaseVerifying { s := s0, effects := [], «at» := 300 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
   have hK := hA.kept
-  have hA0 := hA.idle (Or.inr ⟨rfl, by decide +kernel⟩)
+  have hA0 := hA.idle (Or.inr ⟨rfl, rfl, by decide +kernel⟩)
   rw [verifyUnmerged_of_guard_false _ (by decide +kernel)] at hA0
   subst hA0
   have hfin : ∀ k, k < s0.tasks.length → ¬ SettlePasses.HeldAtRetro (s0.tasks.getD k default) := by decide +kernel

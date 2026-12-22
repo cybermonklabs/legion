@@ -548,6 +548,12 @@ a task only by an owe. -/
 theorem AddsOwes.settleAttestations {a x : Stepping} (h : AddsOwes a x) : AddsOwes a (settleAttestations x) :=
   SettleRepeat.settle_inv_of (AddsOwes a) (fun _ hx => AddsOwes.settlePass hx)
     (fun _ hx => AddsOwes.settleSignOffs hx)
+    (fun y hy => SettleRepeat.settleParts_inv (AddsOwes a)
+      (fun b i _ _ hb => by
+        unfold Workflow.returnSubOwner
+        apply AddsOwes.enter
+        exact AddsOwes.mootOwed (by decide) hb)
+      (fun _ _ _ hb => AddsOwes.emit (by not_run_end) hb) y hy)
     (fun y hy => by
       unfold Workflow.verifyUnmerged
       split
@@ -731,9 +737,11 @@ theorem settle_run_end_coverage :
 example :
     let s : State := { default with
       generation := 3, lastEffect := 9, owed := [C5Witness.owedAt 1 Planner "p"],
-      openRuns := [{ generation := 2, task := "a", place := 1, role := Planner, claim := "p", entry := 1,
+      openRuns := [{
+        generation := 2, task := "a", place := 1, role := Planner, claim := "p", entry := 1
         retroOpen := false }],
-      tasks := [{ (default : Task) with id := "a", «at» := 3, state := TaskDone,
+      tasks := [{ (default : Task) with
+        id := "a", «at» := 3, state := TaskDone
         line := [{ (default : LineStep) with phase := Planning, role := Planner, claim := "p" },
                  { (default : LineStep) with phase := Accepting, role := Architect, owner := true }] }] }
     let out := step s (NewSettle 300)

@@ -829,6 +829,12 @@ theorem KeepsStarts.settleAttestations {a x : Stepping} (h : KeepsStarts a x) :
     KeepsStarts a (settleAttestations x) :=
   SettleRepeat.settle_inv_of (KeepsStarts a) (fun _ hx => KeepsStarts.settlePass hx)
     (fun _ hx => KeepsStarts.settleSignOffs hx)
+    (fun y hy => SettleRepeat.settleParts_inv (KeepsStarts a)
+      (fun b i _ _ hb => by
+        unfold Workflow.returnSubOwner
+        apply KeepsStarts.enter
+        exact KeepsStarts.mootOwed hb)
+      (fun _ _ _ hb => KeepsStarts.emit hb) y hy)
     (fun y hy => by
       unfold Workflow.verifyUnmerged
       split
@@ -1044,6 +1050,7 @@ theorem pre_keepsStarts {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     unfold takenWith
     exact KeepsStarts.closeOwed (KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl)
   | keep _ _ _ ih => exact KeepsStarts.keepAttestations ih
+  | keepParts _ _ ih => exact KeepsStarts.mk ih rfl rfl rfl
   | merger _ _ _ ih => exact KeepsStarts.mergerCompleted ih
   | plain f _ _ ih => exact KeepsStarts.emit ih
   | rows _ _ ih => exact KeepsStarts.mk ih rfl rfl rfl

@@ -743,7 +743,7 @@ def stuckRound (st : Stepping) (t : Task) (row : Row) (before r : Round) : Stepp
   st := (emit st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with
-      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := byCompletion,
+      to := ownerOfTask st.s t, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := byCompletion,
       why := r.reason, topic } }).2
   return st
 
@@ -956,10 +956,103 @@ def settleSignOffs (st : Stepping) : Stepping := Id.run do
     st := acceptedMove step.phase t st.effects.length (moveOn st ti (acceptedReport st.s t) default worked)
   return st
 
-/-- One round of Go's loop in `settleAttestations`: the owner's sign-off pass (`settleSignOffs`), then the whole pass
-of the attestation settle (`settlePass`). -/
+/-- Go's `keepPartsReport` (`sub_owner.go:129-139`), reached only after `checkPartsReport`. -/
+def keepPartsReport (st : Stepping) (ti : Nat) (r : Report) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  let (parts, _, _) := partsOf st.s.tasks t.id
+  let mark : Told := { kind := KeptPartsReport, key := partsReportVisit st.s t ++ partFence parts }
+  let inputs := (r.parts.map (·.inputs)).getD []
+  let t := { t with
+    passedHeadOnMain := t.passedHeadOnMain && t.passedHead == r.commit
+    passedHead := r.commit
+    joinedHead := r.commit
+    joinedInputs := inputs.foldl (fun joined p => putInput joined p.input) t.joinedInputs }
+  { st with s.told := putTold st.s.told mark, s.tasks := putTask st.s.tasks ti t }
+
+/-- At the checked report cut, the group's heads and sink inputs are written before any
+move. The only other write is the fence of the report whose row already stands. -/
+theorem keepPartsReport_fields (st : Stepping) (ti : Nat) (r : Report) (hi : ti < st.s.tasks.length) :
+    let t := st.s.tasks.getD ti default
+    let out := keepPartsReport st ti r
+    let group := out.s.tasks.getD ti default
+    group.passedHead = r.commit ∧ group.joinedHead = r.commit ∧
+    group.joinedInputs = ((r.parts.map (·.inputs)).getD []).foldl
+      (fun inputs p => putInput inputs p.input) t.joinedInputs ∧
+    out.s.told = putTold st.s.told {
+      kind := KeptPartsReport, key := partsReportVisit st.s t ++ partFence (partsOf st.s.tasks t.id).1 } ∧
+    out.s.applied = st.s.applied ∧ out.effects = st.effects := by
+  simp only [keepPartsReport, putTask, List.getD_eq_getElem?_getD, List.getElem?_set_self hi, Option.getD_some,
+    and_self]
+
+/-- Go's `returnSubOwner` (`sub_owner.go:184-192`): invalidate the group's old start and enter its
+first step at a new visit. -/
+def returnSubOwner (st : Stepping) (ti : Nat) : Stepping :=
+  let t := st.s.tasks.getD ti default
+  let st := mootOwed st (fun o => o.task == t.id) Core.EntrySuperseded
+  let t := { t with «at» := 1, state := TaskRunning, wait := "", pass := t.pass + 1, passedHeadOnMain := false }
+  let st := { st with s.tasks := putTask st.s.tasks ti t, s.movedAt := st.«at» }
+  enter st t true default "A part of this task returned. Join the current parts and report again." default
+
+def partsDoneWords (t : Task) (parts : List Task) (read : PartsRead) : String :=
+  let lines := read.inputs.map fun p =>
+    let part := (taskOf parts p.task).1
+    if p.repo != "" then s!"Part {p.task}: sub-workflow {part.bound.child} {p.repo}@{p.head}\n"
+    else s!"Part {p.task}: {part.branch} @ {p.head}\n"
+  s!"Task: {t.id}\nBranch: {t.branch}\n" ++ String.join lines ++ "Join these heads into your task branch." ++
+    (if merges t then " Open the task's pull request." else "") ++
+    " Report the joined commit with handoff_complete."
+
+def settlePart (st : Stepping) (ti : Nat) : Stepping := Id.run do
+  let t := st.s.tasks.getD ti default
+  if !subOwnerTask t || t.«at» == 0 then return st
+  let (parts, read, ready) := partsOf st.s.tasks t.id
+  let fence := partFence parts
+  let visit := partsReportVisit st.s t
+  if visit != "" && st.s.told.any (fun m => m.kind == KeptPartsReport && m.key.startsWith visit) then
+    if (!ready || !st.s.told.any (fun m => m.kind == KeptPartsReport && m.key == visit ++ fence)) && !onMain t then
+      return returnSubOwner st ti
+    return st
+  if t.state != TaskRunning || t.«at» != 1 || t.wait != "" || !ready || parts.isEmpty then return st
+  let key := partVisit st.s t ++ fence
+  if st.s.told.any (fun m => m.kind == ToldPartsDone && m.key == key) then return st
+  let mark : Told := { kind := ToldPartsDone, key := key }
+  let marked := { st with s.told := putTold st.s.told mark }
+  let notice : Notice := { (default : Notice) with
+    to := ownerOfTask st.s t, kind := NoticePartsDone, task := t.id, place := t.«at»
+    role := SubOwner, phase := StepPhase, why := partsDoneWords t parts read }
+  return (emit marked { (default : Effect) with kind := EffectNotice, notice := notice }).2
+
+/-- Go's `settleParts` (`sub_owner.go:154-182`): return groups with a changed report fence, or tell
+the waiting sub-owner once per visit and ready part fence. -/
+def settleParts (st : Stepping) : Stepping := Id.run do
+  if st.s.lingers || st.s.outOfWorkflow || aTaskVerifies st.s.tasks then return st
+  let mut st := st
+  for ti in [0:st.s.tasks.length] do
+    st := settlePart st ti
+  return st
+
+theorem settleParts_of_lingers (st : Stepping) (h : st.s.lingers = true) : settleParts st = st := by
+  simp [settleParts, h]
+
+theorem settlePart_cases (st : Stepping) (ti : Nat) :
+    settlePart st ti = st ∨ (settlePart st ti = returnSubOwner st ti ∧
+      subOwnerTask (st.s.tasks.getD ti default) = true ∧ onMain (st.s.tasks.getD ti default) = false) ∨
+      ∃ mark notice, settlePart st ti =
+        (emit { st with s.told := putTold st.s.told mark } { (default : Effect) with
+          kind := EffectNotice, notice := notice }).2 := by
+  unfold settlePart
+  dsimp only
+  repeat' split
+  all_goals first
+    | exact Or.inl rfl
+    | exact Or.inr (Or.inr ⟨_, _, rfl⟩)
+    | refine Or.inr (Or.inl ⟨rfl, ?_, ?_⟩) <;>
+        simp_all only [Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true', not_or, Bool.not_eq_false]
+
+/-- One round in Go's `settleAttestations` (`attest.go:1140-1151`): check parts, apply the owner's
+sign-offs, then run the attestation pass. -/
 def attestRound (st : Stepping) : Stepping :=
-  settlePass (settleSignOffs st)
+  settlePass (settleSignOffs (settleParts st))
 
 /-- Go's loop in `settleAttestations`: the round again, at most `fuel` rounds, returning early when a round changes
 nothing. A round changes nothing where it emits no effect, makes no task done and sets no task waiting for a verifying
@@ -972,13 +1065,15 @@ def settleRounds : Nat → Stepping → Stepping
         verifyingWaits next.s.tasks == verifyingWaits st.s.tasks then next
     else settleRounds fuel next
 
-/-- The guard in Go's `verifyUnmerged` (`attest.go:1148-1157`). A task with work is allowed only if
-some task needs it, and every task must be named, done, and have no merge step. -/
+/-- Go's `verifyUnmerged` guard (`attest.go:1161-1176`). A bound task uses its child's readiness
+even if its listed steps are done. A parts-only plan has no independent verifying wait. -/
 def canVerifyUnmerged (s : State) : Bool :=
-  s.ownState == "" && !s.lingers && !s.tasks.isEmpty &&
+  s.ownState == "" && !s.lingers && !s.partsOnly && !s.tasks.isEmpty &&
     s.tasks.all (fun t =>
-      let needed := s.tasks.any (fun u => u.needs.contains t.id)
-      t.id != "" && t.state == TaskDone && !merges t && (needed || noWork t))
+      let needed := t.partOf != "" || s.tasks.any (fun u => u.needs.contains t.id)
+      let bound := t.bound.child != ""
+      let done := if bound then t.boundReady else t.state == TaskDone
+      t.id != "" && done && !merges t && (needed || noWork t || bound))
 
 /-- Go's `verifyUnmerged` (`attest.go:1148-1160`): enter the issue's verifying wait without a merge. -/
 def verifyUnmerged (st : Stepping) : Stepping :=
@@ -1002,16 +1097,16 @@ theorem verifyUnmerged_again (st : Stepping) : verifyUnmerged (verifyUnmerged st
   · rename_i h
     simpa using h
 
-/-- Go's `settleAttestations`: the round (`attestRound`: the owner's sign-off pass, then the attestation pass) repeated,
-reaching a fixpoint in at most one round more than the task count (`SettleFixpoint.settle_bound_rounds`) and returning early
-when a round changes nothing. A task a round's own moves made finishable, rejoinable or releasable is settled in the
-same settle, a sign-off's move, which records the accepted step's head and can leave a task that needs it with a join
-no longer current, is followed by the pass that joins that task again (CHECK's S4OnMain witness of 2026-12-20 11:55Z,
-`Witnesses/SignOffSettleUnfixed.lean`), and the settle's result is a fixpoint of the round
-(`SettleFixpoint.settle_fixpoint`), also where the bound is reached right after a round that changed something.
-Go defers `verifyUnmerged` (`attest.go:1126-1128`), so it runs once after the rounds, including an early return. -/
+
+/-- Go's settle budget (`attest.go:1228–1236`, `6aa82d27`): a group's return can use a
+round and leave its renewed parts notice for another. -/
+def settleFuel (tasks : List Task) : Nat :=
+  tasks.length + 1 + 2 * tasks.countP subOwnerTask
+
+/-- Go's `settleAttestations` (`attest.go:1227–1246`): run part handling, sign-offs and
+attestation until the round is quiet or the budget is spent, then apply deferred verification. -/
 def settleAttestations (st : Stepping) : Stepping :=
-  verifyUnmerged (settleRounds (st.s.tasks.length + 1) st)
+  verifyUnmerged (settleRounds (settleFuel st.s.tasks) st)
 
 private def doneWithoutWork : Stepping :=
   { s := { (default : State) with
@@ -1033,6 +1128,14 @@ example : let lingering := { doneWithoutWork with s.lingers := true }
 
 example : let verifying := { doneWithoutWork with s.ownState := Verifying }
     (settleAttestations verifying).s = verifying.s ∧ (settleAttestations verifying).effects = [] := by
+  decide +kernel
+
+-- A bound group's own task can be done before its child: only the child's readiness decides.
+example :
+    let t : Task := { (default : Task) with id := "a", state := TaskDone, bound := { child := "LEG-8" } }
+    let st := { doneWithoutWork with s.tasks := [t] }
+    canVerifyUnmerged st.s = false ∧
+      canVerifyUnmerged { st.s with tasks := [{ t with state := TaskRunning, boundReady := true }] } = true := by
   decide +kernel
 
 /-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570): a held completion's pull request that can change no
@@ -1168,6 +1271,19 @@ def writesAcceptance (s : State) (t : Task) (row : Row) : Bool :=
   let (step, ok) := stepAt u row.place
   ok && step.phase == Accepting
 
+/-- Go's `partsReport` guard (`step.go:179`): only a current report at the group's first step. -/
+def isPartsReport (t : Task) (place : Int64) (r : Report) (current : Bool) : Bool :=
+  current && place == 1 && r.role == SubOwner && subOwnerTask t
+
+def partsReportRefusal (s : State) (t : Task) (r : Report) (partsReport : Bool) : Option Refusal :=
+  if partsReport then checkPartsReport s t r else none
+
+@[simp] theorem isPartsReport_late (t : Task) (place : Int64) (r : Report) :
+    isPartsReport t place r false = false := rfl
+
+@[simp] theorem partsReportRefusal_off (s : State) (t : Task) (r : Report) :
+    partsReportRefusal s t r false = none := rfl
+
 /-- Go's `report` (`step.go`). It tests no key Applied holds and no write of the route: the runner's contracts make
 both unreachable (LEGION, 2026-12-18 23:12Z, INFRA-6532 (a) and (b)), all cited at 0d2156a2.
 
@@ -1268,12 +1384,17 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
   let (kept, code, words) := attestationOf s t row entry r current lateReview
   if code != "" then
     return refuse st 409 code words
+  let partsReport := isPartsReport t place r current
+  if let some refusal := partsReportRefusal s t r partsReport then
+    return refuse st refusal.status refusal.code refusal.words
   let (word, writer) := handoffOf reported
   let mut word := word
   let takes := word != "" && writer == r.role
+  if partsReport && r.record != "" then
+    word := SubOwner
   if takes && r.body == "" then
     return refuse st 400 "HANDOFF_REPORT_REQUIRED" (reportRequiredWords r.role reported s.issue word)
-  if !takes && r.body != "" then
+  if !takes && !partsReport && r.body != "" then
     return refuse st 400 "HANDOFF_REPORT_UNEXPECTED" (reportUnexpectedWords r.role reported s.issue)
   -- Rule 16: a rating refuses nothing; rule 17 writes it only when the report ends the retro.
   let endsRetro := current && stands == Retro
@@ -1295,6 +1416,8 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
     o.entry == entry.entry) Core.Advanced
   if current && s.attests then
     st := keepAttestations st ti r kept
+  if partsReport then
+    st := keepPartsReport st ti r
   if !current then
     if r.role == Merger && (stands == Verifying || stands == Done) && owesMerger s t.id then
       st := mergerCompleted st t r entry
@@ -1305,7 +1428,7 @@ def report (s : State) («at» : Core.Time) (r : Report) : State × List Effect 
           task := entry.task, place := entry.place, role := r.role, claim := row.claim, entry := entry.entry,
           record := row.record } }).2
     return settleStep st
-  if !takes then
+  if !takes && (!partsReport || r.record == "") then
     word := ""
   let carried : Handoff := { word, version := row.version, role := row.role, session := row.session,
                              head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,

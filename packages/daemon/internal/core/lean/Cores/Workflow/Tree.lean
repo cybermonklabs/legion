@@ -34,9 +34,14 @@ where
     | [] => [x]
     | y :: ys => if compare x y == .gt then y :: insert x ys else x :: y :: ys
 
+/-- Go's `claimOf` (`tree.go:232-242`): an owner-run retro uses the task's claim
+when it has one, otherwise the issue's own architect. -/
+def retroOwnerClaim (s : State) (t : Task) : String :=
+  if t.ownerClaim != "" then t.ownerClaim else s.ownArchitect
+
 def claimOf (s : State) (t : Task) (place : Int64) : String :=
   let (step, _) := stepAt t place
-  if step.phase == Retro && t.ownersRetro then s.ownArchitect else step.claim
+  if step.phase == Retro && t.ownersRetro then retroOwnerClaim s t else step.claim
 
 def openChildHolds (p : Phase) : Bool :=
   p == Planning || p == Implementing || p == Testing || p == Reviewing || p == StepPhase || p == Accepting
@@ -212,7 +217,8 @@ def holdRetro (st : Stepping) (ti : Nat) (t : Task) (hold : RetroHold) (ended : 
     st := (emit st { (default : Effect) with
       kind := EffectNotice
       notice := { (default : Notice) with
-        to := st.s.owner, kind := NoticeRetroHeld, task := t.id, place := t.«at», role := heldRetroRole t, phase := Retro,
+        to := ownerOfTask st.s t, kind := NoticeRetroHeld, task := t.id, place := t.«at»,
+        role := heldRetroRole t, phase := Retro,
         why := retroHeldWords st.s.issue hold t.retroHeldMovedBack } }).2
   return st
 
@@ -254,7 +260,7 @@ def awaitChildren (st : Stepping) (ti : Nat) (t : Task) (movedBack : Bool) (carr
   st := (emit st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with
-      to := s.owner, kind := NoticeAwaitingChildren, task := t.id, place := t.«at», role := Architect, phase := «from»,
+      to := ownerOfTask s t, kind := NoticeAwaitingChildren, task := t.id, place := t.«at», role := Architect, phase := «from»,
       summary := carried.summary, verdict := carried.verdict,
       why := awaitingChildrenWords s.issue t cause s.openChildren } }).2
   return st

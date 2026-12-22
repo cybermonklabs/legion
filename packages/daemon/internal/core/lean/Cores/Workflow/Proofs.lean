@@ -272,7 +272,9 @@ def completedRow (s : State) (t : Core.Time) (r : Report) : Row :=
 def carried (s : State) (t : Core.Time) (r : Report) : Handoff :=
   let row := completedRow s t r
   let h := handoffOf (Case.reported s r)
-  { word := if (!(h.1 != "" && h.2 == r.role)) = true then "" else h.1, version := row.version, role := row.role,
+  { word := if Case.partsReport s r && r.record != "" then SubOwner
+      else if (!(h.1 != "" && h.2 == r.role)) = true then "" else h.1,
+    version := row.version, role := row.role,
     session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
     record := row.record }
 
@@ -299,6 +301,8 @@ def takenSt (s : State) («at» : Core.Time) (r : Report) : Stepping := Id.run d
     o.role == r.role && o.entry == (Case.entry s r).entry) Core.Advanced
   if Case.current s r && s.attests then
     st := keepAttestations st (Case.index s r) r (keptOf s r)
+  if Case.partsReport s r then
+    st := keepPartsReport st (Case.index s r) r
   return st
 
 /-- `report` from rule 17 on, with `report`'s branches in `report`'s order: what it does with a taken report,
@@ -369,26 +373,28 @@ theorem report_afterTaken {s : State} {t : Core.Time} {r : Report} (h : Taken s 
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6⟩ := RefusedLater.bools hR
+  obtain ⟨l1, l2, l3, l4, l5, l6, lparts⟩ := RefusedLater.bools hR
   by_cases hC : Current s r
   · have fc : Case.current s r = true := hC
-    simp only [Case.late, fc, Bool.true_and] at l3 l4
+    simp only [Case.partsRefusal, Case.partsReport, Case.late, fc, Bool.true_and] at l3 l4 l6 lparts
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
       takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, fwk]
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, lparts, fwk]
     simp only [apply_ite Id.run, Id.run_pure, apply_ite report.settleStep]
   · have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
     have hlf := RefusedLater.left hR hC
-    simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4
+    simp only [Case.partsRefusal, Case.partsReport, Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and]
+      at l3 l4 l6 lparts
     simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, ite_app2, report, afterTaken,
       takenSt, keptOf, worked, ended, carried, completedRow, deferredRead, ratedRow, Case.late]
     simp only [↓ite_serves hJ.1.1.1, ↓ite_worker fw1 fw2, ↓ite_entry hJ.entry_bools, ↓ite_return l2,
       Bool.false_eq_true, ↓reduceIte, Bool.not_true, Bool.not_false, Bool.true_and,
       Bool.and_true, Bool.false_and, Bool.and_false, Bool.true_or, Bool.or_true, Bool.false_or, Bool.or_false,
-      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, fwk, hlf]
+      Bool.and_self, bne_self_eq_false, Id.run_pure, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, lparts, fwk,
+      hlf, isPartsReport]
     done
 
 /-- info: 'Workflow.report_afterTaken' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -535,7 +541,7 @@ def roundOf (s : State) (t : Core.Time) (r : Report) : List Effect :=
 (`retroHeldMovedBack`). -/
 def retroHeldOf (s : State) (T : Task) (hold : RetroHold) : Effect :=
   noticeOf { (default : Notice) with
-    to := s.owner, kind := NoticeRetroHeld, task := T.id, place := T.«at», role := heldRetroRole T, phase := Retro,
+    to := ownerOfTask s T, kind := NoticeRetroHeld, task := T.id, place := T.«at», role := heldRetroRole T, phase := Retro,
     why := retroHeldWords s.issue hold T.retroHeldMovedBack }
 
 /-- A row's key: its task, place and role. -/
@@ -713,7 +719,7 @@ def Entry (B : Stepping) (i : Nat) (T' : Task) (movedBack : Bool) (c : Handoff) 
             report := c, reason }
           notice := { (default : Notice) with why := cause } },
         { noticeOf { (default : Notice) with
-          to := B.s.owner, kind := NoticeAwaitingChildren, task := T'.id, place := n, role := Architect,
+          to := ownerOfTask B.s T', kind := NoticeAwaitingChildren, task := T'.id, place := n, role := Architect,
           phase := «from», summary := c.summary, verdict := c.verdict,
           why := awaitingChildrenWords B.s.issue held cause B.s.openChildren } with id := B.s.lastEffect + 1 + 1 }])
       suffix s' effs) ∧
@@ -1238,7 +1244,8 @@ end Cases
 /-- The pull-request-missing notice a held implementation tells the owner. -/
 def missingNotice (s : State) (r : Report) : Effect :=
   noticeOf { (default : Notice) with
-    to := s.owner, kind := NoticePullRequestMissing, task := (Case.task s r).id, place := (Case.task s r).«at»,
+    to := ownerOfTask s (Case.task s r), kind := NoticePullRequestMissing,
+    task := (Case.task s r).id, place := (Case.task s r).«at»,
     why := pullRequestAtAnotherHeadWords s.issue r.commit s.pullRequest s.implementer }
 
 /-- The report_step effect of a report of a run a move already ended. -/
@@ -2391,7 +2398,7 @@ theorem awaitChildren_eq (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c : 
                 phase := step.phase, movedBack := mb, report := c, reason },
               notice := { (default : Notice) with why := cause } },
             { noticeOf { (default : Notice) with
-                to := st.s.owner, kind := NoticeAwaitingChildren, task := t.id, place := t.«at», role := Architect,
+                to := ownerOfTask st.s t, kind := NoticeAwaitingChildren, task := t.id, place := t.«at», role := Architect,
                 phase := n.phase, summary := c.summary, verdict := c.verdict,
                 why := awaitingChildrenWords st.s.issue held cause st.s.openChildren } with
               id := st.s.lastEffect + 1 + 1 }],
@@ -4568,7 +4575,7 @@ end
 /-- What a stuck round tells: the reviewer's message, and the owner's review-stuck notice of `T`. -/
 def StuckTell (s : State) (T : Task) (f : Effect) : Prop :=
   f.kind = EffectRoleMessage ∧ f.message.to = reviewerClaim s T ∧ f.message.role = Reviewer ∨
-  f.kind = EffectNotice ∧ f.notice.kind = NoticeReviewStuck ∧ f.notice.to = s.owner ∧ f.notice.task = T.id ∧
+  f.kind = EffectNotice ∧ f.notice.kind = NoticeReviewStuck ∧ f.notice.to = ownerOfTask s T ∧ f.notice.task = T.id ∧
     f.notice.place = T.«at»
 
 /-- The finding a round stuck on the merge state tells: its hold, else its state. -/
@@ -4585,7 +4592,7 @@ def toldBefore (s : State) (row : Row) (rd : Round) : Bool :=
 
 /-- The review-stuck notice of `T`. -/
 def IsStuckNotice (s : State) (T : Task) (f : Effect) : Prop :=
-  f.kind = EffectNotice ∧ f.notice.kind = NoticeReviewStuck ∧ f.notice.to = s.owner ∧ f.notice.task = T.id
+  f.kind = EffectNotice ∧ f.notice.kind = NoticeReviewStuck ∧ f.notice.to = ownerOfTask s T ∧ f.notice.task = T.id
 
 /-- What a stepping keeps of its work while a round tells. -/
 def Framed (a b : Stepping) : Prop :=
@@ -6687,8 +6694,15 @@ private theorem waits_verifyUnmerged (i : Nat) (st : Stepping) : WaitsAt i st (v
 
 /-- Each round and the deferred verification only append effects. -/
 theorem settle_grows (st : Stepping) : Grows st (settleAttestations st) := by
+  have parts (x : Stepping) : Grows x (settleParts x) :=
+    SettleRepeat.settleParts_inv (Grows x)
+      (fun y i _ _ h => h.trans (by
+        unfold returnSubOwner
+        exact (grows_mootOwed _ _ _).trans (grows_enter _ _ _ _ _ _)))
+      (fun y _ _ h => h.trans (grows_emit y _)) x (Grows.refl x)
   have rounds := SettleRepeat.settle_rel (fun _ => True) (fun _ _ => trivial) Grows Grows.refl
-    (fun _ _ _ => Grows.trans) (fun x _ => (signOffs_grows x).trans (pass_grows _)) st trivial
+    (fun _ _ _ => Grows.trans)
+    (fun x _ => (parts x).trans ((signOffs_grows _).trans (pass_grows _))) st trivial
   exact rounds.trans (keeps_verifyUnmerged 0 _).grows
 
 /-- One attestation pass preserves a kept task if it emits nothing. Each action preserves the claim at the index it
@@ -7109,7 +7123,7 @@ theorem al_update {x : Stepping} {tree : String} {generation : Int64}
     {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool} {ownState : String}
     {openStep : StepEntry} {lostWorkers : List LostWorker}
     {at' : Core.Time} (h : Al L x) :
-    Al L ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, evidence, told,
+    Al L ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, x.s.partsOnly, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, x.s.lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, mergerOwed,
@@ -7601,7 +7615,13 @@ theorem Al.verifyUnmerged {st : Stepping} (h : Al L st) : Al L (verifyUnmerged s
   · exact h
 
 theorem Al.settleAttestations {st : Stepping} (h : Al L st) : Al L (settleAttestations st) :=
-  SettleRepeat.settle_inv (Al L) (fun _ hx => Al.settlePass (Al.settleSignOffs hx))
+  SettleRepeat.settle_inv_of (Al L) (fun _ hx => Al.settlePass hx) (fun _ hx => Al.settleSignOffs hx)
+    (fun x hx => SettleRepeat.settleParts_inv (Al L)
+      (fun _ _ _ _ h => by
+        unfold returnSubOwner
+        apply Al.enter
+        exact Al.mootOwed h)
+      (fun _ _ _ h => al_emit h) x hx)
     (fun _ hx => Al.verifyUnmerged hx) st h
 
 /-! ## Every report's effects numbered from the allocator on -/
@@ -7626,6 +7646,7 @@ theorem Reach.al {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
   induction h with
   | base row h => subst h; exact al_takenWith
   | keep _ _ _ ih => exact Al.keepAttestations ih
+  | keepParts _ _ ih => exact ih
   | merger _ _ _ ih => exact Al.mergerCompleted ih
   | plain f _ _ ih => exact al_emit ih
   | rows _ _ ih => exact ih
@@ -8078,29 +8099,19 @@ end
 
 /-! ## Attesting plans: the reports that move no task, and those of a phase their task left -/
 
-/-- What the settle of the attestations does to the stepping `pre` it settles into `out` (doc.go rule 17, "Last,
-whatever r moved, the attestations settle"): it only appends effects, and each task is as `pre` left it, made done,
-or, waiting for attestation, not implementing, or standing at its owner's acceptance waiting for nothing (where the
-sign-off pass moves it, `SettleFrame.AtAcceptance`), waits for attestation or has its run ended or its attester
-rejoined by an emitted effect. The separate `RepeatedHold` alternative identifies the pass that wrote a verifying
-wait, directly or after an ordinary attestation wait. -/
+/-- The settle preserves task ids, appends effects and records its part, sign-off and attestation
+cuts. In a prefix with no part movement, `SettledR` also gives the whole-prefix movement frame. -/
 def SettleFacts (pre : Stepping) (out : State × List Effect) : Prop :=
   out.1.tasks.map (·.id) = pre.s.tasks.map (·.id) ∧
   ∃ m, out.2 = pre.effects ++ m ∧
-    ∀ j, out.1.tasks.getD j default = pre.s.tasks.getD j default ∨
-         out.1.tasks.getD j default = { pre.s.tasks.getD j default with state := TaskDone, wait := "" } ∨
-         (((pre.s.tasks.getD j default).wait = WaitAttestation ∨ implements (pre.s.tasks.getD j default) = false ∨
-            SettleFrame.AtAcceptance (pre.s.tasks.getD j default)) ∧
-          ((out.1.tasks.getD j default).wait = WaitAttestation ∨
-           ∃ f ∈ m, (f.kind = EffectEndStep ∧ f.step.task = (pre.s.tasks.getD j default).id) ∨
-                    (f.kind = EffectJoin ∧ f.join.task = (pre.s.tasks.getD j default).id))) ∨
-         SettleFrame.RepeatedHold pre out.1.tasks j
+    ∃ final : Stepping, out = (final.s, final.effects) ∧ SettleFrame.SettledR pre final
 
 theorem settleFacts_of {pre : Stepping} {out : State × List Effect} (hS : Settles pre out)
     (hN : (pre.s.tasks.map (·.id)).Nodup) : SettleFacts pre out := by
-  obtain ⟨-, -, -, hids, m, hm, hall⟩ := settle_moves_frame pre hN
+  have hf := SettleFrame.settled_settle pre hN
+  obtain ⟨m, hm, -⟩ := hf.2.2.2
   subst hS
-  exact ⟨hids, m, hm, hall⟩
+  exact ⟨hf.2.2.1, m, hm, _, rfl, hf⟩
 
 section
 variable {s : State} {t : Core.Time} {r : Report}
@@ -9864,8 +9875,8 @@ private theorem finalPlanning_verifies :
       (s.tasks.map (·.id)).Nodup ∧ SignOffVisit.SignIdle s ∧ canVerifyUnmerged s = false ∧
       out.1.tasks.map (·.state) = [TaskDone] ∧ out.1.ownState = Verifying ∧
       out.1 = { control.1 with lastEffect := control.1.lastEffect + 1 } ∧
-      out.2 = control.2 ++ [{ (default : Effect) with kind := EffectVerifyUnmerged,
-        id := control.1.lastEffect + 1 }] ∧
+      out.2 = control.2 ++ [{ (default : Effect) with
+        kind := EffectVerifyUnmerged, id := control.1.lastEffect + 1 }] ∧
       control.2.all (fun f => f.kind != EffectVerifyUnmerged) = true := by
   decide +kernel
 
@@ -11498,13 +11509,13 @@ def AttestationRefused : Prop := attestCode s r ≠ ""
 def Takes : Prop := (handoffOf (reported s r)).1 ≠ "" ∧ (handoffOf (reported s r)).2 = r.role
 
 /-- Rule 15 refuses r (doc.go:514-515). -/
-def BodyMismatch : Prop := Takes s r ∧ r.body = "" ∨ ¬ Takes s r ∧ r.body ≠ ""
+def BodyMismatch : Prop := Takes s r ∧ r.body = "" ∨ ¬ Takes s r ∧ Case.partsReport s r = false ∧ r.body ≠ ""
 
 /-- Rules 10 to 15 refuse r, with the acceptance report guard between rules 10 and 11; rule 12 is no rule, since no task
 stops (doc.go:473-474). -/
 def RefusedLater : Prop :=
   ¬ Current s r ∧ ¬ Left s r ∨ WritesAcceptance s r ∨ s.lingers = true ∨ ReturnRefused s r ∨ ForwardFenced s r ∨
-  AttestationRefused s r ∨ BodyMismatch s r
+  AttestationRefused s r ∨ BodyMismatch s r ∨ Case.partsRefusal s r ≠ none
 
 /-- An invalid report: rules 4 to 6, or, past rule 8, rules 10 to 15. -/
 def Invalid : Prop :=

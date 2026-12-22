@@ -590,8 +590,9 @@ theorem rejoinAttester_records : RejoinRecordsHold rejoinAttester := by
 
 /-! ## A task whose own pull request merged -/
 
-/-- A task that stands as on main holds no task that needs it nor the merge's gate. -/
-theorem inputDone_of_standsOnMain {X : Task} (h : standsOnMain X = true) : inputDone X = true := by
+/-- A task on main never holds a dependency on its local state; a bound child can still hold it. -/
+theorem inputDone_of_standsOnMain {X : Task} (h : standsOnMain X = true) :
+    inputDone X = (if X.bound.child != "" then X.boundReady else true) := by
   unfold inputDone
   simp [h]
 
@@ -636,7 +637,8 @@ theorem merged_outside_stands (st : Stepping) (hc : Contract st.s) (j : Nat) (hj
     (hl : readLacksInput st.s (st.s.tasks.getD j default) = true) :
     (returnLacking st).s.tasks.getD j default = st.s.tasks.getD j default ∧
     ((finishAttested st).s.tasks.getD j default).state ≠ TaskDone ∧
-    inputDone (st.s.tasks.getD j default) = true ∧
+    inputDone (st.s.tasks.getD j default) =
+      (if (st.s.tasks.getD j default).bound.child != "" then (st.s.tasks.getD j default).boundReady else true) ∧
     ∀ u, inputsDone (st.s.tasks.set j { st.s.tasks.getD j default with state := TaskDone }) u =
       inputsDone st.s.tasks u := by
   have hr : returnsLacking st.s (st.s.tasks.getD j default) = false := by

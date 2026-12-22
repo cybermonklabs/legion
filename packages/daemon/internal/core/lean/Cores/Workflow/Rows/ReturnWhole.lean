@@ -47,7 +47,7 @@ def EnteredAs (st : Stepping) (t : Task) (c : Handoff) (reason : String) (ended 
       aw.owe = { (default : Owe) with
         claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
         movedBack := true, report := c, reason } ∧
-      n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner) ∧
+      n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = ownerOfTask st.s t) ∧
   (¬ ChildrenHold st.s t ended.phase → Busy st.s t →
     ∃ ms aa op tail, A = ms ++ [aa, op] ++ tail ∧ (∀ x ∈ ms, MootOf st t step x) ∧ aa.kind = EffectAwaitAgent ∧
       aa.owe = { (default : Owe) with
@@ -359,7 +359,7 @@ theorem mootOf_put (st : Stepping) (k : Nat) (u t : Task) (step : LineStep) (x :
 /-- Writing `u` back at its own index, with `t`'s id, line and place, changes no cause of the entry. -/
 theorem enteredAs_put (st : Stepping) (k : Nat) (u t : Task) (c : Handoff) (reason : String) (ended : Notice)
     (A : List Effect) (hX : (st.s.tasks.getD k default).id = u.id) (hid : u.id = t.id)
-    (hl : u.line = t.line) (hat : u.«at» = t.«at»)
+    (hl : u.line = t.line) (hat : u.«at» = t.«at») (ho : u.ownerClaim = t.ownerClaim)
     (h : EnteredAs { st with s.tasks := putTask st.s.tasks k u } u c reason ended A) :
     EnteredAs st t c reason ended A := by
   have hs : stepAt u u.«at» = stepAt t t.«at» := by rw [hat, stepAt_congr hl]
@@ -376,7 +376,7 @@ theorem enteredAs_put (st : Stepping) (k : Nat) (u t : Task) (c : Handoff) (reas
   simp only [mootOf_put st k u t _ _ hid hat] at h
   dsimp only at h ⊢
   rw [hCH, hB, hs, hid, hat] at h
-  exact h
+  simpa only [ownerOfTask, ho, nextEntry] using h
 
 /-! ## The place a return leaves -/
 
@@ -483,7 +483,7 @@ theorem return_exact : ReturnExact returnWork := by
     have hkl : ti < st1.s.tasks.length := by simp [st1, L, putTask, hti]
     obtain ⟨A, hA, hEA⟩ := entered_exact st1 T2 c reason ended ti hidx hkl hget ha hr hm
     have hEA' := enteredAs_put L ti T2 { T with «at» := P } c reason ended A
-      (by show (st.s.tasks.getD ti default).id = _; rw [hTdef]) rfl rfl rfl hEA
+      (by show (st.s.tasks.getD ti default).id = _; rw [hTdef]) rfl rfl rfl rfl hEA
     have hEA'' := enteredAs_owed_sub (X := st) (Y := L) hLs hsub hEA'
     refine ⟨M, A, [{ endE with id := E.s.lastEffect + 1 }], ?_, hM, hEA'', rfl⟩
     show (E.effects ++ [{ endE with id := E.s.lastEffect + 1 }]).drop st.effects.length = _

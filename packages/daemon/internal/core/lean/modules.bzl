@@ -1719,6 +1719,7 @@ MODULES = {
     ],
     "Cores.Workflow.ProofsBase": [
         "Cores.Workflow.AttestRules",
+        "Cores.Workflow.C5Queue",
         "Cores.Workflow.Step",
         "Cores.Workflow.StepVerifying",
     ],

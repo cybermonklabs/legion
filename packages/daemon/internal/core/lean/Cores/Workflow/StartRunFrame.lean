@@ -91,7 +91,7 @@ theorem rf_update {x : Stepping} {issue tree owner : String} {lingers : Bool}
     {awaitingPerson : Bool} {ownState : String}
     {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect} {at' : Core.Time}
     (h : Rf X G x) :
-    Rf X G ⟨⟨issue, tree, x.s.generation, owner, lingers, receipts, attests, evidence, told,
+    Rf X G ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, x.s.partsOnly, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, treeWaits, mergeCannotLand, mergerOwed,
@@ -593,6 +593,12 @@ theorem Rf.settleSignOffs {st : Stepping} (h : Rf X G st) : Rf X G (settleSignOf
 changes nothing, opens no run, as each pass. -/
 theorem Rf.settleAttestations {st : Stepping} (h : Rf X G st) : Rf X G (settleAttestations st) :=
   SettleRepeat.settle_inv_of (Rf X G) (fun _ hx => Rf.settlePass hx) (fun _ hx => Rf.settleSignOffs hx)
+    (fun x hx => SettleRepeat.settleParts_inv (Rf X G)
+      (fun _ _ _ _ h => by
+        unfold returnSubOwner
+        apply Rf.enter
+        exact Rf.mootOwed h)
+      (fun _ _ _ h => h) x hx)
     (fun _ hx => by unfold verifyUnmerged; split <;> exact hx) st h
 
 /-- The run end keeps only runs of its input: the runs it finds over leave `OpenRuns` (`RunsEnded`). -/
@@ -656,6 +662,7 @@ theorem Reach.rf {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : R
     unfold takenWith
     exact Rf.closeOwed ⟨List.Sublist.refl _, rfl⟩
   | keep _ _ _ ih => exact Rf.keepAttestations ih
+  | keepParts _ _ ih => exact ih
   | merger _ _ _ ih => exact Rf.mergerCompleted ih
   | plain f _ _ ih => exact rf_emit ih
   | rows _ _ ih => exact ih

@@ -46,6 +46,7 @@ inductive Pre (s : State) (t : Core.Time) (r : Report) : Stepping → Prop
   | base {st : Stepping} (row : Row) : st = takenWith s t r row → Pre s t r st
   | keep {st : Stepping} (ti : Nat) (kept : List Attestation) : Pre s t r st →
       Pre s t r (keepAttestations st ti r kept)
+  | keepParts {st : Stepping} (ti : Nat) : Pre s t r st → Pre s t r (keepPartsReport st ti r)
   | merger {st : Stepping} (T : Task) (entry : Run) : Pre s t r st →
       Pre s t r (mergerCompleted st T r entry)
   | plain {st : Stepping} (f : Effect) : Quiet f → Pre s t r st → Pre s t r (emit st f).2
@@ -123,6 +124,7 @@ elab "reach_at_step" : tactic => do
     | some ``Workflow.tellLateReview, true => `(tactic| apply Pre.lateReview)
     | some ``Workflow.tellPullRequestAtAnotherHead, true => `(tactic| apply Pre.pullRequest)
     | some ``Workflow.keepAttestations, true => `(tactic| apply Pre.keep)
+    | some ``Workflow.keepPartsReport, true => `(tactic| apply Pre.keepParts)
     | some ``Workflow.mergerCompleted, true => `(tactic| apply Pre.merger)
     | some ``Workflow.Stepping.mk, true => `(tactic| apply Pre.rows)
     | _, true => throwError "reach_at_step: no constructor for {x.getAppFn}" : TacticM (TSyntax `tactic))
@@ -168,12 +170,12 @@ theorem report_takenAt_current {s : State} {t : Core.Time} {r : Report} (h : Tak
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6⟩ := RefusedLater.bools hR
+  obtain ⟨l1, l2, l3, l4, l5, l6, lparts⟩ := RefusedLater.bools hR
   have fc : Case.current s r = true := hC
-  simp only [Case.late, fc, Bool.true_and] at l3 l4
+  simp only [Case.partsRefusal, Case.partsReport, Case.late, fc, Bool.true_and] at l3 l4 l6 lparts
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
-    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, fwk]
+    Bool.not_true, Bool.true_and, Bool.false_and, f0, g1, g2, g3, fc, l1, l3, l4, l5, l6, lparts, fwk]
   repeat' (with_reducible apply finishesAt_ite)
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
   all_goals repeat' reach_at_step
@@ -189,14 +191,15 @@ theorem report_takenAt_left {s : State} {t : Core.Time} {r : Report} (h : Taken 
   obtain ⟨fw1, fw2⟩ := hJ.1.bools
   have fwk := OfTheWorker.bool hJ.1
   simp only [Case.worker] at fwk
-  obtain ⟨l1, l2, l3, l4, l5, l6⟩ := RefusedLater.bools hR
+  obtain ⟨l1, l2, l3, l4, l5, l6, lparts⟩ := RefusedLater.bools hR
   have fc : Case.current s r = false := Bool.eq_false_iff.mpr hC
   have hlf := RefusedLater.left hR hC
-  simp only [Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and] at l3 l4
+  simp only [Case.partsRefusal, Case.partsReport, Case.late, fc, Bool.false_and, Bool.not_false, Bool.true_and]
+    at l3 l4 l6 lparts
   simp (config := { zeta := false, zetaHave := false }) only [↓zetaData, ite_app, report]
   simp only [↓ite_serves hJ.1.1.1, ↓ite_entry hJ.entry_bools, ↓ite_return l2, Bool.false_eq_true, ↓reduceIte,
     Bool.not_true, Bool.not_false, Bool.false_and, Bool.and_false, Id.run_pure, f0, g1, g2, g3, fc, l1,
-    l3, l4, l5, l6, fwk, hlf]
+    l3, l4, l5, l6, lparts, fwk, hlf]
   repeat' (with_reducible apply finishesAt_ite)
   all_goals first | with_reducible apply finishesAt_settle | with_reducible apply finishesAt_settle'
   all_goals repeat' reach_at_step
@@ -277,6 +280,12 @@ theorem Pre.kept {s : State} {t : Core.Time} {r : Report} {st : Stepping} (h : P
     subst h
     simp [Kept, takenWith, closeOwed_eq]
   | keep ti kept _ ih => exact keepAttestations_kept ih ti r kept
+  | keepParts ti _ ih =>
+    unfold keepPartsReport
+    refine ⟨?_, ih.2⟩
+    show Places (List.set _ ti _) = _
+    rw [places_set ⟨rfl, rfl, rfl, rfl, rfl⟩]
+    exact ih.1
   | merger _ _ _ ih => exact ih
   | plain f _ _ ih => exact ih
   | rows rows _ ih => exact ih

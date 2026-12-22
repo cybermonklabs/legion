@@ -1213,12 +1213,31 @@ theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
         (SettleFrame.Frame.acceptedMove (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1 (Nat.le_refl _) p t)⟩
   exact hP.1
 
+theorem KeepsDone.returnSubOwner {a x : Stepping} (h : KeepsDone a x) (i : Nat)
+    (hg : subOwnerTask (x.s.tasks.getD i default) = true) :
+    KeepsDone a (Workflow.returnSubOwner x i) := by
+  have hi : i < x.s.tasks.length := by
+    by_contra hn
+    rw [List.getD_eq_getElem?_getD, List.getElem?_eq_none (Nat.le_of_not_gt hn), Option.getD_none] at hg
+    exact Bool.noConfusion hg
+  let t := x.s.tasks.getD i default
+  let y := mootOwed x (fun o => o.task == t.id) Core.EntrySuperseded
+  let u := { t with «at» := 1, state := TaskRunning, wait := "", pass := t.pass + 1, passedHeadOnMain := false }
+  let z := { y with s.tasks := putTask y.s.tasks i u, s.movedAt := y.«at» }
+  have hy : KeepsDone a y := h.mootOwed
+  have hu : TaskOK a.s i u := TaskOK.notDone (h.task i) rfl (by decide)
+  have hz : KeepsDone a z := hy.put rfl rfl rfl hu
+  exact hz.enter (EnterOK.notDone (h.fresh_at hi) rfl (by decide))
+
 /-- The sign-off and attestation passes preserve `KeepsDone`. The deferred issue verification changes
 only the issue's own state and emits an effect; it does not write tasks, evidence, or the plan's attests flag. -/
 theorem KeepsDone.settleAttestations {a x : Stepping} (h : KeepsDone a x) :
     KeepsDone a (settleAttestations x) :=
   SettleRepeat.settle_inv_of (KeepsDone a) (fun _ hx => KeepsDone.settlePass hx)
     (fun _ hx => KeepsDone.settleSignOffs hx)
+    (fun y hy => SettleRepeat.settleParts_inv (KeepsDone a)
+      (fun _ i hg _ h => h.returnSubOwner i hg)
+      (fun _ _ _ h => KeepsDone.emit (KeepsDone.mk h rfl rfl rfl)) y hy)
     (fun y hy => by
       unfold verifyUnmerged
       split

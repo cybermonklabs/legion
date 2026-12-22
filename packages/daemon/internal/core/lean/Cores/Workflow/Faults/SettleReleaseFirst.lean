@@ -43,7 +43,7 @@ theorem refutes :
   obtain ⟨R, A, B, C, D, hR0, hA, hB, hC, hD, hS⟩ := h settleState 300 (by decide)
   rw [show R = releaseVerifying { s := settleState, effects := [], «at» := 300 } from hR0,
     releaseVerifying_of_none _ (by decide +kernel)] at hA
-  have hA0 := hA.idle (Or.inr ⟨rfl, by decide +kernel⟩)
+  have hA0 := hA.idle (Or.inr ⟨rfl, rfl, by decide +kernel⟩)
   rw [verifyUnmerged_of_guard_false _ (by decide +kernel)] at hA0
   subst hA0
   have hDa : D.s.attests = false := by

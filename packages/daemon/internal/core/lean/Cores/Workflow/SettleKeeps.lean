@@ -76,7 +76,7 @@ theorem kept_update {x : Stepping} {issue tree owner : String}
     {runningAgentsKnown : Bool} {runningAgents : List AgentOccupant} {openStep : StepEntry}
     {lostWorkers : List LostWorker} {effects : List Effect}
     (h : Kept a x) :
-    Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, receipts, attests, evidence, told,
+    Kept a ⟨⟨issue, tree, x.s.generation, owner, x.s.lingers, receipts, attests, x.s.partsOnly, evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, x.s.outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, x.s.openRuns, x.s.treeWaits, x.s.mergeCannotLand, mergerOwed,
@@ -433,6 +433,24 @@ theorem Kept.enter {st : Stepping} {t : Task} {mb : Bool} {c : Handoff} {reason 
   kept_unfold [Workflow.enter]
   repeat' kept_step
 
+theorem Kept.returnSubOwner {st : Stepping} {ti : Nat} (h : Kept a st) :
+    Kept a (Workflow.returnSubOwner st ti) := by
+  unfold Workflow.returnSubOwner
+  dsimp only
+  apply Kept.enter
+  exact Kept.mootOwed h
+
+theorem Kept.settlePart {st : Stepping} {ti : Nat} (h : Kept a st) : Kept a (Workflow.settlePart st ti) := by
+  rcases settlePart_cases st ti with he | ⟨he, -, -⟩ | ⟨_, _, he⟩
+  · simpa only [he] using h
+  · simpa only [he] using Kept.returnSubOwner (ti := ti) h
+  · rw [he]
+    exact kept_emit h
+
+theorem Kept.settleParts {st : Stepping} (h : Kept a st) : Kept a (Workflow.settleParts st) := by
+  kept_unfold [Workflow.settleParts]
+  repeat' kept_step
+
 theorem Kept.moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord} (h : Kept a st) :
     Kept a (moveOn st ti c n w) := by
   kept_unfold [Workflow.moveOn]
@@ -459,7 +477,7 @@ theorem Kept.verifyUnmerged {st : Stepping} (h : Kept a st) : Kept a (verifyUnme
 
 theorem Kept.settleAttestations {st : Stepping} (h : Kept a st) : Kept a (settleAttestations st) :=
   SettleRepeat.settle_inv_of (Kept a) (fun _ hx => Kept.settlePass hx) (fun _ hx => Kept.settleSignOffs hx)
-    (fun _ hx => Kept.verifyUnmerged hx) st h
+    (fun _ hx => Kept.settleParts hx) (fun _ hx => Kept.verifyUnmerged hx) st h
 
 theorem Kept.releaseHeldRetro {st : Stepping} (h : Kept a st) : Kept a (releaseHeldRetro st) := by
   kept_unfold [Workflow.releaseHeldRetro]

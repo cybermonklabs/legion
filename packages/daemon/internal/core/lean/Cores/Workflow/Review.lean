@@ -402,7 +402,8 @@ def tellStuckMergeState (st : Stepping) (t : Task) (row : Row) (r : Round) : Ste
   st := (emit st { (default : Effect) with
     kind := EffectNotice
     notice := { (default : Notice) with
-      to := st.s.owner, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := byCompletion, why := r.reason } }).2
+      to := ownerOfTask st.s t, kind := NoticeReviewStuck, task := t.id, place := t.«at», summary := byCompletion,
+      why := r.reason } }).2
   return st
 
 /-! ## What a round attests -/

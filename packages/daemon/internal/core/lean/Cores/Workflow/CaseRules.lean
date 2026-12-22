@@ -705,12 +705,11 @@ theorem taskIndex_rule (tasks : List Task) (id : String) :
   rw [hn, find?_findIdx?, hi]
   cases tasks.findIdx? (fun t => t.id == id) <;> simp
 
-/-- doc.go:81, 444-446 and 615-617: the claim of the step at place `p` of `t`, the claim its start runs under, or the
-issue's own architect (OwnArchitect) at the retro of a task whose owner does it (OwnersRetro); none where `p` is no
-place of `t`'s line. -/
+/-- The claim for the step at `p`: the owner's claim at an owner-run retro, the step's claim
+otherwise, and empty where `p` is no place on the line (`tree.go:232-242`). -/
 def stepClaim (s : State) (t : Task) (p : Int64) : String :=
   match stepOf t p with
-  | some step => if step.phase = Retro ∧ t.ownersRetro = true then s.ownArchitect else step.claim
+  | some step => if step.phase = Retro ∧ t.ownersRetro = true then retroOwnerClaim s t else step.claim
   | none => ""
 
 theorem claimOf_rule (s : State) (t : Task) (p : Int64) : claimOf s t p = stepClaim s t p := by

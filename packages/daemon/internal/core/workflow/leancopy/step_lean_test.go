@@ -3760,7 +3760,49 @@ func stepCases() []stepCase {
 	}
 	implPass := caseReport("implementer", workflow.Implementer, 1, "", "implemented", caseImplBody)
 
+	group := workflow.State{Issue: "LEG-7", Tree: "LEG-7", Generation: 3, Owner: "root-architect",
+		Tasks: []workflow.Task{
+			{ID: "f", At: 1, State: workflow.TaskRunning, Branch: "group-branch", OwnerClaim: "group-owner",
+				Line: []workflow.LineStep{{Phase: workflow.StepPhase, Role: workflow.SubOwner, Claim: "group-owner"}}},
+			{ID: "f1", PartOf: "f", At: 1, State: workflow.TaskDone, Branch: "first-branch", PassedHead: "first-head"},
+			{ID: "f2", PartOf: "f", At: 1, State: workflow.TaskDone, Branch: "sink-branch", PassedHead: "sink-head", Needs: []string{"f1"}},
+		},
+	}
+	groupReport := workflow.Report{Key: "report-f", Claim: "group-owner", Role: workflow.SubOwner, Task: "f",
+		Generation: 3, Serving: 3, Commit: "group-head", Verdict: workflow.VerdictPass,
+		Body: `{"summary":"joined"}`, Record: "record-f",
+		Parts: &workflow.PartsRead{Head: "group-head", Inputs: []workflow.PartInput{{Task: "f2", Head: "sink-head"}}},
+	}
+	missingPartReport := groupReport
+	missingParts := *groupReport.Parts
+	missingParts.Missing = []string{"f2"}
+	missingPartReport.Parts = &missingParts
 	cases := []stepCase{
+		{
+			name: "sub_owner_checks_parts_and_keeps_handoff", start: group,
+			events: []workflow.Event{workflow.NewSettle(200), workflow.NewReport(300, groupReport)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if !slices.ContainsFunc(effects[0], func(e workflow.Effect) bool {
+					return e.Kind == workflow.EffectNotice && e.Notice.Kind == workflow.NoticePartsDone && e.Notice.To == "group-owner"
+				}) {
+					t.Fatalf("expected a parts-done notice to the group owner, got %+v", effects[0])
+				}
+				got := states[1].Tasks[0]
+				if got.State != workflow.TaskDone || got.PassedHead != "group-head" || got.JoinedHead != "group-head" ||
+					!slices.Equal(got.JoinedInputs, []workflow.Input{{Key: "f2", Head: "sink-head"}}) {
+					t.Fatalf("expected a done group with the reported head and just the sink input, got %+v", got)
+				}
+			},
+		},
+		{
+			name: "sub_owner_missing_sink_does_not_spend_report", start: group,
+			events: []workflow.Event{workflow.NewReport(300, missingPartReport)},
+			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {
+				if len(states[0].Applied) != 0 || len(effects[0]) != 1 || effects[0][0].Refuse.Code != "PARTS_NOT_JOINED" {
+					t.Fatalf("expected an unspent report refused as PARTS_NOT_JOINED, got %v, %+v", states[0].Applied, effects[0])
+				}
+			},
+		},
 		{
 			name: "merge_and_retro_held_by_child", start: treeMerge, events: []workflow.Event{workflow.NewReport(200, testerPass)},
 			check: func(t *testing.T, states []workflow.State, effects [][]workflow.Effect) {

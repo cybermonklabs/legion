@@ -111,7 +111,7 @@ theorem ph_update {x : Stepping} {issue tree owner : String} {generation : Int64
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool}
     {ownState : String} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
     {at' : Core.Time} (h : Ph x) :
-    Ph ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, x.s.evidence, told,
+    Ph ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, x.s.partsOnly, x.s.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, mergerOwed,
@@ -149,7 +149,7 @@ theorem ph_put {x : Stepping} {a : Attestation} {issue tree owner : String} {gen
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool}
     {ownState : String} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
     {at' : Core.Time} (h : Ph x) (ha : Good a) :
-    Ph ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, putAttestation x.s.evidence a, told,
+    Ph ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, x.s.partsOnly, putAttestation x.s.evidence a, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, mergerOwed,
@@ -169,7 +169,7 @@ theorem ph_updateS {s0 : State} {issue tree owner : String} {generation : Int64}
     {runningAgents : List AgentOccupant} {openRuns : List OpenRun} {treeWaits mergeCannotLand awaitingPerson : Bool}
     {ownState : String} {openStep : StepEntry} {lostWorkers : List LostWorker} {effects : List Effect}
     {at' : Core.Time} (h : PassReadHead s0) :
-    Ph ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, s0.evidence, told,
+    Ph ⟨⟨issue, tree, generation, owner, lingers, receipts, attests, s0.partsOnly, s0.evidence, told,
       pullRequest, implementer, movedAt, tasks, runs, rows, applied, owed, lastEffect, outOfWorkflow,
       ownArchitect, childrenWait, childrenWaitedAt, openChildren, beneath, resting, linked, closeHeld, entries,
       agentWaiters, runningAgentsKnown, runningAgents, openRuns, treeWaits, mergeCannotLand, mergerOwed,
@@ -1186,6 +1186,12 @@ theorem Ph.settleSignOffs {st : Stepping} (h : Ph st) : Ph (settleSignOffs st) :
 quiet. -/
 theorem Ph.settleAttestations {st : Stepping} (h : Ph st) : Ph (settleAttestations st) :=
   SettleRepeat.settle_inv_of Ph (fun _ hx => Ph.settlePass hx) (fun _ hx => Ph.settleSignOffs hx)
+    (fun y hy => SettleRepeat.settleParts_inv Ph
+      (fun _ _ _ _ h => by
+        unfold returnSubOwner
+        apply Ph.enter
+        exact Ph.mootOwed h)
+      (fun _ _ _ h => h) y hy)
     (fun _ hx => by unfold verifyUnmerged; split <;> exact hx) st h
 
 /-- The run end writes the open runs, the owed starts and the effects alone (`RunsEnded`). -/

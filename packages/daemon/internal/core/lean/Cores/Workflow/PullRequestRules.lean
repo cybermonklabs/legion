@@ -106,7 +106,7 @@ def carried (row : Row) : Handoff :=
 "its role, the phase T stood in, and row's Summary and Verdict" (doc.go:558-559), at T's Task and Place (doc.go:276). -/
 def phaseFinished (s : State) (T : Task) (row : Row) : Notice :=
   { (default : Notice) with
-    to := s.owner, kind := NoticePhaseFinished, task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role,
+    to := ownerOfTask s T, kind := NoticePhaseFinished, task := T.id, place := T.«at», role := (stepAt T T.«at»).1.role,
     phase := Implementing, summary := row.summary, verdict := row.verdict }
 
 /-- doc.go:671, "ending row's run": end_step names the run, "(Task, Place, Role, row's Claim, entry's Entry, row's
@@ -134,7 +134,7 @@ def missing (s : State) (T : Task) (row : Row) (pr : PullRequest) : Effect :=
   { (default : Effect) with
     id := s.lastEffect + 1, kind := EffectNotice
     notice := { (default : Notice) with
-      to := s.owner, kind := NoticePullRequestMissing, task := T.id, place := T.«at»,
+      to := ownerOfTask s T, kind := NoticePullRequestMissing, task := T.id, place := T.«at»,
       why := pullRequestAtAnotherHeadWords s.issue row.commit pr s.implementer } }
 
 /-- LEGION's rulings of 2026-12-18 16:29Z and 17:48Z (INFRA-3570), which doc.go:667-674 does not hold yet: the pull

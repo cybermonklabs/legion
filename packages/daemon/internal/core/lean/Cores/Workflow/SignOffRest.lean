@@ -175,8 +175,12 @@ theorem settlePass_of (K : Stepping → Prop)
 /-- One round (`attestRound`: the sign-off pass, then the pass) keeps every task's id, where the ids are distinct. -/
 theorem attestRound_ids (x : Stepping) (hN : (x.s.tasks.map (·.id)).Nodup) :
     (attestRound x).s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
-  have hS : (settleSignOffs x).s.tasks.map (·.id) = x.s.tasks.map (·.id) := settleSignOffs_ids x hN
-  rw [SettleRepeat.attestRound_eq, (settled_pass _ (by rw [hS]; exact hN)).2.2.1, hS]
+  let p := settleParts x
+  have hP := (settleParts_frame x hN).2.1
+  have hPN : (p.s.tasks.map (·.id)).Nodup := by rw [show p.s.tasks.map (·.id) = _ from hP]; exact hN
+  have hS := settleSignOffs_ids p hPN
+  rw [SettleRepeat.attestRound_eq, (settled_pass _ (by rw [hS]; exact hPN)).2.2.1, hS]
+  exact hP
 
 /-- **The settle of the attestations keeps every property preserved by its moves and deferred verification.**
 Each round is the sign-off pass (`settleSignOffs_signed`), then the pass (`settlePass_of`), and keeps the task ids. -/
@@ -195,15 +199,19 @@ theorem settleAttestations_of (K : Stepping → Prop)
         (moveOn b ti (acceptedReport b.s t) default
           (endingOf b.s t Accepting (rowAt b.s.rows t.id t.«at» (stepAt t t.«at»).1.role)
             (entryRun b.s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2)))
+    (hParts : ∀ x, K x → K (settleParts x))
     (hV : ∀ x, K x → K (verifyUnmerged x))
     (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (h : K st) : K (settleAttestations st) :=
   (SettleRepeat.settle_inv (fun x => (x.s.tasks.map (·.id)).Nodup ∧ K x)
     (fun x hx => by
-      have hS : (settleSignOffs x).s.tasks.map (·.id) = x.s.tasks.map (·.id) := settleSignOffs_ids x hx.1
-      have hSN : ((settleSignOffs x).s.tasks.map (·.id)).Nodup := by rw [hS]; exact hx.1
+      let p := settleParts x
+      have hP := (settleParts_frame x hx.1).2.1
+      have hPN : (p.s.tasks.map (·.id)).Nodup := by rw [show p.s.tasks.map (·.id) = _ from hP]; exact hx.1
+      have hS := settleSignOffs_ids p hPN
+      have hSN : ((settleSignOffs p).s.tasks.map (·.id)).Nodup := by rw [hS]; exact hPN
       refine ⟨by rw [attestRound_ids x hx.1]; exact hx.1, ?_⟩
       rw [SettleRepeat.attestRound_eq]
-      exact settlePass_of K hFin hRej hMove hAcc _ hSN (settleSignOffs_signed K hSign x hx.1 hx.2))
+      exact settlePass_of K hFin hRej hMove hAcc _ hSN (settleSignOffs_signed K hSign p hPN (hParts x hx.2)))
     (fun x hx => ⟨by simpa only [verifyUnmerged_tasks] using hx.1, hV x hx.2⟩)
     st ⟨hN, h⟩).2
 

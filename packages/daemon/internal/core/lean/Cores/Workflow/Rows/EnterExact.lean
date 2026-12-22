@@ -1041,7 +1041,7 @@ theorem awaitChildren_shape (st : Stepping) (ti : Nat) (t : Task) (mb : Bool) (c
         claim := claimOf st.s t t.«at», role := (stepAt t t.«at»).1.role, task := t.id, place := t.«at»,
         phase := (stepAt t t.«at»).1.phase, movedBack := mb, report := c, reason } ∧
       aw.notice = { (default : Notice) with why := heldCause ended.phase ended.role mb ended.why } ∧
-      n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner := by
+      n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = ownerOfTask st.s t := by
   intro out
   have hk := keys_loop st.s.openChildren []
   simp only [List.nil_append, List.contains_nil, Bool.not_false] at hk
@@ -1507,7 +1507,7 @@ theorem enter_exact (st : Stepping) (t : Task) (c : Handoff) (reason : String) (
           claim := step.claim, role := step.role, task := t.id, place := t.«at», phase := step.phase,
           movedBack := true, report := c, reason } ∧
         aw.notice = { (default : Notice) with why := heldCause ended.phase ended.role true ended.why } ∧
-        n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = st.s.owner) ∧
+        n.kind = EffectNotice ∧ n.notice.kind = NoticeAwaitingChildren ∧ n.notice.to = ownerOfTask st.s t) ∧
     (¬ ChildrenHold st.s t ended.phase → Busy st.s t →
       out.s.tasks.getD k default = { t with wait := WaitAgent } ∧
       ∃ ms aa op tail w, out.effects = st.effects ++ ms ++ [aa, op] ++ tail ∧ (∀ x ∈ ms, MootOf st t step x) ∧

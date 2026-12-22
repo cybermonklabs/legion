@@ -767,14 +767,17 @@ theorem attested_not_carried (s : State) (t : Task) (p : Int64) (id : String) (h
     · simp only [hi, Bool.false_eq_true, ↓reduceIte, List.mem_filter, Bool.not_eq_true'] at h
       exact h.2
 
-/-- When a join is ready, every candidate input passed, including those it skipped. On its implementation inputs,
-filtering by the carried mark therefore has the same effect as filtering by `carriedUnmerged`. -/
+/-- In a ready join, attesters skip marked inputs whether the readiness comes from their local
+pass or from their bound child. -/
 theorem attested_agrees_join (s : State) (t : Task) (hr : (joinInputs s.tasks t).2 = true) :
     (implementationInputs s.tasks t).filter (fun id => !(taskOf s.tasks id).1.endedUnmerged) =
-      (implementationInputs s.tasks t).filter (fun id => !carriedUnmerged (taskOf s.tasks id).1) := by
+      (implementationInputs s.tasks t).filter (fun id =>
+        let u := (taskOf s.tasks id).1
+        !(carriedUnmerged u || (u.endedUnmerged && u.bound.child != "" && u.boundReady))) := by
   refine List.filter_congr fun id hid => ?_
-  have hp := Progress.Close.joinInputs_passed s.tasks t hr id (List.mem_append_right t.needs hid)
-  simp [carriedUnmerged, hp]
+  rcases Progress.Close.joinInputs_passed s.tasks t hr id (List.mem_append_right t.needs hid) with hp | ⟨hb, hr⟩
+  · cases he : (taskOf s.tasks id).1.endedUnmerged <;> simp [carriedUnmerged, hp, he]
+  · cases he : (taskOf s.tasks id).1.endedUnmerged <;> simp [carriedUnmerged, hb, hr, he]
 
 /-! ## A return to the task's own work ends the carried mark -/
 
