@@ -1,0 +1,31 @@
+--- a/packages/dispatch/web/src/features/ask-body/AskBody.tsx
++++ b/packages/dispatch/web/src/features/ask-body/AskBody.tsx
+@@ -926,15 +926,19 @@
+         agentNames={agentNames}
+         ask={displayedAsk}
+         badge={badge}
+-        control={(name) => (
+-          <AskAsker
+-            ask={displayedAsk}
+-            label={name}
+-            onOpenChange={setAskerOpen}
+-            open={askerOpen}
+-            thread={threadQuery.data}
+-          />
+-        )}
++        control={
++          rewritable
++            ? (name) => (
++                <AskAsker
++                  ask={displayedAsk}
++                  label={name}
++                  onOpenChange={setAskerOpen}
++                  open={askerOpen}
++                  thread={threadQuery.data}
++                />
++              )
++            : undefined
++        }
+         leading={lead}
+         marks={marks}
+         owner={askOwner}

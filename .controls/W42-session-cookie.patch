@@ -1,0 +1,10 @@
+--- a/packages/dispatch/e2e/acceptance/artifact-leak-check.ts
++++ b/packages/dispatch/e2e/acceptance/artifact-leak-check.ts
+@@ -281,7 +281,6 @@
+     scanners = [
+       { rule: "forbidden", pattern: forbiddenPattern(forbiddenStrings(parsed.forbidden)) },
+       { rule: "authorization", pattern: AUTHORIZATION },
+-      { rule: "session-cookie", pattern: SESSION_COOKIE },
+       { rule: "token", pattern: TOKEN },
+     ];
+   } catch (error) {

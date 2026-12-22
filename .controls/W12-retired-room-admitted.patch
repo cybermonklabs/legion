@@ -1,0 +1,22 @@
+--- a/packages/envoy/internal/dispatch/docs/socket_admission.go
++++ b/packages/envoy/internal/dispatch/docs/socket_admission.go
+@@ -328,9 +328,6 @@
+ 	// A retired document takes no new text (RetireDocument), so no socket opens on it: its
+ 	// retirement closed every room of it, and a browser that comes back is refused here, before
+ 	// anything reserves a room for it.
+-	if s.refuseRetired(w, r, room) {
+-		return
+-	}
+ 	if err := s.awaitRoomRecovery(r.Context(), room); err != nil {
+ 		http.Error(w, ErrServiceUnavailable.Error(), http.StatusServiceUnavailable)
+ 		return
+@@ -412,9 +409,6 @@
+ 	// (documentRemoved, which closes a room GetDoc answers, so not one ygo is still loading). A
+ 	// room whose retirement it missed takes no version of the retired document: settlement writes
+ 	// none (settlement.commitVersion), and the room's text is kept in its stored updates.
+-	if s.refuseRetired(w, r, room) {
+-		return
+-	}
+ 	// The awareness clients the socket's peer may announce are bounded before ygo reads its
+ 	// frames (awareness_limit.go), and the socket's end is kept on the same connection, in both
+ 	// directions (socket_end.go).

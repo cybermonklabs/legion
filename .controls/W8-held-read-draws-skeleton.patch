@@ -1,0 +1,11 @@
+--- a/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
++++ b/packages/dispatch/web/src/features/inbox/ThreadBody.tsx
+@@ -1391,7 +1391,7 @@
+   useLayoutEffect(() => {
+     drewByRoot.current = drawsByRoot;
+   });
+-  if (messages.isPending || (byRoot && !answered && !refused && read === undefined)) {
++  if (messages.isPending || (byRoot && !answered && !refused)) {
+     return <LoadingSkeleton label="Opening the conversation" />;
+   }
+   if (refused && isNotOfferedYet(focused.error)) {

@@ -1,0 +1,10 @@
+--- a/packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts
++++ b/packages/dispatch/web/src/features/inbox/useAskAnswerForm.ts
+@@ -675,7 +675,6 @@
+         setQuestionChoice(false);
+         setBackLanded(true);
+       }
+-      void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+       // A clarification hands the turn to the asker: every surface that renders this ask from
+       // its owner's list (a decision block reads `["asks", key]`) must see the new `waiting_on`,
+       // not just the Inbox.

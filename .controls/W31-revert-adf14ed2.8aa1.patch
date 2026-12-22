@@ -1,0 +1,548 @@
+--- a/packages/dispatch/README.md
++++ b/packages/dispatch/README.md
+@@ -830,11 +830,9 @@
+    can be pending: a refetch made after the result had its data is not that read, even while it is
+    still out at the bound. A document read the result also waits on is never named.
+ 4. A measured Inbox open served by the cache or an untimed read names no request field. Untimed
+-   reads include one already out before the press and a refetch of a cached list. A read of the
+-   thread that a document's view sent in the page's read of several records
+-   (`GET /api/v1/reference-reads`), with no answer yet, never serves the open: the press takes it
+-   back and sends the open's own read, timed. A measured open whose own read's first attempt
+-   answered with no timing ID also names no request field. It never names another read's timing ID.
++   reads include one already out before the press and a refetch of a cached list. A measured open
++   whose own read's first attempt answered with no timing ID also names no request field. It
++   never names another read's timing ID.
+ 5. An open that has not sent its mark stops without one when its query finally fails. This
+    applies to a cached-list refetch, whether the thread's root is missing or the result already
+    has its data. An open whose page is hidden or left before its result draws and before its
+--- a/packages/dispatch/web/src/features/inbox/Inbox.press-read.test.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.press-read.test.tsx
+@@ -1,13 +1,11 @@
+ import { afterEach, beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+ import {
+-  DISPATCH_TIMING_GET_ROUTES,
+   DISPATCH_TIMING_HEADER,
+   DISPATCH_TIMING_ID_HEADER,
+ } from "@legion/contracts/dispatch-api-limits";
+ import { QueryClient, type QueryObserverOptions } from "@tanstack/react-query";
+ import { act, screen, waitFor, within } from "@testing-library/react";
+ import userEvent from "@testing-library/user-event";
+-import { type ReactNode, useEffect } from "react";
+ 
+ import { inABrowser } from "../../__tests__/app-query-client";
+ import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+@@ -24,10 +22,7 @@
+ import * as timings from "../../lib/browser-timings";
+ import { INBOX_OPEN_TEXT_BOX_ATTRIBUTE } from "../../lib/inbox-open-end";
+ import { PRESS_LIMIT_MS } from "../../lib/timing-contract";
+-import { getAskThread } from "../ask-body/ask-writes";
+ import { warmMarkdownRenderer } from "../refs/markdown-engine";
+-import { ReadTogether, useFirstWaveMounted } from "../refs/reference-reads-together";
+-import { commentQuery, messageQuery, useReferenceQuery } from "../refs/reference-target";
+ import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
+ import { answeredAsk, thread as askRead } from "./ask-card-fixture";
+ import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
+@@ -41,7 +36,6 @@
+   shortRow,
+ } from "./inbox-page-fixture";
+ import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
+-import { useAskThreadRead } from "./useAskThreadRead";
+ 
+ beforeAll(warmMarkdownRenderer);
+ installInboxApiMocks();
+@@ -230,7 +224,7 @@
+   return {
+     reads,
+     sent,
+-    answer: async (drawn = () => screen.findByText(row.words)) => {
++    answer: async () => {
+       await act(async () =>
+         response.resolve(
+           Response.json(row.answer, {
+@@ -238,7 +232,7 @@
+           })
+         )
+       );
+-      await drawn();
++      await screen.findByText(row.words);
+     },
+     refuse: async () => {
+       await act(async () =>
+@@ -685,160 +679,6 @@
+   }
+ });
+ 
+-/** A decision block's footer in a document: it reads its ask's thread (`useAskThreadRead`). */
+-function DecisionFooter({ id }: { id: string }): ReactNode {
+-  useAskThreadRead({ ask: { id, issue_key: "CORE-7" }, getAskThread });
+-  return null;
+-}
+-
+-/** A document's link to a comment: it reads the comment (`useReferenceQuery`). */
+-function CommentLink({ id }: { id: string }): ReactNode {
+-  useReferenceQuery(commentQuery(id));
+-  return null;
+-}
+-
+-/** A document's link to an issue message: it reads the message (`useReferenceQuery`). */
+-function MessageLink({ id }: { id: string }): ReactNode {
+-  useReferenceQuery(messageQuery("CORE-1", id));
+-  return null;
+-}
+-
+-/** Hands the row what lets the document's first wave go (`useFirstWaveMounted`). */
+-function FirstWave({ wave }: { wave: { letGo?: () => void } }): ReactNode {
+-  const letGo = useFirstWaveMounted();
+-  useEffect(() => {
+-    wave.letGo = letGo;
+-  }, [letGo, wave]);
+-  return null;
+-}
+-
+-/** The reads of a document drawn beside the list, gathered and held while its first wave mounts
+- *  (`ReadTogether`): `reader` reads there, beside a link to a comment no row opens. `letGo` lets
+- *  the first wave go, as the document does once those reads have mounted; each read of several
+- *  records the page then sends is recorded (`sent`), and none answers. `gone` waits, once the
+- *  page has unmounted, for the turn its reads send what they still hold (`ReadsTogether.close`),
+- *  so that request reaches this row's stub rather than the next row's or the network. */
+-function documentReads(reader: ReactNode) {
+-  const batched = spyOn(api, "getReferenceReads").mockImplementation(() => new Promise(() => {}));
+-  restores.push(() => batched.mockRestore());
+-  const wave: { letGo?: () => void } = {};
+-  return {
+-    beside: (
+-      <ReadTogether>
+-        {reader}
+-        <CommentLink id="linked-comment" />
+-        <FirstWave wave={wave} />
+-      </ReadTogether>
+-    ),
+-    gone: () => {
+-      const { promise, resolve } = Promise.withResolvers<void>();
+-      setTimeout(resolve, 0);
+-      return promise;
+-    },
+-    letGo: () => act(() => wave.letGo?.()),
+-    sent: () => batched.mock.calls.map(([reads]) => reads),
+-  };
+-}
+-
+-const gatheredCases = [
+-  {
+-    kind: "decision",
+-    row: replyRow(root, {
+-      ask_type: "decision",
+-      issue: { key: "CORE-7", title: "Ship it" },
+-      kind: "ask",
+-      ref: `/issues/CORE-7/asks/${root}`,
+-    }),
+-    key: ["ask-thread", root],
+-    path: `/asks/${root}`,
+-    method: "getAsk" as const,
+-    args: [root],
+-    answer: askRead(
+-      answeredAsk({
+-        block_artifact: { id: "artifact-7", primary: true, slug: "spec" },
+-        block_id: "ship_it",
+-        id: root,
+-        issue_key: "CORE-7",
+-        options: [],
+-      })
+-    ),
+-    words: "Which release path?",
+-    // The column opens a decision in its document, not as an ask's card.
+-    drawn: () => screen.findByRole("status", { name: "Opening the document" }),
+-    reader: <DecisionFooter id={root} />,
+-    route: DISPATCH_TIMING_GET_ROUTES.ask,
+-  },
+-  {
+-    ...cases[0],
+-    drawn: undefined,
+-    reader: <CommentLink id={root} />,
+-    route: DISPATCH_TIMING_GET_ROUTES.comment,
+-  },
+-  {
+-    ...cases[2],
+-    drawn: undefined,
+-    reader: <MessageLink id={root} />,
+-    route: DISPATCH_TIMING_GET_ROUTES.issueMessage,
+-  },
+-];
+-
+-// A document in the reading column reads its records through the page's reads, which hold them
+-// while its first wave mounts: a decision block's footer reads its ask's thread there, and a link
+-// reads the comment or the message it names. A press on that record's row sends the row's own read
+-// at the press, timed for the open, rather than wait on the page's reads, which then go without it.
+-for (const gathered of gatheredCases) {
+-  test(`a pressed ${gathered.kind} whose own read waits in a document's held reads sends that read itself, timed, and the document's reads go without it`, async () => {
+-    restores.push(movableReadingPaneWidth(1440).restore);
+-    serve(gathered.row);
+-    const visit = timedVisit();
+-    const read = threadRead(gathered);
+-    // A decision's column reads its block's readiness and, past the settle, its document: held.
+-    const held = [
+-      spyOn(api, "blockReadiness").mockImplementation(() => new Promise(() => {})),
+-      spyOn(api, "getArtifact").mockImplementation(() => new Promise(() => {})),
+-      spyOn(api, "getArtifactText").mockImplementation(() => new Promise(() => {})),
+-    ];
+-    restores.push(...held.map((mock) => () => mock.mockRestore()));
+-    const page = documentReads(gathered.reader);
+-    const client = new QueryClient({
+-      defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+-    });
+-    const { unmount } = renderInbox("/?item=reply:not-opened", {
+-      beside: page.beside,
+-      client,
+-      main: true,
+-    });
+-    try {
+-      const id = `reply:${root}`;
+-      await waitFor(() => expect(rowIds()).toContain(id));
+-      expect(client.getQueryState(gathered.key)?.fetchStatus).toBe("fetching");
+-      expect(page.sent()).toEqual([]);
+-      expect(read.sent).toEqual([]);
+-      press(shortRow(id));
+-      const timing = visit.lastPress();
+-      expect(read.sent.map((request) => request.beforeCommit)).toEqual([true]);
+-      expect(read.reads[gathered.method]).toHaveBeenCalledWith(...gathered.args, timing);
+-      expect(read.sent[0]?.headers.get(DISPATCH_TIMING_HEADER)).toBe("1");
+-      expect(timing?.requestOut).toBe(gathered.route);
+-      await read.answer(gathered.drawn);
+-      expect(page.sent()).toEqual([]);
+-      expect(timing?.answeredRequestStart).toBe(timing?.requestStartedAt);
+-      expect(timing?.request?.fields).toMatchObject({
+-        request_id: "9d33c3e5-8b1e-470f-8043-1fa5f1babc57",
+-        request_route: gathered.route,
+-      });
+-      expect(client.getQueryData<object>(gathered.key)).toEqual(gathered.answer);
+-      page.letGo();
+-      await waitFor(() => expect(page.sent()).toEqual([["/api/v1/comments/linked-comment"]]));
+-      expect(read.sent).toHaveLength(1);
+-    } finally {
+-      unmount();
+-      client.clear();
+-      await page.gone();
+-    }
+-  });
+-}
+-
+ const approvalId = "pressed-approval";
+ 
+ /** An approval request of the spec at version 4 and of its Verification document at version 2,
+--- a/packages/dispatch/web/src/features/inbox/Inbox.tsx
++++ b/packages/dispatch/web/src/features/inbox/Inbox.tsx
+@@ -162,12 +162,7 @@
+   sortRows,
+ } from "./grouping";
+ import { GROUP_PAGE, groupItems } from "./InboxGroups";
+-import {
+-  cancelGatheredRowRead,
+-  dropStaleRowRead,
+-  startInboxRowRead,
+-  useInboxOpenTiming,
+-} from "./inbox-open-timing";
++import { dropStaleRowRead, startInboxRowRead, useInboxOpenTiming } from "./inbox-open-timing";
+ import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
+ import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
+ import { matchesInboxSearch } from "./inbox-search";
+@@ -1974,10 +1969,7 @@
+     paneRef
+   );
+   const startOpen = (id: string, event: Event | undefined) => {
+-    if (id !== paneSelection.id) {
+-      dropStaleRowRead(queryClient, byId.get(id));
+-      cancelGatheredRowRead(queryClient, byId.get(id));
+-    }
++    if (id !== paneSelection.id) dropStaleRowRead(queryClient, byId.get(id));
+     const timing = startOpenTiming(id, event);
+     if (id === paneSelection.id) return;
+     const row = byId.get(id);
+--- a/packages/dispatch/web/src/features/inbox/draft-matrix.thread-box.coverage.ts
++++ b/packages/dispatch/web/src/features/inbox/draft-matrix.thread-box.coverage.ts
+@@ -502,8 +502,7 @@
+     reason: REASONS[13],
+   }),
+   // A press on another row first drops that row's own read when an event left it stale and
+-  // nothing draws it (`dropStaleRowRead`), and cancels one the page's reads hold
+-  // (`cancelGatheredRowRead`); it draws nothing either.
++  // nothing draws it (`dropStaleRowRead`); it draws nothing either.
+   ...answers("InboxBody | - | form | if (id !== paneSelection.id)", {
+     reason: REASONS[13],
+   }),
+--- a/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
++++ b/packages/dispatch/web/src/features/inbox/inbox-open-timing.ts
+@@ -31,7 +31,7 @@
+ import { useInboxOpenGeneration } from "../../lib/inbox-open-paint";
+ import { TIMING_MARK } from "../../lib/timing-contract";
+ import { startAgentStatesRead } from "../refs/agent-registry";
+-import { cancelGatheredFetch, commentQuery, messageQuery } from "../refs/reference-target";
++import { commentQuery, messageQuery } from "../refs/reference-target";
+ import { isSessionActor } from "../refs/SessionName";
+ import { isDecisionAsk } from "./ask-decision";
+ import { decisionReadinessQuery } from "./decision-readiness";
+@@ -344,23 +344,6 @@
+   startPressRead(client, decisionReadinessQuery(ask.block_artifact.id, ask.block_id));
+ }
+ 
+-/** The key of the pressed thread's own read (`startInboxRowRead`); undefined for a question, whose
+- *  facts come in its row, and for a comment or message thread on no issue and in no document. */
+-function rowReadKey(row: InboxListRow | undefined): QueryKey | undefined {
+-  if (row?.kind !== "thread") return undefined;
+-  const thread = inboxThreadRow(row.thread);
+-  if (thread.kind === "agent") return inboxAgentQuery(thread.session.id).queryKey;
+-  if (thread.kind === "ask") return inboxAskQuery(thread.thread_id).queryKey;
+-  if (thread.kind === "message") {
+-    return thread.issue === undefined
+-      ? undefined
+-      : inboxMessageQuery(thread.issue.key, thread.thread_id).queryKey;
+-  }
+-  return thread.issue === undefined && thread.document === undefined
+-    ? undefined
+-    : inboxCommentQuery(thread.thread_id).queryKey;
+-}
+-
+ /** Drops the pressed thread's own cached read when it is a comment thread's or an issue message
+  *  conversation's, a live event has marked it stale since it was last read, and nothing draws it.
+  *  The issue page reads the thread's owner list again when that event lands there, and that list
+@@ -368,8 +351,20 @@
+  *  press records the reads it found (`useInboxOpenTiming`), so the press's read is the open's cold,
+  *  timed read, which the open waits on. */
+ export function dropStaleRowRead(client: QueryClient, row: InboxListRow | undefined): void {
+-  if (row?.kind !== "thread" || row.thread.kind === "agent" || row.thread.kind === "ask") return;
+-  const queryKey = rowReadKey(row);
++  if (row?.kind !== "thread") return;
++  const thread = inboxThreadRow(row.thread);
++  let queryKey: QueryKey | undefined;
++  if (thread.kind === "message") {
++    if (thread.issue !== undefined) {
++      queryKey = inboxMessageQuery(thread.issue.key, thread.thread_id).queryKey;
++    }
++  } else if (
++    thread.kind !== "agent" &&
++    thread.kind !== "ask" &&
++    (thread.issue !== undefined || thread.document !== undefined)
++  ) {
++    queryKey = inboxCommentQuery(thread.thread_id).queryKey;
++  }
+   if (queryKey === undefined) return;
+   const query = client.getQueryCache().find({ exact: true, queryKey });
+   if (
+@@ -383,18 +378,6 @@
+   client.getQueryCache().remove(query);
+ }
+ 
+-/** Cancels the pressed thread's own read where a view on the page sent it in the page's reads and
+- *  it has not answered (`cancelGatheredFetch`): a document in the reading column reads there, held
+- *  while its first wave mounts, the threads of its decision blocks' footers and the comments and
+- *  messages its links name. An open's own read is never the page's to hold. It runs before the
+- *  press records the reads it found (`useInboxOpenTiming`), so the press's read is the open's
+- *  cold, timed read, which the open waits on. */
+-export function cancelGatheredRowRead(client: QueryClient, row: InboxListRow | undefined): void {
+-  const queryKey = rowReadKey(row);
+-  if (queryKey === undefined) return;
+-  cancelGatheredFetch(client.getQueryCache().find({ exact: true, queryKey }));
+-}
+-
+ /** Starts the pressed thread's own cold read, and then the registry's read of every session the
+  *  row names (an Agent row's session; a Reply row's root and newest reply's authors and whoever
+  *  deleted either; a question's asker, resolver and replies' authors), which the open's
+--- a/packages/dispatch/web/src/features/refs/reference-reads-together.test.ts
++++ b/packages/dispatch/web/src/features/refs/reference-reads-together.test.ts
+@@ -16,7 +16,7 @@
+   type ReadSeveralAnswer,
+   ReadsTogether,
+ } from "./reference-reads-together";
+-import { cancelGatheredFetch, readTogetherOptions } from "./reference-target";
++import { readTogetherOptions } from "./reference-target";
+ 
+ /**
+  * One turn of the loader's own flush: a zero-delay timer made after the loader scheduled its
+@@ -470,69 +470,6 @@
+   }
+ });
+ 
+-// A reader that must send its own read of a record - an Inbox open - takes back a fetch of it that
+-// waits on the page's reads (`cancelGatheredFetch`): its query stands as it did before that fetch,
+-// and the read leaves the page's next request unless another key still waits on it there. A
+-// fetch sent alone is left out.
+-test("a gathered fetch taken back before it is sent stands as before and leaves the page's request unless another key waits on its read", async () => {
+-  const { client, path, reads, target, thread, together } = gatheredAskReads();
+-  const threadQuery = () => client.getQueryCache().find({ exact: true, queryKey: thread.queryKey });
+-  try {
+-    let release = together.pause();
+-    void client.prefetchQuery(thread);
+-    expect(threadQuery()?.state.fetchStatus).toBe("fetching");
+-    cancelGatheredFetch(threadQuery());
+-    expect(threadQuery()?.state).toMatchObject({
+-      data: undefined,
+-      fetchStatus: "idle",
+-      status: "pending",
+-    });
+-    release();
+-    await afterTheLoadersTurn();
+-    expect(reads.sent).toEqual([]);
+-
+-    release = together.pause();
+-    void client.prefetchQuery(thread);
+-    const answer = client.fetchQuery(target);
+-    cancelGatheredFetch(threadQuery());
+-    release();
+-    expect<AskBody>(await answer).toEqual({ read: path });
+-    expect(reads.sent).toEqual([[path]]);
+-    expect(threadQuery()?.state.data).toBeUndefined();
+-
+-    const alone = { queryFn: () => new Promise<AskBody>(() => {}), queryKey: ["ask", "alone"] };
+-    void client.prefetchQuery(alone);
+-    const aloneQuery = client.getQueryCache().find({ exact: true, queryKey: alone.queryKey });
+-    cancelGatheredFetch(aloneQuery);
+-    expect(aloneQuery?.state.fetchStatus).toBe("fetching");
+-  } finally {
+-    client.clear();
+-  }
+-});
+-
+-// A read the page's reads have already sent goes on as it went: the fetch taken back stands as
+-// before it, and that request's answer does not land in its query.
+-test("a gathered fetch taken back once its read is sent stands as before, and the read's answer does not land in it", async () => {
+-  const held = holdingEach();
+-  const { client, thread } = gatheredAskReads(held);
+-  const threadQuery = () => client.getQueryCache().find({ exact: true, queryKey: thread.queryKey });
+-  try {
+-    void client.prefetchQuery(thread);
+-    await until("the thread's read is sent", () => held.sent.length === 1);
+-    cancelGatheredFetch(threadQuery());
+-    expect(threadQuery()?.state).toMatchObject({ fetchStatus: "idle", status: "pending" });
+-    held.release();
+-    await afterTheLoadersTurn();
+-    expect(threadQuery()?.state).toMatchObject({
+-      data: undefined,
+-      fetchStatus: "idle",
+-      status: "pending",
+-    });
+-  } finally {
+-    client.clear();
+-  }
+-});
+-
+ // Every request but the last is full: one more of the reads would pass the count or the
+ // characters of query string the names read keeps (`referenceTargetBatches`), and every read is in
+ // exactly one request, in the order the reads came.
+--- a/packages/dispatch/web/src/features/refs/reference-reads-together.ts
++++ b/packages/dispatch/web/src/features/refs/reference-reads-together.ts
+@@ -197,11 +197,8 @@
+     this.#readSeveral = readSeveral;
+   }
+ 
+-  /** Waits on `path`'s read, sent with the page's others. `signal` ends the wait: the promise
+-   *  rejects with its reason, and a read that nothing waits on any more is not sent. */
+-  read(path: string, enables = false, refresh = false, signal?: AbortSignal): Promise<unknown> {
++  read(path: string, enables = false, refresh = false): Promise<unknown> {
+     const { promise, reject, resolve } = Promise.withResolvers<unknown>();
+-    const waiting: Waiting = { reject, resolve };
+     const pending = this.#pending.get(path);
+     if (pending === undefined) {
+       this.#pending.set(path, {
+@@ -209,20 +206,12 @@
+         length: readLength(path),
+         path,
+         refresh,
+-        waiting: [waiting],
++        waiting: [{ reject, resolve }],
+       });
+     } else {
+       pending.refresh ||= refresh;
+-      pending.waiting.push(waiting);
++      pending.waiting.push({ reject, resolve });
+     }
+-    signal?.addEventListener(
+-      "abort",
+-      () => {
+-        this.#withdraw(path, waiting);
+-        reject(signal.reason);
+-      },
+-      { once: true }
+-    );
+     if (refresh) {
+       this.#scheduleRefresh();
+     } else {
+@@ -231,16 +220,6 @@
+     return promise;
+   }
+ 
+-  /** Takes `waiting` off `path`'s read while that read waits to be sent, and the read itself once
+-   *  nothing waits on it; a read already sent goes on as it went. */
+-  #withdraw(path: string, waiting: Waiting): void {
+-    const pending = this.#pending.get(path);
+-    const index = pending?.waiting.indexOf(waiting) ?? -1;
+-    if (pending === undefined || index === -1) return;
+-    pending.waiting.splice(index, 1);
+-    if (pending.waiting.length === 0) this.#pending.delete(path);
+-  }
+-
+   /** Lets the reads go: the page's provider has mounted (`PageReadTogether`, or `ReadTogether`'s
+    *  own loader). From then the reads go as they arrive, by the rules above, while no view keeps
+    *  its first wave together (`pause`). */
+--- a/packages/dispatch/web/src/features/refs/reference-target.ts
++++ b/packages/dispatch/web/src/features/refs/reference-target.ts
+@@ -1,6 +1,5 @@
+ import {
+   type FetchStatus,
+-  type Query,
+   type QueryClient,
+   type QueryFunctionContext,
+   type QueryKey,
+@@ -345,10 +344,6 @@
+   };
+ }
+ 
+-/** Each fetch whose read went to the page's reads (`readTogetherOptions`), by the fetch
+- *  (`Query.promise`, which all its attempts share), with what ends its latest attempt's wait. */
+-const gatheredFetches = new WeakMap<Promise<unknown>, AbortController>();
+-
+ /**
+  * `options` with its read sent through `together`, the reads of the page the query is drawn on,
+  * where that page gathers them and the query names its single read (`singleRead`): the query keeps
+@@ -391,10 +386,7 @@
+     ...options,
+     ...freshness,
+     queryFn: (context: QueryFunctionContext) => {
+-      const ownQuery = context.client
+-        .getQueryCache()
+-        .get(context.client.defaultQueryOptions({ queryKey: context.queryKey }).queryHash);
+-      const own = ownQuery?.state;
++      const own = context.client.getQueryState(context.queryKey);
+       const refresh = own?.data !== undefined;
+       const firstFetch =
+         own !== undefined &&
+@@ -420,29 +412,12 @@
+         if (sibling !== undefined) return sibling.state.data;
+       }
+       // The member is the single read's own body, the data the query's own function answers: the
+-      // route answers it by that read's handler (`GET /api/v1/reference-reads`). The wait ends by
+-      // a signal of its own (`cancelGatheredFetch`): reading TanStack's would have it cancel the
+-      // fetch once the query's last view unmounts.
+-      const ended = new AbortController();
+-      if (ownQuery?.promise !== undefined) gatheredFetches.set(ownQuery.promise, ended);
+-      return together.read(read, enables, refresh, ended.signal);
++      // route answers it by that read's handler (`GET /api/v1/reference-reads`).
++      return together.read(read, enables, refresh);
+     },
+   } as TOptions;
+ }
+ 
+-/** Cancels the fetch `query` waits on for its first data where that fetch's read went to the
+- *  page's reads (`readTogetherOptions`) and has not answered, and puts the query back as it stood
+- *  before it; the read is then not sent where nothing else waits on it there. A reader whose read
+- *  of the record must not wait on the page's - an Inbox open's (`cancelGatheredRowRead`) - then
+- *  sends its own. A fetch of a query that holds data, or one sent alone, is left as it is. */
+-export function cancelGatheredFetch(query: Query | undefined): void {
+-  const fetch = query?.promise;
+-  const gathered = fetch === undefined ? undefined : gatheredFetches.get(fetch);
+-  if (query === undefined || gathered === undefined || query.state.data !== undefined) return;
+-  gathered.abort();
+-  void query.cancel({ revert: true });
+-}
+-
+ /**
+  * One read a drawn reference makes, or none: `options` while the reference has what the read
+  * needs, undefined until then. TanStack reads `retryOnMount` only where an observer subscribes

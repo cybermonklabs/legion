@@ -1,0 +1,26 @@
+diff --git a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+index 436f27a5ac..ef5d9f350d 100644
+--- a/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
++++ b/packages/dispatch/web/src/features/inbox/PaneDocument.tsx
+@@ -1483,21 +1483,6 @@ const DocumentPaneBody = memo(function DocumentPaneBody({
+     <>
+       {alone()}
+       <div ref={document.documentRoot}>
+-        {/* The context waits, as a live document's build does, for the early form's first content
+-            to draw: placing it moves the question's own painted element into the block's header
+-            and the footer under it, so the open's result is the early form's paint. */}
+-        {retired &&
+-        earlyForm?.kind === "ready" &&
+-        decisionFooter !== undefined &&
+-        drawnItem === item ? (
+-          <RetiredContext
+-            artifactId={artifactId}
+-            blockId={blockId}
+-            holdQuestion={holdQuestion}
+-            hold={holdUnderBlock}
+-            item={item}
+-          />
+-        ) : null}
+         {drawsDocument ? (
+           <div data-inbox-pane-body={paneBody}>
+             {builds ? (

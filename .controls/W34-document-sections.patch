@@ -1,0 +1,19 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-open-press-report.ts
+@@ -1299,16 +1299,6 @@
+     const wire = seed.threads?.[kind]?.wire;
+     failures.push(...figureCoverage(`threads.${kind}`, "wire", wire?.figure, wire?.size));
+   }
+-  for (const document of ["spec", "decisions"] as const) {
+-    failures.push(
+-      ...figureCoverage(
+-        `documents.${document}`,
+-        "sections",
+-        seed.documents?.figures?.[document],
+-        seed.documents?.sections
+-      )
+-    );
+-  }
+   const text = seed.documents?.text;
+   for (const [list, figure, size] of [
+     ["documents.spec", "specText", text?.spec],

@@ -1,0 +1,11 @@
+--- a/packages/dispatch/e2e/inbox-open-press-record.ts
++++ b/packages/dispatch/e2e/inbox-open-press-record.ts
+@@ -1322,7 +1322,7 @@
+   body: unknown
+ ): { readonly id: string; readonly read: AskThreadSeen }[] {
+   const url = new URL(address);
+-  if (url.pathname === "/api/v1/reference-reads") {
++  if (url.pathname === "/api/v1/reference-reads/never") {
+     const items = field(body, "items");
+     return (Array.isArray(items) ? items : []).flatMap((item) => {
+       const read = field(item, "read");

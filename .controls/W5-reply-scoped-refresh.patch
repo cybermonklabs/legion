@@ -1,0 +1,17 @@
+diff --git a/packages/dispatch/web/src/features/conversation/held-sends.ts b/packages/dispatch/web/src/features/conversation/held-sends.ts
+index ea5bbaa0a7..0dd3c56d6b 100644
+--- a/packages/dispatch/web/src/features/conversation/held-sends.ts
++++ b/packages/dispatch/web/src/features/conversation/held-sends.ts
+@@ -226,12 +226,6 @@ function refreshAfter(
+     // (`readAfterOwnEdit`).
+     if (request.edit === undefined) {
+       keys.push(comments);
+-      // The Inbox reads its open thread by the thread's root, a comment's or a message's.
+-      if (inInbox && request.replyTo?.parentKind === "comment") {
+-        keys.push(["comment", request.replyTo.id]);
+-      } else if (inInbox && request.replyTo?.parentKind === "message" && owner.kind === "issue") {
+-        keys.push(["issue-message", owner.issueKey, request.replyTo.id]);
+-      }
+     } else {
+       void readAfterOwnEdit(client, comments, request.edit.id);
+     }
