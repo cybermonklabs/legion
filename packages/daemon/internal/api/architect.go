@@ -1977,16 +1977,16 @@ type acceptAct struct {
 //     commits an attempt whose key a repeat took over. Dispatch refuses the write while a child of
 //     another project is open under the issue, under the lock every parent write takes, so no
 //     child is filed between its check and its write (FOREIGN_CHILD_OPEN); where its parent status
-//     rule is on, it refuses a done over any child not done first (PARENT_STATUS_CONFLICT). Either
-//     refusal is answered 409 SIGNOFF_CHILD_OPEN, naming each child that holds the act
-//     (foreignChildOpenRefusal), and nothing is written or recorded. Where someone moved the
-//     issue since that read, nothing is written over the move, and the act is answered 409
-//     ISSUE_CHANGED naming the status Dispatch shows now; an event that kept the status has the act
-//     send a new request, under a new key, at a fresh read's sequence, and a fresh read that fails
-//     is answered 502 DISPATCH_FAILED as that read's failure, not as a refusal of the write. A write
-//     Dispatch did not settle within the act is answered 502, its set-back left to the outbox; any
-//     other refusal of Dispatch's is answered 502 under its code, or DISPATCH_FAILED where it
-//     names none, naming the next step.
+//     rule is on, it refuses a done over any issue below it that is not done, at any depth, first
+//     (PARENT_STATUS_CONFLICT). Either refusal is answered 409 SIGNOFF_CHILD_OPEN, naming each
+//     issue that holds the act (foreignChildOpenRefusal), and nothing is written or recorded.
+//     Where someone moved the issue since that read, nothing is written over the move, and the
+//     act is answered 409 ISSUE_CHANGED naming the status Dispatch shows now; an event that kept
+//     the status has the act send a new request, under a new key, at a fresh read's sequence, and
+//     a fresh read that fails is answered 502 DISPATCH_FAILED as that read's failure, not as a
+//     refusal of the write. A write Dispatch did not settle within the act is answered 502, its
+//     set-back left to the outbox; any other refusal of Dispatch's is answered 502 under its code,
+//     or DISPATCH_FAILED where it names none, naming the next step.
 //  5. It tells the test seam, if any, and applies the act's fact. From the write on, the act runs
 //     on a context its caller's going away does not cancel: a write that may have landed in
 //     Dispatch is the daemon's to record, or to write back, whoever is still listening.
@@ -2124,9 +2124,8 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 	}
 	back := s.writeBack(ctx, a, shown, written)
 	if back == "" {
-		// The status the write back settled is what Dispatch shows now, so the request's set-back
-		// has nothing left to undo. A write back that was not made, or that Dispatch did not
-		// settle, leaves it to the outbox.
+		// The write back settled, or a later move superseded it. Nothing remains to undo.
+		// An attempted write back that did not settle leaves the set-back to the outbox.
 		s.retireSetBack(ctx, a, pending)
 	}
 	if err != nil {
@@ -2521,16 +2520,21 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 			"issue", a.issue, "act", a.act, "wrote", a.status, "dispatch", read.Status)
 		return ""
 	}
-	// The write back is the architect's act undone (sign_off or close_root), so it names the
-	// architect as who asked, as release_children's write does: its row says so before it goes
-	// (sendOwnWrite), and its own fact below says so too, so its event names the architect
-	// whichever of the two applies first.
+	// The daemon undoes its own rejected close; the architect did not request a reopen.
+	// Sign-off writes retro, not done, so its write back does not need reopen authority.
+	requester := claim.RoleArchitect
+	if a.act == "close_root" {
+		requester = ""
+	}
 	back, now, err := s.writeAtRead(ctx, read, func(ctx context.Context, read dispatch.Issue) (dispatch.Issue, error) {
 		return s.sendOwnWrite(ctx, read, record.OwnWriteAsker{Issue: a.issue, ReadingSeq: read.LastSeq, Status: shown.Status,
-			Requester: claim.RoleArchitect, Operation: ownWriteKey("write_back", a.issue)})
+			Requester: requester, Operation: ownWriteKey("write_back", a.issue)})
 	})
 	var unsettled *ownWriteUnsettled
 	switch {
+	case dispatch.Kept(err):
+		s.log.Info("api: acceptance undo wrote nothing: Dispatch kept the issue as it stands, since a person later closed an ancestor", "issue", a.issue, "act", a.act, "dispatch", back.Status)
+		return ""
 	case errors.Is(err, errStatusMoved):
 		s.log.Info("api: an acceptance's fact did not take, and Dispatch was moved off its status since its write; nothing is written back",
 			"issue", a.issue, "act", a.act, "wrote", a.status, "dispatch", now.Status)
@@ -2545,8 +2549,7 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 			"wrote", a.status, "back", shown.Status, "error", err)
 		return fmt.Sprintf(" Dispatch shows %s %s, which the daemon does not record, since writing %s back failed: %v", a.issue, a.status, shown.Status, err)
 	}
-	// The record takes the write back as the architect's, as its row named it.
-	if failure := s.recordOwnStatusWrite(ctx, back, claim.RoleArchitect, ""); failure != nil {
+	if failure := s.recordOwnStatusWrite(ctx, back, requester, ""); failure != nil {
 		s.log.Warn("api: an acceptance's status was written back in Dispatch, but the record did not take the write; the event of the acceptance's own write may still reach it",
 			"issue", a.issue, "act", a.act, "status", shown.Status, "code", failure.code, "reason", failure.message)
 	}
@@ -2554,15 +2557,16 @@ func (s *server) writeBack(ctx context.Context, a acceptAct, shown, written disp
 }
 
 // foreignChildOpenRefusal is the SIGNOFF_CHILD_OPEN refusal of a's act that Dispatch's refusal of
-// its status write makes, naming each child that holds it with its project and status, as Dispatch
+// its status write makes, naming each issue that holds it with its project and status, as Dispatch
 // named them (dispatch.ForeignChildrenOpen). Dispatch refuses it two ways, and both are one
-// refusal here, since each says the same to the daemon: a child holds the act, the write was not
-// made, and nothing is recorded or written back. ForeignChildOpen names each open child of another
-// project, which holds until it is done or in icebox. ParentStatusConflict, the parent status
-// rule (R24) that Dispatch judges first where it is on, names each child that is not done, in any
-// project, an iceboxed child of another project included, which holds until it is done. A
-// ForeignChildOpen that names no child, each one in a private project Dispatch's credential cannot
-// name, still names the act's next step.
+// refusal here, since each says the same to the daemon: an issue below holds the act, the write
+// was not made, and nothing is recorded or written back. ForeignChildOpen names each open child of
+// another project, which holds until it is done or in icebox. ParentStatusConflict, the parent
+// status rule (R24) that Dispatch judges first where it is on, names each issue below that is not
+// done, in any project: each such child, an iceboxed child of another project included, and the
+// nearest such issue below each done child; each holds until it is done. A ForeignChildOpen that
+// names no child, each one in a private project Dispatch's credential cannot name, still names the
+// act's next step.
 func foreignChildOpenRefusal(a acceptAct, children []dispatch.ForeignChild, cause error) string {
 	verb, again := "accepted", "Sign off again"
 	if a.act == "close_root" {
@@ -2578,8 +2582,8 @@ func foreignChildOpenRefusal(a acceptAct, children []dispatch.ForeignChild, caus
 	}
 	var refusal *dispatch.Error
 	if errors.As(cause, &refusal) && refusal.Code == dispatch.ParentStatusConflict {
-		return fmt.Sprintf("%s is not %s while these Dispatch children of it are not done: %s. Dispatch's parent status rule refused the %s write, so nothing was recorded. "+
-			"A parent is %s after its children; a child of another project is run by that project's daemon, and its own architect or a person moves it. "+
+		return fmt.Sprintf("%s is not %s while these Dispatch issues below it are not done: %s. Dispatch's parent status rule refused the %s write, so nothing was recorded. "+
+			"A parent is %s after every issue below it; an issue of another project is run by that project's daemon, and its own architect or a person moves it. "+
 			"%s once each one is done",
 			a.issue, verb, strings.Join(named, ", "), a.status, verb, again)
 	}

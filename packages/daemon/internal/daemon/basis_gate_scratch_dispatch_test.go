@@ -1802,11 +1802,11 @@ func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key s
 // triage, is then put under it and no tick runs. LEGION-2 stands at admitted, and OTHR-2, in
 // triage, is put under it after the tick. Only LEGION's daemon runs: OTHR is a project of the same
 // Dispatch whose daemon this proof needs no part of. The close is taken over the iceboxed child
-// with Dispatch's parent status rule off (DISPATCH_PARENT_STATUS_RULE), as the scratch Dispatch
-// runs it. With that rule on, Dispatch refuses a done over any child that is not done, an
-// iceboxed one included (PARENT_STATUS_CONFLICT), and close_root answers SIGNOFF_CHILD_OPEN
-// naming that child, which TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt
-// (internal/api) holds.
+// with Dispatch's parent status rule in no project (DISPATCH_PARENT_STATUS_RULE_PROJECTS), as the
+// scratch Dispatch runs it. With the rule in LEGION, Dispatch refuses a done over any issue below
+// that is not done, an iceboxed one included (PARENT_STATUS_CONFLICT), and close_root answers
+// SIGNOFF_CHILD_OPEN naming that issue, which
+// TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt (internal/api) holds.
 func TestSignOffAndCloseRootRefuseAChildOfAnotherProjectFiledAfterTheTick(t *testing.T) {
 	t.Parallel()
 	ticks := make(chan time.Time)

@@ -548,7 +548,7 @@ A seeded source can select its seed binary with `seed_commit` (`main`, `head`, o
 Omit it to seed with the tool commit.
 `"plan_check": true` migrates the empty database first, counts the rows of every table, runs the seed binary's `--plan` with no database, and counts again, then seeds; the Job frames the plan and both counts (`cp-seed-plan`).
 It needs a seed binary that has `--plan`, which the tool commit has.
-Add `"round_trip": {}` to dump the seed's 27 tables and restore them before serving the builds.
+Add `"round_trip": {}` to dump the seed's tables that `packages/envoy/scripts/corpus-copy-tables.txt` lists, an optional one only where the seed's schema has it, and restore them before serving the builds.
 The restore uses migration files from the run's `main` commit, so use `"seed_commit": "main"` to dump that schema.
 The following options apply only inside a seeded source's `round_trip` object:
 
