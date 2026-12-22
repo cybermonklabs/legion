@@ -136,9 +136,11 @@ interface RecordFields {
    *  before the write: a reserved record it saved may have had a write its record does not show.
    *  This release saves every other record as one whose handed save was. */
   readonly earlierRelease?: true
-  /** For a Stop's unknown mark of a terminal Send that awaits a row of its words: the key those
-   *  words are matched on, a SHA-256 digest (`wordsKey`, `./user-turn-router`) and never the words,
-   *  so a restart can wait for that row again (`RecordTurnState.restoredWordWaits`). */
+  /** For a handed Send whose row only its words tie to it, and a Stop's unknown mark of a terminal
+   *  Send that awaits a row of its words: the key those words are matched on, a SHA-256 digest
+   *  (`wordsKey`, `./user-turn-router`) and never the words, so a restart counts the handed Send
+   *  among the Sends of those words in flight (`lateAnswered`, `./user-turn-router`) and waits for
+   *  the mark's row again (`RecordTurnState.restoredWordWaits`). */
   readonly wordsDigest?: string
 }
 

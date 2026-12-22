@@ -862,10 +862,11 @@ export interface RecordTurnState extends TurnState {
    *  that proves its write keeps no second. */
   takeAnswered(key: string): void
   /** Saves the record of the reserved attempt `key` as `handed`, with the person's wait start
-   *  `since` where the caller has it (`AttemptRecord.since`) and its write open
+   *  `since` where the caller has it (`AttemptRecord.since`), the digest of its Send's words
+   *  `words` where only they tie a row to it (`AttemptRecord.wordsDigest`), and its write open
    *  (`AttemptRecord.wrote`), before its hand-over. A save that fails rejects and leaves the record
    *  reserved. */
-  handOver(key: string, since?: number): Promise<void>
+  handOver(key: string, since?: number, words?: string): Promise<void>
   /** Saves the record of the handed attempt `key` as reserved again, its links dropped and its open
    *  write refused, keeping the person's wait start: its write was refused and wrote nothing, so no
    *  host holds it. */
@@ -1520,8 +1521,10 @@ function recordTurnState(
    *  cannot-tell answer a host may still hold, or is one still owed, keeps the person's wait start
    *  and the write history (`AttemptRecord.since`, `wrote`): such an answer waits for the Send's
    *  bound from that start, and whether an earlier write may have written decides what answers it.
-   *  A Send resting on its own row ran. Only a Stop's owed unknown mark keeps the digest of its
-   *  Send's words (`AttemptRecord.wordsDigest`). No other state reads them. */
+   *  A Send resting on its own row ran. Only a handed record and a Stop's owed unknown mark keep the
+   *  digest of their Send's words (`AttemptRecord.wordsDigest`): the router counts the one among the
+   *  Sends of those words in flight after a restart, and the other waits for a row of them. No other
+   *  state reads them. */
   const setRecord = (key: string, given: AttemptRecord): void => {
     const pending = given.state !== "withdrawn" ? withdrawals.get(key) : undefined
     const moved = pending === undefined ? given : withdrawnRecord(given, pending)
@@ -1534,7 +1537,9 @@ function recordTurnState(
       keepsBound || (moved.since === undefined && moved.wrote === undefined) ? moved : unbound
     const { wordsDigest: _words, ...withoutWords } = timed
     const record: AttemptRecord =
-      owedUnknownMark(timed) || timed.wordsDigest === undefined ? timed : withoutWords
+      owedUnknownMark(timed) || timed.state === "handed" || timed.wordsDigest === undefined
+        ? timed
+        : withoutWords
     const previous = records.get(key)?.row
     if (previous !== undefined && previous !== record.row && recordOfRow.get(previous) === key) {
       recordOfRow.delete(previous)
@@ -2859,7 +2864,7 @@ function recordTurnState(
     takeAnswered(key) {
       rememberBounded(takesKept, key, HANDLED_ATTEMPTS_MAX)
     },
-    handOver(key, since) {
+    handOver(key, since, words) {
       let moved = false
       const saving = transition(key, (record) => {
         if (record.state !== "reserved") return undefined
@@ -2869,6 +2874,7 @@ function recordTurnState(
           state: "handed",
           wrote: record.wrote === "unknown" || record.wrote === "failed" ? record.wrote : "open",
           ...(since === undefined ? {} : { since }),
+          ...(words === undefined ? {} : { wordsDigest: words }),
         }
       })
       if (!moved) return saving
