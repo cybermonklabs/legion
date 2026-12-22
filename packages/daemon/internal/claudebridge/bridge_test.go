@@ -109,7 +109,7 @@ func TestMain(m *testing.M) {
 	if os.Getenv(fakeClaudeEnv) == "1" {
 		os.Exit(fakeClaude())
 	}
-	os.Exit(m.Run())
+	os.Exit(testwait.Run(m))
 }
 
 // fakeClaudeCopy is the path of this test binary, which a test runs as the fake Claude Code with

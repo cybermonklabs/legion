@@ -43,6 +43,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"It lists every attributed pull request in any state and each linked GitHub pull request, even without a cached head. " +
 			"Each list is empty when it has no entries." +
 			" A plan task's needs is null if the plan did not record its dependencies." +
+			childStartWaitText +
 			" With exclude=artifacts and no include, the response has the issue fields from PATCH " +
 			"/api/v1/issues/{key}, without artifacts or write advice. With exclude=artifacts and no includes, the " +
 			"handler batches two statements in one round trip: the issue row and its external links. This read " +

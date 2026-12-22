@@ -1,0 +1,10 @@
+package relationsize
+
+import "context"
+
+// versionsSize reads the table's size and its count of rows, as loadtest/rooms.go does.
+func versionsSize(ctx context.Context, q querier) (int64, int64, error) {
+	var bytes, rows int64
+	err := q.QueryRow(ctx, `select pg_total_relation_size('artifact_versions'), (select count(*) from artifact_versions)`).Scan(&bytes, &rows)
+	return bytes, rows, err
+}
