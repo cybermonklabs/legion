@@ -6,7 +6,6 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
-  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -23,7 +22,6 @@ import { ControlRow } from "../../components/ControlRow";
 import { type ControlSize, controlPadding } from "../../components/control-names";
 import type { DisplayMenuProps, DisplayMenuSection } from "../../components/DisplayMenu";
 import { EmptyState } from "../../components/EmptyState";
-import type { FilterChip } from "../../components/filter-chips";
 import {
   armAtRowMarks,
   armHandOff,
@@ -34,7 +32,7 @@ import {
 } from "../../components/focus-place";
 import { heldPress, useHeldThroughAnswer } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
+import type { ListMarks } from "../../components/MultiSelect";
 import { pillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { SearchBox } from "../../components/SearchBox";
@@ -66,9 +64,7 @@ import {
   secondaryButtonBorder,
   secondaryButtonHoverBorder,
   secondaryButtonText,
-  surfaceMutedBg,
   textMutedOnSurface,
-  textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import { searchWords } from "../agents/agent-search";
 import { AskHandOn } from "../ask-body/AskHandOn";
@@ -81,11 +77,10 @@ import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
-import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
+import { COPY_REF_SELECTOR } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
 import {
-  buildReferencePath,
   INBOX_ANSWERED_BY,
   INBOX_FILTER_VOCABULARY,
   INBOX_GROUP_BYS,
@@ -96,7 +91,6 @@ import {
   type InboxSort,
   NO_FILTER_VALUE,
 } from "../refs/routes";
-import { Timestamp } from "../refs/Timestamp";
 import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import {
@@ -128,7 +122,7 @@ import { THREAD_ORDER_LABELS, THREAD_ORDERS, useThreadOrder } from "../threads/t
 import { KeptNoteNotice } from "../writes/KeptWriteNotice";
 import { type HeldRetryRefusal, refusedRetryNote } from "../writes/useKeyedWrite";
 import { AskCard } from "./AskCard";
-import { AskOwnerLink, InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
+import { AskOwnerLink, InboxOwnerLink } from "./AskOwnerLink";
 import { replyRefusal } from "./AskThread";
 import {
   AskAssignWritesContext,
@@ -145,12 +139,12 @@ import { type AskOrdinal, askOrdinals } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
 import { InAskRowContext, useHeldRefusalOf, useInboxWrites } from "./ask-writes";
 import { blockedOnYouText, needsYou, waitingOnHuman } from "./BlockedOnYou";
+import { CompactInboxRow, INBOX_ROW_MARK_SELECTOR } from "./CompactInboxRow";
 import { ComposeDialog } from "./ComposeDialog";
-import { DismissControl, type RowDismiss, RowDismissContext } from "./DismissControl";
+import { type RowDismiss, RowDismissContext } from "./DismissControl";
 import {
   DONE_AGREE_SELECTOR,
   DONE_CHANGE_SELECTOR,
-  DoneActLine,
   DoneActWords,
   DoneControl,
   type DoneView,
@@ -162,7 +156,6 @@ import {
   DISMISSED_SHORT_ROW_PX,
   DismissedWindow,
   type DismissedWindowHandle,
-  WindowSlotContext,
 } from "./dismissed-window";
 import { answeredBy as answeredByOf, inAnsweredByFilter } from "./done";
 import { DONE_WORDS } from "./done-words";
@@ -181,21 +174,24 @@ import {
   sortRows,
 } from "./grouping";
 import { GROUP_PAGE, groupItems } from "./InboxGroups";
+import {
+  InboxFieldControl,
+  InboxFilterPanel,
+  renderInboxPanel,
+  renderInboxView,
+} from "./InboxPanelTriggers";
+import { InboxRowShell } from "./InboxRowShell";
 import { useInboxOpenTiming } from "./inbox-open-timing";
 import { buildInboxPath, type InboxRoute, useInboxRoute } from "./inbox-route";
 import { EMPTY_ATTRIBUTE, LIST_ATTRIBUTE, ROW_ATTRIBUTE, ROW_SELECTOR } from "./inbox-row";
 import { matchesInboxSearch } from "./inbox-search";
 import {
   type AnsweredAsk,
-  answeredReferenceRoute,
   type InboxListRow,
   rowApprovalGate,
   rowId,
   rowLastActivityAt,
-  rowPriority,
   rowType,
-  rowUrgency,
-  threadReferenceRoute,
 } from "./list-row";
 import { MarkCheckbox, ThreadMarkCheckbox } from "./MarkCheckbox";
 import { MARK_ALL_REFUSED_TEXT, MARK_ALL_STOPPED_TEXT, useMarkAllRead } from "./mark-all";
@@ -228,7 +224,7 @@ import {
   type ReadingViewTarget,
   useReadingViewLanding,
 } from "./ReadingView";
-import { RowApprovalMark, RowKindIcon, RowPriorityTag, RowUrgencyMark } from "./RowMarks";
+import { RowApprovalMark, RowKindIcon, RowUrgencyMark } from "./RowMarks";
 import { RowsLeftContext } from "./rows-left";
 import {
   BulkSnoozingContext,
@@ -249,7 +245,6 @@ import {
 import { isSnoozed } from "./snooze";
 import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
-import { ThreadTitle } from "./ThreadTitle";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
@@ -260,7 +255,7 @@ import { canListThreadRows } from "./write-scope";
 
 /** One of the **Filter** panel's controls that opens a popover of its own: one of the four
  *  filter fields, the assignee control beside them, or Done's **Answered by**. */
-type InboxFilterPanel = InboxFilterField | "assignee" | "answered-by";
+type InboxFilterFieldId = InboxFilterField | "assignee" | "answered-by";
 
 /** The line a row the reader was reading says once it leaves the view they are in, in that view's
  *  words: a dismissed thread leaves Done when it goes back into the Inbox, a reply of someone
@@ -394,13 +389,6 @@ function rowAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, ROW_SELECTOR);
 }
 
-/** Everything inside a short row that answers a click itself: its links, its checkbox, and
- *  whatever control a row gains later. A click on one of those is that control's - the link
- *  opens the ask inside its issue or document, the checkbox marks the row - so the row's own
- *  selection stands down for it, the rule the margin's cards hold to (`margin/ThreadCard.tsx`).
- *  Everywhere else in the row, its title and its time included, the click is the row's and
- *  selects it. */
-const ROW_CONTROL_SELECTOR = "a, button, input, label, select, textarea";
 const NO_ROWS_LEFT: ReadonlySet<string> = new Set();
 
 /** What every row layout is given: the row, where it sits, and the reader's marks on it. */
@@ -423,182 +411,16 @@ interface InboxRowProps {
   section: InboxSection;
 }
 
-/** The checkbox a row draws for its mark (`MarkCheckbox`), the one checkbox every row has. */
-const MARK_SELECTOR = 'input[type="checkbox"]';
-
-/** The `<li>` both layouts sit in: where the row is, what the reader's hand does to it, and the
- *  marks the selected row carries. Only the short row is selectable, so only it is ever drawn
- *  as the selected one. */
-function InboxRowShell({
-  children,
-  group: groupKey,
-  onRelease,
-  onSelect,
-  row,
-  section,
-  selected,
-}: {
-  children: ReactNode;
-  group: string;
-  onRelease: (() => void) | undefined;
-  /** Selects this row, which is what the reading column shows; the short row alone has one. */
-  onSelect: ((id: string, event?: Event) => void) | undefined;
-  row: InboxListRow;
-  section: InboxSection;
-  /** Whether this is the row the reading column is showing. */
-  selected: boolean;
-}): ReactNode {
-  const id = rowId(row);
-  const slot = useContext(WindowSlotContext);
-  const releaseOnFocusOut =
-    onRelease === undefined
-      ? undefined
-      : (event: FocusEvent<HTMLLIElement>) => {
-          if (!event.currentTarget.contains(event.relatedTarget)) onRelease();
-        };
-  return (
-    /* The keyboard selects a row through the Inbox's own registry (`j`, `k` and the arrows),
-       which needs no handler on the row itself; the click is the pointer's way to that same
-       selection.
-       biome-ignore lint/a11y/useKeyWithClickEvents: explained just above. */
-    <li
-      aria-current={selected ? "true" : undefined}
-      aria-posinset={slot === undefined ? undefined : slot.index + 1}
-      aria-setsize={slot?.count}
-      className={`group rounded-xl outline-none focus-visible:ring-2 ${focusVisibleRing} ${
-        selected ? surfaceMutedBg : ""
-      }`}
-      data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}
-      data-inbox-group={groupKey}
-      data-inbox-row={id}
-      data-inbox-section={section}
-      data-inbox-selected={selected ? "true" : undefined}
-      data-index={slot?.index}
-      onBlur={releaseOnFocusOut}
-      onClick={
-        onSelect === undefined
-          ? undefined
-          : (event) => {
-              if (
-                event.target instanceof Element &&
-                closestMatching(event.target, ROW_CONTROL_SELECTOR) !== null
-              ) {
-                return;
-              }
-              onSelect(id, event.nativeEvent);
-            }
-      }
-      onPointerLeave={onRelease}
-      ref={slot?.measure}
-      tabIndex={-1}
-    >
-      {children}
-    </li>
-  );
-}
-
 /** What a short row adds to every row layout's props: on the Inbox page the row is selectable,
  *  and the one the reading column shows is drawn as selected. */
 interface ShortRowProps {
   /** The reader's pick of this row: beside the reading column it selects the row, and below
    *  that width it opens the row's reading view in place of the list. */
   onSelect: (id: string, event?: Event) => void;
-  /** Whether the row is drawn on a phone, where it shows who wrote, what it is about and its
-   *  text (`ShortRowFrame`). */
+  /** Whether the shared Row draws its narrower arrangement. */
   phone: boolean;
   /** Whether this is the row the reading column is showing. */
   selected: boolean;
-}
-
-/**
- * The frame both short rows draw in: R6's "title line, then a line of marks", in three named
- * groups in this order:
- *
- * - Line one, **Title**: the mark checkbox, the kind's icon, what the row is about, and the time
- *   it was last written in. It is one group that never wraps: at any width the title is the one
- *   element that shortens, ending in an ellipsis with its whole text as the title.
- * - Line two, **Marks**: the approval mark, priority tag and an ask's urgency. The owner and
- *   any actions wrap together when the issue key and controls no longer fit next to the marks.
- *   The title can shorten; the key, marks and controls do not.
- *
- * On a phone (`text` given) a third group follows, **Text**: what the row's writer wrote, on
- * at most two lines that end in an ellipsis. With who wrote (on line one for a question, in the
- * text for a thread) and what it is about (the owner), the row says what it holds unopened. There
- * line one keeps its words' height (`[data-inbox-row-head]` in styles.css): the row is its
- * title link's target, so the first row's words start right under the page's one bar.
- *
- * `children` is drawn under those lines.
- */
-function ShortRowFrame({
-  age,
-  check,
-  children,
-  group: groupKey,
-  onRelease,
-  onSelect,
-  owner,
-  row,
-  section,
-  selected,
-  text,
-  title,
-}: Omit<ShortRowProps, "phone"> & {
-  /** When the row was last written in, as its own kind reads a time. */
-  age: ReactNode;
-  /** The mark checkbox, or the space a row that takes no mark leaves where it would be. */
-  check: ReactNode;
-  children?: ReactNode;
-  group: string;
-  onRelease: (() => void) | undefined;
-  /** The row's owner and any controls that wrap with it. */
-  owner: ReactNode;
-  row: InboxListRow;
-  section: InboxSection;
-  /** On a phone, what the row's writer wrote, under line two; undefined at every other width. */
-  text?: ReactNode;
-  /** What line one names: the row's subject, or on a phone who wrote it. */
-  title: ReactNode;
-}): ReactNode {
-  return (
-    <InboxRowShell
-      group={groupKey}
-      onRelease={onRelease}
-      onSelect={onSelect}
-      row={row}
-      section={section}
-      selected={selected}
-    >
-      <div className={`flex flex-col py-1.5 ${text === undefined ? "gap-0.5" : "gap-1"}`}>
-        <div className="flex items-center gap-2" data-inbox-row-head="">
-          {check}
-          <RowKindIcon type={rowType(row)} />
-          {title}
-          <time
-            className={`shrink-0 text-xs ${textMutedOnSurfaceMuted}`}
-            dateTime={rowLastActivityAt(row)}
-            {...{ elementtiming: "inbox-content" }}
-          >
-            {age}
-          </time>
-        </div>
-        <div
-          className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1 pl-6"
-          data-inbox-row-context=""
-        >
-          <RowApprovalMark gate={rowApprovalGate(row)} />
-          <RowPriorityTag priority={rowPriority(row)} />
-          <RowUrgencyMark urgency={rowUrgency(row)} />
-          <div className="flex min-w-0 grow items-baseline gap-2">{owner}</div>
-        </div>
-        {text === undefined ? null : (
-          <div className="min-w-0 pl-6 text-sm" data-inbox-row-text="">
-            {text}
-          </div>
-        )}
-        {children}
-      </div>
-    </InboxRowShell>
-  );
 }
 
 /** What a short row says of a write the column made for its row - an answer, a decline, a
@@ -672,17 +494,13 @@ function AskShortRow({
   const handOnRefused = useHeldRefusalOf(handOns.retries, ask.id);
   const answerRefused = useHeldRefusalOf(answers.retries, ask.id);
   const clarificationRefused = useHeldRefusalOf(clarifications.retries, ask.id);
-  // The question's words, one preview at both widths: on a phone its first two lines under the
-  // row's owner, and elsewhere the row's title, inline text of the title's span (`inline`), so
-  // the span's own cut (`truncate`) puts the ellipsis at the line's end and the words take the
-  // span's type, since `.dispatch-markdown` takes its size and its line from the element around
-  // it (styles.css). `fullTitle` gives the line it cuts its whole text as a title.
+  // The shared row clips the rich question preview to one line.
   const question = (
     <MarkdownPreview
       taskComments={WHOLE_TEXT}
-      className={phone ? "" : "inline"}
+      className="inline"
       fullTitle
-      lines={phone ? 2 : 1}
+      lines={1}
       markdown={ask.question}
       source={textSourceOf("ask", ask.id, ask.issue_key)}
       surface="inbox-ask-row"
@@ -691,35 +509,21 @@ function AskShortRow({
     />
   );
   return (
-    <ShortRowFrame
+    <CompactInboxRow
       age={age}
-      check={
-        <>
-          {reads}
-          <MarkCheckbox id={ask.id} marked={marked} name={name} onMark={onMark} pressSquare />
-        </>
-      }
       group={groupKey}
+      marked={marked}
+      onMark={onMark}
       onRelease={onRelease}
       onSelect={onSelect}
-      owner={<InboxOwnerLink ask={ask} rowOwner sizedByKey />}
+      phone={phone}
+      question={question}
       row={row}
       section={section}
       selected={selected}
-      text={phone ? question : undefined}
-      title={
-        phone ? (
-          <AgentName
-            actor={ask.author}
-            className="min-w-0 grow truncate text-sm font-semibold"
-            kind="static"
-          />
-        ) : (
-          // The title's span: the row's one element that shortens, in one line it cuts.
-          <span className="min-w-0 grow truncate text-sm">{question}</span>
-        )
-      }
+      selectionName={name}
     >
+      {reads}
       {/* The column's head draws the Snooze and the Assign to me of the question the column
           shows, and a short row draws neither of its own. A snooze or an Assign to me of this
           ask can be out or failed while the column shows another question: the reader moved the
@@ -781,7 +585,7 @@ function AskShortRow({
           />
         </>
       )}
-    </ShortRowFrame>
+    </CompactInboxRow>
   );
 }
 
@@ -810,7 +614,6 @@ function ThreadShortRow({
      *  else on the row does; a modified or middle click still follows the link. */
     titleOpensRow: boolean;
   }): ReactNode {
-  const reference = threadReferenceRoute(thread);
   // The column draws an ask's thread with the ask's card, whose reply the Inbox holds by ask
   // (`AskReplyWritesContext`): it can be out or failed while the column shows another row. The
   // row then says it is out, or why it failed; the Retry is the card's, once the column shows the
@@ -822,46 +625,17 @@ function ThreadShortRow({
   const reply = replies.of(thread.thread_id);
   const replyRefused = useHeldRefusalOf(replies.retries, thread.thread_id);
   return (
-    <ShortRowFrame
-      age={<Timestamp at={rowLastActivityAt(row)} />}
-      check={
-        <ThreadMarkCheckbox marked={marked} onMark={onMark} pressSquare row={row} thread={thread} />
-      }
+    <CompactInboxRow
       group={groupKey}
+      marked={marked}
+      onMark={onMark}
       onRelease={onRelease}
       onSelect={onSelect}
-      owner={
-        <>
-          <ThreadOwnerLine
-            className={`truncate text-sm ${textMutedOnCanvas}`}
-            sizedByKey
-            thread={thread}
-          />
-          <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
-            {reference === undefined ? null : <CopyRefButton route={reference} />}
-            <DismissControl shown={selected} thread={thread} />
-          </div>
-        </>
-      }
+      phone={phone}
       row={row}
       section={section}
       selected={selected}
-      text={
-        phone && thread.kind !== "agent" ? (
-          <p className="truncate">
-            <AgentName actor={thread.reply.author} className="font-semibold" kind="static" />{" "}
-            replied
-          </p>
-        ) : undefined
-      }
-      title={
-        <ThreadTitle
-          className="min-w-0 grow truncate text-sm"
-          href={thread.ref}
-          onOpen={titleOpensRow ? (event) => onSelect(rowId(row), event) : undefined}
-          thread={thread}
-        />
-      }
+      titleOpensRow={titleOpensRow}
     >
       {selected || thread.kind !== "ask" ? null : (
         <RowWriteNote
@@ -870,7 +644,7 @@ function ThreadShortRow({
           refusal={reply.error === null ? undefined : replyRefusal(reply)}
         />
       )}
-    </ShortRowFrame>
+    </CompactInboxRow>
   );
 }
 
@@ -899,13 +673,12 @@ function AnsweredShortRow({
   selected,
 }: InboxRowProps & ShortRowProps & { answered: AnsweredAsk }): ReactNode {
   const [newest] = answered.entries;
-  const reference = answeredReferenceRoute(answered);
   const question = (
     <MarkdownPreview
       taskComments={WHOLE_TEXT}
-      className={phone ? "" : "inline"}
+      className="inline"
       fullTitle
-      lines={phone ? 2 : 1}
+      lines={1}
       markdown={newest.question}
       source={textSourceOf("ask", answered.id, newest.owner.issue?.key)}
       surface="answers-subject"
@@ -914,52 +687,18 @@ function AnsweredShortRow({
     />
   );
   return (
-    <ShortRowFrame
-      age={<Timestamp at={answered.handledAt} />}
-      check={
-        answered.thread === undefined ? (
-          <span aria-hidden="true" className="size-4 shrink-0" />
-        ) : (
-          <ThreadMarkCheckbox
-            marked={marked}
-            onMark={onMark}
-            pressSquare
-            row={row}
-            thread={answered.thread}
-          />
-        )
-      }
+    <CompactInboxRow
       group={groupKey}
+      marked={marked}
+      onMark={onMark}
       onRelease={onRelease}
       onSelect={onSelect}
-      owner={
-        <>
-          {phone ? null : <DoneActWords answered={answered} />}
-          <AskOwnerLink className="grow" owner={newest.owner} />
-          <div className="ml-auto flex shrink-0 items-center gap-2" data-inbox-row-actions="">
-            {reference === undefined ? null : <CopyRefButton route={reference} />}
-            {answered.thread === undefined ? null : (
-              <DismissControl shown={selected} thread={answered.thread} />
-            )}
-          </div>
-        </>
-      }
+      phone={phone}
+      question={question}
       row={row}
       section={section}
       selected={selected}
-      text={phone ? question : undefined}
-      title={
-        phone ? (
-          <span className="flex min-w-0 grow font-semibold">
-            <DoneActWords answered={answered} />
-          </span>
-        ) : (
-          <span className="min-w-0 grow truncate text-sm">{question}</span>
-        )
-      }
-    >
-      <DoneActLine answered={answered} />
-    </ShortRowFrame>
+    />
   );
 }
 
@@ -1519,6 +1258,7 @@ function InboxBody({
   // Below that width the page draws the same short rows, and a row the reader opens is read in
   // place of the list; the drawer is the list of cards at every width.
   const wideEnoughForPane = useMediaQuery(READING_PANE_QUERY);
+  const compactNarrow = useMediaQuery("(width < 64rem)");
   const columns = pane && wideEnoughForPane;
   // The Inbox page on a phone: its header is the one bar of `PhoneInboxBar`, a short row shows
   // who wrote, what it is about and what they wrote, and an opened row is `PhoneReadingView`.
@@ -1639,7 +1379,7 @@ function InboxBody({
   /** Whether the one **Filter** panel stands open. */
   const [filterOpen, setFilterOpen] = useState(false);
   /** Which of its five controls has its popover open: one at a time, and none once it shuts. */
-  const filterPanel = useNestedPanels<InboxFilterPanel>(filterOpen);
+  const filterPanel = useNestedPanels<InboxFilterFieldId>(filterOpen);
   /** Whether the display menu stands open. */
   const [viewOpen, setViewOpen] = useState(false);
   // Escape is a panel's while one stands open, never the selection's. A field's popover stands
@@ -3793,7 +3533,7 @@ function InboxBody({
    *  nearest edge, with no scroll of the engine's own, as the hand-off lands a drawn mark. */
   const drawDismissedRow = (id: string, onLand?: (mark: HTMLElement) => void): (() => void) =>
     drawUndrawnRow(id, (row) => {
-      const mark = row.querySelector<HTMLElement>(MARK_SELECTOR);
+      const mark = row.querySelector<HTMLElement>(INBOX_ROW_MARK_SELECTOR);
       if (mark !== null && landMarkedControl(mark, bulkBarRef.current)) onLand?.(mark);
     });
   // The bar's Snooze settles after the reading view and column have answered the commit.
@@ -3809,7 +3549,7 @@ function InboxBody({
     // view would be one of the question's own options.
     control: (id) =>
       barOpenRow === undefined
-        ? (listedRow(id)?.querySelector<HTMLElement>(MARK_SELECTOR) ?? null)
+        ? (listedRow(id)?.querySelector<HTMLElement>(INBOX_ROW_MARK_SELECTOR) ?? null)
         : null,
     // Below the column's width with a row open, the window is not the list the reader sees: the
     // reading view stands in its place, and its one row has no mark to land on.
@@ -3988,8 +3728,7 @@ function InboxBody({
   // gives the agent's asks back. The entry it pushes keeps whether the column picked the row by
   // itself, but it is no row's opening (`inboxOverList`): a row opened below 1280 px, the window
   // widened and the filter cleared, the view's Inbox control still leaves in one step. A host
-  // that owns the filter (the drawer) is told of the move instead, as it is of every other
-  // chip's removal.
+  // that owns the filter (the drawer) is told of the move instead.
   const clearAgent = () => {
     const next: InboxRoute = { assignees: filter.assignees, item: filter.item, q: filter.q };
     if (onFilterChange) onFilterChange(next);
@@ -4003,21 +3742,6 @@ function InboxBody({
       });
     }
   };
-  // The agent narrowing's chip, the first of the bar's chips: the bar's shared removable chip,
-  // named for what its press does as every chip is, with the agent's live link beside it and
-  // outside it (`FilterChip.link`).
-  const agentChip: FilterChip | undefined =
-    agent === undefined || agentTitle === undefined
-      ? undefined
-      : {
-          key: "agent",
-          label: `Asks from ${agentTitle}`,
-          link: {
-            label: `Open live conversation with ${agentTitle}`,
-            to: buildReferencePath({ kind: "agent-session", session: agent }),
-          },
-          remove: clearAgent,
-        };
 
   const chooseField = (field: InboxFilterField, chosen: readonly string[]) => {
     const next: InboxFilters = { ...filters };
@@ -4047,7 +3771,7 @@ function InboxBody({
     // filters they have already set. The typed text is no filter here, as on `main`: the counts
     // leave it out, as Clear filters leaves it standing, so a value whose rows the text hides
     // still counts them.
-    const matchesOtherFields = (row: InboxListRow, field: InboxFilterPanel): boolean =>
+    const matchesOtherFields = (row: InboxListRow, field: InboxFilterFieldId): boolean =>
       INBOX_FILTER_FIELDS.every(
         (other) => other === field || inFieldFilter(row, other, filters[other], viewer)
       ) &&
@@ -4102,7 +3826,7 @@ function InboxBody({
           // supplying these values has answered, offer the values without a count, never a
           // misleading zero or the other source's rows alone.
           return (
-            <MultiSelect
+            <InboxFieldControl
               {...filterPanel(field)}
               emptyMessage={`No matching ${DIMENSION_LABELS[field].toLowerCase()}.`}
               key={field}
@@ -4126,7 +3850,7 @@ function InboxBody({
             naming a default assignee leaves nothing: it reads 0 and lists nothing, which is
             what the filter saying so is for. A person's count counts asks and threads, so it is
             drawn only once the thread read has answered, as every field's above is. */}
-        <MultiSelect
+        <InboxFieldControl
           emptyMessage={people.isPending ? "Loading people…" : "No matching person."}
           error={people.isError ? "Could not load the people list." : null}
           label="Assignee"
@@ -4153,12 +3877,12 @@ function InboxBody({
           triggerAriaLabel="Filter by assignee"
         >
           {assigneeTriggerText(selection, viewer)}
-        </MultiSelect>
+        </InboxFieldControl>
         {/* Done's **Answered by** (R2): the answered asks an agent answered through an
             approve-scoped token of the reader's, and the rest. Either choice keeps answered asks
             alone; a dismissed thread has no answer anyone made. */}
         {done ? (
-          <MultiSelect
+          <InboxFieldControl
             {...filterPanel("answered-by")}
             emptyMessage="No matching choice."
             label={DONE_WORDS.answeredBy.label}
@@ -4182,56 +3906,17 @@ function InboxBody({
     );
   };
 
-  const tokens: FilterChip[] = [];
-  for (const field of INBOX_FILTER_FIELDS) {
-    for (const value of filters[field] ?? []) {
-      tokens.push({
-        key: `${field}:${value}`,
-        label: `${DIMENSION_LABELS[field]}: ${dimensionValueLabel(field, value)}`,
-        remove: () =>
-          chooseField(
-            field,
-            (filters[field] ?? []).filter((current) => current !== value)
-          ),
-      });
-    }
-  }
-  for (const value of answeredByChosen) {
-    tokens.push({
-      key: `answered-by:${value}`,
-      label: `${DONE_WORDS.answeredBy.label}: ${DONE_WORDS.answeredBy.chip[value]}`,
-      remove: () => chooseAnsweredBy(answeredByChosen.filter((current) => current !== value)),
-    });
-  }
-  if (filter.assignees !== undefined) {
-    if (filter.assignees.length === 0) {
-      tokens.push({
-        key: `assignee:${EVERYONE_FILTER_VALUE}`,
-        label: "Assignee: everyone",
-        remove: () => chooseAssignees(undefined),
-      });
-    }
-    for (const value of filter.assignees) {
-      tokens.push({
-        key: `assignee:${value}`,
-        label: `Assignee: ${value === UNASSIGNED_FILTER_VALUE ? "Unassigned" : value}`,
-        remove: () => {
-          const kept = (filter.assignees ?? []).filter((current) => current !== value);
-          chooseAssignees(kept.length === 0 ? undefined : kept);
-        },
-      });
-    }
-  }
-  // The bar's chips: the agent's first, then each field's values and who the list is for. The
-  // switch's choice is no narrowing of the panel's, so it draws no chip and is not counted.
-  const chips: readonly FilterChip[] = agentChip === undefined ? tokens : [agentChip, ...tokens];
-  // **Clear filters**, given while a chip is on: every narrowing of the Filter panel off at once
-  // - the four fields, who the list is for, Done's Answered by and the agent. What the reader
-  // typed, the order, the banding, which of the two lists is showing and the switch's choice are
-  // not narrowings of the panel and stay exactly as they are, so `section=needs-you` stays in the
-  // address.
+  // Count active values, not the switch, search text or display settings.
+  const filterCount =
+    (agent === undefined ? 0 : 1) +
+    (filter.assignees === undefined ? 0 : Math.max(1, filter.assignees.length)) +
+    answeredByChosen.length +
+    INBOX_FILTER_FIELDS.reduce((count, field) => count + (filters[field]?.length ?? 0), 0);
+  // **Clear filters** switches off every narrowing of the Filter panel at once:
+  // fields, assignees, Answered by and the agent. Search, sort, grouping, view and the section
+  // switch stay as they are.
   const clearFilters =
-    chips.length === 0
+    filterCount === 0
       ? undefined
       : () =>
           changeFilter({
@@ -4317,6 +4002,7 @@ function InboxBody({
     label: "View",
     onOpenChange: setViewOpen,
     open: viewOpen,
+    renderPanel: renderInboxView,
     sections: [
       {
         id: "sort",
@@ -4530,27 +4216,19 @@ function InboxBody({
   // the rows move.
   //
   // The header line holds the search box and one bar holds the switch, the sorting and the
-  // filtering, **Mark all read** in its **More** and **New message** as its main action; nothing
-  // else between the title and the first row draws a search box, a panel trigger or a chip. The
-  // credential requests stand under the bar, above the list they wait beside, and so does what a
-  // refused or stopped **Mark all read** says. Nothing the reader can press here makes the
-  // header taller: the bar is one line that
-  // never wraps, its chips in that line, and the filter panel, the display menu and **More** are
-  // portalled over the page (`AnchoredPanel`), and the selection bar is drawn over the list. The
-  // drawer is at most 28rem wide from 768 px, so in a window 768 px wide or wider its bar takes
-  // the narrow layout by its own width.
+  // filtering, **Mark all read** in **More**, and **New message** as its main action.
+  // Credential requests and status messages stay below it. Filter and the menus open over
+  // the page; neither they nor the selection bar add a line. The drawer takes the narrow
+  // layout by its own width.
   //
   // On a phone the head is one bar of 44 px (`PhoneInboxBar`): the shell's navigation, the
   // page's name with its count, Inbox search, which opens the row's search box in the bar,
   // Inbox options, and **New message** last as its filled icon. Inbox options opens the row's
   // panel over the list, which holds Answered by you, the switch, Filter, Mark all read and View.
-  // Opening it moves no row. The chips of a narrowed list stand in Filter, and the Options badge
-  // counts them even with the panel closed.
+  // Opening it moves no row. The Options badge counts applied filters even with the panel closed.
   const listControls = (
     <ControlRow
       actions={actions}
-      chips={chips}
-      clear={phonePage ? undefined : clearFilters}
       display={displayMenu}
       main={{ icon: NEW_MESSAGE_GLYPH, label: "New message", onPress: onCompose }}
       narrowDisplayInMore
@@ -4561,7 +4239,7 @@ function InboxBody({
                 <PhoneInboxBar
                   done={done}
                   main={main}
-                  narrowingCount={chips.length}
+                  narrowingCount={filterCount}
                   onCloseSearch={() => {
                     typeQuery("");
                     setPhoneSearching(false);
@@ -4592,10 +4270,23 @@ function InboxBody({
       switch={inboxSwitch}
       trigger={{
         actionName: "Inbox filter",
-        children: renderFilterControls,
-        count: chips.length,
+        children: () => (
+          <InboxFilterPanel
+            agent={
+              agent === undefined || agentTitle === undefined
+                ? undefined
+                : { id: agent, name: agentTitle, remove: clearAgent }
+            }
+            clear={clearFilters}
+            count={filterCount}
+          >
+            {renderFilterControls()}
+          </InboxFilterPanel>
+        ),
+        count: filterCount,
         onOpenChange: setFilterOpen,
         open: filterOpen,
+        renderPanel: renderInboxPanel,
         stacked: true,
       }}
     />
@@ -4975,7 +4666,7 @@ function InboxBody({
           onSelect={openShortRow}
           ordinalIndex={ordinal?.index}
           ordinalTotal={ordinal?.total}
-          phone={phonePage}
+          phone={compactNarrow}
           selected={id === paneSelection.id}
           titleOpensRow={mode !== "columns"}
           viewer={viewer}
@@ -5110,7 +4801,7 @@ function InboxBody({
             rows={drawn[0]?.rows ?? []}
           />
         ) : (
-          <ul className="space-y-3">
+          <ul className={mode === "cards" ? "space-y-3" : undefined}>
             {drawn.flatMap(({ band, rows: visible }, index) =>
               groupItems({
                 folded: folded.has(band.key),

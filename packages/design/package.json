@@ -7,9 +7,12 @@
   "exports": {
     "./checks": "./checks/index.ts",
     "./compositions": "./src/compositions/index.ts",
+    "./compositions/row": "./src/compositions/Row.tsx",
     "./forms": "./src/forms/index.ts",
     "./theme.css": "./src/theme.css",
-    "./ui": "./src/ui/index.ts"
+    "./ui": "./src/ui/index.ts",
+    "./ui/button": "./src/ui/Button.tsx",
+    "./ui/popover": "./src/ui/Popover.tsx"
   },
   "scripts": {
     "typecheck": "bunx tsc --noEmit",

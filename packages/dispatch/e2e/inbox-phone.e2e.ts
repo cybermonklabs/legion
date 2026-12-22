@@ -468,9 +468,9 @@ test("on a phone the navigation is one tap away while the Inbox loads and after 
   }
 });
 
-// An address-narrowed list counts the filters on Inbox options while it is closed. The chips
-// stand in Filter, not under the bar. Removing them there leaves the search text alone.
-test("on a phone a narrowed Inbox counts its filters on Inbox options and lists the chips in Filter @phone @phone-only", async ({
+// A narrowed address counts its filters on the closed Options control. Clearing them from
+// Filter leaves the reader's search text alone.
+test("on a phone a narrowed Inbox counts its filters on Options and clears them inside Filter @phone @phone-only", async ({
   browser,
 }) => {
   const seed = await seedPhoneInbox();
@@ -490,21 +490,15 @@ test("on a phone a narrowed Inbox counts its filters on Inbox options and lists 
     const clear = page.getByRole("button", { exact: true, name: "Clear filters" });
     await expect(clear).toHaveCount(0);
     const panel = await openFilterFields(page);
-    const chips = panel.getByRole("button", { name: /^Remove .* filter$/ });
-    await expect(chips).toHaveCount(3);
+    await expect(control(panel, CONTROL.chip)).toHaveCount(0);
+    await expect(panel.getByText("3 filters applied")).toBeVisible();
+    await expect(panel.getByRole("button", { name: "Filter by type" })).toContainText("Question");
+    await expect(panel.getByRole("button", { name: "Filter by assignee" })).toContainText(
+      "Assignee · everyone"
+    );
+    await expect(panel.getByRole("button", { name: /^Remove Asks from .* filter$/ })).toBeVisible();
+    await panel.getByRole("button", { name: "Clear filters", exact: true }).click();
     await expect(clear).toHaveCount(0);
-
-    // The agent's chip stands with the other two. Remove it last: its own press also clears Type.
-    for (const name of [
-      "Remove Type: Question filter",
-      "Remove Assignee: everyone filter",
-      /^Remove Asks from .* filter$/,
-    ]) {
-      const chip = panel.getByRole("button", { exact: true, name });
-      await expect(chip).toBeVisible();
-      await chip.click();
-      await expect(chip).toHaveCount(0);
-    }
     await page.keyboard.press("Escape");
     await expect(panel).toHaveCount(0);
     await hidePhoneOptions(page);

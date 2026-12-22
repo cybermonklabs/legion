@@ -1,3 +1,6 @@
+@source "./ui/Button.tsx";
+@source "./ui/control-size.ts";
+
 /* A layer is written `z-(--layer-<name>)`; Tailwind has no theme namespace for z-index, so the
    layers are plain custom properties. */
 :root {
