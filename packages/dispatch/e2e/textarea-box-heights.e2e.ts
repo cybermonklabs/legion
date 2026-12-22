@@ -38,6 +38,15 @@ test("each box at rest is no taller than at d452b82d", async ({ page }) => {
   // so each box's page lets the next navigation go.
   for (const box of boxes) {
     const { field, scope } = await openBox(page, world, box);
+    if (box === "ask answer") {
+      const head = scope.locator("[data-ask-card-head]");
+      await expect(head).toBeVisible();
+      console.log(`ASK_ANSWER_BOX ${JSON.stringify({
+        head: await head.boundingBox(),
+        body: await scope.locator("[data-ask-body]").first().boundingBox(),
+        whole: await scope.boundingBox(),
+      })}`);
+    }
     heights.push([
       box,
       {
