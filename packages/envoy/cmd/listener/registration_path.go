@@ -119,8 +119,7 @@ func (d *listenerDeps) registerUnchanged(ctx context.Context, machineID string, 
 	// Rebuild the known fields from the body and carry only the retained entry's gap mark and
 	// unknown keys and the told point read from the cache above, with no merge in the write and no
 	// read of the bucket. The heartbeat is an admitted registration, so it writes a new admission
-	// token as the full path does: the absence census reads a session whose token stops changing as
-	// absent.
+	// token as the full path does.
 	entry = sessionEntryFromSubscribe(body, machineID, registered.delivery, projects, retained)
 	entry.AdmissionToken = id.New()
 	written, registeredAt, lost, err := d.sessions.PutAt(ctx, body.SessionID, entry, registered.entryRevision,

@@ -29,9 +29,9 @@ var recordWriters = map[string]string{
 // recordNonWriters are the other methods of SessionRegistry: each reads, deletes a record, or
 // moves or ends the cache's watcher, and writes no record's value.
 var recordNonWriters = []string{
-	"CacheReady", "CacheSize", "CachedRegistration", "CachedWithRevision", "CopyRegistrations", "Delete", "DeleteIf",
+	"CacheReady", "CacheSize", "CachedWithRevision", "Delete", "DeleteIf",
 	"Disconnected", "EndWatch", "EntryState", "Get", "GetRevision", "LastSeen", "List", "ListByIDs", "LiveCount",
-	"Lookup", "NeedsRead", "Observe", "OnChange", "OnDelete", "OnLapse", "Ping", "PruneLapsed",
+	"Lookup", "NeedsRead", "OnChange", "OnDelete", "OnLapse", "Ping", "PruneLapsed",
 	"ReapSessions", "Refresh", "RefreshFromLeader", "Rewatch", "Servable",
 	"SetStoredByWriterSeamForTest", "SetTTL", "StartSessionReaper", "StopWatch", "StoredByWriter",
 	"TTL", "WaitForCacheReady", "WaitForCompleteRead", "WatchErr", "Windows",
@@ -52,10 +52,9 @@ func TestEveryRegistryMethodIsInTheRecordWriterInventory(t *testing.T) {
 
 // Every writer of a session's record: the registration's PutWithin, the unchanged heartbeat's
 // PutAt, the role claim's refresh, the edge's renewal, the gap mark's set and clear, and the
-// rewrite of an entry unchanged. Each that moves updated_at stamps written_at equal to it, which
-// the absence census reads as a record this build wrote last; none but the registration changes
-// the admission token (PutAt writes the token its caller gives it); and each keeps a newer build's
-// keys.
+// rewrite of an entry unchanged. Each that moves updated_at stamps written_at equal to it; none but
+// the registration changes the admission token (PutAt writes the token its caller gives it); and
+// each keeps a newer build's keys.
 func TestEveryRecordWriterStampsWrittenAtAndOnlyARegistrationChangesTheToken(t *testing.T) {
 	t.Parallel()
 	client := setupNATS(t)
@@ -196,7 +195,7 @@ func TestARecordFromBeforeTheTokenDecodesWithNone(t *testing.T) {
 }
 
 // Storage's registry row adds these fields' maximum encoded growth to the measured old records.
-func TestTheCensusFieldsAtTheirLargestGrowAnEncodedRegistrationByEightySixBytes(t *testing.T) {
+func TestTheAdmissionTokenAndStampAtTheirLargestGrowAnEncodedRegistrationByEightySixBytes(t *testing.T) {
 	t.Parallel()
 	const token = "ffffffffffffffffffffffffffffffff"
 	full, err := DecodeEntry("ses_census_full", []byte(`{"session_id":"ses_census_full","port":0,"machine_id":"envoy-hub",`+

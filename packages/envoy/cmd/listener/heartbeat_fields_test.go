@@ -48,12 +48,11 @@ func admissionToken(t *testing.T, entries sessionStore, sessionID string) string
 // requireNewAdmissionToken fails the row unless after, the admission token sessionID's entry holds
 // after what, is one id.New writes, 128 random bits in lower hex, and is not before, the one it held
 // before what. Every admitted registration writes a new token, an unchanged heartbeat
-// (registerUnchanged) as well as a full registration, since the absence census reads a session
-// whose token stops changing as absent (internal/census, population.reconcile).
+// (registerUnchanged) as well as a full registration.
 func requireNewAdmissionToken(t *testing.T, sessionID, before, after, what string) {
 	t.Helper()
 	if len(after) != 32 || strings.Trim(after, "0123456789abcdef") != "" || after == before {
-		t.Errorf("after %s the entry of %s holds admission token %q, and before it %q: want a new 128-bit lower-hex token, since the absence census reads a session whose token stops changing as absent", what, sessionID, after, before)
+		t.Errorf("after %s the entry of %s holds admission token %q, and before it %q: want a new 128-bit lower-hex token", what, sessionID, after, before)
 	}
 }
 
