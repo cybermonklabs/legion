@@ -28,7 +28,6 @@ go_binary(
 go_test(
     name = "envoy-probe_test",
     srcs = [
-        "parallel_rule_test.go",
         "probe_live_test.go",
         "probe_process_test.go",
         "rig_test.go",
@@ -61,7 +60,6 @@ go_test(
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/natsgrant",
-        "//packages/envoy/testparallel",
     ],
 )
 

@@ -342,11 +342,9 @@ func (r *durableForcedRig) durableLed(info *natsgo.ConsumerInfo) bool {
 // finds the durable gone, the bind creates it again, and the bound wait sees it bound. The removed
 // durable's held write must not reach what the rebuild created, which has a name of its own, at
 // deliver policy new, and delivers every message stored after its create (requireCreatedAgainNew).
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in forEachDurableTopology), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds writes at that hook's hold points (HoldWrites, HoldNewer).
 func TestForcedOrderARebuildAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in forEachDurableTopology), a process-wide CompareAndSwap that refuses a
-	// second test hooking the server at once, and holds writes at that hook's hold points
-	// (HoldWrites, HoldNewer).
 	forEachDurableTopology(t, func(t *testing.T, r *durableForcedRig) {
 		r.sameNameControl(t)
 		physical, held, seqs := r.heldDurable(t)
@@ -364,11 +362,9 @@ func TestForcedOrderARebuildAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryM
 // removed while the listener was away: the removed durable's held write must not reach the one the
 // start creates, which has a name of its own, at deliver policy new, and delivers every message
 // stored after its create (requireCreatedAgainNew).
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in forEachDurableTopology), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds writes at that hook's hold points (HoldWrites, HoldNewer).
 func TestForcedOrderAStartAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMessage(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in forEachDurableTopology), a process-wide CompareAndSwap that refuses a
-	// second test hooking the server at once, and holds writes at that hook's hold points
-	// (HoldWrites, HoldNewer).
 	forEachDurableTopology(t, func(t *testing.T, r *durableForcedRig) {
 		r.sameNameControl(t)
 		physical, held, seqs := r.heldDurable(t)
@@ -389,10 +385,9 @@ func TestForcedOrderAStartAfterTheDurablesRemovalUnderAHeldWriteDeliversEveryMes
 // bound. The start after the removal (forcedorder.Servers.RemoveFromOutside) must create the
 // durable again under a name of its own. A removal that does not wait for the meta leader to apply it
 // fails here every time, with the start's own error.
+//
+//nolint:paralleltest // it installs the server's forced-order hook (testnats.Hook, through forcedorder.Start in newDurableForcedRig), a process-wide CompareAndSwap that refuses a second test hooking the server at once, and holds the meta leader at that hook's MetaApply.
 func TestForcedOrderAStartAfterAnOutsideRemovalReadsTheDurableOnceTheMetaLeaderAppliedTheRemoval(t *testing.T) {
-	// Not parallel: it installs the server's forced-order hook (testnats.Hook, through
-	// forcedorder.Start in newDurableForcedRig), a process-wide CompareAndSwap that refuses a second
-	// test hooking the server at once, and holds the meta leader at that hook's MetaApply.
 	skipOnARefusedListener(t)
 	r := newDurableForcedRig(t, forcedorder.Topologies[1])
 	sub, err := startListenerSubscription(t.Context(), r.client, r.durable, func(msg *natsgo.Msg) { _ = msg.Ack() }, nil)

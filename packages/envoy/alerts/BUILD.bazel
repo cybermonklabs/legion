@@ -28,7 +28,6 @@ harness_test(
         "//packages/envoy/alerts/check:srcs",
         "//packages/envoy/cmd/envoy-probe:testdata/served-series.txt",
         "//packages/envoy/cmd/listener:testdata/served-series.txt",
-        "//packages/envoy/testparallel:all_files",
         "@promtool_linux_amd64//:promtool",
     ],
     # The promtool row's release, which MODULE.bazel's promtool_linux_amd64 fetches from either

@@ -1,0 +1,5 @@
+kind: Changed
+body: 'The skill-scenario scorer''s tester-proof row no longer looks for `skill://legion-pr-state/references/check-results.md`, a skill file that is gone: it scores no `ref`, so its `pass+ref` count reads 0, and the summary legend says so.'
+time: 2026-12-22T02:19:55.828859285Z
+custom:
+    Issue: pr11806
