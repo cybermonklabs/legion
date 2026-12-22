@@ -4,16 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -80,16 +81,16 @@ func TestTheWorkerWaitsAfterAUnitThatStoresNothing(t *testing.T) {
 // a loaded machine, so only a unit with no bound reaches it.
 const keptUnitGuard = 10 * time.Second
 
-// Each of the worker's transactions runs under keptCountBounds, so a unit something holds ends at
-// a bound, leaves the ask's mark, and the worker's next unit counts the ask once nothing holds it.
+// Each of the worker's transactions begins with keptCountBegin, so a unit something holds ends at a
+// bound, leaves the ask's mark, and the worker's next unit counts the ask once nothing holds it.
 // In the first row a transaction of the test locks the ask's stored count, and the unit that counts
 // the ask again waits on that lock in its write of the count until its statement_timeout ends the
 // statement (57014). In the second the unit's client stalls in BeforeCommit, between two of its
 // statements, where no statement's timer runs, until a session of the test is granted the advisory
 // lock the unit took on the ask: only the end of the unit's transaction frees it, which its
-// transaction_timeout brings while the client stalls. Control: with no bound the first row's unit
-// waits on the lock and the second row's lock stays held, each until keptUnitGuard, and each row
-// fails on its own line.
+// transaction_timeout brings while the client stalls (25P04). Control: with no bound the first
+// row's unit waits on the lock and the second row's lock stays held, each until keptUnitGuard, and
+// each row fails on its own line.
 func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) {
 	t.Parallel()
 	t.Run("a statement past its statement_timeout", func(t *testing.T) {
@@ -137,8 +138,9 @@ func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) 
 		if waited != nil {
 			t.Fatalf("the unit's transaction held the ask's advisory lock through %s of its client's stall: the test's wait for it ended with %v", stall, waited)
 		}
-		if err == nil {
-			t.Fatalf("the unit whose transaction ended %s into its client's stall answered no error", stall)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "25P04" {
+			t.Fatalf("the unit whose transaction ended %s into its client's stall answered %v, want its transaction_timeout (25P04)", stall, err)
 		}
 		t.Logf("the unit's transaction ended %s into its client's stall, and the unit answered after %s: %v", stall, took, err)
 		w.requireMarked("after the unit its transaction_timeout ended")
@@ -169,10 +171,32 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
+	var holderPID int32
+	if err := holder.QueryRow(w.ctx, `select pg_backend_pid()`).Scan(&holderPID); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := holder.Exec(w.ctx, `lock table refs in access exclusive mode`); err != nil {
 		t.Fatalf("hold refs: %v", err)
 	}
-	worker := &KeptCounts{Pool: w.pools[0]}
+	// The worker runs on a pool of one connection, so the test watches that one backend queue
+	// behind the holder. It reads the backend's blockers on a connection of its own rather than
+	// the holder's (storetest.WaitForQueuedBehind): the build waits for every transaction that
+	// holds a snapshot, and a read in the holder's transaction can leave it one.
+	config, err := store.PoolConfig(w.pools[0].Config().ConnString())
+	if err != nil {
+		t.Fatalf("read the test database's connection string: %v", err)
+	}
+	config.MaxConns, config.MinConns = 1, 1
+	raw, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open a pool of one connection: %v", err)
+	}
+	t.Cleanup(raw.Close)
+	var workerPID int32
+	if err := raw.QueryRow(w.ctx, `select pg_backend_pid()`).Scan(&workerPID); err != nil {
+		t.Fatal(err)
+	}
+	worker := &KeptCounts{Pool: store.NewPool(raw)}
 	unit := make(chan error, 1)
 	go func() {
 		ctx, cancel := context.WithTimeout(w.ctx, keptUnitGuard)
@@ -180,14 +204,12 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 		_, err := worker.Pass(ctx)
 		unit <- err
 	}()
-	testwait.UntilBeforeAnswer(t, "the worker's unit waiting on refs", "the worker's unit", unit, func() (bool, bool) {
-		var waiting bool
-		if err := w.pools[1].QueryRow(w.ctx, `select exists (select from pg_locks
-			where locktype = 'relation' and relation = 'refs'::regclass and not granted
-				and database = (select oid from pg_database where datname = current_database()))`).Scan(&waiting); err != nil {
-			t.Fatalf("read whether the worker's unit waits on refs: %v", err)
+	testwait.UntilBeforeAnswer(t, "the worker's backend queued behind the session holding refs", "the worker's unit", unit, func() (bool, bool) {
+		var queued bool
+		if err := w.pools[1].QueryRow(w.ctx, `select $1::int = any(pg_blocking_pids($2::int))`, holderPID, workerPID).Scan(&queued); err != nil {
+			t.Fatalf("read the worker's backend's blockers: %v", err)
 		}
-		return waiting, waiting
+		return queued, queued
 	})
 	build, err := w.pools[1].Acquire(w.ctx)
 	if err != nil {
@@ -219,98 +241,78 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 	w.countOnward(worker, "once refs was free")
 }
 
-// keptKeysUnrelatedTuples is how many graph_tuples rows that name none of the world's targets the
-// reader-keys test adds, so a read that reads the table rather than the ask's links shows in its
-// row count.
+// keptKeysUnrelatedTuples is how many graph_tuples rows from blocks that name none of the world's
+// targets the reader-keys test adds, so a read that reads the table rather than the ask's links
+// shows in its row count.
 const keptKeysUnrelatedTuples = 20000
 
 // The reader-keys read of one ask reads only the ask's own links from graph_tuples, under a generic
-// plan and under a custom one, while nodes reserved for their author stand that the planner's
-// statistics do not show, so it estimates few of them. A read that scans the table reads every
-// tuple, and one that reads the sources once for each such node reads the ask's links that many
-// times; at production's size, tens of millions of tuples, either outlasts the unit's bounds.
-// Controls: without the graph_tuples arm's to_kind <> 'value' and the lateral lookup the read reads
-// the table once for each such node; without to_kind <> 'value' alone, the table once; without the
-// lateral lookup alone, the ask's links once for each such node.
+// plan and under a custom one, while the planner's statistics are those of a store whose tuples all
+// came from comments and that held no node reserved for its author beyond the world's one, so they
+// read `from_kind = 'block'` as about one row and such nodes as few. A read that scans the table,
+// or keys graph_tuples_as_of_out on the kind of source, reads every block tuple, and one that reads
+// the sources once for each such node reads the ask's links that many times; at production's size,
+// tens of millions of tuples, either outlasts the unit's bounds. Controls: the statement now in
+// production reads every block tuple once for each such node; without the graph_tuples arm's
+// to_kind <> 'value' alone, the table once; without the byte order of its from_kind test, every
+// block tuple; without the lateral lookup alone, the ask's links once for each such node.
 func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
 	w.write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'comment', 'kept-comment-' || g, 'mentions', 'issue', 'KEPT-' || g, now(), '{}', 0, true
+		from generate_series(1, 1000) g`)
+	// With autovacuum off on both tables, nothing analyzes them again after these statistics.
+	for _, statement := range []string{
+		`alter table graph_tuples set (autovacuum_enabled = false)`,
+		`alter table graph_nodes set (autovacuum_enabled = false)`,
+		`analyze graph_tuples, graph_nodes`,
+		`select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'graph_tuples', 'attname', 'from_kind', 'inherited', false,
+			'null_frac', 0::real, 'avg_width', 8::integer, 'n_distinct', 1::real,
+			'most_common_vals', '{comment}'::text, 'most_common_freqs', '{1}'::real[])`,
+	} {
+		if _, err := w.pools[1].Exec(w.ctx, statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	w.write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select 'block', 'KEPT/doc#u' || g, 'mentions', 'issue', 'KEPT-' || g, now(), '{}', 0, true
 		from generate_series(1, ` + strconv.Itoa(keptKeysUnrelatedTuples) + `) g`)
+	w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		select 'session', 'kept-hidden-' || g, 'session', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0
+		from generate_series(1, 7) g`)
+	var linked int
+	if err := w.pools[1].QueryRow(w.ctx, `select count(*) from graph_tuples where to_kind in ('ask', 'ask_block')
+		and (to_id = $1 or to_id in (select node_id from ask_blocks where ask_id = $1::uuid))`, w.ids.ask).Scan(&linked); err != nil {
+		t.Fatal(err)
+	}
 	conn, err := w.pools[1].Acquire(w.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Release()
-	if _, err := conn.Exec(w.ctx, `analyze graph_tuples, graph_nodes`); err != nil {
-		t.Fatal(err)
-	}
-	w.write(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		select 'session', 'kept-hidden-' || g, 'session', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0
-		from generate_series(1, 7) g`)
-	var linked int
-	if err := conn.QueryRow(w.ctx, `select count(*) from graph_tuples where to_kind in ('ask', 'ask_block')
-		and (to_id = $1 or to_id in (select node_id from ask_blocks where ask_id = $1::uuid))`, w.ids.ask).Scan(&linked); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := conn.Exec(w.ctx, `prepare kept_keys (text, text[]) as `+keptCountKeysSQL); err != nil {
-		t.Fatal(err)
-	}
-	// EXPLAIN takes no bound parameters, so the execute names its values as literals.
 	kinds := make([]string, len(credentialComparedKinds))
 	for i, kind := range credentialComparedKinds {
 		kinds[i] = store.QuoteLiteral(kind)
 	}
-	execute := `explain (analyze, format json) execute kept_keys (` + store.QuoteLiteral(w.ids.ask) + `, array[` + strings.Join(kinds, ", ") + `]::text[])`
-	for _, mode := range []string{"force_generic_plan", "force_custom_plan"} {
-		if _, err := conn.Exec(w.ctx, `select set_config('plan_cache_mode', $1, false)`, mode); err != nil {
-			t.Fatal(err)
-		}
-		var plan []byte
-		if err := conn.QueryRow(w.ctx, execute).Scan(&plan); err != nil {
-			t.Fatalf("%s: explain the reader-keys read: %v", mode, err)
-		}
-		read, err := keptRowsRead(plan, "graph_tuples")
-		if err != nil {
-			t.Fatalf("%s: %v", mode, err)
-		}
-		t.Logf("%s: the reader-keys read read %.0f graph_tuples rows, and %d name the ask or a part of it", mode, read, linked)
-		if read > float64(linked) {
-			t.Errorf("%s: the reader-keys read of one ask read %.0f graph_tuples rows, where %d name the ask or a part of it, out of %d: it reads the table, or the ask's links more than once. Plan: %s",
-				mode, read, linked, keptKeysUnrelatedTuples+linked, plan)
-		}
+	plans := map[string]json.RawMessage{
+		"generic": explaintest.AnalyzedGenericPlan(t, w.ctx, conn, "kept_keys", keptCountKeysSQL, []string{"text", "text[]"},
+			[]string{store.QuoteLiteral(w.ids.ask), "array[" + strings.Join(kinds, ", ") + "]::text[]"}),
+		"custom": explaintest.AnalyzedPlanUnder(t, w.ctx, w.pools[1], keptCountKeysSQL, nil, w.ids.ask, credentialComparedKinds),
 	}
-	if _, err := conn.Exec(w.ctx, `deallocate kept_keys; reset plan_cache_mode`); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// keptRowsRead is the rows the plan's scans of relation read, from an EXPLAIN (ANALYZE, FORMAT
-// JSON): each scan node's rows returned and rows its filters removed, times its loops.
-func keptRowsRead(plan []byte, relation string) (float64, error) {
-	var explained []struct {
-		Plan map[string]any `json:"Plan"`
-	}
-	if err := json.Unmarshal(plan, &explained); err != nil || len(explained) != 1 {
-		return 0, fmt.Errorf("read the plan %s: %v", plan, err)
-	}
-	var walk func(node map[string]any) float64
-	walk = func(node map[string]any) float64 {
-		number := func(key string) float64 { value, _ := node[key].(float64); return value }
+	for _, mode := range []string{"generic", "custom"} {
 		read := 0.0
-		if node["Relation Name"] == relation {
-			read = (number("Actual Rows") + number("Rows Removed by Filter") + number("Rows Removed by Index Recheck")) * number("Actual Loops")
-		}
-		children, _ := node["Plans"].([]any)
-		for _, child := range children {
-			if child, ok := child.(map[string]any); ok {
-				read += walk(child)
+		for _, scan := range explaintest.ScanReads(t, plans[mode]) {
+			if scan.Relation == "graph_tuples" {
+				read += scan.RowsRead
 			}
 		}
-		return read
+		t.Logf("%s plan: the reader-keys read read %.0f graph_tuples rows, and %d name the ask or a part of it", mode, read, linked)
+		if read > float64(linked) {
+			t.Errorf("%s plan: the reader-keys read of one ask read %.0f graph_tuples rows, where %d name the ask or a part of it, out of %d: it reads the table, or the ask's links more than once. Plan: %s",
+				mode, read, linked, keptKeysUnrelatedTuples+1000+linked, plans[mode])
+		}
 	}
-	return walk(explained[0].Plan), nil
 }
 
 // passUntilHeld runs worker's units, each under keptUnitGuard, until one answers an error or held
