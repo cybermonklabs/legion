@@ -19,6 +19,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/hosttool"
+
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -34,14 +36,16 @@ type reasonRun struct {
 	expect   string
 	contract int
 	version  string
+	// python is the python3 the wrapper and each keeper run (hosttool.Path).
+	python string
 
 	// localEnded is the local wrapper's reasonProcess ended. It is nil in image mode, whose
 	// wrapper runs in another container.
 	localEnded func() error
 }
 
+//nolint:paralleltest // each case exclusively takes and empties the external testnats broker.
 func TestANewCheckJoinsTheSameChangeProcessLive(t *testing.T) {
-	// Not parallel: each case exclusively takes and empties the external testnats broker.
 	if os.Getenv("NEXT_CHANGE_REASONS_EXTERNAL") != "1" {
 		t.Skip("run scripts/e2e/next-change-reasons.sh in an isolated external Job")
 	}
@@ -70,6 +74,11 @@ func TestANewCheckJoinsTheSameChangeProcessLive(t *testing.T) {
 	if len(seen) == 0 {
 		t.Fatal("no replay cases selected")
 	}
+	python, err := hosttool.Path("python3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.python = python
 	r.startWrapper()
 	for _, name := range selected {
 		if !t.Run(name, func(t *testing.T) { newReasonFixture(t, r, name).exercise() }) {
@@ -158,8 +167,8 @@ func reasonProcess(t *testing.T, cmd *exec.Cmd, output io.Writer) (stop func(), 
 // reasonOutput waits for the first non-empty contents of path. ended is nil when this test
 // process writes path itself. For another writer, ended answers nil while that writer may still
 // write path, and otherwise why it cannot. If path is missing or empty, the wait then fails at
-// once with that reason, not at the test binary's deadline. ended is asked before path is read,
-// so a readable non-empty file still passes even if its writer has ended.
+// once with that reason, not when testwait.Eventually gives up. ended is asked before path is
+// read, so a readable non-empty file still passes even if its writer has ended.
 func reasonOutput(t *testing.T, path string, ended func() error) []byte {
 	t.Helper()
 	var data []byte
@@ -240,10 +249,13 @@ func (r *reasonRun) startWrapper() {
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
 			t.Fatalf("unreadable or non-executable daemon binary %s: %v", binary, err)
 		}
+		// The wrapper and the daemon it starts run tmux by name under the case's own HOME, where a
+		// mise shim of tmux exits before tmux starts.
+		tmuxLinkDir, _ := hosttool.LinkDir(t, "tmux")
 		wrapper := filepath.Join(r.root, "scripts/e2e/lib/next-change-reasons-image.py")
-		cmd := exec.Command("python3", wrapper, "--fixture-dir", r.shared, "--daemon-bin", binary)
+		cmd := exec.Command(r.python, wrapper, "--fixture-dir", r.shared, "--daemon-bin", binary)
 		cmd.Dir = r.shared
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+		cmd.Env = []string{"PATH=" + tmuxLinkDir + string(os.PathListSeparator) + os.Getenv("PATH")}
 		stop, ended := reasonProcess(t, cmd, evidenceFile(t, filepath.Join(r.evidence, "wrapper.log")))
 		r.localEnded = ended
 		// Request normal wrapper exit before its forced-stop fallback runs. A wrapper that has
@@ -290,7 +302,7 @@ func (f *reasonFixture) startDaemon() {
 		t.Fatal(err)
 	}
 	reasonCopy(t, filepath.Join(r.root, "scripts/e2e/lib/held-port.py"), filepath.Join(caseDir, "held-port.py"))
-	keeper := exec.Command("python3", filepath.Join(caseDir, "held-port.py"), "keep", "--port-file", filepath.Join(caseDir, "daemon.port"), "--socket", filepath.Join(caseDir, "daemon.sock"))
+	keeper := exec.Command(r.python, filepath.Join(caseDir, "held-port.py"), "keep", "--port-file", filepath.Join(caseDir, "daemon.port"), "--socket", filepath.Join(caseDir, "daemon.sock"))
 	keeper.Dir = caseDir
 	keeper.Env = []string{"PATH=" + os.Getenv("PATH")}
 	stopKeeper, keeperEnded := reasonProcess(t, keeper, evidenceFile(t, filepath.Join(f.evidence, "keeper.log")))

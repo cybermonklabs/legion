@@ -68,9 +68,10 @@ const (
 const readerPort = "4195/tcp"
 
 // The containers' limits (docs/testing/containers-a-test-starts.md): ClickHouse capped at 1 GiB,
-// as the plan's container is, with telemetrytest's clickhouse/legion.xml sized to fit it; NATS,
-// which holds a few hundred small messages, at half a CPU and 256 MiB; the reader, one process
-// reading a few hundred small messages, at half a CPU and 256 MiB.
+// as the plan's container is, with telemetrytest's clickhouse/legion.xml sized to fit it, unless a
+// start names another cap (StartArgs.ClickHouseMemory); NATS, which holds a few hundred small
+// messages, at half a CPU and 256 MiB; the reader, one process reading a few hundred small
+// messages, at half a CPU and 256 MiB.
 const (
 	clickHouseNanoCPUs = 2_000_000_000
 	clickHouseMemory   = 1 << 30
@@ -204,7 +205,7 @@ func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, 
 				testcontainers.ContainerFile{Reader: strings.NewReader(args.UsersConfig), ContainerFilePath: "/etc/clickhouse-server/users.d/legion.xml", FileMode: 0o644},
 			),
 			testcontainers.WithExposedPorts("8123/tcp", "9000/tcp"),
-			testcontainers.WithHostConfigModifier(limited(clickHouseNanoCPUs, clickHouseMemory)),
+			testcontainers.WithHostConfigModifier(limited(clickHouseNanoCPUs, cmp.Or(args.ClickHouseMemory, clickHouseMemory))),
 			testcontainers.WithWaitStrategy(wait.ForHTTP("/ping").WithPort("8123/tcp").WithStartupTimeout(startDeadline)),
 		))
 	})
@@ -290,12 +291,13 @@ func startReader(ctx context.Context, args helper.StartArgs, log *os.File) (help
 // of every CI lane's Postgres (bazel/postgres/pg_server.sh, and .github/scripts/
 // postgres-service-settings.sh), since the tests that take this server run Dispatch processes,
 // which refuse a server that allows fewer than testlimits.FullSizeServerConnections beyond its
-// superuser reserve (testlimits.PoolBudget): 1055 is that number with Postgres's reserve of 3, as
-// on those servers. testpg's container takes its image's default of 100, as its own tests need no
-// more.
+// superuser reserve (testlimits.PoolBudget): 1255 is the ceiling those servers allow, with room
+// above that number and Postgres's reserve of 3, which
+// TestThePostgresStartAllowsDispatchsTestProcesses checks. testpg's container takes its image's
+// default of 100, as its own tests need no more.
 var postgresCommand = []string{
 	"postgres",
-	"-c", "max_connections=1055",
+	"-c", "max_connections=1255",
 	"-c", "max_prepared_transactions=10",
 	"-c", "shared_preload_libraries=pg_textsearch",
 	"-c", "pg_textsearch.compress_segments=off",

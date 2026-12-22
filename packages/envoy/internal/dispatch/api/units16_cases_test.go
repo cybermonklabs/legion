@@ -7,7 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/text/units16cases"
 )
 
@@ -54,7 +54,7 @@ func TestTheBlocksReadAndTheBodyCapCountTheUTF16Cases(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET the blocks of %q: status=%d body=%s", body, response.Code, response.Body.String())
 		}
-		blocks := decodeBody[model.ItemBlocks](t, response)
+		blocks := decodeBody[displaymodel.ItemBlocks](t, response)
 		want := 3
 		if cut == "" {
 			want = 2

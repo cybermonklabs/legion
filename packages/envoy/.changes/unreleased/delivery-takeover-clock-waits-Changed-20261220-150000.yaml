@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The delivery takeover tests advance the existing holder and stop clocks instead of waiting for
+  hold expiry or a blocked handler's stop deadline. The cutoff case keeps its frozen connection
+  push-bound; the killed-holder case waits for the closed connection to lose that binding. Both
+  expire the holder-guarded database row only after the holder's renewals stop and its loss deadline
+  passes. Replay snapshots now follow the stream and consumer acknowledgement floors, the standby's
+  drained subscription callbacks, and the keyed runner's completed handlers rather than a
+  two-second observation sleep. The replay-floor, no-loss, in-flight-window, durable-retention
+  and first-fetch timing assertions remain.
+time: 2026-12-20T15:00:00Z
+custom:
+    Issue: delivery-takeover-clock-waits
