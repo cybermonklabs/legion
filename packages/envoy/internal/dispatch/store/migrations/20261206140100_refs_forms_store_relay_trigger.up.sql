@@ -18,7 +18,7 @@
 -- trigger fires at the end of its statement, so a delete of the relayed row in the statement that
 -- relays it would run before the relay and leave the row for good.
 --
--- A statement trigger over the deleted rows rather than a row trigger, as 20261126040100's is, for
+-- A statement trigger over the deleted rows, as 20261126040100's is, rather than a row trigger, for
 -- its reasons: a write settles one row, and the orphan sweep thousands, and the statement inserts
 -- once. A statement that deletes no row inserts nothing.
 -- Only the rows of a source that still exists are relayed, by 20261126040100's predicate, which is
