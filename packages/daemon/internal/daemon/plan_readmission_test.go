@@ -32,9 +32,22 @@ var parentStatusRepairActor = scratchActor{Kind: "system", ID: "parent-status-ru
 
 // issueAdmissionMessages are the daemon's log messages that admit an issue.
 var issueAdmissionMessages = []string{
-	"admission: slot taken",
+	slotTakenLine,
 	"admission: a request on a merged issue starts its next change",
 	"admission: queued a person's handover",
+}
+
+// issueAdmissionLines is each line of the daemon's JSON log logs that admits key: its message one of
+// issueAdmissionMessages.
+func issueAdmissionLines(t *testing.T, logs, key string) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for _, line := range loggedLines(t, logs, "admission:") {
+		if msg, _ := line["msg"].(string); line["issue"] == key && slices.Contains(issueAdmissionMessages, msg) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
 }
 
 func TestARepairedParentStartsNoGeneration(t *testing.T) {
@@ -117,10 +130,8 @@ func TestARepairedParentStartsNoGeneration(t *testing.T) {
 			if got := r.storedPlan(root, before.Generation); !reflect.DeepEqual(got, finished) {
 				t.Errorf("completed plan after repair = %+v, want %+v", got, finished)
 			}
-			for _, line := range loggedLines(t, r.logs.String()[logStart:], "admission:") {
-				if msg, _ := line["msg"].(string); line["issue"] == root && slices.Contains(issueAdmissionMessages, msg) {
-					t.Errorf("repair produced an admission for %s: %v", root, line)
-				}
+			for _, line := range issueAdmissionLines(t, r.logs.String()[logStart:], root) {
+				t.Errorf("repair produced an admission for %s: %v", root, line)
 			}
 			if repair.status() != "in_progress" {
 				t.Errorf("Dispatch reopened %s to %s, want in_progress", root, repair.status())

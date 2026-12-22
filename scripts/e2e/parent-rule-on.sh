@@ -28,8 +28,8 @@
 # daemon's log, Dispatch's and what each `dispatch` command printed. Nothing reaches github.com or
 # a deployed Dispatch.
 # The run around the driver is lib/live-daemon-proof.sh's, under a test deadline of 30 minutes: each
-# of the two runs walks its issue to done with a scratch Dispatch of its own, and each check of the
-# control that waits for a write of the daemon waits its whole bound.
+# of the two runs walks its issue to done with a scratch Dispatch of its own, and the listed run's
+# last check waits up to three minutes for the daemon's write.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
