@@ -94,7 +94,6 @@ type Issuer struct {
 	mu                sync.Mutex
 	issuerClaim       string
 	discoveryStatus   int
-	discoveryDelay    time.Duration
 	discoveryHold     <-chan struct{}
 	discoveryRequests int
 	served            []jose.JSONWebKey
@@ -261,7 +260,7 @@ func New(t TB) *Issuer {
 // token endpoint issues, the moment ExpireDeviceCodes ends the grants at, and the iat and exp of
 // Claims. A test that hands it a clocktest.Fake and verifies the tokens on that fake
 // (oidc.NewOn) reads no moment of the wall clock. The waits before
-// an answer are not moments and stay on the wall clock (DelayDiscovery, DelayKeys,
+// an answer are not moments and stay on the wall clock (DelayKeys,
 // DelayRevocation), but the token endpoint's, which runs on the clock DelayTokenOn names and
 // DelayToken makes the wall clock: a test whose issuer runs on a fake and holds the token endpoint
 // back passes that fake to DelayTokenOn.
@@ -343,15 +342,6 @@ func (i *Issuer) FailDiscovery(status int) {
 	i.discoveryStatus = status
 }
 
-// DelayDiscovery makes the discovery document wait d before answering, or
-// until the client hangs up, so a test can hold one discovery read in flight
-// while others arrive.
-func (i *Issuer) DelayDiscovery(d time.Duration) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
-	i.discoveryDelay = d
-}
-
 // DiscoveryRequests counts the discovery document's reads, whatever it
 // answered, so a test can prove when discovery happened and how often.
 func (i *Issuer) DiscoveryRequests() int {
@@ -375,7 +365,7 @@ func (i *Issuer) DelayKeys(d time.Duration) {
 // HoldDiscovery makes the discovery document, from now on, wait until the test
 // calls release or the client hangs up: an issuer slow to answer whose answer
 // comes at the moment the test chooses, on a fake clock of its own, rather
-// than once a span of the machine's clock has passed (DelayDiscovery). release
+// than once a span of the machine's clock has passed. release
 // lets every held answer go and every later one answer at once; the test's
 // end calls it too, so no held answer outlives the test, and a second call
 // does nothing. Each held read is counted as it arrives (DiscoveryRequests).
@@ -868,10 +858,10 @@ func sign(key *Key, claims map[string]any) (string, error) {
 func (i *Issuer) handleDiscovery(w http.ResponseWriter, r *http.Request) {
 	i.mu.Lock()
 	i.discoveryRequests++
-	status, issuer, omitCodeFlow, omitRevocation, delay := i.discoveryStatus, i.issuerClaim, i.omitCodeFlow, i.omitRevocation, i.discoveryDelay
+	status, issuer, omitCodeFlow, omitRevocation := i.discoveryStatus, i.issuerClaim, i.omitCodeFlow, i.omitRevocation
 	tokenAuthMethods, hold := i.tokenAuthMethods, i.discoveryHold
 	i.mu.Unlock()
-	if !wait(r, clock.Real(), delay) || !held(r, hold) {
+	if !held(r, hold) {
 		return
 	}
 	if status != 0 {

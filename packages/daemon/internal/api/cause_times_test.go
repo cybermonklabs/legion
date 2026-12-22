@@ -296,8 +296,7 @@ func TestAnOlderContractIsServedNoCauseTimes(t *testing.T) {
 	// A caller below causeTimesContract is below dispatchCredentialContract too, the one frozen row
 	// above it, so its log holds the cause times' line first and the Dispatch credential's second,
 	// then the line of each band above them (narrowingsExpected), which is that band's test's to
-	// name; the slots reading's band (slotsReadingContract) is among them. It reads carriedState, as
-	// TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps does.
+	// name.
 	carried := carriedState(t)
 	_, narrowings := stateNarrowedStating(t, carried, statePodAddr+":41000", podClaims(0), causeTimesContract-1)
 	const dropped = "the claim views' lastDeathAt and lastStartFailureAt"

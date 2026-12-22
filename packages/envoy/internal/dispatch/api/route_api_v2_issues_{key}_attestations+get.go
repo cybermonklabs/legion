@@ -10,7 +10,8 @@ import (
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/attestations", Auth: authAny,
-		Read: readNoHistory,
+		Sight: sightPath,
+		Read:  readNoHistory,
 		Description: "Read every attestation of the issue, one declaration that /api/v1 and /api/v2 serve and answer " +
 			"alike: {issue, attestations}, each attestation as PUT /issues/{key}/attestations/{generation}/{task}/" +
 			"{attester}/{place} answers it, of every generation, in the order of generation, attested task, attesting " +

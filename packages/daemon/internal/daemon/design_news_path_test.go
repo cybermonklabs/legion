@@ -475,7 +475,7 @@ func connectWorker(t *testing.T, ctx context.Context, sup *supervisor, issue str
 	}
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	generation := machine.Claim().Generation
 	session := fmt.Sprintf("ses-%s-%s", strings.ToLower(issue), role)
 	for _, ev := range []supervise.Event{

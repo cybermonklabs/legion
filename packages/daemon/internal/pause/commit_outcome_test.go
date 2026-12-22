@@ -226,10 +226,10 @@ func TestAPauseHookThatLandsInsideARefreshKeepsThePausesEffectsOwed(t *testing.T
 					defer close(recorded)
 					r.svc.owed.pauseCommitted(pause, asked)
 				}()
-				if err := <-refreshed; err != nil {
+				if err := testwait.Receive(t, "the held Refresh to return", refreshed); err != nil {
 					t.Fatalf("the held Refresh: %v", err)
 				}
-				<-recorded
+				testwait.Receive(t, "the pause's commit hook record to end", recorded)
 			} else {
 				pause, asked := commit()
 				r.svc.owed.pauseCommitted(pause, asked)
