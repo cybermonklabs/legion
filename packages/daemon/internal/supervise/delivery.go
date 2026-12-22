@@ -150,7 +150,8 @@ type Delivery struct {
 	ID   string
 	Task string
 	// Branch names the task's working copy. Empty means the issue's own working copy.
-	Branch string
+	Branch  string
+	NoAdopt bool `json:",omitempty"`
 	// WaitID identifies the declaration whose time produced this task.
 	WaitID string
 	// Generation is the issue generation this task belongs to, from the start row that queued it.
@@ -1008,7 +1009,8 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry, Role: role,
 		PhaseAssignment: request.PhaseAssignment, PhaseAssignmentEntry: request.PhaseAssignmentEntry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, PlanTask: request.PlanTask, WaitID: request.WaitID,
-		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, Agent: request.Agent, StartAt: StartAt{StartAt: request.StartAt}}
+		QueuedAt: m.deps.Clock.Now(), RoundNamed: request.RoundNamed, Branch: request.Branch, NoAdopt: request.NoAdopt,
+		Agent: request.Agent, StartAt: StartAt{StartAt: request.StartAt}}
 	if request.Row > 0 || request.Entry > 0 || request.PhaseAssignment {
 		// The claim records the row, the entry and its handshake only once the store has them
 		// with the delivery: a write that failed leaves the row undelivered and the entry ungiven,
@@ -2784,7 +2786,7 @@ func (m *Machine) reviewsRecordedHead(ctx context.Context) (bool, error) {
 // review the deployment or the issue's plan defines) reads evidence without writing a phase commit
 // to the issue's workspace.
 func (m *Machine) adopts(d Delivery, commits bool) bool {
-	return m.deps.Identity != nil && d.Phase != "" && commits
+	return !d.NoAdopt && m.deps.Identity != nil && d.Phase != "" && commits
 }
 
 // issueInTurn names another claim of this claim's issue whose turn or send holds this claim's

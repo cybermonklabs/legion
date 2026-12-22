@@ -53,6 +53,7 @@ go_library(
         "store.go",
         "stored_attribution.go",
         "takeover_start.go",
+        "task_ci_heads.go",
         "unowned.go",
         "window_checks.go",
         "window_code_owners.go",

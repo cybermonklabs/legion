@@ -2,6 +2,7 @@ package workflowcore
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"slices"
@@ -192,7 +193,19 @@ func (c Core) saveTasks(ctx context.Context, tx pgx.Tx, issue record.Issue, line
 		if !ok || !l.planned {
 			continue
 		}
-		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 && task.At != before.At {
+		if !reflect.DeepEqual(before.CIFix, task.CIFix) {
+			var fix json.RawMessage
+			if task.CIFix != nil {
+				var err error
+				if fix, err = json.Marshal(task.CIFix); err != nil {
+					return "", err
+				}
+			}
+			if err := record.PutTaskCIFix(ctx, tx, l.task.ID, fix); err != nil {
+				return "", err
+			}
+		}
+		if task.Pass > before.Pass && before.At >= 1 && task.At >= 1 && (task.At != before.At || before.CIFix != nil) {
 			if err := c.flow.RecordPass(ctx, tx, issue, task.ID, l.phases[before.At-1], l.phases[task.At-1],
 				task.State == workflow.TaskAwaitingChildren); err != nil {
 				return "", err

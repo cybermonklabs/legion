@@ -18,6 +18,7 @@ go_library(
         "check_states.go",
         "check_worker.go",
         "children_first.go",
+        "ci_fix.go",
         "ci_records.go",
         "close_comments.go",
         "close_wait.go",

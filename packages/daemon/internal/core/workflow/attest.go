@@ -628,7 +628,7 @@ func attestationOf(s State, t Task, row Row, entry Run, r Report, current, late 
 		return nil, code, words
 	case r.Role == Reviewer && len(failed) > 0 && row.Decision.State == DecisionApproved:
 		return nil, "FAILED_TASKS_NEED_REJECTION", failedNeedRejectionWords
-	case !late && onMainFailure(s, failed):
+	case !late && onMainFailure(s, failed) && !ciInputFailure(s, t, r):
 		return nil, "FAILED_INPUTS_ON_MAIN", onMainWords(t.ID, failed)
 	case len(inputs) == 0 && !t.Line[t.At-1].Implements, late:
 		return nil, "", ""
@@ -830,7 +830,7 @@ func (st *stepping) mergeAttested(ti int) bool {
 	if onMain(t) {
 		return true
 	}
-	return passedHeadCurrent(st.s, t) && inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) &&
+	return !ciBlocked(st.s, t) && passedHeadCurrent(st.s, t) && inputsDone(st.s.Tasks, t) && joinedCurrent(st.s.Tasks, t) &&
 		taskAttested(st.s, t.ID) && attesterCovered(st.s, t) && containsAttestationHeads(st.s, t)
 }
 
@@ -1145,7 +1145,7 @@ func (st *stepping) finishAttested() {
 				continue
 			}
 			st.queueAttestationRead(round, t)
-			if !inputsDone(round.Tasks, t) || !joinedCurrent(round.Tasks, t) || !taskAttested(round, t.ID) ||
+			if ciBlocked(round, t) || !inputsDone(round.Tasks, t) || !joinedCurrent(round.Tasks, t) || !taskAttested(round, t.ID) ||
 				!attesterCovered(round, t) || !containsAttestationHeads(round, t) || !passedHeadCurrent(round, t) {
 				continue
 			}

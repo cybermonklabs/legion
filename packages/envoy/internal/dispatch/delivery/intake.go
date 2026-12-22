@@ -381,6 +381,9 @@ func (in *Intake) handlePushEnvelope(ctx context.Context, payload map[string]str
 	if !isBranch {
 		return nil
 	}
+	if err := in.keepTaskCIPush(ctx, branch, payload); err != nil {
+		return fmt.Errorf("%w: %w", errPushNotHandedOver, err)
+	}
 	left, err := in.attributor.LeaveClosedHeadsUnread(ctx, in.pool, payload["repo"], branch, payload["after"], payload["head_subject"])
 	switch {
 	case err != nil:

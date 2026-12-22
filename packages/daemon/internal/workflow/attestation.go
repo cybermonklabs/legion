@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -430,6 +431,20 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 	}
 	if merged {
 		return true, nil
+	}
+	if e.cfg.TestingLeavesCI {
+		fix, _, err := record.CIFixHeads(ctx, tx, task.ID)
+		if err != nil || fix != "" {
+			return false, err
+		}
+		pr, err := e.scopePullRequestRow(ctx, tx, *s)
+		if err != nil {
+			return false, err
+		}
+		states, err := e.taskCIStates(ctx, tx, *s, pr)
+		if err != nil || coreworkflow.CIWaitsForChecks(states) {
+			return false, err
+		}
 	}
 	if !joinedCurrent(stored, task) || !taskAttested(stored, task.Task, evidence) || !attesterCovered(stored, task.Task, evidence) ||
 		!containsAttestationHeads(stored, task, evidence) {

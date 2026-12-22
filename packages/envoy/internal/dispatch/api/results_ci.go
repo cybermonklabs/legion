@@ -313,7 +313,7 @@ func ciAt(check displaymodel.CheckBlock, name, at string, heads []delivery.Newes
 	}
 	derivedAt := make([]string, len(heads))
 	for index, head := range heads {
-		derivedAt[index] = fmt.Sprintf("at %s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
+		derivedAt[index] = "at " + ciHeadDescription(head)
 	}
 	ci := ciUnconcluded(check, name, nil, model.CIStateNoResult, ciCaseNotDerivedAt,
 		fmt.Sprintf("Dispatch holds no result of this check at %s, since it derives the check only %s.", at, joinAnd(derivedAt)), words)
@@ -399,12 +399,23 @@ func (s *server) ciHeadSetsOf(ctx context.Context, issueKey string, reader *comp
 // repository the one head delivery.NewestPullRequestHead answers, and in one the head of the
 // lowest MergeRank among its rows. If it cannot order the merges, it returns no heads and false.
 //
-// For ?at= it also selects the named commit wherever it heads an open or merged pull
-// request among those rows, including linked pull requests. A repository and commit already
-// selected needs no second read. A commit that heads no open or merged pull request there adds
-// no head, so ciAt answers it not_derived_at: the head of a pull request in another repository
-// than the one scope names is no head of the check.
+// For ?at= it also selects the named commit wherever it heads an open or merged
+// pull request among those rows. Task branches in scope supply their current
+// head even when they have no pull request. A repository and commit that a
+// pull request already supplied needs no second read.
 func (s *server) issueCIHeads(ctx context.Context, issueKey, scope string, reader *comparisonReader) ([]delivery.NewestHead, bool, error) {
+	branches, err := delivery.TaskCIHeads(ctx, s.deps.Store.Pool, issueKey)
+	if err != nil {
+		return nil, false, err
+	}
+	withBranches := func(heads []delivery.NewestHead) []delivery.NewestHead {
+		for _, branch := range branches {
+			if (scope == "" || branch.Repo == scope) && (reader.at == noCommitNamed || branch.SHA == reader.at) {
+				heads = withCIHead(heads, delivery.NewestHead{Repo: branch.Repo, HeadSHA: branch.SHA})
+			}
+		}
+		return heads
+	}
 	for {
 		generation := reader.fills.generation
 		attributed, err := reader.attributedHeads(ctx, issueKey)
@@ -422,7 +433,10 @@ func (s *server) issueCIHeads(ctx context.Context, issueKey, scope string, reade
 		}
 		if len(heads) > 0 {
 			sortCIHeads(heads)
-			return withNamedCommitHeads(heads, attributed, reader.at), true, nil
+			return withBranches(withNamedCommitHeads(heads, attributed, reader.at)), true, nil
+		}
+		if branchHeads := withBranches(nil); len(branchHeads) != 0 {
+			return withNamedCommitHeads(branchHeads, attributed, reader.at), true, nil
 		}
 		ordered := reader.mergedInOrder(ctx, attributed)
 		if generation != reader.fills.generation {
@@ -652,6 +666,24 @@ func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names
 	if err != nil {
 		return nil, fmt.Errorf("the pull request row's %w", err)
 	}
+	if head.Number == 0 {
+		// The branch record already supplies this exact commit's runs.
+		// Do not ask GitHub for a synthetic pull request.
+		if s.deps.CIRecords == nil {
+			return nil, errors.New("Dispatch has no listener CI record bucket")
+		}
+		state, held, err := s.deps.CIRecords.Head(ctx, owner, repo, contracts.BranchCIRecord, head.HeadSHA)
+		if err != nil || !held {
+			return nil, err
+		}
+		runs := make(map[string]*ciRun)
+		for name := range names {
+			if run := recordedCIRun(state.Checks, name); run != nil {
+				runs[name] = run
+			}
+		}
+		return runs, nil
+	}
 	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
 	runs, err := s.readCIRunPages(ctx, owner, repo, head.HeadSHA, names)
@@ -794,7 +826,7 @@ func ciRunOf(object *github.CheckRun) *ciRun {
 // job's. words controls how the pull-request body line displays the run's name and the check's
 // words.
 func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.NewestHead, run *ciRun, recorded bool, words lineWords) (*model.CheckCI, *displaymodel.CheckResult) {
-	at := fmt.Sprintf("%s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
+	at := ciHeadDescription(head)
 	switch {
 	case run == nil:
 		return ciUnconcluded(check, name, &head, model.CIStateNoResult, ciCaseAbsent,
@@ -840,6 +872,13 @@ func ciAnswerOf(check displaymodel.CheckBlock, name string, head delivery.Newest
 	// whose comparison has no head subjects. Reuse the CI answer's retained name.
 	result.CommitRepo = &answer.Repo
 	return answer, &result
+}
+
+func ciHeadDescription(head delivery.NewestHead) string {
+	if head.Number == 0 {
+		return fmt.Sprintf("%s, a task branch head of %s", head.HeadSHA, head.Repo)
+	}
+	return fmt.Sprintf("%s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
 }
 
 // ciOKProvesNothing reports whether run is a run of ci-ok's that proves no check

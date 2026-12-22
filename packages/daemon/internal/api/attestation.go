@@ -37,6 +37,11 @@ func (p completionPosition) attestationPlace() record.TaskPlace {
 // completion at the recorded head the core takes, would otherwise send a read no core accepts
 // (INFRA-9239).
 func (s *server) readAttestation(w http.ResponseWriter, r *http.Request, p completionPosition, head string, role claim.Role) (*intake.AttestationRead, bool) {
+	// A fix reports its own attempt, not a new attestation. The task's
+	// primary step can be waiting for CI while the fix itself is working.
+	if p.ciFix {
+		return nil, true
+	}
 	if p.plan == nil || !p.plan.TaskAttestations || p.at.Kind != record.PlaceStep {
 		return nil, true
 	}

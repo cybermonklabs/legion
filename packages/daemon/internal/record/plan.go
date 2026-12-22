@@ -108,6 +108,7 @@ const (
 	// that verifying ends. The core's releaseVerifying clears the wait of a passed task and
 	// restores the attestation wait of a running task so the attestation pass can rejoin it.
 	StepWaitVerifying StepWait = "verifying"
+	StepWaitCI        StepWait = "ci"
 )
 
 // The kinds of act a task stands at (TaskPlace.Kind), which are the kinds the count of starts keys
@@ -375,6 +376,7 @@ type WaitedStart struct {
 	StartTask      string
 	StartPull      PullRequestSnapshot `json:"-"`
 	StartFirst     bool                `json:"-"`
+	StartCommit    string              `json:"-"`
 	StartMovedBack bool
 	Readmission    *Readmission
 	// AgentWaitEffect and AgentWaitSince are not read back with the kept start; they write the
@@ -1408,7 +1410,7 @@ const planTaskColumns = `plan_tasks.issue, plan_tasks.generation, plan_tasks.tas
 	plan_tasks.branch, plan_tasks.join_conflicts, plan_tasks.hold_reason, plan_tasks.hold_origin_unknown,
 	plan_tasks.step_wait, plan_tasks.step_wait_since, plan_tasks.start_reason,
 	plan_tasks.step_wait_from, plan_tasks.start_report, plan_tasks.start_task, plan_tasks.start_moved_back, plan_tasks.start_readmission,
-	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first,
+	plan_tasks.start_pull_known, plan_tasks.start_pull_repo, plan_tasks.start_pull_number, plan_tasks.start_first, plan_tasks.start_commit,
 	plan_tasks.join_unmerged, plan_tasks.join_attempt, plan_tasks.passed_head, plan_tasks.joined_head, plan_tasks.joined_inputs,
 	plan_tasks.join_reported, plan_tasks.join_return_to, plan_tasks.agent_wait_effect`
 
@@ -1450,7 +1452,7 @@ func (s *planTaskScan) targets() []any {
 		&task.Branch, &task.JoinConflicts, &task.HoldReason, &task.HoldOriginUnknown,
 		&task.StepWait, &task.StepWaitSince, &task.StartReason,
 		&task.StepWaitFrom, &task.StartReport, &task.StartTask, &task.StartMovedBack, &s.startReadmission,
-		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst,
+		&task.StartPull.Known, &task.StartPull.Repo, &task.StartPull.Number, &task.StartFirst, &task.StartCommit,
 		&task.JoinUnmerged, &task.JoinAttempt, &task.PassedHead, &task.JoinedHead, &s.inputs,
 		&task.JoinReported, &task.JoinReturnTo, &task.AgentWaitEffect}
 }
@@ -1654,14 +1656,14 @@ func (s *Postgres) CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from,
 			steps_by_default, state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
-			start_pull_known, start_pull_repo, start_pull_number, start_first,
+			start_pull_known, start_pull_repo, start_pull_number, start_first, start_commit,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to)
 			select issue, $3, task, plan_version, block_text, needs, merges, steps_by_default,
 			state, stopped_reason, hold_reason, hold_origin_unknown, running_kind, position, pass,
 			backward_moves, branch, join_conflicts,
 			step_wait, step_wait_since, start_reason, step_wait_from, start_report, start_task, start_moved_back, start_readmission,
-			start_pull_known, start_pull_repo, start_pull_number, start_first,
+			start_pull_known, start_pull_repo, start_pull_number, start_first, start_commit,
 			join_unmerged, join_attempt, passed_head, joined_head, joined_inputs,
 			join_reported, join_return_to
 			from plan_tasks where issue = $1 and generation = $2`
@@ -1852,7 +1854,7 @@ func (s *Postgres) StopTask(ctx context.Context, tx pgx.Tx, task TaskID, reason 
 // that came after it by it.
 const endsStepWait = `step_wait = '', step_wait_since = null, start_reason = '',
 	step_wait_from = '', start_report = '', start_task = '', start_moved_back = false, start_readmission = null,
-	start_pull_known = false, start_pull_repo = '', start_pull_number = 0, start_first = false`
+	start_pull_known = false, start_pull_repo = '', start_pull_number = 0, start_first = false, start_commit = ''`
 
 // endsJoin is the assignments of an update of plan_tasks that end what a task keeps of the reports
 // of the join at its place (JoinReported, JoinReturnTo): a move takes the task to a place whose

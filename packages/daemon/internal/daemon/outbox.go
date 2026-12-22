@@ -4932,8 +4932,10 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		}
 		// So does a step of a task on a branch of its own where a daemon below the contract whose
 		// shim adopts a task's branch made the live pod (taskBranchWaitsForItsPod).
-		if err := r.taskBranchWaitsForItsPod(issue, payload); err != nil {
-			return err
+		if !payload.NoAdopt && payload.CIFix == nil {
+			if err := r.taskBranchWaitsForItsPod(issue, payload); err != nil {
+				return err
+			}
 		}
 		// A child carried into a tree of its own — a finished root's hand-over, or a person's label
 		// on a child its tree left mid-run — may still run a role of its old tree: one in a turn when
@@ -5153,7 +5155,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				LookID:   payload.LookID,
 				RetroRun: supervise.RetroRun(payload.RetroRun), Agent: agent,
 				ID: id, Row: row.ID, Kept: kept, Resume: resume, News: news.news, NewsOnly: payload.News, PlanTask: payload.PlanTask, Branch: payload.Branch, WaitID: payload.WaitID,
-				StartAt: startAt}
+				StartAt: startAt, NoAdopt: payload.NoAdopt || payload.CIFix != nil}
 			if payload.CheckLook > 0 {
 				task.CheckLook = supervise.CheckLook{Look: payload.CheckLook, OpenedAt: payload.CheckOpenedAt}
 			}
@@ -7454,6 +7456,9 @@ func (r *outbox) startNewsOf(ctx context.Context, row record.OutboxRow, issue re
 	}
 	if err := r.designGateHoldsStart(ctx, issue, payload, roleRun); err != nil {
 		return startNews{}, false, err
+	}
+	if payload.CIFix != nil {
+		payload.Task += r.ciFixBrief(ctx, issue.Key, payload.CIFix)
 	}
 	if !payload.News && (payload.Entry == 0 || payload.LevelResume()) {
 		return startNews{task: payload.Task, roundNamed: payload.RoundNamed}, false, nil

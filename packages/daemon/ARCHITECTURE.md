@@ -105,8 +105,11 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
 - A review-App review decides its round only where the daemon's record of its submission names it under the reviewer's claim and session (`submit_review`, table `submitted_reviews`), at the head the record held when it posted the review, since GitHub rewrites a review's `commit_id`; the review carries no footer.
   Under a project's `review_on_github: comment` none decides, since one App then writes and reviews and GitHub lets no author approve its own pull request.
 
-- A CI settlement relays conclusions to the workers and moves no issue.
-  A settlement's check runs are ordered by each name's greatest accepted check-run id, never by timestamps; commit statuses, which carry no id, by `created_at` within each context.
+- A GitHub check-run settlement can wake a worker but cannot start a fix.
+  Dispatch publishes the state of each check by repository and commit, and the workflow core decides whether a completed job at the task's head starts a fix.
+  Dispatch gets the current commit of a task branch without a pull request from the branch's GitHub push events.
+  The fix uses the task's existing working copy, and its brief names the failed check and the commit.
+  The task waits for its continuous integration (CI) checks before it finishes, without requiring its tester to decide those checks.
 
 - The daemon submits no merge and changes no merge setting: the merger merges its issue's pull requests at the head it read, under the repository's own rules.
 
@@ -116,7 +119,7 @@ One binary, `legion` (`cmd/legion`), is the daemon, the operator's CLI, and the 
   So every issue of the project costs rows, recorded or not: one `check_state_sets` row per repository and head, one `check_states` row per repository, head and check, one `check_state_serials` row per serial, and one `check_state_cursors` row once the boot's catch-up has read it with no record.
   Nothing prunes them.
   The move reads nothing of Dispatch: it waits until the daemon holds every state event through the serial of the tester's test record, then for the tested head's set of checks, then for a conclusive state of each check it reads.
-  It decides that the pull request left the tested head only on a GitHub read answered after the tester's report, so a CI check that has not ended at the tested head waits for such a read: the report, or a head move while the move waits, queues a `testing_head_read` outbox row due 30 seconds later (`internal/daemon/testing_head_read.go`), which reads the pull request unless a read answered after the report is already recorded, up to five attempts, and at that bound the core holds the task in testing and tells the architect.
+  A tester's completion judges the checks no CI job runs; a failure of a CI job is work for the fix rather than a failure of the testing step.
   A report that waits also queues a `testing_wait_bound` row on the board lane, due `StrandedReleaseWake` (10 minutes) later, since a wait no event ends would hold the task with nobody told; a row on the role-message lane would hold the issue's pod for the whole bound.
   At the bound, while that report still waits, the architect is told once where it waits; nothing moves, and an event that comes later decides as usual.
   The core holds each bound it asked for and has not seen fire among its pending bounds, which the loader reads from the `testing_wait_bound` rows whose fact the outbox has not applied, and a fired bound drops its own entry whatever it decides.

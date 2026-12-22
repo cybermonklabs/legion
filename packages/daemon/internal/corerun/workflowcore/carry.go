@@ -65,6 +65,15 @@ var carriers = map[workflow.EffectKind]carrier{
 		}
 		return c.endStep(ctx, tx, subject, f.Step)
 	}},
+	workflow.EffectCIMergedDefect: {early: true, carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
+		issue, err := c.issue(ctx, tx, subject)
+		if err != nil {
+			return err
+		}
+		_, err = c.store.PutDefect(ctx, tx, record.Defect{Issue: subject, Generation: issue.Generation, Kind: record.DefectKindDefect,
+			Role: claim.Role(f.Message.Role), Head: f.Step.Commit, Text: f.Message.Body, ReportedAt: c.flow.Now()})
+		return err
+	}},
 	workflow.EffectOweEntry: {carry: Core.oweEntry},
 	workflow.EffectReportStep: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.reportStep(ctx, tx, subject, f.Step)
@@ -142,7 +151,7 @@ func testingWaitOf(w workflow.TestingWait) record.TestingWait {
 
 func testingWait(w record.TestingWait) workflow.TestingWait {
 	return workflow.TestingWait{Task: w.Task, Entry: w.Entry, Completed: TimeOf(w.CompletedAt), Record: w.Record, Serial: w.Serial, Tested: w.Tested,
-		Repo: w.Repo, Number: int64(w.Number)}
+		Repo: w.Repo, Number: int64(w.Number), Reason: w.Reason}
 }
 
 // queueMessage carries a notice, a post, a role message or a tell: behind the apply's queued
@@ -256,6 +265,10 @@ func (c Core) owedStart(ctx context.Context, tx pgx.Tx, subject string, f workfl
 	o := f.Owe
 	s := start{subject: subject, owe: f, on: on, identity: identity, enters: enters, release: release, waited: o.FromAgentWait}
 	if s.waited || s.release {
+		return s, nil
+	}
+	if o.FixHead != "" || o.CIRecheck {
+		s.reason = o.Reason
 		return s, nil
 	}
 	reported := on
@@ -378,6 +391,12 @@ func (c Core) start(ctx context.Context, tx pgx.Tx, s start) error {
 		return c.takeMerge(ctx, tx, issue, s)
 	}
 	o, identity := s.owe.Owe, s.identity
+	if o.FixHead != "" {
+		ctx = record.WithCIFixStart(ctx, &record.CIFixStart{Repo: issue.GitHubRepo, Head: o.FixHead, Checks: o.FixChecks, Place: int(o.Place)})
+	}
+	if o.CIRecheck || o.FixHead != "" {
+		ctx = record.WithAgentWorkingCopy(ctx)
+	}
 	since := awaitSince(s.owe)
 	started := true
 	switch {

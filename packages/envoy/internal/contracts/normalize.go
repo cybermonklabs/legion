@@ -232,9 +232,35 @@ type CIObservation struct {
 	StartedAt string
 }
 
-// GithubCIObservations extracts one CI observation per associated PR. Both
-// check runs and suites are folded into durable per-head state; neither emits a
-// raw webhook envelope.
+// BranchCIRecord is the private CI record scope for a task branch without a
+// pull request. It does not name a PR or produce a PR settlement.
+const BranchCIRecord = "branch"
+
+var taskBranchPart = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,39}(\.([2-9]|[1-9][0-9]+))?$`)
+
+// TaskBranchIssue reads the Dispatch issue of a Legion task branch. In
+// particular, a join branch is not a task branch.
+func TaskBranchIssue(branch string) (string, bool) {
+	name, ok := strings.CutPrefix(branch, "legion/")
+	if !ok {
+		return "", false
+	}
+	issue, part, dotted := strings.Cut(name, ".")
+	if _, ok := IssueProject(issue); !ok {
+		return "", false
+	}
+	if dotted {
+		slug, _, _ := strings.Cut(part, ".")
+		if !taskBranchPart.MatchString(part) || slug == "join" || slug == "lock" || slug == "removing" {
+			return "", false
+		}
+	}
+	return issue, true
+}
+
+// GithubCIObservations reads a check run or suite for each associated pull
+// request. A check run on a task branch without a pull request uses the
+// branch CI record. Neither emits a raw webhook envelope.
 //
 // A check_suite delivery whose action is requested or rerequested maps to none. GitHub sends it
 // to the App that owns the suite alone, to ask that App to run its checks: it is an instruction,
@@ -261,7 +287,11 @@ func GithubCIObservations(event string, body map[string]any, verdictAppID string
 		// unattributed (githubCIHeadBranchPullRequest).
 		number := githubCIHeadBranchPullRequest(event, body)
 		if number == "" {
-			return nil
+			branch := strings.TrimPrefix(nestedString(body, "check_run", "check_suite", "head_branch"), "refs/heads/")
+			if _, task := TaskBranchIssue(branch); event != "check_run" || !task {
+				return nil
+			}
+			number = BranchCIRecord
 		}
 		numbers = []string{number}
 	}

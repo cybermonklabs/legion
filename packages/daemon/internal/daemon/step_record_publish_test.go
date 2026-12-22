@@ -616,7 +616,7 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	for i := range recordType.NumField() {
 		field := recordType.Field(i)
 		if name := field.Name; name != "ID" && name != "PlanRating" && name != "StepExperiment" &&
-			name != "StartCommit" && name != "EndCommit" {
+			name != "StartCommit" && name != "EndCommit" && name != "FixCheck" {
 			recordFields[field.Name] = field
 		}
 	}
@@ -664,6 +664,10 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 	noCall.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "b"}
 	rating.StepExperiment = &record.StepExperiment{Experiment: "planning", Variant: "a"}
 	end.StepPullRequest = &record.StepPullRequest{Repo: "sjawhar/legion", Number: 42}
+	fix := stepRecordOf()
+	fix.Step, fix.Role, fix.Type, fix.Agent = 1, "implementer", "implementation", "legion-legion-legion-1-implementer"
+	fix.StepExperiment = end.StepExperiment
+	fix.FixCheck = new("k-ci")
 	fixtures := []struct {
 		name string
 		rec  record.StepRecord
@@ -671,6 +675,7 @@ func TestAStepRecordReachesDispatchWithEveryField(t *testing.T) {
 		{"the end of a review that asked for changes", end},
 		{"the end of a step with no call", noCall},
 		{"the rating of a retro", rating},
+		{"the CI fix", fix},
 	}
 	for i := range recordType.NumField() {
 		set := false

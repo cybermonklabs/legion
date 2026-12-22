@@ -35,6 +35,7 @@ type OpenRun struct {
 func settle(s State, at core.Time) (State, []Effect) {
 	st := &stepping{s: s, at: at}
 	st.releaseVerifying()
+	st.settleCI()
 	st.settleAttestations()
 	st.endOverRuns(nil)
 	st.releaseHeldRetro()
@@ -195,6 +196,9 @@ func runOver(s State, r OpenRun, starting *StartPlace) bool {
 		return true
 	}
 	t := s.Tasks[ti]
+	if !s.Lingers && !s.OutOfWorkflow && (t.State == TaskRunning || t.State == TaskPassed) && t.CIFix.runsAt(r.Place, r.Entry) {
+		return false
+	}
 	place, stands := stepStanding(t)
 	if !stands || place != r.Place {
 		return true

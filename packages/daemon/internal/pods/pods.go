@@ -387,7 +387,7 @@ type RunningRow struct {
 // no act, waiting, stopped, done or left, or a task whose every step at its place has reported.
 // DecodeRunning reads it.
 func RunningColumn(key, generation string) string {
-	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task collate "C"`)
+	return stepsColumn(key, generation, `t.state in ('running', 'held') and t.step_wait = ''`, `t.task collate "C"`, true)
 }
 
 // JoinedReviewColumn is the read of the tasks of an issue's run that stand at a join holding a
@@ -428,13 +428,13 @@ const joinedToPlaceSQL = `(s.position >= t.position and not exists (select 1 fro
 // StoppedColumn is RunningColumn's read of the tasks of the run in the state stopped instead:
 // the step each stands at, which its stop ended (record.StoppedStep).
 func StoppedColumn(key, generation string) string {
-	return stepsColumn(key, generation, `t.state = 'stopped'`, `t.task`)
+	return stepsColumn(key, generation, `t.state = 'stopped'`, `t.task`, false)
 }
 
 // ActsColumn is RunningColumn's read of every task of the run that stands at an act, whatever its
 // state and its wait: a step that waits and a stopped one among them (record's TaskActsOf).
 func ActsColumn(key, generation string) string {
-	return stepsColumn(key, generation, `true`, `t.task`)
+	return stepsColumn(key, generation, `true`, `t.task`, false)
 }
 
 // AgentWaitersColumn is RunningColumn's read of the tasks of the run in the state running whose
@@ -442,7 +442,7 @@ func ActsColumn(key, generation string) string {
 // longest first: by the moment its wait began (plan_tasks.step_wait_since), then by task id
 // (record's AgentWaiters and IssuesWithAgentWaiters).
 func AgentWaitersColumn(key, generation string) string {
-	return stepsColumn(key, generation, `t.state = 'running' and t.step_wait = 'agent'`, `t.step_wait_since, t.task`)
+	return stepsColumn(key, generation, `t.state = 'running' and t.step_wait = 'agent'`, `t.step_wait_since, t.task`, false)
 }
 
 // stepsColumn is the read RunningColumn, StoppedColumn, ActsColumn and AgentWaitersColumn make, of
@@ -454,7 +454,19 @@ func AgentWaitersColumn(key, generation string) string {
 // reads its claim once. Join those materialized roles as a set, not a per-step subquery.
 // The parenthesized groups keep each concatenation chain short, so the claims walk reads every
 // statement that embeds this text within its depth (internal/textcheck/claimwalk's maxDepth, 64).
-func stepsColumn(key, generation, which, order string) string {
+func stepsColumn(key, generation, which, order string, fixes bool) string {
+	fixRows := ""
+	if fixes {
+		fixRows = ` union all
+			select t.issue, t.generation, t.task, t.state, 'step', s.position, t.step_wait_since,
+				0, s.role, s.agent_key, s.agent, s.position, s.role
+			from plan_tasks t join plan_steps s on
+				s.issue = t.issue and s.generation = t.generation and s.task = t.task
+				and s.position = (t.ci_fix->>'place')::int
+			where t.issue = ` + key + ` and t.generation = ` + generation + `
+				and t.state in ('running', 'passed')
+				and (t.ci_fix->>'entry')::bigint > 0 and t.ci_fix->>'endHead' is null`
+	}
 	return (`case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
 		`coalesce((with task_steps as materialized (`) +
 		(`select t.issue, t.generation, t.task, t.state, t.running_kind, t.position, t.step_wait_since, t.agent_wait_effect,
@@ -468,8 +480,8 @@ func stepsColumn(key, generation, which, order string) string {
 		(`and not exists (select 1 from plan_steps r where r.issue = t.issue and r.generation = t.generation and r.task = t.task
 			and r.type = 'implementation' and r.position > s.position))) a on true
 			where t.issue = ` + key + ` and t.generation = ` + generation + ` and ` + which +
-			` and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)),
-			` + AgentRolesCTE("task_steps") + ` `) +
+			` and (t.running_kind in ('retro', 'merge') or t.running_kind = 'step' and a.role is not null)` + fixRows +
+			`), ` + AgentRolesCTE("task_steps") + ` `) +
 		(`select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind,
 			'position', t.position, 'role', coalesce(t.role, ''), 'key', coalesce(t.agent_key, ''), 'agent', coalesce(t.agent, ''),
 			'at', coalesce(t.at, 0), 'lead', t.lead, 'agent_wait_effect', t.agent_wait_effect, 'of_another_role', coalesce(` + OfAnotherRoleSQL("t") +

@@ -92,12 +92,14 @@ func (e *Engine) checkState(ctx context.Context, tx pgx.Tx, fact intake.Dispatch
 	if issue == nil {
 		return intake.Result{}, nil
 	}
-	testing, err := e.standsInTesting(ctx, tx, *issue)
-	if err != nil || !testing {
-		return intake.Result{}, err
+	if !e.cfg.TestingLeavesCI {
+		testing, err := e.standsInTesting(ctx, tx, *issue)
+		if err != nil || !testing {
+			return intake.Result{}, err
+		}
 	}
 	key := fmt.Sprintf("testing:%s:%s:%d:%d", coreworkflow.CauseState, fact.Key, fact.Mark.Seq, fact.Serial)
-	return intake.Result{}, e.coreEvents.Testing(ctx, tx, issue.Key, key, coreworkflow.CauseState, record.TestingWait{})
+	return intake.Result{}, pastTheSinksHold(e.coreEvents.Testing(ctx, tx, issue.Key, key, coreworkflow.CauseState, record.TestingWait{}))
 }
 
 // standsInTesting says whether a task of issue stands in testing, the one phase whose move the core
@@ -116,7 +118,7 @@ func (e *Engine) standsInTesting(ctx context.Context, tx pgx.Tx, issue record.Is
 // that moved it, before the head it left, and at GitHub's clock of that fact, which with pr's head
 // name the event's key.
 func (e *Engine) testingHeadMoved(ctx context.Context, tx pgx.Tx, s TaskScope, kind string, pr record.PullRequest, before string, at time.Time) error {
-	if s.at() != phase.Testing {
+	if s.at() != phase.Testing && !e.cfg.TestingLeavesCI {
 		return nil
 	}
 	own, err := e.ownOfTask(ctx, tx, s, pr)

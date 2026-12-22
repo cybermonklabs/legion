@@ -40,6 +40,7 @@ type MergeQueueRead struct {
 	Repo   string `json:"repo,omitempty"`
 	Number int    `json:"number"`
 	Head   string `json:"head"`
+	Reason string `json:"reason,omitempty"`
 }
 
 func (MergeQueueRead) OutboxKind() OutboxKind { return OutboxKindMergeQueueRead }
@@ -72,6 +73,7 @@ type MergeQueueRemoval struct {
 	Number int    `json:"number"`
 	Head   string `json:"head"`
 	Unread bool   `json:"unread,omitempty"`
+	Reason string `json:"reason,omitempty"`
 }
 
 func (MergeQueueRemoval) OutboxKind() OutboxKind { return OutboxKindMergeQueueRemoval }
@@ -92,11 +94,14 @@ func (p MergeQueueRemoval) Message(issue, repo string) string {
 	if p.Unread {
 		unread = " The daemon could not read the pull request from GitHub. So it does not know if GitHub merged it."
 	}
-	return fmt.Sprintf("%s: pull request %s#%d left the merge queue at head %s.%s"+
-		" This message does not give the reason for the removal."+
+	reason := " This message does not give the reason for the removal."
+	if p.Reason != "" {
+		reason = fmt.Sprintf(" GitHub reports this reason: %q.", p.Reason)
+	}
+	return fmt.Sprintf("%s: pull request %s#%d left the merge queue at head %s.%s%s"+
 		" Read the pull request and its removals on GitHub."+
 		" Then act on what you read.",
-		issue, repo, p.Number, p.Head, unread)
+		issue, repo, p.Number, p.Head, unread, reason)
 }
 
 // ConflictConfirm is the daemon's second read of a pull request whose head a first read found
@@ -152,6 +157,7 @@ type TestingWait struct {
 	Tested      string    `json:"tested"`
 	Repo        string    `json:"repo,omitempty"`
 	Number      int       `json:"number,omitempty"`
+	Reason      string    `json:"-"`
 }
 
 // TestingHeadRead is the daemon's read from GitHub of the pull request a testing move waits on: the

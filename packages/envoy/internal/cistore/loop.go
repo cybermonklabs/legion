@@ -296,7 +296,7 @@ func (r scheduleReason) String() string {
 // unsettled record that is not ready waits until then, and so does one given up (verifyStopped)
 // until its backoff runs out.
 func schedule(st cachedRecord, now int64, debounce time.Duration) (scheduleReason, int64) {
-	if st.SettledEmitted {
+	if st.SettledEmitted || st.Number == contracts.BranchCIRecord {
 		return reasonIdle, 0
 	}
 	if verifyStopped(st, now) {

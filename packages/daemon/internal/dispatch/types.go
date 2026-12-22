@@ -314,6 +314,7 @@ type StepPullRequest struct {
 type StepCommits struct {
 	StartCommit string `json:"start_commit,omitempty"`
 	EndCommit   string `json:"end_commit,omitempty"`
+	FixCheck    string `json:"fix_check,omitempty"`
 }
 
 // PlanWrite is the body of a plan's write, as Dispatch's route takes it, the actor aside: the run
@@ -526,17 +527,32 @@ type IssueResults struct {
 // decide its answer (PassStands.Results), so the list of every result is not kept.
 // CIRepo is repository applicability for ordinary and CI-derived checks, as Dispatch wrote it.
 type CheckBlock struct {
-	BlockID         string       `json:"block_id"`
-	ArtifactID      string       `json:"artifact_id"`
-	When            string       `json:"when"`
-	Branches        []string     `json:"branches,omitempty"`
-	CICheck         string       `json:"ci_check,omitempty"`
-	CIRepo          string       `json:"ci_repo,omitempty"`
-	Subject         string       `json:"subject,omitempty"`
-	Program         string       `json:"program,omitempty"`
-	ComparedWith    []CheckBasis `json:"compared_with"`
-	ComparedNothing string       `json:"compared_nothing,omitempty"`
-	PassStands      PassStands   `json:"pass_stands"`
+	BlockID         string           `json:"block_id"`
+	ArtifactID      string           `json:"artifact_id"`
+	When            string           `json:"when"`
+	Branches        []string         `json:"branches,omitempty"`
+	CICheck         string           `json:"ci_check,omitempty"`
+	CIRepo          string           `json:"ci_repo,omitempty"`
+	Subject         string           `json:"subject,omitempty"`
+	Program         string           `json:"program,omitempty"`
+	ComparedWith    []CheckBasis     `json:"compared_with"`
+	ComparedNothing string           `json:"compared_nothing,omitempty"`
+	PassStands      PassStands       `json:"pass_stands"`
+	CI              *CheckJobRead    `json:"ci,omitempty"`
+	Results         []CheckJobResult `json:"results,omitempty"`
+}
+
+type CheckJobRead struct {
+	Run    string `json:"run"`
+	Commit string `json:"commit"`
+	Repo   string `json:"repo"`
+	Result string `json:"result"`
+}
+
+type CheckJobResult struct {
+	ID       string `json:"id"`
+	Commit   string `json:"commit_sha"`
+	Observed string `json:"observed"`
 }
 
 // CheckBasis is one commit or branch a check's results are compared with. Kind is CheckBasisNamed

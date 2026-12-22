@@ -1760,6 +1760,7 @@ type MergeQueueReadDone struct {
 	Number int
 	Head   string
 	Unread bool
+	Reason string
 }
 
 func (f MergeQueueReadDone) namedIssue() (string, bool) { return f.Issue, true }

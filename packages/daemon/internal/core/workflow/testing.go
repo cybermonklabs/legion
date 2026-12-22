@@ -369,6 +369,19 @@ func (st *stepping) settleTesterEvidence(ti int, row Row, entry Run, fails bool)
 // its timer fired; no decision at a bound asks a bound, so the drop comes last.
 func testingEvent(s State, at core.Time, e TestingEvent) (State, []Effect) {
 	st := &stepping{s: s, at: at}
+	if e.Cause == CauseMergeReturn {
+		st.ciMergeReturn(e.Wait)
+		return st.s, st.effects
+	}
+	if e.Cause == CauseCIReview {
+		st.ciReviewResult(e.Wait.Task)
+		return st.s, st.effects
+	}
+	if e.Cause == CauseCIStepReturn {
+		st.ciStepReturn(e.Wait)
+		return st.s, st.effects
+	}
+	st.settleCI()
 	moved := false
 	for ti := range st.s.Tasks {
 		t := st.s.Tasks[ti]

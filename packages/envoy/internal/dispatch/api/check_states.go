@@ -27,13 +27,11 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-// check_states.go publishes the state of each `before_merge` check of an issue at each open head
-// of the issue's open pull requests, and at each former head of an open pull request: one
-// check.state_changed event on the issue for each change of a state. A former head is a head a
-// pull request left while it stays open (pull_request_former_heads, which the `synchronize` pushes
-// write): the tester may have tested that head while the pull request moved on, so a result
-// recorded there after the move still publishes its state there. A head's states stop, and its
-// rows go, once no open pull request is or was at it.
+// Dispatch publishes one check.state_changed event for each change to a
+// before-merge check at a current task branch head or an open pull request's
+// current or former head. Former heads of an open pull request still accept
+// results from a tester who tested there before the push. A head is no longer
+// a check subject when no open pull request or current task branch keeps it.
 //
 // A write that can change a state publishes nothing itself: a trigger on each table a state is
 // computed from marks the issue owed in the writer's own transaction (check_states_owe and the
@@ -43,9 +41,9 @@ import (
 //
 // The settler (checkStatesSettler) is woken on that channel in every process. A settle of one
 // issue runs under the issue's own lease, so one settle at a time computes its states: it reads
-// the marks that are due, computes the states from what Dispatch stores alone (the check blocks,
-// their results and retractions, the stored pull request heads and former heads) and from the
-// listener's CI record of each head (checkStatesCIAt), with no call to GitHub, compares each state
+// the marks that are due, computes the states from the verification blocks,
+// their results, recorded heads and the listener's CI record of each head,
+// compares each state
 // with the one it published last (check_states), and in one transaction under the issue's owner
 // lock appends one event for each difference, stores what it published and deletes the marks it
 // read. Changes that land between two computes count as one change, and the event carries the
@@ -718,6 +716,7 @@ type checkStateExpiry struct {
 // (isFormer true), in number order. current is whether an open pull request is at it now.
 type checkStateSubject struct {
 	repo, head   string
+	branch       string
 	pullRequests []checkStatePullRequest
 	current      bool
 }
@@ -744,13 +743,20 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	if err != nil {
 		return computed, err
 	}
-	subjects, err := c.subjectsOf(ctx, heads)
+	branches, err := delivery.TaskCIHeads(ctx, c.pool, issue)
+	if err != nil {
+		return computed, err
+	}
+	subjects, err := c.subjectsOf(ctx, heads, branches)
 	if err != nil {
 		return computed, err
 	}
 	placement := checkStatesPlacement{ownRepo: c.ownRepository(ctx, issue)}
 	for _, head := range heads {
 		placement.bases = append(placement.bases, checkStateBasis{repo: strings.ToLower(head.Repo), head: head.HeadSHA})
+	}
+	for _, branch := range branches {
+		placement.bases = append(placement.bases, checkStateBasis{repo: branch.Repo, head: branch.SHA})
 	}
 
 	// Each subject's CI is read once, for the checks CI proves there. The result a run derived at
@@ -767,7 +773,8 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 	for index, subject := range subjects {
 		scoped := placement.checksAt(subject.repo, checks)
 		reads[index].checks = scoped
-		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: scoped, pullRequests: subject.pullRequests})
+		cis, expiry, err := checkStatesCIAt(ctx, c.ciRecords, checkStateHead{repo: subject.repo, sha: subject.head, checks: scoped,
+			pullRequests: subject.pullRequests, taskBranch: subject.branch != ""})
 		if err != nil && !ciReadSettles(err) {
 			computed.retry = true
 		}
@@ -828,8 +835,12 @@ func stateAtSubject(check displaymodel.CheckBlock, subject checkStateSubject, re
 	if conflicted[subject.head] {
 		own = met
 	}
-	number := subject.pullRequests[0].number
-	basis := model.CheckBasis{Kind: model.CheckBasisPullRequest, Repo: subject.repo, Commit: subject.head, PullRequest: &number}
+	basis := model.CheckBasis{Repo: subject.repo, Commit: subject.head}
+	if len(subject.pullRequests) == 0 {
+		basis.Kind, basis.Branch = model.CheckBasisBranch, subject.branch
+	} else {
+		basis.Kind, basis.PullRequest = model.CheckBasisPullRequest, new(subject.pullRequests[0].number)
+	}
 	state := subjectState(own, basis, conflicted, ci)
 	at := checkStateAt{
 		check: check.BlockID, version: check.Version, state: state.Answer, reason: state.Reason,
@@ -951,7 +962,7 @@ func (c *checkStatesSettler) ownRepository(ctx context.Context, issue string) st
 // opened_at), or the push that left the head came after the latest of those. A pull request at a
 // head now and at the same head before (a force push back) is at it once, as its open head. The
 // subjects are in order of repository and commit.
-func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.AttributedHead) ([]checkStateSubject, error) {
+func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.AttributedHead, branches []delivery.TaskCIHead) ([]checkStateSubject, error) {
 	type subjectKey struct{ repo, head string }
 	grouped := map[subjectKey]*checkStateSubject{}
 	var order []subjectKey
@@ -1009,6 +1020,19 @@ func (c *checkStatesSettler) subjectsOf(ctx context.Context, heads []delivery.At
 		for _, f := range formers {
 			add(f.repo, f.head, f.number, true)
 		}
+	}
+	for _, branch := range branches {
+		key := subjectKey{branch.Repo, branch.SHA}
+		subject := grouped[key]
+		if subject == nil {
+			subject = &checkStateSubject{repo: key.repo, head: key.head}
+			grouped[key] = subject
+			order = append(order, key)
+		}
+		if subject.branch == "" {
+			subject.branch = branch.Branch
+		}
+		subject.current = true
 	}
 	slices.SortFunc(order, func(a, b subjectKey) int {
 		if byRepo := strings.Compare(a.repo, b.repo); byRepo != 0 {
@@ -1123,7 +1147,7 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 	for _, subject := range computed.expiries {
 		for number, pr := range subject.byPR {
 			givenUp := false
-			if !pr.isFormer && !pr.latest.IsZero() {
+			if number != 0 && !pr.isFormer && !pr.latest.IsZero() {
 				rows, err := c.pool.Query(ctx, `
 					update pull_request_heads
 					set ci_record_expires_at = greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3)
@@ -1138,7 +1162,7 @@ func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *check
 				}
 				givenUp = slices.Contains(answers, true)
 			}
-			if pr.earliest.IsZero() || !(pr.isFormer || pr.multiKey || givenUp || c.currentHeadExpiry) {
+			if pr.earliest.IsZero() || !(number == 0 || pr.isFormer || pr.multiKey || givenUp || c.currentHeadExpiry) {
 				continue
 			}
 			if computed.expiresAt.IsZero() || pr.earliest.Before(computed.expiresAt) {

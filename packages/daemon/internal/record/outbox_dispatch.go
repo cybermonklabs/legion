@@ -192,6 +192,7 @@ type StepRecord struct {
 	// of 20261208143936_step_commits takes the two off each queued record.
 	StartCommit *string `json:"startCommit,omitempty"`
 	EndCommit   *string `json:"endCommit,omitempty"`
+	FixCheck    *string `json:"fixCheck,omitempty"`
 	// PlanRating is the rating the retro gave the plan, with its reason: the one write that carries
 	// it is the retro's rating, which Dispatch takes on the record's rating route
 	// (dispatch.HTTPClient.PutStep), and every other write leaves it out. It is embedded, so its two

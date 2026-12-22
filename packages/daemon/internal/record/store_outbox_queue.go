@@ -357,6 +357,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 			delete from outbox where id = (select id from outbox
 				where `+pendingPhaseStart+`
 					and coalesce(payload->>'needsSlot', 'false') = coalesce(($2::jsonb)->>'needsSlot', 'false')
+					and (payload ? 'ciFix') = (($2::jsonb) ? 'ciFix')
 					and (coalesce(payload->>'planTask', '') in ('', coalesce(($2::jsonb)->>'planTask', ''))
 						or not exists (select from plan_tasks where plan_tasks.issue = $1
 							and plan_tasks.generation = coalesce((($2::jsonb)->>'generation')::bigint, 0)
@@ -372,6 +373,7 @@ func (s *Postgres) EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) e
 		insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until)
 		select 'supervise', $1,
 			case when owed.payload ? 'startAt' and not (($2::jsonb) ? 'startAt')
+					and not (($2::jsonb) ? 'noAdopt')
 					and owed.payload->'generation' = ($2::jsonb)->'generation'
 				then jsonb_set($2::jsonb, '{startAt}', owed.payload->'startAt')
 				else $2::jsonb end

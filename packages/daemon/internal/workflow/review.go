@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
@@ -1151,8 +1152,18 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 		}
 	}
 	refused := ""
+	decisionPull := *pr
+	if own && byApp && e.cfg.TestingLeavesCI {
+		head, ended, err := record.CIFixHeads(ctx, tx, s.taskID)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if pin := coreworkflow.CIReviewHead(head, ended, pr.HeadSHA); pin != "" {
+			decisionPull.HeadSHA = pin
+		}
+	}
 	if decides {
-		if refusal := e.RefusesRound(fact, *pr, reviewerClaim); refusal.Reason != "" {
+		if refusal := e.RefusesRound(fact, decisionPull, reviewerClaim); refusal.Reason != "" {
 			args := []any{"issue", issue.Key, "pull_request", pr.Number, "author", fact.Author, "state", state,
 				"submitted_claim", string(submission(fact).Claim), "reviewer_claim", string(reviewerClaim),
 				"submitted_head", submission(fact).Head, "head", pr.HeadSHA, "body_truncated", fact.BodyTruncated}
@@ -1812,6 +1823,16 @@ func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row r
 		return false, nil
 	}
 	issue, at := s.issue, s.at()
+	if e.cfg.TestingLeavesCI && at == phase.Reviewing && s.walk.Stored && pulls.own != nil && s.walk.joinedPlace(claim.RoleReviewer) == 0 {
+		head, ended, err := record.CIFixHeads(ctx, tx, s.taskID)
+		if err != nil {
+			return false, err
+		}
+		if coreworkflow.CIReviewHead(head, ended, pulls.own.HeadSHA) != "" {
+			key := fmt.Sprintf("ci-review:%s:%s:%s", issue.Key, s.walk.Task, pulls.own.HeadSHA)
+			return false, e.coreEvents.Testing(ctx, tx, issue.Key, key, coreworkflow.CauseCIReview, record.TestingWait{Task: s.walk.Task})
+		}
+	}
 	r := e.reviewRound(s.roundAt(), row, pulls)
 	// At a join (tester+reviewer), the round's end, an approval or a request for changes, is the
 	// review step's report, which moves the task once each step of the join has reported

@@ -259,7 +259,7 @@ func (r *Reader) bucketMaxAge() (time.Duration, error) {
 func headKeys(ctx context.Context, c clock.Clock, kv bus.KeyValue, number, sha, key string) ([]jetstream.KeyValueEntry, error) {
 	ctx, cancel := c.WithTimeout(ctx, RecordWait)
 	defer cancel()
-	watcher, err := kv.WatchKeys(ctx, "*.*.pr"+cievidence.Segment(number)+"."+cievidence.Segment(sha), jetstream.MetaOnly(), jetstream.IgnoreDeletes())
+	watcher, err := kv.WatchKeys(ctx, "*.*."+headScopeKey(number)+"."+cievidence.Segment(sha), jetstream.MetaOnly(), jetstream.IgnoreDeletes())
 	if err != nil {
 		return nil, err
 	}

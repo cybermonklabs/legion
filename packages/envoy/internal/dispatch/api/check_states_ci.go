@@ -34,6 +34,7 @@ type checkStateHead struct {
 	repo, sha    string
 	checks       []displaymodel.CheckBlock
 	pullRequests []checkStatePullRequest
+	taskBranch   bool
 }
 
 // checkStatePullRequest is one pull request at a subject's commit: its number, and isFormer, which
@@ -156,8 +157,18 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	}
 	var states []cistore.State
 	var failed, overflowed error
-	for _, pr := range head.pullRequests {
-		state, held, err := records.Head(ctx, owner, name, strconv.Itoa(pr.number), head.sha)
+	count := len(head.pullRequests)
+	if head.taskBranch {
+		count++
+	}
+	for i := range count {
+		var pr checkStatePullRequest
+		number := contracts.BranchCIRecord
+		if i < len(head.pullRequests) {
+			pr = head.pullRequests[i]
+			number = strconv.Itoa(pr.number)
+		}
+		state, held, err := records.Head(ctx, owner, name, number, head.sha)
 		var overflow *cistore.OverflowError
 		switch {
 		case errors.As(err, &overflow):
@@ -187,27 +198,7 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 	record := cistore.MergeStates(states...)
 	answers := make(map[string]checkStateCI, len(proved))
 	for _, p := range proved {
-		var run *ciRun
-		if check, held := record.Checks[contracts.CheckNameKey(p.name)]; held {
-			run = &ciRun{id: int64(check.CheckRunID), name: p.name, status: check.Status, conclusion: check.Conclusion, htmlURL: check.URL}
-			observed, _ := time.Parse(time.RFC3339, check.ObservedAt)
-			if run.status == ciRunCompleted {
-				run.completedAt = observed
-			}
-			// The run's start decides whether a run of ci-ok's proves a check (ciOKProvesNothing),
-			// as GitHub's started_at does on the results route: the record's StartedAt, and where
-			// a writer of an earlier release left none, the time of its last observation, its
-			// completion where it completed, which is never before its start.
-			run.startedAt = recordedStart(check.StartedAt, observed)
-			// The newest run of ci-ok's from before the end decides where the record keeps one
-			// beside its own run (cistore's Check.BeforeCIOKEnd), as it does on the results route
-			// (ciRunReplaces).
-			if before := check.BeforeCIOKEnd; before.CheckRunID > 0 && ciOKProvesNothing(run) {
-				completed, _ := time.Parse(time.RFC3339, before.ObservedAt)
-				run = &ciRun{id: int64(before.CheckRunID), name: p.name, status: ciRunCompleted, conclusion: before.Conclusion,
-					htmlURL: before.URL, startedAt: recordedStart(before.StartedAt, completed), completedAt: completed}
-			}
-		}
+		run := recordedCIRun(record.Checks, p.name)
 		ci, result := ciAnswerOf(p.check, p.name, at, run, false, words)
 		if ci.State == model.CIStateFail && !cicase.Ended(ci.Case) {
 			// A conclusion the event's cases do not list fails, as the results route reads it,
@@ -217,6 +208,27 @@ func checkStatesCIAt(ctx context.Context, records delivery.CIRecords, head check
 		answers[p.check.BlockID] = checkStateCI{ci: ci, result: result}
 	}
 	return answers, expiry, nil
+}
+
+// recordedCIRun is the latest recorded run of name. For ci-ok only the
+// last eligible run before its evidence cutoff can decide a check.
+func recordedCIRun(checks map[string]cistore.Check, name string) *ciRun {
+	check, held := checks[contracts.CheckNameKey(name)]
+	if !held {
+		return nil
+	}
+	run := &ciRun{id: int64(check.CheckRunID), name: name, status: check.Status, conclusion: check.Conclusion, htmlURL: check.URL}
+	observed, _ := time.Parse(time.RFC3339, check.ObservedAt)
+	if run.status == ciRunCompleted {
+		run.completedAt = observed
+	}
+	run.startedAt = recordedStart(check.StartedAt, observed)
+	if before := check.BeforeCIOKEnd; before.CheckRunID > 0 && ciOKProvesNothing(run) {
+		completed, _ := time.Parse(time.RFC3339, before.ObservedAt)
+		return &ciRun{id: int64(before.CheckRunID), name: name, status: ciRunCompleted, conclusion: before.Conclusion,
+			htmlURL: before.URL, startedAt: recordedStart(before.StartedAt, completed), completedAt: completed}
+	}
+	return run
 }
 
 // ciCaseFailure is the case of a run that failed with a conclusion the event's cases do not list,

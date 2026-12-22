@@ -76,7 +76,10 @@ func (st *stepping) forgetRunningAgent(task string) {
 	if !st.s.RunningAgentsKnown {
 		return
 	}
-	if i := slices.IndexFunc(st.s.RunningAgents, func(a AgentOccupant) bool { return a.Task == task }); i >= 0 {
+	t, _ := taskOf(st.s.Tasks, task)
+	if i := slices.IndexFunc(st.s.RunningAgents, func(a AgentOccupant) bool {
+		return a.Task == task && !t.CIFix.runsAt(a.Place, 0)
+	}); i >= 0 {
 		st.s.RunningAgents = slices.Delete(slices.Clone(st.s.RunningAgents), i, i+1)
 		if len(st.s.RunningAgents) == 0 {
 			st.s.RunningAgents = nil
@@ -93,7 +96,9 @@ func (st *stepping) rememberRunningAgent(t Task, step LineStep, claim string) {
 	}
 	a := startIdentity(st.s, t, step, claim)
 	st.s.RunningAgents = put(st.s.RunningAgents, AgentOccupant{Task: t.ID, Place: t.At, Agent: a.planned, ClaimAgent: a.claim},
-		func(a, b AgentOccupant) int { return cmp.Compare(a.Task, b.Task) })
+		func(a, b AgentOccupant) int {
+			return cmp.Or(cmp.Compare(a.Task, b.Task), cmp.Compare(a.Place, b.Place))
+		})
 }
 
 // A parent held before its retro is read as occupying its last implementation agent even when the

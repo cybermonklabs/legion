@@ -3513,8 +3513,9 @@ export function legionHandoffReportRules(
  * `verdict` is `pass`
  * or `fail` for the completion of the tester (`TESTER_VERDICT_REQUIRED`) and of a role of the
  * deployment or of the issue's plan (`STEP_VERDICT_REQUIRED` for the latter), `pass`, `pending` or
- * `fail` for a check report (`CHECK_VERDICT_REQUIRED`), and the empty string for every other
- * completion; it stays a string on the wire, as the Go field is. Where Dispatch's answer to the
+ * `fail` for a check report (`CHECK_VERDICT_REQUIRED`), `fail` for a failed CI fix attempt
+ * (entry 20261222042451 (ci-fix-attempt)), and the empty string for every other completion.
+ * It stays a string on the wire, as the Go field is. Where Dispatch's answer to the
  * daemon's write of the tester's `test` record carries a check states serial, Dispatch's check
  * states decide the testing move and the tester's verdict is not taken: the completion is still
  * taken, and its answer says so in `notice` (`VERDICT_NOT_TAKEN`, entry 20261220145747

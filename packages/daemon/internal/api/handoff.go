@@ -418,8 +418,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusBadRequest, "STEP_VERDICT_REQUIRED", fmt.Sprintf("a step of the role %s reports the verdict pass or fail; nothing was recorded", role))
 		return
 	}
-	if role != claim.RoleTester && !deploymentRole && req.Verdict != "" {
-		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN", "only a tester, a role of the deployment or a role of the issue's plan reports a verdict")
+	if role != claim.RoleTester && !deploymentRole && req.Verdict != "" && !(position.ciFix && req.Verdict == "fail") {
+		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_ROLE_FORBIDDEN",
+			"only a tester, a role of the deployment or a role of the issue's plan reports a verdict")
 		return
 	}
 	// The step a failed step's task returns to is named by a fail alone, the tester's or a role of
@@ -647,7 +648,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		// (intake.HandoffComplete.GitHubUnread), which the workflow core holds to the record. The
 		// implementer's completion of implementing that carries no report is one the core refuses
 		// whatever GitHub shows (HANDOFF_REPORT_REQUIRED), so it reads nothing.
-		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && req.Report != "" {
+		if role == claim.RoleImplementer && stands == phase.Implementing && !position.lingers && !position.ciFix && req.Report != "" {
 			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
 				return
 			}

@@ -44,6 +44,13 @@ func (c Core) tested(ctx context.Context, tx pgx.Tx, issue record.Issue, s workf
 			}
 		}
 	}
+	if s.LeavesCI {
+		for _, t := range s.Tasks {
+			if head := workflow.CIHead(t); head != "" && (t.State == workflow.TaskRunning || t.State == workflow.TaskPassed) {
+				wants = append(wants, testedAt{task: t.ID, repo: repoOfTask(issue, t), head: head})
+			}
+		}
+	}
 	renames := c.flow.RepositoryRenames()
 	var tested []workflow.TestedStates
 	for _, want := range wants {
@@ -55,15 +62,18 @@ func (c Core) tested(ctx context.Context, tx pgx.Tx, issue record.Issue, s workf
 		if err != nil {
 			return nil, err
 		}
-		reached, err := c.store.StatesFenceReached(ctx, tx, issue.Key, want.serial)
-		if err != nil {
-			return nil, err
+		reached := true
+		if want.serial != 0 {
+			reached, err = c.store.StatesFenceReached(ctx, tx, issue.Key, want.serial)
+			if err != nil {
+				return nil, err
+			}
 		}
 		ts := workflow.TestedStates{Task: want.task, Repo: key, Head: want.head, FenceReached: reached, SetKnown: held.Checks != nil,
 			Checks: slices.Clone(held.Checks)}
 		for check, state := range held.States {
 			ts.States = append(ts.States, workflow.CheckState{Check: check, State: state.State, Reason: state.Reason, CICase: state.CICase,
-				Ended: state.CICase != "" && cicase.Ended(state.CICase)})
+				Ended: state.CICase != "" && cicase.Ended(state.CICase), Seq: state.Seq})
 		}
 		slices.SortFunc(ts.States, func(x, y workflow.CheckState) int { return cmp.Compare(x.Check, y.Check) })
 		tested = append(tested, ts)

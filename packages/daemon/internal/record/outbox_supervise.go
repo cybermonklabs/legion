@@ -51,8 +51,10 @@ type SuperviseRequest struct {
 	// Numbered agents and keyed agents alike can need Claim. validateOutboxPayload checks a named
 	// claim against ClaimIssue. A release before this field refuses a row that carries it
 	// (DisallowUnknownFields), so a rollback past this field needs no such row queued.
-	Claim claim.Token `json:"claim,omitempty"`
-	Task  string      `json:"task,omitempty"`
+	Claim   claim.Token `json:"claim,omitempty"`
+	Task    string      `json:"task,omitempty"`
+	CIFix   *CIFixStart `json:"ciFix,omitempty"`
+	NoAdopt bool        `json:"noAdopt,omitempty"`
 	// WaitID fences a time-wake task against later declarations on its original run.
 	WaitID string `json:"waitId,omitempty"`
 	// PlanTask is the id of the plan task whose step a phase worker's start starts

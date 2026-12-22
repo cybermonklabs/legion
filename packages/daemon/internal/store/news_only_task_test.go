@@ -81,3 +81,26 @@ func TestATaskOfNewsAloneIsReadBackMarkedSoByBothReadersOfAClaimsTask(t *testing
 		})
 	}
 }
+
+func TestAnAgentManagedWorkingCopyStaysSoAfterRestore(t *testing.T) {
+	r := newToldRig(t)
+	d := r.newsTask("outbox:7")
+	d.Branch, d.NoAdopt = "legion/LEGION-208.follow-up", true
+	if err := r.store.PutClaimAndDelivery(r.ctx, r.reviewer, d); err != nil {
+		t.Fatalf("queue delivery: %v", err)
+	}
+	claims, err := everyStoredClaim(r.ctx, r.store)
+	if err != nil {
+		t.Fatalf("restore claims: %v", err)
+	}
+	for _, claim := range claims {
+		if claim.Token != r.reviewer.Token {
+			continue
+		}
+		if p := claim.Pending; p == nil || p.Branch != d.Branch || !p.NoAdopt {
+			t.Fatalf("restore %s: got %+v, want branch %q, with no daemon adoption", claim.Token, p, d.Branch)
+		}
+		return
+	}
+	t.Fatalf("no claim named %s was restored", r.reviewer.Token)
+}

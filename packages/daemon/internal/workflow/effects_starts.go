@@ -180,6 +180,8 @@ func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role cla
 	return nil
 }
 
+type joinedStartCommitKey struct{}
+
 // startOne starts role's worker on the step s's task stands at, which waits for no agent: the
 // entry it raises (enter), with the task composed from where the work stands and begun
 // (startTaskOf), and the start that sends it (started) with marks, startWith's, on pull, the pull
@@ -189,7 +191,14 @@ func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role clai
 	if err != nil {
 		return err
 	}
-	entry, sent, err := e.enter(ctx, tx, &s, role, startTaskOf(begun, s.issue, at), begun.StepWaitFrom, begun.StartMovedBack, nil, pull)
+	ci, err := e.stepCIBrief(ctx, tx, s, pull.row)
+	if err != nil {
+		return err
+	}
+	if begun.StartCommit != "" {
+		ctx = context.WithValue(ctx, joinedStartCommitKey{}, begun.StartCommit)
+	}
+	entry, sent, err := e.enter(ctx, tx, &s, role, startTaskOf(begun, s.issue, at)+ci, begun.StepWaitFrom, begun.StartMovedBack, nil, pull)
 	if err != nil {
 		return err
 	}

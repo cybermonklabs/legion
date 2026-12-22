@@ -36,6 +36,22 @@ func (e *Engine) StartStep(ctx context.Context, tx pgx.Tx, issue record.Issue, t
 	if err != nil {
 		return false, err
 	}
+	if fix := record.CIFixStarting(ctx); fix != nil {
+		s = s.stepView(fix.Place)
+		s.join, s.walk.State, s.walk.Wait = "", record.TaskRunning, record.StepWaitNone
+		if why, named, lost := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); lost {
+			return false, e.refuseLostStart(ctx, tx, issue, task, s, why, named, owed, obligationGeneration)
+		}
+		pull, err := e.startPull(ctx, tx, s, taskPull{})
+		if err != nil {
+			return false, err
+		}
+		if pull.row != nil {
+			fix.Repo = pull.row.Repo
+		}
+		return true, e.startOne(ctx, tx, s, role, record.WaitedStart{StartReason: "CI fix. " + reason, StartPull: pull.snapshot(),
+			StartReport: startReport(issue, handoff, priorReportsOf(s.walk))}, owedStartMarks(owed, obligationGeneration), pull)
+	}
 	if why, named, lost := s.walk.lostWork(s.walk.Place, e.cfg.Deployment); lost {
 		return false, e.refuseLostStart(ctx, tx, issue, task, s, why, named, owed, obligationGeneration)
 	}

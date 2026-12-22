@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
@@ -164,6 +165,22 @@ func (s *server) submitReview(w http.ResponseWriter, r *http.Request) {
 	if refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
+	}
+	if position.pullRequest != nil && position.pullRequest.Number == target.Number &&
+		strings.EqualFold(position.pullRequest.Repo, target.Repo) && req.Head != "" && req.Head != target.HeadSHA {
+		var head, ended string
+		if err := store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			head, ended, err = record.CIFixHeads(ctx, tx, position.taskID)
+			return err
+		}); err != nil {
+			s.logRequestFailure(r, err, "api: read the head of a review beside a CI fix", "issue", grant.Issue)
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the head of the review beside the CI fix")
+			return
+		}
+		if coreworkflow.CIReviewHead(head, ended, target.HeadSHA) == req.Head {
+			target.HeadSHA = req.Head
+		}
 	}
 	if req.Head != "" && req.Head != target.HeadSHA {
 		s.writeFailure(w, r, http.StatusConflict, "REVIEW_HEAD_MOVED", fmt.Sprintf(

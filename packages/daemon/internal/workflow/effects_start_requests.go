@@ -296,6 +296,13 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	}
 	start := startRequest(s, role, worker, task, entry, marks)
 	start.StartAt = startAtOf(s)
+	if fix := record.CIFixStarting(ctx); fix != nil {
+		start.StartAt = nil
+		start.CIFix = fix
+	}
+	if record.AgentWorkingCopy(ctx) {
+		start.StartAt, start.NoAdopt = nil, true
+	}
 	return startOrOwe(ctx, tx, e.store, e.cfg.SlotRule, s.issue, start, e.now(), move, s.plan)
 }
 

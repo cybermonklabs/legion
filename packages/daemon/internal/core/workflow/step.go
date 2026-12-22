@@ -92,6 +92,11 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	}
 	ti := site.Task
 	t := s.Tasks[ti]
+	if !s.Lingers && !s.OutOfWorkflow && (t.State == TaskRunning || t.State == TaskPassed) && st.reportCIFix(ti, t, r) {
+		st.settleCI()
+		st.settleAttestations()
+		return st.s, st.effects
+	}
 	if t.State == TaskPassed {
 		return st.refuseSpent(r, "HANDOFF_NOT_CURRENT_PHASE", passedWords(t.ID, s.Issue))
 	}
@@ -187,7 +192,7 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 	row.Completed, row.FailedTasks = at, slices.Clone(r.FailedTasks)
 	// A tester's report whose test record carries a serial holds no verdict: the check states at
 	// the tested head decide its step (decideTesting). Its evidence waits for that decision.
-	statesRecord := statesDecide(r) && reported == Testing
+	statesRecord := statesDecide(r) && reported == Testing && !ciInputFailure(st.s, t, r)
 	row.Serial, row.SerialKnown, row.ReturnTo, row.TestedHead = 0, false, 0, ""
 	if statesRecord {
 		row.Verdict = ""
@@ -260,10 +265,19 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		case r.Verdict == VerdictPass:
 			st.moveOn(ti, carried, ended, worked)
 		case r.Verdict == VerdictFail:
+			if ciInputFailure(st.s, t, r) && st.ciMergedDefects(t, r) {
+				worked.Result = ResultFailed
+				st.moveOn(ti, carried, ended, worked)
+				break
+			}
 			st.returnWork(ti, r.ReturnTo, carried, "", ended, worked)
 		}
 	case Reviewing:
-		st.settleRound(ti, row, before, at, carried, ended, worked)
+		if t.CIFix != nil {
+			st.ciReviewResult(t.ID)
+		} else {
+			st.settleRound(ti, row, before, at, carried, ended, worked)
+		}
 	}
 	if stands == Retro && r.Rating != 0 {
 		st.emit(Effect{Kind: EffectRateRetro, Step: StepRecord{Task: t.ID, Place: t.At, Role: worked.Role, Claim: row.Claim,
@@ -305,14 +319,25 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 	if worked.Result == "" {
 		worked.Result = ResultPassed
 	}
+	t := st.s.Tasks[ti]
+	if st.deferCITransition(ti, 0, carried, worked) {
+		return
+	}
+	// An attesting plan records the last pass for dependents before the
+	// merge or done gate waits on CI. Other plans need their own CI wait.
+	if !st.s.Attests && isStepPlace(t, t.At) && !isStepPlace(t, t.At+1) && !onMain(t) && ciBlocked(st.s, t) {
+		st.parkCIPass(ti, t, ended, worked)
+		st.settleTaskCI(ti, st.s.Tasks[ti])
+		return
+	}
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.passAttested(ti) {
-		if !waited {
+		if !waited && worked.Role != "" {
 			st.emit(Effect{Kind: EffectEndStep, Step: worked})
 		}
 		return
 	}
-	t := st.s.Tasks[ti]
+	t = st.s.Tasks[ti]
 	st.mootOwed(func(o Owed) bool { return o.Task == t.ID && o.Place == t.At }, core.NoLongerWanted)
 	if t.At+1 > int64(len(t.Line)) {
 		t.State = doneState(st.s, t)
@@ -324,7 +349,9 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 		st.s.Tasks = putTask(st.s.Tasks, ti, t)
 		st.enter(t, false, carried, "", ended)
 	}
-	st.emit(Effect{Kind: EffectEndStep, Step: worked})
+	if worked.Role != "" {
+		st.emit(Effect{Kind: EffectEndStep, Step: worked})
+	}
 }
 
 // returnWork sends the work of the task at index ti back to the place returnPlace names, with
@@ -340,6 +367,9 @@ func (st *stepping) moveOn(ti int, carried Handoff, ended Notice, worked StepRec
 // longer wanted; a return to its own place, the step run again, leaves nothing, and its entry
 // withdraws the start owed there as any entry does.
 func (st *stepping) returnWork(ti int, returnTo int64, carried Handoff, reason string, ended Notice, worked StepRecord) {
+	if t := st.s.Tasks[ti]; t.CIFix != nil && st.deferCITransition(ti, returnPlace(t, returnTo), carried, worked) {
+		return
+	}
 	waited := st.s.Tasks[ti].Wait == WaitAttestation
 	if st.returnAttested(ti, carried) {
 		if !waited {
@@ -829,7 +859,7 @@ func reportedRun(s State, r Report) (Run, bool) {
 // the place it admitted, so a task that stands at several places at once widens this function
 // alone. A wait for the agent is the task's own (Task.Wait), not its step's.
 func ActivePlace(t Task, task string, place int64) bool {
-	return task == t.ID && place >= 1 && place == t.At
+	return task == t.ID && place >= 1 && (place == t.At || t.CIFix.runsAt(place, 0))
 }
 
 // ReportPlace is what rule 9a reads of a report of the phase its task stands at, the one input the

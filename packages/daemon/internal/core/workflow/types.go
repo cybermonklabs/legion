@@ -145,6 +145,7 @@ type CheckState struct {
 	Reason string
 	CICase string
 	Ended  bool
+	Seq    int64
 }
 
 // FailingCheck is one check the testing move finds not passing at the tested head: its state and
@@ -249,6 +250,8 @@ type Task struct {
 	// PullReadAt is when GitHub last answered a read of the task's own pull request at the head the
 	// record holds (record.PullRequest.StateReadAt): every move of that head clears it.
 	PullReadAt core.Time
+	BranchHead string
+	CIFix      *CIFix
 }
 
 type LineStep struct {
@@ -402,7 +405,10 @@ const (
 	CauseHeadUnread = "head-unread"
 	// CauseWaitBound is the bound of a testing move's wait, StrandedReleaseWake after the tester's
 	// report (EffectWaitBound).
-	CauseWaitBound = "wait-bound"
+	CauseWaitBound    = "wait-bound"
+	CauseMergeReturn  = "merge-return"
+	CauseCIReview     = "ci-review"
+	CauseCIStepReturn = "ci-step-return"
 )
 
 type Event struct {
@@ -442,6 +448,7 @@ type TestingWait struct {
 	Tested    string
 	Repo      string
 	Number    int64
+	Reason    string
 }
 
 // NewTesting decides again each testing move that waits on the check states, for cause, and for
@@ -570,8 +577,9 @@ const (
 	EffectReportStep EffectKind = "report_step"
 	EffectRateRetro  EffectKind = "rate_retro"
 
-	EffectPost        EffectKind = "post"
-	EffectRoleMessage EffectKind = "role_message"
+	EffectPost           EffectKind = "post"
+	EffectRoleMessage    EffectKind = "role_message"
+	EffectCIMergedDefect EffectKind = "ci-merged-defect"
 
 	// EffectReadTestedHead asks for a read of the pull request a testing move waits on (Wait): the
 	// runner reads it once its bound passes with no read answered, and applies the end of the read
@@ -666,6 +674,9 @@ type Owe struct {
 	MovedBack bool
 	Report    Handoff
 	Reason    string
+	FixHead   string
+	FixChecks []string
+	CIRecheck bool
 	Failed    FailedInput
 	// Resent marks an owe_entry that sends again a task Owed still holds (rule 8c): it opens no
 	// wait, so the runner keeps no second owed copy of it.

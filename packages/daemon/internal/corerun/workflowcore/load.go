@@ -3,6 +3,7 @@ package workflowcore
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"reflect"
@@ -319,6 +320,18 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, l line) (
 	if !l.planned {
 		return t, nil
 	}
+	if c.flow.TestingLeavesCI() {
+		head, repair, err := record.TaskCI(ctx, tx, l.task.ID)
+		if err != nil {
+			return workflow.Task{}, err
+		}
+		t.BranchHead = head
+		if len(repair) != 0 {
+			if err := json.Unmarshal(repair, &t.CIFix); err != nil {
+				return workflow.Task{}, fmt.Errorf("read the CI fix of task %s: %w", t.ID, err)
+			}
+		}
+	}
 	t.OwnersRetro = record.OwnersRetro(l.steps)
 	t.Needs = slices.Clone(l.task.Needs)
 	t.PassedHead, t.JoinedHead = l.task.PassedHead, l.task.JoinedHead
@@ -520,7 +533,7 @@ func readCompared(stored *record.StoredPlan, evidence []record.Attestation, task
 // reviewer (workflow's tellRejection), check states that fail work already on main, and a testing
 // move that still waits at its bound.
 var toldKinds = []string{workflow.ToldInputHead, workflow.ToldFailureOnMain, workflow.ToldLinkedUndecided, workflow.ToldTestingOnMain,
-	workflow.ToldTestingBound}
+	workflow.ToldTestingBound, workflow.ToldCIFix, workflow.ToldCIFixAt, workflow.ToldCIFailure, workflow.ToldCIAttester, workflow.ToldCIStep}
 
 // told is each mark of what the attestation told on the issue's generation, by kind and key.
 func told(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow.Told, error) {

@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/classify"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -688,6 +689,19 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.Result, error) {
 	if commitid.Zero(fact.After) {
 		return intake.Result{}, nil
+	}
+	if e.cfg.TestingLeavesCI {
+		if key, ok := claim.BranchIssue(fact.Branch); ok {
+			issue, err := e.store.Issue(ctx, tx, key)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if issue != nil && e.cfg.RepositoryRenames.Same(issue.GitHubRepo, fact.Repo) {
+				if err := record.RecordTaskCIPush(ctx, tx, *issue, fact.Branch, fact.Before, fact.After); err != nil {
+					return intake.Result{}, err
+				}
+			}
+		}
 	}
 	prs, err := e.pullRequestsOnBranch(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil {
@@ -2396,7 +2410,7 @@ func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullReques
 	if err != nil || pr == nil {
 		return intake.Result{}, err
 	}
-	read := record.MergeQueueRead{Repo: pr.Repo, Number: fact.Number, Head: fact.HeadSHA}
+	read := record.MergeQueueRead{Repo: pr.Repo, Number: fact.Number, Head: fact.HeadSHA, Reason: fact.Reason}
 	issue, _, why, err := MergingAt(ctx, e.store, tx, pr.Issue, read.RepoOf, read.Number, read.Head)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
@@ -2428,8 +2442,8 @@ func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullReques
 // merge queue (record.MergeQueueRemoval), once the daemon's read of the pull request found no
 // merge (intake.MergeQueueReadDone).
 func (e *Engine) mergeQueueReadDone(ctx context.Context, tx pgx.Tx, fact intake.MergeQueueReadDone) (intake.Result, error) {
-	removal := record.MergeQueueRemoval{Repo: fact.Repo, Number: fact.Number, Head: fact.Head, Unread: fact.Unread}
-	issue, _, why, err := MergingAt(ctx, e.store, tx, fact.Issue, removal.RepoOf, removal.Number, removal.Head)
+	removal := record.MergeQueueRemoval{Repo: fact.Repo, Number: fact.Number, Head: fact.Head, Unread: fact.Unread, Reason: fact.Reason}
+	issue, pr, why, err := MergingAt(ctx, e.store, tx, fact.Issue, removal.RepoOf, removal.Number, removal.Head)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
@@ -2437,6 +2451,32 @@ func (e *Engine) mergeQueueReadDone(ctx context.Context, tx pgx.Tx, fact intake.
 		e.logOnCommit(ctx, "workflow: the merge-queue read finished after the issue left merging at that head; the merger is not told",
 			"issue", issue.Key, "pullRequest", fact.Number, "head", fact.Head, "unread", fact.Unread, "why", why)
 		return intake.Result{}, nil
+	}
+	if e.cfg.TestingLeavesCI && !fact.Unread {
+		s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		own, err := e.ownOfTask(ctx, tx, s, *pr)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if own && s.plan != nil && s.plan.TaskAttestations && !s.plan.Implements(s.walk.Task) &&
+			slices.ContainsFunc(s.plan.Steps[s.walk.Task], record.AttestingStep) {
+			run, err := e.entryRunOn(ctx, tx, *issue, s.walk, claim.RoleMerger)
+			if err != nil {
+				return intake.Result{}, err
+			}
+			if run.Mark == record.RunOpen && run.Entry.Entry > 0 {
+				reason := "GitHub removed the pull request from the merge queue without giving a reason."
+				if fact.Reason != "" {
+					reason = fmt.Sprintf("GitHub removed the pull request from the merge queue: %s", fact.Reason)
+				}
+				key := fmt.Sprintf("ci-queue-return:%s:%s:%d", issue.Key, s.walk.Task, run.Entry.Entry)
+				return intake.Result{}, e.coreEvents.Testing(ctx, tx, issue.Key, key, coreworkflow.CauseMergeReturn,
+					record.TestingWait{Task: s.walk.Task, Entry: run.Entry.Entry, Tested: fact.Head, Reason: reason})
+			}
+		}
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, removal); err != nil {
 		return intake.Result{}, err

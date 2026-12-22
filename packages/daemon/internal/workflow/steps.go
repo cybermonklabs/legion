@@ -354,10 +354,17 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 		return err
 	}
 	head := headOf(pull.row)
-	if pull.legacy {
+	fix := record.CIFixStarting(ctx)
+	if fix != nil {
+		head = fix.Head
+	}
+	if pull.legacy && fix == nil {
 		if head, err = e.taskHead(ctx, tx, s.taskID); err != nil {
 			return err
 		}
+	}
+	if joined, _ := ctx.Value(joinedStartCommitKey{}).(string); fix == nil && joined != "" {
+		head = joined
 	}
 	// The moment is the one the run's row keeps, which PostgreSQL holds to the microsecond and the
 	// end reads back, so the start and the end write one moment (endRun).
@@ -372,6 +379,9 @@ func (e *Engine) startStep(ctx context.Context, tx pgx.Tx, s *TaskScope, step st
 		PullRequestRead: !pull.legacy, PullRequest: pull.row, Entry: entry, Record: func(ref record.StepRef) record.StepRecord {
 			write = stepWrite(issue, drawn, step.place, step.role, step.typ, string(agent), ref.Starts())
 			write.StartedAt = new(now)
+			if fix != nil {
+				write.FixCheck = &fix.Checks[0]
+			}
 			if head != "" {
 				write.StartCommit = new(head)
 			}

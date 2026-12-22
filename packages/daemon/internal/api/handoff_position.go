@@ -95,6 +95,7 @@ type completionPosition struct {
 	retro           *record.RunRetro
 	plan            *record.StoredPlan
 	refused         []workflowcore.RefusedStart
+	ciFix           bool
 }
 
 // roleRow is the report row where role's task stands. Entries and workers come from runs.
@@ -375,6 +376,16 @@ func (s *server) completionStanding(ctx context.Context, tx pgx.Tx, issue *recor
 			// verifying reaches the workflow rather than being refused as a finished task's,
 			// by the case of record.StandingOfTask that holds it.
 			pos.phase, pos.hold = record.StandingOfTask(*issue, task, record.Line(stored.Steps[task.Task], pos.merges))
+			if ran && run.Ref.Place().Kind == record.PlaceStep && run.Entry.Entry > 0 && pos.hold == nil {
+				pos.ciFix, err = record.CIFixRuns(ctx, tx, task.ID, run.Ref.Place().Place, run.Entry.Entry)
+				if err != nil {
+					return completionPosition{}, err
+				}
+				if pos.ciFix {
+					pos.at, pos.taskState = run.Ref.Place().TaskPlace(), record.TaskRunning
+					pos.phase, _ = run.Phase()
+				}
+			}
 		}
 	}
 	pos.pass = counts.Pass

@@ -448,10 +448,15 @@ const retiredHeadKind = "head"
 // parsed back (State carries the identity fields), so it only needs to be unique and valid per
 // commit.
 func Key(owner, repo, number, sha string) string {
-	return cievidence.Segment(owner) + "." +
-		cievidence.Segment(repo) + ".pr" +
-		cievidence.Segment(number) + "." +
-		cievidence.Segment(sha)
+	return cievidence.Segment(owner) + "." + cievidence.Segment(repo) + "." +
+		headScopeKey(number) + "." + cievidence.Segment(sha)
+}
+
+func headScopeKey(number string) string {
+	if number == contracts.BranchCIRecord {
+		return contracts.BranchCIRecord
+	}
+	return "pr" + cievidence.Segment(number)
 }
 
 // Hash is a stable, order-independent fingerprint of the CI state. It includes

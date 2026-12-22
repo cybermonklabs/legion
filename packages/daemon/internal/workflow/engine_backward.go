@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -159,6 +160,9 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	if found {
 		_, served = w.row(at, TriggerBackward, target, Snapshot{Phase: at})
 	}
+	mergeReturn := e.cfg.TestingLeavesCI && at == phase.Merging && fact.Requester == claim.RoleMerger &&
+		fact.To == phase.Implementing && fact.ReturnTo == 0 && s.plan != nil && !s.plan.Implements(w.Task)
+	served = served || mergeReturn
 	if why := backwardRefusal(*issue, at, w, fact, served, two); why != "" {
 		return refused("BACKWARD_REFUSED", why), nil
 	}
@@ -221,6 +225,22 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 			return intake.Result{Refusal: refused("BACKWARD_REFUSED", fmt.Sprintf(
 				"%s is a claim of the %s of %s, and %s works its step: only that claim's move sends the step back; this move changed nothing",
 				fact.By, fact.Requester, issue.Key, worker)).Refusal, Unspent: true}, nil
+		}
+	}
+	if mergeReturn && pr != nil && pr.State == record.PullRequestOpen {
+		key := fmt.Sprintf("ci-merge-return:%s:%s:%d", issue.Key, w.Task, entry.Entry.Entry)
+		return intake.Result{}, e.coreEvents.Testing(ctx, tx, issue.Key, key, coreworkflow.CauseMergeReturn,
+			record.TestingWait{Task: w.Task, Entry: entry.Entry.Entry, Tested: pr.HeadSHA, Reason: fact.Reason})
+	}
+	if e.cfg.TestingLeavesCI && w.Stored && found && target.Kind == record.PlaceStep {
+		head, _, err := record.CIFixHeads(ctx, tx, s.taskID)
+		if err != nil {
+			return intake.Result{}, err
+		}
+		if head != "" {
+			key := fmt.Sprintf("ci-step-return:%s:%s:%d", issue.Key, w.Task, entry.Entry.Entry)
+			return intake.Result{}, e.coreEvents.Testing(ctx, tx, issue.Key, key, coreworkflow.CauseCIStepReturn,
+				record.TestingWait{Task: w.Task, Entry: entry.Entry.Entry, Number: target.Position, Reason: fact.Reason})
 		}
 	}
 	return intake.Result{}, e.transition(ctx, tx, s, TriggerBackward, target, row, pr, fact.Reason)
