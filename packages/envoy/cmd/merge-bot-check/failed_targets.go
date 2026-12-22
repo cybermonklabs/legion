@@ -38,8 +38,8 @@ no input shows (outside the sandbox, on the network, on a server the job's tests
 external, whose result its inputs do not decide) makes it so. Only a target whose outcome is FAIL
 with a failed status goes in, and only when its files all read; every other target is left out,
 as a reason. A target whose own build failed keeps the verdict's failure class, log line and the
-spawn's exit, and whether its class is infrastructure (every class but the action's own error,
-ownFailureClasses), from which the reader names no member, as from a spawn a signal ended. The
+spawn's exit and whether its class is infrastructure, from which the reader names no member,
+as from a spawn a signal ended. The
 out-of-memory kill counts the ordinary run recorded (--oom-kills, ci-leg.sh's oom-kills.json) go
 in as oom_kills, null for a count it could not read; a rise in either marks the file.
 The file is compact JSON within the reader's FailedTargetsLimit; past it the targets whose entries
@@ -88,28 +88,9 @@ type legTarget struct {
 func (t legTarget) failedTarget(inputs []string) mergebot.FailedTarget {
 	target := mergebot.FailedTarget{Label: t.Label, Status: t.Status, Inputs: inputs}
 	if f := t.Failure; f != nil {
-		target.Class, target.Log, target.Exit, target.Infrastructure = f.Class, f.Log, f.Exit, infrastructureClass(f.Class)
+		target.Class, target.Log, target.Exit, target.Infrastructure = f.Class, f.Log, f.Exit, mergebot.InfrastructureBuildFailureClass(f.Class)
 	}
 	return target
-}
-
-// ownFailureClasses are the classes of a failed build (the verdict's failure class: Bazel's failure
-// detail category and code) that come from the target's own action exiting with an error:
-// spawn.NON_ZERO_EXIT, a process that ran on its inputs and exited nonzero, as a compile error does.
-// Every other class is infrastructure (infrastructureClass), and FindCause names no member from it:
-// a remote, cache, file-system, sandbox, worker, out-of-memory, timeout or lost-input failure, an
-// internal error, and a class that Bazel 8.9.0's src/main/protobuf/failure_details.proto does not
-// hold, whose meaning no list can know. Of Bazel's codes, many that are no action's own error still
-// end a build with exit 1 (worker.NO_RESPONSE, execution.ACTION_INPUT_LOST, sandbox's Docker
-// failures), so the exit code cannot draw the line. A class read as infrastructure that was a
-// member's fault splits a group whose member could have left alone; a class read as the member's
-// that was infrastructure would remove a member that broke nothing.
-var ownFailureClasses = []string{"spawn.NON_ZERO_EXIT"}
-
-// infrastructureClass says a failed build's class is infrastructure: a class, and none of
-// ownFailureClasses. A failure with no class is neither, and the reader names no member from it.
-func infrastructureClass(class string) bool {
-	return class != "" && !slices.Contains(ownFailureClasses, class)
 }
 
 type failedTargetsInput struct {

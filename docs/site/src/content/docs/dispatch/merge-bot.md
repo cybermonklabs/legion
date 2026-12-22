@@ -370,8 +370,10 @@ In the one-job workflow, the reader takes `bep.json` at the root of `bazel-bep`.
 It can report failed tests and targets that failed to build.
 Their labels alone cannot identify which member broke them.
 Failed target labels without input files leave the cause incomplete, even when a member changed a file in the same package.
+The bot also keeps the cause unknown if a target's build failed because of infrastructure or a
+signal, or the report does not identify the failure class and give a diagnostic.
 Missing or unreadable evidence leaves the cause unknown and splits a group, or ends a one-unit group as `unknown`.
-For one unit, readable failed target labels end the staging as `failed_alone`.
+For one unit, a known failed test or target action ends the staging as `failed_alone`.
 This describes the staging result, not a file-based match to a member.
 Neither a cache hit nor a main push's target result supplies a failed input key.
 The checker may show a failed target also observed in a prior main CI push.

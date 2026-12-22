@@ -131,12 +131,21 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 		if run.Push != 1 || h.scenario.Failure == "" || h.scenario.Failure == "missing" {
 			return 0, "", nil
 		}
-		if h.scenario.Failure == "failed-build" {
+		var completion string
+		switch h.scenario.Failure {
+		case "failed-build":
+			completion = `{"failureDetail":{"message":"compiler: missing semicolon","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":1}}}`
+		case "build-killed":
+			completion = `{"failureDetail":{"message":"compiler was killed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":137}}}`
+		case "build-no-detail":
+			completion = `{"success":false}`
+		}
+		if completion != "" {
 			evidence := fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
 {"id":{"targetConfigured":{"label":%[1]q}},"children":[{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}}],"configured":{"testSize":"SMALL"}}
-{"id":{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}},"completed":{"success":false}}
+{"id":{"targetCompleted":{"label":%[1]q,"configuration":{"id":"compile"}}},"completed":%[2]s}
 {"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"BUILD_FAILURE","code":1}},"lastMessage":true}
-`, runtimeBEPFailedLabel)
+`, runtimeBEPFailedLabel, completion)
 			return run.ID * 100, "bazel-bep", runtimeZip("bep.json", []byte(evidence))
 		}
 		label := runtimeBEPFailedLabel

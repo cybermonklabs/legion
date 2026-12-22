@@ -9,6 +9,7 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
@@ -171,15 +172,18 @@ type bazelFailedTargetEvent struct {
 		Completed *struct{ Label, Aspect string } `json:"targetCompleted"`
 	}
 	Summary   *bazelTestSummary `json:"testSummary"`
-	Completed *struct{ Success bool }
-	Aborted   *struct{}
+	Completed *struct {
+		Success       bool
+		FailureDetail json.RawMessage
+	}
+	Aborted *struct{}
 }
 
 // FailedTargetsFromBEP keeps labels for failed tests or failed target builds.
 // Without source inputs, the labels cannot name a member or clear the group.
 func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 	summaries := map[string]string{}
-	var failedBuilds map[string]struct{}
+	var failedBuilds map[string]FailedTarget
 	var buildFailure bool
 	run, err := scanBazelBEP[bazelFailedTargetEvent](r, func(event *bazelFailedTargetEvent) error {
 		event.Summary.record(event.ID.Summary, summaries)
@@ -192,9 +196,13 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 			label := strings.TrimPrefix(id.Label, "@@")
 			if _, valid := bazelLabelPackage(label); valid {
 				if failedBuilds == nil {
-					failedBuilds = map[string]struct{}{}
+					failedBuilds = map[string]FailedTarget{}
 				}
-				failedBuilds[label] = struct{}{}
+				target := bazelFailedBuild(label, event.Completed.FailureDetail)
+				// A different configuration's known failure cannot erase infrastructure.
+				if prior, seen := failedBuilds[label]; !seen || prior.knownFailure() {
+					failedBuilds[label] = target
+				}
 			}
 		}
 		return nil
@@ -215,8 +223,8 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 			}
 		}
 	case (run.Command == "test" || run.Command == "build") && run.ExitCode == 1 && buildFailure:
-		for label := range failedBuilds {
-			file.Targets = append(file.Targets, FailedTarget{Label: label, Status: "FAILED_TO_BUILD"})
+		for _, target := range failedBuilds {
+			file.Targets = append(file.Targets, target)
 		}
 	}
 	if len(file.Targets) == 0 {
@@ -224,6 +232,59 @@ func FailedTargetsFromBEP(r io.Reader) (*FailedTargetsFile, error) {
 	}
 	slices.SortFunc(file.Targets, func(a, b FailedTarget) int { return strings.Compare(a.Label, b.Label) })
 	return file, nil
+}
+
+func bazelFailedBuild(label string, detail json.RawMessage) FailedTarget {
+	target := FailedTarget{Label: label, Status: "FAILED_TO_BUILD"}
+	// The FailureDetail object has a message and exactly one category object.
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(detail, &fields) != nil {
+		return target
+	}
+	var message string
+	if raw := fields["message"]; raw != nil {
+		if json.Unmarshal(raw, &message) != nil {
+			return target
+		}
+		delete(fields, "message")
+	}
+	if len(fields) != 1 {
+		return target
+	}
+	for category, raw := range fields {
+		var class struct {
+			Code          string
+			SpawnExitCode int32
+		}
+		if category == "" || json.Unmarshal(raw, &class) != nil {
+			return target
+		}
+		target.Class = category
+		if class.Code != "" {
+			target.Class += "." + class.Code
+		}
+		target.Exit = class.SpawnExitCode
+		target.Infrastructure = InfrastructureBuildFailureClass(target.Class)
+		if target.Class == ownBuildFailureClass && target.Exit <= 0 {
+			// NON_ZERO_EXIT without a nonzero status does not prove a failed action.
+			target.Class = ""
+		}
+	}
+	line, _, _ := strings.Cut(strings.TrimSpace(message), "\n")
+	line = strings.TrimSpace(line)
+	const maxLogBytes = 500
+	if len(line) > maxLogBytes {
+		n := maxLogBytes
+		for !utf8.RuneStart(line[n]) {
+			n--
+		}
+		line = line[:n]
+	}
+	target.Log = line
+	if len(line) != len(message) {
+		target.Log = strings.Clone(line)
+	}
+	return target
 }
 
 func bazelLabelPackage(label string) (string, bool) {

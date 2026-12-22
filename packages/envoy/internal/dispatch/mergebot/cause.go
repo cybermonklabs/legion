@@ -295,7 +295,11 @@ func FindCause(jobs []FailedJob, members []MemberChange) Cause {
 			before := len(c.Targets)
 			for _, target := range f.Targets {
 				if slices.Contains(FailedStatuses, target.Status) {
-					c.Targets = append(c.Targets, CauseTarget{Label: target.Label, Status: target.Status})
+					ct := CauseTarget{Label: target.Label, Status: target.Status, Unknown: target.UnknownBuildFailure()}
+					if ct.Unknown != "" {
+						c.Unknown = fmt.Sprintf("failed target %s of file %d failed to build %s, so it names no member", target.Label, i+1, ct.Unknown)
+					}
+					c.Targets = append(c.Targets, ct)
 				}
 			}
 			if len(c.Targets) == before {
@@ -355,6 +359,14 @@ func FindCause(jobs []FailedJob, members []MemberChange) Cause {
 		return Cause{Unknown: "the failed-target files name no failed target, so the run failed outside them"}
 	}
 	return c
+}
+
+const ownBuildFailureClass = "spawn.NON_ZERO_EXIT"
+
+// InfrastructureBuildFailureClass reports whether a known class fails to prove a target action exited with an error.
+// A missing class is unknown, not an infrastructure diagnosis.
+func InfrastructureBuildFailureClass(class string) bool {
+	return class != "" && class != ownBuildFailureClass
 }
 
 func (t FailedTarget) knownFailure() bool {

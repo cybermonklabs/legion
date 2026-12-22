@@ -116,10 +116,42 @@ func TestFailedTargetsFromBEPBuildFailure(t *testing.T) {
 			}
 			var want *FailedTargetsFile
 			if tc.wantLabel {
-				want = &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true, Targets: []FailedTarget{{Label: "//:uses_bad", Status: "FAILED_TO_BUILD"}}}
+				want = &FailedTargetsFile{Version: FailedTargetsVersion, TargetsOnly: true, Targets: []FailedTarget{{
+					Label: "//:uses_bad", Status: "FAILED_TO_BUILD", Class: "spawn.NON_ZERO_EXIT", Exit: 1, Log: "compile failed",
+				}}}
 			}
 			if !reflect.DeepEqual(file, want) {
 				t.Fatalf("failed-target file = %+v; want %+v", file, want)
+			}
+		})
+	}
+}
+
+func TestBazelBuildFailureDetailsPreserveUnknownCauses(t *testing.T) {
+	t.Parallel()
+	const killed = `{"id":{"targetCompleted":{"label":"//:uses_bad","configuration":{"id":"other"}}},"completed":{"failureDetail":{"message":"compiler killed","spawn":{"code":"NON_ZERO_EXIT","spawnExitCode":137}}}}
+`
+	const undisclosed = `{"id":{"targetCompleted":{"label":"//:uses_bad"}},"completed":{}}
+`
+	const workerFailure = `{"id":{"targetCompleted":{"label":"//:uses_bad"}},"completed":{"failureDetail":{"message":"worker never responded","worker":{"code":"NO_RESPONSE"}}}}
+`
+	for _, tc := range []struct {
+		name, events, unknown string
+	}{
+		{"signalled action", killed, "exit 137"},
+		{"no detail", undisclosed, "no failure class"},
+		{"worker failure", workerFailure, "worker.NO_RESPONSE"},
+		{"a second configuration reports infrastructure", bazelFailedCompletion + killed, "exit 137"},
+		{"a second configuration does not erase infrastructure", killed + bazelFailedCompletion, "exit 137"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file, err := FailedTargetsFromBEP(strings.NewReader(bazelBuildFailureStart + tc.events + bazelBuildFailureFinish + bazelLastEvent))
+			if err != nil || file == nil || len(file.Targets) != 1 {
+				t.Fatalf("need one retained target: %+v, %v", file, err)
+			}
+			cause := FindCause([]FailedJob{{Evidence: FailedTargetEvidence{File: file}}}, nil)
+			if !strings.Contains(cause.Unknown, tc.unknown) || len(cause.Targets) != 1 || cause.Targets[0].Label != "//:uses_bad" {
+				t.Fatalf("want unknown with %q and the target label, got %+v", tc.unknown, cause)
 			}
 		})
 	}

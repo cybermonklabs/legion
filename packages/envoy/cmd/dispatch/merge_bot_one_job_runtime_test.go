@@ -29,6 +29,8 @@ func TestMergeBotOneJobLandRead(t *testing.T) {
 		{"missing_artifact", "missing", "", "unknown", 3, mergebot.StagingSplits},
 		{"singleton_with_label", "one", runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
 		{"singleton_failed_build", "failed-build", runtimeBEPFailedLabel, "splits", 1, mergebot.StagingLeaves},
+		{"singleton_build_killed", "build-killed", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
+		{"singleton_build_without_failure_detail", "build-no-detail", runtimeBEPFailedLabel, "unknown", 1, mergebot.StagingUnknown},
 		{"singleton_without_artifact", "missing", "", "unknown", 1, mergebot.StagingUnknown},
 	} {
 		t.Run(row.name, func(t *testing.T) {
