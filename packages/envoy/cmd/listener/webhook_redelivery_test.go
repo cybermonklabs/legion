@@ -148,7 +148,7 @@ func TestWebhookRedeliveryHookIsValidated(t *testing.T) {
 	if err != nil || settings == nil || settings.hook != "legion-envoy_2" {
 		t.Errorf("%s=legion-envoy_2: settings %+v, error %v; want that hook", webhookRedeliveryHookEnv, settings, err)
 	}
-	for _, hook := range []string{"two words", "a.b", "star*", strings.Repeat("h", 65)} {
+	for _, hook := range []string{"two words", "a.b", "star*", strings.Repeat("h", 65), "hold", "answers", "gate"} {
 		settings, err := webhookRedeliverySetting(redeliveryEnv(redeliveryOn(t, map[string]string{webhookRedeliveryHookEnv: hook})))
 		if err == nil || settings != nil || !strings.Contains(err.Error(), webhookRedeliveryHookEnv) {
 			t.Errorf("%s=%q: settings %+v, error %v; want a refusal naming %s", webhookRedeliveryHookEnv, hook, settings, err, webhookRedeliveryHookEnv)

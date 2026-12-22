@@ -33,11 +33,13 @@ body: |-
   next request's time; no sweep reads for it until then. Once that request is due, a sweep reads
   the OK attempts back to the request less 30 seconds, and asks again only if that read-back finds
   no answer, so an OK answer GitHub lists late, below newer attempts, is read before the delivery
-  is asked for again. A record is not asked for again while its read-back is unfinished, however
-  long it takes: what the 600-page cap leaves unread is kept under `answers` (`top`, `low`,
-  `owed`), and each sweep reads every owed stretch, then its newest OK attempts down to the last
-  read's start less 30 seconds; `low`, the oldest bound the read-back reached, keeps a stretch left
-  of the newest attempts from being sent back down to the request again. A sweep with no request
+  is asked for again. The read-back starts at GitHub's newest page as the first sweep at or after
+  the due time finds it, so no page a read passed before the request fell due counts; a request
+  that falls due while another read-back is unfinished waits for that one and is read back by the
+  next. A record is not asked for again while its read-back is unfinished, however long it takes:
+  what the 600-page cap leaves unread is kept under `answers` (`top`, `owed`, and the unfinished
+  read-back's start and bound, `back` and `low`), and each sweep reads every owed stretch, then its
+  newest OK attempts down to the last read's start less 30 seconds. A sweep with no request
   awaiting a read reads no OK attempt and deletes `answers`, so it nearly always sends one listing
   request. The read after a request costs a page for each 100 OK attempts since the last read: at
   700 to 4,500 deliveries a minute, 18 to 113 pages two minutes after the last sweep. A request
@@ -47,11 +49,14 @@ body: |-
   about 420 listing requests for OK attempts at 700 deliveries a minute and 3,660 at 4,500, where
   reads back to the request at every sweep sent about 4,300 and 7,500; one such request at a time
   costs about 490 listing requests an hour at 700 and 2,930 at 4,500. Several at once each cost a
-  read-back while those do not overlap, and one due while another is unfinished joins it: 10 with
-  their next requests spread over the hour cost about 4,550 an hour at 700 deliveries a minute and
-  8,600 at 4,500, and the cap and the pace hold one sweeper to about 9,000 an hour however many
-  await. The summary line counts the pages of OK attempts in `answer_requests=`. An attempt that
-  got no HTTP answer, for which GitHub documents no status code, is in neither listing and is not
+  read-back while those do not overlap, and one due while another is unfinished waits for it: 3
+  with their next requests spread over the hour cost about 1,380 an hour at 700 deliveries a
+  minute and 8,540 at 4,500, 10 about 4,550 and 8,510, and the cap and the pace hold one sweeper to
+  about 9,000 an hour however many await. At 4,500 a minute more of them cost time instead: a
+  read-back of 6 capped sweeps takes about 22 minutes, so from 3 at once one can be asked for again
+  up to about 45 minutes after its next request's time. The summary line counts the pages of OK
+  attempts in `answer_requests=`. An attempt that got no HTTP answer, for which GitHub documents
+  no status code, is in neither listing and is not
   redelivered; every failed attempt Dispatch's sweep redelivered in the seven days before
   2026-12-21T03:33Z had a status code of 500, 502, 503 or 504.
 
