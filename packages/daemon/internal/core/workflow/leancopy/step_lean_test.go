@@ -7281,8 +7281,8 @@ func TestS5MergeTakeAgreesWithLean(t *testing.T) {
 	heldFinal.CloseHeld = true
 	back := workflow.NewBackward(400, workflow.Backward{Task: "a", Role: workflow.Merger,
 		To: workflow.Implementing, ReturnTo: 2, By: genClaim(workflow.Merger), Reason: "redo"})
-	testing := atMerge(3)
-	testing.Tasks[0].MergeNoticePhase = workflow.Testing
+	atTesting := atMerge(3)
+	atTesting.Tasks[0].MergeNoticePhase = workflow.Testing
 	failure := caseReport("after-early-merge", workflow.Tester, 1, workflow.VerdictFail, "tests fail", caseFailBody)
 	done := atMerge(6)
 	done.Tasks[0].State, done.Tasks[0].MergeNoticePhase, done.OutOfWorkflow = workflow.TaskDone, workflow.Done, true
@@ -7328,7 +7328,7 @@ func TestS5MergeTakeAgreesWithLean(t *testing.T) {
 			event(workflow.CauseMergeBatchRound, merged)}, workflow.EffectNotice, nil},
 		{"a_held_final_merge_keeps_its_witness", heldFinal, []workflow.Event{event(workflow.CauseMerge, merged),
 			back}, workflow.EffectTellCloseHolds, nil},
-		{"early_merge_prevents_testing_return", testing, []workflow.Event{event(workflow.CauseMerge, merged),
+		{"early_merge_prevents_testing_return", atTesting, []workflow.Event{event(workflow.CauseMerge, merged),
 			workflow.NewReport(400, failure)}, workflow.EffectNotice, nil},
 		{"a_first_merge_at_done_tells_without_moving", done, []workflow.Event{event(workflow.CauseMerge, merged)},
 			workflow.EffectNotice, func(s workflow.State, e workflow.Event) (workflow.State, []workflow.Effect) {
