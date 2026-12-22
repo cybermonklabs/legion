@@ -195,8 +195,9 @@ func (e *Evaluator) repoToken(ctx context.Context, owner, name, repo string, cac
 // that asked the worker needed (ask). Successful answers survive unrelated wakes; errors other
 // than the deterministic stale-stack result are retried with pass backoff.
 type workerMemo struct {
-	base    string
-	answers Answers
+	base          string
+	answers       Answers
+	approvalCarry map[conflicts.ForwardMergePair]rankEligibility
 }
 
 func (e *Evaluator) memo(repo, base string) *workerMemo {

@@ -775,7 +775,7 @@ export async function runDispatchCli(
   });
 
   // A `dispatch result` record's dry run (`dryRunAsksDispatch`) prints the JSON, then the
-  // pull-request body line the record would print, which Dispatch writes and records nothing
+  // result line the record would print, which Dispatch writes and records nothing
   // for. It needs what the record needs and is refused as the record is, so it runs here, after
   // the same configuration, and through the record's own command. Like every dry run that
   // passed, it leaves no entry in this session's ledger.

@@ -89,8 +89,8 @@ func TestRemoveGitWorktreeRefusesItsEntryWhenItsGitdirCannotBeRead(t *testing.T)
 // the workspace can write that file, and under the tmux runtime the daemon makes this read while
 // it holds the repository's store lock, so a pointer that is a fifo nobody writes must be answered,
 // not waited on: a blocking open there stalls every later provision of the repository's issues.
-// The answer is waited for with no span of its own (testwait.Receive), so a read that waits on the
-// fifo fails the row by name before the test binary's deadline, and a slow provision passes.
+// The answer is waited for with testwait.Receive, so a read that waits on the fifo fails the row
+// by name before the test binary's deadline, and a slow provision passes.
 func TestRestoreGitWorktreeAnswersAPointerThatIsAFifo(t *testing.T) {
 	t.Parallel()
 	located, err := Location(t.TempDir(), ghrepo.MustParse("acme/widgets"), "infra-1")
@@ -297,10 +297,10 @@ func excludeClone(t *testing.T) (clone, exclude string) {
 	return clone, filepath.Join(clone, ".git", "info", "exclude")
 }
 
-// excludeWithin runs excludeCodegraphDirectory on clone and answers its error, waited for with no
-// span of its own (testwait.Receive): the call holds the repository's store lock under the tmux
-// runtime, so a call that waits on a fifo holds every later provision of the repository, and
-// fails the row by name before the test binary's deadline, while a call that is merely slow passes.
+// excludeWithin runs excludeCodegraphDirectory on clone and answers its error, waited for with
+// testwait.Receive: the call holds the repository's store lock under the tmux runtime, so a call
+// that waits on a fifo holds every later provision of the repository, and fails the row by name
+// before the test binary's deadline, while a call that is merely slow passes.
 func excludeWithin(t *testing.T, clone string) error {
 	t.Helper()
 	done := make(chan error, 1)

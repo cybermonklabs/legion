@@ -3,9 +3,10 @@
 -- 20261120023712_agent_read_tokens.up.sql — the personal agent tokens that may only read.
 --
 -- INFRA-4619: a person can mint a personal token narrowed to reading. Dispatch answers such a
--- token on the GET routes it classes as reads and refuses it every other route, 403
--- READ_ONLY_TOKEN (api/server.go, refuseReadOnlyToken). The token keeps the `dsp_` form and
--- length of every personal token, so no redaction pattern changes.
+-- token on the caller-introspection routes and on the GET routes it classes as reads, a live
+-- conversation read excepted, and refuses it every other route, 403 READ_ONLY_TOKEN
+-- (api/server.go, refuseLimitedToken). The token keeps the `dsp_` form and length of every
+-- personal token, so no redaction pattern changes.
 --
 -- A table of its own, and not a third word in agent_tokens.scopes, because Dispatch rolls: the
 -- release before this one is still serving against this schema while the new one boots. That
@@ -31,6 +32,7 @@
 -- identifier is the UTC moment this was written, as `migrationid` requires of every migration
 -- past the numbered series.
 -- replaces: 20261120023712_agent_read_tokens.up.sql sha256:adeb88924474386040b57bdfa38f8c84af1dc0f181a3b4cbf7b520f3aef2c014
+-- replaces: 20261120023712_agent_read_tokens.up.sql sha256:d13b031709b899e63fd6be0782873d290b4c6163981a260d633229847a27228b
 create table agent_read_tokens (
   id uuid primary key default gen_random_uuid(),
   owner text not null,

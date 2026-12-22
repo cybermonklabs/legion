@@ -57,6 +57,12 @@ type StoredWait struct {
 	// replaced counted, and the terms only a read gives as the wait showed them, each with its
 	// since. close-wait.md does not render it.
 	Failed *WaitFailed `json:"failed,omitempty"`
+	// VerificationArtifactID is the issue's Verification document while its newest read failed: the
+	// one a failed read learned from Dispatch's results, else the one the answered read it replaced
+	// named. A failed read stores no answer to name it, and a version or an approval of that
+	// document asks a read only where the document is known (workflow's verificationChanged); a
+	// read that answers names it itself, and the wait drops it. close-wait.md does not render it.
+	VerificationArtifactID string `json:"verificationArtifactId,omitempty"`
 }
 
 // ProductionHolds lists the displayed production terms. The singular term carries OpenedAt

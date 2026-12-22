@@ -222,19 +222,22 @@ func (s *Store) RecordBoot(ctx context.Context, project string, at time.Time) (i
 
 // RecordWorkflowBoot writes the boot of a daemon with the workflow, which
 // records it before it applies any fact (the daemon's openWorkflow), and returns
-// its id, as RecordBoot does. reset runs first in the transaction: the boot's
-// reset after an earlier release's boot (record.ResetGatesAfterEarlierRelease),
-// which reads the newest daemon_boot row of the project before this boot's, and
-// whose writes commit with the boot or not at all. Then the transaction writes
-// the boot's daemon_boot row and its row of design_gate_verdict_boots, the
-// marker, which says the boot ran that reset. So a daemon_boot row with no
-// marker is a boot that ran none: an earlier release's, which knows nothing of
-// the hash gate's columns, or a boot of this release without the workflow
-// (RecordBoot).
-func (s *Store) RecordWorkflowBoot(ctx context.Context, project string, at time.Time, reset func(context.Context, pgx.Tx) error) (int64, error) {
+// its id, as RecordBoot does. first runs first in the transaction, and its writes
+// commit with the boot or not at all: the daemon's recordBoot runs there the
+// boot's reset after an earlier release's boot
+// (record.ResetGatesAfterEarlierRelease), which reads the newest daemon_boot row
+// of the project before this boot's, and then queues the run's boot event and the
+// design-gate answers that reset moved, so a boot that fails or stops after this
+// leaves them queued, and one whose queue is refused leaves no reset either. Then
+// the transaction writes the boot's daemon_boot row and its row of
+// design_gate_verdict_boots, the marker, which says the boot ran that reset. So a
+// daemon_boot row with no marker is a boot that ran none: an earlier release's,
+// which knows nothing of the hash gate's columns, or a boot of this release
+// without the workflow (RecordBoot).
+func (s *Store) RecordWorkflowBoot(ctx context.Context, project string, at time.Time, first func(context.Context, pgx.Tx) error) (int64, error) {
 	var id int64
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := reset(ctx, tx); err != nil {
+		if err := first(ctx, tx); err != nil {
 			return err
 		}
 		var err error

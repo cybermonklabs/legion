@@ -104,8 +104,6 @@ func run(parent context.Context, args, environ []string, stdout, stderr io.Write
 }
 
 func open(parent context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, logger *slog.Logger) error {
-	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
-	defer cancel()
 	// This service stores only to the NATS_URLS its operator supplied. Its closed
 	// table deliberately has no listener opt-in setting: the explicit typed reach
 	// decision is never taken from a webhook request or an unrestricted lookup.
@@ -119,11 +117,21 @@ func open(parent context.Context, values receiver.Values, server *receiver.Serve
 			conn.Close()
 		}
 	}()
-	stopClose := context.AfterFunc(ctx, conn.Close)
-	defer stopClose()
-	if err := conn.FlushWithContext(ctx); err != nil {
+	if err := awaitConnected(parent, conn); err != nil {
 		return fmt.Errorf("NATS connection: %w", err)
 	}
+	flushCtx, cancelFlush := context.WithTimeout(parent, 2*time.Second)
+	err = conn.FlushWithContext(flushCtx)
+	cancelFlush()
+	if err != nil {
+		return fmt.Errorf("flush NATS connection: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(parent, 7*time.Second)
+	defer cancel()
+	// ObjectStore has no context option for the binding lookup. Closing a
+	// failed startup connection also interrupts that lookup.
+	stopClose := context.AfterFunc(ctx, conn.Close)
+	defer stopClose()
 	js, err := conn.JetStream(nats.MaxWait(7 * time.Second))
 	if err != nil {
 		return err
@@ -147,7 +155,7 @@ func open(parent context.Context, values receiver.Values, server *receiver.Serve
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	server.Ready(served.Handler(), served.RefusedByServer, conn.IsConnected, func() error {
+	if !server.Ready(served.Handler(), served.RefusedByServer, conn.IsConnected, func() error {
 		closed := conn.StatusChanged(nats.CLOSED)
 		defer conn.RemoveStatusListener(closed)
 		if conn.IsClosed() {
@@ -158,9 +166,29 @@ func open(parent context.Context, values receiver.Values, server *receiver.Serve
 		}
 		<-closed
 		return conn.LastError()
-	})
+	}) {
+		return context.Canceled
+	}
 	keep = true
 	return nil
+}
+
+func awaitConnected(ctx context.Context, conn *nats.Conn) error {
+	status := conn.StatusChanged(nats.CONNECTED, nats.CLOSED)
+	defer conn.RemoveStatusListener(status)
+	for {
+		switch conn.Status() {
+		case nats.CONNECTED:
+			return ctx.Err()
+		case nats.CLOSED:
+			return errors.Join(nats.ErrConnectionClosed, conn.LastError())
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-status:
+		}
+	}
 }
 
 func usage(w io.Writer) {
