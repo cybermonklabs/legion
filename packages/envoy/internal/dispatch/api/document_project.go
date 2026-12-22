@@ -75,16 +75,15 @@ func (s *server) withinSeenDocument(route apiRoute, handler http.HandlerFunc) ht
 // of documents that do not exist too, its own 404 in its own words, rather than the handler, so the
 // check fails closed: a mark that named no id would hide nothing from the handler's read by id.
 func (s *server) hiddenDocumentAnswer(route apiRoute, of projectPath, handler http.HandlerFunc) http.HandlerFunc {
-	missing := s.missingDocumentAnswer(route, of)
 	if !readsDocumentByID(route, of) {
-		return missing
+		return func(w http.ResponseWriter, r *http.Request) { s.missingDocumentAnswer(w, r, &route, of) }
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		if marked, ok := markDocumentHidden(r); ok {
 			handler(w, marked)
 			return
 		}
-		missing(w, r)
+		s.missingDocumentAnswer(w, r, &route, of)
 	}
 }
 
@@ -121,20 +120,21 @@ func hidesDocument(ctx context.Context, id string) bool {
 	return marked && hidden == id
 }
 
-// missingDocumentAnswer writes what route answers documents that do not exist, from the caller's
-// own spelling of the path: for an artifact or a document's mark named by its id, which its handler
-// reads by that id (readsDocumentByID) and a test hook's live room reads in memory, the 404 the
-// route gives an id that names none (idRoute.NotFound, else ARTIFACT_NOT_FOUND), in the route's
-// own words where it declares them (idRoute.NotFoundMessage), so the by-id text read answers
-// ARTIFACT_TEXT_NOT_FOUND in a removed document's words; a document named by its slug, the refusal
-// of a slug its issue or its project holds no document under (documentReferenceError), but for the
-// pre-mortem conversion, which refuses an issue no row holds in its own words (ConvertPremortem);
-// the documents of an issue or of a project, the 404 of an issue or a project that does not exist,
-// but for the /api/v1 list of an issue's documents, which answers an issue that does not exist an
-// empty list. The answer is chosen from the route's facts at mount, so the closure holds no
-// apiRoute.
-func (s *server) missingDocumentAnswer(route apiRoute, of projectPath) http.HandlerFunc {
-	var missing func(*http.Request) error
+// missingDocumentAnswer writes to w what route answers r where the documents r's path names do not
+// exist, from the caller's own spelling of the path: for an artifact or a document's mark named by
+// its id, which its handler reads by that id (readsDocumentByID) and a test hook's live room reads
+// in memory, the 404 the route gives an id that names none (idRoute.NotFound, else
+// ARTIFACT_NOT_FOUND), in the route's own words where it declares them (idRoute.NotFoundMessage), so
+// the by-id text read answers ARTIFACT_TEXT_NOT_FOUND in a removed document's words; a document
+// named by its slug, the refusal of a slug its issue or its project holds no document under
+// (documentReferenceError), but for the pre-mortem conversion, which refuses an issue no row holds
+// in its own words (ConvertPremortem); the documents of an issue or of a project, the 404 of an
+// issue or a project that does not exist, but for the /api/v1 list of an issue's documents, which
+// answers an issue that does not exist an empty list. It writes the answer where it is called
+// rather than return a handler, so the capability census's walk meets a call of its stop, which
+// holds these refusals, and no func value it cannot follow.
+func (s *server) missingDocumentAnswer(w http.ResponseWriter, r *http.Request, route *apiRoute, of projectPath) {
+	var missing error
 	switch {
 	case of == projectPathArtifact, of == projectPathMarkedDocument:
 		code, message := apicode.ArtifactNotFound, "artifact not found"
@@ -144,31 +144,25 @@ func (s *server) missingDocumentAnswer(route apiRoute, of projectPath) http.Hand
 		if route.IDs != nil && route.IDs.NotFoundMessage != "" {
 			message = route.IDs.NotFoundMessage
 		}
-		missing = func(*http.Request) error { return errorf(code, "%s", message) }
-	case route.Method+" "+route.Pattern == premortemConvertRoute:
-		missing = func(r *http.Request) error {
-			return errorf(apicode.ArtifactNotFound, "no issue %s holds a document %q", r.PathValue("key"), r.PathValue("slug"))
-		}
+		missing = errorf(code, "%s", message)
+	case namesRoute(premortemConvertRoute, route.Method, route.Pattern):
+		missing = errorf(apicode.ArtifactNotFound, "no issue %s holds a document %q", r.PathValue("key"), r.PathValue("slug"))
 	case strings.Contains(route.Pattern, "{slug}"):
-		version := route.Version
-		missing = func(r *http.Request) error {
-			key := r.PathValue("key")
-			target := artifactTarget{Project: key}
-			if of == projectPathIssue {
-				target = artifactTarget{IssueKey: &key}
-			}
-			return documentReferenceError(version, target, r.PathValue("slug"), nil)
+		key := r.PathValue("key")
+		target := artifactTarget{Project: key}
+		if of == projectPathIssue {
+			target = artifactTarget{IssueKey: &key}
 		}
-	case route.Method+" "+route.Pattern == "GET /api/v1/issues/{key}/artifacts":
-		return func(w http.ResponseWriter, _ *http.Request) { WriteJSON(w, http.StatusOK, []artifactRead{}) }
+		missing = documentReferenceError(route.Version, target, r.PathValue("slug"), nil)
+	case namesRoute("GET /api/v1/issues/{key}/artifacts", route.Method, route.Pattern):
+		WriteJSON(w, http.StatusOK, []artifactRead{})
+		return
 	case of == projectPathIssue:
-		missing = func(r *http.Request) error { return errorf(apicode.IssueNotFound, "no issue %s", r.PathValue("key")) }
+		missing = errorf(apicode.IssueNotFound, "no issue %s", r.PathValue("key"))
 	default:
-		missing = func(*http.Request) error { return errProjectNotFound() }
+		missing = errProjectNotFound()
 	}
-	return func(w http.ResponseWriter, r *http.Request) {
-		s.writeHandlerError(w, r, missing(r))
-	}
+	s.writeHandlerError(w, r, missing)
 }
 
 type documentSocket interface {
