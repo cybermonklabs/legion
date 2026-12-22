@@ -290,7 +290,8 @@ def enter (st : Stepping) (t : Task) (movedBack : Bool) (carried : Handoff) (rea
 def handoffOfRow (phase : Phase) (row : Row) : Handoff :=
   let (word, writer) := handoffOf phase
   { word := if writer == row.role then word else "", version := row.version, role := row.role,
-    session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report }
+    session := row.session, head := row.commit, verdict := row.verdict, summary := row.summary, body := row.report,
+    record := "" }
 
 /-- Go's backward search, in `returnAttested`, of the effects from `from` on for the last `owe_task`
 of `id`, which then carries `why`. -/
