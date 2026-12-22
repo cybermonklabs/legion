@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
 const controlPerson = "policy-gate-control@example.invalid"
@@ -435,13 +435,14 @@ func addControlWitness(ctx context.Context, base Inputs, credentials []policyrev
 	if err != nil {
 		return Inputs{}, "", "", err
 	}
-	store := memory.New(memory.Secret{
-		Name: prefix + strings.ToLower(strings.ReplaceAll(name, "_", "-")), Value: value,
+	id := prefix + strings.ToLower(strings.ReplaceAll(name, "_", "-"))
+	loader := policy.Loader{Configuration: policy.Configuration{Prefix: prefix}, Profiles: profiles}
+	sources, err := loader.LoadListed(ctx, []secretstore.Listing{{
+		ID: id, Source: id, HasCurrentValue: true,
+		OnKey: func(context.Context) (bool, error) { return true, nil },
 		Tags: map[string]string{policy.TagType: policy.TypeGitHubAppKMS, policy.TagOwner: policy.OwnerShared,
 			policy.TagTier: policy.TierAgent, policy.TagGitHubOwners: owner, policy.TagRequesters: controlPerson},
-	})
-	loader := policy.Loader{Configuration: policy.Configuration{Prefix: prefix}, Profiles: profiles, Store: store}
-	sources, err := loader.Load(ctx)
+	}})
 	if err != nil {
 		return Inputs{}, "", "", err
 	}

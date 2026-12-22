@@ -575,7 +575,19 @@ func (l Loader) load(ctx context.Context) (*Set, listAnswer, error) {
 	if err != nil {
 		return nil, listAnswer{}, err
 	}
-	answered := listAnswer{held: held}
+	set, err := l.loadListed(ctx, listings, now)
+	if err != nil {
+		return nil, listAnswer{}, err
+	}
+	return set, listAnswer{held: held}, nil
+}
+
+// LoadListed applies legacy policy to metadata without asking the store for a listing.
+func (l Loader) LoadListed(ctx context.Context, listings []secretstore.Listing) (*Set, error) {
+	return l.loadListed(ctx, listings, l.clock())
+}
+
+func (l Loader) loadListed(ctx context.Context, listings []secretstore.Listing, now time.Time) (*Set, error) {
 	served, refused, pending, versions := map[string]Secret{}, map[string]Refusal{}, map[string]Pending{}, map[string]string{}
 	observed := make(map[string]*sourceMetadata, len(listings))
 	for _, ls := range listings {
@@ -590,7 +602,7 @@ func (l Loader) load(ctx context.Context) (*Set, listAnswer, error) {
 		observed[ls.ID] = observation
 		secret, reason, detail, err := l.secret(ctx, slug, ls, now)
 		if err != nil {
-			return nil, listAnswer{}, err
+			return nil, err
 		}
 		switch reason {
 		case "":
@@ -606,7 +618,7 @@ func (l Loader) load(ctx context.Context) (*Set, listAnswer, error) {
 			versions[secret.Name] = ls.Version
 		}
 	}
-	return setOf(l.Profiles, &Set{Secrets: served, Refused: refused, Pending: pending, versions: versions, observed: observed}), answered, nil
+	return setOf(l.Profiles, &Set{Secrets: served, Refused: refused, Pending: pending, versions: versions, observed: observed}), nil
 }
 
 // refusalOf is the Refusal of the secret ls lists for reason, with detail: its owner tag as the
