@@ -82,7 +82,7 @@ func seedCoderHandoff(t *testing.T, pool *store.Pool) {
 // A pass of a step of the type implementation that waits for its task's pull request is told to
 // that step's worker as the implementer's is, by the read a completion queues and by the daemon's
 // start read alike. CAPTURE-1's task a stands at its coder's step, the coder passed at handoff-a,
-// and GitHub lists no open pull request on the task's branch legion/CAPTURE-1: each read lists
+// and GitHub lists no open pull request on the task's branch legion/CAPTURE-1.a: each read lists
 // that branch once and sends the coder, on its claim legion-capture-capture-1-coder, the
 // pull-request-missing recovery naming the coder, the branch and handoff-a, and tells the
 // architect nothing.
@@ -94,6 +94,7 @@ func seedCoderHandoff(t *testing.T, pool *store.Pool) {
 // and the recovery sent to the implementer's claim, or to the architect, rather than the coder's.
 func TestAMissingPullRequestOfACustomImplementationStepIsTold(t *testing.T) {
 	t.Parallel()
+	const branch = "legion/CAPTURE-1.a"
 	for _, tc := range []struct {
 		name string
 		read func(w *workflowRuntime) error
@@ -115,10 +116,10 @@ func TestAMissingPullRequestOfACustomImplementationStepIsTold(t *testing.T) {
 			w := readRuntime(pool, server.URL, quietLogger())
 
 			err := tc.read(w)
-			if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:legion/CAPTURE-1" {
-				t.Fatalf("the read listed the open pull requests on %v, %v; want the task's branch legion/CAPTURE-1 once, no error", got, err)
+			if got := listed(); err != nil || len(got) != 1 || got[0] != "acme:"+branch {
+				t.Fatalf("the read listed the open pull requests on %v, %v; want the task's branch %s once, no error", got, err, branch)
 			}
-			wantMissingRecovery(t, pool, "legion-capture-capture-1-coder", "coder", "legion/CAPTURE-1", "handoff-a", "coder")
+			wantMissingRecovery(t, pool, "legion-capture-capture-1-coder", "coder", branch, "handoff-a", "coder")
 		})
 	}
 }
