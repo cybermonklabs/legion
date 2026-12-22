@@ -750,6 +750,7 @@ var routesNoSeedAnswers = map[string]string{
 	"GET /api/v2/machine-logins":                               "the agent-secrets broker",
 	"GET /api/v2/me/signins":                                   "the agent-secrets broker",
 	"GET /api/v2/artifacts/{id}/changes":                       "two stored versions of one document",
+	"GET /api/v2/projects/{key}/exclusion-roster":              "a configured read-only broker service, which the probe's person is not",
 
 	// Served at both versions by one row each.
 	"GET /api/v1/definitions/{id}": "a definition of alice's, which only a Define on a model group writes",
@@ -823,6 +824,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v2/merge-bot/staging":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/merge-bot/tree-checks": url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/merge-bot/journal":     url.Values{"repo": {"acme/widgets"}, "day": {"2026-12-07"}}.Encode(),
+		"GET /api/v2/workflow-changes":      url.Values{"day": {"2026-12-07"}}.Encode(),
 		"GET /api/v2/repositories/{owner}/{repo}/forward-merge": url.Values{
 			"base": {"main"},
 			"from": {"1111111111111111111111111111111111111111"},

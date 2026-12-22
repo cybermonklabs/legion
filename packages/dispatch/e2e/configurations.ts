@@ -214,9 +214,9 @@ export function duplicateRows<Row extends ListedRow>(
 }
 
 /** The projects of the stubbed layer, which run a real browser against a recording of the API
- *  (`e2e/stub/`). They are named here rather than in the config so that the config, a bun test
- *  and a tool all read one list: a project added to the layer and missed in the budget test
- *  would leave that test measuring a lane the shard job does not run. */
+ *  (`e2e/stub/`). They are named here rather than in the config so that the config, the harness
+ *  and a tool all read one list: a project added to the layer and missed in one of them would
+ *  leave that one reading a layer the config does not run. */
 export const stubProjectNames: readonly string[] = ["stub", "stub-phone", "stub-layout"];
 
 /** The project that takes the ask card's 25 pictures (`ask-card-pictures.e2e.ts`,
@@ -262,19 +262,9 @@ export const verifiedGithubSpecs = new RegExp(
   `/(${verifiedGithubSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts$`
 );
 
-/** The projects the pull-request lane runs, which is what
- *  `.github/workflows/dispatch-browser.yaml`'s shard job names for `lane: pull-request`. The
- *  lane is these five and the `@pr` tag; every other project, and every row without the tag,
- *  runs on the full lane at the merge queue and on the nightly. */
-export const pullRequestLaneProjects: readonly string[] = [
-  "chromium",
-  "iphone",
-  ...stubProjectNames,
-];
-
-/** A title tag as this suite selects one: `@phone`, `@webkit`, `@firefox`, `@pr`. The pattern is
+/** A title tag as this suite selects one: `@phone`, `@webkit`, `@firefox`. The pattern is
  *  anchored so a tag matches only as a whole whitespace-separated token, never inside a longer
- *  one such as `@phones`, `x@phone` or `@pr-only`. */
+ *  one such as `@phones`, `x@phone` or `@phone-only`. */
 export function tagged(tag: string): RegExp {
   return new RegExp(`(^|\\s)@${tag}(\\s|$)`);
 }
@@ -423,8 +413,8 @@ export const busSpecPattern = new RegExp(
   `(${busSpecNames.map((name) => name.replaceAll(".", "\\.")).join("|")})\\.e2e\\.ts$`
 );
 
-/** The complete nesting-layout specs, which `chromium-layout` alone runs, in the full lane's
- *  layout target: the `testMatch` of that project in `e2e/playwright.config.ts` and the `testIgnore`
+/** The nesting-layout specs, which only `chromium-layout` runs, split over the layout targets.
+ *  This is that project's `testMatch` in `e2e/playwright.config.ts` and the `testIgnore`
  *  of `chromium`, `iphone`, `webkit` and `firefox`, so the files the one takes are the files the
  *  others drop. The tests that check that ownership read a listed row's file with this one value.
  *  The pattern matches a whole file name, after a `/` or at the start of the path. */
@@ -432,7 +422,7 @@ export const nestingLayoutSpecs =
   /(?:^|\/)(?:deep-layout|margin-ask-layout|shallow-layout)\.e2e\.ts$/;
 
 /** The one project of `nestingLayoutSpecs`: the name `e2e/playwright.config.ts` gives it, the
- *  project the layout target runs, and one of the projects `e2e/harness-real-broker.ts` knows
+ *  project the layout targets run, and one of the projects `e2e/harness-real-broker.ts` knows
  *  select no row of its spec. */
 export const nestingLayoutProjectName = "chromium-layout";
 

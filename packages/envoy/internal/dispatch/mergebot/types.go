@@ -81,28 +81,29 @@ const WaitsRulesetNotCutOver LandingWait = "ruleset_not_cut_over"
 // Member is one pull request of a Group: its number, the head the group holds it at, and its
 // delivery rank as the window read it at that pass.
 type Member struct {
-	Number       int
-	Head         string
-	Rank         mergewindow.DeliveryRank
-	Lower        int // the member this pull request is stacked on, 0 for none
-	OrderLink    string
-	OrderHolders []int
-}
-
-// LeftOut is one pull request of the window's admission list that a Group does not hold: its
-// head as judged, its delivery rank, and why the group leaves it out (Reason). A pull request
-// absent from the snapshot has no head. Check names the check that has not passed for
-// LeftOutCheckNotPassed, Behind the lower pull request for LeftOutWaitsForLayer, and Fact the
-// fact not read for LeftOutFactNotRead; each is empty, or zero, for every other reason.
-type LeftOut struct {
 	Number int
 	Head   string
 	Rank   mergewindow.DeliveryRank
-	Reason LeftOutReason
-	Check  string
-	Behind int
-	Fact   string
+	Lower  int // the member this pull request is stacked on, 0 for none
 }
+
+// LeftOut is one pull request of the window's admission list that a Group does not hold: its
+// head as judged, its delivery rank, and why the group leaves it out (Reason). A stack_not_proven
+// row also gives the layer's OwnReadiness: OwnReadinessReady, a readiness reason, or empty if
+// unrecorded. Check, Behind and Fact describe the readiness reason when it supplies those details.
+type LeftOut struct {
+	Number       int
+	Head         string
+	Rank         mergewindow.DeliveryRank
+	Reason       LeftOutReason
+	Check        string
+	Behind       int
+	Fact         string
+	OwnReadiness string
+}
+
+// OwnReadinessReady means Ready found no reason to exclude the layer on its own.
+const OwnReadinessReady = "ready"
 
 // LeftOutReason is why a Group leaves out one pull request, a code and never free text: a reason
 // in words could carry an issue's key, a rank's text or a result's output, which a reader who may
@@ -123,7 +124,8 @@ const (
 	// LeftOutHeld is a pull request the merge window holds.
 	LeftOutHeld LeftOutReason = "held"
 	// LeftOutDraft is a pull request its tree turned back to a draft.
-	LeftOutDraft LeftOutReason = "draft"
+	LeftOutDraft                     LeftOutReason = "draft"
+	LeftOutDispatchClaimUnknownIssue LeftOutReason = "dispatch_claim_unknown_issue"
 	// LeftOutIssueResultsNotPassed is a pull request whose Dispatch issue's before_merge
 	// results have not passed at its head.
 	LeftOutIssueResultsNotPassed LeftOutReason = "issue_results_not_passed"
@@ -377,6 +379,7 @@ type StagingLeft struct {
 	Reason       string
 	Run          int64  // zero for a conflict
 	Test         string // failed target, cancelled works or conflicting files
+	Log          string // the failed build's log line of an own failure's target; empty for none
 	Detail       string
 	UnknownCount int
 	RetryAfter   time.Time // database-derived retry time for infrastructure endings

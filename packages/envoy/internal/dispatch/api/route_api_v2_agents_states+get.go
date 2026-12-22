@@ -16,7 +16,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"list that GET /api/v1/agents and GET /api/v2/agents list, at most 5 s old: each session whose id an id "+
 			"parameter names and the session that holds each role a role parameter names (a role's claim names one "+
 			"session), each once, ordered by session_id. id and role each repeat, 1 to %d values in all. Each item "+
-			"holds session_id, title, dir, machine_id, host (machine_id where the listener names no host), roles, "+
+			"holds session_id, title, dir, machine_id, host (machine_id where the listener names no host), "+
+			"machine_label where the session's registration named one, roles, "+
 			"capabilities, state (live or unresponsive, as the listener judges the session's last registration) and "+
 			"last_seen: null for a live session and the listener's epoch milliseconds for an unresponsive one, so a "+
 			"heartbeat changes no answer. A named id the copy does not list has no item: that session is not "+

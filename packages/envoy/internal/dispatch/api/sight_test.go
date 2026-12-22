@@ -75,6 +75,13 @@ func refusesEveryBrowser(rule callerRule) bool {
 	return false
 }
 
+// refusesEveryBrowserLate is whether the late part of a caller rule refuses every person at a
+// browser with the rule's own code once the sight gate has passed it (gateCallerRuleLate): the
+// exclusion roster's reader's. A viewer the sight gate refuses gets the gate's answer first.
+func refusesEveryBrowserLate(rule callerRule) bool {
+	return rule.Kind == callerExclusionRosterReader
+}
+
 // TestEveryRowHoldsAHiddenViewerByItsClass builds every row's own chain as register does
 // (routeHandler), test hooks in, with the row's handler replaced by a counter that notes the
 // value of the path's row it was handed, and sends each, at HIDDEN's values, as sightRestricted,
@@ -86,7 +93,8 @@ func refusesEveryBrowser(rule callerRule) bool {
 // be refused by its own decoder or keyed layer for the probe body, so a write it passes is held to
 // meeting no refusal of the gate. A row whose caller rule refuses every person at a browser answers
 // each viewer that refusal, and no handler, before the sight gate reads its row
-// (refusesEveryBrowser). Each pass's count is held to the rows the server mounts.
+// (refusesEveryBrowser), or, where its late part refuses them, to each viewer the sight gate passes
+// (refusesEveryBrowserLate). Each pass's count is held to the rows the server mounts.
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
 	fixture := newSightFixture(t)
@@ -116,7 +124,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						if addressed {
 							handed = r.PathValue(row.value)
 						}
-						_, marked = r.Context().Value(hiddenDocumentKey{}).(string)
+						marked = hidesPathTarget(r)
 						w.WriteHeader(http.StatusNoContent)
 					}
 					// On a mux of its own, so the path's values are set as the server sets them.
@@ -132,6 +140,14 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						continue
 					}
 					refused := sightWalkWant(route, login, hiddenPrivate)
+					if !refused && refusesEveryBrowserLate(route.Caller) {
+						if runs != 0 || !answersCode(gateRefusalOf(response).Code, route.Caller.refusalCode()) {
+							t.Errorf("%s (%s) at %s as %s: ran %d times, answered %d %s; want its caller rule's late refusal, %s",
+								name, route.Sight, path, login, runs, response.Code, response.Body.String(), route.Caller.refusalCode())
+						}
+						ran += runs
+						continue
+					}
 					switch {
 					case refused && short && route.Sight == sightPath:
 						// A prefix of a row the caller does not see matches nothing in the prefix
@@ -139,6 +155,17 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						if runs != 0 || response.Code != http.StatusNotFound {
 							t.Errorf("%s at %s as %s: ran %d times, answered %d %s; want the 404 of an id nobody holds",
 								name, path, login, runs, response.Code, response.Body.String())
+						}
+					case refused && route.Sight == sightPath && fixture.rig.served.heldByTheHiddenTargetCheck(route):
+						// The hidden-target check outside the gate (withinSeenTarget) is the one check
+						// of this row: it hands a request for a row its caller does not see on marked
+						// (markedByID, markPathKeyHidden), to be answered as a missing one, and the gate
+						// reads no second check of it. So the handler runs only marked, where no layer
+						// before it refuses the probe as it refuses a missing row's, and the gate's own
+						// refusal is no answer here.
+						if runs != 0 && !marked || refusedByTheGate(route, response) {
+							t.Errorf("%s (%s) at %s as %s: ran %d times (marked hidden %t), answered %d %s; want the hidden-target check's answer of a missing row",
+								name, route.Sight, path, login, runs, marked, response.Code, response.Body.String())
 						}
 					case refused:
 						if runs != 0 || !refusedByTheGate(route, response) {
@@ -153,7 +180,7 @@ func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 						// The gate admits the full member, and the document check behind it on a
 						// route the gate does not hold (withinSeenDocument) answers a document it
 						// does not see as a missing one: a route whose handler reads the document by
-						// its id is handed the request marked with that id (markDocumentHidden), so
+						// its id is handed the request marked with that id (markedByID), so
 						// its read by id finds none, and any other is given the route's own 404.
 						byID := readsDocumentByID(route, documentRowOf(route))
 						if byID && (runs != 1 || !marked) || !byID && (runs != 0 || response.Code != http.StatusNotFound) {
@@ -291,29 +318,46 @@ func (f *sightFixture) keyedWrite(method, path, body, key, login string) *httpte
 	return response
 }
 
-// TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey: sightOutsider's comment on HIDDEN's issue,
-// with a body the route's decoder refuses (a number where the text goes), is answered the gate's
-// 404 as the same comment on an issue nobody holds is, and not the decoder's 400; and its
-// idempotency key, sent again with a body the route takes on SEEN's issue, is a key nobody claimed:
-// the comment is written.
+// TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey: on a write the gate judges, sightOutsider's
+// rename of HIDDEN's issue with a body the route's decoder refuses (a number where the title goes)
+// is answered the gate's 404, as the same rename of an issue nobody holds is, and not the
+// decoder's 400. A comment's create is judged by the hidden-target check alone (withinSeenTarget),
+// which hands the same kind of undecodable comment on HIDDEN's issue on marked, so the decoder's
+// 400 answers it as it answers the comment on an issue nobody holds: one answer for both. Neither
+// refusal claims its idempotency key: the key, sent again with a body the route takes on SEEN's
+// issue, is a key nobody claimed, and the write is taken. The same undecodable body on SEEN's
+// issue reaches the decoder, the control that it is undecodable.
 func TestTheGateRefusesBeforeTheRouteDecodesOrClaimsAKey(t *testing.T) {
 	t.Parallel()
 	f := newSightFixture(t)
-	key := uuid.NewString()
-	const undecodable = `{"body": 7}`
-	hidden := f.keyedWrite(http.MethodPost, "/api/v2/issues/"+f.hidden.issue+"/comments", undecodable, key, sightOutsider)
-	missing := f.keyedWrite(http.MethodPost, "/api/v2/issues/"+sightHidden+"-1999999999/comments", undecodable, uuid.NewString(), sightOutsider)
-	want, _, _ := codePair(apiV2, apicode.IssueNotFound)
-	if hidden.Code != http.StatusNotFound || gateRefusalOf(hidden).Code != want || hidden.Body.String() != missing.Body.String() {
-		t.Fatalf("an undecodable comment on HIDDEN's issue as %s: %d %s, and on an issue nobody holds %d %s; want the gate's 404 for both",
-			sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String())
-	}
-	// Control: the same body on SEEN's issue, which sightOutsider sees, reaches the decoder.
-	if decoded := f.keyedWrite(http.MethodPost, "/api/v2/issues/"+f.seen.issue+"/comments", undecodable, uuid.NewString(), sightOutsider); decoded.Code != http.StatusBadRequest {
-		t.Fatalf("an undecodable comment on SEEN's issue as %s: %d %s, want the decoder's 400", sightOutsider, decoded.Code, decoded.Body.String())
-	}
-	if taken := f.keyedWrite(http.MethodPost, "/api/v2/issues/"+f.seen.issue+"/comments", `{"body": "A comment under a key nobody claimed."}`, key, sightOutsider); taken.Code != http.StatusCreated {
-		t.Fatalf("a comment on SEEN's issue under the key HIDDEN's refusal was sent with: %d %s, want 201", taken.Code, taken.Body.String())
+	for _, write := range []struct {
+		name, method, suffix, undecodable, taken string
+		gate                                     bool
+		takenStatus                              int
+	}{
+		{"a rename", http.MethodPatch, "", `{"title": 7}`, `{"title": "Seen work, renamed under a key nobody claimed"}`, true, http.StatusOK},
+		{"a comment", http.MethodPost, "/comments", `{"body": 7}`, `{"body": "A comment under a key nobody claimed."}`, false, http.StatusCreated},
+	} {
+		at := func(issue string) string { return "/api/v2/issues/" + issue + write.suffix }
+		key := uuid.NewString()
+		hidden := f.keyedWrite(write.method, at(f.hidden.issue), write.undecodable, key, sightOutsider)
+		missing := f.keyedWrite(write.method, at(sightHidden+"-1999999999"), write.undecodable, uuid.NewString(), sightOutsider)
+		gateCode, _, _ := codePair(apiV2, apicode.IssueNotFound)
+		answered, want := hidden.Code == http.StatusNotFound && gateRefusalOf(hidden).Code == gateCode, "the gate's 404"
+		if !write.gate {
+			answered, want = hidden.Code == http.StatusBadRequest, "the decoder's 400"
+		}
+		if !answered || hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+			t.Errorf("%s undecodable on HIDDEN's issue as %s: %d %s, and on an issue nobody holds %d %s; want one answer for both, %s",
+				write.name, sightOutsider, hidden.Code, hidden.Body.String(), missing.Code, missing.Body.String(), want)
+		}
+		// Control: the same body on SEEN's issue, which sightOutsider sees, reaches the decoder.
+		if decoded := f.keyedWrite(write.method, at(f.seen.issue), write.undecodable, uuid.NewString(), sightOutsider); decoded.Code != http.StatusBadRequest {
+			t.Errorf("%s undecodable on SEEN's issue as %s: %d %s, want the decoder's 400", write.name, sightOutsider, decoded.Code, decoded.Body.String())
+		}
+		if taken := f.keyedWrite(write.method, at(f.seen.issue), write.taken, key, sightOutsider); taken.Code != write.takenStatus {
+			t.Errorf("%s on SEEN's issue under the key HIDDEN's refusal was sent with: %d %s, want %d", write.name, taken.Code, taken.Body.String(), write.takenStatus)
+		}
 	}
 }
 

@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -123,8 +124,9 @@ func asOfNotServedMessage(name string) string {
 // caller rule admits: the person alice by the test identity's header, whose credential holds
 // every scope a row asks for, or the shared agent token on a row whose rule refuses a person
 // (asTheRuleAdmits), or reader, a listed reader's service-account token, on the project
-// repositories' row, or coveredRepositoriesReader on the covered repositories' rows, so the probe
-// reaches the as_of gate behind the caller gate.
+// repositories' row, coveredRepositoriesReader on the covered repositories' rows, or
+// exclusionRosterReader on the exclusion roster's row, so the probe reaches the as_of gate behind
+// the caller gate.
 func asOfProbe(route apiRoute, query, reader string) *http.Request {
 	target := readOnlyProbePath(route.Pattern)
 	if query != "" {
@@ -137,6 +139,8 @@ func asOfProbe(route apiRoute, query, reader string) *http.Request {
 		request.Header.Set("Authorization", "Bearer "+reader)
 	case callerServiceAlone:
 		request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, coveredRepositoriesReader))
+	case callerExclusionRosterReader:
+		request = request.WithContext(context.WithValue(request.Context(), resolvedCallerKey{}, exclusionRosterReader))
 	default:
 		request.Header.Set(asTheRuleAdmits(route))
 	}
@@ -150,6 +154,16 @@ func asOfProbe(route apiRoute, query, reader string) *http.Request {
 // on that route alone (servesServiceToken), and no other credential a walk presents is one the
 // rule admits.
 var coveredRepositoriesReader = resolvedCaller{actor: model.Actor{Service: new("system:serviceaccount:intake:intake"), Credential: serviceAccountCredential}}
+
+// exclusionRosterService is the read-only broker service a walk's server lists as the reader of
+// the exclusion roster of x, the project every probe path names (readOnlyProbePath), and
+// exclusionRosterReader that service's own read-only broker token, carried on a walk's request as
+// a caller already decided (callerExclusionRosterReader).
+const exclusionRosterService = "roster-reader"
+
+var exclusionRosterReader = resolvedCaller{actor: model.Actor{Service: new(exclusionRosterService), Credential: &model.Credential{
+	ReadOnly: true, ProjectScope: ciphertoken.ProjectScopeNone, Session: exclusionRosterService,
+}}}
 
 // cutRecorder is a row's handler replaced: it counts its runs and keeps the cut each run's
 // context carried, empty for a run with none.
@@ -353,6 +367,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	issuer := newServiceTokenIssuer(t)
 	_, _, _, served := newRegisteredTestServer(t, testServerOptions{
 		testHooks: true, oidc: issuer.verifier(t), projectRepositoryReaders: []ServiceSubject{{Subject: projectRepositoryReader}},
+		exclusionRosterReaders: map[string]string{"x": exclusionRosterService},
 	})
 	reader := issuer.mintAs(t, projectRepositoryReader)
 	mounted := len(served.routeIndex) + len(served.routeIndexV2)

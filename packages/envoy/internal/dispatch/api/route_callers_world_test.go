@@ -252,6 +252,13 @@ var callerQuiet = slog.New(slog.DiscardHandler)
 // the secrets broker's workload, which reads a project's repositories.
 var callerProjectRepositoryReaders = []ServiceSubject{{Subject: projectRepositoryReader}}
 
+// callerRosterService is the read-only broker service callerExclusionRosterReaders, the
+// Deps.ExclusionRosterReaders of every world, lists as the reader of the exclusion roster of the
+// reads' seeded project, whose broker token the roster-reader caller presents.
+const callerRosterService = "roster-reader"
+
+var callerExclusionRosterReaders = map[string]string{driveProject: callerRosterService}
+
 // newCallerReads is the reads' world of server: the read drive's server and seed (newDriveRig,
 // driveWorld.seed) on a server of the setting, signing in by cookie and behind iap too, verifying
 // service-account tokens of service's, and with the agent stream and the secrets broker the
@@ -287,6 +294,7 @@ func newCallerReads(t *testing.T, server callerServer, service *serviceTokenIssu
 		ciStamps:                 stampedCIStamps{},
 		oidc:                     service.verifier(t),
 		projectRepositoryReaders: callerProjectRepositoryReaders,
+		exclusionRosterReaders:   callerExclusionRosterReaders,
 		agentStream:              stream,
 		agentSecretsURL:          newTourSecretsBroker(t).server.URL,
 		listenerRosterUncached:   true,
@@ -364,6 +372,7 @@ func newCallerWrites(t *testing.T, server callerServer, service *serviceTokenIss
 		brokerTokens:             stubBrokerTokens(t, brokerTokens),
 		oidc:                     service.verifier(t),
 		projectRepositoryReaders: callerProjectRepositoryReaders,
+		exclusionRosterReaders:   callerExclusionRosterReaders,
 		listenerRosterUncached:   true,
 		logger:                   callerQuiet,
 		documentLogger:           callerQuiet,

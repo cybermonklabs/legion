@@ -160,8 +160,7 @@ type Pod struct {
 	ControllerServiceAccount string
 }
 
-// ProvisionTokens mints the installation token workspace-init clones the repository with, for the
-// repository it clones, which the token names and reaches.
+// ProvisionTokens mints the installation token workspace-init uses to clone a repository.
 // The daemon's is appauth; a harness's may be a token file read on every call.
 type ProvisionTokens interface {
 	Token(ctx context.Context, repo ghrepo.Repository) (string, error)
@@ -200,11 +199,13 @@ type Store interface {
 	// claim whose process a workspace read asks (runningClaimConn) and the controller's claim, whose
 	// session guards the controller's volume.
 	ReadClaim(ctx context.Context, token claim.Token) (supervise.Claim, bool, error)
-	// LongClaimIssues is each distinct issue key, at least atLeast bytes long, of a stored claim of
-	// project in any state, retired claims included, in byte order: the keys a hashed
-	// legion.dev/issue label of the project's issue Sandbox can stand for, which the gateway-class
-	// mark's mapping of such a label reads after the project's records (sandboxIssueKey).
-	LongClaimIssues(ctx context.Context, project string, atLeast int) ([]string, error)
+	// LongClaimIssues is each distinct issue key, at least atLeast bytes long, of a shown claim of
+	// project at now (a live claim, or a retired claim of a tree that is open, lingers, or is an
+	// open operator tree; dispatchProject names the issues' project), in byte order: the keys a
+	// hashed legion.dev/issue label of the project's issue Sandbox can stand for, which the
+	// gateway-class mark's mapping of such a label reads after the project's records
+	// (sandboxIssueKey). A Sandbox of an ended tree's claim maps by its own Secret instead.
+	LongClaimIssues(ctx context.Context, project, dispatchProject string, now time.Time, atLeast int) ([]string, error)
 	// PlanAgents is each agent of issue's plan in force by its name (the name its claim token ends
 	// in), with its own role: the role its stored claim records once that claim exists, else the
 	// role of its first step in the plan in force by task and place, so a plan edit that removes a
@@ -235,7 +236,11 @@ type Store interface {
 type Options struct {
 	// Namespace is where every Sandbox, pod, and Secret of the runtime lives; Project is the
 	// value of the legion.dev/project label on every one of them, and the informers select on it.
-	Namespace, Project string
+	// DispatchProject is the project the issues of Project are recorded under (config's project).
+	Namespace, Project, DispatchProject string
+	// RetireProjectRulesConfigMap names the ConfigMap whose legacy rules.md projection may be
+	// removed from stored Sandbox templates. Empty disables the migration.
+	RetireProjectRulesConfigMap string
 	// Store is the durable state the runtime reads.
 	Store Store
 	// Image is the worker image, pinned by digest: New refuses one without "@sha256:".
@@ -457,10 +462,8 @@ type Options struct {
 	// each change to its Sandbox or pod, and each state frame its launcher sends, triggers
 	// (probe_interval_seconds).
 	ProbeInterval time.Duration
-	// SlowCommandTimeout bounds each request a role's shim or a pod's launcher answers by running jj
-	// over the issue's working copy (slow_command_timeout_seconds): the adoption of a working copy,
-	// the start of a next change's working copy at its branch, and the read of whether the
-	// workspace holds work that origin does not hold. Each snapshots the same working copy.
+	// SlowCommandTimeout bounds a request that snapshots the working copy: a workspace read. An
+	// update round can give its read a longer budget.
 	SlowCommandTimeout time.Duration
 	Tokens             ProvisionTokens
 	// GitHubRefreshInterval is how often the runtime's gh refresher ticks once it starts
@@ -485,17 +488,14 @@ type Options struct {
 	// default is refused rather than written. Required: configure refuses nil as it refuses a nil
 	// GitHubBundles.
 	ControllerCredential runtime.ControllerCredential
-	// GitHubDirs are the directories a gh bundle built now would hold for repo alone
-	// (appauth.GitHubDirs), sorted: the directory repo routes to and any configured rename
-	// alias, or, for the controller's zero repo, one per owner of the project's live
-	// repositories, less every directory the mints of roles' own Apps found GitHub refuses a
-	// lease for, which no bundle of those Apps holds and so no pod of them projects
-	// (appauth.LeftOut). A
-	// running pod's projection is fixed at the directories of its
-	// creation (manifest's volumes), so an owner directory this answers that the pod's volume
-	// does not name is a pod whose gh lacks it (movedGhDirs); the `<owner>/<repo>` directories
-	// are no address a pod is replaced for, and movedGhDirs compares the owner directories of
-	// this set alone. repo is the pod's own, read from its workspace-init (fetchRepository), and
+	// GitHubDirs are the directories the gh bundle of a pod created now for repo would hold
+	// (appauth.GitHubDirs), sorted: one per owner every one of roles' Apps was last read installed
+	// on, lowercased, with every configured rename alias, less every directory the mints of roles'
+	// own Apps found GitHub refuses a lease for, which no bundle of those Apps holds and so no pod
+	// of them projects (appauth.LeftOut). A running pod's projection is fixed at the directories of
+	// its creation (manifest's volumes), so an owner directory this answers that the pod's volume
+	// does not name is a pod whose gh lacks it (movedGhDirs, and narrowedGhOwners, which asks it
+	// for one slot's App alone). repo is the pod's own, read from its workspace-init (fetchRepository), and
 	// the zero Repository for a pod that runs none, the controller's; roles are the Apps that
 	// pod's own roles run as (podAppRoles), both of them for an issue pod and the review App
 	// alone for the project controller's, so what a mint of an App the pod does not run found
@@ -510,8 +510,8 @@ type Options struct {
 	// rewritten by each refresh that finds it stale, and its gh volume projects it read-only as
 	// ghconfig.PrepushRepositoriesFile. Empty trusts none: the key holds an empty file.
 	PrepushRepositories []string
-	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and
-	// AdoptWorkingCopy, go through it.
+	// Conns is the worker stream listener: Suspend's and Release's shutdown frames, and the
+	// workspace read through a role's shim, go through it.
 	Conns runtime.Conns
 	// RepositoryCache is how the runtime makes each repository's cache (runtime.kubernetes
 	// .repository_cache, whose defaults the daemon's configuration supplies): required for

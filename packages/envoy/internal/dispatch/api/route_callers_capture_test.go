@@ -271,6 +271,14 @@ var capturedCallers = []capturedCaller{
 		present: callerPresentsBearer(func(_ *testing.T, w *callerWorld, _ callerTarget) string { return w.serviceListed })},
 	{id: "service-account-unlisted", what: "a verified service-account token whose subject Deps.ProjectRepositoryReaders does not list",
 		present: callerPresentsBearer(func(_ *testing.T, w *callerWorld, _ callerTarget) string { return w.serviceUnlisted })},
+	{id: "roster-reader", what: "the read-only broker token of " + callerRosterService + ", the service Deps.ExclusionRosterReaders lists for " +
+		driveProject + ": it names that service as its session and its service, no person, under the project scope none",
+		only: []string{http.MethodGet + " /api/v2/projects/{key}/exclusion-roster"},
+		present: callerBrokered(func(_ *testing.T, w *callerWorld, _ callerTarget) string {
+			answer := readOnlyToken(w.key.jkt)
+			answer.Session, answer.Service, answer.ExpiresAt = callerRosterService, callerRosterService, time.Now().Add(pastTheRun).Unix()
+			return w.says(answer)
+		})},
 	{id: "restricted", what: "the sign-in cookie of " + callerRestricted + ", a restricted member whom only " + callerOtherProject + "'s list names",
 		present: callerCookie(callerRestricted)},
 	{id: "outsider", what: "the sign-in cookie of " + callerOutsider + ", a full member whom no list names, who does not see the private projects the request's rows are in",

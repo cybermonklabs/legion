@@ -149,6 +149,17 @@ func (s *server) callerViewer(r *http.Request) (model.Viewer, error) {
 	return s.viewerAt(r.Context(), caller)
 }
 
+// requestCredentialArgument is the credential argument of the caller the route's caller gate
+// admitted (access.CredentialArgument), and the server's own fault for a request that carries
+// none (errNoAdmittedCaller).
+func (s *server) requestCredentialArgument(r *http.Request) ([]byte, error) {
+	caller, _, ok := admittedCallerOf(r)
+	if !ok {
+		return nil, errNoAdmittedCaller
+	}
+	return access.CredentialArgument(caller)
+}
+
 // viewerOf resolves the caller's present access, and a request's one read of it (requestViewer)
 // is this read. WithoutCut keeps the pool from binding the resolution query to a past cut;
 // VisibleProjectsSQL also names public.projects explicitly so other callers of Resolve read
@@ -184,9 +195,9 @@ type lazyViewer struct {
 	hold   atomic.Pointer[model.Viewer]
 }
 
-// errNoRequestViewer is the failure of a read of the caller's projects on a context no layer put
-// them on (withRequestViewer): a fault of the code, answered 500 rather than read as a caller who
-// reads nothing.
+// errNoRequestViewer means the context lacks the viewer (requestViewer) or the authenticated
+// caller needed to resolve it (conversationVisibility). Return 500 rather than treating the
+// caller as someone who reads nothing.
 var errNoRequestViewer = errors.New("api: the caller's projects were read on a request that carries none")
 
 // errViewerCallerMismatch is the failure of a read of the caller's projects on a context that

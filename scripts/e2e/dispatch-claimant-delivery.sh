@@ -23,11 +23,14 @@
 # before the server migrates it, keeping the extensions that schema holds, and leaves what the run
 # wrote there for inspection.
 # DISPATCH_BIN names a prebuilt envoy-dispatch (the negative control runs one built from the base
-# commit); unset, the script builds ./cmd/dispatch from this checkout. The ports are
-# CLAIMANT_E2E_DISPATCH_PORT (19051) and CLAIMANT_E2E_ENVOY_PORT (19053), each refused when
-# something already answers on it; natsd listens on a port the kernel picks, on a loopback address
-# of its own (127.0.0.1 off Linux). The work directory, under TMPDIR, holds the binaries and every
-# process's log: removed when the run passes, kept and printed when it fails.
+# commit); unset, the script builds ./cmd/dispatch from this checkout. The server serves on a socket
+# lib/held-port.py opened on a port the kernel chose (DISPATCH_LISTEN_FD), and the fake Envoy binds
+# port 0 and reports its own, so no fixed port can be held by a client socket of the run;
+# CLAIMANT_E2E_DISPATCH_PORT and CLAIMANT_E2E_ENVOY_PORT, when set, give ports to use as given, each
+# refused when something already answers on it or when it lies inside the machine's ephemeral port
+# range (lib/port-range.sh; a gVisor pod's is 16000-65535). natsd listens on a port the kernel picks,
+# on a loopback address of its own (127.0.0.1 off Linux). The work directory, under TMPDIR, holds the
+# binaries and every process's log: removed when the run passes, kept and printed when it fails.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -46,12 +49,14 @@ timeout_hook=''
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/run-verdict.sh
 . "$root/scripts/e2e/lib/run-verdict.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/port-range.sh
+. "$root/scripts/e2e/lib/port-range.sh"
 
 # DISPATCH_BIN is this script's input, read before the sweep below drops every DISPATCH_* variable.
 dispatch_bin=${DISPATCH_BIN:-}
 database_url=${DATABASE_URL:-}
-dispatch_port=${CLAIMANT_E2E_DISPATCH_PORT:-19051}
-envoy_port=${CLAIMANT_E2E_ENVOY_PORT:-19053}
+dispatch_port=${CLAIMANT_E2E_DISPATCH_PORT:-}
+envoy_port=${CLAIMANT_E2E_ENVOY_PORT:-}
 
 # A Legion pane exports the real listener (ENVOY_URL), the real Dispatch (DISPATCH_URL,
 # DISPATCH_TOKEN_FILE) and an nkey for the real NATS; nothing this run starts inherits any of it.
@@ -110,13 +115,9 @@ require_loopback_dsn db_host DATABASE_URL "$database_url" "this run resets the d
 if [ -n "$dispatch_bin" ]; then
   [ -x "$dispatch_bin" ] || fail "DISPATCH_BIN=$dispatch_bin is not an executable file"
 fi
-for port in "$dispatch_port" "$envoy_port"; do
-  if ! [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$port" -gt 65535 ]; then
-    fail "'$port' is not a port"
-  fi
-  port_answers "$port" && fail "something already answers on 127.0.0.1:$port"
-done
-[ "$dispatch_port" != "$envoy_port" ] || fail "the Dispatch and fake Envoy ports are both $dispatch_port"
+# An empty port is one the run holds once it starts; a set one is used as given.
+port_problem=$(given_ports_problem "dispatch claimant delivery" "$dispatch_port" "$envoy_port") ||
+  fail "$port_problem; leave a port unset so the run holds one"
 note "database host $db_host (URL not printed)"
 pass
 
@@ -127,7 +128,7 @@ note "work directory $work"
 mkdir -p "$work/bin" "$work/web-dist" "$work/logs"
 if [ -z "$dispatch_bin" ]; then
   dispatch_bin=$work/bin/envoy-dispatch
-  go -C "$root/packages/envoy" build -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
+  go -C "$root/packages/envoy" build -tags testhooks -o "$dispatch_bin" ./cmd/dispatch || fail "./cmd/dispatch did not build"
   note "built envoy-dispatch from $root/packages/envoy"
 else
   note "envoy-dispatch is DISPATCH_BIN=$dispatch_bin"
@@ -156,7 +157,13 @@ note "JetStream on $nats_url"
 pass
 
 begin fake-envoy
+# With envoy_port empty the fake binds port 0 (packages/dispatch/e2e/harness-ports.ts reads an empty
+# FAKE_ENVOY_PORT as port 0) and its own line names the port the kernel chose.
 FAKE_ENVOY_PORT=$envoy_port start_process fake_envoy bun "$root/packages/dispatch/e2e/fake-envoy.ts"
+if [ -z "$envoy_port" ]; then
+  await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to report its port" \
+    reported_port "$work/logs/fake_envoy.log" 'fake envoy listener on 127\.0\.0\.1:' envoy_port
+fi
 await_start fake_envoy "$fake_envoy_pid" 60 "the fake Envoy listener to answer /healthz" \
   curl -fsS --max-time 2 "http://127.0.0.1:$envoy_port/healthz"
 note "fake Envoy listener on http://127.0.0.1:$envoy_port"
@@ -168,30 +175,38 @@ begin dispatch
 # HOME and the XDG directories name nothing, so no envoy.json, data directory or AWS profile of the
 # caller's is read. Sessions authenticate with a token minted for this run.
 agent_token=$(openssl rand -hex 24)
-dispatch_url=http://127.0.0.1:$dispatch_port
 # Its settings are this shell's and reach the server through the environment
-# (start_with_settings), so the database password and the agent token are in no process's
-# arguments, which every user of the machine reads while it runs.
-start_with_settings dispatch \
-  PATH="$PATH" \
-  TMPDIR="$work" \
-  HOME=/nonexistent \
-  XDG_CACHE_HOME=/nonexistent \
-  XDG_CONFIG_HOME=/nonexistent \
-  XDG_DATA_HOME=/nonexistent \
-  DATABASE_URL="$database_url" \
-  DISPATCH_AGENT_TOKEN="$agent_token" \
-  DISPATCH_DEV_SIGNIN=1 \
-  DISPATCH_IDENTITY=cookie \
-  DISPATCH_INSECURE_COOKIE=1 \
-  DISPATCH_LISTEN_HOST=127.0.0.1 \
-  DISPATCH_PORT="$dispatch_port" \
-  DISPATCH_SERVER_URL="$dispatch_url" \
-  DISPATCH_WEB_DIST="$work/web-dist" \
-  ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token" \
-  ENVOY_URL="http://127.0.0.1:$envoy_port" \
-  NATS_URLS="$nats_url" \
-  -- "$dispatch_bin"
+# (start_with_settings, start_held), so the database password and the agent token are in no
+# process's arguments, which every user of the machine reads while it runs.
+claimant_settings=(
+  PATH="$PATH"
+  TMPDIR="$work"
+  HOME=/nonexistent
+  XDG_CACHE_HOME=/nonexistent
+  XDG_CONFIG_HOME=/nonexistent
+  XDG_DATA_HOME=/nonexistent
+  DATABASE_URL="$database_url"
+  DISPATCH_AGENT_TOKEN="$agent_token"
+  DISPATCH_DEV_SIGNIN=1
+  DISPATCH_IDENTITY=cookie
+  DISPATCH_INSECURE_COOKIE=1
+  DISPATCH_LISTEN_HOST=127.0.0.1
+  DISPATCH_WEB_DIST="$work/web-dist"
+  ENVOY_ACCOUNT_TOKEN_FILE="$root/packages/dispatch/e2e/fake-listener-account-token"
+  ENVOY_URL="http://127.0.0.1:$envoy_port"
+  NATS_URLS="$nats_url"
+)
+if [ -z "$dispatch_port" ]; then
+  # The server serves on the socket held-port.py opened on 127.0.0.1:0 (DISPATCH_LISTEN_FD) and
+  # binds nothing; {port} is that socket's port, which DISPATCH_PORT and the server URL name.
+  setting_flags "${claimant_settings[@]}"
+  start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
+    --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$dispatch_bin"
+else
+  start_with_settings dispatch "${claimant_settings[@]}" \
+    DISPATCH_PORT="$dispatch_port" DISPATCH_SERVER_URL="http://127.0.0.1:$dispatch_port" -- "$dispatch_bin"
+fi
+dispatch_url=http://127.0.0.1:$dispatch_port
 await_start dispatch "$dispatch_pid" 60 "envoy-dispatch to answer /healthz" \
   curl -fsS --max-time 2 "$dispatch_url/healthz"
 note "envoy-dispatch on $dispatch_url, NATS on, outbox publishing to $nats_url"

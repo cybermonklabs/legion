@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
@@ -13,7 +14,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Sight: sightOpenOnly,
 		Description: "Record a program's deployed build: repo is the " +
 			"owner/repo the program is built from, program 1 to 64 lowercase letters, digits or hyphens, commit the " +
-			"40 lowercase hexadecimal characters of the build, and deployed_at no more than five minutes ahead (the " +
+			"build's commit, " + commitid.Words + ", and deployed_at no more than five minutes ahead (the " +
 			"time of the request where the body names none). generation, image_digest and config_fingerprint are " +
 			"optional: generation an integer of 1 or more, image_digest sha256: and 64 lowercase hexadecimal " +
 			"characters, config_fingerprint 1 to 128 characters. A deploy that names a generation is keyed by its " +
@@ -23,7 +24,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"current deploy where a body with no generation names that build again. 400 " +
 			"DEPLOY_INPUT for a value the record does not take, 400 DEPLOY_COMMIT_UNKNOWN where GitHub proves the " +
 			"repository holds no such commit, and 409 DEPLOY_NOT_NEWEST for a deploy older than the program's " +
-			"current one, a new generation among them, or a generation below the program's newest. A deploy is a " +
+			"current one, a new generation among them, or a generation below the program's newest. A repeat, the " +
+			"program's current commit again or a stored generation at its own commit, is answered from the stored " +
+			"row with no GitHub read, even where GitHub no longer holds the commit. A deploy is a " +
 			"deployment-wide fact, so a credential scoped to one project is refused it.",
 		Handler:  s.createDeployV2,
 		Resource: "deploys", Kind: kindCollection,

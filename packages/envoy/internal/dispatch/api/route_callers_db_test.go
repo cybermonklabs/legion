@@ -216,7 +216,7 @@ func (mount callerMount) routerRefusal(reply callerReply, credential callerCrede
 // refusedByRule is how the mount's caller rule refused reply to a caller of credential, which
 // resolves, and whether the code is the rule's own (callerRule.refusalCode); "" for a reply no rule
 // refused. A rule refuses a credential that resolves with a 401 only on the document socket, whose
-// service answers so a credential the rule does not admit (gateBrowserCaller); with 403
+// credential rule answers so a credential it does not admit (refuseDocumentSocketCredential); with 403
 // OAUTH_SCOPE_REQUIRED under the challenge of a scope the rule needs; on a route of the caller's own
 // session, with 403 SESSION_SCOPE; and with its own code to a caller it does not admit, as the
 // test's table of rules states (callerCredential.admission). Where the rule admits the caller, the

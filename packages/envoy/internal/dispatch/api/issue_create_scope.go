@@ -8,11 +8,12 @@ package api
 // With enforcement on, a credential that holds person or issue-create may create, and the routes'
 // caller rule refuses every other before the request's body is read (callerIssueCreator,
 // refusesIssueCreator). A credential that holds issue-create and not person, and names one project
-// (callerProject), creates in that project alone: the broker grants issue-create to a project
-// controller's own token for its one project, so that token creates there and in no other project,
-// though access.CredentialCovers lets it write in another public project. The create checks that
-// against the project its body names (refuseIssueCreateWithoutScope). Both refuse 403
-// ISSUE_CREATE_SCOPE_REQUIRED, whose challenge names issue-create (issueCreateScopeRefusal).
+// (callerProject), creates in that project alone: the broker grants issue-create to the pod
+// BROKER_EXCHANGE_ISSUE_CREATE_PODS names, such as a project's controller pod, for its one project,
+// so that token creates there and in no other project, though access.CredentialCovers lets it
+// write in another public project. The create checks that against the project its body names
+// (refuseIssueCreateWithoutScope). Both refuse 403 ISSUE_CREATE_SCOPE_REQUIRED, whose challenge
+// names issue-create (issueCreateScopeRefusal).
 
 import (
 	"net/http"

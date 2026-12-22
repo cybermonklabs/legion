@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -68,13 +69,7 @@ func TestEveryRouteDeclaresWhoMayCallIt(t *testing.T) {
 	}
 	for _, socket := range []string{liveSocketPattern, documentSocketPath.Pattern()} {
 		rule := declaredSocket(socket).Caller
-		text := ruleText(rule)
-		if socket == documentSocketPath.Pattern() {
-			// The socket's gate (gateBrowserCaller) refuses a credential at no browser 401, as the
-			// document service does, and not with the 403 a browser rule gives on a row.
-			text = rule.Kind.String() + " (refuses 401, as the document service does)"
-		}
-		t.Logf("the socket GET %s: %s", socket, text)
+		t.Logf("the socket GET %s: %s", socket, ruleText(rule))
 	}
 }
 
@@ -86,7 +81,7 @@ func ruleText(rule callerRule) string {
 		text += " (scopes " + strings.Join(scopes, ", ") + ")"
 	}
 	if code := rule.refusalCode(); !code.IsZero() {
-		text += " (refuses 403 " + code.Name() + ")"
+		text += " (refuses " + strconv.Itoa(code.Status()) + " " + code.Name() + ")"
 	}
 	return text
 }
@@ -587,11 +582,17 @@ func TestTheCallerGateRefusesEveryCallerItsRuleDoesNotAdmit(t *testing.T) {
 // gate admitted, and whether it is a person at a browser (human), on r, a request as the route's
 // mux hands it: its path values set and its body unread. It sends r through the rule's own early
 // and late parts (gateCallerRule, gateCallerRuleLate), each mounted from the facts of the rule's
-// kind. Where the rule refuses the caller, late is whether its late part refused it. It reads r's
-// body, and a late part may read the server's store (requireSeenIssue, isIssueDaemon's callers).
+// kind; a socket's kind that states a gate of its own (callerKindFacts.socketGate) is asked that
+// gate alone, which reads r's credential itself. Where the rule refuses the caller, late is
+// whether its late part refused it. It reads r's body, and a late part may read the server's
+// store (requireSeenIssue, isIssueDaemon's callers).
 func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.Actor, human bool) (admits, late bool) {
 	admitted := resolvedCaller{actor: actor, human: human}
 	r = r.WithContext(context.WithValue(context.WithValue(r.Context(), resolvedCallerKey{}, admitted), admittedCallerKey{}, admitted))
+	if gate := route.Caller.Kind.facts().socketGate; gate != nil {
+		gate(s, func(http.ResponseWriter, *http.Request) { admits = true })(httptest.NewRecorder(), r)
+		return admits, false
+	}
 	early := false
 	lateParts := s.gateCallerRuleLate(route, func(http.ResponseWriter, *http.Request) { admits = true })
 	s.gateCallerRule(route, func(w http.ResponseWriter, r *http.Request) {
@@ -607,7 +608,8 @@ func (s *server) callerRuleAdmits(route apiRoute, r *http.Request, actor model.A
 // (callerKindFacts.refuses, lateGate): the late part for a kind that states a late gate and no
 // early test, the results token's rule, the follower rule, the subscription remover's rule, the
 // project controller's rule and the project daemon's rule, since the project check, and for an
-// issue's removal the check of the issue the caller sees, answers first, and the step writer's
+// issue's removal the check of the issue the caller sees, answers first, the exclusion roster's
+// reader's rule, since the sight gate answers first, and the step writer's
 // rule, which judges every writer but a person by the writer its body names; for the two Legion
 // daemon rules, which state both, the
 // early part for a credential that holds person and the late part for every other, which is judged

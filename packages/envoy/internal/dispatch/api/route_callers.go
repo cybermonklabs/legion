@@ -10,8 +10,9 @@ package api
 // then the rest of the early part, which reads the caller's credential alone (gateCallerRule, and
 // each socket's gate, socketGate); and the late part, of the rules whose refusal waits for the
 // body or for the project check: those that judge a writer a body names, once the body is read,
-// and the results token's, a follower's, a subscription remover's, a project controller's and a
-// project's own daemon's (gateCallerRuleLate). A handler still builds the
+// and the results token's, a follower's, a subscription remover's, a project controller's, a
+// project's own daemon's and the exclusion roster's reader's (gateCallerRuleLate). A handler
+// still builds the
 // actor it records (actingPerson, requireActor, bearerSessionActor, subscriptionRemover), and
 // still makes each check that reads a value of the request or a row it loaded: a scope that one
 // value of a request needs (an authority rule of gateV2Authorities, refuseP0WithoutScope), the
@@ -28,7 +29,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -49,8 +49,7 @@ const (
 	callerBearer
 	// callerBrowser admits a person at a browser: a sign-in cookie or an Identity-Aware Proxy
 	// assertion. A row of the table that states it refuses every other credential 403
-	// BROWSER_SIGN_IN_REQUIRED (gateCallerRule); the document socket's gate refuses one as the
-	// document service refuses a sign-in that does not resolve (gateBrowserCaller).
+	// BROWSER_SIGN_IN_REQUIRED (gateCallerRule).
 	callerBrowser
 	// callerPerson admits a credential that holds the scope person.
 	callerPerson
@@ -110,7 +109,7 @@ const (
 	// project's Legion admission blocks, which no credential held to one project reads.
 	callerUnscoped
 	// callerProjectController is the rule of the write of a project's Legion controller: it admits
-	// the project's own Legion daemon on its broker token (projectDaemon) and a credential that
+	// the project's own Legion daemon on its broker token (provesDaemonOf) and a credential that
 	// holds person, and refuses every other credential 403 ROLE_HOLDER_FORBIDDEN, in the late part
 	// alone, once the sight gate and the project check have answered (gateCallerRuleLate). A clear
 	// takes away the controller's P0 writes until the daemon publishes again, so only the daemon,
@@ -136,6 +135,19 @@ const (
 	// caller 403 ROLE_HOLDER_FORBIDDEN (gateProjectDaemon). It is the rule of a project's Legion
 	// outage, which that daemon writes from its own outbox.
 	callerProjectDaemon
+	// callerSignInOrBrokerToken admits a person at a browser, by the deployment's sign-in, or a
+	// token the secrets broker issued, presented under DPoP. It is the document socket's rule, and
+	// its gate is that socket's credential rule (refuseDocumentSocketCredential), which a socket
+	// alone mounts (socketGate): a broker token the limited-token gate refuses is answered as on
+	// GET /ws/live, any other bearer 401 DOC_SOCKET_CREDENTIAL_REFUSED, and a request with no
+	// credential as every route answers one.
+	callerSignInOrBrokerToken
+	// callerExclusionRosterReader admits the read-only broker service that
+	// Deps.ExclusionRosterReaders names for the project its path names, on that service's own
+	// token (readsExclusionRoster), and refuses every other caller 403 SERVICE_CALLER_REQUIRED in
+	// the late part, once the sight gate has answered (gateExclusionRosterReader). It is the rule of
+	// the read of a project's exclusion roster, which holds its members' addresses.
+	callerExclusionRosterReader
 )
 
 // callerKindFacts is everything this file states of one kind of caller rule, kept in one table
@@ -170,6 +182,9 @@ type callerKindFacts struct {
 	refuses func(s *server, r *http.Request, actor model.Actor, human bool) bool
 	// lateGate is the late part's gate of a route of the kind.
 	lateGate func(s *server, route apiRoute, next http.HandlerFunc) http.HandlerFunc
+	// socketGate is the whole gate of a socket of the kind, for a kind only a socket states: register
+	// refuses a row of the table that states it, since no part of a row's chain mounts it.
+	socketGate func(s *server, next http.HandlerFunc) http.HandlerFunc
 	// ownSession marks the kind that holds a write to the caller's own session: in the early part
 	// to the session its route's path names (refusesSessionOtherThanProved), on a route that writes
 	// into one (addressesOneSession), as every route of the kind must; and in the late part to the
@@ -262,6 +277,13 @@ func (kind callerKind) facts() callerKindFacts {
 		return callerKindFacts{name: "callerProjectDaemon", auth: "any", code: apicode.RoleHolderForbidden, path: "key",
 			message:  "only this project's Legion daemon, on its own broker token that holds legion-status, makes this write",
 			lateGate: (*server).gateProjectDaemon}
+	case callerSignInOrBrokerToken:
+		return callerKindFacts{name: "callerSignInOrBrokerToken", auth: "any", code: apicode.DocSocketCredentialRefused,
+			message: docSocketCredentialRefusal, socketGate: (*server).refuseDocumentSocketCredential}
+	case callerExclusionRosterReader:
+		return callerKindFacts{name: "callerExclusionRosterReader", auth: "any", code: apicode.ServiceCallerRequired, path: "key",
+			message:  "only the read-only broker service configured for this project reads its exclusion roster",
+			lateGate: (*server).gateExclusionRosterReader}
 	}
 	return callerKindFacts{}
 }
@@ -271,14 +293,14 @@ func (kind callerKind) facts() callerKindFacts {
 // whose gate refuses a caller; a part of the gate that gives a code the kind states; and the
 // message that code is written with. It is "" for facts that state each.
 func (facts callerKindFacts) lacks() string {
-	refuses := facts.refuses != nil || facts.lateGate != nil
+	refuses := facts.refuses != nil || facts.lateGate != nil || facts.socketGate != nil
 	switch {
 	case facts.auth == "":
 		return "states no auth, which the route indexes name"
 	case refuses && facts.code.IsZero() && facts.refuse == nil:
 		return "refuses a caller and states no code to refuse it with"
 	case !facts.code.IsZero() && !refuses:
-		return "states a code, " + facts.code.Name() + ", and no part of the caller gate that gives it (refuses, lateGate)"
+		return "states a code, " + facts.code.Name() + ", and no part of the caller gate that gives it (refuses, lateGate, socketGate)"
 	case !facts.code.IsZero() && facts.refuse == nil && facts.message == "":
 		return "states a code, " + facts.code.Name() + ", and no message to write it with"
 	}
@@ -369,9 +391,10 @@ func (rule callerRule) scopes() routeScopeSet {
 // callerSignedIn, which refuses only a caller that resolves to nobody, as every rule does;
 // callerPerson and callerPersonApprove, whose refusal is the scope part's (scopes); and
 // callerOwnSession, whose refusal of another session is 403 SESSION_SCOPE
-// (refusesSessionOtherThanProved). callerBrowser's code is its rows': the document socket's gate
-// refuses as the document service does (gateBrowserCaller). callerIssueCreator's is its own with
-// Deps.IssueCreateScope off too, where it refuses nobody.
+// (refusesSessionOtherThanProved). callerSignInOrBrokerToken's is the one its socket's credential
+// rule answers a bearer with, beside the API's own answers it gives too
+// (refuseDocumentSocketCredential). callerIssueCreator's is its own with Deps.IssueCreateScope off
+// too, where it refuses nobody.
 func (rule callerRule) refusalCode() apicode.Code {
 	if rule.Kind == callerBearer {
 		return rule.Refusal
@@ -432,6 +455,8 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 			refused = append(refused, name+": its caller rule is "+facts.name+", and it writes into no one session its path names, so the rule holds no session")
 		}
 		switch {
+		case facts.socketGate != nil:
+			refused = append(refused, name+": its caller rule is "+facts.name+", a socket's rule, whose gate no row of the table mounts")
 		case facts.path != "" && !patternNames(route.Pattern, facts.path):
 			refused = append(refused, name+": its caller rule is "+facts.name+", whose gate reads {"+facts.path+"}, and its path names none")
 		case facts.noCredential && (route.Method != http.MethodGet || len(route.Authorities) > 0 || keyedMethod(route) || route.IDs != nil && route.IDs.resolves()):
@@ -448,12 +473,12 @@ func callerRuleRefusals(routes []apiRoute, sockets []routeDecl) []string {
 
 // socketMounts is the declaration of each socket register mounts beside the route table, at its
 // whole pattern: GET /ws/live, which a browser sign-in or a bearer token opens, and GET
-// /ws/doc/{room}, which only a person at a browser opens. register mounts each through the one
-// function that builds its chain (liveSocketHandler, documentSocketHandler), whose caller gate
-// reads its rule here (socketGate).
+// /ws/doc/{room}, which a person at a browser or a broker-issued token opens. register mounts each
+// through the one function that builds its chain (liveSocketHandler, documentSocketHandler), whose
+// caller gate reads its rule here (socketGate).
 var socketMounts = []routeDecl{
 	{Method: http.MethodGet, Pattern: liveSocketPattern, Caller: callerRule{Kind: callerSignedIn}},
-	{Method: http.MethodGet, Pattern: documentSocketPath.Pattern(), Caller: callerRule{Kind: callerBrowser}},
+	{Method: http.MethodGet, Pattern: documentSocketPattern, Caller: callerRule{Kind: callerSignInOrBrokerToken}},
 }
 
 // declaredSocket is the declaration socketMounts holds for the socket at pattern. Every chain a
@@ -536,9 +561,8 @@ func (s *server) gateCallerScopes(route apiRoute, next http.HandlerFunc) http.Ha
 //
 //   - callerBearer refuses a person at a browser (a sign-in cookie or an Identity-Aware Proxy
 //     assertion: a request that presents no Authorization header) with the code its route names.
-//   - callerBrowser, on a row, refuses every credential but a person at a browser 403
-//     BROWSER_SIGN_IN_REQUIRED, in the words of the GitHub-account routes, its rows. The one socket
-//     whose rule it is has a gate of its own (socketGate, gateBrowserCaller).
+//   - callerBrowser refuses every credential but a person at a browser 403
+//     BROWSER_SIGN_IN_REQUIRED, in the words of the GitHub-account routes, its rows.
 //   - callerOwnSession refuses, on a write to the rows of the one session its path names
 //     (addressesOneSession), a credential that proved a session other than that one, 403
 //     SESSION_SCOPE (refusesSessionOtherThanProved), reading the path value as it was sent, before
@@ -723,53 +747,15 @@ func (s *server) refuseNotTheDaemon(w http.ResponseWriter, r *http.Request, rule
 }
 
 // socketGate is the caller gate of the socket socketMounts declares at pattern, by its rule: the
-// document socket's, which admits a person at a browser alone and refuses as service, the document
-// service register mounts it for, refuses a sign-in (gateBrowserCaller), and the live socket's,
-// which is a row's early gate, its scope part and the rest (gateCallerScopes, gateCallerRule),
-// with the socket's own declaration. The live socket's chain runs it behind the limited-token
-// gate, as a row's does, and names no service.
-func (s *server) socketGate(pattern string, service documentSocket, next http.HandlerFunc) http.HandlerFunc {
+// gate of a kind only a socket states (callerKindFacts.socketGate), the document socket's
+// credential rule, and otherwise a row's early gate, its scope part and the rest (gateCallerScopes,
+// gateCallerRule), with the socket's own declaration, which the live socket's chain runs behind
+// the limited-token gate, as a row's does.
+func (s *server) socketGate(pattern string, next http.HandlerFunc) http.HandlerFunc {
 	socket := declaredSocket(pattern)
-	if socket.Caller.Kind == callerBrowser {
-		if service == nil {
-			panic("api: the socket " + pattern + " admits a person at a browser, and no document service serves it")
-		}
-		return s.gateBrowserCaller(service, next)
+	if gate := socket.Caller.Kind.facts().socketGate; gate != nil {
+		return gate(s, next)
 	}
 	route := apiRoute{routeRow: routeRow{Method: socket.Method, Pattern: socket.Pattern, Caller: socket.Caller}}
 	return s.gateCallerScopes(route, s.gateCallerRule(route, next))
-}
-
-// gateBrowserCaller is callerBrowser's gate on the document socket, ahead of the sight gate and the
-// document check. It admits a request the deployment's sign-in (Deps.Identity) reads as a person,
-// which is a sign-in cookie or an Identity-Aware Proxy assertion, and refuses every other as the
-// document service refuses a sign-in that does not resolve (documentSocket.RefuseSignIn: 401, or
-// 503 where the sign-in issuer could not be asked), a bearer token among them, since the document
-// service reads no bearer; a deployment with no Identity signs nobody in. The chain has no
-// decideBrokerToken, so the gate reads no token: a DPoP proof the request carries is never spent
-// here. The login it admitted rides the request (admittedLogin), so the sight gate and the document
-// check behind it read the sign-in no second time.
-func (s *server) gateBrowserCaller(service documentSocket, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		login, err := "", error(identity.ErrNoIdentity)
-		if s.deps.Identity != nil {
-			login, err = s.deps.Identity.Login(r)
-		}
-		if err != nil {
-			service.RefuseSignIn(w, err)
-			return
-		}
-		next(w, r.WithContext(context.WithValue(r.Context(), admittedLoginKey{}, login)))
-	}
-}
-
-// admittedLoginKey carries the login the document socket's gate admitted a request as
-// (gateBrowserCaller).
-type admittedLoginKey struct{}
-
-// admittedLogin is the person the document socket's gate admitted r as. ok is false for a request
-// that never passed that gate.
-func admittedLogin(r *http.Request) (login string, ok bool) {
-	login, ok = r.Context().Value(admittedLoginKey{}).(string)
-	return login, ok
 }

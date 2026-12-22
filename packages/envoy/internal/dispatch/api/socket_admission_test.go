@@ -113,11 +113,10 @@ const (
 // A browser opens a document's socket on every page load and every reconnect, and an eviction or a
 // deploy reconnects every browser of a room at once. Admitting one reads what it needs once: the
 // document's issue once, whether the room is warm or cold and with the Hocuspocus authentication
-// frame the provider sends once the socket is open, the caller once, by the socket's caller gate,
-// whose admitted login the sight gate in front of the document service (which refuses a restricted
-// member at the upgrade) and the document check behind it both read, and what that caller sees once
-// for both, since the check behind the gate reads the viewer the gate carried (gateBrowserCaller,
-// browserViewer, roomReadBy, viewerAt).
+// frame the provider sends once the socket is open, the caller once, by the socket's credential
+// rule, whose caller the sight gate behind it reads to refuse a restricted member at the upgrade,
+// and what that caller sees once, since the check behind the gate reads the viewer the gate
+// carried (documentSocketViewer, roomReadBy, viewerAt).
 func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -169,11 +168,10 @@ func TestASocketOpenReadsTheIssueAndTheCallerOnce(t *testing.T) {
 		if reads := counter.count(since, issueReadText, room); reads != 1 {
 			t.Errorf("%s read the document's issue %d times, want once", open, reads)
 		}
-		// The socket's caller gate resolves the cookie's person once to admit the socket, and the
-		// sight gate and the document check behind it read the login it admitted (admittedLogin),
-		// as the document service does through ServeSignedIn.
+		// The credential rule resolves the cookie's person once to admit the socket; the sight gate
+		// behind it reads that caller (documentSocketViewer) and resolves no person again.
 		if reads := counter.count(since, actorReadText, signedInLogin); reads != 1 {
-			t.Errorf("%s resolved the caller %d times, want once: the socket's caller gate's", open, reads)
+			t.Errorf("%s resolved the caller %d times, want once: the credential rule's", open, reads)
 		}
 		// The gate resolves what the caller sees once, and the check of the room's document behind
 		// it reads that viewer rather than resolve a second time.

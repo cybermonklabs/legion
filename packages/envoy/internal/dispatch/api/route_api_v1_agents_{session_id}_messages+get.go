@@ -9,7 +9,7 @@ var _ = declareRoute(routeDecl{
 	Pattern:     "/api/v1/agents/{session_id}/messages",
 	Caller:      callerRule{Kind: callerPerson},
 	Sight:       sightUntilPrivate,
-	Description: "A session's targeted messages, newest first.",
+	Description: "A session's conversations, newest activity first. Issue messages are listed only when the caller may read the issue's project.",
 	Handler:     (*server).listAgentMessages,
 	Successor:   successorIs(http.MethodGet, "/agents/{session_id}/messages"),
 	Read:        readEntry{Writes: readWritesNothing, AsOf: asOfNoHistory},

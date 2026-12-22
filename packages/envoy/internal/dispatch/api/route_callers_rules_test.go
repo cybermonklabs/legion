@@ -21,6 +21,7 @@ func (w *callerWorld) callOf(t *testing.T, mount callerMount, kind capturedCalle
 		return callerCall{}, false
 	}
 	call := callerCall{actor: actor, human: human, path: mount.pathValues(send.target)}
+	_, call.dpop = ciphertoken.Presented(presented)
 	if strings.HasPrefix(presented.Header.Get("Content-Type"), "application/json") {
 		var body struct {
 			Actor *model.Actor `json:"actor"`
@@ -62,11 +63,13 @@ func (admission callerAdmission) String() string {
 }
 
 // callerCall is what callerRuleTable reads of one caller's request: the actor its credential
-// resolves to and whether it is a person at a browser, the writer its JSON body names (nil for
-// none) and whether its body is one JSON object, and the values of the mount's path.
+// resolves to, whether it is a person at a browser and whether it presents a token under DPoP,
+// the writer its JSON body names (nil for none) and whether its body is one JSON object, and the
+// values of the mount's path.
 type callerCall struct {
 	actor    model.Actor
 	human    bool
+	dpop     bool
 	supplied *model.Actor
 	json     bool
 	path     map[string]string
@@ -208,6 +211,23 @@ var callerRuleTable = map[callerKind]func(w *callerWorld, mount callerMount, cal
 		daemon := !call.holds(model.ScopePerson) && call.proves() == legionDaemonSessionPrefix+key && call.actor.Proven &&
 			call.project() == key && call.holds(model.ScopeLegionStatus)
 		return callerExpect(daemon, true)
+	},
+	// A person at a browser, or a token presented under DPoP that is not limited to reads, results,
+	// approvals or a delegation, as the document socket's limited-token gate holds no such token.
+	callerSignInOrBrokerToken: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		credential := call.credential()
+		limited := credential.ReadOnly || credential.ResultsOnly || credential.ApproveOnly || credential.Delegated
+		return callerExpect(call.human || call.dpop && !limited, false)
+	},
+	// The read-only broker token of the service the world lists as the reader of the path's
+	// project's exclusion roster: naming that service as its session and its service, no person,
+	// under the project scope none. Every other caller is refused once the sight gate has answered.
+	callerExclusionRosterReader: func(_ *callerWorld, _ callerMount, call callerCall) callerAdmission {
+		credential, reader := call.credential(), callerExclusionRosterReaders[call.path["key"]]
+		listed := reader != "" && call.actor.Owner == nil && call.actor.Service != nil && *call.actor.Service == reader &&
+			credential.ReadOnly && !credential.ServiceAccount && credential.ProjectScope == ciphertoken.ProjectScopeNone &&
+			credential.Session == reader
+		return callerExpect(listed, true)
 	},
 }
 

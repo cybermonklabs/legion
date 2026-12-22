@@ -73,7 +73,7 @@ var rankCutoverDownMigration = filepath.Join("..", "..", "internal", "dispatch",
 // cutover writes no row of projects and that build's rank route still answers a decision.
 func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackRanksByBoardRankAlone(t *testing.T) {
 	builds := newTwoBuilds(t)
-	stamped := cmdtest.BuildStamped(t, "envoy-dispatch-rank-cutover", rankCutoverStamp)
+	stamped := cmdtest.BuildStamped(t, "envoy-dispatch-rank-cutover", rankCutoverStamp, serverTag)
 	startCurrent := func() *dispatchProcess {
 		options := builds.options(nil)
 		options.Binary = stamped

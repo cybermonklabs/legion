@@ -60,9 +60,10 @@ import (
 //     of the cookie is the router test's to show (TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit):
 //     this walk's sign-in verifies no principal, and the one handler behind the rule refuses such a
 //     deployment with the rule's own code.
-//   - callerProjectRepositoryReader and callerServiceAlone refuse the cookie, the shared token and
-//     the person's tokens with their code: none is a listed service account's token, and none is
-//     the service-account token or the account entry's broker token the covered repositories admit.
+//   - callerProjectRepositoryReader, callerServiceAlone and callerExclusionRosterReader refuse the
+//     cookie, the shared token and the person's tokens with their code: none is a listed service
+//     account's token, none is the service-account token or the account entry's broker token the
+//     covered repositories admit, and the walk's server lists no reader of an exclusion roster.
 //   - callerUnscoped admits the cookie, the shared token and the person's tokens: none names one
 //     project.
 //   - callerProjectController admits the cookie and the person's tokens, each holding person, and
@@ -217,7 +218,7 @@ func TestRoutesTableAuthCellsMatchHandlers(t *testing.T) {
 				for _, caller := range []authProbe{bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, rule.refusalCode())
 				}
-			case callerProjectRepositoryReader, callerServiceAlone:
+			case callerProjectRepositoryReader, callerServiceAlone, callerExclusionRosterReader:
 				for _, caller := range []authProbe{cookie, bearer, personal, withP0} {
 					expectRefusedWith(t, route, caller, rule.refusalCode())
 				}

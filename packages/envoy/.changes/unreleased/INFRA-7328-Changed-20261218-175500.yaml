@@ -2,13 +2,16 @@ kind: Changed
 body: |-
   Each Dispatch route and both sockets declare who may call them, a caller rule, and the router
   enforces the rule once, before the handler: no credential, any signed-in caller, a bearer token,
-  a person at a browser, a credential that holds `person`, one that holds `person` and `approve`,
+  a person at a browser (the GitHub-account routes), a sign-in or a broker-issued token under DPoP
+  (the document socket), a credential that holds `person`, one that holds `person` and `approve`,
   the caller's own session, the Legion daemon of the issue, a CI job's results token, a credential
   that names an author, an ask's or a comment thread's follower, a service account that
   `DISPATCH_PROJECT_REPOSITORY_READERS` lists, a service credential alone (the covered
   repositories), a credential held to no project (Legion's admission blocks), the session a
   subscription names or a person (a subscriber's removal), the project's Legion daemon or a
-  person (a project's controller), or, where `DISPATCH_ISSUE_CREATE_SCOPE` is on, a credential
+  person (a project's controller), the read-only broker service that
+  `DISPATCH_EXCLUSION_ROSTER_READERS` names for the project (a project's exclusion roster), or,
+  where `DISPATCH_ISSUE_CREATE_SCOPE` is on, a credential
   that holds `person` or `issue-create` (an issue's create, which still holds a credential that
   holds `issue-create` alone and names one project to that project). The server refuses to start
   with a route or socket that declares no rule. The route indexes and the OpenAPI documents
@@ -17,7 +20,8 @@ body: |-
   sight check, so a restricted member or a reader who does not see the row a path names gets the
   rule's refusal where Dispatch answered 404 or `403 RESTRICTED_MEMBER` first. The late part
   preserves the checks that must answer first: the results-token, follower, subscription-remover,
-  project-controller and project-daemon rules run after the sight check and the project check; the
+  project-controller, project-daemon and exclusion-roster rules run after the sight check and the
+  project check; the
   Legion daemon's rules, and the rule of the step and commit writes, which also admits a credential
   that holds `person` for the assignee's acceptance, judge a credential that does not hold `person`
   once the body names its writer. On a
@@ -37,7 +41,7 @@ body: |-
   deployment's shared token naming another session, gets `403 STEP_WRITER` or
   `403 ROLE_HOLDER_FORBIDDEN` for a key of no issue too, where Dispatch answered
   `404 ISSUE_NOT_FOUND` first; the sight check and the project check still answer such a writer
-  before the rule, as before. The document socket reads its caller's sign-in once per upgrade.
+  before the rule, as before.
 time: 2026-12-18T17:55:00Z
 custom:
   Issue: INFRA-7328
