@@ -8,7 +8,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -39,20 +38,26 @@ func (e *Engine) ObserveBacklog(ctx context.Context, tx pgx.Tx, issue record.Iss
 			return true, err
 		}
 	}
-	if !wanted && issue.BacklogAt != nil && !record.InWorkflow(issue) {
-		// A person's done, icebox or triage took the issue out of the workflow while its stop was
-		// still owed (the branch above keeps that stop running). The later person's action wins, so
-		// a move back into the workflow after it is no return from backlog: it re-admits the issue,
-		// as any such move of an issue out of the workflow does, and the episode ends here. The
-		// stop's row then finds no episode and acts on nothing; the leave's own rows end the run's
-		// writers. Kept, the episode would hold the re-admission back and return the closed run
-		// through admission once the stop ended.
-		if _, err := tx.Exec(ctx, `update issues set backlog_at = null, backlog_stopped = false where key = $1`, issue.Key); err != nil {
-			return true, err
+	if !record.InWorkflow(issue) {
+		// A person's done, icebox or triage took the issue out of the workflow, or the workflow
+		// closed it, so nothing of the workflow's runs in it for a backlog to stop, whatever Dispatch
+		// now shows of it or of an ancestor, and the later person's action wins: dispatchIssue takes
+		// this fact as it takes any fact on an issue out of the workflow, and a todo re-admits the
+		// issue, under an ancestor in backlog too, whose bit, written above, keeps the new run from
+		// its agents (record.WantsAgents) until Dispatch shows that ancestor out of backlog. Taken
+		// here as a backlog, such a todo would leave the issue out of the workflow while Dispatch
+		// showed it in todo, and once the ancestor came back the record would already hold the
+		// todo, so dispatchIssue would take it as an edit and keep the issue out for good.
+		//
+		// A stop episode still open ends here: the person's move came while its stop was owed (the
+		// branch above keeps that stop running). The stop's row then finds no episode and acts on
+		// nothing; the leave's own rows end the run's writers. Kept, the episode would hold the
+		// re-admission back and return the closed run through admission once the stop ended.
+		if issue.BacklogAt != nil {
+			if _, err := tx.Exec(ctx, `update issues set backlog_at = null, backlog_stopped = false where key = $1`, issue.Key); err != nil {
+				return true, err
+			}
 		}
-		return false, nil
-	}
-	if issue.Phase == phase.Done && issue.BacklogAt == nil && !ancestor {
 		return false, nil
 	}
 	observed, err := e.observedIssue(ctx, tx, issue, fact)
@@ -65,16 +70,30 @@ func (e *Engine) ObserveBacklog(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if !wanted || issue.BacklogAt != nil {
 		return true, nil
 	}
-	if held, err := record.OperatorHoldsTree(ctx, e.store, tx, issue); err != nil || held {
-		// The operator runs a tree of its own under the key of this root, which waits for its slot
-		// (promotion waits on the operator's lifetime), and that tree's claims and pod carry the
-		// root's tokens and names. Nothing of the workflow's runs there to stop, and a stop would
-		// end the operator's sessions and suspend its pod, as a leave of such a root does not
-		// (leaveUnderOperator). The backlog keeps the root from its promotion (record.WantsAgents),
-		// and its todo lets it wait again.
-		return true, err
+	return true, e.decideBacklogStop(ctx, tx, issue)
+}
+
+// decideBacklogStop queues the backlog stop of issue (stopForBacklog) that Dispatch's backlog of it,
+// itself or through an ancestor, asks for, where the workflow runs something of it to stop. It is
+// the one decision of that stop, and both places that decide one call it: ObserveBacklog, and
+// observeAncestorInBacklog for a fact a handler consumes before ObserveBacklog sees it.
+//
+// An issue out of the workflow (record.InWorkflow) runs nothing of the workflow's, and a person's
+// later todo re-admits it (ObserveBacklog). A root the operator's tree holds
+// (record.OperatorHoldsTree) waits for its slot while the operator runs a tree of its own under
+// its key (promotion waits on the operator's lifetime), and that tree's claims and pod carry the
+// root's tokens and names: nothing of the workflow's runs there to stop, and a stop would end the
+// operator's sessions and suspend its pod, as a leave of such a root does not (leaveUnderOperator).
+// The backlog keeps such a root from its promotion (record.WantsAgents), and once Dispatch shows
+// neither it nor an ancestor in backlog, it waits again.
+func (e *Engine) decideBacklogStop(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
+	if !record.InWorkflow(issue) {
+		return nil
 	}
-	return true, e.stopForBacklog(ctx, tx, issue)
+	if held, err := record.OperatorHoldsTree(ctx, e.store, tx, issue); err != nil || held {
+		return err
+	}
+	return e.stopForBacklog(ctx, tx, issue)
 }
 
 func (e *Engine) stopForBacklog(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
