@@ -854,7 +854,10 @@ func runState(ctx context.Context, c *operatorCall, asJSON bool, stdout, stderr 
 // issue nobody has finished for (api.Admission.Blocked), the ones it has still to start and the
 // ones it started that gave their slot back for the wait: how many, and each by
 // issue with what it waits on, in the state's own key order. Nothing here is the daemon's to
-// clear — a blocker is finished in Dispatch by a person — so the line names them and stops.
+// clear — a blocker is finished in Dispatch by a person — so the line names them and stops. An
+// issue in a blocked_by cycle (api.BlockedIssue.Cycle) is named with ` cycle <issue>` after what
+// it waits on, as the plugin's `read_state` summary names it: no wait of the two ends such a
+// cycle by itself, only a person's act.
 func blockedSummary(blocked []api.BlockedIssue) string {
 	if len(blocked) == 0 {
 		return "blocked on Dispatch links: none"
@@ -862,6 +865,9 @@ func blockedSummary(blocked []api.BlockedIssue) string {
 	waits := make([]string, len(blocked))
 	for i, issue := range blocked {
 		waits[i] = issue.Issue + " waits on " + strings.Join(issue.BlockedBy, ", ")
+		if issue.Cycle != "" {
+			waits[i] += " cycle " + issue.Cycle
+		}
 	}
 	return fmt.Sprintf("blocked on Dispatch links: %d — %s", len(blocked), strings.Join(waits, "; "))
 }
