@@ -18,7 +18,13 @@ test.each([
   { name: "the explicit image", image: "fixture-postgres", bin: "", tool: true, missing: "" },
   { name: "the explicit binaries", image: "", bin: "/explicit/pg bin", tool: true, missing: "" },
   { name: "the declared binaries", image: "", bin: "", tool: true, missing: "" },
-  { name: "a declared tree missing pg_restore", image: "", bin: "", tool: true, missing: "pg_restore" },
+  {
+    name: "a declared tree missing pg_restore",
+    image: "",
+    bin: "",
+    tool: true,
+    missing: "pg_restore",
+  },
   { name: "no provider", image: "", bin: "", tool: false, missing: "PGBIN" },
 ])("the multiprocess launcher handles $name", ({ image, bin, tool, missing }) => {
   const root = makeDirectory();
