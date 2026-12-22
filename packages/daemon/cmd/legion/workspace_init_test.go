@@ -70,7 +70,8 @@ if [ -n "$WINIT_FAIL_FSMONITOR" ] && [ "$1 $2 $3 $4" = "config set --repo fsmoni
 	printf '%s\n' "$WINIT_FAIL_FSMONITOR" >&2
 	exit 1
 fi
-PATH="${PATH#*:}" WINIT_GIT_STARTER=jj exec "$WINIT_REAL_JJ" ${pin:+"$pin"} "$@"
+case "$PATH" in "${0%/*}:"*) PATH=${PATH#*:} ;; esac
+WINIT_GIT_STARTER=jj exec "$WINIT_REAL_JJ" ${pin:+"$pin"} "$@"
 `
 
 // fakeGit maps GitHub to the fixture remote while recording the one-shot provisioning credential:
