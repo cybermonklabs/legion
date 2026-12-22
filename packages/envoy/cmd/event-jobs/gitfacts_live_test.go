@@ -71,7 +71,8 @@ VALUES (1, 'example-org/example-repo', '`+reviewerLogin+`', 'legion-reviewer'), 
 			t.Fatal(err)
 		}
 		var body bytes.Buffer
-		if err := json.NewEncoder(&body).Encode(map[string]any{"fact_key": strconv.Itoa(seq), "repository": "Example-Org/Example-Repo",
+		// events.github_deliveries_mv stores a delivery's repository in lower case.
+		if err := json.NewEncoder(&body).Encode(map[string]any{"fact_key": strconv.Itoa(seq), "repository": survivalRepo,
 			"kind": kind, "action": action, "number": number, "received_at": received.Format(millisLayout), "payload": string(text)}); err != nil {
 			t.Fatal(err)
 		}
