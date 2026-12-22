@@ -141,6 +141,134 @@
       "pass": 0
     }
   },
+  "claims": {
+    "legion-legion-legion-208-architect": {
+      "role": "architect",
+      "claim": {
+        "session": "ses_architect_208",
+        "state": "ready",
+        "locator": {
+          "runtime": "sandbox",
+          "claim": "legion-legion-legion-208-architect",
+          "incarnation": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11/4",
+          "sandbox": {
+            "namespace": "legion",
+            "name": "legion-legion-legion-208",
+            "podUid": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
+            "container": "roles",
+            "generation": 4
+          }
+        },
+        "pluginContract": 46,
+        "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
+        "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
+        "updateState": "asked",
+        "lastTurnStart": "2126-09-22T09:16:40Z",
+        "lastTurnEnd": "2126-09-22T09:16:58Z",
+        "lastDeathCause": "the pod's process was gone at the daemon's read",
+        "lastDeathAt": "2126-09-22T09:15:21Z",
+        "lastStartFailure": "the pod was not ready within the worker boot timeout",
+        "lastStartFailureAt": "2126-09-22T09:15:50Z",
+        "lastReady": "2126-09-22T09:15:44Z",
+        "step": {
+          "at": "2126-09-22T09:16:58Z",
+          "turnStartedAt": "2126-09-22T09:16:40Z",
+          "tool": "read",
+          "callId": "toolu_arch_3",
+          "argsBytes": 74,
+          "argsHash": "3f7c1a9d62b40e58",
+          "startedAt": "2126-09-22T09:16:55Z",
+          "endedAt": "2126-09-22T09:16:58Z"
+        },
+        "wake": {
+          "kind": "catch-up",
+          "dueAt": "2126-09-22T09:18:03Z"
+        },
+        "launchProfile": "legacy"
+      }
+    },
+    "legion-legion-legion-208-implementer": {
+      "role": "implementer",
+      "claim": {
+        "session": "ses_implementer_208",
+        "state": "working",
+        "locator": {
+          "runtime": "sandbox",
+          "claim": "legion-legion-legion-208-implementer",
+          "incarnation": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11/5",
+          "sandbox": {
+            "namespace": "legion",
+            "name": "legion-legion-legion-208",
+            "podUid": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
+            "container": "roles",
+            "generation": 5
+          }
+        },
+        "capabilities": {
+          "measuredAt": "2126-09-22T09:17:03Z",
+          "incarnation": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11/5",
+          "ok": [
+            "subagents",
+            "dispatch-envoy-tools"
+          ],
+          "open": [
+            {
+              "name": "github",
+              "detail": "gh api user: HTTP 401: Bad credentials"
+            }
+          ]
+        },
+        "servingGeneration": 3,
+        "pluginContract": 46,
+        "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
+        "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
+        "updateState": "asked",
+        "providerErrorRun": 2,
+        "pendingTask": {
+          "phase": "implementing",
+          "queuedAt": "2126-09-22T09:16:58Z"
+        },
+        "step": {
+          "at": "2126-09-22T09:17:12Z",
+          "turnStartedAt": "2126-09-22T09:16:30Z",
+          "tool": "bash",
+          "callId": "toolu_impl_11",
+          "argsBytes": 128,
+          "argsHash": "9b2e45c0d1f8a673",
+          "startedAt": "2126-09-22T09:17:12Z"
+        },
+        "launchProfile": "rebuilt"
+      }
+    },
+    "legion-legion-legion-208-planner": {
+      "role": "planner",
+      "claim": {
+        "session": "ses_planner_208",
+        "state": "suspended",
+        "locator": {
+          "runtime": "sandbox",
+          "claim": "legion-legion-legion-208-planner",
+          "incarnation": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11/2",
+          "sandbox": {
+            "namespace": "legion",
+            "name": "legion-legion-legion-208",
+            "podUid": "7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
+            "container": "roles",
+            "generation": 2
+          }
+        },
+        "pluginContract": 46,
+        "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
+        "updateHead": "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
+        "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
+        "updateState": "answered",
+        "wake": {
+          "kind": "launch",
+          "dueAt": "2126-09-22T09:18:11Z"
+        }
+      }
+    }
+  },
   "pullRequest": {
     "repo": "acme/widgets",
     "number": 1247,
