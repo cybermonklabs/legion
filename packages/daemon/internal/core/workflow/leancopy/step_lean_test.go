@@ -506,7 +506,7 @@ func generateMergeTake(seed uint64) (workflow.State, []workflow.Event) {
 	s.PullRequest = workflow.PullRequest{Repo: own.Repo, Number: own.Number, Task: "a", State: ownState, Head: "h2",
 		MergedIntoIssueBase: ownStacked, MergeState: workflow.MergeStateClean}
 	causes := []string{workflow.CauseMerge, workflow.CauseMergeBatch, workflow.CauseMergeBatchRound, workflow.CauseMergeRecheck,
-		workflow.CauseMergeEntry, ""}
+		workflow.CauseMergeEntry, workflow.CauseMergeFinal, ""}
 	var events []workflow.Event
 	at := core.Time(200)
 	for range 1 + r.IntN(4) {
@@ -7310,7 +7310,15 @@ func TestS5MergeTakeAgreesWithLean(t *testing.T) {
 	noTake.Tasks = []workflow.Task{witnessOnly}
 	finalHeld := final
 	finalHeld.CloseHeld = true
-	finalEvent := workflow.NewPullRequest(300, workflow.PullRequestEvent{Cause: workflow.CauseMergeRecheck})
+	unnamed := atMerge(6)
+	unnamed.Tasks[0].ID = ""
+	unnamedRecheck := workflow.NewPullRequest(300, workflow.PullRequestEvent{Cause: workflow.CauseMergeRecheck})
+	unnamedDone := unnamed
+	unnamedDone.Tasks = slices.Clone(unnamed.Tasks)
+	unnamedDone.Tasks[0].State, unnamedDone.Tasks[0].TakenMerge = workflow.TaskDone, key
+	finalWithUnfinishedUnnamed := final
+	finalWithUnfinishedUnnamed.Tasks = append(slices.Clone(final.Tasks), unnamed.Tasks[0])
+	finalEvent := workflow.NewPullRequest(300, workflow.PullRequestEvent{Cause: workflow.CauseMergeFinal})
 	for _, c := range []struct {
 		name   string
 		start  workflow.State
@@ -7356,6 +7364,9 @@ func TestS5MergeTakeAgreesWithLean(t *testing.T) {
 		{"issue_final_uses_a_completed_take", final, []workflow.Event{finalEvent}, workflow.EffectEnterVerifying, nil},
 		{"issue_final_does_not_use_a_witness_alone", noTake, []workflow.Event{finalEvent}, "", nil},
 		{"issue_final_waits_for_the_close_hold", finalHeld, []workflow.Event{finalEvent}, workflow.EffectMergeWaiting, nil},
+		{"recheck_can_take_the_unnamed_task", unnamed, []workflow.Event{unnamedRecheck}, workflow.EffectTakeMerge, nil},
+		{"issue_final_can_stand_over_the_unnamed_task", unnamedDone, []workflow.Event{finalEvent}, workflow.EffectEnterVerifying, nil},
+		{"unfinished_unnamed_task_holds_issue_final", finalWithUnfinishedUnnamed, []workflow.Event{finalEvent}, "", nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

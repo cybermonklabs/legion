@@ -1095,22 +1095,8 @@ def mergePlaceOf (t : Task) : LineStep × Bool :=
   let (step, ok) := stepAt t t.«at»
   (step, ok && step.phase == Merging && (t.state == TaskRunning || t.state == TaskHeld))
 
-/-- The newest matching open run, by generation then entry. -/
-def openRunAt (s : State) (task : String) (place : Int64) (role : String) : Option OpenRun :=
-  s.openRuns.foldl (fun found r =>
-    if r.task == task && r.place == place && r.role == role &&
-        (match found with
-         | none => true
-         | some old => r.generation > old.generation ||
-             (r.generation == old.generation && r.entry > old.entry))
-    then some r else found) none
-
 def standingMergeRecord (s : State) (t : Task) (step : LineStep) : StepRecord :=
-  let record : StepRecord := { (default : StepRecord) with
-    task := t.id, place := t.«at», role := step.role, claim := claimOf s t t.«at» }
-  match openRunAt s t.id t.«at» step.role with
-  | some r => { record with claim := r.claim, entry := r.entry, generation := r.generation }
-  | none => record
+  { (default : StepRecord) with task := t.id, place := t.«at», role := step.role, claim := claimOf s t t.«at» }
 
 def takeStanding (st : Stepping) (ti : Nat) (step : LineStep) : Stepping :=
   let t := st.s.tasks.getD ti default
@@ -1131,7 +1117,7 @@ def mergeObservationCause (p : PullRequestEvent) : Bool :=
   p.cause == "merge" || p.cause == "merge_batch" || p.cause == "merge_batch_round"
 
 def pullRequestGateOnly (p : PullRequestEvent) : Bool :=
-  !(mergeObservationCause p || p.cause == "merge_recheck" || p.cause == "merge_entry")
+  !(mergeObservationCause p || p.cause == "merge_recheck" || p.cause == "merge_entry" || p.cause == "merge_final")
 
 def observesStandingMerge (p : PullRequestEvent) (found : Bool) : Bool :=
   found && p.cause != "merge_batch_round"
@@ -1193,15 +1179,14 @@ def tookMergeAtMergePlace (t : Task) : Bool :=
 /-- Where no merge candidate remains, a finished issue can enter verifying without a new take.
 The runner, not this decision, writes the issue's own state. -/
 def issueFinal (s : State) («at» : Core.Time) : State × List Effect :=
-  let over := s.tasks.foldl (fun last t => if tookMergeAtMergePlace t then t.id else last) ""
-  if s.ownState != "" || over == "" || !lastToFinish s.tasks "" then (s, []) else
+  let over := s.tasks.foldl (fun last t => if tookMergeAtMergePlace t then some t.id else last) none
+  if s.ownState != "" || over.isNone || !s.tasks.all stepsPassed then (s, []) else
   let effect : Effect := if s.closeHeld then { (default : Effect) with kind := EffectMergeWaiting } else
-    { (default : Effect) with kind := EffectEnterVerifying, step := { (default : StepRecord) with task := over } }
+    { (default : Effect) with kind := EffectEnterVerifying, step := { (default : StepRecord) with task := over.getD "" } }
   let st := (emit { s, effects := [], «at» } effect).2
   (st.s, st.effects)
 
 def mergeRecheck (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
-  if p.task == "" then return issueFinal s «at»
   let (ti, found) := taskIndex s.tasks p.task
   let (step, standsAt) := mergePlaceOf (s.tasks.getD ti default)
   if found && standsAt then
@@ -1224,6 +1209,7 @@ def pullRequestStep (s : State) («at» : Core.Time) (p : PullRequestEvent) : St
   if mergeObservationCause p then mergeObserved s «at» p
   else if p.cause == "merge_recheck" then mergeRecheck s «at» p
   else if p.cause == "merge_entry" then mergeEntry s «at» p
+  else if p.cause == "merge_final" then issueFinal s «at»
   else pullRequestEvent s «at» p
 
 /-- The task `id` runs at `place` and waits for nothing: the one case where a report behind its role's entry sends

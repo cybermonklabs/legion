@@ -244,7 +244,6 @@ def observedOutcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State �
 including a known absence, before applying the standing rule. Both require a standing task. -/
 def standingEventOutcome (s : State) (t : Core.Time) (p : PullRequestEvent) (handed : Bool) :
     State × List Effect :=
-  if !handed && p.task == "" then issueFinal s t else
   let (ti, found) := taskIndex s.tasks p.task
   let task := s.tasks.getD ti default
   let (step, standsAt) := mergePlaceOf task
@@ -259,6 +258,7 @@ def eventOutcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × L
   if mergeObservationCause p then observedOutcome s t p
   else if p.cause == "merge_recheck" then standingEventOutcome s t p false
   else if p.cause == "merge_entry" then standingEventOutcome s t p true
+  else if p.cause == "merge_final" then issueFinal s t
   else outcome s t p
 
 end PullRequestRules
@@ -555,7 +555,7 @@ theorem pull_request_gate_rule (s : State) (e : Event) (hk : e.kind = EventPullR
   rw [pull_request_event_rule s e hk]
   unfold pullRequestGateOnly at hg
   simp only [Bool.not_eq_true, Bool.or_eq_false_iff] at hg
-  simp only [PullRequestRules.eventOutcome, hg.1.1, hg.1.2, hg.2, Bool.false_eq_true, ↓reduceIte]
+  simp only [PullRequestRules.eventOutcome, hg.1.1.1, hg.1.1.2, hg.1.2, hg.2, Bool.false_eq_true, ↓reduceIte]
 
 open PullRequestRules in
 /-- A pull request event moves a task only on a completed row of the task's own current step, over a step function

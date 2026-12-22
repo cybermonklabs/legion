@@ -575,14 +575,9 @@ theorem mainOut_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEven
     · unfold mergeRecheck
       simp only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind, id_bind, id_pure, id_run]
       split
-      · unfold issueFinal
-        split
-        · exact mainOut_same hc hm []
-        · exact MainOut.withTasks (mainOut_same hc hm []) rfl
-      · split
-        · rename_i hf
-          exact mainOut_of (KeepsMain.standAtMerge ha (hbound (Bool.and_eq_true.mp hf).1))
-        · exact mainOut_same hc hm []
+      · rename_i hf
+        exact mainOut_of (KeepsMain.standAtMerge ha (hbound (Bool.and_eq_true.mp hf).1))
+      · exact mainOut_same hc hm []
     · split
       · unfold mergeEntry
         simp only [↓zetaData, ↓pairMatch, Id.run_pure, Id.run_bind, id_bind, id_pure, id_run]
@@ -598,7 +593,12 @@ theorem mainOut_pullRequestStep (s : State) (t : Core.Time) (p : PullRequestEven
           have hi' : ti < (putTask s.tasks ti new).length := by simpa [putTask] using hi
           exact mainOut_of (KeepsMain.standAtMerge hk hi')
         · exact mainOut_same hc hm []
-      · exact mainOut_pullRequestEvent s t p hc hm
+      · split
+        · unfold issueFinal
+          split
+          · exact mainOut_same hc hm []
+          · exact MainOut.withTasks (mainOut_same hc hm []) rfl
+        · exact mainOut_pullRequestEvent s t p hc hm
 
 theorem mainOut_agentAvailable (s : State) (at_ : Core.Time) (g : Int64) (point : Option WorkPoint)
     (hc : Rows.Contract s) (hm : MergeContract s) : MainOut s (agentAvailable s at_ g point) := by

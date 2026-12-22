@@ -450,6 +450,11 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			leancopy.PutAttestationRead, leancopy.GetAttestationRead, leancopy.MarkAttestationRead)},
 		{"PullRequestEvent", codecRoundTrip(leancopy.KindPullRequestEvent, (*codecGen).pullRequestEvent,
 			leancopy.PutPullRequestEvent, leancopy.GetPullRequestEvent, leancopy.MarkPullRequestEvent)},
+		{"PullRequestEventMergeFinal", codecRoundTrip(leancopy.KindPullRequestEvent, func(g *codecGen) workflow.PullRequestEvent {
+			p := g.pullRequestEvent()
+			p.Cause = workflow.CauseMergeFinal
+			return p
+		}, leancopy.PutPullRequestEvent, leancopy.GetPullRequestEvent, leancopy.MarkPullRequestEvent)},
 		{"StepRecord", codecRoundTrip(leancopy.KindStepRecord, (*codecGen).stepRecord, leancopy.PutStepRecord,
 			leancopy.GetStepRecord, leancopy.MarkStepRecord)},
 		{"PullRequestKey", codecRoundTrip(leancopy.KindPullRequestKey, (*codecGen).pullRequestKey,

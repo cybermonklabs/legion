@@ -3513,9 +3513,7 @@ private theorem takeSelectedMerge_effects (st : Stepping) (task : Task) (line : 
 private theorem standingMergeRecord_names (S : State) (task : Task) (line : LineStep) :
     (standingMergeRecord S task line).task = task.id ∧
     (standingMergeRecord S task line).place = task.«at» ∧
-    (standingMergeRecord S task line).role = line.role := by
-  unfold standingMergeRecord
-  split <;> exact ⟨rfl, rfl, rfl⟩
+    (standingMergeRecord S task line).role = line.role := ⟨rfl, rfl, rfl⟩
 
 private theorem good_takeStanding {S : State} {ti : Nat} {line : LineStep} {t : Core.Time}
     (he : e.kind = EventPullRequest) (hi : S.issue = s.issue) (ho : S.owed = s.owed) :
@@ -3605,10 +3603,8 @@ theorem good_pullRequestStep {t : Core.Time} (he : e.kind = EventPullRequest) :
     · unfold mergeRecheck
       simp only [↓zetaData, ↓pairMatch, Id.run_pure, id_run]
       split
-      · exact good_issueFinal s e t
-      · split
-        · exact good_standAtMerge he rfl rfl
-        · exact good_nil
+      · exact good_standAtMerge he rfl rfl
+      · exact good_nil
     · rename_i hcheck
       split
       · unfold mergeEntry
@@ -3617,10 +3613,14 @@ theorem good_pullRequestStep {t : Core.Time} (he : e.kind = EventPullRequest) :
         · exact good_standAtMerge he rfl rfl
         · exact good_nil
       · rename_i hentry
-        apply good_pullRequestEvent he
-        have hcheck' := Bool.eq_false_iff.mpr hcheck
-        have hentry' := Bool.eq_false_iff.mpr hentry
-        simp [implementationGateRuns, pullRequestGateOnly, hc, hcheck', hentry']
+        split
+        · exact good_issueFinal s e t
+        · rename_i hfinal
+          apply good_pullRequestEvent he
+          have hcheck' := Bool.eq_false_iff.mpr hcheck
+          have hentry' := Bool.eq_false_iff.mpr hentry
+          have hfinal' := Bool.eq_false_iff.mpr hfinal
+          simp [implementationGateRuns, pullRequestGateOnly, hc, hcheck', hentry', hfinal']
   · simp only [hc, ↓reduceIte, mergeObserved, ↓zetaData, ↓pairMatch, Id.run_pure, id_run]
     cases hf : observesStandingMerge e.pullRequest (taskIndex s.tasks e.pullRequest.task).2
     · simp only [hf, Bool.false_eq_true, ↓reduceIte]
