@@ -385,8 +385,11 @@ func (r *rig) whileHeld(holder int32, apply func(context.Context) error) (<-chan
 func (r *rig) waitsOn(holder int32) string {
 	r.t.Helper()
 	var waits string
-	if err := r.pool.QueryRow(r.t.Context(), `select coalesce(string_agg(format('%s %s in %L', l.locktype,
-			coalesce(c.relname, l.classid::text || '/' || l.objid::text, l.transactionid::text, ''), a.query), '; '), '')
+	if err := r.pool.QueryRow(r.t.Context(), `select coalesce(string_agg(format('%s %s%s in %L', l.locktype,
+			coalesce(c.relname, l.transactionid::text, l.classid::text || '/' || l.objid::text, ''),
+			coalesce(' on a row of ' || (select string_agg(distinct tc.relname, ', ') from pg_locks t join pg_class tc on tc.oid = t.relation
+				where t.pid = l.pid and t.locktype = 'tuple'), ''),
+			a.query), '; '), '')
 		from pg_locks l join pg_stat_activity a on a.pid = l.pid left join pg_class c on c.oid = l.relation
 		where not l.granted and $1 = any(pg_blocking_pids(l.pid))`, holder).Scan(&waits); err != nil {
 		r.t.Fatalf("read what waits on backend %d: %v", holder, err)
