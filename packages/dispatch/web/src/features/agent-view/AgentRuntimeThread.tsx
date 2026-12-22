@@ -180,8 +180,8 @@ interface TranscriptInputs {
   /** The session's last replay said it streams the card of a Dispatch message
    *  (`AgentStreamReplay.dispatchCards`). */
   readonly dispatchCards: boolean;
-  /** Dispatch's time as the page read its clock once the stored read it made at a Send's accept
-   *  window's end answered, or undefined before any window ended. */
+  /** Dispatch's time as the page started the last stored read it made at a Send's accept window's
+   *  end that answered, or undefined before any did. */
   readonly windowRead: number | undefined;
   readonly sessionId: string;
   readonly viewer: string | undefined;
@@ -570,9 +570,10 @@ export function AgentRuntimeThread({
   onPickMode: (mode: MessageDeliveryMode) => void;
   /** Hands `body` to the session as a write of its own, as the page's delivery mode stands. */
   onSend: (body: string, again?: string, press?: Event) => void;
-  /** Reads the stored messages again once a Send's accept window has ended, then answers with
-   *  `windowRead`. One function for the life of the page. */
-  onWindowEnd: () => void;
+  /** Reads the stored messages again once a Send's accept window has ended. Resolves true once the
+   *  read answered and `windowRead` holds the time it started, false when it failed. One function
+   *  for the life of the page. */
+  onWindowEnd: () => Promise<boolean>;
   /** Bumped once per message this viewer sent that the session accepted, so their own send takes
    *  them back to the live end (`AgentThread`'s `useLiveFollow`). */
   ownSendCount: number;
@@ -596,8 +597,8 @@ export function AgentRuntimeThread({
   /** The signed-in human's login: their own messages read as theirs, every other one names its
    *  author. */
   viewer: string | undefined;
-  /** Dispatch's time as the page read its clock once the read `onWindowEnd` made answered, or
-   *  undefined before any window ended. */
+  /** Dispatch's time as the page started the last read `onWindowEnd` made that answered, or
+   *  undefined before any did. */
   windowRead: number | undefined;
 }): ReactNode {
   const { messages: streamedMessages, plan, results, subagents, turn } = conversation;
@@ -663,7 +664,9 @@ export function AgentRuntimeThread({
   // A Send's accept window can end while the page receives nothing. The page then reads the
   // stored message again, and the Send moves only on that read, so an accept the session made
   // after the read before keeps it waiting for its take. A reading of Dispatch's clock can bring
-  // the end nearer, so each one arms the timer again; none renders the view.
+  // the end nearer, so each one arms the timer again; none renders the view. A read that answered
+  // gives the view a later `windowRead` and so a new `staleAt`; after one that failed the Send
+  // waits, and the next reading, which says Dispatch answers again, has the page read again.
   const { staleAt } = merged;
   useEffect(() => {
     if (staleAt === undefined) return;
@@ -675,7 +678,9 @@ export function AgentRuntimeThread({
       window.clearTimeout(timer);
       if (now > staleAt) {
         reading = true;
-        onWindowEnd();
+        void onWindowEnd().then((answered) => {
+          reading = answered;
+        });
       } else {
         timer = window.setTimeout(arm, staleAt - now + 1);
       }

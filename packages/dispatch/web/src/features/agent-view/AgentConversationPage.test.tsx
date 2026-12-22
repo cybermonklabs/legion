@@ -410,7 +410,7 @@ function renderLiveView({
     answer(socket, replay ?? [], SESSION, responding ?? true, dispatchCards);
   }
   return Object.assign(queryClient, {
-    answerReads: (next: AgentConversationRead[]) => {
+    answerReads: (next: AgentConversationRead[] | Promise<AgentConversationRead[]>) => {
       thread = next;
     },
     frame: (frame: AgentStreamFrame) => {
@@ -439,8 +439,8 @@ function renderLiveView({
 /** What a test does to a rendered live view after it opened. */
 interface LiveView {
   /** From now on Dispatch's reads of the conversation answer `messages`, which the page has not
-   *  read yet. */
-  answerReads: (messages: AgentConversationRead[]) => void;
+   *  read yet, or, given a promise, answer once it settles. */
+  answerReads: (messages: AgentConversationRead[] | Promise<AgentConversationRead[]>) => void;
   frame: (frame: AgentStreamFrame) => void;
   /** The relay's next answer to whether the session answers on its control subject. */
   respond: (responding: boolean) => void;
@@ -3518,19 +3518,60 @@ test("a Send whose accept window closes with no read after it, to a session that
   });
 });
 
+// A window-end read that fails gives no rows from after the window, so the Send waits on. The
+// next reading of Dispatch's clock, which another of its answers gives, has the page read again.
+test("a Send whose window-end read fails, to a session that does not say it streams cards, waits until a later read answers", async () => {
+  const body = "Start an agent on the cache costs";
+  const { read, stored, storedPlace, view, waiting } = await steerBeforeLater("failed-read", body);
+  const listAgentMessages = api.listAgentMessages as Mock<typeof api.listAgentMessages>;
+  await onFakeClock(async () => {
+    await view.storeThread([read], stored + 1_000);
+    await jump(DELIVERY_ACCEPT_WINDOW_MS - 1_100);
+    const reads = storedReads();
+    listAgentMessages.mockRejectedValueOnce(
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    await jump(200);
+    expect(storedReads()).toBe(reads + 1);
+    expect(drawnTurns()).toEqual(waiting);
+
+    act(() => noteDispatchTime(stored + 61_000));
+    await tick(0);
+    expect(storedReads()).toBe(reads + 2);
+    expect(drawnTurns()).toEqual(storedPlace);
+  });
+});
+
 // A session can accept the Send after the page's last stored read, inside the window. The page
-// reads the stored message again as the window ends and finds the accept, so the Send waits for
-// its take below later rows and never stands at its stored place on the older read.
+// reads the stored message again as the window ends, and a read that starts while that one is
+// out, as an event's refresh does, cancels it; the page moves the Send only on what the last of
+// them finds. The page's read joins the first refresh's read, and a second refresh cancels that
+// one too. The last read finds the accept, so the Send waits for its take below later rows and
+// never stands at its stored place on the older read.
 test("a Send the session accepts after the page's last stored read, to a session that does not say it streams cards, waits through the window's end for its take", async () => {
   const id = "late-accept";
   const body = "Start an agent on the cache costs";
   const { history, later, read, send, stored, view, waiting } = await steerBeforeLater(id, body);
   const accepted = acceptedRead(read, stored + 50_000);
+  const refresh = () =>
+    act(async () => {
+      void view.invalidateQueries({ queryKey: ["agents", SESSION, "messages"] });
+    });
   await onFakeClock(async () => {
     await view.storeThread([read], stored + 1_000);
     await jump(49_000);
-    view.answerReads([accepted]);
+    const newer = Promise.withResolvers<AgentConversationRead[]>();
+    view.answerReads(newer.promise);
+    const reads = storedReads();
     await jump(DELIVERY_ACCEPT_WINDOW_MS - 49_000);
+    expect(storedReads()).toBe(reads + 1);
+    await refresh();
+    await refresh();
+    await tick(0);
+    expect(storedReads()).toBe(reads + 3);
+    expect(drawnTurns()).toEqual(waiting);
+    await act(async () => newer.resolve([accepted]));
+    await tick(0);
     expect(drawnTurns()).toEqual(waiting);
     await view.storeThread([accepted], stored + 65_000);
     await tick(0);
@@ -3546,6 +3587,55 @@ test("a Send the session accepts after the page's last stored read, to a session
 
   reloadWith(view, [history, later, take, reply], false);
   await waitFor(() => expect(drawnTurns()).toEqual(live));
+});
+
+// One reading of Dispatch's clock, taken once the first window's read answered, can be later than
+// a second Send's window end and than an accept the read was served before. The page moves each
+// Send only on a read it started after that Send's window ended, so the second Send waits for the
+// read its own window's end makes, which finds the accept.
+test("a second Send whose accept window ends while the first one's window-end read is out, to a session that does not say it streams cards, waits for the read its own window's end makes", async () => {
+  const first = "Start an agent on the cache costs";
+  const second = "And one on the build times";
+  const { at, held, history, view } = await steerOut(first, { dispatchCards: false });
+  const stored = at + 100;
+  const firstRead = staleAcceptRead("window-a", first, new Date(stored).toISOString());
+  await act(async () => held[0]?.resolve(firstRead.message));
+  const user = userEvent.setup();
+  await type(user, composerInput(), second);
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(held).toHaveLength(2));
+  const secondRead = staleAcceptRead("window-b", second, new Date(stored + 400).toISOString());
+  await act(async () => held[1]?.resolve(secondRead.message));
+  await view.storeThread([firstRead, secondRead]);
+  const later = assistantFrame(2, stored + 10_000, "Written after both Sends were stored");
+  view.frame(later);
+  await screen.findByText("Written after both Sends were stored");
+  const [firstSend, secondSend] = ["dispatch:window-a", "dispatch:window-b"];
+  await waitFor(() =>
+    expect(drawnTurns()).toEqual([history.message.id, later.message.id, firstSend, secondSend])
+  );
+
+  await onFakeClock(async () => {
+    await view.storeThread([firstRead, secondRead], stored + 1_000);
+    await jump(DELIVERY_ACCEPT_WINDOW_MS - 1_100);
+    const served = Promise.withResolvers<AgentConversationRead[]>();
+    view.answerReads(served.promise);
+    const reads = storedReads();
+    // The first window ends at 60.0 s and the page's read of it goes out.
+    await jump(200);
+    expect(storedReads()).toBe(reads + 1);
+    // Dispatch serves that read at 60.25 s, the session accepts the second Send at 60.3 s, and the
+    // answer lands at about 60.55 s, after the second window ended at 60.4 s.
+    await jump(450);
+    view.answerReads([firstRead, acceptedRead(secondRead, stored + 60_300)]);
+    await act(async () => {
+      noteDispatchTime(stored + 60_250);
+      served.resolve([firstRead, secondRead]);
+    });
+    await tick(0);
+    expect(drawnTurns()).toEqual([history.message.id, firstSend, later.message.id, secondSend]);
+    expect(storedReads()).toBe(reads + 2);
+  });
 });
 
 // The page times the window on its own monotonic clock, which a step of the system clock leaves.

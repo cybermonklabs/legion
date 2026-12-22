@@ -370,19 +370,22 @@ export function AgentConversationPage({
   // Seeing them is reading them, so only the view the person is looking at marks them read, as
   // the Agents page's collapsed row does.
   useMarkRepliesRead(sessionId, front ? stored.data : undefined);
-  // Dispatch's time once the stored read made at a Send's accept window's end answered
-  // (`AgentRuntimeThread`). The page holds it, not the view: a render of the page draws the read's
-  // newest answer, so the read's rows reach the view with the time, where a render of the view
-  // alone would draw that time over the rows of the read before.
+  // Dispatch's time as the page started the last stored read made at a Send's accept window's end
+  // that answered (`AgentRuntimeThread`). The page holds it, not the view: a render of the page
+  // draws the read's newest answer, so the read's rows reach the view with the time, where a
+  // render of the view alone would draw that time over the rows of the read before.
   const [windowRead, setWindowRead] = useState<number>();
   const { refetch: readStored } = stored;
-  const onWindowEnd = useCallback(() => {
-    void (async () => {
-      let read = await readStored();
-      // A read that starts while this one is out cancels it, and that one started later still.
-      while (read.isFetching) read = await readStored({ cancelRefetch: false });
-      setWindowRead(dispatchNow());
-    })();
+  const onWindowEnd = useCallback(async () => {
+    // Taken before the read: Dispatch serves it some time after, and a time read once it answered
+    // can be past an accept made after it was served, which its rows do not show.
+    const at = dispatchNow();
+    let read = await readStored();
+    // A read that starts while this one is out cancels it, and that one started later still.
+    while (read.isFetching) read = await readStored({ cancelRefetch: false });
+    if (read.isError) return false;
+    setWindowRead(at);
+    return true;
   }, [readStored]);
   const viewer = useQuery(whoAmIQuery()).data;
   // The header's switch, one at a time; while one waits for the session's answer neither picker
