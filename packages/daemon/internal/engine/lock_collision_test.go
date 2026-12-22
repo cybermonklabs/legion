@@ -50,7 +50,7 @@ func TestHashedKeyCollisionDoesNotDeadlock(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = holder.Rollback(context.Background()) }()
-			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(1208003, hashtext('tree/223148'))`); err != nil {
+			if _, err := holder.Exec(ctx, `select pg_advisory_xact_lock(1208006, hashtext('tree/223148'))`); err != nil {
 				t.Fatal(err)
 			}
 			waiting := func() int {

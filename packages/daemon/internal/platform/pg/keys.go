@@ -41,6 +41,9 @@ type keyData struct {
 // NamespaceLeader is the first half of the leader epoch's two-key lock.
 const NamespaceLeader int32 = 1208002
 
+// The kept pull-request identity migration uses 1208005 outside the Go registry.
+const engineNamespace = "1208006"
+
 // keyTable is the complete inventory. New keys add a two-key namespace here.
 var keyTable = []Key{
 	{&keyData{id: 2, name: "intake_give_up_notice", label: "give_up_notice", form: oneText, namespace: "legion.intake_give_up_notice:", scope: transaction, mode: exclusive, sql: takeGiveUp}},
@@ -62,7 +65,7 @@ var keyTable = []Key{
 	// which treelock.Take calls: TakeLock refuses both.
 	{&keyData{id: 12, name: "tree", label: "tree", form: twoKey, namespace: "1208003", scope: transaction, mode: exclusive, sql: takeTree}},
 	{&keyData{id: 13, name: "barrier", label: "barrier", form: twoKey, namespace: "1208004", scope: transaction, mode: sharedAndExclusive, sql: takeBarrier}},
-	{&keyData{id: 14, name: "engine", label: "engine", form: twoKey, namespace: "1208003", scope: transaction, mode: exclusive, sql: takeEngine}},
+	{&keyData{id: 14, name: "engine", label: "engine", form: twoKey, namespace: engineNamespace, scope: transaction, mode: exclusive, sql: takeEngine}},
 }
 
 var (

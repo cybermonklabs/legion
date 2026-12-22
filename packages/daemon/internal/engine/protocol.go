@@ -90,14 +90,14 @@ func (s *taskScope) project() string {
 
 // runJoined retains the enclosing task's lock set across every level of nested joins.
 func runJoined(ctx context.Context, e *Engine, t *Task, keys []Key) (Done, error) {
-	var held []Key
-	if outer := scopeOf(ctx); outer != nil {
-		held = outer.held
-		if held != nil && !holds(held, keys) {
-			return Done{}, fmt.Errorf("%w: joined task %q asks for keys outside its enclosing task", ErrInvalidTask, t.Name)
-		}
+	outer := scopeOf(ctx)
+	if outer == nil {
+		return Done{}, fmt.Errorf("%w: joined task %q has no enclosing engine task", ErrInvalidTask, t.Name)
 	}
-	scope := &taskScope{engine: e, name: t.Name, keys: keys, held: held, fact: t.Fact, route: t.Route, message: t.message}
+	if !holds(outer.held, keys) {
+		return Done{}, fmt.Errorf("%w: joined task %q asks for keys outside its enclosing task", ErrInvalidTask, t.Name)
+	}
+	scope := &taskScope{engine: e, name: t.Name, keys: keys, held: outer.held, fact: t.Fact, route: t.Route, message: t.message}
 	return scope.result(t.Open(withScope(ctx, scope)))
 }
 

@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  `internal/engine`, the keyed engine every daemon write will run on: `Engine.Submit` runs a task
+  `internal/engine`, a keyed engine for bounded writes: `Engine.Submit` runs a task
   once it heads the queue of each of its keys, one task per key at a time in the order of
   submission, at most `Workers` (8) at once and at most `QueueBound` (1,024) waiting or running; a
   Submit past the bound waits holding nothing, and one whose context ends leaves no place behind.
@@ -8,8 +8,8 @@ body: |-
   called), and the engine refuses a fact no owner answers for. `Engine.Resync`
   reconciles each live key on a period, and `Engine.Series` and `TakePeaks` export the busy
   workers, the keys run on two workers (always 0), the queued tasks and the tree commits in
-  flight. The store gains the `messages` table (20261212051248) and the lock registry the
-  two-key `engine` lock (namespace 1208003). Nothing in production submits a task yet.
+  flight. The engine stores messages and timers separately from the outbox and uses its own
+  advisory lock namespace. No daemon runtime path submits to the engine.
 time: 2026-12-12T02:54:57Z
 custom:
     Issue: INFRA-8385

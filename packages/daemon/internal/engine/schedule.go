@@ -149,10 +149,10 @@ func New(cfg Config) (*Engine, error) {
 // Submit runs t once it heads the queue of each of its keys and a worker is free, and returns
 // when t's Open has returned. It refuses an invalid task (ErrInvalidTask), an unowned fact
 // (ErrUnownedFact), or a nested task that waits outside its enclosing transaction (ErrSelfWait).
-// A Submit inside an open write transaction joins it, without a queue or worker; if it belongs to
-// an engine task, the joined task may use only keys the enclosing task already holds. A Submit
-// whose context ends while it waits leaves no place, key position or connection behind. A task
-// whose Route moved runs again on its new keys, at most MaxReroutes times.
+// A Submit inside an open write transaction joins only an enclosing engine task and can use only
+// the keys that task already holds. A Submit whose context ends while it waits leaves no place,
+// key position or connection behind. A task whose Route moved runs again on its new keys, at most
+// MaxReroutes times.
 func (e *Engine) Submit(ctx context.Context, t Task) (Done, error) {
 	for reroutes := 0; ; reroutes++ {
 		done, err := e.submit(ctx, t)

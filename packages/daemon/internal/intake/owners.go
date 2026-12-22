@@ -31,23 +31,23 @@ func Vocabulary() []Fact {
 		ListenerWake{}, MemoryGuardKill{}, MergeQueueReadDone{}, MergeRead{}, MergeSnapshotRead{}, MergeUnread{},
 		OwedPass{}, OwnersAcceptanceRepair{}, P0BoundChanged{}, PendingBasisRead{}, PlanGiven{}, PodBackstopDue{},
 		ProjectResumed{}, ProjectUpdated{}, PullRequestBranchReadDone{}, PullRequestChecks{}, PullRequestClosed{},
-		PullRequestDequeued{}, PullRequestDraft{}, PullRequestLinkReadDone{}, PullRequestMergeStateUnread{},
-		PullRequestMergeability{}, PullRequestMerged{}, PullRequestMissing{}, PullRequestOpened{},
-		PullRequestReview{}, PullRequestReviewRequests{}, PullRequestSynchronized{}, Push{}, RankDecisionRead{},
-		RankExpired{}, ReparentRead{}, RestartPhase{}, RetroBoundEnded{}, RetroReport{}, RetryOrEscalate{},
+		PullRequestConflictSeen{}, PullRequestDequeued{}, PullRequestDraft{}, PullRequestLinkReadDone{},
+		PullRequestMergeStateUnread{}, PullRequestMergeability{}, PullRequestMerged{}, PullRequestMissing{},
+		PullRequestOpened{}, PullRequestReview{}, PullRequestReviewRequests{}, PullRequestStreamRead{},
+		PullRequestSynchronized{}, PullRequestUnwatched{}, Push{}, RankDecisionRead{}, RankExpired{},
+		ReparentRead{}, RestartPhase{}, RetroBoundEnded{}, RetroReport{}, RetryOrEscalate{},
 		SessionLost{}, SessionStoreFault{}, SignOff{}, SignalDeadline{}, TaskConfirmed{}, TaskJoined{},
 		TaskStopped{}, VolumeNearFull{}, WaitDeclared{}, WaitDue{}, WaitNews{}, WorkerBackgroundStalled{},
 		WorkerSilent{},
 	}
 }
 
-// owned is the owner table. A type's owner is workflow where workflow.Engine.apply has a case for
-// it, else admission where admission's passes name it, else the mirror; MergeRead, which no handler
-// acts on, is workflow's. A type is RetryUnspent where a handler leaves a refusal unspent
-// (Result.Unspent) whose cause can clear while the event id stays the same, Judge where every
-// delivery is judged against the store, and Final otherwise. Two tests hold the policies to the
-// handlers: TestEachArchitectRequestFactRetriesWhenUnspent here and workflow's
-// TestEveryHandlerThatLeavesAFactUnspentRetriesIt.
+// owned records who answers each fact. Workflow owns MergeRead: it records the observation,
+// and admission acts on it in the same transaction. RetryUnspent applies when a handler leaves a
+// refusal unspent (Result.Unspent) whose cause can clear while the event id stays the same.
+// Judge applies when every delivery is judged against the store, and Final applies otherwise.
+// TestEachArchitectRequestFactRetriesWhenUnspent and workflow's TestEveryHandlerThatLeavesAFactUnspentRetriesIt
+// hold those policies to the handlers.
 var owned = []engine.Owned{
 	engine.Own[PlanGiven](OwnerWorkflow, engine.Judge),
 
@@ -124,6 +124,7 @@ var owned = []engine.Owned{
 	engine.Own[PullRequestBranchReadDone](OwnerWorkflow, engine.Final),
 	engine.Own[PullRequestChecks](OwnerWorkflow, engine.Final),
 	engine.Own[PullRequestClosed](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestConflictSeen](OwnerWorkflow, engine.Final),
 	engine.Own[PullRequestDequeued](OwnerWorkflow, engine.Final),
 	engine.Own[PullRequestDraft](OwnerWorkflow, engine.Final),
 	engine.Own[PullRequestLinkReadDone](OwnerWorkflow, engine.Final),
@@ -134,7 +135,9 @@ var owned = []engine.Owned{
 	engine.Own[PullRequestOpened](OwnerWorkflow, engine.Final),
 	engine.Own[PullRequestReview](OwnerWorkflow, engine.Final),
 	engine.Own[PullRequestReviewRequests](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestStreamRead](OwnerWorkflow, engine.Final),
 	engine.Own[PullRequestSynchronized](OwnerWorkflow, engine.Final),
+	engine.Own[PullRequestUnwatched](OwnerWorkflow, engine.Final),
 	engine.Own[Push](OwnerWorkflow, engine.Final),
 	engine.Own[ReparentRead](OwnerWorkflow, engine.Final),
 	engine.Own[RestartPhase](OwnerWorkflow, engine.Final),
