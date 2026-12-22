@@ -39,6 +39,10 @@ type Hooks struct {
 	// ReadHears is called when such a read takes a notification of a publish on the subject it
 	// reads, with that subject; the read drops the notification when it answers false.
 	ReadHears func(ctx context.Context, subject string) bool
+	// PagePassed is told of each pass a read makes of one page, with the subject, the first
+	// sequence the page reads, the pass's number from 1, and whether a pass after the first fell
+	// short of the first pass's last item.
+	PagePassed func(ctx context.Context, subject string, firstSeq uint64, pass int, short bool)
 	// RecordWriting is called before each conditional write of a context record or a dead-letter
 	// record, after its reads, with the record's subject.
 	RecordWriting func(ctx context.Context, subject string)
@@ -135,6 +139,7 @@ func SetHooks(cfg *Config, h Hooks) {
 		readRechecking:      h.ReadRechecking,
 		readSettled:         h.ReadSettled,
 		readHears:           h.ReadHears,
+		pagePassed:          h.PagePassed,
 		recordWriting:       h.RecordWriting,
 		bucketWriting:       h.BucketWriting,
 		bucketWritten:       h.BucketWritten,
@@ -297,6 +302,11 @@ func ScopePermits(scope string, readOnly, approveOnly bool, projects []string, o
 // ReadSettle is how long a waiting read waits, after a read that followed its setup or a
 // notification and found nothing, to read the store once more (readSettle).
 const ReadSettle = readSettle
+
+// SetSinglePageReadForTest makes s read each stored-read page in one pass where on is true, the
+// double read off, and in its passes again where false (readOnce). It is a switch for a test's run
+// alone, and no setting.
+func SetSinglePageReadForTest(s *Service, on bool) { s.singlePageRead.Store(on) }
 
 // SweepWatermarkForTest is roleSubject's sweep watermark as s reads it (sweepWatermark).
 func SweepWatermarkForTest(s *Service, ctx context.Context, roleSubject string) (uint64, error) {

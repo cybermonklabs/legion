@@ -1,6 +1,7 @@
 package catchup
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -30,9 +31,10 @@ const (
 	// readsBound bounds a read's reads of the store apart from its wait: they end within
 	// readsBound of the wait's end, so a read is answered within its wait and readsBound, and the
 	// read of the store made as the wait ends has readsBound to run, never a context the wait's
-	// end has expired. A page is up to native.StoredReadPageMaxItems leader reads, after a since
-	// start's leader read for each halving of the subject's sequences, each a round trip to the
-	// stream's leader: 30 seconds holds them on a loaded cluster.
+	// end has expired. A page is a pass of up to native.StoredReadPageMaxItems leader reads, read
+	// again through its last item and, after a short second pass, once more (readAgain), after a
+	// since start's leader read for each halving of the subject's sequences, each a round trip to
+	// the stream's leader: 30 seconds holds them on a loaded cluster.
 	readsBound = 30 * time.Second
 	// readSettle is how long a waiting read waits, after a read that followed its wait's setup or
 	// a notification and found nothing, to read the store once more whatever its notifications
@@ -96,13 +98,20 @@ func badRequest() *listenerwire.CatchupRefusal {
 // read back to read the head and decide its scope, the subject's visibility and the page again,
 // and a fence with no acknowledgement answers unavailable. Its bounds hold from the moment it takes
 // the request (readBounds), the reads that decide its scope and visibility and every read again
-// included. A store read that fails is answered unavailable.
+// included. A store read that fails is answered unavailable. A stop ends the read's wait, and the
+// read, admitted before it, still writes its fence and answers its page within the drain
+// (finishingPinned).
 func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, request listenerwire.CatchupStoredReadRequest) (listenerwire.CatchupStoredReadAnswer, bool) {
 	refuse := func(refusal *listenerwire.CatchupRefusal) (listenerwire.CatchupStoredReadAnswer, bool) {
 		return listenerwire.CatchupStoredReadAnswer{RequestID: request.RequestID, Refusal: refusal}, true
 	}
 	ctx, cancel, waitEnds := readBounds(ctx, time.Duration(request.WaitMs)*time.Millisecond)
 	defer cancel()
+	// A stop ends ctx, and with it the read's wait; the fence that finishes the read keeps the
+	// read's own bound alone, and Stop's close of its connections at the drain limit ends it there.
+	deadline, _ := ctx.Deadline()
+	finish, cancelFinish := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	defer cancelFinish()
 	kind, _, _ := strings.Cut(strings.TrimPrefix(req.Subject(), readPrefix), ".")
 	var sid, cid string
 	switch listenerwire.CatchupStoredReadKind(kind) {
@@ -140,9 +149,9 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 		if err != nil {
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
-		conn, err := s.pinned()
+		conn, err := s.finishingPinned()
 		if err == nil {
-			err = s.readFence(ctx, conn, h, readFenceStoredRead)
+			err = s.readFence(finish, conn, h, readFenceStoredRead)
 		}
 		switch {
 		case err == nil:
@@ -151,6 +160,19 @@ func (s *Service) serveStoredRead(ctx context.Context, req *bus.ServiceRequest, 
 			return refuse(s.readRefusal(err, req.Subject(), request.RequestID))
 		}
 	}
+}
+
+// finishingPinned is the pinned client that a stored read writes its fence on (readFence): pinned's
+// client, also once Stop has begun, since a read admitted before the stop finishes within the drain
+// and Stop leaves that client standing until each read in flight has answered or the drain limit
+// has passed.
+func (s *Service) finishingPinned() (*bus.Client, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pinnedClient != nil && s.pinnedClient.Connected() {
+		return s.pinnedClient, nil
+	}
+	return nil, refusedWith(listenerwire.CatchupRefusalUnavailable)
 }
 
 // serveDaemonRead is a Legion daemon's trusted read, envoy.catchup.v1.read.daemon.<token>, where
@@ -597,13 +619,14 @@ func (s *Service) streamState(ctx context.Context, name string) (streamState, er
 	return streamState{identity: status.ID, first: status.FirstSequence, last: status.LastSequence}, nil
 }
 
-// readOnce reads r once into a page: it reads the stream's state, takes the cursor and gap of r's
-// start under it (startCursor), and reads r's subject after the cursor up to the stream's last
-// sequence, one leader read for each item. An item r.keep does not keep is held back. The page
-// takes each kept item while native.StoredReadPageTake, under budget and r.max, takes it, and
-// stops at the first it would not, so its next_seq, the last item it took or held back, keeps
-// every item after it. A gap's first_seq is the page's first item, or the stream's last sequence
-// and one when the page holds none.
+// readOnce reads r into a page once: it reads the stream's state, takes the cursor and gap of r's
+// start under it (startCursor), and makes the page's first pass (readPass), which reads r's
+// subject after the cursor up to the stream's last sequence and stops before the first kept item
+// the page would not take. A page of ENVOY_NOTIFICATIONS that the first pass returned items for is
+// read again through the first pass's last item (readAgain), unless a test turned the double read
+// off (singlePageRead), and its candidate set is the union of its passes. The page takes the
+// largest prefix of that set that its bounds take (takePage). A gap's first_seq is the page's
+// first item, or the stream's last sequence and one when the page holds none.
 func (s *Service) readOnce(ctx context.Context, r pageRead, budget int64) (native.StoredReadPage, uint64, error) {
 	state, err := s.streamState(ctx, r.stream)
 	if err != nil {
@@ -613,48 +636,176 @@ func (s *Service) readOnce(ctx context.Context, r pageRead, budget int64) (nativ
 	if err != nil {
 		return native.StoredReadPage{}, 0, err
 	}
-	page := native.StoredReadPage{StreamID: state.identity, NextSeq: cursor}
-	var sizes []int64
-	heldBack := uint64(0)
-	for next := cursor + 1; len(page.Messages) < r.max && next <= state.last; {
-		msg, err := s.store.NextBySubject(ctx, r.stream, r.subject, next)
-		if errors.Is(err, bus.ErrNoMessage) {
-			break
-		}
-		if err != nil {
-			return native.StoredReadPage{}, 0, err
-		}
-		if msg.Sequence > state.last {
-			break
-		}
-		next = msg.Sequence + 1
-		if r.keep != nil && !r.keep(msg) {
-			heldBack++
-			page.NextSeq = msg.Sequence
-			continue
-		}
-		item := native.StoredReadItem{Seq: msg.Sequence, Subject: msg.Subject, StoredAt: msg.Time, Envelope: msg.Data}
-		size, err := native.StoredReadItemBytes(item)
-		if err != nil {
-			return native.StoredReadPage{}, 0, fmt.Errorf("measure the item %d of %s: %w", msg.Sequence, r.stream, err)
-		}
-		taken, err := native.StoredReadPageTake(append(slices.Clip(sizes), size), budget, r.max)
-		if err != nil {
-			return native.StoredReadPage{}, 0, err
-		}
-		if taken <= len(sizes) {
-			break
-		}
-		sizes = append(sizes, size)
-		page.Messages = append(page.Messages, item)
-		page.NextSeq = msg.Sequence
+	items, _, err := s.readPass(ctx, r, cursor, state.last, budget, nil)
+	if err != nil {
+		return native.StoredReadPage{}, 0, err
 	}
+	s.hooks.pagePass(ctx, r.subject, cursor+1, 1, false)
+	if r.stream == bus.Stream && len(items) > 0 && !s.singlePageRead.Load() {
+		if items, err = s.readAgain(ctx, r, cursor, items); err != nil {
+			return native.StoredReadPage{}, 0, err
+		}
+	}
+	page, heldBack, err := takePage(r, items, cursor, budget)
+	if err != nil {
+		return native.StoredReadPage{}, 0, err
+	}
+	page.StreamID = state.identity
 	if gapKind != "" {
 		first := state.last + 1
 		if len(page.Messages) > 0 {
 			first = page.Messages[0].Seq
 		}
 		page.Gap = &native.CatchupGap{Kind: gapKind, FirstSeq: first}
+	}
+	return page, heldBack, nil
+}
+
+// passItem is an item a pass of a page returned: whether the page keeps it (pageRead.keep), an
+// item it does not keep being held back, and its encoded size on the page
+// (native.StoredReadItemBytes), 0 until measured.
+type passItem struct {
+	item native.StoredReadItem
+	kept bool
+	size int64
+}
+
+// readPass is one pass of a page: it reads r's subject after cursor through the sequence through,
+// one leader read for each item, in sequence order, and reports whether it returned the item at
+// through. A first pass, given no known items, decides each item by r.keep, measures each kept one
+// and stops before the first the page would not take after those it returned
+// (native.StoredReadPageTake, under budget and r.max), so its last item is the page's. A later pass
+// reads through and returns only the items that known, those the page's earlier passes returned in
+// sequence order, does not hold, so r.keep, which counts each GitHub copy it holds back
+// (repositoryVisible), decides each item of the page once.
+func (s *Service) readPass(ctx context.Context, r pageRead, cursor, through uint64, budget int64, known []passItem) ([]passItem, bool, error) {
+	var items []passItem
+	var sizes []int64
+	read := cursor
+	for next := cursor + 1; next <= through && !(known == nil && len(sizes) == r.max); {
+		msg, err := s.store.NextBySubject(ctx, r.stream, r.subject, next)
+		if errors.Is(err, bus.ErrNoMessage) {
+			break
+		}
+		if err != nil {
+			return nil, false, err
+		}
+		if msg.Sequence > through {
+			break
+		}
+		next, read = msg.Sequence+1, msg.Sequence
+		if _, found := slices.BinarySearchFunc(known, msg.Sequence, func(p passItem, seq uint64) int { return cmp.Compare(p.item.Seq, seq) }); found {
+			continue
+		}
+		item := passItem{
+			item: native.StoredReadItem{Seq: msg.Sequence, Subject: msg.Subject, StoredAt: msg.Time, Envelope: msg.Data},
+			kept: r.keep == nil || r.keep(msg),
+		}
+		if known == nil && item.kept {
+			if item.size, err = native.StoredReadItemBytes(item.item); err != nil {
+				return nil, false, fmt.Errorf("measure the item %d of %s: %w", msg.Sequence, r.stream, err)
+			}
+			taken, err := native.StoredReadPageTake(append(slices.Clip(sizes), item.size), budget, r.max)
+			if err != nil {
+				return nil, false, err
+			}
+			if taken <= len(sizes) {
+				break
+			}
+			sizes = append(sizes, item.size)
+		}
+		items = append(items, item)
+	}
+	return items, read == through, nil
+}
+
+// readAgain reads a page of ENVOY_NOTIFICATIONS again from cursor through the last item of first,
+// what the page's first pass returned, and answers the union of its passes in sequence order. A
+// stored read serves producers' subjects there, whose writes name no predecessor, so no item shows
+// that a pass passed over one before it, as a pass does where its server's cached lookup of a
+// record fails. A later pass counts only when it returns that last item, a held-back one included,
+// which shows that its server applied the whole range; one that does not is short, and is made
+// once more. A miss that the second or third pass heals, an item the first passed over or a short
+// second pass, counts page healed; a third pass that is short too counts page persisting and
+// answers errReadMissPersisting.
+func (s *Service) readAgain(ctx context.Context, r pageRead, cursor uint64, first []passItem) ([]passItem, error) {
+	last := first[len(first)-1].item.Seq
+	items := first
+	for pass := 2; pass <= 3; pass++ {
+		missed, reached, err := s.readPass(ctx, r, cursor, last, 0, items)
+		if err != nil {
+			return nil, err
+		}
+		s.hooks.pagePass(ctx, r.subject, cursor+1, pass, !reached)
+		items = unionOf(items, missed)
+		if reached {
+			if pass > 2 || len(items) > len(first) {
+				s.countReadMiss(ReadMissPage, ReadMissHealed)
+			}
+			return items, nil
+		}
+	}
+	s.countReadMiss(ReadMissPage, ReadMissPersisting)
+	return nil, fmt.Errorf("the second and third reads of the page of %s in %s after %d each fell short of %d: %w", r.subject, r.stream, cursor, last, errReadMissPersisting)
+}
+
+// unionOf is a and b, each in sequence order with no item in common, merged in sequence order: a
+// itself where b is empty.
+func unionOf(a, b []passItem) []passItem {
+	if len(b) == 0 {
+		return a
+	}
+	union := make([]passItem, 0, len(a)+len(b))
+	for len(a) > 0 && len(b) > 0 {
+		if a[0].item.Seq < b[0].item.Seq {
+			union, a = append(union, a[0]), a[1:]
+		} else {
+			union, b = append(union, b[0]), b[1:]
+		}
+	}
+	return append(append(union, a...), b...)
+}
+
+// takePage is the page of items, a page's candidate set in sequence order after cursor, and the
+// count of the items it holds back: each kept item while native.StoredReadPageTake, under budget
+// and r.max, takes it, which is the set's largest prefix that fits, and each item r.keep does not
+// keep before the first kept item it leaves out. Its next_seq, the last item it took or held back
+// and cursor where it holds none, stops before the first kept item it leaves out, so the next page
+// returns it.
+func takePage(r pageRead, items []passItem, cursor uint64, budget int64) (native.StoredReadPage, uint64, error) {
+	sizes := make([]int64, 0, len(items))
+	for i := range items {
+		if !items[i].kept {
+			continue
+		}
+		if items[i].size == 0 {
+			size, err := native.StoredReadItemBytes(items[i].item)
+			if err != nil {
+				return native.StoredReadPage{}, 0, fmt.Errorf("measure the item %d of %s: %w", items[i].item.Seq, r.stream, err)
+			}
+			items[i].size = size
+		}
+		sizes = append(sizes, items[i].size)
+	}
+	taken, err := native.StoredReadPageTake(sizes, budget, r.max)
+	if err != nil {
+		return native.StoredReadPage{}, 0, err
+	}
+	page := native.StoredReadPage{NextSeq: cursor}
+	if taken > 0 {
+		page.Messages = make([]native.StoredReadItem, 0, taken)
+	}
+	heldBack := uint64(0)
+	for _, read := range items {
+		switch {
+		case !read.kept:
+			heldBack++
+		case len(page.Messages) == taken:
+			return page, heldBack, nil
+		default:
+			page.Messages = append(page.Messages, read.item)
+		}
+		page.NextSeq = read.item.Seq
 	}
 	return page, heldBack, nil
 }

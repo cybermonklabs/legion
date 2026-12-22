@@ -200,6 +200,9 @@ type Service struct {
 	// readMisses counts each read made again after a "no message", by reader and outcome
 	// (countReadMiss).
 	readMisses *metrics.Counter
+	// singlePageRead makes each stored-read page one pass, for a test that measures the read with
+	// its double read off (readOnce); production never sets it.
+	singlePageRead atomic.Bool
 	// githubWithheld counts the GitHub copies a stored read held back, by reason
 	// (repositoryVisible).
 	githubWithheld *metrics.Counter

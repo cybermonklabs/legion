@@ -54,6 +54,10 @@ type hooks struct {
 	// a server that had not yet learnt of the subscription never sent; nil hears every
 	// notification.
 	readHears func(ctx context.Context, subject string) bool
+	// pagePassed is told of each pass a read makes of one page (readOnce), with the subject, the
+	// first sequence the page reads, the pass's number from 1, and whether a pass after the first
+	// fell short of the first pass's last item, so a test counts the leader passes of each page.
+	pagePassed func(ctx context.Context, subject string, firstSeq uint64, pass int, short bool)
 	// recordWriting is called before each conditional write of a context record or a dead-letter
 	// record, after the reads the write is conditional on, with the record's subject: a write
 	// stored here lands after those reads, so the service's write is refused and decides again on
@@ -215,6 +219,12 @@ func (h hooks) readNotifiedOnly(ctx context.Context, subject string) {
 
 func (h hooks) notificationHeard(ctx context.Context, subject string) bool {
 	return h.readHears == nil || h.readHears(ctx, subject)
+}
+
+func (h hooks) pagePass(ctx context.Context, subject string, firstSeq uint64, pass int, short bool) {
+	if h.pagePassed != nil {
+		h.pagePassed(ctx, subject, firstSeq, pass, short)
+	}
 }
 
 func (h hooks) recordWrites(ctx context.Context, subject string) {
