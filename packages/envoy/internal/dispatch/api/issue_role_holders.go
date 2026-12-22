@@ -791,19 +791,29 @@ func putIssueRoleHoldersFrom[A any](
 	for index, record := range storedV1 {
 		foldRoles[index], foldSessions[index], foldAts[index] = record.Role, record.Session, record.RecordedAt
 	}
+	// A write that only repairs the copy in issue_role_holders that a roll left behind the
+	// by-session set (TestRoleHolderV2ChecksRepairADriftedFold) changes no pair of the answered fold,
+	// so it neither raises the revision nor appends the event.
+	foldChanged := !sameRoleHolders(previous, storedV1)
 
 	// The writes, the whole of the xid window. Clear the by-session set and each pair of the fold the
-	// new fold does not hold in one statement: the delete of issue_role_holders is the main
-	// statement, the delete of the by-session set its data-modifying CTE. The mirror trigger and the
-	// revision triggers these deletes fire skip, since the transaction set their markers.
+	// new fold does not hold, and raise the revision where the fold changes, in one statement: the
+	// delete of issue_role_holders is the main statement, the delete of the by-session set and the
+	// raise its data-modifying CTEs, so the raise adds no statement to the window. The mirror trigger
+	// and the revision triggers these deletes fire skip, since the transaction set their markers.
 	if _, err := tx.Exec(r.Context(), `
 		with cleared_sessions as (
 			delete from issue_role_session_holders where issue_key = $1
+		), revised as (
+			insert into issue_role_holder_revisions as r (issue_key, revision, xid)
+			select $1::text, 1, pg_current_xact_id() where $4::boolean
+			on conflict (issue_key) do update set revision = r.revision + 1, xid = excluded.xid
+				where r.xid <> excluded.xid
 		)
 		delete from issue_role_holders h
 		where h.issue_key = $1
 			and (h.role, h.session) not in (select f.role, f.session from unnest($2::text[], $3::text[]) as f(role, session))
-	`, issue, foldRoles, foldSessions); err != nil {
+	`, issue, foldRoles, foldSessions, foldChanged); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -839,19 +849,7 @@ func putIssueRoleHoldersFrom[A any](
 		}
 	}
 	var changed []model.Event
-	// A write that only repairs the copy in issue_role_holders that a roll left behind the
-	// by-session set (TestRoleHolderV2ChecksRepairADriftedFold) changes no pair of the answered fold,
-	// so it neither raises the revision nor appends the event.
-	if !sameRoleHolders(previous, storedV1) {
-		if _, err := tx.Exec(r.Context(), `
-			insert into issue_role_holder_revisions as r (issue_key, revision, xid)
-			values ($1, 1, pg_current_xact_id())
-			on conflict (issue_key) do update set revision = r.revision + 1, xid = excluded.xid
-				where r.xid <> excluded.xid
-		`, issue); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
+	if foldChanged {
 		revision++
 		event, err := s.appendEvent(r.Context(), tx, issueOwner(issue).event("issue.role_holders_changed", writer.actor,
 			issueRoleHoldersChange{Key: issue, Holders: storedV1, PreviousHolders: previous}))

@@ -378,6 +378,13 @@ func (rig *fenceRig) checkingRegistration(t *testing.T, clk *clocktest.Fake, adm
 	if admission != nil {
 		instance.AfterFenceRow = admission.pass
 	}
+	// Registration needs the build's assets published (processes' tryRegister), so publish the row
+	// it reads.
+	if _, err := rig.database.Pool.Exec(context.Background(), `
+		insert into dashboard_builds (build, entry, owner_lock_protocol) values ($1, '', $2)
+		on conflict do nothing`, instance.DashboardBuild, store.OwnerLockProtocol); err != nil {
+		t.Fatalf("publish the dashboard build %s: %v", instance.DashboardBuild, err)
+	}
 	registration, err := processes.Register(context.Background(), rig.database.Pool, instance, nil)
 	if err != nil {
 		t.Fatalf("register a process of this build: %v, want it admitted", err)
