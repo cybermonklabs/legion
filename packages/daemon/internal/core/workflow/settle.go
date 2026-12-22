@@ -218,17 +218,7 @@ func SignedOff(s State, t Task) bool {
 // acceptance is t's first step, as on the line of a task that implements nothing whose one step is
 // the owner's acceptance (the engine's acceptedReport).
 func acceptedReport(s State, t Task) Handoff {
-	step, before := stepAt(t, t.At-1)
-	if !before {
-		return Handoff{}
-	}
-	row := rowAt(s.Rows, t.ID, t.At-1, step.Role)
-	word, writer := handoffOf(step.Phase)
-	if writer != step.Role {
-		word = ""
-	}
-	return Handoff{Word: word, Version: row.Version, Role: row.Role, Session: row.Session, Head: row.Commit, Verdict: row.Verdict,
-		Summary: row.Summary, Body: row.Report, Record: row.Record}
+	return reportAt(s, t, t.At-1)
 }
 
 // settleStart is the settle before a start of starting's task at its place (EventSettleStart, the
@@ -380,7 +370,13 @@ func (st *stepping) releaseHeldRetro() {
 // lastReport is the report of t's last step, which the pass of that step carries into the place
 // after it: its row's handoff, named by its phase's word where the step's role writes that record.
 func lastReport(s State, t Task) Handoff {
-	place := stepCount(t)
+	return reportAt(s, t, stepCount(t))
+}
+
+// reportAt is the report of the step at place on t's line: its row's handoff, every field of it,
+// named by its phase's word where the step's role writes that record; none where place is no step
+// of the line (stepAt). acceptedReport and lastReport read a step's report through it alone.
+func reportAt(s State, t Task, place int64) Handoff {
 	step, ok := stepAt(t, place)
 	if !ok {
 		return Handoff{}
