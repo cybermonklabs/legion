@@ -550,7 +550,7 @@ func TestEachPlacementStartsItsOwnCalls(t *testing.T) {
 
 // A stop with no code defaults to cancelled. An invalid code is refused, and an accepted stop
 // refuses a later start of its turn's calls.
-func TestACancelAppliedKeepsItsCode(t *testing.T) {
+func TestACancelAppliedDefaultsToCancelledAndStopsLaterStarts(t *testing.T) {
 	t.Parallel()
 	l := openLog(t, time.Minute)
 	ctx := testwait.Context(t)

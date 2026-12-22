@@ -145,6 +145,7 @@ func Call(ctx context.Context, req CallRequest) (CallResult, error) {
 	if err != nil {
 		return CallResult{}, err
 	}
+	// The newest message takes the fourth mark, as a Run's first call gives it (run.prepareStep).
 	if c.marksNewest(req.NoCache, c.messages) {
 		markCache(c.messages, len(c.messages)-1)
 	}
