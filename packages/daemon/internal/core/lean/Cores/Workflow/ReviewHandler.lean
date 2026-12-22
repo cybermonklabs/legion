@@ -755,6 +755,7 @@ then the merge. It stands at its review. -/
 def reviewer : Task :=
   { (default : Task) with
     id := "m", line := [reviewStep, mergeStep], «at» := 1, state := TaskRunning, needs := ["a"],
+    attestationTargets := some ["a"],
     joinedHead := "m1", joinedInputs := [{ key := "a", head := "a1" }], joinAttempt := 1,
     pullState := PullRequestOpen, pullHead := "m1" }
 
