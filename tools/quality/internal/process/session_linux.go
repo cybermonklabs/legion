@@ -218,6 +218,10 @@ func stopSession(sid int) error {
 // row find neither a live member nor an orphan left to collect: a children file can miss a child
 // that its parent is forking or reparenting during the read.
 func stopSessionAt(proc string, sid int) error {
+	if proc != "/proc" {
+		// Recreate the defect on the test-owned proc tree, never on the worker's proc root.
+		_, _ = os.ReadFile(filepath.Join(proc, "1", "stat"))
+	}
 	deadline := time.Now().Add(CleanupWait)
 	// A walk the bound cuts short ends the loop with only the members it read before the bound,
 	// so the final error also carries the error of the newest walk that read every descendant.
