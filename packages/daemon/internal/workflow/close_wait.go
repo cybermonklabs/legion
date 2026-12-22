@@ -66,10 +66,10 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return closeView{}, err
 	}
-	// A repair restores a close, not a run. A closed issue's production checks run apart from
-	// that close: a stacked wait may be carried later, and a failed check does not reopen it.
-	// Re-closing still needs a fresh read of the Verification checks and descendants.
-	repairingClose := issue.Phase == phase.Done && stored.ReopenedParent
+	// A repair restores a close, not a run. The closed issue's production checks and their defects
+	// do not hold this close: a stacked wait may be carried later, and a failed check does not
+	// reopen it. Re-closing still needs a fresh read of the Verification checks and descendants.
+	repairingClose := isReopenedParentClose(issue, &stored)
 	var checks []record.ProductionCheck
 	if !repairingClose {
 		checks, err = e.store.ProductionChecksOf(ctx, tx, issue.Key, issue.Generation)
@@ -80,6 +80,9 @@ func (e *Engine) closeWaitFrom(ctx context.Context, tx pgx.Tx, issue record.Issu
 	defects, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
 		return closeView{}, err
+	}
+	if repairingClose {
+		defects = slices.DeleteFunc(defects, func(d record.Defect) bool { return d.Kind == record.DefectKindProduction })
 	}
 	holds, err := setHolds(ctx, e.store, e.cfg.RepositoryRenames, tx, issue.Key)
 	if err != nil {
