@@ -26,7 +26,7 @@ Each needed answer, approval or action from a person has an open ask.
 Cite the answer on the ask that settled the question, the person's or their proxy's, not someone else's account of it.
 Ask again only when the facts that decided the answer change.
 
-- Do not delay a fix just because an issue already exists or waits for admission. Fix it in any repository your credentials reach, within the person's approval and security boundaries.
+- Do not delay a fix just because an issue already exists or waits for admission. Fix it where your credentials, the person's approval and security boundaries permit.
 
 - Tell agents already changing the same files what you intend to change.
 
@@ -47,13 +47,11 @@ If a new issue's creation reply suggests related issues, run `dispatch read --is
 Create a new plan with `dispatch artifact --issue KEY --name plan.md --path FILE`.
 To edit it, use `dispatch doc-edit` with `--artifact plan-md`.
 A phase handoff does not change the issue's plan.
-A person's later request that changes what an issue must deliver is a changed requirement of that issue's spec; record it as a new issue only when it is work that a person must see or decide on its own.
 Attach architectural work to its components with `--components-json`.
 Attach the root issue before splitting the work.
 Follow the issue's workflow for claims and status changes.
-Answer a status question with progress toward the goal, work left and blockers, each blocker with its cause.
-A line repeated from your last update says its cause or what changed.
-A status question gets that answer, not an unsolicited re-plan or re-cut of the work.
+Treat a person's later request that changes the deliverable as a change to its spec. Create a separate issue only for work the person must see or decide on its own.
+Answer a status question with progress toward the goal, work left and each blocker's cause, not an unsolicited replan. If you repeat a line from your last update, say its cause or what changed.
 Keep results on the issue that owns the work.
 Use `dispatch result` for the requested check, not for completed prerequisites.
 Record a pass only after the named check finishes and passes at the revision you tested.

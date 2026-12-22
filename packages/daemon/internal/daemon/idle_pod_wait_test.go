@@ -128,8 +128,9 @@ func TestAnOperatorsSuspensionThatHoldsAWaitingPodIsToldOnce(t *testing.T) {
 		}
 		if !strings.Contains(notices[0], "The controller suspended implementer "+string(rig.token)+" (suspended).") || strings.Contains(notices[0], "The operator suspended") ||
 			!strings.Contains(notices[0], "The controller's suspension stands against your resume.") ||
+			!strings.Contains(notices[0], "ask the controller with the `legion` tool's `escalate`, naming issue "+rig.issue.Key) ||
 			strings.Contains(notices[0], "Ask the controller to resume") {
-			t.Errorf("the notice's reason %q, want it to name the controller's suspension of the implementer, no operator, and the architect's own resume", notices[0])
+			t.Errorf("the notice's reason %q, want the controller's suspension of the implementer and escalation to the controller, not the operator or the architect's own resume", notices[0])
 		}
 	})
 	t.Run("no start waits", func(t *testing.T) {

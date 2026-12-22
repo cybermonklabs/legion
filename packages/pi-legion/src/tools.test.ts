@@ -4135,7 +4135,12 @@ test("an architect resumes an agent of its own issue with its own grant", async 
   expect(LegionClaimRequest.safeParse(posted[1]?.[1]).success).toBeTrue();
 
   const claim = "legion-legion-legion-209-tester-2";
-  const resumedByClaim = await run({ op: "resume_agent", issue: "LEGION-209", role: "tester", claim });
+  const resumedByClaim = await run({
+    op: "resume_agent",
+    issue: "LEGION-209",
+    role: "tester",
+    claim,
+  });
   expect(resumedByClaim.isError).toBeUndefined();
   expect(posted[3]).toEqual([
     resumeRoute,
@@ -4148,7 +4153,7 @@ test("an architect resumes an agent of its own issue with its own grant", async 
     [{ op: "resume_agent", issue: "LEGION-209", role: "controller" }, "resume_agent requires role"],
     [
       { op: "resume_agent", issue: "LEGION-209", role: "tester", reason: "why" },
-      'resume_agent does not accept field "reason"; it takes issue, role',
+      'resume_agent does not accept field "reason"; it takes issue, role, claim',
     ],
   ] as const) {
     const result = await run(parameters);

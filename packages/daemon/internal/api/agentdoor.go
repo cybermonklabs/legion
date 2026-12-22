@@ -12,9 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ClaimRequest names an agent by issue and role, optionally selecting its claim or plan task,
-// under the caller's controller grant or, for the resume, the grant of the architect that owns
-// Issue. A role shared by multiple non-retired claims requires a claim token or a plan task.
+// ClaimRequest names an agent by issue and role, optionally selecting its claim or plan task.
+// A role shared by multiple non-retired claims requires a claim token or a plan task.
+// Every action accepts the project's controller grant. Resume also accepts the grant of the architect that owns the issue.
 type ClaimRequest struct {
 	GrantID  string `json:"grantId"`
 	Issue    string `json:"issue"`

@@ -242,9 +242,8 @@ async function confirmPodRelease(
   }
 }
 
-/** The agent an agent action names, by its issue and its role, and by its claim token where the
- * role has several claims, validated whole before its grant is minted; the controller's own claim,
- * which holds no issue, is no step role. */
+/** The issue, role and optional claim token are validated before a grant is minted. The
+ * controller's own claim, which holds no issue, is no step role. */
 function namedAgent(
   parameters: Record<string, unknown>,
   operation: AgentAction
@@ -256,9 +255,8 @@ function namedAgent(
       `${operation} requires role ${LEGION_ROLES.join(", ")} or a role of the deployment`
     );
   }
-  return parameters.claim === undefined
-    ? { issue, role }
-    : { issue, role, claim: requiredString(parameters, operation, "claim") };
+  if (parameters.claim === undefined) return { issue, role };
+  return { issue, role, claim: requiredString(parameters, operation, "claim") };
 }
 
 /** Posts one agent action, its grant minted, and answers the daemon's answer whole. */
@@ -813,9 +811,7 @@ function toolSchema(pi: PiApi): unknown {
     role: z.string().regex(STEP_ROLE_PATTERN).optional(),
     claim: z
       .string()
-      .describe(
-        "The claim token from read_state or from the daemon's refusal of an ambiguous role, selecting one agent for an agent action"
-      )
+      .describe("The claim token selecting one agent when an issue has multiple claims for a role")
       .optional(),
     // The give-ups replay_give_up and discard_give_up take: one record by its id, or a consumer's
     // open records through a stream sequence, checked whole before a grant is minted
@@ -1349,7 +1345,7 @@ export function createLegionTool(deps: {
         "Use replace_pod when a notice about the pod tells you to ask for another update round. " +
         "Use confirm_pod_release only after a person answers Done in Dispatch on an ask that names the exact pod uid. " +
         "Do not confirm a release on your own judgment. " +
-        "Use resume_agent (issue, role) when a notice about the pod tells you that no role of the issue runs in the pod, " +
+        "Use resume_agent (issue, role, and claim if the role has multiple claims) when a notice about the pod tells you that no role of the issue runs in the pod, " +
         "or when your work needs a suspended agent of the issue. Your resume_agent lifts only a suspension the daemon placed " +
         "(the workflow's own suspend, a root's exit, an idle pod's release). It is refused for a suspension the controller " +
         "placed (SUSPENDED_BY_CONTROLLER) or the operator placed (SUSPENDED_BY_OPERATOR); the answer names who placed it and resumes it. " +

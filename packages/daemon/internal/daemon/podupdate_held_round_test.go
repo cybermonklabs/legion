@@ -89,9 +89,9 @@ func toldOn(t *testing.T, told map[string][]record.Notice, topic string) record.
 
 // A round held past its bound by the operator's or the controller's suspension is told to the
 // issue's architect alone, and the controller's role topic gets nothing: the architect decides what
-// its tree does while the pod waits, asks a person to lift an operator's hold and resumes an agent
-// the controller holds itself. The notice names the held agent, its holder and who lifts the hold,
-// and lists every claim the round asks.
+// its tree does while the pod waits, asks a person to lift an operator's hold, and escalates a
+// controller's hold to the controller. The notice names the held agent, its holder and who lifts
+// the hold, and lists every claim the round asks.
 //
 // The negative control is the controller's role topic, whose live holder takes every controller
 // notice the sweep writes, and which this test holds to none.
