@@ -46,24 +46,26 @@ func (s *heldReplicaStore) PolicyIdentity(context.Context) (policyrev.Head, erro
 }
 
 // TestAReplicaBeatNeverLandsAfterALaterOffer: a beat that took the row offering snapshot one is
-// held in its write while the process announces snapshot two. The announcement lands only after
-// the beat, so the row the database keeps last offers snapshot two, and no beat brings back an
-// offer the process has replaced. (The named revert: take the row to beat outside the writes
-// lock, and the held beat lands snapshot one last.)
+// held in its write while the process announces snapshot two. The beat holds the writes lock for
+// the whole write, so the announcement lands only after it, and the row the database keeps last
+// offers snapshot two: no beat brings back an offer the process has replaced. (The named revert:
+// release the writes lock before the store's write, and the lock is free while the beat is held.)
 func TestAReplicaBeatNeverLandsAfterALaterOffer(t *testing.T) {
 	t.Parallel()
 	st := &heldReplicaStore{entered: make(chan struct{}, 1)}
 	serving, end := context.WithCancel(t.Context())
 	r := newPolicyReplica(st, "https://a.example")
 	r.serving = serving
-	t.Cleanup(func() { end(); r.Ended() })
+	hold := make(chan struct{})
+	var released sync.Once
+	release := func() { released.Do(func() { close(hold) }) }
+	t.Cleanup(func() { release(); end(); r.Ended() })
 	offer := func(snapshot string) policy.Candidacy {
 		return policy.Candidacy{Generation: 2, ProfileFile: "two", Configuration: "sha256:c", Snapshot: snapshot}
 	}
 	if err := r.Announce(t.Context(), offer("one")); err != nil {
 		t.Fatal(err)
 	}
-	hold := make(chan struct{})
 	st.mu.Lock()
 	st.hold = hold
 	st.mu.Unlock()
@@ -73,14 +75,13 @@ func TestAReplicaBeatNeverLandsAfterALaterOffer(t *testing.T) {
 		beat <- err
 	}()
 	testwait.Receive(t, "the held beat's write", st.entered)
+	if r.writes.TryLock() {
+		r.writes.Unlock()
+		t.Fatal("the writes lock was free while a beat was writing the row; want the beat to hold it for the whole write")
+	}
 	announced := make(chan error, 1)
 	go func() { announced <- r.Announce(t.Context(), offer("two")) }()
-	select {
-	case err := <-announced:
-		t.Fatalf("the announcement of snapshot two returned (%v) while the beat that took snapshot one was still writing", err)
-	case <-time.After(100 * time.Millisecond):
-	}
-	close(hold)
+	release()
 	testwait.Receive(t, "the held beat", beat)
 	if err := testwait.Receive(t, "the announcement of snapshot two", announced); err != nil {
 		t.Fatal(err)

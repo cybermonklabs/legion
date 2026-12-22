@@ -271,12 +271,16 @@ liveness and startup probes pass.
 It asks again every five seconds.
 Once no address waits, one staged process commits its prepared snapshot and every other adopts
 it, each publishing the load it holds with no read of the secret store, and serves.
-A staged process prepares a new candidate when its own is two minutes old (it commits none older),
-when the addresses offer different snapshots of one generation (the store moved between their
-loads; at most once a beat, until they meet), and when the head moves at the old generation.
+A staged process prepares a new candidate when its own is two minutes old (it offers and commits
+none older; a commit still waiting for the head's lock at that age is rolled back), when its own is
+no full load (the store answered from its last result), when the addresses offer different
+snapshots of one generation (the store moved between their loads; at most once a beat, until they
+meet), and when the head moves at the old generation.
 Before it loads, it withdraws its offer under the head's lock, so no commit counts a snapshot it is
 replacing, and it adopts the head with no load where that snapshot has already won; while a load
 fails its offer stays withdrawn.
+A withdrawal that fails leaves the offer and the candidate as they are: the process adopts the
+head where its snapshot won, and tries the withdrawal again after five seconds.
 Its first signal ends the wait, and it exits having served nobody, its row deleted.
 Until then the old processes go on deciding under the head they reach.
 Once the head moves, an old process answers each decision `503 POLICY_STALE`, which clients retry.

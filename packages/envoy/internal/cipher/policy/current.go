@@ -320,9 +320,9 @@ func (c *Current) Activate(ctx, until context.Context) error {
 		if err := c.lock(active); err != nil {
 			return stopped(err)
 		}
-		candidacy, age := c.candidacy(c.prepared.SnapshotDigest, c.prepared.Base), c.now().Sub(c.preparedAt)
+		candidacy, age, full := c.candidacy(c.prepared.SnapshotDigest, c.prepared.Base), c.now().Sub(c.preparedAt), c.prepared.Full
 		c.unlock()
-		if age >= PrepareEvery {
+		if age >= PrepareEvery || !full {
 			prepare = true
 			continue
 		}
@@ -357,28 +357,41 @@ func (c *Current) Activate(ctx, until context.Context) error {
 // commit counts the offer any more, and one that did has landed, so it checks the head next and
 // adopts the snapshot it holds, with no read of the secret store, where that snapshot won
 // (cutDone). Otherwise it loads, and a load whose List the store held (no full load) counts as
-// failed, since only a full load activates a generation. A withdrawal or a load that fails is
-// logged with PrepareFailedMessage and tried again after PrepareEvery, the offer withdrawn
-// meanwhile (cutWait), unless ctx has ended or the head is one this process cannot reach.
+// failed, since only a full load activates a generation. A load that fails is logged with
+// PrepareFailedMessage and tried again after PrepareEvery, the offer withdrawn meanwhile (cutWait).
+// A withdrawal that fails leaves the offer as it may still count, a commit holding the head
+// perhaps about to land it: it keeps the candidate, adopts the head where that snapshot has won,
+// and tries the withdrawal again after RetryWithdraw (WithdrawFailedMessage), never loading over
+// an offer it has not taken back. ctx ending, or a head this process cannot reach, ends it.
 func (c *Current) prepareAgain(ctx context.Context) (cutOutcome, error) {
-	err := c.loader.Activation.Withdraw(ctx)
-	if err == nil {
-		var outcome cutOutcome
-		if outcome, err = c.cutOver(ctx, false); err == nil && outcome == cutDone {
+	if err := c.loader.Activation.Withdraw(ctx); err != nil {
+		outcome, cerr := c.cutOver(ctx, false)
+		switch {
+		case cerr == nil && outcome == cutDone:
 			return cutDone, nil
+		case ctx.Err() != nil:
+			return cutWait, ctx.Err()
+		case errors.Is(cerr, policyrev.ErrConfiguration):
+			return cutWait, cerr
 		}
-		if err == nil {
-			err = c.load(ctx)
+		slog.Warn(WithdrawFailedMessage, "error", err, "next", RetryWithdraw)
+		return cutWait, c.pause(ctx, RetryWithdraw)
+	}
+	outcome, err := c.cutOver(ctx, false)
+	if err == nil && outcome == cutDone {
+		return cutDone, nil
+	}
+	if err == nil {
+		err = c.load(ctx)
+	}
+	if err == nil {
+		err = c.lock(ctx)
+	}
+	if err == nil {
+		if !c.prepared.Full {
+			err = errHeldListing
 		}
-		if err == nil {
-			err = c.lock(ctx)
-		}
-		if err == nil {
-			if !c.prepared.Full {
-				err = fmt.Errorf("%w: the secret store answered the load's listing from its last result", policyrev.ErrIncomplete)
-			}
-			c.unlock()
-		}
+		c.unlock()
 	}
 	switch {
 	case err == nil:
@@ -389,15 +402,34 @@ func (c *Current) prepareAgain(ctx context.Context) (cutOutcome, error) {
 		return cutWait, err
 	}
 	slog.Warn(PrepareFailedMessage, "error", err, "next", PrepareEvery)
-	pause, cancel := c.clk.WithTimeout(ctx, PrepareEvery)
-	defer cancel()
-	<-pause.Done()
-	return cutWait, ctx.Err()
+	return cutWait, c.pause(ctx, PrepareEvery)
 }
 
-// PrepareFailedMessage is the line a staged Current writes, at WARN, when it fails to withdraw its
-// offer or to load a new candidate: its offer stays withdrawn, and it tries again after next.
+// errHeldListing is a prepared load whose List the store answered from its last result: only a
+// full load activates a generation, so it is no candidate to offer.
+var errHeldListing = fmt.Errorf("%w: the secret store answered the load's listing from its last result", policyrev.ErrIncomplete)
+
+// pause waits d on c's clock, or until ctx ends, and answers ctx's error.
+func (c *Current) pause(ctx context.Context, d time.Duration) error {
+	paused, cancel := c.clk.WithTimeout(ctx, d)
+	defer cancel()
+	<-paused.Done()
+	return ctx.Err()
+}
+
+// RetryWithdraw is how long a staged Current waits after a withdrawal of its offer fails before
+// it looks at the head and tries again: a beat of the broker's, so a commit that counted the offer
+// is adopted within one.
+const RetryWithdraw = 5 * time.Second
+
+// PrepareFailedMessage is the line a staged Current writes, at WARN, when it fails to load a new
+// candidate: its offer stays withdrawn, and it tries again after next.
 const PrepareFailedMessage = "broker: preparing this process's candidate policy again failed; its offer stays withdrawn"
+
+// WithdrawFailedMessage is the line a staged Current writes, at WARN, when the withdrawal of its
+// offer fails: the offer may still count, so it keeps its candidate, adopts the head where that
+// candidate has won, and tries the withdrawal again after next.
+const WithdrawFailedMessage = "broker: withdrawing this process's offer failed; it keeps its candidate and tries again"
 
 // candidacy is this process's candidacy of the load of snapshot over the head of revision base.
 func (c *Current) candidacy(snapshot string, base int64) Candidacy {
@@ -423,11 +455,14 @@ const (
 // that snapshot over the head its load read, and publishes the set its prepared load built under
 // that head (cutDone). A commit that loses to another process's reads the head again and adopts
 // it where that process committed the same snapshot. It commits no load older than PrepareEvery,
-// so the head it validates is well inside requests' PolicyAgeLimit. Where the commit waits again it
-// publishes nothing (cutWait), and where the head moved otherwise, the load is too old to commit,
-// or commit is off and the head is not its snapshot, it publishes nothing and the caller prepares
-// again (cutStale). A head no load of this process reaches (a higher generation, or its own with
-// another file or configuration) refuses the start.
+// so the head it validates is well inside requests' PolicyAgeLimit: the commit runs on a context
+// that ends when the load turns that old, so a commit still waiting for the head's lock then is
+// rolled back rather than land. Where the commit waits again it publishes nothing (cutWait), and
+// where the head moved otherwise, the load is too old to commit, or commit is off and the head is
+// not its snapshot, it publishes nothing and the caller prepares again (cutStale): a commit whose
+// deadline ended its answer may have landed, which the caller's withdrawal and look at the head
+// then find. A head no load of this process reaches (a higher generation, or its own with another
+// file or configuration) refuses the start.
 func (c *Current) cutOver(ctx context.Context, commit bool) (cutOutcome, error) {
 	if err := c.lock(ctx); err != nil {
 		return cutWait, err
@@ -438,14 +473,18 @@ func (c *Current) cutOver(ctx context.Context, commit bool) (cutOutcome, error) 
 		return cutWait, err
 	}
 	if !c.holds(head) {
+		age := c.now().Sub(c.preparedAt)
 		switch {
 		case !c.reaches(head):
 			return cutWait, fmt.Errorf("%w: head revision %d is profile generation %d (file %s, configuration %s), which this process's generation %d cannot reach",
 				policyrev.ErrConfiguration, head.Revision, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest, c.prepared.ProfileGeneration)
-		case !commit || head.Revision != c.prepared.Base || c.now().Sub(c.preparedAt) >= PrepareEvery:
+		case !commit || head.Revision != c.prepared.Base || age >= PrepareEvery || !c.prepared.Full:
 			return cutStale, nil
 		}
-		committed, err := c.loader.Revisions.CommitPolicyRevision(ctx, c.prepared)
+		fresh, cancel := c.clk.WithTimeout(ctx, PrepareEvery-age)
+		committed, err := c.loader.Revisions.CommitPolicyRevision(fresh, c.prepared)
+		expired := fresh.Err() != nil && ctx.Err() == nil
+		cancel()
 		switch {
 		case errors.Is(err, policyrev.ErrActivationWaiting):
 			return cutWait, nil
@@ -456,6 +495,8 @@ func (c *Current) cutOver(ctx context.Context, commit bool) (cutOutcome, error) 
 			if !c.holds(head) {
 				return cutStale, nil
 			}
+		case err != nil && expired:
+			return cutStale, nil
 		case err != nil:
 			return cutWait, err
 		default:
