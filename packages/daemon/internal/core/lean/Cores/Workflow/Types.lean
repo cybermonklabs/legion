@@ -469,7 +469,6 @@ structure State where
   applied : List Applied
   owed : List Owed
   lastEffect : Core.EffectID
-  planRoles : List String
   outOfWorkflow : Bool
   ownArchitect : String
   childrenWait : ChildrenWait
@@ -791,6 +790,8 @@ structure LateReview where
   report : Handoff
   reviewHead : String
   reviewBody : String
+  reworkHead : String := ""
+  reworkPlace : Int64 := 0
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReadInputs` (`attest.go`). -/

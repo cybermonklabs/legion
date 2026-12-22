@@ -55,12 +55,13 @@ type CoreEvents interface {
 	Request(ctx context.Context, tx pgx.Tx, issue, key string, r coreworkflow.Event) (intake.Result, error)
 	// HandBack starts again, in the fact's transaction, each start of issue's steps the engine
 	// refused (refuseLostStart) that the core still owes, through StartStep with the refused start's
-	// own obligation: a start whose role or model the deployment defines or lists now starts, once,
-	// and any other stays refused, telling nothing again.
+	// own obligation. A start whose model the deployment lists again starts once; a start whose
+	// model is still unlisted stays refused without telling the controller again.
 	HandBack(ctx context.Context, tx pgx.Tx, issue string) error
 	// Refused says whether the start of task's step at place of issue is one the engine refused
 	// (refuseLostStart) that the core still owes: no release started it.
 	Refused(ctx context.Context, tx pgx.Tx, issue, task string, place record.TaskPlace) (bool, error)
+	ShareReturn(ctx context.Context, tx pgx.Tx, issue record.Issue, plan *record.StoredPlan, failed record.Attestation, report record.PhaseRow, text string) error
 }
 
 // OwedStartFinished tells the workflow core that the fact finished unrun start, an outbox row that
