@@ -290,8 +290,9 @@ type State struct {
 	// beside a listener that marks records, a whole read, no pending status, no verify stop, and a
 	// record that waits on no end (cireconcile's takeUpHead). The listener asks no read of such a
 	// record (cachedRecord's waiting): one Dispatch's read made, as of a fork's head, whose
-	// webhooks name no pull request and which the listener drops, and one last written by a
-	// listener or a Dispatch that does not know the field, which drops it -- every record in the
+	// webhooks name no pull request and whose rerun the listener records through its held write
+	// (RecordHeld) without setting this mark, and one last written by a listener or a Dispatch
+	// that does not know the field, which drops it -- every record in the
 	// bucket when this release is deployed, and one a writer of the release before writes again
 	// during the roll. The snapshot (Hash) leaves it out.
 	Webhook bool `json:"webhook,omitempty"`
