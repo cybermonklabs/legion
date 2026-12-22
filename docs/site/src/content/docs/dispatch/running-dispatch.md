@@ -1154,6 +1154,8 @@ The [operating limits reference](/legion/dispatch/reference/limits/) lists the l
 The optional covering indexes for unread and dismissed threads build after the server starts serving.
 While one of those builds waits, Dispatch logs the blocking process, its redacted query and its transaction age.
 The narrower indexes remain available until the covering indexes are valid.
+If a release that builds these indexes at startup is still migrating them, let it finish before starting a release that builds them in the background.
+Before rolling back to a release that builds them at startup, wait until both migration versions are recorded.
 
 Dispatch records each migration it applies: the name and sha256 of the file the version first
 shipped with, which a later edit of the file names in its first `-- replaces:` line, and the sha256

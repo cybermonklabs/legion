@@ -392,7 +392,7 @@ func storeAbsence(ctx context.Context, tx pgx.Tx) (string, error) {
 	if missing {
 		return "graph_nodes does not exist", nil
 	}
-	unapplied, err := store.UnappliedMigrations(ctx, tx)
+	unapplied, err := store.UnappliedRequiredMigrations(ctx, tx)
 	if err != nil {
 		return "", fmt.Errorf("read which of this build's migrations the database has applied: %w", err)
 	}

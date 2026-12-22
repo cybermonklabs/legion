@@ -369,8 +369,8 @@ func deferredIndexVersion(version int) bool {
 	return version == 20261221100612 || version == 20261221120305
 }
 
-// "INBOXIDX" serializes the two optional builds without blocking another
-// server's schema preparation. The explicit migrate command takes it too.
+// "INBOXIDX" serializes optional builds among runners that defer these versions
+// without blocking another server's schema preparation.
 const deferredIndexKey int64 = 0x494e424f58494458
 
 // MigrateThrough is Migrate for the embedded migrations numbered version or below alone: it leaves

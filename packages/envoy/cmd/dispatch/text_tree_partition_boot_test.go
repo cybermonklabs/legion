@@ -16,6 +16,35 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func TestDryRunDoesNotRequireCoveringIndexMigrations(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `delete from schema_migrations
+		where version in (20261221100612, 20261221120305)`); err != nil {
+		t.Fatal(err)
+	}
+	var output strings.Builder
+	url := database.Pool.Config().ConnString()
+	opened, ok := openUnmigrated(ctx, "dry-run control", url, &output)
+	if !ok {
+		t.Fatalf("optional covering indexes blocked the dry run: %s", output.String())
+	}
+	opened.Pool.Close()
+	if _, err := database.Pool.Exec(ctx, `delete from schema_migrations where version = 20261222072730`); err != nil {
+		t.Fatal(err)
+	}
+	output.Reset()
+	opened, ok = openUnmigrated(ctx, "dry-run control", url, &output)
+	if ok {
+		opened.Pool.Close()
+		t.Fatal("the dry run accepted a missing required migration")
+	}
+	if !strings.Contains(output.String(), "20261222072730") {
+		t.Fatalf("the dry run did not name the missing required migration: %s", output.String())
+	}
+}
+
 func TestDispatchServesWhileCoveringIndexesWaitForAnOldSnapshot(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)

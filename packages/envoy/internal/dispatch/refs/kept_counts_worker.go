@@ -44,6 +44,12 @@ type KeptCounts struct {
 	warned    bool
 	// unstored is the last unit's: it stored nothing, since the storage was not trusted.
 	unstored bool
+	// countTransactionSettings lets a test arm a short PostgreSQL timer at transaction entry.
+	countTransactionSettings string
+	// Isolate counts after a timeout so one large ask cannot roll back other asks' counts.
+	singleCount bool
+	// Leave a timed-out ask marked, but resume the sweep after it.
+	recountAfter string
 }
 
 const (
@@ -55,8 +61,7 @@ const (
 	// build counts the ask again: the builds of a roll run at once, and each would otherwise
 	// count again every ask the other had just counted.
 	keptCountRoll = 10 * time.Minute
-	// keptCountRetry is the wait after a unit that failed for any reason but another
-	// transaction's commit, and after one that stored nothing because the storage was not trusted.
+	// keptCountRetry is the minimum rest after a failed unit or untrusted storage.
 	keptCountRetry = 5 * time.Second
 )
 
@@ -98,7 +103,7 @@ func (w *KeptCounts) Run(ctx context.Context, wake <-chan struct{}) {
 		switch {
 		case err != nil:
 			slog.Warn("dispatch: a kept backlink count unit failed", "error", err)
-			if clk.Sleep(ctx, keptCountRetry) != nil {
+			if clk.Sleep(ctx, max(keptCountRetry, clk.Now().Sub(started))) != nil {
 				return
 			}
 			continue
@@ -171,15 +176,24 @@ func (w *KeptCounts) clock() clock.Clock {
 	return w.Clock
 }
 
-// begin opens a unit's transaction, as the worker that may change the count's own tables.
+const keptCountWorkerSetting = `set local dispatch.backlink_counts_worker = 'on'`
+
+// begin bounds a counting transaction, including the locks it takes and its
+// writes. A single ask can run several statements under the same snapshot.
 func (w *KeptCounts) begin(ctx context.Context) (pgx.Tx, error) {
+	settings := keptCountWorkerSetting + `; set local transaction_timeout = '60s'`
+	if w.countTransactionSettings != "" {
+		settings = w.countTransactionSettings
+	}
+	return w.beginWithSettings(ctx, settings)
+}
+
+func (w *KeptCounts) beginWithSettings(ctx context.Context, settings string) (pgx.Tx, error) {
 	tx, err := w.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead})
 	if err != nil {
 		return nil, err
 	}
-	// A statement timeout does not bound a batch: every ask can run a count for
-	// several credentials without giving up its snapshot or the locks on prior asks.
-	if _, err := tx.Exec(ctx, `set local dispatch.backlink_counts_worker = 'on'; set local transaction_timeout = '60s'`); err != nil {
+	if _, err := tx.Exec(ctx, settings); err != nil {
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
@@ -190,7 +204,7 @@ func (w *KeptCounts) begin(ctx context.Context) (pgx.Tx, error) {
 // unit's snapshot (keptCountExpandSQL), raises the epoch where one is everything, and deletes
 // them. One process expands at a time.
 func (w *KeptCounts) expand(ctx context.Context) (bool, error) {
-	tx, err := w.begin(ctx)
+	tx, err := w.beginWithSettings(ctx, keptCountWorkerSetting)
 	if err != nil {
 		return false, err
 	}
@@ -249,10 +263,12 @@ func (w *KeptCounts) recount(ctx context.Context) (bool, error) {
 		return false, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	batch := w.countBatchSize()
 	rows, err := tx.Query(ctx, `
 		select m.target_id from (
-			select distinct target_id from backlink_marks where target_kind = 'ask' order by target_id limit $1
-		) m where pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(m.target_id))`, keptCountBatch)
+			select distinct target_id from backlink_marks
+			where target_kind = 'ask' and target_id > $2 order by target_id limit $1
+		) m where pg_try_advisory_xact_lock(hashtext('backlink_counts'), hashtext(m.target_id))`, batch, w.recountAfter)
 	if err != nil {
 		return false, fmt.Errorf("read the marked asks: %w", err)
 	}
@@ -261,12 +277,14 @@ func (w *KeptCounts) recount(ctx context.Context) (bool, error) {
 		return false, fmt.Errorf("read the marked asks: %w", err)
 	}
 	if len(asks) == 0 {
+		w.recountAfter = ""
 		return false, nil
 	}
-	if err := w.count(ctx, tx, asks); err != nil {
-		return false, err
+	err = w.finishCount(ctx, tx, asks)
+	if err != nil && batch == 1 && keptCountTimedOut(err) {
+		w.recountAfter = asks[0]
 	}
-	return true, tx.Commit(ctx)
+	return err == nil, err
 }
 
 // fillNext counts up to keptCountBatch asks that have no count under this build's definition and
@@ -302,7 +320,7 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 		}
 		w.fillAfter = time.Time{}
 	}
-	batch := w.fill[:min(keptCountBatch, len(w.fill))]
+	batch := w.fill[:min(w.countBatchSize(), len(w.fill))]
 	w.fill = w.fill[len(batch):]
 	tx, err := w.begin(ctx)
 	if err != nil {
@@ -324,12 +342,34 @@ func (w *KeptCounts) fillNext(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("take the asks to fill: %w", err)
 	}
-	if len(asks) > 0 {
-		if err := w.count(ctx, tx, asks); err != nil {
-			return false, err
-		}
+	err = w.finishCount(ctx, tx, asks)
+	return err == nil, err
+}
+
+func (w *KeptCounts) countBatchSize() int {
+	if w.singleCount {
+		return 1
 	}
-	return true, tx.Commit(ctx)
+	return keptCountBatch
+}
+
+func (w *KeptCounts) finishCount(ctx context.Context, tx pgx.Tx, asks []string) (err error) {
+	if len(asks) != 0 {
+		err = w.count(ctx, tx, asks)
+	}
+	if err == nil {
+		err = tx.Commit(ctx)
+	}
+	if err != nil && keptCountTimedOut(err) {
+		w.singleCount = true
+	}
+	return err
+}
+
+func keptCountTimedOut(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && (pgErr.Code == "25P04" ||
+		pgErr.Code == "57014" && strings.Contains(pgErr.Message, "statement timeout"))
 }
 
 // count counts each of asks in tx's snapshot under the storage identity that snapshot reads,
