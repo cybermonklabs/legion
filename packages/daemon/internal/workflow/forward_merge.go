@@ -7,6 +7,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -16,14 +17,12 @@ import (
 // ReadForward queues the read a pass of task waits for (the workflow core's read_forward): of the
 // task's own open pull request at head to, whether only merges of main lead from from to it
 // (record.ForwardMergeRead.Carry), unless the pull request already holds an observation of that
-// pair whose answer Dispatch read and decided (dispatch.ForwardMergeAnswer.Carries), or a Carry
-// read still pending whose outbox row has not finished (record.Store.ForwardMergeReadQueued). The
-// core asks it at each settle until a decided answer names the pair. A Carry read whose row
-// finished with no answer, as when the fence dropped it while the pull request was closed, a
-// pending merging observation (which the fence drops once the issue leaves merging, queued or
-// not), and one Dispatch could not read or whose answer decides nothing, are asked again as a
-// Carry read.
-func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error {
+// pair whose answer Dispatch read and decided (dispatch.ForwardMergeAnswer.Carries). A
+// pending read of this pair takes the waiting entry without another outbox row. A report
+// that needs a different pair can replace an earlier pending read.
+// The core asks again until it has an answer. Retry a read that left the outbox
+// without an answer or whose answer decides nothing.
+func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string, rerun record.ForwardRerun) error {
 	own, err := e.store.PullRequestRowOfTask(ctx, tx, task)
 	if err != nil || own == nil || own.State != record.PullRequestOpen || own.HeadSHA != to || from == "" || own.Base == "" {
 		return err
@@ -32,14 +31,26 @@ func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if prior != nil && (prior.Head != to || prior.BaseBranch != own.Base || prior.Generation != issue.Generation) {
 		prior = nil
 	}
+	attach := false
 	if prior != nil {
 		if _, kept := prior.Previous[from]; kept || prior.From == from && answerDecided(prior.Answer) {
 			return nil
 		}
 		if read := prior; read.Carry && read.Answer == nil {
 			queued, err := e.store.ForwardMergeReadQueued(ctx, tx, issue.Key, read.ID)
-			if err != nil || queued {
+			if err != nil {
 				return err
+			}
+			if queued {
+				switch {
+				case rerun.Entry == 0:
+					return nil
+				case prior.From == from:
+					if prior.Rerun != nil && *prior.Rerun == rerun {
+						return nil
+					}
+					attach = true
+				}
 			}
 		}
 	}
@@ -52,9 +63,18 @@ func (e *Engine) ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		return nil
 	}
 	pr := prs[at]
+	if attach {
+		read := *prior
+		read.Rerun = &rerun
+		pr.ForwardRead = &read
+		return e.putPullRequest(ctx, tx, pr)
+	}
 	read := record.ForwardMergeRead{ID: uuid.NewString(), Generation: issue.Generation, Task: pr.Task, Repo: pr.Repo,
 		Number: pr.Number, BaseBranch: pr.Base, From: from, Head: to, Carry: true}
 	pr.ForwardRead = &record.ForwardRead{ForwardMergeRead: read}
+	if rerun.Entry != 0 {
+		pr.ForwardRead.Rerun = &rerun
+	}
 	if prior != nil {
 		pr.ForwardRead.Previous = prior.Previous
 		if prior.From != "" && prior.Answer != nil {
@@ -82,8 +102,8 @@ func answerDecided(answer *dispatch.ForwardMergeAnswer) bool {
 	return decided
 }
 
-// forwardMergeComputed records the answer alone. In particular it queues no message, starts no
-// role, changes no approval and moves no workflow state. A completed observation is immutable.
+// forwardMergeComputed records the answer. A completed observation is immutable.
+// Only an answer a current rerun's report asked for can wake or replace that run.
 func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intake.ForwardMergeComputed) (intake.Result, error) {
 	pr, err := forwardMergeReadAt(ctx, e.store, tx, e.store.TaskPullRequests, fact.Issue, fact.Read)
 	if err != nil {
@@ -96,9 +116,20 @@ func (e *Engine) forwardMergeComputed(ctx context.Context, tx pgx.Tx, fact intak
 	}
 	read := *pr.ForwardRead
 	read.Answer = &fact.Answer
+	waiter := read.Rerun
+	read.Rerun = nil
 	read.Clean = fact.Answer.Clean()
 	pr.ForwardRead = &read
-	return intake.Result{}, e.putPullRequest(ctx, tx, *pr)
+	if err := e.putPullRequest(ctx, tx, *pr); err != nil {
+		return intake.Result{}, err
+	}
+	if waiter != nil && answerDecided(read.Answer) {
+		return intake.Result{}, e.coreEvents.ForwardAnswered(ctx, tx, fact.Issue, read.ID, coreworkflow.ReadForward{
+			Task: read.Task, From: read.From, To: read.Head,
+			Rerun: coreworkflow.ForwardRerun{Place: waiter.Place, Entry: waiter.Entry, Role: waiter.Role, Claim: waiter.Claim},
+		})
+	}
+	return intake.Result{}, nil
 }
 
 // ForwardMergeReadAt is the executor's read-only fence for a queued forward-merge read. It loads

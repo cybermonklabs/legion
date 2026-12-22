@@ -201,9 +201,17 @@ type Forward struct {
 // ReadForward is the read a pass at From waits for, of Task's own pull request, which holds To:
 // whether only merges of main lead from From to To (EffectReadForward).
 type ReadForward struct {
-	Task string
-	From string
-	To   string
+	Task  string
+	From  string
+	To    string
+	Rerun ForwardRerun
+}
+
+// ForwardRerun is the entry whose report needs this comparison. An ordinary
+// comparison of a completed pass has no waiting entry.
+type ForwardRerun struct {
+	Place, Entry int64
+	Role, Claim  string
 }
 
 // carriedTo says whether a pass at head stands at the head t's own pull request holds: head is that
@@ -247,7 +255,10 @@ func forwardDecision(t Task, from string) (carries, decided bool) {
 // readForward asks the read of whether only merges of main lead from head to the head t's own pull
 // request holds, once in a step.
 func (st *stepping) readForward(t Task, head string) {
-	read := ReadForward{Task: t.ID, From: head, To: t.PullHead}
+	st.askForward(ReadForward{Task: t.ID, From: head, To: t.PullHead})
+}
+
+func (st *stepping) askForward(read ReadForward) {
 	if slices.ContainsFunc(st.effects, func(e Effect) bool { return e.Kind == EffectReadForward && e.Forward == read }) {
 		return
 	}

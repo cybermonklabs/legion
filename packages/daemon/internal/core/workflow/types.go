@@ -430,8 +430,9 @@ const (
 	EventRetry EventKind = "retry"
 	// EventWorkerLost says the session of a step's worker ended with none running (a failed claim):
 	// the core owes the entry of its step again, so the issue's architect is told.
-	EventWorkerLost EventKind = "worker_lost"
-	EventStaleCheck EventKind = "stale_check"
+	EventWorkerLost      EventKind = "worker_lost"
+	EventStaleCheck      EventKind = "stale_check"
+	EventForwardAnswered EventKind = "forward_answered"
 )
 
 type Event struct {
@@ -451,11 +452,12 @@ type Event struct {
 	SignOffTask string
 	SignOffHead string
 
-	Backward   Backward
-	Retry      Retry
-	WorkerLost WorkerLost
-	CheckTask  string
-	CheckID    string
+	Backward      Backward
+	Retry         Retry
+	WorkerLost    WorkerLost
+	CheckTask     string
+	CheckID       string
+	ForwardAnswer ReadForward
 }
 
 func NewStaleCheck(at core.Time, task, check string) Event {

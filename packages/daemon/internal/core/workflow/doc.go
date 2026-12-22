@@ -532,11 +532,13 @@
 //     rules below read. Each reads attestedInputs(T, p), the work the step at p attests: none
 //     unless Attests and that step Attests; T itself where T implements and p is at or past T's
 //     last implementing place, since a step before it reads no implementation of T yet; else T's
-//     explicit targets, or the implementation inputs resolved through its needs if none are specified.
+//     explicit attestation targets.
 //     a. A landed merge-forward ask is not proof that a head carries: the next push could
 //     include new work. An active rerun of the task's own open pull request can report its
 //     earlier head once the exact comparison shows only forward merges of main. If the
-//     comparison is pending, ask for it and refuse unspent so the same report can be retried.
+//     comparison is pending, ask for it on behalf of the open entry and refuse unspent.
+//     When the answer arrives for that entry, tell its claim to retry if the head carries.
+//     If the answer finds new work, replace the rerun with one at the new head instead.
 //     Otherwise, a current planning, testing, reviewing, step, or retro report at a head
 //     a recorded merge forward replaced (or a report with no head after one landed) is
 //     refused with HANDOFF_HEAD_MERGED_FORWARD. The refusal does not spend an active rerun.

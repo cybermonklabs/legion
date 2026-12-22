@@ -28,6 +28,8 @@ func Step(s State, e Event) (State, []Effect) {
 		return settle(s, e.At)
 	case EventStaleCheck:
 		return staleCheck(s, e.At, e.CheckTask, e.CheckID)
+	case EventForwardAnswered:
+		return forwardAnswered(s, e.At, e.ForwardAnswer)
 	case EventSettleStart:
 		return settleStart(s, e.At, e.Starting)
 	case EventBackward:
@@ -237,12 +239,13 @@ func report(s State, at core.Time, r Report) (State, []Effect) {
 		}
 	}
 	if carryPending {
-		st.readForward(t, r.Commit)
+		st.askForward(ReadForward{Task: t.ID, From: r.Commit, To: t.PullHead,
+			Rerun: ForwardRerun{Place: place, Entry: entry.Entry, Role: entry.Role, Claim: entry.Claim}})
 		code := "HANDOFF_HEAD_MERGED_FORWARD"
 		if decides {
 			code = "REVIEW_HEAD_CHECK_PENDING"
 		}
-		return st.refuse(409, code, "Legion is checking whether the head you read carries to the current head; nothing was recorded. Retry the same report once the comparison answers.")
+		return st.refuse(409, code, "Legion is checking whether the head you read carries to the current head; nothing was recorded. Keep the report and end your turn. Legion will ask you to retry it or start a new run.")
 	}
 	// A landed ask says the head moved, not that the move carried this run.
 	// Keep an active rerun's report retryable while its pull request is open.

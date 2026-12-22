@@ -285,6 +285,15 @@ func (e Events) StaleCheck(ctx context.Context, tx pgx.Tx, issue, key, task, che
 	return heldApply(result, "apply the new version of check "+check)
 }
 
+func (e Events) ForwardAnswered(ctx context.Context, tx pgx.Tx, issue, id string, read workflow.ReadForward) error {
+	event := workflow.Event{Kind: workflow.EventForwardAnswered, At: TimeOf(e.core.flow.Now()), ForwardAnswer: read}
+	result, err := e.runner.ApplyIn(ctx, tx, issue, "forward_answered:"+id, Event(issue, event))
+	if err != nil {
+		return fmt.Errorf("apply the forward comparison of task %s of %s: %w", read.Task, issue, err)
+	}
+	return heldApply(result, "apply the forward comparison of task "+read.Task+" of "+issue)
+}
+
 // AgentAvailable has the core hand on each agent the fact freed of issue, in the fact's
 // transaction (workflow.NewAgentAvailable at the issue's generation as the record holds it): the
 // earliest start held for an agent no running step holds starts. The engine raises it after the

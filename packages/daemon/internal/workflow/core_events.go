@@ -46,6 +46,8 @@ type CoreEvents interface {
 	Settle(ctx context.Context, tx pgx.Tx, issue, key string) error
 	// StaleCheck tells the core an approved check of task has a new version at the same head.
 	StaleCheck(ctx context.Context, tx pgx.Tx, issue, key, task, check string) error
+	// ForwardAnswered acts on an open rerun waiting for this recorded comparison.
+	ForwardAnswered(ctx context.Context, tx pgx.Tx, issue, id string, read coreworkflow.ReadForward) error
 	// AgentAvailable has the core hand on each agent the fact freed of issue (SettleFact, after the
 	// starts the settle of the fact's turn made are given): the earliest start held for an agent
 	// that no running step holds starts.

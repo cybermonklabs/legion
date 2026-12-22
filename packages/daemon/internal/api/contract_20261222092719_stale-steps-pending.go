@@ -11,10 +11,11 @@ package api
 // merges of the default branch. While Legion reads the comparison, review
 // returns 409 REVIEW_HEAD_CHECK_PENDING and signoff returns 409
 // SIGNOFF_HEAD_CHECK_PENDING without recording the report or acceptance.
-// If the comparison finds new work, the route refuses the earlier head.
 // A request to merge main forward does not settle this comparison, even after
-// it lands. A tester's active rerun can retry the same completion if it gets
-// HANDOFF_HEAD_MERGED_FORWARD while Legion checks the carry.
+// it lands. A tester can receive HANDOFF_HEAD_MERGED_FORWARD while Legion
+// checks the carry. When the comparison of a pending rerun report answers,
+// Legion asks its worker to retry if the read head carries, or starts the
+// stale steps at the new head if the comparison finds new work.
 const staleStepsPendingContract = 20261222092719
 
 func init() {

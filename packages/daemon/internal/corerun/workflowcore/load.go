@@ -224,6 +224,8 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 		}
 	case workflow.EventStaleCheck:
 		err = c.subjectOf(ctx, tx, *issue, stored, e.CheckTask, nil, &s)
+	case workflow.EventForwardAnswered:
+		err = c.subjectOf(ctx, tx, *issue, stored, e.ForwardAnswer.Task, nil, &s)
 	case workflow.EventSignOff:
 		if refusal, accepted := workflow.SignOffJudgement(s, e.SignOffTask, e.SignOffHead); refusal == nil {
 			err = c.subjectOf(ctx, tx, *issue, stored, accepted, nil, &s)

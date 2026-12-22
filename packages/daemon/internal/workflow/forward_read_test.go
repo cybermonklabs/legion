@@ -298,7 +298,7 @@ func TestADifferentPassDoesNotDisplaceAnAnsweredForwardRead(t *testing.T) {
 	read := func(from string) {
 		t.Helper()
 		applyInTx(t, w.pool, w.engine, func(ctx context.Context, tx pgx.Tx) error {
-			return w.engine.ReadForward(ctx, tx, w.issue, storedTaskID(t, tx, w.engine.store, w.issue.Key, 1, task), from, head)
+			return w.engine.ReadForward(ctx, tx, w.issue, storedTaskID(t, tx, w.engine.store, w.issue.Key, 1, task), from, head, record.ForwardRerun{})
 		})
 	}
 	for _, from := range []string{old, later} {

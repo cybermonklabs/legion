@@ -160,25 +160,31 @@ func TestPassedReviewRerunWaitsForAndUsesItsForwardComparison(t *testing.T) {
 					needs: []string{work}, attests: []string{work}, state: record.TaskWaiting},
 			)
 			pr := w.pulls[work]
+			base := "main"
+			if !tc.carries {
+				// The push classifier reads the default branch, but the comparison
+				// uses this pull request's different base.
+				base = "release"
+			}
 			move := func(from, to string, newWork bool) {
 				t.Helper()
 				mustTake(t, "synchronize "+to, w.apply("sync-"+to, intake.PullRequestSynchronized{
-					Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Base: "main", Before: from, HeadSHA: to,
+					Repo: pr.Repo, Number: pr.Number, Branch: pr.Branch, Base: base, Before: from, HeadSHA: to,
 					Commits: &intake.HeadCommits{From: from, To: to, NewWork: newWork},
 				}))
 			}
-			clean := func(head string) {
+			clean := func(head, base string) {
 				t.Helper()
 				w.check(head)
 				mustTake(t, "record clean merge state for "+head, w.apply("clean-"+head, intake.PullRequestMergeability{
-					Repo: pr.Repo, Number: pr.Number, HeadSHA: head, Base: "main",
+					Repo: pr.Repo, Number: pr.Number, HeadSHA: head, Base: base,
 					Mergeable: record.MergeabilityMergeable, MergeState: record.MergeStateClean,
 				}))
 			}
 			w.check(original)
 			w.pass(work, w.take(work, claim.RoleImplementer, 1), "implementation")
 			first := w.take(work, claim.RoleReviewer, 2)
-			clean(original)
+			clean(original, "main")
 			mustTake(t, "initial review", w.apply("initial-review", reviewCompletionOfRun(w.issue.Key, first, original, "pass")))
 			before := w.tasks()[work]
 			if before.State != record.TaskPassed || before.Merges || before.MergePull != 0 {
@@ -193,7 +199,7 @@ func TestPassedReviewRerunWaitsForAndUsesItsForwardComparison(t *testing.T) {
 			}
 			// The head event does not carry a saved answer to the rerun's exact comparison.
 			move(readHead, moved, false)
-			clean(moved)
+			clean(moved, base)
 			answer := func(read record.ForwardMergeRead, carries bool) {
 				t.Helper()
 				mustTake(t, "answer the recorded comparison", w.apply("review-forward-"+read.ID, intake.ForwardMergeComputed{
@@ -201,13 +207,18 @@ func TestPassedReviewRerunWaitsForAndUsesItsForwardComparison(t *testing.T) {
 						From: read.From, To: read.Head, BaseMergesOnly: &carries, ConflictMerges: []string{}},
 				}))
 			}
-			// The comparison of the earlier pass can be ahead of the active review's
-			// read in the outbox. Answer it first: that range includes new work.
+			// An earlier pass can ask for a comparison before the active review
+			// reports. Leave that read pending in the new-work case.
+			var earlier *record.ForwardRead
 			if prior := pullRequestsOf(t, w.pool, w.issue.Key)[pr.Number].ForwardRead; prior != nil && prior.Answer == nil {
 				if !prior.Carry || prior.From != original || prior.Head != moved {
 					t.Fatalf("unexpected prior comparison: %+v", prior)
 				}
-				answer(prior.ForwardMergeRead, false)
+				if tc.carries {
+					answer(prior.ForwardMergeRead, false)
+				} else {
+					earlier = prior
+				}
 			}
 			mark := lastOutboxID(t, w.pool)
 			report := reviewCompletionOfRun(w.issue.Key, rerun, readHead, "pass")
@@ -235,19 +246,49 @@ func TestPassedReviewRerunWaitsForAndUsesItsForwardComparison(t *testing.T) {
 				t.Fatalf("refused review did not queue a comparison from %s to %s: held %+v, queued %+v",
 					readHead, moved, pull.ForwardRead, payloads)
 			}
+			if queued.BaseBranch != base {
+				t.Fatalf("comparison used base %s, want the pull request base %s", queued.BaseBranch, base)
+			}
+			if earlier != nil {
+				answer(earlier.ForwardMergeRead, false)
+				held := pullRequestsOf(t, w.pool, w.issue.Key)[pr.Number].ForwardRead
+				if held == nil || held.ID != queued.ID || held.Answer != nil || w.run(work, 2).Ref != rerun.Ref {
+					t.Fatalf("an answer for a superseded comparison changed the pending review: %+v", held)
+				}
+			}
+			mark = lastOutboxID(t, w.pool)
 			answer(queued, tc.carries)
 
-			mark = lastOutboxID(t, w.pool)
-			got = w.apply("review-rerun", report)
+			notices := 0
+			for _, payload := range payloadsSince(t, w.pool, mark) {
+				if notice, ok := payload.(record.CapPrompt); ok && notice.Claim == rerun.Claim &&
+					notice.Role == rerun.Role && strings.Contains(notice.Body, "Retry the same") &&
+					strings.Contains(notice.Body, readHead) {
+					notices++
+				}
+			}
 			if !tc.carries {
-				if got.Refusal == nil || got.Refusal.Code != "REVIEW_HEAD_MOVED" || !got.Unspent {
-					t.Fatalf("review across new work = %+v (refusal %+v), want an unspent moved-head refusal", got, got.Refusal)
+				task := w.tasks()[work]
+				if task.State != record.TaskPassed || task.Place != before.Place || task.Counts.Pass != before.Counts.Pass ||
+					task.PassedHead != moved || len(task.Reruns) != 1 || task.Reruns[0] != 2 {
+					t.Fatalf("new work did not reset the open review in place at %s: %+v", moved, task)
 				}
-				if kept := w.run(work, 2); kept.Ref != rerun.Ref || kept.Mark != record.RunOpen {
-					t.Fatalf("refused review ended the current rerun: %+v", kept)
+				replacement := w.take(work, claim.RoleReviewer, 2)
+				if replacement.Claim != rerun.Claim || replacement.Ref == rerun.Ref || replacement.StartCommit != moved || notices != 0 {
+					t.Fatalf("want a replacement entry of the same claim at %s and no retry of the old report: %+v, notices %d",
+						moved, replacement, notices)
 				}
+				if got = w.apply("review-rerun", report); got.Refusal == nil || got.Refusal.Code != "HANDOFF_STALE_ENTRY" || !got.Unspent {
+					t.Fatalf("earlier report after the replacement began = %+v (refusal %+v), want an unspent stale-entry refusal", got, got.Refusal)
+				}
+				mustTake(t, "review the replacement work", w.apply("replacement-review", reviewCompletionOfRun(w.issue.Key, replacement, moved, "pass")))
 				return
 			}
+			if notices != 1 {
+				t.Fatalf("the forward answer queued %d retry notices for claim %s at %s, want one", notices, rerun.Claim, readHead)
+			}
+			mark = lastOutboxID(t, w.pool)
+			got = w.apply("review-rerun", report)
 			mustTake(t, "retry the same review after the forward answer", got)
 			kept := w.run(work, 2)
 			after := w.tasks()[work]

@@ -177,7 +177,8 @@ func TestReviewRerunTakesTheReadHeadAfterAForwardMergeOfMain(t *testing.T) {
 				return
 			}
 			wantsRead := slices.ContainsFunc(effects, func(e Effect) bool {
-				return e.Kind == EffectReadForward && e.Forward == (ReadForward{Task: "a", From: "h3", To: "h4"})
+				return e.Kind == EffectReadForward && e.Forward == (ReadForward{Task: "a", From: "h3", To: "h4",
+					Rerun: ForwardRerun{Place: 4, Entry: 2, Role: Reviewer, Claim: cReviewer}})
 			})
 			want := "REVIEW_HEAD_MOVED: "
 			if tc.pending {
@@ -219,16 +220,33 @@ func TestTesterRerunKeepsItsReadAfterTheMergersForwardMerge(t *testing.T) {
 	s.Tasks[0].PullHead, s.Tasks[0].PullState = "h4", PullRequestOpen
 	report := testerPass()
 	report.Key, report.Entry, report.Commit, report.Body = "tester-rerun-original", 2, "h3", `{"head":"h3"}`
+	waiter := ForwardRerun{Place: 3, Entry: 2, Role: Tester, Claim: cTester}
+	read := ReadForward{Task: "a", From: "h3", To: "h4", Rerun: waiter}
 	pending, effects := Step(s, NewReport(400, report))
 	asked := slices.ContainsFunc(effects, func(e Effect) bool {
-		return e.Kind == EffectReadForward && e.Forward == (ReadForward{Task: "a", From: "h3", To: "h4"})
+		return e.Kind == EffectReadForward && e.Forward == read
 	})
 	if rrSpent(pending, report.Key) || !asked || refusalOf(effects) == "" || rrOwed(effects, Tester, 3) != 0 {
 		t.Fatalf("the tester's report should wait unspent for the comparison without reopening the run: refusal %q, spent %t, effects %v",
 			refusalOf(effects), rrSpent(pending, report.Key), effectKinds(effects))
 	}
+	pending.OpenRuns = []OpenRun{{Generation: pending.Generation, Task: "a", Place: 3, Role: Tester, Claim: cTester, Entry: 2}}
+	answer := Event{Kind: EventForwardAnswered, At: 401, ForwardAnswer: read}
+	newWork := with(pending, func(s *State) { s.Tasks[0].Forward = Forward{From: "h3", To: "h4"} })
+	replaced, changes := Step(newWork, answer)
+	if rrOwed(changes, Tester, 3) == 0 || replaced.Tasks[0].At != pending.Tasks[0].At ||
+		!slices.Equal(replaced.Tasks[0].Reruns, []int64{3, 4}) {
+		t.Fatalf("a non-carry answer must restart the tester without moving the task past its merge: task %+v, effects %v",
+			replaced.Tasks[0], effectKinds(changes))
+	}
 	pending.Tasks[0].Forward = Forward{From: "h3", To: "h4", Carries: true}
-	next, effects := Step(pending, NewReport(401, report))
+	woken, notices := Step(pending, answer)
+	if !slices.ContainsFunc(notices, func(e Effect) bool {
+		return e.Kind == EffectTell && e.Tell.Claim == cTester && e.Tell.Task == "a"
+	}) || rrOwed(notices, Tester, 3) != 0 {
+		t.Fatalf("a carry answer must tell only the waiting tester to retry, without reopening the run: %v", notices)
+	}
+	next, effects := Step(woken, NewReport(402, report))
 	if refusalOf(effects) != "" || !rrSpent(next, report.Key) || !rrEndsAt(effects, 3) ||
 		rrOwed(effects, Tester, 3) != 0 || !slices.Equal(next.Tasks[0].Reruns, []int64{4}) {
 		t.Fatalf("the original tester rerun did not pass after the forward merge: refusal %q, reruns %v, effects %v",

@@ -12,6 +12,16 @@ type ForwardRead struct {
 	// Previous keeps the decisions of earlier Carry reads to this read's Head.
 	// A new head or base drops the whole observation.
 	Previous map[string]bool `json:"previous,omitempty"`
+	Rerun    *ForwardRerun   `json:"rerun,omitempty"`
+}
+
+// ForwardRerun identifies the report waiting on a comparison. It lives on the
+// stored observation, not the outbox payload, so a report can join a read already queued.
+type ForwardRerun struct {
+	Place int64  `json:"place"`
+	Entry int64  `json:"entry"`
+	Role  string `json:"role"`
+	Claim string `json:"claim"`
 }
 
 // ForwardMergeRead asks the outbox for one bounded Dispatch read outside the fact transaction.

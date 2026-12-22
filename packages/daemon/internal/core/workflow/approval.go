@@ -452,6 +452,56 @@ func resetBy(e ownEvent) (why string, testing bool, ok bool) {
 	return "", false, false
 }
 
+// forwardAnswered acts on the open entry that asked for this exact comparison.
+// A comparison of an earlier pass cannot wake or replace a different run.
+func forwardAnswered(s State, at core.Time, read ReadForward) (State, []Effect) {
+	ti, ok := taskIndex(s.Tasks, read.Task)
+	if !ok || s.Lingers || s.OutOfWorkflow {
+		return s, nil
+	}
+	t, pr, waiter := s.Tasks[ti], s.PullRequest, read.Rerun
+	if waiter.Entry == 0 || !rerunWaits(t, waiter.Place) || onMain(t) ||
+		pr.Task != t.ID || pr.State != PullRequestOpen || pr.Head != read.To || t.PullHead != read.To {
+		return s, nil
+	}
+	run, ok := entryRun(s.Runs, t.ID, waiter.Place, waiter.Role)
+	if !ok || run.Entry != waiter.Entry || run.Claim != waiter.Claim || !rerunEntryRaised(s, t, waiter.Place, run) ||
+		!slices.Contains(s.OpenRuns, OpenRun{Generation: s.Generation, Task: t.ID, Place: waiter.Place,
+			Role: waiter.Role, Claim: waiter.Claim, Entry: waiter.Entry}) {
+		return s, nil
+	}
+	carries, decided := forwardDecision(t, read.From)
+	if !decided {
+		return s, nil
+	}
+	st := &stepping{s: s, at: at}
+	if carries {
+		st.emit(Effect{Kind: EffectTell, Tell: Tell{Task: t.ID, Role: waiter.Role, Claim: waiter.Claim,
+			Why: fmt.Sprintf("Only forward merges lead from %s to %s for task %s. Retry the same completion at %s if this entry is still current. Do not change the report.", read.From, read.To, t.ID, read.From)}})
+	} else {
+		var stale []int64
+		if t.State == TaskPassed {
+			stale = stalePassPlaces(s, t, read.To)
+		} else {
+			stale = staleMergePlaces(s, t, true)
+		}
+		const reason = "the head changed without a forward merge of main"
+		st.s.PullRequest.Approval, st.s.PullRequest.ResetWhy = Approval{}, reason
+		st.resetRerunHead(ti, read.To, reason, stale, true)
+	}
+	return st.s, st.effects
+}
+
+func (st *stepping) resetRerunHead(ti int, head, why string, stale []int64, newCode bool) {
+	t := st.s.Tasks[ti]
+	if len(stale) == 0 {
+		stale = t.Reruns
+	}
+	t = st.replacedWorkHead(t, head, stale, newCode)
+	st.s.Tasks = putTask(st.s.Tasks, ti, t)
+	st.rerunAgain(ti, why, stale, newCode)
+}
+
 // rerunAgain binds the task at ti to its own pull request at its merge where it is bound to none
 // (bindMergePull), joins stale to its reruns, owed for why (bindReruns), and tells the merger.
 func (st *stepping) rerunAgain(ti int, why string, stale []int64, newCommit bool) {
@@ -621,9 +671,7 @@ func (st *stepping) resetOn(ti int, e ownEvent) {
 	}
 	st.s.PullRequest.ResetWhy = why
 	if atMerge {
-		stale := staleMergePlaces(st.s, t, testing)
-		st.s.Tasks = putTask(st.s.Tasks, ti, st.replacedWorkHead(t, e.new.Head, stale, testing))
-		st.rerunAgain(ti, why, stale, testing)
+		st.resetRerunHead(ti, e.new.Head, why, staleMergePlaces(st.s, t, testing), testing)
 	}
 }
 

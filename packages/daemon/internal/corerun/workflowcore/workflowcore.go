@@ -140,7 +140,7 @@ type Engine interface {
 	// ReadForward queues the read a pass of task waits for (the core's read_forward): of its own
 	// open pull request at head to, whether only merges of main lead from from to it, unless the
 	// pull request already holds that observation (record.ForwardMergeRead.Carry).
-	ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string) error
+	ReadForward(ctx context.Context, tx pgx.Tx, issue record.Issue, task record.TaskID, from, to string, rerun record.ForwardRerun) error
 	// FactOpen says whether ctx carries one of the engine's facts already, a handler's.
 	FactOpen(ctx context.Context) bool
 	// AwaitChildren holds the start of start at the place the core moved task to on the issue's wait
