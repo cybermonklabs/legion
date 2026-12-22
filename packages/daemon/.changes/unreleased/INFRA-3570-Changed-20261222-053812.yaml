@@ -1,0 +1,28 @@
+kind: Changed
+body: |-
+  The outbox keeps no message to an agent. A notice, controller notice, role message, phase-ended
+  message, hook prompt, update ask, merge-queue removal, merge forward or cap prompt is no outbox
+  row any more: the transaction that raises it writes one row of `message_raises`, which names its
+  issue, kind, recipient and the ids of the records it is about and never its words, and the daemon
+  that committed it holds the words in memory and runs it on the same lane, in the same order and
+  through the same notice core as the outbox ran the row. Migration `20261222042658_message_raises`
+  adds the table and the check `outbox_keeps_no_message`, which refuses a new outbox row of those
+  kinds and of `agent_message`; the check is not valid over rows already there, so it deletes
+  nothing. The kind `agent_message`, which nothing ran, is gone.
+
+  On SIGTERM the daemon delivers each raise it holds that no hold delays and that waits on no
+  answer from Envoy, within its stop budget, before it closes the store. After a kill or an
+  out-of-memory stop the words of a raise the daemon held are lost: the next boot rebuilds a
+  catch-up, an owner-step notice, a todo wake and an intake-gave-up notice from the record, drops
+  an update ask, which the update round asks again, and for any other raise the notice core never
+  published posts one message on its Dispatch issue and sends one alert, naming its kind,
+  recipient, issue and the time it was raised. The first boot of this release carries each
+  message row the release before queued once, under its own id, and deletes it, and deletes the
+  `agent_message` rows with one INFO line.
+
+  A rollback to the release before runs the migration's way back, in its header, with every daemon
+  of the database stopped: it deletes the raises left at the stop, whose words that release cannot
+  carry.
+time: 2026-12-22T05:38:12Z
+custom:
+  Issue: INFRA-3570
