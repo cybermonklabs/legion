@@ -138,7 +138,7 @@ func TestTwoRepositoriesOfOneNameReadAsTwo(t *testing.T) {
 		}
 	}
 	stored := store.Query(t, telemetrytest.Admin,
-		"SELECT delivery_id, repository, repository_id, repository_node_id FROM events.github_deliveries FINAL ORDER BY delivery_id FORMAT TSV")
+		"SELECT delivery_id, repository, repository_id, repository_node_id FROM events.github_deliveries FINAL ORDER BY delivery_id")
 	if got := strings.TrimSpace(stored); got != strings.TrimSpace(want.String()) {
 		t.Fatalf("events.github_deliveries holds, by delivery (delivery, repository, repository_id, repository_node_id):\n%s\nwant:\n%s", got, want.String())
 	}
@@ -148,8 +148,8 @@ func TestTwoRepositoriesOfOneNameReadAsTwo(t *testing.T) {
 		table string
 	}{{telemetrytest.Admin, "github_deliveries"}, {telemetrytest.Reader, "github_deliveries_public"}} {
 		ids := store.Query(t, read.login, "SELECT arraySort(groupUniqArray(repository_id)) FROM events."+read.table+" WHERE repository = 'acme/widgets'")
-		if ids != "[1146927990,1296269]" {
-			t.Errorf("events.%s's rows of acme/widgets hold repository ids %s, want the two repositories', [1146927990,1296269]", read.table, ids)
+		if ids != "[1296269,1146927990]" {
+			t.Errorf("events.%s's rows of acme/widgets hold repository ids %s, want the two repositories', [1296269,1146927990]", read.table, ids)
 		}
 		names := store.Query(t, read.login, "SELECT arraySort(groupUniqArray(repository)) FROM events."+read.table+" WHERE repository_id = 1296269")
 		if names != "['acme/gadgets','acme/widgets']" {
