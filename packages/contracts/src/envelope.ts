@@ -119,10 +119,10 @@ const mintedDedupeKey = new RegExp(MINTED_DEDUPE_KEY_PATTERN);
 /**
  * Whether an envelope's dedupe key names its event, so a second envelope under it is that event
  * arriving again and may be dropped: every Dispatch key (the idempotency key Dispatch supplies),
- * a webhook key that is the source plus the upstream's delivery id (the normalizers' shape), and a
- * key minted once per message (`MINTED_DEDUPE_KEY_PATTERN`). Any other key is not a dedupe key at
- * all, because its producer can give two distinct events one: the MCP bridge's content hash
- * (LEGION-423), the Go daemon's outbox row id, which restarts with each new store (LEGION-426).
+ * a webhook key that is the source plus the upstream's delivery id, a GitHub CI copy key
+ * `github-ci.<delivery>`, and a key minted once per message (`MINTED_DEDUPE_KEY_PATTERN`). Any other
+ * key is not a dedupe key at all, because its producer can give two distinct events one: the MCP
+ * bridge's content hash, the Go daemon's outbox row id, which restarts with each new store.
  * Every host decides its own dedupe by this rule. In Go it also decides the MsgId a JetStream
  * publish of an envelope on its own topic is stored under
  * (`contracts.DedupeKeyNamesTheUpstreamEvent`, `bus.envelopeMsgID`): the dedupe key and topic for
@@ -139,11 +139,17 @@ export function dedupeKeyNamesItsEvent(envelope: {
   if (envelope.source === "dispatch" || mintedDedupeKey.test(key)) return true;
   switch (envelope.source) {
     case "github":
+      return (
+        envelope.source_event_id !== undefined &&
+        envelope.source_event_id !== "" &&
+        (key === `github.${envelope.source_event_id}` ||
+          key === `github-ci.${envelope.source_event_id}`)
+      );
     case "slack":
       return (
         envelope.source_event_id !== undefined &&
         envelope.source_event_id !== "" &&
-        key === `${envelope.source}.${envelope.source_event_id}`
+        key === `slack.${envelope.source_event_id}`
       );
     default:
       return false;
