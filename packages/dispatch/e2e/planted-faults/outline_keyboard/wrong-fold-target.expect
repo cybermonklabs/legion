@@ -1,0 +1,10 @@
+{
+  "runner": "playwright",
+  "target": "//packages/dispatch:e2e_full_shard_101",
+  "tests": [
+    {
+      "id": "e2e/issue-page-i-keyboard.stub.e2e.ts › the tree's keys move, fold, zoom and cycle the outline › stub › ",
+      "assertion": "the right arrow did not unfold the focused node"
+    }
+  ]
+}

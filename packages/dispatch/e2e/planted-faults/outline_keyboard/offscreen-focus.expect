@@ -1,0 +1,10 @@
+{
+  "runner": "playwright",
+  "target": "//packages/dispatch:e2e_full_shard_101",
+  "tests": [
+    {
+      "id": "e2e/issue-page-i-keyboard.stub.e2e.ts › Tab enters and leaves the tree at one stop and each key keeps the row on screen › stub › ",
+      "assertion": "left the focused row under the box at the foot"
+    }
+  ]
+}

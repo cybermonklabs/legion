@@ -1,0 +1,10 @@
+{
+  "runner": "playwright",
+  "target": "//packages/dispatch:e2e_full_shard_27",
+  "tests": [
+    {
+      "id": "e2e/issue-page-i.e2e.ts › Enter edits the focused requirement and two Escapes leave its text and then the tree › chromium › ",
+      "assertion": "the second Escape did not leave the tree"
+    }
+  ]
+}

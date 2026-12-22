@@ -1,0 +1,11 @@
+diff --git a/packages/dispatch/web/src/features/issue-page/useTreeKeymap.ts b/packages/dispatch/web/src/features/issue-page/useTreeKeymap.ts
+--- a/packages/dispatch/web/src/features/issue-page/useTreeKeymap.ts
++++ b/packages/dispatch/web/src/features/issue-page/useTreeKeymap.ts
+@@ -727,7 +727,6 @@
+       run: () => {
+         const { elements } = drawn();
+         if (onRowItself(elements) !== -1) {
+-          (document.activeElement as HTMLElement | null)?.blur();
+           return;
+         }
+         elements[at(elements)]?.focus();

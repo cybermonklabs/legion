@@ -53,6 +53,10 @@ const newInInfra6781 =
 export const movedRowNotes: Record<string, string> = {
   "agent-name.stub.e2e.ts › a claimed List row and Board card open their issue by keyboard, and the claim's agent link opens the agent":
     'the List\'s row is read inside the issues table this branch ships (`getByRole("table", { name: "Project issues table" })`), since `[data-issue-row]` alone now also matches the Board\'s own rows; every key, link and address it asserts is main\'s',
+  "issue-page-i-keyboard.stub.e2e.ts › Tab enters and leaves the tree at one stop and each key keeps the row on screen":
+    'The live row "a newly written long comment zooms below the sticky band at 390x664" still writes the 30-paragraph comment and reads it after a new load. It checks the open-question landing, focuses the comment, asserts the row is taller than 664 px and checks the crumb and focused row immediately after zooming and again one second later.',
+  "issue-page-i-keyboard.stub.e2e.ts › the tree's keys move, fold, zoom and cycle the outline":
+    'The live row "Enter edits the focused requirement and two Escapes leave its text and then the tree" still waits for the server-synced editor to take the caret on Enter. The first Escape must remove the caret and keep the focus on the same requirement; the second must leave the tree.',
   "keyboard-issue.stub.e2e.ts › j and k cross a collapsed band instead of dead-ending in it, and reach its rows once it opens":
     "the bands are the table's status groups: the row opens `?group=status&sort=key&nofilter=1`, collapses Todo through its heading button rather than a `details` summary, and walks the same four rows in the same order with the same keys. What it asserts - that j steps over a collapsed group and k comes back, and that opening it puts its rows between the two they sit between - is main's",
   "keyboard-issue.stub.e2e.ts › the project List view roves with j/k and opens the focused row with Enter and o":

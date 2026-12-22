@@ -1,0 +1,15 @@
+diff --git a/packages/dispatch/web/src/features/issue-page/IssueTree.tsx b/packages/dispatch/web/src/features/issue-page/IssueTree.tsx
+--- a/packages/dispatch/web/src/features/issue-page/IssueTree.tsx
++++ b/packages/dispatch/web/src/features/issue-page/IssueTree.tsx
+@@ -684,7 +684,9 @@
+     const line = crumbLine.current;
+     if (line !== null) bringOnScreen(line);
+     const row = focusedRowIn(body.current);
+-    if (row !== null && !firstLineOnScreen(row)) bringOnScreen(row);
++    if (row !== null && (!firstLineOnScreen(row) || row.offsetHeight > window.innerHeight)) {
++      bringOnScreen(row);
++    }
+   }, [zoomMade]);
+-
++
+   // The cycle key draws bodies, or whole branches, above the focused row and moves no focus, so

@@ -1,0 +1,13 @@
+diff --git a/packages/dispatch/web/src/features/issue-page/identity-block.ts b/packages/dispatch/web/src/features/issue-page/identity-block.ts
+--- a/packages/dispatch/web/src/features/issue-page/identity-block.ts
++++ b/packages/dispatch/web/src/features/issue-page/identity-block.ts
+@@ -75,7 +75,8 @@
+     return Number.isFinite(value) ? value : 0;
+   };
+   const clear = height(IDENTITY_HEIGHT_PROPERTY);
+-  const floor = window.innerHeight - height(FOOT_HEIGHT_PROPERTY);
++  const foot = height(FOOT_HEIGHT_PROPERTY);
++  const floor = window.innerHeight - (foot < 200 ? foot : 0);
+   const box = element.getBoundingClientRect();
+   if (box.top >= clear && box.bottom <= floor) return;
+   // The page itself, through the module that records where the page's own moves leave it, so a

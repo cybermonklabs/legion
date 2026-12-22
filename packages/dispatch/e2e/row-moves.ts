@@ -18,4 +18,17 @@ export type RowMove =
   /** Gone, with the class of defect it caught and the identity of the row that still catches it. */
   | { readonly kind: "deleted"; readonly defectClass: string; readonly caughtBy: string };
 
-export const rowMoves: Readonly<Record<string, RowMove>> = {};
+export const rowMoves: Readonly<Record<string, RowMove>> = {
+  "e2e/issue-page-i.e2e.ts › Tab enters and leaves the tree at one stop and every move keeps the row on screen › chromium › ":
+    {
+      kind: "stub",
+      project: "stub",
+      to: "e2e/issue-page-i-keyboard.stub.e2e.ts › Tab enters and leaves the tree at one stop and each key keeps the row on screen › stub › ",
+    },
+  "e2e/issue-page-i.e2e.ts › the tree's keys move, fold, zoom and open the focused node › chromium › ":
+    {
+      kind: "stub",
+      project: "stub",
+      to: "e2e/issue-page-i-keyboard.stub.e2e.ts › the tree's keys move, fold, zoom and cycle the outline › stub › ",
+    },
+};

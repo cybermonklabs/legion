@@ -1,0 +1,10 @@
+{
+  "runner": "playwright",
+  "target": "//packages/dispatch:e2e_full_shard_27",
+  "tests": [
+    {
+      "id": "e2e/issue-page-i.e2e.ts › a newly written long comment zooms below the sticky band at 390x664 › chromium › ",
+      "assertion": ". on a row taller than the window at 390x664 left the crumb line under the band or the focused row's top off the screen"
+    }
+  ]
+}

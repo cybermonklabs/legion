@@ -1,0 +1,12 @@
+diff --git a/packages/dispatch/web/src/features/issue-page/useTreeKeymap.ts b/packages/dispatch/web/src/features/issue-page/useTreeKeymap.ts
+--- a/packages/dispatch/web/src/features/issue-page/useTreeKeymap.ts
++++ b/packages/dispatch/web/src/features/issue-page/useTreeKeymap.ts
+@@ -380,7 +380,7 @@
+           return;
+         }
+         if (row.expanded === false) {
+-          tree.onFold(row.node.id, true);
++          tree.onFold(rows[on - 1]?.node.id ?? row.node.id, true);
+           return;
+         }
+         // A branch below the drawn levels folds to one line of its own, so the first child is
