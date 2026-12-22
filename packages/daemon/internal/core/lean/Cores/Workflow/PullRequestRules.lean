@@ -728,11 +728,11 @@ theorem covers_merged_other_head :
     ((step held (mergedEvent "h7" false)).2.all fun f => f.kind != EffectRefuse) = true := by
   decide +kernel
 
-/-- Own, the pull request closed without merging (LEGION 2026-12-18 17:48Z): at another head, or at row's Commit, the
-hold ends as the completion's refusal, closed without merging: the implementer is owed again with those words, its
-start opened, and the held run ends. -/
+/-- Own, the pull request closed without merging: the event records the pull request, then ends the hold as
+the completion's refusal. The implementer is owed again with those words, its start opened, and the held run ends. -/
 theorem covers_closed_after_hold :
     step held (closedEvent "h7") = refused held 300 (closedEvent "h7").pullRequest 0 heldTask heldRow ∧
+    (step held (closedEvent "h9")).1.pullRequest = (closedEvent "h9").pullRequest.pullRequest ∧
     (step held (closedEvent "h9")).2.map (·.kind) = [EffectOweTask, EffectOpen, EffectEndStep] ∧
     ((step held (closedEvent "h9")).2.getD 0 default).owe.reason = closedPullRequestWords "a" (closedPr "h9") ∧
     ((step held (closedEvent "h9")).2.getD 2 default).step.result = ResultFailed := by

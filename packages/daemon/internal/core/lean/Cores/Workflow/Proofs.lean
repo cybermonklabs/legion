@@ -2649,7 +2649,7 @@ theorem tail_eq (st : Stepping) :
   split <;> split <;> refine ⟨⟨_, rfl⟩, ?_, rfl⟩ <;> simp [emit_eq, unId]
 
 theorem settle_off {st : Stepping} (h : st.s.attests = false) : settleAttestations st = st :=
-  SettleFrame.settle_idle st (Or.inl h)
+  SettleFrame.settle_idle st h
 
 theorem settleStep_off {st : Stepping} (h : st.s.attests = false) : report.settleStep st = (st.s, st.effects) := by
   simp only [report.settleStep, settle_off h]
