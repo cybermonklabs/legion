@@ -89,7 +89,7 @@ bun_script_test(
         "DISPATCH_E2E_REAL_BROKER": "0",
     },
     # legion-config.ts lists the tracked examples, not untracked files in a developer's checkout.
-    git_index = True,
+    git_index = "ids",
     overlay = API_GENERATED,
     services = ["postgres_bun"],
     tags = [
