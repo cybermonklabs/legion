@@ -1621,14 +1621,16 @@ theorem MergedNeverBack.release_tasks (x : Stepping) :
     refine ⟨hp.2.2.1, fun i hi => ?_⟩
     have ht := hp.2.2.2.1 i hi
     by_cases hrel : SettlePasses.ReleasedAttester x.s i
-    · have hj := ht.1 hrel
-      have hreleased := hrel
-      obtain ⟨_, _, _, hb⟩ := hrel
-      have hwait : (x.s.tasks.getD i default).wait = "" := hb.2.2.2.1
-      have himp : implements (x.s.tasks.getD i default) = false := hb.2.2.2.2.2.1
-      cases hs : (stepAt (x.s.tasks.getD i default) (firstAttesting (x.s.tasks.getD i default))).2
-      · exact Or.inl (hj.2 hs)
-      · exact Or.inr ⟨hreleased, hwait, himp, rfl, hj.1 hs⟩
+    · cases hv : aTaskVerifies x.s.tasks
+      · have hj := (ht.1 hrel).2 hv
+        have hreleased := hrel
+        obtain ⟨_, _, _, hb⟩ := hrel
+        have hwait : (x.s.tasks.getD i default).wait = "" := hb.2.2.2.1
+        have himp : implements (x.s.tasks.getD i default) = false := hb.2.2.2.2.2.1
+        cases hs : (stepAt (x.s.tasks.getD i default) (firstAttesting (x.s.tasks.getD i default))).2
+        · exact Or.inl (hj.2 hs)
+        · exact Or.inr ⟨hreleased, hwait, himp, rfl, hj.1 hs⟩
+      · exact Or.inl ((ht.1 hrel).1 hv)
     · exact Or.inl (ht.2 hrel)
   · rw [h.1 (Or.inr hl)]
     exact ⟨rfl, fun _ _ => Or.inl rfl⟩
