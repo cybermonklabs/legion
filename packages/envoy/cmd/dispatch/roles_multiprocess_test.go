@@ -719,19 +719,32 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 		})
 		stopRepairBoot(t, p)
 	})
-	for _, test := range []struct{ role, key, value string }{
-		{"worker", "DISPATCH_POOL_SIZE_LEASES", strconv.Itoa(store.LeaseCallersFor(workerRole) - 1)},
-		{"api", "DISPATCH_POOL_SIZE_OUTBOX", "2"},
+	t.Run("rooms at its lease floor of 0", func(t *testing.T) {
+		database := storetest.Open(t)
+		p := startTaggedRole(t, database, "role-rooms-no-leases", "rooms", dispatchOptions{
+			Env: map[string]string{"DISPATCH_POOL_SIZE_LEASES": "0"},
+		})
+		p.waitHealthy(t)
+		if fields := roleLogFields(t, p, roleBootLog); fields["leases"] != "0" || fields["lease_callers"] != "0" {
+			t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0 logged %v, want leases=0 lease_callers=0", fields)
+		}
+	})
+	leaseFloor := store.LeaseCallersFor(workerRole)
+	for _, test := range []struct{ role, key, value, want string }{
+		{"worker", "DISPATCH_POOL_SIZE_LEASES", strconv.Itoa(leaseFloor - 1),
+			fmt.Sprintf("DISPATCH_POOL_SIZE_LEASES: pool lease size %d is below its floor of %d", leaseFloor-1, leaseFloor)},
+		{"worker", "DISPATCH_POOL_SIZE_COMPACTION", "0", "DISPATCH_POOL_SIZE_COMPACTION: pool compaction size 0 is below its floor of 1"},
+		{"api", "DISPATCH_POOL_SIZE_OUTBOX", "2", "DISPATCH_POOL_SIZE_OUTBOX"},
 	} {
-		t.Run(test.key, func(t *testing.T) {
+		t.Run(test.key+"="+test.value, func(t *testing.T) {
 			database := storetest.Open(t)
 			p := startTaggedRole(t, database, "role-invalid-pool", test.role, dispatchOptions{
 				Env: map[string]string{test.key: test.value},
 			})
 			p.WaitExit(t, test.key)
 			requireRoleBootRefused(t, p, database)
-			if fields := roleLogFields(t, p, "dispatch: check pool sizes"); !strings.Contains(fields["error"], test.key) {
-				t.Errorf("pool refusal = %q, want %s", fields["error"], test.key)
+			if fields := roleLogFields(t, p, "dispatch: check pool sizes"); !strings.Contains(fields["error"], test.want) {
+				t.Errorf("pool refusal = %q, want %s", fields["error"], test.want)
 			}
 		})
 	}

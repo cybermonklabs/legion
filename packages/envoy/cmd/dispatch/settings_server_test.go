@@ -191,9 +191,34 @@ func TestResolveBootConfigReadsEachPoolSizeAndRefusesOneThatIsNoCount(t *testing
 					t.Errorf("%s=81 also set %s to %d", row.setting, field.setting, *got)
 				}
 			}
-			for _, invalid := range []string{"0", "-1", "1.5", "x"} {
+			for _, invalid := range []string{"", "-1", "1.5", "x"} {
 				refusedWith(t, map[string]string{row.setting: invalid}, row.setting)
 			}
 		})
 	}
+}
+
+// A pool size is refused only below its pool's floor for the process's roles, and the refusal names
+// the pool and the floor: a rooms process declares no lease caller, so its lease pool's floor is 0,
+// and a worker's compaction pool's floor is 1. Without a budget the boot checks the sizes when it
+// reserves its leases (reserveLeases); with one, resolveConnectionBudget checks them first.
+func TestAPoolSizeIsRefusedOnlyBelowItsFloorForTheProcesssRoles(t *testing.T) {
+	t.Parallel()
+	rooms := resolveWith(t, map[string]string{"DISPATCH_ROLES": "rooms", "DISPATCH_POOL_SIZE_LEASES": "0"})
+	if err := rooms.PoolSizes.Check(rooms.Roles); err != nil {
+		t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0: %v, want its lease pool's floor of 0 to admit it", err)
+	}
+	budgeted := resolveWith(t, map[string]string{"DISPATCH_ROLES": "rooms", "DISPATCH_POOL_SIZE_LEASES": "0",
+		"DISPATCH_CONNECTION_BUDGET": "1000", "DISPATCH_CONNECTION_PROCESSES": "1"})
+	if got, want := budgeted.ConnectionBudget.ConnectionsPerProcess, store.ConnectionsFor(rooms.Roles, store.PoolSizes{}); got != want {
+		t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0 checked a demand of %d, want %d", got, want)
+	}
+
+	const refusal = "DISPATCH_POOL_SIZE_COMPACTION: pool compaction size 0 is below its floor of 1"
+	worker := resolveWith(t, map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0"})
+	if err := worker.PoolSizes.Check(worker.Roles); err == nil || err.Error() != refusal {
+		t.Errorf("worker with DISPATCH_POOL_SIZE_COMPACTION=0: %v, want %q", err, refusal)
+	}
+	refusedWith(t, map[string]string{"DISPATCH_ROLES": "worker", "DISPATCH_POOL_SIZE_COMPACTION": "0",
+		"DISPATCH_CONNECTION_BUDGET": "1000", "DISPATCH_CONNECTION_PROCESSES": "1"}, refusal)
 }
