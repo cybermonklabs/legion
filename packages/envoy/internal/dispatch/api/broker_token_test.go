@@ -1292,6 +1292,34 @@ func TestAServiceOnlyBrokerTokenReadsAndIsNamedByWhoami(t *testing.T) {
 	}
 }
 
+func TestDispatchRefusesAHeldBrokerTokenThatNamesNoPerson(t *testing.T) {
+	t.Parallel()
+	rig := newBrokerTokenRig(t)
+	caller := newBrokerCaller(t)
+	const token = "a-token-for-a-session-whose-person-is-held"
+	answer := serviceOnlyToken(caller.jkt)
+	answer.Held = true
+	rig.broker.Says(token, answer)
+	answer.Held = false
+	const control = "a-token-for-a-session-whose-person-is-not-held"
+	rig.broker.Says(control, answer)
+
+	for _, path := range []string{"/api/v1/whoami", "/api/v2/projects"} {
+		held := rig.serve(caller.presenting(t, http.MethodGet, path, token, nil))
+		want := apicode.MembershipHeld.Name()
+		if path == "/api/v1/whoami" {
+			want = apicode.MembershipHeld.V1Name()
+		}
+		if held.Code != http.StatusUnauthorized || refusalCode(held.Body.Bytes()) != want {
+			t.Errorf("held person-less token at %s: %d %s, want 401 %s", path, held.Code, held.Body.String(), want)
+		}
+		open := rig.serve(caller.presenting(t, http.MethodGet, path, control, nil))
+		if open.Code != http.StatusOK {
+			t.Errorf("not-held person-less token at %s: %d %s, want 200", path, open.Code, open.Body.String())
+		}
+	}
+}
+
 // TestAServiceOnlyBrokerTokenIsRefusedEveryWrite: the refusal is at the one chokepoint register
 // wraps every mutating row in, so it covers every write class — a project's object, the
 // deployment's own rows, a write whose project its body names, and a session's own rows — and

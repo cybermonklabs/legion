@@ -1,0 +1,8 @@
+kind: Fixed
+body: >-
+  Dispatch answers 401 MEMBERSHIP_HELD when the secrets broker reports a token held, even when
+  the token names only a session and not its person. Tokens the broker reports as not held
+  are unchanged. No deployment setting changes.
+time: 2026-12-22T21:16:37Z
+custom:
+  Issue: INFRA-4143

@@ -82,9 +82,12 @@ func (s *server) callerStillResolves(r *http.Request) error {
 // people alone (recordedHold), and then the broker introspection's held (ciphertoken.Caller.Held),
 // the answer the broker had of Dispatch's person route, which carries the holds the row does not
 // record, by the 24-hour rule and the unopenable rule. A held answer names no rule, so its words are
-// the Envoy listener's (cmd/listener, refuseHeldBrokerToken), true under every one. A token that
-// names no person is held by neither.
+// the Envoy listener's (cmd/listener, refuseHeldBrokerToken), true under every one. The broker
+// can also report a hold on the person whose session name a token uses without naming that person.
 func (s *server) brokerTokenHold(ctx context.Context, caller ciphertoken.Caller) error {
+	if caller.Held && caller.Person == "" {
+		return brokerReportedHold("")
+	}
 	if caller.Person == "" {
 		return nil
 	}
@@ -102,6 +105,9 @@ func (s *server) brokerTokenHold(ctx context.Context, caller ciphertoken.Caller)
 }
 
 func brokerReportedHold(person string) error {
+	if person == "" {
+		return errorf(apicode.MembershipHeld, "Dispatch holds the credentials of the person this session's name belongs to; they work again once Dispatch confirms them")
+	}
 	return errorf(apicode.MembershipHeld, "Dispatch holds %s's credentials; they work again once Dispatch confirms them", person)
 }
 
