@@ -1542,7 +1542,7 @@ func TestTheBootSweepMovesMigratedMergedIssuesIntoVerifying(t *testing.T) {
 }
 
 // The boot's sweep rechecks each issue on its own: an issue whose workflow core cannot load, here
-// one whose task holds two taken-merge marks on its generation (workflowcore's takenMerges refuses
+// one whose task holds two taken-merge marks on its generation (record.TakenMerges refuses
 // the record), is left where it stands and logged at ERROR once the boot commits, and the sweep
 // goes on, so the boot still takes the merge of every other issue. A boot fact that failed instead
 // would retry without end while AwaitBoot holds every merge, close and check of the project. The

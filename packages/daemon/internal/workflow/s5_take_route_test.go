@@ -247,7 +247,7 @@ func TestAnEntryHandedToACoreThatHoldsThePlanTakesNothingAndFailsNothing(t *test
 
 // The owning architect's done on a held child whose task stood stopped at its merge takes that merge
 // explicitly (takeMerge, through stoppedMergeVerifies), and keeps, as every take of the workflow
-// core does (workflowcore's keepTakenMerge), the mark of the merge the task took on the generation
+// core does (record.KeepTakenMerge), the mark of the merge the task took on the generation
 // (record.TakenMergeSource, <issue>:<generation>:<task>:<repository>#<number>), in the same fact, so
 // the core reads the task's work as on main (Task.TakenMerge). The fault this catches is an
 // explicit take that keeps no mark.
@@ -270,9 +270,9 @@ func TestTheArchitectsExplicitTakeKeepsTheTakenMergeMark(t *testing.T) {
 // A task that keeps a witness that its work is on main before its architect's explicit take (an
 // earlier merge of its own pull request to main, which the workflow core keeps as its TakenMerge,
 // keepWitness) keeps that one witness through the take: the record keeps one mark per task and
-// generation, the first (workflowcore's keepTakenMerge), and the take writes no second. The fault
+// generation, the first (record.KeepTakenMerge), and the take writes no second. The fault
 // this catches is an explicit take that marks its merge beside the witness, a record the core's
-// load refuses ("it took both", workflowcore's takenMerges).
+// load refuses ("it took both", record.TakenMerges).
 func TestTheArchitectsExplicitTakeKeepsTheWitnessItsTaskHolds(t *testing.T) {
 	t.Parallel()
 	rig := heldMergedChild(t, stoppedBeforeItsFirstStep)

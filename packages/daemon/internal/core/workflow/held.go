@@ -129,8 +129,8 @@ func (st *stepping) applyOnMain(at core.Time, ti int, carried Handoff, ended Not
 
 // keepWitness has the task at ti keep merge, the merge to main of its own pull request, as its
 // witness that its work is on main (TakenMerge, onMain), unless merge names no pull request or the
-// task holds a witness already: the record keeps one per task (the carrier's keepTakenMerge). A
-// task whose work is on main never returns (R7).
+// task holds a witness already: the record keeps one per task (the carrier's
+// record.KeepTakenMerge). A task whose work is on main never returns (R7).
 func (st *stepping) keepWitness(ti int, merge PullRequestKey) {
 	t := st.s.Tasks[ti]
 	if takenOwnMerge(t) || merge.Repo == "" || merge.Number <= 0 {

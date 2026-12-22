@@ -618,49 +618,11 @@ func lostWorkers(ctx context.Context, tx pgx.Tx, issue record.Issue) ([]workflow
 	return points, nil
 }
 
-// takenMergeKey is the mark of the merge task took on issue's generation under
-// record.TakenMergeSource: the issue and its
-// generation, the task, then the pull request as <repository>#<number>, split at the last colon so a
-// task id is read whole.
-func takenMergeKey(issue record.Issue, task string, merge workflow.PullRequestKey) string {
-	return fmt.Sprintf("%s:%d:%s:%s#%d", issue.Key, issue.Generation, task, merge.Repo, merge.Number)
-}
-
-// takenMerges is the witness each task of issue's generation keeps that its work is on main
-// (takenMergeKey: the merge it took, or the earlier merge of its own pull request to main), by task, read once
-// for the generation. Two marks of one task are a record no apply writes, and fail the load.
-func takenMerges(ctx context.Context, tx pgx.Tx, issue record.Issue) (map[string]workflow.PullRequestKey, error) {
-	prefix := fmt.Sprintf("%s:%d:", issue.Key, issue.Generation)
-	keys, err := record.ProcessedUnder(ctx, tx, record.TakenMergeSource, prefix)
-	if err != nil {
-		return nil, err
-	}
-	taken := make(map[string]workflow.PullRequestKey, len(keys))
-	for _, key := range keys {
-		rest := strings.TrimPrefix(key, prefix)
-		cut := strings.LastIndex(rest, ":")
-		hash := strings.LastIndex(rest, "#")
-		if cut < 0 || hash < cut {
-			return nil, fmt.Errorf("read the taken merge mark %q of %s: want task, repository and number", key, issue.Key)
-		}
-		number, err := strconv.ParseInt(rest[hash+1:], 10, 64)
-		if err != nil {
-			return nil, fmt.Errorf("read the taken merge mark %q of %s: %w", key, issue.Key, err)
-		}
-		task, merge := rest[:cut], workflow.PullRequestKey{Repo: rest[cut+1 : hash], Number: number}
-		if held, ok := taken[task]; ok && held != merge {
-			return nil, fmt.Errorf("read the taken merge marks of task %s of %s: it took both %s#%d and %s#%d on generation %d",
-				task, issue.Key, held.Repo, held.Number, merge.Repo, merge.Number, issue.Generation)
-		}
-		taken[task] = merge
-	}
-	return taken, nil
-}
-
 // mergeInputs gives each task of tasks, one per line of lines, what the core's take of its merge
-// reads (S5, INFRA-3570): its witness on the issue's generation that its work is on main (TakenMerge, takenMerges); the
-// phase it stands at as the record holds it (MergeNoticePhase, record.StandingOfTask; the issue's
-// own phase for a run with no plan rows), which only the words of the early merge notice read; and
+// reads (S5, INFRA-3570): its witness on the issue's generation that its work is on main
+// (TakenMerge, record.TakenMerges); the phase it stands at as the record holds it
+// (MergeNoticePhase, record.StandingOfTask; the issue's own phase for a run with no plan rows),
+// which only the words of the early merge notice read; and
 // the pull request the run at its present place selected (DepartingPull), by the rule every reader
 // of a task's run reads it by (record.TaskRunPullRequestRows, one read for the issue): the latest
 // ordinary run of its place at the issue's generation, open or ended, as the engine's
@@ -669,7 +631,7 @@ func takenMerges(ctx context.Context, tx pgx.Tx, issue record.Issue) (map[string
 // so the core ranks the task's branch. A run with no plan rows reads the issue's merge pull request
 // where its task stands at its merge, as the engine's scope of it does.
 func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, lines []line, tasks []workflow.Task) error {
-	taken, err := takenMerges(ctx, tx, issue)
+	taken, err := record.TakenMerges(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
 		return err
 	}
@@ -681,7 +643,7 @@ func (c Core) mergeInputs(ctx context.Context, tx pgx.Tx, issue record.Issue, li
 	}
 	for i := range tasks {
 		t, l := &tasks[i], lines[i]
-		t.TakenMerge = taken[t.ID]
+		t.TakenMerge = workflow.PullRequestKey(taken[t.ID])
 		if !l.planned {
 			t.MergeNoticePhase = workflow.Phase(issue.Phase)
 			if t.At < 1 || t.At > int64(len(l.phases)) || l.phases[t.At-1] != phase.Merging {

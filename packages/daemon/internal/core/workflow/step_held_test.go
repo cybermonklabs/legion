@@ -331,10 +331,11 @@ func TestATaskWhoseHoldEndedOnMainNeverReturns(t *testing.T) {
 	}
 }
 
-// The record keeps one witness for each task (the carrier's keepTakenMerge fails a second one), so a
-// take keeps the witness that the task holds already. Task a's hold ended on main on the merge of #42
-// at h1, so #42 is its witness. At its merge, the handed entry of #43, which a person also merged to
-// main, takes the merge of #43: take_merge names #43, a is done, and #42 stays its witness.
+// The record keeps one witness for each task (the carrier's record.KeepTakenMerge fails a second
+// one), so a take keeps the witness that the task holds already. Task a's hold ended on main on the
+// merge of #42 at h1, so #42 is its witness. At its merge, the handed entry of #43, which a person
+// also merged to main, takes the merge of #43: take_merge names #43, a is done, and #42 stays its
+// witness.
 func TestATakeKeepsTheWitnessOfAHoldEndedOnMain(t *testing.T) {
 	t.Parallel()
 	merged := heldPullRequest("h1")
