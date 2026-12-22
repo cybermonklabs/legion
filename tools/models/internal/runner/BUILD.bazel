@@ -84,6 +84,7 @@ go_test(
     deadline = 900,  # keep
     embed = [":runner"],
     deps = [
+        "//packages/envoy/testwait",
         "//tools/internal/testcheckout",
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
@@ -134,6 +135,8 @@ go_test_part(
         "//packages/envoy/internal/mergestate:all_files",
         "//packages/envoy/internal/store:all_files",
         "//packages/envoy/internal/webhook:github.go",
+        "//packages/envoy/listenerwire/native:all_files",
+        "//packages/envoy/modelreplay/deliverypromise:all_files",
         "//packages/envoy/modelreplay/roleepoch:tree",
         "//packages/envoy/scripts:airlock-lean-axioms.sh",
         "//tests/models:nested_manifest_paths",
