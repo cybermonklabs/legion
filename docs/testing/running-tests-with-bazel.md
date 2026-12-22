@@ -234,6 +234,12 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
   To run Chromium, the machine still supplies Linux and its glibc loader and runtime.
   It has an x86_64 build alone, so a test that names it carries the `x86_64` tag; the Dispatch browser targets that run Playwright on the host through `bazel/bun/runner.sh` name it (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS`).
 
+- `playwright_firefox` and `playwright_webkit` declare Playwright's Firefox and WebKit for the Playwright of `bun.lock`, as `playwright install firefox` and `playwright install webkit` lay them out, each with the ffmpeg that records a page's video, at the revisions that Playwright names.
+  The `firefox` and `webkit` module extensions in `bazel/chromium.bzl` pin each archive by SHA-256, with the Debian libraries and fonts of `bazel/firefox-runtime.lock.json` and `bazel/webkit-runtime.lock.json`, as for `playwright_chromium`.
+  Each lock holds the packages whose files the browser loaded or read in a traced launch that rendered text and a canvas, typed keys and recorded video.
+  For a headless page Playwright's `pw_run.sh` runs WebKit's WPE MiniBrowser, whose own launcher script sets its library path; the repository makes that script keep the declared directories after its own.
+  Each has an x86_64 build alone, so a test that names one carries the `x86_64` tag.
+
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.
   `PGBIN` and `PATH` select those clients ahead of a runner's older installation.
   Their system-library prerequisite is Ubuntu 24.04 on Linux x86_64 or arm64; the repository resolves those clients' actual library closure, watches the resolved files, and declares their byte digests in `host-runtime.json`.
