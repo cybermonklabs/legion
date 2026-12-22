@@ -25,7 +25,9 @@ var (
 	architectsParkFault = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.ArchitectsPark",
 		"Close.Faults.ArchitectsPark.refutes", "Close.Faults.ArchitectsPark.control")
 	outsideSessionPersonFault = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.OutsideSessionPerson",
-		"Close.Faults.OutsideSessionPerson.refutes", "Close.Faults.OutsideSessionPerson.control")
+		"Close.Faults.OutsideSessionPerson.refutes", "Close.Faults.OutsideSessionPerson.control",
+		"Close.Faults.OutsideSessionPerson.unstamped_owner_refutes",
+		"Close.Faults.OutsideSessionPerson.unstamped_owner_control")
 	controllerParkFault = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.ControllerPark",
 		"Close.Faults.ControllerPark.refutes", "Close.Faults.ControllerPark.control")
 	mergeClosesFault = leanlink.NewTheorems(leanProject, "Cores.Close.Faults.MergeCloses",
@@ -90,6 +92,12 @@ func TestLean_outside_session_person_refutes(t *testing.T) {
 }
 func TestLean_outside_session_person_control(t *testing.T) {
 	outsideSessionPersonFault.Check(t, "Close.Faults.OutsideSessionPerson.control")
+}
+func TestLean_unstamped_owner_refutes(t *testing.T) {
+	outsideSessionPersonFault.Check(t, "Close.Faults.OutsideSessionPerson.unstamped_owner_refutes")
+}
+func TestLean_unstamped_owner_control(t *testing.T) {
+	outsideSessionPersonFault.Check(t, "Close.Faults.OutsideSessionPerson.unstamped_owner_control")
 }
 func TestLean_controller_park_refutes(t *testing.T) {
 	controllerParkFault.Check(t, "Close.Faults.ControllerPark.refutes")

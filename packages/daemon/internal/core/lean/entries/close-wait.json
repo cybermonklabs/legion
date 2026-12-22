@@ -311,6 +311,16 @@
       "valid_test": "TestLean_outside_session_person_control"
     },
     {
+      "id": "unstamped-session-owner",
+      "kind": "lean",
+      "module": "Cores.Close.Faults.OutsideSessionPerson",
+      "refutes": "Close.Doors.doors_sound",
+      "witness": "Close.Faults.OutsideSessionPerson.unstamped_owner_refutes",
+      "test": "TestLean_unstamped_owner_refutes",
+      "valid": "Close.Faults.OutsideSessionPerson.unstamped_owner_control",
+      "valid_test": "TestLean_unstamped_owner_control"
+    },
+    {
       "id": "controller-park",
       "kind": "lean",
       "module": "Cores.Close.Faults.ControllerPark",
