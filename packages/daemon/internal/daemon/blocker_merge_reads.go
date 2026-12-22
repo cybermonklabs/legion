@@ -78,6 +78,7 @@ func (w *workflowRuntime) readBlockerMerge(ctx context.Context, key string, depe
 	read.Seq, read.Repo = issue.LastSeq, issue.ResolvedRepo
 	read.CreatedAt, read.Reopened, read.LegionRun = evidence.CreatedAt, evidence.ReopenedAt, issue.HandedOver
 	read.GenerationObserved = evidence.GenerationObserved
+	read.GenerationClearedAt = evidence.GenerationClearedAt
 	read.Generations = make([]record.BlockerGeneration, len(evidence.Generations))
 	for i, generation := range evidence.Generations {
 		read.Generations[i] = record.BlockerGeneration(generation)

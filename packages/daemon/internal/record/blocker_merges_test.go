@@ -1,6 +1,7 @@
 package record_test
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -120,6 +121,43 @@ func TestForeignLegionBlockerNeedsAnObservedGeneration(t *testing.T) {
 	merge.GenerationObserved, merge.LocalGeneration = false, 1
 	if !merge.MergedAt(readAt) {
 		t.Fatal("the local generation does not need a Dispatch observation")
+	}
+}
+
+func TestForeignBlockerGenerationClearPreservesEarlierMergeWindow(t *testing.T) {
+	t.Parallel()
+	const repo = "acme/widgets"
+	start := time.Unix(100, 0).UTC()
+	at := func(s int) time.Time { return start.Add(time.Duration(s) * time.Second) }
+	merge := BlockerMerge{
+		Known: true, LegionRun: true, Repo: repo, CreatedAt: start, ReadAt: at(9),
+		Reopened:    []time.Time{at(6)},
+		Generations: []BlockerGeneration{{Generation: 1, StartedAt: at(1)}},
+		Plans:       []BlockerPlan{{Generation: 1, MadeAt: at(2), NeedsKnown: true, Merging: []string{"ship"}}},
+		Merges:      []BlockerTaskMerge{{Generation: 1, Task: "ship", Repo: repo, Number: 1, StartedAt: at(3)}},
+		Pulls: []BlockerPull{
+			{Repo: repo, Number: 1, HeadRepo: repo, Branch: "feature/one", Base: "main", DefaultBranch: "main",
+				State: PullRequestMerged, CreatedAt: at(1), MergedAt: at(4), ClosedAt: at(4)},
+		},
+	}
+	if merge.MergedAt(at(4)) || merge.MergedSince(at(1)) {
+		t.Fatal("never observed: even the apparent historical merge must hold the wait")
+	}
+	cleared := at(7)
+	if err := json.Unmarshal([]byte(`{"generationClearedAt":"`+cleared.Format(time.RFC3339Nano)+`"}`), &merge); err != nil {
+		t.Fatal(err)
+	}
+	if !merge.MergedSince(at(1)) {
+		t.Error("a link before the historical merge must see its window before the clear")
+	}
+
+	// Without a reopen, only the observation clear can rule out the same merge at the boundary.
+	merge.Reopened = nil
+	if !merge.MergedAt(cleared.Add(-time.Nanosecond)) {
+		t.Error("the merge must still count immediately before the clear")
+	}
+	if merge.MergedAt(cleared) || merge.MergedAt(merge.ReadAt) || merge.MergedSince(cleared) {
+		t.Error("a merge must not be inferred at or after the clear")
 	}
 }
 

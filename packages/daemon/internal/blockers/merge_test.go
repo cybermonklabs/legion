@@ -253,12 +253,29 @@ func TestProvisionalAcceptanceEndsWhenBlockerMirrorRowIsMissing(t *testing.T) {
 
 func TestProvisionalAcceptanceLapsesWhenReadsStayUnread(t *testing.T) {
 	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		evidence record.BlockerMerge
+	}{
+		{name: "transport failure"},
+		{name: "unobserved foreign generation", evidence: record.BlockerMerge{Known: true, LegionRun: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testProvisionalAcceptanceLapses(t, tc.evidence)
+		})
+	}
+}
+
+func testProvisionalAcceptanceLapses(t *testing.T, evidence record.BlockerMerge) {
+	t.Helper()
 	ctx := t.Context()
 	pool := migratedPool(t)
 	const blocker, dependent = "LEGION-1", "LEGION-2"
 	const maxAge = time.Hour
 	start := time.Unix(100, 0).UTC()
 	now := start
+	evidence.Issue = blocker
+	evidence.Dependents = []record.BlockerDependent{{Key: dependent, LinkedAt: start}}
 	records := record.NewStoreWithBlockerMerges(testProject, maxAge, func() time.Time { return now })
 	issue := record.Issue{Key: dependent, Tree: dependent, Project: testProject, Title: dependent,
 		Status: "in_progress", Phase: phase.Implementing, Generation: 1,
@@ -310,9 +327,8 @@ func TestProvisionalAcceptanceLapsesWhenReadsStayUnread(t *testing.T) {
 			inTx(t, pool, func(tx pgx.Tx) {
 				mirror(tx, pass.seq, pass.status)
 				if !pass.skipped {
-					check(records.PutBlockerMergeReads(ctx, tx, []record.BlockerMerge{{
-						Issue: blocker, Seq: pass.seq, ReadAt: now,
-					}}))
+					evidence.Seq, evidence.ReadAt = pass.seq, now
+					check(records.PutBlockerMergeReads(ctx, tx, []record.BlockerMerge{evidence}))
 				}
 				load := func() map[string]Row {
 					t.Helper()

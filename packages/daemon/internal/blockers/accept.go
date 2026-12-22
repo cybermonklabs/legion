@@ -66,7 +66,7 @@ func acceptMerges(ctx context.Context, tx pgx.Tx, store record.Store, rows map[s
 				merged = append(merged, key)
 			case blocker.Status == record.DoneStatus:
 				closedAgain = append(closedAgain, key)
-			case !present || linked && merge.Known:
+			case !present || linked && merge.Known && !merge.CurrentGenerationUnknown():
 				refuted = append(refuted, key)
 			case blocker.Merge != nil:
 				unread = append(unread, key)

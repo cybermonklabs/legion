@@ -6,12 +6,17 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -221,6 +226,140 @@ func TestBlockerMergeHoldsAfterAForeignDaemonRollsBackLive(t *testing.T) {
 	setDispatchStatus(t, r.base, blocker, "done")
 	r.tick(t)
 	r.wantStarted(t, dependent)
+}
+
+func TestBlockerMergeKeepsProvisionalSlotThroughForeignBootClearLive(t *testing.T) {
+	t.Parallel()
+	testForeignGenerationClearKeepsSlot(t, false)
+}
+
+func TestBlockerMergeKeepsProvisionalSlotThroughForeignRollbackLive(t *testing.T) {
+	t.Parallel()
+	testForeignGenerationClearKeepsSlot(t, true)
+}
+
+func testForeignGenerationClearKeepsSlot(t *testing.T, rollback bool) {
+	t.Helper()
+	r := newBlockerCutoverLive(t, true)
+	ctx := cutoverContext(t)
+	const project, repo, number = "FOREIGN", "acme/widgets", 12
+	scratchProject(t, r.base, project, repo)
+	blocker := createDispatchIssue(t, r.base, "Foreign blocker", map[string]any{
+		"project": project, "title": "Foreign blocker", "labels": []string{"legion"}, "force": true,
+	}, asSession)
+	setDispatchStatus(t, r.base, blocker, "in_progress")
+	r.putPlan(t, blocker)
+	r.bindMerge(t, blocker, number)
+	dependent := r.dependent(t, "foreign provisional slot", []string{blocker})
+
+	oldRun, newRun, stateID := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	var rebooted atomic.Bool
+	answerRead := make(chan struct{})
+	letReadFinish := sync.OnceFunc(func() { close(answerRead) })
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet || req.URL.Path != "/legion/v1/state" {
+			http.NotFound(w, req)
+			return
+		}
+		run, seq, generation := oldRun, 10, `,"generation":1`
+		if rebooted.Load() {
+			run, seq = newRun, 11
+			// The new daemon's whole read must not erase the boot-clear window before the tick.
+			select {
+			case <-answerRead:
+			case <-req.Context().Done():
+				return
+			}
+			if rollback {
+				generation = ""
+			}
+		}
+		_, _ = fmt.Fprintf(w, `{"daemon":{"project":%q,"stateSeq":%d,"stateId":%q,"stateRun":%q,"schemaVersion":1},
+			"settings":{"dispatch_url":%q},"issues":{%q:{"phase":"verifying"%s}}}`,
+			project, seq, stateID, run, r.base, blocker, generation)
+	}))
+	t.Cleanup(foreign.Close)
+	t.Cleanup(letReadFinish)
+	dispatchCall(t, r.base, http.MethodPut, "/api/v1/projects/"+project+"/legion/daemon",
+		map[string]string{"state_url": foreign.URL}, nil)
+
+	awaitGeneration := func(want string) time.Time {
+		t.Helper()
+		var at time.Time
+		testwait.WithinPolling(t, blockerCutoverWait, testwait.Poll, "Dispatch to observe generation "+want, func() bool {
+			var value string
+			err := r.dispatchDB.QueryRow(ctx, `
+				select value::text, observed_at from legion_current
+				where project = $1 and issue_key = $2 and field = 'generation'`, project, blocker).Scan(&value, &at)
+			if err == pgx.ErrNoRows {
+				return false
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			return value == want
+		})
+		return at
+	}
+	awaitGeneration("1")
+	r.tick(t)
+	r.wantHeld(t, dependent, blocker)
+	setDispatchStatus(t, r.base, blocker, "done")
+	// This tick sees the foreign close while its pull request is still open.
+	r.tick(t)
+	r.wantStarted(t, dependent)
+	r.openDesign(t, dependent)
+	r.wantAcceptance(t, dependent, blocker, "done")
+	merged := r.dispatchTime(t)
+	r.github.merge(number, merged)
+
+	reopen := func() int64 {
+		t.Helper()
+		return r.patchIssue(t, blocker, map[string]any{"status": "in_progress"})
+	}
+	var reopened int64
+	if !rollback {
+		reopened = reopen()
+	}
+	// Make the boot read due without waiting a minute on the scratch server's real clock.
+	tag, err := r.dispatchDB.Exec(ctx, `
+		update legion_event_cursors set last_read_started_at = last_read_started_at - interval '1 minute'
+		where project = $1 and run = $2`, project, oldRun)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("age the observed run's last whole read: %d rows, %v", tag.RowsAffected(), err)
+	}
+	rebooted.Store(true)
+	bootAt := r.dispatchTime(t)
+	js := workflowJetStream(t, r.cfg.NatsURLs[0])
+	publishEnvelopeOn(t, js, notify.StateTopic(strings.ToLower(project)), "agent", uuid.NewString(),
+		fmt.Sprintf(`{"project":%q,"run":%q,"stateId":%q,"firstSeq":11,"seq":11,"at":%q,
+			"events":[{"seq":11,"kind":"boot","schemaVersion":1,"settings":{}}]}`,
+			project, newRun, stateID, bootAt.Format(time.RFC3339Nano)))
+	if cleared := awaitGeneration("null"); !cleared.Equal(bootAt) || !merged.Before(cleared) {
+		t.Fatalf("generation cleared at %s, want the boot time %s after the merge at %s", cleared, bootAt, merged)
+	}
+	if rollback {
+		letReadFinish()
+		testwait.WithinPolling(t, blockerCutoverWait, testwait.Poll, "Dispatch to finish the rollback's whole read", func() bool {
+			var observed bool
+			if err := r.dispatchDB.QueryRow(ctx, `
+				select exists (select 1 from legion_event_cursors where project = $1 and run = $2 and last_seq = 11)`,
+				project, newRun).Scan(&observed); err != nil {
+				t.Fatal(err)
+			}
+			return observed
+		})
+		awaitGeneration("null")
+		reopened = reopen()
+	}
+	r.tick(t)
+	r.awaitMirrored(t, blocker, reopened)
+	r.wantSlot(t, dependent)
+	r.wantAcceptance(t, dependent, blocker, "merge")
+	if !rollback {
+		letReadFinish()
+		awaitGeneration("1")
+	}
 }
 
 func TestBlockerMergeCacheRejectsPreviousLocalGeneration(t *testing.T) {

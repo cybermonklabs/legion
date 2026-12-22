@@ -11,6 +11,13 @@
       },
       "type": "array"
     },
+    "generation_cleared_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "generation_observed": {
       "type": "boolean"
     },
@@ -50,6 +57,7 @@
     "created_at",
     "reopened_at",
     "generation_observed",
+    "generation_cleared_at",
     "generations",
     "plans",
     "merges",

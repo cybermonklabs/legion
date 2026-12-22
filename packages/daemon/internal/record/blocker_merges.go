@@ -20,15 +20,16 @@ type BlockerMerge struct {
 	Partner         string    `json:"partner,omitempty"`
 	LegionRun       bool      `json:"legionRun"`
 	LocalGeneration uint64    `json:"localGeneration"`
-	// GenerationObserved is false when Dispatch has only step starts or no generation history.
-	GenerationObserved bool                `json:"generationObserved"`
-	CreatedAt          time.Time           `json:"createdAt,omitzero"`
-	Reopened           []time.Time         `json:"reopened,omitempty"`
-	Generations        []BlockerGeneration `json:"generations"`
-	Plans              []BlockerPlan       `json:"plans,omitempty"`
-	Merges             []BlockerTaskMerge  `json:"merges,omitempty"`
-	Pulls              []BlockerPull       `json:"pulls,omitempty"`
-	Dependents         []BlockerDependent  `json:"dependents,omitempty"`
+	// GenerationObserved says whether Dispatch has a generation report from the daemon's current run.
+	GenerationObserved  bool                `json:"generationObserved"`
+	GenerationClearedAt time.Time           `json:"generationClearedAt,omitzero"`
+	CreatedAt           time.Time           `json:"createdAt,omitzero"`
+	Reopened            []time.Time         `json:"reopened,omitempty"`
+	Generations         []BlockerGeneration `json:"generations"`
+	Plans               []BlockerPlan       `json:"plans,omitempty"`
+	Merges              []BlockerTaskMerge  `json:"merges,omitempty"`
+	Pulls               []BlockerPull       `json:"pulls,omitempty"`
+	Dependents          []BlockerDependent  `json:"dependents,omitempty"`
 }
 
 // BlockerGeneration records the first observation or step start, whichever came earlier.
@@ -80,6 +81,11 @@ type BlockerDependent struct {
 // RequiresPlan reports whether merge evidence has to satisfy a plan in force.
 func (m *BlockerMerge) RequiresPlan() bool { return m.LegionRun || len(m.Plans) > 0 }
 
+// CurrentGenerationUnknown reports when the daemon cannot rule out a newer run with no step starts.
+func (m *BlockerMerge) CurrentGenerationUnknown() bool {
+	return m.LegionRun && m.LocalGeneration == 0 && !m.GenerationObserved
+}
+
 // MergedAt reports whether the evidence proves the blocker's work merged at at.
 func (m *BlockerMerge) MergedAt(at time.Time) bool {
 	if m == nil || !m.Known {
@@ -119,8 +125,8 @@ func (m *BlockerMerge) MergedAt(at time.Time) bool {
 }
 
 func (m *BlockerMerge) planAt(at time.Time) *BlockerPlan {
-	// A step start alone cannot rule out a newer generation that has not started a step.
-	if m.LegionRun && m.LocalGeneration == 0 && !m.GenerationObserved {
+	// A clear invalidates the current report, not merge windows before it.
+	if m.CurrentGenerationUnknown() && (m.GenerationClearedAt.IsZero() || !at.Before(m.GenerationClearedAt)) {
 		return nil
 	}
 	var selected *BlockerPlan

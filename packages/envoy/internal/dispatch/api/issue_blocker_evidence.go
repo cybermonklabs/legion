@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -20,6 +21,8 @@ type issueBlockerEvidence struct {
 	ReopenedAt []time.Time `json:"reopened_at" nullable:"false"`
 	// Old daemons can start a generation before writing any Dispatch step.
 	GenerationObserved bool `json:"generation_observed"`
+	// GenerationClearedAt bounds historical evidence when the current daemon no longer reports a generation.
+	GenerationClearedAt *time.Time `json:"generation_cleared_at"`
 	// Generations keeps the earliest recorded start of each generation, in generation order.
 	Generations []issueBlockerGeneration `json:"generations" nullable:"false"`
 	// Plans includes prior versions of a generation, not just its newest plan.
@@ -109,13 +112,14 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 	}
 	rows, err = pool.Query(ctx, `
 		select observed.value::bigint, min(observed.observed_at),
-			coalesce(newest.value = observed.value, false)
+			coalesce(newest.value = observed.value, false),
+			case when newest.value = 'null'::jsonb then newest.observed_at end
 		from issues i join legion_observations observed
 			on observed.project = i.project_key and observed.issue_key = i.key
 		left join legion_current newest
 			on newest.project = i.project_key and newest.issue_key = i.key and newest.field = $2
 		where i.key = $1 and observed.field = $2 and observed.value <> 'null'::jsonb
-		group by observed.value, newest.value`, key, legion.FieldGeneration)
+		group by observed.value, newest.value, newest.observed_at`, key, legion.FieldGeneration)
 	if err != nil {
 		return nil, err
 	}
@@ -123,13 +127,19 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 	var generationObserved, current bool
 	var generation int64
 	var startedAt time.Time
-	_, err = pgx.ForEachRow(rows, []any{&generation, &startedAt, &current}, func() error {
+	var clearedAt pgtype.Timestamptz
+	_, err = pgx.ForEachRow(rows, []any{&generation, &startedAt, &current, &clearedAt}, func() error {
 		byGeneration[generation] = startedAt
 		generationObserved = generationObserved || current
 		return nil
 	})
 	if err != nil {
 		return nil, err
+	}
+	var generationClearedAt *time.Time
+	if clearedAt.Valid {
+		at := clearedAt.Time.UTC()
+		generationClearedAt = &at
 	}
 	merges := []issueBlockerMerge{}
 	for _, step := range steps {
@@ -176,6 +186,7 @@ func (s *server) readIssueBlockerEvidence(ctx context.Context, key string, lastS
 	}
 	return &issueBlockerEvidence{
 		CreatedAt: createdAt, ReopenedAt: reopened, GenerationObserved: generationObserved,
-		Generations: generations, Plans: plans, Merges: merges, PullRequests: pulls, Dependents: dependents,
+		GenerationClearedAt: generationClearedAt,
+		Generations:         generations, Plans: plans, Merges: merges, PullRequests: pulls, Dependents: dependents,
 	}, nil
 }

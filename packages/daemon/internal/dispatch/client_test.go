@@ -302,14 +302,18 @@ func TestIssueRowReturnsWorkflowFields(t *testing.T) {
 
 func TestBlockerEvidenceRequiresGenerationObserved(t *testing.T) {
 	t.Parallel()
+	const clearTime = "2026-01-02T01:20:03.123456Z"
 	for _, tc := range []struct {
-		name  string
-		value any
-		valid bool
+		name   string
+		value  any
+		valid  bool
+		clear  any
+		wantAt time.Time
 	}{
 		{name: "missing"},
 		{name: "null"},
 		{name: "false", value: false, valid: true},
+		{name: "cleared", value: false, valid: true, clear: clearTime, wantAt: time.Date(2026, 1, 2, 1, 20, 3, 123456000, time.UTC)},
 		{name: "true", value: true, valid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -321,6 +325,9 @@ func TestBlockerEvidenceRequiresGenerationObserved(t *testing.T) {
 			}
 			if tc.name != "missing" {
 				evidence["generation_observed"] = tc.value
+			}
+			if tc.name != "false" {
+				evidence["generation_cleared_at"] = tc.clear
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				assertBearer(t, r)
@@ -341,6 +348,9 @@ func TestBlockerEvidenceRequiresGenerationObserved(t *testing.T) {
 				}
 			} else if err != nil || got.GenerationObserved != tc.value {
 				t.Fatalf("read blocker evidence = %v, %v; want generation_observed = %v", got, err, tc.value)
+			}
+			if tc.valid && !got.GenerationClearedAt.Equal(tc.wantAt) {
+				t.Errorf("generation_cleared_at = %s, want %s", got.GenerationClearedAt, tc.wantAt)
 			}
 		})
 	}

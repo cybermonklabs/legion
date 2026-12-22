@@ -318,7 +318,7 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 	wantEmpty := map[string]any{
 		"created_at": createdAt, "reopened_at": []any{}, "generations": []any{}, "plans": []any{},
 		"merges": []any{}, "pull_requests": []any{}, "dependents": []any{},
-		"generation_observed": false,
+		"generation_observed": false, "generation_cleared_at": nil,
 	}
 	if got := readBlockerEvidence(t, handler, key); !reflect.DeepEqual(got, wantEmpty) {
 		t.Errorf("empty blocker_evidence = %v, want %v", got, wantEmpty)
@@ -424,7 +424,7 @@ func TestIssueBlockerEvidenceIncludesPullRequestsAndGenerationStarts(t *testing.
 	got := readBlockerEvidence(t, handler, key)
 	want := map[string]any{
 		"created_at": createdAt, "reopened_at": []any{firstReopen, secondReopen},
-		"generation_observed": false,
+		"generation_observed": false, "generation_cleared_at": nil,
 		"generations": []any{
 			map[string]any{"generation": float64(1), "started_at": firstStart.Add(-time.Minute).Format(time.RFC3339Nano)},
 			map[string]any{"generation": float64(2), "started_at": secondStart.Add(-time.Second).Format(time.RFC3339Nano)},
@@ -481,8 +481,12 @@ func TestIssueBlockerEvidenceReadsObservedGenerationBeforeItsFirstStep(t *testin
 	seedLegionObservation(t, database, project, key, "generation", "null", second.Add(time.Second))
 	seedLegionObservation(t, database, project, other, "generation", "3", second)
 	seedLegionObservation(t, database, "OTHER", key, "generation", "3", second)
-	if got := readBlockerEvidence(t, handler, key)["generation_observed"]; got != false {
-		t.Errorf("generation_observed from null or another issue or project = %v, want false", got)
+	never := readBlockerEvidence(t, handler, key)
+	if never["generation_observed"] != false {
+		t.Errorf("generation_observed from null or another issue or project = %v, want false", never["generation_observed"])
+	}
+	if cleared, present := never["generation_cleared_at"]; !present || cleared != nil {
+		t.Errorf("generation_cleared_at without a prior observation = %v (present: %t), want null", cleared, present)
 	}
 	seedLegionObservation(t, database, project, key, "generation", "1", stepStart.Add(time.Second))
 	seedLegionObservation(t, database, project, key, "generation", "2", second)
@@ -517,6 +521,9 @@ func TestIssueBlockerEvidenceKeepsHistoryWhenTheDaemonStopsReportingGeneration(t
 	const project = "PULL"
 	createReferenceAPIProject(t, handler, project)
 	key := createOutcomeIssue(t, handler, project, "Foreign blocker with a merged generation")
+	if cleared, present := readBlockerEvidence(t, handler, key)["generation_cleared_at"]; !present || cleared != nil {
+		t.Errorf("generation_cleared_at before the first observation = %v (present: %t), want null", cleared, present)
+	}
 	daemon := newFakeLegionDaemon(t, handler, project)
 	daemon.read(t, database, legionStateOf(project, fmt.Sprintf(`%q:{"phase":"verifying","generation":1}`, key)))
 	before := readBlockerEvidence(t, handler, key)
@@ -524,14 +531,29 @@ func TestIssueBlockerEvidenceKeepsHistoryWhenTheDaemonStopsReportingGeneration(t
 	if before["generation_observed"] != true || !ok || len(starts) != 1 {
 		t.Fatalf("evidence before rollback does not record generation one: %v", before)
 	}
+	if cleared, present := before["generation_cleared_at"]; !present || cleared != nil {
+		t.Errorf("generation_cleared_at while observed = %v (present: %t), want null", cleared, present)
+	}
 
 	daemon.read(t, database, legionStateOf(project, fmt.Sprintf(`%q:{"phase":"verifying"}`, key)))
 	after := readBlockerEvidence(t, handler, key)
 	if after["generation_observed"] != false {
 		t.Errorf("generation_observed after a whole read without generation = %v, want false", after["generation_observed"])
 	}
+	wantCleared := blockerEvidenceTime(t, database, `
+		select observed_at from legion_current
+		where project = $1 and issue_key = $2 and field = 'generation' and value = 'null'::jsonb`, project, key)
+	if got := after["generation_cleared_at"]; got != wantCleared {
+		t.Errorf("generation_cleared_at after a whole read without generation = %v, want %s", got, wantCleared)
+	}
 	if !reflect.DeepEqual(after["generations"], starts) {
 		t.Errorf("generation starts after rollback = %v, want %v", after["generations"], starts)
+	}
+
+	daemon.read(t, database, legionStateOf(project, fmt.Sprintf(`%q:{"phase":"verifying","generation":1}`, key)))
+	restored := readBlockerEvidence(t, handler, key)
+	if cleared, present := restored["generation_cleared_at"]; restored["generation_observed"] != true || !present || cleared != nil {
+		t.Errorf("evidence after the observation is restored = %v, want observed and no clear time", restored)
 	}
 }
 
