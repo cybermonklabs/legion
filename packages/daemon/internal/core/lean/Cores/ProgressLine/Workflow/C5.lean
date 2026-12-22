@@ -1232,6 +1232,10 @@ elab "ok_step" : tactic => do
       else `(tactic| apply Pending.of_ok) : TacticM (TSyntax `tactic))
     evalTactic t
     return
+  unless pred == some ``_root_.ProgressLine.Workflow.Ok || pred == some ``_root_.ProgressLine.Workflow.OkP ||
+      pred == some ``_root_.ProgressLine.Workflow.OkStep || pred == some ``_root_.ProgressLine.Workflow.OkStepM ||
+      pred == some ``_root_.ProgressLine.Workflow.OptOk || pred == some ``_root_.ProgressLine.Workflow.OptOkStep do
+    throwError "ok_step: not an Ok frame goal: {tgt}"
   if x.isFVar then
     evalTactic (← `(tactic| assumption))
     return
@@ -2096,7 +2100,7 @@ theorem ok_moot_takeMerge {st : Stepping} {t : Task} {line : LineStep} {claim : 
     { (default : Effect) with
       kind := EffectTakeMerge
       step := { (default : StepRecord) with task := t.id, place := t.«at», role := line.role, claim }
-      merge := { repo := st.s.pullRequest.repo, number := st.s.pullRequest.number } }
+      merge := { repo := t.pullRepo, number := t.pullNumber } }
   let notice : Effect := { (default : Effect) with kind := EffectNotice, notice := ended }
   let tail := if ended.kind != "" then
       [{ notice with id := pre.s.lastEffect + 1 }, { merge with id := pre.s.lastEffect + 1 + 1 }]
@@ -2145,6 +2149,17 @@ theorem id_pure {α : Type} (x : α) : (pure x : Id α) = x := rfl
 
 theorem id_run {α : Type} (x : Id α) : Id.run x = x := rfl
 
+/-- A rejoin's round reset writes only rows and linked pull requests. -/
+theorem clearRejoinedRound_line (st : Stepping) (t : Task) (place : Int64) (step : LineStep) :
+    clearRejoinedRound st t place step =
+      { st with
+        s.rows := st.s.rows.map (fun row =>
+          if row.task == t.id && row.place == place && row.role == step.role then rejoinedRow row else row),
+        s.linked := if step.role == Reviewer then withoutLinkedDecisions st.s.linked else st.s.linked } := by
+  unfold clearRejoinedRound
+  dsimp only [Id.run, pure, bind]
+  split <;> rfl
+
 /-- Waiting for a verifying changes only the task's wait. -/
 theorem Ok.waitVerifying {st : Stepping} {ti : Nat} (h : Ok s e A st) : Ok s e A (waitVerifying st ti) := by
   unfold Workflow.waitVerifying
@@ -2159,7 +2174,7 @@ theorem Ok.rejoinAttester {st : Stepping} {ti : Nat} (h : Ok s e A st)
     (hev : e.kind = EventReport ∧ Taken s e.report ∨ e.kind = EventSettle) (ha : s.attests = true)
     (hl : s.lingers = false) : Ok s e A (rejoinAttester st ti) := by
   unfold Workflow.rejoinAttester
-  simp only [Id.run_pure, Id.run_bind, id_pure, id_run, _root_.ProgressLine.Workflow.clearRejoinedRound_frame]
+  simp only [Id.run_pure, Id.run_bind, id_pure, id_run, clearRejoinedRound_line]
   split
   · exact h
   · rename_i hg
@@ -3579,6 +3594,7 @@ theorem Ok.atMergePull {t : Core.Time} (he : e.kind = EventPullRequest) (hown : 
       · exact ok_emit' h (by rfl)
       · exact h
 
+set_option maxHeartbeats 1000000 in
 theorem good_pullRequestEvent {t : Core.Time} (he : e.kind = EventPullRequest) :
     Good s e (pullRequestEvent s t e.pullRequest).2 := by
   unfold pullRequestEvent
@@ -3638,6 +3654,7 @@ theorem forIn_none_or {α β γ : Type} (l : List α) (b0 : β) (v : γ)
 /-- An `AwaitAgent`'s effects: nothing where the start it hands over is not its task's step there or a valid held
 start of it stands; else the tasks owed there withdrawn and the start held, with its `Open` (`ok_moot_waitAgent`),
 entered by the event (`C5Frames.AwaitEntry`). -/
+set_option maxHeartbeats 1000000 in
 theorem good_awaitAgent {t : Core.Time} (he : e.kind = EventAwaitAgent) :
     Good s e (awaitAgent s t e.agentStart).2 := by
   have hpr : e.kind ≠ EventPullRequest := by rw [he]; decide
@@ -3884,6 +3901,19 @@ theorem Ok.joinCarried {st : Stepping} (h : Ok s e A st) : Ok s e A (joinCarried
   · exact hb
   · exact ok_emit' (ok_update hb (C5Frames.lines_putTask hb.lines
       (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))) (by rfl)
+
+/-- Releasing waits for a verifying preserves `Ok`. -/
+theorem Ok.releaseVerifying {st : Stepping} (h : Ok s e A st) : Ok s e A (releaseVerifying st) := by
+  unfold Workflow.releaseVerifying
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact h
+  refine forIn_range_inv (Ok s e A) h fun ti b hb => ?_
+  dsimp only [Id.run, pure, bind]
+  split
+  · exact hb
+  · exact ok_update hb (C5Frames.lines_putTask hb.lines
+      (C5Frames.linked_of_fields (C5Frames.linked_getD hb.lines ti) rfl rfl))
 
 /-- A `Settle`'s effects: the attestations settle, the runs over end, the held tasks are released, the joins
 made again, and the tasks whose own head's read lacks an input return (`doc.go`, "A Settle at time t"). -/
@@ -4317,11 +4347,9 @@ theorem await_agent_opens_at_most_one {s : State} {e : Event} (he : e.kind = Eve
   split
   · split
     · simp
-    · have h := Rows.opens_enterReady
-        { s := { s with tasks := putTask s.tasks ti { s.tasks.getD ti default with wait := "" } }, effects := [],
-          «at» := e.«at» } { s.tasks.getD ti default with wait := "" } step'
-        e.agentStart.claim e.agentStart.movedBack e.agentStart.report e.agentStart.reason default true
-        e.agentStart.failed
+    · have h := Rows.opens_enterReady { s, effects := [], «at» := e.«at» }
+        (s.tasks.getD ti default) step' e.agentStart.claim e.agentStart.movedBack e.agentStart.report
+        e.agentStart.reason default true e.agentStart.failed
       simp only [Rows.opens, Rows.count] at h
       rw [← List.countP_eq_length_filter]
       simpa using h
@@ -4425,7 +4453,7 @@ theorem await_agent_opens_one_start : AwaitAgentOpensOneStart step := by
   intro s e he
   refine ⟨await_agent_opens_at_most_one he, fun f hf hk => ?_⟩
   obtain ⟨i, hi, hie⟩ := List.getElem_of_mem hf
-  obtain ⟨-, h2, -, -⟩ := open_once s e
+  obtain ⟨-, h2⟩ := open_once s e
   obtain ⟨j, hj, o, -, hexp, hfo⟩ := h2 i hi (by rw [hie]; exact hk)
   rw [hie] at hfo
   unfold expects at hexp
