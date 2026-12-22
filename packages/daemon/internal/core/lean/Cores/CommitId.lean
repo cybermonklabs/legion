@@ -8,7 +8,7 @@ namespace CommitId
 
 /-- The hex length of a commit id of each object format Legion works, longest first. Generated from
 COMMIT_ID_FORMATS. -/
-def hexLengths : List Nat := [64, 40]
+def hexLengths : List Nat := [40]
 
 /-- `commitid.Valid`: a whole commit id of one of those formats, in lower-case hex. -/
 def valid (commit : String) : Bool :=
