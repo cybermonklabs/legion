@@ -22,12 +22,8 @@ import (
 // each would be dropped by the ordinary rule at its first retry — the re-assert for being at the
 // status it exists to undo, the close for having left the workflow it is closing.
 //
-// Each migrated row is decoded here the way the outbox decodes it (record.DecodeOutboxPayload,
-// which both validates the kind and refuses an unknown field), so the row this test reads is one
-// the daemon can run. That it then runs under the rule of its own kind is held by the daemon's
-// own TestEveryStatusRowKindHasAStillWantedRule and
-// TestAMigratedStatusRowRunsUnderItsOwnRule, which this package cannot call: the daemon imports
-// the store, so a test of this package importing the daemon would be an import cycle.
+// Decode the kinds the daemon still runs. Read the retired hand-over in its stored form so
+// its historical kind and fence can be checked without teaching today's decoder about it.
 func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
@@ -41,8 +37,6 @@ func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 			payload: `{"status":"todo","observedStatus":"triage","personHandover":true}`},
 		{name: "a re-assert", issue: "LEGION-209", want: record.ReassertStatusRow,
 			payload: `{"status":"in_progress","observedStatus":"done","reassert":true}`},
-		{name: "a hand-over, a kind no release after the linger's removal writes", issue: "LEGION-210", want: record.StatusRowKind("hand-over"),
-			payload: `{"status":"todo","observedStatus":"in_progress","handOver":true,"handOverTree":"LEGION-200","handOverLinger":3}`},
 		{name: "an unmarked write", issue: "LEGION-211", want: record.OrdinaryStatusRow,
 			payload: `{"status":"testing","observedStatus":"in_progress"}`},
 		{name: "an unmarked re-assert, as the release before this one queued one", issue: "LEGION-212", want: record.ReassertStatusRow,
@@ -68,9 +62,10 @@ func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 		}
 	}
 
-	if _, err := store.Migrate(ctx); err != nil {
-		t.Fatalf("migrate: %v", err)
-	}
+	execAll(t, store, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('dispatch_status', 'LEGION-210',
+			'{"status":"todo","observedStatus":"in_progress","handOver":true,"handOverTree":"LEGION-200","handOverLinger":3}', 0, now(), '')`)
+	migrateThrough(t, store, 20261102003600)
 
 	for _, row := range rows {
 		var payload []byte
@@ -89,16 +84,15 @@ func TestEveryQueuedStatusRowCarriesItsKindAfter20261102003600(t *testing.T) {
 			t.Fatalf("%s carries kind %q after the migration, want %q", row.name, write.Kind, row.want)
 		}
 	}
-	// The hand-over's fence is the one thing beside the kind that decides whether its row may
-	// write, so the migration must leave it where it was.
-	var tree string
+	var kind, tree string
 	var linger int64
 	if err := store.Pool().QueryRow(ctx,
-		"select payload->>'handOverTree', (payload->>'handOverLinger')::bigint from outbox where issue = 'LEGION-210'").Scan(&tree, &linger); err != nil {
+		`select payload->>'kind', payload->>'handOverTree', (payload->>'handOverLinger')::bigint
+		from outbox where issue = 'LEGION-210'`).Scan(&kind, &tree, &linger); err != nil {
 		t.Fatalf("read the migrated hand-over's fence: %v", err)
 	}
-	if tree != "LEGION-200" || linger != 3 {
-		t.Fatalf("the migrated hand-over is fenced on %s at linger %d, want LEGION-200 at 3", tree, linger)
+	if kind != "hand-over" || tree != "LEGION-200" || linger != 3 {
+		t.Fatalf("migrated kind = %q, tree = %s, linger = %d; want hand-over on LEGION-200 at 3", kind, tree, linger)
 	}
 	var old int
 	if err := store.Pool().QueryRow(ctx, `select count(*) from outbox where kind = 'dispatch_status'

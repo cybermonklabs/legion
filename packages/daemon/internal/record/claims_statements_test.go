@@ -3,6 +3,7 @@ package record
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"maps"
 	"os"
 	"slices"
@@ -205,6 +206,13 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.SessionClaimsTree(ctx, tx, "LEGION-5", "ses-30")
 			return err
 		}),
+		recordOne("internal/record Postgres.ArchitectIssueOfSession 1", scansOf(sessionScan(1)), func(ctx context.Context, tx pgx.Tx) error {
+			issue, found, err := s.ArchitectIssueOfSession(ctx, tx, "LEGION-5", "ses-30")
+			if err == nil && (!found || issue != "LEGION-7") {
+				return fmt.Errorf("architect issue = %q, found %t; want LEGION-7", issue, found)
+			}
+			return err
+		}),
 		recordOne("internal/record Postgres.SessionOfTree 1",
 			scansOf(sessionScan(0), treeScan(recordTreeClaims), tokenScan,
 				pgplan.Scan{Index: "claim_sessions_pkey", Key: []string{"project"}, Rows: 1}),
@@ -306,9 +314,6 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			_, err := s.IssuesOf(ctx, tx, "legion", []string{"LEGION-7", "LEGION-41"})
 			return err
 		}),
-		// Each arm of the union reads the running steps in a scan of its own: the first those of the
-		// three planned issues, the second those of a done issue that holds a slot, of which there is
-		// none.
 		recordOne("internal/record Postgres.LiveIssues 1", agentTokens(5), func(ctx context.Context, tx pgx.Tx) error {
 			_, err := s.LiveIssues(ctx, tx, "legion")
 			return err
@@ -391,6 +396,14 @@ func TestEveryRecordStatementThatReadsClaimsUsesItsIndex(t *testing.T) {
 			return err
 		}),
 	}
+	t.Run("architect lookup does not cross trees", func(t *testing.T) {
+		inTx(t, st, func(tx pgx.Tx) {
+			issue, found, err := s.ArchitectIssueOfSession(t.Context(), tx, "LEGION-1", "ses-30")
+			if err != nil || found || issue != "" {
+				t.Fatalf("architect issue = %q, found %t, err %v; session belongs to LEGION-5, not LEGION-1", issue, found, err)
+			}
+		})
+	})
 	var keys []string
 	for _, row := range rows {
 		keys = append(keys, row.keys...)

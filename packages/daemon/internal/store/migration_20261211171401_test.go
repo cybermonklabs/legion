@@ -25,8 +25,7 @@ const savedStartColumns = `select count(*)::text from information_schema.columns
 	or table_name = 'plan_tasks' and column_name in ('start_pull_known', 'start_pull_repo', 'start_pull_number', 'start_first')
 	or table_name = 'step_starts' and column_name in ('given_pull_known', 'given_pull_repo', 'given_pull_number'))`
 
-// The current record readers need the agent-wait effect, design-news placement and fresh-start
-// columns in both snapshots; their defaults apply equally on either side of this migration.
+// Keep the columns that current record readers require on both sides of this migration.
 func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
@@ -34,6 +33,7 @@ func TestTheSavedStartPullMigrationPreservesLegacyWorkAndRollsBack(t *testing.T)
 	applyVersion(t, st, coreAgentWaitVersion)
 	applyVersion(t, st, designNewsPlacementVersion)
 	applyVersion(t, st, startFreshVersion)
+	applyVersion(t, st, noLingerVersion)
 	execAll(t, st, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq,
 		repo, github_repo, default_branch, children_wait_start, children_wait_task, children_wait_reason,
 		children_wait_since, children_wait_owner, children_wait_children)

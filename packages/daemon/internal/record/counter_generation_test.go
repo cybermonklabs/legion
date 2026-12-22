@@ -27,6 +27,8 @@ const noRoundCountMigration = 20261217084908
 // step_starts.generation, so a rollback runs its way back before theirs.
 const generationBoundsMigration = 20261215102522
 
+const noLingerMigration = 20261222045915
+
 // A converted started run resets on tree return until the way back removes its provenance.
 // Its retained plan then follows the native rule, including after the roll forward. A no-plan
 // run begun during the rollback window gets the legacy rule when the roll forward converts it.
@@ -61,11 +63,8 @@ func TestConvertedCounterResetRuleAcrossRollback(t *testing.T) {
 		must(t, records.PutReturnCounts(ctx, tx, converted, 1, "default", counts))
 	})
 
-	// A rollback runs the ways back newest first: the round counts', the sign-off moment's, which
-	// drops its column of the step runs' step_sign_offs, the generation bounds', which puts back the
-	// step runs' check on step_starts, and the legacy reviewer runs', which deletes its version row
-	// alone, before the step runs'.
-	for _, version := range []int{noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
+	// The reviewer backfill still reads the linger column when the upgrade runs it again.
+	for _, version := range []int{noLingerMigration, noRoundCountMigration, signOffTimeMigration, generationBoundsMigration, legacyReviewerRunsMigration} {
 		block, err := migrations.WayBack(version)
 		must(t, err)
 		_, err = st.Pool().Exec(ctx, block)

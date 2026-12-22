@@ -269,6 +269,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		"4 1 " + reviewer + " open '" + reviewStart + "' ''",
 	}
 	for run := 1; run <= 2; run++ {
+		execAll(t, store, wayBackOf(t, noLingerVersion, noLingerRelease))
 		execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease), wayBackOf(t, signOffTimeVersion, signOffTimeRelease), wayBackOf(t, generationBoundsVersion, generationBoundsRelease),
 			wayBackOf(t, legacyReviewerRunsVersion, legacyReviewerRunsRelease), wayBackOf(t, stepRunsVersion, stepRunsRelease))
 		if got := rowsAsText(t, store, folded); !reflect.DeepEqual(got, foldedRows) {
@@ -287,6 +288,7 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 	readsCommits("after the roll forward", testing3, testStart, testEnd)
 	readsCommits("after the roll forward", reviewing4, reviewStart, "")
 
+	execAll(t, store, wayBackOf(t, noLingerVersion, noLingerRelease))
 	execAll(t, store, wayBackOf(t, noRoundCountVersion, noRoundCountRelease))
 	execAll(t, store, wayBackOf(t, signOffTimeVersion, signOffTimeRelease))
 	execAll(t, store, wayBackOf(t, generationBoundsVersion, generationBoundsRelease))
@@ -299,14 +301,14 @@ func TestTheStepRunsAfterTheStepCommitsKeepEachRunsCommits(t *testing.T) {
 		}
 	}
 	if applied, err := store.migrate(ctx, all); err != nil || applied != len(notOnMainVersions)+1 {
-		t.Fatalf("the roll forward of the four applied %d migrations, %v; want the step commits and each of %v", applied, err, notOnMainVersions)
+		t.Fatalf("the roll forward after removing the commit columns applied %d migrations, %v; want the step commits and each of %v", applied, err, notOnMainVersions)
 	}
-	readsCommits("after the roll forward of the four", testing3, "", "")
-	readsCommits("after the roll forward of the four", reviewing4, "", "")
+	readsCommits("after the commit columns return", testing3, "", "")
+	readsCommits("after the commit columns return", reviewing4, "", "")
 	if got, want := storedStart(t, store, testing3), startWords(1, tester, started, record.RunEnded, false); got != want {
-		t.Fatalf("after the roll forward of the four the tester's run reads as %s, want %s", got, want)
+		t.Fatalf("after the commit columns return the tester's run reads as %s, want %s", got, want)
 	}
 	if got, want := storedStart(t, store, reviewing4), startWords(1, reviewer, started, record.RunOpen, false); got != want {
-		t.Fatalf("after the roll forward of the four the reviewer's run reads as %s, want %s", got, want)
+		t.Fatalf("after the commit columns return the reviewer's run reads as %s, want %s", got, want)
 	}
 }

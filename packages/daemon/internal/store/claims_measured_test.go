@@ -910,7 +910,7 @@ func TestTheMeasuredRelationControlsDetectUncountedWork(t *testing.T) {
 }
 
 func TestTheMeasuredRelationProtocolCountsOneExecution(t *testing.T) {
-	t.Parallel()
+	// Not parallel: the measurement's null interval reads PostgreSQL counters shared with other tests.
 	if os.Getenv("LEGION_CLAIMS_MEASURE") == "" {
 		t.Skip("LEGION_CLAIMS_MEASURE is unset: the protocol needs permission to SET track_counts, as the gated measurement does")
 	}
@@ -1083,7 +1083,7 @@ func writeSpreadTable(t *testing.T, table *strings.Builder, seed spreadSeed) {
 // claim, counts one execution per side and plan form, checks its four per-relation bounds and
 // rejects the token-ordered control's extra heap work.
 func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
-	t.Parallel()
+	// Not parallel: measureSpreadSeed reads shared PostgreSQL counters, which other tests can move during its null interval.
 	if os.Getenv("LEGION_CLAIMS_MEASURE") == "" {
 		t.Skip("LEGION_CLAIMS_MEASURE is unset: the run seeds 141,000 claims, too large for each CI run; set it to 1 to measure")
 	}

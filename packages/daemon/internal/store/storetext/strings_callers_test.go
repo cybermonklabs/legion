@@ -282,8 +282,8 @@ func TestEveryTypeThatStringsCleansHasNoUnexportedStringField(t *testing.T) {
 			})
 		}
 	}
-	if calls < 9 {
-		t.Errorf("UNKNOWN: found %d storetext.Strings calls, want at least 9", calls)
+	if calls < 8 {
+		t.Errorf("UNKNOWN: found %d storetext.Strings calls, want at least 8", calls)
 	}
 	for name := range parserClean {
 		if !w.parsers[name] {

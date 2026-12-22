@@ -25,13 +25,14 @@ func (s *Postgres) SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, sessi
 	return claims, nil
 }
 
-// ArchitectIssueOfSession reads the architect claim of tree that records session, through
-// claims_session as SessionClaimsTree does. Where two architect claims of the tree record the
-// session, the root's architect answers, then the lowest token in byte order.
+// Keep the session lookup separate so the planner cannot scan a tree's claims to find one session.
+// Where two architects of the tree record the session, prefer the root, then the lowest token.
 func (s *Postgres) ArchitectIssueOfSession(ctx context.Context, tx pgx.Tx, tree, session string) (string, bool, error) {
 	var issue string
-	err := tx.QueryRow(ctx, `select issue from claims where md5(session) = md5($2) and session = $2 and session <> ''
-		and tree = $1 and role = $3 order by (issue = tree) desc, token collate "C" limit 1`,
+	err := tx.QueryRow(ctx, `select issue from (
+		select issue, tree, role, token from claims
+		where md5(session) = md5($2) and session = $2 and session <> '' offset 0
+	) named where tree = $1 and role = $3 order by (issue = tree) desc, token collate "C" limit 1`,
 		tree, session, string(claim.RoleArchitect)).Scan(&issue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false, nil

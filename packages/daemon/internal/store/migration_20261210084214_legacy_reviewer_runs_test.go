@@ -428,13 +428,6 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	}
 	assertServed("after the migration")
 
-	lingerBack, err := migrations.WayBack(noLingerVersion)
-	if err != nil {
-		t.Fatalf("read the way back of the linger removal: %v", err)
-	}
-	if _, err := st.Pool().Exec(ctx, lingerBack); err != nil {
-		t.Fatalf("the way back of the linger removal: %v", err)
-	}
 	back, err := migrations.WayBack(legacyReviewerRunsVersion)
 	if err != nil {
 		t.Fatalf("read the way back: %v", err)
@@ -449,6 +442,16 @@ func TestTheLegacyReviewerRunsMigrationServesTheEarlierReviewDecision(t *testing
 	}
 	assertServed("after the way back")
 
+	// The way back of the backfill only unrecords its version. Keep the current schema
+	// for the state reader until it has checked the retained decisions.
+
+	lingerBack, err := migrations.WayBack(noLingerVersion)
+	if err != nil {
+		t.Fatalf("read the way back of the linger removal: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, lingerBack); err != nil {
+		t.Fatalf("the way back of the linger removal: %v", err)
+	}
 	if applied, err := st.Migrate(ctx); err != nil || applied != 2 {
 		t.Fatalf("the roll forward = %d migrations, %v; want this one again and the linger removal", applied, err)
 	}

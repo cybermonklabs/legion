@@ -11,11 +11,7 @@ import (
 	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A project keeps the record of every issue it ever finished, so what a fact reads must be the
-// records it can act on: every record of the project not in phase done, a done root a person set
-// back to todo (re-admission reads it from the line), and a done record still holding a slot
-// (the next release of slots frees it, and the cap counts it until then). A finished record, a
-// parked child and another project's record are read only by key.
+// Admission must find a reopened tree even when its root is parked and holds no slot.
 func TestLiveIssuesReadsTheRecordsOfTheProjectThatAreNotFinished(t *testing.T) {
 	st := migratedStore(t)
 	records := NewStore()
@@ -37,13 +33,24 @@ func TestLiveIssuesReadsTheRecordsOfTheProjectThatAreNotFinished(t *testing.T) {
 			seedAt(t, tx, recorded, recorded.Phase)
 		}
 		must(t, records.PutSlot(t.Context(), tx, Slot{Issue: "LEGION-4", Index: 0, AdmittedAt: time.Date(2026, 10, 28, 0, 0, 0, 0, time.UTC)}))
+		must(t, records.MarkTreeReopened(t.Context(), tx, "LEGION-4", 7))
+		must(t, records.MarkTreeReopened(t.Context(), tx, "LEGION-5", 8))
 
 		live, err := records.LiveIssues(t.Context(), tx, "LEGION")
 		if err != nil {
 			t.Fatalf("read the live issues: %v", err)
 		}
+		if got, want := keysOf(live), []string{"LEGION-1", "LEGION-3", "LEGION-4", "LEGION-5", "LEGION-6"}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("live issues = %v, want %v: unfinished, set back to todo, holding a slot or reopened, by key", got, want)
+		}
+		if got := live[3].TreeReopenedEpoch; got != 8 {
+			t.Fatalf("LEGION-5's reopened epoch = %d, want 8", got)
+		}
+		must(t, records.MarkTreeReopened(t.Context(), tx, "LEGION-5", 0))
+		live, err = records.LiveIssues(t.Context(), tx, "LEGION")
+		must(t, err)
 		if got, want := keysOf(live), []string{"LEGION-1", "LEGION-3", "LEGION-4", "LEGION-6"}; !reflect.DeepEqual(got, want) {
-			t.Fatalf("live issues = %v, want %v: unfinished, set back to todo or holding a slot, by key", got, want)
+			t.Fatalf("live issues after clearing the reopened epoch = %v, want %v", got, want)
 		}
 
 		named, err := records.IssuesOf(t.Context(), tx, "LEGION", []string{"LEGION-5", "OTHER-1", "LEGION-2", "LEGION-9"})
