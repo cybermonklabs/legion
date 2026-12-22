@@ -1,0 +1,36 @@
+{
+  "stock": {
+    "version": "7.50.0",
+    "archives": {
+      "linux/amd64": {
+        "url": "https://github.com/pulumi/pulumi-aws/releases/download/v7.50.0/pulumi-resource-aws-v7.50.0-linux-amd64.tar.gz",
+        "sha256": "fc468cf6e1b9494d8d6a98b9ef1db73c7d180af436f4241b8fdb123a46f72e3d"
+      },
+      "linux/arm64": {
+        "url": "https://github.com/pulumi/pulumi-aws/releases/download/v7.50.0/pulumi-resource-aws-v7.50.0-linux-arm64.tar.gz",
+        "sha256": "5a950bbe788afe7b0a15f3e3e92f9324be6fbaaef1c342f227732a4303591ce3"
+      }
+    }
+  },
+  "pulumi": {
+    "version": "3.268.0",
+    "archives": {
+      "linux/amd64": {
+        "url": "https://get.pulumi.com/releases/sdk/pulumi-v3.268.0-linux-x64.tar.gz",
+        "sha256": "903cafeaa9f6327e4bf53a8b7b99ae660f26198acfa804a2f982bf5de3f1de0b"
+      },
+      "linux/arm64": {
+        "url": "https://get.pulumi.com/releases/sdk/pulumi-v3.268.0-linux-arm64.tar.gz",
+        "sha256": "47c1b9283b7997337b0a373d240f771a6aeb42ee5dd2e213c14604247c7ff15a"
+      },
+      "darwin/amd64": {
+        "url": "https://get.pulumi.com/releases/sdk/pulumi-v3.268.0-darwin-x64.tar.gz",
+        "sha256": "b0c4e37e9fd9573d3e09b65606124486ef2c2049db1237ca6037c4204c6a99a8"
+      },
+      "darwin/arm64": {
+        "url": "https://get.pulumi.com/releases/sdk/pulumi-v3.268.0-darwin-arm64.tar.gz",
+        "sha256": "ef509a84f0ad8f4ed0ec04be957e6688f094eb9a1cdc676a4864103d66d8a4e9"
+      }
+    }
+  }
+}

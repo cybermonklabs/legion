@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  An ask that a request already waiting for its person will join, or refuse `REQUEST_PENDING`,
+  no longer mints a GitHub token for the check before a person is asked, nor spends one of the
+  enrollment's checks (five at once, one more every twelve seconds): it puts no new request to a
+  person. A session rerunning such an ask with `--wait 0s` no longer drains the checks, so the
+  sign-in's next real request is still checked. Where that waiting request is decided before the
+  ask takes its locks, the ask gives them back and is checked, with no lock held, before it goes
+  to a person. An approval now takes the advisory locks of its request's names, as a new request
+  does, and a new request looks for a live grant of its exact ask again under those locks, not
+  only a successor request: an approval landing while an identical ask was under way no longer
+  leaves its person a second request for the same thing.
+time: 2026-12-21T02:37:56Z
+custom:
+    Issue: INFRA-9159
