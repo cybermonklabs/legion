@@ -370,7 +370,7 @@ func TestTheProvisioningCredentialAnswersOnlyGitHub(t *testing.T) {
 			{"https://github.com.evil.example/acme/widgets", false},
 			{"https://github.com:8443/acme/widgets", false},
 		} {
-			fill := exec.Command("git", "credential", "fill")
+			fill := exec.CommandContext(testwait.Context(t), "git", "credential", "fill")
 			fill.Dir = repository
 			fill.Stdin = strings.NewReader("url=" + tc.url + "\n\n")
 			fill.Env = setupEnvironment()
