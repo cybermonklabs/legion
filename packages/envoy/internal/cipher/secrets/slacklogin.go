@@ -261,7 +261,9 @@ func (m *SlackLogin) claim(ctx context.Context, key slackChainKey, observed time
 			// here, with a strict tie-break even when the database clock has not advanced.
 			if err := tx.Exec(ctx, `insert into slack_login_chains (source, seed_digest, refresh_digest, created_at)
 				select $1, $2, $2, greatest(clock_timestamp(), max(created_at) + interval '1 microsecond')
-				from slack_login_chains where source=$1 on conflict do nothing`, key.source, key.seed); err != nil {
+				from slack_login_chains where source=$1
+				having not exists (select 1 from slack_login_retired_seeds where source=$1 and seed_digest=$2)
+				on conflict do nothing`, key.source, key.seed); err != nil {
 				return err
 			}
 		}
@@ -378,22 +380,26 @@ func (m *SlackLogin) exchange(ctx context.Context, client *http.Client, seed Sla
 	share := m.Retry.start(typeSlackLogin)
 	for attempt := 1; ; attempt++ {
 		body, headers, err := mintAttempt(client, request, attempt, m.Retry.now, "refresh Slack login", "Slack", http.StatusOK, mintResponseLimit)
-		if err != nil {
+		var status *mintStatusError
+		limited := answeredStatus(err) == http.StatusTooManyRequests ||
+			errors.As(err, &status) && status.code == http.StatusTooManyRequests
+		if err != nil && !limited {
 			outcome, _ := classify(ctx, err)
 			share.count(outcome, attempt)
 			return slackAnswer{}, "exchange_uncertain", attempt
 		}
 		var answer slackAnswer
-		if json.Unmarshal(body, &answer) != nil {
+		if !limited && json.Unmarshal(body, &answer) != nil {
 			share.count(attemptUpstream, attempt)
 			return slackAnswer{}, "exchange_uncertain", attempt
 		}
-		if answer.OK && answer.Access != "" && answer.Expires > 0 && answer.Expires <= int64(math.MaxInt64)/int64(time.Second) {
+		if answer.OK && answer.Access != "" && answer.Refresh != "" && answer.Refresh != token &&
+			answer.Expires > 0 && answer.Expires <= int64(math.MaxInt64)/int64(time.Second) {
 			share.count(attemptOK, attempt)
 			return answer, "", attempt
 		}
 		// A missing or null "ok" is not a refusal, even if the body names a rate limit.
-		if !answer.OK && answer.Error == "ratelimited" && slackExplicitRefusal(body) {
+		if limited || !answer.OK && answer.Error == "ratelimited" && slackExplicitRefusal(body) {
 			share.count(attemptRateLimited, attempt)
 			wait, named := serverWait(http.Header{"Retry-After": headers.Values("Retry-After")}, false, m.Retry.now())
 			if attempt == 1 && named && share.again(ctx, attempt, &mintStatusError{wait: wait, waitNamed: true}) {
@@ -436,7 +442,6 @@ func (m *SlackLogin) refresh(ctx context.Context, client *http.Client, name stri
 		}
 		return Minted{}, &attemptsError{err: logSlackSignIn(ctx, name, key, code), attempts: attempts}
 	}
-	answer.Refresh = cmp.Or(answer.Refresh, token)
 	pair := slackPair{tokens: answer.slackTokens, expires: asked.Add(time.Duration(answer.Expires) * time.Second)}
 	stored, err := m.store(ctx, key, claimID, &pair)
 	if err != nil {
@@ -498,7 +503,11 @@ func (m *SlackLogin) store(ctx context.Context, key slackChainKey, claimID strin
 			where source=$1 and seed_digest=$2`, key.source, key.seed, sealed, digest, pair.expires, claimID); err != nil {
 			return err
 		}
-		if err := tx.Exec(ctx, `delete from slack_login_chains where source=$1 and created_at<$2`, key.source, row.createdAt); err != nil {
+		if err := tx.Exec(ctx, `with older_seeds as (
+			delete from slack_login_chains where source=$1 and created_at<$2 returning source, seed_digest
+		)
+		insert into slack_login_retired_seeds (source, seed_digest) select source, seed_digest from older_seeds`,
+			key.source, row.createdAt); err != nil {
 			return err
 		}
 		pair.count, pair.team, pair.user = row.count+1, row.team, row.user

@@ -433,15 +433,15 @@ Without the setting, releases of this type fail with `class=binding`.
 The broker records a unique refresh claim before calling Slack. Only that claim can store the
 encrypted pair and clear the in-flight marker before release. If storing fails, the broker retries
 the database write in the background without contacting the Slack token endpoint again.
-When a replacement seed's first pair is stored, the broker removes chains for older seeds only.
+When a replacement seed's first pair is stored, the broker retires chains for older seeds. A request
+still holding a retired seed cannot start its chain again.
 
 The broker checks a cached token with Slack's `auth.test` while it has more than an hour left and refreshes it early only if Slack says the token is dead.
-If a refresh claim expires or Slack's exchange outcome is uncertain, the broker stops the chain
-instead of risking sending the same refresh token twice. The operator must sign in again and
-store a new seed. The only exchange retry is for a JSON `ratelimited` refusal, after Slack's
-`Retry-After` wait, if it fits within the same mint.
-A rate limit leaves the token unspent. If the mint cannot retry or Slack rate limits its retry,
-the broker leaves the chain available for a later mint.
+If a refresh claim expires, the exchange outcome is uncertain, or Slack omits a new refresh token,
+the broker stops the chain rather than resend the same token. The operator must sign in again and
+store a new seed. A Slack HTTP `429` or explicit JSON `ratelimited` refusal leaves the refresh token
+unspent. The broker retries once if the `Retry-After` wait fits within the mint; otherwise, or if
+Slack rate limits the retry, the chain remains available for a later mint.
 
 ## Test
 
