@@ -10214,6 +10214,7 @@ def lateCase : State :=
         id := "a", «at» := 1, state := TaskPassed, passedHead := "h1", line := [stepOf Implementing Implementer "i" true] },
       { (default : Task) with
         id := "d", «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"],
+        attestationTargets := some ["a"],
         line := [{ stepOf Reviewing Reviewer "v" with attests := true }] }],
     runs := [{ run 1 Implementer "i" 1 with task := "a" }, { run 1 Reviewer "v" 1 with task := "d" }],
     rows := [{ (default : Row) with task := "d", place := 1, role := Reviewer, decision := changes }],
@@ -10336,6 +10337,7 @@ def returnInputsCase : State :=
         line := [stepOf Implementing Implementer "i" true, stepOf Testing Tester "t2"] },
       { (default : Task) with
         id := "d", «at» := 1, state := TaskRunning, needs := ["a"],
+        attestationTargets := some ["a"],
         line := [{ stepOf Testing Tester "t" with attests := true }] }],
     runs := [{ run 1 Implementer "i" 1 with task := "a" }, { run 1 Tester "t" 1 with task := "d" }] }
 
@@ -10393,6 +10395,7 @@ def reviewHeadGap : State :=
         id := "a", «at» := 1, state := TaskPassed, passedHead := "h1", line := [stepOf Implementing Implementer "i" true] },
       { (default : Task) with
         id := "d", «at» := 1, state := TaskRunning, needs := ["a"],
+        attestationTargets := some ["a"],
         line := [{ stepOf Reviewing Reviewer "v" with attests := true }] }],
     runs := [{ run 1 Implementer "i" 1 with task := "a" }, { run 1 Reviewer "v" 1 with task := "d" }],
     rows := [{ (default : Row) with task := "d", place := 1, role := Reviewer, decision := approved }] }

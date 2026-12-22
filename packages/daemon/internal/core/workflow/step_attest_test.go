@@ -103,6 +103,57 @@ func TestTheAttestationHeadReadersUseTheCurrentPlan(t *testing.T) {
 	}
 }
 
+func TestExplicitAttestationTargetsKeepKnownImplementingTasksInSelectionOrder(t *testing.T) {
+	t.Parallel()
+	s := attesting()
+	s.Tasks = append(s.Tasks, Task{ID: "plain"})
+	s.Tasks[2].Needs = []string{"a"}
+	s.Tasks[2].AttestationTargets = []string{"b", "c", "plain", "missing", "a", "b"}
+	if got := attestedInputs(s, s.Tasks[2], 1); !slices.Equal(got, []string{"b", "a"}) {
+		t.Errorf("attested inputs = %q, want [b a]", got)
+	}
+}
+
+// A need alone attests nothing, nor does an entry that names a task with no implementation.
+func TestAnAttesterAttestsOnlyItsOwnAndListedImplementation(t *testing.T) {
+	t.Parallel()
+	s := attesting()
+	s.Tasks[2].AttestationTargets = nil
+	if got := attestedInputs(s, s.Tasks[2], 1); len(got) != 0 {
+		t.Errorf("with no attests, c's tester attests %q, want nothing", got)
+	}
+	s.Tasks = append(s.Tasks, Task{ID: "plain", Line: []LineStep{{Phase: Testing, Role: Tester, Claim: cTester, Attests: true}}})
+	s.Tasks[2].Needs = []string{"a", "b", "plain"}
+	s.Tasks[2].AttestationTargets = []string{"plain", "b"}
+	if got := attestedInputs(s, s.Tasks[2], 1); !slices.Equal(got, []string{"b"}) {
+		t.Errorf("attested inputs = %q, want [b]: plain has no implementation step", got)
+	}
+	m := mergingTask()
+	if got := attestedInputs(m, m.Tasks[0], 2); !slices.Equal(got, []string{"m"}) {
+		t.Errorf("m's tester after its implementer attests %q, want its own task m", got)
+	}
+}
+
+func TestOwnAttestationStartsAfterTheLastImplementation(t *testing.T) {
+	t.Parallel()
+	s := attesting()
+	c := &s.Tasks[2]
+	c.Line = []LineStep{
+		{Phase: Implementing, Role: Implementer, Implements: true},
+		{Phase: Reviewing, Role: Reviewer, Attests: true},
+		{Phase: Implementing, Role: Implementer, Implements: true},
+		{Phase: Testing, Role: Tester, Attests: true},
+	}
+	c.Needs = []string{"a"}
+	c.AttestationTargets = []string{"b", "c", "a", "b"}
+	if got := attestedInputs(s, *c, 2); !slices.Equal(got, []string{"b", "a"}) {
+		t.Errorf("before c's last implementation, attested inputs = %q, want [b a]", got)
+	}
+	if got := attestedInputs(s, *c, 4); !slices.Equal(got, []string{"c", "b", "a"}) {
+		t.Errorf("after c's last implementation, attested inputs = %q, want [c b a]", got)
+	}
+}
+
 // A failure's names are refused with these codes and words, which the worker reads.
 func TestTheAttestationRefusalsWords(t *testing.T) {
 	t.Parallel()
@@ -136,7 +187,7 @@ func implementing(claim string) []LineStep {
 }
 
 // attesting is LEG-7 on a plan that attests its tasks' inputs: tasks a and b implement and passed at
-// heads a1 and b1, each with a current read. Task c needs and names both as attestation targets.
+// heads a1 and b1, each with a current read. Task c needs and lists both in attests.
 // It implements nothing and tests both on its first entry, at a join that still holds older heads.
 func attesting() State {
 	return State{
@@ -260,6 +311,8 @@ func attestSequences() []sequence {
 		return seq
 	}
 	none := func(*State) {}
+	selectA := func(s *State) { s.Tasks[2].AttestationTargets = []string{"a"} }
+	selectedC := with(attesting(), selectA)
 
 	// reviewing is task c of attesting reviewing a's work alone, the reviewer's row holding its
 	// approval of head c2, where the pull request stands.
@@ -497,6 +550,10 @@ func attestSequences() []sequence {
 			none, cReport(func(r *Report) { cFail(r); r.FailedTasks = []string{"z"} })),
 			"an attester's failure that names no input of its step is refused unspent",
 			"a failed task need not be an input"),
+		named(refusedC("FAILED_TASK_INVALID", `failedTasks names "b", which is not a distinct implementation input of task c. Nothing was recorded.`,
+			selectA, cReport(func(r *Report) { cFail(r); r.FailedTasks = []string{"b"} })),
+			"an explicit attester cannot fail an unselected need",
+			"a failed task may be any join input, even when the attesting step does not attest it"),
 		named(refusedC("FAILED_TASKS_NEED_REJECTION", "an approval cannot report failed implementation inputs; nothing was recorded",
 			func(s *State) { *s = reviewing },
 			func() Report { r := review; r.FailedTasks = []string{"a"}; return r }()),
@@ -518,6 +575,10 @@ func attestSequences() []sequence {
 			none, cReport(func(r *Report) { r.Read.Attempt = 0 })),
 			"a completion whose ancestry read is of another join attempt is refused unspent",
 			"an ancestry read of another attempt proves the head"),
+		named(refusedC("ATTESTATION_STALE_READ", staleReadRemedy,
+			selectA, cReport(func(r *Report) { r.Read.Inputs = []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b0"}} })),
+			"an explicit attester cannot pass on a stale head of an unselected need",
+			"the ancestry read does not check the current head of an unselected join input"),
 		named(refusedC("ATTESTATION_OLD_HEAD", "read head c1 has no proof that it contains task a at a1; nothing was recorded",
 			none, cReport(func(r *Report) { r.Read = AttestationRead{} })),
 			"a completion at a head with no proof that it holds its inputs is refused unspent",
@@ -545,6 +606,23 @@ func attestSequences() []sequence {
 				s.Evidence = []Attestation{evidenceOfC("a", "a1", VerdictPass), evidenceOfC("b", "b1", VerdictPass)}
 				s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone
 				s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead, s.Tasks[2].JoinedInputs = TaskPassed, "c1", "c1", bothInputs
+				s.LastEffect = 3
+			}), []Effect{finished(1, "c", 1, Tester, Testing, "tests pass", VerdictPass),
+				stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultPassed, Record: "rec-c", Commit: "c1"}),
+				{ID: 3, Kind: EffectReadInputs, Inputs: ReadInputs{Task: "c", Attempt: 1, Position: 1, Entry: 1}}}}},
+		},
+		{
+			name:    "an explicit attester joins both needs and records pass evidence only for its selected need",
+			control: "the selector is ignored when recording evidence, or it narrows the joined inputs",
+			start:   selectedC,
+			steps: []step{{NewReport(200, cReport(nil)), with(selectedC, func(s *State) {
+				s.Applied = []Applied{{Key: "c-pass", Report: testBody}}
+				s.Rows = []Row{cRow(cReport(nil), 200)}
+				s.MovedAt = 200
+				s.Evidence = []Attestation{evidenceOfC("a", "a1", VerdictPass)}
+				s.Tasks[0].State, s.Tasks[1].State = TaskDone, TaskDone
+				s.Tasks[2].State, s.Tasks[2].PassedHead, s.Tasks[2].JoinedHead = TaskPassed, "c1", "c1"
+				s.Tasks[2].JoinedInputs = []Input{{Key: "a", Head: "a1"}, {Key: "b", Head: "b1"}}
 				s.LastEffect = 3
 			}), []Effect{finished(1, "c", 1, Tester, Testing, "tests pass", VerdictPass),
 				stepEnd(2, StepRecord{Task: "c", Place: 1, Role: Tester, Claim: cTester, Entry: 1, Result: ResultPassed, Record: "rec-c", Commit: "c1"}),

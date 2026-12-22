@@ -140,17 +140,13 @@ def HeldBlocked (s : State) : Prop :=
 
 /-! ## M6: what an attesting task waits for in another task -/
 
-/-- The inputs an attester `u` reads at some attesting place: its own id where it implements, else the implementation
-inputs of its needs (`attestedPass`, `Attest.lean:597-599`). -/
-def attesterInputs (s : State) (u : Task) : List String :=
-  if implements u then [u.id] else implementationInputs s.tasks u
-
 /-- The ids `taskAttested s a` reads (`growAttested`, `Attest.lean:589-618`): `a` itself, and every input of an
 attester that is covered and reads an id it reads. -/
 inductive AttestReach (s : State) (a : String) : String → Prop
   | self : AttestReach s a a
   | via {v : Task} {x y : String} : v ∈ s.tasks → v.line.any (fun step => step.attests) = true →
-      attesterCovered s v = true → AttestReach s a y → y ∈ attesterInputs s v → x ∈ attesterInputs s v →
+      attesterCovered s v = true → AttestReach s a y → y ∈ attestationTargets s.tasks v →
+      x ∈ attestationTargets s.tasks v →
       AttestReach s a x
 
 /-- R7 and R24: what the attesting task `t` waits for in the other task `u`, each a term of the settle's gates. -/
@@ -167,16 +163,16 @@ inductive WaitsFor (s : State) (t : Task) : Task → Prop
   /-- R24: an attester that reads an id `t`'s attestation reads (`AttestReach`) has not covered it (`taskAttested`,
   `attesterCovered`, `Attest.lean:576-618`). -/
   | attester {u : Task} {x : String} : u ∈ s.tasks → u.id ≠ t.id → u.line.any (fun step => step.attests) = true →
-      AttestReach s t.id x → x ∈ attesterInputs s u → attesterCovered s u = false → Finished u = false →
+      AttestReach s t.id x → x ∈ attestationTargets s.tasks u → attesterCovered s u = false → Finished u = false →
       WaitsFor s t u
   /-- R24: an attester that reads an id `t`'s attestation reads has not covered it, and is itself finished, so no
   rerun takes it (LEGION 2026-12-18, the done attester whose input went back to running): its coverage fails on an
   input `w` of its own that has not passed its steps (`attesterCovered`'s `id != u.id && !stepsPassed input`,
   `Attest.lean:650-661`), and `t` waits for that input. -/
   | throughFinished {u w : Task} {x : String} : u ∈ s.tasks → u.id ≠ t.id →
-      u.line.any (fun step => step.attests) = true → AttestReach s t.id x → x ∈ attesterInputs s u →
+      u.line.any (fun step => step.attests) = true → AttestReach s t.id x → x ∈ attestationTargets s.tasks u →
       attesterCovered s u = false → Finished u = true →
-      w ∈ s.tasks → w.id ∈ attesterInputs s u → w.id ≠ u.id → stepsPassed w = false → Finished w = false →
+      w ∈ s.tasks → w.id ∈ attestationTargets s.tasks u → w.id ≠ u.id → stepsPassed w = false → Finished w = false →
       WaitsFor s t w
 
 /-! ## M7 and M8 -/
@@ -706,7 +702,8 @@ def WaitsForCases (s : State) (t u : Task) : Prop :=
     (u.id ≠ t.id ∧ u.line.any (fun step => step.attests) = true ∧ attesterCovered s u = false ∧
       Finished u = false) ∨
     (∃ v ∈ s.tasks, v.id ≠ t.id ∧ v.line.any (fun step => step.attests) = true ∧ attesterCovered s v = false ∧
-      Finished v = true ∧ u.id ∈ attesterInputs s v ∧ u.id ≠ v.id ∧ stepsPassed u = false ∧ Finished u = false)
+      Finished v = true ∧ u.id ∈ attestationTargets s.tasks v ∧ u.id ≠ v.id ∧ stepsPassed u = false ∧
+      Finished u = false)
 
 instance (s : State) (t u : Task) : Decidable (WaitsForCases s t u) := by unfold WaitsForCases; infer_instance
 

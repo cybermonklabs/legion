@@ -223,20 +223,30 @@ func TestAttestationModeIsChosenOncePerRun(t *testing.T) {
 	}
 }
 
-func TestAttestationInputsFollowNonImplementingChainsAndExcludeAcceptance(t *testing.T) {
+// A testing or review step attests its own implementing task, or else each task its task lists in
+// attests that it needs and that implements; a need alone attests nothing, and acceptance attests
+// nothing.
+func TestAttestationInputsAreTheNamedTasksAndExcludeAcceptance(t *testing.T) {
 	t.Parallel()
 	p := &StoredPlan{TaskAttestations: true, Tasks: []PlanTask{
-		{Task: "a"}, {Task: "b"}, {Task: "c", Needs: []string{"a", "b"}}, {Task: "d", Needs: []string{"a"}},
-		{Task: "e", Needs: []string{"c", "a"}},
+		{Task: "a"}, {Task: "b"}, {Task: "c", Needs: []string{"a", "b"}, Attests: []string{"a", "b"}}, {Task: "d", Needs: []string{"a"}},
+		{Task: "e", Needs: []string{"c", "a"}, Attests: []string{"c", "a", "b"}}, {Task: "g", Needs: []string{"c", "a"}},
 	}, Steps: map[string][]PlanStep{
 		"a": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "packager", Type: "implementation"}},
 		"b": {{Position: 1, Role: "implementer", Type: "implementation"}},
 		"c": {{Position: 1, Role: "tester", Type: "testing"}, {Position: 2, Role: "reviewer", Type: "review"}, {Position: 3, Role: "acceptance", Type: "review", AgentKey: "owner"}},
 		"d": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "reviewer", Type: "review"}},
 		"e": {{Position: 1, Role: "tester", Type: "testing"}},
+		"g": {{Position: 1, Role: "tester", Type: "testing"}},
 	}}
-	if got := p.AttestedInputs("e", 1); !reflect.DeepEqual(got, []string{"a", "b"}) {
-		t.Fatalf("chained inputs = %v, want each implementation input once", got)
+	if got := p.AttestedInputs("c", 1); !reflect.DeepEqual(got, []string{"a", "b"}) {
+		t.Fatalf("c's tester attests %v, want the tasks c lists, a and b", got)
+	}
+	if got := p.AttestedInputs("e", 1); !reflect.DeepEqual(got, []string{"a"}) {
+		t.Fatalf("e's tester attests %v, want a alone: c implements nothing and e does not need b", got)
+	}
+	if got := p.AttestedInputs("g", 1); len(got) != 0 {
+		t.Fatalf("g's tester attests %v, want nothing: g lists no task in attests", got)
 	}
 	if got := p.AttestedInputs("d", 2); !reflect.DeepEqual(got, []string{"d"}) {
 		t.Fatalf("an implementing dependent's reviewer attested upstream work: %v", got)

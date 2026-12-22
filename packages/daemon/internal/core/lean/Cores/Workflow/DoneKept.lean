@@ -163,12 +163,12 @@ def PlanCarriedOut (G1 : (State → Event → State × List Effect) → Prop)
 
 /-! ## 8a's kept-tasks half, over the copy
 
-`step_doneOut` (`DoneOnlyStep.lean`) is the frame: every event's output is a stepping that keeps the shape (id, needs
-and line) of every task, in order, from every state with distinct task ids. -/
+`step_doneOut` (`DoneOnlyStep.lean`) is the frame: every event of the copy keeps each task's shape in order
+from every state with distinct task ids. -/
 
 theorem idsLines_of_shapes {a b : List Task} (h : a.map DoneOnly.shape = b.map DoneOnly.shape) :
     a.map (fun t => (t.id, t.line)) = b.map (fun t => (t.id, t.line)) := by
-  have := congrArg (List.map fun p : String × List String × List LineStep => (p.1, p.2.2)) h
+  have := congrArg (List.map fun p : String × List String × List LineStep × Option (List String) => (p.1, p.2.2.1)) h
   simpa [List.map_map, Function.comp_def, DoneOnly.shape] using this
 
 /-- No event of the copy's `step` removes a task or changes a task's id or line. -/

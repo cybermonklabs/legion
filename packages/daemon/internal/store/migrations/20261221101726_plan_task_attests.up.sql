@@ -1,0 +1,49 @@
+-- An integration task's testing and review steps attest the work selected by this list.
+-- A null list selects the implementation inputs reached through the task's needs.
+--
+-- The release before this one names each plan_tasks column it reads and writes, so it boots
+-- with this column in place but does not honor its selections. The way back discards the lists.
+-- Plan writers start adding attests only after this release runs everywhere. Stop them from
+-- adding it before rollback. With the current daemons running, clear the blockers as
+-- docs/rollbacks/20261221101726_plan_task_attests.md describes. After an issue leaves the workflow,
+-- a newer plan from an earlier owner can hide a generation-zero plan that a fresh run would take.
+-- Check the issues in the runbook's saved list before requesting a fresh run.
+-- Run the way back with every daemon on the database stopped.
+--
+-- begin;
+-- do $$ begin
+--   if exists (select 1 from information_schema.columns where table_schema = current_schema()
+--       and table_name = 'plan_tasks' and column_name = 'attests') then
+--     if exists (
+--       select 1 from plan_tasks selected
+--       where selected.attests is not null
+--         and (
+--           (
+--             exists (select 1 from issues i where i.key = selected.issue and i.generation = selected.generation)
+--             and exists (
+--               select 1 from plan_tasks unfinished
+--               where unfinished.issue = selected.issue and unfinished.generation = selected.generation
+--                 and unfinished.state not in ('done', 'left')
+--             )
+--           )
+--           or (selected.generation = 0 and not exists (
+--             select 1 from issue_plans zero
+--             join issue_plans later on later.issue = zero.issue and later.generation > 0
+--               and later.given_at >= zero.given_at
+--             where zero.issue = selected.issue and zero.generation = 0
+--               and zero.version = (select max(version) from issue_plans v where v.issue = zero.issue and v.generation = 0)
+--           ))
+--           or exists (
+--             select 1 from issues i
+--             where i.key = selected.issue and i.phase in ('admitted', 'awaiting_person')
+--           )
+--         )
+--     ) then
+--       raise exception 'finish or cancel plans with explicit attests and stop new attests registrations before rollback';
+--     end if;
+--   end if;
+-- end $$;
+-- alter table plan_tasks drop column if exists attests;
+-- delete from schema_version where version = 20261221101726;
+-- commit;
+alter table plan_tasks add column attests text[];

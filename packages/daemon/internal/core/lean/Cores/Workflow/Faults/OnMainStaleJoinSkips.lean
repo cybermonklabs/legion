@@ -80,6 +80,7 @@ def aTask : Task :=
 def bTask : Task :=
   { (default : Task) with
     id := "b", line := [testStep], «at» := 1, state := TaskPassed, needs := ["a"], passedHead := "head-b",
+    attestationTargets := some ["a"],
     joinedHead := "head-b", joinedInputs := [{ key := "a", head := "head-a" }], joinAttempt := 1,
     pullState := PullRequestMerged, pullHead := "head-b" }
 

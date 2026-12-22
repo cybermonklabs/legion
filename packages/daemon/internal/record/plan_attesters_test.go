@@ -6,14 +6,14 @@ import (
 	"testing"
 )
 
-// attestersPlan is a plan whose steps attest across tasks: a and b implement; c, which needs both
-// and implements nothing, tests and reviews them and ends in the owner's acceptance, which attests
-// nothing; d, which needs a, implements and reviews its own work; e, which needs c and a, tests the
-// implementations it reads through them; and f opens with a critic before its implementer, which
-// attests nothing, and a reviewer after it.
+// attestersPlan is a plan whose steps attest across tasks: a and b implement; c, which needs both,
+// lists both in attests and implements nothing, tests and reviews them and ends in the owner's
+// acceptance, which attests nothing; d, which needs a, implements and reviews its own work; e,
+// which needs c and a and lists nothing in attests, attests nothing; and f opens with a critic before
+// its implementer, which attests nothing, and a reviewer after it.
 func attestersPlan(attestations bool) *StoredPlan {
 	return &StoredPlan{TaskAttestations: attestations, Tasks: []PlanTask{
-		{Task: "a"}, {Task: "b"}, {Task: "c", Needs: []string{"a", "b"}}, {Task: "d", Needs: []string{"a"}},
+		{Task: "a"}, {Task: "b"}, {Task: "c", Needs: []string{"a", "b"}, Attests: []string{"a", "b"}}, {Task: "d", Needs: []string{"a"}},
 		{Task: "e", Needs: []string{"c", "a"}}, {Task: "f"},
 	}, Steps: map[string][]PlanStep{
 		"a": {{Position: 1, Role: "implementer", Type: "implementation"}, {Position: 2, Role: "packager", Type: "implementation"}},
@@ -28,7 +28,7 @@ func attestersPlan(attestations bool) *StoredPlan {
 // Each task's attesters are the steps the engine's own rule (AttestedInputs) says attest it, and
 // no other: asked of every step of every task, a step attests a task exactly where the task's
 // attesters name that step. On the plan with attesting steps that is a and b by c's tester and
-// reviewer and e's tester, d by its own reviewer, f by its reviewer after its implementer, and none
+// reviewer, d by its own reviewer, f by its reviewer after its implementer, and none
 // of c, e or the acceptance. With the run's task attestations off the engine attests nothing, and
 // every task's attesters are [], none required, never nil.
 func TestPlanAttestersAgreeWithTheEnginesAttestedInputs(t *testing.T) {
@@ -51,8 +51,8 @@ func TestPlanAttestersAgreeWithTheEnginesAttestedInputs(t *testing.T) {
 	on := attestersPlan(true)
 	got := on.PlanAttesters()
 	want := map[string][]PlanAttester{
-		"a": {{Task: "c", Place: 1}, {Task: "c", Place: 2}, {Task: "e", Place: 1}},
-		"b": {{Task: "c", Place: 1}, {Task: "c", Place: 2}, {Task: "e", Place: 1}},
+		"a": {{Task: "c", Place: 1}, {Task: "c", Place: 2}},
+		"b": {{Task: "c", Place: 1}, {Task: "c", Place: 2}},
 		"c": {}, "d": {{Task: "d", Place: 2}}, "e": {}, "f": {{Task: "f", Place: 3}},
 	}
 	if !reflect.DeepEqual(got, want) {

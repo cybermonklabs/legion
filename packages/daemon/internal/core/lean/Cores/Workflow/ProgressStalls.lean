@@ -323,6 +323,7 @@ def gateMerge : Task :=
   { (default : Task) with
     id := "m", line := [reviewStep, mergeStep], «at» := 1, state := TaskRunning, wait := WaitAttestation,
     needs := ["t"], joinedHead := "hm", joinedInputs := [{ key := "head:m", head := "hm" }, { key := "t", head := "h1" }],
+    attestationTargets := some ["t"],
     pullHead := "hm" }
 
 /-- `m`'s review completed and approved at its pull request's head `hm`, its evidence attesting `t` at `h0`, older than
@@ -370,6 +371,7 @@ def inputAgain : Task :=
 def doneTester : Task :=
   { (default : Task) with
     id := "b", line := [testStep], «at» := 1, state := TaskDone, needs := ["a"], passedHead := "hb", joinedHead := "hb",
+    attestationTargets := some ["a"],
     joinedInputs := [{ key := "a", head := "h0" }] }
 
 /-- `b`'s evidence attests `a` at `h0`. -/
@@ -482,12 +484,14 @@ def wDone : Task := { (default : Task) with
 /-- `v` tests `w`, does not read `t`, and is done. -/
 def vDone : Task := { (default : Task) with
   id := "v", line := [testStep], «at» := 1, state := TaskDone, needs := ["w"], passedHead := "hv", joinedHead := "hv",
+  attestationTargets := some ["w"],
   joinedInputs := [{ key := "head:v", head := "hv" }, { key := "w", head := "hw" }] }
 
 /-- `t` tests `w`, implements nothing, does not merge, and passed; the read of its own head stands, having compared
 `w` at `hw` and `v`'s attestation of `w` at `r`, and its join holds no `attestation:w:v:1`. -/
 def tD : Task := { (default : Task) with
   id := "t", line := [testStep], «at» := 1, state := TaskPassed, needs := ["w"], passedHead := "h", joinedHead := "h",
+  attestationTargets := some ["w"],
   joinedInputs := [{ key := "head:t", head := "h" }, { key := "w", head := "hw" }],
   readCompared := [{ key := "attestation:w:v:1", head := "r" }, { key := "w", head := "hw" }],
   readComparedKnown := true }
@@ -528,6 +532,7 @@ passed; the read of its own head stands, having compared `v` at `hv`, `w` at `hw
 `r`, and its join holds no `attestation:w:v:1`. -/
 def tM : Task := { (default : Task) with
   id := "t", line := [testStep, mergeStep], «at» := 2, state := TaskPassed, needs := ["w", "v"], passedHead := "h",
+  attestationTargets := some ["w"],
   joinedHead := "h",
   joinedInputs := [{ key := "head:t", head := "h" }, { key := "v", head := "hv" }, { key := "w", head := "hw" }],
   readCompared := [{ key := "attestation:w:v:1", head := "r" }, { key := "v", head := "hv" }, { key := "w", head := "hw" }],
@@ -567,6 +572,7 @@ attesting place. -/
 def unstoodWait : Task :=
   { (default : Task) with
     id := "w", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"],
+    attestationTargets := some ["a"],
     joinedHead := "h1", joinedInputs := [{ key := "a", head := "h1" }], joinAttempt := 1 }
 
 def workUnstood : State :=
@@ -707,6 +713,7 @@ def w0 : Task := { (default : Task) with
 /-- `u` tests `w`, waits for its attestation, its own pull request merged at `hu`. -/
 def u0 : Task := { (default : Task) with
   id := "u", line := [testStep], «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["w"],
+  attestationTargets := some ["w"],
   passedHead := "hu", joinedHead := "hu", joinedInputs := [{ key := "w", head := "hw" }],
   pullState := PullRequestMerged, pullHead := "hu" }
 

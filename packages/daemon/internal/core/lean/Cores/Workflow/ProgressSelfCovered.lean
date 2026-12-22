@@ -79,12 +79,8 @@ theorem selfCovered_control :
 def selfView (t : Task) : String × List String × List LineStep × TaskState × String :=
   (t.id, t.needs, t.line, t.state, t.passedHead)
 
-theorem shape_of_view {a b : List Task} (h : a.map selfView = b.map selfView) :
-    a.map DoneOnly.shape = b.map DoneOnly.shape := by
-  have := congrArg (List.map fun v : String × List String × List LineStep × TaskState × String =>
-    (v.1, v.2.1, v.2.2.1)) h
-  have e : DoneOnly.shape = fun x : Task => (x.id, x.needs, x.line) := rfl
-  rw [e]
+theorem ids_of_selfView {a b : List Task} (h : a.map selfView = b.map selfView) : a.map (·.id) = b.map (·.id) := by
+  have := congrArg (List.map Prod.fst) h
   simpa [List.map_map, Function.comp_def, selfView] using this
 
 theorem getD_view {a b : List Task} (h : a.map selfView = b.map selfView) (i : Nat) :
@@ -97,7 +93,7 @@ theorem getD_view {a b : List Task} (h : a.map selfView = b.map selfView) (i : N
 theorem taskOf_view {a b : List Task} (h : a.map selfView = b.map selfView) (id : String) :
     (taskOf a id).1.passedHead = (taskOf b id).1.passedHead := by
   unfold taskOf
-  rw [SettleAttest.taskIndex_ids (DoneOnly.ids_of_shape (shape_of_view h)) id]
+  rw [SettleAttest.taskIndex_ids (ids_of_selfView h) id]
   generalize taskIndex b id = p
   obtain ⟨i, ok⟩ := p
   cases ok
@@ -115,6 +111,17 @@ theorem attested_impl {s : State} {u : Task} {p : Int64} (himp : implements u = 
   rcases stepAt u p with ⟨step, ok⟩
   simp [himp]
 
+theorem mem_attested_impl {s : State} {u : Task} {p : Int64} {id : String} (himp : implements u = true)
+    (h : id ∈ attestedInputs s u p) : id = u.id := by
+  rw [attested_impl himp] at h
+  split at h
+  · simp at h
+  split at h
+  · simp at h
+  split at h
+  · simp at h
+  simpa using h
+
 /-- `SelfCovered` reads the plan's attests, the evidence and each task's id, needs, line, state and passed head. -/
 theorem selfCovered_congr {s s' : State} (ha : s'.attests = s.attests) (he : s'.evidence = s.evidence)
     (hv : s'.tasks.map selfView = s.tasks.map selfView) (h : SelfCovered s) : SelfCovered s' := by
@@ -127,16 +134,18 @@ theorem selfCovered_congr {s s' : State} (ha : s'.attests = s.attests) (he : s'.
     simpa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hj, List.getElem?_eq_getElem hj'] using this
   simp only [selfView, Prod.mk.injEq] at hvj
   obtain ⟨hid', -, hline, hst, -⟩ := hvj
-  have hstep : ∀ p, stepAt s'.tasks[j] p = stepAt s.tasks[j] p := fun p => by unfold stepAt; rw [hline]
-  have himp' : implements s.tasks[j] = true := by unfold implements at himp ⊢; rw [← hline]; exact himp
-  have hpl' : isStepPlace s.tasks[j] (Int64.ofNat (k + 1)) = true := by
-    unfold isStepPlace at hpl ⊢; rw [← hstep]; exact hpl
-  have hlast : lastImplementation s'.tasks[j] = lastImplementation s.tasks[j] := by
-    unfold lastImplementation; rw [hline]
+  have himp' : implements s.tasks[j] = true := by
+    unfold implements at himp ⊢
+    rw [← hline]
+    exact himp
+  have hstep := Rows.stepAt_congr hline (Int64.ofNat (k + 1))
   have hai : attestedInputs s' s'.tasks[j] (Int64.ofNat (k + 1)) =
       attestedInputs s s.tasks[j] (Int64.ofNat (k + 1)) := by
-    rw [attested_impl himp, attested_impl himp', ha, hstep, hlast, hid']
+    rw [attested_impl himp, attested_impl himp', ha, hstep, lastImplementation_line hline, hid']
   rw [hai] at hid
+  have hpl' : isStepPlace s.tasks[j] (Int64.ofNat (k + 1)) = true := by
+    unfold isStepPlace at hpl ⊢
+    rwa [hstep] at hpl
   obtain ⟨h1, h2, h3⟩ := h s.tasks[j] (List.getElem_mem hj') himp' (hst ▸ hp) k (hline ▸ hk) hpl' id hid
   rw [he, hid', taskOf_view hv id]
   exact ⟨h1, h2, h3⟩
@@ -152,17 +161,6 @@ theorem view_set {l : List Task} {i : Nat} {t : Task} (h : selfView t = selfView
       simp [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem (show i < l.length by simpa using h2)]
     rw [h, this]
   · rfl
-
-theorem mem_attested_impl {s : State} {u : Task} {p : Int64} {id : String} (himp : implements u = true)
-    (h : id ∈ attestedInputs s u p) : id = u.id := by
-  rw [attested_impl himp] at h
-  split at h
-  · simp at h
-  split at h
-  · simp at h
-  split at h
-  · simp at h
-  simpa using h
 
 /-- With distinct ids, `taskOf` finds the task of an id at its index. -/
 theorem taskOf_self {l : List Task} (hN : (l.map (·.id)).Nodup) {j : Nat} (hj : j < l.length) :
@@ -386,7 +384,7 @@ theorem write_waiterPhaseFromPrior {s s' : State} (hw : ModelledWrite s s') : Wa
     obtain ⟨-, -, -, -, hw', -⟩ := hr
     exact hread hw'
   case readmitFresh hr =>
-    obtain ⟨-, -, -, -, -, -, -, -, -, -, hw', -⟩ := hr
+    obtain ⟨-, -, -, -, -, -, -, -, -, -, -, hw', -⟩ := hr
     exact hread hw'
   case firstPlan hr =>
     obtain ⟨-, -, he⟩ := hr
