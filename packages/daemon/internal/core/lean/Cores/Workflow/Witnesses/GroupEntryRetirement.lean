@@ -185,4 +185,58 @@ theorem serial_unnamed_control :
 
 end ReturnOrder
 
+namespace AwaitCause
+
+private def impl : LineStep :=
+  { (default : LineStep) with role := Implementer, phase := Implementing, claim := "i", implements := true }
+
+private def task : Task := { (default : Task) with
+  id := "a", «at» := 1, state := TaskRunning
+  line := [impl, { (default : LineStep) with role := Tester, phase := Testing, claim := "t", together := true }] }
+
+private def run : OpenRun := { (default : OpenRun) with
+  task := "a", place := 1, role := Implementer, claim := "i", entry := 1, generation := 3 }
+
+private def owed : Owed := { (default : Owed) with
+  effect := 1, task := "a", place := 1, role := Implementer, claim := "i", entry := 1 }
+
+private def input : State := { (default : State) with
+  issue := "L-7", generation := 3, lastEffect := 1, tasks := [task], openRuns := [run], owed := [owed] }
+
+private def handoff : Owe := { (default : Owe) with
+  task := "a", place := 1, role := Implementer, phase := Implementing, claim := "i" }
+
+private def event : Event := NewAwaitAgent 200 handoff
+private def st : Stepping := { s := input, effects := [], «at» := 200 }
+
+private def mootsRun (f : Effect) : Bool :=
+  f.kind == EffectMoot && f.moot.by_ == Core.RunEnd && f.moot.episode == owed.effect
+
+/-- A hand-off can meet the entry predicate without authorizing the old-run retirement that a raw move emits. -/
+theorem synthetic_entry :
+    (taskIndex input.tasks task.id) = (0, true) ∧ input.tasks.getD 0 default = task ∧ grouped task = true ∧
+      task.id = handoff.task ∧ task.«at» = handoff.place ∧ task.state = TaskRunning ∧
+      (stepAt task task.«at»).2 = true ∧ (stepAt task task.«at»).1.role = handoff.role ∧
+      (stepAt task task.«at»).1.phase = handoff.phase ∧ claimOf input task task.«at» = handoff.claim ∧
+      (enter st task false default "" default).effects.any mootsRun = true ∧
+      event.kind ≠ EventReport ∧ event.kind ≠ EventPullRequest ∧ event.kind ≠ EventSettle ∧ event.kind ≠ EventSettleStart := by
+  decide +kernel
+
+/-- The real hand-off starts the sibling but keeps the old run and emits no retirement withdrawal. -/
+theorem await_control :
+    run ∈ (step input event).1.openRuns ∧ (step input event).2.any mootsRun = false ∧
+      (step input event).2.any (fun f => f.kind == EffectOweTask && f.owe.task == task.id && f.owe.place == 2) = true := by
+  decide +kernel
+
+/-- info: 'Workflow.Witnesses.GroupEntryRetirement.AwaitCause.synthetic_entry' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms synthetic_entry
+/-- info: 'Workflow.Witnesses.GroupEntryRetirement.AwaitCause.await_control' depends on axioms: [propext,
+ Classical.choice,
+ Quot.sound] -/
+#guard_msgs in #print axioms await_control
+
+end AwaitCause
+
 end Workflow.Witnesses.GroupEntryRetirement
