@@ -9,6 +9,7 @@
 import * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "./editor/schema/block-ids";
 import { type ItemId, type ItemRange, ItemRangeSet } from "./item-ranges";
+import type { PlanCarryOptions } from "./structural-carry";
 import { absentCandidate } from "./structural-carry-absent";
 import { fallsBackBySize, type TargetToken } from "./structural-carry-alignment";
 import {
@@ -171,19 +172,19 @@ export class ReplacedUnits {
   private readonly copiedEarlierCache = new Map<Y.XmlElement, boolean>();
 
   /**
-   * `earlierCopy`, where given, answers whether an earlier message of an answer the page cannot
-   * read in one frame added an item (`AnswerSeriesReader.earlierCopies`). `suppressed` says that
-   * the transaction applies a frame that a join window with no marker held, the SyncStep2 that
-   * ended it, or a frame its socket brought after the bound until its marker or SyncStep2, read
-   * alone where the page may lack what it was built on (`AnswerSeriesReader.suppresses`).
+   * `options.earlierCopy`, where given, answers whether an earlier message of an answer the page
+   * cannot read in one frame added an item (`AnswerSeriesReader.earlierCopies`).
+   * `options.suppressed` says that the transaction applies a frame that a join window with no
+   * marker held, the SyncStep2 that ended it, or a frame its socket brought after the bound until
+   * its marker or SyncStep2, read alone where the page may lack what it was built on
+   * (`AnswerSeriesReader.suppresses`).
    */
   constructor(
     private readonly reading: Reading,
     private readonly own: ReadonlySet<number>,
     private readonly log: DeletionLog,
     private readonly pending: PendingMoves,
-    private readonly earlierCopy?: (id: ItemId) => boolean,
-    private readonly suppressed = false
+    private readonly options: Pick<PlanCarryOptions, "earlierCopy" | "suppressed"> = {}
   ) {}
 
   private fresh(item: Y.Item): boolean {
@@ -201,7 +202,7 @@ export class ReplacedUnits {
    * page can read, so the plan carries nothing for the elements it deletes.
    */
   private replaced(type: Y.XmlElement): boolean {
-    if (this.suppressed) return false;
+    if (this.options.suppressed) return false;
     const item = type._item;
     if (item === null || !item.deleted || !shownBefore(this.reading, item)) return false;
     return !this.copiedEarlier(type);
@@ -216,7 +217,7 @@ export class ReplacedUnits {
    * is no earlier copy: a header-row promotion gives the block id to an element that stood before.
    */
   private copiedEarlier(type: Y.XmlElement): boolean {
-    const copied = this.earlierCopy;
+    const copied = this.options.earlierCopy;
     if (copied === undefined) return false;
     const known = this.copiedEarlierCache.get(type);
     if (known !== undefined) return known;

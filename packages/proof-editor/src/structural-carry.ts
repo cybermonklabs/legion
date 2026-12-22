@@ -238,14 +238,7 @@ class Carry {
       transaction,
       unwritten: new ItemRangeSet(options.unwritten ?? NOTHING_UNWRITTEN),
     };
-    this.units = new ReplacedUnits(
-      this.reading,
-      own,
-      log,
-      pending,
-      options.earlierCopy,
-      options.suppressed
-    );
+    this.units = new ReplacedUnits(this.reading, own, log, pending, options);
   }
 
   plan(): CarryPlan | undefined {
