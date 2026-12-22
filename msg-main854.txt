@@ -1,0 +1,7 @@
+chore(cipher): merge main 854c264e into legion/INFRA-7125 (INFRA-7125)
+
+main 854c264e is the merge train's landing of sg3, and its tree is the tree
+of 9458ea0d, sg3's landed head, which the merged sg4 head cb34e9bf already
+holds. Merged over 9458ea0d, main changes nothing here: the tree stays the
+one of the sg4 merge below it, and main becomes an ancestor of the branch,
+so #7530 no longer conflicts with it.

@@ -1,0 +1,21 @@
+chore(cipher): merge sg5r ce2efad7 into the sg4 merge (INFRA-7125, rehearsal)
+
+Merges the merge train's sg5 rehearsal head into #7530's merge of sg4's pushed
+head, so #7530 rides the cut after sg5. Every conflict keeps both sides:
+
+- requests: Create, createChecked and sg5's createDeciding carry #7530's
+  session principal; sg5's request scope, its later session check and its
+  pending-overlap check run as sg5 wrote them; reuseLiveGrant and
+  checkProfiles take both. RevokeGrant runs sg5's action-session check and
+  writes #7530's session actor.
+- A release's person (sg5's userdata) reaches #7530's split release
+  (minterOf, mintWith) and typeRequest, so the airlock's metadata read and
+  the mint build the same request.
+- The userdata minter gets a metadata reader, which #7530's airlock release
+  reads in place of a mint: the refusals Mint makes before any call, and no
+  call, with a test that it asks Google nothing.
+- sg5's deletions of the settings inventory, the request record facts test
+  and the OAuth claim document inventory stand; #7530's typed claims are
+  carried into the claims fixture's decide.
+- sg5's tests take the principal, the TypeMinter map and the new revoke
+  argument.

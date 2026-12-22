@@ -1,0 +1,6 @@
+At the push of the landed-main merge (#7530's head), send its SHA and tree to:
+- the train 01a29743-4fe0-75d1-b6b5-7a4daf6546a2
+- INFRA-7443's merger 01a29a63-37de-7b37-ad01-d1f938323d05 (builds #6853's proof on b53e7697's tree d8f4b463)
+- INFRA-7368's architect: INFRA-7173 tree architect 01a23a9f-007c-7457-935f-a6f1ccaee7bc (topic notifications.role.legion-infra-infra-7173-architect)
+- INFRA-7125's architect 01a24a8a-b69d-789e-be34-12948d66801a
+Say at once if the tree is not d8f4b463 or the head moves later. If landed main's tree != cb34e9bf's, stop and tell the architect before any push.

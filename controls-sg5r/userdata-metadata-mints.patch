@@ -1,0 +1,15 @@
+diff --git a/packages/envoy/internal/cipher/secrets/userdata.go b/packages/envoy/internal/cipher/secrets/userdata.go
+index 1a7adb69c5..a2446a87d1 100644
+--- a/packages/envoy/internal/cipher/secrets/userdata.go
++++ b/packages/envoy/internal/cipher/secrets/userdata.go
+@@ -169,8 +169,8 @@ func (m *UserData) Mint(ctx context.Context, req MintRequest) (Minted, error) {
+ // Metadata is what Mint would release for req without minting it: the refusals Mint makes before
+ // it resolves any credential, of the stored value, the binding and the person (userData). The
+ // release is one bare access token, so it answers nothing else, and asks Google nothing.
+-func (m *UserData) Metadata(_ context.Context, req MintRequest) (Metadata, error) {
+-	if _, err := m.userData(req); err != nil {
++func (m *UserData) Metadata(ctx context.Context, req MintRequest) (Metadata, error) {
++	if _, err := m.Mint(ctx, req); err != nil {
+ 		return Metadata{}, err
+ 	}
+ 	return Metadata{}, nil

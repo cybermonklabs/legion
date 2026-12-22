@@ -123,7 +123,10 @@ for tpl in sorted(glob.glob(f'{T}/rec/tpl-c-*.json')):
     t = json.load(open(tpl))
     if not t['run'].startswith('From the repository root on the authorized external build route: bazel test'):
         continue
-    labels = re.findall(r'//\S+', t['run'])
+    controls = [(k, v) for k, v in man.items() if v['check'] == cid]
+    # A control may test a label the check's run does not name (a row added beside the check's own);
+    # the candidate run must then show that label passing, and its test.xml holds the control's case.
+    labels = list(dict.fromkeys(re.findall(r'//\S+', t['run']) + [lb for _, c in controls for lb in c['labels']]))
     ok = ok_all
     lines = []
     for lb in labels:
@@ -132,7 +135,6 @@ for tpl in sorted(glob.glob(f'{T}/rec/tpl-c-*.json')):
         ok &= st == 'PASSED' and not cached and xc is not None and xc[1] == 0
         lines.append(f'- {lb}: {st}, executed ({strat}, {"cached" if cached else "not cached"}), '
                      f'{xc[0] if xc else "?"} test cases in test.xml, {xc[1] if xc else "?"} failed, {xc[2] if xc else "?"} skipped')
-    controls = [(k, v) for k, v in man.items() if v['check'] == cid]
     parts = [head_line, '', cand_para, '', '\n\n'.join(lines)]
     neg = []
     if cid == 'c-revocation-model':
