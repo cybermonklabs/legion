@@ -758,9 +758,9 @@ what it serves and how a client pages it); it shows no response schema:
   write to its confirmation or failure post. An entry is one row: what each of its fields means,
   its layers' included, is in the comments of `mergeBotJournalEntryV2` and `mergeBotJournalLayerV2`
   ([merge_bot_journal.go](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/api/merge_bot_journal.go)).
-  Its `refused_kind` is empty for none, else one of
-  [`mergebot.RefusalKinds`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/land_write.go),
-  whose comment says what each kind means. A layer's `commit` is empty
+  Its `refused_kind` is empty for none, else one of the kinds of
+  [`mergebot.Refusals`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/land_write.go),
+  which says what each kind means. A layer's `commit` is empty
   and its `landed_at` null until the bot records its merge, as it confirms the row or posts its
   failure, also for a layer GitHub already merged. A row the bot wrote by the day GitHub merged a
   layer is in that day's answer, as a row written that day or open at its start, unless the bot

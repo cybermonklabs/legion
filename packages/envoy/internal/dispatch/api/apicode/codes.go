@@ -571,8 +571,11 @@ var (
 	OIDCIssuerUnavailable = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
 	OIDCTokenInvalid      = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized)
 	OwnerInvalid          = both("OWNER_INVALID", http.StatusBadRequest)
-	// ParentContended is a PATCH whose issue's parent a concurrent reparent moved at every lock
-	// attempt. The Legion daemon retries a status write it refuses rather than dropping it
+	// ParentContended is a write that found what it must lock changed at each of its lock
+	// attempts, so nothing was applied: an issue PATCH, or a marked status write (POST
+	// /api/v2/issues/{key}/status-writes), whose issue's parent, or an issue above it, changed;
+	// or a status change (POST /api/v1/issues/{key}/status-change) whose issues changed. The
+	// Legion daemon retries a status write it refuses rather than dropping it
 	// (packages/daemon/internal/dispatch/types.go, ParentContended, which PermanentRefusal
 	// reads), so the two spellings change together: no mechanism shares a value between the two
 	// Go modules.
@@ -581,10 +584,11 @@ var (
 	StatusChangeInput       = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
 	StatusWriteInput        = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
 	StatusWriteNotPermitted = both("STATUS_WRITE_NOT_PERMITTED", http.StatusForbidden)
-	// BrowserSignInRequired refuses a token on an operation restricted to a person signed in at a
-	// browser: a confirmed box sign-in's token on any route whose declaration carries
-	// CreatesCredential or CreatesCredentialStates (so only a human browser caller looks up or
-	// decides a credential request or mints or changes a personal token).
+	// BrowserSignInRequired refuses a confirmed box sign-in's token on any route whose
+	// declaration carries CreatesCredential, and on a route that carries CreatesCredentialStates
+	// when the body sends one of those states, so that token never looks up a pending machine
+	// login, decides a credential request, or mints or changes a personal token. The GitHub
+	// account routes also answer it to a credential that is no verified browser sign-in.
 	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
 	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
 	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
@@ -1303,8 +1307,8 @@ var (
 	// AnswersCursorStale refuses a read of a session's answers after a cursor that sessionanswers
 	// refuses as stale (sessionanswers.ErrCursorStale names each case): the event log no longer
 	// holds the cursor's place, or more events follow it than an after read walks. The caller
-	// reads the whole list again, which answers a cursor of its own. Only GET
-	// /api/v1/agents/{session_id}/answers takes ?after=; its /api/v2 route declares no after, so
-	// /api/v2 never answers this code.
+	// reads the whole list again, which answers a cursor of its own. Of the two routes that read a
+	// session's answers, only GET /api/v1/agents/{session_id}/answers takes ?after=; its /api/v2
+	// route declares no after, so /api/v2 never answers this code.
 	AnswersCursorStale = v1Only("ANSWERS_CURSOR_STALE", http.StatusConflict)
 )

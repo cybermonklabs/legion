@@ -1212,7 +1212,8 @@ So once an attempt may have
 landed, a presentation as another identity (a sign-out, a sign-in, a session switch) is never sent,
 and the write ends unsettled with its key; before that, a repeat reaches no handler and goes as the
 new identity.
-One change no identity sees is the broker binding another person to the same sign-in between two trades of one write; the broker does not do that today.
+An identity names its sign-in by the person and box key thumbprint that this machine's sign-in record holds (`signInName`).
+Nothing the client reads from the broker says which person the broker resolves that sign-in to, so the pin cannot see that person change between two trades of one write.
 When the write ends unsettled,
 the error says Dispatch finishes an attempt it received, and to read the write back before sending
 it again, since a new command sends it under a new key; a write whose deadline ended while

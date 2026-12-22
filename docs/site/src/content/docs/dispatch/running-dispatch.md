@@ -403,8 +403,9 @@ client secret and group or domain settings, and list `http://127.0.0.1:8766/auth
 callback URL of Dispatch's client: the sign-in pool's app client, or a Google web client, with
 `DISPATCH_SIGNIN_ISSUER=https://accounts.google.com` and `DISPATCH_SIGNIN_DOMAIN=example.com` for
 your domain. With Google directly, the server needs no AWS account or credentials. Search by meaning
-needs AWS credentials for Bedrock, or the Azure settings ([What it needs](#what-it-needs)); without
-either, the server logs that meaning search is unavailable and serves everything else.
+needs an AWS region and AWS credentials for Bedrock, or the Azure settings
+([What it needs](#what-it-needs)). With neither an AWS region nor the Azure settings, the server
+logs at start that meaning search is unavailable and serves everything else.
 
 ## First steps after it starts
 
@@ -899,9 +900,9 @@ An open document keeps a second WebSocket, `GET /ws/doc/<id>`, for as long as it
 socket carries a message while the page is quiet: Dispatch writes a heartbeat to `/ws/live` every
 15 seconds, and on `/ws/doc` the page's document provider renews its presence every 15 to 18
 seconds, which ygo sends back to it. A page connected read-only gets an empty presence reply
-instead: a closed issue's document, and also a page on an open issue whose `schema_version` no
-longer matches the server's, such as a tab left open across an upgrade. A proxy whose idle timeout
-is longer than about 20 seconds therefore never closes either one.
+instead: a closed issue's document, and also a page on an open issue whose document schema the
+running servers do not admit, such as a tab left open across an upgrade that changed the schema.
+A proxy whose idle timeout is longer than about 20 seconds therefore never closes either one.
 
 `DISPATCH_TRUSTED_PROXY_RANGES` lists the proxies whose `X-Forwarded-For` Dispatch trusts: comma-separated CIDR ranges, each written as its network, such as `10.129.0.0/23`.
 It is empty by default, so Dispatch trusts no proxy, and a range of length 0, such as `0.0.0.0/0`, refuses the start.
@@ -956,7 +957,7 @@ one. Three things have to be true first; Dispatch checks the first for you.
 
 Fourteen timer loops, including the [HNSW freeze](#hnsw-heap-freezing), record each pass in `duty_passes` under a named session-level advisory lease.
 Each loop runs once per period across the servers.
-Together with three leased woken loops, they make seventeen leased loops among twenty-seven leased names.
+Together with three leased woken loops, they make seventeen leased loops among the twenty-six leased names that the comment on `LeasePoolSize` lists ([`store/pool.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/pool.go)).
 Each lease caller reserves a connection by name at boot, and Dispatch refuses to serve unless the reservations match the lease pool's size.
 The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three intakes' holds and the two callers of the keyword fill's hold.
 

@@ -108,7 +108,8 @@ title: Identity
   See [Google: programmatic authentication](https://docs.cloud.google.com/iap/docs/authentication-howto).
   A box keeps the Google refresh token of the OAuth client of `agent-secrets login` (`cipherclient.DeviceFlow`).
   If the list includes that client, a process on the box can act as Dispatch's human caller and decide its own box-approve request.
-  A deployment that runs Dispatch under IAP lists no OAuth client whose tokens a box keeps.
+  A deployment that runs Dispatch under IAP must leave out of that list every OAuth client whose tokens a box holds.
+  Neither Dispatch nor `envoy-infra` checks the list.
 
 - Under `iap`, IAP signs a fresh assertion for every request, so each request is decided on its own:
   Dispatch keeps no session cookie, refresh token or hourly confirmation for it, and a person IAP or the domain stops admitting is refused from their next request.

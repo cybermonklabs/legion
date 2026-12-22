@@ -390,7 +390,10 @@ A handoff's `step_session` takes only the issue's own daemon on its own broker t
 Where the project's `proven_sessions` is on, a write of role holders takes only a proven session (`403 ROLE_HOLDER_NOT_PROVEN`, `internal/dispatch/api/issue_role_holders.go`).
 A step record and its commits, for a run of role `acceptance` alone, may also be written by the issue's assignee on a credential that holds the `person` scope (`requireStepWriter`, `refuseAllButTheAssignee` in `internal/dispatch/api/steps.go`).
 A broker token that proves the daemon's session but holds no `legion-status` writes none of those records as the daemon.
-A Legion issue's status, its `legion` label and its parent are written by every credential that may write the project, as any other issue's are.
+A Legion issue's status, its `legion` label and its parent are written as any other issue's are, with two exceptions.
+Removing the `legion` label from an issue needs a person's own credential (not a person's pod token) or the project's controller on a credential that proves its session, and Dispatch refuses any other such write with `403 LEGION_LABEL_NOT_PERMITTED`.
+In a project the parent-status rule lists, a status change on a child Legion runs, or a move of a Legion root to backlog, needs the same, apart from the moves the rule leaves to the project's daemon and to the child's managing architect; Dispatch refuses any other with `403 STATUS_WRITE_NOT_PERMITTED`.
+[Statuses](/legion/dispatch/issues-and-projects/#statuses) says which moves those are, and `childStatusRightsText` and `legionLabelRightsText` (`internal/dispatch/api/issue_status_rights.go`) hold the text of both rules that the issue-write routes publish in the [HTTP API reference](/legion/dispatch/reference/api/).
 
 ## Project scope
 
