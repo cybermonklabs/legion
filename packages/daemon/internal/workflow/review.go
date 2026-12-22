@@ -1817,7 +1817,7 @@ func reportReviewRound(s TaskScope, row *record.PhaseRow, pulls roundPulls) (rou
 	// GitHub decision.
 	row.Decision = &record.ReviewDecision{Head: row.HandoffCommit}
 	if row.Verdict == "fail" && !s.plan.NoWork(s.walk.Task) {
-		return round{outcome: roundRejected, body: row.Report}, true
+		return round{outcome: roundRejected, body: row.Summary}, true
 	}
 	return round{outcome: roundApproved}, true
 }
