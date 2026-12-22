@@ -31,8 +31,8 @@ func Send(ctx context.Context, p *pool.Pool, t tx.Tx, cancel context.CancelFunc,
 	stamp.Set(1)                                    // want `outside example\.com/tx\.Stamp\.Set pointer method`
 	_ = helpers.Getenv("HOME")                      // want `outside os\.Getenv func via helpers\.Getenv`
 	_ = clock()                                     // want `outside time\.Now func via outside\.clock`
-	sum := sha256.New() // want `outside crypto/sha256\.New func`
-	_, _ = sum.Write(nil) // want `outside io\.Writer\.Write interface within hash\.Hash\.Write`
+	sum := sha256.New()                             // want `outside crypto/sha256\.New func`
+	_, _ = sum.Write(nil)                           // want `outside io\.Writer\.Write interface within hash\.Hash\.Write`
 }
 
 func clock() time.Time {
