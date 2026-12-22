@@ -122,6 +122,95 @@ sample, metric or snapshot gives UNKNOWN, never a zero. `ci-webhook-replay repor
 (`loadtest/cmd/ci-webhook-replay/report.go`) reduces the samples into the report and its verdicts;
 its tests judge sample files without the rig, so a verdict can fail in `go test`.
 
+## Step 6: the CI repair at 10x
+
+`repair.sh` measures W2-E4's CI repair (plan v12.6 §6, Step 6). It starts the same NATS cluster
+and the same listener build as `load.sh`, and beside them `ci-repair-sim`, which is both the
+traffic and GitHub:
+
+- it generates a world of heads, suites, workflow runs, jobs and check runs from the busiest hour
+  2026-12-18T20Z (`ci-busiest-hour.json`, read from BigQuery `theorem-app-spend.agent_spend`), at
+  1x for an hour, 10x for three hours and 1x for two;
+- it withholds the deliveries plan line 779-784 names, and records each one;
+- it serves a GitHub stand-in that answers the repair's reads from the world's true state, so a
+  read finds what GitHub holds whatever was withheld, and it logs every request with its
+  `User-Agent`;
+- it writes the pull requests' heads into `pull_request_heads` and `pull_request_former_heads`
+  directly, each row already read, so neither reconcile polls them.
+
+Dispatch is the `testhooks` build (`dispatchd-test`), with `DISPATCH_TEST_CI_OVERDUE_AFTER`
+unset, so no wait of the repair is shortened and its delivery reconcile runs at production's
+5-minute interval. Its App key is the run's own, which the stand-in's JWT check accepts, and
+`DISPATCH_GITHUB_API_BASE` names the stand-in.
+
+Once the listener copies CI deliveries and Dispatch's intake holds its position, the run records
+the CI lane's activation (INFRA-7179 spec v26): `envoy-dispatch ci-lane activate --generation 1`,
+with `activation-evidence.json` naming the rig's one listener replica, `ci-repair-rig`, as copying.
+Until an activation is recorded the record counts no head whole, and a fact counts as made after it
+only when its GitHub time is more than 5 minutes after the activation's database time. So
+`repair.sh` writes into the start file the time 6 minutes after the command returned, and the
+traffic starts no earlier than that time: every GitHub time of the traffic is after the
+activation. The seed's rows are all from before it by their GitHub times, and recall reads none of
+them.
+
+Before the traffic the run seeds 30 days of the CI record, the askable heads and a year's
+given-up need-10 rows (`sim seed`), and times two queries over them (`sim explain`,
+`EXPLAIN (ANALYZE, BUFFERS)`): the step's own query, read from `repair.go` with `go/ast`, and the
+gave-up gap's query of one seeded head, read the same way from `record.go`, which every read of a
+head runs. Neither is a copy that can drift from the code it measures. It times both again after
+the run.
+
+`sim report` then writes `report.json` and `report.md`: one row for each reading of plan lines
+787-792, with its pass rule and its verdict, from the run's own files (`requests.jsonl`,
+`reads.jsonl`, `reruns.jsonl`, `withheld.jsonl`, `backlog.jsonl`, `samples.jsonl`, `sends.json`,
+`explain-*.json`, `parked.json`) and Dispatch's pass log lines. A reading whose input is missing
+is UNKNOWN, never a pass and never a zero. `repair.sh` exits 1 on a failed reading and 2 on an
+UNKNOWN.
+
+The full run is below. Its phases take 6 hours, but a head's runs finish up to about 2.4 hours
+after the head arrives (the busiest hour's longest), re-runs later still, and the run then waits
+up to 90 minutes for the owed objects, so with the 12-minute seed it takes 9 to 11 hours.
+`--artifacts` keeps the run's own files, which the pod loses at its end: a report that fails can be
+made again from them with `sim report -dir`.
+
+```
+legion-remote-test.sh --ref <head> --second-ref <listener build> --class build-nosandbox \
+  --cpus 24 --mem 48Gi --postgres-cpus 8 --postgres-mem 16Gi --postgres-data-disk 96Gi \
+  --work-disk 400Gi --deadline 43200 --keep-job --artifacts /work/out/ci-repair \
+  --sh 'bash packages/envoy/loadtest/cievents/repair.sh'
+```
+
+The run keeps every delivery in `ENVOY_NOTIFICATIONS` under limits retention, so the stream must
+hold them all: the full world's webhook bodies are about 71.4 GiB. `repair.sh` gives the stream
+100 GiB and each of its three NATS servers 110 GiB, hence the 400 GiB work disk; these are the
+test's sizes, not production's. Run `20261221T220518Z-e35b5918bc52-9b4c`, with a 40 GiB stream,
+had every send refused from 4,451,878 sent until its deadline killed it, and it stored nothing.
+
+A smoke run takes `--phases 1x=10m,10x=10m,1x-after=10m --tail 20m` and `--deadline 14400`. Its
+deadline must hold the seed as well as the phases and the tail: the seed takes tens of minutes, and
+a 2-hour deadline killed the run `20261220T094058Z-ec92520ad1cb-550b` before its report, which
+stored nothing. While it sends and while it waits, the run prints a progress line every 5 minutes
+with the deliveries sent, the owed objects applied, the listener's refusals with its last answer,
+and the stream's messages and bytes against its limit, so a run its deadline kills still says in
+the Job's log how far it came. Once the listener has refused every send for `REFUSE_LIMIT` (10
+minutes), the run stops, writes its files and `ended.json` with the reason, and `repair.sh` prints
+the stream's state, runs the report (its first reading, the run's end, UNKNOWN) and exits 2. A
+lower `STREAM_MAX_BYTES` fills the stream on purpose, the control that the stop works.
+
+### Limits of this measurement
+
+- The skew between related deliveries is drawn, not measured, so every reading of a run before
+  Step 0b is provisional. Each of Step 0b's three pairs (a job's `workflow_job` and `check_run`
+  completions; a suite's completion and its last check run's; a workflow run's completion and its
+  suite's) arrives 0 to 2 minutes apart, uniformly, in either order, half each. The workflow run's
+  completion arrives on the same side of the suite's as the last check run's, so no check run
+  arrives more than 2 minutes after a completion that need 1 takes as its proof. `world.json`
+  holds each pair as the run drew it, and the report posts it as its first reading.
+- The askable heads are a BigQuery estimate, not production's count: `seed.json` holds the
+  estimate, its query and its read time, and the report names it.
+- The stand-in verifies a JWT's signature, not its expiry.
+- The run sends no background corpus: only the CI kinds it generates.
+
 ## Limits of the measurement
 
 - The bodies are the recorded ones in `scripts/fixtures/github/recorded`, compacted. Check runs

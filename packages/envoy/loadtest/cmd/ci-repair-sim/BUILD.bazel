@@ -1,0 +1,63 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "ci-repair-sim_lib",
+    srcs = [
+        "bodies.go",
+        "explain.go",
+        "main.go",
+        "progress.go",
+        "query.go",
+        "recall.go",
+        "report.go",
+        "run.go",
+        "seed.go",
+        "send.go",
+        "shapes.go",
+        "standin.go",
+        "world.go",
+    ],
+    embedsrcs = ["ci-busiest-hour.json"],
+    importpath = "github.com/sjawhar/envoy/loadtest/cmd/ci-repair-sim",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/githubappjwt",
+        "//packages/envoy/internal/verify",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_binary(
+    name = "ci-repair-sim",
+    embed = [":ci-repair-sim_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "ci-repair-sim_test",
+    srcs = [
+        "progress_test.go",
+        "query_test.go",
+        "report_test.go",
+        "run_test.go",
+        "standin_test.go",
+        "world_test.go",
+    ],
+    data = [
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
+    ],
+    embed = [":ci-repair-sim_lib"],
+    deps = [
+        "//packages/envoy/githubrate",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/cievents",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/lanerepair",
+        "//packages/envoy/internal/githubtest",
+    ],
+)
