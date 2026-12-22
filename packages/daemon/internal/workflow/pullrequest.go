@@ -1301,8 +1301,10 @@ func (e *Engine) basePullRequestRow(ctx context.Context, tx pgx.Tx, repo, key, b
 	return e.ownPullRequest(ctx, tx, pr, repo)
 }
 
-// stackedBaseRow reads the earliest merge of branch after mergedAt. Where none is recorded, it
-// reads the issue's own pull request on an issue branch, else the first row in every state.
+// stackedBaseRow reads the earliest merge of branch after mergedAt. Where none is recorded, it reads
+// the issue's own pull request on an issue branch, else the first row in every state. Each read
+// passes over a merged row with no base, which no live merge carries from (openStackedChecks), so
+// a walk waits on branch rather than end there.
 func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch string, mergedAt time.Time) (*record.PullRequest, error) {
 	recorded, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
 	if err != nil {
@@ -1311,7 +1313,7 @@ func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch str
 	var carrier *record.PullRequest
 	for at := range recorded {
 		row := &recorded[at]
-		if row.State != record.PullRequestMerged || !row.MergedAt.After(mergedAt) {
+		if row.State != record.PullRequestMerged || row.Base == "" || !row.MergedAt.After(mergedAt) {
 			continue
 		}
 		if carrier == nil || row.MergedAt.Before(carrier.MergedAt) {
@@ -1323,19 +1325,29 @@ func (e *Engine) stackedBaseRow(ctx context.Context, tx pgx.Tx, repo, branch str
 	}
 	if key, named := claim.BranchIssue(branch); named {
 		own, err := e.basePullRequestRow(ctx, tx, repo, key, branch)
-		if err != nil || own != nil {
-			return own, err
+		if err != nil {
+			return nil, err
+		}
+		if own != nil && !mergedWithNoBase(own) {
+			return own, nil
 		}
 	}
-	if len(recorded) == 0 {
-		return nil, nil
+	for at := range recorded {
+		if !mergedWithNoBase(&recorded[at]) {
+			return &recorded[at], nil
+		}
 	}
-	return &recorded[0], nil
+	return nil, nil
+}
+
+func mergedWithNoBase(pr *record.PullRequest) bool {
+	return pr.State == record.PullRequestMerged && pr.Base == ""
 }
 
 // laterMergeOf is the earliest recorded merge of branch in repo after after, passing over merges of
 // branch into its own join branch, nil for none. Such a merge leaves the change on branch, so it
-// carries nothing on, however its time orders against branch's other merges.
+// carries nothing on, however its time orders against branch's other merges. It passes over a
+// merged row with no base too, which no live merge carries from (openStackedChecks).
 func (e *Engine) laterMergeOf(ctx context.Context, tx pgx.Tx, repo, branch string, after time.Time) (*record.PullRequest, error) {
 	recorded, err := e.pullRequestRowsOnBranchInEveryState(ctx, tx, repo, branch)
 	if err != nil {
@@ -1344,7 +1356,7 @@ func (e *Engine) laterMergeOf(ctx context.Context, tx pgx.Tx, repo, branch strin
 	var next *record.PullRequest
 	for at := range recorded {
 		row := &recorded[at]
-		if row.State != record.PullRequestMerged || !row.MergedAt.After(after) || row.Base != branch && claim.JoinedBranch(row.Base) == branch {
+		if row.State != record.PullRequestMerged || row.Base == "" || !row.MergedAt.After(after) || row.Base != branch && claim.JoinedBranch(row.Base) == branch {
 			continue
 		}
 		if next == nil || row.MergedAt.Before(next.MergedAt) {
@@ -1532,9 +1544,23 @@ func (e *Engine) stackedCheckWaitsOn(ctx context.Context, tx pgx.Tx, project, re
 		if err != nil {
 			return nil, err
 		}
-		waits = append(waits, on...)
+		waits = appendWaits(waits, on)
 	}
 	return waits, nil
+}
+
+// appendWaits appends each wait of more that waits does not hold yet. The record writes a wait on
+// every merged row of its branch (record.Store.SetStackedCheckWait), so a branch merged twice holds
+// one wait on two rows, and each would be carried, read and told again.
+func appendWaits(waits, more []record.StackedCheckWait) []record.StackedCheckWait {
+	for _, wait := range more {
+		if !slices.ContainsFunc(waits, func(held record.StackedCheckWait) bool {
+			return held.Issue == wait.Issue && held.Branch == wait.Branch && held.Base == wait.Base && held.After.Equal(wait.After)
+		}) {
+			waits = append(waits, wait)
+		}
+	}
+	return waits
 }
 
 func (e *Engine) checkCanOpen(issue *record.Issue, project, repo string) bool {
@@ -1635,7 +1661,7 @@ func (e *Engine) carryStandingWaits(ctx context.Context, tx pgx.Tx, issue record
 		if err != nil {
 			return err
 		}
-		waits = append(waits, of...)
+		waits = appendWaits(waits, of)
 	}
 	for _, wait := range waits {
 		next, err := e.laterMergeOf(ctx, tx, issue.GitHubRepo, wait.Base, wait.After)
@@ -1746,21 +1772,26 @@ func (e *Engine) waitingMergeCommit(ctx context.Context, tx pgx.Tx, repo string,
 		}
 		merges = append(merges, on...)
 	}
-	var own []record.PullRequest
+	var ownCommit string
+	owned, ambiguous := false, false
 	for _, merge := range merges {
-		if merge.Issue == wait.Issue && merge.Branch == wait.Branch && merge.MergedAt.Equal(wait.After) {
-			own = append(own, merge)
+		if merge.Issue != wait.Issue || merge.Branch != wait.Branch || !merge.MergedAt.Equal(wait.After) {
+			continue
 		}
+		switch {
+		case merge.MergeSHA == "" || owned && merge.MergeSHA != ownCommit:
+			ambiguous = true
+		case !owned:
+			ownCommit = merge.MergeSHA
+		}
+		owned = true
 	}
-	if len(own) > 0 {
-		commit := own[0].MergeSHA
-		for _, merge := range own {
-			if merge.MergeSHA == "" || merge.MergeSHA != commit {
-				return "", fmt.Sprintf("the record holds no one merge commit of %s's merge into `%s` at %s, so there is nothing to compare",
-					wait.Issue, base, wait.After.UTC().Format(time.RFC3339)), nil
-			}
-		}
-		return commit, "", nil
+	switch {
+	case ambiguous:
+		return "", fmt.Sprintf("the record holds no one merge commit of %s's merge into `%s` at %s, so there is nothing to compare",
+			wait.Issue, base, wait.After.UTC().Format(time.RFC3339)), nil
+	case owned:
+		return ownCommit, "", nil
 	}
 	var newest time.Time
 	var commits []string

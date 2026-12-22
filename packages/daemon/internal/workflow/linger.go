@@ -845,14 +845,14 @@ func (e *Engine) mergedAfter(pr, other, applied *record.PullRequest) bool {
 // of the issue's own merge, since mergesOfRun passes over any other merge into another issue's
 // branch. A wait on a branch of another task of an issue whose task that merges already merged
 // into its default branch after the wait's time is read at once (carryIfAlreadyMerged), since that
-// merge's event came before the wait stood. A merge with neither a carrier nor a wait records nothing, and its missing path is logged
-// where the project checks production. A path a merge into a join branch strands
-// (stackedCheckPath.stranded) records nothing either: the merge notice of pr's own merge into a join
-// branch told the architect so (otherIssueBaseReason), and a later merge into one, of a base pr's
-// change went on through, is told now (strandedNotice). A stacked merge whose carrier is found here
-// also queues the close of the other tasks' open pull requests (closeOtherTasksOnceCarried), for a
-// carrier whose merge no handler applied as a carrier, such as a carrier recorded with no event
-// applied.
+// merge's event came before the wait stood. A merge with neither a carrier nor a wait records
+// nothing, and its missing path is logged where the project checks production. A path a merge into
+// a join branch strands (stackedCheckPath.stranded) records nothing either: the merge notice of
+// pr's own merge into a join branch told the architect so (otherIssueBaseReason), and a later merge
+// into a join branch of a base that pr's change went on through is told now (strandedNotice). A
+// stacked merge whose carrier is found here also queues the close of the other tasks' open pull
+// requests (closeOtherTasksOnceCarried), for a carrier whose merge no handler applied as a carrier,
+// such as a carrier recorded with no event applied.
 func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, merges []*record.PullRequest, paths []stackedCheckPath, wake bool) error {
 	for at, pr := range merges {
 		path := paths[at]

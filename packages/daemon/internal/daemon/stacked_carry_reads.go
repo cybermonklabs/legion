@@ -27,12 +27,11 @@ import (
 // (branchClient), for the compare of the waiting merge's commit with the head of the pull request
 // that merged into the default branch, the ancestry read the join makes of its inputs
 // (taskBranch): ahead or identical where that head holds the commit. A read that fails, or answers
-// a status GitHub does not define, is
-// read again after the runtime's wait, or after GitHub's Retry-After when that is longer
-// (readAgainAfter), up to mergeStateLadderReads attempts in all; the last attempt applies its
-// failure in the fact (Unread), so the architect is told whatever GitHub does. The fact is applied
-// under an event id that names the row, so a row run again after its
-// finish was lost applies it once. The wait is the runtime's, which attach gives the outbox: an
+// a status GitHub does not define, is read again after the runtime's wait, or after GitHub's
+// Retry-After when that is longer (readAgainAfter), up to mergeStateLadderReads attempts in all;
+// the last attempt's failure reaches the workflow in the fact (Unread). The fact is applied under
+// an event id that names the row, so a row run again after its finish was lost applies it once.
+// The wait is the runtime's, which attach gives the outbox: an
 // outbox a test builds by hand has none, and the row fails with an error that names it.
 func (r *outbox) stackedCarryRead(ctx context.Context, row record.OutboxRow, payload record.StackedCarryRead) error {
 	if r.mergeStateWait == nil {
