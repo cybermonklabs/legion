@@ -380,6 +380,8 @@ def enterMember (st : Stepping) (t : Task) (p : Int64) (movedBack : Bool) (carri
   let step := (stepAt t p).1
   let claim := claimOf st.s view p
   if step.phase == Accepting then
+    st := mootAgentMember st t.id p Core.EntrySuperseded
+    st := mootOwed st (fun o => o.task == t.id && o.place == p) Core.EntrySuperseded
     let run : Run := { (default : Run) with task := t.id, place := p, role := step.role, claim }
     if fromAgent && decide (run ∈ st.s.runs) then
       return tellEnded st told
@@ -1434,7 +1436,7 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
   if !found || standing (s.tasks.getD ti default) != Implementing then
     return (st.s, [])
   let t := s.tasks.getD ti default
-  if onMain t && stepsPassed t then
+  if t.state != TaskRunning then
     return (st.s, [])
   return (releaseImplementation st ti p.tells).out
 
