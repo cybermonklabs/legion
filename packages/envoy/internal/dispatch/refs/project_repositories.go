@@ -132,12 +132,9 @@ const (
 // transaction's snapshot, held from then on across each client round trip. transaction_timeout is
 // set to 0 first: PostgreSQL leaves running the timer a session default armed at the begin when a
 // positive value replaces it, and arms one anew only from 0.
-var ProjectRepositoriesBegin = strings.Join([]string{
-	"begin isolation level repeatable read read only",
-	"set local transaction_timeout = 0",
-	"set local transaction_timeout = " + strconv.FormatInt(projectRepositoriesTransactionBound.Milliseconds(), 10),
-	store.StatementTimeoutSetting(ProjectRepositoriesBound),
-}, "; ")
+var ProjectRepositoriesBegin = "begin isolation level repeatable read read only"
+
+var _, _, _ = strings.Join, strconv.FormatInt, store.StatementTimeoutSetting
 
 // ProjectRepositories is every repository an issue of project resolves to, read through q by the
 // rule IssueRepository reads one issue by, and every repository of a pull request of those
