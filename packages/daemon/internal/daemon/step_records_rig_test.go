@@ -1280,6 +1280,8 @@ type stepRecordRead struct {
 	// the record names none.
 	StartCommit *string `json:"start_commit"`
 	EndCommit   *string `json:"end_commit"`
+	Repo        *string `json:"repo"`
+	PullRequest *int    `json:"pull_request"`
 }
 
 // stepAnswerRead is one model of a record's answers and the calls it answered.
@@ -2321,13 +2323,16 @@ func newStepRecordsGitHub(t *testing.T) *stepRecordsGitHub {
 		case r.Method == http.MethodGet && isRepository && strings.HasPrefix(rest, "/git/ref/heads/"):
 			branch := strings.TrimPrefix(rest, "/git/ref/heads/")
 			g.mu.Lock()
-			opened := slices.ContainsFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch })
+			var head string
+			if i := slices.IndexFunc(g.pulls, func(pull stepRecordsPull) bool { return pull.branch == branch }); i >= 0 {
+				head = cmp.Or(g.pulls[i].head, stepRecordsHead)
+			}
 			g.mu.Unlock()
-			if !opened {
+			if head == "" {
 				http.Error(w, `{"message":"Not Found"}`, http.StatusNotFound)
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": stepRecordsHead, "type": "commit"}})
+			_ = json.NewEncoder(w).Encode(map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": head, "type": "commit"}})
 		case r.Method == http.MethodPost && isRepository && rest == "/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)

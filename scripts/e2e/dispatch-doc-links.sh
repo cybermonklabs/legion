@@ -237,9 +237,9 @@ begin install
 pass
 
 begin e2e
-# The command packages/dispatch/e2e/README.md gives for the mode, with the resolved commit as the
-# ledger's commit; the run's stdout is kept beside its stderr. --retries=0 keeps the first
-# attempt's evidence.
+# Build the comparison tree's dashboard on Bun even when its package script predates --bun.
+# Playwright retains its Node runtime and the suite's documented arguments. The resolved commit
+# labels the ledger; --retries=0 keeps the first attempt's evidence.
 : >"$out/run.stderr"
 # `|| true` keeps errexit off for the whole group, so both statuses are read from PIPESTATUS right
 # after the pipeline: a failed tee is not lost behind the e2e run's own status.
@@ -250,9 +250,11 @@ begin e2e
     if [ "$mode" = head ]; then
       export DOC_LINKS_BASE="$base_ledger"
     fi
-    exec bun run e2e -- --project=chromium --workers=1 --retries=0 \
-      --output="$out/playwright" e2e/doc-links.e2e.ts 2>"$out/run.stderr"
-  ) | tee "$out/run.stdout"
+    bun run build:contracts &&
+      bun --bun run build:web &&
+      exec bunx playwright test --config e2e/playwright.config.ts --project=chromium --workers=1 --retries=0 \
+        --output="$out/playwright" e2e/doc-links.e2e.ts
+  ) 2>"$out/run.stderr" | tee "$out/run.stdout"
   statuses=("${PIPESTATUS[@]}")
 } || true
 e2e_status=${statuses[0]}

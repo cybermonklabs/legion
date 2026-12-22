@@ -218,7 +218,7 @@ instance : Wire Task where
     Wire.put x.joinAttempt <| Wire.put x.wait <| Wire.put x.joinBlocked <| Wire.put x.joinUnqueued <|
     Wire.put x.pullState <| Wire.put x.pullHead <| Wire.put x.pullMergeForward <| Wire.put x.pullMergedIntoIssueBase <|
     Wire.put x.agentHeldByChildren <| Wire.put x.passedHeadOnMain <| Wire.put x.readCompared <|
-    Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber rest
+    Wire.put x.readComparedKnown <| Wire.put x.pullRepo <| Wire.put x.pullNumber <| Wire.put x.endedUnmerged rest
   get bs := do
     let (id, bs) ← Wire.get (α := String) bs
     let (line, bs) ← Wire.get (α := List LineStep) bs
@@ -245,10 +245,11 @@ instance : Wire Task where
     let (readComparedKnown, bs) ← Wire.get (α := Bool) bs
     let (pullRepo, bs) ← Wire.get (α := String) bs
     let (pullNumber, bs) ← Wire.get (α := Int64) bs
+    let (endedUnmerged, bs) ← Wire.get (α := Bool) bs
     pure (⟨id, line, at_, state, pass, ownersRetro, retroHeldTold, needs, passedHead,
       joinedHead, joinedInputs, joinAttempt, wait, joinBlocked, joinUnqueued, pullState, pullHead, pullMergeForward,
-      pullMergedIntoIssueBase, agentHeldByChildren, passedHeadOnMain, readCompared, readComparedKnown, pullRepo,
-      pullNumber⟩, bs)
+      pullMergedIntoIssueBase, agentHeldByChildren, passedHeadOnMain, endedUnmerged, readCompared, readComparedKnown,
+      pullRepo, pullNumber⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Run where
@@ -339,7 +340,7 @@ instance : Wire RoleEntry where
 
 instance : Wire Handoff where
   put x rest := Wire.put x.word <| Wire.put x.version <| Wire.put x.role <| Wire.put x.session <|
-    Wire.put x.head <| Wire.put x.verdict <| Wire.put x.summary <| Wire.put x.body rest
+    Wire.put x.head <| Wire.put x.verdict <| Wire.put x.summary <| Wire.put x.body <| Wire.put x.record rest
   get bs := do
     let (word, bs) ← Wire.get (α := String) bs
     let (version, bs) ← Wire.get (α := Int64) bs
@@ -349,7 +350,8 @@ instance : Wire Handoff where
     let (verdict, bs) ← Wire.get (α := String) bs
     let (summary, bs) ← Wire.get (α := String) bs
     let (body, bs) ← Wire.get (α := String) bs
-    pure (⟨word, version, role, session, head, verdict, summary, body⟩, bs)
+    let (record, bs) ← Wire.get (α := String) bs
+    pure (⟨word, version, role, session, head, verdict, summary, body, record⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 instance : Wire FailedInput where
   put x rest := Wire.put x.task <| Wire.put x.place <| Wire.put x.input <| Wire.put x.head <|
@@ -564,13 +566,12 @@ instance : Wire WorkPoint where
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire PullRequestEvent where
-  put x rest := Wire.put x.task <| Wire.put x.pullRequest <| Wire.put x.own <| Wire.put x.tells rest
+  put x rest := Wire.put x.task <| Wire.put x.pullRequest <| Wire.put x.tells rest
   get bs := do
     let (task, bs) ← Wire.get (α := String) bs
     let (pullRequest, bs) ← Wire.get (α := PullRequest) bs
-    let (own, bs) ← Wire.get (α := Bool) bs
     let (tells, bs) ← Wire.get (α := Bool) bs
-    pure (⟨task, pullRequest, own, tells⟩, bs)
+    pure (⟨task, pullRequest, tells⟩, bs)
   get_put x rest := by simp [bind, Option.bind]
 
 instance : Wire Event where
@@ -918,7 +919,8 @@ instance : Mark Task where
     Mark.mark (p + 11) x.joinedInputs, Mark.mark (p + 12) x.joinAttempt, Mark.mark (p + 13) x.wait,
     Mark.mark (p + 14) x.joinBlocked, Mark.mark (p + 15) x.joinUnqueued, Mark.mark (p + 16) x.pullState,
     Mark.mark (p + 17) x.pullHead, Mark.mark (p + 18) x.pullMergeForward, Mark.mark (p + 19) x.pullMergedIntoIssueBase,
-    Mark.mark (p + 20) x.agentHeldByChildren, Mark.mark (p + 21) x.passedHeadOnMain, Mark.mark (p + 22) x.readCompared,
+    Mark.mark (p + 20) x.agentHeldByChildren, Mark.mark (p + 21) x.passedHeadOnMain,
+    Mark.mark (p + 26) x.endedUnmerged, Mark.mark (p + 22) x.readCompared,
     Mark.mark (p + 23) x.readComparedKnown, Mark.mark (p + 24) x.pullRepo, Mark.mark (p + 25) x.pullNumber⟩
 
 instance : Mark Run where
@@ -951,7 +953,7 @@ instance : Mark RoleEntry where
 instance : Mark Handoff where
   mark p x := ⟨Mark.mark (p + 1) x.word, Mark.mark (p + 2) x.version, Mark.mark (p + 3) x.role,
     Mark.mark (p + 4) x.session, Mark.mark (p + 5) x.head, Mark.mark (p + 6) x.verdict,
-    Mark.mark (p + 7) x.summary, Mark.mark (p + 8) x.body⟩
+    Mark.mark (p + 7) x.summary, Mark.mark (p + 8) x.body, Mark.mark (p + 9) x.record⟩
 instance : Mark FailedInput where
   mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.place, Mark.mark (p + 3) x.input,
     Mark.mark (p + 4) x.head, Mark.mark (p + 5) x.reviewHead, Mark.mark (p + 6) x.reviewBody,
@@ -1017,8 +1019,7 @@ instance : Mark WorkPoint where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.subject, Mark.mark (p + 3) x.episode⟩
 
 instance : Mark PullRequestEvent where
-  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.pullRequest, Mark.mark (p + 3) x.own,
-    Mark.mark (p + 4) x.tells⟩
+  mark p x := ⟨Mark.mark (p + 1) x.task, Mark.mark (p + 2) x.pullRequest, Mark.mark (p + 3) x.tells⟩
 
 instance : Mark Event where
   mark p x := ⟨Mark.mark (p + 1) x.kind, Mark.mark (p + 2) x.at, Mark.mark (p + 3) x.report,

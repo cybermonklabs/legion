@@ -341,7 +341,7 @@ var tableRowTakes = map[string][]string{
 }
 
 // callerRowsBesideTheTable is every pattern mount mounts beside the API's table, with what it
-// resolves. room is a document's id, which GET /ws/doc/{room} upgrades a person's socket for.
+// resolves. room is a document's id, which GET /ws/doc/{room} upgrades a socket for.
 func callerRowsBesideTheTable(room string) map[string]callerRow {
 	get := func(path string) []callerProbe { return []callerProbe{{method: http.MethodGet, path: path}} }
 	cookieOnly := []string{credentialCookie}
@@ -349,8 +349,9 @@ func callerRowsBesideTheTable(room string) map[string]callerRow {
 		"GET /auth/whoami":  {takes: cookieOnly, probes: get("/auth/whoami")},
 		"POST /auth/logout": {takes: cookieOnly, signsOut: true, probes: []callerProbe{{method: http.MethodPost, path: "/auth/logout"}}},
 		githubapi.Prefix:    {takes: cookieOnly, probes: get(githubapi.Prefix + "repos/o/r/pulls/1")},
-		// The document socket admits a person's cookie alone (docs' requestActor).
-		"GET /ws/doc/{room}": {takes: cookieOnly, socket: true, probes: get("/ws/doc/" + room)},
+		// The document socket admits a person's cookie and a broker-issued token (the api package's
+		// refuseDocumentSocketCredential); a cut token resolves before the limited-token gate refuses it.
+		"GET /ws/doc/{room}": {takes: []string{credentialCookie, credentialCut, credentialSession}, socket: true, probes: get("/ws/doc/" + room)},
 		"GET /ws/live":       {takes: tableRowTakes["any"], socket: true, probes: get("/ws/live")},
 		"GET /auth/start": {
 			noCaller: "it sends a browser to the sign-in issuer before anyone has signed in, reading no credential",

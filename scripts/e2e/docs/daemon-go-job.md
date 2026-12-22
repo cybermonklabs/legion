@@ -5,14 +5,24 @@ For routine checks of a pushed public commit, [dispatch named Go tests on a GitH
 Do not send private bytes to that workflow.
 
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
-The PostgreSQL server has the extensions installed by `legion-testpg`.
-The test role is a superuser.
-As on CI's servers, `template1` holds no `vector`: the runner drops the copy `legion-testpg` makes there as the cluster's superuser, so a migration that creates `vector` runs as the test role, which then owns it, as Dispatch's vector migration tests require.
-The server allows at most 1,255 connections and 10 prepared transactions.
-The Job checks these values and records them in `run.json`.
-The server starts with every setting of CI's Postgres services (`.github/scripts/postgres-service-settings.sh --command`), `pg_textsearch.compress_segments=off` among them.
-It preloads `pg_stat_statements` and `pg_textsearch`, as CI's `bazel/postgres:server_pg_stat` does, so the tests that CI runs on that server, such as the Dispatch priorities read's bounds, run on the Job's one server.
-The Job exports its PostgreSQL URL as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, and `BROKER_TEST_DATABASE_URL`, as the daemon and Envoy tests expect.
+CI's Bazel targets with `services = ["postgres"]`, which hold these packages' tests, run on `//bazel/postgres:server`: `bazel/postgres/pg_server.sh` on the Bazel-pinned PostgreSQL 18.7.
+The Job runs `.github/workflows/ci.yaml`'s Postgres service image beside the tests instead, with that server's settings: the command line that `.github/scripts/postgres-service-settings.sh --command` prints, the `en_US.utf8` locale the image makes its database with, and the password verifier at one SCRAM iteration.
+It also has the service's password and a 1 GiB `/dev/shm`.
+Two differences remain:
+
+- The image is PostgreSQL 18.6, not 18.7.
+
+- The sidecars keep dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
+
+Before the first step, the Job reads each setting back and checks that the role is a superuser.
+A setting with another value stops the Job before any verdict.
+The Job records the settings and the database's locale in `run.json`.
+The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
+The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`: the same settings plus the arguments that target adds in `bazel/postgres/BUILD.bazel`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
+A step runs on the server that CI runs its tests on.
+A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` at the commit sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
+The client splits a step that names tests of both servers into two steps, the pg_stat tests second, and `config.json` marks such a step with `"database": "pg_stat"`.
+The client refuses a step when such a target names no list it can read.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
 The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `.github/actions/install-strace/install.sh` makes, as CI does.
@@ -73,9 +83,21 @@ Neither a cache miss nor missing cache data changes the verdict.
 The list shows downloads outside the staged cache, not a measurement of network traffic.
 The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `.github/scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
 The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and, unless `--no-nats` is set, PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the nats-server row.
-Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against it.
-Many Jobs read the snapshot, the module cache and nats-server, so `lib/daemon-go-job-shared.sh` reads each from the bucket of the Job's own cluster's region, `gs://$BUILD_IO_BUCKET`, which the cluster sets in each build pod, at the object's name followed by `.sha256-<digest>`, so two contents of one name never compete for one copy.
-Where that copy is missing or holds other bytes, the Job reads the client's object and writes it there for the next Job.
+Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against the digest the client selected.
+The client sets Cloud Storage Custom-Time when it uploads or reuses a snapshot or Go module archive, so the bucket can expire objects by last use instead of creation.
+The cluster gives the build pod its regional bucket in `BUILD_IO_BUCKET`.
+The snapshot and module copies in that bucket use `daemon-go-cache/<project>/` and a `.sha256-<digest>` suffix.
+A regional upload sets Custom-Time.
+Before downloading a regional snapshot or module archive, the pod tries to renew that generation's Custom-Time, then downloads the same generation.
+A failed upload or renewal does not prevent the pod from using verified bytes.
+The NATS server copy still uses its source object name followed by `.sha256-<digest>`.
+On a regional miss or digest mismatch, the pod reads the submitted generation from the source bucket.
+After a regional snapshot or module digest mismatch, the pod uses verified source bytes to replace the corrupt generation only if it is still live.
+If the submitted generation's download fails, the pod pins the current snapshot or module generation, verifies its bytes against the digest in the Job, and tries to renew that generation.
+The pod stops without a cache-miss marker if either source download succeeds but its digest differs.
+If neither source generation is readable before tests start, the pod writes a cache-miss marker.
+The client submits at most one replacement Job within the original wait limit, and only when the marker matches the Job's sole failed pod and Kubernetes reports that pod's cache-miss exit.
+If the client cannot pin the replacement inputs, it exits 3 without a verdict.
 The run's own inputs (its pack, tools, configuration and patch) and its outputs stay in the settings' bucket.
 
 `--race` enables the Go race detector; it is off by default.
@@ -85,7 +107,7 @@ When NATS is enabled, the runner passes `-p 1` to each Go test step because pack
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
-The runner owns `LEGION_TESTPG_DIR`, `LEGION_TEST_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
+The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--image` selects a worker image by digest.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).
@@ -124,7 +146,8 @@ The client waits for the Job to complete before it reports the final failed-pod 
 The client prints the final failed-pod count and records it in `run.json`.
 The Job counts disruptions and retries them within its backoff limit.
 A nonzero test-container exit that is not a disruption fails the Job without retry.
-The client prints the failed Job's reason and message and exits 3.
+The client prints the failed Job's reason and message.
+It exits 3 unless the Job meets the cache-miss replay conditions above.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
-The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or a refusal before it uploads the run's inputs (the prepush strace recorder refusals above among them), 3 when the Job cannot provide evidence, and 4 for a skip verdict.
+The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or an input it refuses before it creates the first Job, 3 when it cannot obtain evidence, which includes a failed upload of the run's own pack, patch, tools or configuration and a failed render or server check of the first Job, and 4 for a skip verdict.

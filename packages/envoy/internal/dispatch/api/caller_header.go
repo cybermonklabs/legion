@@ -19,7 +19,6 @@ import (
 	"sync"
 	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -32,11 +31,11 @@ const callerHeader = "Dispatch-Caller"
 type heldCallerKey struct{}
 
 // heldCaller is the caller a request's credential resolved as, which its answer names. The
-// resolution that decides the caller fills it where it decides it - optionalActor and
-// decideBrokerToken in this package, the routes package's login through HoldSignedInPerson - so
-// the answer's writer, outside every layer that resolves, reads what they resolved and resolves
-// nothing again: no second lookup of a personal token or a session, and no DPoP proof presented
-// twice.
+// resolution that decides the caller fills it where it decides it - optionalActor,
+// decideBrokerToken and the document socket's credential rule (refuseDocumentSocketCredential) in
+// this package, the routes package's login through HoldSignedInPerson - so the answer's writer,
+// outside every layer that resolves, reads what they resolved and resolves nothing again: no
+// second lookup of a personal token or a session, and no DPoP proof presented twice.
 type heldCaller struct {
 	// guard guards every field: a socket's heartbeat resolves its caller again on a goroutine of
 	// its own (whileCallerResolves) beside the handler's, which reads the holder when it answers.
@@ -46,9 +45,6 @@ type heldCaller struct {
 	resolved bool
 	actor    model.Actor
 	human    bool
-	// line is the request's context inside its access-log line, on a mount whose caller a
-	// sign-in outside this package resolves and names on that line alone (holdLinePerson).
-	line context.Context
 }
 
 // holdCaller records actor (human for a person at a browser), the caller the request ctx carries
@@ -80,35 +76,13 @@ func signedInPerson(login string) model.Actor {
 	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}
 }
 
-// holdLinePerson serves next, a mount whose caller a sign-in outside this package resolves, with
-// the request's context inside its access-log line on the holder. The document socket is that
-// mount: docs.Service admits it by a person's sign-in alone and names that person on the line
-// (accesslog.Note) and nowhere this package reads, so the answer names the person the line names
-// (heldCaller.value). It resolves nothing itself; it sits just inside the line.
-func holdLinePerson(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if held, _ := r.Context().Value(heldCallerKey{}).(*heldCaller); held != nil {
-			held.guard.Lock()
-			held.line = r.Context()
-			held.guard.Unlock()
-		}
-		next(w, r)
-	}
-}
-
-// value is the Dispatch-Caller value of the caller held for r, and whether one resolved: the
-// caller a resolution recorded, or on a mount holdLinePerson serves, the person its access-log
-// line names. r is the request as NameCaller was given it, whose Authorization scheme says whether
-// its caller is a broker-issued token (meOf).
+// value is the Dispatch-Caller value of the caller held for r, and whether one resolved. r is the
+// request as NameCaller was given it, whose Authorization scheme says whether its caller is a
+// broker-issued token (meOf).
 func (held *heldCaller) value(r *http.Request) (string, bool) {
 	held.guard.Lock()
-	actor, human, resolved, line := held.actor, held.human, held.resolved, held.line
+	actor, human, resolved := held.actor, held.human, held.resolved
 	held.guard.Unlock()
-	if !resolved && line != nil {
-		if kind, login := accesslog.Caller(line); kind == accesslog.KindUser {
-			actor, human, resolved = signedInPerson(login), true, true
-		}
-	}
 	if !resolved {
 		return "", false
 	}

@@ -113,6 +113,30 @@ Envoy's `tests3` accepts `TESTS3_WEED` as the runfiles path of `//bazel/seaweedf
 It also accepts the endpoint and supporting variables supplied by the `seaweedfs` service.
 Without either opt-in, `tests3` keeps its container route.
 
+## What a test's deadline does when it passes
+
+A target with a `deadline` runs under `bazel/sh/deadline.sh`, which bounds its whole run, setup and cleanup included.
+Its bounds come in this order, so a Go test that hangs inside `m.Run` prints every goroutine's stack before anything kills it:
+
+1. A wait of `testwait` (both modules' `internal/testwait`) gives up 30 s before go test's alarm, naming what it waited for.
+
+2. Go test's alarm (`-test.timeout`) panics the binary with every goroutine's stack at the end of `deadline.sh`'s budget, 5 s before its TERM.
+   `deadline.sh` exports that budget as `TEST_TIMEOUT` (at least 1 s), which rules_go makes the binary's `-test.timeout`, and its end, in epoch seconds, as `LEGION_DEADLINE_END`.
+   Go starts the alarm inside `m.Run`, so a TestMain that spends part of the budget first (a database template, a server, a build) would delay it past the TERM: every TestMain runs its tests through `testwait.Run(m)` (Envoy's and the daemon's `internal/testwait`, or `packages/envoy/testwait` in the tools module), directly, through `func() int { return testwait.Run(m) }` where a helper takes the function, or through a helper that takes `m` (`storetest.Main`, `testnats.Main`, `cmdtest.Main`).
+   `testwait.Run` shortens `-test.timeout` to what is left until `LEGION_DEADLINE_END`.
+   `//packages/envoy/testwait:testwait_test` reads every Go file of the daemon, Envoy, Envoy's infra and the tools modules and fails, naming the file and line, at any other use of `m.Run`; `//packages/envoy/testwait:alarm_test` runs a planted hang after a TestMain setup longer than the lead and holds that its stacks reach the output before the TERM.
+
+3. `deadline.sh` sends the run's process group TERM at the deadline.
+   A rules_go test binary ignores it, and rules_itest's service runner kills its test binary on it, so the TERM itself gives no stacks.
+
+4. KILL ends the run 30 s after the TERM.
+
+Go's alarm runs only inside `m.Run`: it starts there and stops when `m.Run` returns.
+So a hang in a TestMain's own work before `testwait.Run` (its setup) or after `m.Run` returns (its teardown) gets no alarm.
+For that work, the shared `testwait` package, which every TestMain links through `testwait.Run`, arms in each test binary that `deadline.sh` runs a watchdog that prints every goroutine's stack 2 s past `LEGION_DEADLINE_END`, 3 s before the TERM, after a line that starts `testwait: the test binary still runs`, and leaves the binary running on to the TERM.
+A `testwait` wait in that work (`InMain`, and the connects `storetest` bounds by `testwait.MainGiveUpAt`) gives up 30 s before the `-timeout` deadline counted from the process's start, naming what it waited for.
+`//packages/envoy/testwait:alarm_test` holds the watchdog to a setup and a teardown that hang.
+
 ## Tests that start containers
 
 A test that starts containers is tagged `requires-docker` and names each image it starts in `images`: an `oci_load` target of `//bazel/images`, which loads the image `MODULE.bazel` pulls by digest (rules_oci's `oci.pull` of the copy `.github/ci-images.yaml` holds) under the tag `bazel/images/tags.bzl` gives it, that row's tag.
@@ -194,9 +218,13 @@ These tools are not repositories of `bazel/ci_tools.bzl`:
 - `gofmt` declares `//bazel/tools:gofmt`, built from the source of the SDK `go.work` selects (`bazel/go/sdk_command.bzl`), which a formatting check runs in place of the runner's gofmt.
 
 - `playwright_chromium` declares Playwright's Chromium for the Playwright of `bun.lock`, as `playwright install chromium` lays it out: Chrome for Testing, which `chromium.executablePath()` names, its headless shell, which Playwright launches for a headless page, and ffmpeg, which records a page's video, each at the revision that Playwright names.
-  `bazel/chromium.bzl`'s repository holds them, fetched by `MODULE.bazel` from Playwright's download hosts or Chrome for Testing's and each held to its sha256.
+  The module extension in `bazel/chromium.bzl` pins both Chromium archives and ffmpeg by SHA-256.
+  Bazel fetches them from Playwright's download hosts or Chrome for Testing.
   The wrapper sets `PLAYWRIGHT_BROWSERS_PATH` to the repository's root, so Playwright launches the declared browser and downloads nothing.
-  The repository resolves the host library closure of Chrome and its headless shell and lists the host's fontconfig configuration and font files, watches each, and declares their byte digests in its `host-runtime.json`, which the test holds.
+  Bazel also fetches the Debian libraries and fonts in `bazel/chromium-runtime.lock.json` by SHA-256.
+  The Chromium launchers use those runfiles without changing what other test processes load.
+  Fetching the repository needs no libraries or fonts from the build machine.
+  To run Chromium, the machine still supplies Linux and its glibc loader and runtime.
   It has an x86_64 build alone, so a test that names it carries the `x86_64` tag; the Dispatch browser targets that run Playwright on the host through `bazel/bun/runner.sh` name it (`packages/dispatch/BUILD.bazel#_HOST_BROWSER_TOOLS`).
 
 - `postgresql` declares the locked PostgreSQL 18 clients and matching libpq, including all unpacked package files and executable wrappers.

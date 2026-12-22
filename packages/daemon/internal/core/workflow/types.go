@@ -176,6 +176,10 @@ type Task struct {
 	// base branch: a person merged its work to main outside Legion's merge. The loader reads it
 	// with each task, and onMain is it or the task's own pull request's merge.
 	PassedHeadOnMain bool
+	// EndedUnmerged says that the task was carried into the issue's next change from the run before
+	// it, which ended, and that its work did not merge there (record.PlanTask.EndedUnmerged): once
+	// its steps passed no join reads it (carriedUnmerged) and no step attests it (attestedInputs).
+	EndedUnmerged bool
 	// ReadCompared is the inputs the read of the task's own head compared, in key order, where the
 	// loader can name them (ReadComparedKnown). The engine writes beside a read's answer the key
 	// read:<task>, the digest of the inputs that read compared
@@ -424,12 +428,12 @@ func NewAwaitAgent(at core.Time, start Owe) Event {
 
 const EventPullRequest EventKind = "pull_request"
 
-// PullRequestEvent is an opened, a reopen or a synchronize of a pull request, applied after its
-// handler's write of the record.
+// PullRequestEvent is an opened, a reopen, a synchronize, a merge or a close of a pull request,
+// applied after its handler's write of the record. Whether the pull request is the task's own is
+// the core's judgement, from State.PullRequest (State.OwnsPullRequest).
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
-	Own         bool
 	Tells       bool
 }
 
@@ -549,7 +553,9 @@ type Owe struct {
 }
 
 // Handoff is the report a next task carries: the record's word and version, its author's role and
-// session, the head, the verdict, the summary and the body.
+// session, the head, the verdict, the summary, the body, and the Record that holds it, the row's.
+// The runner tells a late review's report from what the Handoff carries, since the step that
+// carried it may have joined the reviewed task again and cleared the reviewer's row (rejoinedRow).
 type Handoff struct {
 	Word    string
 	Version int64
@@ -559,6 +565,7 @@ type Handoff struct {
 	Verdict string
 	Summary string
 	Body    string
+	Record  string
 }
 
 // Notice kinds.

@@ -1,0 +1,29 @@
+{
+  "route": "listener-publish",
+  "topic": "notifications.legion.legion.state",
+  "message": "LEGION state 16-16",
+  "payload": {
+    "project": "LEGION",
+    "run": "5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80",
+    "stateId": "3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47",
+    "firstSeq": 16,
+    "seq": 16,
+    "at": "2026-11-18T16:11:00.001000Z",
+    "events": [
+      {
+        "seq": 16,
+        "kind": "change",
+        "issue": "LEGION-1",
+        "changes": [
+          {
+            "field": "designGate",
+            "step": "spec",
+            "old": null,
+            "new": "closed"
+          }
+        ]
+      }
+    ]
+  },
+  "dedupe_key": "legion-outbox:16:1795018260000000"
+}

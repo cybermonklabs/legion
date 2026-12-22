@@ -43,7 +43,7 @@ export function oversizedAssets(dir: string, limit = MAX_ASSET_BYTES): Oversized
 }
 
 /** Every `.map` file below `dir`, at any depth, as a slash-separated path, in path order. */
-export function sourceMapAssets(dir: string): string[] {
+function sourceMapAssets(dir: string): string[] {
   const maps: string[] = [];
   for (const name of readdirSync(dir, { recursive: true, encoding: "utf8" })) {
     if (!name.endsWith(".map")) continue;

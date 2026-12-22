@@ -129,6 +129,8 @@ import Cores.Workflow.Faults.AttestNamesOnly
 import Cores.Workflow.CaseRules
 import Cores.Workflow.PullRequestRules
 import Cores.Workflow.Faults.PullRequestIgnored
+import Cores.Workflow.PullRequestOwn
+import Cores.Workflow.Faults.PullRequestTrustsOwn
 import Cores.Workflow.Faults.PullRequestOwnRow
 import Cores.Workflow.Faults.LateReviewAnyTask
 import Cores.Workflow.GateRules
@@ -188,6 +190,10 @@ import Cores.Workflow.Faults.FlagOutlivesHead
 import Cores.Workflow.OnMainRejoin
 import Cores.Workflow.Faults.OnMainStaleJoinSkips
 import Cores.Workflow.Faults.OnMainWaitingPasses
+import Cores.Workflow.OwnPullChange
+import Cores.Workflow.Faults.LateCloseCleared
+import Cores.Workflow.Faults.LateMergeCleared
+import Cores.Workflow.Faults.LateOwnMergeDropped
 import Cores.Workflow.LoadedPlan
 import Cores.Workflow.SettleFixpoint
 import Cores.Workflow.Witnesses.SettleAgain
@@ -195,6 +201,18 @@ import Cores.Workflow.Faults.FinishOwed
 import Cores.Workflow.Faults.StaleJoinUnrejoined
 import Cores.Workflow.Faults.AttestationReleasable
 import Cores.Workflow.LackingOnce
+import Cores.Workflow.VersionRules
+import Cores.Workflow.Faults.VersionStartsEnded
+import Cores.Workflow.Faults.CarriedJoinReadsHead
+import Cores.Workflow.Faults.KeptStartsBare
+import Cores.Workflow.Faults.CarriedAttestListed
+import Cores.Workflow.Faults.LaterStartsKept
+import Cores.Workflow.Faults.EndedMarksNothing
+import Cores.Workflow.Faults.SinkMovedReadsDone
+import Cores.Workflow.Faults.UnmarkedEndStarts
+import Cores.Workflow.Faults.StartReadyUnguarded
+import Cores.Workflow.Faults.ReturnKeepsMark
+import Cores.Workflow.Witnesses.MarkReadByAttester
 
 /-!
 # The workflow core's copy, its proofs and its planted faults

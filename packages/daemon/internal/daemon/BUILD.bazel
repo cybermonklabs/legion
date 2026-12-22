@@ -330,6 +330,7 @@ go_test(
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_go_jose_go_jose_v4//:go-jose",
         "@com_github_google_uuid//:uuid",
+        "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgproto3",
@@ -601,8 +602,8 @@ _STEP_MODELS_CHAIN_DEADLINE = 2400
 # model, GitHub and Envoy stand-ins and the test's own Dispatch, NATS and PostgreSQL.
 #
 # The runner gives the chain its own evidence directory in the undeclared outputs and fails
-# unless it wrote a nonempty passed.txt. The deadline includes tool setup and supplies the Go
-# test timeout. The pinned Oh My Pi has only a Linux x86_64 build.
+# unless it wrote a nonempty passed.txt. The deadline includes tool setup and gives the Go test
+# a timeout that expires 5 s before TERM. The pinned Oh My Pi has only a Linux x86_64 build.
 # keep
 with_tools_test(
     name = "daemon_step_models_chain_test",

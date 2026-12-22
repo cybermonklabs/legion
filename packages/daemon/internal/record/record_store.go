@@ -579,6 +579,11 @@ type Store interface {
 	// CarryRunRetro copies the run's start and its retro's start from generation fromGen to toGen
 	// of the same issue, in toTree, for an orphan carried into a tree of its own.
 	CarryRunRetro(ctx context.Context, tx pgx.Tx, issue string, fromGen, toGen uint64, toTree string) error
+	// CarryRunRules writes, on the plan of issue at generation to, the completion rules of the run
+	// at generation from (RunRetro.TaskAttestations, false for a run with no row), for a next change
+	// that carried that plan with its run state; the plan reads them until its own run starts, and
+	// that run's row takes them (MarkRunStarted).
+	CarryRunRules(ctx context.Context, tx pgx.Tx, issue string, from, to uint64) error
 	// SessionClaimsTree says whether the agent session holds a claim in the tree.
 	SessionClaimsTree(ctx context.Context, tx pgx.Tx, tree, session string) (bool, error)
 	// ArchitectIssueOfSession is the issue of the architect claim that the agent session holds in
@@ -842,7 +847,12 @@ type Store interface {
 	// root leaves, which a re-admission, writing the root's next one first, passes as the one
 	// before; every other issue of the tree leaves its current one (Postgres.clearPullRequests).
 	// It raises the tree's own run as it clears: the root's tree_generation takes the root's
-	// generation, which the re-admission beside it raised.
+	// generation, which the re-admission beside it raised. It keeps the own pull request of each
+	// member that stands at its merge, whatever its state: the member keeps its generation and its
+	// place, and that row is the merge it waits for (Postgres.keptAtMerge). It also empties each
+	// phases row's completion (completed_at back to the zero time, as a step's next start clears
+	// it), so a worker the return starts again is owed its turn; a clear of one issue and a next
+	// change's clear keep the completion.
 	ClearTreeGeneration(ctx context.Context, tx pgx.Tx, tree string, generation uint64, forget KeptForget) ([]string, error)
 	// ClearChangeGeneration drops the facts generation, the generation of issue a next change
 	// leaves, owns when that change starts, and keeps the design gate: ClearGeneration's
@@ -1068,6 +1078,11 @@ type Store interface {
 	TakeSignOff(ctx context.Context, tx pgx.Tx, task TaskID, place TaskPlace) (SignOffTaken, error)
 	// UnprovedSignOffs counts unfinished issues of project with an unproved sign-off.
 	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
+	// QueueOpenAttestations queues the write onto Dispatch of each attestation an open issue of
+	// project holds at its current generation that no queued row already writes, and answers how
+	// many it queued (Postgres.QueueOpenAttestations): the boot's send of what an earlier release
+	// wrote and queued no row of.
+	QueueOpenAttestations(ctx context.Context, tx pgx.Tx, project string) (int, error)
 	// OpenStep is the open run of a step of issue at generation, of task where task is not "",
 	// whose start wrote the latest moment, of the several an issue can have open (Postgres.OpenStep),
 	// and the zero StepEntry where none is open.
@@ -1205,6 +1220,14 @@ type Store interface {
 	// and the generation retains every branch name it gave. Without carried, tasks wait at no act
 	// with cleared runtime state. It writes nothing where from has no plan rows.
 	CarryPlan(ctx context.Context, tx pgx.Tx, issue string, from, to uint64, carried bool) error
+	// MarkEndedUnmerged marks each of tasks of the plan of issue at generation as carried from an
+	// ended change whose work did not merge (PlanTask.EndedUnmerged), the write the next change a
+	// version starts makes on the plan it carried. A task the plan does not hold is refused, naming it.
+	MarkEndedUnmerged(ctx context.Context, tx pgx.Tx, issue string, generation uint64, tasks []string) error
+	// MarkVerifyingOver names task of the plan of issue at generation as the one task the issue's
+	// verifying stands over (PlanTask.VerifyingOver), the write of every entry into verifying. A task
+	// the plan does not hold is refused, naming it.
+	MarkVerifyingOver(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string) error
 	// DeletePlan deletes the plan of issue at generation from its four tables.
 	DeletePlan(ctx context.Context, tx pgx.Tx, issue string, generation uint64) error
 	// DeleteTasks deletes each of tasks, waiting or stopped, with its steps, and gives back the

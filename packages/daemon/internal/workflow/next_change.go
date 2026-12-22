@@ -744,7 +744,9 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *r
 // (record.Waiting, record.LineFirstPhase, admit's slotFor). A start that takes no slot by design,
 // such as an architect's, is not one of them. An issue whose change is already open is refused by
 // StartNextChange's one guard, which this function does not repeat: a rule written twice has no
-// control that can fail. It answers whether a change started.
+// control that can fail. Where a version written in verifying added a task to the plan in force
+// and kept its request (versionChange), the change carries that plan as a version's own change
+// would have (pendingVersion, carryVersion). It answers whether a change started.
 func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
 	issue, err := e.store.Issue(ctx, tx, key)
 	if err != nil || issue == nil || issue.Phase != phase.Verifying || !InWorkflow(*issue) {
@@ -783,8 +785,15 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return false, err
 	}
+	carry, err := e.pendingVersion(ctx, tx, *issue)
+	if err != nil {
+		return false, err
+	}
 	started, err := e.StartNextChange(ctx, tx, *issue, reasons, ChangeInPlace(*issue))
-	return started != nil, err
+	if err != nil || started == nil {
+		return started != nil, err
+	}
+	return true, e.carryVersion(ctx, tx, issue.Key, carry, started)
 }
 
 // judgeOpenChange is the judge of an issue whose next change is open (Issue.NextChange), which

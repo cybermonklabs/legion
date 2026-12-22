@@ -126,7 +126,7 @@ export DISPATCH_E2E_WITNESS_SOURCE_COMMIT="$source_commit"
 export DISPATCH_E2E_WITNESS_HARNESS_COMMIT="$harness_commit"
 dispatch_witness_check install dispatch_driver_in_dir "$src" bun install --frozen-lockfile
 dispatch_witness_check build-contracts dispatch_driver_in_dir "$src/packages/dispatch" bun run build:contracts
-dispatch_witness_check build-web dispatch_driver_in_dir "$src/packages/dispatch" env DISPATCH_BUILD="$source_commit" bun run build:web
+dispatch_witness_check build-web dispatch_driver_in_dir "$src/packages/dispatch" env DISPATCH_BUILD="$source_commit" bun --bun run build:web
 dispatch_witness_check build-server dispatch_driver_in_dir "$src/packages/envoy" go build -tags testhooks -ldflags "-X main.buildCommit=$source_commit" -o "$work/envoy-dispatch" ./cmd/dispatch
 export DISPATCH_E2E_SERVER_BIN="$work/envoy-dispatch"
 dispatch_witness_check browsers dispatch_driver_in_dir "$src/packages/dispatch" bunx playwright install chromium
