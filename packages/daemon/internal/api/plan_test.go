@@ -191,7 +191,7 @@ func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
 		})
 		t.Run("version 3", func(t *testing.T) {
 			assertPlanRefused(t, registerPlan(h, architect.grant(t), "LEGION-208", planDoc, 3),
-				PlanReason{Task: "b", Reason: "step 1 of task b names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of the issue's plan that reports pass or fail needs none. This release of Legion does not carry it out yet."},
+				PlanReason{Task: "b", Reason: "step 1 of task b names reviewer before step 2 (implementer), its last implementation step; a test or review there must run again at the final head. This release of Legion does not carry it out yet."},
 				PlanReason{Task: "b", Reason: "step 3 of task b names the role prober, which neither Legion, the plan nor the repository's .legion/roles defines."})
 		})
 		if got := facts.recorded(); len(got) != 0 {

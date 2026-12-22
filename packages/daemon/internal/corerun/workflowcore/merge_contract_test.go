@@ -161,10 +161,10 @@ func contractStep(position int) record.TaskPlace {
 // step beside one, no task at a merge or no wait. Main's engine wrote the rows before the deploy,
 // so each task stands and waits as main's engine writes it (standTask, waitForAttestation):
 //   - a plan with one merge, on the line of the release before: the merge after the retro;
-//   - two merging tasks at the merge: a plan with two tasks no task needs, one done and one at its
-//     merge, which the load does not hold, since the one at its merge takes the issue's merge
-//     (record.MergingTaskOf), and whose line the loader ends with the retro and the merge
-//     (linesOf); the same plan before its merge is refused (TestTheLoaderRefusesAPlanOfTwoSinks);
+//   - two merging tasks at the merge: a plan with two tasks no task needs, each of which merges by
+//     itself (record.StoredPlan.MergesTask), one done and one at its merge, each on a line the
+//     loader ends with its own retro and merge (linesOf); the same plan stored before needs were
+//     recorded is refused (TestTheLoaderRefusesAPlanOfTwoSinks);
 //   - a task at its merge's gate, written as main's engine writes it: its last step passed while
 //     its input waits for attestation (passed, as main writes a task that does not merge done on an
 //     attesting run), then the gate opened and the task moved into its merge, then its merge taken;
@@ -206,7 +206,7 @@ func TestTheLoaderKeepsTheMergeContract(t *testing.T) {
 				}
 				return standTask(ctx, tx, "b", contractMerge, record.TaskRunning)
 			}, want: []loadedTask{
-				{id: "a", phases: stepsLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
+				{id: "a", phases: retroLine, attests: []int64{2}, at: 2, state: workflow.TaskDone},
 				{id: "b", phases: retroLine, attests: []int64{2}, at: 4, state: workflow.TaskRunning},
 			}}}},
 		{name: "a task at its merge's gate", attests: true,
