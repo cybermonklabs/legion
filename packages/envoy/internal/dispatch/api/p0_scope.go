@@ -312,14 +312,14 @@ func recheckPatchP0(ctx context.Context, tx pgx.Tx, decision patchP0Decision, pr
 	if decision == patchP0NoController {
 		return "", nil
 	}
-	role, err := lockControllerRole(ctx, tx, project, session)
+	matched, err := lockProjectP0ControllerMatch(ctx, tx, project, session)
 	if err != nil {
-		return "", fmt.Errorf("lock the controller of %s: %w", project, err)
+		return "", err
 	}
-	if role == "" {
+	if !matched {
 		return "", patchP0Refusal(key, write, move, decision)
 	}
-	return role, nil
+	return controllerRoleName, nil
 }
 
 // patchP0Refusal is shared by the read phase and a write phase that finds the binding moved.

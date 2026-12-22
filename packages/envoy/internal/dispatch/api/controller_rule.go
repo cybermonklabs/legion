@@ -22,7 +22,6 @@ package api
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -41,38 +40,26 @@ func provesControllerSession(caller model.Actor) bool {
 	return caller.Proven && credentialProvesSession(caller)
 }
 
-func canUseControllerRole(writer issueWriter, project string) bool {
-	return provesControllerSession(writer.actor) &&
-		(writer.callerProject == "" || writer.callerProject == project)
-}
-
-const controllerSelect = `select 1 from project_controllers where project_key = $1 and session = $2`
-
+// controllerRole answers controllerRoleName for a proven writer, in scope for project, whose
+// session is the project's controller binding (project_controllers.session, the binding P0 and
+// settings writes share). This read takes no row lock.
 func controllerRole(ctx context.Context, q queryer, writer issueWriter, project string) (string, error) {
-	if !canUseControllerRole(writer, project) {
-		return "", nil
-	}
-	role, err := queryControllerRole(ctx, q, controllerSelect, project, writer.actor.ID)
+	matched, err := projectP0ControllerMatches(ctx, q, writer, project)
 	if err != nil {
 		return "", fmt.Errorf("read the controller of %s: %w", project, err)
 	}
-	return role, nil
+	if !matched {
+		return "", nil
+	}
+	return controllerRoleName, nil
 }
 
 // lockControllerRole is controllerRole's read in a write's transaction, under a share lock on the
 // binding's row: it waits for a publication or a clear that holds the row, reads the session READ
 // COMMITTED leaves after that wait, and keeps the row from changing until the write commits.
 func lockControllerRole(ctx context.Context, tx pgx.Tx, project, session string) (string, error) {
-	return queryControllerRole(ctx, tx, controllerSelect+` for share`, project, session)
-}
-
-func queryControllerRole(ctx context.Context, q queryer, statement, project, session string) (string, error) {
-	var matched int
-	err := q.QueryRow(ctx, statement, project, session).Scan(&matched)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return "", nil
-	}
-	if err != nil {
+	matched, err := lockProjectP0ControllerMatch(ctx, tx, project, session)
+	if err != nil || !matched {
 		return "", err
 	}
 	return controllerRoleName, nil

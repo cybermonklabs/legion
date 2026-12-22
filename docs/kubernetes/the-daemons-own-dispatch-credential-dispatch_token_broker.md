@@ -152,10 +152,20 @@ Under the setting the daemon also logs `sandbox: live launches carrying a Dispat
 Remove `dispatch_token_transition_file` once `liveLaunchesWithDispatchToken` is `0`, and keep `dispatch_token_broker: true`.
 A generation started with the shared token keeps it until the generation ends, whether or not a new launch goes into its pod, and the launcher deletes the token's file with the generation.
 
-**The controller's settings and P0 writes.**
-The daemon publishes its registered controller's session to Dispatch (`PUT /api/v1/projects/<KEY>/controller`) at each registration, capability mint and boot, or `null` where no controller is registered (`publishProjectController`, `packages/daemon/internal/daemon/outbox.go`).
-Dispatch then takes, from a broker credential that proves that session, a write of one of the project's four project settings (`default-assignee`, `proven-sessions`, and its architecture and spec sources) with no `settings` scope, and a write that makes work of the project P0 with no `p0` scope: the controller does both itself, with no person's token, in its own project alone, and writes no deployment setting this way.
+**The controller's status, settings and P0 writes.**
+At each registration, capability mint and boot, a broker-enabled daemon publishes its registered controller's session on `PUT /api/v1/projects/<KEY>/controller`, as both `status_session` and `session`, or `null` for both where no controller is registered (`publishProjectController`, `packages/daemon/internal/daemon/outbox.go`).
+Dispatch uses `status_session` to authorize the controller to reopen closed children where the parent status rule applies.
+From a broker credential that proves `session`, Dispatch takes a write of one of the project's four project settings (`default-assignee`, `proven-sessions`, and its architecture and spec sources) with no `settings` scope, and a write that makes work of the project P0 with no `p0` scope: the controller does both itself, with no person's token, in its own project alone, and writes no deployment setting this way.
+Unregistering the controller clears both bindings.
+A daemon on `dispatch_token_file` publishes neither binding.
 A controller that presents the shared bearer `dispatch_token_file` names, as every pane does under `runtime: tmux`, proves no session: Dispatch holds its settings and P0 writes to the rules every caller meets, the scopes of its token among them.
 Ticking `settings` and `p0` on that bearer lets every pane write the deployment's settings (each project's Legion daemon address, and the new-issue and delivery settings, among them) and make work P0, and where the file holds a shared agent token there is no box to tick.
 So tick the two scopes only on a token that the controller alone holds, the `dispatch_token_file` of an operator-launched controller's own file ([Operator-launched controller](operator-launched-controller.md#operator-launched-controller)), never the panes' bearer.
 The key `controller_p0` is obsolete: a file that still sets it, true or false, loads with a warning naming it obsolete, and it changes nothing.
+
+Complete the Dispatch rollout before deploying daemons that publish `status_session`.
+An older Dispatch server ignores `status_session`.
+After rolling out Dispatch, boot the publishing daemon to send a fresh revision before listing the project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS` or enabling another rule that uses the status binding.
+Before falling back to a daemon that does not publish either binding, stop its publisher and clear both with `PUT /api/v1/projects/<KEY>/controller` and `{"session":null}` as a person.
+After a Dispatch image rollback and roll-forward, clear the controller as a person the same way, or restart the broker-enabled daemons, before listing a project.
+The older image never updates `status_session`, and the newer image ignores a republish at the same revision, so the stored binding can name a session the daemon no longer publishes.
