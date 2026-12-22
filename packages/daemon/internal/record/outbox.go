@@ -753,14 +753,11 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // 20261202160500 (legion-v26.92.0 and later), and the way back of migration 20261202160500 deletes
 // them in a rollback to a release before it.
 //
-// `owner-step` is the owner's acceptance (`acceptance:owner`), told to the owner, the issue's own
-// architect (OwnerClaim), and to no architect above it: the step's role, the phase the issue
-// stands in, and the step's task, the text the agent of the step would be given (workflow's
-// tellOwner), with the run it tells (Notice.OwnerStep). The move into accepting tells it, and so
-// does a parent's return from awaiting_children to its acceptance; the daemon tells it again when
-// no turn of the owner heard it (workflow's tellOwedStep). No earlier release decodes it, so a
-// rollback deletes its unsent rows first (docs/rollbacks/20261128211638_step_owner_told.md, "Rolling back below the release
-// whose owner does a step").
+// `owner-step` tells the issue's own architect the step it works, its phase, task text, and run
+// (Notice.OwnerStep). An owed start carries its delivery obligation, which the outbox acknowledges
+// when the notice reaches the owner. An acceptance has no delivery obligation and is told again
+// if no owner turn heard it (workflow's tellOwedStep). Before rolling back to a release without
+// this notice, remove its unsent rows (docs/rollbacks/20261128211638_step_owner_told.md).
 //
 // `base-merged` tells the architect of an issue whose open pull request is based on another
 // issue's branch that the other issue's pull request merged: workflow's tellBaseMerged writes it
