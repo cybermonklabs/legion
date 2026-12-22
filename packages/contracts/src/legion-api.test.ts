@@ -5881,7 +5881,10 @@ test("sign_off requires a non-empty commit in the request", () => {
   ] as const) {
     const refused = LegionSignOffRequest.safeParse(invalid);
     expect(refused.success, kind).toBeFalse();
-    expect(refused.error?.issues.map((issue) => issue.path), kind).toEqual([["commit"]]);
+    expect(
+      refused.error?.issues.map((issue) => issue.path),
+      kind
+    ).toEqual([["commit"]]);
   }
   expect(LegionSignOffRequest.parse(request)).toEqual(request);
 });

@@ -1853,7 +1853,12 @@ export function createLegionTool(deps: {
             await retryWhileDaemonRestarts(
               "sign_off",
               async () =>
-                client.signOff({ grantId: await mintClaimGrant(client, active), issue, ...task, commit }),
+                client.signOff({
+                  grantId: await mintClaimGrant(client, active),
+                  issue,
+                  ...task,
+                  commit,
+                }),
               restart
             );
             return jsonSuccess({});

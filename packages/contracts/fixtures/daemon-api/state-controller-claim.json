@@ -65,7 +65,8 @@
       "cap": 7,
       "p0": 0,
       "working": {
-        "count": 0
+        "count": 1,
+        "oldest": "2126-10-06T18:03:02Z"
       },
       "stopped": {
         "count": 0
@@ -77,8 +78,7 @@
         "count": 0
       },
       "idle": {
-        "count": 1,
-        "oldest": "2126-10-06T18:02:11Z"
+        "count": 0
       },
       "waitOnlyForSlot": {
         "count": 0
@@ -90,7 +90,7 @@
         "count": 0,
         "first": "LEGION-211"
       },
-      "line": "slots: 1 of 7 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2126-10-06T18:02Z). Started work without a slot: 0 wait only for a slot, 0 in all. 0 holders rank below LEGION-211, which waits for a slot."
+      "line": "slots: 1 of 7 in use (0 P0): 1 working (oldest 2126-10-06T18:03Z), 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. 0 holders rank below LEGION-211, which waits for a slot."
     }
   },
   "issues": {
@@ -137,6 +137,10 @@
         },
         "pluginContract": 46,
         "updateState": "none",
+        "pendingTask": {
+          "phase": "admitted",
+          "queuedAt": "2126-10-06T18:03:02Z"
+        },
         "step": {
           "at": "2126-10-06T18:03:01Z",
           "turnStartedAt": "2126-10-06T18:02:51Z",
@@ -187,6 +191,10 @@
             },
             "pluginContract": 46,
             "updateState": "none",
+            "pendingTask": {
+              "phase": "admitted",
+              "queuedAt": "2126-10-06T18:03:02Z"
+            },
             "step": {
               "at": "2126-10-06T18:03:01Z",
               "turnStartedAt": "2126-10-06T18:02:51Z",
@@ -210,8 +218,8 @@
       "slot": {
         "index": 0,
         "admittedAt": "2126-10-06T18:02:11Z",
-        "state": "idle",
-        "since": "2126-10-06T18:02:11Z"
+        "state": "working",
+        "since": "2126-10-06T18:03:02Z"
       },
       "phaseEntryRole": "architect",
       "treeMovedAt": "2126-10-06T18:03:01Z",

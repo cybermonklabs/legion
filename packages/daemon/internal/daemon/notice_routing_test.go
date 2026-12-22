@@ -55,6 +55,14 @@ func (p *holderPublisher) Publish(_ context.Context, topic, message string, payl
 	return published.holder, err
 }
 
+func (p *holderPublisher) PublishRegistered(ctx context.Context, topic, message string, payload any, key string, registration notify.Registration) (string, error) {
+	holder, err := p.Publish(ctx, topic, message, payload, key)
+	if err == nil && holder != registration.Session {
+		err = notify.ErrRegistrationChanged
+	}
+	return holder, err
+}
+
 func (p *holderPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
 	return p.answer(&outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
 }

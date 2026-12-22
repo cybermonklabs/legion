@@ -55,8 +55,7 @@ type Config struct {
 	// until their fact commits. The status repair asks it, and never waits on it, since it runs
 	// under the fact lock those acts' facts wait for (correctStatuses). Nil, as in every engine a
 	// test builds without one, has no acceptance under way.
-	IssueLocks               *issuelock.Locks
-	AcceptancePluginContract int
+	IssueLocks *issuelock.Locks
 	// Steps are the design-gate steps the deployment gates (config.Gates.Steps), in the order a
 	// root's architect takes them. Every hold the gate puts on a tree's work reads the whole list
 	// (classify.DesignGatesOpen), and the empty list gates no step, which is `gates.design: off`.
@@ -534,6 +533,8 @@ func (e *Engine) apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake
 		return e.cutoverMergerRepair(ctx, tx, fact)
 	case intake.OwnersAcceptanceRepair:
 		return intake.Result{}, e.ownersAcceptanceRepair(ctx, tx)
+	case intake.OwnerSignOffUpgrade:
+		return intake.Result{}, e.reissueOpenAcceptances(ctx, tx)
 	case intake.CheckReport:
 		return e.checkReported(ctx, tx, fact)
 	case intake.CheckLookEnded:

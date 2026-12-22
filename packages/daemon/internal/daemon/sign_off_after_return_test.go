@@ -106,14 +106,17 @@ func TestOwnerSignOffRecordsOnlyTheHeadItRead(t *testing.T) {
 		return status, string(body)
 	}
 	if status, body := signOff(stepRecordsBase); status != http.StatusConflict || !strings.Contains(body, "SIGNOFF_HEAD_MISMATCH") {
-		t.Fatalf("sign-off of a different commit = %d %s, want 409 SIGNOFF_HEAD_MISMATCH", status, body)
+		t.Errorf("sign-off of a different commit = %d %s, want 409 SIGNOFF_HEAD_MISMATCH", status, body)
 	}
 	if got := r.d.state().Issues[r.key].Phase; got != phase.Accepting {
-		t.Fatalf("after the refused sign-off the issue is in %s, want accepting", got)
+		t.Errorf("after the refused sign-off the issue is in %s, want accepting", got)
 	}
 	var signed int
 	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from step_sign_offs where issue = $1`, r.key).Scan(&signed); err != nil || signed != 0 {
 		t.Fatalf("sign-offs after refusal = %d, %v, want none", signed, err)
+	}
+	if t.Failed() {
+		return
 	}
 	if status, body := signOff(stepRecordsHead); status != http.StatusOK {
 		t.Fatalf("sign-off of the passed commit = %d %s, want 200", status, body)

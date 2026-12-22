@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -26,11 +27,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const signoffNoticeMigrationVersion = 20261222042641
 
-func TestSignoffMigrationRequeuesOnlyOpenCurrentAcceptancesWithoutAPendingNotice(t *testing.T) {
+func TestSignoffUpgradeRequeuesOnlyOpenCurrentAcceptancesWithoutAPendingNotice(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	st, _ := signoffNoticeStoreBeforeUpgrade(t)
@@ -74,9 +77,13 @@ func TestSignoffMigrationRequeuesOnlyOpenCurrentAcceptancesWithoutAPendingNotice
 	if err != nil {
 		t.Fatalf("migrate the release before's database: %v", err)
 	}
+	if rows := signoffMigrationOwnerRows(t, pool); len(rows) != 1 || rows[0].ID != before[0].ID {
+		t.Fatalf("schema migration changed the acceptance queue: %v, want only the old pending row", signoffMigrationIssues(rows))
+	}
+	runSignoffProjectBoot(t, st, records, "LEGION", at, 1)
 	after := signoffMigrationOwnerRows(t, pool)
 	if len(after) != 3 || after[0].Issue != told || after[1].Issue != pending || after[2].Issue != untold {
-		t.Fatalf("after Store.Migrate: owner-step rows for %v, want one reissued notice for %s, the one still pending for %s, and one first notice for %s",
+		t.Fatalf("after the project's upgrade: owner-step rows for %v, want one reissued notice for %s, the one still pending for %s, and one first notice for %s",
 			signoffMigrationIssues(after), told, pending, untold)
 	}
 	if after[1].ID != before[0].ID {
@@ -89,8 +96,15 @@ func TestSignoffMigrationRequeuesOnlyOpenCurrentAcceptancesWithoutAPendingNotice
 			t.Fatalf("decode owner-step row %d for %s: %v", row.ID, row.Issue, err)
 		}
 		notice, ok := payload.(record.Notice)
-		if !ok || notice.OwnerStep == nil || *notice.OwnerStep != *wantSteps[i] || notice.Role != claim.RoleArchitect || notice.Phase != phase.Accepting {
+		wantRole := claim.Role("acceptance")
+		if row.ID == before[0].ID {
+			wantRole = wantPending.Role
+		}
+		if !ok || notice.OwnerStep == nil || *notice.OwnerStep != *wantSteps[i] || notice.Role != wantRole || notice.Phase != phase.Accepting {
 			t.Fatalf("row %d for %s carries %+v, want the architect's acceptance of run %+v", row.ID, row.Issue, payload, *wantSteps[i])
+		}
+		if row.Issue != pending && notice.Reason == "" {
+			t.Fatalf("the upgrade queued %+v, want the acceptance task", notice)
 		}
 	}
 	var recorded bool
@@ -101,10 +115,11 @@ func TestSignoffMigrationRequeuesOnlyOpenCurrentAcceptancesWithoutAPendingNotice
 	if applied, err := st.Migrate(ctx); err != nil || applied != 0 {
 		t.Fatalf("repeat Store.Migrate: applied %d, error %v; want no changes", applied, err)
 	}
+	runSignoffProjectBoot(t, st, records, "LEGION", at, 2)
 	if again := signoffMigrationOwnerRows(t, pool); !slices.EqualFunc(again, after, func(a, b record.OutboxRow) bool {
 		return a.ID == b.ID && a.Issue == b.Issue && slices.Equal(a.Payload, b.Payload)
 	}) {
-		t.Fatalf("repeat migration changed owner-step rows: before %v, after %v", signoffMigrationIssues(after), signoffMigrationIssues(again))
+		t.Fatalf("repeated boot changed owner-step rows: before %v, after %v", signoffMigrationIssues(after), signoffMigrationIssues(again))
 	}
 }
 
@@ -176,17 +191,54 @@ func TestMigratedAcceptanceReachesItsOwnerAfterOneRestartAndSignsAtHead(t *testi
 		t.Fatalf("record the acceptance's original launch bounds: %v", err)
 	}
 	markSignoffNoticePreviouslyDelivered(t, r.pool, r.records, key, step, owner.Session, r.clock.Now())
+	// The first project upgrades the shared schema while this project still runs its old daemon.
+	oldHold, err := st.TakeProject(ctx, r.cfg.Project, store.ProjectLockOptions{IdleBound: time.Minute})
+	if err != nil {
+		t.Fatalf("hold the project still on the old release: %v", err)
+	}
+	t.Cleanup(func() { _ = oldHold.Release(context.Background()) })
+	other := ownerRoot(phase.Accepting, "needs_review")
+	other.Key, other.Tree, other.Project = "FIRST-1", "FIRST-1", "FIRST"
+	putOutboxIssue(t, r.pool, r.records, other)
+	firstOwner, err := record.OwnerClaim(other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedAcceptanceRun(t, r.pool, other.Key, "default", 1, firstOwner, record.RunOpen, r.clock.Now().Add(-time.Minute))
+	markSignoffNoticePreviouslyDelivered(t, r.pool, r.records, other.Key, step, "first-owner-before-upgrade", r.clock.Now())
 	if before := signoffMigrationOwnerRows(t, r.pool); len(before) != 0 {
 		t.Fatalf("before upgrade, the already-delivered acceptance still has queued rows: %v", signoffMigrationIssues(before))
 	}
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("upgrade the store the daemon will boot on: %v", err)
 	}
-	rows := signoffMigrationOwnerRows(t, r.pool)
-	if len(rows) != 1 || rows[0].Issue != key {
-		t.Fatalf("after upgrade, queued acceptance notices for %v, want one for %s", signoffMigrationIssues(rows), key)
+	runSignoffProjectBoot(t, st, r.records, other.Project, r.clock.Now(), 1)
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := r.records.DueRows(ctx, tx, r.cfg.Project, key, []record.OutboxKind{record.OutboxKindNotice}, r.clock.Now().Add(time.Hour))
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if ownerStepOfRow(row) != nil {
+				t.Errorf("the old daemon for %s could lease upgrade notice %d before its own upgrade", r.cfg.Project, row.ID)
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("read the queue the old daemon would drain: %v", err)
 	}
-	migratedKey := record.OutboxPublishKey(rows[0].ID, rows[0].CreatedAt)
+	if t.Failed() {
+		return
+	}
+	if rows := signoffMigrationOwnerRows(t, r.pool); len(rows) != 1 || rows[0].Issue != other.Key {
+		t.Fatalf("after only %s booted, queued acceptances belong to %v, want only %s",
+			other.Project, signoffMigrationIssues(rows), other.Key)
+	}
+	firstID := signoffMigrationOwnerRows(t, r.pool)[0].ID
+	runSignoffProjectBoot(t, st, r.records, other.Project, r.clock.Now(), 2)
+	if rows := signoffMigrationOwnerRows(t, r.pool); len(rows) != 1 || rows[0].ID != firstID {
+		t.Fatalf("a second boot of %s changed the queued acceptance: %+v", other.Project, rows)
+	}
 
 	type ownerPublish struct {
 		topic, dedupeKey string
@@ -202,7 +254,7 @@ func TestMigratedAcceptanceReachesItsOwnerAfterOneRestartAndSignsAtHead(t *testi
 		return slices.Clone(publications)
 	}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method != http.MethodPost || req.URL.Path != "/v1/messages/publish" {
+		if req.Method != http.MethodPost || req.URL.Path != listenerwire.PublishRegisteredRoute {
 			r.envoy.serve(w, req)
 			return
 		}
@@ -217,6 +269,10 @@ func TestMigratedAcceptanceReachesItsOwnerAfterOneRestartAndSignsAtHead(t *testi
 			current, found, err := r.st.ClaimOfProject(req.Context(), r.project, owner.Token)
 			if err != nil || !found {
 				t.Errorf("read the owner's registration at publish: found %t, error %v", found, err)
+			}
+			if body.ExpectedHolder != current.Session || body.ExpectedLaunch != current.Generation {
+				t.Errorf("acceptance targets %q at launch %d, want %q at launch %d",
+					body.ExpectedHolder, body.ExpectedLaunch, current.Session, current.Generation)
 			}
 			mu.Lock()
 			publications = append(publications, ownerPublish{topic: body.Topic, dedupeKey: body.DedupeKey,
@@ -233,6 +289,9 @@ func TestMigratedAcceptanceReachesItsOwnerAfterOneRestartAndSignsAtHead(t *testi
 	}))
 	t.Cleanup(listener.Close)
 	r.cfg.EnvoyURL = listener.URL
+	if err := oldHold.Release(ctx); err != nil {
+		t.Fatalf("stop the old project's daemon before upgrading it: %v", err)
+	}
 	r.boot()
 	r.clock.advance(time.Minute)
 	r.eventually("the migrated notice to restart the old plugin or publish prematurely", func() bool {
@@ -241,6 +300,16 @@ func TestMigratedAcceptanceReachesItsOwnerAfterOneRestartAndSignsAtHead(t *testi
 	if got := published(); len(got) != 0 {
 		t.Fatalf("published to the old plugin before its replacement registered: %+v", got)
 	}
+	var rows []record.OutboxRow
+	for _, row := range signoffMigrationOwnerRows(t, r.pool) {
+		if row.Issue == key {
+			rows = append(rows, row)
+		}
+	}
+	if len(rows) != 1 {
+		t.Fatalf("after the second project's boot, owner-step rows for %s = %v, want one", key, signoffMigrationIssues(rows))
+	}
+	migratedKey := record.OutboxPublishKey(rows[0].ID, rows[0].CreatedAt)
 	launch := lastLaunch(t, r.rt.Runtime, owner.Token)
 	if launch.Generation != owner.Generation+1 || launch.Plugins == nil || launch.Plugins.Contract != api.DaemonAPIVersion() {
 		t.Fatalf("replacement launch generation %d, plugins %+v; want generation %d with contract %d", launch.Generation, launch.Plugins, owner.Generation+1, api.DaemonAPIVersion())
@@ -306,6 +375,29 @@ func TestMigratedAcceptanceReachesItsOwnerAfterOneRestartAndSignsAtHead(t *testi
 	if launches, notices := len(r.rt.launchesOf(owner.Token)), len(published()); launches != 1 || notices != 1 {
 		t.Fatalf("the migrated acceptance used %d replacement launches and %d publishes, want one of each", launches, notices)
 	}
+}
+
+func runSignoffProjectBoot(t *testing.T, st *store.Store, records record.Store, project string, at time.Time, boot int64) {
+	t.Helper()
+	hold, err := st.TakeProject(t.Context(), project, store.ProjectLockOptions{IdleBound: time.Minute})
+	if err != nil {
+		t.Fatalf("take project %s's upgrade hold: %v", project, err)
+	}
+	defer func() {
+		if err := hold.Release(t.Context()); err != nil {
+			t.Errorf("release project %s's upgrade hold: %v", project, err)
+		}
+	}()
+	pods, err := st.PodRecordsOf(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := workflow.New(records, workflow.Config{
+		Project: project, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(),
+		Pods: pods, Clock: func() time.Time { return at },
+	}, quietLogger(), workflowtest.Core)
+	w := &workflowRuntime{pool: st.Pool(), dispatchProject: project, handlers: []intake.Handler{engine}, log: quietLogger()}
+	w.runBooted(t.Context(), boot)
 }
 
 func signoffNoticeStoreBeforeUpgrade(t *testing.T) (*store.Store, string) {

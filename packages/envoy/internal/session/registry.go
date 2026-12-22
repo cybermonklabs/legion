@@ -66,6 +66,7 @@ type SessionEntry struct {
 	Capabilities   []string `json:"capabilities"`
 	UpdatedAt      int64    `json:"updated_at"`
 	SelfSubscribed bool     `json:"self_subscribed,omitempty"`
+	LegionLaunch   uint64   `json:"legion_launch,omitempty"`
 	// AdmissionToken is new at each admitted registration, on the full path (cmd/listener's
 	// registerPass) and on the unchanged path (registerUnchanged) alike, and at no other write,
 	// unlike UpdatedAt, which a role claim or a refused edge heartbeat can renew: the absence census

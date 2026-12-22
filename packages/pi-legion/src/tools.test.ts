@@ -868,7 +868,13 @@ test("rerun_child refuses a reason before any grant, naming issue and the dispat
     ],
     // Every field the operation does not take is named, as a phase op's refusal names them.
     [
-      { op: "sign_off", issue: "LEGION-208", commit: SIGNOFF_COMMIT, reason: "approved", note: "x" },
+      {
+        op: "sign_off",
+        issue: "LEGION-208",
+        commit: SIGNOFF_COMMIT,
+        reason: "approved",
+        note: "x",
+      },
       'sign_off does not accept field "reason"; sign_off does not accept field "note"; it takes issue, task, commit',
     ],
     [

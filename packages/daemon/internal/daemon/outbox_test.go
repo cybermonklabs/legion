@@ -4558,6 +4558,10 @@ func (p *outboxPublisher) Publish(_ context.Context, topic, message string, payl
 	return "", p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
 }
 
+func (p *outboxPublisher) PublishRegistered(_ context.Context, topic, message string, payload any, key string, registration notify.Registration) (string, error) {
+	return registration.Session, p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), holder: registration.Session})
+}
+
 func (p *outboxPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
 	return false, p.record(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
 }

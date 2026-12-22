@@ -347,10 +347,12 @@ type noticeListener struct {
 }
 
 type listenerPublish struct {
-	Topic     string `json:"topic"`
-	Message   string `json:"message"`
-	Payload   string `json:"payload"`
-	DedupeKey string `json:"dedupe_key"`
+	Topic          string `json:"topic"`
+	Message        string `json:"message"`
+	Payload        string `json:"payload"`
+	DedupeKey      string `json:"dedupe_key"`
+	ExpectedHolder string `json:"expected_holder"`
+	ExpectedLaunch uint64 `json:"expected_launch"`
 }
 
 func newNoticeListener() *noticeListener {
@@ -386,7 +388,8 @@ func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"last_seen": time.Now().UnixMilli(), "capabilities": []string{}})
 		return
 	}
-	if r.Method != http.MethodPost || r.URL.Path != "/v1/messages/publish" {
+	bound := r.URL.Path == "/v1/messages/publish-registered"
+	if r.Method != http.MethodPost || !bound && r.URL.Path != "/v1/messages/publish" {
 		w.WriteHeader(http.StatusNotFound)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": "not found"})
 		return
@@ -409,6 +412,16 @@ func (l *noticeListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	role, onRole := strings.CutPrefix(published.Topic, notify.RoleTopicPrefix)
 	holder, held := l.holders[role]
+	if bound {
+		if !onRole || published.ExpectedHolder == "" || published.ExpectedLaunch == 0 ||
+			held && holder != published.ExpectedHolder || !held && l.refuseUnheld {
+			l.refused = append(l.refused, published)
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]string{"error": "no admitted holder"})
+			return
+		}
+		holder, held = published.ExpectedHolder, true
+	}
 	if onRole && !held && l.refuseUnheld && request.Keep != nil && !*request.Keep {
 		l.refused = append(l.refused, published)
 		writeUnclaimed(w, "no holder for role "+role)

@@ -102,20 +102,47 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, s TaskScop
 func (e *Engine) tellOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, step standing, starts int64, task string) error {
 	run := step.place.Notice(starts)
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: record.OwnerStepNotice, Role: claim.Role(step.role), Phase: step.at,
-		Reason: task, OwnerStep: &run, MinPluginContract: e.cfg.AcceptancePluginContract})
+		Reason: task, OwnerStep: &run})
 }
 
-// ResumeOwnerAcceptance composes the work of an acceptance that was open at upgrade.
-func (e *Engine) ResumeOwnerAcceptance(ctx context.Context, tx pgx.Tx, issue record.Issue, run record.NoticeStep) (string, error) {
-	s, err := e.scopeOf(ctx, tx, issue, run.Task)
+// reissueOpenAcceptances queues a notice for a live owner acceptance that has none pending.
+// It runs after the older owner repair, which may have started a new run and queued its notice.
+func (e *Engine) reissueOpenAcceptances(ctx context.Context, tx pgx.Tx) error {
+	issues, err := e.store.LiveIssues(ctx, tx, e.cfg.Project)
 	if err != nil {
-		return "", err
+		return err
 	}
-	step, ok := ownersAcceptance(s)
-	if !ok || step.place != run.StepPlace() {
-		return "", nil
+	for _, issue := range issues {
+		if issue.Hold != nil || !record.InWorkflow(issue) {
+			continue
+		}
+		scopes, err := e.scopes(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		for _, scope := range scopes {
+			step, ok := ownersAcceptance(scope)
+			if !ok || scope.run.Generation() != issue.Generation || scope.run.Starts() == 0 ||
+				scope.run.Place() != step.place {
+				continue
+			}
+			pending, err := e.store.OwnerStepPending(ctx, tx, issue.Key, scope.run.Notice())
+			if err != nil {
+				return err
+			}
+			if pending {
+				continue
+			}
+			task, err := e.resumeTaskOn(ctx, tx, scope, nil, taskPull{})
+			if err != nil {
+				return err
+			}
+			if err := e.tellOwner(ctx, tx, issue, step, scope.run.Starts(), task); err != nil {
+				return err
+			}
+		}
 	}
-	return e.resumeTaskOn(ctx, tx, s, nil, taskPull{})
+	return nil
 }
 
 // owedStep is the owner's acceptance an issue stands in whose run started and has not ended

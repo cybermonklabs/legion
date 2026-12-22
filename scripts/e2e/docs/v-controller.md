@@ -38,7 +38,8 @@ The first failure ends the test, and its sentence starts with the point's name.
 | `backlog` | a person moves the issue to `backlog` in Dispatch; no claim has a process, each keeps its session, and its admission slot is free |
 | `todo` | a person moves the issue to `todo`; it returns to `in_progress` at the same generation with a slot, and the agents of the open steps resume their sessions |
 
-The registry test starts two open steps before each restart. Step 2 of task `a` alone uses `prober`.
+The registry test starts two open steps before each restart.
+Step 2 of task `a` alone uses `prober`.
 In the first case `prober` belongs to the deployment and the new deployment drops it.
 In the second case `prober` belongs to the plan and the new deployment drops its `prober-model`.
 Both deployments still list `retained-model`.
@@ -46,13 +47,14 @@ Both deployments still list `retained-model`.
 | point | what it holds |
 | :--- | :--- |
 | `boot with missing role` and `boot with missing model` | The daemon boots and both open steps keep their running processes. |
-| `step due with missing role` and `step due with missing model` | Once `a.2` is due, its claim records `failed to start`, the exact unavailable role or model and no process. The controller gets one `worker-died` notice that names the issue, task and step. |
-| `repair missing role` and `repair missing model` | The registered plan changes the definition of `prober` to use `retained-model`. The same step `a.2` starts on that model. Task `b` keeps its process and the controller gets no repeat notice. |
+| `step due with missing role` and `step due with missing model` | Once `a.2` is due, its claim records `failed to start`, the exact unavailable role or model and no process, and the controller gets one `worker-died` notice that names the issue, task and step |
+| `repair missing role` and `repair missing model` | The registered plan changes `prober` to use `retained-model`, `a.2` starts on that model, task `b` keeps its process, and the controller gets no repeat notice |
 
 ## Controls
 
 `--control` names one control: a patch of the daemon's code that puts back behaviour this release deleted.
-The script runs the affected test under the patch first. It runs both unpatched tests at the same commit only when the patched test fails at the named point.
+The script runs the affected test under the patch first.
+It runs both unpatched tests at the same commit only when the patched test fails at the named point.
 The script refuses a patch that does not apply at the commit with exit 2: `the control does not apply at <commit>: regenerate it`.
 It prints the patch's sha256.
 
@@ -63,7 +65,8 @@ It prints the patch's sha256.
 | `stored-suspension` | `v-controller-stored-suspension.patch`: a persistent hold stops a dead claim from launching again | `kill` |
 | `registry-boot-refusal` | `v-controller-registry-boot-refusal.patch`: boot refuses a registered plan whose deployment no longer supplies a step's role or model | `boot with missing role` |
 
-Each patch logs a line that starts `v-controller mutation:`. The script reads that line from the log of the affected test.
+Each patch logs a line that starts `v-controller mutation:`.
+The script reads that line from the log of the affected test.
 
 A control bites only when all of these hold:
 
@@ -80,7 +83,8 @@ An incorrect failure or a failed unpatched run ends with `FAIL no control: <why>
 ## Verdict
 
 The last line is `PASS`, `control bites at <point>`, `FAIL <why>`, or `UNKNOWN` with a path to the client log.
-A pass needs the Job's `RESULT ... pass` and the `--- PASS:` line for each test ([`lib/go-tests-passed.sh`](./lib/go-tests-passed.md)), both daemon logs, and every `ok` line. A skipped test or a selector that matches nothing does not pass.
+A pass needs the Job's `RESULT ... pass` and the `--- PASS:` line for each test ([`lib/go-tests-passed.sh`](./lib/go-tests-passed.md)), both daemon logs, and every `ok` line.
+A skipped test or a selector that matches nothing does not pass.
 The script exits 0 for a pass or a bite, 1 for `FAIL`, 2 for an input it refuses, and 3 if a job did not produce evidence.
 
 ## Evidence

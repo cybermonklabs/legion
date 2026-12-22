@@ -208,7 +208,10 @@ type roleSend struct {
 	// retention is Dispatch's requested keep time and the send's key, or zero for the default.
 	retention bus.Keep
 	// connectedOnly refuses a role without a live holder instead of handing off or keeping.
-	connectedOnly bool
+	connectedOnly    bool
+	expectedHolder   string
+	expectedLaunch   uint64
+	expectedInstance string
 	// handoffAsked is nil when the request left the choice to the listener. A false value opts
 	// out. A true value asks for a hand-off if the stopped agent is eligible (noHolder).
 	handoffAsked *bool
@@ -415,10 +418,26 @@ func (s *roleSend) keepTellsNobody() bool {
 // only a send whose miss a hand-off could take is resolved again from the leaders before its
 // message is handed off (missConfirmed).
 func (s *roleSend) resolve(ctx context.Context) (roles.Resolution, error) {
-	if s.keepTellsNobody() {
+	if s.expectedHolder != "" || s.keepTellsNobody() {
 		return resolveRoleHolderFromLeaders(ctx, s.d, s.role)
 	}
 	return roles.ResolveHolder(ctx, s.d.registry, roleHolderSessions{s.d.sessions, s.d.clk()}, s.role)
+}
+
+func (s *roleSend) matchesRegistration(resolved roles.Resolution) bool {
+	if s.expectedHolder == "" {
+		return true
+	}
+	if resolved.State == roles.Live && resolved.Holder == s.expectedHolder &&
+		resolved.Entry.LegionLaunch == s.expectedLaunch &&
+		resolved.HolderClientInstanceID != "" && resolved.HolderClientInstanceID == resolved.Entry.ClientInstanceID &&
+		(s.expectedInstance == "" || s.expectedInstance == resolved.HolderClientInstanceID) {
+		s.expectedInstance = resolved.HolderClientInstanceID
+		return true
+	}
+	s.record.refuse(s.w, http.StatusConflict, outcomeSessionStopped,
+		fmt.Sprintf("role %s is not held by session %s at Legion launch %d", s.role, s.expectedHolder, s.expectedLaunch))
+	return false
 }
 
 // noHolder answers a role with no live holder. A connected-only request is refused without
@@ -940,7 +959,8 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
-		retention: retention, connectedOnly: request.ConnectedOnly,
+		retention: retention, connectedOnly: request.ConnectedOnly || request.ExpectedHolder != "",
+		expectedHolder: request.ExpectedHolder, expectedLaunch: request.ExpectedLaunch,
 		handoffAsked: request.Handoff, arrived: arrived, warnings: warnings}
 	// The sender is stamped before the holder is resolved, so the copy a keep stores carries the
 	// sender's title, roles and directory exactly as the forward of a live delivery does: the
@@ -955,6 +975,9 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 	cancelBudget()
 	if err != nil {
 		send.unresolved(err)
+		return
+	}
+	if !send.matchesRegistration(first) {
 		return
 	}
 	if first.State != roles.Live {
@@ -984,6 +1007,9 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 				// The window ended under the resolution: what it read says nothing more.
 				break
 			}
+		}
+		if err == nil && !send.matchesRegistration(resolved) {
+			return
 		}
 		if resolved.Holder != "" {
 			send.hold(resolved)
@@ -1018,12 +1044,30 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			// it. A withdrawn frame's forward again carries the receipt its stored frame owed
 			// (past.keep), under the same id.
 			keep := past.keep
+			if send.expectedInstance != "" {
+				keep.BoundInstance = send.expectedInstance
+				if past.msgID == "" {
+					// A resumed session can be directed to its replacement without treating
+					// the former process's stored message as a duplicate of the new forward.
+					msgID += ":" + send.expectedInstance
+				}
+			}
 			if past.msgID == "" && send.keep {
 				keep.Receipt = owedReceipt(role, msgID, sendersKey(item.DedupeKey), send.item, retention)
 			}
 			ack, err := d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)
 			if err == nil {
 				send.record.charge.stored()
+				if send.expectedInstance != "" {
+					current, err := send.resolve(ctx)
+					if err != nil {
+						send.unresolved(err)
+						return
+					}
+					if !send.matchesRegistration(current) {
+						return
+					}
+				}
 				answered, withdrawn := send.answeredLateForward(ctx, resolvedAt, attempt, msgID, ack)
 				if answered {
 					return

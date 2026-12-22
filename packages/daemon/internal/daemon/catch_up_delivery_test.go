@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
@@ -521,6 +522,11 @@ type forwardStore struct {
 	answers   []error
 	stored    map[string]record.Notice
 	publishes []record.Notice
+}
+
+func (l *forwardStore) PublishRegistered(ctx context.Context, topic, message string, payload any, key string, registration notify.Registration) (string, error) {
+	_, err := l.Publish(ctx, topic, message, payload, key)
+	return registration.Session, err
 }
 
 func (l *forwardStore) Publish(_ context.Context, _, _ string, payload any, key string) (string, error) {

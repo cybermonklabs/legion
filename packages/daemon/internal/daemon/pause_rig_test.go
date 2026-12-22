@@ -607,10 +607,11 @@ func newPauseEnvoy(t *testing.T, clock *waveClock) *pauseEnvoy {
 func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch {
-	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/publish":
+	case r.Method == http.MethodPost && (r.URL.Path == "/v1/messages/publish" || r.URL.Path == "/v1/messages/publish-registered"):
 		var body struct {
-			Topic   string `json:"topic"`
-			Message string `json:"message"`
+			Topic          string `json:"topic"`
+			Message        string `json:"message"`
+			ExpectedHolder string `json:"expected_holder"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -629,7 +630,7 @@ func (e *pauseEnvoy) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		e.sent = append(e.sent, pauseEnvoyPublish{topic: body.Topic, message: body.Message, at: e.clock.Now()})
-		_, _ = io.WriteString(w, `{}`)
+		_ = json.NewEncoder(w).Encode(map[string]string{"holder": body.ExpectedHolder})
 	case r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/v1/sessions/"):
 		_, _ = io.WriteString(w, `{"deleted":true}`)
 	default:

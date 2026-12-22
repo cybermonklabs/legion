@@ -57,35 +57,41 @@ func (m *Machine) refreshPlugin(ctx context.Context, trigger string) error {
 	return m.relaunchStale(ctx, WakePluginRefresh, trigger)
 }
 
+// NoticeRegistration is the process that declared the contract AdmitNotice checked.
+type NoticeRegistration struct {
+	Session    string
+	Generation uint64
+}
+
 // AdmitNotice leaves publication and receipts to the caller. A parked replacement still
 // checks stands before it starts, since the notice's run can end during the wait.
-func (m *Machine) AdmitNotice(ctx context.Context, floor int, stands func(context.Context) (bool, error)) (bool, error) {
+func (m *Machine) AdmitNotice(ctx context.Context, floor int, stands func(context.Context) (bool, error)) (NoticeRegistration, bool, error) {
 	m.mu.Lock()
 	defer m.unlock()
 	m.section = "AdmitNotice"
 	if floor > 0 && (!SaidReady(m.claim.State) || m.claim.Session == "") {
-		return false, nil
+		return NoticeRegistration{}, false, nil
 	}
 	if !m.claim.NeedsPluginContract(floor) {
-		return true, nil
+		return NoticeRegistration{Session: m.claim.Session, Generation: m.claim.Generation}, true, nil
 	}
 	if err := m.rereadWait(); err != nil {
-		return false, err
+		return NoticeRegistration{}, false, err
 	}
 	m.dropEndedPauseHold()
 	if m.wake != nil || !m.canRefreshForNotice() {
-		return false, nil
+		return NoticeRegistration{}, false, nil
 	}
 	if _, held := m.pauseHolds(); held {
-		return false, nil
+		return NoticeRegistration{}, false, nil
 	}
 	if stillOwed, err := stands(ctx); err != nil || !stillOwed {
-		return false, err
+		return NoticeRegistration{}, false, err
 	}
 	if available, err := m.pluginRefreshAvailable(ctx, floor); err != nil || !available {
-		return false, err
+		return NoticeRegistration{}, false, err
 	}
-	return false, m.relaunchPlugin(ctx, WakeLaunch, "notice", &noticePluginRefresh{floor: floor, stands: stands})
+	return NoticeRegistration{}, false, m.relaunchPlugin(ctx, WakeLaunch, "notice", &noticePluginRefresh{floor: floor, stands: stands})
 }
 
 func (m *Machine) canRefreshForNotice() bool {
@@ -136,6 +142,8 @@ func (c Claim) PluginRelaunchSpent(daemonContract int) bool {
 type PluginContractUnavailable struct {
 	Registered, Required int
 	Cause                error
+	// InstallUnknown means a failed read did not establish whether the launcher can install.
+	InstallUnknown bool
 }
 
 func (e *PluginContractUnavailable) Error() string {
@@ -489,7 +497,7 @@ func (m *Machine) pluginRefreshAvailable(ctx context.Context, floor int) (bool, 
 	defer cancel()
 	installs, err := InstallsPlugin(reading, m.claim, m.deps.NoPluginInstall)
 	if err != nil {
-		return unavailable(err)
+		return false, &PluginContractUnavailable{Registered: m.claim.PluginContract, Required: floor, Cause: err, InstallUnknown: true}
 	}
 	if !installs {
 		return unavailable(errors.New("the claim's launch installs no plugin"))

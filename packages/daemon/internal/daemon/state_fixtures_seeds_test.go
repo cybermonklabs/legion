@@ -193,6 +193,9 @@ func seedDaemonController(s *seeding) composition {
 	s.claimAs(supervise.Claim{Token: architect, Project: "legion", Tree: "LEGION-208", Issue: "LEGION-208", Role: claim.RoleArchitect,
 		Generation: 1, State: supervise.StateReady, Session: "ses_architect_208", Locator: architectLocator, PluginContract: api.ServingFloor,
 		LaunchProfile: "rebuilt",
+		// The refresh count is for work this process cannot take, not a merely old registration.
+		Pending: &supervise.Delivery{ID: "outbox:301", Task: "Review the revised design.", Phase: phase.Admitted,
+			Generation: 1, QueuedAt: admitted.Add(51 * time.Second), MinPluginContract: api.DaemonAPIVersion()},
 		Step: supervise.StepRecord{At: admitted.Add(50 * time.Second), TurnStartedAt: admitted.Add(40 * time.Second), Tool: "dispatch",
 			CallID: "toolu_arch_7", ArgsBytes: 96, ArgsHash: "5a1c7e03b94d26f8", StartedAt: admitted.Add(50 * time.Second)}})
 	// The architect's session sent its live rows on a `claims/ready` of its own (LEGION-663,

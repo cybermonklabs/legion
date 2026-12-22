@@ -173,7 +173,7 @@ func recordMessageRequests(logger *logging.Logger, next http.Handler) http.Handl
 		route := r.URL.Path
 		// ServeMux splits the escaped path before decoding each segment. A decoded
 		// route with an escaped slash is not the same route.
-		if (route != sendRoute && route != publishRoute) ||
+		if (route != sendRoute && route != publishRoute && route != listenerwire.PublishRegisteredRoute) ||
 			(r.URL.RawPath != "" && strings.Count(r.URL.EscapedPath(), "/") != strings.Count(route, "/")) {
 			next.ServeHTTP(w, r)
 			return

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -57,6 +58,64 @@ func TestAPublishWithNoSourceSessionToAHeldRoleIsDelivered(t *testing.T) {
 	claimRoleFor(t, d.registry, d.sessions, holder, role, nil)
 	frames := startStandIn(t, testnats.URL(t), holder)
 	requireDeliveredTo(t, d, frames, role, holder, noSessionPublish(role, "for the live holder"))
+}
+
+func TestBoundPublishDoesNotReachTheRolesReplacement(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, checked, replacement string
+	}{
+		{"different-session", "ses_bound_checked", "ses_bound_replacement"},
+		{"same-session-new-process", "ses_bound_resumed", "ses_bound_resumed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d, _, _ := heldSessionKeptRoleDeps(t)
+			role, checked := "bound-publish-"+tc.name, tc.checked
+			const checkedInstance = "11111111111111111111111111111111"
+			const replacementInstance = "22222222222222222222222222222222"
+			bind := func(sessionID, instance string, launch uint64) {
+				t.Helper()
+				registration := session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true,
+					ClientInstanceID: instance, LegionLaunch: launch}
+				if _, _, err := d.sessions.PutWithin(testwait.Context(t), sessionID, registration, nil); err != nil {
+					t.Fatalf("register %s: %v", sessionID, err)
+				}
+				if _, err := d.registry.SetRoleWithPrevious(testwait.Context(t), store.RoleClaimRequest{
+					SessionID: sessionID, MachineID: "test-machine", Role: role, ClientInstanceID: instance,
+				}); err != nil {
+					t.Fatalf("claim %s for %s: %v", role, sessionID, err)
+				}
+			}
+			bind(checked, checkedInstance, 3)
+			body := `{"topic":"` + contracts.RoleTopicPrefix + role + `","source":"agent",` +
+				`"message":"the owner's acceptance","dedupe_key":"bound-owner-step","keep":false,"handoff":false,` +
+				`"expected_holder":"` + checked + `","expected_launch":3}`
+			// The sender admitted checked at launch 3, before another process took the role.
+			bind(tc.replacement, replacementInstance, 4)
+			recorder, _ := publishToRole(t, d, role, body)
+			if got := storedForwards(t, d.client, contracts.LegacyAgentSubject(tc.replacement)); got != 0 {
+				t.Errorf("the replacement received %d forwards of a notice admitted for %s at launch 3", got, checked)
+			}
+			if recorder.Code != http.StatusConflict {
+				t.Errorf("publish after handover = %d %s, want 409 with no forward", recorder.Code, recorder.Body)
+			}
+			assertNothingKept(t, d.client, role)
+
+			bind(checked, checkedInstance, 3)
+			frames := startStandIn(t, testnats.URL(t), checked)
+			requireDeliveredTo(t, d, frames, role, checked, body)
+			if tc.replacement == checked {
+				// The same row can be retried after a new launch resumes the session.
+				// The first launch's confirmed copy is not proof of this forward.
+				bind(checked, replacementInstance, 4)
+				next := strings.Replace(body, `"expected_launch":3`, `"expected_launch":4`, 1)
+				recorder, _ := publishToRole(t, d, role, next)
+				if got := storedForwards(t, d.client, contracts.LegacyAgentSubject(checked)); recorder.Code != http.StatusOK || got != 2 {
+					t.Fatalf("publish to the newly admitted launch = %d with %d forwards, want 200 and a new copy", recorder.Code, got)
+				}
+			}
+		})
+	}
 }
 
 // With the compatibility setting off, a publish that names no source session, to a role no live

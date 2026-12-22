@@ -12,10 +12,10 @@ const noticeTestFloor = 24
 func TestAdmitNoticeKeepsAnOwnerWhosePluginMeetsTheFloor(t *testing.T) {
 	t.Parallel()
 	h := noticeOwnerHarness(t, noticeTestFloor)
-	admitted, err := h.m.AdmitNotice(h.ctx, noticeTestFloor, func(context.Context) (bool, error) {
+	checked, admitted, err := h.m.AdmitNotice(h.ctx, noticeTestFloor, func(context.Context) (bool, error) {
 		return true, nil
 	})
-	if !admitted || err != nil {
+	if !admitted || err != nil || checked.Session != h.m.View().Claim.Session || checked.Generation != h.m.View().Claim.Generation {
 		t.Fatalf("admit a notice at the owner's contract: admitted=%t, err=%v", admitted, err)
 	}
 	if wake := h.m.View().WakeWaiting; wake != nil {
@@ -47,7 +47,7 @@ func TestAdmitNoticeRechecksTheNoticeAtThePacedTurn(t *testing.T) {
 				return owed.Load(), nil
 			}
 
-			admitted, err := h.m.AdmitNotice(h.ctx, noticeTestFloor, stands)
+			_, admitted, err := h.m.AdmitNotice(h.ctx, noticeTestFloor, stands)
 			if admitted || err != nil {
 				t.Fatalf("admit a notice on the older plugin: admitted=%t, err=%v, want it deferred", admitted, err)
 			}
@@ -84,7 +84,7 @@ func TestAdmitNoticeRechecksTheNoticeAtThePacedTurn(t *testing.T) {
 			registerNoticeOwner(h, tc.replacementContract)
 			h.wantState(StateReady)
 
-			admitted, err = h.m.AdmitNotice(h.ctx, noticeTestFloor, stands)
+			_, admitted, err = h.m.AdmitNotice(h.ctx, noticeTestFloor, stands)
 			if tc.replacementContract == noticeTestFloor {
 				if !admitted || err != nil {
 					t.Fatalf("admit after a qualifying registration: admitted=%t, err=%v", admitted, err)

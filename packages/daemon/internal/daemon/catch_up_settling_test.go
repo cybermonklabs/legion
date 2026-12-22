@@ -37,6 +37,11 @@ func (p *hookPublisher) Publish(_ context.Context, topic, message string, payloa
 	return "", p.publish(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload)})
 }
 
+func (p *hookPublisher) PublishRegistered(ctx context.Context, topic, message string, payload any, key string, registration notify.Registration) (string, error) {
+	_, err := p.Publish(ctx, topic, message, payload, key)
+	return registration.Session, err
+}
+
 func (p *hookPublisher) PublishKept(_ context.Context, topic, message string, payload any, key string) (bool, error) {
 	return false, p.publish(outboxPublish{topic: topic, message: message, key: key, payload: unmarked(payload), keep: true})
 }

@@ -362,6 +362,7 @@ type outbox struct {
 type outboxNotices interface {
 	notify.Publisher
 	RoleHolder(ctx context.Context, role string) (holder, state string, err error)
+	PublishRegistered(context.Context, string, string, any, string, notify.Registration) (string, error)
 }
 
 // outboxTrees is the store's tree barrier (store.Store) as the outbox runs it: an issue close's
@@ -3401,12 +3402,13 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return err
 		}
 	}
-	// The owner's claim is read before the publish of an owner-step, and the publish answers the
-	// session the listener forwarded it to; which of the two the step's run records is
-	// ownerStepTold's.
-	var told supervise.Claim
+	// Keep the owner registration that passed admission. Reading the machine again could
+	// name a different process from the one whose plugin was checked.
+	var told supervise.NoticeRegistration
 	if payload.OwnerStep != nil {
-		if admissionErr := r.admitOwnerStep(ctx, row, issue, architect, payload); admissionErr != nil {
+		var admissionErr error
+		told, admissionErr = r.admitOwnerStep(ctx, row, issue, architect, payload)
+		if admissionErr != nil {
 			// A terminal claim cannot register. Settle its notice without asking the listener
 			// to publish, unless another start still owes that claim work.
 			view, err := r.heldClaim(ctx, nil, architect)
@@ -3418,24 +3420,17 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			}
 			return admissionErr
 		}
-		if runs, err := r.ownerStepRuns(ctx, row.Issue, issue.Generation, *payload.OwnerStep); err != nil || !runs {
+		if runs, err := r.ownerStepRuns(ctx, row.Issue, issue.Generation, *payload.OwnerStep); err != nil {
 			return err
-		}
-		if payload.Reason == "" {
-			payload.Reason, err = r.restoreOwnerStepText(ctx, issue, *payload.OwnerStep)
-			if err != nil || payload.Reason == "" {
-				return err
-			}
+		} else if !runs {
+			r.log.Info(ownerStepStaleLine, "row", row.ID, "issue", row.Issue, "architect", architect, "phase", payload.Phase,
+				"task", payload.OwnerStep.Task, "place", payload.OwnerStep.Place, "starts", payload.OwnerStep.Starts)
+			return nil
 		}
 		if payload.Reason, err = withTextInForce(ctx, r.pool, r.records, row.Issue, issue.Generation, issue.Generation, payload.OwnerStep.Task, payload.Reason); err != nil {
 			return fmt.Errorf("read the text of the task of %s's owner-step: %w", row.Issue, err)
 		}
 		notice.Reason = payload.Reason
-		view, err := r.heldClaim(ctx, nil, architect)
-		if err != nil {
-			return err
-		}
-		told = view.Claim
 	}
 	// The key is kept before the publish, so a listener's report of a forward of it, which can come
 	// after this daemon restarts, is read as this store's (exceptionNotice).
@@ -3443,7 +3438,21 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	if err := store.KeepPublishedNoticeKey(ctx, r.pool, dedupeKey); err != nil {
 		return fmt.Errorf("keep the key of the notice for %s before its publish: %w", row.Issue, err)
 	}
-	recipient, published := r.publishTo(ctx, notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue), notice, dedupeKey)
+	topic, summary := notify.RoleTopicPrefix+string(architect), noticeSummary(payload.Kind, row.Issue)
+	var recipient string
+	var published error
+	if payload.OwnerStep != nil {
+		if err := r.heldBack(ctx, topic, dedupeKey); err != nil {
+			return err
+		}
+		recipient, published = r.notices.PublishRegistered(ctx, topic, summary, notice, dedupeKey,
+			notify.Registration{Session: told.Session, Launch: told.Generation})
+		if errors.Is(published, notify.ErrRegistrationChanged) {
+			return routineWaiting{err: fmt.Errorf("%w: %w", errNoticeWaits, published)}
+		}
+	} else {
+		recipient, published = r.publishTo(ctx, topic, summary, notice, dedupeKey)
+	}
 	if published == nil && payload.OwnerStep != nil {
 		if err := r.ownerStepTold(ctx, row.Issue, *payload.OwnerStep, told, recipient); err != nil {
 			return err

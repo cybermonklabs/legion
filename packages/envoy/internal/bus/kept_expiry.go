@@ -53,6 +53,8 @@ type Keep struct {
 	// settleOwedReceipt), on the sender's report subject (LegionReportSubject); zero for every
 	// other message.
 	Receipt KeptReceipt
+	// BoundInstance keeps a forward on the registration the publisher checked.
+	BoundInstance string
 }
 
 // KeptSinceHeader carries Keep.Since in Unix milliseconds; KeptReceiptsHeader marks a stored
@@ -65,6 +67,7 @@ const (
 	KeptReceiptIDHeader   = "Envoy-Receipt-Id"
 	KeptReceiptKeyHeader  = "Envoy-Receipt-Key"
 	KeptReceiptRoleHeader = "Envoy-Receipt-Role"
+	BoundInstanceHeader   = "Envoy-Bound-Instance"
 )
 
 // KeptReceipt is the receipt a frame forwarded to a role's holder owes the message's sender once
@@ -91,7 +94,7 @@ func KeepFor(keepFor time.Duration, key string) Keep {
 // where the headers name one with all three of its fields. With no usable keep time, it returns
 // the default keep and ignores the key.
 func KeepOf(header nats.Header) Keep {
-	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true"}
+	keep := Keep{Receipts: header.Get(KeptReceiptsHeader) == "true", BoundInstance: header.Get(BoundInstanceHeader)}
 	if millis, err := strconv.ParseInt(header.Get(KeptSinceHeader), 10, 64); err == nil && millis > 0 {
 		keep.Since = time.UnixMilli(millis)
 	}
@@ -116,9 +119,12 @@ func (k Keep) header() nats.Header {
 			KeptKeepKeyHeader: {k.Key},
 		}
 	}
-	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() {
+	if k.Receipts || k.Receipt.ID != "" || !k.Since.IsZero() || k.BoundInstance != "" {
 		if header == nil {
 			header = make(nats.Header, 5)
+		}
+		if k.BoundInstance != "" {
+			header.Set(BoundInstanceHeader, k.BoundInstance)
 		}
 		if !k.Since.IsZero() {
 			header.Set(KeptSinceHeader, strconv.FormatInt(k.Since.UnixMilli(), 10))

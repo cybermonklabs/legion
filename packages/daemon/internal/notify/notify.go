@@ -201,7 +201,25 @@ func NewWithTransport(baseURL string, transport http.RoundTripper) *HTTPPublishe
 // listener to keep the message for the role's next live holder. It answers the session the
 // listener's 200 names as the holder it stored the message for (storedFor).
 func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payload any, dedupeKey string) (string, error) {
-	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, false)
+	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, false, Registration{})
+	return answer.holder, err
+}
+
+// Registration is the session and launch that passed the daemon's notice gate.
+type Registration struct {
+	Session string
+	Launch  uint64
+}
+
+var ErrRegistrationChanged = errors.New("the role's admitted registration no longer holds it")
+
+// PublishRegistered uses the same envelope and role transport as Publish. Its route requires
+// the listener to bind its forward rather than letting an older listener ignore the check.
+func (p *HTTPPublisher) PublishRegistered(ctx context.Context, topic, message string, payload any, dedupeKey string, registration Registration) (string, error) {
+	if registration.Session == "" || registration.Launch == 0 {
+		return "", fmt.Errorf("publish notice to %s: missing admitted session or launch", topic)
+	}
+	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, false, registration)
 	return answer.holder, err
 }
 
@@ -231,7 +249,7 @@ func (p *HTTPPublisher) Publish(ctx context.Context, topic, message string, payl
 // holder, a repeat — a caller's retry after a 202 it never read — is forwarded again, so a kept
 // publish reaches its holder at least once, and can reach it twice.
 func (p *HTTPPublisher) PublishKept(ctx context.Context, topic, message string, payload any, dedupeKey string) (bool, error) {
-	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, true)
+	answer, err := p.publish(ctx, topic, message, payload, dedupeKey, true, Registration{})
 	return answer.kept, err
 }
 
@@ -249,7 +267,7 @@ type published struct {
 // so the listener never hands a notice to a stopped agent's daemon (optedOutOfHandoff,
 // packages/envoy/cmd/listener): a handed-off notice would answer 200, and an owner-step that the
 // owner's own turn never heard would then read as told (the outbox's ownerStepTold).
-func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, keep bool) (published, error) {
+func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payload any, dedupeKey string, keep bool, registration Registration) (published, error) {
 	// The listener carries a payload as a JSON document in a string
 	// (listenerwire.MessageBody.Payload); an object there is refused as invalid JSON.
 	encoded, err := json.Marshal(payload)
@@ -258,14 +276,20 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	}
 	payloadText := string(encoded)
 	body, err := json.Marshal(listenerwire.PublishRequest{
-		MessageBody: listenerwire.MessageBody{Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
-		Topic:       topic,
-		Keep:        &keep,
+		MessageBody:    listenerwire.MessageBody{Message: message, Payload: &payloadText, DedupeKey: dedupeKey, Handoff: new(false)},
+		Topic:          topic,
+		Keep:           &keep,
+		ExpectedHolder: registration.Session,
+		ExpectedLaunch: registration.Launch,
 	})
 	if err != nil {
 		return published{}, fmt.Errorf("encode notice for %s: %w", topic, err)
 	}
-	route := p.baseURL + "/v1/messages/publish"
+	path := "/v1/messages/publish"
+	if registration.Session != "" {
+		path = listenerwire.PublishRegisteredRoute
+	}
+	route := p.baseURL + path
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, route, bytes.NewReader(body))
 	if err != nil {
 		return published{}, fmt.Errorf("build notice publish request for %s: %w", topic, redact.RequestError(listenerServer, route, err))
@@ -286,7 +310,11 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 	answer, _ := fault.EnvoyStatus(op, response.StatusCode)
 	switch answer {
 	case fault.EnvoyWithBody:
-		return published{holder: storedFor(response.Body)}, nil
+		holder := storedFor(response.Body)
+		if registration.Session != "" && holder != registration.Session {
+			return published{}, fmt.Errorf("publish notice to %s: listener did not confirm the admitted holder %q", topic, registration.Session)
+		}
+		return published{holder: holder}, nil
 	case fault.EnvoyKept:
 		return published{kept: true}, nil
 	}
@@ -297,6 +325,9 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
 	}
 	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
+	if registration.Session != "" && response.StatusCode == http.StatusConflict {
+		return published{}, fmt.Errorf("%w: %v", ErrRegistrationChanged, refusal)
+	}
 	return published{}, publishRefusal(op, response.StatusCode, answered, refusal)
 }
 

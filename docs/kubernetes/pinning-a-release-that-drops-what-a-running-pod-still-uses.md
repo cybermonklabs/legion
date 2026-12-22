@@ -108,8 +108,10 @@ A role recorded in that pod and checked after the replacement finds no pod of it
 The record is keyed by the pod's uid, so it says nothing of a role recorded in a later pod, and it lives on the Sandbox, so a restarted daemon reads it too; a Sandbox a migrating launch deletes and creates again does not carry it over.
 
 A plugin route change adds a contract entry (`CONTRIBUTING.md`) without by itself replacing issue pods.
-The daemon-managed controller relaunches at once. A claim that registered but has not reached ready also relaunches without waiting for a task.
-A worker turn that predates the daemon or carries a confirmed task relaunches at its end. An idle worker moves with its next task.
+The daemon-managed controller relaunches at once.
+A claim that registered but has not reached ready also relaunches without waiting for a task.
+A worker turn that predates the daemon or carries a confirmed task relaunches at its end.
+An idle worker moves with its next task.
 See [Contract discipline](contract-discipline.md#contract-discipline).
 What the text above keeps is the release that changes what the pod's own `legion` binary speaks (the launcher, the shim, `workspace-init`):
 an install refreshes no binary, so only a new image carries that change, and a running issue pod takes no new image before its idle release, so such a release raises the floor where an older pod's binary can no longer run a role under it ([Contract discipline](contract-discipline.md#contract-discipline))

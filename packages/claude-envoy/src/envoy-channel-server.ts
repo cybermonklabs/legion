@@ -99,6 +99,7 @@ import {
   mayActOnRoleRecord,
   mergeInterestSources,
   newClientInstanceID,
+  parseLegionLaunch,
   roleHeldBy,
   type SubscribeResult,
   withoutCredentialOncePerSession,
@@ -2362,6 +2363,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       roles: heldRole === undefined ? [] : [heldRole],
       outage: inboundOutage,
       send: (topics, deliveryRequest) => {
+        const legionLaunch = parseLegionLaunch(process.env["LEGION_GENERATION"])
         const registering = options.client.subscribe({
           sessionID,
           directory: identity.directory,
@@ -2372,6 +2374,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
           driving: false,
           selfSubscribed: true,
           clientInstanceID: options.clientInstanceID,
+          ...(legionLaunch === undefined ? {} : { legionLaunch }),
           plugin: { name: options.pluginName, version: options.pluginVersion },
           delivery: deliveryRequest,
         })

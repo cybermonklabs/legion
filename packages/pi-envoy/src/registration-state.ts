@@ -3,6 +3,7 @@ import {
   EnvoyApiError,
   type EnvoyClient,
   newClientInstanceID,
+  parseLegionLaunch,
   type RoleClaimRetryState,
   roleHeldBy,
   type SubscribeInput,
@@ -410,6 +411,7 @@ export interface RegistrationState {
 
 export function createRegistrationState(deps: RegistrationStateDeps): RegistrationState {
   const clientInstanceID = newClientInstanceID();
+  const legionLaunch = parseLegionLaunch(process.env["LEGION_GENERATION"]);
 
   // The one role this process holds at the listener, and the session id the listener names for
   // it, which a pass that keeps the role for another session supersedes by naming it.
@@ -494,7 +496,11 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     deps.roleTopics.registered(input.topics);
     return deps
       .client()
-      .subscribe({ ...input, clientInstanceID })
+      .subscribe({
+        ...input,
+        clientInstanceID,
+        ...(legionLaunch === undefined ? {} : { legionLaunch }),
+      })
       .then((result) => {
         registeredFor = input.sessionID;
         registeredAt = Date.now();

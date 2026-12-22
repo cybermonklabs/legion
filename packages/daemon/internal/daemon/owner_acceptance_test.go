@@ -543,19 +543,10 @@ func TestAnOwnersBackstopDoesNotMatchAnotherClaimOfItsRole(t *testing.T) {
 	}
 }
 
-// An owner's launch tells its acceptance again only to a session that was not told it. The mark
-// of whom the owner-step reached (record.Store.MarkOwnerStepTold, which the outbox writes at the
-// publish by ownerToldMark) names the owner's session ses-owner at launch 1. Then:
-//
-//   - a ready of launch 2 in the same session, a relaunch that resumed it, tells nothing;
-//   - a ready in a fresh session is told the acceptance once;
-//   - a ready of a launch that does not resume the session told, where the mark names a launch
-//     and no session, is told once, and a ready of the launch the mark names tells nothing;
-//   - the launch after the operator's retry of the failed owner is told once, whatever session it
-//     resumes, since the failure forgets the mark (workflow's forgetOwnerTold).
-//
-// The control: a catch-up that reads no mark tells every launch, the one that resumed the session
-// told among them.
+// A forward admitted to one launch is not proof that a resumed session read the notice before
+// that launch ended. A new launch gets the outstanding acceptance once, even when it resumes
+// the session. The launch already told and an older session-only receipt still suppress repeats.
+// An operator retry clears the mark, so its launch also gets the outstanding acceptance.
 func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
@@ -577,13 +568,32 @@ func TestALaunchTellsTheOwnersAcceptanceAgainOnlyToASessionNotToldIt(t *testing.
 	}
 	idle := ownerAt{state: supervise.StateIdle, stepped: base.Add(-time.Minute), started: base.Add(-time.Hour)}
 
-	t.Run("a relaunch that resumed the session told", func(t *testing.T) {
+	t.Run("a relaunch that resumed the session", func(t *testing.T) {
 		t.Parallel()
 		r := newOwnerRig(t, idle)
 		mark(r, ownerToldMarkOf(1, "ses-owner"))
 		ready(r, "ready-2", 2)
+		ready(r, "ready-2-again", 2)
+		if told, _ := r.told(); told != 1 {
+			t.Fatalf("a replacement in the same session queued %d owner-steps, want one", told)
+		}
+	})
+	t.Run("the same registration", func(t *testing.T) {
+		t.Parallel()
+		r := newOwnerRig(t, idle)
+		mark(r, ownerToldMarkOf(1, "ses-owner"))
+		ready(r, "ready-1", 1)
 		if told, _ := r.told(); told != 0 {
-			t.Fatalf("the ready in the session told queued %d owner-steps, want none", told)
+			t.Fatalf("readiness at the launch already told queued %d owner-steps, want none", told)
+		}
+	})
+	t.Run("a legacy receipt that named only the session", func(t *testing.T) {
+		t.Parallel()
+		r := newOwnerRig(t, idle)
+		mark(r, record.OwnerTold{Session: "ses-owner"})
+		ready(r, "ready-2", 2)
+		if told, _ := r.told(); told != 0 {
+			t.Fatalf("a legacy receipt of the same session queued %d owner-steps, want none", told)
 		}
 	})
 	t.Run("a fresh session", func(t *testing.T) {
@@ -641,7 +651,7 @@ func markOwnerStepTold(ctx context.Context, tx pgx.Tx, records record.Store, iss
 // ownerToldMarkOf is the mark the outbox writes for a publish the listener forwarded to session,
 // read from the owner's claim at launch in that session (ownerToldMark).
 func ownerToldMarkOf(launch uint64, session string) record.OwnerTold {
-	told, _ := ownerToldMark(supervise.Claim{Generation: launch, Session: session}, session)
+	told, _ := ownerToldMark(supervise.NoticeRegistration{Generation: launch, Session: session}, session)
 	return told
 }
 

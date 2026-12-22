@@ -642,6 +642,8 @@ export type SubscribeInput = {
    * it, and a deregistration carrying it deletes only an entry that is this instance's.
    */
   readonly clientInstanceID?: string;
+  /** The Legion daemon launch this process was started for, when it is a Legion worker. */
+  readonly legionLaunch?: number;
   /** The plugin this session registers through (its npm package name) and that plugin's build,
    * sent on every registration so the listener's session list shows which build each session
    * runs. */
@@ -666,6 +668,13 @@ export function newClientInstanceID(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) =>
     byte.toString(16).padStart(2, "0")
   ).join("");
+}
+
+/** Parse LEGION_GENERATION without treating an unset or invalid launch as a registration. */
+export function parseLegionLaunch(value: string | undefined): number | undefined {
+  if (value === undefined || !/^[1-9][0-9]*$/.test(value)) return undefined;
+  const launch = Number(value);
+  return Number.isSafeInteger(launch) ? launch : undefined;
 }
 
 export type UnsubscribeInput = {
@@ -1623,6 +1632,7 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
     // caller has none so an older listener sees an unchanged body. The listener stores it
     // on the registry entry, where a soft role claim and a deregistration compare it.
     ...(input.clientInstanceID === undefined ? {} : { client_instance_id: input.clientInstanceID }),
+    ...(input.legionLaunch === undefined ? {} : { legion_launch: input.legionLaunch }),
     // Where this session process actually runs (machineID(): ENVOY_MACHINE_ID, falling
     // back to the kernel hostname), sent on every subscribe and heartbeat (registerSession
     // re-subscribes on each tick). The listener stores it separately from the registering

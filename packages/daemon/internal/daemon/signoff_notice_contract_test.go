@@ -171,7 +171,7 @@ func TestOwnerStepNoticeWaitsForACompatibleSignOffPlugin(t *testing.T) {
 func observeOwnerStepPublishRegistration(t *testing.T, proof liveProof, floor int) string {
 	t.Helper()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodPost && req.URL.Path == "/v1/messages/publish" {
+		if req.Method == http.MethodPost && (req.URL.Path == "/v1/messages/publish" || req.URL.Path == "/v1/messages/publish-registered") {
 			body, err := io.ReadAll(req.Body)
 			var publish listenerPublish
 			if err != nil || json.Unmarshal(body, &publish) != nil {
@@ -184,7 +184,8 @@ func observeOwnerStepPublishRegistration(t *testing.T, proof liveProof, floor in
 			if token, role := strings.CutPrefix(publish.Topic, notify.RoleTopicPrefix); role &&
 				json.Unmarshal([]byte(publish.Payload), &notice) == nil && notice.Kind == record.OwnerStepNotice {
 				c, found, err := proof.st.ReadClaim(req.Context(), claim.Token(token))
-				if err != nil || !found || c.PluginContract < floor || supervise.Unregistered(c.State) || c.Locator == nil {
+				if err != nil || !found || c.PluginContract < floor || supervise.Unregistered(c.State) || c.Locator == nil ||
+					publish.ExpectedHolder != c.Session || publish.ExpectedLaunch != c.Generation {
 					t.Errorf("owner-step published to %s before a compatible registration: state %s, contract %d, need at least %d (claim found %t, read error %v)",
 						token, c.State, c.PluginContract, floor, found, err)
 				}

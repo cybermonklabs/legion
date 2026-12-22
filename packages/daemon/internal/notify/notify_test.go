@@ -52,6 +52,47 @@ func TestStateTopicIsTheContractsStateSubject(t *testing.T) {
 	}
 }
 
+func TestPublishRegisteredNeverFallsBackToAnUnboundPublish(t *testing.T) {
+	t.Parallel()
+	const session = "ses_owner"
+	for _, tc := range []struct {
+		name, body string
+		status     int
+	}{
+		{"older listener", `{"error":"not found"}`, http.StatusNotFound},
+		{"changed registration", `{"error":"holder changed"}`, http.StatusConflict},
+		{"wrong recipient", `{"holder":"ses_other"}`, http.StatusOK},
+		{"admitted recipient", `{"holder":"ses_owner"}`, http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request listenerwire.PublishRequest
+				err := json.NewDecoder(r.Body).Decode(&request)
+				if r.URL.Path != listenerwire.PublishRegisteredRoute || err != nil ||
+					request.ExpectedHolder != session || request.ExpectedLaunch != 5 ||
+					request.Keep == nil || *request.Keep || request.Handoff == nil || *request.Handoff {
+					t.Errorf("publish = %s %+v (%v), want a bound publish with no keep or handoff", r.URL.Path, request, err)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			holder, err := New(server.URL, "").PublishRegistered(t.Context(), RoleTopicPrefix+"owner", "acceptance",
+				map[string]string{"task": "a"}, "legion-outbox:9", Registration{Session: session, Launch: 5})
+			if tc.name == "admitted recipient" {
+				if err != nil || holder != session {
+					t.Fatalf("publish = %q, %v, want the admitted session", holder, err)
+				}
+				return
+			}
+			if err == nil || holder != "" || errors.Is(err, ErrRegistrationChanged) != (tc.status == http.StatusConflict) {
+				t.Fatalf("publish = %q, %v, want a refusal with no accepted recipient", holder, err)
+			}
+		})
+	}
+}
+
 // A publish the listener refuses for the message itself, 400 for a field or a topic it does not
 // take and 413 for a message larger than NATS takes whole, each with its own JSON error
 // (writeJSONError, writeNATSError, packages/envoy/cmd/listener/api.go), is told apart from every

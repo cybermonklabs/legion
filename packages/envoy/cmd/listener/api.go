@@ -1769,6 +1769,13 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if isRole {
 			keepRole = lane
 		}
+		bound := request.ExpectedHolder != "" || request.ExpectedLaunch != 0
+		if (bound || r.URL.Path == listenerwire.PublishRegisteredRoute) &&
+			(!isRole || request.ExpectedHolder == "" || request.ExpectedLaunch == 0 ||
+				request.Keep == nil || *request.Keep || request.KeepFor != "" || !optedOutOfHandoff(request.MessageBody)) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest, "a registered role publish needs its holder and launch and cannot be kept or handed off")
+			return
+		}
 		keepFor, refused := parseKeepFor(w, r, d, record, request.KeepFor, keepRole)
 		if refused {
 			return
@@ -5053,6 +5060,7 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
 	v1.HandleFunc(sendRoute, sendHandler(d, logger))
 	v1.HandleFunc(publishRoute, publishHandler(d, logger))
+	v1.HandleFunc(listenerwire.PublishRegisteredRoute, publishHandler(d, logger))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")
 	})

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,10 +19,62 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
+
+func TestAnUnmeetableAcceptanceFloorDoesNotHoldLaterNotices(t *testing.T) {
+	t.Parallel()
+	issue := ownerRoot(phase.Accepting, "needs_review")
+	b := newOwnerBase(t, issue)
+	at := b.at.Add(time.Minute)
+	token := mustClaimToken(t, issue.Key, claim.RoleArchitect)
+	seedAcceptanceRun(t, b.pool, issue.Key, "default", 1, token, record.RunOpen, b.at)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	if _, _, err := createPinnedForTest(t, sup, b.ctx, supervise.Claim{
+		Token: token, Project: "legion", Tree: issue.Tree, Issue: issue.Key, Role: claim.RoleArchitect,
+		Generation: 1, State: supervise.StateIdle, Session: "ses-owner", PluginContract: api.AcceptancePluginContract() - 1,
+		Locator: &runtime.Locator{Runtime: runtime.RuntimeTmux, Claim: token, Incarnation: "4242:1",
+			Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}},
+	}, ""); err != nil {
+		t.Fatal(err)
+	}
+	enqueueOutbox(t, b.pool, b.records, mustOutboxRow(t, issue.Key, ownerStepOf("default", 1, 0), b.at))
+	publisher := &outboxPublisher{}
+	r := ownerRunner(b.pool, b.records, publisher, sup, func() time.Time { return at })
+	log := &syncBuffer{}
+	r.log = slog.New(slog.NewTextHandler(log, nil))
+	if err := r.RunOnce(b.ctx); err != nil {
+		t.Fatal(err)
+	}
+	var stalled string
+	if err := b.pool.QueryRow(b.ctx, `select last_error from outbox where payload->>'kind' = 'owner-step'`).Scan(&stalled); err != nil ||
+		!strings.Contains(stalled, "cannot install a qualifying plugin") {
+		t.Fatalf("the acceptance should wait for a plugin this launcher cannot install; stored error %q (%v)", stalled, err)
+	}
+	if calls := publisher.publishes(); len(calls) != 0 {
+		t.Fatalf("published the acceptance to an incompatible plugin: %+v", calls)
+	}
+	enqueueOutbox(t, b.pool, b.records, mustOutboxRow(t, issue.Key, record.Notice{Kind: "design-approved", Version: 3}, at))
+	if err := r.RunOnce(b.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls := publisher.publishes(); len(calls) != 1 || calls[0].message != noticeSummary("design-approved", issue.Key) {
+		t.Fatalf("published %+v, want the later design notice while the acceptance stays queued", calls)
+	}
+	if count := outboxRows(t, b.pool); count != 1 {
+		t.Fatalf("%d rows still queued, want only the incompatible acceptance", count)
+	}
+	at = at.Add(time.Minute)
+	if err := r.RunOnce(b.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(log.String(), "outbox owner-step waits for an unavailable plugin"); got != 1 {
+		t.Fatalf("logged the unavailable plugin %d times across two attempts, want one:\n%s", got, log.String())
+	}
+}
 
 // sweep is the real silence sweep (tellSilentPhaseWorkers) at the moment at over the owner's
 // claim, idle and silent since stepped, with the open runs the workflow reads (openRuns), each fact

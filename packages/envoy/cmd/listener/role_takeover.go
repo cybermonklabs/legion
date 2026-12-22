@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/store"
 )
 
@@ -785,6 +786,10 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		if err != nil {
 			return stop(fmt.Errorf("read %s after %d: %w", agent, next, err))
 		}
+		if message.Keep.BoundInstance != "" {
+			next = message.Sequence + 1
+			continue
+		}
 		frame, kind := takenFrame(message.Data, record.Role, record.Previous, handover)
 		if kind == takenRoleCopy && message.Time.Before(base.Add(-keptCopyWindow(message))) {
 			kind = takenNone
@@ -1233,7 +1238,8 @@ type roleFrameResult struct {
 // lane. It does not write takeover records on a claim, release or reap either, so withholding a
 // frame from its former holder would lose it. The edge sends it under the message's event ID.
 func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg bus.SessionMessage, reserve func() bool) roleFrameResult {
-	if m.cfg.edge != nil {
+	bound := msg.Header.Get(bus.BoundInstanceHeader)
+	if m.cfg.edge != nil && bound == "" {
 		return roleFrameResult{}
 	}
 	frame, err := readRoleFrame(msg.Data)
@@ -1254,6 +1260,22 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 			slog.Uint64("stream_seq", msg.StreamSeq),
 			slog.String("error", errors.Join(err, nakErr).Error()))
 		return roleFrameResult{handled: true, nakUntil: until}
+	}
+	if bound != "" {
+		result, err := roles.ResolveHolder(ctx, leaderRoleClaims{m.registry}, leaderHolderSessions{m.sessions, m.clk()}, role)
+		if err == nil && result.State == roles.Live && result.Holder == sessionID &&
+			result.HolderClientInstanceID == bound && result.Entry.ClientInstanceID == bound {
+			return roleFrameResult{}
+		}
+		if reserve != nil && !reserve() {
+			return roleFrameResult{}
+		}
+		if err != nil {
+			return giveBack("the bound registration could not be read", err)
+		}
+		// A bound forward is never copied to the next holder. The daemon can tell the
+		// still-open acceptance again when a compatible replacement registers.
+		return roleFrameResult{handled: true, ended: msg.Ack() == nil}
 	}
 	holder, err := relayClaimHolder(ctx, m.cfg, role)
 	if err == nil && holder == sessionID {

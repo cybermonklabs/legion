@@ -267,7 +267,10 @@ func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
 		if err := w.booted(ctx, bootID); err != nil {
 			return err
 		}
-		return w.repairOwnersAcceptances(ctx)
+		if err := w.repairOwnersAcceptances(ctx); err != nil {
+			return err
+		}
+		return w.reissueOpenAcceptances(ctx)
 	})
 }
 
@@ -422,6 +425,16 @@ func (w *workflowRuntime) repairOwnersAcceptances(ctx context.Context) error {
 	id := "owners-acceptance-repair:" + w.dispatchProject
 	if _, err := intake.ApplyFact(ctx, w.pool, "daemon", id, intake.OwnersAcceptanceRepair{}, w.handlers...); err != nil {
 		return fmt.Errorf("repair the owners' acceptances of %s a release before left: %w", w.dispatchProject, err)
+	}
+	return nil
+}
+
+// The schema is shared by projects that upgrade independently. Only this project's new daemon
+// can make its existing acceptances require the plugin that sends a read commit.
+func (w *workflowRuntime) reissueOpenAcceptances(ctx context.Context) error {
+	id := "owner-sign-off-upgrade:" + w.dispatchProject
+	if _, err := intake.ApplyFact(ctx, w.pool, "daemon", id, intake.OwnerSignOffUpgrade{}, w.handlers...); err != nil {
+		return fmt.Errorf("reissue open acceptances in %s for sign-off at a commit: %w", w.dispatchProject, err)
 	}
 	return nil
 }

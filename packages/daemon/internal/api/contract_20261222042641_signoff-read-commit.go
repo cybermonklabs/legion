@@ -10,9 +10,5 @@ func init() {
 }
 
 func AcceptancePluginContract() int {
-	number, ok := ContractNumber(signoffReadCommitContract)
-	if !ok {
-		panic("the daemon's contract order does not name the acceptance entry")
-	}
-	return number
+	return entryNumber(signoffReadCommitContract)
 }

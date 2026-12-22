@@ -276,6 +276,10 @@ type SendRequest struct {
 	KeepFor string `json:"keep_for,omitempty"`
 }
 
+// PublishRegisteredRoute uses the ordinary role publisher but requires a checked registration.
+// An earlier listener does not serve this path and cannot publish the notice without the check.
+const PublishRegisteredRoute = "/v1/messages/publish-registered"
+
 // PublishRequest is the body of POST /v1/messages/publish. With no live role holder and no
 // successful handoff, Keep false asks the listener to return 404 without keeping the message.
 // Keep defaults to true. With no live holder or successful handoff, an otherwise eligible
@@ -290,6 +294,10 @@ type PublishRequest struct {
 	MessageBody
 	Topic string `json:"topic,omitempty"`
 	Keep  *bool  `json:"keep,omitempty"`
+	// A bound publish targets only this session and Legion launch. It cannot be kept or
+	// handed to another holder. Use PublishRegisteredRoute so old listeners fail closed.
+	ExpectedHolder string `json:"expected_holder,omitempty"`
+	ExpectedLaunch uint64 `json:"expected_launch,omitempty"`
 	// ConnectedOnly asks for a role with no live holder to be refused (409), with nothing
 	// handed off or kept, as SendRequest.ConnectedOnly refuses a stopped target. Only a
 	// role publish can set it; absent, nothing changes.
@@ -748,6 +756,8 @@ type SubscribeRequest struct {
 	// instance from another instance's live session. Empty for a client whose plugin predates the
 	// field.
 	ClientInstanceID string `json:"client_instance_id,omitempty"`
+	// LegionLaunch is the daemon launch generation from the worker's environment.
+	LegionLaunch uint64 `json:"legion_launch,omitempty"`
 	// Delivery asks for consumer delivery. A registration that asks for none is refused 409 with
 	// reason not_requested, unless its client is @sjawhar/pi-envoy 14.1.0 or later, which reads
 	// its relay subject unasked: that one is given its consumer as if it had asked (the

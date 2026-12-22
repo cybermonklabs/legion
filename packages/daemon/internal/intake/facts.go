@@ -3099,6 +3099,12 @@ type OwnersAcceptanceRepair struct{}
 
 func (OwnersAcceptanceRepair) namedIssue() (string, bool) { return "", false }
 
+// OwnerSignOffUpgrade reissues open acceptances when this project's daemon first requires
+// the commit the owner read. Its project-scoped event id keeps repeated boots from reissuing them.
+type OwnerSignOffUpgrade struct{}
+
+func (OwnerSignOffUpgrade) namedIssue() (string, bool) { return "", false }
+
 // CheckReport is the checking role's report on one look of its issue's production check:
 // the `legion` tool's `handoff_complete` on an issue whose check is open (api/handoff.go),
 // carrying no commit. Verdict is pass, pending or fail; Summary is what the agent saw. Look is

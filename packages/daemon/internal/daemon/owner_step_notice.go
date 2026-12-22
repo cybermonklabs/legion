@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -17,6 +19,9 @@ import (
 
 // ownerStepStaleLine is the line of an owner-step that finished undelivered (deliverNotice).
 const ownerStepStaleLine = "outbox owner-step finished undelivered: its acceptance no longer runs"
+
+// This retry is still owed, but does not order unrelated notices behind work it cannot deliver.
+const ownerStepPluginUnavailable = "owner acceptance plugin unavailable:"
 
 // ownerStepRuns says whether the notice's stored run of the current generation remains open
 // and the issue stands unheld. An ended run or a held issue makes the notice stale.
@@ -37,41 +42,33 @@ func (r *outbox) ownerStepRuns(ctx context.Context, issue string, generation uin
 	return runs, nil
 }
 
-func (r *outbox) admitOwnerStep(ctx context.Context, row record.OutboxRow, issue record.Issue, architect claim.Token, notice record.Notice) error {
-	if r.supervisor == nil {
-		return nil
-	}
+func (r *outbox) admitOwnerStep(ctx context.Context, row record.OutboxRow, issue record.Issue, architect claim.Token, notice record.Notice) (supervise.NoticeRegistration, error) {
 	machine, ok := r.supervisor.Machine(architect)
 	if !ok {
-		return fmt.Errorf("%w: notice row %d waits for %s to register", errNoticeWaits, row.ID, architect)
+		return supervise.NoticeRegistration{}, fmt.Errorf("%w: notice row %d waits for %s to register", errNoticeWaits, row.ID, architect)
 	}
-	// A notice from before the release, including one made by the migration, has no number.
-	// Resolve it here because the deployment's build orders the registered entries.
-	floor := max(notice.MinPluginContract, api.AcceptancePluginContract())
+	floor := api.AcceptancePluginContract()
 	step := *notice.OwnerStep
-	ready, err := machine.AdmitNotice(ctx, floor, func(ctx context.Context) (bool, error) {
+	checked, ready, err := machine.AdmitNotice(ctx, floor, func(ctx context.Context) (bool, error) {
 		return r.ownerStepRuns(ctx, issue.Key, issue.Generation, step)
 	})
 	if ready {
-		return nil
+		return checked, nil
+	}
+	var unavailable *supervise.PluginContractUnavailable
+	if errors.As(err, &unavailable) && !unavailable.InstallUnknown {
+		if !strings.HasPrefix(row.LastError, ownerStepPluginUnavailable) {
+			r.log.Warn("outbox owner-step waits for an unavailable plugin",
+				"row", row.ID, "issue", row.Issue, "claim", architect, "registered", unavailable.Registered, "required", unavailable.Required)
+		}
+		return supervise.NoticeRegistration{}, routineWaiting{
+			err: fmt.Errorf("%s %w: %w", ownerStepPluginUnavailable, errNoticeWaits, err),
+		}
 	}
 	if err != nil {
-		return fmt.Errorf("%w: notice row %d needs %s on plugin contract %d: %w", errNoticeWaits, row.ID, architect, floor, err)
+		return supervise.NoticeRegistration{}, fmt.Errorf("%w: notice row %d needs %s on plugin contract %d: %w", errNoticeWaits, row.ID, architect, floor, err)
 	}
-	return fmt.Errorf("%w: notice row %d waits for %s on plugin contract %d", errNoticeWaits, row.ID, architect, floor)
-}
-
-func (r *outbox) restoreOwnerStepText(ctx context.Context, issue record.Issue, step record.NoticeStep) (string, error) {
-	if r.engine == nil {
-		return "", fmt.Errorf("cannot compose the acceptance notice of %s without the workflow engine", issue.Key)
-	}
-	var text string
-	err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		text, err = r.engine.ResumeOwnerAcceptance(ctx, tx, issue, step)
-		return err
-	})
-	return text, err
+	return supervise.NoticeRegistration{}, fmt.Errorf("%w: notice row %d waits for %s on plugin contract %d", errNoticeWaits, row.ID, architect, floor)
 }
 
 // ownerStepTold records on the run step names whom its owner-step reached
@@ -81,7 +78,7 @@ func (r *outbox) restoreOwnerStepText(ctx context.Context, issue record.Issue, s
 // (workflow's claimReady): between the publish and the row's deletion the row itself is still
 // queued, which that ready reads as the acceptance being told already. A mark that names nobody
 // records nothing. It writes no end of the notice: the row's finish writes that (finishOwnerStep).
-func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.NoticeStep, told supervise.Claim, recipient string) error {
+func (r *outbox) ownerStepTold(ctx context.Context, issue string, step record.NoticeStep, told supervise.NoticeRegistration, recipient string) error {
 	mark, ok := ownerToldMark(told, recipient)
 	if !ok {
 		return nil
@@ -154,22 +151,14 @@ func (r *outbox) finishOwnerStep(ctx context.Context, tx pgx.Tx, row record.Outb
 	return r.records.MarkOwnerStepEnded(ctx, tx, run.Ref, r.now())
 }
 
-// ownerToldMark is the one rule of whom an owner-step reached (record.OwnerTold): recipient, the
-// session the listener says it forwarded the publish to (notify.HTTPPublisher.Publish), where
-// it names one. told, the owner's claim as it was read before the publish, adds its launch only
-// where that claim runs in recipient's session: a relaunch into a fresh session during the
-// publish can hand the role to the fresh session before the listener forwards, and the claim read
-// before names the session it left, whose launch is not the fresh session's. So the fresh session
-// is recorded, by its session alone, and its ready tells it nothing more. A listener that names
-// no recipient leaves told alone, launch and session, so the same relaunch then tells the fresh
-// session the acceptance once more: a repeat, never an acceptance left untold. The catch-up
-// decides a mark that names a session by that session alone, and only a mark with no session, a
-// claim that recorded none, by its launch (workflow's toldThisSession). ok is false for a mark that
-// names nobody, which records nothing, so the owner's next ready tells the acceptance again.
-func ownerToldMark(told supervise.Claim, recipient string) (record.OwnerTold, bool) {
+// ownerToldMark records the admitted launch and session on a bound publish's receipt. A notice
+// with no admitted launch can only record its recipient, as earlier rows did.
+func ownerToldMark(told supervise.NoticeRegistration, recipient string) (record.OwnerTold, bool) {
 	mark := record.OwnerTold{Launch: told.Generation, Session: told.Session}
-	if recipient != "" && !told.HoldsSession(recipient) {
-		mark = record.OwnerTold{Session: recipient}
+	if told.Session == "" {
+		mark.Session = recipient
+	} else if recipient != told.Session {
+		return record.OwnerTold{}, false
 	}
 	return mark, mark != record.OwnerTold{}
 }

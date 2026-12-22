@@ -13,19 +13,25 @@ The replacement's first task prompt gives the relaunch record before the task in
 The work never goes to the older plugin: a daemon that cannot install a plugin at the minimum leaves the process running and the work owed.
 A registration below the minimum is accepted, a launch's included, and keeps its recorded contract: the work's delivery decides the relaunch, which runs once for that work, and a relaunched process that still registers below the minimum is not relaunched again; its ready logs `supervise: the ready process cannot take the work it owes; the work stays owed` (`registered`, `required`) and the work stays owed.
 
-The notice for an owner's acceptance carries the number of entry `20261222042641` (`signoff-read-commit`).
-The daemon keeps that notice queued until the owner registers a plugin that can send the commit it read.
-The upgrade queues a notice for each open acceptance that has none waiting.
+The daemon uses entry `20261222042641` (`signoff-read-commit`) to decide which plugin can receive an owner's acceptance.
+The notice waits until the owner registers a compatible plugin and that launch holds the owner's role in Envoy.
+An incompatible owner restarts with the notice.
+On its first boot after upgrade, each project's daemon tells its open acceptances again if they have no notice waiting.
+The shared schema migration queues no notices.
+Upgrade the Envoy listener before the daemon.
+An older listener does not accept a publish bound to a registration, so the daemon keeps the notice queued instead of sending it without the check.
 
 When pacing is configured, a task's relaunch uses a `launch` wake; the boot's and the sweep's relaunch of a ready claim that holds such work uses `plugin-refresh`.
 `claimsToRefresh` counts the ready claims that hold work above their recorded contract; `wakesWaiting` lists queued wakes.
 A claim waiting in the pacing can appear in both.
 
-The lane opens no plugin update round. Boot ends any plugin round an earlier daemon left, which releases its held task.
+The lane opens no plugin update round.
+Boot ends any plugin round an earlier daemon left, which releases its held task.
 Pod update rounds are separate: they still ask workers to push and finish or stop background work before replacing the pod.
 
 A relaunch logs `supervise: the process speaks another plugin contract; relaunching it onto the current plugin`, with `claim`, `incarnation`, `pluginContract`, `daemonApiVersion` and `trigger` (`boot`, `sweep`, `registration`, `task` or `notice`).
-A suspended claim resumes on the current plugin. An unfinished launch also moves on its own registration.
+A suspended claim resumes on the current plugin.
+An unfinished launch also moves on its own registration.
 
 Under Kubernetes that relaunch keeps an issue pod
 — even one built from another image — rather than replacing it, and it keeps the controller's pod unless that pod was built on another image, runs as another ServiceAccount, or holds a role Secret whose GitHub default owner the controller's bundle no longer holds (below):

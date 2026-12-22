@@ -95,6 +95,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"DaemonBooted":                DaemonBooted{},
 		"CutoverMergerRepair":         CutoverMergerRepair{},
 		"OwnersAcceptanceRepair":      OwnersAcceptanceRepair{},
+		"OwnerSignOffUpgrade":         OwnerSignOffUpgrade{},
 		"ListenerWake":                ListenerWake{},
 	}
 	for name, fact := range namesOne {
