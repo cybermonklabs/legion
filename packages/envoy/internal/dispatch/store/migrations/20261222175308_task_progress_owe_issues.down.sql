@@ -7,10 +7,10 @@
 -- can simply be run again. It also takes the migration's version off schema_migrations, so the next
 -- boot of any build that carries the migration applies it again through the migration runner, with
 -- the runner's own lock timeout and retries. The rollbacks of the task-progress triggers run
--- 20261222114408, then 20261222114407, then 20261222114406's, which drops the function both
+-- 20261222175308, then 20261222175307, then 20261222175306's, which drops the function both
 -- triggers run.
 begin;
 set local lock_timeout = '2s';
 drop trigger if exists task_progress_owe_issues on issues;
-delete from schema_migrations where version = 20261222114408;
+delete from schema_migrations where version = 20261222175308;
 commit;
