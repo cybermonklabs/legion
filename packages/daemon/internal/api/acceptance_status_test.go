@@ -939,7 +939,7 @@ func TestACloseRootRefusedByTheParentStatusRuleNamesTheChildrenThatHoldIt(t *tes
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, OperatorToken: testOperatorToken, Controller: h.store,
 		Grants: credential.New(nil), Pool: h.store.Pool(), Record: record.NewStore(), Handlers: []intake.Handler{facts},
-		Dispatch: dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", nil)), Acceptance: &acceptanceJudge{},
+		Dispatch: dispatch.New(server.URL, DaemonAPIVersion(), dispatch.BearerTransport("dispatch-test-token", nil)), Acceptance: &acceptanceJudge{},
 	}).Handler
 	seedTree(t, h, "LEGION-208", "LEGION-209")
 	recordSaw(t, h, "LEGION-208", "todo", "todo", 7)

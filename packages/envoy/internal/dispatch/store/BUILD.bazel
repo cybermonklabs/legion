@@ -88,6 +88,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/oplimit",
         "//packages/envoy/pgdsn",

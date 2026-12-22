@@ -217,7 +217,7 @@ const issueUploadRoute = http.MethodPost + " /api/v1/issues/{key}/artifacts"
 // keyed upload, the handler's for an unkeyed one), and a malformed Idempotency-Key to the keyed
 // layer's 400, which spools no body either and refuses the request's form before anything is
 // looked up. An issue of a project the caller does not read now (callerReads) is refused as one no
-// row holds, closed or open, as the document check further in refuses it (withinSeenDocument).
+// row holds, closed or open, as the sight gate in front of it answers it (holdToSight).
 //
 // The refusal stands in for the handler, so it answers only a request whose handler would run. A
 // repeat under a key the keyed layer answers itself (requestKeyAnswersItself) - its first upload's
@@ -3910,7 +3910,10 @@ func (s *server) nextArtifactSlug(ctx context.Context, q queryer, target artifac
 // Deps.TestHooksEnabled is set, so a browser-test harness can truncate its database between
 // scenarios with no document the previous scenario had open still writing to it. It answers only
 // once every process has closed its documents (runTestHookEverywhere): a room still open on
-// another process would write to the tables the harness truncates next.
+// another process would write to the tables the harness truncates next. It stops the settlements
+// still armed on a timer rather than running them (docs.Service.Quiesce), so a document that owed
+// one still owes it afterwards, and a test that needs the document settled loads its room, whose
+// load arms the settlement again.
 func (s *server) quiesceDocuments(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
