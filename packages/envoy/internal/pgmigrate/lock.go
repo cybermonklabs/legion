@@ -1560,7 +1560,7 @@ func watchInterval(timeout time.Duration) time.Duration { return timeout / watch
 // $1 is waiting for, and the row they are read from, its one ungranted lock in pg_locks, if any.
 const (
 	lockWaitColumns = `
-	select w.locktype, w.mode, coalesce(w.relation::regclass::text, w.locktype),
+	select w.locktype, w.mode, coalesce(w.relation::text, w.locktype),
 		coalesce((
 			select json_agg(json_build_object(
 				'pid', a.pid, 'user', a.usename, 'application', a.application_name,
