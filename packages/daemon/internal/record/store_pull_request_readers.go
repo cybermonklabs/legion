@@ -1067,7 +1067,8 @@ func latestRunPullRequest(ctx context.Context, tx pgx.Tx, task TaskID, place Tas
 	var repo *string
 	var number *int
 	err := tx.QueryRow(ctx, `select pr_repo, pr_number from step_starts
-		where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 order by starts desc limit 1`,
+		where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and auxiliary_read is null
+		order by starts desc limit 1`,
 		task.issue, int64(task.generation), task.id, place.Kind, place.Position).Scan(&repo, &number)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):

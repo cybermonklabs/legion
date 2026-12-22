@@ -130,6 +130,12 @@ type RunEntry struct {
 	MovedBack bool
 }
 
+// AuxiliaryRead stays on the run whose exact input heads the worker was asked to read.
+type AuxiliaryRead struct {
+	Head   string            `json:"head"`
+	Inputs map[string]string `json:"inputs"`
+}
+
 // RunPullRequest is the pull request a run names: the own pull request of its branch (Run.Branch),
 // by its repository and its number.
 type RunPullRequest struct {
@@ -228,6 +234,7 @@ type Run struct {
 	StartCommit   string
 	EndCommit     string
 	Wait          *RunWait
+	AuxiliaryRead *AuxiliaryRead
 }
 
 // ClaimOf is the claim that runs r, and true, where that claim is a claim of project, the project's
@@ -267,7 +274,7 @@ func RunOfStep(runs []Run, issue string, step RunningStep) (Run, bool) {
 	}
 	place := at.StepPlace(step.Task)
 	for _, run := range runs {
-		if run.Ref.Issue() == issue && run.Ref.Place() == place {
+		if run.AuxiliaryRead == nil && run.Ref.Issue() == issue && run.Ref.Place() == place {
 			return run, true
 		}
 	}
@@ -330,6 +337,7 @@ type RunStart struct {
 	// PullRequestRead distinguishes a decided nil from a start that leaves the choice to the store.
 	PullRequestRead bool
 	PullRequest     *PullRequest
+	AuxiliaryRead   *AuxiliaryRead
 }
 
 // runRoleSQL is the role a run's step runs as, over row, the SQL name of its step_starts row: the
@@ -467,7 +475,7 @@ func stepStandsFence(issue, generation, token, current, taskMatches string) stri
 			from plan_tasks t
 			join plan_steps lead on lead.issue = t.issue and lead.generation = t.generation
 				and lead.task = t.task and lead.position = t.position
-			where t.issue = r.issue and t.generation = r.generation and t.task = r.task
+			where r.auxiliary_read is null and t.issue = r.issue and t.generation = r.generation and t.task = r.task
 				and t.running_kind = 'step' and r.kind = 'step' and r.place >= t.position
 				and exists (select 1 from plan_steps following where following.issue = t.issue
 					and following.generation = t.generation and following.task = t.task
@@ -505,7 +513,8 @@ func queuedStartStandsSQL(row string) string {
 	return `exists (select 1 from issues current_issue where current_issue.key = ` + row + `.issue
 		and current_issue.generation = ` + generation + ` and ` +
 		stepStandsFence(row+".issue", generation, queuedStartClaimSQL(row), row+".payload->>'phase'",
-			` and (`+task+` = '' or r.task = `+task+`)`) + `)`
+			` and (`+task+` = '' or r.task = `+task+`) and (r.auxiliary_read is null or
+				r.entry = coalesce((`+row+`.payload->>'entry')::bigint, 0))`) + `)`
 }
 
 // runColumns is every column of step_starts in the order scanRun reads them, and the role that
@@ -514,7 +523,7 @@ func queuedStartStandsSQL(row string) string {
 var runColumns builtSQL = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
 	entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, started_at, run, record, start_totals,
 	start_commit, end_commit, owner_told_launch, owner_told_session, owner_notice_ended_at, declared_wait,
-	given_pull_known, given_pull_repo, given_pull_number, ` + runRole
+	given_pull_known, given_pull_repo, given_pull_number, auxiliary_read, ` + runRole
 
 // runKey is the condition that names one run's row by its key, on the parameters $1 to $6 (keyArgs).
 const runKey = `issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
@@ -628,22 +637,23 @@ func insertRun(ctx context.Context, tx pgx.Tx, describe string, task TaskID, pla
 	}
 	// Clear the place's obligation in the same statement that opens its next run.
 	run, err := scanRun(tx.QueryRow(ctx, `with cleared_sign_off as (
-		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5)
+		delete from step_sign_offs where issue = $1 and task = $3 and kind = $4 and place = $5 and $22::jsonb is null)
 		insert into step_starts (issue, generation, task, kind, place, starts, claim, started_at, run,
 		record, entry, entry_task, given_task, entry_from, entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number,
-		start_commit, end_commit, given_pull_known, given_pull_repo, given_pull_number, role)
+		start_commit, end_commit, given_pull_known, given_pull_repo, given_pull_number, auxiliary_read, role)
 		select $1::text, $2::bigint, $3::text, $4::text, $5::integer, $6::bigint, $7::text, $8::timestamptz, 'open', $9::jsonb,
 			$10::bigint, $11::text, $12::text, $13::text, $14::boolean,
 			coalesce(given.artifact_id, ''), coalesce(given.version, 0), $15::text, $16::text, $17::integer,
-			$18::text, '', $19::boolean, $20::text, $21::integer,
-			coalesce(nullif($22::text, ''), step_run_role($1, $2, $3, $4, $5))
+			$18::text, '', $19::boolean, $20::text, $21::integer, $22::jsonb,
+			coalesce(nullif($23::text, ''), step_run_role($1, $2, $3, $4, $5))
 		from (select 1) one
 		left join lateral (select plan.artifact_id, plan.version from issue_plans plan
 			where plan.issue = $1 and plan.generation = $2 order by plan.version desc limit 1) given on true
 		returning `+string(runColumns),
 		task.issue, int64(task.generation), task.id, place.Kind, place.Position, starts, string(start.Claim), at, kept,
 		start.Entry.Entry, storetext.Text(start.Entry.Task), storetext.Text(start.Entry.Given), string(start.Entry.From), start.Entry.MovedBack,
-		branch, prRepo, prNumber, textOf(written.StartCommit), start.Entry.GivenPull.Known, start.Entry.GivenPull.Repo, start.Entry.GivenPull.Number, retroRole))
+		branch, prRepo, prNumber, textOf(written.StartCommit), start.Entry.GivenPull.Known, start.Entry.GivenPull.Repo, start.Entry.GivenPull.Number,
+		start.AuxiliaryRead, retroRole))
 	if err != nil {
 		return Run{}, fmt.Errorf("%s: %w", describe, err)
 	}
@@ -696,11 +706,12 @@ func (s *Postgres) RunOfNotice(ctx context.Context, tx pgx.Tx, issue string, ste
 	return run, found, nil
 }
 
-// LatestRun is the latest run of place on issue, the one of the highest count of starts, whatever
-// its generation and its mark, and true; the zero Run and false where the place has none.
+// LatestRun reads the latest ordinary run of the place, whatever its generation and mark. An extra
+// run has its own entry and cannot stand for the task's completion.
 func (s *Postgres) LatestRun(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (Run, bool, error) {
 	run, found, err := scanOptionalRun(tx.QueryRow(ctx, `select `+string(runColumns)+` from step_starts
-		where issue = $1 and task = $2 and kind = $3 and place = $4 order by starts desc limit 1`, issue, place.Task, place.Kind, place.Place))
+		where issue = $1 and task = $2 and kind = $3 and place = $4 and auxiliary_read is null
+		order by starts desc limit 1`, issue, place.Task, place.Kind, place.Place))
 	if err != nil {
 		return Run{}, false, fmt.Errorf("read the latest run of %s %s/%s/%d: %w", issue, place.Task, place.Kind, place.Place, err)
 	}
@@ -722,7 +733,7 @@ func (s *Postgres) OpenRuns(ctx context.Context, tx pgx.Tx, issues []string) ([]
 	return runs, nil
 }
 
-// Runs is the latest run of each place of each of issues, whatever its mark, by issue, task, kind
+// Runs is the latest ordinary run of each place of each of issues, by issue, task, kind
 // and place, in one read: where the latest run of a place stands (workflow's OpenUncountedRuns),
 // and when each place's latest run started (workflow's baselineTold). No issues read nothing.
 func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run, error) {
@@ -730,14 +741,15 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 		return nil, nil
 	}
 	runs, err := queryRuns(ctx, tx, `select distinct on (issue, task, kind, place) `+string(runColumns)+`
-		from step_starts where issue = any($1) order by issue, task, kind, place, starts desc`, issues)
+		from step_starts where issue = any($1) and auxiliary_read is null
+		order by issue, task, kind, place, starts desc`, issues)
 	if err != nil {
 		return nil, fmt.Errorf("read the latest runs of %v: %w", issues, err)
 	}
 	return runs, nil
 }
 
-// LastRunOfRole is the run role works now or worked last on task of issue at generation: an open
+// LastRunOfRole is the ordinary run role works now or worked last on task of issue at generation: an open
 // run first, of open runs the one whose start came last, else the ended run whose start came
 // last. The generation is selected before the run, so a later generation at the same place cannot
 // hide it as Runs does.
@@ -747,7 +759,7 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 // It answers the zero Run and false where role ran nothing at that generation on the named task.
 func (s *Postgres) LastRunOfRole(ctx context.Context, tx pgx.Tx, issue string, generation uint64, task string, role claim.Role) (Run, bool, error) {
 	runs, err := queryRuns(ctx, tx, `select distinct on (task) `+string(runColumns)+` from step_starts
-		where issue = $1 and generation = $2 and ($3 = '' or task = $3) and `+string(runRole)+` = $4
+		where issue = $1 and generation = $2 and ($3 = '' or task = $3) and `+string(runRole)+` = $4 and auxiliary_read is null
 		order by task, run = 'open' desc, started_at desc nulls last, starts desc, kind, place limit 2`,
 		issue, int64(generation), task, string(role))
 	switch {
@@ -1210,7 +1222,7 @@ func scanRun(row pgx.Row) (Run, error) {
 	if err := row.Scan(&run.Ref.task.issue, &generation, &run.Ref.task.id, &run.Ref.kind, &run.Ref.place, &run.Ref.starts, &run.Claim,
 		&run.Entry.Entry, &run.Entry.Task, &run.Entry.Given, &run.Entry.From, &run.Entry.MovedBack, &run.PlanArtifact, &run.PlanVersion,
 		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &run.StartCommit, &run.EndCommit, &launch, &run.OwnerTold.Session, &ended,
-		&waiting, &run.Entry.GivenPull.Known, &run.Entry.GivenPull.Repo, &run.Entry.GivenPull.Number, &run.Role); err != nil {
+		&waiting, &run.Entry.GivenPull.Known, &run.Entry.GivenPull.Repo, &run.Entry.GivenPull.Number, &run.AuxiliaryRead, &run.Role); err != nil {
 		return Run{}, err
 	}
 	run.Ref.task.generation = uint64(generation)

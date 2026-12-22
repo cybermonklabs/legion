@@ -200,6 +200,14 @@ structure Input where
   head : String
   deriving DecidableEq, Repr, Inhabited
 
+/-- `workflow.AuxiliaryRead` (`workflow/types.go:264–268`). A present read has
+a nonempty head, and its input list may be absent or present and empty. -/
+structure AuxiliaryRead where
+  head : String
+  inputs : Option (List Input)
+  headNonempty : head ≠ ""
+  deriving DecidableEq, Repr
+
 structure LineStep where
   phase : Phase
   role : String
@@ -271,6 +279,8 @@ structure Task where
   move into a merge decides from, and names, the moving task's own pull request, never the event's. -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
+  /-- The other tasks the plan names for attestation, distinct from ordinary needs. -/
+  attestationTargets : Option (List String) := none
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -285,6 +295,7 @@ structure Run where
   phase : Phase
   reviewType : Bool
   beforeWait : Bool
+  auxiliaryRead : Option AuxiliaryRead := none
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.ReviewRead` (`review.go`). -/
@@ -328,7 +339,15 @@ structure Owed where
   place : Int64
   role : String
   entry : Int64
+  auxiliary : Bool := false
   deriving DecidableEq, Repr, Inhabited
+
+/-- Go's `workflow.AuxiliaryHandoff` (`workflow/types.go:714–721`). -/
+structure AuxiliaryHandoff where
+  phase : Phase
+  record : String
+  deriving DecidableEq, Repr, Inhabited
+
 structure Handoff where
   word : String
   version : Int64
@@ -338,6 +357,7 @@ structure Handoff where
   verdict : String
   summary : String
   body : String
+  auxiliary : Option AuxiliaryHandoff := none
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.FailedInput` (`attest.go`). -/
@@ -378,6 +398,7 @@ structure Owe where
   controller asks for says. A start held for a busy agent keeps it, its release owes it so,
   and the sessions core reads it when it starts the agent. -/
   fresh : Bool := false
+  auxiliaryRead : Option AuxiliaryRead := none
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.AgentOccupant`: a task of the record's running-step snapshot, the place of the step it runs, and the
@@ -422,6 +443,7 @@ structure OpenRun where
   claim : String
   entry : Int64
   retroOpen : Bool
+  auxiliary : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 structure RoleEntry where
@@ -784,6 +806,7 @@ structure StepRecord where
   rating : Int64
   reason : String
   generation : Int64 := 0
+  auxiliary : Bool := false
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.Tell` (`attest.go`). -/
