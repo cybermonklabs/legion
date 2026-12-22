@@ -59,7 +59,8 @@ that tree. The cap is per target, as tools are: a part takes none from its base.
 
 go_vet_darwin is the darwin vet of one Go module, a step_test that its job's Bazel unit runs.
 go_code_rules_vet is the linux vet of packages/envoy with its code-rule analyzers, one test that
-loops over the tag sets, and go_analysis_test the go_test of a package of those analyzers.
+loops over the tag sets, and go_analysis_test the go_test of a package of those analyzers, with a
+part of its own for the census tests that stat the module's files, whose data is their paths alone.
 
 A wrapped go_test: a test with services, tools, a memory cap, a deadline, a check or a tag, and
 go_tagged_test.
@@ -360,15 +361,39 @@ def go_test(name, data = [], tags = [], deadline = None, check = None, tagged = 
         shards = shards,
     )
 
-def go_analysis_test(name, tools = [], **kwargs):
+# The paths of the files of the Envoy module, packages/envoy, each the same empty file
+# (bazel/tree_names.bzl): the data of a go_analysis_test's census part.
+_MODULE_NAMES = "//packages/envoy:go_tree_names"
+
+def go_analysis_test(name, tools = [], census = [], **kwargs):
     """The go_test of a package of code-rule analyzers (packages/envoy/internal/lint), the kind
     Gazelle writes there (that directory's `# gazelle:map_kind`), so a new analyzer's test needs no
     hand edit. analysistest loads a test's testdata packages with go list, so a test whose package
     has a testdata directory runs the declared go (the tool go, bazel/tools/defs.bzl); the
-    inventory test of internal/lint itself, which has none, runs no go and declares none."""
+    inventory test of internal/lint itself, which has none, runs no go and declares none.
+
+    census names the tests that stat each file or package directory of the module the analyzer's
+    data names, and read none of them (linttest.RequireFiles, RequirePackages). They run in
+    `<name less _test>_census_test`, a go_test_part (shared) on this test's binary whose data is
+    the module's paths alone (_MODULE_NAMES), and this test skips them and holds no file of the
+    module. So an edit to a file of the module changes the key of neither, and Bazel answers the
+    census part from its cache; a file added, moved or deleted changes the census part's key alone."""
     if native.glob(["testdata/**"], allow_empty = True) and "go" not in tools:
         tools = tools + ["go"]
-    go_test(name = name, tools = tools, **kwargs)
+    if not census:
+        go_test(name = name, tools = tools, **kwargs)
+        return
+    if "args" in kwargs or "shared_inner" in kwargs:
+        fail("%s: census gives this test its args (-test.skip of the census) and shared_inner, so it takes neither" % name)
+    go_test(name = name, tools = tools, args = ["-test.skip", anchored(census)], shared_inner = True, **kwargs)
+    go_test_part(
+        name = (name[:-len("_test")] if name.endswith("_test") else name) + "_census_test",
+        of = name,
+        args = ["-test.run", anchored(census)],
+        data = [_MODULE_NAMES],
+        deadline = 300,
+        shared = True,
+    )
 
 # A wrapper's run attributes belong to its public test. Keep the user's env on the inner too so
 # a part can inherit it without inheriting the generated tool env of the public test. Visibility
