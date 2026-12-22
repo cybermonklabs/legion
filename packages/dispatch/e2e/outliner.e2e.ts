@@ -775,7 +775,7 @@ test("a comment on a block a fold hides stands at the fold in the margin, not be
   page,
 }) => {
   await page.setViewportSize({ width: 1440, height: 1200 });
-  const leadIn = Array.from({ length: 16 }, (_, index) => `Intro paragraph ${index + 1}.`);
+  const leadIn = Array.from({ length: 24 }, (_, index) => `Intro paragraph ${index + 1}.`);
   const { editor, issue } = await openOutliner(
     page,
     [
