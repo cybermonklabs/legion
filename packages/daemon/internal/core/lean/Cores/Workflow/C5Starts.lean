@@ -312,35 +312,6 @@ theorem KeepsStarts.waitAgent {a x : Stepping} {t : Task} {step : LineStep} {sta
     simp only [List.mem_append]
     exact Or.inl (Or.inl hf)
 
-/-- A loop that may leave early, read at its place in the list: it leaves early with a value `Q` holds of, or runs
-to its end with one `P` holds of at the list's length. -/
-theorem forIn_pos_early {α β : Type} [Inhabited α] (l : List α) (init : β) (f : α → β → Id (ForInStep β))
-    (P : Nat → β → Prop) (Q : β → Prop) (h0 : P 0 init)
-    (hs : ∀ n, n < l.length → ∀ b, P n b →
-      (∃ b', f (l.getD n default) b = pure (ForInStep.yield b') ∧ P (n + 1) b') ∨
-      (∃ b', f (l.getD n default) b = pure (ForInStep.done b') ∧ Q b')) :
-    Q (forIn l init f).run ∨ P l.length (forIn l init f).run := by
-  suffices key : ∀ (rest pre : List α) (b : β), pre ++ rest = l → P pre.length b →
-      Q (forIn rest b f).run ∨ P l.length (forIn rest b f).run from key l [] init rfl h0
-  intro rest
-  induction rest with
-  | nil =>
-    intro pre b hl hb
-    simp only [List.append_nil] at hl
-    subst hl
-    exact Or.inr hb
-  | cons y rest ih =>
-    intro pre b hl hb
-    have hn : pre.length < l.length := by rw [← hl]; simp
-    have hy : l.getD pre.length default = y := by rw [← hl]; simp
-    rcases hs pre.length hn b hb with ⟨b', hf, hb'⟩ | ⟨b', hf, hq⟩
-    · rw [hy] at hf
-      rw [List.forIn_cons, hf]
-      exact ih (pre ++ [y]) b' (by rw [← hl]; simp) (by simpa using hb')
-    · rw [hy] at hf
-      rw [List.forIn_cons, hf]
-      exact Or.inl hq
-
 /-- `setAgentWaitFailure` writes, in place, the first held start of the episode it names. -/
 theorem setAgentWaitFailure_spec (st : Stepping) (episode : Core.EffectID) (failed : FailedInput) :
     setAgentWaitFailure st episode failed = st ∨
@@ -774,12 +745,6 @@ theorem KeepsStarts.mergeAttested {a x : Stepping} {ti : Nat} (h : KeepsStarts a
   ok_unfold [Workflow.mergeAttested]
   repeat' keeps_step
 
-theorem KeepsStarts.passAttested {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
-    KeepsP a (passAttested x ti) := by
-  show KeepsP a _
-  ok_unfold [Workflow.passAttested]
-  repeat' keeps_step
-
 theorem KeepsStarts.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int64} {step : LineStep}
     (h : KeepsStarts a x) : KeepsStarts a (clearRejoinedRound x t place step) := by
   obtain ⟨rows, linked, hr⟩ := clearRejoinedRound_frame x t place step
@@ -788,6 +753,24 @@ theorem KeepsStarts.clearRejoinedRound {a x : Stepping} {t : Task} {place : Int6
 theorem KeepsStarts.waitVerifying {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
     KeepsStarts a (waitVerifying x ti) := by
   ok_unfold [Workflow.waitVerifying]
+  repeat' keeps_step
+
+theorem KeepsStarts.returnInput {a x : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
+    {ii : Nat} (h : KeepsStarts a x) : KeepsStarts a (returnInput x id place why c ii) := by
+  rw [C5Reach.returnInput_indexed_eq]
+  exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter
+    (KeepsStarts.mk (KeepsStarts.leftFrom h) rfl rfl rfl)))
+
+theorem KeepsStarts.retryPullRequestAttester {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
+    KeepsP a (retryPullRequestAttester x ti) := by
+  show KeepsP a _
+  ok_unfold [Workflow.retryPullRequestAttester]
+  repeat' first | keeps_step | apply KeepsStarts.readForward
+
+theorem KeepsStarts.passAttested {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
+    KeepsP a (passAttested x ti) := by
+  show KeepsP a _
+  ok_unfold [Workflow.passAttested]
   repeat' keeps_step
 
 theorem KeepsStarts.rejoinAttester {a x : Stepping} {ti : Nat} {c : Bool} (h : KeepsStarts a x) :
@@ -843,7 +826,7 @@ theorem KeepsStarts.tellLateReview {a x : Stepping} {ti : Nat} {entry : Int64} {
   repeat' keeps_step
 
 theorem KeepsStarts.tellPullRequestAtAnotherHead {a x : Stepping} {t : Task} {row : Row} {pr : PullRequest}
-    (h : KeepsStarts a x) : KeepsStarts a (tellPullRequestAtAnotherHead x t row pr) := by
+    {unread : Bool} (h : KeepsStarts a x) : KeepsStarts a (tellPullRequestAtAnotherHead x t row pr unread) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' keeps_step
 
@@ -890,20 +873,18 @@ theorem KeepsStarts.rejectedAttestation {a x : Stepping} {t : Task} {row : Row} 
 /-- One failed input's return: its entry, the rewrite of its owe's failed input, then the search for its start. -/
 theorem KeepsStarts.returnInputStep {a p : Stepping} {t : Task} {row : Row} {carried : Handoff}
     {id : String} (h : KeepsStarts a p) : KeepsStarts a (returnInputStep p t row carried id) := by
-  unfold Workflow.returnInputStep
-  dsimp only
-  split
-  · exact h
-  · exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter
-      (KeepsStarts.mk (KeepsStarts.leftFrom h) rfl rfl rfl)))
+  by_cases hc : (!revocable (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) ||
+      lastImplementation (p.s.tasks.getD (taskIndex p.s.tasks id).1 default) == 0) = true
+  · rw [returnInputStep_skipped p t row carried id hc]
+    exact h
+  · rw [← returnInput_returnInputStep p t row carried id (Bool.of_not_eq_true hc)]
+    exact KeepsStarts.returnInput h
 
 /-- The settle's return of a task: its entry, the rewrite of its owe's failed input, then the search for its start. -/
 theorem KeepsStarts.returnMoved {a p : Stepping} {id : String} {why : FailedInput} (h : KeepsStarts a p) :
     KeepsStarts a (returnMoved p id why) := by
-  unfold Workflow.returnMoved
-  dsimp only
-  exact KeepsStarts.markAgentWait (KeepsStarts.oweFailedFrom (KeepsStarts.enter
-    (KeepsStarts.mk (KeepsStarts.leftFrom h) rfl rfl rfl)))
+  rw [← returnInput_moved]
+  exact KeepsStarts.returnInput h
 
 /-- The settle's last pass. -/
 theorem KeepsStarts.returnLacking {a x : Stepping} (h : KeepsStarts a x) : KeepsStarts a (returnLacking x) := by
@@ -929,7 +910,7 @@ own entry holds. -/
 theorem KeepsStarts.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsStarts a x) :
     KeepsP a (returnAttested x ti c) := by
   show KeepsStarts a (Workflow.returnAttested x ti c).2
-  by_cases hg : (!x.s.attests || implements (x.s.tasks.getD ti default) ||
+  by_cases hg : (!x.s.attests || ownsWork (x.s.tasks.getD ti default) ||
       (attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).length == 0) = true
   · unfold Workflow.returnAttested
     simp only [Id.run_bind, Id.run_pure, hg, ↓reduceIte]
@@ -974,10 +955,20 @@ theorem KeepsStarts.applyOnMain {a x : Stepping} {at' : Core.Time} {ti : Nat} {c
   ok_unfold [Workflow.applyOnMain]
   repeat' keeps_step
 
+theorem KeepsStarts.applyRound {a x : Stepping} {ti : Nat} {row : Row} {before r : Round}
+    {c : Handoff} {n : Notice} {w : StepRecord} (h : KeepsStarts a x) :
+    KeepsStarts a (applyRound x ti row before r c n w) := by
+  ok_unfold [Workflow.applyRound]
+  repeat' keeps_step
+
 theorem KeepsStarts.settleRound {a x : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time}
     {c : Handoff} {n : Notice} {w : StepRecord} (h : KeepsStarts a x) :
-    KeepsStarts a (settleRound x ti row before at' c n w) := by
-  ok_unfold [Workflow.settleRound]
+    KeepsStarts a (settleRound x ti row before at' c n w) :=
+  KeepsStarts.applyRound h
+
+theorem KeepsStarts.settleReportedPullRequestReview {a x : Stepping} {ti : Nat} (h : KeepsStarts a x) :
+    KeepsStarts a (settleReportedPullRequestReview x ti) := by
+  ok_unfold [Workflow.settleReportedPullRequestReview]
   repeat' keeps_step
 
 /-! ## The events -/
@@ -1139,6 +1130,10 @@ theorem keptBy_backward (s : State) (t : Core.Time) (b : Backward) : KeptBy s (b
     all_goals first
       | exact KeepsStarts.emit (KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl)
       | exact KeepsStarts.mk (KeepsStarts.refl _) rfl rfl rfl
+  · refine keptBy_of (a := { s, effects := [], «at» := t }) ?_ rfl
+    unfold tellMergeReturn
+    dsimp only
+    split <;> exact KeepsStarts.emit (KeepsStarts.emit (KeepsStarts.refl _))
 
 /-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
 theorem KeepsStarts.keepLost {a x : Stepping} {l : Option LostWorker} (h : KeepsStarts a x) :

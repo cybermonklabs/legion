@@ -90,12 +90,13 @@ theorem control :
     (unreadCase.s.tasks.getD 1 default).state = TaskPassed := by
   decide +kernel
 
-/-- `finishAttested_reads_own_head` refuses the planted finish: it makes `c` done, `c` was passed, and `c`'s record
-names no read of its joined head `head-c`. -/
+/-- `finishAttested_reads_own_head` refuses the planted finish: it makes `c`, ordinary work, done, `c` was passed, and
+`c`'s record names no read of its joined head `head-c`. -/
 theorem refutes : ¬ FinishesOnOwnHeadRead oldFinishAttested := by
   intro h
   obtain ⟨-, -, hd, -, hji, hjh, hid, hp⟩ := control
-  have hR := (h unreadCase 1 hd (by rw [hp]; decide)).2.1
+  have hpr : ((oldFinishAttested unreadCase).s.tasks.getD 1 default).pullRequestWork = false := by decide +kernel
+  have hR := ((h unreadCase 1 hd (by rw [hp]; decide)).read hpr).2.1
   unfold ownKey at hR
   rw [hji, hjh, hid] at hR
   exact absurd hR (by decide +kernel)

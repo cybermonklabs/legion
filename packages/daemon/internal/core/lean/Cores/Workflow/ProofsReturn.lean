@@ -15,7 +15,8 @@ effect, carries them.
 
 The loop finds each input with `taskIndex`, which answers index 0 on a miss, and `enter` writes at
 `taskIndex` of the task it enters. So the proof first shows that every id `failedInputs` names under
-`!implements t` is a task id of the state (`failedInputs_found`), and that the loop keeps the list of
+`!ownsWork t` (an integration task: no existing pull request is its work and it implements nothing) is a task id of
+the state (`failedInputs_found`), and that the loop keeps the list of
 ids, so each write lands on the task of that id.
 -/
 
@@ -185,7 +186,7 @@ theorem failedInputs_mem (s : State) (t : Task) (place entry : Int64) :
       exact hid
   · exact hacc
 
-theorem failedInputs_found {s : State} {t : Task} {place entry : Int64} (himp : implements t = false) :
+theorem failedInputs_found {s : State} {t : Task} {place entry : Int64} (himp : ownsWork t = false) :
     ∀ x ∈ failedInputs s t place entry, x ∈ s.tasks.map (·.id) := by
   intro x hx
   have ha := failedInputs_mem s t place entry x hx
@@ -598,6 +599,74 @@ theorem enter_attests (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reas
     rw [rememberHeldRetroAgent_attests]
     exact h
 
+/-! ## `enter` keeps attestation evidence -/
+
+private theorem tellEnded_evidence (q : Stepping) (n : Notice) :
+    (tellEnded q n).s.evidence = q.s.evidence := by
+  unfold tellEnded
+  split <;> rfl
+
+private theorem takeMerge_evidence (q : Stepping) (t : Task) (step : LineStep) (claim : String) (n : Notice) :
+    (takeMerge q t step claim n).s.evidence = q.s.evidence := by
+  unfold takeMerge
+  simp only [Id.run_bind, Id.run_pure]
+  repeat' split
+  all_goals simp only [emit, tellEnded_evidence]
+
+private theorem holdsStart_evidence (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (n : Notice)
+    (reason : String) : (holdsStart st t mb c n reason).2.s.evidence = st.s.evidence := by
+  unfold holdsStart holdRetro awaitChildren
+  simp only [Id.run_bind, Id.run_pure]
+  repeat' split
+  all_goals first | rfl | simp only [Id.run_pure, emit, tellEnded_evidence]
+
+private theorem mootAgentTask_evidence (q : Stepping) (task : String) (by_ : Core.Withdrawal) :
+    (mootAgentTask q task by_).s.evidence = q.s.evidence := by
+  obtain ⟨_, _, _, h⟩ := mootAgentTask_eq q task by_
+  rw [h]
+
+private theorem waitAgent_evidence (q : Stepping) (t : Task) (step : LineStep) (start : Owe) (since : Core.Time) :
+    (waitAgent q t step start since).s.evidence = q.s.evidence := by
+  unfold waitAgent
+  simp only [Id.run_bind, Id.run_pure, emit, mootAgentTask_evidence]
+
+private theorem rememberRunningAgent_evidence (q : Stepping) (u : Task) (step : LineStep) (claim : String) :
+    (rememberRunningAgent q u step claim).s.evidence = q.s.evidence := by
+  obtain ⟨_, h⟩ := rememberRunningAgent_eq q u step claim
+  rw [h]
+
+set_option backward.split false in
+private theorem enterReady_evidence (q : Stepping) (t : Task) (step : LineStep) (claim : String) (mb : Bool)
+    (c : Handoff) (reason : String) (n : Notice) (fromAgent : Bool) (failed : FailedInput) (fresh : Bool) :
+    (enterReady q t step claim mb c reason n fromAgent failed fresh).s.evidence = q.s.evidence := by
+  unfold enterReady
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals simp only [Id.run, pure, bind, emit, tellEnded_evidence, takeMerge_evidence, owe,
+    mootOwed_eq, mootAgentTask_evidence, rememberRunningAgent_evidence]
+
+set_option backward.split false in
+theorem enter_evidence (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason : String) (n : Notice)
+    (fresh : Bool := false) : (enter st t mb c reason n fresh).s.evidence = st.s.evidence := by
+  have h := holdsStart_evidence (forgetRunningAgent st t.id) t mb c n reason
+  have hf : (forgetRunningAgent st t.id).s.evidence = st.s.evidence := by
+    obtain ⟨_, h⟩ := forgetRunningAgent_eq st t.id
+    rw [h]
+  rw [hf] at h
+  unfold enter
+  simp only [Id.run_bind, Id.run_pure]
+  generalize holdsStart (forgetRunningAgent st t.id) t mb c n reason = r at h ⊢
+  obtain ⟨b, st'⟩ := r
+  cases b <;> dsimp only [Id.run, pure, bind] at h ⊢
+  · rw [← h]
+    simp only [Bool.false_eq_true, ↓reduceIte]
+    repeat' split
+    all_goals simp only [Id.run, pure, bind, tellEnded_evidence, mootOwed_eq, waitAgent_evidence, enterReady_evidence]
+  · simp only [↓reduceIte, ite_true]
+    obtain ⟨_, h'⟩ := rememberHeldRetroAgent_eq st' t.id
+    rw [h']
+    exact h
+
 /-! ## One pass of the loop that returns the failed inputs -/
 
 theorem waitAttestation_shape (st : Stepping) (ti : Nat) (hi : ti < st.s.tasks.length) :
@@ -740,15 +809,15 @@ theorem returns_of_shape {st q : Stepping} {ti : Nat} {L : List String} (hi : ti
   intro j hj hL
   rw [qo j fun id hid => by rw [wj j hj]; exact hL id hid, wj j hj]
 
-/-- The two guards `returnAttested` passes on a non-implementing task whose step attests inputs, one
-of which failed. -/
+/-- The two guards `returnAttested` passes on an integration task (one that owns no work) whose step attests
+inputs, one of which failed. -/
 theorem returnAttested_guards {st : Stepping} {ti : Nat} (ha : st.s.attests = true)
-    (himp : implements (st.s.tasks.getD ti default) = false)
+    (himp : ownsWork (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
     (hf : failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
       (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role).1.entry ≠ []) :
-    (!st.s.attests || implements (st.s.tasks.getD ti default) ||
+    (!st.s.attests || ownsWork (st.s.tasks.getD ti default) ||
       (attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).length == 0) = false ∧
     ((failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
       (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
@@ -957,7 +1026,7 @@ tells of the inputs not on main (`toldFor`). While a task verifies the inputs ar
 (`returnAttested_held_trace`). -/
 theorem returnAttested_input_trace (st : Stepping) (ti : Nat) (carried : Handoff)
     (ha : st.s.attests = true)
-    (himp : implements (st.s.tasks.getD ti default) = false)
+    (himp : ownsWork (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
     (hf : failedFor st ti ≠ []) (hv : aTaskVerifies st.s.tasks = false) :
     let t := st.s.tasks.getD ti default
@@ -984,7 +1053,7 @@ for its attestation after the tells, and each failed input `returnInputs` would 
 (`holdInputs`): nothing returns an input while a task verifies (LEGION's rule and ruling (a)). -/
 theorem returnAttested_held_trace (st : Stepping) (ti : Nat) (carried : Handoff)
     (ha : st.s.attests = true)
-    (himp : implements (st.s.tasks.getD ti default) = false)
+    (himp : ownsWork (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
     (hf : failedFor st ti ≠ []) (hv : aTaskVerifies st.s.tasks = true) :
     (returnAttested st ti carried).2 =
@@ -1096,7 +1165,7 @@ private theorem holdInputs_getD (ids : List String) (st : Stepping) (j : Nat)
 
 theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
     (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
-    (himp : implements (st.s.tasks.getD ti default) = false)
+    (himp : ownsWork (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
     (hf : failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
       (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
@@ -1169,7 +1238,8 @@ theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
         congrArg (·.getD ti default) htells
       refine (holdInputs_getD (failedFor st ti) first ti ?_).trans htask
       intro _ _ _
-      rw [htask, lastImplementation_line hwline, lastImplementation_of_implements himp]
+      rw [htask, lastImplementation_line hwline,
+        lastImplementation_of_implements (implements_eq_false_of_ownsWork himp)]
   have hv := Bool.of_not_eq_true hv
   rw [returnAttested_input_trace st ti c ha himp hin hf hv, returnInputTrace_loop]
   refine key _ (forIn_yield_invariant _ _ _
@@ -1189,7 +1259,8 @@ theorem returnAttested_returns (st : Stepping) (ti : Nat) (c : Handoff)
   · have hne : (taskIndex q.s.tasks id).1 ≠ ti := by
       intro heq
       apply hc
-      rw [heq, hq.2, lastImplementation_line hwline, lastImplementation_of_implements himp]
+      rw [heq, hq.2, lastImplementation_line hwline,
+        lastImplementation_of_implements (implements_eq_false_of_ownsWork himp)]
       simp
     exact returnShape_keep hq hid hfW hne (returnInputStep_returnStep hfq _ _ _ (Bool.of_not_eq_true hc))
 
@@ -1288,7 +1359,7 @@ theorem placeShape_step {st q r : Stepping} {ts : List Task} {L done : List Stri
 wherever some input failed. -/
 theorem returnAttested_places (st : Stepping) (ti : Nat) (c : Handoff)
     (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
-    (himp : implements (st.s.tasks.getD ti default) = false)
+    (himp : ownsWork (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
     (hf : failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
       (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
@@ -1312,7 +1383,7 @@ theorem returnAttested_places (st : Stepping) (ti : Nat) (c : Handoff)
   have hkti : (taskIndex st.s.tasks id0).1 ≠ ti := by
     intro h
     apply hlast
-    rw [h, lastImplementation_of_implements himp]
+    rw [h, lastImplementation_of_implements (implements_eq_false_of_ownsWork himp)]
   have key : ∀ q, PlaceShape st (waitAttestation st ti).s.tasks
       (failedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»
         (entryRun st.s.runs (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
@@ -1398,7 +1469,7 @@ the tells of the failed heads of the inputs not on main (`toldFor`), then the re
 is on main (main's `returnable`, `workflow/attestation.go:427-436` at cybermonklabs/legion#9982's 22fa0ba1). -/
 theorem input_tells_prefix (st : Stepping) (ti : Nat) (c : Handoff)
     (hi : ti < st.s.tasks.length) (ha : st.s.attests = true)
-    (himp : implements (st.s.tasks.getD ti default) = false)
+    (himp : ownsWork (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
     (hf : failedFor st ti ≠ []) :
     ∃ moots inputTells rest,

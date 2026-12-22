@@ -24,9 +24,12 @@ namespace SettleAttest
 
 /-! ## What the join readers read of a task -/
 
-/-- The fields of a task the join readers read: its id, needs, line and heads, and whether its steps passed. -/
-def view (u : Task) : String × List String × List LineStep × String × String × Bool :=
-  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, stepsPassed u)
+/-- The fields the attestation and join readers consult, including earlier forward decisions. -/
+abbrev JoinView := String × List String × List LineStep × String × String × Bool × Bool × String × Forward × List Forward
+
+def view (u : Task) : JoinView :=
+  (u.id, u.needs, u.line, u.passedHead, u.joinedHead, stepsPassed u, u.pullRequestWork,
+    u.pullHead, u.forward, u.forwardHistory)
 
 /-! ## A task whose attestation is complete -/
 
@@ -41,9 +44,24 @@ def AttestationComplete (s : State) (t : Task) : Prop :=
 instance (s : State) (t : Task) : Decidable (AttestationComplete s t) := by
   unfold AttestationComplete; infer_instance
 
+/-- The existing pull request supplies the task's nonempty current head. -/
+def PullRequestHeadCurrent (t : Task) : Prop := t.pullHead ≠ "" ∧ t.passedHead = t.pullHead
+
+instance (t : Task) : Decidable (PullRequestHeadCurrent t) := by
+  unfold PullRequestHeadCurrent; infer_instance
+
+/-- Existing pull requests finish on main or after their own attesting steps have current passes. -/
+def FinishCovered (s : State) (t : Task) : Prop :=
+  if t.pullRequestWork then onMain t = true ∨ PullRequestHeadCurrent t ∧ attesterCovered s t = true
+  else AttestationComplete s t
+
+instance (s : State) (t : Task) : Decidable (FinishCovered s t) := by
+  unfold FinishCovered
+  split <;> infer_instance
+
 /-- `T` made done where it passed and its attestation is complete in `s`. -/
 def finished (s : State) (T : Task) : Task :=
-  if T.state = TaskPassed ∧ AttestationComplete s T then { T with state := TaskDone, wait := "" } else T
+  if T.state = TaskPassed ∧ FinishCovered s T then { T with state := TaskDone, wait := "" } else T
 
 /-! ## The rounds that make tasks done -/
 
@@ -73,12 +91,6 @@ def GateRead (t : Task) : Prop :=
 
 instance (t : Task) : Decidable (GateRead t) := by unfold GateRead; infer_instance
 
-/-- The existing pull request supplies the task's nonempty current head. -/
-def PullRequestHeadCurrent (t : Task) : Prop := t.pullHead ≠ "" ∧ t.passedHead = t.pullHead
-
-instance (t : Task) : Decidable (PullRequestHeadCurrent t) := by
-  unfold PullRequestHeadCurrent; infer_instance
-
 /-- The merge gate requires every other task to be done or stand on main. It then admits work
 on main, an existing pull request at its current head, or ordinary work with complete attestation
 (`workflow/attest.go:mergeAttested`). -/
@@ -96,6 +108,16 @@ def GateOpensAt (X : Stepping) (j : Nat) : Prop :=
   GateOpen (finishAttested X).s ((finishAttested X).s.tasks.getD j default)
 
 instance (X : Stepping) (j : Nat) : Decidable (GateOpensAt X j) := by unfold GateOpensAt; infer_instance
+
+/-- The loader's fact that no acceptance attests: each `Accepting` step of each task's line has `attests` false. The
+loader never gives a built-in acceptance `Attests` true (`record/plan.go:835-837`, `plan/plan.go:541-546` and
+`:589-595`, `workflowcore/line.go:169-180`, `record/attestations.go:18-20`, `plan/validate_steps.go:49-50`; the Go run
+daemon-go-2kd75 shows it on the real route), so an existing pull request's retry of its own attester
+(`retryPullRequestAttester`) never enters an attesting acceptance, the one step whose entry writes no effect. -/
+def AcceptanceNoAttest (s : State) : Prop :=
+  ∀ t ∈ s.tasks, ∀ step ∈ t.line, step.phase = Accepting → step.attests = false
+
+instance (s : State) : Decidable (AcceptanceNoAttest s) := by unfold AcceptanceNoAttest; infer_instance
 
 /-! ## What a pass keeps of the state -/
 
@@ -133,7 +155,7 @@ passed, in task order, and each attestation named by the plan that passed at tha
 order, tell the head it read to the worker of each task whose work waits on it, once (`tellInputHead`). -/
 def roundTells (X : Stepping) : Stepping :=
   X.s.tasks.foldl (fun st t =>
-    if (!implements t || !stepsPassed t) = true then st
+    if (!ownsWork t || !stepsPassed t) = true then st
     else X.s.evidence.foldl (fun st a =>
       if (a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass &&
           attestationNamed X.s.tasks a) = true then
@@ -143,7 +165,7 @@ def roundTells (X : Stepping) : Stepping :=
 /-- doc.go:322-324 and 573-574, the reads of one round on the round's state `s`: for each passed task of `s`, in task
 order, the ancestry read its attestation waits for, once in a step (`queueAttestationRead`). -/
 def roundReads (s : State) (X : Stepping) : Stepping :=
-  s.tasks.foldl (fun st t => if (t.state != TaskPassed) = true then st else queueAttestationRead st s t) X
+  s.tasks.foldl (fun st t => if (t.state != TaskPassed) = true then st else finishRead st s t) X
 
 /-- doc.go:662-663, one round from `X`: its tells, its reads, and each task whose attestation is complete made done
 (`roundOf`). -/
@@ -172,7 +194,8 @@ LEGION ruled on 2026-12-15 (22:33Z) that the code follows doc.go here; the copy'
 (`mergeAttested_reads`). -/
 def gateRead (X : Stepping) (k : Nat) : Stepping :=
   let R := roundsWritten (X.s.tasks.length + 1) X
-  if onMain (R.s.tasks.getD k default) then R else queueAttestationRead R R.s (R.s.tasks.getD k default)
+  let t := R.s.tasks.getD k default
+  if t.pullRequestWork || onMain t then R else queueAttestationRead R R.s t
 
 /-- doc.go:553 and 562-574, the move of a task at index `k` that the merge's gate holds, from `X` to `Y`, whole: the
 gate read on `X` (`gateRead`: the rounds make done each task whose attestation is complete and ask the ancestry reads),
@@ -192,8 +215,13 @@ def passedFrom (X : Stepping) (k : Nat) : Stepping :=
 `finishAttested` left, from the stepping `st`; `settlePass_eq` shows the copy runs it. -/
 def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Stepping) := do
   let (ti, _) := taskIndex st.s.tasks t.id
-  let (_, ready) := joinInputs settled.tasks t
-  if !implements t && ready &&
+  let mut ready := true
+  if t.pullRequestWork then
+    if t.state == TaskPassed then
+      return .yield (retryPullRequestAttester st ti).2
+  else
+    ready := (joinInputs settled.tasks t).2
+  if !ownsWork t && ready &&
       (t.state == TaskPassed || t.state == TaskRunning && t.wait == "" && !t.joinBlocked) &&
       !joinedCurrent settled.tasks t && t.«at» != 0 then
     return .yield (rejoinAttester st ti)
@@ -202,23 +230,18 @@ def settleBody (settled : State) (t : Task) (st : Stepping) : Id (ForInStep Step
     return .yield st
   let row := rowAt st.s.rows t.id t.«at» step.role
   if row.completed == 0 && (row.decision.state != DecisionApproved || row.decision.person) then
-    if !implements t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
+    if !ownsWork t && t.joinedHead == "" && !(latestRunAt settled.runs t.id (firstAttesting t)).2 then
       return .yield (rejoinAttester st ti true)
     return .yield st
   let rejected := row.verdict == VerdictFail || row.decision.state == DecisionChangesRequested
-  if !implements t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
+  if !ownsWork t && (rejected || unreported row || !joinedCurrent settled.tasks t) then
     return .yield (rejoinAttester st ti)
-  if step.phase == Reviewing && !onMain t &&
-      !(row.decision.state == DecisionApproved && carriedTo t row.decision.head &&
-        (!row.decision.person || row.commit != "" || row.record != "")) then
+  if step.phase == Reviewing && !onMain t && !(t.pullRequestWork && waitsAtMergeGate t) &&
+      !(approvedOnReport row && carriedTo t row.decision.head) then
     return .yield st
-  let (word, writer) := handoffOf step.phase
-  let word := if writer != row.role then "" else word
   let (entry, _) := entryRun st.s.runs t.id t.«at» step.role
   let (ended, worked) := endingOf st.s t step.phase row entry
-  return .yield (moveOn st ti { word, version := row.version, role := row.role, session := row.session,
-                                head := row.commit, verdict := row.verdict, summary := row.summary,
-                                body := row.report, record := row.record } ended worked)
+  return .yield (moveOn st ti (handoffOfRow step.phase row) ended worked)
 
 /-- The stepping one pass of the loop leaves. -/
 def settleStep (settled : State) (t : Task) (st : Stepping) : Stepping :=
@@ -261,9 +284,10 @@ merges of main lead to it (`carriedTo`: each pass carries across a merge of main
 where its reviewer's row holds a report (`RoundRules.Completed`: a Commit or a Record), as the round reads a person's
 approval (doc.go:824-825), unless the task's own pull request merged to main: such a task stands as on main and its
 gate opens on its own merge. The rejoin keeps of its step's report only the completion's time and verdict
-(`rejoinedRow`), so a report from before it passes nothing. -/
+(`rejoinedRow`), so a report from before it passes nothing. An existing pull request already at its merge gate
+uses its own pass checks instead (`workflow/attest.go: settlePass`). -/
 def ReviewLets (s : State) (t : Task) : Prop :=
-  (stepAt t t.«at»).1.phase = Reviewing → onMain t = false →
+  (stepAt t t.«at»).1.phase = Reviewing → onMain t = false → (t.pullRequestWork && waitsAtMergeGate t) = false →
     (stepRow s t).decision.state = DecisionApproved ∧ carriedTo t (stepRow s t).decision.head = true ∧
       ((stepRow s t).decision.person = true → (stepRow s t).commit ≠ "" ∨ (stepRow s t).record ≠ "")
 
@@ -274,13 +298,14 @@ its merged work back (LEGION 2026-12-18 20:16Z, which replaced the skip of 2026-
 `MergedNeverBack.lean`). A task before its first step waits for its needs: its first start is the engine's
 (`workflow.startReady`), not a rejoin (LEGION's decision with CHECK, 2026-12-18 15:28Z). -/
 def RejoinsIdle (s : State) (t : Task) : Prop :=
-  implements t = false ∧ JoinReady s t ∧ joinedCurrent s.tasks t = false ∧
+  ownsWork t = false ∧ JoinReady s t ∧ joinedCurrent s.tasks t = false ∧
     (t.state = TaskPassed ∨ t.state = TaskRunning ∧ t.wait = "" ∧ t.joinBlocked = false) ∧ t.«at» ≠ 0
 
 /-- doc.go lines 652-653 and 657-658: a task running and waiting for attestation at a place of its line whose work
 stands, its join ready. -/
 def WaitsSettled (s : State) (t : Task) : Prop :=
-  t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧ (stepAt t t.«at»).2 = true ∧ WorkStandsDoc s t
+  t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ (t.pullRequestWork = true ∨ JoinReady s t) ∧
+    (stepAt t t.«at»).2 = true ∧ WorkStandsDoc s t
 
 /-- doc.go lines 725-729: such a task that implements nothing, its work failed or requested changes, or its row holding
 only the completion a rejoin kept (`WorkUnreported`, LEGION's ruling (A) of 2026-12-19 12:50:38Z, whatever a person
@@ -289,14 +314,14 @@ whose own pull request merged (`workflow/attestation.go:719` at 6ad3bb3e), and t
 back (LEGION 2026-12-19 02:28:59Z, its 2026-12-18 20:16Z rule for this branch, which replaced the skip of 2026-12-17
 22:52Z here too; `MergedNeverBack.lean`). -/
 def RejoinsWaiting (s : State) (t : Task) : Prop :=
-  implements t = false ∧ WaitsSettled s t ∧
+  ownsWork t = false ∧ WaitsSettled s t ∧
     (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)
 
-/-- doc.go lines 737-740: any other such task, at reviewing only on an approval of its pull request's head unless its
-own pull request merged to main. -/
+/-- At a waiting review, the approval guard applies unless the work is on main or an existing pull request
+already at its own merge gate. -/
 def MovesOn (s : State) (t : Task) : Prop :=
   WaitsSettled s t ∧
-    ¬ (implements t = false ∧ (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)) ∧
+    ¬ (ownsWork t = false ∧ (WorkRejected s t ∨ WorkUnreported s t ∨ joinedCurrent s.tasks t = false)) ∧
     ReviewLets s t
 
 /-- LEGION's ruling of 2026-12-19 11:30:16Z (option (a), INFRA-6532; ClassifyJoinWait's case (iii), ProgressProof's
@@ -306,7 +331,7 @@ place. A request for changes at that join sent an input back (`returnAttested`) 
 report a later settle could stand on, and its step's start was the one held behind the join. Once its inputs pass
 again it is rejoined, its join carried. -/
 def RejoinsUnjoined (s : State) (t : Task) : Prop :=
-  implements t = false ∧ t.joinedHead = "" ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧
+  ownsWork t = false ∧ t.joinedHead = "" ∧ t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ JoinReady s t ∧
     (stepAt t t.«at»).2 = true ∧ ¬ WorkStandsDoc s t ∧ (latestRunAt s.runs t.id (firstAttesting t)).2 = false
 
 instance (s : State) (t : Task) : Decidable (JoinReady s t) := by unfold JoinReady; infer_instance

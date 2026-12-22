@@ -584,6 +584,9 @@ theorem mainOut_backward (s : State) (t : Core.Time) (b : Backward) (hc : Rows.C
       | exact KeepsMain.mk hk rfl
       | (rw [emit_eq]; exact hti)
       | exact hti
+  · unfold tellMergeReturn
+    dsimp only
+    split <;> exact mainOut_of (t := t) (KeepsMain.emit (KeepsMain.emit hk))
 
 /-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
 theorem KeepsMain.keepLost {a x : Stepping} {l : Option LostWorker} (h : KeepsMain a x) :

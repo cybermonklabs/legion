@@ -255,12 +255,12 @@ theorem carried_passedTask (s : State) (u : Task) (hs : u.state = TaskPassed) (h
 /-! ## `waitAttestation`, its task's exemption discharged -/
 
 /-- `waitAttestation` keeps the invariant with the task's exemptions discharged: the task waits for its attestation,
-running at its step on a plan that attests, merging if it implements, so it carries what it must. -/
+running at its step on an attesting plan and merging if it owns work, so it keeps the wait invariant. -/
 theorem waitAttestation_keepsQ {P Q : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
     (hstep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
     (hatt : st.s.attests = true)
-    (hmer : implements (st.s.tasks.getD ti default) = true → merges (st.s.tasks.getD ti default) = true)
+    (hmer : ownsWork (st.s.tasks.getD ti default) = true → merges (st.s.tasks.getD ti default) = true)
     (hPQ : ∀ x ∈ P, x.1 ≠ (st.s.tasks.getD ti default).id → x ∈ Q) :
     Keeps Q (waitAttestation st ti) := by
   rcases h with hb | hI
@@ -904,12 +904,12 @@ theorem returnAttested_true_keeps {P Q : List (String × Int64)} {st : Stepping}
         cases ha : st.s.attests
         · exact absurd (by simp only [ha, Bool.not_false, Bool.true_or]) hg
         · rfl
-      have himp : implements (st.s.tasks.getD ti default) = false := by
-        cases hm : implements (st.s.tasks.getD ti default)
+      have hown : ownsWork (st.s.tasks.getD ti default) = false := by
+        cases hm : ownsWork (st.s.tasks.getD ti default)
         · rfl
         · exact absurd (by simp only [hm, Bool.or_true, Bool.true_or]) hg
       have hW : Keeps Q (waitAttestation st ti) := waitAttestation_keepsQ h hi hrun hstep hatt
-        (fun hm => absurd (hm.symm.trans himp) (by decide)) hPQ
+        (fun hm => absurd (hm.symm.trans hown) (by decide)) hPQ
       split
       -- while a task verifies the failed inputs are held (`waitVerifying_keeps`)
       · refine holdInputs_inv (Keeps Q) (fun x ti' hx => waitVerifying_keeps hx ti') _ _ ?_

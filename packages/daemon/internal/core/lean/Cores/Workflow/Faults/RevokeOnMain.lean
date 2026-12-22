@@ -79,7 +79,7 @@ theorem refutes : ¬ ValidReportAdvances skipsNothing := by
   have h0 := entry_others hE (j := 0) (by decide +kernel)
   have hpt : pre.s.tasks = s1.tasks := by rw [hpre, hnil.1, hs1]
   have hN : (pre.s.tasks.map (·.id)).Nodup := by rw [hids]; decide +kernel
-  have himpA : implements (pre.s.tasks.getD 0 default) = true := by
+  have himpA : (implements (pre.s.tasks.getD 0 default) && !(pre.s.tasks.getD 0 default).pullRequestWork) = true := by
     rw [hpt, h0, LeavesFor_tasks]; dsimp only; decide +kernel
   have hwA : (pre.s.tasks.getD 0 default).wait ≠ WaitAttestation := by
     rw [hpt, h0, LeavesFor_tasks]; dsimp only; decide +kernel

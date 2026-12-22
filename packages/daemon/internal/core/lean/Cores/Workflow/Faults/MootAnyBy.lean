@@ -47,7 +47,7 @@ theorem not_entered_after (o : Owed) (ho : o ∈ heldAndOwed.owed) :
   rw [hl, List.mem_singleton] at ho
   subst ho
   have hk : heldAgain.kind = EventAwaitAgent := by decide +kernel
-  rintro (⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨-, -, hp, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩)
+  rintro (⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨-, -, hp, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | ⟨h, -⟩ | h)
   · rw [hk] at h; exact absurd h (by decide)
   · rw [hk] at h; exact absurd h (by decide)
   · rcases h with h | ⟨h, -⟩ <;> rw [hk] at h <;> exact absurd h (by decide)
@@ -55,6 +55,10 @@ theorem not_entered_after (o : Owed) (ho : o ∈ heldAndOwed.owed) :
   · rw [hk] at h; exact absurd h (by decide)
   · rw [hk] at h; exact absurd h (by decide)
   · rw [hk] at h; exact absurd h (by decide)
+  · rcases h with ⟨h, -⟩ | ⟨⟨h, -⟩, -⟩
+    · rcases h with ⟨h, -⟩ | h | ⟨h, -⟩ <;> rw [hk] at h <;> exact absurd h (by decide)
+    · rw [hk] at h
+      exact absurd h (by decide)
 
 theorem refutes : ¬ MootOnlyAtWithdrawal step := by
   intro h

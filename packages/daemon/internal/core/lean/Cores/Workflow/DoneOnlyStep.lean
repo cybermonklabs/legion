@@ -9,13 +9,17 @@ LEGION's decision of 2026-12-16 16:46Z (INFRA-3570): a revoked input "becomes do
 with distinct task ids on a plan that attests: a task that does not merge, done in the output and not done in the
 input, holds a pass from every attester that reads it, in the output's evidence, at the task's passed head in the
 output and read at a head of the attester's (`AttestedByAll`, the passes the gate of the settle reads): guarantee 7a(1)
-of INFRA-3570's plan, CHECK's assumption DK-6.
+of INFRA-3570's plan, CHECK's assumption DK-6. Work that is an existing pull request (`Task.pullRequestWork`) is
+finished as Go's gate finishes it (`workflow/attest.go:1218-1227`): its work is on main, or its pull request's head is
+its nonempty passed head and each of its own attesting steps holds a current pass there (`OwnDone`); the ordinary
+clause is unchanged.
 
 The proof: before a step makes any task done it may write evidence (`keepAttestations` in rule 17, a reviewer's
-approval or rejection in `settleRound`), and it makes no task done that does not merge (`NoNew`); from there every
-function keeps `KeepsDone` (`DoneOnlyWalk.lean`), whose only maker of done tasks is the settle's finish, through its
-gate (`KeepsDone.finishPass`), and whose only writer of a passed head (`passAttested`) is a move of a task that no gate
-of the walk made done: the reference's own task in rule 17 and the reviewer's round (`Reached`), the task an own pull
+approval or rejection in `applyRound`, through `settleRound` or an existing pull request's event,
+`settleReportedPullRequestReview`), and it makes no task done that does not merge (`NoNew`); from there every function
+keeps `KeepsDone` (`DoneOnlyWalk.lean`), whose only maker of done tasks is the settle's finish, through its gate
+(`KeepsDone.finishPass`), and whose only writer of a passed head (`passAttested`) is a move of a task that no gate of
+the walk made done: the reference's own task in rule 17 and the reviewer's round (`Reached`), the task an own pull
 request's event names, which stands at its implementation step, and the settle's move of a task that runs. A report
 reaches its move through `C5Reach.ReachAt` (`C5Reach.lean`).
 -/
@@ -36,13 +40,13 @@ def NoNew (s : State) (x : Stepping) : Prop :=
       (s.tasks.getD i default).state = TaskDone ∨ merges (x.s.tasks.getD i default) = true ∨ s.attests = false
 
 /-- What the statement reads of a step's stepping `x` from its input `s`: `s`'s plan and shapes, and each task done
-in `x` that is not done in `s` merges, or the plan does not attest, or every attester reading it holds a pass for it
-in `x`'s evidence at its passed head in `x` (`AttestedAtHead`). -/
+in `x` that is not done in `s` merges, or the plan does not attest, or holds in `x` what the gate of the settle gives a
+task it makes done (`GateDone`). -/
 def DoneSince (s : State) (x : Stepping) : Prop :=
   x.s.attests = s.attests ∧ x.s.tasks.map shape = s.tasks.map shape ∧
     ∀ i, (x.s.tasks.getD i default).state = TaskDone →
       (s.tasks.getD i default).state = TaskDone ∨ merges (x.s.tasks.getD i default) = true ∨ s.attests = false ∨
-        AttestedAtHead x.s (x.s.tasks.getD i default).id (x.s.tasks.getD i default).passedHead
+        GateDone x.s (x.s.tasks.getD i default)
 
 theorem NoNew.refl {s : State} (hN : (s.tasks.map (·.id)).Nodup) (E : List Effect) (t : Core.Time) :
     NoNew s { s, effects := E, «at» := t } :=
@@ -98,7 +102,7 @@ theorem NoNew.toKeeps {s : State} {x : Stepping} (h : NoNew s x) : KeepsDone x x
   KeepsDone.refl x (by rw [ids_of_shape h.2.2.1]; exact h.1)
 
 /-- A stepping the walk reached from one that makes no task done that does not merge holds what the statement reads:
-its done tasks are the reference's, merge, or were made done by the gate at their passed head. -/
+its done tasks are the reference's, merge, or were made done by the gate (`GateDone`). -/
 theorem NoNew.keeps {s : State} {x y : Stepping} (h : NoNew s x) (hk : KeepsDone x y) : DoneSince s y := by
   have hsh : y.s.tasks.map shape = s.tasks.map shape := hk.shapes.trans h.2.2.1
   refine ⟨hk.2.1.trans h.2.1, hsh, fun i hd => ?_⟩
@@ -110,7 +114,7 @@ theorem NoNew.keeps {s : State} {x y : Stepping} (h : NoNew s x) (hk : KeepsDone
     · exact Or.inr (Or.inr (Or.inl h2))
   · exact Or.inr (Or.inl h1)
   · exact Or.inr (Or.inr (Or.inl (h.2.1.symm.trans h1)))
-  · exact Or.inr (Or.inr (Or.inr (attested_congr hk.2.1.symm hk.shapes.symm hk.2.2.1.symm h1)))
+  · exact Or.inr (Or.inr (Or.inr (gateDone_congr hk.2.1.symm hk.shapes.symm hk.2.2.1.symm h1 rfl rfl)))
 
 /-- What a step reaches before the settle: a stepping the walk reached from one that makes no task done that does not
 merge. -/
@@ -178,15 +182,15 @@ theorem pre_noNew {s : State} {t : Core.Time} {r : Report} {st : Stepping} (hN :
     · exact iha
     · exact ihb
 
-/-- A reviewer's round: its approval or rejection writes evidence before any task is made done, then the move (of the
-round's own task, the reference's) or the return keeps `KeepsDone` from there; a stuck round writes no task. -/
-theorem settleRound_reached {s : State} {x : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time}
+/-- A reviewer's round `rr` (`applyRound`): its approval or rejection writes evidence before any task is made done,
+then the move (of the round's own task, the reference's) or the return keeps `KeepsDone` from there; a stuck round
+writes no task. -/
+theorem applyRound_reached {s : State} {x : Stepping} {ti : Nat} {row : Row} {before rr : Round}
     {c : Handoff} {n : Notice} {w : StepRecord} (h : NoNew s x) (hti : ti < x.s.tasks.length) :
-    Reached s (settleRound x ti row before at' c n w) := by
+    Reached s (applyRound x ti row before rr c n w) := by
   have hx : KeepsDone x x := NoNew.toKeeps h
-  unfold Workflow.settleRound
+  unfold Workflow.applyRound
   dsimp only
-  generalize hrr : reviewRound x.s (x.s.tasks.getD ti default) row at' = rr
   obtain ⟨⟨-, heR⟩, -⟩ := rejectedAttestation_shape x (x.s.tasks.getD ti default) row
   obtain ⟨⟨-, heA⟩, -⟩ := approveAttestation_shape x (x.s.tasks.getD ti default) row
   have htR : (rejectedAttestation x (x.s.tasks.getD ti default) row).2.s.tasks = x.s.tasks := by rw [heR]
@@ -205,7 +209,7 @@ theorem settleRound_reached {s : State} {x : Stepping} {ti : Nat} {row : Row} {b
     · rw [ite_eq_left c2]
       obtain ⟨⟨told, last, hs⟩, -, -⟩ := tellRejection_shape R.2 (x.s.tasks.getD ti default) row rr.other
       exact hO (NoNew.same hR (by simp only [Id.run_pure, hs]) (by simp only [Id.run_pure, hs]))
-    · rw [ite_eq_right c2]; exact ⟨_, hR, KeepsDone.returnWork hR.toKeeps hti'⟩
+    · rw [ite_eq_right c2]; exact ⟨_, hR, KeepsDone.returnWork hR.toKeeps hti' (DoneBefore.self _ _)⟩
   · rw [ite_eq_right c1]
     by_cases c3 : (rr.outcome == RoundOutcome.roundApproved) = true
     · rw [ite_eq_left c3]
@@ -220,6 +224,34 @@ theorem settleRound_reached {s : State} {x : Stepping} {ti : Nat} {row : Row} {b
         | exact KeepsDone.openRound hx
         | kd_step
 
+/-- A reviewer's completion settles its round (`settleRound`, `applyRound` of the round `reviewRound` reads). -/
+theorem settleRound_reached {s : State} {x : Stepping} {ti : Nat} {row : Row} {before : Round} {at' : Core.Time}
+    {c : Handoff} {n : Notice} {w : StepRecord} (h : NoNew s x) (hti : ti < x.s.tasks.length) :
+    Reached s (settleRound x ti row before at' c n w) := by
+  unfold Workflow.settleRound
+  exact applyRound_reached h hti
+
+/-- An existing pull request's event settles the completed review of its current head
+(`settleReportedPullRequestReview`, `workflow/review.go:388-409`): the round's evidence is written before any task is
+made done (`applyRound_reached`), then the move's time is written and the attestations settled. -/
+theorem reached_settleReportedPullRequestReview {s : State} {x : Stepping} {ti : Nat} (h : NoNew s x)
+    (hti : ti < x.s.tasks.length) : Reached s (settleReportedPullRequestReview x ti) := by
+  have hA : ∀ (row : Row) (r : Round) (c : Handoff) (n : Notice) (w : StepRecord),
+      Reached s (settleAttestations (applyRound x ti row r r c n w)) := fun row r c n w => by
+    obtain ⟨b, hb, hk⟩ := applyRound_reached (row := row) (before := r) (rr := r) (c := c) (n := n) (w := w) h hti
+    exact ⟨b, hb, KeepsDone.settleAttestations hk⟩
+  have hM : ∀ (row : Row) (r : Round) (c : Handoff) (n : Notice) (w : StepRecord) (t' : Core.Time),
+      Reached s (settleAttestations { applyRound x ti row r r c n w with s.movedAt := t' }) :=
+    fun row r c n w t' => by
+      obtain ⟨b, hb, hk⟩ := applyRound_reached (row := row) (before := r) (rr := r) (c := c) (n := n) (w := w) h hti
+      exact ⟨b, hb, KeepsDone.settleAttestations (KeepsDone.mk hk rfl rfl rfl)⟩
+  ok_unfold [Workflow.settleReportedPullRequestReview]
+  repeat' split
+  all_goals first
+    | exact h.reached
+    | exact hA _ _ _ _ _
+    | exact hM _ _ _ _ _ _
+
 /-- A taken report's stepping before the settle: what rule 17 writes, then at most one move of its own task, the
 reference's own task. -/
 theorem reachAt_reached {s : State} {t : Core.Time} {r : Report} {st : Stepping}
@@ -232,7 +264,8 @@ theorem reachAt_reached {s : State} {t : Core.Time} {r : Report} {st : Stepping}
     exact ⟨_, hP, KeepsDone.moveOn hP.toKeeps (DoneBefore.self _ _)⟩
   | returnWork c reason n w hp =>
     have hP := pre_noNew hN hp
-    exact ⟨_, hP, KeepsDone.returnWork hP.toKeeps (by rw [length_of_shape hP.2.2.1]; exact hti)⟩
+    exact ⟨_, hP, KeepsDone.returnWork hP.toKeeps (by rw [length_of_shape hP.2.2.1]; exact hti)
+      (DoneBefore.self _ _)⟩
   | settleRound row before at' c n w hp =>
     have hP := pre_noNew hN hp
     exact settleRound_reached hP (by rw [length_of_shape hP.2.2.1]; exact hti)
@@ -257,6 +290,10 @@ theorem doneOut_of {s : State} {X : Stepping} (h : DoneSince s X) : DoneOut s (X
 theorem doneOut_keeps {s : State} {a X : Stepping} (ha : NoNew s a) (h : KeepsDone a X) :
     DoneOut s (X.s, X.effects) :=
   doneOut_of (ha.keeps h)
+
+theorem doneOut_reached {s : State} {X : Stepping} (h : Reached s X) : DoneOut s (X.s, X.effects) := by
+  obtain ⟨a, ha, hk⟩ := h
+  exact doneOut_keeps ha hk
 
 theorem doneOut_refuse {s : State} {a X : Stepping} {status : Int64} {code w : String} {unspent : Bool}
     (ha : NoNew s a) (h : KeepsDone a X) : DoneOut s (refuse X status code w unspent) :=
@@ -313,7 +350,8 @@ theorem doneOut_report (s : State) (t : Core.Time) (r : Report) (hN : (s.tasks.m
     exact doneOut_of (ha.keeps (KeepsDone.settleAttestations hk))
 
 /-- An own pull request's event moves at most the task it names, from the walk's reference itself (its tasks are the
-input's), so the move is of a task no gate of the walk made done (`DoneBefore`). -/
+input's), so the move is of a task no gate of the walk made done (`DoneBefore`); where that task's work is the pull
+request, the event settles its reported review (`reached_settleReportedPullRequestReview`). -/
 theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEvent)
     (hN : (s.tasks.map (·.id)).Nodup) : DoneOut s (pullRequestEvent s t p) := by
   have ha : NoNew s { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t } :=
@@ -325,6 +363,8 @@ theorem doneOut_pullRequestEvent (s : State) (t : Core.Time) (p : PullRequestEve
   all_goals first
     | exact doneOut_same hN []
     | exact ⟨_, rfl, ha.doneSince⟩
+    | (refine doneOut_reached (reached_settleReportedPullRequestReview ha ?_)
+       exact (C5Frames.taskIndex_found (l := s.tasks) (id := p.task) (by simp_all)).1)
     | (refine doneOut_keeps (a := { s := { s with pullRequest := p.pullRequest }, effects := [], «at» := t }) ha ?_
        repeat' kd_step
        all_goals first
@@ -384,6 +424,9 @@ theorem doneOut_backward (s : State) (t : Core.Time) (b : Backward) (hN : (s.tas
       | exact KeepsDone.mk hk rfl rfl rfl
       | (rw [emit_eq]; exact hti)
       | exact hti
+  · unfold tellMergeReturn
+    dsimp only
+    split <;> exact doneOut_keeps ha (KeepsDone.emit (KeepsDone.emit hk))
 
 /-- A lost worker's point (`keepLost`) writes the lost workers alone. -/
 theorem KeepsDone.keepLost {a x : Stepping} {l : Option LostWorker} (h : KeepsDone a x) :
@@ -473,14 +516,17 @@ theorem step_doneOut (s : State) (e : Event) (hN : (s.tasks.map (·.id)).Nodup) 
 /-! ## The statement -/
 
 /-- Over every event, from every state with distinct task ids on a plan that attests: a task the step leaves done,
-that does not merge and that the input does not hold done, holds a pass from every attester that reads it, in the
-output's evidence, at its passed head in the output and read at a head of the attester's (`AttestedByAll`, the passes
-the gate of the settle reads). So a revoked input (or any task) is done again only as the settle of the attestations
-makes it done, once each attester of it attested it again at the head it passed at. -/
+that does not merge and that the input does not hold done, holds, where it is ordinary work, a pass from every attester
+that reads it, in the output's evidence, at its passed head in the output and read at a head of the attester's
+(`AttestedByAll`, the passes the gate of the settle reads). Where its work is an existing pull request
+(`Task.pullRequestWork`), its work is on main, or its pull request's head is its nonempty passed head and each of its
+own attesting steps holds a current pass there (`OwnDone`, as Go's gate reads it, `workflow/attest.go:1218-1227`). So a
+revoked input (or any task) is done again only as the settle of the attestations makes it done. -/
 def DoneOnlyThroughAttestation (stepFn : State → Event → State × List Effect) : Prop :=
   ∀ (s : State) (e : Event), (s.tasks.map (·.id)).Nodup → s.attests = true →
     ∀ T ∈ (stepFn s e).1.tasks, T.state = TaskDone → merges T = false →
-      (∀ U ∈ s.tasks, U.id = T.id → U.state ≠ TaskDone) → AttestedByAll (stepFn s e).1 T.id
+      (∀ U ∈ s.tasks, U.id = T.id → U.state ≠ TaskDone) →
+        if T.pullRequestWork then OwnDone (stepFn s e).1 T else AttestedByAll (stepFn s e).1 T.id
 
 /-- The copy's `step` makes a task done only through the settle of the attestations. -/
 theorem done_only_through_attestation : DoneOnlyThroughAttestation step := by
@@ -503,8 +549,14 @@ theorem done_only_through_attestation : DoneOnlyThroughAttestation step := by
   · rw [ha] at h1
     exact absurd h1 (by decide)
   · have hNx : (x.s.tasks.map (·.id)).Nodup := by rw [ids_of_shape hD.2.1]; exact hN
-    rw [attestedByAll_iff, ← hgi, taskOf_at hNx hi]
-    exact h1
+    rw [hgi] at h1
+    unfold GateDone at h1
+    by_cases hf : x.s.tasks[i].pullRequestWork = true
+    · rw [if_pos hf] at h1 ⊢
+      exact h1
+    · rw [if_neg hf] at h1 ⊢
+      rw [attestedByAll_iff, ← hgi, taskOf_at hNx hi, hgi]
+      exact h1
 
 /-- The statement's case occurs: a settle makes done a passed task, which does not merge, whose attestation is
 complete (`SettleAttest.completeCase`). -/
@@ -513,6 +565,42 @@ theorem done_only_through_attestation_coverage :
     (SettleAttest.completeCase.s.tasks.getD 0 default).state = TaskPassed ∧
     ((step SettleAttest.completeCase.s (NewSettle 300)).1.tasks.getD 0 default).state = TaskDone ∧
     merges ((step SettleAttest.completeCase.s (NewSettle 300)).1.tasks.getD 0 default) = false := by
+  decide +kernel
+
+namespace DoneOnly
+
+/-- A review step that attests. -/
+def attestingReview : LineStep := { (default : LineStep) with phase := Reviewing, role := Reviewer, attests := true }
+
+/-- An existing pull request on main (`pullState` merged), passed, that does not merge; its one review step attests and
+holds no pass. -/
+def prOnMainTask : Task :=
+  { (default : Task) with
+    id := "pr", line := [attestingReview], state := TaskPassed, «at» := 1, pullRequestWork := true,
+    pullState := PullRequestMerged, pullHead := "h2", passedHead := "h2" }
+
+def prOnMainCase : State := { (default : State) with attests := true, tasks := [prOnMainTask] }
+
+/-- The same task as ordinary work. -/
+def ordinaryOnMainCase : State := { prOnMainCase with tasks := [{ prOnMainTask with pullRequestWork := false }] }
+
+end DoneOnly
+
+/-- The existing pull request branch's case occurs: a settle makes `prOnMainCase`'s task done on main, with no pass in
+the evidence. -/
+theorem done_only_through_attestation_pr_case :
+    (prOnMainCase.tasks.map (·.id)).Nodup ∧ prOnMainCase.attests = true ∧
+    (prOnMainCase.tasks.getD 0 default).state = TaskPassed ∧
+    ((step prOnMainCase (NewSettle 300)).1.tasks.getD 0 default).state = TaskDone ∧
+    merges ((step prOnMainCase (NewSettle 300)).1.tasks.getD 0 default) = false ∧
+    ((step prOnMainCase (NewSettle 300)).1.tasks.getD 0 default).pullRequestWork = true ∧
+    (step prOnMainCase (NewSettle 300)).1.evidence = [] := by
+  decide +kernel
+
+/-- The control: the same task as ordinary work (`pullRequestWork` false) stays passed: no read of its head stands, so
+the ordinary gate stays shut. -/
+theorem done_only_through_attestation_pr_control :
+    ((step ordinaryOnMainCase (NewSettle 300)).1.tasks.getD 0 default).state = TaskPassed := by
   decide +kernel
 
 /-- info: 'Workflow.done_only_through_attestation' depends on axioms: [propext, Classical.choice, Quot.sound] -/

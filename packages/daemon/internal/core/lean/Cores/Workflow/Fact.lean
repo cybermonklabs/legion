@@ -120,8 +120,9 @@ def RunOver (s : State) (r : OpenRun) : Prop :=
 decisions of the rows and each task's own pull request. A pull request that merged stays merged, and where it merged
 (into main or into another issue's branch) stays. The write that makes the own pull request merged leaves no conflict of
 its head with its base on it, neither the confirmed one (`conflictingHead`) nor a first read waiting for its second
-(`conflictRead`): a merged pull request merges nothing more (`workflow/pullrequest.go`, `markMerged`). Every other
-field of a row and a task is unchanged. -/
+(`conflictRead`): a merged pull request merges nothing more (`workflow/pullrequest.go`, `markMerged`).
+The loader also reads an existing pull request's head as its passed head (`corerun/workflowcore/load.go:350-358`).
+Every other field of a row and a task is unchanged. -/
 def GitHubWrite (s : State) (pr : PullRequest) (rows : List Row) (tasks : List Task) : Prop :=
   ((s.pullRequest.state = PullRequestMerged →
       pr.state = PullRequestMerged ∧ pr.mergedIntoIssueBase = s.pullRequest.mergedIntoIssueBase) ∧
@@ -135,11 +136,23 @@ def GitHubWrite (s : State) (pr : PullRequest) (rows : List Row) (tasks : List T
       let t' := tasks.getD k default
       t' = { t with pullState := t'.pullState, pullHead := t'.pullHead, pullMergeForward := t'.pullMergeForward,
                     pullMergedIntoIssueBase := t'.pullMergedIntoIssueBase, pullRepo := t'.pullRepo,
-                    pullNumber := t'.pullNumber } ∧
+                    pullNumber := t'.pullNumber, passedHead := loadedPassedHead t t'.pullHead } ∧
       (t.pullState = PullRequestMerged →
         t'.pullState = PullRequestMerged ∧ t'.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase) ∧
       (t.pullState = PullRequestOpen ∨ t.pullState = PullRequestClosed →
         t'.pullState = PullRequestOpen ∨ t'.pullState = PullRequestClosed ∨ t'.pullState = PullRequestMerged))
+
+/-- A GitHub write followed by a load supplies the new head for imported work. -/
+theorem GitHubWrite.loadedPullHeads {s : State} {pr : PullRequest} {rows : List Row} {tasks : List Task}
+    (h : GitHubWrite s pr rows tasks) : LoadedPullHeads { s with tasks } := by
+  intro t ht hp hn
+  obtain ⟨i, hi, he⟩ := List.getElem_of_mem ht
+  have hget : tasks.getD i default = t := by simp [List.getD_eq_getElem?_getD, hi, he]
+  have hw := (h.2.2.2.2 i hi).1
+  simp only [hget] at hw
+  have hflag := congrArg Task.pullRequestWork hw
+  have hhead := congrArg Task.passedHead hw
+  exact hhead.trans (loadedPassedHead_of_work (hflag.symm.trans hp) hn)
 
 /-- The record's running steps (`pods.RunningColumn`, read by `corerun/workflowcore/load.go:99-107`): one occupant per
 task, in task order, each of a task that runs at a step and waits for nothing. -/
@@ -201,8 +214,9 @@ instance (s s' : State) : Decidable (WaitersReadAgain s s') := by unfold Waiters
   (`load.go:416-430`), its wait on its open children (cleared at `:2283-2284`, held again on its carried task at
   `:2467-2483`) and its running steps: the copy leaves these free. It keeps each task's state and children hold as
   carried;
-- every other field is the old state's; whether the plan attests among them, since the run's row goes with the carried
-  run to the new generation (`admit/admit.go:2422-2426`, `record.CarryRunRetro`, `record/run_retro.go:344-364`), and
+- the loader reads an existing pull request's head as its passed head (`corerun/workflowcore/load.go:350-358`).
+  Every other field is the old state's, including whether the plan attests: its run's row goes with the carried run
+  to the new generation (`admit/admit.go:2422-2426`, `record.CarryRunRetro`, `record/run_retro.go:344-364`), and
   the loader reads it from that row (`record/plan.go:1049-1050`). -/
 def Readmitted (s s' : State) : Prop :=
   s'.generation ≠ s.generation ∧ s'.runs = [] ∧ s'.tasks.length = s.tasks.length ∧
@@ -211,7 +225,8 @@ def Readmitted (s s' : State) : Prop :=
       let t' := s'.tasks.getD k default
       t' = { t with wait := carriedWait t.wait, pullState := t'.pullState, pullHead := t'.pullHead,
                     pullMergeForward := t'.pullMergeForward, pullMergedIntoIssueBase := t'.pullMergedIntoIssueBase,
-                    pullRepo := t'.pullRepo, pullNumber := t'.pullNumber } ∧
+                    pullRepo := t'.pullRepo, pullNumber := t'.pullNumber,
+                    passedHead := loadedPassedHead t t'.pullHead } ∧
       (t'.pullState = PullRequestMerged →
         t.pullState = PullRequestMerged ∧ t'.pullMergedIntoIssueBase = t.pullMergedIntoIssueBase)) ∧
     WaitersReadAgain s s' ∧
@@ -221,6 +236,17 @@ def Readmitted (s s' : State) : Prop :=
                   treeWaits := s'.treeWaits, movedAt := s'.movedAt, told := s'.told,
                   childrenWait := s'.childrenWait, agentWaiters := s'.agentWaiters,
                   runningAgents := s'.runningAgents }
+
+/-- Re-admission with a carried plan reads the new head for imported work as well. -/
+theorem Readmitted.loadedPullHeads {s s' : State} (h : Readmitted s s') : LoadedPullHeads s' := by
+  intro t ht hp hn
+  obtain ⟨i, hi, he⟩ := List.getElem_of_mem ht
+  have hget : s'.tasks.getD i default = t := by simp [List.getD_eq_getElem?_getD, hi, he]
+  have hw := (h.2.2.2.1 i (by rw [← h.2.2.1]; exact hi)).1
+  simp only [hget] at hw
+  have hflag := congrArg Task.pullRequestWork hw
+  have hhead := congrArg Task.passedHead hw
+  exact hhead.trans (loadedPassedHead_of_work (hflag.symm.trans hp) hn)
 
 /-- The one task the loader reads of a run whose generation holds no plan rows (`corerun/workflowcore/line.go:30-32`,
 `load.go:229-239`): its id "", today's line, place 0 (the issue stands at admitted, no phase of today's line,

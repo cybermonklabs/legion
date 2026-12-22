@@ -5,15 +5,18 @@ import Cores.Workflow.SettleRepeat
 # The walk: every function of the copy makes a task done only through the gate
 
 `KeepsDone a b`: `b` keeps `a`'s plan, evidence, task count and each task's shape (`DoneOnly.shape`), and holds a
-task done only where `a` holds it done, it merges, the plan does not attest, or every attester reading it holds a pass
-for it in `a`'s evidence at the task's own passed head, read at a head of the attester's (`DoneOnly.TaskOK`,
-`DoneOnly.AttestedAtHead`). Every function of the copy but the three writers of evidence (`keepAttestations`,
-`approveAttestation`, `rejectedAttestation`) keeps it (`KeepsDone.f` for each function `f`, through its body by
-`kd_step`, the walk `keeps_step` takes in `C5Starts.lean`); the writers of evidence run before any task is made done
-in a step (`NoNew`). Only `passAttested` writes a task's passed head (`SettleFrame.passRecorded`), and it keeps the
-task's state: the walk takes it of a task the gate of the walk did not make done (`DoneOnly.DoneBefore`), which every
-move of the copy meets (a move of the reference's own task, or the settle's move of a task that runs). The statement
-over every step is `DoneOnlyStep.lean`.
+task done only where `a` holds it done, it merges, the plan does not attest, or it holds in `a` what the gate of the
+settle gives a task it makes done (`DoneOnly.GateDone`): for ordinary work, a pass from every attester reading it in
+`a`'s evidence at the task's own passed head, read at a head of the attester's (`DoneOnly.AttestedAtHead`); for work
+that is an existing pull request, its work on main, or its pull request's current head with a current pass of each of
+its own attesting steps (`DoneOnly.OwnDone`) (`DoneOnly.TaskOK`). Every function of the copy but the three writers of
+evidence (`keepAttestations`, `approveAttestation`, `rejectedAttestation`) keeps it (`KeepsDone.f` for each function
+`f`, through its body by `kd_step`, the walk `keeps_step` takes in `C5Starts.lean`); the writers of evidence run before
+any task is made done in a step (`NoNew`). Only `passAttested` writes a task's passed head (`SettleFrame.passRecorded`),
+and it keeps the task's state: the walk takes it of a task the gate of the walk did not make done
+(`DoneOnly.DoneBefore`), which every move of the copy meets (a move of the reference's own task, or the settle's move of
+a task that runs). An existing pull request's retry of its own attester (`retryPullRequestAttester`) writes the task's
+wait or runs it again, and makes no task done. The statement over every step is `DoneOnlyStep.lean`.
 -/
 
 namespace Workflow
@@ -25,12 +28,12 @@ open DoneOnly
 namespace DoneOnly
 
 /-- `T`, written at index `i` of a stepping from `a`: `a`'s task there in shape, and done only where `a`'s task there
-is done, `T` merges, `a`'s plan does not attest, or every attester of `a` reading it holds a pass for it in `a`'s
-evidence at `T`'s passed head (`AttestedAtHead`). -/
+is done, `T` merges, `a`'s plan does not attest, or `T` holds in `a` what the gate of the settle gives a task it makes
+done (`GateDone`). -/
 def TaskOK (a : State) (i : Nat) (T : Task) : Prop :=
   shape T = shape (a.tasks.getD i default) ∧
     (T.state = TaskDone → (a.tasks.getD i default).state = TaskDone ∨ merges T = true ∨ a.attests = false ∨
-      AttestedAtHead a T.id T.passedHead)
+      GateDone a T)
 
 /-- `T`, at index `i` of a stepping from `a`, is done only where `a`'s task there is done, `T` merges or `a`'s plan
 does not attest: done by no gate of the walk. -/
@@ -43,13 +46,13 @@ theorem merges_shape {u v : Task} (h : shape u = shape v) : merges u = merges v 
   unfold merges; rw [(shape_eq h).2.2]
 
 theorem TaskOK.congr {a : State} {i : Nat} {T T' : Task} (hT : TaskOK a i T) (hsh : shape T' = shape T)
-    (hst : T'.state = T.state) (hph : T'.passedHead = T.passedHead) : TaskOK a i T' := by
+    (hst : T'.state = T.state) (hph : headView T' = headView T) : TaskOK a i T' := by
   refine ⟨hsh.trans hT.1, fun hd => ?_⟩
   rcases hT.2 (hst ▸ hd) with h | h | h | h
   · exact Or.inl h
   · exact Or.inr (Or.inl ((merges_shape hsh).trans h))
   · exact Or.inr (Or.inr (Or.inl h))
-  · exact Or.inr (Or.inr (Or.inr (by rw [(shape_eq hsh).1, hph]; exact h)))
+  · exact Or.inr (Or.inr (Or.inr (gateDone_congr rfl rfl rfl h hsh.symm hph.symm)))
 
 theorem TaskOK.notDone {a : State} {i : Nat} {T T' : Task} (hT : TaskOK a i T) (hsh : shape T' = shape T)
     (hst : T'.state ≠ TaskDone) : TaskOK a i T' :=
@@ -152,7 +155,7 @@ theorem KeepsDone.fresh_at {a x : Stepping} (h : KeepsDone a x) {ti : Nat} (hti 
   exact h.task ti
 
 theorem EnterOK.congr {a : Stepping} {t t' : Task} (ht : EnterOK a t) (hsh : shape t' = shape t)
-    (hst : t'.state = t.state) (hph : t'.passedHead = t.passedHead) : EnterOK a t' := by
+    (hst : t'.state = t.state) (hph : headView t' = headView t) : EnterOK a t' := by
   show TaskOK a.s (taskIndex a.s.tasks t'.id).1 t'
   rw [(shape_eq hsh).1]
   exact TaskOK.congr ht hsh hst hph
@@ -178,7 +181,7 @@ theorem EnterOK.fresh_ref {s : State} {E : List Effect} {t : Core.Time} (hN : (s
 theorem KeepsDone.putId {a x : Stepping} {S : State} {E : List Effect} {at' : Core.Time} {t T : Task}
     (h : KeepsDone a x) (ht : EnterOK a t) (htk : S.tasks = putTask x.s.tasks (taskIndex x.s.tasks t.id).1 T)
     (he : S.evidence = x.s.evidence) (hat : S.attests = x.s.attests) (hsh : shape T = shape t)
-    (hst : T.state = t.state ∧ T.passedHead = t.passedHead ∨ T.state ≠ TaskDone) :
+    (hst : T.state = t.state ∧ headView T = headView t ∨ T.state ≠ TaskDone) :
     KeepsDone a { s := S, effects := E, «at» := at' } := by
   refine KeepsDone.put h htk he hat ?_
   rw [h.index]
@@ -606,7 +609,7 @@ theorem KeepsDone.endOverRuns {a x : Stepping} {starting : Option StartPlace} (h
   repeat' kd_step
 
 theorem KeepsDone.tellPullRequestAtAnotherHead {a x : Stepping} {t : Task} {row : Row} {pr : PullRequest}
-    (h : KeepsDone a x) : KeepsDone a (tellPullRequestAtAnotherHead x t row pr) := by
+    {unread : Bool} (h : KeepsDone a x) : KeepsDone a (tellPullRequestAtAnotherHead x t row pr unread) := by
   ok_unfold [Workflow.tellPullRequestAtAnotherHead]
   repeat' kd_step
 
@@ -686,9 +689,18 @@ theorem kd_foldl {α : Type} {a init : Stepping} {l : List α} {f : Stepping →
   | nil => exact h0
   | cons t l ih => exact ih (hf _ _ h0)
 
-/-- The gate's half of the walk: one pass of the settle's finish makes done only a task whose attestation is complete
-(`SettleAttest.finishPass_eq`), so every attester reading it holds a pass for it at its passed head
-(`attested_of_taskAttested`), which the task made done keeps (`SettleAttest.finished` writes its state and wait). -/
+/-- The read a passed task waits for at the finish (`finishRead`): an ancestry read of ordinary work, nothing for work
+that is an existing pull request. -/
+theorem KeepsDone.finishRead {a x : Stepping} {s' : State} {t : Task} (h : KeepsDone a x) :
+    KeepsDone a (finishRead x s' t) := by
+  unfold Workflow.finishRead
+  split
+  · exact h
+  · exact KeepsDone.queueAttestationRead h
+
+/-- The gate's half of the walk: one pass of the settle's finish makes done only a task whose gate holds
+(`SettleAttest.finishPass_eq`, `SettleAttest.FinishCovered`), which gives what `GateDone` reads
+(`DoneOnly.gateDone_of_covered`), which the task made done keeps (`SettleAttest.finished` writes its state and wait). -/
 theorem KeepsDone.finishPass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (finishPass x) := by
   have hT : KeepsDone a (SettleAttest.roundTells x) := by
     unfold SettleAttest.roundTells
@@ -704,7 +716,9 @@ theorem KeepsDone.finishPass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
     refine kd_foldl hT fun y t hy => ?_
     split
     · exact hy
-    · exact KeepsDone.queueAttestationRead hy
+    · first
+      | exact KeepsDone.finishRead hy
+      | exact KeepsDone.queueAttestationRead hy
   rw [SettleAttest.finishPass_eq]
   unfold SettleAttest.roundWritten SettleAttest.roundOf
   refine ⟨h.1, hR.2.1, hR.2.2.1, by simp [h.2.2.2.1], fun i => ?_⟩
@@ -715,11 +729,8 @@ theorem KeepsDone.finishPass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
     unfold SettleAttest.finished
     split
     · rename_i hc
-      have hA : AttestedAtHead x.s (x.s.tasks.getD i default).id (x.s.tasks.getD i default).passedHead := by
-        have h1 := attested_of_taskAttested (s := x.s) hc.2.2.2.1
-        rw [attestedByAll_iff, taskOf_at h.nodup hi] at h1
-        exact h1
-      exact ⟨hx.1, fun _ => Or.inr (Or.inr (Or.inr (attested_congr h.2.1 h.shapes h.2.2.1 hA)))⟩
+      have hA : GateDone x.s (x.s.tasks.getD i default) := gateDone_of_covered (taskOf_at h.nodup hi) hc.2
+      exact ⟨hx.1, fun _ => Or.inr (Or.inr (Or.inr (gateDone_congr h.2.1 h.shapes h.2.2.1 hA rfl rfl)))⟩
     · exact hx
   · have e1 : (x.s.tasks.map (SettleAttest.finished { x.s with tasks := x.s.tasks })).getD i default =
         x.s.tasks.getD i default := by
@@ -757,9 +768,51 @@ theorem passRecorded_shape (st : Stepping) (ti : Nat) :
     shape (SettleFrame.passRecorded st ti).1 = shape (st.s.tasks.getD ti default) := by
   unfold SettleFrame.passRecorded
   dsimp only
-  split
-  · split <;> rfl
-  · rfl
+  repeat' split
+  all_goals rfl
+
+/-- An existing pull request's retry at an index off the task list reads the default task, which has no pull request
+head: it retries nothing. -/
+theorem retry_out {x : Stepping} {ti : Nat} (h : x.s.tasks.length ≤ ti) :
+    retryPullRequestAttester x ti = (false, x) := by
+  have hd : x.s.tasks.getD ti default = default := getD_default_of_le h
+  unfold Workflow.retryPullRequestAttester
+  rw [hd]
+  first
+    | rfl
+    | decide
+
+/-- The return of the task at `ii` to `place` (`returnInput` at that index, `SettleFrame.returnInputAt_eq`): written
+running there, then entered. -/
+theorem KeepsDone.returnInput {a x : Stepping} {id : String} {place : Int64} {why : FailedInput} {c : Handoff}
+    {ii : Nat} (h : KeepsDone a x) (hii : ii < x.s.tasks.length) :
+    KeepsDone a (returnInput x id place why c ii) := by
+  rw [SettleFrame.returnInputAt_eq]
+  dsimp only
+  exact KeepsDone.markAgentWait (KeepsDone.oweFailedFrom (KeepsDone.enter
+    (KeepsDone.put (KeepsDone.leftFrom h) rfl rfl rfl (TaskOK.notDone (h.task ii) rfl (by dsimp only; decide)))
+    (EnterOK.notDone (KeepsDone.fresh_at h hii) rfl (by dsimp only; decide))))
+
+/-- An existing pull request's retry of its first own attester without a current pass (`retryPullRequestAttester`):
+its task waits for its attestation, then waits for a verifying or runs again at that place; no task is made done. -/
+set_option backward.split false in
+theorem KeepsDone.retryPullRequestAttester {a x : Stepping} {ti : Nat} (h : KeepsDone a x) :
+    KeepsDoneP a (retryPullRequestAttester x ti) := by
+  show KeepsDone a (Workflow.retryPullRequestAttester x ti).2
+  by_cases hti : ti < x.s.tasks.length
+  · have hW : KeepsDone a (waitAttestation x ti) := KeepsDone.waitAttestation h
+    have hWl : ti < (waitAttestation x ti).s.tasks.length := by rw [hW.2.2.2.1, ← h.2.2.2.1]; exact hti
+    unfold Workflow.retryPullRequestAttester
+    dsimp only [Id.run, pure, bind]
+    repeat' split
+    all_goals first
+      | exact h
+      | exact KeepsDone.waitVerifying h
+      | exact KeepsDone.waitVerifying hW
+      | exact KeepsDone.returnInput h hti
+      | exact KeepsDone.returnInput hW hWl
+  · rw [retry_out (by omega)]
+    exact h
 
 /-- `passAttested`'s second part, through its closed form (`SettleFrame.passGate_eq`): it writes only its task, of
 the shape and state of the task it is given, and calls the merge's gate and `waitAttestation`. The merge's result
@@ -781,14 +834,18 @@ theorem KeepsDone.passGate {a x : Stepping} {j : Nat} {ls : Bool} {t : Task} {ch
     · exact KeepsDone.put h rfl rfl rfl (TaskOK.congr ht rfl rfl rfl)
     · exact h
 
-/-- `passAttested` of a task the gate of the walk did not make done: its record of the pass keeps the task's shape and
-state and may write its heads (`TaskOK.recorded`). -/
+/-- `passAttested` of a task the gate of the walk did not make done: an existing pull request's retry of its own
+attester before its merge's gate (`SettleFrame.passAttested_retry`), or the record of the pass, which keeps the task's
+shape and state and may write its heads (`TaskOK.recorded`), then the gate. -/
 theorem KeepsDone.passAttested {a x : Stepping} {ti : Nat} (h : KeepsDone a x)
     (hd : DoneBefore a.s ti (x.s.tasks.getD ti default)) : KeepsDoneP a (passAttested x ti) := by
   show KeepsDone a (Workflow.passAttested x ti).2
-  rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq]
-  exact KeepsDone.passGate h
-    (TaskOK.recorded (h.task ti) hd (passRecorded_shape x ti) (SettleFrame.passRecorded_state x ti))
+  by_cases hr : (SettleFrame.passRetryAt x ti).1 = true
+  · rw [SettleFrame.passAttested_retry hr, SettleFrame.passRetryAt_taken hr]
+    exact KeepsDone.retryPullRequestAttester h
+  · rw [SettleFrame.passAttested_noRetry (Bool.of_not_eq_true hr)]
+    exact KeepsDone.passGate h
+      (TaskOK.recorded (h.task ti) hd (passRecorded_shape x ti) (SettleFrame.passRecorded_state x ti))
 
 theorem KeepsDone.moveOn {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : KeepsDone a x) (hd : DoneBefore a.s ti (x.s.tasks.getD ti default)) : KeepsDone a (moveOn x ti c n w) := by
@@ -851,7 +908,7 @@ theorem KeepsDone.returnLacking {a x : Stepping} (h : KeepsDone a x) : KeepsDone
 theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : KeepsDone a x) :
     KeepsDoneP a (returnAttested x ti c) := by
   show KeepsDone a (Workflow.returnAttested x ti c).2
-  by_cases hg : (!x.s.attests || implements (x.s.tasks.getD ti default) ||
+  by_cases hg : (!x.s.attests || ownsWork (x.s.tasks.getD ti default) ||
       (attestedInputs x.s (x.s.tasks.getD ti default) (x.s.tasks.getD ti default).«at»).length == 0) = true
   · unfold Workflow.returnAttested
     simp only [Id.run_pure, hg, ↓reduceIte]
@@ -880,14 +937,19 @@ theorem KeepsDone.returnAttested {a x : Stepping} {ti : Nat} {c : Handoff} (h : 
   · rw [returnAttested_input_trace x ti c ha himp hins hf' hv, returnInputTrace_loop]
     exact forIn_inv (KeepsDone a) htells fun _ _ p hp => KeepsDone.returnInputStep hp
 
+/-- The return of the step's own task `ti`, or, where it is an existing pull request's failed attester
+(`failureForwards`), its move on with the failed report, of a task the gate of the walk did not make done. -/
 theorem KeepsDone.returnWork {a x : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {reason : String}
-    {n : Notice} {w : StepRecord} (h : KeepsDone a x) (hti : ti < x.s.tasks.length) :
+    {n : Notice} {w : StepRecord} (h : KeepsDone a x) (hti : ti < x.s.tasks.length)
+    (hd : DoneBefore a.s ti (x.s.tasks.getD ti default)) :
     KeepsDone a (returnWork x ti rt c reason n w) := by
   have hr : KeepsDone a (Workflow.returnAttested x ti c).2 := KeepsDone.returnAttested h
   have hti' : ti < (Workflow.returnAttested x ti c).2.s.tasks.length := by rw [hr.2.2.2.1, ← h.2.2.2.1]; exact hti
   ok_unfold [Workflow.returnWork]
   repeat' kd_step
-  all_goals exact EnterOK.congr (KeepsDone.fresh_at hr hti') rfl rfl rfl
+  all_goals first
+    | exact hd
+    | exact EnterOK.congr (KeepsDone.fresh_at hr hti') rfl rfl rfl
 
 theorem KeepsDone.endHold {a x : Stepping} {ti : Nat} {reason : String} {w : StepRecord} (h : KeepsDone a x)
     (hti : ti < x.s.tasks.length) : KeepsDone a (endHold x ti reason w) := by
@@ -941,9 +1003,9 @@ theorem DoneOnly.entry_state {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c
   · rw [hout (h1 hh)]; exact hw _ (Or.inr (show TaskHeldForChildren ≠ TaskDone by decide))
 
 /-- A move of a task the gate of the walk did not make done leaves it done only where the reference holds it done, it
-merges, or the plan does not attest (`DoneBefore`): the merge's gate a move reads (`passAttested`) runs only for a
-task that merges, a move past the line makes it done only where it merges or the plan does not attest (`doneState`),
-and an entry makes no task done (`entry_state`). -/
+merges, or the plan does not attest (`DoneBefore`): the merge's gate a move reads (`passAttested`), and an existing pull
+request's retry before it (`SettleFrame.passRetryAt`), run only for a task that merges, a move past the line makes it
+done only where it merges or the plan does not attest (`doneState`), and an entry makes no task done (`entry_state`). -/
 theorem DoneOnly.moveOn_doneBefore {a x : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
     (h : KeepsDone a x) (hti : ti < x.s.tasks.length) (hd : DoneBefore a.s ti (x.s.tasks.getD ti default)) :
     DoneBefore a.s ti ((moveOn x ti c n w).s.tasks.getD ti default) := by
@@ -958,7 +1020,11 @@ theorem DoneOnly.moveOn_doneBefore {a x : Stepping} {ti : Nat} {c : Handoff} {n 
   have hpass : (passAttested x ti).1 = false ∧
       ((passAttested x ti).2.s.tasks.getD ti default).state = (x.s.tasks.getD ti default).state ∧
       (passAttested x ti).2.s.tasks.length = x.s.tasks.length := by
-    rw [SettleFrame.passAttested_eq, SettleFrame.recordThen_eq, SettleFrame.passGate_eq]
+    have hnr : (SettleFrame.passRetryAt x ti).1 = false := by
+      unfold SettleFrame.passRetryAt SettleFrame.passRetry
+      simp only [hrm, Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+      try rfl
+    rw [SettleFrame.passAttested_noRetry hnr, SettleFrame.passGate_eq]
     simp only [hrm, Bool.and_false, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
     split
     · refine ⟨rfl, ?_, by simp [putTask]⟩
@@ -1029,24 +1095,28 @@ theorem KeepsDone.releaseHeldRetro {a x : Stepping} (h : KeepsDone a x) : KeepsD
       rw [getD_default_of_le (by omega)] at hc
       exact hc (by decide)
 
-/-- One pass of the settle's loop (`SettleAttest.settleBody`): it leaves the stepping, rejoins a task, or moves on a
-task that runs. -/
+/-- One pass of the settle's loop (`SettleAttest.settleBody`): it leaves the stepping, rejoins a task, moves on a task
+that runs, or retries an existing pull request's own attester (`retryPullRequestAttester`). -/
 theorem DoneOnly.settleBody_runs (settled : State) (t : Task) (st : Stepping) :
     ∃ y, SettleAttest.settleBody settled t st = ForInStep.yield y ∧
       (y = st ∨ (∃ c, y = rejoinAttester st (taskIndex st.s.tasks t.id).1 c) ∨
-        t.state = TaskRunning ∧ ∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) := by
+        t.state = TaskRunning ∧ (∃ c e w, y = moveOn st (taskIndex st.s.tasks t.id).1 c e w) ∨
+        y = (retryPullRequestAttester st (taskIndex st.s.tasks t.id).1).2) := by
   unfold SettleAttest.settleBody
   simp only [Id.run_pure, Id.run_bind, bind, pure]
   repeat' split
   all_goals first
     | exact ⟨_, rfl, Or.inl rfl⟩
     | exact ⟨_, rfl, Or.inr (Or.inl ⟨_, rfl⟩)⟩
-    | (refine ⟨_, rfl, Or.inr (Or.inr ⟨?_, _, _, _, rfl⟩)⟩; simp_all)
+    | exact ⟨_, rfl, Or.inr (Or.inr (Or.inr rfl))⟩
+    | (refine ⟨_, rfl, Or.inr (Or.inr (Or.inl ⟨?_, _, _, _, rfl⟩))⟩; simp_all)
 
-/-- One pass of the settle of the attestations: the finish, then each task of the stepping the finish left (`S`) rejoined, or
-moved on where it runs and waits for its attestation. A task that runs in `S` still runs at its move, since a pass of
-the loop writes only its own task but for tasks the finish makes done from passed (`SettleFrame.moveOn_frame`,
-`SettleFrame.rejoin_frame`): each move is of a task the gate of the walk did not make done. -/
+/-- One pass of the settle of the attestations: the finish, then each task of the stepping the finish left (`S`)
+rejoined, moved on where it runs and waits for its attestation, or, where its work is an existing pull request, its own
+attester retried. A task that runs in `S` still runs at its move, since a pass of the loop writes only its own task but
+for tasks the finish makes done from passed (`SettleFrame.moveOn_frame`, `SettleFrame.moveOn_retry_frame`,
+`SettleFrame.rejoin_frame`, `SettleFrame.frame_retryPullRequestAttester`): each move is of a task the gate of the walk
+did not make done. -/
 theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a (settlePass x) := by
   rw [SettleAttest.settlePass_eq]
   split
@@ -1088,14 +1158,21 @@ theorem KeepsDone.settlePass {a x : Stepping} (h : KeepsDone a x) : KeepsDone a 
       · rw [hyu] at hp; exact absurd hp (by decide)
     obtain ⟨y', hb, hc⟩ := DoneOnly.settleBody_runs S.s t y
     refine ⟨y', hb, ?_⟩
-    rcases hc with rfl | ⟨b, rfl⟩ | ⟨hr, c, e, w, rfl⟩
+    rcases hc with rfl | ⟨b, rfl⟩ | ⟨hr, c, e, w, rfl⟩ | rfl
     · exact ⟨hy, fun u hu hud =>
         hrun u hu (fun hm => hud (by simp only [List.map_append]; exact List.mem_append_left _ hm))⟩
     · exact ⟨KeepsDone.rejoinAttester hy, hother _ (SettleFrame.rejoin_frame y _ b).1⟩
     · have hd : DoneBefore a.s (taskIndex y.s.tasks t.id).1
           (y.s.tasks.getD (taskIndex y.s.tasks t.id).1 default) :=
         fun hdn => absurd (hdn.symm.trans (hrun t ht htd hr)) (by decide)
-      exact ⟨KeepsDone.moveOn hy hd, hother _ (SettleFrame.moveOn_frame y _ c e w hti hy.nodup).1⟩
+      have hfr : SettleFrame.Frame (taskIndex y.s.tasks t.id).1 y
+          (moveOn y (taskIndex y.s.tasks t.id).1 c e w) := by
+        by_cases hrt : (SettleFrame.passRetryAt y (taskIndex y.s.tasks t.id).1).1 = true
+        · exact SettleFrame.moveOn_retry_frame hti hy.nodup hrt
+        · exact (SettleFrame.moveOn_frame y _ c e w hti hy.nodup (Bool.of_not_eq_true hrt)).1
+      exact ⟨KeepsDone.moveOn hy hd, hother _ hfr⟩
+    · exact ⟨KeepsDone.retryPullRequestAttester hy,
+        hother _ (SettleFrame.frame_retryPullRequestAttester y _ hti hy.nodup)⟩
   exact hP.1
 
 /-- The settle of the attestations, its pass repeated until a pass changes nothing, makes a task done only through the

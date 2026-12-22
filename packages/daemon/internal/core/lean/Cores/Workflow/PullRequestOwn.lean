@@ -18,6 +18,7 @@ contrapositive. `Faults.PullRequestTrustsOwn` plants today's trust of the flag a
 
 The table cases are the Go note's (`one-decider-s1-for-go.md`), each kernel-checked on `ownHeld`: task `a` held in
 implementing with its implementer's completion at `h9`, its own pull request `acme/widgets#7` open at `h2`.
+`case_pull_request_work` checks the same gate where task `a`'s work is that pull request (INFRA-3570).
 -/
 
 namespace Workflow.PullRequestOwn
@@ -119,6 +120,20 @@ theorem case_none_recorded :
       ({ ownHeld with pullRequest := default }, []) := by
   decide +kernel
 
+/-- `ownHeld` with task `a`'s work its own pull request (`Task.pullRequestWork`, INFRA-3570). -/
+def prWorkHeld : State := { ownHeld with tasks := ownHeld.tasks.map fun u => { u with pullRequestWork := true } }
+
+/-- Existing pull request work keeps the derived gate: another number of the repository, at the completion's head and
+told, is not Own and changes nothing. The task's own pull request at that head is Own: PullRequest becomes the event's,
+and nothing more changes, since the held implementation's case reads no task whose work is its pull request (the
+ordinary task moves on, `case_own`). -/
+theorem case_pull_request_work :
+    ¬ Own prWorkHeld foreignNumber.pullRequest ∧ step prWorkHeld foreignNumber = (prWorkHeld, []) ∧
+    Own prWorkHeld (pullOf (ownAt "h9") false).pullRequest ∧
+    step prWorkHeld (pullOf (ownAt "h9") false) =
+      (recorded prWorkHeld (pullOf (ownAt "h9") false).pullRequest, []) := by
+  decide +kernel
+
 /-- info: 'Workflow.PullRequestOwn.own_only' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms own_only
 /-- info: 'Workflow.PullRequestOwn.changes_only_own' depends on axioms: [propext, Classical.choice, Quot.sound] -/
@@ -139,5 +154,9 @@ info: 'Workflow.PullRequestOwn.case_stale_head_untold' depends on axioms: [prope
 #guard_msgs in #print axioms case_closed
 /-- info: 'Workflow.PullRequestOwn.case_none_recorded' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms case_none_recorded
+/--
+info: 'Workflow.PullRequestOwn.case_pull_request_work' depends on axioms: [propext, Classical.choice, Quot.sound]
+-/
+#guard_msgs in #print axioms case_pull_request_work
 
 end Workflow.PullRequestOwn

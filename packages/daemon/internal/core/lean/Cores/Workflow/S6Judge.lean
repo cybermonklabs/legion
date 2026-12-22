@@ -164,6 +164,8 @@ theorem backwardJudge_applied {s : State} {b : Backward} {ti : Nat} {target : In
   split at h
   · exact absurd h (by simp)
   split at h
+  · split at h <;> cases h
+  split at h
   · rename_i hr
     split at h
     · exact absurd h (by simp)

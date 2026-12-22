@@ -2479,9 +2479,9 @@ theorem returnInput_exact (st : Stepping) (id : String) (place : Int64) (why : F
         out.s.agentWaiters = st.s.agentWaiters.filter (·.task != id)) := by
   intro out X R step
   have heq := returnInput_eq st id place why carried
-  rw [hkk] at heq
   obtain ⟨ow, M, hL, hsub, hlenL, hM⟩ := leftFrom_shape st X place
-  have hout0 : out = inputTail (leftFrom st X place) id R why carried := heq
+  have hout0 : out = inputTail (leftFrom st X place) id R why carried := by
+    simpa only [out, X, R, hkk] using heq
   rw [hL] at hout0
   let L : Stepping := leftShape st ow M
   have hLs : L.s = { st.s with owed := ow, lastEffect := st.s.lastEffect + Int64.ofNat M.length } := rfl
@@ -2575,9 +2575,9 @@ theorem returnInput_counts (st : Stepping) (id : String) (place : Int64) (why : 
   let X := st.s.tasks.getD k default
   let R : Task := { X with «at» := place, state := TaskRunning, wait := "", pass := X.pass + 1 }
   have heq := returnInput_eq st id place why carried
-  rw [hkk] at heq
   obtain ⟨ow, M, hL, -, hlenL, -⟩ := leftFrom_shape st X place
-  have hout0 : out = inputTail (leftFrom st X place) id R why carried := heq
+  have hout0 : out = inputTail (leftFrom st X place) id R why carried := by
+    simpa only [out, X, R, hkk] using heq
   rw [hL] at hout0
   let L : Stepping := leftShape st ow M
   have hs : stepAt R R.«at» = stepAt X place := rfl

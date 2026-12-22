@@ -293,12 +293,16 @@ than it (`DownEdge`), or for an attesting task whose own read is due or that wai
 that waits for its attestation and does not merge. -/
 def AttestSettled (s : State) : Prop :=
   ∀ t ∈ s.tasks, Finished t = false → Attesting t →
-    ReadDue s t ∨ HeldByVerifying s t ∨ ∃ u, WaitsFor s t u ∧
+    AttestReadDue s t ∨ HeldByVerifying s t ∨ ∃ u, WaitsFor s t u ∧
       ((¬ Attesting u ∧ ¬ Unstarted u) ∨
         (u.id ∈ t.needs ++ implementationInputs s.tasks t ∧ u.state ≠ TaskPassed) ∨
         ((t.state = TaskPassed ∨ merges t = true) ∧
-          (¬ Attesting u ∨ DownEdge s t u ∨ ReadDue s u ∨ ∃ w, WaitsFor s u w ∧
+          (¬ Attesting u ∨ DownEdge s t u ∨ AttestReadDue s u ∨ ∃ w, WaitsFor s u w ∧
             (¬ Attesting w ∨ (w.state = TaskRunning ∧ w.wait = WaitAttestation ∧ merges w = false)))))
+
+private theorem attestRead_next {reaches : Notice → Prop} {s : State} {t : Task}
+    (ha : Attesting t) (h : AttestReadDue s t) : NextMove reaches s t :=
+  h.elim (NextMove.read ha) (NextMove.ownForward ha)
 
 /-! ## Reading the invariant -/
 
@@ -608,7 +612,7 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
     (hA : AttestSettled s) (hR : ∀ t n, NoticeOwed s t n → reaches n) (hB : HeldBlocked s) (hV : VerifyingStands s) :
     ∀ t ∈ s.tasks, Finished t = false → ByRank t → NextMove reaches s t := by
   obtain ⟨rank, hrank⟩ := hI.1.2.2.2.1
-  have hNK : ∀ t ∈ s.tasks, ∀ n ∈ t.needs, ∃ u ∈ s.tasks, u.id = n := hI.1.2.2.2.2.2.2.2.2.2
+  have hNK := hI.1.needs
   have hM := hI.1.2.2.2.2.1
   suffices key : ∀ n, ∀ t ∈ s.tasks, rank t.id = n → Finished t = false → ByRank t → NextMove reaches s t from
     fun t ht hF hb => key _ t ht rfl hF hb
@@ -642,7 +646,7 @@ theorem byRank_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
         exact NextMove.needsWait hun hu hm hnd (lower u hu (hn ▸ hrank t ht _ hm) huF hnp hmu)
     · have ha : Attesting t := Or.inr ⟨hrun, hwt⟩
       rcases hA t ht hF ha with hrd | ⟨hv, -⟩ | ⟨u, hw, hu⟩
-      · exact NextMove.read ha hrd
+      · exact attestRead_next ha hrd
       · rw [hwt] at hv; exact absurd hv (by decide)
       · refine NextMove.waitsOn ha hw ?_
         have hum := hw.mem
@@ -677,7 +681,7 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
     by_cases hwn : t.state = TaskRunning ∧ t.wait = WaitAttestation ∧ merges t = false
     · exact byRank_next hI hC hA hR hB hV t ht hF (Or.inr hwn)
     rcases hA t ht hF ha with hr | ⟨hv, hu⟩ | ⟨u, hwu, hu⟩
-    · exact NextMove.read ha hr
+    · exact attestRead_next ha hr
     · exact NextMove.heldByVerifying hv hu
     · have hum := hwu.mem
       have huF := waitsFor_open hwu
@@ -693,7 +697,7 @@ theorem attest_next {reaches : Notice → Prop} {s : State} (hI : Inv s) (hC : E
           · exact absurd hau hu
           · obtain ⟨h1, h2⟩ := downEdge_lower hI hrank ht hum hd
             exact ih u hum huF hau h1 h2
-          · exact NextMove.read hau hr
+          · exact attestRead_next hau hr
           · refine NextMove.waitsOn hau hw' ?_
             rcases hnw with hnw | hbr
             · exact nonAtt w hw'.mem (waitsFor_open hw') hnw

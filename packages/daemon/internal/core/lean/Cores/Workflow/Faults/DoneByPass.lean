@@ -52,14 +52,16 @@ theorem facts :
     ∀ U ∈ doneOut.1.tasks, U.id = "a" → U.state ≠ TaskDone := by
   decide +kernel
 
-/-- `done_only_through_attestation` refuses the plant: `a` is done in the output, not in the input, does not merge,
-and its attester `t` holds no pass for it. -/
+/-- `done_only_through_attestation` refuses the plant: `a`, ordinary work, is done in the output, not in the input,
+does not merge, and its attester `t` holds no pass for it. -/
 theorem refutes : ¬ DoneOnlyThroughAttestation marksDone := by
   intro h
   obtain ⟨-, -, -, hid, hd, hm, -, htid, hk, hp, hin, hno⟩ := marks_differs
   obtain ⟨hN, ha, hm0, hm2, hU⟩ := facts
+  have hpr : (marked.1.tasks.getD 0 default).pullRequestWork = false := by decide +kernel
   have hA := h doneOut.1 (NewReport 400 aPass) hN ha (marked.1.tasks.getD 0 default) (by rw [plant_at]; exact hm0)
     hd hm (by rw [hid]; exact hU)
+  simp only [hpr, Bool.false_eq_true, ↓reduceIte] at hA
   rw [plant_at, hid] at hA
   obtain ⟨e, he, h1, h2, h3, h4, -⟩ := hA (marked.1.tasks.getD 2 default) hm2 0 hk hp hin
   exact hno ⟨e, he, h1, by rw [h2, htid], h3, h4⟩

@@ -128,6 +128,7 @@ theorem apart_no_progress (reaches : Notice → Prop) :
     rw [hr] at hm
     exact absurd hm (List.not_mem_nil)
   | read ha _ => exact hA ha
+  | ownForward ha _ => exact hA ha
   | join _ hj => exact absurd hj (by kdecide)
   | waitsOn ha _ _ => exact hA ha
   | notice _ hn _ =>

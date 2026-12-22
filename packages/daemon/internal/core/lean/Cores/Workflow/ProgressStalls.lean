@@ -135,7 +135,7 @@ unstarted, so idle), and M6 needs a next move of another task of `s`. By inducti
 (M6) has no next move. -/
 theorem no_move_all {reaches : Notice → Prop} {s : State}
     (h : ∀ x ∈ s.tasks, ¬ Idle x ∧ ¬ (x.state = TaskRunning ∧ x.wait = WaitAgent) ∧
-      ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ ReadDue s x) ∧
+      ¬ (x.state = TaskRunning ∧ x.wait = WaitJoin) ∧ ¬ (Attesting x ∧ AttestReadDue s x) ∧
       ¬ (x.wait = WaitVerifying ∧ ∃ u ∈ s.tasks, u.state = TaskVerifying)) :
     ∀ x, NextMove reaches s x → x ∉ s.tasks := by
   intro x hx
@@ -143,7 +143,8 @@ theorem no_move_all {reaches : Notice → Prop} {s : State}
   | owed hi _ => exact fun hm => (h _ hm).1 hi
   | held _ hs hw => exact fun hm => (h _ hm).2.1 ⟨hs, hw⟩
   | report hi _ => exact fun hm => (h _ hm).1 hi
-  | read ha hr => exact fun hm => (h _ hm).2.2.2.1 ⟨ha, hr⟩
+  | read ha hr => exact fun hm => (h _ hm).2.2.2.1 ⟨ha, Or.inl hr⟩
+  | ownForward ha hr => exact fun hm => (h _ hm).2.2.2.1 ⟨ha, Or.inr hr⟩
   | join hs hw => exact fun hm => (h _ hm).2.2.1 ⟨hs, hw⟩
   | waitsOn _ hw _ ih => exact fun _ => ih hw.mem
   | notice _ hn _ => exact fun hm => by cases hn <;> exact (h _ hm).1 ‹Idle _›
@@ -170,6 +171,9 @@ theorem idle_other_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
   | read ha _ => rcases ha with ha | ha
                  · exact hnp ha
                  · exact hna ha.2
+  | ownForward ha _ => rcases ha with ha | ha
+                       · exact hnp ha
+                       · exact hna ha.2
   | join _ hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
   | waitsOn ha _ _ => rcases ha with ha | ha
                       · exact hnp ha
@@ -208,6 +212,9 @@ theorem idle_merge_no_move {reaches : Notice → Prop} {s : State} {t : Task} (h
   | read ha _ => rcases ha with ha | ha
                  · exact hnp ha
                  · exact hna ha.2
+  | ownForward ha _ => rcases ha with ha | ha
+                       · exact hnp ha
+                       · exact hna ha.2
   | join _ hw' => rw [hw] at hw'; exact absurd hw' (by decide +kernel)
   | waitsOn ha _ _ => rcases ha with ha | ha
                       · exact hnp ha
@@ -428,6 +435,60 @@ theorem pullMoved_stalls :
   exact ⟨stalls_static hc (by inv_dec (fun _ => 0)) (by decide +kernel) (by decide +kernel) (by decide +kernel) rfl
     (by decide +kernel) (by decide +kernel) (fun _ h => no_move_all (by decide +kernel) _ h (by decide +kernel)),
     hc, by decide +kernel, ⟨movedTask, by decide +kernel⟩⟩
+
+/-! ## A read of an existing pull request's own pass -/
+
+private def forwardTask : Task :=
+  { (default : Task) with id := "r", state := TaskPassed, «at» := 1,
+    line := [{ (default : LineStep) with phase := Reviewing, role := Reviewer, claim := "r", attests := true }],
+    pullRequestWork := true, pullState := PullRequestOpen, pullHead := "m2", passedHead := "m2" }
+
+private def forwardInput : State :=
+  { (default : State) with attests := true, runningAgentsKnown := true, tasks := [forwardTask],
+    evidence := [{ (default : Attestation) with task := "r", attester := "r", position := 1,
+      sourceHead := "m1", readHead := "m1", verdict := VerdictPass }] }
+
+private def forwardClose : State := closeFact step forwardInput 300 [] []
+
+private def exactOwnRead (e : Effect) : Bool :=
+  e.kind == EffectReadForward && e.forward == { task := "r", «from» := "m1", to := "m2" }
+
+/-- This close asks for the pair the task's own pass needs. The flag-false control does not
+ask it; a negative answer takes the restart instead (`Step.lean:655-658`, `Attest.lean:898-907`). -/
+private theorem ownForward_controls :
+    (step forwardInput (NewSettle 300)).2.any exactOwnRead = true ∧
+    forwardClose.tasks = [forwardTask] ∧
+    (step { forwardInput with tasks := [{ forwardTask with pullRequestWork := false }] }
+      (NewSettle 300)).2.any exactOwnRead = false ∧
+    (let denied := { forwardInput with tasks := [{ forwardTask with
+          forward := { «from» := "m1", to := "m2", carries := false } }] }
+     let out := step denied (NewSettle 300)
+     out.2.any exactOwnRead = false ∧ (out.1.tasks.getD 0 default).state = TaskRunning) ∧
+    (step forwardClose (NewSettle 0)).2.any exactOwnRead = true ∧
+    OwnForwardRead forwardClose forwardTask := by
+  decide +kernel
+
+/-- The close leaves this task with an exact forward read as its next move. -/
+private theorem ownForward_close_progress : Progressing (fun _ => True) forwardClose := by
+  intro _ t ht
+  have hm := ht.1
+  rw [ownForward_controls.2.1] at hm
+  rw [List.mem_singleton.mp hm]
+  exact NextMove.ownForward (Or.inl rfl) ownForward_controls.2.2.2.2.2
+
+private def positiveForward : Forward := { «from» := "m1", to := "m2", carries := true }
+
+private def carriedInput (passedHead : String) : State :=
+  { forwardInput with tasks := [{ forwardTask with passedHead, forward := positiveForward }] }
+
+/-- A loaded imported task cannot keep an old passed head after a head move. The exact positive
+decision finishes the normalized task, but not the synthetic task with a stale loaded head. -/
+private theorem ownForward_loaded_head_controls :
+    ¬ LoadedPullHeads (carriedInput "m1") ∧
+    ((step (carriedInput "m1") (NewSettle 300)).1.tasks.getD 0 default).state = TaskPassed ∧
+    LoadedPullHeads (carriedInput "m2") ∧
+    ((step (carriedInput "m2") (NewSettle 300)).1.tasks.getD 0 default).state = TaskDone := by
+  decide +kernel
 
 /-! ## An approval behind the head (row: Pull request moved after the pass; review approved behind the head) -/
 

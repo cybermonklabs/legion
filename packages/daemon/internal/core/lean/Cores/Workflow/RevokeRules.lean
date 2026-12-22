@@ -6,12 +6,14 @@ import Cores.Workflow.Rows.Inputs
 # The revoke rule over every state: a failed input goes back, the attester waits, an input on main is refused
 
 LEGION's decision of 2026-12-16 16:46Z (INFRA-3570), refined at 16:49Z, on the owner's comment
-dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1: a failure of a task that implements nothing, at a
-step that attests inputs, changes statuses, and the existing start rule (`enter`) does the rest. When no task verifies,
-each revocable failed input with an implementation step goes back to its last such step and is entered there. While a
-task verifies, those inputs stay at their places. The attester waits for attestation at its place in both cases. An input
-is done again only as any task is, through `finishAttested`. A failure every failed input of which is on main by its own pull
-request (`onMain`) is main's: the report is refused (FAILED_INPUTS_ON_MAIN) and nothing changes.
+dispatch://INFRA-3570/comment/55f56ed3-548c-4b43-b08d-b4ed7da355a1: a failure of an integration task (it owns no work,
+`ownsWork`: no existing pull request is its work and it implements nothing), at a step that attests inputs, changes
+statuses, and the existing start rule (`enter`) does the rest. When no task verifies, each revocable failed input with
+an implementation step goes back to its last such step and is entered there. While a task verifies, those inputs stay
+at their places. The attester waits for attestation at its place in both cases. An input is done again only as any
+task is, through `finishAttested`. A failure every failed input of which is on main by its own pull request (`onMain`)
+is main's: the report is refused (FAILED_INPUTS_ON_MAIN) and nothing changes. An existing pull request that fails its
+own attesting step returns no input; it moves on with its run ended failed (`Rows.returnWork_eq`).
 
 The theorems, each over every state the statement reads:
 
@@ -21,8 +23,10 @@ The theorems, each over every state the statement reads:
   those inputs (`Goes`), each returned with its start owed or held and every other task as it was; clause 23 of
   `valid_report_advances` (`ReturnsInputs`, `InputReturn`) states it inside a report. `revoke_skips_merged`
   (`MergedGate.lean`): a task that stands as on main is never returned by the revoke.
-- `returnAttested_claims`: wherever some input failed, `returnAttested` claims the failure, so `returnWork` never takes
-  the `returnPlace` branch that ran the attester again at the same failing head.
+- `returnAttested_claims`: wherever some input of an integration task (one that owns no work: no existing pull
+  request is its work and it implements nothing) failed, `returnAttested` claims the failure, so `returnWork` never
+  takes the `returnPlace` branch that ran the attester again at the same failing head. A task that owns its work
+  returns no input (`ownsWork`).
 - `no_rerun_at_failing_head`: in a valid report's answer, such a failure leaves the attester waiting for attestation at
   its own place before the settle. Where the tasks meet `Rows.Contract`, entering that wait leaves no start owed at
   its place and role (`OwedAt`). When no task verifies, each revocable failed input with an implementation step
@@ -56,7 +60,7 @@ theorem revocable_iff (X : Task) :
     simp [hb, hp, beq_eq_false_iff_ne, and_assoc, or_assoc]
 
 theorem returnAttested_claims (st : Stepping) (ti : Nat) (c : Handoff) (ha : st.s.attests = true)
-    (himp : implements (st.s.tasks.getD ti default) = false)
+    (himp : ownsWork (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
     (hf : failedFor st ti ≠ []) : (returnAttested st ti c).1 = true :=
   (returnAttested_answers st ti c).2.1 ha himp hin hf
@@ -118,6 +122,38 @@ theorem entry_keeps {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handof
     · rw [hout (h2 hh hc)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
   · rw [hout (h1 hh)]; exact hw _ ⟨rfl, rfl, Or.inl rfl⟩
 
+/-- An entry keeps whether the entered task's work is an existing pull request (`Task.pullRequestWork`), as
+`entry_keeps` keeps its pass count and line. -/
+theorem entry_keeps_pullRequestWork {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff}
+    {reason : String} {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect} {startFresh : Bool}
+    (h : Entry B i T' mb c reason ended suffix s' effs startFresh) (hi : i < B.s.tasks.length) :
+    (s'.tasks.getD i default).pullRequestWork = T'.pullRequestWork := by
+  have hw : ∀ X : Task, X.pullRequestWork = T'.pullRequestWork →
+      ((B.s.tasks.set i X).getD i default).pullRequestWork = T'.pullRequestWork := fun X hX => by
+    rw [Workflow.getD_set_self hi]; exact hX
+  have hwait : (if HoldPoint T' then { T' with retroHeldTold := [] } else T').pullRequestWork = T'.pullRequestWork := by
+    split <;> rfl
+  have hout : ∀ {next : State} {last : Core.EffectID} {ra : List AgentOccupant} {pre suf : List Effect},
+      EntryOutput next last ra pre suf s' effs → s'.tasks = next.tasks :=
+    fun ho => by rw [ho.1]
+  unfold Entry at h
+  dsimp only at h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := h
+  cases hh : (retroHoldOf B.s T').2
+  · cases hc : childrenHold B T' ended.phase
+    · by_cases ha : (stepAt T' T'.«at»).1.phase = Accepting
+      · rw [hout (h3 hh hc ha)]; exact hw _ rfl
+      · refine by_prop (h4 hh hc ha)
+          (fun hb => And.intro (h5 hh hc ha hb) (And.intro (h6 hh hc ha hb) (h7 hh hc ha hb)))
+          (fun ho => by rw [hout ho]; exact hw _ hwait) (fun hr => ?_)
+        obtain ⟨i5, i6, i7⟩ := hr
+        refine by_bool i5 (fun ht => And.intro (i6 ht) (i7 ht)) (fun ho => by rw [hout ho]; exact hw _ hwait)
+          (fun hr => ?_)
+        obtain ⟨j6, j7⟩ := hr
+        exact by_bool j6 j7 (fun ho => by rw [hout ho]; exact hw _ hwait) (fun ho => by rw [hout ho]; exact hw _ hwait)
+    · rw [hout (h2 hh hc)]; exact hw _ rfl
+  · rw [hout (h1 hh)]; exact hw _ rfl
+
 /-- An entry writes no task but the entered one. -/
 theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Handoff} {reason : String}
     {ended : Notice} {suffix : List Effect} {s' : State} {effs : List Effect} {startFresh : Bool}
@@ -146,24 +182,29 @@ theorem entry_others {B : Stepping} {i : Nat} {T' : Task} {mb : Bool} {c : Hando
     · rw [hout (h2 hh hc)]; exact hw _
   · rw [hout (h1 hh)]; exact hw _
 
-/-- The settle of the attestations keeps the pass count of a task that implements and does not wait for attestation:
-it leaves it as it was, makes it done, or sets it waiting for a verifying (`settle_moves_frame`). -/
+/-- The settle of the attestations keeps the pass count of an ordinary task that implements and does not wait for
+attestation: it leaves it as it was, makes it done, or sets it waiting for a verifying (`settle_moves_frame`). The task's
+work is no existing pull request: the settle sends a passed one back to its first missing own attestation, raising its
+pass count (`retryPullRequestAttester`, `workflow/attest.go:781-799`). -/
 theorem settle_keeps_pass (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) (j : Nat)
-    (himp : implements (st.s.tasks.getD j default) = true)
+    (himp : (implements (st.s.tasks.getD j default) && !(st.s.tasks.getD j default).pullRequestWork) = true)
     (hw : (st.s.tasks.getD j default).wait ≠ WaitAttestation) :
     ((settleAttestations st).s.tasks.getD j default).pass = (st.s.tasks.getD j default).pass := by
+  have himpl : implements (st.s.tasks.getD j default) = true := by
+    simp only [Bool.and_eq_true] at himp
+    exact himp.1
   obtain ⟨-, -, -, -, m, -, hj⟩ := settle_moves_frame st hN
   rcases hj j with h1 | h1 | ⟨hp, -⟩ | hhold
   · rw [h1]
   · rw [h1]
   · rcases hp with hp | hp
     · exact absurd hp hw
-    · rw [himp] at hp; exact absurd hp (by decide)
+    · rw [himpl] at hp; exact absurd hp (by decide)
   · have hnot : ¬ ((st.s.tasks.getD j default).wait = WaitAttestation ∨
         implements (st.s.tasks.getD j default) = false) := by
       rintro (h | h)
       · exact hw h
-      · rw [himp] at h
+      · rw [himpl] at h
         exact absurd h (by decide)
     rw [hhold.eq_of_not_ordinary hnot]
 
@@ -516,10 +557,11 @@ theorem revokeInv_step {st W q : Stepping} {T : Task} {ti : Nat} {done : List St
     exact hT0 hw ((hLo T hTid).1 ((hOw T hTid).1 ho))
 
 /-- Entering the attestation wait leaves no start owed at the attester's place and role. When no task verifies,
-each revocable failed input with an implementation step starts there (`Started`). -/
+each revocable failed input with an implementation step starts there (`Started`). The attester is an integration task:
+a task that owns its work (`ownsWork`) returns no input. -/
 theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows.Contract st.s)
     (hti : ti < st.s.tasks.length) (ha : st.s.attests = true)
-    (himp : implements (st.s.tasks.getD ti default) = false)
+    (himp : ownsWork (st.s.tasks.getD ti default) = false)
     (hin : attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [])
     (hf : failedFor st ti ≠ []) :
     ((st.s.tasks.getD ti default).wait ≠ WaitAttestation →
@@ -548,14 +590,15 @@ theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows
       (rowAt st.s.rows (st.s.tasks.getD ti default).id (st.s.tasks.getD ti default).«at»
         (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).1.role) c id)))
     (RevokeInv st (waitAttestation st ti) (st.s.tasks.getD ti default)) (revokeInv_base st ti _)
-    (fun done a rest b hl hb => ⟨_, rfl, revokeInv_step hN hsteps hlen hti rfl himp hWt
+    (fun done a rest b hl hb => ⟨_, rfl, revokeInv_step hN hsteps hlen hti rfl
+      (implements_eq_false_of_ownsWork himp) hWt
       (hfound a (show a ∈ failedFor st ti by rw [hl]; simp))
       (fun id hid => hfound id (show id ∈ failedFor st ti by rw [hl]; simp [hid])) hb⟩)
   rw [returnAttested_input_trace st ti c ha himp hin hf hv, returnInputTrace_loop]
   refine ⟨key.2.2.2, fun _ id hid hr hl => ?_⟩
   have hne : (taskIndex st.s.tasks id).1 ≠ ti := by
     intro he
-    rw [he, lastImplementation_of_implements himp] at hl
+    rw [he, lastImplementation_of_implements (implements_eq_false_of_ownsWork himp)] at hl
     exact hl rfl
   have hWk : (waitAttestation st ti).s.tasks.getD (taskIndex st.s.tasks id).1 default =
       st.s.tasks.getD (taskIndex st.s.tasks id).1 default := by
@@ -566,12 +609,12 @@ theorem returnAttested_meets (st : Stepping) (ti : Nat) (c : Handoff) (hC : Rows
   exact h
 
 /-- The revoke's meeting with the attestation wait, over a return function `ret`: from every stepping whose tasks meet
-the rows' contract, where the task at `ti` implements nothing on an attesting plan, attests inputs, failed some of them
-and did not wait for its attestation already, `ret` leaves it owed no start at its place and role. When no task
-verifies, each revocable failed input with an implementation step starts there. -/
+the rows' contract, where the task at `ti` is an integration task (it owns no work, `ownsWork`) on an attesting plan,
+attests inputs, failed some of them and did not wait for its attestation already, `ret` leaves it owed no start at its
+place and role. When no task verifies, each revocable failed input with an implementation step starts there. -/
 def RevokeMeetsWait (ret : Stepping → Nat → Handoff → Bool × Stepping) : Prop :=
   ∀ st ti c, Rows.Contract st.s → ti < st.s.tasks.length → st.s.attests = true →
-    implements (st.s.tasks.getD ti default) = false →
+    ownsWork (st.s.tasks.getD ti default) = false →
     attestedInputs st.s (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at» ≠ [] →
     failedFor st ti ≠ [] → (st.s.tasks.getD ti default).wait ≠ WaitAttestation →
     ¬ OwedAt (ret st ti c).2.s (st.s.tasks.getD ti default) ∧
@@ -637,12 +680,14 @@ theorem contract_failBase {s : State} {t : Core.Time} {r : Report} (hc : Case.cu
   · exact contract_of_eq rfl hC
   · exact contract_of_set rfl hC rfl rfl
 
-/-- Before the settle of a failed attestation report, the attester waits at its own place. Where the tasks meet
-`Rows.Contract`, entering that wait leaves no start owed at that place and role. When no task verifies, each revocable
-failed input with an implementation step stands at that step, with its start owed or held there under `Rows.Contract`.
+/-- Before the settle of a failed attestation report of an integration task (it owns no work, `ownsWork`; a failed
+attesting step of an existing pull request moves on instead, `Rows.returnWork_eq`), the attester waits at its own
+place. Where the tasks meet `Rows.Contract`, entering that wait leaves no start owed at that place and role. When no
+task verifies, each revocable failed input with an implementation step stands at that step, with its start owed or
+held there under `Rows.Contract`.
 -/
 theorem no_rerun_at_failing_head {s : State} {t : Core.Time} {r : Report} (hv : Valid s r) (ha : s.attests = true)
-    (hnl : ¬ LateReviewed s r) (hf : FailedAttest s t r) (himp : implements (failTask s t r) = false)
+    (hnl : ¬ LateReviewed s r) (hf : FailedAttest s t r) (himp : ownsWork (failTask s t r) = false)
     (hin : attestedInputs (failBase s t r).s (failTask s t r) (failTask s t r).«at» ≠ [])
     (hfailed : failedOf (failBase s t r) (Case.index s r) ≠ []) :
     ∃ pre : Stepping, Settles pre (report s t r) ∧

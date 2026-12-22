@@ -10,8 +10,8 @@ of a `Settle` and of a `SettleStart`, where it held before:
 - `releaseHeldRetro` holds a retro again (the task stays held for its children, no live start) or releases it and
   enters its place (`move_entry_keeps`, from the state before the release, where the held task is no live start).
 - `joinCarried` marks a join queued: the task keeps every field a live start is read from.
-- `settleAttestations` makes passed tasks done (no done task runs), asks an attester to rejoin (it waits for its join
-  and owes nothing), or moves a task on (`moveOn`).
+- `settleAttestations` makes passed tasks done, asks an integration attester to rejoin, retries an existing pull
+  request's own attester (or waits for a verifying task), or moves a task on (`moveOn`).
 - `returnLacking` returns a task to its last implementation step (`returnInput_keeps`, a move's entry) or rejoins an
   attester (it waits for its join and owes nothing).
 -/
@@ -325,18 +325,19 @@ theorem settlePass_keeps_of
     have hmv : ∀ c e w, AgentInv (moveOn x n c e w).s ∧
         (moveOn x n c e w).s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id) :=
       fun c e w => ⟨hmove x n c e w hxl hx.1,
-        (SettleFrame.moveOn_frame x n c e w hxl hx.1.2.2).1.1.2.2.1.trans hx.2⟩
+        (C5Reach.ids_moveOn x n c e w hx.1.2.2 hxl).trans hx.2⟩
+    have hretry : AgentInv (retryPullRequestAttester x n).2.s ∧
+        (retryPullRequestAttester x n).2.s.tasks.map (·.id) = (finishAttested st).s.tasks.map (·.id) :=
+      ⟨retryPullRequestAttester_keeps x n hxl hx.1,
+        (C5Reach.ids_retryPullRequestAttester x n hxl hx.1.2.2).trans hx.2⟩
     try dsimp only
     rw [hti]
     try dsimp only
-    split
-    · exact ⟨_, rfl, hrej _⟩
-    split
-    · exact ⟨_, rfl, hx⟩
     repeat' split
     all_goals refine ⟨_, rfl, ?_⟩
     all_goals first
       | with_reducible exact hx
+      | with_reducible exact hretry
       | with_reducible exact hrej _
       | with_reducible exact hmv _ _ _
 
@@ -403,6 +404,20 @@ open StartAgentSettle
 (each waits for its join, owed nothing), and moves tasks on (`moveOn_keeps`). -/
 theorem settleAttestations_keeps (st : Stepping) (h : AgentInv st.s) : AgentInv (settleAttestations st).s :=
   settleAttestations_keeps_of (fun x ti c n w hti hx => moveOn_keeps x ti c n w hti hx) st h
+
+/-- A decision on a reported existing pull request preserves the invariant through its review and the ensuing settle. -/
+theorem settleReportedPullRequestReview_keeps (st : Stepping) (ti : Nat) (hti : ti < st.s.tasks.length)
+    (h : AgentInv st.s) : AgentInv (settleReportedPullRequestReview st ti).s := by
+  unfold settleReportedPullRequestReview
+  dsimp only [Id.run, pure, bind]
+  repeat' split
+  all_goals first
+    | exact h
+    | (apply settleAttestations_keeps
+       first
+       | exact applyRound_keeps _ _ _ _ _ _ _ _ hti h
+       | exact Fixed.keeps (by exact ⟨rfl, rfl, rfl, rfl, rfl⟩)
+           (applyRound_keeps _ _ _ _ _ _ _ _ hti h))
 
 /-- A `Settle` keeps the per-agent invariant. -/
 theorem settle_keeps (s : State) (at_ : Core.Time) (h : AgentInv s) : AgentInv (settle s at_).1 :=

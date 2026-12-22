@@ -206,10 +206,10 @@ theorem grows_waitAttestation (st : Stepping) (ti : Nat) : Grows st (waitAttesta
   · exact (grows_mootOwed _ _ _).trans ((grows_forgetRunningAgent _ _).trans (grows_putTask _ _ _))
   · exact Grows.refl _
 
-/-- A running task at a step that waits for its attestation, on a plan that attests, merging if it implements,
-carries all `Carried` asks. -/
+/-- A running task at a step waiting for its attestation carries that wait on an attesting plan.
+If it owns work, the merge gate supplied the wait. -/
 theorem carried_waitAttestation (s : State) (u : Task) (hs : u.state = TaskRunning) (hw : u.wait = WaitAttestation)
-    (hstep : (stepAt u u.«at»).2 = true) (hatt : s.attests = true) (hmer : implements u = true → merges u = true) :
+    (hstep : (stepAt u u.«at»).2 = true) (hatt : s.attests = true) (hmer : ownsWork u = true → merges u = true) :
     Carried s u := by
   refine ⟨Or.inl hs, Or.inr (Or.inl ⟨hs, Or.inr (Or.inr hw)⟩), fun _ => Or.inl hstep, fun _ => hatt, fun h => ?_,
     fun _ => hmer,
@@ -219,11 +219,25 @@ theorem carried_waitAttestation (s : State) (u : Task) (hs : u.state = TaskRunni
   · exact absurd (hw.symm.trans h.2) (by decide)
   · exact absurd (hw.symm.trans h) (by decide)
 
+private def waitingReview (own : Bool) : Task :=
+  { (default : Task) with id := "review", pullRequestWork := own, «at» := 1, state := TaskRunning,
+    wait := WaitAttestation, line := [{ (default : LineStep) with phase := Reviewing, role := Reviewer, attests := true }] }
+
+/-- Integration work can wait for its inputs without a merge step. A synthetic own-work wait
+at that same nonmerging line is not a state the merge gate can write. -/
+theorem carried_wait_owns_work_control :
+    let s : State := { (default : State) with attests := true }
+    Carried s (waitingReview false) ∧ ¬ Carried s (waitingReview true) := by
+  dsimp only
+  refine ⟨carried_waitAttestation _ _ rfl rfl (by decide +kernel) rfl (by decide +kernel), fun h => ?_⟩
+  have hm := h.2.2.2.2.2.1 (Or.inl rfl) (by decide +kernel)
+  exact absurd hm (by decide +kernel)
+
 theorem waitAttestation_keeps {P : List (String × Int64)} {st : Stepping} (h : Keeps P st) {ti : Nat}
     (hi : ti < st.s.tasks.length) (hrun : (st.s.tasks.getD ti default).state = TaskRunning)
     (hstep : (stepAt (st.s.tasks.getD ti default) (st.s.tasks.getD ti default).«at»).2 = true)
     (hatt : st.s.attests = true)
-    (hmer : implements (st.s.tasks.getD ti default) = true → merges (st.s.tasks.getD ti default) = true) :
+    (hmer : ownsWork (st.s.tasks.getD ti default) = true → merges (st.s.tasks.getD ti default) = true) :
     Keeps P (waitAttestation st ti) := by
   rcases h with hb | hI
   · exact Or.inl (hb.grows (grows_waitAttestation st ti))

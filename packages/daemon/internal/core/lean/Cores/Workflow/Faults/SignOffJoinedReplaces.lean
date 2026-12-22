@@ -85,8 +85,10 @@ theorem copy_approved_over_pull : ((passAttested forwardMoved 1).2.s.tasks.getD 
 /-- The rule refuses the plant: on S4OnMain's line it asks `h2` as `b`'s passed head, and the plant passes `h1`. -/
 theorem refutes : ¬ SignOffMoves passAttestedJoined moveOnJoined := by
   intro h
-  have h1 := (h forward 1 default default default (by decide +kernel) (by decide +kernel) forward_signs_off
-    (by decide +kernel)).1
+  have hr := h forward 1 default default default (by decide +kernel) (by decide +kernel) forward_signs_off
+  have hp : (forward.s.tasks.getD 1 default).pullRequestWork = false := by decide +kernel
+  simp only [hp, Bool.false_eq_true, ↓reduceIte] at hr
+  have h1 := (hr (by decide +kernel)).1
   rw [plant_forward] at h1
   exact absurd h1 (by decide +kernel)
 

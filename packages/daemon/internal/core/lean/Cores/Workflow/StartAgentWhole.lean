@@ -85,6 +85,9 @@ theorem backward_keeps (s : State) (at_ : Core.Time) (b : Backward) (h : AgentIn
     split
     · exact hmove _ _ _ (StartAgentMove.keeps_emit _ h) (by rw [emit_eq]; exact hti)
     · exact hmove _ _ _ h hti
+  · unfold tellMergeReturn
+    dsimp only
+    split <;> exact StartAgentMove.keeps_emit _ (StartAgentMove.keeps_emit _ h)
 
 /-- A lost worker's point (`keepLost`) writes the lost workers alone, which the invariant does not read. -/
 theorem fixed_keepLost (st : Stepping) (l : Option LostWorker) : StartAgentMove.Fixed st.s (keepLost st l).s := by

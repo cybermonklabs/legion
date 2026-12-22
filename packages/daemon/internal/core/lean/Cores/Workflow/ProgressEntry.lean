@@ -199,18 +199,23 @@ structure View where
   held : Bool
   pullState : String
   pullBase : Bool
+  pullRequestWork : Bool
   deriving DecidableEq
 
 def view (t : Task) : View :=
   ⟨t.id, t.line, t.needs, t.«at», t.state, t.wait, t.ownersRetro, t.agentHeldByChildren, t.pullState,
-    t.pullMergedIntoIssueBase⟩
+    t.pullMergedIntoIssueBase, t.pullRequestWork⟩
 
 theorem view_eq {t u : Task} (h : view t = view u) :
     t.id = u.id ∧ t.line = u.line ∧ t.needs = u.needs ∧ t.«at» = u.«at» ∧ t.state = u.state ∧ t.wait = u.wait ∧
       t.ownersRetro = u.ownersRetro ∧ t.agentHeldByChildren = u.agentHeldByChildren ∧ t.pullState = u.pullState ∧
       t.pullMergedIntoIssueBase = u.pullMergedIntoIssueBase := by
   simp only [view, View.mk.injEq] at h
-  exact h
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10, -⟩ := h
+  exact ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9, h10⟩
+
+theorem view_pullRequestWork {t u : Task} (h : view t = view u) : t.pullRequestWork = u.pullRequestWork :=
+  congrArg View.pullRequestWork h
 
 theorem ids_of_view {a b : List Task} (h : b.map view = a.map view) : b.map (·.id) = a.map (·.id) := by
   have := congrArg (List.map View.id) h
@@ -306,12 +311,12 @@ theorem carried_of {a b : State} {t u : Task} (h : Carried a t) (hv : view u = v
   have hph : phaseAt u = phaseAt t := by unfold phaseAt; rw [hstep, hpl]
   have hidle : Idle u ↔ Idle t := by unfold Idle; rw [hst, hw]
   have hlen : u.line.length = t.line.length := by rw [hl]
-  have himp : implements u = implements t := by unfold implements; rw [hl]
+  have hown : ownsWork u = ownsWork t := by simp [ownsWork, implements, hl, view_pullRequestWork hv]
   have hmer : merges u = merges t := by unfold merges; rw [hl]
   obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8, h9⟩ := h
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
   -- the clauses that read only the task and the state's attesting and close's hold
-  all_goals try (simp only [hst, hw, hpl, hlen, hstep, hph, hat, hps, hpb, hch, himp, hmer, hidle]; assumption)
+  all_goals try (simp only [hst, hw, hpl, hlen, hstep, hph, hat, hps, hpb, hch, hown, hmer, hidle]; assumption)
   · intro hi
     exact hic (hidle.mp hi) (h8 (hidle.mp hi))
   · intro hr hwa

@@ -15,8 +15,8 @@ stays held for the report of the new join.
 - `RejoinClears`, over a rejoin function: after the rejoin, the row of the entered step's key holds no report (Commit,
   Record), its completion's time and verdict as before, and no decision but a person's approval it held on an
   `unreported` row; at a reviewer's step no linked pull request holds a decision. `rejoin_clears` proves it of the copy.
-- `UnreportedRejoins`, over a settle function: a task that implements nothing, waits for attestation at a step whose
-  work stands, its join ready, and whose row is `unreported`, is joined again by the settle (`Rejoined`). Ruling (A);
+- `UnreportedRejoins`, over a settle function: an integration task (`ownsWork = false`) waits for attestation at a step
+  whose work stands, its join ready, and whose row is `unreported`. The settle joins it again (`Rejoined`).
   `unreported_rejoins` proves it of the copy.
 - `ApprovalAfterRejoin`, over a rejoin and a settle function: on the row the rejoin left, a person's approval recorded
   after it approves no round (`pullRound`, the round the engine reads too: case (ii) through the engine), and any later
@@ -50,7 +50,7 @@ theorem rowOf_map (f : Row → Row) (hkey : ∀ r, (f r).task = r.task ∧ (f r)
 /-- The rows and linked pull requests a rejoin leaves, where it rejoins: each row of the entered step's key is the
 `rejoinedRow`, and at a reviewer's step no linked pull request holds a decision. While a task verifies it rejoins
 nothing (`SettleAttest.rejoin_verifying`), so the rows are those of the hold. -/
-theorem rejoin_rows (st : Stepping) (ti : Nat) (hi : implements (st.s.tasks.getD ti default) = false)
+theorem rejoin_rows (st : Stepping) (ti : Nat) (hown : ownsWork (st.s.tasks.getD ti default) = false)
     (hok : (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true)
     (hv : aTaskVerifies st.s.tasks = false) :
     (rejoinAttester st ti).s.rows = st.s.rows.map (fun row =>
@@ -60,7 +60,7 @@ theorem rejoin_rows (st : Stepping) (ti : Nat) (hi : implements (st.s.tasks.getD
     (rejoinAttester st ti).s.linked =
       if (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).1.role == Reviewer
       then withoutLinkedDecisions st.s.linked else st.s.linked := by
-  rw [rejoin_full st ti hi hok]
+  rw [rejoin_full st ti hown hok]
   unfold rejoinedFrom
   simp only [hv, Bool.false_eq_true, ↓reduceIte]
   refine ⟨?_, ?_⟩ <;> first | trivial | rfl
@@ -83,15 +83,15 @@ theorem withoutLinkedDecisions_holds_none (linked : List PullRequest) :
 def heldDecision (row : Row) : ReviewDecision :=
   if unreported row && row.decision.state == DecisionApproved then row.decision else default
 
-/-- LEGION 2026-12-19 11:30:16Z and ruling (A) of 12:50:38Z, over a rejoin function: the rejoin of a task that
-implements nothing, whose line has an attesting step to go back to, where no task of the stepping verifies (while one
+/-- Over a rejoin function: the rejoin of an integration task (`ownsWork = false`),
+whose line has an attesting step to go back to, where no task of the stepping verifies (while one
 does, the rejoin holds the task instead, LEGION's rule), leaves the row of that step's role there with no
 report (no Commit and no Record), its completion's time and verdict as they were (the settle's rejoin trigger, (2a)),
 and no decision but a person's approval held on an `unreported` row (`heldDecision`); and at a reviewer's step no linked
 pull request holds a decision. -/
 def RejoinClears (rejoin : Stepping → Nat → Stepping) : Prop :=
   ∀ (st : Stepping) (ti : Nat),
-    implements (st.s.tasks.getD ti default) = false →
+    ownsWork (st.s.tasks.getD ti default) = false →
     (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true →
     aTaskVerifies st.s.tasks = false →
     let T := st.s.tasks.getD ti default
@@ -133,7 +133,7 @@ theorem rowAt_role (rows : List Row) (task : String) (place : Int64) (role : Str
 
 /-- The row of the entered step after the copy's rejoin: the `rejoinedRow` of the row found there, else the row of no
 completion `rowAt` answers. -/
-theorem rejoin_rowAt (st : Stepping) (ti : Nat) (hi : implements (st.s.tasks.getD ti default) = false)
+theorem rejoin_rowAt (st : Stepping) (ti : Nat) (hown : ownsWork (st.s.tasks.getD ti default) = false)
     (hok : (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true)
     (hv : aTaskVerifies st.s.tasks = false) :
     let T := st.s.tasks.getD ti default
@@ -143,7 +143,7 @@ theorem rejoin_rowAt (st : Stepping) (ti : Nat) (hi : implements (st.s.tasks.get
       if (rowOf st.s.rows T.id place role).2 then rejoinedRow (rowAt st.s.rows T.id place role)
       else rowAt st.s.rows T.id place role := by
   dsimp only
-  rw [(rejoin_rows st ti hi hok hv).1]
+  rw [(rejoin_rows st ti hown hok hv).1]
   generalize st.s.tasks.getD ti default = T
   generalize firstAttesting T = place
   generalize (stepAt T place).1.role = role
@@ -164,11 +164,11 @@ theorem rejoin_rowAt (st : Stepping) (ti : Nat) (hi : implements (st.s.tasks.get
     rw [rowAt_missing hm, if_neg h, rowAt_missing h]
 
 theorem rejoin_clears : RejoinClears rejoinAttester := by
-  intro st ti hi hok hv
-  have hrow := rejoin_rowAt st ti hi hok hv
-  have hl := (rejoin_rows st ti hi hok hv).2
+  intro st ti hown hok hv
+  have hrow := rejoin_rowAt st ti hown hok hv
+  have hl := (rejoin_rows st ti hown hok hv).2
   dsimp only at hrow hl ⊢
-  generalize st.s.tasks.getD ti default = T at hi hok hrow hl ⊢
+  generalize st.s.tasks.getD ti default = T at hok hrow hl ⊢
   generalize firstAttesting T = place at hok hrow hl ⊢
   generalize (stepAt T place).1.role = role at hrow hl ⊢
   rw [hrow]
@@ -199,26 +199,26 @@ theorem pullRound_unreported_person («at» : Core.Time) (row : Row) (d : Review
 
 /-! ## The settle of a task whose row holds only the kept completion -/
 
-/-- LEGION's ruling (A) of 2026-12-19 12:50:38Z, over a settle function: a task that implements nothing, waits for
-attestation at a step whose work stands, its join ready (`WaitsSettled`), whose row there holds only the completion a
-rejoin kept and no reviewer's own approval (`WorkUnreported`), and whose line has an attesting step to go back to, is
-joined again by the settle (`Rejoined`), whatever a person decided. -/
+/-- Over a settle function: an integration task (`ownsWork = false`) waits for attestation at a step whose
+work stands, its join ready (`WaitsSettled`), whose row there holds only the completion a rejoin kept and no
+reviewer's own approval (`WorkUnreported`). If its line has an attesting step to go back to, the settle joins it
+again (`Rejoined`), whatever a person decided. -/
 def UnreportedRejoins (settle : Stepping → Stepping) : Prop :=
   ∀ (Z : Stepping) (j : Nat), (Z.s.tasks.map (·.id)).Nodup → Z.s.attests = true → Z.s.lingers = false →
     j < Z.s.tasks.length →
-    implements (Z.s.tasks.getD j default) = false → WaitsSettled Z.s (Z.s.tasks.getD j default) →
+    ownsWork (Z.s.tasks.getD j default) = false → WaitsSettled Z.s (Z.s.tasks.getD j default) →
     WorkUnreported Z.s (Z.s.tasks.getD j default) →
     (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = true →
     aTaskVerifies (SettleAttest.settleAt Z j).s.tasks = false →
     (settle Z).s.tasks.getD j default = Rejoined (Z.s.tasks.getD j default)
 
 theorem unreported_rejoins : UnreportedRejoins settlePass := by
-  intro Z j hN ha hl hj hi hw hu hok hv
+  intro Z j hN ha hl hj hown hw hu hok hv
   obtain ⟨m, -, hr⟩ := settle_rule Z hN ha hl
   have h := hr j hj
   unfold AttestRule at h
   dsimp only at h
-  exact ((h.2.1 (Rejoins.waiting ⟨hi, hw, Or.inr (Or.inl hu)⟩) hok).1 hv).1
+  exact ((h.2.1 (Rejoins.waiting ⟨hown, hw, Or.inr (Or.inl hu)⟩) hok).1 hv).1
 
 /-! ## The statement -/
 
@@ -234,19 +234,18 @@ theorem stepAt_line {U T : Task} (h : U.line = T.line) (p : Int64) : stepAt U p 
   unfold stepAt
   rw [h]
 
-/-- ClassifyJoinWait's case (ii), over a rejoin and a settle function (LEGION 2026-12-19 11:30:16Z, ruling (A) of
-12:50:38Z): for the rejoin of a task that implements nothing and has an attesting step to go back to, with `R` the row
-of that step's role there as the rejoin leaves it:
+/-- Over a rejoin and a settle function: for the rejoin of an integration task (`ownsWork = false`) that has an
+attesting step to go back to, with `R` the row of that step's role there as the rejoin leaves it:
 
 - the round: a person's approval recorded on `R` afterwards approves no round (`pullRound`, the round of doc.go:824-825,
   which the engine's round reads too: case (ii) through the engine);
-- the settle: in any later stepping `Z` in which the task (by its id and line) waits for attestation at that step, a
-  reviewer's step, its work standing and its join ready (`WaitsSettled`), its row there still holding `R`'s report (no
-  report since the rejoin) and a person's decision, the settle joins it again (`Rejoined`) rather than passing it (case
-  (ii) through the core's settle). -/
+- the settle: in any later stepping `Z` in which the same task (by id, line and pull-request-work flag) waits for
+  attestation at that step, a reviewer's step, its work standing and its join ready (`WaitsSettled`), its row there
+  still holding `R`'s report (no report since the rejoin) and a person's decision, the settle joins it again rather than
+  passing it (case (ii) through the core's settle). -/
 def ApprovalAfterRejoin (rejoin : Stepping → Nat → Stepping) (settle : Stepping → Stepping) : Prop :=
   ∀ (st : Stepping) (ti : Nat),
-    implements (st.s.tasks.getD ti default) = false →
+    ownsWork (st.s.tasks.getD ti default) = false →
     (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).2 = true →
     aTaskVerifies st.s.tasks = false →
     let T := st.s.tasks.getD ti default
@@ -257,7 +256,8 @@ def ApprovalAfterRejoin (rejoin : Stepping → Nat → Stepping) (settle : Stepp
       (pullRound «at» { R with decision := d } d pr own).outcome ≠ .roundApproved) ∧
     (∀ (Z : Stepping) (j : Nat), (Z.s.tasks.map (·.id)).Nodup → Z.s.attests = true → Z.s.lingers = false →
       j < Z.s.tasks.length →
-      (Z.s.tasks.getD j default).id = T.id → (Z.s.tasks.getD j default).line = T.line →
+      (Z.s.tasks.getD j default).id = T.id →
+      ((Z.s.tasks.getD j default).line, (Z.s.tasks.getD j default).pullRequestWork) = (T.line, T.pullRequestWork) →
       (Z.s.tasks.getD j default).«at» = place → step.role = Reviewer → WaitsSettled Z.s (Z.s.tasks.getD j default) →
       (rowAt Z.s.rows T.id place step.role).commit = R.commit →
       (rowAt Z.s.rows T.id place step.role).record = R.record →
@@ -268,12 +268,14 @@ def ApprovalAfterRejoin (rejoin : Stepping → Nat → Stepping) (settle : Stepp
 /-- A person's approval passes a rejoined task only on a reviewer report given at or after the rejoin's entry: the
 copy's rejoin and each pass of its settle (`settlePass`) meet `ApprovalAfterRejoin`. -/
 theorem approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settlePass := by
-  intro st ti hi hok hv
-  have hcl := rejoin_clears st ti hi hok hv
+  intro st ti hown hok hv
+  have hcl := rejoin_clears st ti hown hok hv
   dsimp only at hcl ⊢
   obtain ⟨hc, hr, -, -, -, -⟩ := hcl
   refine ⟨fun «at» d pr own hp => pullRound_unreported_person «at» _ d pr own hc hr hp, ?_⟩
-  intro Z j hN ha hl hj hid hline hat hrole hw hzc hzr hzp hvZ
+  intro Z j hN ha hl hj hid hshape hat hrole hw hzc hzr hzp hvZ
+  simp only [Prod.mk.injEq] at hshape
+  obtain ⟨hline, hpr⟩ := hshape
   have hrow : stepRow Z.s (Z.s.tasks.getD j default) =
       rowAt Z.s.rows (st.s.tasks.getD ti default).id (firstAttesting (st.s.tasks.getD ti default))
         (stepAt (st.s.tasks.getD ti default) (firstAttesting (st.s.tasks.getD ti default))).1.role := by
@@ -295,11 +297,40 @@ theorem approval_after_rejoin : ApprovalAfterRejoin rejoinAttester settlePass :=
     simp only [beq_self_eq_true, Bool.true_and, Bool.and_true, Bool.not_true, Bool.and_false, Bool.not_false]
     rw [hrole] at hcomp
     exact bne_iff_ne.mpr hcomp
-  have hiZ : implements (Z.s.tasks.getD j default) = false := (implements_line hline).trans hi
+  have hownZ : ownsWork (Z.s.tasks.getD j default) = false := by
+    simpa only [ownsWork, hpr, implements_line hline] using hown
   have hokZ : (stepAt (Z.s.tasks.getD j default) (firstAttesting (Z.s.tasks.getD j default))).2 = true := by
     rw [stepAt_line hline, firstAttesting_line hline]
     exact hok
-  exact unreported_rejoins Z j hN ha hl hj hiZ hw hu hokZ hvZ
+  exact unreported_rejoins Z j hN ha hl hj hownZ hw hu hokZ hvZ
+
+private def waitingReviewCase (prWork : Bool) (report : String) : Stepping :=
+  let r : Task :=
+    { default with
+      id := "r", «at» := 1, state := TaskRunning, wait := WaitAttestation,
+      pullState := PullRequestOpen, pullHead := "h2", pullRequestWork := prWork,
+      line := [{ default with phase := Reviewing, role := Reviewer, attests := true }] }
+  let row : Row :=
+    { default with
+      task := "r", place := 1, role := Reviewer, completed := 1, commit := report,
+      decision := { default with state := DecisionApproved, person := true, head := "h2" } }
+  { s := { default with attests := true, tasks := [r], rows := [row] }, effects := [], «at» := 100 }
+
+/-- The same reported review is cleared by the integration rejoin and untouched by the existing pull-request rejoin. -/
+theorem rejoin_review_keeps_pull_request_report :
+    (rowAt (rejoinAttester (waitingReviewCase false "h2") 0).s.rows "r" 1 Reviewer).commit = "" ∧
+    (rejoinAttester (waitingReviewCase true "h2") 0).s.rows = (waitingReviewCase true "h2").s.rows ∧
+    (rejoinAttester (waitingReviewCase true "h2") 0).effects = [] := by
+  decide +kernel
+
+/-- A person's approval on the kept completion rejoins integration work but does not rejoin an existing pull request. -/
+theorem unreported_review_keeps_pull_request_wait :
+    WorkUnreported (waitingReviewCase false "").s ((waitingReviewCase false "").s.tasks.getD 0 default) ∧
+    WorkUnreported (waitingReviewCase true "").s ((waitingReviewCase true "").s.tasks.getD 0 default) ∧
+    ((settlePass (waitingReviewCase false "")).s.tasks.getD 0 default).wait = WaitJoin ∧
+    ((settlePass (waitingReviewCase true "")).s.tasks.getD 0 default).wait = WaitAttestation ∧
+    (settlePass (waitingReviewCase true "")).effects.any (fun f => f.kind == EffectJoin) = false := by
+  decide +kernel
 
 /-- info: 'Workflow.RejoinRound.rowOf_map' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms rowOf_map

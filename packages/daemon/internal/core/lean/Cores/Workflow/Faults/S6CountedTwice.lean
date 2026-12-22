@@ -47,6 +47,9 @@ def backward (s : State) (at_ : Core.Time) (b : Backward) : State × List Effect
   | .applied ti target =>
     let st := applyBackward { s, effects := [], «at» := at_ } ti target b
     (st.s, st.effects)
+  | .mergeReturn ti =>
+    let st := tellMergeReturn { s, effects := [], «at» := at_ } (s.tasks.getD ti default) b.reason
+    (st.s, st.effects)
 
 /-- The copy, but a move back counts its return twice. -/
 def step (s : State) (e : Event) : State × List Effect :=

@@ -21,20 +21,21 @@ namespace Close
 def SameView (x y : Task) : Prop :=
   y.id = x.id ∧ y.line = x.line ∧ y.needs = x.needs ∧ y.passedHead = x.passedHead ∧ y.joinedHead = x.joinedHead ∧
     y.joinedInputs = x.joinedInputs ∧ y.pullState = x.pullState ∧ y.pullHead = x.pullHead ∧
-    y.pullMergedIntoIssueBase = x.pullMergedIntoIssueBase ∧ y.passedHeadOnMain = x.passedHeadOnMain
+    y.pullMergedIntoIssueBase = x.pullMergedIntoIssueBase ∧ y.passedHeadOnMain = x.passedHeadOnMain ∧
+    y.pullRequestWork = x.pullRequestWork
 
-theorem SameView.refl (x : Task) : SameView x x := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+theorem SameView.refl (x : Task) : SameView x x := ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 theorem SameView.trans {x y z : Task} (h1 : SameView x y) (h2 : SameView y z) : SameView x z := by
-  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10⟩ := h1
-  obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9, b10⟩ := h2
+  obtain ⟨a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11⟩ := h1
+  obtain ⟨b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11⟩ := h2
   exact ⟨b1.trans a1, b2.trans a2, b3.trans a3, b4.trans a4, b5.trans a5, b6.trans a6, b7.trans a7, b8.trans a8,
-    b9.trans a9, b10.trans a10⟩
+    b9.trans a9, b10.trans a10, b11.trans a11⟩
 
 /-- A task and the task with another wait are of one view: the hold for a verifying (`waitVerifying`) writes the wait
 alone. -/
 theorem SameView.wait (x : Task) (w : String) : SameView x { x with wait := w } :=
-  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
 
 /-- Two finds of an id that the readers read alike: found on both or neither, and the same task but perhaps its wait,
 which no reader of the attestation reads (the hold for a verifying writes the wait alone, `waitVerifying`). -/
@@ -83,6 +84,12 @@ theorem ViewsAgree.find {a b : List Task} (h : ViewsAgree a b) (id : String) :
 theorem implements_of_view {x y : Task} (h : SameView x y) : implements y = implements x := by
   unfold implements; rw [h.2.1]
 
+theorem pullRequestWork_of_view {x y : Task} (h : SameView x y) : y.pullRequestWork = x.pullRequestWork :=
+  h.2.2.2.2.2.2.2.2.2.2
+
+theorem ownsWork_of_view {x y : Task} (h : SameView x y) : ownsWork y = ownsWork x := by
+  unfold ownsWork; rw [implements_of_view h, pullRequestWork_of_view h]
+
 theorem merges_of_view {x y : Task} (h : SameView x y) : merges y = merges x := by
   unfold merges; rw [h.2.1]
 
@@ -100,9 +107,8 @@ theorem visitInputs_agree {a b : List Task} (h : ViewsAgree a b) :
     rw [hA, hB] at hok hv
     simp only at hok hv
     subst hok
-    have himp := implements_of_view hv
     have hneeds : ub.needs = ua.needs := hv.2.2.1
-    simp only [himp, hneeds]
+    simp only [ownsWork_of_view hv, hneeds]
     split
     · rfl
     · split
@@ -216,7 +222,7 @@ theorem reads_agree {a b : List Task} (h : ViewsAgree a b) («from» «to» : St
 theorem attestationNamed_agree {a b : List Task} (h : ViewsAgree a b) (e : Attestation) :
     attestationNamed b e = attestationNamed a e := by
   obtain ⟨hfound, hv⟩ := h.find e.attester
-  apply attestationNamed_congr e hfound hv.1 hv.2.1
+  apply attestationNamed_congr e hfound hv.1 hv.2.1 (pullRequestWork_of_view hv)
   rw [implementationInputs_agree h, implementationInputs_congr_needs hv.2.2.1]
 
 /-- `containsAttestationHeads` reads of the tasks only their views. -/
@@ -436,7 +442,7 @@ theorem attestedPass_eq (s : State) (required : List String) :
   have hb : (fun attester (__s : Option (Option (List String × Bool)) × List String × Bool) =>
       if (!attester.line.any fun step => step.attests) = true then
         (pure (ForInStep.yield (none, __s.snd.fst, __s.snd.snd)) : Id _)
-      else if (!implements attester) = true then
+      else if (!ownsWork attester) = true then
         if (!(implementationInputs s.tasks attester).any fun id => __s.snd.fst.contains id) = true then
           pure (ForInStep.yield (none, __s.snd.fst, __s.snd.snd))
         else if (!attesterCovered s attester) = true then pure (ForInStep.done (some none, __s.snd.fst, __s.snd.snd))
@@ -455,7 +461,7 @@ theorem attestedPass_eq (s : State) (required : List String) :
         pure (ForInStep.yield (none, __s.fst, __s.snd))) = passBody s := by
     funext attester r
     unfold passBody attesterInputs addInputs
-    by_cases hi : implements attester = true <;> simp [hi] <;> rfl
+    by_cases hi : ownsWork attester = true <;> simp [hi] <;> rfl
   rw [hb]
   generalize forIn s.tasks ((none : Option (Option (List String × Bool))), required, false) (passBody s) = st
   rcases st with ⟨_ | _, _, _⟩ <;> rfl
