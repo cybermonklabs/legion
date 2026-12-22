@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 go_library(
     name = "sim",
@@ -6,6 +6,9 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/agentsession/sim",
     visibility = ["//packages/daemon:__subpackages__"],
 )
+
+# keep
+SWEEP_RUN = "^TestSimulation$$/^sweep$$"
 
 # TestSimulation replays the agent-session model's runs with the declared Quint (bazel/tools/defs.bzl's
 # quint tool: with-tools.sh puts the pinned Quint first on PATH and sets QUINT_HOME), and runs the
@@ -23,11 +26,12 @@ go_test(
         "sim_test.go",
         "world_test.go",
     ],
+    args = ["-test.skip", SWEEP_RUN],  # keep
     data = [
         "//tests/models:agentsession/agentsession.qnt",  # keep
         "//tests/models:agentsession/protocol.qnt",  # keep
     ],
-    deadline = 900,  # keep
+    deadline = 600,  # keep
     embed = [":sim"],
     services = ["postgres"],
     tags = [
@@ -61,6 +65,16 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],
+)
+
+# The fault sweep starts a fresh run before and after each fenced write.
+# keep
+go_test_part(
+    name = "sim_sweep_test",
+    of = "sim_test",
+    args = ["-test.run", SWEEP_RUN],
+    deadline = 600,
+    shared = True,
 )
 
 # TestSimulation's controls (doc.go), each a go_control_test beside the package its patch mutates.
