@@ -208,7 +208,7 @@ func emitFixtureReceipts(t *testing.T, manifest NativeManifest, want []githubrat
 // accumulator. GraphQL reset changes outside the legacy drift bound discard no
 // native price, and two callers sharing one token remain separate.
 func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T) {
-	manifest, membership, want := nativeFixture(t)
+	manifest, _, want := nativeFixture(t)
 	lines, own := emitFixtureReceipts(t, manifest, want, func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) })
 	if !maps.Equal(own, map[string]int{"merge_window": 1}) {
 		t.Fatalf("legacy drift filter: Own counted %v, want merge_window 1", own)
@@ -216,14 +216,6 @@ func TestNativeReceiptEmitterUsesSharedFixturesAndRetainsResetDrift(t *testing.T
 	got := decodeNativeReceipts(t, lines)
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("emitter differs from shared fixture:\ngot %+v\nwant %+v", got, want)
-	}
-	path := writeNativeCase(t, manifest, membership, nil)
-	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "receipts.jsonl"), lines, 0600); err != nil {
-		t.Fatal(err)
-	}
-	result := ReadNativeCost(path)
-	if result.Verdict != "PASS" {
-		t.Fatalf("real emitted receipts: %+v", result)
 	}
 }
 

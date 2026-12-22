@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"os"
 	"time"
@@ -22,9 +23,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/redact"
 )
+
+// newDispatchGitHubCounter is the process's GitHub call counter, which logs the first call of each
+// code path that names no caller kind (githubrate.UntaggedMsg) to output in the form every other line
+// of the process takes (logging.NewCloudHandler).
+func newDispatchGitHubCounter(output io.Writer) *githubrate.Counter {
+	counter := githubrate.NewCounter()
+	counter.SetUntaggedLog(slog.New(logging.NewCloudHandler(output)))
+	return counter
+}
 
 func (startup *startupState) prepareServices() {
 	boot, ctx, dataDir := startup.boot, startup.ctx, startup.dataDir
@@ -156,7 +167,7 @@ func (startup *startupState) configureRuntime() {
 	// calls to an installation, since its /user read spends the person's own limit and its token
 	// requests and revocation the App's OAuth client's. The access line counts them
 	// (accesslog.GitHubTransport).
-	gitHubCalls := githubrate.NewCounter()
+	gitHubCalls := newDispatchGitHubCounter(os.Stderr)
 	receipts := githubrate.NewReceiptStream(githubrate.NativeIdentity("dispatch", buildCommit), slog.Default(), time.Now)
 	gitHubCalls.SetReceiptStream(receipts)
 	// Per-process worker.
@@ -223,6 +234,7 @@ func (startup *startupState) configureRuntime() {
 	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
 	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
 	met := metrics.New()
+	database.Pool.RegisterGitHubGraphQLMetrics(met)
 	registerStreamMetric(met, startup.presence)
 	met.NewGaugeFunc("envoy_dispatch_question_blocks_cache_entries", "Number of cached (document, version) entries in the question-blocks cache", func() int64 {
 		entries, _ := refs.DefaultQuestionBlocksCache().Stats()

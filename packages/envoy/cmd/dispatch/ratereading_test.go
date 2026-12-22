@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -500,12 +501,13 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 		rateInstallation{id: 103, owner: "example-user", repository: "example-user/tools", failure: mintRefused,
 			permissions: map[string]string{"metadata": "read"}},
 	)
-	counter := githubrate.NewCounter()
+	var warnings logtest.Buffer
+	counter := newDispatchGitHubCounter(&warnings)
 
 	// Another client of the same process, as the API's and the CI reconcile's are, counting into
 	// the one Counter: it mints the first installation's token and spends it.
 	other := rateReadingClient(t, base, githubapp.WithRateCounter(counter))
-	token, err := other.Token(t.Context(), 101)
+	token, err := other.Token(githubrate.WithCaller(t.Context(), "api"), 101)
 	if err != nil {
 		t.Fatalf("mint installation 101's token: %v", err)
 	}
@@ -514,6 +516,30 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 	}
 	if _, status, _, err := other.GraphQL(t.Context(), token, "query { viewer { login } }", nil); err != nil || status != http.StatusOK {
 		t.Fatalf("query as no caller: status %d, %v", status, err)
+	}
+	// The warning is in the Cloud form the process writes every line in (newDispatchGitHubCounter):
+	// severity and message, no level or msg.
+	var warning struct {
+		Severity     string   `json:"severity"`
+		Message      string   `json:"message"`
+		Level        *string  `json:"level"`
+		Msg          *string  `json:"msg"`
+		Method       string   `json:"method"`
+		Path         string   `json:"path"`
+		Installation string   `json:"installation"`
+		Stack        []string `json:"stack"`
+	}
+	if err := json.Unmarshal([]byte(warnings.String()), &warning); err != nil {
+		t.Fatalf("decode the untagged GitHub warning as one JSON record: %v: %q", err, warnings.String())
+	}
+	// The fake's URL has a path of its own (githubtest.Serve), which the query's path starts with.
+	fake, err := url.Parse(base)
+	if err != nil {
+		t.Fatalf("parse the fake GitHub's URL: %v", err)
+	}
+	if warning.Severity != "WARNING" || warning.Message != githubrate.UntaggedMsg || warning.Level != nil || warning.Msg != nil ||
+		warning.Method != http.MethodPost || warning.Path != fake.Path+"/graphql" || warning.Installation != "101" || len(warning.Stack) == 0 {
+		t.Fatalf("untagged GitHub warning did not identify the query at %s/graphql in the Cloud form: %s", fake.Path, warnings.String())
 	}
 
 	client := rateReadingClient(t, base, githubapp.WithRateCounter(counter))
