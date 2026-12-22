@@ -72,7 +72,7 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 					continue
 				}
 				if err := publisher.PublishEachWithin(ctx, item, nil); err != nil {
-					deliveryFailed(w, "slack publish", err)
+					deliveryFailed(w, "slack publish", err, failedOn{payload.EventID, payload.Event.Type, item.Topic})
 					return
 				}
 			}

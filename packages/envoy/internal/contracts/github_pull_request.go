@@ -8,7 +8,9 @@ import (
 type pullRequestEvent struct {
 	GithubEventFields
 	PullRequest githubPullRequest `json:"pull_request"`
-	Before      string            `json:"before"`
+	// Number is the body's own number, which the summary of its CI copy names (githubCIDeliveryOf).
+	Number GithubNumber `json:"number"`
+	Before string       `json:"before"`
 	// Reason is GitHub's top-level reason for the action, which it sends with dequeued (why the
 	// pull request left the merge queue, MERGE where it left by merging) and with the auto-merge
 	// actions; payloadJSON drops it where GitHub sent none.

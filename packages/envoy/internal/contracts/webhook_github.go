@@ -76,15 +76,18 @@ type GithubEnvelopeInput struct {
 }
 
 // DecodeGithubEvent decodes the fields read by event's mappers, using the event's own declaration.
-// A workflow_job, which no envelope mapper maps, decodes into the fields the CI lane reads
-// (githubWorkflowJobEvent). Other unknown events are decoded for valid JSON and delivery logging
-// but have no mapper.
+// A workflow_job and a status, which no envelope mapper maps, decode into the fields the CI lane
+// and GitHub's CI copies read (githubWorkflowJobEvent, githubStatusEvent). Other unknown events are
+// decoded for valid JSON and delivery logging but have no mapper.
 func DecodeGithubEvent(event string, raw []byte) (GithubEvent, error) {
 	for _, d := range githubMappers[event] {
 		return d.Decode(raw)
 	}
-	if event == GithubWorkflowJob {
+	switch event {
+	case GithubWorkflowJob:
 		return decodeGithub[githubWorkflowJobEvent](raw)
+	case "status":
+		return decodeGithub[githubStatusEvent](raw)
 	}
 	return decodeGithub[GithubEventFields](raw)
 }
@@ -218,26 +221,42 @@ func mentionCopies(d githubDelivery, r GithubRepository, parent, number, text st
 	return append(out, copy, item)
 }
 
-// GithubTopicKinds also retains ci, an existing subscription token although CI publishes through
-// checks settlements. declareMapper adds the tokens declared by each event, sorted and unique.
-var GithubTopicKinds = []string{"ci", "mention"}
+// GithubEventStreamsKind separates cipher's Event Streams from webhook deliveries.
+const GithubEventStreamsKind = "stream"
+
+// GithubTopicKinds lists the kinds after a GitHub topic's owner and repository, in sorted order:
+// ci (GithubCIKind), the checks settlements' and the CI copies' kind, mention, cipher's Event
+// Streams (GithubEventStreamsKind), and the tokens declareMapper adds for each event, sorted and
+// unique.
+var GithubTopicKinds = []string{GithubCIKind, githubMentionKind, GithubEventStreamsKind}
 
 // retiredGithubTopicKinds are kinds no mapper publishes any more whose messages an earlier
 // listener may have left in the stream: the retention durable's filters keep covering them, as
 // they did when the stream's generation was pinned.
 var retiredGithubTopicKinds = []string{"sub_issue"}
 
-// GithubFiltersWithoutCI is a consumer's filters for every GitHub kind except ci, a retired kind
-// included: each kind and the subtree under it, after prefix, the subject up to the kind token
-// without its trailing dot (GithubTopicPrefix+"*.*" for every repository).
+// GithubFiltersWithoutCI keeps normal GitHub events, including Event Streams and a retired kind,
+// without the raw CI copies: each kind but ci and the subtree under it, after prefix, the subject
+// up to the kind token without its trailing dot (GithubTopicPrefix+"*.*" for every repository).
 func GithubFiltersWithoutCI(prefix string) []string {
+	return githubFiltersWithoutCI(prefix, true)
+}
+
+// GithubWebhookFiltersWithoutCI is for consumers that read only the listener's webhook events
+// and settlement topics, not cipher's Event Streams.
+func GithubWebhookFiltersWithoutCI(prefix string) []string {
+	return githubFiltersWithoutCI(prefix, false)
+}
+
+func githubFiltersWithoutCI(prefix string, streams bool) []string {
 	kinds := slices.Concat(GithubTopicKinds, retiredGithubTopicKinds)
 	slices.Sort(kinds)
 	kinds = slices.Compact(kinds)
 	filters := make([]string, 0, 2*len(kinds))
 	for _, kind := range kinds {
-		if kind != "ci" {
-			filters = append(filters, prefix+"."+kind, prefix+"."+kind+".>")
+		if kind != GithubCIKind && (streams || kind != GithubEventStreamsKind) {
+			filter := prefix + "." + kind
+			filters = append(filters, filter, filter+".>")
 		}
 	}
 	return filters
@@ -253,7 +272,8 @@ const CIResultsPushPath = ".github/workflows/ci-results-push.yaml"
 
 func IsCIResultsPath(path string) bool { return path == CIResultsPath || path == CIResultsPushPath }
 
-// githubIssue and githubPullRequest contain only fields read by their event mappers.
+// githubIssue and githubPullRequest contain only fields read by their event mappers, and a pull
+// request's id, which the marker of its CI copy names (githubCIDeliveryOf).
 type githubIssue struct {
 	Number            GithubNumber `json:"number"`
 	Title             string       `json:"title"`
@@ -269,6 +289,7 @@ func (i githubIssue) author() GithubTextAuthor {
 }
 
 type githubPullRequest struct {
+	ID                GithubNumber `json:"id"`
 	Number            GithubNumber `json:"number"`
 	Title             string       `json:"title"`
 	Body              string       `json:"body"`

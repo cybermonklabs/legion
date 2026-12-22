@@ -1,9 +1,7 @@
 package webhook
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -23,13 +21,16 @@ type CILane interface {
 }
 
 // GitHubOption is an optional setting of GitHubHandler; the route without one takes workflow_job
-// as any other event it does not record, publishes workflow_run on the GitHub lane alone, and
-// tells no merge-state observer.
+// as any other event it does not record, publishes workflow_run on the GitHub lane alone,
+// publishes no copy of a CI delivery (WithCICopies, WithStatusApp), and tells no merge-state
+// observer.
 type GitHubOption func(*githubOptions)
 
 type githubOptions struct {
 	ciLane     CILane
 	ciCounted  *metrics.Counter
+	ciCopies   bool
+	statusApp  string
 	mergeState MergeStateObserver
 }
 
@@ -108,17 +109,17 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 	count := func(result string) {
 		o.ciCounted.Inc([2]string{"event", event}, [2]string{"action", action}, [2]string{"result", result})
 	}
-	failed := func(err error) {
+	failed := func(err error, topic string) {
 		result, _, _ := failureOutcome(err)
 		count(strings.ReplaceAll(result, " ", "_"))
-		failures.deliveryFailed(w, delivery, githubPublishAction, err)
+		failures.deliveryFailed(w, githubPublishAction, err, failedOn{delivery, event, topic})
 	}
 	if !githubDeliveryGUID(delivery) {
-		failed(errCILaneNoGUID)
+		failed(errCILaneNoGUID, "")
 		return false
 	}
-	if !bodyHoldsObject(raw, event) {
-		failed(errCILaneNoObject)
+	if !contracts.GithubBodyHoldsObject(raw, event) {
+		failed(errCILaneNoObject, "")
 		return false
 	}
 	input := contracts.GithubEnvelopeInput{Event: event, Delivery: delivery, Body: payload, EventID: id.New(), TraceID: id.New()}
@@ -131,7 +132,7 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 		ack, err = o.ciLane.PublishCI(ctx, item)
 	}
 	if err != nil {
-		failed(err)
+		failed(err, item.Topic)
 		return false
 	}
 	if ack.Duplicate && !ack.Resent {
@@ -140,17 +141,4 @@ func (o githubOptions) publishCILane(ctx context.Context, w http.ResponseWriter,
 	count(result)
 	log.Printf("github ci lane %s delivery=%q target_id=%q subject=%s sequence=%d", result, delivery, targetID, item.Topic, ack.Sequence)
 	return true
-}
-
-// bodyHoldsObject reports whether raw, a webhook body, holds a JSON object under name at its top
-// level, as a CI-lane delivery's signed body holds the object named as its event. The decoded body
-// (contracts.DecodeGithubEvent) cannot say so: its struct reads an absent object and an empty one
-// alike.
-func bodyHoldsObject(raw []byte, name string) bool {
-	var top map[string]json.RawMessage
-	if json.Unmarshal(raw, &top) != nil {
-		return false
-	}
-	value := bytes.TrimLeft(top[name], " \t\r\n")
-	return len(value) > 0 && value[0] == '{'
 }

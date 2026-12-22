@@ -1,13 +1,17 @@
 package contracts
 
+// mergeGroupEvent is a merge_group delivery as its mapper reads it, and the group's id and run
+// attempt, which the marker of its CI copy names where the body holds them (githubCIDeliveryOf).
 type mergeGroupEvent struct {
 	GithubEventFields
 	Reason     string `json:"reason"`
 	MergeGroup struct {
-		HeadSHA string `json:"head_sha"`
-		HeadRef string `json:"head_ref"`
-		BaseSHA string `json:"base_sha"`
-		BaseRef string `json:"base_ref"`
+		ID         GithubNumber `json:"id"`
+		RunAttempt GithubNumber `json:"run_attempt"`
+		HeadSHA    string       `json:"head_sha"`
+		HeadRef    string       `json:"head_ref"`
+		BaseSHA    string       `json:"base_sha"`
+		BaseRef    string       `json:"base_ref"`
 	} `json:"merge_group"`
 }
 

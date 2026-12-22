@@ -71,7 +71,8 @@ type GithubPullRequestRef struct {
 	Number GithubNumber `json:"number"`
 }
 
-// GithubCheckRun is the check-run shape the webhook's CI and job mappers read.
+// GithubCheckRun is the check-run shape the webhook's CI and job mappers read, and the run attempt
+// the marker of its CI copy names (githubCIDeliveryOf).
 type GithubCheckRun struct {
 	ID           GithubNumber           `json:"id"`
 	Name         string                 `json:"name"`
@@ -83,13 +84,15 @@ type GithubCheckRun struct {
 	DetailsURL   string                 `json:"details_url"`
 	StartedAt    string                 `json:"started_at"`
 	CompletedAt  string                 `json:"completed_at"`
+	RunAttempt   GithubNumber           `json:"run_attempt"`
 	PullRequests []GithubPullRequestRef `json:"pull_requests"`
 	CheckSuite   struct {
 		HeadBranch string `json:"head_branch"`
 	} `json:"check_suite"`
 }
 
-// GithubCheckSuite is the check-suite shape the webhook's CI mapper reads.
+// GithubCheckSuite is the check-suite shape the webhook's CI mapper reads, and the run attempt the
+// marker of its CI copy names (githubCIDeliveryOf).
 type GithubCheckSuite struct {
 	ID           GithubNumber           `json:"id"`
 	HeadSHA      string                 `json:"head_sha"`
@@ -98,6 +101,7 @@ type GithubCheckSuite struct {
 	Status       string                 `json:"status"`
 	Conclusion   string                 `json:"conclusion"`
 	UpdatedAt    string                 `json:"updated_at"`
+	RunAttempt   GithubNumber           `json:"run_attempt"`
 	PullRequests []GithubPullRequestRef `json:"pull_requests"`
 }
 
@@ -219,7 +223,8 @@ func TerminalStatusState(state string) bool {
 //
 // Its caller is the CI reconcile's githubRepoStatusObservation, for each status of
 // GET /repos/{owner}/{repo}/commits/{sha}/status. No webhook maps a status: GitHub's status event
-// carries no pull request, and the listener drops it.
+// carries no pull request, and the listener records none; it publishes a status's copy alone
+// (GithubCICopy).
 func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool) {
 	obs.Context = checkName(obs.Context)
 	obs.State = strings.ToLower(obs.State)

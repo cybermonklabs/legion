@@ -3,6 +3,7 @@ package contracts
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"strconv"
 	"time"
@@ -41,6 +42,8 @@ const (
 	githubNumberFloat
 	githubNumberString
 	githubNumberBool
+	// githubNumberOther is an object or an array, which names no number; text holds its JSON.
+	githubNumberOther
 )
 
 // UnmarshalJSON reads one JSON value of any type, and refuses none.
@@ -56,7 +59,9 @@ func (n *GithubNumber) UnmarshalJSON(raw []byte) error {
 		}
 	case 't', 'f':
 		n.kind, n.text = githubNumberBool, string(raw)
-	case 'n', '{', '[':
+	case 'n':
+	case '{', '[':
+		n.kind, n.text = githubNumberOther, string(raw)
 	default:
 		if value, err := strconv.ParseFloat(string(raw), 64); err == nil {
 			n.kind, n.value = githubNumberFloat, value
@@ -73,7 +78,7 @@ func (n GithubNumber) MarshalJSON() ([]byte, error) {
 		return strconv.AppendFloat(nil, n.value, 'g', -1, 64), nil
 	case githubNumberString:
 		return json.Marshal(n.text)
-	case githubNumberBool:
+	case githubNumberBool, githubNumberOther:
 		return []byte(n.text), nil
 	}
 	return []byte("null"), nil
@@ -119,6 +124,20 @@ func (n GithubNumber) Text() string {
 		return n.text
 	}
 	return ""
+}
+
+// decodedText is the field as GitHub's CI subjects write it (githubCIDeliveryOf): Text, but an
+// object or an array as Go's %v writes its decoded value, so a malformed id in a marker or a
+// summary still names what the body held.
+func (n GithubNumber) decodedText() string {
+	if n.kind != githubNumberOther {
+		return n.Text()
+	}
+	var value any
+	if json.Unmarshal([]byte(n.text), &value) != nil {
+		return ""
+	}
+	return fmt.Sprint(value)
 }
 
 // Positive is the field as a whole number above 0 (Whole), and 0 where it is none or does not fit

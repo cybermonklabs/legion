@@ -19,6 +19,14 @@ EVENT_STORE = [
     "TestOneRecordThroughTheListener",
 ]
 
+# The listener's test that walks every Go file of packages/envoy for the callers of
+# bus.WithCredentialWait and bus.WithStartClock (start_credential_wait_test.go):
+# listener_walk_test runs it, the one target that holds those files.
+# keep
+WALK = [
+    "TestTheProductionStartWaitsTheBoundAndNoOtherCallerWaits",
+]
+
 # The writer inventory's tests (production_terms_test.go): they run go list -deps -export over the
 # listener's packages and type-check internal/session, internal/store and cmd/listener from source,
 # so listener_writer_inventory_test runs them with the declared go and module proxy over the tree
@@ -354,10 +362,15 @@ _LISTENER_TEST_DATA = glob(["testdata/**"]) + [
     # event_store_route_test.go's cases of the event store.
     "//packages/envoy/internal/dispatch/telemetry:testdata",
     "//packages/envoy/scripts:files_fixtures_github_recorded_any",
-    # TestTheListenerStartEndsAtTheCredentialBound walks every Go file of packages/envoy for
-    # the callers of bus.WithCredentialWait, and TestEveryRepairLeftToTheNextRegistrationHasACause
-    # reads the Go files of cmd/listener, internal/session, internal/store and internal/bus.
-    "//packages/envoy:tree",
+    # TestTheSingleNodeComposeFileMakesItsListenersBucketsBeforeItStarts reads the single-node
+    # Compose file.
+    "//packages/envoy:deploy_compose",
+    # TestEveryRepairLeftToTheNextRegistrationHasACause reads the non-test Go files of cmd/listener,
+    # internal/session, internal/store and internal/bus (repairMentionPackages).
+    "//packages/envoy/cmd/listener:go_files",
+    "//packages/envoy/internal/bus:go_files",
+    "//packages/envoy/internal/session:go_files",
+    "//packages/envoy/internal/store:go_files",
 ]
 
 go_test(
@@ -388,6 +401,8 @@ go_test(
         "callers_loss_recovery_test.go",
         "chunked_left_out_test.go",
         "ci_aggregate_checks_test.go",
+        "ci_copies_line_test.go",
+        "ci_copy_session_test.go",
         "ci_lane_start_test.go",
         "ci_lane_test.go",
         "ci_verify_test.go",
@@ -807,12 +822,12 @@ go_test(
         "write_routes_frozen_bus_test.go",
     ],
     # The race targets' last group and every test no group names (test_groups.bzl), less
-    # EVENT_STORE, which event_store_containers_test runs, and WRITER_INVENTORY, which
-    # listener_writer_inventory_test runs; the other groups are listener_group1_test's to
-    # listener_group4_test's.
+    # EVENT_STORE, which event_store_containers_test runs, WALK, which listener_walk_test runs, and
+    # WRITER_INVENTORY, which listener_writer_inventory_test runs; the other groups are
+    # listener_group1_test's to listener_group4_test's.
     args = [
         "-test.skip",
-        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + EVENT_STORE + WRITER_INVENTORY),
+        anchored(GROUPS[0] + GROUPS[1] + GROUPS[2] + GROUPS[3] + EVENT_STORE + WALK + WRITER_INVENTORY),
     ],  # keep
     data = _LISTENER_TEST_DATA,  # keep
     deadline = 1800,  # keep
@@ -1000,6 +1015,29 @@ go_test_part(
     ],
     deadline = 1800,
     shared = True,
+)
+
+# WALK, on listener_test's race binary (shared), with every Go file of packages/envoy: its go_tree,
+# and packages/envoy/infra's tree, a module of its own below it that the walk reads too. It is the
+# one listener target a change to any of them reruns.
+# It reads no database, so it starts none of listener_test's servers, and its empty tags keep
+# listener_test's reservation, measured over that target's whole race run, off it.
+# keep
+go_test_part(
+    name = "listener_walk_test",
+    of = "listener_test",
+    args = [
+        "-test.run",
+        anchored(WALK),
+    ],
+    data = [
+        "//packages/envoy:go_tree",
+        "//packages/envoy/infra:tree",
+    ],
+    deadline = 600,
+    services = [],
+    shared = True,
+    tags = [],
 )
 
 # EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader from the images of
