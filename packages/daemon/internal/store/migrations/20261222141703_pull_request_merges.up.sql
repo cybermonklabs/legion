@@ -7,6 +7,7 @@
 -- merge is also the snapshot of an issue already in verifying or done.
 --
 -- To roll back with every daemon stopped:
+--
 -- begin;
 -- drop table if exists pull_request_merges;
 -- create index if not exists pull_requests_stacked_on_base on pull_requests (lower(repo), base)
