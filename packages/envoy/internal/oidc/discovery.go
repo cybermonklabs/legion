@@ -132,7 +132,7 @@ func (d *discovery[T]) join(ctx context.Context, bound bool) (T, error) {
 		if bound && ctx.Err() != nil {
 			return zero, d.ended(ctx, nil)
 		}
-		attempt := d.flight.DoChan("discover", func() (any, error) {
+		attempt := d.flight.DoChan(fmt.Sprintf("%p", &zero), func() (any, error) {
 			// An attempt that ended just before this flight began has settled it already.
 			if value, err, settled := d.settled(); settled {
 				return value, err
