@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..9c632eb
 --- /dev/null
 +++ b/parser/BUILD.bazel
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,48 @@
 +load("@io_bazel_rules_go//go:def.bzl", "go_library")
 +load("@rules_cc//cc:defs.bzl", "cc_library")
 +
@@ -34,7 +34,12 @@ index 0000000..9c632eb
 +        ],
 +        exclude = ["build_cgo.go"],
 +    ),
-+    cdeps = [":headers"],
++    # A platform without cgo (rules_go's cgo_off, such as the darwin_arm64 the nogo vets build
++    # for) compiles no C, and has no C toolchain to analyze the headers target with.
++    cdeps = select({
++        "@io_bazel_rules_go//go/toolchain:cgo_off": [],
++        "//conditions:default": [":headers"],
++    }),
 +    cgo = True,
 +    copts = [
 +        "-g",

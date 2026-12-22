@@ -4,7 +4,10 @@ go_library(
     name = "gatenames",
     srcs = ["gatenames.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/gatenames",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/lint/internal/report",
         "//packages/envoy/internal/lint/internal/routes",

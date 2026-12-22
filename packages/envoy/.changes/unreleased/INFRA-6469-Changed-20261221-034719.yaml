@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The code rules of `internal/lint` run in Bazel's nogo, `//bazel/go:vet`, beside go vet's
+  analyzers, on each compile of a package of the module, and report only in this module's files.
+  `//packages/envoy:code_rules_vet` builds every package and test of the module for linux under each
+  build tag set that `.github/scripts/go_build_tags.py` derives, and a finding fails that build with
+  the file, the line and the analyzer. Bazel keeps each package's result until a file of the package,
+  one its build leaves out among them, or its imports change, so a change re-runs the rules on the
+  packages it reaches, not on the whole module from an empty Go build cache. A `//nolint` comment
+  silences no finding. `cmd/code-rules` stays the tool for a local `go vet -vettool` run.
+time: 2026-12-21T03:47:19Z
+custom:
+    Issue: INFRA-6469

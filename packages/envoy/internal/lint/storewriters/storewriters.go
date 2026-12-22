@@ -41,8 +41,9 @@
 // The rule reads a driver's test in the test files the build leaves out (pass.IgnoredFiles) too,
 // and a vet result's cache key holds only the files the build compiles, so a warm GOCACHE hides a
 // change to such a file: go vet reuses the package's result, and the rule does not read the changed
-// file. A local run therefore uses an empty GOCACHE, as the Bazel test
-// //packages/envoy:code_rules_vet does, with a GOCACHE of its own under its TEST_TMPDIR:
+// file. A local go vet therefore uses an empty GOCACHE (CI runs the rule in Bazel's nogo,
+// //packages/envoy:code_rules_vet, whose result is keyed on every declared file of the package, those
+// the build leaves out too):
 //
 //	dir=$(mktemp -d) && go build -o "$dir/code-rules" ./cmd/code-rules && GOCACHE=$dir/cache go vet -vettool="$dir/code-rules" ./...; rc=$?; rm -rf -- "$dir"; [ "$rc" -eq 0 ]
 package storewriters

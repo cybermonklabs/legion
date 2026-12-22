@@ -14,6 +14,11 @@ single_version_override(
     patches = [
         "//patches:rules_go-action-memory.patch",
         "//patches:rules_go-sdk-test-srcs.patch",
+        "//patches:rules_go-nogo-facts-decoder.patch",
+        "//patches:rules_go-nogo-no-nolint.patch",
+        "//patches:rules_go-nogo-vet-files.patch",
+        "//patches:rules_go-nogo-read-file.patch",
+        "//patches:rules_go-nogo-xtest-path.patch",
     ],
     version = "0.65.0",
 )
@@ -654,6 +659,15 @@ npm_pinned_tarball(
 # root workspace (packages/daemon, packages/envoy, packages/envoy/infra and tools).
 go_sdk = use_extension("@rules_go//go:extensions.bzl", "go_sdk")
 go_sdk.from_file(go_work = "//:go.work")
+
+go_sdk.nogo(
+    includes = [
+        "//packages/daemon:__subpackages__",
+        "//packages/envoy:__subpackages__",
+        "//tools:__subpackages__",
+    ],
+    nogo = "//bazel/go:vet",
+)
 
 # The GOPROXY=file:// tree a test's go tool reads (bazel/go/module_proxy.bzl): the modules the
 # go.mod and go.sum files in `srcs` name, downloaded by a build action keyed on those files, in a

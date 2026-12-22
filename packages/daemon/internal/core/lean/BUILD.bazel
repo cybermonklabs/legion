@@ -15,7 +15,18 @@ label_flag(
     visibility = ["//packages/daemon:__subpackages__"],
 )
 
-cc_library(name = "no_link")
+# rules_go's Darwin cross-platform vet has no C toolchain and compiles only the Go stubs.
+alias(
+    name = "no_link",
+    actual = select({
+        "@rules_go//go/toolchain:cgo_off": ":no_link_files",
+        "//conditions:default": ":no_link_cc",
+    }),
+)
+
+cc_library(name = "no_link_cc")
+
+filegroup(name = "no_link_files")
 
 # What leancores reads to write modules.bzl: the Lean files and the entries, and the file, which
 # leancores_test holds to what leancores writes.

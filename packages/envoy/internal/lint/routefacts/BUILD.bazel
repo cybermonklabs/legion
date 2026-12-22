@@ -4,7 +4,10 @@ go_library(
     name = "routefacts",
     srcs = ["routefacts.go"],
     importpath = "github.com/sjawhar/envoy/internal/lint/routefacts",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//bazel/go:__pkg__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/routefile",
         "//packages/envoy/internal/lint/internal/astread",
