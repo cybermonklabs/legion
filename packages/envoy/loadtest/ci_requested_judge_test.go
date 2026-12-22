@@ -783,20 +783,20 @@ func TestCIRequestedBaselineIsReproducedOnlyByAVerifyRequestPastTheAnswerBound(t
 	}{
 		{"every verify request answered within 10 minutes of its write", func(*crEvidence) {}, "BASELINE_NOT_REPRODUCED", crPastBound{}, 0, 0},
 		{"one verify request answered 11 minutes after its write", late(11 * time.Minute), "BASELINE_REPRODUCED",
-			crPastBound{Total: 1, Answered: 1, LongestMs: ms(11 * time.Minute)}, 0, 0},
+			crPastBound{Total: 1, Answered: 1, LongestMs: durationMs(11 * time.Minute)}, 0, 0},
 		{"one verify request answered exactly 10 minutes after its write", late(10 * time.Minute), "BASELINE_NOT_REPRODUCED", crPastBound{}, 0, 0},
 		{"one verify request unanswered at the run's end 11 minutes after its write", open(11 * time.Minute), "BASELINE_REPRODUCED",
-			crPastBound{Total: 1, OpenAtEnd: 1, LongestMs: ms(11 * time.Minute)}, 1, 0},
+			crPastBound{Total: 1, OpenAtEnd: 1, LongestMs: durationMs(11 * time.Minute)}, 1, 0},
 		{"one verify request unanswered at the run's end 9 minutes after its write", open(9 * time.Minute), "BASELINE_NOT_REPRODUCED", crPastBound{}, 1, 0},
 		{"one verify request the head's next episode superseded unanswered 11 minutes after its write", func(e *crEvidence) {
 			at := e.run.ObservationEnd.Add(-16 * time.Minute)
 			e.request(n, at)
 			e.kv = append(e.kv, crKVEntry{Rev: e.next(), T: at.Add(11 * time.Minute), Op: "put", Kind: crKeyVerify, Key: "verify." + crFixtureKey(n), Generation: 2})
-		}, "BASELINE_REPRODUCED", crPastBound{Total: 1, Superseded: 1, LongestMs: ms(11 * time.Minute)}, 1, 0},
+		}, "BASELINE_REPRODUCED", crPastBound{Total: 1, Superseded: 1, LongestMs: durationMs(11 * time.Minute)}, 1, 0},
 		{"one verify request the listener gave up unanswered 10 minutes after its write", func(e *crEvidence) {
 			at := e.run.T0.Add(30 * time.Minute)
 			giveUp(e, e.request(n, at), at.Add(10*time.Minute))
-		}, "BASELINE_REPRODUCED", crPastBound{Total: 1, GaveUp: 1, LongestMs: ms(10 * time.Minute)}, 0, 1},
+		}, "BASELINE_REPRODUCED", crPastBound{Total: 1, GaveUp: 1, LongestMs: durationMs(10 * time.Minute)}, 0, 1},
 		{"give-ups of settled heads with every verify request answered or ended within 10 minutes", func(e *crEvidence) {
 			at := e.run.T0.Add(30 * time.Minute)
 			request := e.request(n, at)
@@ -842,10 +842,10 @@ func TestCIRequestedFixedPassesOnlyWhenEveryVerifyRequestIsAnsweredWithinTheBoun
 		readFailures     int
 		notBeforeNext    int
 	}{
-		{"every request answered within seconds of its write", func(*crEvidence) {}, "FIXED_PASS", crPastBound{}, ms(2 * time.Second), ms(5 * time.Second), 0, 0},
-		{"one verify request answered exactly 10 minutes after its write", late(10 * time.Minute), "FIXED_PASS", crPastBound{}, ms(10 * time.Minute), ms(5 * time.Second), 0, 0},
+		{"every request answered within seconds of its write", func(*crEvidence) {}, "FIXED_PASS", crPastBound{}, durationMs(2 * time.Second), durationMs(5 * time.Second), 0, 0},
+		{"one verify request answered exactly 10 minutes after its write", late(10 * time.Minute), "FIXED_PASS", crPastBound{}, durationMs(10 * time.Minute), durationMs(5 * time.Second), 0, 0},
 		{"one verify request answered 11 minutes after its write", late(11 * time.Minute), "FIXED_FAIL",
-			crPastBound{Total: 1, Answered: 1, LongestMs: ms(11 * time.Minute)}, ms(11 * time.Minute), ms(5 * time.Second), 0, 0},
+			crPastBound{Total: 1, Answered: 1, LongestMs: durationMs(11 * time.Minute)}, durationMs(11 * time.Minute), durationMs(5 * time.Second), 0, 0},
 		// The first read is a failure for want of a delete; that the head's next request found it
 		// pending is posted beside it.
 		{"a read request never deleted, which the head's next read request found pending", func(e *crEvidence) {
@@ -853,7 +853,7 @@ func TestCIRequestedFixedPassesOnlyWhenEveryVerifyRequestIsAnsweredWithinTheBoun
 			e.sent(n, crKindWithheld, at.Add(-15*time.Minute), &e.arrivals)
 			e.kv = append(e.kv, crKVEntry{Rev: e.next(), T: at, Op: "put", Kind: crKeyRead, Key: "read." + crFixtureKey(n)})
 			e.read(n, at.Add(20*time.Minute), crDispatchB)
-		}, "FIXED_FAIL", crPastBound{}, ms(2 * time.Second), ms(5 * time.Second), 1, 1},
+		}, "FIXED_FAIL", crPastBound{}, durationMs(2 * time.Second), durationMs(5 * time.Second), 1, 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
