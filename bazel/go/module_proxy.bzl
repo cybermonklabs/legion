@@ -29,6 +29,10 @@ module's VCS origin, which no checksum covers and no build reads.
 The action reads proxy.golang.org (requires-network), with the host's shell, coreutils and
 certificate roots, which its key does not hold; the bytes it keeps are those the sums pin, so its
 key is a sound key for them.
+With mode = "sums", the downloader fetches each module version the srcs' go.sum files name, rather
+than what `go mod download` of their go.mod files fetches: the root module files of a move map's
+module_merge head, whose go mod tidy reads every module version its go.sum names
+(tools/moves/registry/inputs.bzl).
 
 go_module_proxy_repository: a repository whose one target, :proxy, is that tree. The target is a
 build action's all the same; it sits in a repository of its own so that its runfiles are outside
@@ -41,7 +45,8 @@ go=$PWD/$1
 out=$PWD/$2
 pinned=$PWD/$3
 downloader=$PWD/$4
-shift 4
+mode=$5
+shift 5
 work=$(mktemp -d "${TMPDIR:-/tmp}/go-module-proxy-srcs.XXXXXX")
 trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
 for pair in "$@"; do
@@ -50,7 +55,7 @@ for pair in "$@"; do
   mkdir -p "${dest%/*}"
   cp "$src" "$dest"
 done
-bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy
+bash "$downloader" "$go" "$pinned" "$work/src" "$out" go_module_proxy "$mode"
 """
 
 def _go_module_proxy_impl(ctx):
@@ -61,6 +66,7 @@ def _go_module_proxy_impl(ctx):
     args.add(out.path)
     args.add(ctx.file._pinned)
     args.add(ctx.file._downloader)
+    args.add(ctx.attr.mode)
     for src in ctx.files.srcs:
         if src.basename not in ("go.work", "go.work.sum", "go.mod", "go.sum"):
             fail("go_module_proxy %s: %s is no go.work, go.work.sum, go.mod or go.sum" % (ctx.label, src.short_path))
@@ -84,6 +90,7 @@ def _go_module_proxy_impl(ctx):
 go_module_proxy = rule(
     implementation = _go_module_proxy_impl,
     attrs = {
+        "mode": attr.string(default = "workspace", values = ["workspace", "sums"], doc = "module-proxy.sh's mode: workspace for this repository's own module files, sums for module files whose go.sum names more than their go.mod files require."),
         "srcs": attr.label_list(allow_files = True, mandatory = True, doc = "go.work, go.work.sum and each go.mod and go.sum whose modules the tree holds, at their workspace paths: //:go_work, and a test module's go.mod and go.sum beside it."),
         "_downloader": attr.label(default = Label("//bazel/go:module-proxy.sh"), allow_single_file = True, doc = "This repository's Go module downloader, shared with dispatch_release_source."),
         "_pinned": attr.label(default = Label("//bazel/tools:go-module-pinned.sh"), allow_single_file = True, doc = "The check that every kept zip has an h1: line in the srcs' sums."),

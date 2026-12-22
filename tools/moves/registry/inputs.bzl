@@ -38,7 +38,7 @@ def _registry_inputs_impl(rctx):
     # writes those files under modules/<head>/, and the declared module cache is their download.
     if rctx.path("modules").exists:
         build.insert(0, 'load("@@//bazel/go:module_proxy.bzl", "go_module_proxy")')
-        build.append('go_module_proxy(name = "modules", srcs = glob(["modules/*/go.mod", "modules/*/go.sum"]), visibility = ["//visibility:public"])')
+        build.append('go_module_proxy(name = "modules", srcs = glob(["modules/*/go.mod", "modules/*/go.sum"]), mode = "sums", visibility = ["//visibility:public"])')
     else:
         build.append('alias(name = "modules", actual = ":unused", visibility = ["//visibility:public"])')
     rctx.file("BUILD.bazel", "\n".join(build), executable = False)

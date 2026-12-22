@@ -31,5 +31,6 @@ go_module_proxy(
         "testdata/fold/go.mod",
         "testdata/fold/go.sum",
     ],
+    mode = "sums",
     visibility = ["//tools/moves/registry:__pkg__"],
 )

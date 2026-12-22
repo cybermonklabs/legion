@@ -390,10 +390,11 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 				return data, err
 			}
 			for _, m := range read {
-				// A patches_base that names no commit here is left to the test, which refuses it.
+				// A patches_base that is no commit here, a tag of one included, is left to the
+				// test, which refuses it.
 				if oid.MatchString(m.PatchesBase) {
-					if _, err := r.commit(m.PatchesBase); err == nil {
-						commits[m.PatchesBase] = true
+					if found, err := r.commit(m.PatchesBase); err == nil && found == m.PatchesBase {
+						commits[found] = true
 					}
 				}
 				if m.Kind == "module_merge" && modules[span.after] == nil {
@@ -407,8 +408,9 @@ func (r gitRepo) collect(mode, base, head string, pack io.Writer) (projection, e
 							files[name] = raw
 						}
 					}
-					// A head with no root go.mod names no module to download.
-					if files["go.mod"] != nil {
+					// Only a root module with a go.sum requires a module: tidy writes none for
+					// a module with no dependencies, which needs no module source.
+					if files["go.mod"] != nil && files["go.sum"] != nil {
 						modules[span.after] = files
 					}
 				}

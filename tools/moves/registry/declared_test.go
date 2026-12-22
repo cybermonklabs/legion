@@ -155,9 +155,10 @@ func setupMoveTools(t *testing.T, modules string) {
 	declaredGo(t, modules)
 }
 
-// declaredGo runs go offline (GOPROXY=off) with a module cache of its own that holds the modules
-// of the GOPROXY tree at modules (bazel/go/module_proxy.bzl), or none where modules is empty or a
-// file: the source of every module a module_merge map's go mod tidy reads.
+// declaredGo runs go offline (GOPROXY=off, and GOSUMDB=off, since the downloader held the tree's
+// bytes to the go.sum that names them) with a module cache of its own that holds the modules of the
+// GOPROXY tree at modules (bazel/go/module_proxy.bzl), or none where modules is empty or a file: the
+// source of every module a module_merge map's go mod tidy reads.
 func declaredGo(t *testing.T, modules string) {
 	t.Helper()
 	tmp := t.TempDir()
@@ -168,6 +169,7 @@ func declaredGo(t *testing.T, modules string) {
 	t.Setenv("GOTOOLCHAIN", "local")
 	t.Setenv("GOENV", "off")
 	t.Setenv("GOPROXY", "off")
+	t.Setenv("GOSUMDB", "off")
 	if err := seedModules(cache, modules); err != nil {
 		t.Fatal(err)
 	}
