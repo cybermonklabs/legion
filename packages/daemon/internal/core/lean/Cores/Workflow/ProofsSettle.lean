@@ -1270,6 +1270,25 @@ private theorem deferCIPass_frame (x : Stepping) (i : Nat) (c : Handoff) (w : St
       rw [← hy]
       exact finishDeferred_frame _ _ _ _ hi hn rfl
 
+/-- A deferred return changes only the task chosen by the original return, including any repair continuation. -/
+theorem deferCI_frame (x : Stepping) (i : Nat) (target : Int64) (c : Handoff) (w : StepRecord) (y : Stepping)
+    (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup)
+    (he : deferCITransition x i target c w = some y) : Frame i x y := by
+  have finish (q : Stepping) (hq : Same x q) (t : Task) (ht : (x.s.tasks.getD i default).id = t.id)
+      (w : StepRecord) :
+      let z := forgetRunningAgent { q with s.tasks := putTask q.s.tasks i t } t.id
+      let z := if w.entry > 0 then (emit z { (default : Effect) with kind := EffectEndStep, step := w }).2 else z
+      Frame i x (afterCIFix z i) :=
+    (hq.whole.frame i).trans (finishDeferred_frame q i t w (by rwa [hq.1]) (by rwa [hq.1]) (by rwa [hq.1]))
+  unfold deferCITransition at he
+  simp only [settleRun, settleBind, settlePure] at he
+  repeat' split at he
+  all_goals first
+    | contradiction
+    | (have hy := Option.some.inj he
+       rw [← hy]
+       first | exact finish _ (Same.refl _) _ rfl _ | exact finish _ (same_ciTell _ _ _ _) _ rfl _)
+
 private theorem moveOnCI_frame (x : Stepping) (i : Nat) (c : Handoff) (n : Notice) (w : StepRecord)
     (y : Stepping) (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup)
     (hy : moveOnCI x i c n w = some y) : Frame i x y := by

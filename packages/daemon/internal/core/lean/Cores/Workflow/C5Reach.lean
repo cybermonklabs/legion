@@ -662,6 +662,173 @@ private theorem waits_deferCI {st next : Stepping} {ti : Nat} {target : Int64} {
        rw [← he']
        first | exact finish st rfl _ rfl rfl rfl _ | exact finish _ (by unfold ciTell; split <;> rfl) _ rfl rfl rfl _)
 
+private theorem ciTell_tasks (x : Stepping) (p : Int64) (t : Task) (why : String) :
+    (ciTell x p t why).s.tasks = x.s.tasks := by
+  unfold ciTell
+  cases stepAt t p with
+  | mk _ ok => cases ok <;> rfl
+
+private theorem ciOwner_tasks (x : Stepping) (t : Task) (head check detail : String) :
+    (ciOwner x t head check detail).s.tasks = x.s.tasks := by
+  unfold ciOwner
+  split <;> rfl
+
+private theorem waits_wakeCIAttester {st : Stepping} {ti : Nat} {t : Task} {p : Int64} {why : String}
+    (h : Waits s src st.s.tasks) : Waits s src (wakeCIAttester st ti t p why).s.tasks := by
+  rw [wakeCIAttester, ciTell_tasks]
+  exact waits_enter (h.set (WaitOK.of_wait (by decide))) (WaitOK.of_wait (by decide))
+
+private theorem waits_addFixChecks {st : Stepping} {ti : Nat} {f : CIFix} {t : Task} {failed : List String}
+    (h : Waits s src st.s.tasks) (ht : WaitOK s src t) : Waits s src (addFixChecks st ti f t failed).s.tasks := by
+  unfold addFixChecks
+  simp only [Id.run_bind, Id.run_pure, Rows.id_run, Rows.id_pure, Rows.id_bind]
+  generalize hf : (forIn failed (st, f) _ : Id (Stepping × CIFix)) = p
+  have hp : p.1.s.tasks = st.s.tasks := by
+    rw [← hf]
+    refine forIn_keep (fun q : Stepping × CIFix => q.1.s.tasks = st.s.tasks) rfl ?_
+    rintro _ _ ⟨q, fix⟩ hq
+    simp only [Rows.id_pure, Rows.id_run, Rows.id_bind]
+    repeat' split
+    all_goals first | exact hq | (simp only [ciTell_tasks]; exact hq)
+  obtain ⟨q, fix⟩ := p
+  dsimp only at hp ⊢
+  have hq : Waits s src q.s.tasks := by rw [hp]; exact h
+  split
+  · exact hq.set ht
+  · split
+    · exact hq.set ht
+    · rw [Rows.owe_tasks, Rows.rememberRunningAgent_tasks]
+      exact (hq.set ht).set ht
+
+private theorem waits_ciAttester {st : Stepping} {ti : Nat} {t : Task} {head : String}
+    {failed : List String} {finished : Bool} (h : Waits s src st.s.tasks) :
+    Waits s src (ciAttester st ti t head failed finished).s.tasks := by
+  unfold ciAttester
+  simp only [Id.run_bind, Id.run_pure, Rows.id_run, Rows.id_pure, Rows.id_bind]
+  generalize hf : (forIn failed (st, ([] : List String)) _ : Id (Stepping × List String)) = p
+  have hp : Waits s src p.1.s.tasks := by
+    rw [← hf]
+    refine forIn_keep (fun q : Stepping × List String => Waits s src q.1.s.tasks) h ?_
+    rintro _ _ ⟨q, fresh⟩ hq
+    simp only [Rows.id_pure, Rows.id_run, Rows.id_bind]
+    repeat' split
+    all_goals first | exact hq | (simp only [ciOwner_tasks]; exact hq)
+  obtain ⟨q, fresh⟩ := p
+  dsimp only at hp ⊢
+  split
+  · exact hp
+  · split
+    · exact hp
+    · generalize hg : (forIn fresh q _ : Id Stepping) = g
+      have hG : Waits s src g.s.tasks := by
+        rw [← hg]
+        exact forIn_keep (fun q : Stepping => Waits s src q.s.tasks) hp (fun _ _ _ hq => hq)
+      split
+      · exact waits_wakeCIAttester hG
+      · rw [ciTell_tasks]
+        exact hG
+
+private theorem foldl_tasks_same {α : Type} (l : List α) (f : Stepping → α → Stepping)
+    (h : ∀ x a, (f x a).s.tasks = x.s.tasks) (x : Stepping) : (l.foldl f x).s.tasks = x.s.tasks := by
+  induction l generalizing x with
+  | nil => rfl
+  | cons a l ih => exact (ih (f x a)).trans (h x a)
+
+private theorem tellCIStepFailures_tasks (x : Stepping) (t : Task) (head : String) (place entry : Int64)
+    (failed : List String) : (tellCIStepFailures x t head place entry failed).s.tasks = x.s.tasks := by
+  unfold tellCIStepFailures
+  apply foldl_tasks_same
+  intro q check
+  dsimp only
+  split <;> simp only [ciTell_tasks]
+
+private theorem waits_settleTaskCIWithoutFix {st : Stepping} {ti : Nat} {t : Task} {head : String}
+    {failed : List String} (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) (ht : WaitOK s src t) :
+    Waits s src (settleTaskCIWithoutFix resumeCIPass st ti t head failed).s.tasks := by
+  unfold settleTaskCIWithoutFix
+  simp only [Id.run_bind, Id.run_pure, Rows.id_run, Rows.id_pure, Rows.id_bind]
+  by_cases hEmpty : failed.isEmpty = true
+  · rw [if_pos hEmpty]
+    split
+    · exact waits_resumeCIPass h hs
+    · exact h
+  · rw [if_neg hEmpty]
+    let step := (stepAt t t.«at»).1
+    let finished := t.state == TaskPassed || t.wait == WaitCI || waitsAtMergeGate t
+    let first := (t.line.findIdx? (·.implements)).elim 0 (fun n => Int64.ofNat (n + 1))
+    by_cases hOwner : (step.phase == Retro || step.phase == Merging) = true
+    · rw [if_pos hOwner, foldl_tasks_same _ _ (fun _ _ => ciOwner_tasks _ _ _ _ _)]
+      exact h
+    · rw [if_neg hOwner]
+      by_cases hImplement : (step.implements && !finished) = true
+      · rw [if_pos hImplement, tellCIStepFailures_tasks]
+        exact h
+      · rw [if_neg hImplement]
+        by_cases hFirst : (first == 0) = true
+        · rw [if_pos hFirst]
+          exact waits_ciAttester h
+        · rw [if_neg hFirst]
+          by_cases hStart : (finished || (t.«at» > first && isStepPlace t t.«at»)) = true
+          · rw [if_pos hStart]
+            generalize hf : (forIn failed (st, ([] : List String)) _ : Id (Stepping × List String)) = p
+            have hp : Waits s src p.1.s.tasks := by
+              rw [← hf]
+              refine forIn_keep (fun q : Stepping × List String => Waits s src q.1.s.tasks) h ?_
+              rintro _ _ ⟨q, fresh⟩ hq
+              simp only [Rows.id_pure, Rows.id_run, Rows.id_bind]
+              repeat' split
+              all_goals first | exact hq | (simp only [ciOwner_tasks]; exact hq)
+            obtain ⟨q, fresh⟩ := p
+            simp only [Rows.id_pure, Rows.id_run, Rows.id_bind, Prod.fst, Prod.snd] at hp ⊢
+            split
+            · exact hp
+            · let f : CIFix := { (default : CIFix) with place := first, head, claim := claimOf q.s t first }
+              have hA := waits_addFixChecks (ti := ti) (f := f) (failed := fresh) hp ht
+              repeat' split
+              all_goals simpa only [ciTell_tasks] using hA
+          · rw [if_neg hStart]
+            exact h
+
+private theorem waits_settleTaskCI {st : Stepping} {ti : Nat}
+    (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) :
+    Waits s src (settleTaskCI resumeCIPass st ti (st.s.tasks.getD ti default)).s.tasks := by
+  let t := st.s.tasks.getD ti default
+  change Waits s src (settleTaskCI resumeCIPass st ti t).s.tasks
+  cases hf : t.ciFix with
+  | none =>
+    simp only [settleTaskCI, hf]
+    exact waits_settleTaskCIWithoutFix h hs (h.getD ti)
+  | some f =>
+    simp only [settleTaskCI, hf]
+    split
+    · exact h
+    · split
+      · split
+        · exact waits_returnAfterCI h
+        · exact waits_settleTaskCIWithoutFix (h.set (h.getD ti)) (hs.put rfl ⟨rfl, rfl⟩) (h.getD ti)
+      · split
+        · exact waits_addFixChecks h (h.getD ti)
+        · rw [tellCIStepFailures_tasks]
+          exact h
+
+theorem waits_moveOn {st : Stepping} {ti : Nat} {c : Handoff} {n : Notice} {w : StepRecord}
+    (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) : Waits s src (moveOn st ti c n w).s.tasks := by
+  rw [SettleFrame.moveOn_cases]
+  let W := if w.result == "" then { w with result := ResultPassed } else w
+  change Waits s src (match moveOnCI st ti c n W with | some q => q | none => moveOnPrimary st ti c n W).s.tasks
+  cases he : deferCITransition st ti 0 c W with
+  | some q => simpa only [moveOnCI, he] using waits_deferCI h hs he
+  | none =>
+    simp only [moveOnCI, he]
+    split
+    · let T := st.s.tasks.getD ti default
+      let Q := parkCIPass st ti T n W
+      have hQ : Q.s.tasks = putTask st.s.tasks ti { T with wait := WaitCI } := by
+        unfold Q parkCIPass
+        simp only [Rows.ite_s_tasks, Rows.emit_tasks, Rows.tellEnded_tasks, Rows.forgetRunningAgent_tasks, ite_self]
+      exact waits_settleTaskCI (by rw [hQ]; exact h.set (WaitOK.of_wait (by decide))) (hs.put hQ ⟨rfl, rfl⟩)
+    · exact waits_moveOnPrimary h hs
+
 theorem forIn_keep' {α β : Type} (P : β → Prop) {l : List α} {init : β} {f : α → β → Id (ForInStep β)}
     (h0 : P init) (hf : ∀ a ∈ l, ∀ b, P b → P (Id.run (f a b)).value) : P (forIn l init f) :=
   forIn_keep P h0 hf
@@ -745,8 +912,11 @@ theorem waits_returnWork {st : Stepping} {ti : Nat} {rt : Int64} {c : Handoff} {
     {n : Notice} {w : StepRecord} (h : Waits s src st.s.tasks) (hs : SrcAt s src st ti) :
     Waits s src (returnWork st ti rt c reason n w).s.tasks := by
   have hr := waits_returnAttested (c := c) h hs
-  unfold returnWork
-  dsimp only [Id.run, pure, bind]
+  cases hD : deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c w
+  case some next =>
+    rw [Rows.returnWork_deferred _ _ _ _ _ _ _ _ hD]
+    exact waits_deferCI h hs hD
+  simp only [returnWork, hD, Id.run_bind, Id.run_pure, Rows.id_run, Rows.id_bind, Rows.id_pure]
   generalize hra : returnAttested st ti c = p at hr ⊢
   obtain ⟨returned, P⟩ := p
   dsimp only at hr ⊢
@@ -923,8 +1093,11 @@ theorem ids_returnWork (st : Stepping) (ti : Nat) (rt : Int64) (c : Handoff) (re
     (n : Notice) (w : StepRecord) (hN : (ids st.s.tasks).Nodup) (hti : ti < st.s.tasks.length) :
     ids (returnWork st ti rt c reason n w).s.tasks = ids st.s.tasks := by
   have hr := ids_returnAttested st ti c hN
-  unfold returnWork
-  dsimp only [Id.run, pure, bind]
+  cases hD : deferCITransition st ti (returnPlace (st.s.tasks.getD ti default) rt) c w
+  case some next =>
+    rw [Rows.returnWork_deferred _ _ _ _ _ _ _ _ hD]
+    exact (SettleFrame.deferCI_frame _ _ _ _ _ _ hti hN hD).1.2.2.1
+  simp only [returnWork, hD, Id.run_bind, Id.run_pure, Rows.id_run, Rows.id_bind, Rows.id_pure]
   generalize hra : returnAttested st ti c = p at hr ⊢
   obtain ⟨returned, P⟩ := p
   dsimp only at hr ⊢
