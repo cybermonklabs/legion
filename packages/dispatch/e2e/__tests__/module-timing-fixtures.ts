@@ -16,7 +16,7 @@ import {
 import { runBounded } from "./bounded-subprocess";
 
 export const dispatchPackage = fileURLToPath(new URL("../..", import.meta.url));
-export const fixtures = fileURLToPath(new URL("./fixtures/module-timing/", import.meta.url));
+const fixtures = fileURLToPath(new URL("./fixtures/module-timing/", import.meta.url));
 export const preload = fileURLToPath(
   new URL("../tools/module-timing-preload.cjs", import.meta.url)
 );
@@ -165,7 +165,6 @@ export function fixtureRuns(options: { group: string; root: string; from: string
         MODULE_TIMING_SLEEPS: undefined,
         MODULE_TIMING_GROUPS: undefined,
         MODULE_TIMING_LIFECYCLE: undefined,
-        MODULE_TIMING_AMBIGUOUS: undefined,
         MODULE_TIMING_OBSERVER_FAULT: undefined,
         MODULE_TIMING_SETUP_THROW: undefined,
         ...env,
