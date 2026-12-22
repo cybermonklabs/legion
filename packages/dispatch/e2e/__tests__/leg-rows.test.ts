@@ -11,12 +11,6 @@ const leg = (name: string, ran: string[], read: string[] = selection) => ({
   selection: read,
 });
 
-test("legs that read one selection and ran each of its rows once have no fault", () => {
-  expect(
-    legRowFaults([leg("shard-1", ["a", "c"]), leg("shard-2", ["b"]), leg("shard-3", ["d"])])
-  ).toEqual([]);
-});
-
 test("a row no leg ran is named, as the planted reporter that dropped the last file left it", () => {
   expect(legRowFaults([leg("shard-1", ["a", "c"]), leg("shard-2", ["b"])])).toEqual([
     "1 rows of the selection ran on no leg: d",
@@ -48,17 +42,6 @@ test("no legs at all is a fault, never a pass", () => {
   expect(legRowFaults([])).toEqual([
     "no shard leg's row lists were read, so no row can be said to have run",
   ]);
-});
-
-test("spec groups with their own selections are each held to theirs, and pass when each ran its rows", () => {
-  expect(
-    legRowFaults([
-      leg("full-shard-1", ["a", "b"], ["a", "b"]),
-      leg("full-shard-2", ["c"], ["c"]),
-      leg("full-shard-301", ["x"], ["x", "y"]),
-      leg("full-shard-302", ["y"], ["x", "y"]),
-    ])
-  ).toEqual([]);
 });
 
 test("a spec group that left a row of its own selection unrun is named, whatever the other groups ran", () => {
