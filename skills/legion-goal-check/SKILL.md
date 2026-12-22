@@ -8,24 +8,27 @@ description: "Use when a goal-check notice arrives for your root: run the counci
 Deliver the approved spec as fast as possible without compromising its goals.
 The council checks the plan Legion runs, not a draft of yours or a change you propose.
 
-**Done when:** the council has completed two rounds, you have made one plan change or none, and nobody was notified by your write of `goal-check.md`.
+**Done when:** the two council rounds are complete, Legion has at most one new plan version, and the outcome is recorded.
 
 ## Steps
 
 1. **Read the records.**
    Read the links in the notice.
    Use `dispatch doc-read --issue <ROOT>` to find the approved version in the `Approval:` line.
-   If that line gives no approved version, read the root's `designGate.approvedVersion` with the `legion` tool's `read_record` operation.
+   If that line gives no approved version, use the `legion` tool's `read_record` operation on the root.
+   In that case, use `record.designGate.artifactId` and `record.designGate.approvedVersion` for the document and version.
    Read the approved text with `dispatch doc-read --issue <ROOT> --version <N>`, not the latest draft.
-   Use `dispatch read --ref dispatch://<ISSUE>/children` to find every issue under the root, including descendants of children.
-   Use `read_record` on each issue to get its plan in force, `plan.document` and `plan.version`.
+   If the approval came from `read_record`, include `--artifact <SPEC_DOCUMENT>` in the version read.
+   Start at the root and repeat `dispatch read --ref dispatch://<ISSUE>/children` at each level until every descendant is found.
+   Use `read_record` on each issue to get its plan in force from `record.plan.document` and `record.plan.version`.
    Read that version with `dispatch doc-read --issue <ISSUE> --artifact <DOCUMENT> --version <VERSION>`.
    If `read_record` shows the default task with no plan document, use its task records instead.
-   Read task states and runs with `dispatch steps --issue <ISSUE>` for the root and each descendant.
+   Use `record.tasks` for current task states.
+   Read the root's and each descendant's step states and run history with `dispatch steps --issue <ISSUE>`.
 
 2. **Start the council.**
    Start three `task(agent="goal-council")` subagents together, one for each perspective below.
-   Give each the root key, the goal sentence and the approved spec version.
+   Give each the root key, the goal sentence and the approved spec document and version.
    Give one row per issue: its key and selected plan document and version, confirmed default task, or unavailable plan record.
    Include the brief for its perspective.
    Give no summary, status report or check-in of your own.
@@ -70,9 +73,12 @@ The council checks the plan Legion runs, not a draft of yours or a change you pr
 
 5. **Register at most one plan version.**
    If no finding warrants a change, register nothing.
-   Save the change as one Dispatch plan version.
+   Edit an existing plan in one `dispatch doc-edit` batch with the live plan's document token as `--precondition-json`.
+   Check that the saved text does not carry changes from an unregistered draft into the running plan.
+   If the edit reports a stale token, read the plan again before you decide whether to save.
+   If the issue has no plan document, create `plan.md` with `dispatch artifact`.
    Set Dispatch's `--summary` to say what changed, the finding it serves and why.
-   Use the `legion` tool's `register_plan` operation with the issue key, plan artifact and exact saved version.
+   Use `register_plan` in the `legion` tool with `issue`, `artifactId` and the exact `version` the write returned.
    Use `read_record` on that issue to confirm the exact plan document and version in force.
    If Legion refuses the version, record no change and give the reason.
    If you cannot confirm the exact version, record that registration is unconfirmed and say why.
@@ -83,13 +89,15 @@ The council checks the plan Legion runs, not a draft of yours or a change you pr
    Read `date -u` for `Checked at`.
    Keep `Outcome` at or below 800 characters.
    Record the plan decision as in step 5: confirmed change, no change, or unconfirmed registration.
-   Record findings and any disagreement that remains under the corresponding perspective.
+   Write the findings and remaining disagreements as ordinary Markdown, by perspective.
    Use `dispatch artifact --issue <ROOT> --name goal-check.md --content-file <FILE>` for a first write.
+   The first creation can appear to people or sessions that follow the issue.
    To replace an existing version, read its `Document token:` with `dispatch doc-read --issue <ROOT> --artifact goal-check-md`.
    Add `--force --precondition-json '{"document":"<TOKEN>"}'` to the upload.
    Do not address the write to anyone.
-   Check that the write's recipients line says nobody.
-   A missing line does not confirm that nobody was notified.
+   Read the recipients line after each write.
+   For a replacement version, the line must say nobody.
+   A missing recipients line does not confirm a quiet write.
 
    ```markdown
    # Goal check of <ROOT>
