@@ -106,6 +106,13 @@ func (c *Client) PublishEachWithin(ctx context.Context, item contracts.Envelope,
 	return nil
 }
 
+// MaxPayload reads the connected server's advertised limit within ctx and ConnLockWait.
+// The webhook uses only an answered positive limit to weigh a body before publishing.
+func (c *Client) MaxPayload(ctx context.Context) (int64, bool) {
+	limit, answered := readPayloadLimit(ctx, c.Connection())
+	return limit, answered && limit > 0
+}
+
 // PublishAckWithin publishes item on its own topic as PublishReportingDuplicateWithin does, over
 // the same two transports and bounded as PublishWithin is, by the earlier of ctx's own deadline and
 // publishBound on either path, and returns the stream's whole acknowledgement rather than its

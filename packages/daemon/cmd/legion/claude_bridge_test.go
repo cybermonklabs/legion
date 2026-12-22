@@ -282,7 +282,9 @@ func startClaudeBridge(t *testing.T, script string, stdout *os.File, env ...stri
 }
 
 // startClaudeBridgeWithBudget starts a child with budget left after programbound's margin is
-// subtracted. Zero keeps the inherited bounds. The caller owns stdout's cleanup.
+// subtracted. Zero keeps the inherited bounds. The child's span is testwait.DefaultSpan, which no
+// budget here is longer than, so each bound the child takes is what is left of its budget. The
+// caller owns stdout's cleanup.
 func startClaudeBridgeWithBudget(t *testing.T, script string, stdout *os.File, budget time.Duration, env ...string) *claudeBridgeProcess {
 	t.Helper()
 	// Capture the deadline before setup spends any of the supplied budget.
@@ -320,7 +322,7 @@ esac
 	p.cmd.Env = append(os.Environ(), testMainEnv+"=1", "TMPDIR="+p.tmp, "CLAUDE_CONFIG_DIR="+t.TempDir(),
 		"LEGION_ROLE=implementer", "LEGION_ISSUE=ACME-7", "CLAUDE_STANDIN_READY="+ready)
 	if !deadline.IsZero() {
-		p.cmd.Env = append(p.cmd.Env, testDeadlineEnv+"="+deadline.Format(time.RFC3339Nano))
+		p.cmd.Env = append(p.cmd.Env, testDeadlineEnv+"="+deadline.Format(time.RFC3339Nano), testSpanEnv+"="+testwait.DefaultSpan.String())
 	}
 	p.cmd.Env = append(p.cmd.Env, env...)
 	p.cmd.Stdout, p.cmd.Stderr = stdout, stderr

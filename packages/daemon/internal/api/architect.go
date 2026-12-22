@@ -2036,8 +2036,10 @@ type acceptAct struct {
 //     the status has the act send a new request, under a new key, at a fresh read's sequence, and
 //     a fresh read that fails is answered 502 DISPATCH_FAILED as that read's failure, not as a
 //     refusal of the write. A write Dispatch did not settle within the act is answered 502, its
-//     set-back left to the outbox; any other refusal of Dispatch's is answered 502 under its code,
-//     or DISPATCH_FAILED where it names none, naming the next step.
+//     set-back left to the outbox. A close Dispatch refuses because a check does not pass is
+//     answered 409 CLOSE_CHECKS_NOT_PASSING, naming the checks and what to do before trying again;
+//     nothing is written or recorded. Any other refusal of Dispatch's is answered 502 under
+//     its code, or DISPATCH_FAILED where it names none, naming the next step.
 //  5. It tells the test seam, if any, and applies the act's fact. From the write on, the act runs
 //     on a context its caller's going away does not cancel: a write that may have landed in
 //     Dispatch is the daemon's to record, or to write back, whoever is still listening.
@@ -2152,6 +2154,14 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 				a.issue, a.status, a.act, err, a.act))
 		return
 	case errors.As(err, &dispatchError):
+		if dispatchError.Status == http.StatusConflict && dispatchError.Code == dispatch.IssueChecksNotPassing {
+			const code = "CLOSE_CHECKS_NOT_PASSING"
+			s.log.Info("api: Dispatch refused a close for its checks; nothing was written or recorded", "issue", a.issue, "act", a.act, "code", code)
+			s.writeFailure(w, r, http.StatusConflict, code,
+				fmt.Sprintf("Dispatch refused the %s write of %s's %s: %s Nothing was written or recorded; record each check's pass, or change the issue's Verification document, then make the %s again",
+					a.status, a.issue, a.act, dispatchError.Message, a.act))
+			return
+		}
 		// Dispatch's message is one clause of the sentence, so a period closing it is dropped.
 		s.writeFailure(w, r, http.StatusBadGateway, cmp.Or(dispatchError.Code, "DISPATCH_FAILED"),
 			fmt.Sprintf("Dispatch refused the %s write of %s's %s, so nothing was recorded: %s; read the issue, and make the %s again only once that cause is gone",

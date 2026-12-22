@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The registrar's outcome lines, as cipher's podSessionKeeper writes them, by the kind the run
@@ -875,7 +876,7 @@ func (r *bootRun) cancelControl() {
 		role.retired = true
 		role.mu.Unlock()
 	}
-	stops.Wait()
+	testwait.Returns(t, "the stops of the roles to return while the hop holds their writes", stops.Wait)
 	r.diagnostics.setPhase("cancel-release")
 	close(release)
 	for _, role := range r.originals[:40] {
@@ -883,7 +884,7 @@ func (r *bootRun) cancelControl() {
 	}
 	r.at(90 * time.Second)
 	for _, wave := range pending {
-		wave.Wait()
+		testwait.Returns(t, "a wave of Keep calls to return", wave.Wait)
 	}
 	end := time.Now()
 	r.diagnostics.setPhase("load-stop")
