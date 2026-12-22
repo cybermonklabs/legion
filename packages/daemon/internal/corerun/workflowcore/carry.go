@@ -106,11 +106,16 @@ var carriers = map[workflow.EffectKind]carrier{
 		if err != nil {
 			return err
 		}
+		open := make([]record.OpenChild, len(f.Children))
+		for i, child := range f.Children {
+			open[i] = record.OpenChild{Key: child.Key, Status: child.Status, Cycle: child.Cycle}
+		}
 		// A group's move names every member's row, and its reason (its reviewer's request for
 		// changes) is told beside them, as the start it holds would tell it; a move of one step names
 		// its own reason (a move back's), which the held task names, and the core's cause of the wait.
+		// The children are the ones the core selected for the wait.
 		return c.flow.AwaitChildren(ctx, tx, on.issue, f.Owe.Task, phase.Phase(f.Owe.Phase), from, handoff, reports, f.Owe.MovedBack,
-			f.Owe.Reason, f.Notice.Why)
+			f.Owe.Reason, f.Notice.Why, open)
 	}},
 	workflow.EffectLateReview: {carry: func(c Core, ctx context.Context, tx pgx.Tx, subject string, f workflow.Effect) error {
 		return c.lateReview(ctx, tx, subject, f.Late)

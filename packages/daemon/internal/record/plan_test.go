@@ -304,6 +304,44 @@ func TestACarriedPlanKeepsWhereEachTaskStands(t *testing.T) {
 	})
 }
 
+func TestFirstPlanVersion(t *testing.T) {
+	t.Parallel()
+	const generation = 3
+	older := PlanVersion{Source: PlanSourceOwner, Generation: 2, Version: 6, GivenBy: planOwner}
+	gift := PlanVersion{Source: PlanSourceOwner, Generation: 0, Version: 4, GivenBy: planOwner}
+	former := PlanVersion{Source: PlanSourceOwner, Generation: generation, Version: 7, GivenBy: otherOwner}
+	current := PlanVersion{Source: PlanSourceOwner, Generation: generation, Version: 5, GivenBy: planOwner}
+	carried := PlanVersion{Source: PlanSourceDefault, Generation: generation}
+	for _, tc := range []struct {
+		name        string
+		usesDefault bool
+		nextChange  uint64
+		current     PlanVersion
+		inForce     []PlanVersion
+		want        PlanVersion
+	}{
+		{name: "a carried default stays in a default group", usesDefault: true, current: carried, inForce: []PlanVersion{gift}, want: carried},
+		{name: "a default group takes no owner plan", usesDefault: true, current: current, inForce: []PlanVersion{gift, current}},
+		{name: "the current owner's plan wins even on a next change", nextChange: generation, current: current, inForce: []PlanVersion{current, gift}, want: current},
+		{name: "a next change does not reuse an earlier plan", nextChange: generation, current: former, inForce: []PlanVersion{gift, former}},
+		{name: "the latest gift can come from generation zero", current: former, inForce: []PlanVersion{older, gift, former}, want: gift},
+		{name: "no gift from a present owner means default", current: former, inForce: []PlanVersion{former}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			issue := Issue{Generation: generation, NextChange: tc.nextChange}
+			got, err := FirstPlanVersion(issue, tc.usesDefault, tc.current, tc.inForce, func(v PlanVersion) (bool, error) {
+				return v.GivenBy == planOwner, nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("selected version = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
 // The owners' newest plan is the newest plan in force that an owner of the issue gave, in any
 // generation, the generation 0 of a plan given before the daemon recorded the issue among them.
 // An owner is an architect of the issue's tree now (ArchitectOfTree): a plan another tree's

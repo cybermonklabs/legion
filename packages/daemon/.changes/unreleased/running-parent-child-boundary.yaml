@@ -2,6 +2,7 @@ kind: Fixed
 body: |-
   Filing a child no longer interrupts a parent's running step or cancels a start already queued.
   Only the default integration task waits for an unrelated child at its next start or completion.
+  When child work holds the default task's sign-off, the parent stays in acceptance and releases its admission slot without stopping its architect. It takes a slot again in line order when the child work finishes.
   Tasks in an owner-selected plan keep working, a kept default task included, so registering a plan ends a default task's wait. The parent still waits for included work before closing.
   On upgrade, a worker whose stopped step still has a queued retirement keeps its process, turn and session, but not the retired task. A process death or plugin refresh does not relaunch a worker with no work while its issue waits to start a step. The saved start gives that worker its next task after the wait ends.
 time: 2026-12-21T08:20:40Z

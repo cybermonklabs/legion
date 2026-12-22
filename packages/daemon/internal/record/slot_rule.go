@@ -31,8 +31,8 @@ type SlotRule struct {
 	// BindsPastReview says whether an issue keeps a slot in accepting, retro and merging only
 	// with a live binding of the effective review approval of its head (Issue.LiveSlotBinding).
 	// The engine writes the binding at that approval under such a rule alone. A parent held
-	// before its retro (HeldForChildren) keeps no slot, and no wait on another issue gives a
-	// slot back in those three phases (blockers.waitsOf).
+	// before its retro keeps no slot. A child-held sign-off can release a bound accepting
+	// issue's slot, but a blocked_by link cannot release a bound slot (blockers.waitsOf).
 	BindsPastReview bool
 	// LinkWaitGivesBack says whether a started issue that waits on an unfinished Dispatch
 	// blocked_by link gives its slot back for the wait (blockers.waitsOf). A started parent that
@@ -136,6 +136,8 @@ func PastReviewSlotPhase(at phase.Phase) bool {
 // accepting, retro and merging require a live binding, and a parent held before its retro keeps
 // none while held. Every other rule reads the phase alone (PhaseKeepsSlot). Both a worker's
 // start mark and KeepsSlot use this rule.
+// A child-held sign-off releases a bound issue's slot without changing this answer: the
+// binding stays live so admission can return the slot in line order once the wait ends.
 func (r SlotRule) KeepsSlotAt(issue Issue, at phase.Phase) bool {
 	r = r.OrMain()
 	if !r.PhaseKeepsSlot(at) {

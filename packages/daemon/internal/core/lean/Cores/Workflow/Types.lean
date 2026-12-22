@@ -859,6 +859,7 @@ structure Effect where
   join : Join
   agentWait : AgentWaitIdentity := default
   message : Message
+  children : List OpenChild := []
   deriving DecidableEq, Repr, Inhabited
 
 def ObligationStep : String := "step"
