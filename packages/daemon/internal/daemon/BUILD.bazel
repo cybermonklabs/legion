@@ -152,6 +152,7 @@ _DAEMON_TEST_DATA = glob(["testdata/**"]) + [
     "//packages/daemon/internal/intake:testdata/github/pr-opened.json",  # keep
     "//packages/daemon/internal/runtime/sandbox:all_files",  # keep
     "//packages/daemon/internal/runtime/tmux:testdata/launch_spec_names.txt",  # keep
+    "//packages/daemon/internal/store:attestation_record_way_back.sql",  # keep
     "//packages/daemon/internal/store:testdata/claims-statements.txt",  # keep
     "//packages/daemon/internal/supervise:all_files",  # keep
     "//packages/daemon/internal/workflow:all_files",  # keep

@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"reflect"
 	"slices"
 	"strings"
@@ -280,8 +281,8 @@ var stepRecordsSeven = []stepWant{
 // A rollback of this release and its roll forward, through the whole daemon and the store it
 // left. The walk stops with Dispatch down and the review sent back, so the implementer's second
 // run is open and the outbox holds the issue's step records and its other writes unsent, beside a
-// count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
-// in reverse version order for this fresh, version-ordered fixture (rollBackAboveTheStepKey).
+// count of starts of each step that ran. With the daemon stopped, the operator's attestation
+// publishing way back runs before the schema ways back (rollBackAboveTheStepKey).
 // Each block is held to the complete run rows it receives. The step-commit block removes only
 // its four documented commit fields; the stored-run block folds the rows to the latest run of
 // each place. Their exact before/after assertions run at those blocks. The phase-key and
@@ -547,6 +548,15 @@ func (r *stepRecordsRig) rollBackPlanRoles() {
 // without dropping a column fails with the block and the rows before and after it.
 func (r *stepRecordsRig) rollBackAboveTheStepKey(starts []string) []string {
 	r.t.Helper()
+	// Publishing attestations has no migration. Its project-scoped operator procedure must
+	// run before restoring the older outbox constraint, which cannot accept its queued kind.
+	const attestationWayBack = "../store/attestation_record_way_back.sql"
+	sql, err := os.ReadFile(attestationWayBack)
+	if err != nil {
+		r.t.Fatalf("read the attestation publishing way back: %v", err)
+	}
+	r.exec(strings.ReplaceAll(string(sql), "<PROJECT>", r.cfg.Project), pgx.QueryExecModeSimpleProtocol)
+
 	stepKey := r.migrationEnding(phaseStepKeyMigration)
 	commits, runs := wayBackOf(r.t, "_step_commits.up.sql"), wayBackOf(r.t, "_step_runs.up.sql")
 	columns := r.storeRows(stepRecordsStartColumns)
