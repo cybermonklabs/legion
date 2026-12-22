@@ -1056,8 +1056,52 @@ func sameCursors(a, b feedCursors) bool {
 		a.observations.through == b.observations.through && a.observations.ahead == b.observations.ahead &&
 		a.observations.aheadAt.Equal(b.observations.aheadAt) && a.observations.stamped.Equal(b.observations.stamped) &&
 		a.changes.Seq == b.changes.Seq && a.changes.ReadAt.Equal(b.changes.ReadAt) &&
-		(a.changes.At == nil) == (b.changes.At == nil) && (a.changes.At == nil || a.changes.At.Equal(*b.changes.At)) &&
-		a.rollAt.Equal(b.rollAt)
+		sameMoment(a.changes.At, b.changes.At) && a.rollAt.Equal(b.rollAt)
+}
+
+// sameMoment is whether two moments a cursor can hold, nil for none, are one: both none, or the
+// same instant.
+func sameMoment(a, b *time.Time) bool {
+	return (a == nil) == (b == nil) && (a == nil || a.Equal(*b))
+}
+
+// settingsMark is where the Legion settings stand: the projects that name a daemon, in order, and
+// when the newest setting was written, nil for none. A write that names a new project brings that
+// project into the loop (legionProjects) with no row of any feed, and a delete takes one out, so
+// each moves the list, whatever moment its transaction began at; a write that changes a project's
+// setting moves the newest moment (legion.PutSettings sets updated_at to now()). A page records the
+// mark it read before it read the projects (pageStanding) and an idle pass reads it again
+// (idlePass).
+type settingsMark struct {
+	projects []string
+	newest   *time.Time
+}
+
+// equal is whether two marks are one.
+func (m settingsMark) equal(other settingsMark) bool {
+	return slices.Equal(m.projects, other.projects) && sameMoment(m.newest, other.newest)
+}
+
+// readSettingsMark reads where the Legion settings stand (settingsMark), one read of
+// legion_settings, which holds a row for each project that names a daemon.
+func readSettingsMark(ctx context.Context, q store.Queryer) (settingsMark, error) {
+	var mark settingsMark
+	if err := q.QueryRow(ctx, `select coalesce(array_agg(project order by project), '{}'), max(updated_at) from legion_settings`).
+		Scan(&mark.projects, &mark.newest); err != nil {
+		return settingsMark{}, fmt.Errorf("read the Legion settings' mark: %w", err)
+	}
+	return mark, nil
+}
+
+// readChangesPending is whether the delivery outbox (delivery_changes_pending) holds a change row
+// no drain has moved into the change log yet (delivery.DrainPending): a write's own drain failed,
+// or its process ended between its commit and its drain.
+func readChangesPending(ctx context.Context, q store.Queryer) (bool, error) {
+	var pending bool
+	if err := q.QueryRow(ctx, `select exists (select from delivery_changes_pending)`).Scan(&pending); err != nil {
+		return false, fmt.Errorf("read whether the delivery outbox holds a change: %w", err)
+	}
+	return pending, nil
 }
 
 // CursorAge answers how long ago the consumer last read its feeds, as the oldest of the cursors'
@@ -1065,23 +1109,26 @@ func sameCursors(a, b feedCursors) bool {
 // database no pass has committed on. It is what the board's header reads to say how fresh the
 // stored facts are.
 //
-// Every pass stamps the events cursor and the roll row with the moment it ran at, and the cursor
-// of the observations read ahead with the moment its last page read the observations at, whether
-// or not that feed held anything new; the observations cursor with that page's moment where the
-// pass ended holding no observation; and the change cursor with the moment one of its pages last
-// read the change log to its end (advanceCursors). So the age is the time since the last pass
-// ran, since the last pass that held no observation, or since a pass last read the change log to
-// its end, whichever is oldest. A pass that ends holding an observation newer than the moment of
-// the page that read it, one a daemon whose clock leads Dispatch's stamped ahead or one that
-// committed after the page read its moment and before it read the observations
+// Every pass that reads a page stamps the events cursor and the roll row with the moment it ran
+// at, and the cursor of the observations read ahead with the moment its last page read the
+// observations at, whether or not that feed held anything new; the observations cursor with that
+// page's moment where the pass ended holding no observation; and the change cursor with the moment
+// one of its pages last read the change log to its end (advanceCursors). So the age is the time
+// since the last pass ran, since the last pass that held no observation, or since a pass last read
+// the change log to its end, whichever is oldest. A pass that ends holding an observation newer
+// than the moment of the page that read it, one a daemon whose clock leads Dispatch's stamped ahead
+// or one that committed after the page read its moment and before it read the observations
 // (readObservationPage), leaves the observations cursor's stamp at the last pass that held none,
 // so the age grows with the hold while that observation's row waits, until a pass reads it and
 // holds none. A pass catching up a backlog of changes reads as old as its last read of the whole
-// log. It is not how long ago the last change arrived. A pass runs on a wake alone (Run), so in a
-// deployment where nothing is written the age grows with the clock while the stored facts lose
+// log. It is not how long ago the last change arrived. A pass runs on a wake alone (Run), and an
+// idle pass, which finds every feed at its head (idlePass), reads no page and stamps nothing, so in
+// a deployment where nothing is written the age grows with the clock while the stored facts lose
 // nothing: an open issue's facts are closed at the reader's clock (Row.At), and nothing a pass
-// reads has moved. A caller whose clock stands behind the writing process's reads a negative age,
-// as it would of any moment another process stamped.
+// reads has moved. Once half the change log's retention has passed since a page last read the log
+// to its end, no pass is idle (idlePass), so the next pass a wake earns reads a page and stamps the
+// cursors again. A caller whose clock stands behind the writing process's reads a negative age, as
+// it would of any moment another process stamped.
 func CursorAge(ctx context.Context, q store.Queryer, now time.Time) (time.Duration, bool, error) {
 	var oldest *time.Time
 	if err := q.QueryRow(ctx, `select min(updated_at) from issue_facts_cursor`).Scan(&oldest); err != nil {
