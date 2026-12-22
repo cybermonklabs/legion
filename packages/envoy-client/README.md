@@ -307,6 +307,11 @@ of a wait too, once for each token, between the planned redials, whose schedule 
 A token of another session than the last one dialed (a switch) goes out so whatever the wait; a
 renewal goes out so at most once between two planned redials while the hub refuses, and once more
 after each admission (`BrokerNatsCredential.admitted`). A seed or no credential keeps the flat 2 s.
+A `wss://` server uses TLS WebSocket with the runtime's trusted certificate authorities; its
+default port is 443. WSS and TCP addresses cannot be mixed in one server list. WSS reconnects to
+the configured addresses, not server-advertised addresses, so a private load balancer remains the
+route after a hub restart. TCP discovery and connection options are unchanged.
+
 A plugin opens its connection with
 `connectNats(connect, options, plan, hooks)`: one bound around the whole `connect()` (the name
 lookup, every address and every server, which nats.js times one at a time), and a failed dial
@@ -443,10 +448,12 @@ stack, `dispatch` for the Dispatch stack, `cipherd`, `dev-oidc-issuer`, `dev-pro
 `agent-secrets` for the CI results stack, `ci-report` and `spec-check` for the fixture CI job's
 suite, and `calloutd` for the broker credential suite. A start refuses a relative directory, or one
 that lacks what it starts or holds it as no regular file. Build them from this checkout in
-`packages/envoy` to run the commands above with `LEGION_ENVOY_STACK_BIN=<dir>`:
+`packages/envoy` to run the commands above with `LEGION_ENVOY_STACK_BIN=<dir>`. The first build has
+`-tags testhooks`, which the stacks' Dispatch server needs for the `DISPATCH_TEST_*` settings they
+start it with; that one `go build` gives the tag to every command it builds:
 
 ```bash
-go build -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener \
+go build -tags testhooks -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener \
   ./cmd/dispatch ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/ci-report \
   ./cmd/spec-check ./internal/testnats/cmd/calloutd
 go build -o <dir>/agent-secrets ./cmd/cipher
@@ -637,7 +644,7 @@ record (`getInterest`, `getRole`, `listSessions`) names no session and is answer
 credential the client was built with. A bearer is the same header whichever session a call acts
 for.
 
-The client's stop gate (R24 of dispatch://INFRA-3589): a host passes its reading that the
+The client's stop gate: a host passes its reading that the
 session's stop has begun as `stopping`, and the client reads it before each attempt and before
 each retry. Once it answers true, a call of the session's registration and role state is refused
 before anything is sent, with `EnvoyStoppingError`, whose `call` names it: `subscribe` (a
@@ -847,9 +854,13 @@ section, whatever it holds, is not read, which the start notice says
 repository neither chooses where a session's deliveries come from or which servers the user's NATS
 seed signs in to, nor turns off the Envoy the session's environment configured. The Go Dispatch
 server, which reads the same files, refuses to start on a checkout's `envoy` section. A checkout's
-OpenCode-era `.opencode/envoy.json` is never read: while the checkout has no `.envoy/envoy.json`,
-`warnings` holds `<old file> is not read: mkdir -p <cwd>/.envoy && mv <old file> <cwd>/.envoy/envoy.json`,
-which the start notice and the `dispatch` command say.
+OpenCode-era `.opencode/envoy.json` is never read.
+While the checkout has `.opencode/envoy.json` and no `.envoy/envoy.json`, the raw `warnings` array holds `<old file> is not read: mkdir -p <cwd>/.envoy && mv <old file> <cwd>/.envoy/envoy.json`, or, where the two directories are on different filesystems, `<old file> is not read, and is on another filesystem than <cwd>/.envoy/envoy.json (a mount): create <cwd>/.envoy/envoy.json, and move <old file> on the machine that owns it`.
+The start notice uses that raw warning.
+The `dispatch` command, the three Dispatch census scripts, and the operator-dispatch helper print every physical warning line as `dispatch: warning: <line>`.
+They treat CRLF as one boundary and also recognize LF, lone CR, U+2028 (LINE SEPARATOR), and U+2029 (PARAGRAPH SEPARATOR).
+Formatting leaves the raw `warnings` unchanged and preserves every separator and path character.
+Deployed line readers recognize the warning category; the CLI also recognizes older one-line checkout notices by their anchored legacy form and each form's fixed ending (`/.envoy/envoy.json`, optionally followed by `'`, for `mkdir -p`, and `on the machine that owns it` for the cross-filesystem form).
 
 Each section is resolved on its own: `dispatchSettings(env, config)` reads the chosen file's
 `dispatch` section and, while `DISPATCH_URL` is unset, the checkout's, and `envoySettings(env,
@@ -961,8 +972,8 @@ empty `dispatch.token` is. A refusal of the listener's bearer turns Envoy off wi
 The file's `envoy.natsSeed` goes only with the servers written in the file, since a server that is
 not the real one can relay the real server's nonce and replay the signature: `ENVOY_NATS_URL` gets
 it only when it names those servers, compared as a set of normalised URLs (scheme and host
-lower-cased, a trailing `/` dropped, the default port 4222 written when none is, so
-`nats://a:4222` and `nats://a:4222/` pair), and is otherwise refused with `ENVOY_NATS_URL names
+lower-cased, a trailing `/` dropped, and the default port 443 for `wss` or 4222 otherwise written
+when none is, so `nats://a:4222` and `nats://a:4222/` pair), and is otherwise refused with `ENVOY_NATS_URL names
 other servers than <file>'s envoy.natsUrls; set NATS_NKEY_SEED_FILE for them`. The seed is for NATS
 alone, so its refusal (that pairing, a `natsSeed` command that fails, or a seed variable that cannot
 be read) leaves Envoy on with its listener and bearer, and turns off inbound messages: `inbound.off`
@@ -1535,13 +1546,29 @@ Once a renewal has failed, a call made while the token in hand is live goes on w
 
 The identity the client trades depends on the sign-ins on the machine (`brokerTokenClient`). With
 no sign-in, the client trades the machine. The machine's identity is the subject, and the session
-name is the caller's own session, else `AGENT_SECRETS_SESSION`. In a pod, where
-`AGENT_SECRETS_MACHINE_IDENTITY` is `kubernetes` and `AGENT_SECRETS_KEY_DIR` names the role's own
-directory, the DPoP key is the role's own agent-secrets key, the `key.pem` that
-`agent-secrets keygen` wrote there, which the broker holds the pod session's trade to; when that
-file cannot be read, the call fails naming the path. Everywhere else the DPoP key is one this
-process makes. Where a person ran `agent-secrets login` on the machine, the client trades that
-person, as the Go client does:
+name is the caller's own session, else `AGENT_SECRETS_SESSION`. Where `AGENT_SECRETS_KEY_DIR`
+names a directory and the identity is `kubernetes` or `metadata`, the DPoP key is the
+agent-secrets key in it, the `key.pem` there. A `key.pem` that cannot be read or holds no P-256
+key fails the call naming the variable. A directory with no `key.pem` proves a key this process
+makes, but in a pod, where the call fails the same way.
+
+- In a pod, where `AGENT_SECRETS_MACHINE_IDENTITY` is `kubernetes`, it is the role's own key, which
+  `agent-secrets keygen` wrote and the broker holds the pod session's trade to.
+- In an agent box, where it is `metadata`, it is its session's key, which the person's launcher
+  enrolled under the session's name. The broker holds that name for the person, and admits the
+  machine's trade under it only when the trade proves the key of the person's own live enrollment
+  of the name, so the box presents its session's token and every process that cannot read the key
+  is refused the name. The token names the machine's fleet and no person: the Envoy hub and
+  listener take it as the session, and Dispatch reads as the session and refuses every write it
+  makes. The launcher starts the box before it copies the key in and enrols it, and marks that
+  window with `enrollment.pending` in the directory: while that marker is fresh and `key.pem` or
+  `enrollment` is not there yet, the client waits for both, for `AGENT_SECRETS_ENROLL_WAIT` at most
+  (a Go duration, 20 s by default, as the Go `agent-secrets` waits), and fails the call if they do
+  not come, so the next call asks again rather than trade before the enrollment holds the name.
+
+Everywhere else, `pool` and `github-actions` included, the DPoP key is one this process makes. A
+host session names no key directory. Where a person ran `agent-secrets login`
+on the machine, the client trades that person, as the Go client does:
 
 - The subject is the person's Google identity token. The client renews it at every trade, from
   the refresh token the sign-in keeps, at the sign-in issuer (`person-identity.ts`).

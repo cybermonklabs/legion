@@ -1289,8 +1289,8 @@ test.skipIf(skip)("a card that arrives while the session starts holds no RPC inp
 // Send once the command ended, which its item's outcome shows where it reads `ran`, `refused` or
 // `not_sent`, and the session's own take record shows where it reads `not_known`. A list that held
 // such a message sooner would tell the model of a message the host still holds, or show it beside
-// the turn that brings it. Nothing else of the list changes: each case's list is main's list of the
-// same response, block for block, with only those messages' blocks left out (`expectedListBlock`).
+// the turn that brings it. The first list holds the eligible items under the read's cut, and
+// later updates add newly eligible items without repeating those already shown.
 // The stand-in Dispatch serves each response as the route gives it and filters nothing; the cases
 // read only what the host sends the model, each list being a user message whose first text starts
 // with SESSION_ANSWERS_MARKER, and what the host wrote to the session file.
@@ -1516,16 +1516,18 @@ test.skipIf(skip)(
 
     const fourth = await session.nextTurn("the request after the session's reply to the Send");
     expect(carriesAsNewInput(fourth.request, send.body)).toBe(false);
-    const newest = lists
-      .record(fourth, gatedAt(fourth, rest.untaken), "the request after both takes")
-      .at(-1);
+    const carried = lists.record(
+      fourth,
+      gatedAt(fourth, rest.untaken),
+      "the request after both takes"
+    );
     fourth.reply([text("Read the Send and the Aside.")]);
     await session.settled();
     // Every stage's list against main's first, the requests before each take among them, so a
     // list that is wrong while the Send waits fails there before any check of a later one.
     lists.settle();
-    expect(newest, "the newest list after both takes").toContain(`Direct message ${send.id}`);
-    expect(newest, "the newest list after both takes").toContain(aside.body);
+    expect(carried.join("\n"), "the lists after both takes").toContain(`Direct message ${send.id}`);
+    expect(carried.join("\n"), "the lists after both takes").toContain(aside.body);
 
     // The host's own record: each take is the typed turn it wrote with the message's tag, and no
     // list the session recorded sending (`envoy-answers-sent`) before that turn names the message,
@@ -1653,14 +1655,16 @@ test.skipIf(skip)(
     taking.reply([call("read", { path: "." })]);
 
     const after = await session.nextTurn("the request after the session's reply to the card");
-    const newest = lists
-      .record(after, gatedAt(after, rest.untaken), "the request after both takes")
-      .at(-1);
+    const carried = lists.record(
+      after,
+      gatedAt(after, rest.untaken),
+      "the request after both takes"
+    );
     after.reply([text("Read the Send and the message on the issue.")]);
     await session.settled();
     lists.settle();
-    expect(newest, "the newest list after both takes").toContain(`Direct message ${send.id}`);
-    expect(newest, "the newest list after both takes").toContain(`/message/${onIssue.id}`);
+    expect(carried.join("\n"), "the lists after both takes").toContain(`Direct message ${send.id}`);
+    expect(carried.join("\n"), "the lists after both takes").toContain(`/message/${onIssue.id}`);
 
     // The takes as the host wrote them, in the file of the resumed session, which is named by the
     // session's id: the Send's typed turn, tagged with its id, and the card whose details name the
@@ -2064,13 +2068,14 @@ test.skipIf(skip)(
     await session.settled();
     await session.command({ type: "prompt", message: "Later." });
     const later = await session.nextTurn("a later request");
-    const newest =
-      lists.record(later, gatedAt(later, rest.untaken), "a later request").at(-1) ?? "";
+    const carried = lists.record(later, gatedAt(later, rest.untaken), "a later request");
     later.reply([text("Read them.")]);
     await session.settled();
     lists.settle();
     for (const { id } of [shell, refused, ended]) {
-      expect(newest, "the newest list after the commands ended").toContain(`Command history ${id}`);
+      expect(carried.join("\n"), "the lists after the commands ended").toContain(
+        `Command history ${id}`
+      );
     }
 
     const journal = await session.journal();

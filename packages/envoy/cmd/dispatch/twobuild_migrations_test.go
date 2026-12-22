@@ -10,6 +10,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -50,15 +51,22 @@ type editedFile struct {
 	edited  []byte
 }
 
+// nextReleaseVariable names the directory of this tree's next releases that a Bazel target holds
+// (dispatch_next_release_build, packages/envoy/scripts/defs.bzl): for each set of migrations a row
+// edits, a directory named by their file names joined with commas, which holds release N+1's
+// envoy-dispatch, built from this tree with each of them edited, and each edited file. The
+// target's runner (packages/envoy/scripts/dispatch-build-test.sh --declare) names it by its
+// absolute path.
+const nextReleaseVariable = "DISPATCH_NEXT_RELEASE_BUILDS"
+
 // nextRelease is release N+1: this tree, N, with each of names edited in place as a pull request
 // edits a shipped migration, declaring N's identity of the file in the replaces line the pre-merge
-// check requires (pgmigrate.CheckEdits). It is built with go build -overlay, so the tree is not
-// changed. It answers the binary and, in the order of names, each file as N loads it with N+1's
-// text of it.
+// check requires (pgmigrate.CheckEdits). It answers the binary and, in the order of names, each
+// file as N loads it with N+1's text of it. The binary is the one the target declares
+// (nextReleaseVariable), whose edited files must be the texts this row edits them to; with none
+// declared, it is built here with go build -overlay, so the checkout is not changed.
 func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFile) {
 	t.Helper()
-	dir := t.TempDir()
-	replace := map[string]string{}
 	set, err := pgmigrate.Load(os.DirFS(filepath.Join("..", "..", "internal", "dispatch", "store")), "migrations")
 	if err != nil {
 		t.Fatalf("load this tree's migrations: %v", err)
@@ -70,16 +78,36 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 			t.Fatalf("this tree has no migration %s", name)
 		}
 		release := set[index]
+		edited := []byte(release.SQL + "\n-- an edit of release N+1\n-- replaces: " + release.Identity().String() + "\n")
+		files = append(files, editedFile{release: release, edited: edited})
+	}
+	current := currentTwoBuildExecutable(t)
+	current.input.Control = "migration-overlay"
+	if builds, declared := os.LookupEnv(nextReleaseVariable); declared {
+		variant := filepath.Join(builds, strings.Join(names, ","))
+		for _, file := range files {
+			got, err := os.ReadFile(filepath.Join(variant, file.release.Name))
+			if err != nil {
+				t.Fatalf("%s holds no next release editing %s: %v", nextReleaseVariable, strings.Join(names, ", "), err)
+			}
+			if string(got) != string(file.edited) {
+				t.Fatalf("the declared next release's %s is not the text this row edits it to:\n%s\nwant:\n%s", file.release.Name, got, file.edited)
+			}
+		}
+		current.path = filepath.Join(variant, "envoy-dispatch")
+		return current, files
+	}
+	dir := t.TempDir()
+	replace := map[string]string{}
+	for _, file := range files {
 		// The overlay's key is the migration in the checkout, where cmdtest's go build reads it:
 		// under Bazel the working directory is the runfiles tree, whose path no build reads.
-		source := testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "store", "migrations", name))
-		edited := []byte(release.SQL + "\n-- an edit of release N+1\n-- replaces: " + release.Identity().String() + "\n")
-		replacement := filepath.Join(dir, name)
-		if err := os.WriteFile(replacement, edited, 0o644); err != nil {
+		source := testcheckout.In(t, filepath.Join("..", "..", "internal", "dispatch", "store", "migrations", file.release.Name))
+		replacement := filepath.Join(dir, file.release.Name)
+		if err := os.WriteFile(replacement, file.edited, 0o644); err != nil {
 			t.Fatal(err)
 		}
 		replace[source] = replacement
-		files = append(files, editedFile{release: release, edited: edited})
 	}
 	overlay, err := json.Marshal(map[string]map[string]string{"Replace": replace})
 	if err != nil {
@@ -89,11 +117,9 @@ func nextRelease(t *testing.T, names ...string) (twoBuildExecutable, []editedFil
 	if err := os.WriteFile(overlayFile, overlay, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	current := currentTwoBuildExecutable(t)
-	command := cmdtest.StampedCommand("envoy-dispatch-next", current.stamp)
+	command := cmdtest.StampedCommand("envoy-dispatch-next", current.stamp, serverTag)
 	command.Flags = append(command.Flags, "-overlay", overlayFile)
 	current.path = cmdtest.BuildCommand(t, command)
-	current.input.Control = "migration-overlay"
 	return current, files
 }
 
@@ -269,5 +295,67 @@ func TestTheReleaseBeforeBootsOverTheLaneDatabaseOfAPullRequestThatEditsAShipped
 		if want := appliedTextRefusal(file.release, pgmigrate.Checksum(file.edited)); !strings.Contains(output, want) {
 			t.Errorf("control: release N's refusal does not say %q:\n%s", want, output)
 		}
+	}
+}
+
+// The seed counts display trees through their parent, not through tables retention can drop.
+// Its required tables still have to grow, regardless of what happened to the display trees.
+func TestLaneSeedCensusCountsLogicalTablesAcrossPartitionRetirement(t *testing.T) {
+	ctx := t.Context()
+	conn, err := pgx.Connect(ctx, storetest.Empty(t))
+	if err != nil {
+		t.Fatalf("connect to the census fixture: %v", err)
+	}
+	defer conn.Close(context.Background())
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := conn.Exec(ctx, sql); err != nil {
+			t.Fatalf("census fixture %q: %v", sql, err)
+		}
+	}
+	exec(`
+		create table public.text_trees (version int) partition by range (version);
+		create table public.text_trees_legacy partition of public.text_trees for values from (minvalue) to (11);
+		create table public.text_trees_v11 partition of public.text_trees for values from (11) to (12);
+		create table public.text_trees_v12 partition of public.text_trees for values from (12) to (13);
+		create table public.text_trees_v11_cache (id int);
+		insert into public.text_trees values (10), (11), (12), (12);
+		insert into public.text_trees_v11_cache values (1);
+	`)
+	checkCensus := func(wantTrees int64) {
+		t.Helper()
+		want := map[string]int64{"text_trees": wantTrees, "text_trees_v11_cache": 1}
+		if got := tableRowCounts(t, conn); !maps.Equal(got, want) {
+			t.Fatalf("census = %v, want %v", got, want)
+		}
+	}
+	checkCensus(4)
+	exec(`alter table public.text_trees detach partition public.text_trees_legacy concurrently`)
+	exec(`alter table public.text_trees detach partition public.text_trees_v11 concurrently`)
+	checkCensus(2) // The retired tables still exist but are no longer part of the parent.
+	exec(`drop table public.text_trees_legacy, public.text_trees_v11`)
+	checkCensus(2)
+
+	for _, seeded := range seededTables {
+		exec("create table " + pgx.Identifier{"public", seeded.table}.Sanitize() + " (id int)")
+	}
+	exec(`insert into public.people values (1)`)
+	before := tableRowCounts(t, conn)
+	for _, seeded := range seededTables {
+		if seeded.table != "people" && seeded.table != "events" {
+			exec("insert into " + pgx.Identifier{"public", seeded.table}.Sanitize() + " values (1)")
+		}
+	}
+	exec(`drop table public.events`)
+	want := []string{
+		"people (the test's person, whom the earlier build records at its first request (header identity))",
+		"events (every write, the change of an issue's status (PATCH /api/v1/issues/{key}) among them)",
+	}
+	if got := seededTablesWithoutGrowth(before, tableRowCounts(t, conn)); !slices.Equal(got, want) {
+		t.Fatalf("missing or unchanged required tables = %q, want %q", got, want)
+	}
+	exec(`insert into public.people values (2); create table public.events (id int); insert into public.events values (1)`)
+	if got := seededTablesWithoutGrowth(before, tableRowCounts(t, conn)); len(got) > 0 {
+		t.Fatalf("all required tables grew, but the seed would refuse %q", got)
 	}
 }

@@ -401,7 +401,7 @@ theorem stoodAt_rule (t : Task) : stoodAt t = stoodPhase t := by
 /-- doc.go:413, runsAt(p, role): some running task stands at `p` with `role` on its place and runs that step. -/
 def RunsAt (s : State) (p : Phase) (role : String) : Prop :=
   ∃ u ∈ s.tasks, u.state = TaskRunning ∧
-    (stepOf u u.«at»).any (fun step => step.phase == p && step.role == role && runsStep s u step) = true
+    (stepOf u u.«at»).any (fun step => step.phase == p && step.role == role && runsStep s u u.«at» step) = true
 
 instance (s : State) (p : Phase) (role : String) : Decidable (RunsAt s p role) := by
   unfold RunsAt; infer_instance
@@ -424,12 +424,12 @@ theorem runsAt_rule (s : State) (p : Phase) (role : String) :
   unfold _root_.Workflow.runsAt
   rw [forIn_congr _ _ (g := fun u _ =>
       if (u.state == TaskRunning &&
-          (stepOf u u.«at»).any fun step => step.phase == p && step.role == role && runsStep s u step) = true
+          (stepOf u u.«at»).any fun step => step.phase == p && step.role == role && runsStep s u u.«at» step) = true
       then pure (ForInStep.done (some true, ())) else pure (ForInStep.yield (none, ()))) ?_,
     forIn_find _ (fun _ => true)]
   · have h : decide (RunsAt s p role) =
         s.tasks.any fun u => u.state == TaskRunning &&
-          (stepOf u u.«at»).any fun step => step.phase == p && step.role == role && runsStep s u step := by
+          (stepOf u u.«at»).any fun step => step.phase == p && step.role == role && runsStep s u u.«at» step := by
       unfold RunsAt
       rw [Bool.eq_iff_iff]
       simp [List.any_eq_true]
