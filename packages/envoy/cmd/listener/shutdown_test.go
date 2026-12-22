@@ -474,12 +474,14 @@ func startListenerProcessAsIs(t *testing.T, binary, uri, machineID string, env .
 // and a listener started without them waits at its start. It acts once per server, so a test that
 // deletes a bucket and starts a listener again on the same server finds the bucket still missing.
 // It connects as the listener does, with the nkey seed env names (NATS_NKEY_SEED) when it names
-// one, and closes that connection before it returns, so the listener finds the server's
-// connections as the test left them.
+// one and with the listener's leave to reach a NATS off this machine's loopback where env gives it
+// (ENVOY_ALLOW_REMOTE_NATS=1), and closes that connection before it returns, so the listener finds
+// the server's connections as the test left them.
 func provisionListenerServer(t *testing.T, uri string, env []string) {
 	t.Helper()
 	replicas := 1
 	var seed string
+	var options []bus.ConnectOption
 	for _, setting := range env {
 		name, value, _ := strings.Cut(setting, "=")
 		switch name {
@@ -491,10 +493,19 @@ func provisionListenerServer(t *testing.T, uri string, env []string) {
 			replicas = n
 		case bus.NkeySeedEnvVar:
 			seed = value
+		case bus.AllowRemoteEnvVar:
+			if value == "1" {
+				options = append(options, bus.WithEnvironment(func(name string) (string, bool) {
+					if name == bus.AllowRemoteEnvVar {
+						return "1", true
+					}
+					return "", false
+				}))
+			}
 		}
 	}
 	if seed == "" {
-		bustest.ProvisionURL(t, uri, replicas)
+		bustest.ProvisionURL(t, uri, replicas, options...)
 		return
 	}
 	conn, err := testnats.ConnectSeed(t, uri, seed)

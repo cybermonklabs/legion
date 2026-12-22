@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/testbridge"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 )
@@ -42,6 +43,7 @@ func TestEnvoyInfraInImage(t *testing.T) {
 		testcontainers.WithEntrypoint("sleep", "300"),
 		// The image only sleeps while the command prints its usage.
 		capped(1, 256),
+		testbridge.NoPublish(),
 	)
 	testcontainers.CleanupContainer(t, container)
 	if err != nil {

@@ -37,11 +37,10 @@ import (
 // work, one for the harness and one for each Dispatch process, of which
 // TestDispatchPermissionsOnRealServers runs at most two per image of testnats.Images at once (two
 // parallel subtests, each one startDispatch). So the databases testpg.URL makes on that server and
-// those processes count in its one budget. In CI, core_natslive_test (BUILD.bazel) is an external
-// target with no services of its own, so it inherits the job's DISPATCH_TEST_DATABASE_URL and
-// DISPATCH_TEST_SLOTS_DIR (bazel/go/services.bzl's JOB_URLS) and takes its slots on the job's
-// Postgres. With the variable unset, or under -test.list, it takes nothing, and testpg.URL starts a
-// server of the test's own. Where MainSlots refuses the run it exits 1 and runs no test.
+// those processes count in its one budget. core_natslive_test (BUILD.bazel) names the postgres
+// service, whose server sets the variable. With the variable unset, or under -test.list, it takes
+// nothing, and testpg.URL skips or fails each test that needs a database. Where MainSlots refuses
+// the run it exits 1 and runs no test.
 func TestMain(m *testing.M) {
 	processes := 2 * len(testnats.Images)
 	if _, ok := testdb.MainSlots(os.Getenv("DISPATCH_TEST_DATABASE_URL"), processes, processes); !ok {
@@ -66,8 +65,10 @@ const (
 )
 
 // hubServerArgs are the arguments the VM hub (gcp:NatsHub, gcp/cloudconfig.go) runs nats-server
-// with.
-var hubServerArgs = []string{"-js", "--store_dir", "/data", "-m", "8222"}
+// with, its monitoring on a port the kernel chooses (-m -1) where the hub's is 8222: the test's
+// server runs on the Docker daemon's network (testnats.StartImageConfig), where 8222 would be the
+// machine's port.
+var hubServerArgs = []string{"-js", "--store_dir", "/data", "-m", "-1"}
 
 // serverViolation matches a permissions violation nats-server logs, capturing its kind (Publish or
 // Subscription) and the subject it names.

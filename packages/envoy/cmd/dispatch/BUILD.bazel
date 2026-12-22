@@ -770,12 +770,13 @@ go_test_part(
     ],
 )
 
-# EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader and the Postgres
-# Dispatch boots on, from the images of .github/ci-images.yaml loaded under the tags
-# bazel/images/tags.bzl gives them, through telemetrytest's image helper
-# (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER names; telemetrytest.EnvOptions,
-# DispatchDatabaseURL): so it takes no service of dispatch_test's, and dispatch_test's declared
-# binaries and data, with the helper.
+# EVENT_STORE, which starts the event store's ClickHouse, NATS server and reader from the images of
+# .github/ci-images.yaml loaded under the tags bazel/images/tags.bzl gives them, through
+# telemetrytest's image helper (internal/eventstoreimage, which TELEMETRY_STORE_IMAGE_HELPER names;
+# telemetrytest.EnvOptions), and boots Dispatch on the server its postgres service starts
+# (//bazel/postgres:server, telemetrytest.DispatchDatabaseURL), whose connection and extension
+# settings are the ones Dispatch's processes need: so it takes dispatch_test's declared binaries
+# and data, with the helper.
 # keep
 go_test_part(
     name = "event_store_containers_test",
@@ -788,7 +789,6 @@ go_test_part(
     deadline = 1800,
     env = {
         "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
-        "LEGION_TEST_PG_IMAGE": IMAGE_TAGS["//bazel/images:ci_pgvector_textsearch"],
         "TELEMETRY_CLICKHOUSE_IMAGE": IMAGE_TAGS["//bazel/images:ci_clickhouse_server"],
         "TELEMETRY_NATS_IMAGE": IMAGE_TAGS["//bazel/images:ci_nats_2_15_4_alpine"],
         "TELEMETRY_READER_IMAGE": IMAGE_TAGS["//bazel/images:ci_redpanda_connect"],
@@ -797,10 +797,9 @@ go_test_part(
     images = [
         "//bazel/images:ci_clickhouse_server",
         "//bazel/images:ci_nats_2_15_4_alpine",
-        "//bazel/images:ci_pgvector_textsearch",
         "//bazel/images:ci_redpanda_connect",
     ],
-    services = [],
+    services = ["postgres"],
     tags = ["requires-docker"],
 )
 

@@ -18,6 +18,7 @@ go_test(
     embed = [":startgate"],
     deps = [
         "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testbridge",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "@com_github_docker_docker//api/types/container",

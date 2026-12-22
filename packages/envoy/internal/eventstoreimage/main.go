@@ -13,14 +13,14 @@
 // Docker network of its own with NATS (the start's configuration, half a CPU and 256 MiB) at
 // natsAlias and ClickHouse (the start's server and users configuration, capped at 1 GiB) at
 // clickHouseAlias; a start answers once ClickHouse answers /ping. A reader is Redpanda Connect on
-// a store's network or on the host's, its output written to the start's Log file as it comes. A
-// Postgres is the server a test of the store runs Dispatch on where its target names no Postgres
-// service (a requires-docker target takes none): internal/testpg's container (testpg.StartContainer)
-// with CI's connection settings (postgresCommand).
+// a store's network or on the host's, its output written to the start's Log file as it comes. No
+// container publishes a port (testbridge.NoPublish): a start answers each server's own address on
+// the store's network, where the test dials it, and the reader reaches the servers by their
+// aliases there.
 //
 // It is a test fixture: nothing deployed runs it. It sits outside internal/dispatch, whose
 // packages reach Envoy's internal ones only through its public ones (.golangci-boundaries.yml), so
-// it starts testpg's Postgres rather than a copy of it.
+// it takes internal/testnats' and internal/testbridge's own.
 package main
 
 import (
@@ -29,6 +29,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"os"
 	"strings"
 	"sync"
@@ -42,9 +43,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/containerhelper/containerlog"
 	"github.com/sjawhar/envoy/internal/eventstoreimage/helper"
+	"github.com/sjawhar/envoy/internal/testbridge"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testpg"
-	"github.com/sjawhar/envoy/internal/testport"
 )
 
 // Image is the ClickHouse server the store's tests run: ghcr.io/cybermonklabs/legion/ci, the copy
@@ -63,9 +63,15 @@ const (
 	clickHouseAlias = "clickhouse"
 )
 
-// readerPort is the container port of the reader's HTTP server on a store's network: the address
-// telemetrytest gives it there is 0.0.0.0:4195.
-const readerPort = "4195/tcp"
+// The ports the servers listen on in their containers: NATS's client port, ClickHouse's HTTP and
+// native interfaces, and the reader's HTTP server, at the address telemetrytest gives it on a
+// store's network, 0.0.0.0:4195.
+const (
+	natsPort             = "4222"
+	clickHouseHTTPPort   = "8123"
+	clickHouseNativePort = "9000"
+	readerPort           = "4195"
+)
 
 // The containers' limits (docs/testing/containers-a-test-starts.md): ClickHouse capped at 1 GiB,
 // as the plan's container is, with telemetrytest's clickhouse/legion.xml sized to fit it, unless a
@@ -98,17 +104,15 @@ var stores = struct {
 	networks map[string]*testcontainers.DockerNetwork
 }{networks: map[string]*testcontainers.DockerNetwork{}}
 
-// start runs args' store, reader or Postgres.
+// start runs args' store or reader.
 func start(ctx context.Context, args helper.StartArgs, log *os.File) (helper.StartReply, func() error, error) {
 	switch args.Kind {
 	case helper.KindStore:
 		return startStore(ctx, args)
 	case helper.KindReader:
 		return startReader(ctx, args, log)
-	case helper.KindPostgres:
-		return startPostgres(ctx, args)
 	}
-	return helper.StartReply{}, nil, fmt.Errorf("a start runs a %s, a %s or a %s, not %q", helper.KindStore, helper.KindReader, helper.KindPostgres, args.Kind)
+	return helper.StartReply{}, nil, fmt.Errorf("a start runs a %s or a %s, not %q", helper.KindStore, helper.KindReader, args.Kind)
 }
 
 // limited is a host configuration modifier that sets a container's CPU and memory limits.
@@ -119,46 +123,8 @@ func limited(nanoCPUs, memory int64) func(*container.HostConfig) {
 	}
 }
 
-// startRetrying calls start, which starts what and has removed whatever it started when it fails
-// (removedOnFailure), again while Docker refuses the start because a host port it picked to publish
-// one of the container's ports is in use (testport.AddressInUse), up to testport.RetryAddressInUse's
-// three calls, and writes each refusal to standard error, which the test binary's output holds
-// (telemetrytest, storeimage.go). The containers this command starts publish their ports at
-// Docker's default binding, where Docker picks each host port, and another process can hold the
-// port it picks. Docker tries ten ports in a row before it refuses (moby v28.5.2,
-// libnetwork/drivers/bridge/port_mapping_linux.go, bindHostPorts), and its allocator goes on from
-// the last port it tried, so another start tries ten more. On the test-arm64 leg of CI runs
-// 50567235157 and 50570316111 a reader's start failed so: "failed to bind host port for
-// 0.0.0.0::10.211.0.4:4195/tcp: address already in use". start makes its container's options anew
-// on each call, since testcontainers reads a file's reader to its end as it creates the container,
-// before Docker refuses the publish (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
-func startRetrying[S any](what string, start func() (S, error)) (S, error) {
-	var started S
-	attempt := 0
-	err := testport.RetryAddressInUse(func() error {
-		attempt++
-		var err error
-		started, err = start()
-		if testport.AddressInUse(err) {
-			fmt.Fprintf(os.Stderr, "eventstoreimage: start %s, attempt %d: Docker refused a host port it picked as in use: %v\n", what, attempt, err)
-		}
-		return err
-	})
-	return started, err
-}
-
-// removedOnFailure answers a container start's container and error for startRetrying's start: on
-// an error it removes the container and answers none.
-func removedOnFailure[C testcontainers.Container](ctr C, err error) (C, error) {
-	if err != nil {
-		var none C
-		return none, errors.Join(err, testcontainers.TerminateContainer(ctr))
-	}
-	return ctr, nil
-}
-
 // startStore runs args' NATS and ClickHouse in containers on a network of their own, where a
-// reader reaches them at natsAlias and clickHouseAlias, and answers their addresses.
+// reader reaches them at natsAlias and clickHouseAlias, and answers their addresses there.
 func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, func() error, error) {
 	bridge, err := network.New(ctx)
 	if err != nil {
@@ -179,50 +145,81 @@ func startStore(ctx context.Context, args helper.StartArgs) (helper.StartReply, 
 	fail := func(err error) (helper.StartReply, func() error, error) {
 		return helper.StartReply{}, nil, errors.Join(err, remove())
 	}
-	natsContainer, err := startRetrying("the store's NATS", func() (*tcnats.NATSContainer, error) {
-		return removedOnFailure(tcnats.Run(ctx, cmp.Or(args.NATSImage, testnats.HubImage), network.WithNetwork([]string{natsAlias}, bridge),
-			tcnats.WithConfigFile(strings.NewReader(args.NATSConfig)),
-			testcontainers.WithHostConfigModifier(limited(natsNanoCPUs, natsMemory))))
-	})
+	natsContainer, err := tcnats.Run(ctx, cmp.Or(args.NATSImage, testnats.HubImage), network.WithNetwork([]string{natsAlias}, bridge),
+		tcnats.WithConfigFile(strings.NewReader(args.NATSConfig)),
+		testcontainers.WithHostConfigModifier(limited(natsNanoCPUs, natsMemory)),
+		testbridge.NoPublish(),
+		// The line nats-server logs once its listeners are up, in place of the NATS module's own
+		// wait, a dial of a published client port.
+		testcontainers.WithWaitStrategy(wait.ForLog("Server is ready")))
 	started = append(started, natsContainer)
 	if err != nil {
 		return fail(fmt.Errorf("start the store's NATS: %w", err))
 	}
-	reply := helper.StartReply{
-		ID:                bridge.ID,
-		NetworkNATSURL:    "nats://" + net.JoinHostPort(natsAlias, "4222"),
-		NetworkClickHouse: net.JoinHostPort(clickHouseAlias, "9000"),
-	}
-	if reply.NATSURL, err = natsContainer.ConnectionString(ctx); err != nil {
+	natsAddress, err := testbridge.Address(ctx, natsContainer, bridge.Name)
+	if err != nil {
 		return fail(fmt.Errorf("read the store's NATS address: %w", err))
 	}
-	clickHouse, err := startRetrying("the store's ClickHouse", func() (*testcontainers.DockerContainer, error) {
-		return removedOnFailure(testcontainers.Run(ctx, cmp.Or(args.ClickHouseImage, Image),
-			network.WithNetwork([]string{clickHouseAlias}, bridge),
-			testcontainers.WithEnv(map[string]string{"CLICKHOUSE_SKIP_USER_SETUP": "1"}),
-			testcontainers.WithFiles(
-				testcontainers.ContainerFile{Reader: strings.NewReader(args.ServerConfig), ContainerFilePath: "/etc/clickhouse-server/config.d/legion.xml", FileMode: 0o644},
-				testcontainers.ContainerFile{Reader: strings.NewReader(args.UsersConfig), ContainerFilePath: "/etc/clickhouse-server/users.d/legion.xml", FileMode: 0o644},
-			),
-			testcontainers.WithExposedPorts("8123/tcp", "9000/tcp"),
-			testcontainers.WithHostConfigModifier(limited(clickHouseNanoCPUs, cmp.Or(args.ClickHouseMemory, clickHouseMemory))),
-			testcontainers.WithWaitStrategy(wait.ForHTTP("/ping").WithPort("8123/tcp").WithStartupTimeout(startDeadline)),
-		))
-	})
+	clickHouse, err := testcontainers.Run(ctx, cmp.Or(args.ClickHouseImage, Image),
+		network.WithNetwork([]string{clickHouseAlias}, bridge),
+		testcontainers.WithEnv(map[string]string{"CLICKHOUSE_SKIP_USER_SETUP": "1"}),
+		testcontainers.WithFiles(
+			testcontainers.ContainerFile{Reader: strings.NewReader(args.ServerConfig), ContainerFilePath: "/etc/clickhouse-server/config.d/legion.xml", FileMode: 0o644},
+			testcontainers.ContainerFile{Reader: strings.NewReader(args.UsersConfig), ContainerFilePath: "/etc/clickhouse-server/users.d/legion.xml", FileMode: 0o644},
+		),
+		testcontainers.WithHostConfigModifier(limited(clickHouseNanoCPUs, cmp.Or(args.ClickHouseMemory, clickHouseMemory))),
+		testbridge.NoPublish(),
+	)
 	started = append(started, clickHouse)
 	if err != nil {
 		return fail(fmt.Errorf("start the store's ClickHouse: %w", err))
 	}
-	if reply.ClickHouseURL, err = clickHouse.PortEndpoint(ctx, "8123/tcp", "http"); err != nil {
+	clickHouseAddress, err := testbridge.Address(ctx, clickHouse, bridge.Name)
+	if err != nil {
 		return fail(fmt.Errorf("read the store's ClickHouse address: %w", err))
 	}
-	if reply.ClickHouseNative, err = clickHouse.PortEndpoint(ctx, "9000/tcp", ""); err != nil {
-		return fail(fmt.Errorf("read the store's ClickHouse native address: %w", err))
+	reply := helper.StartReply{
+		ID:                bridge.ID,
+		ClickHouseURL:     "http://" + net.JoinHostPort(clickHouseAddress, clickHouseHTTPPort),
+		ClickHouseNative:  net.JoinHostPort(clickHouseAddress, clickHouseNativePort),
+		NATSURL:           "nats://" + net.JoinHostPort(natsAddress, natsPort),
+		NetworkNATSURL:    "nats://" + net.JoinHostPort(natsAlias, natsPort),
+		NetworkClickHouse: net.JoinHostPort(clickHouseAlias, clickHouseNativePort),
+	}
+	if err := awaitPing(ctx, reply.ClickHouseURL+"/ping"); err != nil {
+		return fail(fmt.Errorf("start the store's ClickHouse: %w", err))
 	}
 	stores.Lock()
 	stores.networks[bridge.ID] = bridge
 	stores.Unlock()
 	return reply, remove, nil
+}
+
+// awaitPing waits within startDeadline for url, ClickHouse's /ping at its address on the store's
+// network, to answer 200: the command's own dial, since ClickHouse publishes no port for a wait of
+// testcontainers' to read.
+func awaitPing(ctx context.Context, url string) error {
+	ctx, cancel := context.WithTimeout(ctx, startDeadline)
+	defer cancel()
+	for {
+		request, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return err
+		}
+		response, err := http.DefaultClient.Do(request)
+		if err == nil {
+			_ = response.Body.Close()
+			if response.StatusCode == http.StatusOK {
+				return nil
+			}
+			err = fmt.Errorf("answered %s", response.Status)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%s answered no 200 within %s: %w", url, startDeadline, err)
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
 }
 
 // removeNetwork removes a store's network, trying again within networkRemoval while Docker refuses
@@ -240,8 +237,8 @@ func removeNetwork(bridge *testcontainers.DockerNetwork) error {
 }
 
 // startReader runs args' reader on args' configuration file, its output appended to log: on the
-// network of the store args name, where it reaches the servers by their aliases, or, where args
-// name no store, on the host's.
+// network of the store args name, where it reaches the servers by their aliases and the start
+// answers its own address, or, where args name no store, on the host's.
 func startReader(ctx context.Context, args helper.StartArgs, log *os.File) (helper.StartReply, func() error, error) {
 	if log == nil {
 		return helper.StartReply{}, nil, errors.New("a reader's start names the file its output goes to (Log)")
@@ -253,69 +250,36 @@ func startReader(ctx context.Context, args helper.StartArgs, log *os.File) (help
 		testcontainers.WithLogConsumers(containerlog.To(log)),
 		testcontainers.WithEnv(args.Env),
 	}
+	var bridge *testcontainers.DockerNetwork
 	if args.Store != "" {
+		var ok bool
 		stores.Lock()
-		bridge, ok := stores.networks[args.Store]
+		bridge, ok = stores.networks[args.Store]
 		stores.Unlock()
 		if !ok {
 			return helper.StartReply{}, nil, fmt.Errorf("no store %s of this process runs, so its reader has no network to join", args.Store)
 		}
-		options = append(options, network.WithNetwork([]string{"reader"}, bridge), testcontainers.WithExposedPorts(readerPort))
+		options = append(options, network.WithNetwork([]string{"reader"}, bridge))
 	} else {
 		host = func(hostConfig *container.HostConfig) {
 			limited(readerNanoCPUs, readerMemory)(hostConfig)
 			hostConfig.NetworkMode = "host"
 		}
 	}
-	options = append(options, testcontainers.WithHostConfigModifier(host))
+	options = append(options, testcontainers.WithHostConfigModifier(host), testbridge.NoPublish())
 	image := cmp.Or(args.ReaderImage, ReaderImage)
-	// The options hold no reader a start consumes (the configuration is a host file's path), so each
-	// start takes them as they are.
-	reader, err := startRetrying("the reader's container from "+image, func() (*testcontainers.DockerContainer, error) {
-		return removedOnFailure(testcontainers.Run(ctx, image, options...))
-	})
+	reader, err := testcontainers.Run(ctx, image, options...)
 	reply := helper.StartReply{}
 	if err == nil {
 		reply.ID = reader.GetContainerID()
-		if args.Store != "" {
-			reply.Address, err = reader.PortEndpoint(ctx, readerPort, "")
+		if bridge != nil {
+			var address string
+			address, err = testbridge.Address(ctx, reader, bridge.Name)
+			reply.Address = net.JoinHostPort(address, readerPort)
 		}
 	}
 	if err != nil {
 		return helper.StartReply{}, nil, errors.Join(fmt.Errorf("start the reader's container from %s: %w", image, err), testcontainers.TerminateContainer(reader))
 	}
 	return reply, func() error { return testcontainers.TerminateContainer(reader) }, nil
-}
-
-// postgresCommand is the server command of a Postgres start: the connection and extension settings
-// of every CI lane's Postgres (bazel/postgres/pg_server.sh, and .github/scripts/
-// postgres-service-settings.sh), since the tests that take this server run Dispatch processes,
-// which refuse a server that allows fewer than testlimits.FullSizeServerConnections beyond its
-// superuser reserve (testlimits.PoolBudget): 1255 is the ceiling those servers allow, with room
-// above that number and Postgres's reserve of 3, which
-// TestThePostgresStartAllowsDispatchsTestProcesses checks. testpg's container takes its image's
-// default of 100, as its own tests need no more.
-var postgresCommand = []string{
-	"postgres",
-	"-c", "max_connections=1255",
-	"-c", "max_prepared_transactions=10",
-	"-c", "shared_preload_libraries=pg_textsearch",
-	"-c", "pg_textsearch.compress_segments=off",
-}
-
-// startPostgres runs testpg's Postgres (testpg.StartContainer) from the image args name, ""
-// for testpg.Image (testpg.ImageFor, which refuses a loaded tag of another image), with
-// postgresCommand, and answers its postgres database's loopback connection URL.
-func startPostgres(ctx context.Context, args helper.StartArgs) (helper.StartReply, func() error, error) {
-	image, err := testpg.ImageFor(args.PostgresImage)
-	if err != nil {
-		return helper.StartReply{}, nil, err
-	}
-	server, err := startRetrying("Postgres from "+image, func() (testpg.Server, error) {
-		return testpg.StartContainer(ctx, image, postgresCommand...)
-	})
-	if err != nil {
-		return helper.StartReply{}, nil, err
-	}
-	return helper.StartReply{ID: server.ID, PostgresURL: server.URL}, server.Remove, nil
 }

@@ -147,7 +147,7 @@ A literal value that a later word extends, as in `p=DATABASE_URL=a; env "$p$t"`,
 A replacement that deletes characters, such as `${s/X/}` on `s="DATABASE_URLX=$t"`, is not read as making a secret-named name.
 An assigning default behind an indirect name, such as `${!n:=…}`, is not read as a write.
 A format string that supplies `NAME=`, as in `printf -v x 'DATABASE_URL=%s' "$t"` or `printf 'DATABASE_URL=%s\n' "$t" | { read -r x; …; }`, is not read, so the variable it fills carries no name.
-The password-formatting command at `claude-backend-tmux.sh:325` writes a private file, not an argument substitution; the environment-entry readers inspect process metadata rather than use those entries to start a service.
+The environment-entry readers inspect process metadata rather than use those entries to start a service.
 These limits are not refusals and are not evidence that arbitrary shell forms are safe.
 
 A script gives a service a secret through its environment: `start_with_settings` and the `--setting` list of `start_held` and `start_kept` ([`lib/rig.sh`](./rig.md#librigsh)), or `exec_with_env` for a program that is no service of the rig.

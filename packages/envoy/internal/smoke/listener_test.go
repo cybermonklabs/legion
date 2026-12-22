@@ -18,11 +18,13 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/docker/docker/api/types/container"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/testbridge"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/testcontainers/testcontainers-go"
 	tcnats "github.com/testcontainers/testcontainers-go/modules/nats"
 	"github.com/testcontainers/testcontainers-go/network"
@@ -31,12 +33,24 @@ import (
 
 // capped limits a smoke container to cpus CPUs and mib MiB, as every container the repository's
 // tests start is capped on a shared host. NATS holds the smoke's few messages; the listener serves
-// one client.
+// one client. A smoke container also takes testbridge.NoPublish after it: it publishes no port,
+// and the test dials it at its own address on its network.
 func capped(cpus, mib int64) testcontainers.CustomizeRequestOption {
 	return testcontainers.WithHostConfigModifier(func(hostConfig *container.HostConfig) {
 		hostConfig.NanoCPUs = cpus * 1_000_000_000
 		hostConfig.Memory = mib << 20
 	})
+}
+
+// bridgeNATS is the environment of the test's own clients of the smoke's NATS: leave to reach a
+// NATS off this machine's loopback, which the container's address on its Docker network is
+// (internal/bus refuses it otherwise), and nothing else, so no credential or proxy of the process
+// environment reaches a server that takes any client.
+func bridgeNATS(name string) (string, bool) {
+	if name == bus.AllowRemoteEnvVar {
+		return "1", true
+	}
+	return "", false
 }
 
 func TestSmoke(t *testing.T) {
@@ -180,10 +194,11 @@ func smokeImage(t *testing.T) string {
 }
 
 // startSmokeNATS starts a NATS container on the server the hub runs, on a Docker network of its
-// own, provisions the buckets the listener copies there, and returns the network and the
-// container. The listener half (startSmokeListener) comes apart from it so that a test can prepare
+// own, where it publishes no port, provisions the buckets the listener copies there, and returns
+// the network and the server's client URL at the container's own address on it, where the test
+// reaches it. The listener half (startSmokeListener) comes apart from it so that a test can prepare
 // the stream before the listener's start reads it.
-func startSmokeNATS(t *testing.T) (*testcontainers.DockerNetwork, *tcnats.NATSContainer) {
+func startSmokeNATS(t *testing.T) (*testcontainers.DockerNetwork, string) {
 	t.Helper()
 	ctx := context.Background()
 
@@ -199,24 +214,29 @@ func startSmokeNATS(t *testing.T) (*testcontainers.DockerNetwork, *tcnats.NATSCo
 	natsC, err := tcnats.Run(ctx, testnats.HubImage,
 		network.WithNetwork([]string{"nats"}, net),
 		capped(1, 512),
+		testbridge.NoPublish(),
+		// The line nats-server logs once its listeners are up, in place of the NATS module's own
+		// wait, a dial of a published client port.
+		testcontainers.WithWaitStrategy(wait.ForLog("Server is ready")),
 	)
 	testcontainers.CleanupContainer(t, natsC)
 	if err != nil {
 		t.Fatalf("start NATS: %v", err)
 	}
+	address, err := testbridge.Address(ctx, natsC, net.Name)
+	if err != nil {
+		t.Fatalf("read the NATS container's address: %v", err)
+	}
+	natsURL := "nats://" + address + ":4222"
 	// The buckets the listener copies are there before it starts, as `envoy-infra buckets` leaves a
 	// deployment's: no listener creates one, and one started without them waits at its start.
-	natsURL, err := natsC.ConnectionString(ctx)
-	if err != nil {
-		t.Fatalf("NATS connection string: %v", err)
-	}
-	bustest.ProvisionURL(t, natsURL, 1)
-	return net, natsC
+	bustest.ProvisionURL(t, natsURL, 1, bus.WithEnvironment(bridgeNATS))
+	return net, natsURL
 }
 
 // startSmokeListener starts image, the listener image smokeImage returned, on net beside the NATS
-// container startSmokeNATS started and provisioned there, and returns the listener's base URL once
-// its /healthz says healthy.
+// container startSmokeNATS started and provisioned there, and returns the listener's base URL at
+// its own address on net once its /healthz says healthy.
 func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -224,6 +244,7 @@ func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image s
 	listenerC, err := testcontainers.Run(ctx, image,
 		network.WithNetwork([]string{"listener"}, net),
 		capped(1, 512),
+		testbridge.NoPublish(),
 		testcontainers.WithEnv(map[string]string{
 			"NATS_URLS": "nats://nats:4222",
 			// The listener owns ENVOY_NOTIFICATIONS on a NATS that is not its own container, as
@@ -237,41 +258,41 @@ func startSmokeListener(t *testing.T, net *testcontainers.DockerNetwork, image s
 			// exercises the same bearer path a deployed listener requires.
 			"ENVOY_API_TOKEN": smokeAPIToken,
 		}),
-		testcontainers.WithExposedPorts("9020/tcp"),
-		// /healthz answers 200 from the moment the port binds: "starting" until the durable consumer
-		// binds, then "healthy" (a liveness answer, docs/solutions/envoy/async-health-startup-pattern.md).
-		// /v1 answers 503 "service starting" until NATS is connected and the interest and session
-		// caches are warm, so the subtests below start once the body says "healthy"; a 200 alone
-		// released them into that window.
-		testcontainers.WithWaitStrategy(
-			wait.ForHTTP("/healthz").
-				WithPort("9020/tcp").
-				WithStatusCodeMatcher(func(status int) bool {
-					return status == http.StatusOK
-				}).
-				WithResponseMatcher(func(body io.Reader) bool {
-					var health struct {
-						Status string `json:"status"`
-					}
-					return json.NewDecoder(body).Decode(&health) == nil && health.Status == "healthy"
-				}).
-				WithStartupTimeout(60*time.Second),
-		),
 	)
 	testcontainers.CleanupContainer(t, listenerC)
 	if err != nil {
 		t.Fatalf("start listener: %v", err)
 	}
+	address, err := testbridge.Address(ctx, listenerC, net.Name)
+	if err != nil {
+		t.Fatalf("read the listener container's address: %v", err)
+	}
+	baseURL := "http://" + address + ":9020"
 
-	host, err := listenerC.Host(ctx)
-	if err != nil {
-		t.Fatalf("get host: %v", err)
-	}
-	port, err := listenerC.MappedPort(ctx, "9020")
-	if err != nil {
-		t.Fatalf("get mapped port: %v", err)
-	}
-	return fmt.Sprintf("http://%s:%s", host, port.Port())
+	// /healthz answers 200 from the moment the port binds: "starting" until the durable consumer
+	// binds, then "healthy" (a liveness answer, docs/solutions/envoy/async-health-startup-pattern.md).
+	// /v1 answers 503 "service starting" until NATS is connected and the interest and session
+	// caches are warm, so the subtests below start once the body says "healthy"; a 200 alone
+	// released them into that window.
+	testwait.Until(t, "the listener at "+baseURL+" to answer /healthz 200 healthy", func() (string, bool) {
+		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, baseURL+"/healthz", nil)
+		if err != nil {
+			return err.Error(), false
+		}
+		resp, err := http.DefaultClient.Do(request)
+		if err != nil {
+			return err.Error(), false
+		}
+		defer resp.Body.Close()
+		var health struct {
+			Status string `json:"status"`
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&health); err != nil {
+			return fmt.Sprintf("%d, a body that is no health answer: %v", resp.StatusCode, err), false
+		}
+		return fmt.Sprintf("%d %q", resp.StatusCode, health.Status), resp.StatusCode == http.StatusOK && health.Status == "healthy"
+	})
+	return baseURL
 }
 
 const smokeAPIToken = "smoke-api-token"

@@ -102,7 +102,10 @@ func TestOneRecordThroughTheListener(t *testing.T) {
 	store := telemetrytest.Start(t, telemetrytest.EnvOptions())
 	store.Migrate(t)
 	store.GrantReaders(t)
-	env := append(slices.Clone(githubWebhookEnv), webhook.CILaneEnvVar+"=on")
+	// The store's NATS in a container is dialled at its address on the store's Docker network, which
+	// publishes no port (internal/eventstoreimage), and the listener's bus, and the provisioning that
+	// connects as it does, refuse a NATS off this machine's loopback without the last setting.
+	env := append(slices.Clone(githubWebhookEnv), webhook.CILaneEnvVar+"=on", bus.AllowRemoteEnvVar+"=1")
 	listener := startListenerProcess(t, cmdtest.Build(t, "envoy-listener"), store.NATSURL, "event-store-route-"+id.New(), env...)
 	listener.waitHealthy(t)
 	t.Cleanup(func() {

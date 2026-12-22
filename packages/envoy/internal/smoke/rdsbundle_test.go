@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testbridge"
 	"github.com/testcontainers/testcontainers-go"
 	tcexec "github.com/testcontainers/testcontainers-go/exec"
 )
@@ -44,6 +45,7 @@ func TestRDSBundle(t *testing.T) {
 		testcontainers.WithFiles(testcontainers.ContainerFile{HostFilePath: probe, ContainerFilePath: "/tmp/systemroots", FileMode: 0o755}),
 		// The image only sleeps while the probe reads its root pool.
 		capped(1, 256),
+		testbridge.NoPublish(),
 	)
 	// PID 1 is sleep, which installs no handler for SIGTERM, and the kernel ignores such a signal
 	// for a PID 1: a default stop waits out its whole 10-s grace (testcontainers.NewTerminateOptions)

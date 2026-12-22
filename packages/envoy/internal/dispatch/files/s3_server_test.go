@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"io"
-	"os"
 	"strings"
 	"testing"
 
@@ -21,9 +20,6 @@ import (
 //
 //nolint:paralleltest // it sets environment variables for the whole process (tests3.Start).
 func TestS3AgainstAnS3CompatibleServer(t *testing.T) {
-	if os.Getenv("DISPATCH_TEST_NO_CONTAINERS") == "1" {
-		t.Skip("DISPATCH_TEST_NO_CONTAINERS=1: this box runs no test containers")
-	}
 	const bucket = "example-files-bucket"
 	tests3.Start(t, bucket)
 	t.Log("s3 test: tests3.Start returned")

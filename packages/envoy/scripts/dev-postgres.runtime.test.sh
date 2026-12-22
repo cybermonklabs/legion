@@ -14,9 +14,10 @@
 # other command and any run option it does not know. The tag carries the first eight hex of the
 # digest it was pulled at (bazel/images/tags.bzl), and this harness refuses a pin whose digest does
 # not start with them, so a pin that moves without its loader fails here rather than starting the
-# old image. The wrapper also renames the container and lets Docker choose its loopback port, so the
-# run never touches a developer's dispatch-pg or port 55432, and fails at once if a name it would
-# use is taken. No Docker, no loaded image or a refused reference fails the run: there is no skip.
+# old image. The wrapper also renames the container and drops its publish, so the run never touches
+# a developer's dispatch-pg or port 55432 and publishes no port Docker chooses (every read is a
+# docker exec), and fails at once if a name it would use is taken. No Docker, no loaded image or a
+# refused reference fails the run: there is no skip.
 set -euo pipefail
 
 project_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -74,7 +75,6 @@ args=()
 add_name() {
   case "$1" in
     dispatch-pg) args+=("${DEV_POSTGRES_RUNTIME_CONTAINER:?}") ;;
-    127.0.0.1:55432:5432) args+=("127.0.0.1::5432") ;;
     *) args+=("$1") ;;
   esac
 }
@@ -113,7 +113,11 @@ case "$1" in
     while [ "$#" -gt 0 ]; do
       case "$1" in
         -d) args+=("$1"); shift ;;
-        --name | --cpus | --memory | -e | -p)
+        -p)
+          [ "$#" -ge 2 ] || refuse "docker run $1 with no value"
+          shift 2
+          ;;
+        --name | --cpus | --memory | -e)
           [ "$#" -ge 2 ] || refuse "docker run $1 with no value"
           args+=("$1")
           add_name "$2"
@@ -211,7 +215,7 @@ printf 'PASS: reuse prints the URL and keeps the same running container, id and 
 # wrapper, so docker here is the real one.
 owned+=("$old_container")
 docker run -d --name "$old_container" --cpus 2 --memory 2g \
-  -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch -p 127.0.0.1::5432 "$loaded" \
+  -e POSTGRES_PASSWORD=dispatch -e POSTGRES_DB=dispatch "$loaded" \
   -c shared_preload_libraries=pg_stat_statements,pg_textsearch -c pg_textsearch.compress_segments=off >/dev/null
 wait_ready "$old_container"
 max_prepared="$(psql_in "$old_container" 'show max_prepared_transactions')"

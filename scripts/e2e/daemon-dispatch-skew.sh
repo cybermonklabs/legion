@@ -12,8 +12,9 @@
 # Locally it makes a git worktree of each ref in a mktemp -d directory and runs
 # `go test ./internal/daemon -race -count=<n> -run <regex>` in the daemon worktree's packages/daemon,
 # with LEGION_E2E_REPO_ROOT (testbuild.RootEnv) naming the Dispatch worktree, whose packages/envoy
-# testbuild builds every Envoy command from. It needs git, go, python3, psql, curl and Docker: it
-# starts its own PostgreSQL from CI's image with CI's settings and names it in LEGION_TEST_PG_DSN,
+# testbuild builds every Envoy command from. It needs git, go, python3, psql, curl and a Docker on
+# this machine: it starts its own PostgreSQL from CI's image with CI's settings, publishing no port,
+# and names its address on Docker's bridge network in LEGION_TEST_PG_DSN,
 # DISPATCH_TEST_DATABASE_URL, BROKER_TEST_DATABASE_URL and LEGION_E2E_PG_DSN, as ci.yaml's test legs
 # do. The tests' testnats starts NATS containers of its own, as under Bazel, unless the caller's
 # LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name a server. The container is named
@@ -201,6 +202,13 @@ if [ "$job" = true ]; then
   case $status in 1) exit 1 ;; 2) exit 2 ;; *) exit 3 ;; esac
 fi
 
+# The tests reach Postgres at its address on the Docker daemon's bridge network, which a daemon of
+# another machine gives too, so an address there could be another host's.
+case ${DOCKER_HOST:-unix://} in
+  unix://*) ;;
+  *) die "DOCKER_HOST is $DOCKER_HOST: a local run's tests reach its Postgres at the container's address on the Docker daemon's bridge network, which only a Docker on this machine routes here; unset DOCKER_HOST, or run in a build Job with --job" ;;
+esac
+
 add_worktree "$daemon_tree" "$daemon_commit"
 add_worktree "$dispatch_tree" "$dispatch_commit"
 
@@ -233,7 +241,9 @@ echo "omp      $omp ($("$omp" --version 2>&1))"
 image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
 pg="${DAEMON_DISPATCH_SKEW_PG_PREFIX:-daemon-dispatch-skew}-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"
 # The settings, /dev/shm and readiness check of the Postgres service in ci-job-envoy-go.yaml and ci.yaml.
-docker run --detach --name "$pg" --shm-size=1g -e POSTGRES_PASSWORD=ci -p 127.0.0.1::5432 "$image" \
+# It publishes no port: Docker's allocator chooses a published host port without asking the kernel
+# (docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md).
+docker run --detach --name "$pg" --network bridge --shm-size=1g -e POSTGRES_PASSWORD=ci "$image" \
   postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 \
   -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off >/dev/null || die "could not start $pg"
 ready=false
@@ -242,14 +252,15 @@ for _ in $(seq 300); do
   sleep 1
 done
 [ "$ready" = true ] || { docker logs "$pg" >&2 || true; die "$pg did not accept connections within 300 s"; }
-address=$(docker port "$pg" 5432/tcp | grep -m1 '^127\.0\.0\.1:') || die "$pg publishes no loopback port"
-dsn="postgres://postgres:ci@$address/postgres?sslmode=disable"
+address=$(docker inspect -f '{{.NetworkSettings.Networks.bridge.IPAddress}}' "$pg") || die "could not inspect $pg"
+[ -n "$address" ] || die "$pg has no address on Docker's bridge network"
+dsn="postgres://postgres:ci@$address:5432/postgres?sslmode=disable"
 # psql takes the URL without its password and the password in its environment, so no process's
 # arguments hold it.
-connections=$(PGPASSWORD=ci psql "postgres://postgres@$address/postgres?sslmode=disable" -XAtq -c 'show max_connections') ||
-  die "could not read $pg's settings"
+connections=$(PGPASSWORD=ci PGCONNECT_TIMEOUT=10 psql "postgres://postgres@$address:5432/postgres?sslmode=disable" -XAtq -c 'show max_connections') ||
+  die "$address:5432, $pg's address on Docker's bridge network, could not be reached from this process (above): the tests reach Postgres there, so the run needs a Docker that shares this machine's network, a rootful Docker on this Linux machine; run in a build Job with --job otherwise"
 [ "$connections" = 1039 ] || die "$pg allows $connections connections, want 1039"
-echo "postgres $pg on $address, max_connections $connections"
+echo "postgres $pg on $address:5432, max_connections $connections"
 
 log_dir=${out:-$work}
 # The result reader: it prints go test's result lines, package-level output and each failed test's

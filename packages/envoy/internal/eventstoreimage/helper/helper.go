@@ -19,9 +19,6 @@ const (
 	KindStore = "store"
 	// KindReader runs the reader, Redpanda Connect, on a store's network or on the host's.
 	KindReader = "reader"
-	// KindPostgres runs a Postgres server, for a test that runs Dispatch beside the store on a
-	// target that names no server of its own (a requires-docker target takes no service).
-	KindPostgres = "postgres"
 )
 
 // StartArgs is what Helper.Start runs. A store (KindStore) is NATSImage with the configuration
@@ -30,9 +27,8 @@ const (
 // ClickHouseMemory bytes, 0 for the command's 1 GiB. A reader (KindReader) is
 // ReaderImage ("" for the command's own) with the configuration file at the host path
 // ReaderConfig and the environment Env, on the network of the store whose id is Store, or on the
-// host's network where Store is "". A Postgres (KindPostgres) is the tag PostgresImage names, ""
-// for internal/testpg's image. Log is the file the reader's output goes to; a store's and a
-// Postgres's servers log to none, and their starts name none.
+// host's network where Store is "". Log is the file the reader's output goes to; a store's servers
+// log to none, and its start names none.
 type StartArgs struct {
 	Kind string
 
@@ -48,8 +44,6 @@ type StartArgs struct {
 	ReaderConfig string
 	Env          map[string]string
 
-	PostgresImage string
-
 	Log string
 }
 
@@ -60,11 +54,11 @@ func (a StartArgs) LogPath() string { return a.Log }
 func (a StartArgs) What() string { return "the " + a.Kind }
 
 // StartReply is what Helper.Start ran: ID, which Helper.Stop takes. For a store: ClickHouse's HTTP
-// URL, its native interface's host:port and NATS's client URL, each on the host, and NATS's URL and
-// ClickHouse's native host:port as a reader on the store's network reaches them. For a reader on a
-// store's network: its HTTP server's host:port on the host; a reader on the host's network serves
-// at the address its Env names, and Address is "". For a Postgres: its postgres database's
-// connection URL on the host.
+// URL, its native interface's host:port and NATS's client URL, each at the server's own address on
+// the store's network, which publishes no port, and NATS's URL and ClickHouse's native host:port as
+// a reader on that network reaches them, by their aliases. For a reader on a store's network: its
+// HTTP server's host:port at its own address there; a reader on the host's network serves at the
+// address its Env names, and Address is "".
 type StartReply struct {
 	ID string
 
@@ -75,15 +69,13 @@ type StartReply struct {
 	NetworkClickHouse string
 
 	Address string
-
-	PostgresURL string
 }
 
 // StartID is the id Helper.Stop takes.
 func (r StartReply) StartID() string { return r.ID }
 
-// Starter runs args, the reader's output going to log (nil for a store or a Postgres), and answers
-// the reply and the removal of what it ran; on an error it has removed whatever it started.
+// Starter runs args, the reader's output going to log (nil for a store), and answers the reply
+// and the removal of what it ran; on an error it has removed whatever it started.
 type Starter = containerhelper.Starter[StartArgs, StartReply]
 
 // Run serves Helper, starting with start, over this process's standard input and output until the

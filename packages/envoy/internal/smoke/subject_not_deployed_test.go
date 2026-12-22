@@ -3,7 +3,6 @@
 package smoke
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -43,25 +42,12 @@ func TestSmokeASendWhileTheStreamLacksTheAgentSubjectAnswers503(t *testing.T) {
 		sender = "ses_smoke_not_deployed_sender"
 	)
 	image := smokeImage(t)
-	net, natsC := startSmokeNATS(t)
-	ctx := context.Background()
-	natsURL, err := natsC.ConnectionString(ctx)
-	if err != nil {
-		t.Fatalf("read the NATS container's address: %v", err)
-	}
+	net, natsURL := startSmokeNATS(t)
 
 	// The stream's owner, as a listener or Dispatch is, creates the stream, narrows it and closes
 	// before the listener starts, so no keeper of its own runs beside the listener's. Its
-	// environment allows a NATS that is not this machine's, since the container's address names
-	// the Docker host, which need not be this machine, and it names no credential and no proxy:
-	// the container's server takes any client, and nothing of the process environment reaches it.
-	owner, err := bus.ConnectOwningStream([]string{natsURL}, bus.WithReplicas(1),
-		bus.WithEnvironment(func(name string) (string, bool) {
-			if name == bus.AllowRemoteEnvVar {
-				return "1", true
-			}
-			return "", false
-		}))
+	// environment is bridgeNATS's: the container's address is its own on its Docker network.
+	owner, err := bus.ConnectOwningStream([]string{natsURL}, bus.WithReplicas(1), bus.WithEnvironment(bridgeNATS))
 	if err != nil {
 		t.Fatalf("create the stream as its owner: %v", err)
 	}

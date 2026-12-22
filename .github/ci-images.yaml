@@ -291,15 +291,6 @@ images:
     tag: squawk-2.75.0-5c1fddee
     digest: sha256:5c1fddeee26b652888ab773080539962ee39376a40b427be50109d973d167261
 
-  # The Postgres the Stage 1 live proof starts when no DSN is given: PostgreSQL 18, the major
-  # version CI's `services:` Postgres and Cloud SQL run. Its Bazel test,
-  # //scripts:stage1_skeleton_test in ci.yaml's test-x86_64 legs, gives the script a DSN
-  # (LEGION_E2E_PG_DSN), so CI does not reach this pull today; the devbox does, and it was the
-  # one reference in a file CI runs that went to Docker Hub direct.
-  - upstream: docker.io/library/postgres@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4
-    tag: postgres-979bccfd
-    digest: sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4
-
   # Docker Compose 2.12.2, the oldest release packages/envoy/deploy/scripts/autodeploy.sh and
   # up-dispatch.sh are held to: their tests take the binary out of this copy by digest, from
   # /usr/libexec/docker/cli-plugins/docker-compose, and download nothing. This Docker CLI image

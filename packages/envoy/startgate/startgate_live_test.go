@@ -19,6 +19,7 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
 
+	"github.com/sjawhar/envoy/internal/testbridge"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -39,7 +40,8 @@ const (
 )
 
 // startLiveGate starts the gate as the entrypoint of a container of testnats.HubImage, on a store
-// laid out as layout, built on this machine and copied in at liveStore before the gate starts. The
+// laid out as layout, built on this machine and copied in at liveStore before the gate starts, with
+// none of the image's ports published (testbridge.NoPublish): the gate opens no listener. The
 // container is removed when the test ends. It returns the container and the store as built here.
 func startLiveGate(t *testing.T, layout storeLayout) (testcontainers.Container, string) {
 	t.Helper()
@@ -47,20 +49,17 @@ func startLiveGate(t *testing.T, layout storeLayout) (testcontainers.Container, 
 	// copied to (testcontainers' CopyDirToContainer), so the store is built under liveStore's name.
 	built := filepath.Join(t.TempDir(), path.Base(liveStore))
 	layout.build(t, built)
-	ctr, err := testcontainers.GenericContainer(context.Background(), testcontainers.GenericContainerRequest{
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image:      testnats.HubImage,
-			Entrypoint: []string{"/bin/sh", "-c", Script, "start-gate", liveStore, testServer, livePodRelease, liveBootstrapRelease},
-			Files:      []testcontainers.ContainerFile{{HostFilePath: built, ContainerFilePath: liveStore, FileMode: 0o755}},
-			HostConfigModifier: func(hostConfig *container.HostConfig) {
-				// One CPU and 512 MiB, as internal/testnats caps each NATS container it starts
-				// (image.go): the gate is one sh that reads two small files a second.
-				hostConfig.NanoCPUs = 1_000_000_000
-				hostConfig.Memory = 512 << 20
-			},
-		},
-		Started: true,
-	})
+	ctr, err := testcontainers.Run(context.Background(), testnats.HubImage,
+		testcontainers.WithEntrypoint("/bin/sh", "-c", Script, "start-gate", liveStore, testServer, livePodRelease, liveBootstrapRelease),
+		testcontainers.WithFiles(testcontainers.ContainerFile{HostFilePath: built, ContainerFilePath: liveStore, FileMode: 0o755}),
+		testcontainers.WithHostConfigModifier(func(hostConfig *container.HostConfig) {
+			// One CPU and 512 MiB, as internal/testnats caps each NATS container it starts
+			// (image.go): the gate is one sh that reads two small files a second.
+			hostConfig.NanoCPUs = 1_000_000_000
+			hostConfig.Memory = 512 << 20
+		}),
+		testbridge.NoPublish(),
+	)
 	testcontainers.CleanupContainer(t, ctr)
 	if err != nil {
 		t.Fatalf("start the gate on %s: %v", testnats.HubImage, err)

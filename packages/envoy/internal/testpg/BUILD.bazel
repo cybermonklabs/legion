@@ -1,16 +1,11 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "testpg",
     srcs = ["testpg.go"],
     importpath = "github.com/sjawhar/envoy/internal/testpg",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = [
-        "//packages/envoy/internal/testpg/testdb",
-        "@com_github_docker_docker//api/types/container",
-        "@com_github_testcontainers_testcontainers_go//:testcontainers-go",
-        "@com_github_testcontainers_testcontainers_go//wait",
-    ],
+    deps = ["//packages/envoy/internal/testpg/testdb"],
 )
 
 # A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of (its
@@ -20,10 +15,4 @@ go_library(
 exports_files(
     ["testpg.go"],
     visibility = ["//.github/scripts:__pkg__"],
-)
-
-go_test(
-    name = "testpg_test",
-    srcs = ["image_test.go"],
-    embed = [":testpg"],
 )

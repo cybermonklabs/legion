@@ -267,8 +267,17 @@ func (s *Store) ProvisionCI(t testing.TB) {
 }
 
 // streamSettings are the listener's stream settings the store's streams are made with: the bus's
-// defaults, and an environment that names no credential, as the test's NATS takes none.
-var streamSettings = testnatsstream.Settings{Environment: testnats.SeedOnly("")}
+// defaults, and an environment that names no credential, as the test's NATS takes none, and that
+// allows a NATS not on this machine's loopback (internal/bus's AllowRemoteEnvVar, spelled here
+// since internal/dispatch reaches internal/bus only through Envoy's public packages): the store's
+// NATS in a container is dialled at its address on the store's Docker network, which publishes no
+// port (internal/eventstoreimage), and internal/bus refuses that address otherwise.
+var streamSettings = testnatsstream.Settings{Environment: func(name string) (string, bool) {
+	if name == "ENVOY_ALLOW_REMOTE_NATS" {
+		return "1", true
+	}
+	return testnats.SeedOnly("")(name)
+}}
 
 // Client is a client of the store's ClickHouse as login.
 func (s *Store) Client(login telemetry.Login) *telemetry.Client {

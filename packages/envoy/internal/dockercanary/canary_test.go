@@ -25,6 +25,8 @@ import (
 	"github.com/docker/docker/api/types/container"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/wait"
+
+	"github.com/sjawhar/envoy/internal/testbridge"
 )
 
 // The image the target loads, and one no target loads: both are rows of .github/ci-images.yaml,
@@ -58,42 +60,52 @@ func image(t *testing.T, variable string) string {
 	return reference
 }
 
-// start runs the declared image as a server on its port 80 and returns the address Docker
-// published it on, which is the address a Testcontainers test reads. The server runs under a
-// shell that exits on SIGTERM: httpd as the container's process 1 would ignore it, and every
-// stop would wait out Docker's stop timeout (10 s in Testcontainers' Terminate) before it kills.
+// start runs the declared image as a server on its port 80 on Docker's default bridge network,
+// publishing no port (testbridge.NoPublish), and returns its URL at the container's own address
+// there, which is where a requires-docker test dials a container. The server runs under a shell
+// that exits on SIGTERM: httpd as the container's process 1 would ignore it, and every stop would
+// wait out Docker's stop timeout (10 s in Testcontainers' Terminate) before it kills.
 func start(t *testing.T) (testcontainers.Container, string) {
 	t.Helper()
 	ctx := t.Context()
-	container, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		Started: true,
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image:        image(t, declaredEnv),
-			Cmd:          []string{"sh", "-c", `trap 'exit 0' TERM; httpd -f -p 80 -h /etc & wait`},
-			ExposedPorts: []string{"80/tcp"},
-			WaitingFor:   wait.ForListeningPort("80/tcp").WithStartupTimeout(time.Minute),
-		},
-	})
+	started, err := testcontainers.Run(ctx, image(t, declaredEnv),
+		testcontainers.WithCmd("sh", "-c", `trap 'exit 0' TERM; httpd -f -p 80 -h /etc & wait`),
+		testbridge.NoPublish(),
+		// The server's fetch of itself, in the container, which reads no published port.
+		testcontainers.WithWaitStrategyAndDeadline(time.Minute, wait.ForExec([]string{"wget", "-q", "-O", "/dev/null", "http://127.0.0.1/hostname"})),
+	)
+	t.Cleanup(func() { _ = testcontainers.TerminateContainer(started) })
 	if err != nil {
 		t.Fatalf("start the declared image: %v", err)
 	}
-	t.Cleanup(func() { _ = container.Terminate(context.WithoutCancel(ctx)) })
-	endpoint, err := container.PortEndpoint(ctx, "80/tcp", "http")
+	address, err := testbridge.Address(ctx, started, testbridge.DefaultBridge)
 	if err != nil {
-		t.Fatalf("read the published port: %v", err)
+		t.Fatalf("read the container's address on Docker's default bridge network: %v", err)
 	}
-	return container, endpoint
+	return started, "http://" + net.JoinHostPort(address, "80")
 }
 
-func TestTheDeclaredImageStartsAndItsPublishedPortAnswers(t *testing.T) {
-	_, endpoint := start(t)
+// The declared image starts, Docker publishes none of its ports, and its server answers the test at
+// the container's own address on its network: the test reaches the test Docker's networks
+// (.github/actions/setup-bazel/test-docker.sh), where a requires-docker test dials its containers.
+func TestTheDeclaredImageStartsAndAnswersAtItsBridgeAddress(t *testing.T) {
+	started, endpoint := start(t)
+	info, err := started.Inspect(t.Context())
+	if err != nil {
+		t.Fatalf("inspect the declared image's container: %v", err)
+	}
+	for port, bindings := range info.NetworkSettings.Ports {
+		if len(bindings) != 0 {
+			t.Errorf("Docker published the container's %s on %v: a container a test starts publishes no port (testbridge.NoPublish)", port, bindings)
+		}
+	}
 	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, endpoint+"/hostname", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	response, err := http.DefaultClient.Do(request)
 	if err != nil {
-		t.Fatalf("read %s, the port Docker published: %v", endpoint, err)
+		t.Fatalf("read %s, the container's address on its network: %v", endpoint, err)
 	}
 	defer func() { _ = response.Body.Close() }()
 	if _, err := io.ReadAll(response.Body); err != nil {
@@ -313,22 +325,18 @@ func listen(t *testing.T) string {
 }
 
 // sleeper starts the declared image doing nothing, under a shell that exits on SIGTERM (start says
-// why), with its host configuration changed by modify.
+// why), with its host configuration changed by modify and no port published (testbridge.NoPublish).
 func sleeper(t *testing.T, modify func(*container.HostConfig)) testcontainers.Container {
 	t.Helper()
-	ctx := t.Context()
-	started, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		Started: true,
-		ContainerRequest: testcontainers.ContainerRequest{
-			Image:              image(t, declaredEnv),
-			Cmd:                []string{"sh", "-c", `trap 'exit 0' TERM; sleep 600 & wait`},
-			HostConfigModifier: modify,
-		},
-	})
+	started, err := testcontainers.Run(t.Context(), image(t, declaredEnv),
+		testcontainers.WithCmd("sh", "-c", `trap 'exit 0' TERM; sleep 600 & wait`),
+		testcontainers.WithHostConfigModifier(modify),
+		testbridge.NoPublish(),
+	)
+	t.Cleanup(func() { _ = testcontainers.TerminateContainer(started) })
 	if err != nil {
 		t.Fatalf("start the declared image: %v", err)
 	}
-	t.Cleanup(func() { _ = started.Terminate(context.WithoutCancel(ctx)) })
 	return started
 }
 

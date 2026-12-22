@@ -38,7 +38,9 @@ The Envoy manifest owns the file the stub says the Envoy plugin loaded from.
 The real gate against a real Oh My Pi is proven where a proof installs the plugins (`lib/install-plugin-profile.sh`); this one proves the skeleton.
 
 For a direct run, `LEGION_E2E_PG_DSN` names a PostgreSQL server that checks passwords.
-If it is unset, the script needs Docker to start its own PostgreSQL 18 container on an ephemeral loopback port.
+If it is unset, a direct run starts no server of its own and refuses, naming `bazel test //scripts:stage1_skeleton_test` and `LEGION_E2E_PG_DSN`:
+a container would publish a port Docker chooses ([A container a test starts publishes no host port that Docker chooses](../../../docs/testing/a-container-a-test-starts-publishes-no-host-port-that-docker-chooses.md#a-container-a-test-starts-publishes-no-host-port-that-docker-chooses)).
+The server `legion-testpg` runs in a Legion pod checks no password, so in a pod too the route is the Bazel test.
 The Bazel test instead gets `LEGION_TEST_PG_DSN` from its own PostgreSQL service.
 The script uses the database that URL names only to connect with `psql` and create or drop a separate database.
 Every daemon in that run uses the separate database, including its restart and the daemon behind the proxy.
@@ -63,8 +65,7 @@ Everything the run takes is its own, so two runs on one box
 
 - a daemon port the kernel chose, held for the whole run by a keeper ([`lib/rig.sh`](./lib/rig.md#librigsh)'s `keep_port`, [`lib/held-port.py`](./lib/held-port.md#libheld-portpy)):
   `legion.yaml` names it, and each start serves on a copy of the keeper's socket (`LEGION_LISTEN_FD`, `start_kept`), so the restart serves the same port and nothing else can take it in between;
-  the proxied daemon and the second daemon of the project each have a port and a keeper of their own, and the proxy a port the kernel chose;
-  and on the devbox path the container `legion-e2e-pg-<pid>`.
+  the proxied daemon and the second daemon of the project each have a port and a keeper of their own, and the proxy a port the kernel chose.
 
 - a database named `legion_e2e_stage1_<pid>_<six hex digits>` on the Postgres server
 
@@ -85,7 +86,7 @@ this step proves the configured bound and the floor of 1 on the real binary, so 
 
 The script stops its daemons and proxy before it drops its database.
 A successful run leaves no database behind; if the drop fails, the proof fails.
-On any other exit, cleanup stops the run's processes, attempts the drop if the run created the database, and removes its container if it started one.
+On any other exit, cleanup stops the run's processes and attempts the drop if the run created the database.
 A failed run prints each log of `<work>/logs` that holds anything: the three daemons' (`daemon.log`, `retry_daemon.log`, `second_daemon.log`), the proxy's and the keepers'.
 
 ## How it fails
@@ -96,11 +97,8 @@ the kept port queues a request no daemon accepts), a `/readyz` that answers anyt
 a second daemon of the project whose log holds no wait of the boot probe `project lock` naming the first daemon's pid within 30 s, that exits or answers `/healthz` while the first serves, or whose log holds no line that it took the project's hold within 30 s of the first daemon's stop, a state document of the second daemon that is not the project's third boot, a daemon that ignored a stop (SIGKILLed on the way out) or exited non-zero on one.
 `stop_daemon` reads and judges the exit status, because `daemon.Run` returns 0 on a cancelled context — a non-zero status there is a defect, not a stop.
 
-On direct runs that start a container, the readiness check uses TCP.
-The container's setup can answer on its Unix socket before it listens on TCP.
-
-- The "never the password" assertion is written `grep -q … && exit 1`, not `! grep -q …`:
-  `set -e` ignores a negated pipeline (shellcheck SC2251), so the negated form could never fail the run.
+The "never the password" assertion is written `grep -q … && exit 1`, not `! grep -q …`:
+`set -e` ignores a negated pipeline (shellcheck SC2251), so the negated form could never fail the run.
 
 ## In CI
 

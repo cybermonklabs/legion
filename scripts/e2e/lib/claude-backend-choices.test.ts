@@ -22,7 +22,7 @@ import {
   scriptFunctions,
 } from "./script-functions";
 
-// Credential isolation and PostgreSQL image selection in claude-backend-tmux.sh, using the script's
+// Credential isolation and the rig's Postgres in claude-backend-tmux.sh, using the script's
 // own functions under its shell settings and lib/rig.sh. Stand-ins record calls without reaching an
 // outside service.
 const script = join(import.meta.dir, "..", "claude-backend-tmux.sh");
@@ -101,6 +101,7 @@ const dir = temporaryDirectory("claude-backend-choices-test");
 // Separate PATH directories keep the driver's proof-human client apart from its services.
 const hostBin = join(dir, "host");
 const dockerBin = join(dir, "docker-bin");
+const testpgBin = join(dir, "testpg-bin");
 const wrapperBin = join(dir, "wrapper-bin");
 const agentSecretsBin = join(dir, "agent-secrets-bin");
 const nativeGhBin = join(dir, "native-gh-bin");
@@ -122,16 +123,31 @@ function standIn(path: string, body: string) {
 // this file builds none of it either.
 beforeAll(() => {
   if (host.missing) return;
-  for (const made of [hostBin, dockerBin, wrapperBin, agentSecretsBin, nativeGhBin, airlockBin]) {
+  for (const made of [
+    hostBin,
+    dockerBin,
+    testpgBin,
+    wrapperBin,
+    agentSecretsBin,
+    nativeGhBin,
+    airlockBin,
+  ]) {
     mkdirSync(made);
   }
   for (const [name, path] of found) {
     if (path !== null) symlinkSync(path, join(hostBin, name));
   }
+  standIn(join(dockerBin, "docker"), `printf '%s\\n' "$*" >>"$RECORDS/docker"`);
+  // legion-testpg records its command with the cluster directory and the DSN it was given; psql
+  // records its arguments and answers a query with one value.
   standIn(
-    join(dockerBin, "docker"),
-    `printf '%s\\n' "$*" >>"$RECORDS/docker"
-case $1 in port) printf '127.0.0.1:15432\\n' ;; esac`
+    join(testpgBin, "legion-testpg"),
+    `printf '%s %s %s\\n' "$*" "$LEGION_TESTPG_DIR" "$LEGION_TEST_PG_DSN" >>"$RECORDS/legion-testpg"`
+  );
+  standIn(
+    join(testpgBin, "psql"),
+    `printf '%s\\n' "$*" >>"$RECORDS/psql"
+echo stand-in-value`
   );
   // The pod's wrapper hands each call to `legion gh`; this one records it.
   standIn(join(wrapperBin, "gh"), `printf '%s\\n' "$*" >>"$RECORDS/gh-wrapper"`);
@@ -287,36 +303,35 @@ start_daemon
 start_listener
 start_dispatch`;
 
-host.describe("the rig's PostgreSQL image", () => {
-  test("starts the pg_textsearch image and keeps its password out of Docker's arguments", () => {
-    const digest = "sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6";
-    const oldDigest = "sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037";
-    const start = fn("start_postgres");
-    const oldStart = start.replace(digest, oldDigest);
-    expect(oldStart).not.toBe(start);
-    const launch = (definition: string) =>
-      run(
-        `${definition}
-pg_container=postgres-test
-printf 'fixture-secret' >"$work/postgres-password"
-start_postgres`,
-        [dockerBin, hostBin]
-      );
-    const control = launch(oldStart);
+host.describe("the rig's Postgres (start_postgres, db_value)", () => {
+  test("is legion-testpg's cluster in the run's work directory, and starts no container", () => {
+    const path = [testpgBin, dockerBin, hostBin];
+    // The docker stand-in on this PATH records a call, so the empty record below is no call.
+    const control = run("docker ps", path);
     expect(control.code).toBe(0);
-    expect(records(control, "docker")[0]).toContain(oldDigest);
-    expect(records(control, "docker")[0]).not.toContain(digest);
+    expect(records(control, "docker")).toEqual(["ps"]);
 
-    const actual = launch(start);
-    expect(actual.err).not.toMatch(/^(FAIL|fail:)/m);
-    expect(actual.code).toBe(0);
-    expect(records(actual, "docker")[0]).toContain(digest);
-    expect(records(actual, "docker")[0]).not.toContain("fixture-secret");
-    const envFile = join(actual.run, "work", "postgres.env");
-    expect(readFileSync(envFile, "utf8")).toContain(
-      `${["POSTGRES_PASSWORD", "fixture-secret"].join("=")}\n`
+    const r = run(
+      `${fn("start_postgres")}
+${fn("db_value")}
+start_postgres
+fact pg_url "$pg_url"
+fact value "$(db_value 'select 1')"`,
+      path
     );
-    expect(statSync(envFile).mode & 0o777).toBe(0o600);
+    expect(r.err).not.toMatch(/^(FAIL|fail:)/m);
+    expect(r.code).toBe(0);
+    expect(records(r, "docker")).toEqual([]);
+    const url = r.facts.get("pg_url") ?? "";
+    expect(url).toMatch(/^postgres:\/\/legion_e2ecc@127\.0\.0\.1:\d+$/);
+    expect(records(r, "legion-testpg")).toEqual([
+      `ensure ${join(r.run, "work", "testpg")} ${url}/legion?sslmode=disable`,
+    ]);
+    expect(records(r, "psql")).toEqual([
+      `-X -w -tAq ${url}/legion?sslmode=disable -c create database dispatch`,
+      `-X -w -tAq ${url}/legion?sslmode=disable -c select 1`,
+    ]);
+    expect(r.facts.get("value")).toBe("stand-in-value");
   });
 });
 
