@@ -47,8 +47,6 @@ bazel_dep(name = "rules_oci", version = "2.3.5")
 
 oci = use_extension("@rules_oci//oci:extensions.bzl", "oci")
 
-# The pgvector-textsearch row: testpg.Image, which //packages/envoy/internal/testpg:testpg_test
-# starts.
 oci.pull(
     name = "ci_pgvector_textsearch",
     digest = "sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442",
@@ -132,6 +130,20 @@ oci.pull(
         "linux/arm64/v8",
     ],
 )
+
+# The playwright-v1.64.1-noble row: the container //packages/dispatch:e2e_visual runs Playwright in
+# (packages/dispatch/e2e/visual-run.sh), whose fonts, freetype and browser builds draw every pixel
+# of the visual baselines.
+oci.pull(
+    name = "ci_playwright_v1_64_1_noble",
+    digest = "sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f",
+    image = "ghcr.io/cybermonklabs/legion/ci",
+    platforms = [
+        "linux/amd64",
+        "linux/arm64",
+    ],
+)
+
 use_repo(
     oci,
     "ci_busybox",
@@ -149,6 +161,9 @@ use_repo(
     "ci_pgvector_textsearch",
     "ci_pgvector_textsearch_linux_amd64",
     "ci_pgvector_textsearch_linux_arm64",
+    "ci_playwright_v1_64_1_noble",
+    "ci_playwright_v1_64_1_noble_linux_amd64",
+    "ci_playwright_v1_64_1_noble_linux_arm64",
     "ci_redpanda_connect",
     "ci_redpanda_connect_linux_amd64",
     "ci_redpanda_connect_linux_arm64",
@@ -491,6 +506,25 @@ ci_tools_archive(
     ci_tools = "//:.github/ci-tools.yaml",
     executable = "docker-compose",
     row = "docker-compose-2.12.2-aarch64",
+)
+
+# Standalone Compose for the deploy config tests. The release publishes a SHA-256 for each binary.
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_file(
+    name = "docker_compose_2_40_3_linux_amd64",
+    downloaded_file_path = "docker-compose",
+    executable = True,
+    sha256 = "dba9d98e1ba5bfe11d88c99b9bd32fc4a0624a30fafe68eea34d61a3e42fd372",
+    urls = ["https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-x86_64"],
+)
+
+http_file(
+    name = "docker_compose_2_40_3_linux_arm64",
+    downloaded_file_path = "docker-compose",
+    executable = True,
+    sha256 = "d26373b19e89160546d15407516cc59f453030d9bc5b43ba7faf16f7b4980137",
+    urls = ["https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-aarch64"],
 )
 
 ci_tools_archive(
@@ -843,6 +877,12 @@ prepush_strace_source(
 
 chromium = use_extension("//bazel:chromium.bzl", "chromium")
 use_repo(chromium, "playwright_chromium_linux_amd64")
+
+firefox = use_extension("//bazel:chromium.bzl", "firefox")
+use_repo(firefox, "playwright_firefox_linux_amd64")
+
+webkit = use_extension("//bazel:chromium.bzl", "webkit")
+use_repo(webkit, "playwright_webkit_linux_amd64")
 
 # The source of each commit production Dispatch served that pi-legion's replay tests build a parser
 # of (packages/pi-legion:served_parsers): this repository's public archive of the commit, held to
