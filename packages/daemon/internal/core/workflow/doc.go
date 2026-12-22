@@ -93,7 +93,8 @@
 //     task: the departing run's before the merge, the merge run's at it; Known false leaves the
 //     branch-ranked fields. The merge reads the selected pull request (selectedPull): DepartingPull
 //     where Known, else the branch-ranked fields. TakenMerge names the pull request whose merge the
-//     task took. MergeNoticePhase is the phase the event's task stood at before the implementing
+//     task took, or whose merge to main ended its held completion as work on main; the first one
+//     stays. MergeNoticePhase is the phase the event's task stood at before the implementing
 //     gate (the engine's TaskScope.at()), which only the early merge notice's words read. Its work
 //     is on main (onMain) by each of three ways: its own branch-ranked pull request merged to main
 //     (PullState merged, not PullMergedIntoIssueBase), a person merged that work outside Legion's
@@ -737,8 +738,9 @@
 // the owner what holds the close, as the engine's closeMerged does through tellHolds): its role's
 // row there loses its completion; no entry rises and no task is owed; every task still owed for
 // that place and role is mooted as entry superseded; T stands done at its merge, in verifying where
-// no other task is unfinished (lastToFinish), and keeps that pull request as TakenMerge; T's merge
-// owes its merger where a run of the merger given its task stands there, the highest entry
+// no other task is unfinished (lastToFinish), and keeps that pull request as TakenMerge unless it
+// holds one already; T's merge owes its merger where a run of the merger given its task stands
+// there, the highest entry
 // (MergerDebt; the engine's mergedEntry); the move's phase-finished notice follows; and take_merge
 // asks the runner to take the merge. Where that pull request merged into another issue's branch, a
 // merging place starts no merger and takes nothing (the engine's startStandingStep): the row loses
@@ -815,12 +817,14 @@
 // Commit, and the tree does not linger, the event ends the hold: where T's work is on main (T on
 // main, or PullRequest merged to main), T moves on as a report's move does, carrying row's
 // report at the head on main, and its PassedHead is that head, PassedHeadOnMain kept only where that
-// head was already its PassedHead (the loader computes the fact at the passed head), the held Commit
-// staying in row and in the run's end for the close's unmerged heads (no more work is
-// asked of a merged task); else T, its Wait cleared and its Pass+1, enters its place again moved
-// back with no report, its start owed with the words of the refusal the completion would have had
-// (closed without merging, or naming the merged head), and row's run ends failed, returned to T's
-// place. Else at p's Head equal to row's Commit, T moves on as a report's move does, carrying row's
+// head was already its PassedHead (the loader computes the fact at the passed head), and where
+// PullRequest merged to main, T keeps it as TakenMerge unless T holds one already, so T stays on
+// main; the held Commit staying in row and in the run's end for the close's unmerged heads (no
+// more work is asked of a merged task); else T, its Wait cleared and its Pass+1, enters its place
+// again moved back with no report, its start owed with the words of the refusal the completion
+// would have had (closed without merging, or naming the merged head), and row's run ends failed,
+// returned to T's place. Else at p's Head equal to row's Commit, T moves on as a report's move
+// does, carrying row's
 // report under the implement word, telling Owner phase-finished and ending row's run, where the tree
 // does not linger and PullRequest lets an implementation move or is merged, and MovedAt is t; at
 // another head, where p.Tells and PullRequest is open, notice (pull-request-missing) to Owner. While
@@ -834,9 +838,9 @@
 //     pull request p carries. Where the rule of a merging place takes it, the merger's task still
 //     owed there is mooted as run end and take_merge names that pull request, with the Claim, Entry
 //     and Generation of the merge run OpenRuns holds there (else the place's claim); T stands done,
-//     or verifying where it is the last to finish, with it as TakenMerge, raising no entry and
-//     starting nothing. Where CloseHeld holds that take, tell_close_holds names it. Nothing else
-//     follows: no notice and no gate.
+//     or verifying where it is the last to finish, with it as TakenMerge unless T holds one already,
+//     raising no entry and starting nothing. Where CloseHeld holds that take, tell_close_holds names
+//     it. Nothing else follows: no notice and no gate.
 //   - Elsewhere, where p's pull request is named, merged and Own (the one PullRequest holds): a
 //     merge into another issue's branch reaches only the implementing gate above, and only outside a
 //     batch (merge). A merge to main outside a batch (merge) applies the gate, then tells notice

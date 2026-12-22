@@ -232,9 +232,10 @@ type Task struct {
 	// selection, which the move into merging carries; at the merge it is the merge run's. Known false
 	// leaves the merge to the branch-ranked fields above (selectedPull).
 	DepartingPull MergeEntryPull
-	// TakenMerge is the pull request whose merge the task took, kept in the same step that ends the
-	// task: evidence that its work is on main (onMain). It names no head and never lets the task take
-	// another merge.
+	// TakenMerge is the task's witness that its work is on main (onMain): the pull request whose merge
+	// the task took, kept in the same step that ends the task, or the own pull request whose merge to
+	// main ended its held completion as work on main (applyOnMain). It names no head and never lets
+	// the task take another merge; the first witness stays, since the record keeps one per task.
 	TakenMerge PullRequestKey
 	// MergeNoticePhase is the phase the event task stood at before the implementing gate, as the
 	// record holds it (the engine's TaskScope.at()). Only the words of the early merge notice read it.

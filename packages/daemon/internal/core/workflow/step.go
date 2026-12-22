@@ -582,11 +582,13 @@ func takesMergeAtMove(s State, t Task) bool {
 // selected, at the merge step t moves into or stands at, or at the hand-off of the start of the
 // merger of t already at its merge (awaitAgent), rec naming that step's run: no merger is owed, the
 // merger's completion is owed for t's merge alone and only where a run of the merger given its task
-// stands there (the engine's mergedEntry), t keeps merge as taken (TakenMerge), and the runner takes
-// the merge after the owner is told of the step the move ended. t's running agent is forgotten: no
-// merger starts, and the record reads the occupant of a task at its merge from no step. t stands done
-// at its merge, and the issue goes on with its other tasks; the take that leaves no other task
-// unfinished (lastToFinish) stands t in verifying, the issue's final phase.
+// stands there (the engine's mergedEntry), t keeps merge as taken (TakenMerge) unless it holds a
+// witness already (a hold that ended on main left one, applyOnMain; the record keeps one per task,
+// the carrier's keepTakenMerge), and the runner takes the merge after the owner is told of the step
+// the move ended. t's running agent is forgotten: no merger starts, and the record reads the
+// occupant of a task at its merge from no step. t stands done at its merge, and the issue goes on
+// with its other tasks; the take that leaves no other task unfinished (lastToFinish) stands t in
+// verifying, the issue's final phase.
 func (st *stepping) takeMerge(t Task, step LineStep, rec StepRecord, merge PullRequestKey, ended Notice) {
 	st.forgetRunningAgent(t.ID)
 	st.s.MergerOwed = slices.DeleteFunc(slices.Clone(st.s.MergerOwed), func(d MergerDebt) bool { return d.Task == t.ID })
@@ -597,7 +599,10 @@ func (st *stepping) takeMerge(t Task, step LineStep, rec StepRecord, merge PullR
 		st.oweMerger(t.ID, entry.Entry)
 	}
 	ti, _ := taskIndex(st.s.Tasks, t.ID)
-	t.State, t.TakenMerge = TaskDone, merge
+	t.State = TaskDone
+	if !takenOwnMerge(t) {
+		t.TakenMerge = merge
+	}
 	if lastToFinish(st.s.Tasks, t.ID) {
 		t.State = TaskVerifying
 	}
