@@ -43,8 +43,6 @@ var runtimeControls = map[string]runtimeControl{
 	"hold-unrelated":            {"red", "unrelated", "server", []runtimeMutation{{runtimeBot + "cause.go", "return CauseLands, nil", "return CauseSplits, nil"}}},
 	"hold-ignored":              {"staging", "held-unit", "server", []runtimeMutation{{runtimeBot + "staging_selection.go", "out.Members = EligibleAfterStagingHolds(kept, group.BaseSHA, holds)", "out.Members = kept"}}},
 	"retry-without-record":      {"red", "one", "server", []runtimeMutation{{runtimeBot + "staging_judge.go", "if err != nil || !ok {", "if false && (err != nil || !ok) {"}}},
-	"retry-other-key":           {"red", "wrong-key", "server", []runtimeMutation{{runtimeBot + "retry_provenance.go", "spawn.Key == pair.Key && (!spawn.CacheHit || allowCache)", "!spawn.CacheHit || allowCache"}}},
-	"retry-cache-hit":           {"red", "cache-hit", "server", []runtimeMutation{{runtimeBot + "retry_provenance.go", "spawn.Key == pair.Key && (!spawn.CacheHit || allowCache)", "spawn.Key == pair.Key"}}},
 	"stale-metadata":            {"red", "stale", "server", []runtimeMutation{{runtimeBot + "cause.go", "if member.Truncated {", "if false && member.Truncated {"}}},
 	"missing-metadata":          {"red", "missing", "server", []runtimeMutation{{runtimeBot + "cause.go", "if c.Unknown != \"\" {", "if false && c.Unknown != \"\" {"}, {runtimeBot + "cause_projection.go", "if cause.Unknown != \"\" {", "if false && cause.Unknown != \"\" {"}}},
 	"incomplete-work":           {"red", "incomplete", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several {"}}},
@@ -550,14 +548,11 @@ func runtimeRed(t *testing.T) {
 		verdict  mergebot.StagingVerdict
 		pushes   int
 	}{
-		// One responsible member and an empty flake record: leave without retrying.
+		// The failed target's own inputs name one responsible member, with no keyed retry.
 		{runtimeScenario{Name: "one", Failure: "one"}, mergebot.StagingLeaves, 1},
 		{runtimeScenario{Name: "two", Failure: "two"}, mergebot.StagingSplits, 1},
 		{runtimeScenario{Name: "unrelated", Failure: "unrelated"}, mergebot.StagingLands, 1},
-		{runtimeScenario{Name: "same-key", Failure: "one", Retry: true}, mergebot.StagingPassed, 2},
-		{runtimeScenario{Name: "wrong-key", Failure: "one", Retry: true, WrongKey: true}, mergebot.StagingLeaves, 2},
-		{runtimeScenario{Name: "cache-hit", Failure: "one", Retry: true, CacheHit: true}, mergebot.StagingLeaves, 2},
-		{runtimeScenario{Name: "record-off", Failure: "one", Retry: true, NoRetrySetting: true}, mergebot.StagingLeaves, 1},
+		{runtimeScenario{Name: "record-off", Failure: "one", NoRetrySetting: true}, mergebot.StagingLeaves, 1},
 		{runtimeScenario{Name: "missing", Failure: "missing"}, mergebot.StagingSplits, 1},
 		{runtimeScenario{Name: "incomplete", Failure: "incomplete"}, mergebot.StagingSplits, 1},
 		{runtimeScenario{Name: "stale", Failure: "stale"}, mergebot.StagingSplits, 1},
@@ -589,13 +584,10 @@ func runtimeRed(t *testing.T) {
 			if c.verdict == mergebot.StagingSplits {
 				h.assert("split-halves", "c-red", []string{"never-split"}, len(s.Halves) == 2 && slices.Equal(s.Halves[0], []int{1}) && slices.Equal(s.Halves[1], []int{2, 3}), s.Halves)
 			}
-			if c.pushes == 2 {
-				h.assert("same-sha-retry", "c-red", nil, s.Pushes[1].Reason == mergebot.PushRetry && len(s.Pushes[1].Retry) == 1 && s.Pushes[1].Retry[0].Key == runtimeInputKey, s.Pushes)
-			}
 			if c.scenario.NoRetrySetting {
 				read := false
 				for _, r := range h.recorder.all() {
-					read = read || strings.HasPrefix(r.URL, runtimeRepoPath+"/actions/artifacts?")
+					read = read || strings.HasPrefix(r.URL, runtimeRepoPath+"/actions/workflows/ci.yaml/runs?") && strings.Contains(r.URL, "branch=main")
 				}
 				h.assert("record-off-reads-nothing", "c-red", nil, !read, read)
 			}

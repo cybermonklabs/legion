@@ -231,7 +231,8 @@ type artifact struct {
 func (c *apiClient) artifacts(ctx context.Context, repo string, run int64) ([]artifact, error) {
 	return pageList[artifact](ctx, c, fmt.Sprintf("/repos/%s/actions/runs/%d/artifacts", repo, run), "artifacts")
 }
-func (c *apiClient) artifactFile(ctx context.Context, repo string, a artifact, name string) ([]byte, error) {
+
+func (c *apiClient) artifactArchive(ctx context.Context, repo string, a artifact) (*zip.Reader, error) {
 	if a.Expired {
 		return nil, fmt.Errorf("artifact %s (%d) expired", a.Name, a.ID)
 	}
@@ -242,6 +243,14 @@ func (c *apiClient) artifactFile(ctx context.Context, repo string, a artifact, n
 	z, err := zip.NewReader(bytes.NewReader(b), int64(len(b)))
 	if err != nil {
 		return nil, fmt.Errorf("artifact %s: invalid zip", a.Name)
+	}
+	return z, nil
+}
+
+func (c *apiClient) artifactFile(ctx context.Context, repo string, a artifact, name string) ([]byte, error) {
+	z, err := c.artifactArchive(ctx, repo, a)
+	if err != nil {
+		return nil, err
 	}
 	// The bot reads either archive only when it holds that one file (delivery.ReadArtifactFile).
 	if (name == "main-record.json" || name == "failed-targets.json") && len(z.File) != 1 {
@@ -264,7 +273,7 @@ func (c *apiClient) artifactFile(ctx context.Context, repo string, a artifact, n
 		return nil, err
 	}
 	defer func() { _ = f.Close() }()
-	b, err = io.ReadAll(io.LimitReader(f, inputLimit+1))
+	b, err := io.ReadAll(io.LimitReader(f, inputLimit+1))
 	if err != nil || len(b) > inputLimit {
 		return nil, fmt.Errorf("artifact %s: unreadable %s", a.Name, name)
 	}

@@ -68,6 +68,9 @@ func (r Reads) ExecutedTargets(ctx context.Context, repo string, run int64) ([]m
 	if err != nil {
 		return nil, err
 	}
+	if len(jobs) == 1 && jobs[0].Name == mergebot.CICheck {
+		return r.bepTargets(ctx, owner, name, run, 1, soleBEP(artifacts))
+	}
 	byName := map[string]delivery.FetchedArtifact{}
 	for _, a := range artifacts {
 		byName[a.Name] = a
@@ -83,9 +86,7 @@ func (r Reads) ExecutedTargets(ctx context.Context, repo string, run int64) ([]m
 		}
 		data, err := delivery.ReadArtifactFile(ctx, r.clock, r.client, owner, name, a, mergebot.ExecutedTargetsName, FailedTargetsLimit)
 		if err != nil {
-			if errors.Is(err, delivery.ErrArtifactNotFound) || errors.Is(err, delivery.ErrArtifactTooLarge) ||
-				errors.Is(err, delivery.ErrArtifactDigestMismatch) || errors.Is(err, delivery.ErrArtifactShape) ||
-				errors.Is(err, delivery.ErrRunRefused) {
+			if unusableArtifact(err) {
 				// Permanent refusal is missing execution proof, not a reason to
 				// retain this staging forever. Transient reads still retry.
 				continue

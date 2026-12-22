@@ -8,9 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -36,9 +34,6 @@ func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]an
 		conclusion = "success"
 	}
 	path := ".github/workflows/ci.yaml"
-	if run.ID == 900 {
-		path = ".github/workflows/ci-main-record.yaml"
-	}
 	// The bot's writer App pushed every branch a run here ran on, so GitHub names its bot user the
 	// run's actor and triggering actor: App 5341240's, legion-implementer[bot], whose slug /app
 	// answers, since merge-bot-check staging fails a run started by any other identity.
@@ -71,7 +66,11 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 		// step such as Complete job would read as setup (mergebot.StagingSetupStep), and the bot
 		// would run the staging again instead of judging the failure.
 		step := "Judge every job of this run"
-		if name != mergebot.CIOKCheck {
+		switch name {
+		case "ci":
+			step = "Build and test"
+		case mergebot.CIOKCheck:
+		default:
 			step = "Run the job's own work"
 		}
 		if strings.HasPrefix(name, "test-") {
@@ -84,7 +83,7 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 				status, conclusion = "in_progress", ""
 			}
 			if (h.scenario.Failure != "" && run.Push == 1) || (h.scenario.Cancel || h.scenario.FailFast) {
-				if name == mergebot.CIOKCheck || name == runtimeFailedLeg {
+				if name == mergebot.CIOKCheck || name == runtimeFailedLeg || name == "ci" {
 					conclusion = "failure"
 				}
 			}
@@ -108,25 +107,19 @@ func (h *mergeBotRuntime) jobs(run runtimeRun) []any {
 	return jobs
 }
 func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
-	if run.ID == 900 {
-		b, err := os.ReadFile(filepath.Join(h.root, "packages/envoy/internal/dispatch/mergebot/testdata/main-record.json"))
-		if err != nil {
-			panic(err)
+	if h.scenario.OneCIJob {
+		if run.Push != 1 || h.scenario.Failure == "" || h.scenario.Failure == "missing" {
+			return 0, "", nil
 		}
-		var record map[string]any
-		if err := json.Unmarshal(b, &record); err != nil {
-			panic(err)
+		label := "//tools/tagged-tests:ci_acceptance_failure"
+		if h.scenario.Failure == "unrelated" {
+			label = "//outsider:failed_test"
 		}
-		record["repository"] = h.repo()
-		record["read_from"] = h.day.Add(-24 * time.Hour)
-		record["read_through"] = h.day.Add(time.Hour)
-		record["complete"] = true
-		record["confirmed_flaky"] = []any{map[string]any{"target": "//pkg:x_test", "input_key": runtimeInputKey, "main_commit": h.base, "excluded_runs": []int64{1, 2}, "confirmation": map[string]any{"at": h.day.Add(time.Hour), "run": 4, "attempt": 1}, "failed": map[string]any{"run": 1, "attempt": 1}, "passed": map[string]any{"run": 2, "attempt": 1}}}
-		if !h.scenario.Retry {
-			record["confirmed_flaky"] = []any{}
-		}
-		data, _ := json.Marshal(record)
-		return 900, "main-record", runtimeZip("main-record.json", data)
+		evidence := fmt.Sprintf(`{"id":{"started":{}},"started":{"command":"test"}}
+{"id":{"testSummary":{"label":%q}},"testSummary":{"overallStatus":"FAILED"}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}
+`, label)
+		return run.ID * 100, "bazel-bep", runtimeZip("bep.json", []byte(evidence))
 	}
 	if run.Push == 1 && h.scenario.Failure != "" && h.scenario.Failure != "missing" {
 		inputs := []string{"pkg/BUILD.bazel", "pkg/one.go"}
@@ -138,14 +131,6 @@ func (h *mergeBotRuntime) artifact(run runtimeRun) (int64, string, []byte) {
 		}
 		data, _ := json.Marshal(mergebot.FailedTargetsFile{Version: mergebot.FailedTargetsVersion, Complete: h.scenario.Failure != "incomplete", GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"}, Targets: []mergebot.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: inputs, FailedInputKeys: []string{runtimeInputKey}}}})
 		return run.ID * 100, "bazel-failed-" + strconv.FormatInt(h.jobID(run, runtimeFailedLeg), 10), runtimeZip("failed-targets.json", data)
-	}
-	if run.Push > 1 && h.scenario.Retry {
-		key := runtimeInputKey
-		if h.scenario.WrongKey {
-			key = strings.Repeat("b", 64)
-		}
-		data, _ := json.Marshal(map[string]any{"version": 1, "complete": true, "targets": []any{map[string]any{"label": "//pkg:x_test", "status": "PASSED", "spawns": []any{map[string]any{"key": key, "cache_hit": h.scenario.CacheHit}}}}})
-		return run.ID * 100, "bazel-executed-" + strconv.FormatInt(h.jobID(run, runtimeFailedLeg), 10), runtimeZip("executed-targets.json", data)
 	}
 	return 0, "", nil
 }
@@ -327,11 +312,6 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		return encode(map[string]any{"total_count": len(runs), "workflow_runs": runs})
-	case path == runtimeRepoPath+"/actions/artifacts":
-		run := runtimeRun{ID: 900, SHA: h.base, Branch: "main", Event: "workflow_dispatch", Status: "completed", Conclusion: "success", Attempt: 1}
-		h.runs[900] = run
-		id, name, zipped := h.artifact(run)
-		return encode(map[string]any{"total_count": 1, "artifacts": []any{h.artifactJSON(id, name, zipped, 900)}})
 	case strings.HasPrefix(path, runtimeRepoPath+"/actions/artifacts/") && strings.HasSuffix(path, "/zip"):
 		return 302, nil
 	case strings.HasPrefix(path, "/download/"):

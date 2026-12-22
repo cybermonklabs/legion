@@ -128,7 +128,7 @@ type runtimeCheck struct {
 type runtimeScenario struct {
 	Name                      string
 	Failure                   string // one, two, unrelated, missing, incomplete, stale
-	Retry, WrongKey, CacheHit bool
+	OneCIJob                  bool
 	Cancel, FailFast, Scratch bool
 	ReRun                     bool
 	NoRetrySetting            bool
@@ -305,6 +305,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	if err := json.Unmarshal(jobBytes, &h.jobNames); err != nil {
 		t.Fatal(err)
 	}
+	if scenario.OneCIJob {
+		h.jobNames = []string{"ci"}
+	}
 	h.day = time.Now().UTC().Truncate(24 * time.Hour)
 	outputs := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
 	if outputs == "" {
@@ -348,12 +351,18 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 	baseFiles := map[string]string{"pkg/unrelated.go": "unchanged\n", "pkg/BUILD.bazel": "# fixture package\n"}
 	for number := 1; number <= pulls; number++ {
 		file := runtimePullFile(number)
+		if scenario.OneCIJob && number == 1 {
+			file = "tools/tagged-tests/probe.go"
+		}
 		baseFiles[file] = strings.TrimSuffix(strings.TrimPrefix(file, "pkg/"), ".go") + "\n"
 	}
 	h.base = h.origin.Commit(t, h.work, h.origin.SHA("main"), "runtime base", baseFiles)
 	h.origin.Git(t, h.bare, "update-ref", "refs/heads/main", h.base)
 	for i := range pulls {
 		file := runtimePullFile(i + 1)
+		if scenario.OneCIJob && i == 0 {
+			file = "tools/tagged-tests/probe.go"
+		}
 		parent, baseRef := h.base, "main"
 		if scenario.Stacked && i == 1 {
 			parent, baseRef = h.pulls[0].Head, "feature-1"

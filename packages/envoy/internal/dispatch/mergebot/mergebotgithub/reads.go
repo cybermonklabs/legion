@@ -4,8 +4,10 @@ package mergebotgithub
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -205,21 +207,39 @@ func (r Reads) FailedTargets(ctx context.Context, repo string, run mergebot.Grou
 		byName = make(map[string]delivery.FetchedArtifact, len(artifacts))
 		names := make(map[string]bool, len(artifacts))
 		for _, artifact := range artifacts {
-			byName[artifact.Name] = artifact
+			if artifact.Name == mergebot.BazelBEPArtifact && names[artifact.Name] {
+				byName[artifact.Name] = delivery.FetchedArtifact{}
+			} else {
+				byName[artifact.Name] = artifact
+			}
 			names[artifact.Name] = true
 		}
 		return names, nil
 	}, func(artifact string) ([]byte, error) {
+		if artifact == mergebot.BazelBEPArtifact {
+			var file *mergebot.FailedTargetsFile
+			err := r.visitBEP(ctx, owner, name, run.ID, max(run.Attempt, 1), byName[artifact], func(input io.Reader) error {
+				var err error
+				file, err = mergebot.FailedTargetsFromBEP(input)
+				return err
+			})
+			if unusableArtifact(err) || file == nil && err == nil {
+				return nil, nil
+			}
+			if err != nil {
+				return nil, err
+			}
+			return json.Marshal(file)
+		}
 		return delivery.ReadArtifactFile(ctx, r.clock, r.client, owner, name, byName[artifact], mergebot.FailedTargetsName, FailedTargetsLimit)
 	})
 }
 
-// RunFailuresOf is FailedTargets' rule over one attempt's jobs, shared with ci-ok's check of its
-// own run (merge-bot-check untouched). uploaded is called at most once, and only when a job
-// failed; read only for a job that its failed-target file explains.
+// RunFailuresOf keeps one-job failures as work failures, not as a roll-up.
 func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (map[string]bool, error), read func(artifact string) ([]byte, error)) (mergebot.RunFailures, error) {
 	var failed []delivery.FetchedJob
 	cancelled := 0
+	oneJob := len(jobs) == 1 && jobs[0].Name == mergebot.CICheck
 	verdictName := mergebot.CIOKCheck
 	for _, job := range jobs {
 		if job.Conclusion != nil {
@@ -260,8 +280,12 @@ func RunFailuresOf(jobs []delivery.FetchedJob, staging bool, uploaded func() (ma
 		entry.Name = job.Name
 		entry.CheckRunID = job.CheckRunID
 		artifact := mergebot.FailedTargetsArtifactPrefix + strconv.FormatInt(job.CheckRunID, 10)
-		entry.SetupOnly = job.CheckRunID != 0 && !names[artifact] && failedInSetup(job)
-		if job.CheckRunID == 0 || !names[artifact] || !explains(job) {
+		if oneJob {
+			artifact = mergebot.BazelBEPArtifact
+		}
+		identified := oneJob || job.CheckRunID != 0
+		entry.SetupOnly = identified && !names[artifact] && failedInSetup(job)
+		if !identified || !names[artifact] || !explains(job) {
 			continue
 		}
 		data, err := read(artifact)
@@ -334,7 +358,8 @@ func explains(job delivery.FetchedJob) bool {
 		case cievidence.ClassCancelled, cievidence.ClassNotCompleted:
 			return false
 		case cievidence.ClassFail:
-			if step.Name != mergebot.FailedTargetsStep || groupsFailed || !failedExactly(step.Conclusion) {
+			if groupsFailed || !failedExactly(step.Conclusion) ||
+				(step.Name != mergebot.FailedTargetsStep && !(job.Name == mergebot.CICheck && step.Name == mergebot.BazelBuildStep)) {
 				return false
 			}
 			groupsFailed = true

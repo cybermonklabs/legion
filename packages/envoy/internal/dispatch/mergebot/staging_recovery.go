@@ -13,6 +13,9 @@ type Recovery struct {
 	Works   []string // sorted job names
 }
 
+// Only the split layout has an aggregate failure which can be skipped during recovery.
+func aggregateFailureJob(name string) bool { return name == CIOKCheck }
+
 func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 	restart, setup, test := false, false, false
 	var setupWorks []string
@@ -34,7 +37,7 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 		if class == cievidence.ClassCancelled || lostStagingRunner(job) {
 			restart = true
 		}
-		if job.Name == CIOKCheck {
+		if aggregateFailureJob(job.Name) {
 			if cievidence.Conclusion(job.Conclusion).IsExactFailure() && failedInSetupOnly(failures, job.CheckRunID) {
 				setup = true
 				setupWorks = append(setupWorks, job.Name)
@@ -68,7 +71,7 @@ func recoveryOf(jobs []RunJob, failures []FailedJob) Recovery {
 			continue
 		}
 		if cievidence.Conclusion(job.Conclusion).Class() == cievidence.ClassCancelled || lostStagingRunner(job) ||
-			(cievidence.Conclusion(job.Conclusion).IsExactFailure() && job.Name != CIOKCheck) {
+			(cievidence.Conclusion(job.Conclusion).IsExactFailure() && !aggregateFailureJob(job.Name)) {
 			works = append(works, job.Name)
 		}
 	}
@@ -104,6 +107,8 @@ var stagingSetupSteps = [...]string{
 	"Run actions/setup-node",
 	"Run ./.github/actions/setup-bun",
 	"Set up Bazel",
+	"Run ./.github/actions/setup-bazel",
+	"Run actions/upload-artifact",
 
 	"Set up Bazel for the graph checks",
 	"Run actions/cache/restore",

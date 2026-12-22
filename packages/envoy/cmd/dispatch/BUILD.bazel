@@ -52,10 +52,12 @@ CHECKOUT_BUILDS = [
 # dispatch_merge_bot_runtime_test runs them all.
 # keep
 MERGE_BOT_RUNTIME = [
+    "TestMergeBotOneJobLandRead",
     "TestMergeBotResultsReadsRuntime",
     "TestMergeBotStagingRuntime",
     "TestMergeBotStagingRuntimeRecoveryOnTheNextPoll",
     "TestMergeBotPersonOrderRuntime",
+    "TestMergeGroupCIAndDispatchResultsAreIndependent",
 ]
 
 # The boot refusal rows, each on a server built without pg_textsearch preloaded or loadable, which
@@ -733,7 +735,6 @@ go_test_part(
         "//packages/envoy/cmd/merge-bot-check",
         "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
         "//packages/envoy/cmd/merge-window",
-        "//packages/envoy/internal/dispatch/mergebot:testdata/main-record.json",
     ],
     deadline = 600,
     env = {

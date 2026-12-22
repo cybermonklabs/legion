@@ -164,20 +164,16 @@ func workflowJobs(path string) ([]workflowJob, error) {
 	if err != nil {
 		return nil, err
 	}
-	triggers, err := workflowTriggers(string(data))
+	top, err := readWorkflow(string(data))
+	if err != nil {
+		return nil, err
+	}
+	triggers, err := workflowTriggers(top)
 	if err != nil {
 		return nil, err
 	}
 	if len(triggers) == 1 && triggers[0] == "workflow_call" {
 		return nil, nil
-	}
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil {
-		return nil, err
-	}
-	top, err := mappingPairs(&doc)
-	if err != nil {
-		return nil, err
 	}
 	node, found := top.values["jobs"]
 	if !found {

@@ -3,10 +3,12 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "mergebotgithub",
     srcs = [
+        "bazel_bep.go",
         "completed_attempts.go",
         "flaky_record.go",
         "flaky_record_decode.go",
         "land_writes.go",
+        "main_bep.go",
         "open_pull_requests.go",
         "reads.go",
         "removal_event.go",
@@ -35,7 +37,6 @@ go_test(
         "audit_reads_test.go",
         "broker_grants_test.go",
         "completed_attempts_test.go",
-        "flaky_record_lazy_test.go",
         "flaky_record_test.go",
         "job_conclusions_test.go",
         "land_prepare_test.go",

@@ -12,6 +12,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cievidence",
+        "//packages/envoy/internal/dispatch/mergebot",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ],
 )
@@ -25,7 +26,10 @@ go_library(
 go_test(
     name = "checks_inventory_test",
     srcs = ["checks_inventory_test.go"],
-    data = ["//:.github/workflows/ci.yaml"],
+    data = [
+        "testdata/native/50944622511/ci.yaml",
+        "//:.github/workflows/ci.yaml",
+    ],
     embed = [":runner"],
     deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
 )

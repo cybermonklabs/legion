@@ -154,7 +154,7 @@ func Build(in Input) Group {
 				out.OwnReadiness = string(readiness.Reason)
 				if readiness.Ready {
 					out.OwnReadiness = OwnReadinessReady
-				} else if readiness.Reason == LeftOutCIOKNotPassed {
+				} else if out.Check == "" && readiness.Reason == LeftOutCIOKNotPassed {
 					out.Check = CIOKCheck
 				}
 			}

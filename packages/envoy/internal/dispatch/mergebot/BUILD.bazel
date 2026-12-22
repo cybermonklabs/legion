@@ -3,6 +3,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "mergebot",
     srcs = [
+        "bazel_bep.go",
         "bot.go",
         "bot_view.go",
         "cause.go",
@@ -50,6 +51,7 @@ go_library(
         "//packages/envoy/cievidence",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",

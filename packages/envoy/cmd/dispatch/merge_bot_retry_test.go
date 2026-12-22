@@ -72,8 +72,10 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 	t.Parallel()
 	const repo = "acme/widgets"
 	key := strings.Repeat("a", 64)
-	record := []byte(`{"version":1,"repository":"acme/widgets","read_from":"2026-12-02T00:00:00Z","read_through":"2026-12-09T00:00:00Z","complete":true,"confirmed_flaky":[{"target":"//pkg:x_test","input_key":"` + key + `","main_commit":"1111111111111111111111111111111111111111","excluded_runs":[1,2,5],"confirmation":{"at":"2026-12-09T00:00:00Z","run":4,"attempt":1},"failed":{"run":1,"attempt":1},"passed":{"run":2,"attempt":1}}],"confirmed_cases":[],"failing_on_main":[]}`)
-	zipped := retryArtifact(t, "main-record.json", record)
+	record := []byte(`{"id":{"started":{}},"started":{"command":"test"}}
+{"id":{"testSummary":{"label":"//pkg:x_test"}},"testSummary":{"overallStatus":"FAILED"}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}`)
+	zipped := retryArtifact(t, "bep.json", record)
 	failed, err := json.Marshal(mergebot.FailedTargetsFile{
 		Version: mergebot.FailedTargetsVersion, Complete: true, GlobalNames: []string{"MODULE.bazel"}, GlobalDirs: []string{}, Packages: []string{"pkg"},
 		Targets: []mergebot.FailedTarget{{Label: "//pkg:x_test", Status: "FAILED", Inputs: []string{"pkg/BUILD.bazel", "pkg/x.go"}, FailedInputKeys: []string{key}}},
@@ -95,21 +97,26 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 		case "/app/installations/1/access_tokens":
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_retry_record", "expires_at": time.Now().Add(time.Hour).Format(time.RFC3339), "permissions": permissions})
-		case "/repos/" + repo + "/actions/artifacts":
+		case "/repos/" + repo + "/actions/runs/10/artifacts":
 			artifactReads.Add(1)
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "artifacts": []any{map[string]any{
-				"id": 1, "name": "main-record", "created_at": "2026-12-09T02:00:00Z", "size_in_bytes": len(zipped),
+				"id": 1, "name": "bazel-bep", "created_at": "2026-12-09T00:05:00Z", "size_in_bytes": len(zipped),
 				"digest": fmt.Sprintf("sha256:%x", sha256.Sum256(zipped)), "workflow_run": map[string]any{"id": 10},
 			}}})
 		case "/repos/" + repo + "/actions/runs/10":
-			_ = json.NewEncoder(w).Encode(map[string]any{"id": 10, "path": mergebotgithub.MainRecordWorkflow,
-				"head_branch": "main", "head_repository": map[string]any{"full_name": repo}, "status": "completed", "conclusion": "success"})
+			_, _ = fmt.Fprint(w, `{"id":10,"run_attempt":1}`)
+		case "/repos/" + repo + "/actions/runs/10/attempts/1/jobs":
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[{"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure"}]}`, strings.Repeat("c", 40))
 		case "/repos/" + repo + "/actions/artifacts/1/zip":
 			w.Header().Set("Location", "http://"+r.Host+"/retry-record")
 			w.WriteHeader(http.StatusFound)
 		case "/retry-record":
 			_, _ = w.Write(zipped)
 		case "/repos/" + repo + "/actions/workflows/ci.yaml/runs":
+			if r.URL.Query().Get("branch") == "main" {
+				_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":10,"head_sha":%q,"path":".github/workflows/ci.yaml","run_attempt":1,"event":"push","head_branch":"main","head_repository":{"full_name":%q},"status":"completed","conclusion":"failure","created_at":"2026-12-09T00:00:00Z","updated_at":"2026-12-09T00:05:00Z"}]}`, strings.Repeat("c", 40), repo)
+				return
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1, "workflow_runs": []any{map[string]any{
 				"id": 99, "run_attempt": 1, "head_sha": strings.Repeat("a", 40), "head_branch": "automation/merge-bot/019404f0-0000-7000-8000-000000000099/1",
 				"event": "push", "display_title": "merge bot staging", "path": ".github/workflows/ci.yaml", "status": "completed", "conclusion": "failure", "updated_at": "2026-12-09T02:00:00Z",
@@ -154,7 +161,7 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// First prove the boot's enabled policy admits this actual HTTP record.
+	// The enabled reader observes a target failure on main, but the artifact proves no input key.
 	enabledBoot, err := resolveBootConfig(bootEnvironment(map[string]string{"DISPATCH_MERGE_BOT_RETRY_RECORD": "on"}))
 	if err != nil {
 		t.Fatal(err)
@@ -163,8 +170,8 @@ func TestMergeBotRetryRecordOffAdmitsNothing(t *testing.T) {
 	if enabled.Flaky == nil {
 		t.Fatal("the enabled boot wires no retry policy")
 	}
-	if admitted, err := enabled.Flaky.Confirmed(t.Context(), repo, "//pkg:x_test", key, 99, failedAt); err != nil || !admitted {
-		t.Fatalf("confirming record control = %t, %v", admitted, err)
+	if admitted, err := enabled.Flaky.Confirmed(t.Context(), repo, "//pkg:x_test", key, 99, failedAt); err != nil || admitted {
+		t.Fatalf("keyless main evidence = %t, %v", admitted, err)
 	}
 	before := artifactReads.Load()
 	if before == 0 {

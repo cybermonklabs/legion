@@ -37,11 +37,12 @@ type runActor struct {
 }
 
 type job struct {
-	ID          int64  `json:"id"`
-	Name        string `json:"name"`
-	Status      string `json:"status"`
-	Conclusion  string `json:"conclusion"`
-	CheckRunURL string `json:"check_run_url"`
+	ID          int64     `json:"id"`
+	Name        string    `json:"name"`
+	Status      string    `json:"status"`
+	Conclusion  string    `json:"conclusion"`
+	CheckRunURL string    `json:"check_run_url"`
+	Steps       []runStep `json:"steps,omitempty"`
 }
 
 type ruleset struct {

@@ -71,6 +71,8 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 //     (external). A run cut or crashed before a target leaves it no result: false. Under
 //     --config=ci's --keep_going a failed build stops no target it does not reach.
 //     A missing field reads false.
+//   - targets_only: the targets came from Bazel's test summaries without input files.
+//     They name no member and cannot show the run's failures are unrelated to its changes.
 //   - reason: why complete is false, in words for a person; empty when it is true.
 //   - infrastructure: why the leg's failure may be infrastructure's, in words for a person, empty
 //     where it is not: Bazel exited with none of 0, 1 and 3, so not every target ran to a result,
@@ -123,6 +125,7 @@ var FailedStatuses = []string{"FAILED", "FAILED_TO_BUILD", "FLAKY", "REMOTE_FAIL
 type FailedTargetsFile struct {
 	Version        int            `json:"version"`
 	Complete       bool           `json:"complete"`
+	TargetsOnly    bool           `json:"targets_only,omitempty"`
 	Reason         string         `json:"reason,omitempty"`
 	Infrastructure string         `json:"infrastructure,omitempty"`
 	OOMKills       *OOMKills      `json:"oom_kills,omitempty"`
@@ -268,6 +271,18 @@ func FindCause(artifacts []FailedJob, members []MemberChange) Cause {
 			// The leg may have failed for a cause no member's change made. Its targets are still
 			// read, for the run's record, but name no member.
 			c.Unknown = fmt.Sprintf("failed-target file %d: %s, so it names no member", i+1, f.Infrastructure)
+		}
+		if f.TargetsOnly {
+			c.Complete = false
+			if c.Unknown == "" {
+				c.Unknown = "Bazel reported failed targets but not their input files"
+			}
+			for _, target := range f.Targets {
+				if slices.Contains(FailedStatuses, target.Status) {
+					c.Targets = append(c.Targets, CauseTarget{Label: target.Label, Status: target.Status})
+				}
+			}
+			continue
 		}
 		if len(f.Packages) == 0 || len(f.GlobalNames) == 0 {
 			c.Unknown = fmt.Sprintf("failed-target file %d names no packages or global files, so a removed or global file could reach a target unseen", i+1)

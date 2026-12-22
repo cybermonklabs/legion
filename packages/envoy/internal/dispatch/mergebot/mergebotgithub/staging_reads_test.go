@@ -59,6 +59,101 @@ func stagingZip(t *testing.T, name string, data []byte) []byte {
 	}
 	return out.Bytes()
 }
+
+func TestOneJobBEPRetainsFailedTargetWithoutNamingAMember(t *testing.T) {
+	for _, row := range []struct {
+		name, events, path, wantTarget string
+	}{
+		{"same package is not input evidence", oneJobTestBEP, "pkg/source.go", "//pkg:x_test"},
+		{"unrelated package", oneJobTestBEP, "pkg/other/source.go", "//pkg:x_test"},
+		{"aborted build", `{"id":{"started":{}},"started":{"command":"build"}}
+{"id":{"buildFinished":{}},"aborted":{"reason":"OUT_OF_MEMORY"},"lastMessage":true}`, "pkg/source.go", ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			zipped := stagingZip(t, "bep.json", []byte(row.events))
+			reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/repos/" + repo + "/actions/runs/100":
+					_, _ = fmt.Fprint(w, `{"id":100,"run_attempt":1}`)
+				case "/repos/" + repo + "/actions/runs/100/attempts/1/jobs":
+					_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[{"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure","check_run_url":"https://api.github.com/repos/acme/widgets/check-runs/502","steps":[{"name":"Build and test","status":"completed","conclusion":"failure"}]}]}`, head)
+				case "/repos/" + repo + "/actions/runs/100/artifacts":
+					_, _ = fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":1,"name":"bazel-bep","size_in_bytes":%d,"digest":"sha256:%x"}]}`, len(zipped), sha256.Sum256(zipped))
+				case "/repos/" + repo + "/actions/artifacts/1/zip":
+					w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+					w.WriteHeader(http.StatusFound)
+				case "/storage/1":
+					_, _ = w.Write(zipped)
+				default:
+					t.Errorf("unexpected %s", r.URL)
+					http.NotFound(w, r)
+				}
+			})
+			failures, err := reads.ForStaging(nil).FailedTargets(t.Context(), repo, mergebot.GroupRun{ID: 100, Attempt: 1, Completed: true, Conclusion: "failure"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cause := mergebot.FindCause(failures.Jobs, []mergebot.MemberChange{{Number: 2, Files: []string{row.path}}})
+			verdict, named := cause.Verdict()
+			var target string
+			if len(cause.Targets) == 1 {
+				target = cause.Targets[0].Label
+			}
+			if len(named) != 0 || verdict != mergebot.CauseSplits || target != row.wantTarget || cause.Complete && target != "" {
+				t.Fatalf("verdict %s named %v, want split and no member; target %q, want %q; cause=%+v", verdict, named, target, row.wantTarget, cause)
+			}
+			executed, err := reads.ExecutedTargets(t.Context(), repo, 100)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if row.wantTarget == "" {
+				if len(executed) != 0 {
+					t.Fatalf("aborted Bazel invocation supplied execution evidence: %+v", executed)
+				}
+			} else if len(executed) != 1 || executed[0].Label != row.wantTarget || executed[0].Status != "FAILED" || len(executed[0].Spawns) != 0 {
+				t.Fatalf("want the failed target without inferred execution keys, got %+v", executed)
+			}
+		})
+	}
+}
+
+const oneJobTestBEP = `{"id":{"started":{}},"started":{"command":"test"}}
+{"id":{"testSummary":{"label":"//pkg:x_test"}},"testSummary":{"overallStatus":"FAILED"}}
+{"id":{"buildFinished":{}},"finished":{"exitCode":{"name":"TESTS_FAILED","code":3}},"lastMessage":true}`
+
+func TestMainPushBEPDoesNotProveAKeyedRetry(t *testing.T) {
+	zipped := stagingZip(t, "bep.json", []byte(oneJobTestBEP))
+	downloaded := false
+	_, client := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/" + repo + "/actions/workflows/ci.yaml/runs":
+			if r.URL.Query().Get("branch") != "main" || r.URL.Query().Get("event") != "push" {
+				t.Errorf("listed wrong CI runs: %s", r.URL)
+			}
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"workflow_runs":[{"id":88,"head_sha":%q,"path":".github/workflows/ci.yaml","run_attempt":1,"event":"push","head_branch":"main","head_repository":{"full_name":%q},"status":"completed","conclusion":"failure","created_at":"2026-12-09T00:00:00Z","updated_at":"2026-12-09T00:05:00Z"}]}`, head, repo)
+		case "/repos/" + repo + "/actions/runs/88/attempts/1/jobs":
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"jobs":[{"name":"ci","head_sha":%q,"status":"completed","conclusion":"failure"}]}`, head)
+		case "/repos/" + repo + "/actions/runs/88":
+			_, _ = fmt.Fprint(w, `{"id":88,"run_attempt":1}`)
+		case "/repos/" + repo + "/actions/runs/88/artifacts":
+			_, _ = fmt.Fprintf(w, `{"total_count":1,"artifacts":[{"id":1,"name":"bazel-bep","size_in_bytes":%d,"digest":"sha256:%x"}]}`, len(zipped), sha256.Sum256(zipped))
+		case "/repos/" + repo + "/actions/artifacts/1/zip":
+			w.Header().Set("Location", "http://"+r.Host+"/storage/1")
+			w.WriteHeader(http.StatusFound)
+		case "/storage/1":
+			downloaded = true
+			_, _ = w.Write(zipped)
+		default:
+			t.Errorf("unexpected %s", r.URL)
+			http.NotFound(w, r)
+		}
+	})
+	confirmed, err := mergebotgithub.NewFlakyRecord(client).Confirmed(t.Context(), repo, "//pkg:x_test", strings.Repeat("a", 64), 100, recordTime("2026-12-09T01:00:00Z"))
+	if confirmed || err != nil || !downloaded {
+		t.Fatalf("confirmed=%t err=%v downloaded=%t; want the main BEP read without retry permission", confirmed, err, downloaded)
+	}
+}
+
 func TestRunJobsCountsFailedSteps(t *testing.T) {
 	t.Parallel()
 	reads, _ := stagingAPI(t, func(w http.ResponseWriter, r *http.Request) {
