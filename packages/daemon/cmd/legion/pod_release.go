@@ -14,11 +14,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 )
 
-// The operator's hand on an issue pod that no path can read (internal/api/pod_release.go): the
-// daemon keeps such a pod, tells the issue's architect and the project's controller once, and lets
-// it go only once a person confirms that its workspace may go. confirm-pod-release records that
-// confirmation under the operator's bearer, and pod-release-records reads what the daemon holds of
-// the issue's pods: each observation with the record of its two notices, and each confirmation.
+// The daemon keeps an issue pod whose workspace has no reader until a person
+// confirms its release. The confirmation command records that consent under
+// the operator's bearer. The records command shows each observation, its
+// delivery receipts, and its confirmation.
 
 // podReleaseConfirmationRoute and podReleaseRecordsRoute are the daemon's operator routes of the
 // two commands.
@@ -57,7 +56,7 @@ func newIssueConfirmPodReleaseCommand(stdout, stderr io.Writer) *cobra.Command {
 
 // newIssuePodReleaseRecordsCommand is `legion issue pod-release-records <issue>
 // --operator-token-file <file>`: what the daemon holds of the issue's pods that no path could read,
-// each observation with the record of its two notices and each confirmation, newest first. The
+// each observation with its delivery receipts and each confirmation, newest first. The
 // records outlive the pod and its decline.
 func newIssuePodReleaseRecordsCommand(stdout, stderr io.Writer) *cobra.Command {
 	cmd := &cobra.Command{

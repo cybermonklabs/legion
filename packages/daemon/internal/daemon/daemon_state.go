@@ -364,11 +364,9 @@ func (s *source) State(ctx context.Context, tx pgx.Tx) (api.State, []supervise.C
 	if s.podUpdateWaits != nil {
 		state.PodUpdateWaits = s.podUpdateWaits()
 	}
-	// Which arms of the architect-stalled reading hold for each root, read in the same snapshot
-	// by the reading the admission pass wakes the controller from (admit's ArchitectStallArms),
-	// and served on each root's own view whether or not the controller was told. It is the
-	// daemon's judgement as strandedClaims is, over records internal/projection may not read, so
-	// it is put on the views here, beside that report, rather than judged a second time anywhere.
+	// Read each root's stall conditions under the same snapshot as its other
+	// state. Use the admission reading so the state and the sweep cannot
+	// disagree about which conditions hold.
 	if s.architectStalls != nil {
 		stalls, err := s.architectStalls.ArchitectStallArms(ctx, tx)
 		if err != nil {
