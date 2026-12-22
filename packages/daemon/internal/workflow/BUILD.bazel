@@ -511,6 +511,7 @@ go_test(
         "runs_test.go",
         "s5_early_merge_red_test.go",
         "s5_merge_red_test.go",
+        "s5_take_route_test.go",
         "scope_helpers_test.go",
         "second_pull_request_test.go",
         "seed_at_test.go",
