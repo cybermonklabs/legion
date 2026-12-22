@@ -2,8 +2,7 @@
 # packages/envoy/scripts/database-skips-check.sh
 #
 # The check a Go target of packages/envoy runs after its tests pass (its `check`; bazel/go/defs.bzl
-# runs it): database-skips.sh's count, taken over this run of the one target. Which targets run it,
-# .github/ci-notes/envoy-go-tests.md#what-the-database-skip-counter-tests says. It converts the
+# runs it): check the run for unexpected database skips. It converts the
 # test's log with the Go SDK's test2json, `test2json -p <package>`, and runs database-skips.sh
 # --report over those events with --package <package> and with -run= and -skip= the target's own
 # -test.run and -test.skip, so a database skip that EXPECTED_SKIPS does not name, or a log that

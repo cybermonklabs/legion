@@ -166,7 +166,7 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
   Its extension directory must supply `vector`, contrib `btree_gin`, and `pg_textsearch` with default version **1.5.1**.
   `setup` checks their control files and shared libraries through that installation's own `pg_config`.
   It also checks `pg_textsearch--1.5.1.sql`.
-  The image definitions are `packages/daemon/docker/worker.Dockerfile` and `.github/docker/browser.Dockerfile`.
+  The worker image recipe is `packages/daemon/docker/worker.Dockerfile`.
   On another machine, install these server, client and extension files before setup.
   The harness installs or modifies none of them.
   It needs no Docker, Python, `uv`, extension compiler or wheel.

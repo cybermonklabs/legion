@@ -395,8 +395,7 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (the image pin inventory).
+# NATS fixture inputs used by other packages.
 # keep
 exports_files(
     ["test/nats-server.ts"],

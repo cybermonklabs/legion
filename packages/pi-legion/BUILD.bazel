@@ -623,8 +623,7 @@ exports_files(
     visibility = ["//visibility:private"],
 )
 
-# A file of CI's reach that .github/scripts/check-ci-images.sh reads image references out of, for
-# that check's package mode and its tests (the image pin inventory).
+# Inputs to the skill-scenario rig.
 # keep
 exports_files(
     ["scripts/skill-scenarios/rig.sh"],

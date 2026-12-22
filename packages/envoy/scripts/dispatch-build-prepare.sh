@@ -23,8 +23,7 @@
 # the build.
 #
 # prepare writes the build into <dir>, which must be absent or empty. Where DISPATCH_BUILD_CACHE
-# names directories (a colon-separated list: the entries a leg restored of
-# .github/workflows/ci-caches.yaml's dispatch-builds fill), it copies the first whose COMMIT names
+# names directories in a colon-separated list, it copies the first whose COMMIT names
 # the resolved commit and lets build-dispatch-build.sh check the copy: the script leaves a complete
 # build of that commit as it is and refuses anything else, and a refused copy is removed and built
 # instead. A cache entry's key carries the hash of build-dispatch-build.sh, so a leg restores no

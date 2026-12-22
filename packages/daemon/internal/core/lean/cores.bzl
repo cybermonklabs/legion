@@ -63,11 +63,7 @@ _ENTRY_DEADLINE = 300
 _SEEDED_DEADLINE = 1860
 _FUZZ_DEADLINE = 2100
 
-# A deep run's tags. CI's selection (.github/scripts/ci-targets/targets.py) leaves a test tagged
-# merge-group-placement off pull requests and one tagged merge-group-excluded out of merge groups,
-# so the two together run it on the scheduled run alone, held to no bar. external, as its seeds are
-# new each run: no cached result stands for it. manual keeps it out of `bazel test` over a wildcard,
-# so a developer's run of the package does not start a run of half an hour.
+# Deep runs use fresh seeds. They are opt-in targets, not part of a wildcard test run.
 DEEP_TAGS = [
     "external",
     "manual",

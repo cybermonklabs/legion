@@ -24,8 +24,7 @@ import (
 // ghHelpDir holds the real gh's help of each command the resolver's tests read, saved from gh
 // 2.98.0 (testdata/gh-help/VERSION) in a fresh configuration, one file per path, its words joined
 // by "_", and gh's own help (`gh --help`) as gh.txt. It stays beside `legion gh`, whose tests read
-// it too, with the script that saves it (testdata/regenerate-gh-help.sh) and the CI check that
-// ties its version to the worker image's gh (.github/scripts/check-gh-version.sh).
+// it too, beside testdata/regenerate-gh-help.sh.
 var ghHelpDir = filepath.Join("..", "..", "cmd", "legion", "testdata", "gh-help")
 
 // savedGhHelp answers gh's help of path from ghHelpDir as the real gh does

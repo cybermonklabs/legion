@@ -312,8 +312,7 @@ go_tagged_test(
     ],
 )
 
-# The NATS image pin, which .github/scripts/check-ci-images.sh reads as a file of CI's reach, for
-# that check's package mode and its tests (the image pin inventory).
+# Image pins used by the NATS test helper.
 # keep
 exports_files(
     [
