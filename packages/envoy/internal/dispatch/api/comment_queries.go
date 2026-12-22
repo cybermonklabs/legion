@@ -383,12 +383,12 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if _, ok := s.readsOwningDocument(w, r, comment.ArtifactID, s.writeNoRow); !ok {
-		return
-	}
 	comment, replies, err := s.readCommentThreadAround(r.Context(), s.deps.Store.Pool, who, comment)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
+		return
+	}
+	if _, ok := s.readsOwningDocument(w, r, comment.ArtifactID, s.writeNoRow); !ok {
 		return
 	}
 	read, err := s.shapeCommentThread(r.Context(), comment, replies, wantsDisplayTrees(r))
