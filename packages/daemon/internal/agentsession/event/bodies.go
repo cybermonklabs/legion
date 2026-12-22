@@ -300,12 +300,13 @@ func (c TurnCode) Valid() bool { return slices.Contains(turnCodes, c) }
 // window so a definition or skill file changed mid-window leaves the prompt cache whole. Provider
 // names the provider call that wrote a remote compaction, whose item is the event's Raw.
 type Checkpoint struct {
-	Method      Method       `json:"method"`
-	CoversToSeq int64        `json:"covers_to_seq"`
-	CoreState   []byte       `json:"core_state"`
-	WindowHead  *WindowHead  `json:"window_head,omitempty"`
-	WindowItems []Item       `json:"window_items"`
-	Provider    *ProviderRef `json:"provider,omitempty"`
+	Method      Method            `json:"method"`
+	CoversToSeq int64             `json:"covers_to_seq"`
+	CoreState   []byte            `json:"core_state"`
+	WindowHead  *WindowHead       `json:"window_head,omitempty"`
+	Definition  *WindowDefinition `json:"definition,omitempty"`
+	WindowItems []Item            `json:"window_items"`
+	Provider    *ProviderRef      `json:"provider,omitempty"`
 	// Attempts records the tried methods whose result did not become this checkpoint.
 	Attempts []Attempt `json:"attempts,omitempty"`
 	// Turn is the turn open at CoversToSeq, else the last one that ended, with its served model and
@@ -315,6 +316,13 @@ type Checkpoint struct {
 	Totals CheckpointTotals `json:"totals"`
 	// Usage is what the method that wrote this checkpoint spent.
 	Usage Usage `json:"usage"`
+}
+
+// WindowDefinition identifies the stored bytes that authorize a deployment window.
+type WindowDefinition struct {
+	Origin    string        `json:"origin"`
+	Digest    string        `json:"digest"`
+	Workspace *WorkspaceRef `json:"workspace"`
 }
 
 // WindowHead is the head of a context window's requests: its system prompt, its tools, and the

@@ -23,6 +23,7 @@ type ListTools struct {
 	Session   uuid.UUID              `json:"session"`
 	Epoch     int64                  `json:"epoch"`
 	Workspace string                 `json:"workspace"`
+	Probe     bool                   `json:"probe,omitempty"`
 	Servers   []mcpclient.ServerSpec `json:"servers"`
 }
 
@@ -68,7 +69,17 @@ func (e *Executor) ListTools(ctx context.Context, l ListTools) ([]mcpclient.Serv
 	defer stop()
 	out := make([]mcpclient.ServerTools, 0, len(l.Servers))
 	for _, spec := range l.Servers {
-		out = append(out, e.mcp.List(ctx, mcpclient.ConnKey{Server: spec.Name, Workspace: e.cfg.Workdir}, spec))
+		key := mcpclient.ConnKey{Server: spec.Name, Workspace: e.cfg.Workdir}
+		if l.Probe {
+			key.Discovery = uuid.New()
+		}
+		listed := e.mcp.List(ctx, key, spec)
+		if l.Probe {
+			if err := e.mcp.Close(key); err != nil {
+				return nil, fmt.Errorf("close MCP discovery for %q: %w", spec.Name, err)
+			}
+		}
+		out = append(out, listed)
 	}
 	return out, nil
 }

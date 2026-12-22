@@ -56,6 +56,8 @@ type session struct {
 	extensionErr     error
 	bundleSkills     []agentdef.Skill
 	bundleAgents     []agentdef.Definition
+	probeMCP         bool // Only set on an isolated replacement-window candidate.
+	pendingWindow    *windowActivation
 
 	state core.State
 	// fed is the newest seq the driver has fed to Step, or read up to.
@@ -91,6 +93,12 @@ type session struct {
 	callID   string
 	mcpDone  chan mcpCallResult
 	mcpCalls map[core.CallID]context.CancelFunc
+}
+
+type windowActivation struct {
+	seq      int64
+	next     *session
+	revision *event.WindowDefinition
 }
 
 type snap struct {
@@ -316,7 +324,7 @@ func (s *session) resume() error {
 		if err != nil {
 			return err
 		}
-		if err := s.writeEvent(open); err != nil {
+		if err := s.commitWindow(open, s); err != nil {
 			return err
 		}
 	}
@@ -343,14 +351,19 @@ func (s *session) setup() {
 	if spec.Parent == nil && s.depth == 0 {
 		s.depth = s.d.cfg.Depth
 	}
-	def, err := s.definition()
+	def, err := s.activeDefinition()
 	if err != nil {
 		s.setupErr = fmt.Errorf("agent %q: %w", spec.Agent, err)
 		s.def = agentdef.Definition{Compaction: slices.Clone(agentdef.DefaultCompaction)}
 		s.base = s.d.tools.Allowed([]string{}, s.bound)
 		return
 	}
-	def.Raw = nil
+	s.configureDefinition(def)
+}
+
+func (s *session) configureDefinition(def agentdef.Definition) {
+	var err error
+	spec := s.head.Spec
 	s.def = def
 	s.extensionErr = s.resolveExtensions()
 	s.base = s.d.tools.Allowed(def.Tools, s.bound)
@@ -371,6 +384,9 @@ func (s *session) setup() {
 // definition reads either the current deployment file or the exact bytes pinned at creation.
 func (s *session) definition() (agentdef.Definition, error) {
 	spec := s.head.Spec
+	if spec.HasClientDefinition() && spec.AgentDigest == "" {
+		return agentdef.Definition{}, errors.New("embedded definition has no pinned body")
+	}
 	if spec.AgentDigest != "" {
 		_, body, err := s.log().AgentDefinition(s.ctx(), spec.AgentDigest)
 		if err != nil {
@@ -403,16 +419,113 @@ func (s *session) definition() (agentdef.Definition, error) {
 			return agentdef.Definition{}, err
 		}
 	}
-	if def.Path != "" {
-		digest := fmt.Sprintf("sha256:%x", sha256.Sum256(def.Raw))
-		if def.Path != s.head.DefinitionOrigin || digest != s.head.DefinitionDigest {
-			if err := s.log().RecordAgentDefinition(s.ctx(), s.id, s.lease.epoch, def.Path, digest); err != nil {
-				return agentdef.Definition{}, err
-			}
-			s.head.DefinitionOrigin, s.head.DefinitionDigest = def.Path, digest
-		}
+	return def, nil
+}
+
+// activeDefinition restores the stored revision of a window, not whatever is on disk
+// when a new lease starts. Old checkpoints did not necessarily store the body.
+func (s *session) activeDefinition() (agentdef.Definition, error) {
+	h := s.head
+	if h.Spec.AgentDigest != "" || h.DefinitionDigest == "" || h.CheckpointSeq == 0 {
+		return s.definition()
+	}
+	_, raw, err := s.log().AgentDefinition(s.ctx(), h.DefinitionDigest)
+	if err == nil {
+		def, err := agentdef.Parse(raw)
+		def.Path = h.DefinitionOrigin
+		return def, err
+	}
+	if !errors.Is(err, sessionlog.ErrNoDefinition) {
+		return agentdef.Definition{}, err
+	}
+	def, err := s.definition()
+	if err != nil {
+		return agentdef.Definition{}, err
+	}
+	if def.Path != h.DefinitionOrigin || definitionDigest(def.Raw) != h.DefinitionDigest {
+		return agentdef.Definition{}, errors.New("the active legacy window's definition is no longer available")
 	}
 	return def, nil
+}
+
+func definitionDigest(body []byte) string {
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(body))
+}
+
+// replacementWindow resolves a candidate without installing it on the active session.
+// In particular pinned definitions never read a deployment file, even if its name matches.
+func (s *session) replacementWindow() *session {
+	if s.head.Spec.AgentDigest != "" || s.head.Spec.HasClientDefinition() {
+		return s
+	}
+	def, err := s.definition()
+	if err != nil {
+		return s
+	}
+	next := &session{d: s.d, lease: s.lease, id: s.id, head: s.head, workspace: s.workspace,
+		bound: s.bound, inheritedHooks: s.inheritedHooks, clientServers: s.clientServers}
+	next.configureDefinition(def)
+	if next.setupErr != nil || next.extensionErr != nil {
+		return s
+	}
+	// An unchanged definition can refresh the tools listed by its existing servers. A
+	// replacement gets disposable discovery connections, never the active call connections.
+	next.probeMCP = def.Path != s.head.DefinitionOrigin || definitionDigest(def.Raw) != s.head.DefinitionDigest
+	return next
+}
+
+func (s *session) commitWindow(ev event.Event, next *session) error {
+	def := next.def
+	var revision *event.WindowDefinition
+	if s.head.Spec.AgentDigest == "" && !s.head.Spec.HasClientDefinition() && def.Path != "" &&
+		next.setupErr == nil && next.extensionErr == nil {
+		digest := definitionDigest(def.Raw)
+		cp := s.window.Checkpoint
+		if cp == nil || cp.Definition == nil || digest != s.head.DefinitionDigest || def.Path != s.head.DefinitionOrigin {
+			stored, err := s.log().PutAgentDefinition(s.ctx(), s.head.Spec.Agent, def.Raw)
+			if err != nil {
+				return err
+			}
+			if stored != digest {
+				return errors.New("stored window definition has a different digest")
+			}
+		}
+		revision = &event.WindowDefinition{Origin: def.Path, Digest: digest, Workspace: next.workspace}
+		body, err := event.Decode[event.Checkpoint](ev.Body)
+		if err != nil {
+			return err
+		}
+		body.Definition = revision
+		ev, err = event.New(event.KindCheckpoint, event.AuthorDriver, body)
+		if err != nil {
+			return err
+		}
+	}
+	seq, err := s.commit(ev)
+	if err != nil {
+		return err
+	}
+	s.pendingWindow = &windowActivation{seq: seq, next: next, revision: revision}
+	return s.catchUp()
+}
+
+// activateWindow runs at the checkpoint in log order, before effects from its window.
+func (s *session) activateWindow(seq int64) {
+	a := s.pendingWindow
+	if a == nil || a.seq != seq {
+		return
+	}
+	s.pendingWindow = nil
+	next, revision := a.next, a.revision
+	if revision != nil {
+		s.head.DefinitionOrigin, s.head.DefinitionDigest = revision.Origin, revision.Digest
+	}
+	if next != s {
+		s.def, s.routes, s.reqHead, s.base = next.def, next.routes, next.reqHead, next.base
+		s.extensionHooks, s.extensionServers = next.extensionHooks, next.extensionServers
+		s.bundleSkills, s.bundleAgents = next.bundleSkills, next.bundleAgents
+		s.setupErr, s.extensionErr = next.setupErr, next.extensionErr
+	}
 }
 
 // refreshAllowed sets the tools the session may call now, after its window or workspace changed.
@@ -442,23 +555,12 @@ func (s *session) placeable(names []string) []string {
 	})
 }
 
-// newWindowHead is the head of a window that opens now: the system prompt and tools read afresh
-// from the agent definition, the skill files, the session's authority and its workspace. Within
-// the window every request keeps it, so a file changed mid-window leaves the prompt cache whole.
-// A definition that cannot be read now leaves the head read on acquire.
+// newWindowHead builds the prompt and tools from one resolved authority. Call it on the
+// replacement candidate when opening a new window.
 func (s *session) newWindowHead() event.WindowHead {
-	head, base := s.reqHead, s.base
-	defined := s.def.Tools
-	if def, err := s.definition(); err == nil {
-		if skills, err := agentdef.LoadSkills(s.d.cfg.SkillDirs, def.Skills, s.bundleSkills...); err == nil {
-			head = reqctx.Head{Role: def.Prompt, Rules: s.d.cfg.Rules, Skills: skills}
-			base = s.d.tools.Allowed(def.Tools, s.bound)
-			defined = def.Tools
-		}
-	}
-	result := reqctx.WindowHead(head, s.d.tools.Specs(s.placeable(base)))
+	result := reqctx.WindowHead(s.reqHead, s.d.tools.Specs(s.placeable(s.base)))
 	if s.extensionErr == nil && s.d.mcp.windowHead != nil {
-		result = s.d.mcp.windowHead(s, result, defined)
+		result = s.d.mcp.windowHead(s, result, s.def.Tools)
 	}
 	return result
 }
@@ -599,6 +701,7 @@ func (s *session) feed(ev event.Event, act, inWindow bool) error {
 				return fmt.Errorf("checkpoint seq %d: %w", ev.Seq, err)
 			}
 			s.window = w
+			s.activateWindow(ev.Seq)
 			s.hookHistory.checkpoint = ev.Seq
 			s.refreshAllowed()
 		case event.KindWorkspaceSet:
