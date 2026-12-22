@@ -1813,7 +1813,7 @@ func TestIdentifierRecoveryFillPassAgainstARealFill(t *testing.T) {
 		}
 		return count
 	}
-	binary := cmdtest.Build(t, "envoy-dispatch")
+	binary := cmdtest.Build(t, "envoy-dispatch", serverTag)
 	in := recoveryInputs{EvidenceDir: t.TempDir(), WarningBin: binary, HeadBin: binary, FillPass: idRefRecoveryFillForced}
 	record, report := newRecoveryFillRecord(in), &recoveryEvidenceReport{}
 	runs := 0
