@@ -313,7 +313,7 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	if !errors.As(err, &refusal) || refusal.Code != "23514" || refusal.ConstraintName != constraint {
 		t.Fatalf("the suspension answered %v, want the server's 23514 naming %s", err, constraint)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 
 	lines := loggedMessages(t, rig.logs.String(), supervise.RefusedWriteLine)
 	if len(lines) != 1 {
@@ -381,7 +381,7 @@ func TestARealConstraintRefusalOfASuspendLeavesTheClaimAndItsProcessAsStored(t *
 	if err := rig.handle(claim.RoleImplementer, supervise.RequestSuspend{Claim: token, By: supervise.SuspendedByOperator}); err != nil {
 		t.Fatalf("the second suspension answered %v", err)
 	}
-	machine.Wait()
+	testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
 	if held, stored := rig.held(claim.RoleImplementer), rig.stored(claim.RoleImplementer); held != supervise.StateSuspended || stored != supervise.StateSuspended {
 		t.Fatalf("after the second suspension memory reads %s and the row %s, want both suspended", held, stored)
 	}
