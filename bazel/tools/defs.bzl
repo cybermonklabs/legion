@@ -175,6 +175,14 @@ TOOLS = {
     # ARG WATCHMAN_TOOL and ARG WATCHMAN_SHA256 (.github/ci-tools.yaml's watchman rows): on PATH,
     # so a test that starts a watchman, or runs a jj that asks for one, runs that binary.
     "watchman": struct(path = ["//bazel/tools:watchman"]),
+    # SeaweedFS 3.97's weed, the release archive MODULE.bazel pins for each CPU type
+    # (//bazel/seaweedfs:weed, the binary the Go tests' file store runs): on PATH, for a script that
+    # starts its own `weed server` and drives it with `weed shell`.
+    "weed": struct(path = ["//bazel/seaweedfs:weed"]),
+    # Ubuntu 24.04's wget with the libpsl, libidn2, libunistring, libpcre2 and OpenSSL it links
+    # (bazel/deb, the wget package): its wrapper's directory first on PATH, for
+    # packages/envoy/internal/tests3/one-collection.sh, which asks a SeaweedFS master with it.
+    "wget": struct(path = ["@wget//:wget"]),
 }
 
 _LINUX_AMD64 = "@rules_go//go/platform:linux_amd64"

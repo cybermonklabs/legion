@@ -1156,6 +1156,8 @@ _WITNESS_SERVER_ENV = {"DISPATCH_TEST_PROCESS_HEARTBEAT": "1s"}
 # their results and reports. A group's data is its import closure with what the closure's modules
 # open by path (its :e2e_<id>_closure directory), its stub specs' recordings and its stack's built
 # app and programs.
+# Real-stack groups start their file store with the declared SeaweedFS and query its master with
+# the declared wget. Both tools come from Bazel, not the browser image or host.
 # The browser population index reads these generated targets. The script
 # census reads only literal Bun commands written in this BUILD file.
 _browser_group_test = bun_script_test
@@ -1217,7 +1219,7 @@ _browser_group_test = bun_script_test
             "e2e-shard:%d" % group["number"],
             "exclusive-if-local",
         ],
-        tools = ["postgresql"] if group["mode"] == "real" else [],
+        tools = ["postgresql", "weed", "wget"] if group["mode"] == "real" else [],
     )
     for group in _BROWSER_GROUPS_RUN
 ]

@@ -1000,6 +1000,15 @@ alpine_tools(
     arch = "aarch64",
 )
 
+# wget, Ubuntu 24.04's build that the runner images install, with the libpsl, libidn2,
+# libunistring, libpcre2 and OpenSSL it links, without a host apt install (bazel/tools/defs.bzl's
+# wget tool): the master's /dir/status read of packages/envoy/internal/tests3/one-collection.sh.
+deb_package(
+    name = "wget",
+    executables = {"wget": "usr/bin/wget"},
+    package = "wget",
+)
+
 # The commits of the earlier Dispatch builds the two-build tests run beside this tree, as
 # @dispatch_build_pins//:pins.bzl's PINS, from packages/envoy/scripts/dispatch-build-pins.txt
 # (bazel/dispatch_pins.bzl), for the builds of packages/envoy/scripts/BUILD.bazel.
