@@ -878,9 +878,11 @@ theorem moveOnPrimary_ids (st : Stepping) (j : Nat) (c : Handoff) (n : Notice) (
 
 private theorem same_ciTell (x : Stepping) (place : Int64) (t : Task) (why : String) : Same x (ciTell x place t why) := by
   unfold ciTell
-  split
-  · exact Same.refl _
-  · exact same_emit _ _
+  cases h : stepAt t place with
+  | mk step held =>
+    cases held <;> simp only [Bool.not_false, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    · exact Same.refl _
+    · exact same_emit _ _
 
 private theorem ciTell_tasks (x : Stepping) (place : Int64) (t : Task) (why : String) :
     (ciTell x place t why).s.tasks = x.s.tasks :=
@@ -889,9 +891,11 @@ private theorem ciTell_tasks (x : Stepping) (place : Int64) (t : Task) (why : St
 private theorem same_ciOwner (x : Stepping) (t : Task) (head check detail : String) :
     Same x (ciOwner x t head check detail) := by
   unfold ciOwner
-  split
-  · exact Same.refl _
-  · exact ⟨rfl, rfl, rfl, [_], rfl⟩
+  by_cases h : x.s.told.contains (ciMark x.s t ToldCIFailure head check) = true
+  · simp only [h, ↓reduceIte]
+    exact Same.refl _
+  · simp only [h, ↓reduceIte]
+    exact ⟨rfl, rfl, rfl, [_], rfl⟩
 
 private theorem ciOwner_tasks (x : Stepping) (t : Task) (head check : String) :
     (ciOwner x t head check).s.tasks = x.s.tasks :=
@@ -954,12 +958,12 @@ private theorem afterCIFix_frame (x : Stepping) (i : Nat)
     (hi : i < x.s.tasks.length) (hn : (x.s.tasks.map (·.id)).Nodup) :
     Frame i x (afterCIFix x i) := by
   unfold afterCIFix
-  simp only [Id.run_bind, Id.run_pure, id_pure, id_run, id_bind]
+  dsimp only [Id.run, pure, bind]
   split
   · split
     · exact Frame.refl _ _
     · split
-      · split <;> exact returnAfterCI_frame _ _ _ _ _ hi hn rfl
+      · split <;> apply returnAfterCI_frame <;> first | exact hi | exact hn | rfl
       · split <;> split
         all_goals
           first
@@ -980,12 +984,12 @@ private theorem addFixChecks_ids (x : Stepping) (i : Nat) (f : CIFix) (t : Task)
     rw [← hloop]
     refine forIn_inv' (fun p : Stepping × CIFix => p.1.s.tasks = x.s.tasks) _ ?_ _ _ rfl
     rintro check ⟨a, fix⟩ ha
-    simp only [Id.run_bind, Id.run_pure]
+    dsimp only [Id.run, pure, bind]
     repeat' split
     all_goals
       exact ⟨_, Or.inl rfl, by simpa only [ciTell_tasks] using ha⟩
   obtain ⟨a, fix⟩ := y
-  dsimp only at hY ⊢
+  dsimp only [Id.run, pure, bind] at hY ⊢
   have hm : (putTask a.s.tasks i { t with ciFix := some fix }).map (·.id) = x.s.tasks.map (·.id) := by
     rw [hY]
     exact map_id_set ht
@@ -993,7 +997,7 @@ private theorem addFixChecks_ids (x : Stepping) (i : Nat) (f : CIFix) (t : Task)
   · exact hm
   · split
     · exact hm
-    · simp only [(same_rememberRunningAgent _ _ _ _).1]
+    · dsimp only [owe]
       simp only [putTask, List.set_set]
       rw [hY]
       exact map_id_set ht
@@ -1009,11 +1013,11 @@ private theorem ciAttester_ids (x : Stepping) (i : Nat) (t : Task) (head : Strin
     rw [← hloop]
     refine forIn_inv' (fun p : Stepping × List String => p.1.s.tasks = x.s.tasks) _ ?_ _ _ rfl
     rintro check ⟨a, fresh⟩ ha
-    simp only [Id.run_bind, Id.run_pure]
+    dsimp only [Id.run, pure, bind]
     repeat' split
     all_goals exact ⟨_, Or.inl rfl, by simpa only [ciOwner_tasks] using ha⟩
   obtain ⟨a, fresh⟩ := y
-  dsimp only at hY ⊢
+  dsimp only [Id.run, pure, bind] at hY ⊢
   split
   · rw [hY]
   · split
@@ -1039,6 +1043,9 @@ private theorem tellCIStepFailures_tasks (x : Stepping) (t : Task) (head : Strin
   unfold tellCIStepFailures
   apply foldl_tasks
   intro h check
+  change (if h.s.told.contains (ciMark h.s t ToldCIStep head (appendInt entry 0 ++ ":" ++ check)) then h
+    else ciTell { h with s.told := putTold h.s.told (ciMark h.s t ToldCIStep head (appendInt entry 0 ++ ":" ++ check)) }
+      place t (ciBrief t head [check])).s.tasks = h.s.tasks
   split <;> simp only [ciTell_tasks]
 
 private theorem settleTaskCIWithoutFix_ids (x : Stepping) (i : Nat) (t : Task) (head : String)
@@ -1046,7 +1053,7 @@ private theorem settleTaskCIWithoutFix_ids (x : Stepping) (i : Nat) (t : Task) (
     (ht : (x.s.tasks.getD i default).id = t.id) :
     (settleTaskCIWithoutFix resumeCIPass x i t head failed).s.tasks.map (·.id) = x.s.tasks.map (·.id) := by
   unfold settleTaskCIWithoutFix
-  simp only [Id.run_bind, Id.run_pure]
+  dsimp only [Id.run, pure, bind]
   split
   · split
     · exact resumeCIPass_ids _ _ _ hi hn
@@ -1063,18 +1070,16 @@ private theorem settleTaskCIWithoutFix_ids (x : Stepping) (i : Nat) (t : Task) (
               rw [← hloop]
               refine forIn_inv' (fun p : Stepping × List String => p.1.s.tasks = x.s.tasks) _ ?_ _ _ rfl
               rintro check ⟨a, fresh⟩ ha
-              simp only [Id.run_bind, Id.run_pure]
+              dsimp only [Id.run, pure, bind]
               repeat' split
               all_goals exact ⟨_, Or.inl rfl, by simpa only [ciOwner_tasks] using ha⟩
             obtain ⟨a, fresh⟩ := y
-            dsimp only at hY ⊢
+            dsimp only [Id.run, pure, bind] at hY ⊢
             split
             · rw [hY]
-            · have h := addFixChecks_ids a i
-                  { (default : CIFix) with place := (t.line.findIdx? (·.implements)).elim 0
-                        (fun n => Int64.ofNat (n + 1)), head, claim := claimOf a.s t
-                        ((t.line.findIdx? (·.implements)).elim 0 (fun n => Int64.ofNat (n + 1))) }
-                  t fresh (by rwa [hY])
+            · let first : Int64 := (t.line.findIdx? (·.implements)).elim 0 (fun n => Int64.ofNat (n + 1))
+              let fix : CIFix := { (default : CIFix) with place := first, head, claim := claimOf a.s t first }
+              have h := addFixChecks_ids a i fix t fresh (by rwa [hY])
               rw [hY] at h
               repeat' split <;> simpa only [ciTell_tasks] using h
           · rfl

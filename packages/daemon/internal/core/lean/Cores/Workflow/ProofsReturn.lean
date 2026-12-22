@@ -189,20 +189,19 @@ theorem taskOf_found_of_ids {a b : List Task} (h : a.map (·.id) = b.map (·.id)
 theorem integrationAttestationTargets_congr {a b : List Task} {t u : Task}
     (hids : a.map (·.id) = b.map (·.id)) (hn : t.needs = u.needs)
     (ht : t.attestationTargets = u.attestationTargets)
-    (hi : implementationInputs a t = implementationInputs b u) :
+    (hi : ∀ id, implements (taskOf a id).1 = implements (taskOf b id).1) :
     integrationAttestationTargets a t = integrationAttestationTargets b u := by
-  cases he : u.attestationTargets with
-  | none => simpa only [integrationAttestationTargets, ht.trans he, he] using hi
-  | some explicit =>
-    simp only [integrationAttestationTargets, ht.trans he, he, hn, taskOf_found_of_ids hids]
+  cases he : u.attestationTargets <;>
+    simp only [integrationAttestationTargets, ht.trans he, he, hn, taskOf_found_of_ids hids, hi]
+    <;> rfl
 
 theorem integrationAttestationTargets_mem {tasks : List Task} {t : Task} {id : String}
     (h : id ∈ integrationAttestationTargets tasks t) : id ∈ tasks.map (·.id) := by
   cases ht : t.attestationTargets with
-  | none => exact implementationInputs_mem tasks t id (by simpa only [integrationAttestationTargets, ht] using h)
+  | none => simp [integrationAttestationTargets, ht] at h
   | some explicit =>
     simp only [integrationAttestationTargets, ht, List.mem_filter, Bool.and_eq_true] at h
-    have hok := h.2.2
+    have hok := h.2.1.2
     unfold taskOf at hok
     rw [taskIndex_eq] at hok
     cases hi : firstIndex id (tasks.map (·.id)) with
@@ -1844,6 +1843,7 @@ def returnExample : Stepping :=
                            { (default : LineStep) with role := "tester" }] },
                 { (default : Task) with
                   id := "b", «at» := 1, state := TaskRunning, needs := ["a"],
+                  attestationTargets := some ["a"],
                   line := [{ (default : LineStep) with role := "auditor", attests := true }] }],
       evidence := [{ (default : Attestation) with
                      task := "a", attester := "b", position := 1, verdict := VerdictFail }] },
@@ -1899,7 +1899,7 @@ theorem returnInputTrace_coverage :
 def returnDuplicateExample : Stepping :=
   { returnExample with s := { returnExample.s with
       tasks := [{ returnExample.s.tasks.getD 0 default with id := "b" },
-                { returnExample.s.tasks.getD 1 default with needs := ["b"] }],
+                { returnExample.s.tasks.getD 1 default with needs := ["b"], attestationTargets := some ["b", "b"] }],
       evidence := [{ (default : Attestation) with
                      task := "b", attester := "b", position := 1, verdict := VerdictFail }] } }
 

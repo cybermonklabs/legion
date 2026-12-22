@@ -178,12 +178,12 @@ the wait's release owes a fresh entry). -/
 def AttestWaitCause (s : State) (e : Event) (o : Owed) : Prop :=
   MergeEntered s e o.task (o.place + 1) ∧ C5Frames.RoleNamed s o.task o.place o.role
 
-/-- The step moves `o`'s task off `o`'s place: the event enters that task at another place (`C5Frames.EnteredByEvent`),
-in a state whose tasks have distinct ids. LEGION's decision of 2026-12-19 04:37:14Z (#10082 design row 3): an owe at a
-place is mooted, no longer wanted, in the same step its task leaves that place by any move (a move on, a return to
-another place, an input's return), so no obligation outlives its task's standing. -/
+/-- An ordinary move withdraws the owe of the place it leaves. `ci_fix.go:324-350` also withdraws the
+matching merge owe when it returns the task to its first attester, without requiring a different place. -/
 def LeaveCause (s : State) (e : Event) (o : Owed) : Prop :=
-  C5Frames.DistinctTasks s → ∃ p, p ≠ o.place ∧ C5Frames.EnteredByEvent s e o.task p
+  (C5Frames.DistinctTasks s → ∃ p, p ≠ o.place ∧ C5Frames.EnteredByEvent s e o.task p) ∨
+    (e.kind = EventTesting ∧ e.testing.cause = CauseMergeReturn ∧
+      ∃ p, C5Frames.CIMergeReturnEntry s e.testing.wait o.task o.place p)
 
 /-- `o` is owed for a run a settle ends: an `end_step` of `o`'s task, role and entry, `stopped`, at a `Settle` or
 a `SettleStart`, where `o`'s entry is above 0 (`doc.go`, "A Settle at time t": "each task Owed still holds for it
@@ -2069,11 +2069,9 @@ theorem int64_add_one_ne (x : Int64) : x + 1 ≠ x := by
   simp at h2
   omega
 
-/-- The withdrawal of the place a task leaves (LEGION's decision of 2026-12-19 04:37:14Z): each start it moots, no
-longer wanted, is owed to the task `id` at `p`, which the event moves that task off (`hleft`: it enters it at another
-place). -/
-theorem ok_moot_left {st : Stepping} {id : String} {p : Int64} (h : Ok s e A st)
-    (hleft : C5Frames.DistinctTasks s → ∃ q, q ≠ p ∧ C5Frames.EnteredByEvent s e id q) :
+/-- Withdraw the owes at a task/place where the event has authority to make them no longer wanted. -/
+theorem ok_moot_place {st : Stepping} {id : String} {p : Int64} (h : Ok s e A st)
+    (hcause : ∀ o : Owed, o.task = id → o.place = p → LeaveCause s e o) :
     Ok s e A (mootOwed st (fun o => o.task == id && o.place == p) Core.NoLongerWanted) := by
   refine ok_of_block (m := fun o => o.task == id && o.place == p) (by_ := Core.NoLongerWanted) (tail := []) h
     ?_ ?_ ?_ ?_ ?_ trivial (by simp) ?_ ?_ ?_ (WaitersFrom.of_eq (by simp only [mootOwed_eq]))
@@ -2087,11 +2085,24 @@ theorem ok_moot_left {st : Stepping} {id : String} {p : Int64} (h : Ok s e A st)
     exact Or.inl ho.1
   · intro o _ hmo
     simp only [Bool.and_eq_true, beq_iff_eq] at hmo
-    refine Or.inr (Or.inr ⟨rfl, fun hd => ?_⟩)
-    obtain ⟨q, hq, hE⟩ := hleft hd
-    exact ⟨q, by rw [hmo.2]; exact hq, by rw [hmo.1]; exact hE⟩
+    exact Or.inr (Or.inr ⟨rfl, hcause o hmo.1 hmo.2⟩)
   · simpa only [mootOwed_eq] using h.lines
   · simpa only [mootOwed_eq] using h.pull
+
+/-- An ordinary move withdraws the existing owe as it leaves its place. -/
+theorem ok_moot_left {st : Stepping} {id : String} {p : Int64} (h : Ok s e A st)
+    (hleft : C5Frames.DistinctTasks s → ∃ q, q ≠ p ∧ C5Frames.EnteredByEvent s e id q) :
+    Ok s e A (mootOwed st (fun o => o.task == id && o.place == p) Core.NoLongerWanted) :=
+  ok_moot_place h fun o hi hp => Or.inl fun hd => by
+    rw [hi, hp]
+    exact hleft hd
+
+/-- The CI command withdraws its merge entry's owes under the same guards that authorize its attester entry. -/
+theorem ok_moot_mergeReturn {st : Stepping} {id : String} {p target : Int64} (h : Ok s e A st)
+    (he : e.kind = EventTesting) (hc : e.testing.cause = CauseMergeReturn)
+    (hentry : C5Frames.CIMergeReturnEntry s e.testing.wait id p target) :
+    Ok s e A (mootOwed st (fun o => o.task == id && o.place == p) Core.NoLongerWanted) :=
+  ok_moot_place h fun o hi hp => Or.inr ⟨he, hc, target, by rw [hi, hp]; exact hentry⟩
 
 /-- A return's leaving of its place (`leftFrom`): to another place, the withdrawal `ok_moot_left` keeps, where the
 event enters the task at another place (`hleft`); to its own place, nothing. -/

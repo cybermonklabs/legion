@@ -360,7 +360,7 @@ theorem enteredAs_put (st : Stepping) (k : Nat) (u t : Task) (c : Handoff) (reas
     (A : List Effect) (hX : (st.s.tasks.getD k default).id = u.id) (hid : u.id = t.id)
     (hl : u.line = t.line) (hat : u.«at» = t.«at»)
     (h : EnteredAs { st with s.tasks := putTask st.s.tasks k u } u c reason ended A) :
-    EntryEffects st t (BusyAfterWrite st k u) c reason ended A := by
+    EntryEffects st t (EnterExact.BusyAfterWrite st k u) c reason ended A := by
   have hs : stepAt u u.«at» = stepAt t t.«at» := by rw [hat, stepAt_congr hl]
   have hCH : ChildrenHold { st.s with tasks := putTask st.s.tasks k u } u ended.phase ↔
       ChildrenHold st.s t ended.phase := by
@@ -368,7 +368,7 @@ theorem enteredAs_put (st : Stepping) (k : Nat) (u t : Task) (c : Handoff) (reas
     rw [hs]
     simp [putTask]
   unfold EnteredAs EntryEffects at h
-  unfold EntryEffects BusyAfterWrite
+  unfold EntryEffects EnterExact.BusyAfterWrite
   simp only [mootOf_put st k u t _ _ hid hat] at h
   dsimp only at h ⊢
   rw [hCH, hs, hid, hat] at h
@@ -384,6 +384,7 @@ theorem enteredAs_owed_sub {X Y : Stepping} {t : Task} {c : Handoff} {reason : S
   unfold EnteredAs EntryEffects at h ⊢
   obtain ⟨hC, hB, hR⟩ := h
   rw [hS] at hC hB hR
+  dsimp only [forgetRunningAgent, leftAgents, taskFix, Busy, RunsAs, RunsUnder, WaitsAs, WaitValid, firstWithId] at hB hR ⊢
   refine ⟨fun hc => hC hc, fun hc hb => ?_, fun hc hb => ?_⟩
   · obtain ⟨ms, aa, op, tail, h1, h2, h3, h4, h5, h6⟩ := hB hc hb
     exact ⟨ms, aa, op, tail, h1, fun x hx => mootOf_owed_sub hS hsub (h2 x hx), h3, h4, h5, h6⟩

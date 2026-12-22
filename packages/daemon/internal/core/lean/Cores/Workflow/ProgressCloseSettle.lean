@@ -604,11 +604,11 @@ theorem implementationInputs_view (tasks : List Task) {x y : Task} (h : SameView
 
 theorem integrationAttestationTargets_view (tasks : List Task) {x y : Task} (h : SameView x y) :
     integrationAttestationTargets tasks y = integrationAttestationTargets tasks x :=
-  integrationAttestationTargets_congr rfl h.2.2.1 h.targets (implementationInputs_view tasks h)
+  integrationAttestationTargets_congr rfl h.2.2.1 h.targets (fun _ => rfl)
 
 theorem integrationAttestationTargets_agree {a b : List Task} (h : ViewsAgree a b) (t : Task) :
     integrationAttestationTargets b t = integrationAttestationTargets a t :=
-  integrationAttestationTargets_congr h.ids rfl rfl (implementationInputs_agree h t)
+  integrationAttestationTargets_congr h.ids rfl rfl (fun id => implements_of_view (h.find id).2)
 
 theorem lastImplementation_view {x y : Task} (h : SameView x y) : lastImplementation y = lastImplementation x := by
   unfold lastImplementation; rw [h.2.1]

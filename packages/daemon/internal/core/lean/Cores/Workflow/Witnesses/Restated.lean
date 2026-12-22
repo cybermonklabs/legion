@@ -67,7 +67,8 @@ theorem held_pass_ends_run :
     (passAttested gatedStepping 0).1 = true ∧
     (passAttested gatedStepping 0).2.effects = [{ (default : Effect) with
       id := 1, kind := EffectReadInputs, inputs := { task := "a", attempt := 0, position := 2, entry := 1 } }] ∧
-    (moveOn gatedStepping 0 default default default).effects.map (·.kind) = [EffectReadInputs, EffectEndStep] ∧
+    (moveOn gatedStepping 0 default default { (default : StepRecord) with role := Tester }).effects.map (·.kind) =
+      [EffectReadInputs, EffectEndStep] ∧
     let out := step gatedState (NewReport 200 gatedReport)
     (out.1.tasks.getD 0 default).«at» = 2 ∧ (out.1.tasks.getD 0 default).state = TaskRunning ∧
     (out.1.tasks.getD 0 default).wait = WaitAttestation ∧ out.1.owed = [] ∧
@@ -89,6 +90,7 @@ def lateState : State := { (default : State) with
       line := [lineStep Implementing Implementer "i" true] },
     { (default : Task) with
       id := "d", «at» := 1, state := TaskRunning, wait := WaitAttestation, needs := ["a"],
+      attestationTargets := some ["a"],
       line := [{ (lineStep Reviewing Reviewer "v") with attests := true }] }],
   runs := [lateRun "a" Implementer "i", lateRun "d" Reviewer "v"],
   rows := [{ (default : Row) with

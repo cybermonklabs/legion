@@ -258,6 +258,15 @@ def ReleaseEntry (s : State) (task : String) (place : Int64) : Prop :=
   ∃ t ∈ s.tasks, t.id = task ∧ ((stepAt t place).1.phase = Retro ∨
     (stepAt t place).1.phase = Merging ∧ (t.line.any fun step => step.phase == Retro) = false)
 
+/-- `ci_fix.go:324-350`: the merge-return command for this merge's entry and head enters its first attester. -/
+def CIMergeReturnEntry (s : State) (w : TestingWait) (task : String) (mergePlace place : Int64) : Prop :=
+  w.task = task ∧ s.outOfWorkflow = false ∧ s.lingers = false ∧
+    ∃ t, taskOf s.tasks task = (t, true) ∧ t.«at» = mergePlace ∧ t.state = TaskRunning ∧ standing t = Merging ∧
+      implements t = false ∧ onMain t = false ∧ ciHead t = w.tested ∧
+      (entryRun s.runs t.id t.«at» Merger).2 = true ∧ (entryRun s.runs t.id t.«at» Merger).1.entry = w.entry ∧
+      ciAttestingPlace t = place ∧ place ≠ 0 ∧
+      (∃ o ∈ s.owed, o.task = t.id ∧ o.place = t.«at»)
+
 /-- The places the event `e` can enter a task at, by the rules, from the input state `s`: a taken
 report's own moves and returns, its returned inputs and the tasks its settle moves on; a pull request
 event's move of the task it reaches, or a merge's entry of it again at its place; a held start started; the start an
@@ -276,7 +285,8 @@ def EnteredByEvent (s : State) (e : Event) (task : String) (place : Int64) : Pro
     e.kind = EventSettle ∧ (WaitingAttestationPlaceCandidate s task place ∨ ReleaseEntry s task place ∨
       InputReturnEntry s task place) ∨
     e.kind = EventTesting ∧ (TestingEntry s task place ∨ InputReturnEntry s task place ∨
-      TestingMoved s e ∧ WaitingAttestationPlaceCandidate s task place)
+      TestingMoved s e ∧ WaitingAttestationPlaceCandidate s task place ∨
+      e.testing.cause = CauseMergeReturn ∧ ∃ mergePlace, CIMergeReturnEntry s e.testing.wait task mergePlace place)
 
 /-- The event runs the settle pass that can rejoin task `task` (doc.go:325-327; the copy's `rejoinAttester`, which
 only `settleAttestations` calls): a taken report, a `Settle`, or a `testing` event whose decision moved a task

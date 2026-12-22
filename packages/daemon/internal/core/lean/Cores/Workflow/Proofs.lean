@@ -1141,14 +1141,15 @@ def Passing : Prop :=
   Case.stands s r = Implementing ∧ (branchOnlyImplementation s (Case.task s r) || appliesImplementation s.pullRequest) = true ∧
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∧ ¬ Decides s r ∨
-  Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundApproved
+  (Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundApproved ∧
+    (Case.task s r).ciFix = none)
 
 /-- Clause 8: the report fails its phase. A review round rejected for a task whose own pull request merged to main is
 no fail: no step changes such a task except to close it (LEGION 2026-12-17 22:52Z, INFRA-3570; `MergedRejected`). -/
 def Failed : Prop :=
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictFail ∧ ¬ Decides s r ∨
   Case.stands s r = Reviewing ∧ (RoundRules.roundRule s (Case.task s r) (completedRow s t r) t).1 = .roundRejected ∧
-    onMain (Case.task s r) = false
+    onMain (Case.task s r) = false ∧ (Case.task s r).ciFix = none
 
 /-- LEGION's rule of 2026-12-17 22:52Z and its decision (iii) of 22:48Z: the review round of a task whose own pull
 request merged to main is rejected (a linked pull request's request for changes, the own one's being refused before):
@@ -3325,7 +3326,7 @@ theorem afterTaken_moves (hv : Valid s r) (ha : s.attests = false) (hp : Passing
       (moveOn (taken0 s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r))) := by
   have hc : Case.current s r = true := hv.2
   have hl := lateReview_off (r := r) ha
-  rcases hp with h | h | ⟨h, hlm, hg⟩ | ⟨h, hpass, hnd⟩ | ⟨h, hround⟩
+  rcases hp with h | h | ⟨h, hlm, hg⟩ | ⟨h, hpass, hnd⟩ | ⟨h, hround, hfix⟩
   · rw [afterTaken_planning hc hl (by rw [stands_beq h, stands_beq h]; decide),
       takenSt_off ha (by rw [stands_beq h]; decide)]
   · rw [afterTaken_planning hc hl (by rw [stands_beq h, stands_beq h]; decide),
@@ -3347,6 +3348,7 @@ theorem afterTaken_moves (hv : Valid s r) (ha : s.attests = false) (hp : Passing
       (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
       takenSt_off ha (by rw [stands_beq h]; decide),
       settleRound_approved (by exact ha) (by exact RoundRules.copy_outcome hround)]
+    simp only [hfix, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
 
 theorem report_finish0 {E : Stepping} {endE : Effect}
     (h : afterTaken s t r = readStep s t r (rateStep s t r (emit E endE).2)) (hv : Valid s r) :
@@ -3354,12 +3356,25 @@ theorem report_finish0 {E : Stepping} {endE : Effect}
   rw [report_afterTaken hv.1, h]
   rfl
 
-/-- Clause 7: a valid passing report moves its task on. -/
+/-- A `moveOn` in a nonattesting plan first takes the CI deferral or hold, if either applies.
+Otherwise it retains the ordinary advancing outcome. -/
+def PassingWithoutAttestation (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
+  match moveOnCI (taken0 s t r) (Case.index s r) (carried s t r) (ended s t r) (workedEnd (worked s t r)) with
+  | some next => out = report.settleStep (readStep s t r (rateStep s t r next))
+  | none => TakenBase s t r out.1 ∧ Advances s t r out.1 out.2
+
 theorem clause7 (hv : Valid s r) (ha : s.attests = false) (hp : Passing s t r) :
-    TakenBase s t r (report s t r).1 ∧ Advances s t r (report s t r).1 (report s t r).2 := by
+    PassingWithoutAttestation s t r (report s t r) := by
   obtain ⟨hlt, hti⟩ := hv.found
   have hm := afterTaken_moves hv ha hp
-  rw [moveOn_off (st := taken0 s t r) (by exact ha) (by exact hlt), workedEnd_worked] at hm
+  unfold PassingWithoutAttestation
+  cases hCI : moveOnCI (taken0 s t r) (Case.index s r) (carried s t r) (ended s t r)
+    (workedEnd (worked s t r))
+  case some next =>
+    rw [report_afterTaken hv.1, hm]
+    simp only [moveOn, ← workedEnd, hCI]
+  rw [moveOn_off (st := taken0 s t r) (by exact ha) (by exact hlt)] at hm
+  simp only [hCI, workedEnd_worked] at hm
   unfold Advances AdvancesFrom MovesOnFrom
   dsimp only
   by_cases hd : (Case.task s r).«at» + 1 > Int64.ofNat (Case.task s r).line.length
@@ -3399,7 +3414,7 @@ theorem afterTaken_fails (hv : Valid s r) (ha : s.attests = false) (hf : Failed 
         (ended s t r) (worked s t r))) := by
   have hc : Case.current s r = true := hv.2
   have hl := lateReview_off (r := r) ha
-  rcases hf with ⟨h, hfail, hnd⟩ | ⟨h, hround, hm⟩
+  rcases hf with ⟨h, hfail, hnd⟩ | ⟨h, hround, hm, hfix⟩
   · have ht : (Case.stands s r == Testing || Case.stands s r == StepPhase) = true := by
       rcases h with h | h <;> rw [stands_beq h, stands_beq h] <;> decide
     have hpl : (Case.stands s r == Planning || Case.stands s r == Retro) = false := by
@@ -3417,7 +3432,7 @@ theorem afterTaken_fails (hv : Valid s r) (ha : s.attests = false) (hf : Failed 
         (by rw [stands_beq h, stands_beq h]; decide) (by rw [stands_beq h]; decide),
       takenSt_off ha (by rw [stands_beq h]; decide),
       settleRound_rejected (by exact ha) (by exact hm) (by exact RoundRules.copy_outcome hround)]
-    simp only [returnReason, h, ↓reduceIte] <;> rfl
+    simp only [hfix, Option.isSome_none, Bool.false_eq_true, returnReason, h, ↓reduceIte] <;> rfl
 
 /-- A step that stands at a phase of a step stands at a place of its line. -/
 theorem stepAt_ok_of_standing {T : Task} {X : Phase} (h : standing T = X) (hX : X ≠ Admitted) (hH : X ≠ Held)
@@ -4360,6 +4375,25 @@ def LateReviewed (s : State) (r : Report) : Prop :=
   Current s r ∧ lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = true
 
 instance (s : State) (r : Report) : Decidable (LateReviewed s r) := by unfold LateReviewed; infer_instance
+
+/-- `step.go` decides a completed current review via the pinned repair review, not the ordinary round. -/
+def PinnedRepairReview (s : State) (r : Report) : Prop :=
+  Valid s r ∧ ¬ LateReviewed s r ∧ Case.stands s r = Reviewing ∧ (Case.task s r).ciFix.isSome = true
+
+/-- The taken row is present before the pinned decision, whose unmatched-head branch leaves it in place. -/
+def pinnedRepairReviewOut (s : State) (t : Core.Time) (r : Report) : State × List Effect :=
+  report.settleStep (readStep s t r (ciReviewResult (takenSt s t r) (Case.task s r).id))
+
+theorem report_pinnedRepairReview {s : State} {t : Core.Time} {r : Report} (h : PinnedRepairReview s r) :
+    report s t r = pinnedRepairReviewOut s t r := by
+  obtain ⟨hv, hlate, hs, hfix⟩ := h
+  have hc : Case.current s r = true := hv.2
+  have hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false :=
+    Bool.eq_false_iff.mpr (fun he => hlate ⟨hv.2, he⟩)
+  rw [report_afterTaken hv.1, afterTaken_reviewing hc hl
+    (by rw [stands_beq hs, stands_beq hs]; decide) (by rw [stands_beq hs]; decide)
+    (by rw [stands_beq hs, stands_beq hs]; decide) (by rw [stands_beq hs]; decide)]
+  simp [pinnedRepairReviewOut, hfix, rateStep, hs, Reviewing, Retro]
 
 theorem getD_id_of_noTaskMoves {a b : List Task} (h : NoTaskMoves a b) (i : Nat) :
     (b.getD i default).id = (a.getD i default).id := by
@@ -7046,12 +7080,12 @@ theorem gateLets_copy {s : State} {t : Core.Time} {r : Report} :
 decide, or a review round the reviewer approves whose attestation of its inputs holds. -/
 def PassingStep (s : State) (t : Core.Time) (r : Report) : Prop :=
   Case.stands s r = Planning ∨ Case.stands s r = Retro ∨
-  Case.stands s r = Implementing ∧ appliesImplementation s.pullRequest = true ∧
+  Case.stands s r = Implementing ∧ (branchOnlyImplementation s (Case.task s r) || appliesImplementation s.pullRequest) = true ∧
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (Case.stands s r = Testing ∨ Case.stands s r = StepPhase) ∧ r.verdict = VerdictPass ∧ ¬ Decides s r ∨
   Case.stands s r = Reviewing ∧
     (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundApproved ∧
-    (reviewApproves s t r).1 = true
+    (reviewApproves s t r).1 = true ∧ (Case.task s r).ciFix = none
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (PassingStep s t r) := by
   unfold PassingStep; infer_instance
@@ -7147,7 +7181,7 @@ theorem afterTaken_passBase (hc : Case.current s r = true)
     (hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false) (hp : PassingStep s t r) :
     afterTaken s t r = readStep s t r (rateStep s t r
       (moveOn (passBase s t r) (Case.index s r) (carried s t r) (ended s t r) (worked s t r))) := by
-  rcases hp with h | h | ⟨h, hlm, hg⟩ | ⟨hT, hpass, hnd⟩ | ⟨h, hround, hap⟩
+  rcases hp with h | h | ⟨h, hlm, hg⟩ | ⟨hT, hpass, hnd⟩ | ⟨h, hround, hap, hfix⟩
   · rw [afterTaken_planning hc hl (by rw [stands_beq h, stands_beq h]; decide)]
     simp only [passBase, stands_beq h]; rfl
   · rw [afterTaken_planning hc hl (by rw [stands_beq h, stands_beq h]; decide)]
@@ -7171,7 +7205,7 @@ theorem afterTaken_passBase (hc : Case.current s r = true)
       settleRound_approvedK (RoundRules.copy_outcome hround)]
     have hap' : (approveAttestation (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
         (completedRow s t r)).1 = true := hap
-    simp only [hap', ↓reduceIte, passBase, stands_beq h]
+    simp only [hfix, Option.isSome_none, Bool.false_eq_true, hap', ↓reduceIte, passBase, stands_beq h]
     rfl
 
 /-- Clause 7 on an attesting plan: a valid pass of a plan, a retro, an implementation, a test or a step that the
@@ -8593,7 +8627,7 @@ end
 def ReviewAttestRefused (s : State) (t : Core.Time) (r : Report) : Prop :=
   Case.stands s r = Reviewing ∧
     (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 = .roundApproved ∧
-    (reviewApproves s t r).1 = false
+    (reviewApproves s t r).1 = false ∧ (Case.task s r).ciFix = none
 
 instance (s : State) (t : Core.Time) (r : Report) : Decidable (ReviewAttestRefused s t r) := by
   unfold ReviewAttestRefused; infer_instance
@@ -8605,7 +8639,7 @@ variable {s : State} {t : Core.Time} {r : Report}
 (LEGION 2026-12-17 23:07Z). -/
 theorem clause_reviewAttestRefused (hv : Valid s r) (ha : s.attests = true) (hnl : ¬ LateReviewed s r)
     (hR : ReviewAttestRefused s t r) : StaysAttest s t r (report s t r) (roundOf s t r) := by
-  obtain ⟨h, hround, hap⟩ := hR
+  obtain ⟨h, hround, hap, hfix⟩ := hR
   have hc : Case.current s r = true := hv.2
   have hl : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r = false := by
     cases h' : lateReviewReport s (Case.task s r) (Case.row s r) (Case.entry s r) r
@@ -8618,7 +8652,7 @@ theorem clause_reviewAttestRefused (hv : Valid s r) (ha : s.attests = true) (hnl
       (completedRow s t r)).1 = false := hap
   have hst := (approveAttestation_shape (takenSt s t r) ((takenSt s t r).s.tasks.getD (Case.index s r) default)
       (completedRow s t r)).2.1 hap'
-  simp only [hap', Bool.false_eq_true, ↓reduceIte, hst] at hm
+  simp only [hfix, Option.isSome_none, hap', Bool.false_eq_true, ↓reduceIte, hst] at hm
   obtain ⟨-, k2, -, -, -, k6⟩ := takenSt_frame (t := t) hc ha
   rw [openRound_emitAll, roundList_of k6 k2 h] at hm
   exact stays_attest hv ha (by rw [stands_beq h]; decide) (by rw [stands_beq h]; decide) hm
@@ -8783,7 +8817,7 @@ def PlanCases (s : State) (plain attesting : Prop) : Prop :=
 /-- A passing report on an attesting plan either passes the attestation check or its approved review does not. -/
 theorem passingAttest_cases (hv : Valid s r) (ha : s.attests = true) (hp : Passing s t r) :
     PassingStep s t r ∨ ReviewAttestRefused s t r := by
-  rcases hp with h | h | h | h | ⟨h, hr⟩
+  rcases hp with h | h | h | h | ⟨h, hr, hfix⟩
   · exact Or.inl (Or.inl h)
   · exact Or.inl (Or.inr (Or.inl h))
   · exact Or.inl (Or.inr (Or.inr (Or.inl h)))
@@ -8791,8 +8825,8 @@ theorem passingAttest_cases (hv : Valid s r) (ha : s.attests = true) (hp : Passi
   · have hround : (RoundRules.roundRule (takenSt s t r).s (reviewTask s t r) (completedRow s t r) t).1 =
         .roundApproved := by rw [roundRule_taken hv ha]; exact hr
     cases hap : (reviewApproves s t r).1
-    · exact Or.inr ⟨h, hround, hap⟩
-    · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inr ⟨h, hround, hap⟩))))
+    · exact Or.inr ⟨h, hround, hap, hfix⟩
+    · exact Or.inl (Or.inr (Or.inr (Or.inr (Or.inr ⟨h, hround, hap, hfix⟩))))
 
 /-- A failing report on an attesting plan either rejects the inputs or its rejected review cannot do so. -/
 theorem failedAttest_cases (hv : Valid s r) (ha : s.attests = true) (hf : Failed s t r) :
@@ -8808,7 +8842,7 @@ section
 variable {s : State} {t : Core.Time} {r : Report}
 
 theorem clause7_any (hv : Valid s r) (hp : Passing s t r) :
-    PlanCases s (TakenBase s t r (report s t r).1 ∧ Advances s t r (report s t r).1 (report s t r).2)
+    PlanCases s (PassingWithoutAttestation s t r (report s t r))
       (LateReviewOutcome s t r (report s t r) ∨ AttestAdvances s t r (report s t r) ∨
        HeldAnyOutcome s t r (report s t r) ∨ StaysAttest s t r (report s t r) (roundOf s t r)) := by
   refine ⟨fun h => clause7 hv h hp, fun ha => ?_⟩
@@ -8942,6 +8976,24 @@ end
 
 /-! ## The statement -/
 
+/-- Repair completions and pinned reviews are classified before the corresponding ordinary report paths. -/
+def CIReportCases (s : State) (t : Core.Time) (r : Report) (out : State × List Effect) : Prop :=
+  (∀ f, ConsumedRepair s r f →
+    let init : Stepping := { s, effects := [], «at» := t }
+    let (code, words) := repairReportRefusal s (Case.task s r) f r
+    out = if code == "HANDOFF_CI_HEAD_CHANGED" then refuse init 409 code words
+      else if code != "" then refuseSpent init r code words
+      else report.settleStep (settleCI (reportCIFix init (Case.index s r) (Case.task s r) f r))) ∧
+  (Judged s r → BranchCompletionRefused s r → Refused s 409 "HANDOFF_BRANCH_HEAD_CHANGED" out) ∧
+  (PinnedRepairReview s r → out = pinnedRepairReviewOut s t r)
+
+theorem report_ciCases (s : State) (t : Core.Time) (r : Report) : CIReportCases s t r (report s t r) := by
+  refine ⟨fun _ h => report_consumes_repair h, ?_, fun h => report_pinnedRepairReview h⟩
+  intro hJ hBranch
+  obtain ⟨words, h⟩ := report_branch_head_changed (t := t) hJ hBranch
+  rw [h]
+  exact refused_refuse s t _ _ _
+
 /-- INFRA-6532 R9 of one answer `out` to a report `r` at time `t` in state `s`. -/
 def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Time) (r : Report) : Prop :=
     let s' := out.1
@@ -8962,7 +9014,7 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
     (AttestRefused s r → Refused s 409 (AttestRules.attestCode s (Case.task s r) (Case.row s r) (Case.entry s r) r
       (Case.current s r) (Case.late s r)) out) ∧
     (Valid s r → Passing s t r →
-      PlanCases s (TakenBase s t r s' ∧ Advances s t r s' effs)
+      PlanCases s (PassingWithoutAttestation s t r out)
         (LateReviewOutcome s t r out ∨ AttestAdvances s t r out ∨
           HeldAnyOutcome s t r out ∨ StaysAttest s t r out (roundOf s t r))) ∧
     (Valid s r → Failed s t r →
@@ -9023,7 +9075,7 @@ def ValidReportAdvancesOn (out : State × List Effect) (s : State) (t : Core.Tim
       PlanCases s (TakenBase s t r s' ∧ StaysTold s t r s' effs)
         (LateReviewOutcome s t r out ∨ StaysToldAttest s t r out)) ∧
     (RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out) ∧
-    (StalePlace s r → Refused s 409 "HANDOFF_NOT_CURRENT_STEP" out)
+    (StalePlace s r → Refused s 409 "HANDOFF_NOT_CURRENT_STEP" out) ∧ CIReportCases s t r out
 
 /-- INFRA-6532 R9 over a step function, at `NewReport t r`. -/
 def ValidReportAdvancesAt (stepFn : State → Event → State × List Effect)
@@ -10166,7 +10218,7 @@ theorem valid_report_advances : ValidReportAdvances step := by
     clause_defer_attest, clause_normalReturnAttest,
     fun h1 h2 h3 h4 h5 h6 h7 => ⟨clause_inputsReturn h1 h2 h3 h4 h5 h6 h7, clause_holdsInputs h1 h2 h3 h4 h5 h6 h7⟩,
     clause_emptyFailedAttest, clause_heldAny, clause_reviewAttestRefused, clause_reviewRejectRefused,
-    clauseMergedRejected_any, clause4a, clause3a⟩
+    clauseMergedRejected_any, clause4a, clause3a, report_ciCases s e.«at» e.report⟩
 
 /-! ## The axioms check: `lake build` fails when a theorem rests on any other axiom -/
 
@@ -10713,7 +10765,8 @@ def Valid : Prop := Taken s r ∧ Current s r
 
 /-- Rule 17 (doc.go:616-617, 639-640): at testing, the tester's report on a serial record moves nothing itself; the
 testing decision decides it. -/
-def Decides : Prop := stands s r = Testing ∧ r.role = Tester ∧ r.serialKnown = true
+def Decides : Prop := stands s r = Testing ∧ r.role = Tester ∧ r.serialKnown = true ∧
+  ciInputFailure s (task s r) r = false
 
 /-- R2's positive guarantee: a report the rules take as current is placed (doc.go rule 9a), of an active place of its
 task and of the task's own current run there, since `Judged` excludes `OtherPlace`. -/
@@ -10724,17 +10777,18 @@ theorem valid_placed {s : State} {r : Report} (h : Valid s r) : Placed s r :=
 merged pull request's head applies whichever branch it merged into, and the review round approved (doc.go:744-746). -/
 def Passing : Prop :=
   stands s r = Planning ∨ stands s r = Retro ∨
-  stands s r = Implementing ∧ appliesImplementation s.pullRequest = true ∧
+  stands s r = Implementing ∧ (branchOnlyImplementation s (task s r) || appliesImplementation s.pullRequest) = true ∧
     ¬ (r.gitHubUnread = true ∧ s.pullRequest.state = PullRequestOpen ∧ s.pullRequest.head ≠ r.commit) ∨
   (stands s r = Testing ∨ stands s r = StepPhase) ∧ r.verdict = VerdictPass ∧ ¬ Decides s r ∨
-  stands s r = Reviewing ∧ (RoundRules.roundRule s (task s r) (completedRow s t r) t).1 = .roundApproved
+  stands s r = Reviewing ∧ (RoundRules.roundRule s (task s r) (completedRow s t r) t).1 = .roundApproved ∧
+    (task s r).ciFix = none
 
 /-- Rule 17, the phases that return at fail (doc.go:539-540), and the review round rejected (doc.go:744-745) for a task
 whose own pull request did not merge to main (LEGION 2026-12-17 22:52Z). -/
 def Failed : Prop :=
   (stands s r = Testing ∨ stands s r = StepPhase) ∧ r.verdict = VerdictFail ∧ ¬ Decides s r ∨
   stands s r = Reviewing ∧ (RoundRules.roundRule s (task s r) (completedRow s t r) t).1 = .roundRejected ∧
-    onMain (task s r) = false
+    onMain (task s r) = false ∧ (task s r).ciFix = none
 
 /-- LEGION 2026-12-17 22:52Z and 22:48Z (iii): the review round rejected for a task whose own pull request merged to
 main. -/
@@ -10811,7 +10865,7 @@ variable {s : State} {t : Core.Time} {r : Report}
 theorem valid_iff : Valid s r ↔ Workflow.Valid s r := by
   simp only [Valid, Workflow.Valid, taken_iff, current_iff]
 theorem decides_iff : Decides s r ↔ Workflow.Decides s r := by
-  simp only [Decides, Workflow.Decides, statesDecide, stands_eq, Bool.and_eq_true, beq_iff_eq]
+  simp only [Decides, Workflow.Decides, statesDecide, stands_eq, task_eq, Bool.and_eq_true, beq_iff_eq, and_assoc]
 theorem passing_iff : Passing s t r ↔ Workflow.Passing s t r := by
   simp only [Passing, Workflow.Passing, stands_eq, task_eq, decides_iff]
 theorem failed_iff : Failed s t r ↔ Workflow.Failed s t r := by
@@ -10872,7 +10926,7 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
     (ReportRule.Fenced s r → RefusedSpent s r "HANDOFF_HEAD_MERGED_FORWARD" out) ∧
     (ReportRule.AttestRefused s r → Refused s 409 (ReportRule.attestCode s r) out) ∧
     (ReportRule.Valid s r → ReportRule.Passing s t r →
-      PlanCases s (TakenBase s t r s' ∧ Advances s t r s' effs)
+      PlanCases s (PassingWithoutAttestation s t r out)
         (LateReviewOutcomeWith S s t r out ∨ AttestAdvancesWith S s t r out ∨
           HeldAnyOutcomeWith S s t r out ∨ StaysAttestWith S s t r out (roundOf s t r))) ∧
     (ReportRule.Valid s r → ReportRule.Failed s t r →
@@ -10937,7 +10991,7 @@ def ValidReportAdvancesRuleWithOn (S : Stepping → State × List Effect → Pro
       PlanCases s (TakenBase s t r s' ∧ StaysTold s t r s' effs)
         (LateReviewOutcomeWith S s t r out ∨ StaysToldAttestWith S s t r out)) ∧
     (ReportRule.RunSuperseded s r → Refused s 409 "HANDOFF_RUN_SUPERSEDED" out) ∧
-    (ReportRule.StalePlace s r → Refused s 409 "HANDOFF_NOT_CURRENT_STEP" out)
+    (ReportRule.StalePlace s r → Refused s 409 "HANDOFF_NOT_CURRENT_STEP" out) ∧ CIReportCases s t r out
 
 /-- `ValidReportAdvancesRuleWithOn` over a step function, at `NewReport t r`. -/
 def ValidReportAdvancesRuleWithAt (S : Stepping → State × List Effect → Prop)
