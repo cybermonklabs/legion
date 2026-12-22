@@ -1409,15 +1409,21 @@ func githubPayload(event string, body map[string]any) string {
 	default:
 		return ""
 	}
-	// repo, the repository's owner/name, names a repository only at the time of the delivery: a
-	// renamed repository's deliveries carry its new name, and a repository made later under the old
-	// name, after the rename or a delete, carries that name too. GitHub's numeric id and its GraphQL
-	// node id stay with the one repository, so a reader tells the two apart by them (INFRA-979 row
-	// 76). payloadJSON drops each that GitHub did not send, as it does in an installation's event,
-	// which names no single repository.
-	data["repository_id"] = githubAuthorityID(nested(body, "repository", "id"))
-	data["repository_node_id"] = nestedString(body, "repository", "node_id")
+	// payloadJSON drops each id that GitHub did not send, as in an installation's event, which names
+	// no single repository.
+	data["repository_id"], data["repository_node_id"] = githubRepositoryIDs(body)
 	return payloadJSON(data)
+}
+
+// githubRepositoryIDs is GitHub's numeric id of the repository a delivery names, in decimal, and
+// its GraphQL node id, each "" where GitHub sent none. A delivery's owner/name names a repository
+// only at the time of the delivery: a renamed repository's deliveries carry its new name, and a
+// repository made later under the old name, after the rename or a delete, carries that name too.
+// The two ids stay with the one repository, so a reader tells the two apart by them (INFRA-979 row
+// 76). Every payload the listener builds of a delivery carries them: githubPayload's and a CI
+// marker's (githubCIMarkerEnvelope); a CI copy carries GitHub's body whole, and so its repository.
+func githubRepositoryIDs(body map[string]any) (id, nodeID string) {
+	return githubAuthorityID(nested(body, "repository", "id")), nestedString(body, "repository", "node_id")
 }
 
 func githubWorkflowPullRequestNumbers(body map[string]any) string {
