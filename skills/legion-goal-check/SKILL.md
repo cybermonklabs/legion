@@ -71,7 +71,7 @@ The check is not finished without that document version.
    Add only work that serves the approved spec.
    Send a person's request outside the approved spec to the person as a proposed spec change, not as plan work.
    Do not change the approved spec.
-   Repeat step 1's reads of the `Approval:` line and of each issue's plan version.
+   Repeat step 1's reads of the `Approval:` line and of the plan version of the root and every descendant.
    If a version changed, read its new text before you decide.
    Remove each `needs` without a recorded technical reason, such as an output, interface or file the later task uses,
    so independent tasks have no `needs` between them even when the edge delays nothing.
@@ -130,7 +130,7 @@ The check is not finished without that document version.
 
    When Legion confirms the root runs its default task, write `Plan: default task\`.
    If the root's plan cannot be read, write `Plan: unavailable\` and explain why in `Outcome`.
-   Keep the Markdown hard line breaks in the header so Dispatch does not join its lines.
+   Keep Markdown hard breaks so Dispatch preserves header lines.
 
 7. **Register at most one plan change.**
    If `Outcome` says no change, stop without editing the plan.
