@@ -25,11 +25,12 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
@@ -286,17 +287,17 @@ func (f *answersFixture) setCommentDelivery(t *testing.T, commentID, session, st
 }
 
 // list reads session's list with query (a leading "?..." or "") as alice.
-func (f *answersFixture) list(t *testing.T, session, query string) model.SessionAnswersResponse {
+func (f *answersFixture) list(t *testing.T, session, query string) displaymodel.SessionAnswersResponse {
 	t.Helper()
 	response := dispatchRequest(t, f.handler, http.MethodGet, "/api/v1/agents/"+session+"/answers"+query, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("list %s answers%s: status=%d body=%s", session, query, response.Code, response.Body.String())
 	}
-	return decodeBody[model.SessionAnswersResponse](t, response)
+	return decodeBody[displaymodel.SessionAnswersResponse](t, response)
 }
 
 // only is the one item of session's list, failing unless the list holds exactly one.
-func (f *answersFixture) only(t *testing.T, session string) model.SessionAnswer {
+func (f *answersFixture) only(t *testing.T, session string) displaymodel.SessionAnswerWithTrees {
 	t.Helper()
 	listed := f.list(t, session, "")
 	if listed.Total != 1 || len(listed.Items) != 1 {
@@ -314,7 +315,7 @@ func (f *answersFixture) empty(t *testing.T, session string) {
 }
 
 // issuePlace checks an item lives on the fixture's issue at its kind's issue address.
-func (f *answersFixture) issuePlace(t *testing.T, item model.SessionAnswer, segment string) {
+func (f *answersFixture) issuePlace(t *testing.T, item displaymodel.SessionAnswerWithTrees, segment string) {
 	t.Helper()
 	if item.Owner == nil || item.Owner.Issue == nil || item.Owner.Issue.Key != f.issue || item.Owner.Issue.Title != f.title || item.Owner.Document != nil {
 		t.Fatalf("item owner = %+v, want issue %s %q", item.Owner, f.issue, f.title)
@@ -604,7 +605,7 @@ func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 	}
 	expectItems := func(response *httptest.ResponseRecorder, want ...string) {
 		t.Helper()
-		list := decodeBody[model.SessionAnswersResponse](t, response)
+		list := decodeBody[displaymodel.SessionAnswersResponse](t, response)
 		var ids []string
 		for _, item := range list.Items {
 			ids = append(ids, item.ID)
@@ -1040,7 +1041,9 @@ func TestSessionAnswersMarksTheMessagesTargetedAtTheSession(t *testing.T) {
 	}
 	// The other recipient's list marks its own copy alone, and holds no message sent to the session.
 	other := f.list(t, answersOther, "").Items
-	if !slices.ContainsFunc(other, func(item model.SessionAnswer) bool { return item.ID == copies[answersOther] && item.Targeted }) {
+	if !slices.ContainsFunc(other, func(item displaymodel.SessionAnswerWithTrees) bool {
+		return item.ID == copies[answersOther] && item.Targeted
+	}) {
 		t.Errorf("%s's list %+v does not hold its broadcast copy %s marked targeted", answersOther, other, copies[answersOther])
 	}
 	for _, item := range other {
@@ -1340,7 +1343,7 @@ func TestSessionAnswersMaxCharsCountsTheWordsADeclineServes(t *testing.T) {
 	f.decline(t, askID, &note)
 	f.publishOutbox(t)
 
-	words := itemblocks.Units16(model.DeclineDispatchWords)
+	words := text.Units16(model.DeclineDispatchWords)
 	// The decline's own note is three units, so counting it alone would leave room for the
 	// message under it; the sentences take the sum past this window on the decline itself.
 	stopped := f.list(t, answersSession, "?max_chars="+strconv.Itoa(words-1))
@@ -1348,7 +1351,7 @@ func TestSessionAnswersMaxCharsCountsTheWordsADeclineServes(t *testing.T) {
 		t.Fatalf("max_chars just under Dispatch's sentences = %+v, want the decline of %s alone out of 2", stopped, askID)
 	}
 	// A window that holds the decline whole is not past it, and takes the message under it too.
-	roomy := f.list(t, answersSession, "?max_chars="+strconv.Itoa(words+itemblocks.Units16(note)))
+	roomy := f.list(t, answersSession, "?max_chars="+strconv.Itoa(words+text.Units16(note)))
 	ids := []string{}
 	for _, item := range roomy.Items {
 		ids = append(ids, item.ID)
@@ -2035,7 +2038,7 @@ func TestAnAskReplyIsTheSessionsOwnOnlyForItsAskerAndFollowers(t *testing.T) {
 			t.Fatalf("the stand-in on %s names %v as the ask's own sessions, want all %d: %v", topic, got, len(standInOwners), standInOwners)
 		}
 		listed := f.list(t, reader, "")
-		index := slices.IndexFunc(listed.Items, func(item model.SessionAnswer) bool { return item.ID == standInReply })
+		index := slices.IndexFunc(listed.Items, func(item displaymodel.SessionAnswerWithTrees) bool { return item.ID == standInReply })
 		if index < 0 {
 			t.Fatalf("%s's answers = %+v, want the long reply %s among them", reader, listed, standInReply)
 		}
@@ -2141,7 +2144,7 @@ func TestAnAnswerAndADeclineAreTheSessionsOwnOnlyForItsAskerAndFollowers(t *test
 // /api/v2/agents/{session_id}/answers, with its own defaults, answers the same items and total:
 // both read sessionanswers.List, so each tells the session the same thing about whose ask an
 // item is on.
-func (f *answersFixture) listInBoth(t *testing.T, session string) model.SessionAnswersResponse {
+func (f *answersFixture) listInBoth(t *testing.T, session string) displaymodel.SessionAnswersResponse {
 	t.Helper()
 	listed := f.list(t, session, "")
 	response := dispatchRequest(t, f.handler, http.MethodGet, "/api/v2/agents/"+session+"/answers", nil, "alice")

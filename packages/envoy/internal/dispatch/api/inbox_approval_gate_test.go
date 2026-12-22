@@ -151,7 +151,7 @@ func readIssueApprovalGate(t *testing.T, handler http.Handler, key string) json.
 
 func requireSeededGate(t *testing.T, surface string, seeded gateSeeded, gate json.RawMessage) {
 	t.Helper()
-	var lines []model.ApprovalGateLine
+	var lines []displaymodel.ApprovalGateLine
 	if err := json.Unmarshal(gate, &lines); err != nil {
 		t.Fatalf("%s: %s has no readable gate: %v, body %s", surface, seeded.issue.Key, err, gate)
 	}
