@@ -11,10 +11,9 @@ the task's applicable run, else the task's own row): `State.ownsPullRequest` (`H
 held PullRequest; head, base, branch and state take no part. The event carries the row the record holds for its pull
 request (workflowcore's `Events.PullRequest`), so it and `State.PullRequest` name the repository as the record does.
 
-`OwnOnly stepFn`: a pull request event moves or tells only for the task's own pull request; at every state, an event
-whose pull request is not the task's own changes nothing, the state and the effects alike. `own_only` proves that the
-copy meets it, at every state and every pull request event, from `pull_request_event_rule`; `changes_only_own` is its
-contrapositive. `Faults.PullRequestTrustsOwn` plants today's trust of the flag and is refuted by it.
+`OwnOnly stepFn` is the implementing-gate rule: a foreign pull request moves or tells nothing.
+`own_only` proves it and `changes_only_own` is its contrapositive. The merge paths read their
+own selection instead (`PullRequestRules.eventOutcome`). `Faults.PullRequestTrustsOwn` plants the old flag.
 
 The table cases are the Go note's (`one-decider-s1-for-go.md`), each kernel-checked on `ownHeld`: task `a` held in
 implementing with its implementer's completion at `h9`, its own pull request `acme/widgets#7` open at `h2`.
@@ -24,21 +23,22 @@ namespace Workflow.PullRequestOwn
 
 open PullRequestRules
 
-/-- A pull request event moves or tells only for the task's own pull request: at every state `s` and every pull request
-event `e` whose pull request is not the task's own (`PullRequestRules.Own`), the step changes nothing. -/
+/-- An event for the implementing gate changes nothing if the pull request is not its own. -/
 def OwnOnly (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), e.kind = EventPullRequest → ¬ Own s e.pullRequest → stepFn s e = (s, [])
+  ∀ (s : State) (e : Event), e.kind = EventPullRequest → pullRequestGateOnly e.pullRequest = true →
+    ¬ Own s e.pullRequest → stepFn s e = (s, [])
 
 /-- The copy meets `OwnOnly`. -/
-theorem own_only : OwnOnly step := fun s e hk hn => by
-  rw [pull_request_event_rule s e hk]
+theorem own_only : OwnOnly step := fun s e hk hg hn => by
+  rw [pull_request_gate_rule s e hk hg]
   unfold outcome
   simp only [hn, not_false_eq_true, ↓reduceIte]
 
-/-- A pull request event that changes anything, the state or the effects, is of the task's own pull request. -/
-theorem changes_only_own (s : State) (e : Event) (hk : e.kind = EventPullRequest) (hc : step s e ≠ (s, [])) :
+/-- An event that changes anything through the implementing gate carries its own pull request. -/
+theorem changes_only_own (s : State) (e : Event) (hk : e.kind = EventPullRequest)
+    (hg : pullRequestGateOnly e.pullRequest = true) (hc : step s e ≠ (s, [])) :
     Own s e.pullRequest :=
-  if h : Own s e.pullRequest then h else absurd (own_only s e hk h) hc
+  if h : Own s e.pullRequest then h else absurd (own_only s e hk hg h) hc
 
 /-! ## The table: the Go note's cases -/
 

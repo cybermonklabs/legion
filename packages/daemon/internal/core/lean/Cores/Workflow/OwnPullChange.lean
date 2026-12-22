@@ -133,8 +133,8 @@ structure Change where
 `queueBranchRead`, `pullrequest.go:1852-1853`): an outbox row of the engine, no effect of the core's. -/
 def EffectBranchRead : EffectKind := "pull_request_branch_read"
 
-/-- The kind of the engine's take of the merge of a task standing at its merge (`closeMerged` → `takeMerge`,
-`pullrequest.go:1137-1140`, `:1510-1626`): the engine's own move, no effect of the core's. -/
+/-- The old take tag used by this engine model. The live core now emits `EffectTakeMerge`
+when a pull-request event takes the selected merge (`mergeObserved`, S5). -/
 def EffectEngineTakeMerge : EffectKind := "engine_take_merge"
 
 def NoticeClosedOthersOpen : String := "pr-closed-others-open"

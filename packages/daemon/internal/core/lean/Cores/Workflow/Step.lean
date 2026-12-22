@@ -229,9 +229,11 @@ def takesMergeAtMove (s : State) (t : Task) : Bool :=
 
 def takeSelectedMerge (st : Stepping) (t : Task) (step : LineStep) (record : StepRecord) (ended : Notice) :
     Stepping := Id.run do
+  let st := forgetRunningAgent st t.id
   let entry := entryRun st.s.runs t.id t.«at» step.role
   let (ti, _) := taskIndex st.s.tasks t.id
   let merge := (selectedPull t).key
+  let takenMerge := if takenOwnMerge t then t.takenMerge else merge
   let state := if lastToFinish st.s.tasks t.id then TaskVerifying else TaskDone
   let remaining := st.s.mergerOwed.filter (fun d => d.task != t.id)
   let debt := if entry.2 && entry.1.given then
@@ -239,7 +241,7 @@ def takeSelectedMerge (st : Stepping) (t : Task) (step : LineStep) (record : Ste
     else remaining
   let mut st := { st with
     s.mergerOwed := debt
-    s.tasks := putTask st.s.tasks ti { t with state, takenMerge := merge } }
+    s.tasks := putTask st.s.tasks ti { t with state, takenMerge } }
   st := tellEnded st ended
   return (emit st { (default : Effect) with kind := EffectTakeMerge, step := record, merge }).2
 
@@ -871,12 +873,13 @@ head before it falls, as `passAttested` drops it where it writes a passed head (
 from the passed head, and gives it again at the next load). The held commit, on no merged head, stays in the step's
 row (`Row.commit`, the implementer's under the loader's contract on lines, `Progress.ImplementerSteps`), the carried
 report (`Handoff.head`) and the run's end (`worked.commit`), where the loader reads it for the close's unmerged
-heads. -/
+heads. A named merge is permanent evidence where changing that passed head clears ancestry. -/
 def applyOnMain (st : Stepping) («at» : Core.Time) (ti : Nat) (carried : Handoff) (ended : Notice) (worked : StepRecord)
-    (head : String) : Stepping :=
+    (head : String) (merge : PullRequestKey := default) : Stepping :=
   let st := moveOn { st with s.movedAt := «at» } ti carried ended worked
   let t := st.s.tasks.getD ti default
   let t := { t with passedHead := head, passedHeadOnMain := t.passedHeadOnMain && head == t.passedHead }
+  let t := if !takenOwnMerge t && merge.named then { t with takenMerge := merge } else t
   { st with s.tasks := putTask st.s.tasks ti t }
 
 def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
@@ -905,9 +908,10 @@ def pullRequestEvent (s : State) («at» : Core.Time) (p : PullRequestEvent) : S
       if onMain t || mergedToMain pr then
         let (word, _) := handoffOf Implementing
         let (ended, worked) := endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1
+        let merge : PullRequestKey := if mergedToMain pr then ⟨pr.repo, pr.number⟩ else default
         st := applyOnMain st «at» ti { word, version := row.version, role := row.role, session := row.session,
                                        head := row.commit, verdict := row.verdict, summary := row.summary,
-                                       body := row.report } ended worked (mainHead t pr)
+                                       body := row.report } ended worked (mainHead t pr) merge
       else
         st := endHold st ti (settledPullRequestWords t.id row.commit pr)
           (endingOf s t Implementing row (entryRun s.runs t.id t.«at» (stepAt t t.«at»).1.role).1).2
@@ -980,6 +984,12 @@ def implementationGateRuns (s : State) (p : PullRequestEvent) : Bool :=
       earlyMergeEligible s p found && earlyMergeAppliesGate p
   else pullRequestGateOnly p
 
+def earlyMergeNotice (s : State) (t : Task) (pr : PullRequest) : Effect :=
+  let why := s!"pull request {pr.repo}#{pr.number} of {s.issue} merged while its task {goQuote t.id} was in {t.mergeNoticePhase}, not merging"
+  let notice : Notice := { (default : Notice) with
+    to := s.owner, kind := NoticePullRequestMerged, task := t.id, role := Architect, why }
+  { (default : Effect) with kind := EffectNotice, notice }
+
 def earlyOwnMerge (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do
   let (ti, found) := taskIndex s.tasks p.task
   let pr := p.pullRequest
@@ -989,10 +999,7 @@ def earlyOwnMerge (s : State) («at» : Core.Time) (p : PullRequestEvent) : Stat
   let (s', effects) := if earlyMergeAppliesGate p then pullRequestEvent s «at» p else (s, [])
   if pr.mergedIntoIssueBase || p.cause == "merge_batch_round" then
     return (s', effects)
-  let why := s!"pull request {pr.repo}#{pr.number} of {s.issue} merged while its task {goQuote t.id} was in {t.mergeNoticePhase}, not merging"
-  let notice : Notice := { (default : Notice) with
-    to := s.owner, kind := NoticePullRequestMerged, task := t.id, role := Architect, why }
-  let st := (emit { s := s', effects, «at» } { (default : Effect) with kind := EffectNotice, notice }).2
+  let st := (emit { s := s', effects, «at» } (earlyMergeNotice s t pr)).2
   return (st.s, st.effects)
 
 def mergeObserved (s : State) («at» : Core.Time) (p : PullRequestEvent) : State × List Effect := Id.run do

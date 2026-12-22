@@ -209,13 +209,59 @@ def outcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List E
         else (recorded s p, [])
       else (recorded s p, [])
 
+/-- Early own merge: the implementing gate, when called, followed by the one early notice,
+except at a batch flush or a merge into the issue base. -/
+def earlyOutcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List Effect :=
+  let ti := (taskIndex s.tasks p.task).1
+  if !earlyMergeEligible s p (taskIndex s.tasks p.task).2 then (s, []) else
+  let out := if earlyMergeAppliesGate p then outcome s t p else (s, [])
+  if p.pullRequest.mergedIntoIssueBase || p.cause == "merge_batch_round" then out else
+  let st := (emit { s := out.1, effects := out.2, «at» := t }
+    (earlyMergeNotice s (s.tasks.getD ti default) p.pullRequest)).2
+  (st.s, st.effects)
+
+def standingOutcome (s : State) (t : Core.Time) (ti : Nat) (step : LineStep) : State × List Effect :=
+  let st := standAtMerge { s, effects := [], «at» := t } ti step
+  (st.s, st.effects)
+
+/-- An observation at a standing merge must match the run's selected key. Otherwise the
+observation is governed by the early-merge rule, including when the task is already done. -/
+def observedOutcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List Effect :=
+  let (ti, found) := taskIndex s.tasks p.task
+  let task := s.tasks.getD ti default
+  let (step, standsAt) := mergePlaceOf task
+  if observesStandingMerge p found && standsAt then
+    if (selectedPull task).key == ⟨p.pullRequest.repo, p.pullRequest.number⟩ then standingOutcome s t ti step
+    else (s, [])
+  else earlyOutcome s t p
+
+/-- A recheck uses the task's current selection; a handed entry replaces it with the event row,
+including a known absence, before applying the standing rule. Both require a standing task. -/
+def standingEventOutcome (s : State) (t : Core.Time) (p : PullRequestEvent) (handed : Bool) :
+    State × List Effect :=
+  let (ti, found) := taskIndex s.tasks p.task
+  let task := s.tasks.getD ti default
+  let (step, standsAt) := mergePlaceOf task
+  if found && standsAt then
+    let pr := p.pullRequest
+    let task' := { task with departingPull := ⟨true, ⟨pr.repo, pr.number⟩, pr.state, pr.mergedIntoIssueBase⟩ }
+    let s' := if handed then { s with tasks := putTask s.tasks ti task' } else s
+    standingOutcome s' t ti step
+  else (s, [])
+
+def eventOutcome (s : State) (t : Core.Time) (p : PullRequestEvent) : State × List Effect :=
+  if mergeObservationCause p then observedOutcome s t p
+  else if p.cause == "merge_recheck" then standingEventOutcome s t p false
+  else if p.cause == "merge_entry" then standingEventOutcome s t p true
+  else outcome s t p
+
 end PullRequestRules
 
 open PullRequestRules in
-/-- doc.go:667-674 over a step function `stepFn`: at every state `s` and every pull request event `e`, the output is
-the whole output the rule gives `e`'s pull request event at `e`'s time (`PullRequestRules.outcome`). -/
+/-- Every pull-request event returns the complete output for its cause: an observation, a
+recheck, a handed entry, or the implementing gate. -/
 def PullRequestEventRule (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), e.kind = EventPullRequest → stepFn s e = outcome s e.«at» e.pullRequest
+  ∀ (s : State) (e : Event), e.kind = EventPullRequest → stepFn s e = eventOutcome s e.«at» e.pullRequest
 
 /-- The rule states the whole output: two step functions that meet it agree at every pull request event. -/
 theorem rule_determines {f g : State → Event → State × List Effect} (hf : PullRequestEventRule f)
@@ -520,10 +566,31 @@ end PullRequestRules
 /-- The copy's `step` meets doc.go:667-674. -/
 theorem pull_request_event_rule : PullRequestEventRule step := by
   intro s e hk
-  have h : step s e = pullRequestEvent s e.«at» e.pullRequest := by
-    unfold step
-    simp [hk, EventPullRequest, EventReport, EventDelivered]
-  rw [h, PullRequestRules.pullRequestEvent_eq]
+  have h : step s e = pullRequestStep s e.«at» e.pullRequest := by
+    simp [step, hk, EventPullRequest, EventReport, EventDelivered]
+  rw [h]
+  let p := e.pullRequest
+  let t := e.«at»
+  have hearly : earlyOwnMerge s t p = PullRequestRules.earlyOutcome s t p := by
+    simp [earlyOwnMerge, PullRequestRules.earlyOutcome, PullRequestRules.pullRequestEvent_eq, Id.run_pure, Id.run_bind]
+  have hobs : mergeObserved s t p = PullRequestRules.observedOutcome s t p := by
+    simp only [mergeObserved, PullRequestRules.observedOutcome, PullRequestRules.standingOutcome,
+      Id.run_pure, Id.run_bind, id_run, ↓zetaData, ↓pairMatch]
+    by_cases hf : observesStandingMerge p (taskIndex s.tasks p.task).2 = true <;>
+      simp only [hf, Bool.not_eq_true, Bool.false_eq_true, Bool.true_and, Bool.false_and, ↓reduceIte, hearly]
+  have hcheck : mergeRecheck s t p = PullRequestRules.standingEventOutcome s t p false := by
+    simp [mergeRecheck, PullRequestRules.standingEventOutcome, PullRequestRules.standingOutcome, Id.run_pure, Id.run_bind]
+  have hentry : mergeEntry s t p = PullRequestRules.standingEventOutcome s t p true := by
+    simp [mergeEntry, PullRequestRules.standingEventOutcome, PullRequestRules.standingOutcome, Id.run_pure, Id.run_bind]
+  change pullRequestStep s t p = PullRequestRules.eventOutcome s t p
+  simp only [pullRequestStep, PullRequestRules.eventOutcome, hobs, hcheck, hentry, PullRequestRules.pullRequestEvent_eq]
+
+theorem pull_request_gate_rule (s : State) (e : Event) (hk : e.kind = EventPullRequest)
+    (hg : pullRequestGateOnly e.pullRequest = true) : step s e = PullRequestRules.outcome s e.«at» e.pullRequest := by
+  rw [pull_request_event_rule s e hk]
+  unfold pullRequestGateOnly at hg
+  simp only [Bool.not_eq_true, Bool.or_eq_false_iff] at hg
+  simp only [PullRequestRules.eventOutcome, hg.1.1, hg.1.2, hg.2, Bool.false_eq_true, ↓reduceIte]
 
 open PullRequestRules in
 /-- A pull request event moves a task only on a completed row of the task's own current step, over a step function
@@ -535,7 +602,8 @@ is one of the rule's moves on that row: at the pull request's head equal to the 
 the pull request is settled against that Commit (`SettledAt`), the hold's end as work on main (`onMainApplied`) or as
 the completion's refusal (`refused`). -/
 def MovesOnOwnRow (stepFn : State → Event → State × List Effect) : Prop :=
-  ∀ (s : State) (e : Event), e.kind = EventPullRequest → (stepFn s e).1.tasks ≠ s.tasks →
+  ∀ (s : State) (e : Event), e.kind = EventPullRequest → pullRequestGateOnly e.pullRequest = true →
+    (stepFn s e).1.tasks ≠ s.tasks →
     ∃ ti, namedTask s e.pullRequest = some ti ∧
       Judged (s.tasks.getD ti default) (stepRow s (s.tasks.getD ti default)) ∧
       (Progress.CompletionsCompleted s → (stepRow s (s.tasks.getD ti default)).completed ≠ 0) ∧
@@ -552,8 +620,8 @@ open PullRequestRules in
 /-- The copy's `step` meets LEGION's rule: a pull request event moves a task only on a completed row of the task's own
 current step. -/
 theorem pull_request_moves_on_own_row : MovesOnOwnRow step := by
-  intro s e hk
-  rw [pull_request_event_rule s e hk]
+  intro s e hk hg
+  rw [pull_request_gate_rule s e hk hg]
   generalize e.«at» = t
   generalize e.pullRequest = p
   unfold outcome

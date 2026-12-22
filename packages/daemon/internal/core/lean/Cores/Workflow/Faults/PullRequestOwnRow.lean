@@ -236,7 +236,7 @@ theorem refutes_on {s : State} {pr : PullRequest} (hn : namedTask s (eventOf pr)
     (hJ : ¬ PullRequestRules.Judged (s.tasks.getD 0 default) (stepRow s (s.tasks.getD 0 default)))
     (hmv : (todayRow s (eventOf pr)).1.tasks ≠ s.tasks) : ¬ MovesOnOwnRow todayRow := by
   intro hm
-  obtain ⟨ti, hti, hJ', -⟩ := hm s (eventOf pr) rfl hmv
+  obtain ⟨ti, hti, hJ', -⟩ := hm s (eventOf pr) rfl (by decide +kernel) hmv
   rw [hn] at hti
   obtain rfl := Option.some.inj hti
   exact hJ hJ'

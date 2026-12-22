@@ -73,7 +73,7 @@ theorem control :
 
 /-- `trusting` does not meet `OwnOnly`: `foreignNumber` is not task `a`'s own, and `trusting` changes the state. -/
 theorem refutes : ¬ OwnOnly trusting := fun h =>
-  control.2.2.2.2.1 ((h ownHeld foreignNumber rfl control.1).trans control.2.1.symm)
+  control.2.2.2.2.1 ((h ownHeld foreignNumber rfl (by decide +kernel) control.1).trans control.2.1.symm)
 
 /-- `trusting` does not meet `PullRequestEventRule`: the copy meets it, the rule fixes the whole output, and the two
 differ at `foreignNumber`. -/

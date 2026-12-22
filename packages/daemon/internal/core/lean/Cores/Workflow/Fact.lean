@@ -511,9 +511,8 @@ inductive EngineWrite : State → State → List (String × Int64) → List (Str
   /-- GitHub's state (`GitHubWrite`): the engine's `putPullRequest` (`workflow/pullrequest.go:60-83`,
   `record/store_pull_request_writes.go:19-140`) and the review decisions (`workflow/review.go:1090-1210`). No handler
   turns a merged pull request back (`workflow/pullrequest.go:406, 568, 994, 1651, 1751`). Where a task's own pull
-  request merges to main, the merged handler takes the merge of that task standing at its merge in the same fact
-  (`workflow/pullrequest.go:986-1131`: `putPullRequest`, then `closeMerged`, `takeMerge`, `transition`), so that task
-  is left owed to the fact (`mergeTakes`), which the engine's move (`engineMove`) gives. -/
+  request merges to main, S5's pull-request event gives the core the observation. This legacy
+  fact model records its pending take in `mergeTakes`; the live core decides it (`mergeObserved`). -/
   | gitHub (s : State) (pr : PullRequest) (linked : List PullRequest) (rows : List Row) (tasks : List Task) :
       GitHubWrite s pr rows tasks →
       EngineWrite s { s with pullRequest := pr, linked, rows, tasks } (mergeTakes s tasks) []
