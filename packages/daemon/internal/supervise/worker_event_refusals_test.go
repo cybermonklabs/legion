@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
@@ -514,7 +515,7 @@ func TestALateRefusalIsRecordedWhenItsSettleFails(t *testing.T) {
 	}
 	failed := errors.New("the look fence could not be read")
 	h.m.mu.Lock()
-	h.m.deps.LookHolds = func(context.Context, string, CheckLook, string) (bool, error) { return false, failed }
+	h.m.deps.LookHolds = func(context.Context, string, claim.Role, CheckLook, string) (bool, error) { return false, failed }
 	h.m.mu.Unlock()
 	if err := h.handle(sendRefusal(h, sent, runtime.OutcomeAgentBusy, h.conn.Sequence())); !errors.Is(err, failed) {
 		t.Fatalf("the refusal's decision returned %v, want the settle's failed read: this test proves nothing", err)
