@@ -2644,7 +2644,7 @@ func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullReques
 		return intake.Result{}, err
 	}
 	read := record.MergeQueueRead{Repo: pr.Repo, Number: fact.Number, Head: fact.HeadSHA}
-	at, err := MergingAt(ctx, e.store, tx, pr.Issue, read.RepoOf, read.Number, read.Head)
+	at, err := MergingAt(ctx, e.store, tx, pr.Issue, read.RepoOf, e.cfg.RepositoryRenames.Same, read.Number, read.Head)
 	if err != nil || at.Issue == nil {
 		return intake.Result{}, err
 	}
@@ -2680,7 +2680,7 @@ func (e *Engine) dequeued(ctx context.Context, tx pgx.Tx, fact intake.PullReques
 // head (MergingAt).
 func (e *Engine) mergeQueueReadDone(ctx context.Context, tx pgx.Tx, fact intake.MergeQueueReadDone) (intake.Result, error) {
 	removal := record.MergeQueueRemoval{Repo: fact.Repo, Number: fact.Number, Head: fact.Head, Unread: fact.Unread}
-	at, err := MergingAt(ctx, e.store, tx, fact.Issue, removal.RepoOf, removal.Number, removal.Head)
+	at, err := MergingAt(ctx, e.store, tx, fact.Issue, removal.RepoOf, e.cfg.RepositoryRenames.Same, removal.Number, removal.Head)
 	if err != nil || at.Issue == nil {
 		return intake.Result{}, err
 	}
@@ -2709,7 +2709,9 @@ type MergeAt struct {
 	Task        string
 	// Merger is the merger a message about the pull request reaches. It is "" while the task stands
 	// at its merge with no merge run open: its merger's start is owed and waits, for the merger's
-	// agent while another task's merge holds it, and the message waits for that start.
+	// agent while another task's merge holds it, and the message waits for that start. A run with no
+	// plan rows never stands at its merge (noPlanScope), so its pull request is left, never waited
+	// for.
 	Merger claim.Token
 	Left   string
 }
@@ -2722,15 +2724,19 @@ type MergeAt struct {
 // (leftMergingAt). The task's own standing decides, never the phase the issue's other tasks give
 // it, so the merge of one task is judged while another task works a step or is held. The pull
 // request must be the own pull request of the task's merge (record.Store.MergeRunPullRequestRow
-// of that task), or one the issue links. A pull request on no task's branch is the merge of the
-// plan's one merging task; where the plan has several, none of them is picked for it, and the
-// read answers why rather than failing the fact. The facts that write the read and the merger's
-// message (dequeued, mergeQueueReadDone) and the daemon's outbox rows that read the pull request
-// and deliver the message read it through
-// this one read, so all four judge it from the same records. It is exported for those outbox
-// rows (the daemon's mergingAt). The pull request is its row alone: no caller writes it back, and
-// none reads what it remembers of its settled heads.
-func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, repoOf func(issueRepo string) string, number int, head string) (MergeAt, error) {
+// of that task), or one the issue links; under an owner's plan a linked pull request counts only
+// where a run of that plan names it (record.Store.PlanRunPullRequests, the rule each holder of the
+// close reads, setHolds), same saying whether two names are one repository. A pull request on no
+// task's branch is the merge of the plan's one merging task; where the plan has several, none of
+// them is picked for it, and the read answers why rather than failing the fact. The facts that
+// write the read and the merger's message (dequeued, mergeQueueReadDone) and the daemon's outbox
+// rows that read the pull request and deliver the message read it through this one read, so all
+// four judge it from the same records. It is exported for those outbox rows (the daemon's
+// mergingAt). The pull request is its row alone: no caller writes it back, and none reads what it
+// remembers of its settled heads.
+func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, repoOf func(issueRepo string) string, same func(a, b string) bool,
+	number int, head string,
+) (MergeAt, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil {
 		return MergeAt{}, err
@@ -2746,6 +2752,18 @@ func MergingAt(ctx context.Context, store record.Store, tx pgx.Tx, key string, r
 		return at, nil
 	}
 	at.PullRequest = pr
+	if pr.Linked {
+		named, planned, err := store.PlanRunPullRequests(ctx, tx, key)
+		if err != nil {
+			return MergeAt{}, err
+		}
+		if planned && !slices.ContainsFunc(named, func(run record.RunPullRequest) bool {
+			return run.Number == pr.Number && same(run.Repo, pr.Repo)
+		}) {
+			at.Left = fmt.Sprintf("the issue links pull request %s, which no run of its owner's plan names", prName(pr.Repo, pr.Number))
+			return at, nil
+		}
+	}
 	stored, err := store.Plan(ctx, tx, key, issue.Generation)
 	if err != nil {
 		return MergeAt{}, err
