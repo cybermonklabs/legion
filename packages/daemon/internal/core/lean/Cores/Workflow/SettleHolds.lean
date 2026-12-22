@@ -100,6 +100,7 @@ theorem waits_frame {x y : Stepping} {n m : Nat} (hF : Frame n x y) (hmn : m ≠
   · rw [← e]; exact hw
   · rw [e] at hw; exact absurd hw (by show ("" : String) ≠ WaitVerifying; decide)
 
+set_option backward.split false in
 /-- **A wait for a verifying one pass of the settle leaves** was there before it, or a task verifies once the pass is
 done (LEGION's rule). -/
 theorem settlePass_holds (st : Stepping) (hN : (st.s.tasks.map (·.id)).Nodup) {j : Nat}

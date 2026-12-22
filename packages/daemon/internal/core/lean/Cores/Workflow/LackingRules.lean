@@ -660,6 +660,7 @@ theorem returnLacking_spec (st : Stepping) (hc : Contract st.s) :
                 have hm : merges (X j) = false := by simp [merges, hline]
                 unfold rejoinsUnread at huj
                 simp [hr, hm] at huj
+                exact absurd huj.1.1.2 (by decide)
               | cons a as => simp [hline]
             simp [huj, hl]
           · exact StalledBy.step ((hall j hj).2.2.1 (by omega) huj hsj) (hgy j) htk'
