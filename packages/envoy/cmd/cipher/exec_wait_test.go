@@ -295,9 +295,10 @@ const helperPatienceEnv = "AGENT_SECRETS_TEST_HELPER_PATIENCE"
 
 // peerPatienceEnv raises, in the test build, the budget of each wait on a peer a chain test stands
 // in for inside its own process: the helper probe (identityDeadline), the metadata server's reads
-// (googleidentity.StretchBoundsForTest) and each broker call and trade (clientTimeout,
-// cipherclient.StretchTimeoutsForTest). It takes a Go duration above 0, and the build refuses any
-// other value before it asks anything (backoff_test_hook.go).
+// (googleidentity.StretchBoundsForTest), each broker call and trade (clientTimeout,
+// cipherclient.StretchTimeoutsForTest) and the settings read that names the store
+// (sourceSettingsTimeout). It takes a Go duration above 0, and the build refuses any other value
+// before it asks anything (backoff_test_hook.go).
 const peerPatienceEnv = "AGENT_SECRETS_TEST_PEER_PATIENCE"
 
 // backoffTag is the build tag of agent-secrets' hooked build, which adds backoff_test_hook.go to

@@ -32,9 +32,10 @@ import (
 // AGENT_SECRETS_TEST_PEER_PATIENCE is set, it raises to at least that duration the budget of each
 // wait on a peer a chain test stands in for inside its own process: the helper probe
 // (identityDeadline), the metadata server's dial, email and token reads
-// (googleidentity.StretchBoundsForTest), and each broker call and trade (clientTimeout,
-// cipherclient.StretchTimeoutsForTest). So a loaded machine that leaves the test process
-// unscheduled past production's 1.5 s, 2 s or 30 s does not decide the row. And where
+// (googleidentity.StretchBoundsForTest), each broker call and trade (clientTimeout,
+// cipherclient.StretchTimeoutsForTest) and the settings read that names the store
+// (sourceSettingsTimeout). So a loaded machine that leaves the test process unscheduled past
+// production's 1.5 s, 2 s, 5 s or 30 s does not decide the row. And where
 // AGENT_SECRETS_TEST_BACKOFF_LOG is set, it makes pollBackoff record each requested sleep, the exec
 // form's and machine login's. A row on a fake clock replaces that sleep with a POST to
 // AGENT_SECRETS_TEST_BACKOFF_CLOCK's URL (the virtual-clock row's broker moves its clock there, and
@@ -79,6 +80,7 @@ func init() {
 		}
 		identityDeadline = max(identityDeadline, patience)
 		clientTimeout = max(clientTimeout, patience)
+		sourceSettingsTimeout = max(sourceSettingsTimeout, patience)
 		googleidentity.StretchBoundsForTest(patience)
 		cipherclient.StretchTimeoutsForTest(patience)
 	}

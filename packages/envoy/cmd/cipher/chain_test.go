@@ -350,10 +350,10 @@ func chainBinary(t *testing.T) string {
 }
 
 // chainPeerPatience is the budget a chain row whose stand-in helper, metadata server and broker
-// run in this test process gives the child's waits on them (peerPatienceEnv): far past
-// production's 1.5 s, 2 s and 30 s, so a loaded machine that leaves this process unscheduled does
-// not decide the row, and still inside the test's own deadline. A stall longer than it still
-// fails the row, as it should.
+// run in this test process gives each of the child's waits on them (peerPatienceEnv), in place of
+// production's 1.5 s, 2 s, 5 s and 30 s. The test runner's own deadline (go test -timeout) is
+// separate and bounds the whole row. A stand-in that this process leaves unanswered for longer
+// than the budget still fails the row.
 const chainPeerPatience = "5m"
 
 // chainPatientBinary builds agent-secrets with backoffTag, the hooked build that takes
@@ -585,9 +585,9 @@ func TestAUnitWithNoEnvironmentReadsTheConfigFile(t *testing.T) {
 // the machine cache. Each backend's row reads the injection line its own store names. The broker
 // is one of this release, whose settings list its declared kinds beside the exchange audience.
 // The stand-in helper, metadata server and broker run in this test process, so the child is the
-// hooked build with peerPatienceEnv set: a loaded machine that leaves this process unscheduled
-// past production's 2 s helper probe, 1.5 s metadata probe or 30 s broker call does not decide
-// the row (chainPeerPatience).
+// hooked build with peerPatienceEnv set: each of its waits on them, which production holds to
+// 2 s (helper probe), 1.5 s (metadata probe), 5 s (the settings read that names the store) or
+// 30 s (broker calls), gets chainPeerPatience instead.
 func TestUseCommandOutsideASessionReachesTheMachineSource(t *testing.T) {
 	t.Parallel()
 	binary := chainPatientBinary(t)
