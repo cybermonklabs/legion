@@ -652,6 +652,7 @@ func TestDesignReportNoticeLastsUntilDeliveredOrObsolete(t *testing.T) {
 		{name: "wake its exit-suspended architect", state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByExit},
 		{name: "wake its architect released after queueing", state: supervise.StateSuspended,
 			suspendedBy: supervise.SuspendedByReleased, suspendedAfterQueue: true},
+		{name: "a different wake gets the new launch's request first", state: supervise.StateSuspended, suspendedBy: supervise.SuspendedByReleased},
 		{name: "do not ask its retired architect", state: supervise.StateRetired},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -797,8 +798,37 @@ func TestDesignReportNoticeLastsUntilDeliveredOrObsolete(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			if tc.name == "a different wake gets the new launch's request first" {
+				runner.records = &afterNoticeRoute{
+					Store: records,
+					after: func() {
+						// claimWakeOf has read the released launch, but this row has not
+						// yet recorded that it will wake it. Let a competing wake win.
+						if err := machine.Handle(ctx, supervise.RequestRuleResume{Claim: token, Reason: "another delivery"}); err != nil {
+							t.Fatalf("resume the architect for the competing delivery: %v", err)
+						}
+						readyAgain()
+						tick("ready-for-the-other-delivery")
+						notices := noticesOfKind(t, pool, root, "design-report-needed")
+						if len(notices) != 2 || notices[1].DesignReportLaunch != initial.Generation+1 {
+							t.Fatalf("the competing launch has notices %+v, want the old request and an ask for the new launch", notices)
+						}
+					},
+				}
+			}
 			run()
 			switch tc.name {
+			case "a different wake gets the new launch's request first":
+				for range 3 {
+					clock = clock.Add(time.Minute)
+					run()
+				}
+				tick("after-competing-delivery")
+				run()
+				if got := queued(); got != 0 || attempts.Load() != 1 || delivered.Load() != 1 {
+					t.Fatalf("competing wake: queued=%d attempted=%d delivered=%d, want exactly one ask for the resumed launch",
+						got, attempts.Load(), delivered.Load())
+				}
 			case "wake its released architect", "wake its exit-suspended architect", "wake its architect released after queueing":
 				if got := queued(); got != 1 || attempts.Load() != 0 {
 					t.Fatalf("first attempt: queued=%d attempted=%d, want the original request still pending while the architect wakes",
@@ -902,6 +932,30 @@ func TestDesignReportNoticeLastsUntilDeliveredOrObsolete(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The first issue read after routing belongs to claimWakeOf, which reads the claim before the issue.
+type afterNoticeRoute struct {
+	record.Store
+	armed bool
+	after func()
+}
+
+func (s *afterNoticeRoute) EarlierNotices(ctx context.Context, tx pgx.Tx, tree string, id int64) ([]record.OutboxRow, error) {
+	rows, err := s.Store.EarlierNotices(ctx, tx, tree, id)
+	if err == nil {
+		s.armed = true
+	}
+	return rows, err
+}
+
+func (s *afterNoticeRoute) Issue(ctx context.Context, tx pgx.Tx, key string) (*record.Issue, error) {
+	if s.armed && s.after != nil {
+		after := s.after
+		s.after = nil
+		after()
+	}
+	return s.Store.Issue(ctx, tx, key)
 }
 
 // A finished tree spends no copies on its architect: the close suspended it, or its claim failed

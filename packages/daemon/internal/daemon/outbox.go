@@ -3329,7 +3329,7 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 		}
 		if !payload.DesignReportWaking && wake.resume {
 			payload.DesignReportWaking = true
-			if err := r.setDesignReportWake(ctx, row, payload); err != nil {
+			if _, err := r.setDesignReportWake(ctx, row, payload, payload.DesignReportLaunch); err != nil {
 				return err
 			}
 		}
@@ -3347,8 +3347,10 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			return wait.Errorf("%s's design report request waits for its architect to be ready", row.Issue)
 		}
 		if payload.DesignReportWaking {
+			priorLaunch := payload.DesignReportLaunch
 			payload.DesignReportLaunch, payload.DesignReportWaking = held.Generation, false
-			if err := r.setDesignReportWake(ctx, row, payload); err != nil {
+			kept, err := r.setDesignReportWake(ctx, row, payload, priorLaunch)
+			if err != nil || !kept {
 				return err
 			}
 			notice, key = payload.Published(row.ID)
@@ -3413,10 +3415,13 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 	return r.noticeAnswered(ctx, row, payload, tree, architect, published)
 }
 
-func (r *outbox) setDesignReportWake(ctx context.Context, row record.OutboxRow, notice record.Notice) error {
-	return serializedTx(ctx, r.pool, "serialize the design report wake with admission", func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.SetDesignReportWake(ctx, tx, row, notice)
+func (r *outbox) setDesignReportWake(ctx context.Context, row record.OutboxRow, notice record.Notice, priorLaunch uint64) (kept bool, err error) {
+	err = serializedTx(ctx, r.pool, "serialize the design report wake with admission", func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		kept, err = r.records.SetDesignReportWake(ctx, tx, row, notice, priorLaunch)
+		return err
 	})
+	return kept, err
 }
 
 // roleMessage publishes one message to a role's topic, keyed by the row so a retried row is one
