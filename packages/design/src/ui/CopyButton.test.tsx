@@ -58,3 +58,33 @@ test("a refused clipboard write does not announce success", async () => {
     restore();
   }
 });
+
+test("a browser's legacy copy writes the same selected text and restores focus", async () => {
+  const restore = installClipboard(async () => {
+    throw new Error("Clipboard API unavailable");
+  });
+  const original = Object.getOwnPropertyDescriptor(document, "execCommand");
+  const copy = mock((command: string) => {
+    expect(command).toBe("copy");
+    const field = document.querySelector<HTMLTextAreaElement>("textarea[readonly]");
+    expect(field?.value).toBe("CORE-42");
+    expect(field?.selectionStart).toBe(0);
+    expect(field?.selectionEnd).toBe(7);
+    return true;
+  });
+  Object.defineProperty(document, "execCommand", { configurable: true, value: copy });
+  try {
+    render(<CopyButton label="Copy issue key" text="CORE-42" />);
+    const button = screen.getByRole("button", { name: "Copy issue key" });
+    act(() => button.focus());
+    fireEvent.click(button);
+    expect(await screen.findByText("Copied")).toBeDefined();
+    expect(copy).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("textarea[readonly]")).toBeNull();
+    expect(document.activeElement).toBe(button);
+  } finally {
+    if (original === undefined) Reflect.deleteProperty(document, "execCommand");
+    else Object.defineProperty(document, "execCommand", original);
+    restore();
+  }
+});

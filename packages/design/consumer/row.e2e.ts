@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { openPage, SCHEMES, type Scheme } from "./rows";
+import { expectedRoles, openPage, SCHEMES, type Scheme } from "./rows";
 
 const WIDTHS = [1440, 1024, 390] as const;
 const COPY_TEXT = "dispatch://CORE-72";
@@ -141,6 +141,7 @@ test("compact Row keeps each named place on its approved line at the split", asy
       await openRows(page, width, scheme);
       const first = page.getByTestId("compact-issue");
       const second = page.getByTestId("compact-no-issue");
+      const documentRow = page.getByTestId("compact-document");
       const list = page.getByTestId("compact-list");
       await list.scrollIntoViewIfNeeded();
       const firstBox = await box(first);
@@ -158,6 +159,9 @@ test("compact Row keeps each named place on its approved line at the split", asy
           "urgency",
         ]);
         await expect(part(first, "avatar")).toBeVisible();
+        expect((await box(part(first, "avatar"))).width).toBe(36);
+        expect((await box(part(first, "kind-badge"))).width).toBe(20);
+        await expect(part(first, "title")).toHaveCSS("font-weight", "500");
       } else {
         await readLine(first, "line-one", [
           "selection",
@@ -170,8 +174,17 @@ test("compact Row keeps each named place on its approved line at the split", asy
         await expect(part(first, "title")).toBeHidden();
         await expect(part(first, "avatar")).toBeHidden();
         await expect(part(first, "writer")).toHaveText(WRITER);
+        await expect(part(first, "writer").getByText(WRITER, { exact: true })).toHaveCSS(
+          "text-overflow",
+          "ellipsis"
+        );
       }
       await readLine(first, "line-two", ["approval", "preview", "age"]);
+      if (width === 390) {
+        expect((await box(list)).width).toBe(350);
+        expect((await box(part(first, "line-two"))).x).toBe(firstBox.x);
+        expect((await box(part(first, "approval"))).x - firstBox.x).toBe(24);
+      }
       await expect(first.getByRole("link", { name: "INFRA-123456", exact: true })).toBeVisible();
       await expect(first.getByRole("img", { name: "Testing", exact: true })).toBeVisible();
       await expect(first.getByText("P1", { exact: true })).toBeVisible();
@@ -186,12 +199,32 @@ test("compact Row keeps each named place on its approved line at the split", asy
       await expect(part(second, "key")).toHaveCount(0);
       await expect(part(second, "approval")).toHaveCount(0);
       await expect(part(second, "priority")).toBeEmpty();
+      await expect(documentRow.getByRole("link", { name: "CORE · Runbook" })).toBeVisible();
+      await expect(part(documentRow, "issue-status")).toHaveCount(0);
+      await expect(part(documentRow, "approval")).toHaveCount(0);
+      await expect(part(documentRow, "urgency")).toHaveText("Low");
       expect((await box(part(first, "priority"))).width).toBe(36);
       expect((await box(part(first, "urgency"))).width).toBe(56);
       expect((await box(part(second, "urgency"))).x).toBeCloseTo(
         (await box(part(first, "urgency"))).x,
         0
       );
+      if (width === 1440) {
+        const roles = await expectedRoles(page, scheme);
+        for (const [id, words, role] of [
+          ["issue", "Verification · Awaiting approval", "text"],
+          ["approved", "Approved v3", "success"],
+          ["changed", "Approved v2", "success"],
+          ["changed", "· changed since", "text-muted"],
+          ["refused", "Changes requested", "text"],
+          ["not-requested", "Not requested", "text-muted"],
+        ] as const) {
+          const wordsBox = part(page.getByTestId(`compact-${id}`), "approval").getByText(words, {
+            exact: true,
+          });
+          expect(await wordsBox.evaluate((node) => getComputedStyle(node).color)).toBe(roles[role]);
+        }
+      }
       await list.screenshot({ path: info.outputPath(`compact-${scheme}-${width}.png`) });
       if (width === 1440 && scheme === "light") {
         const time = part(first, "age").locator("time");
@@ -304,6 +337,11 @@ for (const coarse of [false, true]) {
       }
       await expect(firstMark).toBeChecked();
       await expect(host).toHaveText("Opened: none. Linked: none. Marked: 1.");
+      if (coarse) {
+        await first.getByRole("link", { name: "INFRA-123456" }).tap();
+        await expect(first).toHaveAttribute("aria-current", "true");
+        await expect(host).toHaveText("Opened: issue. Linked: none. Marked: 1.");
+      }
     });
   });
 }

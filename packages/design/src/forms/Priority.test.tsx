@@ -39,3 +39,10 @@ test("an inherited priority names its source without replacing the level", () =>
     Node.DOCUMENT_POSITION_FOLLOWING
   );
 });
+
+test("a fixed priority column keeps the level and accessible source, not another urgency word", () => {
+  render(<Priority compact value={{ level: 1, inheritedFrom: "CORE-42", urgency: "blocking" }} />);
+  const level = screen.getByRole("img", { name: "P1 · from CORE-42" });
+  expect(level.textContent).toBe("P1");
+  expect(screen.queryByText("Blocking")).toBeNull();
+});
