@@ -10,7 +10,6 @@ go_library(
         "blocker_evidence.go",
         "branch.go",
         "changes.go",
-        "check_rows.go",
         "ci_event_intake.go",
         "ci_event_intake_gaps.go",
         "ci_event_intake_open.go",
