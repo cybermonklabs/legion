@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 // capabilityReportDocument is the claim_capabilities.report column: what a session measured beyond
@@ -83,6 +84,9 @@ func putCapabilityReport(ctx context.Context, tx pgx.Tx, report capabilities.Rep
 func (s *Store) CapabilityReports(ctx context.Context) ([]capabilities.Report, error) {
 	var reports []capabilities.Report
 	err := TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return err
+		}
 		rows, err := tx.Query(ctx, `select claim_token, generation, locator, measured_at, reported_at, report
 			from claim_capabilities order by claim_token`)
 		if err != nil {
