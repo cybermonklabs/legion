@@ -12,11 +12,17 @@
 -- other, and an unentered retro or merge gets the ordinary child-input wait, but no start,
 -- obligation or point is written for the issue while its plan's needs stay unrecorded. The version
 -- that records them ends the hold and starts each released task that stands at a step with no
--- open run (workflow's endSinksHold); a step whose run stays open under a failed claim is the
--- ordinary failed claim, which `legion claims retry` starts again. A released task whose step waits
--- for its agent with no held start behind it (agent_wait_effect 0) has that wait cleared, as the
--- record ends a step's wait: the core keeps no wait it holds no start for, so that version starts
--- the step.
+-- open run (workflow's endSinksHold); a step whose run stays open under a failed claim, a joined
+-- group's lead among them, is the ordinary failed claim, which `legion claims retry` starts again.
+-- A released task whose step waits for its agent with no held start behind it (agent_wait_effect
+-- 0) has that wait cleared, as the record ends a step's wait: the core keeps no wait it holds no
+-- start for, so that version starts the step.
+-- A held task at a group of steps that run together (plan_steps.together) stops the migration,
+-- whatever the issue's hold, where a member past the group's lead, whose report the join has not
+-- taken, holds its open run under a claim neither live nor released at its entry: the workflow
+-- core ends a run at a place its task does not stand at (core/workflow's runOver), and the task
+-- stands at its lead's place, so no start or obligation of this release restarts that member.
+-- Finish the join on the release before, then upgrade again.
 --
 -- Way back to the preceding release, with all daemons sharing this database stopped: leave the
 -- ordinary starts, obligations, points, run identities and receipts in place. Do not restore holds
@@ -265,9 +271,33 @@ begin
         end if;
         continue;
       end if;
+      -- The claim of the run at this place. One the idle rule released holds the entry it was given
+      -- in its own tree, or a later one, and is sent its run's entry otherwise, as a failed claim is
+      -- (admit's entryCovered).
+      if v_has_run then
+        select c.state, case when c.role = m.role then c.given_entry else coalesce((c.role_entries->m.role->>'given')::bigint,0) end,
+          c.delivered_rows, c.state = 'suspended' and c.suspended_by = 'released', c.tree = w.tree
+          into v_claim_state,v_given,v_delivered_rows,v_released,v_same_tree from claims c where c.token = r.claim;
+        v_released_owed := coalesce(v_released,false) and not (v_given > r.entry or v_same_tree and v_given = r.entry);
+      end if;
+      if w.running_kind = 'step' and m.position > w.position and v_has_run and r.run = 'open'
+        and not (coalesce(v_claim_state in ('ready','working','idle','launching','registered','shim_connected'),false)
+          or coalesce(v_released,false) and not v_released_owed) then
+        -- A member past the group's lead, whose report the join has not taken (above), on an open run
+        -- under a claim neither live nor released at its entry: the core ends that run at its first
+        -- settle (runOver: the task stands at its lead's place), so nothing here restarts it.
+        raise exception 'obsolete hold has a joined member this release cannot restart: %/%/% (role %, claim %)',
+          w.issue,w.task,m.position,m.role,coalesce(v_claim_state,'none');
+      end if;
       if w.sinks_held then
         -- The issue's hold for its plan's unrecorded needs stands: the task is released below, and
-        -- the version that ends the hold starts what then stands with no open run.
+        -- the version that ends the hold starts what then stands with no open run. A group's lead on
+        -- its open run under a claim the hold failed, or one the idle rule released that is owed its
+        -- run's entry (v_released_owed), is still the member the hold stopped, as without that hold.
+        if v_has_run and r.run = 'open' and v_group_end > w.position and m.position = w.position
+          and (v_claim_state = 'failed' or v_released_owed) then
+          v_join_recovered := true;
+        end if;
         continue;
       end if;
       if v_has_run and w.running_kind='merge' then
@@ -294,9 +324,6 @@ begin
           raise exception 'obsolete hold run has another branch: issue %, generation %, task %, place %, saved %, current %',
             w.issue,w.generation,w.task,m.position,r.branch,w.work_branch;
         end if;
-        select c.state, case when c.role = m.role then c.given_entry else coalesce((c.role_entries->m.role->>'given')::bigint,0) end,
-          c.delivered_rows, c.state = 'suspended' and c.suspended_by = 'released', c.tree = w.tree
-          into v_claim_state,v_given,v_delivered_rows,v_released,v_same_tree from claims c where c.token = r.claim;
         if exists (select 1 from core_live_obligations l join core_effects e
           on e.core = l.core and e.subject = l.issue and e.id = l.episode
           where l.core='workflow' and l.project=w.project and l.issue=w.issue and l.generation=w.generation and l.kind='step'
@@ -319,9 +346,6 @@ begin
           and not coalesce((v_start.payload->>'resumeTask')::boolean,false)
           and (v_claim_state is distinct from 'failed' or not coalesce((v_start.payload->>'ruleResume')::boolean,false))
           and (coalesce(v_given,0) < r.entry or coalesce((v_start.payload->>'resendEntry')::boolean,false));
-        -- A claim the idle rule released holds the entry it was given in its own tree, or a later
-        -- one, and is sent its run's entry otherwise, as a failed claim is (admit's entryCovered).
-        v_released_owed := coalesce(v_released,false) and not (v_given > r.entry or v_same_tree and v_given = r.entry);
         if v_group_end > w.position and coalesce(v_claim_state,'') <> 'failed' and not v_released_owed and not v_keep_queue then
           -- A task-wide hold does not say to take work from a sibling still on its own entry.
           continue;
@@ -546,9 +570,10 @@ begin
       -- Every unreported member has a live claim, or one the idle rule released that holds its
       -- entry; no claim needs a new start.
       continue;
-    elsif v_group_end>w.position and v_has_member_run and not v_join_recovered and not w.sinks_held then
-      -- An issue held for its plan's unrecorded needs takes no member's work back (above), so its
-      -- group names no interrupted member and stops nothing.
+    elsif v_group_end>w.position and v_has_member_run and not v_join_recovered then
+      -- No member is the one the hold stopped, yet one holds no open run under a live claim or one
+      -- released at its entry: the lead, or a member with no open run (a member past the lead on an
+      -- open run stopped the migration above), whatever the issue's hold.
       raise exception 'obsolete hold cannot identify the interrupted joined member: issue %, generation %, task %, group %–%',
         w.issue,w.generation,w.task,w.position,v_group_end;
     end if;
