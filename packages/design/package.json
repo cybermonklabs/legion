@@ -9,7 +9,7 @@
     "./checks/built-css-tokens": "./checks/built-css-tokens.ts",
     "./checks/contrast": "./checks/contrast.ts",
     "./compositions": "./src/compositions/index.ts",
-    "./compositions/row": "./src/compositions/Row.tsx",
+    "./compositions/compact-row": "./src/compositions/CompactRow.tsx",
     "./forms": "./src/forms/index.ts",
     "./theme.css": "./src/theme.css",
     "./ui": "./src/ui/index.ts",

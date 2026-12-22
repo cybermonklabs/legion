@@ -1,9 +1,9 @@
 import {
+  CompactRow,
   type CompactRowProps,
-  Row,
   type RowApproval,
   type RowKind,
-} from "@legion/design/compositions/row";
+} from "@legion/design/compositions/compact-row";
 import type { PersonValue } from "@legion/design/forms";
 import { type ReactNode, useRef } from "react";
 import type { DisplayTree, InboxThreadType, MyReplyRow } from "../../api/types";
@@ -118,7 +118,7 @@ interface CompactInboxRowProps extends RowPlacement {
 const LINE_ONE = { "data-inbox-row-head": "" } as const;
 const LINE_TWO = { "data-inbox-row-context": "" } as const;
 
-/** Dispatch supplies the row's records and writes; the design Row supplies its two-line layout. */
+/** Dispatch supplies the row's records and writes; CompactRow supplies its two-line layout. */
 export function CompactInboxRow(props: CompactInboxRowProps): ReactNode {
   const { row } = props;
   const markThread =
@@ -303,7 +303,7 @@ function CompactInboxRowBody({
       section={section}
       selected={selected}
     >
-      <Row
+      <CompactRow
         actions={actions}
         approval={approvalOf(row)}
         contextContent={contextContent}
@@ -376,7 +376,7 @@ function CompactInboxRowBody({
         writer={writer}
       >
         {preview === false ? false : <span data-inbox-row-text="">{preview}</span>}
-      </Row>
+      </CompactRow>
       {details}
       {children}
     </InboxRowShell>

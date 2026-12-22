@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "@legion/design/theme.css";
+@source "../../../design/src/compositions/CompactRow.tsx";
 @source "../../../design/src/compositions/Row.tsx";
 @source "../../../design/src/forms";
 @source "../../../design/src/ui/Checkbox.tsx";
