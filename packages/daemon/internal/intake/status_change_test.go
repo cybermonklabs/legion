@@ -142,7 +142,7 @@ func TestStatusChangeOfReadsTheEventsDispatchWrites(t *testing.T) {
 				if err != nil {
 					t.Fatalf("read the event: %v", err)
 				}
-				if wantChange := (StatusChange{Seq: seq, Changed: want.changed, Actor: want.actor, DaemonActor: want.daemon}); got != wantChange {
+				if wantChange := (StatusChange{Seq: seq, At: createdAtOf(t, events, seq), Changed: want.changed, Actor: want.actor, DaemonActor: want.daemon}); wantChange.At.IsZero() || got != wantChange {
 					t.Fatalf("the event reads %+v, want %+v", got, wantChange)
 				}
 			})
@@ -164,7 +164,7 @@ func TestStatusChangeOfReadsTheEventsDispatchWrites(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the event: %v", err)
 		}
-		if want := (StatusChange{Seq: 41, Actor: session(capturedOtherArchitect)}); got != want {
+		if want := (StatusChange{Seq: 41, At: createdAtOf(t, readDispatchEvents(t, "acme-2766-after-40.json"), 41), Actor: session(capturedOtherArchitect)}); want.At.IsZero() || got != want {
 			t.Fatalf("the event reads %+v, want %+v: it changed no status", got, want)
 		}
 	})

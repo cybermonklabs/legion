@@ -98,14 +98,15 @@ func TestAnIssueEventCarriesTheWriteIDOfTheWriteThatMadeIt(t *testing.T) {
 func TestTheNewestStatusChangeOfALogPage(t *testing.T) {
 	t.Parallel()
 	events := resolvedEventLog(t, "write-id.json")
-	marked := &StatusChange{Seq: 2, Changed: true, Actor: capturedWriter, WriteID: capturedWriteID}
+	// Each change carries the moment Dispatch wrote its event (StatusChangeOf's At).
+	marked := &StatusChange{Seq: 2, At: createdAtOf(t, events, 2), Changed: true, Actor: capturedWriter, WriteID: capturedWriteID}
 	for _, tc := range []struct {
 		name string
 		page []json.RawMessage
 		upTo int64
 		want *StatusChange
 	}{
-		{name: "the whole page", page: events, upTo: 4, want: &StatusChange{Seq: 3, Changed: true, Actor: capturedWriter}},
+		{name: "the whole page", page: events, upTo: 4, want: &StatusChange{Seq: 3, At: createdAtOf(t, events, 3), Changed: true, Actor: capturedWriter}},
 		{name: "the whole page up to the marked write", page: events, upTo: 2, want: marked},
 		{name: "the page that ends at the marked write", page: events[:1], upTo: 4, want: marked},
 		{name: "the page of the comment alone", page: events[2:], upTo: 4},
