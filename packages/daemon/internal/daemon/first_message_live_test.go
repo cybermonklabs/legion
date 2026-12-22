@@ -27,8 +27,9 @@ import (
 )
 
 // TestFirstMessageStartsFutureRolesLive drives a real daemon, listener, Dispatch and OMP sessions.
+//
+//nolint:paralleltest // startRig restores the operator's environment for this run.
 func TestFirstMessageStartsFutureRolesLive(t *testing.T) {
-	// Not parallel: startRig restores the operator's environment for this run.
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-receipt.sh", "First-message proof", nil)
 	issue := firstMessageIssue(t, r, "First-message proof", true)
 	implementer := r.token(issue, claim.RoleImplementer)

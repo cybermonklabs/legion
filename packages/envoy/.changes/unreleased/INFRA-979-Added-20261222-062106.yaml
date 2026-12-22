@@ -1,0 +1,15 @@
+kind: Added
+body: |-
+  envoy-infra: a `users` entry of `gcp:NatsHub` and `gcp:ClusteredNatsHub` takes a new kind,
+  `clickHouse: true`, the nkey user of the event store's NATS reader, Redpanda Connect. The hub
+  renders it with `core.ClickHousePermissions()`, Legion's one grant for the reader
+  (`natsgrant.ClickHouse`): the info, pull and acknowledgements of `clickhouse-notifications` on
+  `ENVOY_NOTIFICATIONS` and `clickhouse-ci` on `ENVOY_CI_EVENTS`, and the reply inboxes `_INBOX.>`,
+  so a hub with static users admits the reader with no auth service. A user that names
+  `clickHouse` beside `machineId`, `listenerMachineId`, `dispatchMachineId`, `daemon` or
+  `permissions` is refused, naming `users`, and `privateProjects` refuses a `clickHouse` user named
+  as `authCallout.serviceUser`. A hub that names no `clickHouse` user renders what it rendered
+  before.
+time: 2026-12-22T06:21:06Z
+custom:
+    Issue: INFRA-979
