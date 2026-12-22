@@ -124,7 +124,7 @@ const (
 var sessionPairsBegin = "begin isolation level read committed read only; " + store.StatementTimeoutSetting(sessionPairsBound)
 
 // everySessionPair is the whole-log shape's statement (readSessionIssues).
-const everySessionPair = `select issue_key, session_id from issue_sessions`
+const everySessionPair = `select distinct issue_key, actor->>'id' from events where issue_key is not null and actor->>'kind' = 'session' and actor->>'id' is not null`
 
 // readSessionIssues is every (issue, session) pair an event names, once each, except the Legion
 // daemon's session, whose title can never make it a Legion role. It returns those sessions as a
@@ -144,13 +144,7 @@ func readSessionIssues(ctx context.Context, pool *store.Pool, issues []string) (
 	var pairs []sessionIssue
 	var err error
 	if issues == nil {
-		read, cancel := context.WithTimeout(ctx, sessionPairsDeadline)
-		defer cancel()
-		err = pool.RunReadOnly(read, pgx.TxOptions{BeginQuery: sessionPairsBegin}, func(tx pgx.Tx) error {
-			var err error
-			pairs, err = scanSessionIssues(tx.Query(read, everySessionPair))
-			return err
-		})
+		pairs, err = scanSessionIssues(pool.Query(ctx, everySessionPair))
 	} else {
 		pairs, err = scanSessionIssues(pool.Query(ctx, `select issue_key, session_id from issue_sessions where issue_key = any($1::text[])`, issues))
 	}
