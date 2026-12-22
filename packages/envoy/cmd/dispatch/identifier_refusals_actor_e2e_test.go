@@ -1232,7 +1232,7 @@ func (c *actorRowCase) registryAnswer(t *testing.T, sessionID, include string) (
 // has the listener reap it (lapseListenerSession) and logs that lapse's waits on one line. It fails
 // the case, naming the stack, where the registry read with include=unresponsive, which reads as the
 // send route does (liveSessionEntry with notGone, cmd/listener/api.go:2318-2324 at W 6cece6d2,
-// :2427-2433 at B 9021eea7), still finds the target. It then forgets the registration
+// :2470-2476 at B da72fb0f), still finds the target. It then forgets the registration
 // registerListenerSession remembers, so a later case registers the target again.
 func (c *actorRowCase) lapseDeliveryTarget() identifierWakeMark {
 	c.t.Helper()

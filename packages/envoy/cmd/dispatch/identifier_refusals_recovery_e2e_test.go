@@ -3543,13 +3543,13 @@ var recoveryStatusChangeTables = []string{"comments", "events", "issues", "reque
 // recoveryStatusChangeWrites are the tables an accepted status change writes beside
 // recoveryStatusChangeTables, up to the settle that ends its window: its route's own
 // (identifierRouteWrites), and those of the comments of Dispatch's system actor it leaves, one for
-// each step of an option (issue_patch.go:1193-1197, display trees :1271-1273) and one on the issue
+// each step of an option (issue_patch.go:1244-1248, display trees :1329-1331) and one on the issue
 // the call names (status_change.go:828, display trees :842), each through queueIssueComment
-// (comment_create.go:1285-1315). Those are what any comment's write reaches
+// (comment_create.go:1293-1323). Those are what any comment's write reaches
 // (identifierCommentWrite), and two sets that no comment set of the main harness names: the
-// comment's references to the issues its body names (comment_create.go:1309), which write refs
+// comment's references to the issues its body names (comment_create.go:1317), which write refs
 // (refs/refs.go:254-266) and its blocks' links (comment_block_refs, refs/item_blocks.go:45,
-// :1272), and its node and tuples (comment_create.go:1305, :1313), which the main harness compares
+// :1360), and its node and tuples (comment_create.go:1313, :1321), which the main harness compares
 // in every window instead (defaultSnapshotTables). The lines are H's; the recovery target's own
 // writers of these rows write the same tables.
 var recoveryStatusChangeWrites = func() []string {
@@ -4938,7 +4938,7 @@ var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 		},
 	},
 	// A pass writes every row (legionfacts/feeds.go:981-1000 at R): each row's updated_at, and the
-	// at of the observations read ahead, are the moments of the target's pages (consumer.go:716-731);
+	// at of the observations read ahead, are the moments of the target's pages (consumer.go:751-766);
 	// every position, the change cursor's at (the time of the change at its seq) and the roll row's
 	// at (the moment of a page that found a roll) move only for work H left or a roll.
 	"issue_facts_cursor": {
@@ -4962,9 +4962,9 @@ var recoveryStartupAllowances = map[string]recoveryStartupAllowance{
 			return true
 		},
 	},
-	// A batch that reads no event still writes the row (textversions/fill.go:362-366, :461-462 at
+	// A batch that reads no event still writes the row (textversions/fill.go:363-367, :462-463 at
 	// R): holder, reach as greatest(reach, computed) and updated_at = now(); it writes no token,
-	// which only the row's insert sets (:335). The reach it computes is at least the reach margin
+	// which only the row's insert sets (:336). The reach it computes is at least the reach margin
 	// before the batch's clock (store/text_versions.go:339-379).
 	"search_text_versions_fill": {
 		rule: "holder set to the keyword fill hold's holder, reach moved forward to no later than " + recoveryStartupReachMargin.String() +
@@ -5390,38 +5390,38 @@ const recoveryPruneOwedWork = "server_processes rows the prune comes due for"
 // exercise holds and come due on a clock or on a later wake, so one of them could write inside a
 // window, or at the target's startup, for work no request of that window or startup did. Before H
 // stops and before each window opens, the exercise waits until none is owed. The loops, the same
-// code at R and H, at R's lines and then H's where those differ:
-//   - the suggestion outcome sweep (startup_late_background.go:24, :26 at H, no lease) judges each
+// code and the same lines at R and H:
+//   - the suggestion outcome sweep (startup_late_background.go:29 at R and H, no lease) judges each
 //     event past its cursor and each suggestion not swept, once each is a minute old, in passes at
 //     least a minute apart (api/suggestion_outcomes.go:52, :246-279): every such row is owed,
 //     whatever its age, since the image's startup check refuses any change to
 //     suggestion_outcome_cursor or write_suggestions;
-//   - the edit notices sweep (startup_store_loops.go:196, :224 at H) sends each notice once its
-//     document has been quiet 30 s (docs/edit_notices.go:21, :144-159, :141-156 at H), appending
+//   - the edit notices sweep (startup_store_loops.go:224 at R and H) sends each notice once its
+//     document has been quiet 30 s (docs/edit_notices.go:21 and :141-156 at R and H), appending
 //     an event;
-//   - the registry's prune (registry.go:83, :85 at H) deletes each row recoveryStartupPruneAge
+//   - the registry's prune (registry.go:85 at R and H) deletes each row recoveryStartupPruneAge
 //     stale, with its rows of server_process_keyword_spec_vectors and the other per-process
 //     tables, once every recoveryPruneInterval: owed for a row that comes that stale within
 //     recoveryWindowSpan;
-//   - the maintenance sweep (startup_late_background.go:55, :60 at H) repairs the meaning-vector
-//     owners queued (api/maintenance.go:30-37, :30-36 at H) and sends each delivery attempt still
+//   - the maintenance sweep (startup_late_background.go:63 at R and H) repairs the meaning-vector
+//     owners queued (api/maintenance.go:30-36 at R and H) and sends each delivery attempt still
 //     pending (api/delivery_sweep.go owedMessageAttempt, owedCommentAttempt);
-//   - the Legion facts consumer (startup_late_background.go:36, :40 at H) reads the events,
+//   - the Legion facts consumer (startup_late_background.go:43 at R and H) reads the events,
 //     observations and delivery changes past its cursors (legionfacts/feeds.go:917-1001);
 //   - the reference excerpt reconciliation and the reference forms drain
-//     (startup_store_loops.go:171 and :211, :195 and :241 at H) work their queues, and the
+//     (startup_store_loops.go:195 and :241 at R and H) work their queues, and the
 //     compaction queue each process starts with its document service (docs/service.go:1273 at R
 //     and H, :1196 at W) compacts the documents that process wrote or read
 //     (compaction_queue.go:69), taking one off doc_compaction_owed once a compaction leaves no row
 //     above its fold point (compaction.go:303); the hourly compaction sweep
-//     (startup_store_loops.go:175, :200 at H) runs under document-compaction, an idle duty the
+//     (startup_store_loops.go:200 at R and H) runs under document-compaction, an idle duty the
 //     exercise holds (identifierIdleDuties), so a document only it would compact stays owed;
 //   - delivery.DrainPending moves the pending changes at the target's boot
-//     (startup_database.go:119-124, :122-128 at H);
-//   - the check states settler (startup_late_background.go:25, :28 at H), woken by each mark of
+//     (startup_database.go:122-128 at R and H);
+//   - the check states settler (startup_late_background.go:31 at R and H), woken by each mark of
 //     check_states_owed and by each mark's due time, deletes each mark due, in passes at least a
-//     second apart (api/check_states.go:93-96, :161-178, :336-389 and :1197; :125-128, :242-259,
-//     :417-470 and :1330 at H; identifierCheckStatesOwedBusy);
+//     second apart (api/check_states.go:125-128, :242-259, :417-470 and :1330 at R and H;
+//     identifierCheckStatesOwedBusy);
 //   - the display tree fill (texttreefill.go:374-380, the same at R and H), once each aligned hour
 //     under its lease, which the exercise holds only in its negative control, reads every stored
 //     text with no tree at its build's display tree version until its pass of that version is done

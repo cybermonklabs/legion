@@ -758,13 +758,13 @@ func r4PreparedHistory(t *testing.T, h *identifierRefusalsHarness, reader r4Prep
 	}
 	// These variants put the lone CR in a title. A delivery diagnostic's session-id slot has no
 	// producer: every message and mention target is read by model.ParseRoute, whose session pattern
-	// is ^session:([A-Za-z0-9_-]+)$ at the pre-stage build 02efb736 (model.go:4839), at W 6cece6d2
-	// (model.go:4846) and at B 9021eea7 (model.go:5225). The message route refuses any other target
-	// 400 MESSAGE_INPUT (validateMessageDelivery, messages.go:834, 825 and 828), a comment refuses it
+	// is ^session:([A-Za-z0-9_-]+)$ (model/model.go:4839 at 02efb736, the pre-stage build, :4846 at
+	// W 6cece6d2, :5367 at B da72fb0f). The message route refuses any other target 400 MESSAGE_INPUT
+	// (validateMessageDelivery, messages.go:834 at 02efb736, :825 at W, :828 at B), a comment refuses it
 	// 400 MENTION_INPUT (checkMentionRoute, comment_create.go:138), and a mention's own resolve error
-	// is ParseRoute's "invalid route %q", which writes the CR escaped (model.go:4850, 4857, 5236). So
-	// historical/broadcast-id-slot covers the identifier slot through broadcast exclusions, which W
-	// and B do store.
+	// is ParseRoute's "invalid route %q", which writes the CR escaped (model/model.go:4850 at 02efb736,
+	// :4857 at W, :5378 at B). So historical/broadcast-id-slot covers the identifier slot through
+	// broadcast exclusions, which W and B do store.
 	for _, v := range []struct{ name, title string }{
 		{"ordinary", "R4P17HIST ordinary"},
 		{"mixed", "R4P17HMIXA\r\r\nR4P17HMIXB"},
@@ -1122,7 +1122,7 @@ func r4PreparedHistoricalBroadcastIDSlot(t *testing.T, h *identifierRefusalsHarn
 					r4PreparedHistoryBroadcastSources(t, obs, s, name, entry.prefix, entry.keys[obs], entry.broadcasts[obs], entry.requests[obs], entry.settled[obs])
 				}
 				// Every answer to a keyed request carries its key back in its Idempotency-Key header
-				// (api/request_keys.go:564 at B, :571 at H), each side's replays were held to the key the case sent
+				// (api/request_keys.go:562 at B, :569 at H), each side's replays were held to the key the case sent
 				// on that side (r4PreparedEchoedKey), and only that pair stands for one another.
 				if err := bToH.IDBinder.BindPair(entry.keys[bObs], entry.keys[hObs], name+" request_keys.idempotency_key"); err != nil {
 					t.Fatal(err)
@@ -1262,7 +1262,7 @@ func r4PreparedHistoryBroadcastSources(t *testing.T, obs *r4Observation, s *r4Pr
 
 // r4PreparedEchoedKey answers why answer does not name back, byte for byte, the key its keyed
 // request sent: every answer the keyed layer judges carries the request's key in its
-// Idempotency-Key header (api/request_keys.go:546 at W, :564 at B, :571 at H), a replay included.
+// Idempotency-Key header (api/request_keys.go:546 at W, :562 at B, :569 at H), a replay included.
 func r4PreparedEchoedKey(answer httpAnswer, key string) error {
 	if echoed := answer.header.Values(contracts.IdempotencyKeyHeader); len(echoed) != 1 || echoed[0] != key {
 		return fmt.Errorf("the answer names Idempotency-Key %q, not the %q its request sent", echoed, key)
@@ -1671,9 +1671,9 @@ var r4PreparedHistorySweepLines = map[string]string{
 	"mention-superseded":     "dispatch: settle the attempts a comment mention's send superseded",
 }
 
-// r4PreparedCommentListBasis is what api's readCommentListBasis (api/comment_queries.go:198) reads
+// r4PreparedCommentListBasis is what api's readCommentListBasis (api/comment_queries.go:203) reads
 // for an issue's comment list: the list's watermark, the transaction that last raised it, the start
-// of the database server and its storage (api/comment_list_rows.go:123-156), the issue's last_seq
+// of the database server and its storage (api/comment_list_rows.go:124-141), the issue's last_seq
 // and its created_at.
 type r4PreparedCommentListBasis struct {
 	watermark, lastSeq, createdMicros int64
@@ -1682,8 +1682,8 @@ type r4PreparedCommentListBasis struct {
 	storage                           string
 }
 
-// r4PreparedCommentListStorageSQL is api's commentListStorageSQL (api/comment_list_rows.go:139),
-// which a test of another package cannot name, read from the same side's database.
+// r4PreparedCommentListStorageSQL is api's commentListStorageSQL (api/comment_list_rows.go:131-141), which a
+// test of another package cannot name, less the check that each table is logged and in its file node.
 const r4PreparedCommentListStorageSQL = `coalesce((
 	select case when count(*) = 11 then md5(string_agg(part, ',' order by part)) end
 	from (
@@ -1733,8 +1733,8 @@ const (
 	// r4PreparedCommentListLinesOld is commentListETag's lines at W 6cece6d2
 	// (api/comment_queries.go:203) and at the historical base seed b5d25026 (:205).
 	r4PreparedCommentListLinesOld = "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nlast_seq=%d\n"
-	// r4PreparedCommentListLinesRaised is commentListETag's lines at B 9021eea7 and H
-	// (api/comment_queries.go:242), which name the transaction that last raised the list and its
+	// r4PreparedCommentListLinesRaised is commentListETag's lines at B da72fb0f and H
+	// (api/comment_queries.go:247), which name the transaction that last raised the list and its
 	// storage.
 	r4PreparedCommentListLinesRaised = "issue=%s\ncreated=%d\nartifact=%s\nfilter=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\n"
 	// r4PreparedListETagLines is listETag's closing lines, the same at W, the historical base seed,
@@ -2181,7 +2181,7 @@ const r4PreparedOwedSeqRule = "generated-value-binding/D37 events.owed_seq = eac
 // the owner's last_seq its batch read (outbox/publisher.go:1048 and :1064 at W, :1065 and :1081 at
 // B, :1066 and :1082 at H); an owner is recorded before its next events are read
 // (outbox/publisher.go:294 at W, :309 at B, :310 at H); and an owner's last_seq only grows,
-// each append taking one past it (events/broker.go:122). So over one owner's published events in
+// each append taking one past it (events/broker.go:124). So over one owner's published events in
 // published_at order, owed_seq never falls, and two events published at one instant, by one
 // statement, hold one owed_seq.
 func r4PreparedOwedOrder(stored r4PreparedStoredSequences) error {
@@ -2378,8 +2378,8 @@ func r4PreparedRefreshTimesOf(catalog r4PreparedSourceCatalog, comments []string
 // r4PreparedReadStoredTree reads, on s's database, the token encoding of artifactID's stored tree
 // where the one version row with a token that delta's window wrote of it was written. That row's
 // document_token is the token of the tree its markdown was rendered from (renderStampOf,
-// docs/render_stamp.go:53 at W 6cece6d2, B 9021eea7 and H; versionInsert, docs/mutation.go:3408 at
-// W, :3601 at B, :3602 at H), and its head_version and doc_update_row are the head that write left
+// docs/render_stamp.go:53 at W 6cece6d2, B da72fb0f and H; versionInsert, docs/mutation.go:3408 at
+// W, :3626 at B, :3627 at H), and its head_version and doc_update_row are the head that write left
 // and the transaction that wrote the doc_updates row standing there. Every writer of doc_updates
 // moves the head or rewrites the row standing there (DocumentStamp, docs/read_cache.go:41 at B and
 // H), so a stamp that is that pair before and after the load names that tree. H's docs and pmdoc
@@ -2436,7 +2436,7 @@ func r4PreparedReadStoredTree(t *testing.T, s *r4PreparedStack, artifactID strin
 
 // r4PreparedDocumentToken is the document token of a token encoding: "sha256:" and the lowercase
 // hex of its SHA-256, as docs' unexported tokenHash writes the hash nodeToken takes of pmdoc's
-// encoding (docs/edits.go:874-900 at W 6cece6d2, :926-952 at B 9021eea7 and H).
+// encoding (docs/edits.go:874-900 at W 6cece6d2, :930-956 at B da72fb0f and H).
 func r4PreparedDocumentToken(encoded []byte) string {
 	sum := sha256.Sum256(encoded)
 	return "sha256:" + hex.EncodeToString(sum[:])
@@ -2682,7 +2682,7 @@ func r4PreparedHistoryCheck(t *testing.T, name string, fixture *r4PreparedHistor
 		refreshed.tree = r4PreparedReadStoredTree(t, head, fixture.artifactID, delta)
 		// The issue's coverage inputs carry the id of its spec's latest version row
 		// (search_coverage_issue_inputs, store/migrations/20261124011834_search_coverage_counts.up.sql:198,
-		// issueSource, embedqueue/coverage.go:190, the same at B e8e1d26b and H), which each fixture
+		// issueSource, embedqueue/coverage.go:190, the same at B da72fb0f and H), which each fixture
 		// drew itself, so each version row's id binds by the document and number it is. Each row is
 		// read whole: the versions the fixture's seeding wrote are in no window, and the reader's
 		// start and sweeps can rewrite them.

@@ -683,9 +683,9 @@ func r4NativeClientTargetOutagesForm(t *testing.T, h *identifierRefusalsHarness,
 // product's listener take-over retry, whose last try starts at most r4ListenerTakeoverWindow after
 // its first (takeoverRetry.again, :397 at W, :497 at B, :516 at H) and is answered at once: the
 // prefixed role_not_kept reason, and d27-ms's 503 maybe_stored, which the listener client takes as
-// unreachable (internal/dispatch/envoy/client.go:1226-1227 at W, :1447-1448 at B, :1477-1478 at H)
+// unreachable (internal/dispatch/envoy/client.go:1226-1227 at W, :1468-1469 at B, :1498-1499 at H)
 // and the send records as storeUnconfirmedText (api/comment_delivery.go:175 and :271 at W, :340
-// and :565 at B and H). The bare reason is no such failure, so each of its sends is one try.
+// and :564 at B and H). The bare reason is no such failure, so each of its sends is one try.
 const (
 	// r4ListenerTakeoverWindow is the product's listenerTakeoverWindow (envoy_resolve.go:246 at W,
 	// :346 at B, :365 at H), which only DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW replaces
@@ -1580,7 +1580,7 @@ func r4NativeCaseListenerReasonProjections(t *testing.T, h *identifierRefusalsHa
 	if hOut.msErr != contracts.StoreUnconfirmedCause {
 		t.Errorf("H CodeMaybeStored stored error=%q, want exact contracts.StoreUnconfirmedCause %q", hOut.msErr, contracts.StoreUnconfirmedCause)
 	}
-	// retryableDeliveryFailure retries a failure that starts with listenerUnreachablePrefix ("envoy listener: ", internal/dispatch/api/envoy_resolve.go:293 at B, :294 at H) until the take-over window closes, so the prefixed role_not_kept reason is sent more than once and the bare one settles on its first send.
+	// retryableDeliveryFailure retries a failure that starts with listenerUnreachablePrefix ("envoy listener: ", internal/dispatch/api/envoy_resolve.go:306 at B, :307 at H) until the take-over window closes, so the prefixed role_not_kept reason is sent more than once and the bare one settles on its first send.
 	if hOut.rnkPrefCalls < 2 || hOut.rnkBareCalls != 1 {
 		t.Errorf("H CodeRoleNotKept send counts prefCalls=%d bareCalls=%d, want >=2 (take-over retry of the prefixed reason) and 1", hOut.rnkPrefCalls, hOut.rnkBareCalls)
 	}

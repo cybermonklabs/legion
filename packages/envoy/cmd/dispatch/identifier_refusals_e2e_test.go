@@ -3925,7 +3925,7 @@ func (s *identifierRoleStack) awaitGitHubStartReading(t *testing.T) {
 
 // cmd/listener unconditionally publishes a listener_ready wake report on
 // notifications.legion.wake at boot and every listenerReadyInterval (5m;
-// cmd/listener/wake.go:51 on W, :58 on HEAD; main.go:2381 on W, :2666 on HEAD).
+// cmd/listener/wake.go:51 at W, :58 at B and H; listener/main.go:2381 at W, :2732 at B and H).
 const idRefListenerReadyInterval = 5 * time.Minute
 
 func latestListenerReadyLog(log string) (count int, lastAt time.Time) {
@@ -4925,7 +4925,7 @@ func (s *identifierRoleStack) sessionBucket(t *testing.T) natsgo.KeyValue {
 
 // identifierKeptRoleSweepInterval is how often a listener's kept-role sweep runs the passes of every
 // takeover and handover record that is not finished (roleWakeInterval, cmd/listener/wake.go:164 at W
-// 6cece6d2, :188 at B da72fb0f and H; the sweep starts at main.go:2316-2317 at W, :2617-2618 at B,
+// 6cece6d2, :188 at B da72fb0f and H; the sweep starts at listener/main.go:2316-2317 at W, :2648-2649 at B,
 // and lists the records at role_keep_sweep.go:649 takenRoles at W, :712 at B), so a write a record
 // owes waits at most this long for the sweep that makes it.
 const identifierKeptRoleSweepInterval = 5 * time.Minute
@@ -5346,11 +5346,11 @@ type identifierLapse struct {
 
 // identifierConsumerRestartBound bounds the wait for a registered session's consumer to stand
 // (identifierAwaitConsumer). The registration creates the consumer before it answers
-// (registerPass, cmd/listener/api.go:3828 at W 6cece6d2, :4048 at B 9021eea7) and then
-// hands the session to its relay (:4228 at W, :4492 at B), whose restart deletes a consumer holding
+// (registerPass, cmd/listener/api.go:3828 at W 6cece6d2, :4127 at B da72fb0f) and then
+// hands the session to its relay (:4228 at W, :4380 at B), whose restart deletes a consumer holding
 // unacknowledged frames and creates it again (RestartAtFloor, internal/bus/session_consumers.go:683
-// then :702 at W, :838 then :857 at B) within one call budget of 5 s (relayRestartCallBudget,
-// cmd/listener/session_relay.go:1339 at W, :2139 at B; sessionConsumerCallTimeout,
+// then :702 at W, :887 then :906 at B) within one call budget of 5 s (relayRestartCallBudget,
+// cmd/listener/session_relay.go:1339 at W, :2151 at B; sessionConsumerCallTimeout,
 // session_delivery.go:88 at W, :91 at B). The fixture's sessions answer no frame, so their consumers
 // hold such frames. A read can fall just after the delete, so the bound is twice that budget.
 const identifierConsumerRestartBound = 10 * time.Second
@@ -5389,17 +5389,17 @@ const (
 )
 
 // identifierReapWatch is what a wait for a lapsed session's reap has observed. The reaper deletes
-// the record (internal/session/reaper.go:239 at W 6cece6d2, :245 at B 9021eea7) and then, in the
-// same pass and under the session's lock (cmd/listener/session_consumer_delete.go:168 at W, :329 at
+// the record (internal/session/reaper.go:239 at W 6cece6d2, :276 at B da72fb0f) and then, in the
+// same pass and under the session's lock (cmd/listener/session_consumer_delete.go:168 at W, :338 at
 // B), records the consumer's resume floor before it deletes the consumer
-// (internal/bus/session_consumers.go:849 then :854 at W, :1035 then :1040 at B). The session's relay
+// (internal/bus/session_consumers.go:849 then :854 at W, :1140 then :1145 at B). The session's relay
 // deletes that consumer and creates it again under the same lock each time it restarts one holding
-// unacknowledged frames (RestartAtFloor, :683 then :702 at W, :838 then :857 at B): at a registration
+// unacknowledged frames (RestartAtFloor, :683 then :702 at W, :887 then :906 at B): at a registration
 // that wakes it, and after each pause, 2 s doubling to 30 s, that follows a frame unanswered for 3 s
 // (cmd/listener/session_relay.go:78,96-97 at W, :205,211-212 at B). So a delete advisory before the
-// floor is a restart's, and the consumer counts as deleted only where a read made at the floor or
-// at a delete advisory after it finds none: the reaper's delete drops the start a restart would
-// create the consumer at (:853 at W, :1039 at B), so no restart brings it back after the floor.
+// floor is a restart's, and the consumer counts as deleted only where a read made at the floor or at
+// a delete advisory after it finds none: the reaper's delete drops the start a restart would create
+// the consumer at (session_consumers.go:853 at W, :1144 at B), so no restart brings it back after the floor.
 type identifierReapWatch struct {
 	deleted, floored, removed bool
 	restarts                  int
@@ -6205,7 +6205,7 @@ const identifierSweepHoldBound = time.Minute
 // the sweep writes the cursor, sets swept or changes an outcome, and it deletes no row
 // (api/suggestion_outcomes.go :122-277 at W 6cece6d2, :123-278 at B da72fb0f and H); a request
 // inserts its suggestions 'ignored' and not swept (api/suggestions.go persistSuggestions, :1298 at
-// W, :1327 at B and H, under the defaults of migrations 0070 and 0155), and a delete of a
+// W, :1332 at B and H, under the defaults of migrations 0070 and 0155), and a delete of a
 // suggestion's source removes the row (0070's cascades). present is false on a database without
 // the cursor table, which no sweep writes.
 type identifierSweepMark struct {
@@ -6815,9 +6815,9 @@ func (s *identifierRoleStack) quiesceResult(ctx context.Context, label string, s
 		clear(kinds)
 		keptOwed := false
 		if hasAskRewrites {
-			// POST /api/v{1,2}/asks/{id}/rewrites returns 202 and finishes asynchronously,
-			// waiting up to sideQuestionWait (60s, api/rewrite_define.go:24) before writing
-			// ask.edited or ask.rewrite_failed (api/ask_rewrite.go:26-48; :666-685 at W, :695-714 at B and H).
+			// POST /api/v{1,2}/asks/{id}/rewrites returns 202 and finishes asynchronously: the run writes ask.edited or ask.rewrite_failed
+			// when its model call ends, and the row leaves 'rewriting' (api/ask_rewrite.go:28-50, :318-405, :940-959 at B and H); a refine
+			// from an answer to the side question within sideQuestionWait (60s, api/rewrite_define.go:24) writes a second ask.edited later.
 			var rewriting int
 			if err := s.Pool.QueryRow(ctx, `SELECT COUNT(*) FROM ask_rewrites WHERE state = 'rewriting'`).Scan(&rewriting); err != nil {
 				return fmt.Errorf("%s quiesce (%s) check ask_rewrites: %w", s.Role, label, err)
@@ -7167,7 +7167,7 @@ const identifierLegionFactsBound = time.Minute
 // table's row k: an issue row with no mark in search_text_versions_spec and a later row of the same
 // issue, the pass's own candidates (textversions/specvectors.go sweepCandidatesSQL), less a row
 // whose spec version holds markdown and no vector, which the pass leaves unmarked for a later sweep
-// (specVectorLeftSQL, sweepKeysQuery). Those statements are the same at W 6cece6d2, B 9021eea7 and
+// (specVectorLeftSQL, sweepKeysQuery). Those statements are the same at W 6cece6d2, B da72fb0f and
 // H, at :158-174, :138 and :202-209 at W and one line later at B and H. The keyword fill's holder
 // runs the pass after each fill pass that caught up (textversions/run.go:157-170 and :368 at W,
 // :156-164 and :379 at B and H), so the fill's cursor at the newest event says nothing of the
@@ -9680,7 +9680,7 @@ func identifierProcessHandover(role, stopped, started string) (string, error) {
 // identifierWarningPruneAge and identifierWarningPruneInterval are W's processes.PruneAge and
 // processes.PruneInterval (internal/dispatch/processes/processes.go:73 and :75 at W 6cece6d2): once
 // each interval, under a lease, W's prune loop deletes each registry row whose heartbeat is older
-// than the age (RunPrune, :769-778).
+// than the age (RunPrune, :769-778 at W).
 const (
 	identifierWarningPruneAge      = 10 * time.Minute
 	identifierWarningPruneInterval = time.Minute
@@ -11053,14 +11053,14 @@ var identifierV2PatchStatusChange = struct{ route, branch string }{"PATCH /api/v
 
 // identifierExpectedHeadRefusal is the head's refusal of method on path, a path of the inventory
 // route pattern, for the lone CR in field, sent in the inventory branch: the field's refusal
-// (newLoneCRFieldError) in the body every refusal writes (errorBody, api/server.go:2962-2994,
+// (newLoneCRFieldError) in the body every refusal writes (errorBody, api/server.go:2980-3012,
 // which json.Encoder ends with a line feed), with "changed":[] as its last member on the one route
 // whose own layer adds it to each refusal (identifierChangedRoute) and on the status-change form of
 // the v2 issue patch (identifierV2PatchStatusChange), under the headers the route's chain sets on
 // it: the JSON type, the Vary on Accept-Encoding that compression adds before the Vary on
-// Dispatch-Trees (api/server.go:1308, 1472), nosniff (api/response_compression.go:56), and the
+// Dispatch-Trees (api/server.go:1326,1490), nosniff (api/response_compression.go:56), and the
 // version's: /api/v2's service-desc Link (routes/service_desc.go), or /api/v1's Deprecation
-// (routes/router.go:1651) and the Link of the successor routes declares for the route
+// (routes/router.go:1663) and the Link of the successor routes declares for the route
 // (identifierV1RefusalLink).
 func identifierExpectedHeadRefusal(method, pattern, branch, path string, status int, code, field string, routes identifierV1Routes) identifierHeadRefusal {
 	name, renamed := identifierRefusalFieldNames[field]
@@ -12674,7 +12674,7 @@ func (s *identifierRoleStack) awaitOwedWakes(ctx context.Context, mark identifie
 // identifierWakesUnacked is how many of the agent wakes owed, by target, no acknowledged publish of
 // wakes answers: one on the shared wake subject of an agent report (identifierAgentWakeKind) of the
 // target's session, which both builds publish (publishWakeReport, cmd/listener/wake.go:220-233 at W,
-// storeWakeCopies :428-433 at B).
+// storeWakeCopies :429-434 at B).
 func identifierWakesUnacked(owed map[string]int, wakes []identifierWakePublish) int {
 	acked := map[string]int{}
 	for _, wake := range wakes {

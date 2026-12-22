@@ -102,7 +102,7 @@ var (
 	identifierDocumentVersionWrites = []string{"document_block_versions", "document_indexed_versions", "document_search", "reference_excerpt_freshness", "refs_grammar_owed"}
 	// The kept count of a document's versions, which the statement triggers on artifact_versions
 	// move as a write inserts or deletes versions (migration 20261203071001:27-37, their function
-	// 20261203071000:60-105) at B 9021eea7 and H; W has no such table.
+	// 20261203071000:60-105) at B da72fb0f and H; W has no such table.
 	identifierVersionCountWrites = []string{"artifact_version_counts"}
 	// The blocks and block texts a version's block index writes (refs.BlockIndexing.Queue).
 	identifierDocumentBlockWrites = []string{"document_blocks", "document_block_texts"}
@@ -120,7 +120,7 @@ var (
 	// An issue's embedding row and its coverage row, which its title's triggers write
 	// (embeddings_enqueue_issue, search_coverage_issues_refresh) and a version of its primary
 	// document's insert refreshes: artifact_versions_issue_embeddings_enqueue (migration 0140:57-58
-	// at W 6cece6d2, :68-69 at B 9021eea7 and H, its function as 20261209083726:18-31 writes it) and
+	// at W 6cece6d2, :68-69 at B da72fb0f and H, its function as 20261209083726:18-31 writes it) and
 	// search_coverage_artifact_versions_rows (20261124011834:462-463 at W, :465-466 at B and H,
 	// through search_coverage_issue_refresh at :211 at W, :214 at B and H), the same statements at all
 	// three.
@@ -129,7 +129,7 @@ var (
 	// statement that writes the count (docs' recordTaskProgressStatement and stampTaskProgress,
 	// docs/task_progress.go:57-73 at B da72fb0f and H, migration 20261209152803): the issue's
 	// creation (docs.RecordWrittenTaskProgress from api.createIssueFrom, api/issue_create.go:522 at B,
-	// :525 at H) and a version of its spec (docs' writeVersionTx, docs/mutation.go:3495 at B, :3496
+	// :525 at H) and a version of its spec (docs' writeVersionTx, docs/mutation.go:3520 at B, :3521
 	// at H). W's count (docs/task_progress.go:33-41 at W 6cece6d2) stamps nothing, and W has no
 	// such table.
 	identifierTaskProgressWrites = []string{"issue_task_progress_rules"}
@@ -173,8 +173,8 @@ var (
 	// the request's own transaction (api's commentActionAs through docs.NamedVersion and
 	// writeVersionTx, api/comment_actions.go:744 at W 6cece6d2, :782 at B da72fb0f and H), so it
 	// refreshes the issue's embedding and coverage rows and stamps its task count, the keyword fill
-	// records the issue's new version (textversions' rule for artifact.version, rules.go:90) and its
-	// spec vector pass marks the version that one replaced (textversions/specvectors.go:239).
+	// records the issue's new version (the rule for artifact.version, textversions/rules.go:90) and its
+	// spec vector pass marks the version that one replaced (textversions/specvectors.go:240).
 	identifierSuggestionSettleWrites = append(slices.Clone(identifierDocumentVersion),
 		identifierDocumentBlockWrites, identifierEditNoticeWrites, identifierCommentListWrites, identifierSessionIssueWrites, identifierDisplayTreeWrites,
 		identifierIssueTextWrites, identifierTaskProgressWrites, identifierKeywordFillWrites, identifierIssueVersionWrites)
@@ -225,8 +225,8 @@ var identifierRouteWriteTables = map[string][][]string{
 	// session.
 	"POST /api/v2/messages/{id}/deliveries": {identifierSessionIssueWrites},
 	// The v2 record runs v1's (api's recordCheckResultFrom, api/results.go:169 at W 6cece6d2, :165 at B
-	// da72fb0f and :166 at H): its result.recorded event (:692, :686, :689) and the display trees it
-	// stores (:202, :198, :199).
+	// da72fb0f and :166 at H): its result.recorded event (:692 at W, :686 at B, :689 at H) and the
+	// display trees it stores (:202 at W, :198 at B, :199 at H).
 	"POST /api/v2/issues/{key}/results": {identifierSessionIssueWrites, identifierDisplayTreeWrites},
 	// The warning build marks the issue's project on each accepted holder publication (api's
 	// putIssueRoleHoldersFrom); later builds write no mark.
