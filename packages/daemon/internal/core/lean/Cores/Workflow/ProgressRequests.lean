@@ -166,8 +166,6 @@ theorem retryJudge_run {s : State} {at_ : Core.Time} {r : Retry} {o : Owe} {lost
   split at h
   · simp at h
   split at h
-  · simp at h
-  split at h
   · split at h <;> simp at h
   split at h
   · simp at h
