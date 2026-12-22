@@ -182,6 +182,36 @@ FROM (
                     heads, chains, chain_enders, previous_ends, launch_of, record_of, prompt_of) AS loose_rows
             FROM (
                 SELECT project, issue_key, issue_type, issue_done, claims, comment_list, handoffs, launches, prompts, records,
+                    arraySort(x -> (x.started_at, x.vid), arrayConcat(
+                        -- A step run with its launch: the step run's start, the later of the two ends (the step's
+                        -- at a tie), and the launch's name, exit code and records; the launch's model where it
+                        -- names one, and its -r<n> where it has one, else the step run's attempt.
+                        arrayMap((x, k, l) -> if(k = 0, x, CAST((x.vid, x.stage, x.start_record, x.started_at,
+                                multiIf(x.own_end IS NULL, l.own_end, l.own_end IS NULL, x.own_end, greatest(assumeNotNull(x.own_end), assumeNotNull(l.own_end))),
+                                multiIf(x.own_end IS NULL, l.own_end_record, l.own_end IS NULL, x.own_end_record,
+                                    assumeNotNull(x.own_end) >= assumeNotNull(l.own_end), x.own_end_record, l.own_end_record),
+                                x.session, if(l.model != '', l.model, x.model), ifNull(l.attempt, x.attempt),
+                                l.slug, l.exit_code, l.comment_ids, x.step_id, x.result, x.returned_to),
+                            start_row)),
+                            step_rows, step_launches, step_launch_rows),
+                        arrayFilter((l, n) -> NOT has(step_launches, n), launch_rows, arrayEnumerate(launch_rows)),
+                        -- A phase's visit starts when the issue first holds a slot in it.
+                        arrayMap(p -> CAST((concat('phase/', p.phase, '/', toString(p.started_at)), p.role, 'phase',
+                                if(empty(slots), p.started_at, arrayMin(arrayMap(s -> greatest(s.started_at, p.started_at),
+                                    arrayFilter(s -> s.started_at < ifNull(p.ended_at, as_of) AND ifNull(s.ended_at, as_of) > p.started_at, slots)))),
+                                p.ended_at, if(p.ended_at IS NULL, '', 'phase'), '', '', NULL, '', NULL, [], '', '', NULL),
+                            start_row),
+                            arrayFilter(p -> p.role != '' AND p.phase != 'retro' AND (p.phase = 'admitted' OR empty(steps))
+                                AND (empty(slots) OR arrayExists(s -> s.started_at < ifNull(p.ended_at, as_of) AND ifNull(s.ended_at, as_of) > p.started_at, slots)),
+                                phases)))) AS record_list,
+                    -- The visit each hand-off joins: the newest of its stage that has started and no record of
+                    -- its own has ended, of its session where both name one; 0 for none.
+                    arrayMap(h -> arrayLastIndex(x -> x.stage = h.stage AND x.started_at <= h.at AND (x.own_end IS NULL OR h.at <= x.own_end)
+                        AND (x.session = '' OR h.session = '' OR x.session = h.session), record_list), handoffs) AS matches
+                FROM (
+                -- Each launch and step run of the issue, and the launch each step run takes, a level below
+                -- the visits so that each is computed once, not again at each place that names it.
+                SELECT project, issue_key, issue_type, issue_done, claims, comment_list, handoffs, launches, prompts, records, steps, phases, slots,
                     arrayFilter(c -> c.kind = 'start', comment_list) AS starts,
                     arrayMap(s -> arrayFirst(e -> e.kind = 'end' AND e.launch = s.launch AND e.at >= s.at, comment_list), starts) AS start_ends,
                     -- A launch's records: its Stage started comment, the Stage ended comment that ends it, and
@@ -209,33 +239,8 @@ FROM (
                             AND l.started_at <= ifNull(x.own_end, no_end) AND x.started_at <= ifNull(l.own_end, no_end) AND NOT has(taken, n),
                             launch_rows, arrayEnumerate(launch_rows)))),
                         step_rows, CAST([] AS Array(UInt64))) AS step_launches,
-                    arraySort(x -> (x.started_at, x.vid), arrayConcat(
-                        -- A step run with its launch: the step run's start, the later of the two ends (the step's
-                        -- at a tie), and the launch's name, exit code and records; the launch's model where it
-                        -- names one, and its -r<n> where it has one, else the step run's attempt.
-                        arrayMap((x, k) -> if(k = 0, x, CAST((x.vid, x.stage, x.start_record, x.started_at,
-                                multiIf(x.own_end IS NULL, launch_rows[k].own_end, launch_rows[k].own_end IS NULL, x.own_end,
-                                    greatest(assumeNotNull(x.own_end), assumeNotNull(launch_rows[k].own_end))),
-                                multiIf(x.own_end IS NULL, launch_rows[k].own_end_record, launch_rows[k].own_end IS NULL, x.own_end_record,
-                                    assumeNotNull(x.own_end) >= assumeNotNull(launch_rows[k].own_end), x.own_end_record, launch_rows[k].own_end_record),
-                                x.session, if(launch_rows[k].model != '', launch_rows[k].model, x.model), ifNull(launch_rows[k].attempt, x.attempt),
-                                launch_rows[k].slug, launch_rows[k].exit_code, launch_rows[k].comment_ids, x.step_id, x.result, x.returned_to),
-                            start_row)),
-                            step_rows, step_launches),
-                        arrayFilter((l, n) -> NOT has(step_launches, n), launch_rows, arrayEnumerate(launch_rows)),
-                        -- A phase's visit starts when the issue first holds a slot in it.
-                        arrayMap(p -> CAST((concat('phase/', p.phase, '/', toString(p.started_at)), p.role, 'phase',
-                                if(empty(slots), p.started_at, arrayMin(arrayMap(s -> greatest(s.started_at, p.started_at),
-                                    arrayFilter(s -> s.started_at < ifNull(p.ended_at, as_of) AND ifNull(s.ended_at, as_of) > p.started_at, slots)))),
-                                p.ended_at, if(p.ended_at IS NULL, '', 'phase'), '', '', NULL, '', NULL, [], '', '', NULL),
-                            start_row),
-                            arrayFilter(p -> p.role != '' AND p.phase != 'retro' AND (p.phase = 'admitted' OR empty(steps))
-                                AND (empty(slots) OR arrayExists(s -> s.started_at < ifNull(p.ended_at, as_of) AND ifNull(s.ended_at, as_of) > p.started_at, slots)),
-                                phases)))) AS record_list,
-                    -- The visit each hand-off joins: the newest of its stage that has started and no record of
-                    -- its own has ended, of its session where both name one; 0 for none.
-                    arrayMap(h -> arrayLastIndex(x -> x.stage = h.stage AND x.started_at <= h.at AND (x.own_end IS NULL OR h.at <= x.own_end)
-                        AND (x.session = '' OR h.session = '' OR x.session = h.session), record_list), handoffs) AS matches
+                    -- Each step run's launch, the empty row where it took none.
+                    arrayMap(k -> launch_rows[k], step_launches) AS step_launch_rows
                 FROM (
                     SELECT project, issue_key,
                         arraySort(x -> (x.at, x.id), arrayFilter(c -> NOT has(groupArrayArray(deleted), c.id), groupArrayArray(comments))) AS comment_list,
@@ -358,6 +363,7 @@ FROM (
                         FROM events.issue_lives
                     )
                     GROUP BY project, issue_key
+                )
                 )
             )
         )

@@ -63,7 +63,7 @@ func TestAStepRunAndItsOverlappingLaunchAreOneVisit(t *testing.T) {
 	restore := changedView(t, store, "stage_visits", "arrayFirstIndex((l, n) -> l.stage = x.stage", "arrayFirstIndex((l, n) -> 0 AND l.stage = x.stage")
 	if got := visits(); got == want {
 		t.Errorf("control: events.stage_visits that keeps a step run and its launch apart still gives %s", got)
-	} else if count := strings.Count(strings.SplitN(got, "--", 2)[0], "\n") + 1; count != 4 {
+	} else if count := strings.Count(strings.TrimSpace(strings.SplitN(got, "--", 2)[0]), "\n") + 1; count != 4 {
 		t.Errorf("control: events.stage_visits that keeps a step run and its launch apart gives TL-31 %d visits, want 4:\n%s", count, got)
 	}
 	restore()
@@ -102,14 +102,17 @@ func TestAStageEndedWithNoExitCodeEndsItsVisit(t *testing.T) {
 	}
 	for _, control := range []struct {
 		what         string
+		gives        string
 		replacements []string
 	}{
-		{"needs an exit code", []string{`'^Stage ended: (\\S+), exit ?\\S*$'`, `'^Stage ended: (.+), exit \\S+$'`, `', exit ?(\\S*)$'`, `', exit (\\S+)$'`}},
-		{"keeps no later Stage ended of a launch", []string{"AND x.at >= e.at AND (n.id = '' OR x.at < n.at)", "AND 0"}},
+		{"needs an exit code", "architect\t1\t06:30\tstage_started\t21:11\tstage_ended\t881\t",
+			[]string{`'^Stage ended: (\\S+), exit ?\\S*$'`, `'^Stage ended: (.+), exit \\S+$'`, `', exit ?(\\S*)$'`, `', exit (\\S+)$'`}},
+		{"keeps no later Stage ended of a launch", "\tB6\t1\ts-33p",
+			[]string{"AND x.at >= e.at AND (n.id = '' OR x.at < n.at)", "AND 0"}},
 	} {
 		restore := changedView(t, store, "stage_visits", control.replacements...)
-		if got := timelineRows(t, store, on(recordsQuery, "TL-33")); got == want {
-			t.Errorf("control: events.stage_visits that %s still gives TL-33's visits", control.what)
+		if got := timelineRows(t, store, on(recordsQuery, "TL-33")); got == want || !strings.Contains(got, control.gives) {
+			t.Errorf("control: events.stage_visits that %s gives TL-33's visits as\n%s\nwant a change holding %q", control.what, got, control.gives)
 		}
 		restore()
 	}
