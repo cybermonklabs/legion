@@ -223,10 +223,32 @@ type Task struct {
 	ReadCompared []Input
 	// ReadComparedKnown says ReadCompared names the inputs the read of the task's own head compared.
 	ReadComparedKnown bool
-	// PullRepo and PullNumber name the task's own pull request: the merge its move into merging takes
-	// (takeMerge) and the one whose close's holds that move tells (EffectTellCloseHolds).
+	// PullRepo and PullNumber name the task's own branch-ranked pull request: the one its merge selects
+	// where the loader knows no selection of the run at its present place (selectedPull).
 	PullRepo   string
 	PullNumber int64
+	// DepartingPull is S5's (INFRA-3570): the pull request the run at the task's present place
+	// selected, as the loader projects it per task (Known), its recorded absence among them (Known,
+	// the zero Key and an empty State). At the step before the merge it is the departing run's
+	// selection, which the move into merging carries; at the merge it is the merge run's. Known false
+	// leaves the merge to the branch-ranked fields above (selectedPull).
+	DepartingPull MergeEntryPull
+	// TakenMerge is the pull request whose merge the task took, kept in the same step that ends the
+	// task: evidence that its work is on main (onMain). It names no head and never lets the task take
+	// another merge.
+	TakenMerge PullRequestKey
+	// MergeNoticePhase is the phase the event task stood at before the implementing gate, as the
+	// record holds it (the engine's TaskScope.at()). Only the words of the early merge notice read it.
+	MergeNoticePhase Phase
+}
+
+// MergeEntryPull is the pull request a run selected for its task's merge (Task.DepartingPull): its
+// Key, its State and whether it merged into another issue's branch, as the record holds that row.
+type MergeEntryPull struct {
+	Known               bool
+	Key                 PullRequestKey
+	State               string
+	MergedIntoIssueBase bool
 }
 
 type LineStep struct {
@@ -550,12 +572,28 @@ const EventPullRequest EventKind = "pull_request"
 
 // PullRequestEvent is an opened, a reopen, a synchronize, a merge or a close of a pull request,
 // applied after its handler's write of the record. Whether the pull request is the task's own is
-// the core's judgement, from State.PullRequest (State.OwnsPullRequest).
+// the core's judgement, from State.PullRequest (State.OwnsPullRequest). Cause is "" for the
+// implementing gate's own event, or one of the causes of a merge (S5, INFRA-3570).
 type PullRequestEvent struct {
 	Task        string
 	PullRequest PullRequest
 	Tells       bool
+	Cause       string
 }
+
+// The causes of a pull_request event of a merge (S5, INFRA-3570): merge, the engine's observation of
+// a merge outside a batch; merge_batch, that observation at its trigger inside a batch; and
+// merge_batch_round, the implementing gate of a merge_batch whose effects held the early own merge
+// notice, at the batch's flush. merge_recheck and merge_entry are the core's own recheck of a task at
+// its merge place and the engine's handed merge entry: internal causes, which observe nothing on
+// GitHub.
+const (
+	CauseMerge           = "merge"
+	CauseMergeBatch      = "merge_batch"
+	CauseMergeBatchRound = "merge_batch_round"
+	CauseMergeRecheck    = "merge_recheck"
+	CauseMergeEntry      = "merge_entry"
+)
 
 func NewPullRequest(at core.Time, p PullRequestEvent) Event {
 	return Event{Kind: EventPullRequest, At: at, PullRequest: p}
@@ -710,6 +748,9 @@ const (
 	// NoticeRestartsStopped tells the architect that the core owes no automatic restart after
 	// at least launch_failure_limit losses in the worker's current run.
 	NoticeRestartsStopped = "worker-restarts-stopped"
+	// NoticePullRequestMerged tells the owner that the task's own pull request merged to main while
+	// the task stood outside its merge (the engine's pr-merged).
+	NoticePullRequestMerged = "pr-merged"
 )
 
 // Notice is what a notice tells To. A phase-finished notice names the Role whose step a move ended,
