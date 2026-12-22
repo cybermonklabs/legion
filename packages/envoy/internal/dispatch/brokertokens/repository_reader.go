@@ -13,6 +13,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
+// Foreground comparisons cannot wait through the broker's policy retry budget.
+const repositoryTokenAcquisitionTimeout = 20 * time.Second
+
+// ErrInvalidRepositoryTarget identifies a repository setting the reader cannot use.
+var ErrInvalidRepositoryTarget = errors.New("invalid GitHub comparison repository")
+
 // NewRepositoryReader holds one direct installation token for repository. Building the source
 // makes no broker call: result reads must be able to fail without holding up Dispatch's boot.
 func NewRepositoryReader(brokerURL string, identity cipherclient.ProjectedToken, service, profile, repository string) (githubapp.RepositoryTokenSource, error) {
@@ -21,7 +27,7 @@ func NewRepositoryReader(brokerURL string, identity cipherclient.ProjectedToken,
 	}
 	target, err := cipherclient.NewGitHubRepositoryTarget(repository)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", ErrInvalidRepositoryTarget, err)
 	}
 	session, err := cipherclient.NewAccountSession(cipherclient.AccountSessionConfig{
 		Broker:     cipheraddr.New(brokerURL),
@@ -41,6 +47,8 @@ func NewRepositoryReader(brokerURL string, identity cipherclient.ProjectedToken,
 		if !target.Matches(owner, name) {
 			return "", 0, time.Time{}, fmt.Errorf("%w: outside the configured comparison repository", githubapp.ErrRepositoryUnreadable)
 		}
+		ctx, cancel := context.WithTimeout(ctx, repositoryTokenAcquisitionTimeout)
+		defer cancel()
 		select {
 		case held <- struct{}{}:
 		case <-ctx.Done():

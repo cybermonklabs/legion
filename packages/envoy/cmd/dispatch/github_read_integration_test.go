@@ -45,6 +45,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 		wrongIdentity bool
 		foreignRepo   bool
 		deny          bool
+		stalePolicy   bool
 		partial       bool
 		wrongTarget   bool
 		wrongAccount  bool
@@ -54,6 +55,7 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 		{name: "wrong pod token", wrongIdentity: true, refusal: "ACCOUNT_NOT_LISTED", brokerCalls: 1},
 		{name: "other repository", foreignRepo: true, refusal: "repository"},
 		{name: "broker denied", deny: true, refusal: "denied", brokerCalls: 3},
+		{name: "stale policy release hits the foreground deadline", stalePolicy: true, refusal: "POLICY_STALE", brokerCalls: 4},
 		{name: "permissions left out", partial: true, refusal: "permissions", brokerCalls: 4},
 		{name: "wrong release target", wrongTarget: true, refusal: "target", brokerCalls: 4},
 		{name: "wrong installation account", wrongAccount: true, refusal: "target account", brokerCalls: 4},
@@ -156,6 +158,14 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 					if r.URL.Path != "/v1/grants/"+wantID+"/values" {
 						t.Errorf("the release did not name the granted record: %s", r.URL.Path)
 					}
+					if row.stalePolicy {
+						// At the shared retry limit, the uncapped reader fails immediately
+						// with the shared budget error instead of waiting five minutes.
+						w.Header().Set("Retry-After", "3600")
+						w.WriteHeader(http.StatusServiceUnavailable)
+						fmt.Fprint(w, `{"code":"POLICY_STALE","error":"policy is stale"}`)
+						return
+					}
 					target, expiry := comparisonTestTarget, time.Now().Add(time.Hour)
 					if row.wrongTarget {
 						target = "https://github.com/example/unrelated"
@@ -246,7 +256,16 @@ func TestGitHubComparisonReaderUsesOnlyTheConfiguredBrokerGrant(t *testing.T) {
 			if row.foreignRepo {
 				name = "unrelated"
 			}
-			token, err := reader.RepositoryToken(t.Context(), "example", name)
+			ctx := t.Context()
+			if row.stalePolicy {
+				if _, bounded := ctx.Deadline(); bounded {
+					t.Fatal("the foreground deadline control needs an uncapped parent context")
+				}
+			}
+			token, err := reader.RepositoryToken(ctx, "example", name)
+			if row.stalePolicy && (!errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil) {
+				t.Errorf("grant release error = %v, parent error = %v; want the reader's own deadline", err, ctx.Err())
+			}
 			if row.refusal != "" {
 				if err == nil || !strings.Contains(err.Error(), row.refusal) || token != "" || gitHubCalls.Load() != 0 {
 					t.Errorf("wanted refusal containing %q, no token and no GitHub call: err=%v, token returned=%v, GitHub calls=%d", row.refusal, err, token != "", gitHubCalls.Load())

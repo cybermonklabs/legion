@@ -172,12 +172,10 @@ func otherHeadRepositories(heads []delivery.AttributedHead, repo string) []strin
 // Dispatch answers a GitHub read that failed with (getAppInstallation), naming the repository,
 // the commit and GitHub's error, and telling the caller to record the result again. Nothing is
 // stored, so the record is made again whole. The refusal uses the same GitHub error wording
-// as getAppInstallation (gitHubReason). Where the read that failed is the installation token
-// mint (delivery.ErrTokenMint), as for a suspended installation's 403, the sentence names the
-// mint, since GitHub was asked nothing about the repository itself. A rate limit names GitHub's
-// wait, in the sentence and in Retry-After, rounded up to whole seconds as every Retry-After
-// Dispatch writes is (ratelimit.RetryAfterSeconds); any other failed read names none, since
-// GitHub gave none.
+// as getAppInstallation (gitHubReason). If obtaining an installation token failed
+// (delivery.ErrTokenMint), the refusal names that failure rather than a failed commit read.
+// When GitHub names a positive wait, the refusal includes it in the sentence and in Retry-After.
+// Dispatch rounds Retry-After up to whole seconds (ratelimit.RetryAfterSeconds).
 func linkedReadRefusal(repo, sha string, err error) error {
 	reason := gitHubReason(err)
 	limited, rateLimited := githubapp.AsRateLimit(err)
@@ -189,7 +187,7 @@ func linkedReadRefusal(repo, sha string, err error) error {
 	}
 	failed := fmt.Sprintf("GitHub could not be read for whether %s, a repository the issue links a pull request in, holds commit %s", repo, sha)
 	if errors.Is(err, delivery.ErrTokenMint) {
-		failed = fmt.Sprintf("Dispatch's GitHub App could not mint an installation token for %s, a repository the issue links a pull request in, so GitHub could not be read for whether it holds commit %s", repo, sha)
+		failed = fmt.Sprintf("Dispatch could not obtain a GitHub installation token for %s, a repository the issue links a pull request in, so GitHub could not be read for whether it holds commit %s", repo, sha)
 	}
 	refusal := errorf(apicode.GitHubUnreadable, "%s: %s. Nothing was recorded: %s", failed, reason, again)
 	refusal.retryAfter = retryAfter

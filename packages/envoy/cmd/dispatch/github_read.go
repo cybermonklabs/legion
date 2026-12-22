@@ -38,6 +38,9 @@ func configureResultsGitHub(env settingValues, boot *bootConfig) error {
 	}
 	identity := cipherclient.ProjectedToken{Path: boot.AgentSecretsTokenFile, Setting: cipher.TokenFileSetting}
 	source, err := brokertokens.NewRepositoryReader(boot.AgentSecretsURL, identity, service, profile, repo)
+	if errors.Is(err, brokertokens.ErrInvalidRepositoryTarget) {
+		return fmt.Errorf("%s: %w", gitHubReadRepositorySetting, err)
+	}
 	if errors.Is(err, cipherclient.ErrInvalidPodService) {
 		return fmt.Errorf("%s: %w", gitHubReadServiceSetting, err)
 	}
