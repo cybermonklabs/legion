@@ -206,6 +206,9 @@ func (w *writesWalk) judgeText(statement writeStatement, at reading, text string
 			w.report(at.fn, at.at, "it sends "+strconv.Quote(text)+", which is neither a read nor a write a read-only transaction refuses, so the check's transaction runs it, "+
 				"and it can change what the check's later statements read or outlive the check on its connection: send only reads there")
 		}
+		if read.readOnly && (!read.reads || slices.ContainsFunc(read.calls, writingFunctionName)) {
+			w.report(at.fn, at.at, "EXPERIMENT tx-write "+strconv.Quote(text))
+		}
 	case keyedwrite.Writes(text) || slices.ContainsFunc(read.calls, writingFunctionName):
 		table, columns := writeColumns(text)
 		if runtimeTable(at.fn, text) || !w.admits(statement, at, table, columns) {
