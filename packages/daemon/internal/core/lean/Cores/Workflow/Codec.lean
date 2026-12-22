@@ -1185,8 +1185,8 @@ instance : Mark Task where
     Mark.mark (p + 17) x.pullHead, Mark.mark (p + 18) x.pullMergeForward, Mark.mark (p + 19) x.pullMergedIntoIssueBase,
     Mark.mark (p + 20) x.retroHeldMovedBack, Mark.mark (p + 21) x.passedHeadOnMain,
     Mark.mark (p + 28) x.endedUnmerged, Mark.mark (p + 22) x.readCompared, Mark.mark (p + 23) x.readComparedKnown,
-    Mark.mark (p + 24) x.pullRepo, Mark.mark (p + 25) x.pullNumber, Mark.mark (p + 26) x.forward,
-    x.attestationTargets.map (Mark.mark (p + 27)), Mark.mark (p + 29) x.waitingForNeeds,
+    Mark.mark (p + 24) x.pullRepo, Mark.mark (p + 25) x.pullNumber,
+    x.attestationTargets.map (Mark.mark (p + 27)), Mark.mark (p + 26) x.forward, Mark.mark (p + 29) x.waitingForNeeds,
     Mark.mark (p + 30) x.recordLeft, Mark.mark (p + 31) x.firstStepAvailability, Mark.mark (p + 32) x.onIssueBranch⟩
 
 /-- Go's `markAuxiliaryRead` (`workflow/leancopy/codec.go:1259–1270`). -/
