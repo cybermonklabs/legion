@@ -20,7 +20,6 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../theme/shell-classes";
-import { storedMessages } from "../agent-view/stored-messages";
 import { AskEditHistory } from "../ask-body/AskCompletionCard";
 import { AskHandOn } from "../ask-body/AskHandOn";
 import { markdownText } from "../ask-body/ask-text";
@@ -34,6 +33,7 @@ import {
   keptForRole,
   queuedAttemptParts,
   rowAnsweredWithError,
+  withdrawnText,
   withGuidance,
 } from "../conversation/delivery";
 import { AskRecipients } from "../inbox/AskRecipients";
@@ -290,10 +290,9 @@ function AskThreadFacts({
   );
 }
 
-/** One attempt to deliver a comment's mention, or a message, to an agent: who it went to, as
- *  the history names them (`recipient`), how it stands, how a Retry sends it again in its own
- *  mode, and whose guidance a failure reads (`failureGuidance`): a mention's, or a message's
- *  own card's. */
+/** One attempt to deliver a comment's mention to an agent: who it went to, as the history names
+ *  them (`recipient`), how it stands - a stop's withdrawal of it among that - and how a Retry
+ *  sends it again in its own mode. */
 interface Delivery extends DeliveryOutcome {
   readonly error: string | null;
   readonly key: string;
@@ -303,7 +302,8 @@ interface Delivery extends DeliveryOutcome {
   readonly keptFor: string | undefined;
   readonly recipient: AgentPart;
   readonly retry: (bounds: WriteBounds) => Promise<unknown>;
-  readonly surface: "card" | "mention";
+  /** A stop took the post out of the session's queue on this attempt (`withdrawn_at`). */
+  readonly withdrawn: boolean;
 }
 
 /** The pin of an ask, a comment or a message; an open question's hand-on; a thread head's Resolve
@@ -342,12 +342,6 @@ function ItemControls({
     queryKey: ["comments", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
-  const messages = useQuery({
-    enabled: item.kind === "message",
-    queryFn: () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
-    staleTime: Number.POSITIVE_INFINITY,
-  });
   const asks = useQuery({
     enabled: item.kind === "ask",
     queryFn: () => api.listIssueAsks(issueKey, "all"),
@@ -376,21 +370,13 @@ function ItemControls({
     method: "POST",
     // The write stays out until the reads it set off have landed, failed or not, so that its
     // Retry reads busy until the page shows what it did.
-    onSuccess: () =>
-      Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
-        queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
-      ]),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
     write: (delivery: Delivery, bounds) => delivery.retry(bounds),
   });
   const pinId = conversationItemId(item.kind, item.id);
   const pinned = isPinnedConversation(stateForIssue(state, issueKey).dismissed ?? [], pinId);
   const comment =
     item.kind === "comment" ? comments.data?.find((one) => one.id === item.id) : undefined;
-  const message =
-    item.kind === "message"
-      ? storedMessages(messages.data ?? []).find((one) => one.id === item.id)
-      : undefined;
   const openAsk =
     item.kind === "ask"
       ? asks.data?.find((one) => one.id === item.id && one.state === "open")
@@ -419,40 +405,22 @@ function ItemControls({
   // action it is sending (`useCommentActionQueue`), and a delivery's Retry returns while its
   // write, or the reads that write set off, are out.
   const control = `${pageHeaderControl} aria-busy:opacity-50`;
-  const deliveries: Delivery[] = [
-    ...(comment?.deliveries ?? []).map((row) => {
-      const mode = deliveryMode(row.delivery) ?? "steer";
-      return {
-        answeredWithError: rowAnsweredWithError(row),
-        createdAt: row.created_at,
-        duplicate: row.duplicate,
-        error: row.error,
-        key: `${row.target}:${row.attempt}`,
-        keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
-        recipient: recipient(row.session_id, undefined, row.target),
-        retry: (bounds: WriteBounds) =>
-          api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
-        state: deliveryOutcomeState(row.state),
-        surface: "mention" as const,
-      };
-    }),
-    ...(message?.deliveries ?? []).map((row, index) => {
-      const mode = deliveryMode(row.delivery) ?? "steer";
-      const target = message?.target ?? undefined;
-      return {
-        answeredWithError: rowAnsweredWithError(row),
-        createdAt: row.created_at,
-        duplicate: row.duplicate,
-        error: row.error,
-        key: `${row.message_id}:${index}`,
-        keptFor: keptForRole(target, row.session_id) ? target : undefined,
-        recipient: recipient(row.session_id, undefined, target),
-        retry: (bounds: WriteBounds) => api.createMessageDelivery(row.message_id, mode, bounds),
-        state: deliveryOutcomeState(row.state),
-        surface: "card" as const,
-      };
-    }),
-  ];
+  const deliveries: Delivery[] = (comment?.deliveries ?? []).map((row) => {
+    const mode = deliveryMode(row.delivery) ?? "steer";
+    return {
+      answeredWithError: rowAnsweredWithError(row),
+      createdAt: row.created_at,
+      duplicate: row.duplicate,
+      error: row.error,
+      key: `${row.target}:${row.attempt}`,
+      keptFor: keptForRole(row.target, row.session_id) ? row.target : undefined,
+      recipient: recipient(row.session_id, undefined, row.target),
+      retry: (bounds: WriteBounds) =>
+        api.createCommentDelivery(row.comment_id, row.target, mode, bounds),
+      state: deliveryOutcomeState(row.state),
+      withdrawn: row.withdrawn_at != null,
+    };
+  });
   const pinControl = useRef<HTMLButtonElement>(null);
   const threadControl = useRef<HTMLButtonElement>(null);
   // The watch of the reader's presses (`watchPresses`, the rule of which loss is theirs) on the
@@ -573,7 +541,7 @@ function ItemControls({
       {deliveries.length === 0 ? null : (
         <ul className={`flex flex-col gap-0.5 text-xs ${pageMutedText}`} data-deliveries="">
           {deliveries.map((delivery) => {
-            const guidance = failureGuidance(delivery, delivery.surface);
+            const guidance = failureGuidance(delivery, "mention");
             return (
               <li
                 className="flex flex-wrap items-center gap-x-2"
@@ -585,7 +553,9 @@ function ItemControls({
                   {/* A queued attempt waits for a session that is not running, or for its role's
                       next session, which is what the sender acts on, so it is read before a
                       duplicate. */}
-                  {delivery.state === "queued" ? (
+                  {delivery.withdrawn ? (
+                    withdrawnText
+                  ) : delivery.state === "queued" ? (
                     <AgentParts
                       parts={queuedAttemptParts(
                         delivery.keptFor ?? delivery.recipient,

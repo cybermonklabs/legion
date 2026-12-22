@@ -33,10 +33,11 @@ import { asUser } from "./users";
 /**
  * A thread row of the Inbox has the type of the item its thread starts from: the thread of an
  * answered question, of an approval request and of a decision block are a Question, an Approval
- * and a Decision; a comment thread is a Comment, an issue message thread a Message, and a message
- * the reader sent a session an Agent message. The Type filter, its counts and the Type bands
- * follow the same type, in the Inbox and in the Dismissed view, and Mark all read under a Type
- * filter marks only the threads of the types it shows.
+ * and a Decision; a comment thread is a Comment, and so is an issue message thread, since every
+ * message is a comment with its id; and a message the reader sent a session is an Agent message.
+ * The Type filter, its counts and the Type bands follow the same type, in the Inbox and in the
+ * Dismissed view, and Mark all read under a Type filter marks only the threads of the types it
+ * shows.
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
@@ -139,7 +140,7 @@ async function expectEachType(
     ["decision", "Decision"],
     ["approval", "Approval"],
     ["comment", "Comment"],
-    ["message", "Message"],
+    ["message", "Comment"],
     ["agent", "Agent message"],
   ];
   for (const [name, label] of labels) {
@@ -153,17 +154,23 @@ async function expectEachType(
       "Questions (1)",
       "Decisions (1)",
       "Approvals (1)",
-      "Comments (1)",
-      "Messages (1)",
+      "Comments (2)",
       "Agent messages (1)",
     ]);
   }
-  for (const [, label] of labels) {
-    expect(await typeFilterCount(page, label), `${where}: the Type filter's ${label}`).toBe(1);
+  const counts: readonly (readonly [string, number])[] = [
+    ["Question", 1],
+    ["Decision", 1],
+    ["Approval", 1],
+    ["Comment", 2],
+    ["Agent message", 1],
+  ];
+  for (const [label, count] of counts) {
+    expect(await typeFilterCount(page, label), `${where}: the Type filter's ${label}`).toBe(count);
   }
 }
 
-test("each thread row takes the type of the item its thread starts from, in the Type filter, its counts and its bands, in the Inbox and the Dismissed view, and /replies opens Comment and Message", async ({
+test("each thread row takes the type of the item its thread starts from, in the Type filter, its counts and its bands, in the Inbox and the Dismissed view, and /replies opens Comment", async ({
   browser,
 }) => {
   const seeded = await seedEveryThreadType();
@@ -177,7 +184,7 @@ test("each thread row takes the type of the item its thread starts from, in the 
 
     await page.goto("/replies");
     await expect(page).toHaveURL(
-      (url) => url.pathname === "/" && url.searchParams.get("type") === "comment,message"
+      (url) => url.pathname === "/" && url.searchParams.get("type") === "comment"
     );
     const rows = page.locator("[data-inbox-row]");
     await expect(rows).toHaveCount(2);
@@ -207,7 +214,7 @@ async function pressMarkAll(page: Page): Promise<void> {
     .click();
 }
 
-test("Mark all read under Question marks the answered question's thread alone, and under Comment and Message marks those two threads and no ask's", async ({
+test("Mark all read under Question marks the answered question's thread alone, and under Comment marks the comment and message threads and no ask's", async ({
   browser,
 }) => {
   await setLiveSessions([THREAD_SESSION]);
@@ -235,7 +242,7 @@ test("Mark all read under Question marks the answered question's thread alone, a
     await pressMarkAll(page);
     await expect.poll(unreadThreads, PROBE).toEqual([agent, comment, message].sort());
 
-    await page.goto("/?type=comment,message");
+    await page.goto("/?type=comment");
     await expect(page.locator("[data-inbox-row]")).toHaveCount(2);
     await pressMarkAll(page);
     await expect.poll(unreadThreads, PROBE).toEqual([agent]);

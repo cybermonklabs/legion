@@ -913,7 +913,7 @@ export function useIssueTableActions({
    * action is no longer in hand. First it refuses a close that an open issue under the source
    * holds (`refuseHeldClose`), from the listing `current` that its caller read just before. Then
    * it posts the merge reason on the source, except on a resume (`resumed`) that finds the reason
-   * already in the source's messages, and closes the source as done. Its callers are the merge's
+   * already in the source's comments, and closes the source as done. Its callers are the merge's
    * first run (`mergeEpic`) and merge's `resume`.
    */
   const closeMerge = async (
@@ -928,16 +928,18 @@ export function useIssueTableActions({
     // Whether the reason was posted is the server's answer on a resume: a recorded key says
     // only that a write was made, and a write discarded in Pending changes leaves that key
     // behind. `settle` has already waited on any write of this action still in flight, so a
-    // reason that landed is in the source's messages, compared as the whole sentence.
+    // reason that landed is in the source's comments, compared as the whole sentence. A reason a
+    // page of the build before posted as a message is a comment with the same id, so it is found
+    // there too.
     const posted = recovery.current.current?.reasonBody;
     const prefix = `Merged into ${into} (`;
     const alreadySaid =
       resumed &&
-      (await api.listIssueMessages(from)).some(({ message }) =>
+      (await api.listComments(from)).some(({ body }) =>
         // The sentence the merge actually sent, kept with the record: the target may have been
         // renamed or closed since, which would make a freshly built sentence miss and post a
         // second one. A record from before this was kept falls back to the title-free opening.
-        posted === undefined ? message.body.startsWith(prefix) : message.body === posted
+        posted === undefined ? body.startsWith(prefix) : body === posted
       );
     if (!recovery.active(record.id)) return;
     if (!alreadySaid) {
@@ -947,7 +949,7 @@ export function useIssueTableActions({
       await request(
         {
           method: "POST",
-          path: `/api/v1/issues/${encodeURIComponent(from)}/messages`,
+          path: `/api/v1/issues/${encodeURIComponent(from)}/comments`,
           body: { body },
         },
         `Record the merge reason on ${from}`,

@@ -4,39 +4,22 @@
  * of a reply with a quote (decision 469), so INFRA-5706's margin reads this same function once it
  * draws such a record beside its post (R16).
  *
- * A thread comes as a route answers it: a row of a page of `comments`, `messages` or `asks` with
- * `order=activity` (INFRA-5703), or the read of one thread by an id that R12's lookups send. The
+ * A thread comes as a route answers it: a row of a page of `comments` or `asks` with
+ * `order=activity` (INFRA-5703), or the read of one thread by an id that R12's lookups send. Every
+ * message is a comment with the same id, so a message thread is a comment thread here. The
  * function makes no request and reads no clock. Each record names the node it is on where a view
  * draws that node (`node`), and `nodeLink` makes that the link the opened record draws (R8).
  */
-import type {
-  AskThreadRow,
-  CommentRead,
-  CommentThreadRow,
-  MessageRead,
-  MessageThreadRow,
-} from "@legion/contracts";
+import type { AskThreadRow, CommentRead, CommentThreadRow } from "@legion/contracts";
 
-import type {
-  Actor,
-  AskRead,
-  AskWithTrees,
-  CommentWithTrees,
-  MessageWithTrees,
-} from "../../../api/types";
+import type { Actor, AskRead, AskWithTrees, CommentWithTrees } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { buildIssuePath } from "../../refs/page-routes";
-import { historyIds, isThreadsOnly } from "../agents-only";
+import { historyIds } from "../agents-only";
 
 /** One thread as a route answers it. A row of a page carries the thread's `last_activity_at`,
  *  and the read of one thread by its id carries none. */
-export type ThreadSource =
-  | AskRead
-  | AskThreadRow
-  | CommentRead
-  | CommentThreadRow
-  | MessageRead
-  | MessageThreadRow;
+export type ThreadSource = AskRead | AskThreadRow | CommentRead | CommentThreadRow;
 
 /** One write of a record (R7): an entry, or the answer or the resolution an ask holds. */
 export interface RecordWrite {
@@ -48,11 +31,11 @@ export interface RecordWrite {
 }
 
 /** The node a record on text is on, where a view draws that node (R8): the entry that the reply
- *  with a quote that begins the record answers, which Conversation's outline draws as the ask,
- *  the comment or the message it is, unless it is an approval request, or no person wrote in its
- *  thread (`agents-only.ts`). */
+ *  with a quote that begins the record answers, which Conversation's outline draws as the ask or
+ *  the comment it is, unless it is an approval request, or the history draws its thread
+ *  (`agents-only.ts`). */
 export interface RecordNode {
-  readonly kind: "ask" | "comment" | "message";
+  readonly kind: "ask" | "comment";
   readonly id: string;
 }
 
@@ -106,15 +89,9 @@ export type ThreadRecord =
       readonly root: CommentWithTrees;
       /** Every comment after the root, oldest first. */
       readonly replies: readonly CommentWithTrees[];
-    })
-  | (RecordFields & {
-      readonly kind: "message";
-      readonly root: MessageWithTrees;
-      /** Every message after the root, at any depth, oldest first. */
-      readonly replies: readonly MessageWithTrees[];
     });
 
-/** A comment or a message, as the rule below reads one. */
+/** A comment, as the rule below reads one. */
 interface Post {
   readonly id: string;
   readonly author: Actor;
@@ -227,13 +204,10 @@ function nodeOf<P extends Post>(
   return part.answers === undefined ? undefined : entry(part.answers);
 }
 
-/** An entry of `kind` as its node, or undefined where it is one of `history`, the turns the
- *  history draws (`historyIds`), which the outline draws none of (`agents-only.ts`). */
-function drawnEntry(
-  history: ReadonlySet<string>,
-  kind: "comment" | "message"
-): (id: string) => RecordNode | undefined {
-  return (id) => (history.has(id) ? undefined : { id, kind });
+/** A comment as its node, or undefined where it is one of `history`, the turns the history draws
+ *  (`historyIds`), which the outline draws none of (`agents-only.ts`). */
+function drawnEntry(history: ReadonlySet<string>): (id: string) => RecordNode | undefined {
+  return (id) => (history.has(id) ? undefined : { id, kind: "comment" });
 }
 
 function fieldsOf<P extends Post>(
@@ -293,8 +267,8 @@ function askRecords(
   // ask where it draws that comment's thread (`agents-only.ts`).
   const askNode: RecordNode | undefined =
     ask.kind === "question" ? { id: ask.id, kind: "ask" } : undefined;
-  const history = historyIds(comments, undefined, [ask]);
-  const commentNode = drawnEntry(history, "comment");
+  const history = historyIds(comments, [ask]);
+  const commentNode = drawnEntry(history);
   const shared: ThreadFields = {
     entry: (id) => (id === ask.id ? askNode : commentNode(id)),
     lastActivity,
@@ -342,9 +316,9 @@ function commentRecords(
   };
   // A reply stores its thread's head in `reply_to` and the comment it answers in `answers`.
   const parts = partsOf(root, replies, (reply) => reply.answers ?? head.id);
-  const history = historyIds([head, ...replies], undefined, undefined);
+  const history = historyIds([head, ...replies], undefined);
   const shared: ThreadFields = {
-    entry: drawnEntry(history, "comment"),
+    entry: drawnEntry(history),
     lastActivity,
     thread: head.id,
     threadWriters: people([head, ...replies].map((comment) => comment.author)),
@@ -355,56 +329,13 @@ function commentRecords(
 }
 
 /**
- * The records of a message thread. Conversation draws no message of a thread only Threads draws
- * (`agents-only.ts`'s `isThreadsOnly`: no person wrote in it, and the Legion daemon did not begin
- * it), nor of one the history draws (`historyIds`: the daemon began it), so no record of
- * either links to a node. A record of any other thread that a reply with a quote begins links to
- * the message that reply answers.
- */
-function messageRecords(
-  first: MessageWithTrees,
-  replies: readonly MessageWithTrees[],
-  lastActivity: string | undefined
-): ThreadRecord[] {
-  const root: Part<MessageWithTrees> = {
-    answers: undefined,
-    id: first.id,
-    onText: false,
-    posts: [first],
-    quote: undefined,
-  };
-  const parts = partsOf(root, replies, (reply) => reply.in_reply_to ?? first.id);
-  const thread = { message: first, replies: [...replies] };
-  const history = historyIds(undefined, [thread], undefined);
-  const shared: ThreadFields = {
-    entry: isThreadsOnly(thread) ? () => undefined : drawnEntry(history, "message"),
-    lastActivity,
-    thread: first.id,
-    threadWriters: people([first, ...replies].map((message) => message.author)),
-    waitsOn: undefined,
-    whole: parts.length === 1,
-  };
-  return parts.map((part) => {
-    const [own, ...rest] = part.posts;
-    if (own === undefined) throw new Error(`The record ${part.id} holds no message.`);
-    return {
-      ...fieldsOf(part, part.posts.map(postWrite), shared),
-      kind: "message",
-      replies: rest,
-      root: own,
-    };
-  });
-}
-
-/**
  * The records of one thread (R8), the newest first and the larger id first on the same time, as
  * All draws them together at the thread's place (R3). An ask's record is the ask, its comments,
  * its answer and its resolution. A comment thread's is its first comment and each comment whose
- * `reply_to` names it. A message thread's is its root and each message under it, at any depth. A
- * comment or a message that answers an entry by a block with a quote begins a record of its own,
- * unless the entry it answers is in a record on text already, which it then joins (decision 469).
- * The entries that answer such a reply are in its record and left out of the post's, so each
- * record counts only its own writes.
+ * `reply_to` names it. A comment that answers an entry by a block with a quote begins a record of
+ * its own, unless the entry it answers is in a record on text already, which it then joins
+ * (decision 469). The entries that answer such a reply are in its record and left out of the
+ * post's, so each record counts only its own writes.
  */
 export function threadRecords(source: ThreadSource): readonly ThreadRecord[] {
   const records =
@@ -414,15 +345,9 @@ export function threadRecords(source: ThreadSource): readonly ThreadRecord[] {
           source.replies ?? [],
           "last_activity_at" in source ? source.last_activity_at : undefined
         )
-      : "message" in source
-        ? messageRecords(
-            source.message,
-            source.replies ?? [],
-            "last_activity_at" in source ? source.last_activity_at : undefined
-          )
-        : "ask" in source
-          ? askRecords(source.ask, source.replies ?? [], undefined)
-          : askRecords(source, source.thread?.replies ?? [], source.last_activity_at);
+      : "ask" in source
+        ? askRecords(source.ask, source.replies ?? [], undefined)
+        : askRecords(source, source.thread?.replies ?? [], source.last_activity_at);
   return records.sort(
     (one, two) =>
       compareTimestamps(two.lastActivity, one.lastActivity) || (two.id > one.id ? 1 : -1)
@@ -431,8 +356,8 @@ export function threadRecords(source: ThreadSource): readonly ThreadRecord[] {
 
 /**
  * The record's `node` (`RecordFields.node`) as its address in the issue `key` (R8), or undefined
- * where the record is on none. An ask, a comment or a message opens at its own address, which
- * lands on its node in Conversation's outline.
+ * where the record is on none. An ask or a comment opens at its own address, which lands on its
+ * node in Conversation's outline.
  */
 export function nodeLink(record: ThreadRecord, key: string): string | undefined {
   const { node } = record;

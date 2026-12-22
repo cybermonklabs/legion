@@ -4,7 +4,7 @@ import { partyOfAddress } from "../refs/party-mention";
 import type { MentionOption } from "../refs/party-options";
 import type { DraftParties } from "../refs/party-references";
 import type { ComposerOwner, ReplyTarget } from "./composer-model";
-import { deliveryModesOf, plainDelivery } from "./delivery";
+import { deliveryModesOf } from "./delivery";
 import { type DeliveryPlan, deliveryPlan } from "./send-request";
 
 /** Which of a notice's words fit the sessions it names: those of one, or of many. */
@@ -15,21 +15,22 @@ export function oneOrMany(named: readonly unknown[]): "many" | "one" {
 type DeliveryReply = Pick<ReplyTarget, "parentKind" | "thread"> | null;
 type DeliveryOption = Pick<MentionOption, "capabilities" | "target" | "title">;
 
-/** The addresses a send reaches: a session's own thread's session, a message reply's thread
- *  target, else the parties the draft names. */
+/** The addresses a send reaches: a session's own thread's session, the one mention of an agent
+ *  thread's root or a message reply's thread target (`ReplyTarget.thread`), else the parties the
+ *  draft names. */
 export function effectiveTargetsOf(
   owner: ComposerOwner,
   replyTo: DeliveryReply,
   parties: Pick<DraftParties, "targets">
 ): readonly string[] {
   if (owner.kind === "session") return [`session:${owner.sessionId}`];
-  if (replyTo?.parentKind === "message" && replyTo.thread !== undefined) {
-    return [replyTo.thread.target];
-  }
+  if (replyTo?.thread !== undefined) return [replyTo.thread.target];
   return parties.targets;
 }
 
-/** A message with no command goes as Send, or in the mode every addressed session takes. */
+/** The sessions a send addresses, as the mention options know them, and the mode a message with
+ *  no command goes in: Send, whatever they advertise, so a session that takes another mode is
+ *  named with the command that picks it (`resolveOutboundDelivery`). */
 export function resolvePlainDelivery(
   owner: ComposerOwner,
   replyTo: DeliveryReply,
@@ -42,8 +43,7 @@ export function resolvePlainDelivery(
     const option = options.find((candidate) => candidate.target === target);
     if (option !== undefined) targetOptions.push(option);
   }
-  const plainMode = plainDelivery(targetOptions.map((option) => option.capabilities));
-  return { targetOptions, plainMode };
+  return { targetOptions, plainMode: "steer" as const };
 }
 
 interface InheritedDeliveryInput {
@@ -54,11 +54,6 @@ interface InheritedDeliveryInput {
   readonly replyTo: DeliveryReply;
 }
 
-interface OutboundDeliveryInput extends InheritedDeliveryInput {
-  readonly body: string;
-  readonly targetOptions: readonly DeliveryOption[];
-}
-
 function inheritedDeliveryOf({
   heldPicked,
   owner,
@@ -67,14 +62,15 @@ function inheritedDeliveryOf({
   replyTo,
 }: InheritedDeliveryInput): DeliveryCapability | undefined {
   if (heldPicked !== undefined) return heldPicked;
-  if (owner.kind === "session") return replyTo?.thread?.delivery ?? plainMode;
-  if (replyTo?.parentKind === "message") return replyTo.thread?.delivery;
+  if (owner.kind === "session" || replyTo?.thread !== undefined) {
+    return replyTo?.thread?.delivery ?? plainMode;
+  }
   return parties.named ? plainMode : undefined;
 }
 
 /** What Send puts on the wire for `preparedBody` - the comment a host prepares from the draft,
  *  else the draft: the mode a held send picked, with the body as written, or the mode the body's
- *  own command, the reply's thread or the addressed sessions give it. */
+ *  own command gives it, else the reply's thread's or the plain mode. */
 export function resolveOutbound(preparedBody: string, input: InheritedDeliveryInput): DeliveryPlan {
   const { heldPicked } = input;
   return heldPicked === undefined
@@ -82,37 +78,13 @@ export function resolveOutbound(preparedBody: string, input: InheritedDeliveryIn
     : { body: preparedBody, delivery: heldPicked };
 }
 
-function plainNoticeOf(
-  sendsPlain: boolean,
-  plainMode: DeliveryCapability,
+/** The recipients and modes the notices about `outbound` describe: the addressed sessions that do
+ *  not take its mode, whether none of them takes any mode (`deaf`), and the modes each of them
+ *  takes instead, which the notice names by their commands. */
+export function resolveOutboundDelivery(
   outbound: DeliveryPlan,
-  body: string,
   targetOptions: readonly DeliveryOption[]
-): DeliveryOption[] {
-  if (
-    !sendsPlain ||
-    plainMode === "steer" ||
-    outbound.delivery !== plainMode ||
-    outbound.body !== body
-  ) {
-    return [];
-  }
-  // A session that advertises no mode gets its own warning, not this line.
-  return targetOptions.filter(
-    (option) =>
-      deliveryModesOf(option.capabilities).length > 0 && !option.capabilities.includes("steer")
-  );
-}
-
-/** The recipients and modes the notices about `outbound` describe. */
-export function resolveOutboundDelivery(outbound: DeliveryPlan, input: OutboundDeliveryInput) {
-  const { body, heldPicked, owner, parties, plainMode, replyTo, targetOptions } = input;
-  // A reply to a thread keeps its mode. A picked mode sends the body as written.
-  const sendsPlain =
-    heldPicked === undefined &&
-    (owner.kind === "session"
-      ? replyTo?.thread?.delivery === undefined
-      : replyTo?.parentKind !== "message" && parties.named);
+) {
   const outboundMode = outbound.delivery;
   const unsupportedOptions =
     outboundMode === undefined
@@ -123,7 +95,6 @@ export function resolveOutboundDelivery(outbound: DeliveryPlan, input: OutboundD
   const deaf =
     unsupported &&
     unsupportedOptions.every((option) => deliveryModesOf(option.capabilities).length === 0);
-  const plainNotice = plainNoticeOf(sendsPlain, plainMode, outbound, body, targetOptions);
   // Only suggest modes that every recipient refusing the current mode takes.
   const alternatives = (["btw", "aside"] as const).filter(
     (mode) =>
@@ -136,7 +107,6 @@ export function resolveOutboundDelivery(outbound: DeliveryPlan, input: OutboundD
     unsupportedOptions,
     unsupported,
     deaf,
-    plainNotice,
     alternatives,
   };
 }

@@ -3,12 +3,7 @@ import {
   type ThreadMessageLike,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type {
-  AgentConversationMessage,
-  AgentConversationRead,
-  AgentStreamCommand,
-  MessageDeliveryMode,
-} from "@legion/contracts";
+import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts";
 import {
   completedShellOutput,
   MOVED_ACCEPTED_SEND_REPLY,
@@ -17,7 +12,7 @@ import {
 } from "@legion/contracts/agent-stream";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo, useRef } from "react";
 
-import type { Message } from "../../api/types";
+import type { AgentComment, AgentCommentRow } from "../../api/types";
 import {
   DISPATCH_TURN_PREFIX,
   dispatchId,
@@ -27,6 +22,7 @@ import {
 } from "../../lib/dispatch-turn-id";
 import { compareTimestamps } from "../../lib/timestamps";
 import { withdrawnFromSession } from "../agents/attempts";
+import { answeredId, rowPosts } from "../agents/exchange-delivery";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
 import { postDeletion } from "../refs/post-marks";
@@ -49,7 +45,6 @@ import {
 } from "./dispatch-marks";
 import { type LivePlace, useLiveViews } from "./live-views";
 import { type SendTake, sendTakes } from "./send-takes";
-import { storedMessages } from "./stored-messages";
 import {
   placeSendRows,
   type ReconciledRows,
@@ -64,18 +59,18 @@ import {
 } from "./use-send-rows";
 import type { AgentHistoryView, AgentStreamStatus, GapControl } from "./useAgentStream";
 
-/** Who wrote a stored message, when it was not the viewer: its author as Dispatch recorded it
- *  (a session's stamped title with it, for `AgentName` to name it by), and its issue if any. */
-function otherAuthor(message: Message, viewer: string | undefined): DispatchAuthor | undefined {
-  return isViewer(message.author, viewer)
+/** Who wrote a stored post, when it was not the viewer: its author as Dispatch recorded it (a
+ *  session's stamped title with it, for `AgentName` to name it by), and its issue if any. */
+function otherAuthor(post: AgentComment, viewer: string | undefined): DispatchAuthor | undefined {
+  return isViewer(post.author, viewer)
     ? undefined
-    : { actor: message.author, issue: message.issue_key ?? undefined };
+    : { actor: post.author, issue: post.issue_key ?? undefined };
 }
 
-/** The marks a stored message carries once its author corrected it, wherever it is drawn: at its
+/** The marks a stored post carries once its author corrected it, wherever it is drawn: at its
  *  own time or at the turn that took it. */
-function correctionMarks(message: Message): DispatchMarks {
-  return { deleted: postDeletion(message) ?? undefined, edited: message.edited_at ?? undefined };
+function correctionMarks(post: AgentComment): DispatchMarks {
+  return { deleted: postDeletion(post) ?? undefined, edited: post.edited_at ?? undefined };
 }
 
 /** An exact takeover uses the original Markdown part, with shell output in a separate part.
@@ -98,7 +93,7 @@ function localSendContent(
  *  session also replies before a turn it does take (a `/force` command's output, say), so only
  *  that exact text from this session to `source` counts. */
 function closedBeforeTurn(
-  source: Message,
+  source: AgentComment,
   storedById: ReconciledRows["storedById"],
   sessionId: string
 ): boolean {
@@ -115,7 +110,7 @@ function closedBeforeTurn(
       return (
         reply?.author.kind === "session" &&
         reply.author.id === sessionId &&
-        reply.in_reply_to === source.id &&
+        answeredId(reply) === source.id &&
         reply.body === MOVED_ACCEPTED_SEND_REPLY
       );
     }) === true
@@ -200,21 +195,18 @@ interface ShellEcho {
 /** Only a reply from this session to the exact stored command can supply its output. A reply's
  *  parent is the Dispatch id it names, not necessarily the root read that contains it. */
 function collectStoredShellReports(
-  stored: readonly AgentConversationMessage[],
+  stored: readonly AgentComment[],
   storedById: ReconciledRows["storedById"],
   sessionId: string
 ): StoredShellReports {
   const byCommand = new Map<string, StoredShellReport>();
   const replies = new Set<string>();
   for (const reply of stored) {
-    if (
-      reply.author.kind !== "session" ||
-      reply.author.id !== sessionId ||
-      reply.in_reply_to === null
-    ) {
+    const answered = answeredId(reply);
+    if (reply.author.kind !== "session" || reply.author.id !== sessionId || answered === null) {
       continue;
     }
-    const command = storedById.get(reply.in_reply_to);
+    const command = storedById.get(answered);
     if (command?.author.kind !== "user") continue;
     const output = completedShellOutput(reply.body, command.body);
     if (output === undefined) continue;
@@ -299,7 +291,7 @@ function borrowStreamIds(
 function mergeTranscript(
   stream: readonly StreamMessage[],
   turns: ReadonlyMap<string, DispatchTurn>,
-  stored: readonly AgentConversationMessage[],
+  stored: readonly AgentComment[],
   knownTakes: ReadonlyMap<string, SendTake>,
   previous: readonly TranscriptMessage[] | undefined,
   shellReports: StoredShellReports,
@@ -327,12 +319,12 @@ function mergeTranscript(
 
   /** The key of the row a person's stored message is drawn in: its Send row, else its Dispatch
    *  key, which a streamed row that takes the message over keeps as its `turn` mark. */
-  function storedRowKey(source: Message): string {
+  function storedRowKey(source: AgentComment): string {
     const slot = byMessage.get(source.id);
     return slot === undefined ? dispatchId(source.id) : sendRowId(slot.rowKey);
   }
 
-  function addUser(message: TranscriptMessage, marks: DispatchMarks, source: Message): void {
+  function addUser(message: TranscriptMessage, marks: DispatchMarks, source: AgentComment): void {
     const withdrawn = withdrawnFromSession(source.deliveries, sessionId);
     const sourceMarks = withdrawn ? { ...marks, withdrawnBody: source.body } : marks;
     const slot = byMessage.get(source.id);
@@ -354,13 +346,13 @@ function mergeTranscript(
   }
 
   /** Only a newly drawn, non-local folded command takes the stored report's position. */
-  function storedTime(message: Message): string {
+  function storedTime(message: AgentComment): string {
     const report = shellReports.byCommand.get(message.id);
     if (report === undefined || byMessage.has(message.id)) return message.created_at;
     return priorRows?.drawn.get(dispatchId(message.id))?.storedAt ?? report.firstAt;
   }
 
-  function addStored(message: Message, stream?: StreamPosition): void {
+  function addStored(message: AgentComment, stream?: StreamPosition): void {
     const storedAt = storedTime(message);
     const id = dispatchId(message.id);
     const corrected = correctionMarks(message);
@@ -640,7 +632,7 @@ export function AgentRuntimeThread({
   sendDisabled: boolean;
   sessionId: string;
   stop: StopPresentation;
-  stored: readonly AgentConversationRead[] | undefined;
+  stored: readonly AgentCommentRow[] | undefined;
   /** Whether the first stored read is still out (not a refresh of an existing answer). */
   storedPending: boolean;
   streamStatus: AgentStreamStatus;
@@ -649,7 +641,7 @@ export function AgentRuntimeThread({
   viewer: string | undefined;
 }): ReactNode {
   const { messages: streamedMessages, results } = conversation;
-  const storedRows = useMemo(() => (stored === undefined ? [] : storedMessages(stored)), [stored]);
+  const storedRows = useMemo(() => (stored ?? []).flatMap(rowPosts), [stored]);
   const stream = useMemo(
     () => toThreadMessages({ messages: streamedMessages, results }),
     [results, streamedMessages]

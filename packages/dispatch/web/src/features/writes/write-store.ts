@@ -6,6 +6,7 @@ import {
   ApiError,
   api,
   goesUnderKey,
+  isMessageRouteRequest,
   type WriteBounds,
   type WriteMethod,
   type WriteRequest,
@@ -179,10 +180,17 @@ export interface WriteKind<D, K = D> {
   readonly keep?: (detail: D) => K;
   /** The record a kept one names; left out, the kept one itself. */
   readonly restore?: (kept: K) => D;
-  /** One attempt of a write of this kind a reload took up, from its record and the request it
-   *  last went out as; left out, that request verbatim. `undefined` has nothing to make, and the
-   *  write is let go. */
-  readonly resume?: (detail: D, request: WriteRequest | null) => Attempt<unknown> | undefined;
+  /** One attempt of a write of this kind a reload took up, from its record, the request it last
+   *  went out as and the method of the request its key has already carried (`null` for a key
+   *  nothing went out under, `Writes.carried`); left out, that request verbatim. A base tab's
+   *  message-route plan its key never carried is no request the attempt must make again: the
+   *  attempt rebuilds it on the comment routes. `undefined` has nothing to make, and the write is
+   *  let go. */
+  readonly resume?: (
+    detail: D,
+    request: WriteRequest | null,
+    carried: WriteMethod | null
+  ) => Attempt<unknown> | undefined;
   /** Whether a reload's take-up makes a kept write of this kind again at once, whatever its age
    *  and however it stood when the page went - out, stopped or refused - and under a key of its
    *  own: a write whose every attempt (`resume`) sends nothing and only reads what became of it,
@@ -700,6 +708,11 @@ export class Writes {
    *  which change each one makes (`issue-field-writes.ts`). */
   readonly requestOf = (id: number): WriteRequest | undefined =>
     this.#entries.get(id)?.request ?? undefined;
+
+  /** The method of the request `key` has already carried, or `null` for a key nothing went out
+   *  under on this page or on the page whose kept writes a reload took up (`#carried`): what a
+   *  press under a key it reuses asks of the key, as a reload's take-up does (`resume`). */
+  readonly carried = (key: string): WriteMethod | null => this.#carried.get(key) ?? null;
 
   /** Tells `listener` of each change of a write one of `picks` picks (`WritePick`), from now on: a
    *  write that changes, comes or goes, or moves into or out of the pick. A reader of every write
@@ -1338,7 +1351,7 @@ export class Writes {
   #resume(kept: KeptWrite, kind: AnyKind, detail: unknown, now: number, file?: File): void {
     const request = kept.request === null ? null : (requestFrom(kept.request, file) ?? null);
     let attempt: Attempt<unknown> | undefined;
-    if (kind.resume !== undefined) attempt = kind.resume(detail, request);
+    if (kind.resume !== undefined) attempt = kind.resume(detail, request, kept.carried);
     else if (request !== null) attempt = (bounds) => api.send(request, bounds);
     // A refusal that answered only the request another build made of the write is no verdict
     // on it (`WriteKind.refusalOfAnotherBuild`): the write is taken up as one still out at its
@@ -1372,7 +1385,14 @@ export class Writes {
       out: false,
       outdated: false,
       press: undefined,
-      request: checks ? null : request,
+      request:
+        checks ||
+        (kind.resume !== undefined &&
+          kept.carried === null &&
+          request !== null &&
+          isMessageRouteRequest(request))
+          ? null
+          : request,
       stop: new AbortController(),
       replaces: [],
       takenUpFrom: checks ? { detail, key: kept.key } : undefined,

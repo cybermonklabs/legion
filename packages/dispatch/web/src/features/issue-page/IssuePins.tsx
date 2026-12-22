@@ -30,7 +30,7 @@ import { DeletedLine, lineOrKindWord, useNodeLine } from "./node-line";
 import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS, NODE_TYPE_NAMES } from "./page-words";
 import { ROW_LINK } from "./row-references";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 /**
  * The reader's pins, as links to what they pinned: each pinned ask, comment and message by its
@@ -44,7 +44,7 @@ import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
  *
  * The words come from the reads the outline and the history are drawn from, so the list costs
  * no request of its own for a pin they hold: each read here is the outline's, by its definition
- * (the asks' in `api/queries.ts`, the comments' and the messages' in `useIssueTree.ts`) and
+ * (the asks' in `api/queries.ts`, the comments' in `useIssueTree.ts`) and
  * with its options (`EVENT_FRESH`: kept fresh by events, never read again
  * by its age, and by a window focus only while its last read failed), so it shares the outline's
  * answer and is read again only when the outline's is. A pinned line of the history that the
@@ -83,7 +83,6 @@ export function IssuePins({
   const reading = pins.length > 0;
   const asks = useQuery({ ...issueAsksQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH, enabled: reading });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH, enabled: reading });
   // The history's own filtered log, under its key (`IssueHistory.tsx`), which the history under
   // this list reads: watched here and never asked for, so a pinned line it holds is drawn from
   // its pages with no extra read.
@@ -120,14 +119,11 @@ export function IssuePins({
         ? undefined
         : { deleted: null, edited: null, text: ask.question, tree: ask.question_tree };
     }
+    // Every message is a comment with the same id, so a message's pin reads the comment.
     const post =
-      kind === "comment"
+      kind === "comment" || kind === "message"
         ? comments.data?.find((one) => one.id === id)
-        : kind === "message"
-          ? (messages.data ?? [])
-              .flatMap((thread) => [thread.message, ...(thread.replies ?? [])])
-              .find((one) => one.id === id)
-          : undefined;
+        : undefined;
     return post === undefined
       ? undefined
       : {

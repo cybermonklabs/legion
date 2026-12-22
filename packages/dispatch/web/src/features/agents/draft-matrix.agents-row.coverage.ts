@@ -61,7 +61,7 @@ export const coverage: readonly CoverageEntry[] = [
   ),
   ...answers(
     // biome-ignore lint/suspicious/noTemplateCurlyInString: the key holds the expression's own source text, whose template literal this is.
-    "AgentMessageComposer | AgentMessageComposer <MentionComposer mutationKey={sendKey}> | address prop | seedMentions={ useDirectChannel ? undefined : [{ target: `session:${agent.session_id}`, title: agent.title || agent.session_id }] }",
+    "AgentMessageComposer | AgentMessageComposer <MentionComposer mutationKey={sendKey}> | address prop | seedMentions={ useDirectChannel || replyTo !== null ? undefined : [{ target: `session:${agent.session_id}`, title: agent.title || agent.session_id }] }",
     cells(`${HOST} · Agents pick`)
   ),
   ...answers(

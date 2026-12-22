@@ -16,8 +16,9 @@ import type {
   Ask,
   AskSnooze,
   Comment,
-  CreateAgentMessageInput,
+  CommentWithTrees,
   CreateCommentInput,
+  DirectPostInput,
   InboxDismissRequest,
   InboxDismissResponse,
   InboxReadRequest,
@@ -25,7 +26,6 @@ import type {
   InboxTypedDismissRequest,
   InboxTypedReadRequest,
   Issue,
-  Message,
   PatchPriorityInput,
   Priority,
   UpdateIssueInput,
@@ -304,11 +304,12 @@ export const answerArtifactComments = () =>
     "/api/v1/artifacts/*/comments"
   );
 
-/** `POST /api/v1/agents/{session}/messages` (`agentMessageRequest`). */
-export const answerAgentMessages = () =>
+/** `POST /api/v1/agents/{session}/comments` (`directPostRequest`): a post of the session's direct
+ *  conversation, called with the session, the post and the bounds. */
+export const answerDirectPosts = () =>
   answerRoute<
-    (session: string, input: CreateAgentMessageInput, bounds: WriteBounds) => Promise<Message>
-  >("POST", "/api/v1/agents/*/messages");
+    (session: string, input: DirectPostInput, bounds: WriteBounds) => Promise<CommentWithTrees>
+  >("POST", "/api/v1/agents/*/comments");
 
 /** Lets every route a test answered go, and puts `api.send` back: the unit-test preload, after
  *  each test. */

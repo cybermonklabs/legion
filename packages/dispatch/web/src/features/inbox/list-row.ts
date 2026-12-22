@@ -18,14 +18,13 @@ import type {
   Ask,
   AskUrgency,
   InboxRow,
-  InboxThreadType,
   MyAnswerRow,
   MyReplyRow,
   OpenAskOwner,
 } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
-import type { DispatchReferenceRoute } from "../refs/routes";
+import type { DispatchReferenceRoute, InboxRowType } from "../refs/routes";
 import { isDecisionAsk } from "./ask-decision";
 import { askUrgency } from "./ask-urgency";
 
@@ -185,11 +184,11 @@ export function answeredWaitingOn(answered: AnsweredAsk): string | null {
 }
 
 /** What type of row this is, as the Type filter, grouping and row icon name it
- *  (`INBOX_THREAD_TYPES`): the type of the item the row starts from. An ask is a decision when
+ *  (`INBOX_ROW_TYPES`): the type of the item the row starts from. An ask is a decision when
  *  it was written as a document's typed block, an approval when it is a document review, and a
  *  question otherwise. A thread takes its starter's type (`threadType`), including the thread
  *  an answered row carries in Done. Without a thread, the answer history names its ask kind. */
-export function rowType(row: InboxListRow): InboxThreadType {
+export function rowType(row: InboxListRow): InboxRowType {
   if (row.kind === "thread") return threadType(row.thread);
   if (row.kind === "answered") {
     const { thread } = row.answered;
@@ -205,13 +204,14 @@ export function rowType(row: InboxListRow): InboxThreadType {
 
 /** The type of the item `thread` starts from: an ask's thread the type of its ask, which the
  *  thread read works out by the rule above (`ask_type`) and which reads as a question where a
- *  server sends none, a comment thread or an issue message thread its kind, and a message the
- *  reader sent a session `agent`. */
-export function threadType(thread: MyReplyRow): InboxThreadType {
+ *  server sends none, a message the reader sent a session `agent`, and any other thread a
+ *  comment's. A server of the build before answers an issue message thread as a `message`: every
+ *  message is a comment with its id, so that thread is a Comment row too. */
+export function threadType(thread: MyReplyRow): InboxRowType {
   const row = inboxThreadRow(thread);
   if (row.kind === "agent") return "agent";
   if (row.kind === "ask") return row.ask_type ?? "question";
-  return row.kind === "message" ? "message" : "comment";
+  return "comment";
 }
 
 /** The kind of row `thread` is, as the routes by kind name it: an Agent row, or a Reply row of

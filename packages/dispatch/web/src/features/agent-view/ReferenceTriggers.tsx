@@ -84,9 +84,9 @@ export function writeTriggerPick(
   return replaceInTextareaOrNote(box, start, end, text, settled, edit) !== "unavailable";
 }
 
-/** This box's row of the writing list: one box, one write - a message to this session. The
+/** This box's row of the writing list: one box, one write - a direct post to this session. The
  *  picker reads from it whether a picked party is told (`delivers`). */
-const WRITING = dispatchWritingBox("agent-live-composer", "agent-message");
+const WRITING = dispatchWritingBox("agent-live-composer", "direct-post");
 
 /** The characters that open each door, as the picker reads them. */
 function doorChars(door: RefPickerDoor): string {

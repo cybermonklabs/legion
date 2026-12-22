@@ -541,13 +541,12 @@ interface Turn {
   /** When its author last replaced its body, null for a turn nobody edited. */
   readonly editedAt: string | null;
   readonly id: string;
-  readonly kind: "comment" | "message";
   /** The node it answers, `null` for a root turn under the issue. */
   readonly replyTo: string | null;
 }
 
 /**
- * The line a deleted comment's or message's node holds in place of its body: the words
+ * The line a deleted comment's node holds in place of its body: the words
  * `DeletedBody` (`refs/PostBody.tsx`) prints where the body was, `Deleted by <who> · <when>`, or
  * `Deleted · <when>` for a delete whose read names nobody (`deletedLineText`). The model is pure
  * and reads no agent registry and no clock, so `<who>` is the actor as `AgentName` names one
@@ -562,17 +561,13 @@ function deletedPostLine(deleted: PostDeletion): string {
 }
 
 /**
- * The conversation's own turns: each comment and each message that is no turn of a thread the
- * panel's history holds, a node of this tree, a root turn under the issue and a reply under
- * the entry it answers (R1, R16). A thread head a page never read is no node, so a reply whose
- * parent is missing falls back to the issue, as every node whose parent is absent does
- * (`assemble`). A thread the history holds is no node at all (`agents-only.ts`): one the Legion
- * daemon began, whoever wrote in it, and one tied to no text that no person wrote in.
- *
- * One conversation is one order, so the turns are drawn by the time they were made and not by
- * their place in the read that carried them: the comments and the messages are two lists, each
- * counting from zero, and a message sent today drawn among yesterday's comments is the reader
- * reading the conversation out of order (`orderConversation`).
+ * The conversation's own turns: each comment that is no turn of a thread the panel's history
+ * holds, a node of this tree, a root turn under the issue and a reply under the entry it answers
+ * (R1, R16). Every message is a comment with the same id, so the comments hold every message. A
+ * thread head a page never read is no node, so a reply whose parent is missing falls back to the
+ * issue, as every node whose parent is absent does (`assemble`). A thread the history holds is no
+ * node at all (`agents-only.ts`): one the Legion daemon began, whoever wrote in it, and one tied
+ * to no text that no person wrote in.
  *
  * A comment is drawn under the entry it answers: `answers`, the comment its write named, and
  * never `reply_to`, which that same write climbed to the head of the thread before it stored
@@ -583,14 +578,13 @@ function deletedPostLine(deleted: PostDeletion): string {
  * under the ask's node, whatever state the ask is in, a resolved one included. An approval
  * request is no node (`addAsks`), so the replies under one
  * are no node either where only agents wrote them, and sit under the issue once a person has
- * written among them. A message carries no such column, so its thread stays as
- * `in_reply_to` holds it. A comment that is a change a person asked of a decision, and answers
+ * written among them. A comment that is a change a person asked of a decision, and answers
  * nothing else, is drawn under that decision: every change newer than the decision's words, and
  * not only the newest, which `changeOf` holds by the comment's id (`decision-review.ts`'s
  * `decisionChangeComments`), so each change stands tied to the decision it changes.
  *
- * An address naming a comment or a message of the outline (`/comments/<id>`, `/messages/<id>`,
- * `?comment=`) is therefore an address of a row of this tree.
+ * An address naming a comment of the outline (`/comments/<id>`, `?comment=`, or `/messages/<id>`
+ * for a message, which is the comment with its id) is therefore an address of a row of this tree.
  *
  * A turn its author corrected keeps its place (INFRA-1523, R2 and R3). An edited one keeps its
  * words and carries when it was last edited (`editedAt`). A deleted one carries when and by whom
@@ -608,12 +602,12 @@ function addTurns(
 ): void {
   // The asks `addAsks` drew its nodes from, which is what tells a reply under a question the
   // tree draws from one under an approval request, which it does not.
-  const history = historyIds(reads.comments, reads.messages, [
+  const history = historyIds(reads.comments, [
     ...(reads.issue.open_asks ?? []),
     ...(reads.asks ?? []),
   ]);
-  const turns: Turn[] = [
-    ...(reads.comments ?? []).map((comment) => ({
+  const turns: Turn[] = (reads.comments ?? [])
+    .map((comment) => ({
       at: comment.created_at,
       author: comment.author,
       body: comment.body,
@@ -621,35 +615,21 @@ function addTurns(
       deleted: postDeletion(comment),
       editedAt: comment.edited_at,
       id: comment.id,
-      kind: "comment" as const,
       replyTo:
         comment.answers ??
         comment.reply_to ??
         (comment.ask_id === null
           ? (context.nodeIdOf(changeOf.get(comment.id) ?? "") ?? null)
           : (asks.get(comment.ask_id) ?? comment.ask_id)),
-    })),
-    ...(reads.messages ?? [])
-      .flatMap((thread) => [thread.message, ...(thread.replies ?? [])])
-      .map((message) => ({
-        at: message.created_at,
-        author: message.author,
-        body: message.body,
-        bodyTree: message.body_tree,
-        deleted: postDeletion(message),
-        editedAt: message.edited_at,
-        id: message.id,
-        kind: "message" as const,
-        replyTo: message.in_reply_to,
-      })),
-  ].filter((turn) => !history.has(turn.id));
+    }))
+    .filter((turn) => !history.has(turn.id));
   for (const turn of turns) {
-    const draft = add(drafts, blank(turn.id, turn.kind, ROOT_ORDER.conversation));
+    const draft = add(drafts, blank(turn.id, "comment", ROOT_ORDER.conversation));
     draft.at = turn.at;
     draft.author = turn.author;
     draft.parents = turn.replyTo === null ? [] : [turn.replyTo];
-    draft.reference = buildDispatchReference({ id: turn.id, key: context.key, kind: turn.kind });
-    draft.source = textSourceOf(turn.kind, turn.id, context.key);
+    draft.reference = buildDispatchReference({ id: turn.id, key: context.key, kind: "comment" });
+    draft.source = textSourceOf("comment", turn.id, context.key);
     if (turn.deleted === null) {
       draft.text = turn.body;
       draft.tree = turn.bodyTree;

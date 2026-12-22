@@ -3,9 +3,11 @@ import type { CommentBodyV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type AgentMessageSource,
   type ArtifactOwner,
+  agentMessageRequest,
   api,
   commentBodyRequest,
   isPreconditionFailed,
+  issueMessageRequest,
   type WriteBounds,
   type WriteMethod,
   type WriteRequest,
@@ -14,7 +16,6 @@ import type {
   AnchorInput,
   AskOption,
   AskUrgency,
-  CreateAgentMessageInput,
   CreateCommentInput,
   DeliveryCapability,
 } from "../../api/types";
@@ -165,10 +166,21 @@ export interface SentRequest {
   readonly edit: SentEdit | undefined;
   readonly kind: ComposerKind;
   readonly owner: ComposerOwner;
+  /** Targets the post mentions beside its body's own, in the request's `mentions`, so a leading
+   *  `/btw` stays the body's first word: the recipients the Inbox's compose dialog names on an
+   *  issue comment. Absent from every other send. */
+  readonly mentions?: readonly string[];
   /** The original press's source, used when a Retry or a reload builds a request from this detail. */
   readonly messageSource?: AgentMessageSource;
-  /** The mode a message with no delivery command goes in when it answers no thread
-   *  (`plainDelivery`, from the addressed sessions' capabilities as Send found them). */
+  /** Set on a send to a session, or a reply in an issue's message thread, that an open tab of the
+   *  build before this one kept: that build made it on a message route, so where its key has
+   *  carried a request it goes on that route again, rebuilt from this record
+   *  (`keptMessageRequest`), and its key answers with the first post; where its key has carried
+   *  nothing it goes on the comment routes, as every send of this build does (`sendAttempt`). */
+  readonly messageRoute?: true;
+  /** The mode a message with no delivery command goes in when it answers no thread: `steer` for
+   *  every send of this build, and, for a send the build before kept, the mode that build read
+   *  from the addressed sessions' capabilities. */
   readonly plainDelivery: DeliveryCapability;
   /** A mode the reader picked outright. A direct message or a comment goes as written in that
    *  mode, with no `/btw` or `/aside` at its start read as a command. */
@@ -245,12 +257,22 @@ export function sendMethod(request: SentRequest): WriteMethod {
   return request.edit === undefined ? "POST" : "PUT";
 }
 
+/** The mode a leading command picks and the words after it. A bare command, with nothing after
+ *  it, is a command with no text, which the composer refuses (`commandWithoutTextRefusal`). */
 function parseDelivery(body: string): { body: string; delivery: DeliveryCapability } {
   for (const mode of ["btw", "aside"] as const) {
-    const command = `${DELIVERY_COMMANDS[mode]} `;
-    if (body.startsWith(command)) return { body: body.slice(command.length), delivery: mode };
+    const command = DELIVERY_COMMANDS[mode];
+    if (body.trimEnd() === command) return { body: "", delivery: mode };
+    if (body.startsWith(`${command} `))
+      return { body: body.slice(command.length + 1), delivery: mode };
   }
   return { body, delivery: "steer" };
+}
+
+/** `body` with the command of `delivery` in front: the draft that sends it in that mode again
+ *  (`deliveryPlan`), as Restore draft gives a send's words back. */
+export function commandedBody(body: string, delivery: DeliveryCapability): string {
+  return delivery === "steer" ? body : `${DELIVERY_COMMANDS[delivery]} ${body}`;
 }
 
 export interface DeliveryPlan {
@@ -281,28 +303,46 @@ export function commandWithoutTextRefusal(
     : undefined;
 }
 
-/** The message a send to a session puts on the wire: its body with any delivery command stripped,
- *  the mode it names or the reply's thread or the session takes, and the reply it answers - or, in
- *  a mode the reader picked outright, the body as written in that mode. */
-export function agentMessage({
+/** The words and mode a send to a session goes in: its body with any delivery command stripped,
+ *  the mode that command names, else the mode the reply's thread or the send's plain mode gives
+ *  (`steer` for every send of this build) - or, in a mode the reader picked outright, the body as
+ *  written in that mode. */
+function sessionWords({
   draft,
   pickedDelivery,
   plainDelivery,
   replyTo,
-}: Pick<
-  SentRequest,
-  "draft" | "pickedDelivery" | "plainDelivery" | "replyTo"
->): CreateAgentMessageInput {
-  const reply = replyTo === null ? {} : { in_reply_to: replyTo.id };
-  if (pickedDelivery !== undefined) return { body: draft.body, delivery: pickedDelivery, ...reply };
+}: Pick<SentRequest, "draft" | "pickedDelivery" | "plainDelivery" | "replyTo">): {
+  readonly body: string;
+  readonly delivery: DeliveryCapability;
+} {
+  if (pickedDelivery !== undefined) return { body: draft.body, delivery: pickedDelivery };
   const inheritedDelivery = replyTo?.thread?.delivery ?? plainDelivery;
   const plan = deliveryPlan(draft.body, inheritedDelivery);
-  return { body: plan.body, delivery: plan.delivery ?? inheritedDelivery, ...reply };
+  return { body: plan.body, delivery: plan.delivery ?? inheritedDelivery };
 }
 
-/** Whether `next`, an edited draft, is still the refused send's message on the wire: to the same
- *  session, with the same body, mode and reply. Dispatch compares the wire, so such a message is
- *  the same write under the same key. */
+/** A post to one session's direct conversation as a send to it puts it on the wire
+ *  (`sessionWords`), with the post of that conversation it answers. */
+export interface DirectPost {
+  readonly body: string;
+  readonly delivery: DeliveryCapability;
+  readonly reply_to?: string;
+}
+
+/** The post a send to a session makes (`createDirectPost`). */
+export function directPost(
+  sent: Pick<SentRequest, "draft" | "pickedDelivery" | "plainDelivery" | "replyTo">
+): DirectPost {
+  return {
+    ...sessionWords(sent),
+    ...(sent.replyTo === null ? {} : { reply_to: sent.replyTo.id }),
+  };
+}
+
+/** Whether `next`, an edited draft, is still the refused send's post on the wire: to the same
+ *  session, with the same body, mode and reply. Dispatch compares the wire, so such a post is the
+ *  same write under the same key. */
 function sameMessage(refused: SentRequest, next: Omit<SentRequest, "sendKey">): boolean {
   if (
     refused.owner.kind !== "session" ||
@@ -311,12 +351,12 @@ function sameMessage(refused: SentRequest, next: Omit<SentRequest, "sendKey">): 
   ) {
     return false;
   }
-  const before = agentMessage(refused);
-  const after = agentMessage(next);
+  const before = directPost(refused);
+  const after = directPost(next);
   return (
     before.body === after.body &&
     before.delivery === after.delivery &&
-    before.in_reply_to === after.in_reply_to
+    before.reply_to === after.reply_to
   );
 }
 
@@ -457,6 +497,7 @@ export function unedited(refused: SentRequest, next: Omit<SentRequest, "sendKey"
     sameAddress(refused, next) &&
     refused.draft.body === next.draft.body &&
     refused.draft.replacement === next.draft.replacement &&
+    (refused.mentions ?? []).join("\n") === (next.mentions ?? []).join("\n") &&
     (next.kind !== "ask" || JSON.stringify(refused.ask) === JSON.stringify(next.ask))
   );
 }
@@ -499,7 +540,12 @@ export function requestFor(
     return underItsKey ? refused : { ...refused, sendKey: newSendKey() };
   }
   if (underItsKey && sameMessage(refused, next)) {
-    return { ...next, messageSource: refused.messageSource, sendKey: refused.sendKey };
+    return {
+      ...next,
+      ...(refused.messageRoute === true ? { messageRoute: true } : {}),
+      messageSource: refused.messageSource,
+      sendKey: refused.sendKey,
+    };
   }
   return { ...next, sendKey: newSendKey() };
 }
@@ -510,8 +556,18 @@ function attempt(
   sent: SentRequest & { readonly owner: Exclude<ComposerOwner, { kind: "session" }> },
   bounds: WriteBounds
 ): Promise<unknown> {
-  const { anchor, ask, draft, kind, owner, pickedDelivery, plainDelivery, replyTo, statement } =
-    sent;
+  const {
+    anchor,
+    ask,
+    draft,
+    kind,
+    mentions = [],
+    owner,
+    pickedDelivery,
+    plainDelivery,
+    replyTo,
+    statement,
+  } = sent;
   const { body, replacement } = draft;
   // A provisional mark is named by its id; a quote anchor (a closed issue's document) by its text
   // and occurrence, where the server writes the mark; a statement by its words alone, which the
@@ -536,31 +592,24 @@ function attempt(
       ? api.createAsk(owner.issueKey, input, bounds)
       : api.createArtifactAsk(owner.artifactId, input, bounds);
   }
-  if (replyTo?.parentKind === "message" && owner.kind === "issue") {
-    const plan = deliveryPlan(body, replyTo.thread?.delivery);
-    return api.createMessage(
-      owner.issueKey,
-      {
-        body: plan.body,
-        in_reply_to: replyTo.id,
-        ...(replyTo.thread === undefined
-          ? {}
-          : { delivery: plan.delivery, target: replyTo.thread.target }),
-      },
-      bounds
-    );
-  }
-  // Who this comment addresses is in its own words (`draftParties`), so nothing names them
-  // beside the body: the request carries the mode they are told in and no `mentions` array. A
-  // draft that names nobody leaves a typed `/btw` the reader's own first word.
+  // Who this comment addresses is in its own words (`draftParties`), in the recipients the
+  // request names beside them (`SentRequest.mentions`) and, in a reply into an agent thread, in
+  // the one mention of the thread's root (`ReplyTarget.thread`). The request names the last two in
+  // `mentions` rather than in the body, so a leading `/btw` stays the body's first word and picks
+  // the mode. A draft that addresses nobody leaves a typed `/btw` the reader's own.
   const parties = draftParties(body);
+  const thread = replyTo?.thread;
+  const targets = [...(thread === undefined ? [] : [thread.target]), ...mentions];
+  const addressed = parties.named || targets.length > 0;
+  const plainMode = thread?.delivery ?? plainDelivery;
   const baseBody = kind === "suggestion" && body.trim() === "" ? "Suggested replacement." : body;
   const plan =
-    !parties.named || pickedDelivery === undefined
-      ? deliveryPlan(baseBody, parties.named ? plainDelivery : undefined)
+    !addressed || pickedDelivery === undefined
+      ? deliveryPlan(baseBody, addressed ? plainMode : undefined)
       : { body: baseBody, delivery: pickedDelivery };
   // A reply under an ask names the ask (`ask_id`), and a reply to a comment names the comment
-  // (`reply_to`): the server reads `reply_to` as a comment's id alone.
+  // (`reply_to`), which a reply in a message thread an older page kept names too: every message
+  // is a comment with the same id.
   const comment: CreateCommentInput = {
     body: plan.body,
     ...(replyTo === null
@@ -569,7 +618,8 @@ function attempt(
         ? { ask_id: replyTo.id }
         : { reply_to: replyTo.id }),
     ...(kind === "suggestion" ? { suggestion: { replace_with: replacement } } : {}),
-    ...(parties.named ? { delivery: plan.delivery ?? plainDelivery } : {}),
+    ...(targets.length === 0 ? {} : { mentions: targets.map((target) => ({ target })) }),
+    ...(addressed ? { delivery: plan.delivery ?? plainMode } : {}),
   };
   const input = replyTo === null ? { ...comment, anchor: selection } : comment;
   return owner.kind === "issue"
@@ -710,7 +760,7 @@ export function checkKeptEdit(id: string, latest: string): () => Promise<Comment
   };
 }
 
-/** A request that uses the direct session message POST, rather than an edit or an ask. */
+/** A request that posts to one session's direct conversation, rather than an edit or an ask. */
 export function isSessionSend(sent: SentRequest): sent is SentRequest & {
   readonly edit: undefined;
   readonly kind: Exclude<ComposerKind, "ask">;
@@ -719,18 +769,48 @@ export function isSessionSend(sent: SentRequest): sent is SentRequest & {
   return sent.owner.kind === "session" && sent.edit === undefined && sent.kind !== "ask";
 }
 
+/** The message-route request a send an older page kept (`SentRequest.messageRoute`) went out as,
+ *  rebuilt from its record as that page builds it: a message to the session, or a reply in the
+ *  issue's message thread to the thread's target in the mode the thread had. Undefined for a send
+ *  that page made on no message route. */
+export function keptMessageRequest(sent: SentRequest): WriteRequest | undefined {
+  const { messageSource, owner, replyTo } = sent;
+  if (isSessionSend(sent)) {
+    return agentMessageRequest(
+      sent.owner.sessionId,
+      { ...sessionWords(sent), ...(replyTo === null ? {} : { in_reply_to: replyTo.id }) },
+      messageSource
+    );
+  }
+  if (replyTo?.parentKind !== "message" || owner.kind !== "issue") return undefined;
+  const { thread } = replyTo;
+  const plan = deliveryPlan(sent.draft.body, thread?.delivery);
+  return issueMessageRequest(owner.issueKey, {
+    body: plan.body,
+    in_reply_to: replyTo.id,
+    ...(thread === undefined ? {} : { delivery: plan.delivery, target: thread.target }),
+  });
+}
+
 /**
  * One attempt of a `SentRequest`, built from that value alone, so no later render's props or state
  * can reach the request it makes, whichever surface made it and whenever the store makes it again
  * (`held-sends.ts`): an edit saves its comment held to the body its editor read
- * (`commentEditRequest`, `editAttempt`), a message to one session goes as `agentMessage` puts it,
- * and anything else is an ask, a message reply or a comment on its issue or document. A request no
- * route takes - an ask to a session, a message reply on a document, an edit an older build kept,
- * which is never sent again and whose every attempt the store makes as a read of the comment
- * (`composerSend.resume`, `checkKeptEdit`) - is refused at once, an error of the page's own.
+ * (`commentEditRequest`, `editAttempt`), a send to one session posts to its direct conversation as
+ * `directPost` puts it, and anything else is an ask or a comment on its issue or document.
+ * `carried` is the method of the request the send's key has already carried (`Writes.carried`): a
+ * send an older page kept on a message route goes on that route again where its key carried a
+ * request (`keptMessageRequest`), since Dispatch answers the key with the first post only on the
+ * route it went out on, and on the comment routes where it carried none. A request no route takes
+ * - an ask to a session, an edit an older build kept, which is never sent again and whose every
+ * attempt the store makes as a read of the comment (`composerSend.resume`, `checkKeptEdit`) - is
+ * refused at once, an error of the page's own.
  */
-export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise<unknown> {
-  const { edit, messageSource, owner, replyTo } = sent;
+export function sendAttempt(
+  sent: SentRequest,
+  carried: WriteMethod | null
+): (bounds: WriteBounds) => Promise<unknown> {
+  const { edit, messageSource, owner } = sent;
   if (edit !== undefined) {
     if (edit.olderBuild === true) {
       return () =>
@@ -740,16 +820,16 @@ export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise
     }
     return editAttempt(edit, commentEditRequest(edit, sentBody(sent)), sent);
   }
+  const kept =
+    sent.messageRoute === true && carried !== null ? keptMessageRequest(sent) : undefined;
+  if (kept !== undefined) return (bounds) => api.send(kept, bounds);
   if (isSessionSend(sent)) {
     const { sessionId } = sent.owner;
-    const message = agentMessage(sent);
-    return (bounds) => api.createAgentMessage(sessionId, message, bounds, messageSource);
+    const post = directPost(sent);
+    return (bounds) => api.createDirectPost(sessionId, post, bounds, messageSource);
   }
   if (owner.kind === "session") {
     return () => Promise.reject(new Error("The direct session channel does not support asks."));
-  }
-  if (replyTo?.parentKind === "message" && owner.kind === "artifact") {
-    return () => Promise.reject(new Error("Legacy message replies belong to an issue."));
   }
   return (bounds) => attempt({ ...sent, owner }, bounds);
 }

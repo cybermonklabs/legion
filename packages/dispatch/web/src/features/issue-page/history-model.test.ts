@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 
-import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { commentDeliveryFields, movedThreads } from "../../__tests__/comment-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type {
   Actor,
@@ -183,7 +183,6 @@ test("the history leaves out every event of a row the outline draws, and a docum
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));
@@ -218,7 +217,6 @@ test("the history leaves out a check's state at a head, as it leaves out the che
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));
@@ -245,7 +243,6 @@ test("the history keeps the events of an approval request, which the outline dra
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.event.seq] : []));
@@ -279,7 +276,6 @@ test("the history keeps an approval request's followers added and removed", () =
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [[entry.event.seq, entry.event.type]] : []));
@@ -313,7 +309,6 @@ test("one author's uploads within a minute are one entry that opens each file", 
         events,
         ...NO_RUNS_READ,
         lastReadSeq: 0,
-        messages: [],
         today: "2026-11-15",
       })
     );
@@ -355,7 +350,6 @@ function uploadRuns(events: readonly DispatchEvent[]): { files: number[]; id: st
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) =>
@@ -474,11 +468,10 @@ test("a thread agents wrote among themselves is one entry with its replies, unti
         artifacts: [],
         asks,
         blocks: new Map(),
-        comments,
+        comments: [...comments, ...movedThreads([daemon])],
         events: [],
         ...NO_RUNS_READ,
         lastReadSeq: 0,
-        messages: [daemon],
         today: "2026-11-15",
       })
     ).flatMap((entry) =>
@@ -527,11 +520,10 @@ test("a thread the Legion daemon began is one entry, and stays one when a person
   );
 });
 
-// The history holds no message thread but the daemon's: Threads draws an agent's note no person
-// answered and a thread between agents, and the outline a thread a person wrote in. Nor does it
-// hold a comment thread whose head is tied to the words of a document, which the margin draws,
-// though agents alone wrote in it. An agents' comment thread tied to no text is the one entry.
-test("an agent's note, a thread between agents and an agents' comment thread tied to text are no entry", () => {
+// Every message is a comment with its id. A carried note and a thread between agents therefore
+// follow the unanchored comment rule and appear in history until a person joins them. Threads
+// anchored to document text stay in the margin.
+test("carried agent-only threads join history, while threads tied to text stay in the margin", () => {
   seq = 0;
   const note = message("note", "2026-11-15T09:00:00Z", AGENT);
   const between = message("asked", "2026-11-15T09:01:00Z", AGENT, {
@@ -559,13 +551,18 @@ test("an agent's note, a thread between agents and an agents' comment thread tie
         )
       )
     )
-  ).toEqual([{ replies: [], root: "post" }]);
+  ).toEqual([
+    { replies: [], root: "post" },
+    { replies: ["answered"], root: "asked" },
+    { replies: [], root: "note" },
+  ]);
 });
 
 // A thread the history holds is drawn from its comments and messages, each turn whole with its
 // marks, and the outline draws every other thread from the same reads: so no creation, edit,
-// delete, answer or acceptance of a post is a line, whichever thread the post is of.
-test("no event that creates, edits, deletes or answers a post is a line, whichever thread it is of", () => {
+// delete, answer or acceptance of a post is a line, whichever thread the post is of, and a stop's
+// withdrawal of a comment's attempt is drawn as a message's is: as no line.
+test("no event that creates, edits, deletes, answers, takes or withdraws a post is a line, whichever thread it is of", () => {
   seq = 0;
   const daemon = message("daemon", "2026-11-15T09:00:00Z", DAEMON);
   const daemonReply = message("daemon-reply", "2026-11-15T09:01:00Z", PERSON, {
@@ -576,16 +573,19 @@ test("no event that creates, edits, deletes or answers a post is a line, whichev
   const mine = comment("mine", "2026-11-15T09:04:00Z", PERSON);
   const at = "2026-11-15T09:10:00Z";
   const events = [
-    ...["post", "mine"].flatMap((id) =>
-      ["comment.created", "comment.edited", "comment.deleted", "comment.answered"].map((type) =>
+    ...["post", "mine"].flatMap((id) => [
+      ...["comment.created", "comment.edited", "comment.deleted", "comment.answered"].map((type) =>
         event(type, at, { id })
-      )
-    ),
+      ),
+      event("comment.accepted", at, { comment_id: id }),
+      event("comment.withdrawn", at, { comment_id: id }),
+    ]),
     ...["daemon", "daemon-reply", "note"].flatMap((id) => [
       ...["message.created", "message.edited", "message.deleted", "message.answered"].map((type) =>
         event(type, at, { id })
       ),
       event("message.accepted", at, { message_id: id }),
+      event("message.withdrawn", at, { message_id: id }),
     ]),
     event("issue.closed", at, {}),
   ];
@@ -604,10 +604,9 @@ test("no event that creates, edits, deletes or answers a post is a line, whichev
   expect(lines).toEqual(["issue.closed"]);
 });
 
-// What happened to a post after it was written is a line where the history holds its thread, and
-// none where another part draws the thread: a delivery of the daemon's message is a line, and one
-// of an agent's note no person answered, which Threads draws, is not.
-test("a delivery of a message is a line in a thread the daemon began, and none of an agent's note", () => {
+// A delivery is a history line for every thread history draws, including carried notes that
+// now follow the agent-only comment rule.
+test("deliveries of a daemon thread and a carried agent note are history lines", () => {
   seq = 0;
   const daemon = message("daemon", "2026-11-15T09:00:00Z", DAEMON);
   const note = message("note", "2026-11-15T09:01:00Z", AGENT);
@@ -634,7 +633,7 @@ test("a delivery of a message is a line in a thread the daemon began, and none o
       ? [entry.event.payload.message_id]
       : []
   );
-  expect(lines).toEqual(["daemon"]);
+  expect(lines).toEqual(["note", "daemon"]);
 });
 
 /** `hour`:`minute` of the reader's own `day` of November 2026, as the log writes a moment. The
@@ -659,7 +658,6 @@ test("each day is headed, newest first, and the read mark falls between read and
     events,
     ...NO_RUNS_READ,
     lastReadSeq: 2,
-    messages: [],
     today: "2026-11-15",
   });
 
@@ -695,7 +693,6 @@ test("the read mark falls inside a day where that day holds read and unread entr
     events,
     ...NO_RUNS_READ,
     lastReadSeq: 1,
-    messages: [],
     today: "2026-11-15",
   });
   expect(days[0]?.entries.map((entry) => entry.kind)).toEqual(["event", "unread", "event"]);
@@ -720,7 +717,6 @@ test("a thread that began before the oldest event read so far waits for its page
         ...NO_RUNS_READ,
         lastReadSeq: 0,
         ...(loadedFrom === undefined ? {} : { loadedFrom }),
-        messages: [],
         today: "2026-11-15",
       })
     ).flatMap((entry) => (entry.kind === "thread" ? [entry.root.id] : []));
@@ -737,7 +733,8 @@ function claims(count: number): DispatchEvent[] {
   );
 }
 
-/** The history of `events`, `comments` and `messages`, the reader's mark at `lastReadSeq`. */
+/** The history of `events`, `comments` and `messages`, the reader's mark at `lastReadSeq`: each
+ *  message is the comment with its id, among the comments (`movedThreads`). */
 function daysOf(
   events: readonly DispatchEvent[],
   lastReadSeq = 0,
@@ -748,11 +745,10 @@ function daysOf(
     artifacts: [],
     asks: [],
     blocks: new Map(),
-    comments,
+    comments: [...comments, ...movedThreads(messages)],
     events,
     ...NO_RUNS_READ,
     lastReadSeq,
-    messages,
     today: "2026-11-15",
   });
 }
@@ -784,7 +780,6 @@ test("the history is drawn 20 entries at a time, a thread and a run of uploads o
     events,
     ...NO_RUNS_READ,
     lastReadSeq: 32,
-    messages: [],
     today: "2026-11-15",
     unreadFrom: "2026-11-15T11:50:00Z",
   });
@@ -903,7 +898,6 @@ test("a delivery and a resolution of an agents' thread are lines of the history"
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));
@@ -935,7 +929,6 @@ test("a follow and a leave of an agents' thread are lines of the history", () =>
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.event.type] : []));
@@ -974,7 +967,6 @@ test("a delivery of an agents' thread names its agent, never its address", () =>
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.description] : []));
@@ -1067,7 +1059,6 @@ test("an approval request's line keeps its question as one part the renderer dra
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => (entry.kind === "event" ? [entry.description] : []));
@@ -1140,7 +1131,6 @@ function blockLines(
       events,
       ...NO_RUNS_READ,
       lastReadSeq: 0,
-      messages: [],
       today: "2026-11-15",
     })
   ).flatMap((entry) => {
@@ -1343,7 +1333,6 @@ test("a thread is new where it began at or after the first unread event", () => 
         events,
         ...NO_RUNS_READ,
         lastReadSeq: 1,
-        messages: [],
         today: "2026-11-15",
         ...(unreadFrom === undefined ? {} : { unreadFrom }),
       })
@@ -1424,7 +1413,6 @@ function timelineDays(input: {
     issueCreatedAt: ISSUE_MADE,
     lastReadSeq: 0,
     ...(input.loadedFrom === undefined ? {} : { loadedFrom: input.loadedFrom }),
-    messages: [],
     runs: input.runs,
     today: "2026-11-15",
   });

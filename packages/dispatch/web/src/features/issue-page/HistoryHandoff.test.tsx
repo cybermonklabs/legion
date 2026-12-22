@@ -490,7 +490,6 @@ function drawHistoryWithHandoff(
   const reads = [
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([]),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue(handoffs),

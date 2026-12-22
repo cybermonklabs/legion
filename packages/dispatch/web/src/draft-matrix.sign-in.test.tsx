@@ -109,7 +109,7 @@ const named = (login: string): SignedInUser => ({ event_head: "0", kind: "user",
 function answerAgentReads(): () => void {
   const reads = [
     spyOn(api, "listAgents").mockResolvedValue([planner]),
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "getMyAgentState").mockResolvedValue({}),
   ];
   answerAgentStates().mockImplementation(async () => ({ unread_replies: 0 }));
@@ -292,7 +292,6 @@ function answerIssueReads(): () => void {
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([commentA, commentB]),
     spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([commentA, commentB])),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue([]),

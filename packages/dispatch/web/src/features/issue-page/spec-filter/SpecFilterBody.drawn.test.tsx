@@ -78,7 +78,7 @@ import { drawStage } from "../slots/stage-fixtures";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { decisionBehind } from "../tree-keys";
 import { NO_FAILED_READS } from "../tree-read-state";
-import { issueCommentsQuery, issueMessagesQuery, treeDocumentIds } from "../useIssueTree";
+import { issueCommentsQuery, treeDocumentIds } from "../useIssueTree";
 import type { OnEditing } from "../useNodeEditing";
 import { check, checkNode, result } from "../verification-filter/verification-fixtures";
 import { overflowing, wordsScrollSheet } from "../words-scroll-fixtures";
@@ -1067,7 +1067,6 @@ function holdTreeReads(client: QueryClient): void {
   });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, [...TWO_THREADS]);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
 }
 
 // The names reads are the page's tree's, read last, once no read the tree is built from is still

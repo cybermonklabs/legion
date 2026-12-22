@@ -57,7 +57,8 @@ export function useReplyPrefill({
     // again from a held send (`replyKept`): the Reply that asked for the focus has ended, and the
     // module doc of `components/focus-place.ts` states the rule.
     const takeFocus = () => {
-      if (!standing && !replyKept) field.current?.textarea()?.focus();
+      const textarea = field.current?.textarea();
+      if (!standing && !replyKept && textarea?.closest("[hidden]") === null) textarea.focus();
     };
     // A Quote reply that names this reply over what the reader has written keeps that too: its
     // quote goes at the end of it (`useQuoteIntake`, after this hook).

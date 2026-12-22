@@ -46,9 +46,6 @@ export type DispatchReadingSurface =
   | "answers-reply"
   | "component-prose"
   | "not-architectural-reason"
-  | "conversation-reply"
-  | "conversation-message"
-  | "conversation-targeted-message"
   | "reply-quote"
   | "approval-review-reason"
   | "agent-held-send"
@@ -466,27 +463,6 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: false,
     rendered: true,
     surface: "not-architectural-reason",
-  },
-  {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
-    reach: "/issues/<ISSUE>/conversation, a reply turn's body",
-    record: true,
-    rendered: true,
-    surface: "conversation-reply",
-  },
-  {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
-    reach: "/issues/<ISSUE>/conversation, a message turn's body",
-    record: true,
-    rendered: true,
-    surface: "conversation-message",
-  },
-  {
-    files: ["packages/dispatch/web/src/features/conversation/ConversationCards.tsx"],
-    reach: "/issues/<ISSUE>/conversation, a targeted message turn's body",
-    record: true,
-    rendered: true,
-    surface: "conversation-targeted-message",
   },
   {
     cannotCarry: NO_QUESTION_ID,

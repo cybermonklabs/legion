@@ -66,7 +66,6 @@ function spyTitleReads(): () => void {
     spyOn(api, "listUsers").mockImplementation(stillOut),
     spyOn(api, "getAsk").mockImplementation(stillOut),
     spyOn(api, "getComment").mockImplementation(stillOut),
-    spyOn(api, "getMessage").mockImplementation(stillOut),
     spyOn(api, "getProjectArtifact").mockImplementation(stillOut),
     spyOn(api, "getProjectDocumentSummary").mockImplementation(stillOut),
   ];

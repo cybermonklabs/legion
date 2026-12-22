@@ -24,6 +24,7 @@ import {
   MODE_LABELS,
   queuedAttemptParts,
   resendable,
+  withdrawnText,
   withGuidance,
 } from "./delivery";
 import { ReplyButton } from "./ReplyButton";
@@ -106,8 +107,6 @@ function failedText(attempt: Pick<TargetedMessageAttempt, "error">): string {
     : `Failed: ${attempt.error ?? "delivery failed"}`;
 }
 
-const WITHDRAWN = "A stop withdrew this message before it ran.";
-
 /** The headline one targeted message gets: who answered it, that a stop withdrew it before it
  *  ran, that it reached the session's own conversation, that the post's delete ended it or why
  *  it failed, that it is queued for a session that is not running or kept for a role's next
@@ -129,7 +128,7 @@ function deliveryHeadline(
 ): { parts: AgentPart[]; asking: boolean } {
   if (answeredBy !== undefined)
     return { parts: ["Answered by ", { actor: answeredBy }], asking: false };
-  if (delivery?.withdrawnAt != null) return { parts: [WITHDRAWN], asking: false };
+  if (delivery?.withdrawnAt != null) return { parts: [withdrawnText], asking: false };
   if (delivery?.acceptedAs === "user_turn") {
     return {
       parts: ["Delivered to ", targetName, `'s conversation (${MODE_LABELS[delivery.delivery]})`],
@@ -168,7 +167,7 @@ function deliveryHeadline(
  *  a later role hand-off does not change. An earlier attempt is never what Retry re-sends, so it
  *  never carries the safe-retry promise. */
 function attemptSummary(attempt: TargetedMessageAttempt, targetName: AgentPart): AgentPart[] {
-  if (attempt.withdrawnAt != null) return [WITHDRAWN];
+  if (attempt.withdrawnAt != null) return [withdrawnText];
   const reached = attempt.targetName ?? targetName;
   if (attempt.state === "failed") return [failedText(attempt)];
   if (attempt.state === "queued") return queuedAttemptParts(reached, attempt.keptForRole === true);

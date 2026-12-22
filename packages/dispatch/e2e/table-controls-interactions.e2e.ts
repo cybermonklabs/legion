@@ -517,14 +517,14 @@ test("Clear filters stays in view in the Inbox's bar however many narrowings are
 });
 
 /** Seventeen narrowings over the long Inbox that keep all twenty-two of its items: its four
- *  priorities and four urgencies, five types, and four projects of which CORE holds them all (the
- *  address keeps three project keys no project has, EDGE, MESH and PIER, which match no row).
- *  Their chips are more than the chips line holds at any of `READING_WIDTHS`, so each width
+ *  priorities and four urgencies, its five types, and four projects of which CORE holds them all
+ *  (the address keeps three project keys no project has, EDGE, MESH and PIER, which match no
+ *  row). Their chips are more than the chips line holds at any of `READING_WIDTHS`, so each width
  *  draws `+N more`. */
 const SEVENTEEN_NARROWINGS = `/?${[
   "priority=P0,P1,P2,P3",
   "urgency=blocking,high,med,low",
-  "type=question,decision,approval,comment,message",
+  "type=question,decision,approval,comment,agent",
   "project=CORE,EDGE,MESH,PIER",
 ].join("&")}`;
 
@@ -4273,7 +4273,7 @@ test("at 390 px narrowings over one line scroll nothing in the bar sideways and 
     [
       "Inbox",
       "/",
-      "/?priority=P0,P1,P2,P3,none&urgency=blocking,high,med,low,none&type=question,decision,approval,comment,message,agent&project=CORE,none",
+      "/?priority=P0,P1,P2,P3,none&urgency=blocking,high,med,low,none&type=question,decision,approval,comment,agent&project=CORE,EDGE,none",
       "[data-inbox-row]",
     ],
     // Six labels every seeded issue carries, and three narrowings every one of them passes.

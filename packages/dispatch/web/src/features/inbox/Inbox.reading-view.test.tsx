@@ -3296,8 +3296,8 @@ function serveOpenedRows(): () => void {
       total: 2,
     }),
     spyOn(api, "listComments").mockResolvedValue([]),
-    // An Agent row's pane reads its session's messages and the live sessions.
-    spyOn(api, "listAgentMessages").mockResolvedValue([]),
+    // An Agent row's pane reads its session's conversations and the live sessions.
+    spyOn(api, "listAgentComments").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
   ];
   return () => {

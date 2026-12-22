@@ -46,7 +46,6 @@ import type {
   GraphReferences,
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
-  MessageRead,
   ReferenceQuestions,
 } from "../../api/types";
 import { useMarginDrawer } from "../issue-page/margin-slot";
@@ -495,16 +494,6 @@ export const documentSummaryQuery = (project: string | undefined, slug: string |
     refetchOnWindowFocus: refetchFailedOnFocus,
   });
 
-/** One issue message and its replies, as the Conversation's landing reads it, and a reference
- *  and the hover card under its own options (`messageReferenceQuery`). Outside the `["issue"]`
- *  prefix, so a refresh of issue details leaves it alone. */
-export const messageQuery = (key: string | undefined, id: string | undefined) =>
-  queryOptions({
-    queryKey: ["issue-message", key, id],
-    queryFn: () => api.getMessage(key ?? "", id ?? ""),
-    ...singleRead("/api/v1/issues/{key}/messages/{id}", { id, key }),
-  });
-
 /** An artifact of an agent's conversation, by its session and slug. No event announces an upload
  *  to the conversation: only the uploader's own browser reads it again (`refreshOwnerArtifacts`),
  *  so the read keeps its own staleness on a page that gathers its reads (`unannounced`). */
@@ -568,12 +557,6 @@ const askReferenceQuery = (id: string | undefined) =>
  *  (`askReferenceQuery`): the event refresh rules name its key (`appendCommentReads`). */
 const commentReferenceQuery = (id: string | undefined) =>
   queryOptions({ ...commentQuery(id), ...EVENT_FRESH });
-
-/** The read a drawn reference makes of an issue message, kept fresh by events as an ask's is
- *  (`askReferenceQuery`): every message event of the issue refreshes the issue's message reads,
- *  by their key's prefix. */
-const messageReferenceQuery = (key: string | undefined, id: string | undefined) =>
-  queryOptions({ ...messageQuery(key, id), ...EVENT_FRESH });
 
 /** A project's architecture, which is where a component's own title is: the one read behind a
  *  component reference, keyed as the picker's own read of the same tree is
@@ -765,7 +748,9 @@ export interface ReferenceData {
   readonly markdownTree: DisplayTree | undefined;
   readonly ask: AskRead | undefined;
   readonly comment: CommentRead | undefined;
-  readonly message: MessageRead | undefined;
+  /** A `message` form's record: every message is a comment with the same id, so it is that
+   *  comment's read. */
+  readonly message: CommentRead | undefined;
   readonly block: GraphReferences | undefined;
   /** The component a component reference names, once its project's architecture is read: the
    *  one record behind that kind, and what gives the reference the component's own title. */
@@ -867,7 +852,7 @@ export function prefetchReference(queryClient: QueryClient, route: DispatchRefer
       return;
     }
     case "message":
-      void queryClient.prefetchQuery(messageReferenceQuery(route.key, route.id));
+      void queryClient.prefetchQuery(commentReferenceQuery(route.id));
       return;
     case "ask":
       void queryClient.prefetchQuery(askReferenceQuery(route.id));
@@ -1077,7 +1062,7 @@ export function useReferenceData(
   const issueSummary = summaryKey === undefined ? undefined : issueSummaryQuery(summaryKey);
   const issue = useReferenceQuery(issueSummary);
   const messageQueryResult = useReferenceQuery(
-    message === undefined ? undefined : messageReferenceQuery(message.key, message.id)
+    message === undefined ? undefined : commentReferenceQuery(message.id)
   );
   const documentSummary =
     document === undefined ? undefined : documentSummaryQuery(document.project, document.slug);
@@ -1231,7 +1216,7 @@ export function useReferenceData(
       ? undefined
       : goneBlockPost.kind === "comment"
         ? comment?.data?.comment
-        : messageQueryResult?.data?.message;
+        : messageQueryResult?.data?.comment;
   const blockDeletion =
     documentBlockDeletion ??
     (goneBlockPost === undefined ? postDeletion(blockData?.node) : postDeletion(post));
@@ -1399,8 +1384,8 @@ export function useReferenceTarget(
       authoredTree = block === undefined ? undefined : blockTextTree(block.node);
       break;
     case "message":
-      authored = message?.message.body;
-      authoredTree = message?.message.body_tree;
+      authored = message?.comment.body;
+      authoredTree = message?.comment.body_tree;
       break;
   }
   // The tree is the reading Go made of this text, and where there is one nothing here parses
@@ -1418,7 +1403,7 @@ export function useReferenceTarget(
     TITLE_NAMING
   );
   const post =
-    kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
+    kind === "comment" ? comment?.comment : kind === "message" ? message?.comment : undefined;
   const deleted =
     kind === "block" ? blockDeletion : kind === "document" ? documentDeletion : postDeletion(post);
   const edited = (kind === "block" ? block?.node.edited_at : post?.edited_at) ?? null;
@@ -1433,8 +1418,8 @@ export function useReferenceTarget(
     // description, which the cards under a message reference render formatted.
     shown = {
       title: headline?.text,
-      description: message?.message.body,
-      descriptionTree: message?.message.body_tree,
+      description: message?.comment.body,
+      descriptionTree: message?.comment.body_tree,
       picture: undefined,
     };
   } else if (kind === "session") {

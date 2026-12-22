@@ -207,7 +207,8 @@ export async function seedEveryField(): Promise<{
     issueKey: mirrorIssue.key,
     priority: "none",
     project: "MIRROR",
-    type: "message",
+    // Every message is a comment with its id, so a message thread is a Comment row.
+    type: "comment",
     urgency: "none",
   });
 
@@ -267,7 +268,7 @@ const VALUE_ORDER: Record<string, readonly string[]> = {
   assignee: [],
   priority: ["P0", "P1", "P2", "P3"],
   project: [],
-  type: ["question", "decision", "approval", "comment", "message", "agent"],
+  type: ["question", "decision", "approval", "comment", "agent"],
   urgency: ["blocking", "high", "med", "low"],
 };
 
@@ -281,7 +282,6 @@ const VALUE_LABELS: Record<string, string> = {
   high: "High",
   low: "Low",
   med: "Medium",
-  message: "Message",
   question: "Question",
 };
 
@@ -291,7 +291,6 @@ const TYPE_BANDS: Record<string, string> = {
   approval: "Approvals",
   comment: "Comments",
   decision: "Decisions",
-  message: "Messages",
   question: "Questions",
 };
 

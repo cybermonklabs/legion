@@ -59,11 +59,6 @@ export const SOURCE_LINES = {
     key: "issue-decisions",
     message: STATE_LINES.issue_decisions_unreadable,
   },
-  messages: {
-    bringsQuestions: false,
-    key: "messages",
-    message: STATE_LINES.messages_unreadable,
-  },
   results: {
     bringsQuestions: false,
     key: "results",

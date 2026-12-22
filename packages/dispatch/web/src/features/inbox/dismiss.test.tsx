@@ -114,14 +114,14 @@ test("the body names either the rows with what the page drew in each or the list
   // **Select all** of the paged view: the ids are not all loaded, so the narrowing and the list's
   // own `as_of` go instead - never both, which the route refuses - and it carries nothing drawn
   // either, the server drawing the rows itself there. A Type filter that narrows the threads is
-  // named by type, for the route by type.
+  // named by type, for the route by type, and Comment names the message threads too.
   expect(inboxDismissBody({ filters: {}, through: AS_OF })).toEqual({
     dismiss_through: AS_OF,
     kind: ["reply", "agent"],
   });
   expect(inboxDismissBody({ filters: { type: ["comment"] }, through: AS_OF })).toEqual({
     dismiss_through: AS_OF,
-    type: ["comment"],
+    type: ["comment", "message"],
   });
 });
 
@@ -819,16 +819,17 @@ async function moveAllToInbox(
 }
 
 // The by-type route can name exactly the Type-filtered threads, including an ask's thread.
-// The old Reply address is read as Comment and Message, never sent as a visible Reply type.
+// The old Reply address is read as Comment, never sent as a visible Reply type, and Comment names
+// the message threads too, which a server of the build before answers as messages.
 test.each([
   ["Type = Question", "/?show=done&type=question", ["reply:ask-1"], ["question"]],
-  ["Type = Comment", "/?show=done&type=comment", ["reply:c1"], ["comment"]],
+  ["Type = Comment", "/?show=done&type=comment", ["reply:c1"], ["comment", "message"]],
   ["the legacy Reply address", "/?show=done&type=reply", ["reply:c1"], ["comment", "message"]],
   [
     "Type = Question and Comment",
     "/?show=done&type=question,comment",
     ["reply:c1", "reply:ask-1"],
-    ["question", "comment"],
+    ["question", "comment", "message"],
   ],
   [
     "the legacy Question and Reply address",
@@ -888,7 +889,8 @@ test.each([
 );
 
 // Under a Type filter the paged view's Select all goes to the route by type, so moving Comment
-// rows to the Inbox puts back no ask's thread.
+// rows to the Inbox puts back no ask's thread; Comment names the message threads too, which a
+// server of the build before answers as messages.
 test("Select all in Done under Comment sends the narrowing by type", async () => {
   const user = userEvent.setup();
   const byKind = answerInboxDismisses();
@@ -917,7 +919,7 @@ test("Select all in Done under Comment sends the narrowing by type", async () =>
   expect(byType.mock.calls[0]?.[0]).toEqual({
     dismiss_through: AS_OF,
     restore: true,
-    type: ["comment"],
+    type: ["comment", "message"],
   });
   expect(byKind).not.toHaveBeenCalled();
 });

@@ -8,7 +8,6 @@
  */
 import type { Actor } from "../../../api/types";
 import { isDaemon } from "../../dashboard/useWaitingItems";
-import { partyOfAddress } from "../../refs/party-mention";
 import { THREADS_WORDS } from "../page-words";
 import type { ThreadRecord } from "./thread-records";
 
@@ -26,9 +25,6 @@ export interface RowNames {
 export interface RowText {
   /** The words of the record's kind. */
   readonly kind: string;
-  /** For a message whose root targets an agent, that agent's name, which ends `kind`. A row
-   *  draws it as a value of the page, not a word of its list (`data-author-text`). */
-  readonly agent: string | undefined;
   /** Each author of the record once, in the order of their first write. */
   readonly people: readonly string[];
   /** The record's last activity, a server time. */
@@ -44,39 +40,14 @@ export function nameOf(actor: Actor, names: RowNames): string {
     : names.author(actor);
 }
 
-/** The agent a message's root targets: a role by its token, and a session as the row names the
- *  author of that session, from a write of the record where it wrote one. */
-function targetName(target: string, record: ThreadRecord, names: RowNames): string {
-  const party = partyOfAddress(target);
-  if (party?.kind === "role") return party.role;
-  const session = party?.kind === "agent-session" ? party.session : target;
-  const author = record.writes.find(
-    (write) => write.author.kind === "session" && write.author.id === session
-  )?.author;
-  return nameOf(author ?? { id: session, kind: "session" }, names);
-}
-
 /** What the row of `record` draws but its first line and its mark (R7). */
 export function threadRow(record: ThreadRecord, names: RowNames): RowText {
   const words = THREADS_WORDS.kinds;
-  const agent =
-    record.kind === "message" && record.root.target !== null
-      ? targetName(record.root.target, record, names)
-      : undefined;
-  const kind =
-    record.kind === "ask"
-      ? words.ask
-      : record.kind === "comment"
-        ? record.onText
-          ? words.text
-          : words.comment
-        : agent === undefined
-          ? words.message
-          : `${words.message_to} ${agent}`;
+  const kind = record.kind === "ask" ? words.ask : record.onText ? words.text : words.comment;
   const people: string[] = [];
   for (const write of record.writes) {
     const name = nameOf(write.author, names);
     if (!people.includes(name)) people.push(name);
   }
-  return { activity: record.lastActivity, agent, kind, people };
+  return { activity: record.lastActivity, kind, people };
 }

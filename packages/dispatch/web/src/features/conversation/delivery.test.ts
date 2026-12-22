@@ -8,7 +8,6 @@ import {
 import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 
 import {
-  broadcastDelivery,
   type DeliveryOutcome,
   deliveryModesOf,
   deliveryOutcomeState,
@@ -17,7 +16,6 @@ import {
   keptForRole,
   keptForRoleParts,
   noDeliveryLine,
-  plainDelivery,
   queuedParts,
   resendable,
   rowAnsweredWithError,
@@ -200,34 +198,6 @@ test("every single-delivery promise names the restart it does not survive", () =
   }
 });
 
-test("a plain message is a Send unless every addressed session takes Aside and one refuses Send", () => {
-  const omp = ["aside", "btw", "steer"];
-  const claude = ["aside"];
-  expect(plainDelivery([])).toBe("steer");
-  expect(plainDelivery([omp])).toBe("steer");
-  expect(plainDelivery([claude])).toBe("aside");
-  expect(plainDelivery([omp, claude])).toBe("aside");
-  // BTW is never picked for the reader, and a session with no mode takes none, so it decides
-  // nothing for the rest; alone, it leaves Send to be warned about.
-  expect(plainDelivery([["btw"]])).toBe("steer");
-  expect(plainDelivery([claude, []])).toBe("aside");
-  expect(plainDelivery([[]])).toBe("steer");
-});
-
-test("a broadcast is a BTW unless every selected session takes Aside and one refuses BTW", () => {
-  const omp = ["aside", "btw", "steer"];
-  const claude = ["aside"];
-  expect(broadcastDelivery([])).toBe("btw");
-  expect(broadcastDelivery([omp])).toBe("btw");
-  expect(broadcastDelivery([claude])).toBe("aside");
-  expect(broadcastDelivery([omp, claude])).toBe("aside");
-  // A session with no mode decides nothing for the rest; one that takes neither leaves BTW, which
-  // the composer names as leaving it out.
-  expect(broadcastDelivery([claude, []])).toBe("aside");
-  expect(broadcastDelivery([[]])).toBe("btw");
-  expect(broadcastDelivery([claude, ["steer"]])).toBe("btw");
-});
-
 // A list can hold capabilities that are no delivery mode this Dispatch knows, so an empty list is
 // not the only one that takes no message: every surface asks which of its capabilities are modes.
 test("a session's delivery modes are the listed capabilities that are modes, in list order, once", () => {
@@ -252,18 +222,4 @@ test("the no-delivery-mode line says why an empty list and a list of unknown cap
 test("a list that holds a delivery mode gives no no-delivery-mode line", () => {
   expect(noDeliveryLine(["aside"])).toBeUndefined();
   expect(noDeliveryLine(["future-capability", "steer"])).toBeUndefined();
-});
-
-// A session listing only capabilities that are no mode takes none, as one listing nothing does, so
-// it decides neither a plain message's mode nor a broadcast's for the rest.
-test("a list with no delivery mode does not decide a plain message's or a broadcast's mode", () => {
-  const omp = ["aside", "btw", "steer"];
-  const claude = ["aside"];
-  const unknown = ["future-capability"];
-  expect(plainDelivery([claude, unknown])).toBe(plainDelivery([claude]));
-  expect(plainDelivery([omp, unknown])).toBe(plainDelivery([omp]));
-  expect(plainDelivery([unknown])).toBe(plainDelivery([]));
-  expect(broadcastDelivery([claude, unknown])).toBe(broadcastDelivery([claude]));
-  expect(broadcastDelivery([omp, unknown])).toBe(broadcastDelivery([omp]));
-  expect(broadcastDelivery([unknown])).toBe(broadcastDelivery([]));
 });

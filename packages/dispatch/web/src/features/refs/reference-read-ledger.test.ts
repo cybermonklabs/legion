@@ -12,7 +12,6 @@ import { createElement, type ReactNode } from "react";
 
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
@@ -24,7 +23,6 @@ import type {
   EventType,
   GraphReferences,
   IssueReferenceSummary,
-  MessageRead,
 } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { refocus } from "../issue-page/window-focus-fixture";
@@ -254,30 +252,10 @@ function commentReadOf(id: string): CommentRead {
   } as unknown as CommentRead;
 }
 
-/** An issue message of `key` by bob, as its read answers it. */
-function messageReadOf(key: string, id: string): MessageRead {
-  return {
-    message: {
-      author: { id: "bob", kind: "user" },
-      body: "Ship on Friday.",
-      broadcast_id: null,
-      created_at: "2026-11-30T00:00:00Z",
-      deliveries: [],
-      id,
-      in_reply_to: null,
-      issue_key: key,
-      reply_block: null,
-      target: null,
-      ...messageCorrectionFields(),
-    },
-    replies: [],
-  };
-}
-
 /** Every request a read of the four families sends, spied, in the order sent: `summary CORE-1`,
- *  `ask ask-1`, `comment comment-1`, `references <link>`; a document's text, which
- *  a hover over a link to the document warms (`text artifact-4`); and an issue message, which a
- *  link to the message reads (`message m-1`). */
+ *  `ask ask-1`, `comment comment-1`, `references <link>`; and a document's text, which a hover
+ *  over a link to the document warms (`text artifact-4`). A link to an issue message reads the
+ *  comment with its id (`comment m-1`). */
 function stubReads(): string[] {
   const sent: string[] = [];
   const spies = [
@@ -299,10 +277,6 @@ function stubReads(): string[] {
       return answer === undefined
         ? Promise.reject(new Error(`no graph read of ${reference} in this page`))
         : Promise.resolve(answer);
-    }),
-    spyOn(api, "getMessage").mockImplementation((key, id) => {
-      sent.push(`message ${id}`);
-      return Promise.resolve(messageReadOf(key, id));
     }),
     spyOn(api, "getArtifactText").mockImplementation((id) => {
       sent.push(`text ${id}`);
@@ -763,14 +737,14 @@ function renderLink(client: QueryClient, route: DispatchReferenceRoute) {
 /** A link of each family events keep fresh: a document of an issue, whose link and hover read
  *  the issue's summary (an issue's own link reads the same summary, and its hover the full
  *  issue), a block of a document, and an ask, a comment and an issue message, whose link and
- *  hover read the post alone (`askReferenceQuery`, `commentReferenceQuery`,
- *  `messageReferenceQuery`). */
+ *  hover read the post alone (`askReferenceQuery`, `commentReferenceQuery`; a message's read is
+ *  the comment's with its id). */
 const LINKS = [
   ["an issue's summary", "dispatch://CORE-1/artifact/notes-md", "summary CORE-1"],
   ["a block's read", "dispatch://CORE-1/spec#b-intro", "references dispatch://CORE-1/spec#b-intro"],
   ["an ask's read", "dispatch://CORE-1/ask/ask-1", "ask ask-1"],
   ["a comment's read", "dispatch://CORE-1/comment/comment-1", "comment comment-1"],
-  ["a message's read", "dispatch://CORE-1/message/m-1", "message m-1"],
+  ["a message's read", "dispatch://CORE-1/message/m-1", "comment m-1"],
 ] as const;
 
 // A read events keep fresh (an event refresh rule names its key) is never stale by its age: under

@@ -1,10 +1,13 @@
 /**
  * Captured thread records shared by the pure unit tests of Threads (`ThreadRow.test.tsx`,
  * `thread-marks.test.ts`, `thread-row.test.ts`), read from the server's answers captured at the
- * stack base (`fixtures/README.md`). Holds no DOM or test-runner imports.
+ * stack base (`fixtures/README.md`). The message pages were captured from the build before
+ * release 1, whose comment pages answer the same threads with each message the comment with its
+ * id (`movedThreadPage`). Holds no DOM or test-runner imports.
  */
 import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
 
+import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import commentsInBeforeBody from "./fixtures/comments-in-before.json";
@@ -16,8 +19,8 @@ import { type ThreadRecord, threadRecords } from "./thread-records";
 const RECORDS: readonly ThreadRecord[] = [
   ...((commentsInBody as unknown as CommentThreadPage).threads ?? []),
   ...((commentsInBeforeBody as unknown as CommentThreadPage).threads ?? []),
-  ...((messagesInBody as unknown as MessageThreadPage).threads ?? []),
-  ...((messagesNoneBody as unknown as MessageThreadPage).threads ?? []),
+  ...(movedThreadPage(messagesInBody as unknown as MessageThreadPage).threads ?? []),
+  ...(movedThreadPage(messagesNoneBody as unknown as MessageThreadPage).threads ?? []),
   ...((asksThreadBody as unknown as AskThreadPage).threads ?? []),
 ].flatMap(threadRecords);
 

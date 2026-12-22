@@ -106,7 +106,7 @@ const originalApi = {
   getIssueSubscribers: api.getIssueSubscribers,
   getMyAgentState: api.getMyAgentState,
   getMyState: api.getMyState,
-  listAgentMessages: api.listAgentMessages,
+  listAgentComments: api.listAgentComments,
   listAgentStates: api.listAgentStates,
   listAgents: api.listAgents,
   listArtifacts: api.listArtifacts,
@@ -419,7 +419,7 @@ test("a phone gives open agents their own sheet and sleeps a linked second pane"
   api.getMyAgentState = async () => ({
     "planner-session": { pinned_at: "2026-09-14T00:00:01Z", unread_replies: 0 },
   });
-  api.listAgentMessages = async () => [];
+  api.listAgentComments = async () => [];
   renderShellAt(
     390,
     0,

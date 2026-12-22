@@ -23,10 +23,9 @@ type WordsLike<T> = { readonly [K in keyof T]: T[K] extends string ? string : Wo
  *
  * - `deletedReply`: Send's refusal of a reply to a post deleted since the reply opened, by the
  *   post's kind, before where the draft goes instead;
- * - `delivery`: what a send to the sessions the draft names would do - the plain mode they take
- *   in place of Send, no mode at all, or not the mode the draft asks for, with the prefixed modes
- *   they would take instead - around the sessions' titles and the modes' names, its verb in one
- *   or many;
+ * - `delivery`: what a send to the sessions the draft names would do - no mode at all, or not the
+ *   mode the draft asks for, with the prefixed modes they would take instead - around the
+ *   sessions' titles and the modes' names, its verb in one or many;
  * - `late`: a send past its deadline (`KEYED_SEND_LATE_TEXT`);
  * - `refusals`: why Send refuses an empty draft, a delivery command with nothing after it, and
  *   an edit that waits beside a newer body;
@@ -43,11 +42,6 @@ export const COMPOSER_WORDS = {
     deaf: {
       many: " advertise no delivery mode, so sending it records a failed attempt. ",
       one: " advertises no delivery mode, so sending it records a failed attempt. ",
-    },
-    plain: {
-      after: { many: " do not advertise Send.", one: " does not advertise Send." },
-      before: "Sending as ",
-      between: ": ",
     },
     unsupported: {
       after: ", so sending it records a failed attempt.",

@@ -44,14 +44,12 @@ export const THREADS_WORDS = freeze({
   /** What the page's list of keys names Escape by while a record is open: with no caret in a
    *  box it closes the record and returns to the list (R12). */
   close_record: "Close the thread and return to the list",
-  /** The line that names a record's kind on its row (R7): a question, a comment, a comment on
-   *  text, and a message. A message whose root targets an agent reads `message_to` and then the
-   *  agent. */
+  /** The line that names a record's kind on its row (R7): a question, a comment, and a comment
+   *  on text. Every message is a comment with the same id, so a message thread reads as a
+   *  comment's. */
   kinds: {
     ask: "Question",
     comment: "Comment",
-    message: "Message",
-    message_to: "Message to",
     text: "Comment on text",
   },
   /** The Legion daemon's name, which the page draws for its session `legion-daemon:<PROJECT>`,

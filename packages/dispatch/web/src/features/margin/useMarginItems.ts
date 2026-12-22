@@ -111,9 +111,11 @@ export interface MarkPlacement {
 /**
  * A comment as a thread renders it. The margin builds threads from read rows (`Comment`) and the
  * Conversation from comment event payloads (`CommentEventPayload`), which omit `mentions` and
- * `deliveries` on events recorded before 2026-09-18; no thread renderer reads either field.
+ * `deliveries` on events recorded before 2026-09-18. A reply reads the root's `mentions`, where
+ * it holds them, to tell an agent thread (`agentThreadOf`); no renderer reads `deliveries`.
  */
-export type ThreadComment = Omit<CommentWithTrees, "mentions" | "deliveries">;
+export type ThreadComment = Omit<CommentWithTrees, "mentions" | "deliveries"> &
+  Partial<Pick<CommentWithTrees, "mentions">>;
 
 export interface Thread {
   anchor: Anchor | null;
@@ -437,51 +439,50 @@ export function useMarginItems(
   // when the document builds before the list answers. A refused list releases the pause too.
   usePageReadsPending(owner !== undefined && answeredAsks.pending);
   // A Conversation card is pinned under its own id (`features/issue/pins.ts`), so the Pinned tab
-  // resolves it from the lists this margin already reads: the issue's asks and its comments.
-  // Only a pinned message needs a read of its own, and only while the tab is open.
+  // resolves it from the lists this margin already reads: the issue's asks and its comments. Every
+  // message is a comment with the same id, so a pinned message is found among the comments too.
   const pinnedMarkers = useMemo(() => pinnedConversations(dismissed), [dismissed]);
-  const pinnedMessageIds = useMemo(
-    () => pinnedMarkers.filter((marker) => marker.kind === "message").map((marker) => marker.id),
-    [pinnedMarkers]
-  );
-  const pinnedMessages = useQuery({
-    enabled: owner?.kind === "issue" && tab === "pinned" && pinnedMessageIds.length > 0,
-    queryKey: ["issue-messages", issueKey, "margin-pinned", pinnedMessageIds],
-    queryFn: () => {
-      if (owner?.kind !== "issue") {
-        throw new Error("Pinned margin messages require an issue owner.");
-      }
-      return Promise.all(pinnedMessageIds.map((id) => api.getMessage(owner.key, id)));
-    },
-  });
   const pinnedCards = useMemo<PinnedConversationCard[]>(() => {
     const asks = new Map(answeredAsks.all.map((ask) => [ask.id, ask]));
-    const roots = new Map((comments.data ?? []).map((comment) => [comment.id, comment]));
-    const messages = new Map((pinnedMessages.data ?? []).map((read) => [read.message.id, read]));
+    const posts = new Map((comments.data ?? []).map((comment) => [comment.id, comment]));
     return pinnedMarkers.flatMap(({ id, kind }) => {
-      const record =
-        kind === "ask" ? asks.get(id) : kind === "comment" ? roots.get(id) : messages.get(id);
-      if (record === undefined) {
+      const ask = kind === "ask" ? asks.get(id) : undefined;
+      const post = kind === "ask" ? undefined : posts.get(id);
+      if (ask !== undefined) {
+        return [
+          {
+            at: ask.created_at,
+            author: ask.author,
+            body: ask.question,
+            deleted: null,
+            edited: null,
+            tree: ask.question_tree,
+            id: conversationItemId(kind, id),
+            kind,
+            recordId: id,
+            issue: ask.issue_key,
+          },
+        ];
+      }
+      if (post === undefined) {
         return [];
       }
-      const row = "message" in record ? record.message : record;
-      const post = "question" in row ? undefined : row;
       return [
         {
-          at: row.created_at,
-          author: row.author,
-          body: "question" in row ? row.question : row.body,
+          at: post.created_at,
+          author: post.author,
+          body: post.body,
           deleted: postDeletion(post),
-          edited: post?.edited_at ?? null,
-          tree: "question" in row ? row.question_tree : row.body_tree,
+          edited: post.edited_at,
+          tree: post.body_tree,
           id: conversationItemId(kind, id),
           kind,
           recordId: id,
-          issue: row.issue_key,
+          issue: post.issue_key,
         },
       ];
     });
-  }, [answeredAsks.all, comments.data, pinnedMarkers, pinnedMessages.data]);
+  }, [answeredAsks.all, comments.data, pinnedMarkers]);
   // Needs-you cards use Inbox order, not anchor order. Closed issues have no Inbox entries,
   // so their margin retains the visible document's order instead. An ask the reader's answer or
   // decline has taken out of the Inbox leaves Needs you as it leaves the Inbox: while that press

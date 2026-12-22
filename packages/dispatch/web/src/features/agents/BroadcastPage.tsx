@@ -91,7 +91,13 @@ function BroadcastRecipientRow({
     label: (mode: MessageDeliveryMode) => `Delivery to ${label} again, as ${MODE_LABELS[mode]}`,
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ["broadcast"] }),
     method: "POST",
-    write: (mode, bounds) => api.createMessageDelivery(recipient.message.id, mode, bounds),
+    write: (mode, bounds) =>
+      api.createCommentDelivery(
+        recipient.message.id,
+        `session:${recipient.session_id}`,
+        mode,
+        bounds
+      ),
   });
   // The row shows the recipient's whole thread, so its replies are read. Only these: the
   // session's replies anywhere else, older or newer, stay unread until a view shows them.
@@ -174,7 +180,7 @@ function BroadcastRecipientRow({
             <MarkdownBody
               taskComments={WHOLE_TEXT}
               markdown={reply.body}
-              source={textSourceOf("message", reply.id, reply.issue_key)}
+              source={textSourceOf("comment", reply.id, reply.issue_key)}
               surface="broadcast-recipient-reply"
               tree={reply.body_tree}
               wholeText

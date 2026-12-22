@@ -86,7 +86,8 @@ test("grouping bands by the chosen field, each field in its own order", () => {
   expect(keysOf(rows, "priority")).toEqual(["P0", "P2", "none"]);
 
   // A thread row takes the type of the item its thread starts from, so an answered question's
-  // thread bands with the questions, and a comment thread and a message thread band apart.
+  // thread bands with the questions; every message is a comment with its id, so a message thread
+  // bands with the comments, and no Messages band is drawn.
   const typed = [
     agentListRow("agent"),
     thread({ thread_id: "message", kind: "message" }),
@@ -102,15 +103,14 @@ test("grouping bands by the chosen field, each field in its own order", () => {
     ["question", "Questions", ["question", "question-thread"]],
     ["decision", "Decisions", ["decision-thread"]],
     ["approval", "Approvals", ["approval-thread", "approval"]],
-    ["comment", "Comments", ["comment"]],
-    ["message", "Messages", ["message"]],
+    ["comment", "Comments", ["message", "comment"]],
     ["agent", "Agent messages", ["agent"]],
   ]);
   expect(
-    ["question", "decision", "approval", "comment", "message", "agent"].map((type) =>
+    ["question", "decision", "approval", "comment", "agent"].map((type) =>
       dimensionValueLabel("type", type)
     )
-  ).toEqual(["Question", "Decision", "Approval", "Comment", "Message", "Agent message"]);
+  ).toEqual(["Question", "Decision", "Approval", "Comment", "Agent message"]);
 
   const projects = [
     ask({

@@ -1,6 +1,8 @@
 import { afterEach, expect, jest, test } from "bun:test";
 import { NO_LIVE_SESSION } from "@legion/contracts";
 import { act, type RenderHookResult, renderHook } from "@testing-library/react";
+import { useMemo } from "react";
+import { agentRow, movedMessage } from "../../__tests__/comment-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import type { Message, MessageDelivery, MessageRead } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
@@ -72,16 +74,23 @@ function reply(id: string, inReplyTo: string, body: string, author = SESSION): M
 
 type SwitchHook = RenderHookResult<SessionSwitch, { thread: readonly MessageRead[] }>;
 
+/** The hook over `stored`, read as `GET /agents/{id}/comments` answers it (`agentRow`). */
 function renderSwitch(stored: readonly MessageRead[] = []): SwitchHook {
-  return renderHook(({ thread }) => useSessionSwitch(SESSION, thread), {
-    initialProps: { thread: stored },
-  });
+  return renderHook(
+    ({ thread }) =>
+      useSessionSwitch(
+        SESSION,
+        useMemo(() => thread.map(agentRow), [thread])
+      ),
+    { initialProps: { thread: stored } }
+  );
 }
 
-/** Picks `request`, Dispatch answering its send with `answer`. */
+/** Picks `request`, Dispatch answering its send with `answer`, the post as the comment with its
+ *  id (`movedMessage`). */
 async function pick(hook: SwitchHook, request: SwitchRequest, answer: Message): Promise<void> {
   await act(async () => {
-    await hook.result.current.run(request, async () => answer);
+    await hook.result.current.run(request, async () => movedMessage(answer));
   });
 }
 

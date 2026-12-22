@@ -1,6 +1,6 @@
 /**
- * R3's and R4's merge (dispatch://INFRA-5704/spec#b-r-all, #b-r-mine): the pages of the three
- * routes, `comments`, `messages` and `asks` with `order=activity`, merged into the rows of All or
+ * R3's and R4's merge (dispatch://INFRA-5704/spec#b-r-all, #b-r-mine): the pages of the two
+ * routes, `comments` and `asks` with `order=activity`, merged into the rows of All or
  * of Mine, 20 at a time. This is a k-way merge of sorted runs (the spec's Design): each route
  * keeps its own position, its `before`, and before each next 20 rows the merge names each route
  * that holds fewer rows than the page needs, whose next page the view reads first.
@@ -8,7 +8,7 @@
  * It makes no request and holds no state: the view hands in the pages its reads hold and how
  * many rows the reader has shown, and draws what it answers.
  */
-import type { AskThreadRow, CommentThreadRow, MessageThreadRow } from "@legion/contracts";
+import type { AskThreadRow, CommentThreadRow } from "@legion/contracts";
 
 import { compareTimestamps } from "../../../lib/timestamps";
 import { isViewer } from "../../refs/actor";
@@ -17,7 +17,7 @@ import { type ThreadRecord, threadRecords } from "./thread-records";
 
 /** One page of a route, as INFRA-5703's page reads answer it. */
 export interface ThreadPage {
-  readonly threads: readonly (AskThreadRow | CommentThreadRow | MessageThreadRow)[] | null;
+  readonly threads: readonly (AskThreadRow | CommentThreadRow)[] | null;
   readonly before: string | null;
   readonly remaining: number;
 }

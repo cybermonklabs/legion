@@ -1,4 +1,4 @@
-import type { MessageWithTrees } from "@legion/contracts";
+import type { CommentWithTrees } from "@legion/contracts";
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { ASK_URGENCIES } from "@legion/contracts/dispatch-tools-constants";
@@ -22,7 +22,7 @@ import {
 
 import { api, isRefusal, type WriteRequest } from "../../api/client";
 import { readAfterOwnEdit } from "../../api/corrected-post";
-import { agentMessagesQuery, inboxQuery } from "../../api/queries";
+import { agentCommentsQuery, inboxQuery } from "../../api/queries";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -132,11 +132,13 @@ interface KeptEditSave {
 
 /** A send's request as it is kept across a reload: an edit by what it saves, not how, with what a
  *  save held to the body its editor read sends beside the body (`editSave`), its draft as the
- *  shape an older record may still hold (`KeptDraft`), and the mark of a send that goes as
- *  written (`asWritten`), which a record of a send that trims its body lacks: an edit, and every
- *  send of the build before this one. */
-type KeptSentRequest = Omit<SentRequest, "draft" | "edit" | "trimsBody"> & {
+ *  shape an older record may still hold (`KeptDraft`), the mark of a send that goes as written
+ *  (`asWritten`), which a record of a send that trims its body lacks: an edit, and every send of
+ *  the build before this one, and the mark of a send this build made on the comment routes
+ *  (`commentRoutes`), which a record the build before kept lacks (`SentRequest.messageRoute`). */
+type KeptSentRequest = Omit<SentRequest, "draft" | "edit" | "messageRoute" | "trimsBody"> & {
   readonly asWritten?: true;
+  readonly commentRoutes?: true;
   readonly draft: KeptDraft;
   readonly edit: KeptEdit | null;
   readonly editSave?: KeptEditSave;
@@ -218,7 +220,7 @@ function refreshAfter(
   const inInbox = inboxThreadSentBy(mutationKey) !== undefined;
   const keys: QueryKey[] = [];
   if (owner.kind === "session") {
-    keys.push(agentMessagesQuery(owner.sessionId).queryKey);
+    keys.push(agentCommentsQuery(owner.sessionId).queryKey);
   } else {
     const comments = commentListKey(owner);
     // Dispatch has answered an edit by now, so this read reads it, and the edit's own event,
@@ -232,12 +234,7 @@ function refreshAfter(
     if (!inInbox) keys.push(inboxQuery().queryKey);
     if (anchor !== undefined) keys.push(["artifact", anchor.artifact, "blocks"]);
     if (owner.kind === "issue") {
-      // The Conversation lists the issue's messages itself, and comments in the read above.
-      keys.push(
-        ["events", owner.issueKey],
-        ["issue", owner.issueKey],
-        ["issue-messages", owner.issueKey]
-      );
+      keys.push(["events", owner.issueKey], ["issue", owner.issueKey]);
     } else {
       keys.push(["artifact", owner.artifactId], ["project", owner.project, "artifacts"]);
     }
@@ -403,6 +400,10 @@ const keptRequest = shape.record({
   // or a send the build before this one kept, and goes trimmed (`SentRequest.trimsBody`).
   asWritten: shape.optional(shape.oneOf(true)),
   ask: keptAsk,
+  // Written on every send this build keeps but one an older page kept on a message route: a
+  // record without it is that page's, whose send to a session or reply in a message thread goes
+  // where its key decides (`SentRequest.messageRoute`).
+  commentRoutes: shape.optional(shape.oneOf(true)),
   draft: keptDraft,
   edit: shape.nullable(keptEdit),
   // What a save held to the body its editor read sends beside the body (`KeptEditSave`): a
@@ -410,6 +411,9 @@ const keptRequest = shape.record({
   // dropped.
   editSave: shape.optional(keptEditSave),
   kind: keptKind,
+  // The recipients the compose dialog names beside the body (`SentRequest.mentions`); a record
+  // that names none holds none.
+  mentions: shape.optional(shape.array(shape.string)),
   messageSource: shape.optional(shape.oneOf(DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)),
   owner: keptOwner,
   pickedDelivery: shape.optional(keptDelivery),
@@ -472,9 +476,14 @@ function restoredEdit(edit: KeptEdit, kept: KeptEditSave | undefined): SentEdit 
  *  An edit an older build kept is kept with neither, though its own record is never written again
  *  (`Entry.takenUpFrom`). A send that trims its body - an edit, or a send of the build before this
  *  one - is kept without the mark of one that goes as written (`asWritten`), so the build before
- *  takes it up as the save it made, and it stays trimmed after another reload. */
-function keptRequestOf({ edit, trimsBody, ...sent }: SentRequest): KeptSentRequest {
-  const request = trimsBody === true ? sent : { ...sent, asWritten: true as const };
+ *  takes it up as the save it made, and it stays trimmed after another reload. A send that is no
+ *  edit carries the mark of the comment routes, unless an older page kept it on a message route,
+ *  so a later reload reads it as that page's too; an edit's record, which no message route reads,
+ *  stays as the build before writes it. */
+function keptRequestOf({ edit, messageRoute, trimsBody, ...sent }: SentRequest): KeptSentRequest {
+  const routed =
+    messageRoute === true || edit !== undefined ? sent : { ...sent, commentRoutes: true as const };
+  const request = trimsBody === true ? routed : { ...routed, asWritten: true as const };
   if (edit === undefined) return { ...request, edit: null };
   const { base, blocks, id, ifMatch } = edit;
   const kept = { ...request, edit: { base, id } };
@@ -502,17 +511,25 @@ const HELD_EDIT_NAME = "comment-body-save";
 /** A kept request as the send it belongs to makes it again (`restoredEdit`, `restoredDraft`): one
  *  without the mark of a send that goes as written is an edit, or the build before's, and goes
  *  trimmed as that build sends it (`SentRequest.trimsBody`); one with it goes as written, an edit
- *  a later build kept so among them. */
+ *  a later build kept so among them. One without the mark of the comment routes that goes to a
+ *  session or answers a message is a send an older page kept on a message route
+ *  (`SentRequest.messageRoute`). */
 function restoredRequest({
   asWritten,
+  commentRoutes,
   draft,
   edit,
   editSave,
   ...request
 }: KeptSentRequest): SentRequest {
+  const messageRoute =
+    commentRoutes !== true &&
+    edit === null &&
+    (request.owner.kind === "session" || request.replyTo?.parentKind === "message");
   return {
     ...request,
     ...(asWritten === true ? {} : { trimsBody: true as const }),
+    ...(messageRoute ? { messageRoute: true as const } : {}),
     draft: restoredDraft(draft),
     edit: edit === null ? undefined : restoredEdit(edit, editSave),
   };
@@ -663,13 +680,16 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   // An older build's kept edit is made from its record, which reads the comment against the text
   // the reader last held, never from the request it went out as. A save held to the body its
   // editor read is made from its record too, through the default save (`sendAttempt`), held to
-  // the `If-Match` the record keeps and never to one read since. Every other request is made
-  // again as it last went out.
-  resume: ({ draft, request }, wire) => {
+  // the `If-Match` the record keeps and never to one read since. A send an older page kept on a
+  // message route whose key carried nothing goes on the comment routes, not as the message-route
+  // request it was planned as. Every other request is made again as it last went out.
+  resume: ({ draft, request }, wire, carried) => {
     const { edit } = request;
     if (edit?.olderBuild === true) return checkKeptEdit(edit.id, draft.draft.body);
-    return edit !== undefined || wire === null
-      ? sendAttempt(request)
+    return edit !== undefined ||
+      wire === null ||
+      (request.messageRoute === true && carried === null)
+      ? sendAttempt(request, carried)
       : (bounds) => api.send(wire, bounds);
   },
   started: (client, write, settled, late) => {
@@ -1030,7 +1050,7 @@ export class HeldSends {
         ...(save !== undefined
           ? { request: save.request, write: editAttempt(save.edit, save.request, request) }
           : wire === undefined
-            ? { method, write: sendAttempt(request) }
+            ? { method, write: sendAttempt(request, this.#writes.carried(request.sendKey)) }
             : { request: wire }),
       })
       .catch(() => {});
@@ -1262,10 +1282,12 @@ export function useHeldSendOutcomes(listener: (outcome: HeldSendOutcome) => void
   useEffect(() => store.onOutcome((outcome) => latest.current(outcome)), [store]);
 }
 
-/** Calls `listener` when a direct Send to `sessionId` lands while the caller is mounted. */
+/** Calls `listener` when a direct Send to `sessionId` lands while the caller is mounted, with the
+ *  post Dispatch answered: the direct post, or, for a send an older page kept and this page made
+ *  again on its message route, that route's message, which holds the same id. */
 export function useSessionSendLandings(
   sessionId: string,
-  listener: ((send: HeldSend, answer: MessageWithTrees | null) => void) | undefined
+  listener: ((send: HeldSend, answer: CommentWithTrees | null) => void) | undefined
 ): void {
   const store = useHeldSends();
   const latest = useRef(listener);
@@ -1281,7 +1303,7 @@ export function useSessionSendLandings(
           request.owner.sessionId === sessionId
         ) {
           // The write store erases the POST's result type; null means the answer was unavailable.
-          latest.current?.(send, (outcome.answer ?? null) as MessageWithTrees | null);
+          latest.current?.(send, (outcome.answer ?? null) as CommentWithTrees | null);
         }
       }),
     [sessionId, store]

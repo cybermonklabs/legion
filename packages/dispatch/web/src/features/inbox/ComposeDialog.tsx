@@ -9,14 +9,13 @@ import {
   useState,
 } from "react";
 
-import { api, type WriteMethod } from "../../api/client";
-import { agentMessagesQuery, broadcastQuery } from "../../api/queries";
+import type { WriteMethod } from "../../api/client";
+import { broadcastQuery } from "../../api/queries";
 import type {
   Agent,
   BroadcastCreated,
-  Comment,
   CommentDelivery,
-  Message,
+  CommentWithTrees,
   MessageDelivery,
 } from "../../api/types";
 import { ARM_ON_PRESS, causedByReader, focusLost } from "../../components/focus-place";
@@ -39,7 +38,7 @@ import {
 import { AgentIssuePicker, AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { AgentRecipientList } from "../agents/AgentRecipientList";
 import { BroadcastComposer } from "../agents/BroadcastComposer";
-import { compositionDelivery, useBroadcastComposition } from "../agents/broadcast-composition";
+import { compositionPlan, useBroadcastComposition } from "../agents/broadcast-composition";
 import {
   type BroadcastPlan,
   type BroadcastRequest,
@@ -109,24 +108,20 @@ const composeBroadcast = defineBroadcastKind<ComposedSend>({
   recoverInIndicator: () => true,
 });
 
-/** Address the exact Markdown written to the issue. A prefix goes in a separate paragraph so it
- *  cannot turn a leading code fence, list or other block into ordinary prose. A picked mode (the
- *  multi-recipient comment) treats commands as text; otherwise keep the existing command at the
- *  front of the request and count mentions in the text that will remain after it is stripped.
- *  Refuse a command with no text before adding mentions, which would make it look nonempty. */
+/** Address the exact Markdown written to the issue, for the one recipient the dialog's composer
+ *  writes a comment to. A prefix goes in a separate paragraph so it cannot turn a leading code
+ *  fence, list or other block into ordinary prose. The command at the front of the request stays
+ *  there, and the mentions are counted in the text that will remain after it is stripped. Refuse a
+ *  command with no text before adding mentions, which would make it look nonempty. */
 function issueCommentDraft(
   body: string,
   recipients: readonly string[],
-  agents: ReadonlyMap<string, Agent>,
-  mode: "picked" | "typed"
+  agents: ReadonlyMap<string, Agent>
 ): { body: string; parties: DraftParties; refusal: string | null } {
-  const plan = mode === "typed" ? deliveryPlan(body, "steer") : undefined;
-  const prose = plan?.body ?? body;
+  const plan = deliveryPlan(body, "steer");
+  const prose = plan.body;
   const written = draftParties(prose);
-  const refusal =
-    plan === undefined
-      ? undefined
-      : commandWithoutTextRefusal(plan, COMPOSER_WORDS.refusals.afterCommand);
+  const refusal = commandWithoutTextRefusal(plan, COMPOSER_WORDS.refusals.afterCommand);
   if (refusal !== undefined) return { body, parties: written, refusal };
   const missing: string[] = [];
   for (const sessionId of recipients) {
@@ -145,15 +140,29 @@ function issueCommentDraft(
   const prefix = missing.join(" ");
   const comment = prefix === "" ? prose : prose === "" ? prefix : `${prefix}\n\n${prose}`;
   const parties = comment === prose ? written : draftParties(comment);
-  const count = parties.targets.length;
   return {
     body: comment === prose ? body : body.slice(0, body.length - prose.length) + comment,
     parties,
-    refusal:
-      count > MAX_COMMENT_MENTIONS
-        ? `At most ${MAX_COMMENT_MENTIONS} recipients per issue comment; this one would reach ${count}.`
-        : null,
+    refusal: mentionLimitRefusal(parties.targets.length),
   };
+}
+
+/** Why an issue comment that would mention `count` parties is refused; null within the limit. */
+function mentionLimitRefusal(count: number): string | null {
+  return count > MAX_COMMENT_MENTIONS
+    ? `At most ${MAX_COMMENT_MENTIONS} recipients per issue comment; this one would reach ${count}.`
+    : null;
+}
+
+/** Why the comment the dialog writes on the issue picked to two or more recipients is refused:
+ *  a command with no text, or more parties than a comment mentions, the body's own and the
+ *  recipients the request names beside it (`SentRequest.mentions`) together. Null for one it
+ *  sends. */
+function recipientsCommentRefusal(body: string, mentions: readonly string[]): string | null {
+  const plan = deliveryPlan(body, "steer");
+  const refusal = commandWithoutTextRefusal(plan, COMPOSER_WORDS.refusals.afterCommand);
+  if (refusal !== undefined) return refusal;
+  return mentionLimitRefusal(new Set([...draftParties(plan.body).targets, ...mentions]).size);
 }
 
 /** What the dialog says of `refusal`, which ended its broadcast or its comment on the issue picked,
@@ -216,11 +225,19 @@ function attemptOutcome(
   }
 }
 
-/** A send the server took: one direct message, a comment on the issue picked that mentions the
+/** A send the server took: one direct post, a comment on the issue picked that mentions the
  *  recipients, or one broadcast. `null` is a landing with no answer. */
 type Sent =
-  | { readonly kind: "one"; readonly sessionId: string; readonly answer: Message | null }
-  | { readonly kind: "comment"; readonly order: readonly string[]; readonly answer: Comment | null }
+  | {
+      readonly kind: "one";
+      readonly sessionId: string;
+      readonly answer: CommentWithTrees | null;
+    }
+  | {
+      readonly kind: "comment";
+      readonly order: readonly string[];
+      readonly answer: CommentWithTrees | null;
+    }
   | {
       readonly kind: "broadcast";
       readonly answer: BroadcastCreated | null;
@@ -231,12 +248,6 @@ type Sent =
       readonly planned: ReadonlyMap<string, string>;
     };
 
-/** Whether a send to one session answered with the comment that mentions it, rather than with the
- *  message to it: only a comment carries its mentions. */
-function isComment(answer: Message | Comment): answer is Comment {
-  return "mentions" in answer;
-}
-
 /** One recipient's outcome, with the session it is about. */
 interface OutcomeRow {
   readonly outcome: Outcome;
@@ -246,11 +257,11 @@ interface OutcomeRow {
 /**
  * Each recipient's outcome, drawn where the form was, with Done first (`doneRef`, which the
  * dialog's hand-off focuses). It is read from the answer and then from the send's own read, which
- * delivery events refresh: `GET /api/v1/broadcasts/{id}` for a broadcast,
- * `GET /api/v1/messages/{id}` for a message to one session, and `GET /api/v1/comments/{id}` for
- * the comment that mentions each recipient where an issue was picked, by session. A send
- * to one session or a comment is no broadcast, so it never reads left out. A read that fails keeps the
- * answer's outcomes and says so beside them.
+ * delivery events refresh: `GET /api/v1/broadcasts/{id}` for a broadcast, and
+ * `GET /api/v1/comments/{id}` for a direct post to one session or for the comment that mentions
+ * each recipient where an issue was picked, by session. A send to one session or a comment is no
+ * broadcast, so it never reads left out. A read that fails keeps the answer's outcomes and says so
+ * beside them.
  */
 function SentOutcomes({
   doneRef,
@@ -261,17 +272,10 @@ function SentOutcomes({
   onDone: () => void;
   sent: Sent;
 }): ReactNode {
-  const one = sent.kind === "one" ? sent : undefined;
-  const messageId = one?.answer?.id;
-  const commentId = sent.kind === "comment" ? sent.answer?.id : undefined;
+  const commentId = sent.kind === "broadcast" ? undefined : sent.answer?.id;
   const broadcastId = sent.kind === "broadcast" ? sent.answer?.id : undefined;
-  // Keyed under the session's conversation, which every event of an issue-less message to that
-  // session refreshes, so a delivery receipt redraws the outcome with no poll.
-  const message = useQuery({
-    enabled: messageId !== undefined,
-    queryFn: () => api.getMessageThread(messageId ?? ""),
-    queryKey: [...agentMessagesQuery(one?.sessionId ?? "").queryKey, "message", messageId],
-  });
+  // A direct post's events and a comment's refresh this read (`["comment", id]`), so a delivery
+  // receipt redraws the outcome with no poll.
   const comment = useQuery({ ...commentQuery(commentId), enabled: commentId !== undefined });
   // The Agents page's broadcast page reads the same key (`broadcastQuery`).
   const broadcast = useQuery({
@@ -300,10 +304,10 @@ function SentOutcomes({
       sessionId,
     }));
   } else {
-    const deliveries = message.data?.message.deliveries ?? sent.answer?.deliveries ?? [];
+    const deliveries = comment.data?.comment.deliveries ?? sent.answer?.deliveries ?? [];
     rows = [{ outcome: attemptOutcome(deliveries.at(-1)), sessionId: sent.sessionId }];
   }
-  const read = [message, comment, broadcast].find((each) => each.isError);
+  const read = [comment, broadcast].find((each) => each.isError);
 
   return (
     <section aria-label="Where your message went" className="space-y-3">
@@ -493,12 +497,11 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   }, [sent]);
 
   const selected = composition.selected;
-  // The mode the dialog shows and sends, by the Agents page's rule (`compositionDelivery`).
-  const delivery = compositionDelivery(composition, agents);
   const commentOwner = issueKey === "" ? undefined : { issueKey, kind: "issue" as const };
-  const preparedComment =
+  const recipientMentions = recipients.map((sessionId) => `session:${sessionId}`);
+  const commentRefusal =
     commentOwner !== undefined && recipients.length > 1
-      ? issueCommentDraft(body, recipients, seen.current, "picked")
+      ? recipientsCommentRefusal(body, recipientMentions)
       : undefined;
 
   // The Agents page's rule (`liveExclusion`): a session the registry does not list is never left
@@ -559,23 +562,24 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     if (
       sendingNow() ||
       commentOwner === undefined ||
-      preparedComment === undefined ||
-      preparedComment.refusal !== null ||
+      commentRefusal === undefined ||
+      commentRefusal !== null ||
       body.trim() === ""
     ) {
       return;
     }
     const prior = refusedComment.current;
-    const unchangedMode = prior?.request.plainDelivery === delivery ? prior : undefined;
-    const request = requestFor(unchangedMode?.request, unchangedMode?.error, {
+    // The body's own command picks the mode, and the recipients go beside it in `mentions`, so
+    // the command stays the body's first word.
+    const request = requestFor(prior?.request, prior?.error, {
       anchor: undefined,
       ask: { multiple: false, options: [], urgency: "med" },
-      draft: { body: preparedComment.body, replacement: "" },
+      draft: { body, replacement: "" },
       edit: undefined,
       kind: "comment",
+      mentions: recipientMentions,
       owner: commentOwner,
-      pickedDelivery: delivery,
-      plainDelivery: delivery,
+      plainDelivery: "steer",
       replyTo: null,
     });
     beginSend(request.sendKey);
@@ -597,13 +601,17 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         made: SEND_KIND_WORDS[sendKind(request)].made,
         method: sendMethod(request),
         presentation: "composer",
-        write: sendAttempt(request),
+        write: sendAttempt(request, writes.carried(request.sendKey)),
       })
       .then(
         (answer) => {
           outNow.current = false;
           setOut(null);
-          setSent({ answer: answer as Comment | null, kind: "comment", order: recipients });
+          setSent({
+            answer: answer as CommentWithTrees | null,
+            kind: "comment",
+            order: recipients,
+          });
         },
         (error: unknown) => {
           const refused = error instanceof Error ? error : new Error(String(error));
@@ -648,7 +656,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
       prepareComment:
         commentOwner === undefined
           ? undefined
-          : (draft) => issueCommentDraft(draft, recipients, seen.current, "typed"),
+          : (draft) => issueCommentDraft(draft, recipients, seen.current),
       starting: body,
     };
     composer = (
@@ -663,9 +671,9 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         onCancelReply={() => {}}
         onClose={() => closeIfIdle("close")}
         onSent={(result) => {
-          const answer = result as Message | Comment | null;
+          const answer = result as CommentWithTrees | null;
           setSent(
-            answer !== null && isComment(answer)
+            answer !== null && answer.issue_key !== null
               ? { answer, kind: "comment", order: [one] }
               : { answer, kind: "one", sessionId: one }
           );
@@ -681,7 +689,6 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         <BroadcastComposer
           agents={agents}
           body={body}
-          delivery={delivery}
           fieldRef={composition.field}
           held={out !== null}
           issuePicker={
@@ -694,25 +701,23 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
             />
           }
           mode={
-            commentOwner === undefined || preparedComment === undefined
+            commentOwner === undefined || commentRefusal === undefined
               ? {
                   composed: composedBroadcast(
-                    { ...composition, delivery },
+                    { ...composition, ...compositionPlan(composition) },
                     { agents, current, refilling }
                   ),
-                  defaulted: composition.delivery === null,
                   kind: "broadcast",
                   onSend: sendBroadcast,
                 }
               : {
                   issueKey: commentOwner.issueKey,
                   kind: "comment",
-                  limitRefusal: preparedComment.refusal,
+                  limitRefusal: commentRefusal,
                   onSend: sendIssueComment,
                 }
           }
           onBody={setBody}
-          onDelivery={composition.setDelivery}
           onDeselect={(sessionId) => changeRecipients(recipients.filter((id) => id !== sessionId))}
           selected={selected}
         />

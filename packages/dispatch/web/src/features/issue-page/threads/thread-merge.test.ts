@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import type { AskThreadPage, CommentThreadPage, MessageThreadPage } from "@legion/contracts";
+import { movedThreadPage } from "../../../__tests__/comment-fixture";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import asksThreadAuthorBody from "./fixtures/asks-thread-author.json";
 import commentsInBody from "./fixtures/comments-in.json";
@@ -10,14 +11,16 @@ import messagesInAuthorBody from "./fixtures/messages-in-author.json";
 import { mergeThreads, type ThreadPage } from "./thread-merge";
 
 // The pages the server answered at the stack base (fixtures/README.md): All's three first pages,
-// the comments' second page from the first page's `before`, and Mine's three pages.
+// the comments' second page from the first page's `before`, and Mine's three pages. A message
+// page is read as release 1's comment pages answer the same threads, each message the comment
+// with its id (`movedThreadPage`), a route of comment pages of its own.
 const COMMENTS = commentsInBody as unknown as CommentThreadPage;
 const COMMENTS_NEXT = commentsInBeforeBody as unknown as CommentThreadPage;
-const MESSAGES = messagesInBody as unknown as MessageThreadPage;
+const MESSAGES = movedThreadPage(messagesInBody as unknown as MessageThreadPage);
 const ASKS = asksThreadBody as unknown as AskThreadPage;
 const MINE = [
   [commentsInAuthorBody as unknown as CommentThreadPage],
-  [messagesInAuthorBody as unknown as MessageThreadPage],
+  [movedThreadPage(messagesInAuthorBody as unknown as MessageThreadPage)],
   [asksThreadAuthorBody as unknown as AskThreadPage],
 ];
 
@@ -176,7 +179,7 @@ test("two threads on the same last activity are drawn the larger id first", () =
       : row
   );
   const messages = (MESSAGES.threads ?? []).map((row) =>
-    row.message.id.startsWith("1d7c4317")
+    row.comment.id.startsWith("1d7c4317")
       ? { ...row, last_activity_at: second?.last_activity_at ?? "" }
       : row
   );

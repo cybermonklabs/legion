@@ -66,7 +66,6 @@ function commentWords(
   return issueItemWords({
     asks: undefined,
     comments: Object.entries(comments).map(([id, tree]) => ({ body_tree: tree, id })),
-    messages: undefined,
   });
 }
 
@@ -582,16 +581,15 @@ test("a node the read carries no words and no address of is still one row", () =
 // item's block, with the item as its parent and no document (`refs/item_block_nodes.go`), and
 // hides the item's own mention whenever one of its blocks holds the link. Such a block is its
 // item: one row per item, named by the item's kind and its words, and opened at its own address.
+// Every message is the comment with its id, so a message's words are that comment's.
 test("a block of a comment, a message or a question that mentions the row is that item, once", () => {
   const comment = { id: "c-1", kind: "comment", ref: "dispatch://LAY-2/comment/c-1" };
   const words = issueItemWords({
     asks: [{ id: "a-1", question_tree: reading("Which statement is this about?") }],
-    comments: [{ body_tree: reading("It names the row here.", "And here again."), id: "c-1" }],
-    messages: [
-      {
-        message: { body_tree: reading("The thread opens."), id: "m-1" },
-        replies: [{ body_tree: reading("Its reply names the row."), id: "m-2" }],
-      },
+    comments: [
+      { body_tree: reading("It names the row here.", "And here again."), id: "c-1" },
+      { body_tree: reading("The thread opens."), id: "m-1" },
+      { body_tree: reading("Its reply names the row."), id: "m-2" },
     ],
   });
   const rows = referenceRows(

@@ -7,7 +7,6 @@ import {
   type GitHubSnippetRead,
   type IdempotencyLandedCode,
   type InboxThreadKind,
-  type MessageThreadPage,
 } from "@legion/contracts";
 import { AGENT_STREAM_HISTORY_PROBE } from "@legion/contracts/agent-stream";
 import {
@@ -73,6 +72,7 @@ import { reachable, routeOf, unreachable } from "./reachability";
 import type {
   Actor,
   Agent,
+  AgentCommentRow,
   AgentStateRow,
   ArtifactVersionContent,
   ArtifactVersionText,
@@ -88,7 +88,6 @@ import type {
   IssueAskThreadRow,
   IssueReferencesAnswer,
   IssueSummaryPage,
-  MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
   StatusChangeEntry,
@@ -848,19 +847,55 @@ export function statusChangeRequest(
   return writeRequest("post", "/api/v1/issues/{key}/status-change", { key }, input);
 }
 
-const agentMessagesPath = DISPATCH_TIMING_POST_ROUTES.live;
-
-/** `POST /api/v1/agents/{session_id}/messages`: a person's message to one session
- *  (`createAgentMessage`). */
-export function agentMessageRequest(
+/** `POST /api/v1/agents/{session_id}/comments`: a person's post to one session's direct
+ *  conversation (`createDirectPost`), which names the live view's press in its source header. */
+export function directPostRequest(
   sessionID: string,
-  input: Body<typeof agentMessagesPath, "post">,
+  input: Body<typeof DISPATCH_TIMING_POST_ROUTES.live, "post">,
   messageSource?: AgentMessageSource
 ) {
   return {
-    ...writeRequest("post", agentMessagesPath, { session_id: sessionID }, input),
+    ...writeRequest("post", DISPATCH_TIMING_POST_ROUTES.live, { session_id: sessionID }, input),
     messageSource,
   };
+}
+
+/** `POST /api/v1/agents/{session_id}/messages`: a message to one session as an open tab of the
+ *  build before this one sent it. This build sends it only for a send that tab kept under a key
+ *  that already carried it (`keptMessageRequest`), so the key answers with the first post. */
+export function agentMessageRequest(
+  sessionID: string,
+  input: Body<"/api/v1/agents/{session_id}/messages", "post">,
+  messageSource?: AgentMessageSource
+) {
+  return {
+    ...writeRequest(
+      "post",
+      "/api/v1/agents/{session_id}/messages",
+      { session_id: sessionID },
+      input
+    ),
+    messageSource,
+  };
+}
+
+/** `POST /api/v1/issues/{key}/messages`: a reply in an issue's message thread as an open tab of
+ *  the build before this one sent it, made again only under the key it carried
+ *  (`keptMessageRequest`). */
+export function issueMessageRequest(
+  key: string,
+  input: Body<"/api/v1/issues/{key}/messages", "post">
+) {
+  return writeRequest("post", "/api/v1/issues/{key}/messages", { key }, input);
+}
+
+/** Whether `request` posts to a message route of the build before this one (`agentMessageRequest`,
+ *  `issueMessageRequest`): the plan a tab of that build kept for a send, which this build makes
+ *  again only under a key that already carried it. */
+export function isMessageRouteRequest(request: Pick<WriteRequest, "method" | "path">): boolean {
+  return (
+    request.method === "POST" && /^\/api\/v1\/(agents|issues)\/[^/]+\/messages$/.test(request.path)
+  );
 }
 
 /** `POST /api/v1/agents/{session_id}/interrupts`: a stop of the named turn (`interruptAgent`). */
@@ -2335,23 +2370,16 @@ export class DispatchApiClient {
     );
   }
 
-  createMessage(
-    key: string,
-    input: Body<"/api/v1/issues/{key}/messages", "post">,
-    bounds: WriteBounds
-  ) {
-    return this.post("/api/v1/issues/{key}/messages", { key }, input, bounds);
-  }
-
-  /** A person's message to one session. */
-  async createAgentMessage(
+  /** A person's post to one session's direct conversation, timed as the live view's Send. A
+   *  refused argument rejects the promise, as every write's does, rather than throwing. */
+  async createDirectPost(
     sessionID: string,
-    input: Body<typeof agentMessagesPath, "post">,
+    input: Body<typeof DISPATCH_TIMING_POST_ROUTES.live, "post">,
     bounds: WriteBounds,
     messageSource?: AgentMessageSource
   ) {
     return this.send(
-      agentMessageRequest(sessionID, input, messageSource),
+      directPostRequest(sessionID, input, messageSource),
       bounds,
       DISPATCH_TIMING_POST_ROUTES.live
     );
@@ -2365,13 +2393,16 @@ export class DispatchApiClient {
     return this.send(interruptRequest(sessionID, input), bounds);
   }
 
-  listAgentMessages(sessionID: string, press?: NamedPress) {
-    return this.#inboxRead(
+  /** `GET /api/v1/agents/{session_id}/comments`: the session's conversations, the one that moved
+   *  last first, each its root post with its attempts and replies (the route's first page). */
+  async listAgentComments(sessionID: string, press?: NamedPress): Promise<AgentCommentRow[]> {
+    const page = await this.#inboxRead(
       DISPATCH_TIMING_GET_ROUTES.live,
       { session_id: sessionID },
       undefined,
       press
     );
+    return page.items ?? [];
   }
 
   /** One page of a session's earlier turns before the cursor `before`, or, for
@@ -2398,51 +2429,6 @@ export class DispatchApiClient {
 
   getBroadcast(id: string) {
     return this.read("/api/v1/broadcasts/{id}", { id });
-  }
-
-  createMessageDelivery(id: string, delivery: "btw" | "aside" | "steer", bounds: WriteBounds) {
-    return this.post("/api/v1/messages/{id}/deliveries", { id }, { delivery }, bounds);
-  }
-
-  getMessage(key: string, id: string) {
-    return this.read("/api/v1/issues/{key}/messages/{id}", { id, key });
-  }
-
-  /** `GET /api/v1/messages/{id}`: the whole conversation a message belongs to, read by any
-   *  message id in it, its root with every reply. Threads reads it for a record that no page it
-   *  holds has (dispatch://INFRA-5704/spec#b-r-addresses); nothing on today's page calls it. */
-  getMessageThread(id: string) {
-    return this.read("/api/v1/messages/{id}", { id });
-  }
-
-  /** `GET /api/v1/issues/{key}/messages`: every root message of the issue, oldest first, each
-   *  with its deliveries and its replies. */
-  async listIssueMessages(key: string, press?: NamedPress): Promise<MessageRead[]> {
-    const answer = await this.#inboxRead(
-      DISPATCH_TIMING_GET_ROUTES.issueMessages,
-      { key },
-      undefined,
-      press
-    );
-    // The route pages only under `order=activity`, never sent here; a page reads as its rows.
-    return Array.isArray(answer) ? answer : (answer.threads ?? []);
-  }
-
-  /** `GET /api/v1/issues/{key}/messages?order=activity`: one page of the issue's message threads,
-   *  the newest last activity first, from `query.before` when it names the last page's position;
-   *  `limit`, `before`, `author` and `person` (`in` or `none`) as the route takes them. A build
-   *  from before the page answers the bare list, and the read rejects (`notOfferedYetError`). */
-  async listMessageThreads(
-    key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/messages"> = {}
-  ): Promise<MessageThreadPage> {
-    const answer = await this.read(
-      "/api/v1/issues/{key}/messages",
-      { key },
-      { ...query, order: "activity" }
-    );
-    if (Array.isArray(answer)) throw notOfferedYetError();
-    return answer;
   }
 
   /** `GET /api/v1/issues/{key}/handoffs`: every phase handoff of the issue, newest first, without

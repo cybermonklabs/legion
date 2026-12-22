@@ -156,7 +156,6 @@ function answerReads(issue: IssueDetails, data: boolean): () => void {
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue(data ? [COMMENT] : []),
     spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage(data ? [COMMENT] : [])),
-    spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
     spyOn(api, "listAgentStates").mockImplementation(statesOf([])),

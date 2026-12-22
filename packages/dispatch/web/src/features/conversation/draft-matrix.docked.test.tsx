@@ -32,19 +32,17 @@
  * | Another tab, then back (hidden)          | (6)    | (6)     | (6)     |
  * | The Conversation's reads fail or wait    | no (7) | no (7)  | no (7)  |
  * | The page reloaded, then back (off)       | cell   | cell    | cell    |
- * | The message replied to leaves the list   | cell   | no (10) | no (10) |
- * | ... then Cancel reply                    | cell   | no (10) | no (10) |
+ * | A refetch omits the replied-to thread     | cell   | no (10) | no (10) |
+ * | ... then Cancel reply and Reply again    | cell   | no (10) | no (10) |
  *
  * (on) marks a host move that keeps the same composer on screen at another address. A refused or
  * stopped draft never leaves its field there (another message's Reply is redirected onto it, and
  * the elsewhere row keeps it in the field with Send saying where it was written), so only the
  * typed draft needs the line.
  *
- * The two rows about the message replied to are a host move of another kind: the composer stays
- * where it is, and a refetch answers the messages without the one a kept reply answers, so the
- * Reply the kept line names is gone. The composer draws the reply itself then, saying the message
- * it answered is no longer listed, with Discard my draft, and on the issue's own address, where
- * Cancel reply takes it, with Use it here too.
+ * A refetch can omit a thread while its newest activity moves across a page cursor. The comment
+ * reader retains that thread, so its open card, the reply target and the reader's draft stay
+ * visible. Cancel reply and Reply again still recover the draft under that retained thread.
  *
  * (off) marks a host move that takes the composer off the screen. The reload row ends the whole
  * page, as any reload does (`endAsAReload`), and loads it again over the same tab: a new query
@@ -70,17 +68,14 @@ import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
 import type { MutationKey } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-
+import { movedThreads } from "../../__tests__/comment-fixture";
 import {
   alice,
   BODY,
   commentA,
   endAsAReload,
-  goneIn,
-  goneLead,
   HELD,
   type Held,
-  inTheTab,
   keptLineNaming,
   listTurn,
   movedNote,
@@ -120,8 +115,9 @@ const HOST = "docked composer";
 const DOCKED_KEY: MutationKey = ["conversation-composer", "CORE-1"];
 
 /** What the composer says of a stopped reply the reader took off its message with the
- *  composer's own control: a reply to a message is a message. */
-const MOVED_NOTE = movedNote("message", "as a reply");
+ *  composer's own control: every message is the comment with its id, so a reply to one is a
+ *  comment. */
+const MOVED_NOTE = movedNote("comment", "as a reply");
 
 /** What Send says while the host has the composer away from the issue its refused comment is for. */
 const WRITTEN_FOR_ISSUE =
@@ -155,15 +151,13 @@ const replyToA: ReplyTarget = {
   actor: alice,
   excerpt: "Message A",
   id: messageA.id,
-  parentKind: "message",
+  parentKind: "comment",
 };
 
 interface Page {
   readonly createComment: Mock<typeof api.createComment>;
-  readonly createMessage: Mock<typeof api.createMessage>;
-  /** Reads the issue's messages again, as a refetch does, and answers them without Message A:
-   *  its card, and its Reply with it, leave the list. */
-  readonly dropMessageA: () => Promise<void>;
+  /** Revalidates the comments after the server omits Message A, then after it returns. */
+  readonly revalidate: (includeA: boolean) => Promise<void>;
   /** Draws the Conversation again over the same client, as a reader coming back to the issue. */
   readonly mount: () => void;
   /** Ends the page as a reload does and loads it again over the same tab, signed in as the same
@@ -176,30 +170,31 @@ interface Page {
 }
 
 /**
- * The Conversation of CORE-1 over Message A and Message B, above the phone layout or, with
- * `phone`, on a phone, where Comment A is listed too. Every write the page makes is refused, so a
- * send pressed here comes back refused; `stopped`, when given, is sent through the held-send store
- * under the docked composer's name before the page is drawn and stopped once late, as the
- * reader's Stop trying does, so the composer mounts showing it. With `signedIn` the page is
- * signed in as the reader, as a reload row's is, so the tab keeps what it sends.
+ * The Conversation of CORE-1 over Message A and Message B, each the comment with its id, above
+ * the phone layout or, with `phone`, on a phone, where Comment A is listed too. Every write the
+ * page makes is refused, so a send pressed here comes back refused; `stopped`, when given, is sent
+ * through the held-send store under the docked composer's name before the page is drawn and
+ * stopped once late, as the reader's Stop trying does, so the composer mounts showing it. With
+ * `signedIn` the page is signed in as the reader, as a reload row's is, so the tab keeps what it
+ * sends.
  */
 async function openDocked(stopped?: SentRequest, phone = false, signedIn = false): Promise<Page> {
   const user = userEvent.setup();
   let queryClient = signedIn ? signedInAsReader(newQueryClient()) : newQueryClient();
   const reads = stubLists({
-    comments: phone ? [commentA] : [],
-    messages: [
-      { message: messageA, replies: [] },
-      { message: messageB, replies: [] },
+    comments: [
+      ...(phone ? [commentA] : []),
+      ...movedThreads([
+        { message: messageA, replies: [] },
+        { message: messageB, replies: [] },
+      ]),
     ],
   });
   const createComment = spyOn(api, "createComment");
-  const createMessage = spyOn(api, "createMessage");
   if (stopped !== undefined) {
-    await stopSend(queryClient, DOCKED_KEY, stopped, [createComment, createMessage]);
+    await stopSend(queryClient, DOCKED_KEY, stopped, [createComment]);
   }
   createComment.mockRejectedValue(REFUSAL);
-  createMessage.mockRejectedValue(REFUSAL);
   // Above the phone layout the page keeps the test DOM's own viewport, as it always has.
   const restoreViewport = phone ? stubViewport(PHONE_WIDTH) : () => {};
   let unmount = () => {};
@@ -211,15 +206,17 @@ async function openDocked(stopped?: SentRequest, phone = false, signedIn = false
   await listed();
   return {
     createComment,
-    createMessage,
-    dropMessageA: async () => {
-      reads.lists.messages = [{ message: messageB, replies: [] }];
-      await act(() => queryClient.invalidateQueries({ queryKey: ["issue-messages", "CORE-1"] }));
-      await waitFor(() =>
-        expect(document.querySelector('[data-turn="message:message-1"]')).toBe(null)
-      );
-    },
     mount,
+    revalidate: async (includeA) => {
+      reads.lists.comments = [
+        ...(phone ? [commentA] : []),
+        ...movedThreads([
+          ...(includeA ? [{ message: messageA, replies: [] }] : []),
+          { message: messageB, replies: [] },
+        ]),
+      ];
+      await act(() => queryClient.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
+    },
     reload: async () => {
       endAsAReload(unmount);
       unmount = () => {};
@@ -231,7 +228,6 @@ async function openDocked(stopped?: SentRequest, phone = false, signedIn = false
       unmount();
       restoreViewport();
       createComment.mockRestore();
-      createMessage.mockRestore();
       reads.restore();
     },
     unmount: () => unmount(),
@@ -242,17 +238,25 @@ async function openDocked(stopped?: SentRequest, phone = false, signedIn = false
 /** Waits for both messages to be listed. */
 async function listed(): Promise<void> {
   await waitFor(() =>
-    expect(document.querySelector('[data-turn="message:message-2"]')).not.toBe(null)
+    expect(document.querySelector('[data-turn="comment:message-2"]')).not.toBe(null)
   );
 }
 
 function turn(id: string): HTMLElement {
-  const element = document.querySelector<HTMLElement>(`[data-turn="message:${id}"]`);
+  const element = document.querySelector<HTMLElement>(`[data-turn="comment:${id}"]`);
   if (element === null) throw new Error(`expected ${id}'s turn`);
   return element;
 }
 
-const composer = () => screen.getByRole("form", { name: "Comment composer" });
+/** The docked composer. Messages A and B are comments, so each turn is a comment's card, which
+ *  can draw its thread's own reply box: the docked composer is the one form outside every turn. */
+function composer(): HTMLElement {
+  const docked = screen
+    .getAllByRole("form", { name: "Comment composer" })
+    .filter((form) => form.closest("[data-turn]") === null);
+  if (docked.length !== 1) throw new Error(`expected one docked composer, found ${docked.length}`);
+  return docked[0] as HTMLElement;
+}
 const field = () =>
   within(composer()).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
 
@@ -419,13 +423,13 @@ for (const held of HELD) {
     const page = await openDocked(held === "stopped" ? sentRequest(BODY, replyToA) : undefined);
     try {
       await holdAtReplyA(page, held);
-      const sent = page.createMessage.mock.calls.length;
+      const sent = page.createComment.mock.calls.length;
       await page.user.click(within(composer()).getByRole("button", { name: "Cancel reply" }));
       expect({
         note: note(),
         quoted: quoted(),
         retry: retryOffered(),
-        sent: page.createMessage.mock.calls.length,
+        sent: page.createComment.mock.calls.length,
         text: field().value,
       }).toEqual({ ...ownMoveOffReply[held], quoted: "none", sent, text: BODY });
     } finally {
@@ -557,70 +561,42 @@ for (const held of HELD) {
   });
 }
 
-// A refetch can answer the messages without the one a kept reply answers, and the kept line's
-// way back, that message's Reply, goes with it. The composer, still answering Message B, draws
-// the reply kept for Message A itself then, saying A is no longer listed, with Discard my draft,
-// which forgets it in the page and in the tab. On a reply it offers no Use it here.
-test(`${HOST} · the message replied to leaves the list · typed`, async () => {
-  const page = await openDocked(undefined, false, true);
+// A refetch can answer the Conversation without the thread a reply is open on, as its newest
+// activity moves across a page cursor. The reader keeps that thread, so its open card, the reply
+// target and the draft stay, through the refetch and the next one that holds the thread again.
+test(`${HOST} · a refetch omits the replied-to thread · typed`, async () => {
+  const page = await openDocked();
   try {
     await holdAtReplyA(page, "typed");
-    await reply(page.user, messageB.id);
-    const prefill = field().value;
-    await page.dropMessageA();
-    expect({ ...goneIn(composer()), kept: inTheTab(BODY), quoted: quoted() }).toEqual({
-      discard: true,
-      kept: true,
-      line: `${goneLead("message")}${BODY}`,
-      pressReply: false,
-      quoted: "B",
-      use: false,
-    });
-    await page.user.click(within(composer()).getByRole("button", { name: "Discard my draft" }));
-    const after = { ...goneIn(composer()), kept: inTheTab(BODY), quoted: quoted() };
-    expect({ ...after, text: field().value }).toEqual({
-      discard: false,
-      kept: false,
-      line: undefined,
-      pressReply: false,
-      quoted: "B",
-      text: prefill,
-      use: false,
-    });
+    await page.revalidate(false);
+    expect(turn(messageA.id)).toHaveTextContent("Message A");
+    expect(turn(messageA.id).querySelector("article")).toHaveAttribute("aria-expanded", "true");
+    expect({ quoted: quoted(), text: field().value }).toEqual({ quoted: "A", text: BODY });
+    await page.revalidate(true);
+    expect(turn(messageA.id).querySelector("article")).toHaveAttribute("aria-expanded", "true");
+    expect({ quoted: quoted(), text: field().value }).toEqual({ quoted: "A", text: BODY });
+    expect(page.createComment).not.toHaveBeenCalled();
   } finally {
     page.restore();
   }
 });
 
-// Cancel reply takes the composer to the issue's own address, where a reply whose message left
-// the list can go on as a comment: Use it here puts it in the field, which holds nothing of the
-// reader's own, and it is kept for Message A no longer, in the page or in the tab.
-test(`${HOST} · the message replied to leaves the list, then Cancel reply · typed`, async () => {
-  const page = await openDocked(undefined, false, true);
+// Under that refetch the reply goes on as any reply does: Cancel reply takes the draft to the
+// issue, the kept card's Reply answers Message A again, and Cancel reply brings the draft back.
+test(`${HOST} · a refetch omits the replied-to thread, then Cancel reply and Reply again · typed`, async () => {
+  const page = await openDocked();
   try {
     await holdAtReplyA(page, "typed");
-    await reply(page.user, messageB.id);
-    await page.dropMessageA();
+    await page.revalidate(false);
+    expect(turn(messageA.id).querySelector("article")).toHaveAttribute("aria-expanded", "true");
+    expect({ quoted: quoted(), text: field().value }).toEqual({ quoted: "A", text: BODY });
     await page.user.click(within(composer()).getByRole("button", { name: "Cancel reply" }));
-    expect({ ...goneIn(composer()), quoted: quoted(), text: field().value }).toEqual({
-      discard: true,
-      line: `${goneLead("message")}${BODY}`,
-      pressReply: false,
-      quoted: "none",
-      text: "",
-      use: true,
-    });
-    await page.user.click(within(composer()).getByRole("button", { name: "Use it here" }));
-    const after = { ...goneIn(composer()), kept: inTheTab(BODY), quoted: quoted() };
-    expect({ ...after, text: field().value }).toEqual({
-      discard: false,
-      kept: false,
-      line: undefined,
-      pressReply: false,
-      quoted: "none",
-      text: BODY,
-      use: false,
-    });
+    expect({ quoted: quoted(), text: field().value }).toEqual({ quoted: "none", text: BODY });
+    await reply(page.user, messageA.id);
+    expect(quoted()).toBe("A");
+    await page.user.click(within(composer()).getByRole("button", { name: "Cancel reply" }));
+    expect({ quoted: quoted(), text: field().value }).toEqual({ quoted: "none", text: BODY });
+    expect(page.createComment).not.toHaveBeenCalled();
   } finally {
     page.restore();
   }

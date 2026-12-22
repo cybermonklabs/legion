@@ -178,10 +178,10 @@ test("a comment of the issue or a check, named on the Verification view's addres
     ["?comment=head-b", "head-b"],
     [`#b-${CHECK}`, blockNodeId(VERIFICATION_SLUG, CHECK)],
   ] as const) {
-    // The messages read, which answers last: with it every read is held, and the view has told
-    // the stage whether it draws the node.
-    const messagesOut = Promise.withResolvers<[]>();
-    spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
+    // The asks read, which answers last: with it every read is held, and the view has told the
+    // stage whether it draws the node.
+    const asksOut = Promise.withResolvers<[]>();
+    spyOn(api, "listIssueAsks").mockReturnValue(asksOut.promise);
     const view = drawStage(after, { issue: verifiedIssue(), preset: "verification" });
     await waitFor(() =>
       expect(
@@ -189,7 +189,7 @@ test("a comment of the issue or a check, named on the Verification view's addres
         `the Verification view drew no row for ${after}; the stage drew ${drawnSlot(view)}`
       ).not.toBeNull()
     );
-    await act(async () => messagesOut.resolve([]));
+    await act(async () => asksOut.resolve([]));
     expect(drawnSlot(view), `the stage drew the outline in place of the view for ${after}`).toBe(
       "the view"
     );
@@ -489,10 +489,10 @@ test("the spec's blocks refused, a comment of the issue named on the Spec view's
     if (id === "artifact-spec") throw REFUSED;
     return [...(BLOCKS[id] ?? [])];
   });
-  // The messages read, which answers last: with it every read has settled, and the view has had
+  // The asks read, which answers last: with it every read has settled, and the view has had
   // its chance to tell the stage it draws no node.
-  const messagesOut = Promise.withResolvers<[]>();
-  spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
+  const asksOut = Promise.withResolvers<[]>();
+  spyOn(api, "listIssueAsks").mockReturnValue(asksOut.promise);
   const view = drawStage("?comment=head-b", { issue: verifiedIssue(), preset: "spec" });
   const line = await waitFor(() => {
     const drawn = [...view.container.querySelectorAll("[data-spec-body] [data-failed-read]")].find(
@@ -504,7 +504,7 @@ test("the spec's blocks refused, a comment of the issue named on the Spec view's
     ).toBeDefined();
     return drawn;
   });
-  await act(async () => messagesOut.resolve([]));
+  await act(async () => asksOut.resolve([]));
   await rowTakesFocus(
     view,
     SPEC_COMMENT_ROW,
@@ -551,24 +551,24 @@ test("the spec's blocks out, a comment of the issue named on the Spec view's add
 });
 
 // The Spec view lands on the row an address names until the reader's first act since they
-// followed the address, as the outline does. With the messages read out the stage puts the focus
+// followed the address, as the outline does. With the asks read out the stage puts the focus
 // on the statement's row, the view's tab stop, and the reader then presses a control outside the
-// stage, which takes the focus. Once the messages answer every read has settled, and the
+// stage, which takes the focus. Once the asks answer every read has settled, and the
 // comment's row is drawn without the focus: the control keeps it. Watched only from the landing's
 // start, the comment's row took the focus from the control.
 test("a press outside the stage before the Spec view's reads settle keeps the focus on the control pressed, off the comment's row the address names", async () => {
   answerVerificationReads();
-  const messagesOut = Promise.withResolvers<[]>();
-  spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
+  const asksOut = Promise.withResolvers<[]>();
+  spyOn(api, "listIssueAsks").mockReturnValue(asksOut.promise);
   const control = document.body.appendChild(document.createElement("button"));
   try {
     const view = drawStage("?comment=head-b", { issue: verifiedIssue(), preset: "spec" });
-    await rowTakesFocus(view, SPEC_STATEMENT_ROW, "the Spec view with the messages out");
+    await rowTakesFocus(view, SPEC_STATEMENT_ROW, "the Spec view with the asks out");
     act(() => {
       control.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
       control.focus();
     });
-    await act(async () => messagesOut.resolve([]));
+    await act(async () => asksOut.resolve([]));
     // The frame a landing asked for as the reads settled.
     await act(() => nextFrame());
     expect(

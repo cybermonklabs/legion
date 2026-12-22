@@ -9,10 +9,11 @@ const EDIT = "CommentEditBox | CommentEditBox <MentionComposer mutationKey={muta
 const REASONS = {
   1: "1. A box writes on the issue of the record it answers, and a record is one issue's: another issue's address draws another issue page with its own records, so no box of Threads moves from one issue to another.",
   2: "2. An open ask draws no box at its foot, since its answer box is the ask body's, which Dashboard's matrix holds (`draft-matrix.thread-item.test.tsx`), so the box at its foot first mounts once the ask settles, with nothing typed in it yet.",
-  3: "3. A record's kind is its thread's, which never changes, so each of its boxes writes a reply to a comment, a reply on an ask or a message for as long as the record is drawn.",
+  3: "3. A record's kind is its thread's, which never changes, so each of its boxes writes a reply to a comment or a reply on an ask for as long as the record is drawn.",
   4: "4. The editor opens over the comment's words as the record holds them when Edit is pressed: a newer body that lands while it is open is the editor's own case, which the edit matrix holds (`conversation/draft-matrix.edit.test.tsx`).",
   5: "5. Whether a page or a lookup holds the record, the record the view drew last while its thread moves between pages, and the choice it opens under change neither the record drawn nor its key (`key={opened.id}`), so a box open in it stays mounted with its draft.",
   6: "6. `addressActs` only stops a delayed record landing from focusing or scrolling after the reader acts (`OpenedRecord`); passing it through the slot and the view changes no composer's address, draft or mount.",
+  7: "7. The mention of an agent thread's root that a box names beside its draft (`threadMention`, `agentThreadOf`) goes into the request as the reply is sent (`ReplyTarget.thread`) and is never written into the draft, so a change of it moves no draft, address or mount of the box.",
 } as const;
 
 const oneIssue = { reason: REASONS[1] };
@@ -49,7 +50,6 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers(`${EDIT} | address prop | owner={owner}`, oneIssue),
   ...answers(`${EDIT} | lifetime | <MentionComposer mutationKey={mutationKey}>`, reloaded("edit")),
 
-  ...answers('OpenedRecord | CommentBox | conditional | !(record.kind === "message") ? …', oneKind),
   ...answers(
     // biome-ignore lint/suspicious/noTemplateCurlyInString: the census key contains the JSX key's source text.
     "OpenedRecord | CommentBox | key | <li key={`box-${post.id}`}>",
@@ -68,6 +68,9 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("OpenedRecord | CommentBox | address prop | onLeave={leave}", leaves),
   ...answers("OpenedRecord | CommentBox | address prop | parent={post}", goesFor("comment")),
   ...answers('OpenedRecord | CommentBox | address prop | parentKind="comment"', oneKind),
+  ...answers("OpenedRecord | CommentBox | address prop | thread={mention}", {
+    reason: REASONS[7],
+  }),
   ...answers(
     'OpenedRecord | CommentBox | address prop | sendKey={["threads-reply", record.id, post.id]}',
     goesFor("comment"),

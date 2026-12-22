@@ -117,7 +117,7 @@ function movedAnswer({ noun }: { readonly noun: string }) {
  * (`MentionComposer`) and the parts it draws say two or three, and in place of Dispatch's own
  * words of a refusal, which the box never draws. A word or a sentence the page keeps from that
  * composer is taken by import from the module that writes it for every composer, never copied:
- * why Send refuses a draft (`send_refusals`), the warning of a plain mode (`delivery.plain`),
+ * why Send refuses a draft (`send_refusals`),
  * the presses' commands and the joiner of the sessions a notice names (`commands`,
  * `titles_joiner`), the words an address is said in - its prepositions, and a reply's -
  * (`address`), why Stop trying takes no second press (`stopping_reason`), and what a send a
@@ -173,7 +173,6 @@ export const COMPOSER_ANSWER_WORDS = freeze({
         one: " advertises no delivery mode while its plugin cannot reach its conversation, so sending it records a failed attempt.",
       },
     },
-    plain: COMPOSER_WORDS.delivery.plain,
     unsupported: {
       after: COMPOSER_WORDS.delivery.unsupported.after,
       before: COMPOSER_WORDS.delivery.unsupported.before,

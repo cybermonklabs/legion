@@ -7,7 +7,7 @@ import type { UserState } from "../../api/types";
 import { stateForIssue } from "../issue/pins";
 import { useDwell } from "../shell/useDwell";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 /**
  * The issue's read mark, and the only writer of it (`user_issue_state.last_read_seq`, which the
@@ -47,9 +47,7 @@ export function IssueReadMark({ issueKey }: { issueKey: string }): ReactNode {
   // request, under the same key, not a second one.
   const asks = useQuery({ ...issueAsksQuery(issueKey), refetchOnMount: false });
   const comments = useQuery({ ...issueCommentsQuery(issueKey), refetchOnMount: false });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), refetchOnMount: false });
-  const outlineHeld =
-    asks.data !== undefined && comments.data !== undefined && messages.data !== undefined;
+  const outlineHeld = asks.data !== undefined && comments.data !== undefined;
   const [readThrough, setReadThrough] = useState<{
     readonly issueKey: string;
     readonly seq: number;

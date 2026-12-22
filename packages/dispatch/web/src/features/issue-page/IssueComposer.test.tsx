@@ -15,7 +15,6 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { jump, realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { answerRegistry, seedChunk } from "../../__tests__/registry-states";
 import { issueCollaborators, plannerAgent, searchResponse } from "../../__tests__/search-fixture";
 import { shownText } from "../../__tests__/shown-text";
@@ -31,7 +30,6 @@ import type {
   IssueAskRow,
   IssueCollaboratorAgent,
   IssueDetails,
-  MessageRead,
   SearchResult,
 } from "../../api/types";
 import {
@@ -74,7 +72,6 @@ import {
   KEY,
   keptLines,
   keptReplyLine,
-  messageNode,
   node,
   outline,
   outlineRewritten,
@@ -599,10 +596,10 @@ const KEPT_WORDS = "Words for a target that goes";
 /** The statement's words as a later version writes them, after `STATEMENT_REWRITTEN`. */
 const REWRITTEN_AGAIN = "The page draws **a single** box, at the foot.";
 
-/** The outline with a message of bob's after its other rows. */
+/** The outline with bob's carried message, now the comment with its id, after its other rows. */
 function messageOutline(): TreeNode {
   const root = outline();
-  return { ...root, children: [...root.children, messageNode("message-1", BOB, "A message")] };
+  return { ...root, children: [...root.children, commentNode("message-1", BOB, "A message")] };
 }
 
 /** What the box says, before the words of a reply it keeps for `author`'s post of `kind` that
@@ -628,8 +625,8 @@ const GONE_TARGETS = [
   {
     drawn: messageOutline,
     gone: () => outlineWithout("message-1", messageOutline()),
-    kept: keptReplyLine("bob", "message"),
-    lead: goneLead("message", "bob"),
+    kept: keptReplyLine("bob", "comment"),
+    lead: goneLead("comment", "bob"),
     name: "a reply kept for a message a read then deletes",
     row: "message-1",
   },
@@ -771,10 +768,10 @@ test("a statement draft that goes takes its kept line with it while drafts kept 
   await page.press(user, "spec#b-r1", "r");
   await waitFor(() => expect(page.writer().statement?.row).toBe("spec#b-r1"));
   expect({ aimed, back: { field: writeField().value, kept: keptLines() } }).toEqual({
-    aimed: [KEPT_FOR_STATEMENT, keptReplyLine("bob", "message"), KEPT_FOR_STATEMENT],
+    aimed: [KEPT_FOR_STATEMENT, keptReplyLine("bob", "comment"), KEPT_FOR_STATEMENT],
     back: {
       field: "On the first statement",
-      kept: [keptReplyLine("bob", "message"), KEPT_FOR_STATEMENT],
+      kept: [keptReplyLine("bob", "comment"), KEPT_FOR_STATEMENT],
     },
   });
 });
@@ -827,6 +824,43 @@ test("a Reply on a person's comment after one on an agent's takes the agent's me
   expect(key).toBe(KEY);
   expect(input).toEqual({ body: "Thanks", reply_to: "comment-1" });
   expect(draft).toBe("");
+});
+
+// A comment whose one mention names an agent heads an agent thread: the line's reply to it names
+// that mention beside the words, with no mention written in front of them, so a typed `/btw`
+// stays the words' first and picks the mode (`replyTargetOf`).
+test("a reply into an agent thread that begins with /btw goes as BTW to the root's one mention", async () => {
+  const user = userEvent.setup();
+  const target = `session:${PLANNER.id}`;
+  const createComment = stub(
+    spyOn(api, "createComment").mockResolvedValue(commentRecord("comment-9", ALICE, "Ship it."))
+  );
+  reads.comments.push(
+    commentRecord("comment-3", ALICE, "Run the relay checks", {
+      mentions: [{ delivery: "steer", session_id: PLANNER.id, target }],
+    })
+  );
+  const root = outline();
+  const page = renderPage(
+    {},
+    {
+      ...root,
+      children: [...root.children, commentNode("comment-3", ALICE, "Run the relay checks")],
+    }
+  );
+  await page.press(user, "comment-3", "r");
+  await waitFor(() => expect(writeField()).toHaveFocus());
+  expect(writeField().value, "the line wrote the root's mention in front of the words").toBe("");
+  await user.keyboard("/btw Ship it.{Enter}");
+  await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+  const [key, input] = createComment.mock.calls[0] ?? [];
+  expect(key).toBe(KEY);
+  expect(input).toEqual({
+    body: "Ship it.",
+    delivery: "btw",
+    mentions: [{ target }],
+    reply_to: "comment-3",
+  });
 });
 
 // The same finding: the line's control that writes on the issue instead, Escape, and `r` on a
@@ -1708,12 +1742,9 @@ async function boxStoppedReviewerDetail(aim: BoxAim): Promise<string> {
   return row.textContent ?? "";
 }
 
-// The box says of a role nobody holds what the line's write does with its mention, as the
-// issue's other composer does. A comment of the issue, a reply to a comment among them, keeps its
-// mention of the issue's own role for the role's next session within the listener's hour
-// (`keptForIssueRole` in the Go API): `stopped_role_kept`. A reply to a message is a message,
-// which reaches its one target alone, in a thread aimed at a session or at nobody, and a question
-// keeps its mentions as references and delivers to nobody: `stopped_role`, not told.
+// A carried message is the comment with its id. Replies to it keep a mention of the issue's
+// unheld role for its next session within the listener's hour, as every issue comment does.
+// A question keeps mentions as references and delivers to nobody.
 for (const [write, aim, words] of [
   ["a comment of the issue", async () => {}, "kept"],
   [
@@ -1728,26 +1759,26 @@ for (const [write, aim, words] of [
     "a reply to bob's message in a thread aimed at the planner",
     async (page, user) => {
       act(() => {
-        page.client.setQueryData(["issue-messages", KEY], [plannerThread()]);
+        page.client.setQueryData(["comments", KEY], [...reads.comments, plannerThread()]);
       });
       await page.press(user, "message-1", "r");
-      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "message")));
+      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "comment")));
     },
-    "not told",
+    "kept",
   ],
   [
     "a reply to bob's message in a thread aimed at nobody",
     async (page, user) => {
       act(() => {
         page.client.setQueryData(
-          ["issue-messages", KEY],
-          [{ ...plannerThread(), message: { ...plannerThread().message, target: null } }]
+          ["comments", KEY],
+          [...reads.comments, { ...plannerThread(), mentions: [] }]
         );
       });
       await page.press(user, "message-1", "r");
-      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "message")));
+      await waitFor(() => expect(targetWords()).toBe(replyingTo("bob", "comment")));
     },
-    "not told",
+    "kept",
   ],
   [
     "a question",
@@ -2457,15 +2488,14 @@ test("Send's reason drawn after a press goes when the box moves to another targe
   expect(shownText(composerBox())).not.toContain(empty);
 });
 
-// R3: the target line names the entry a reply answers by its author and the page's word for its
-// kind - a comment, a message, a question - and draws none of its words: the entry stands whole
-// in its own row, and the line is no place the page shortens a node's text.
+// The target line names a reply's entry by its author and kind without repeating its words.
+// A carried message is named as its comment, and the entry's full text stays in its own row.
 test("the target line names the entry by its author and its kind, and draws none of its words", async () => {
   const user = userEvent.setup();
   const page = renderPage({}, messageOutline());
   for (const { author, kind, row, words } of [
     { author: "bob", kind: "comment", row: "comment-1", words: "Earlier words" },
-    { author: "bob", kind: "message", row: "message-1", words: "A message" },
+    { author: "bob", kind: "comment", row: "message-1", words: "A message" },
     { author: "carol", kind: "ask", row: "ask-1", words: "Question ask-1?" },
   ] as const) {
     await page.press(user, row, "r");
@@ -3064,25 +3094,12 @@ async function drawn(words: string): Promise<void> {
   await waitFor(() => expect(composerBox().textContent ?? "").toContain(words));
 }
 
-/** The planner's thread as the issue's messages read sends it: bob's message to the session the
- *  registry lists as Planner, so a reply to it goes to that session in its thread's mode. */
-function plannerThread(): MessageRead {
-  return {
-    message: {
-      ...messageCorrectionFields(),
-      author: BOB,
-      body: "A message",
-      broadcast_id: null,
-      created_at: "2026-11-05T00:00:00Z",
-      deliveries: [],
-      id: "message-1",
-      in_reply_to: null,
-      issue_key: KEY,
-      reply_block: null,
-      target: `session:${PLANNER.id}`,
-    },
-    replies: [],
-  };
+/** Bob's carried post names the Planner as its one mention, so a reply names that mention
+ *  beside its words rather than inserting it before a leading delivery command. */
+function plannerThread(): CommentWithTrees {
+  return commentRecord("message-1", BOB, "A message", {
+    mentions: [{ delivery: "steer", session_id: PLANNER.id, target: `session:${PLANNER.id}` }],
+  });
 }
 
 /** The builder's session, which the registry lists beside the planner's as a second session a
@@ -3378,10 +3395,10 @@ test("every string the box draws, in each of its states, is a word or sentence o
     commentRecord("comment-2", ALICE, "My own words"),
   ];
 
-  // A mention of the planner while it advertises Aside alone, which a plain message goes in; BTW
-  // alone, which takes no plain message; nothing; and nothing this page knows. Then the message
-  // in BTW while it advertises Aside alone, and while it advertises Send alone, which leaves no
-  // mode to take instead.
+  // A mention of the planner while it advertises Aside alone, which a plain message (a Send) does
+  // not go in; BTW alone; nothing; and nothing this page knows. Then the message in BTW while it
+  // advertises Aside alone, and while it advertises Send alone, which leaves no mode to take
+  // instead.
   const { delivery } = COMPOSER_ANSWER_WORDS;
   page = renderPage();
   const advertises = (capabilities: string[]) =>
@@ -3389,7 +3406,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   await advertises(["aside"]);
   await user.click(writeField());
   await user.paste(`${PLANNER_SEED} status please`);
-  await drawn(delivery.plain.before);
+  await drawn(`${delivery.unsupported.instead.before}/aside`);
   found.push(...unlisted("a mention of a session that takes Aside alone"));
   await advertises(["btw"]);
   await drawn(delivery.unsupported.instead.before);
@@ -3411,8 +3428,8 @@ test("every string the box draws, in each of its states, is a word or sentence o
   cleanup();
 
   // Then two sessions, the planner and the builder: both taking Aside alone, which a plain
-  // message goes in, and the message in BTW; both advertising nothing; both nothing this page
-  // knows; and one of each, a cause of each kind.
+  // message (a Send) does not go in, and the message in BTW; both advertising nothing; both
+  // nothing this page knows; and one of each, a cause of each kind.
   page = renderPage();
   const bothAdvertise = (planner: string[], builder: string[]) =>
     listen(page.client, [plannerAgent({ capabilities: planner }), builderAgent(builder)]);
@@ -3420,7 +3437,7 @@ test("every string the box draws, in each of its states, is a word or sentence o
   await bothAdvertise(["aside"], ["aside"]);
   await user.click(writeField());
   await user.paste(`${PLANNER_SEED} ${BUILDER_MENTION} status please`);
-  await drawn(`${both}${delivery.plain.after.many}`);
+  await drawn(`${both}${delivery.unsupported.before.many}`);
   found.push(...unlisted("a mention of two sessions that take Aside alone", ["Builder"]));
   await user.keyboard("{Control>}a{/Control}{Backspace}");
   await user.paste(`/btw ${PLANNER_SEED} ${BUILDER_MENTION} status please`);
@@ -3446,7 +3463,9 @@ test("every string the box draws, in each of its states, is a word or sentence o
   // A reply in the planner's thread that holds a delivery command and nothing after it, which
   // Enter is refused for.
   page = renderPage({}, messageOutline());
-  await act(() => page.client.setQueryData(["issue-messages", KEY], [plannerThread()]));
+  await act(() =>
+    page.client.setQueryData(["comments", KEY], [...reads.comments, plannerThread()])
+  );
   await page.press(user, "message-1", "r");
   await waitFor(() => expect(writeField()).toHaveFocus());
   await user.keyboard("/btw ");
@@ -3738,7 +3757,7 @@ async function offeredModeWarnings(): Promise<string[]> {
   ]) {
     const page = renderPage({}, messageOutline());
     act(() => {
-      page.client.setQueryData(["issue-messages", KEY], [plannerThread()]);
+      page.client.setQueryData(["comments", KEY], [...reads.comments, plannerThread()]);
     });
     await listen(page.client, agents);
     if (reply) {

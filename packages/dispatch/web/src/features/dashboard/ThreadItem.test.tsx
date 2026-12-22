@@ -4,6 +4,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { movedMessage } from "../../__tests__/comment-fixture";
 import { answerRegistry } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type {
@@ -11,7 +12,6 @@ import type {
   AskWithTrees,
   CommentRead,
   CommentWithTrees,
-  MessageRead,
   MessageWithTrees,
   MyReplyRow,
   MyReplyThreadRow,
@@ -137,23 +137,28 @@ test("a comment thread draws its root, the unread write and the reply box, readi
   }
 });
 
-test("a message thread draws its root and the unread write, and links the message", async () => {
-  const read = {
-    message: message("m-root", "The tiles read the results.", BEFORE, PLANNER),
-    replies: [message("m-new", "The children from the issue read.", AFTER, PLANNER)],
-  } as unknown as MessageRead;
-  const getMessage = spyOn(api, "getMessage").mockResolvedValue(read);
-  const listIssueMessages = spyOn(api, "listIssueMessages");
-  spies.push(getMessage, listIssueMessages);
+// Every message is the comment with its id, so a message row draws that comment's thread and links
+// the comment.
+test("a message thread draws its root and the unread write, read and linked as the comment with its id", async () => {
+  const root = message("m-root", "The tiles read the results.", BEFORE, PLANNER);
+  const read: CommentRead = {
+    comment: movedMessage(root),
+    replies: [
+      movedMessage(message("m-new", "The children from the issue read.", AFTER, PLANNER), root),
+    ],
+  };
+  const getComment = spyOn(api, "getComment").mockResolvedValue(read);
+  const listComments = spyOn(api, "listComments");
+  spies.push(getComment, listComments);
   const view = draw(row("message", "m-root"));
   try {
     await screen.findByText("The children from the issue read.");
     expect(screen.getByText("The tiles read the results.")).toBeTruthy();
     expect(
       screen.getByRole("link", { name: DASHBOARD_WORDS.thread_link }).getAttribute("href")
-    ).toBe(`/issues/${KEY}/messages/m-root`);
-    expect(getMessage).toHaveBeenCalledWith(KEY, "m-root");
-    expect(listIssueMessages).not.toHaveBeenCalled();
+    ).toBe(`/issues/${KEY}/comments/m-root`);
+    expect(getComment).toHaveBeenCalledWith("m-root");
+    expect(listComments).not.toHaveBeenCalled();
   } finally {
     view.unmount();
   }
@@ -255,6 +260,40 @@ test("the reply control sends no agents read while its draft names nobody, and r
       )
     );
     expect(listAgents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+  }
+});
+
+// A thread whose root mentions one agent is an agent thread: a reply in it names that mention
+// beside its words, with nothing written in front of them, so a typed `/btw` stays the words'
+// first and picks the mode.
+test("a reply into an agent thread that begins with /btw goes as BTW to the root's one mention", async () => {
+  const user = userEvent.setup();
+  const target = `session:${PLANNER.id}`;
+  const read: CommentRead = {
+    comment: {
+      ...comment("c-agent", "Run the checks.", BEFORE, { id: READER, kind: "user" }),
+      mentions: [{ delivery: "steer", session_id: PLANNER.id, target }],
+    },
+    replies: [comment("c-agent-1", "They pass.", AFTER, PLANNER)],
+  };
+  spies.push(spyOn(api, "getComment").mockResolvedValue(read));
+  const { listAgentStates, listAgents } = answerRegistry([]);
+  const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
+  spies.push(listAgents, listAgentStates, createComment);
+  const view = draw(row("comment", "c-agent"));
+  try {
+    const box = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    expect(box.value, "the box wrote the root's mention in front of the words").toBe("");
+    await user.click(box);
+    await user.paste("/btw Ship it.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.slice(0, 2)).toEqual([
+      KEY,
+      { body: "Ship it.", delivery: "btw", mentions: [{ target }], reply_to: "c-agent" },
+    ]);
   } finally {
     view.unmount();
   }

@@ -49,9 +49,8 @@ import { addressNames } from "../refs/agent-registry";
 import { PHONE_VIEWPORT_QUERY, useDialog, useMediaQuery } from "../shell/useDialog";
 import { useDwell } from "../shell/useDwell";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
-import { quoteInto } from "../threads/quote-reply";
 import { useSendMarkOnce } from "../writes/useSendMarkOnce";
-import { CommentTurn, type IssueDocumentAddress, type QuoteReply } from "./ConversationCards";
+import { CommentTurn, type IssueDocumentAddress } from "./ConversationCards";
 import {
   type ConversationActions,
   type ConversationTurnProps,
@@ -183,16 +182,12 @@ export const ConversationTab = memo(function ConversationTab({
   }, [fetchNextPage, hasNextPage, isFetching, isFetchNextPageError]);
   const frontier = activityFrontier(comments.data, isFetchNextPageError);
   const commentRows = useCommentRows(comments.data);
-  const messages = useQuery({
-    queryKey: ["issue-messages", issueKey],
-    queryFn: () => api.listIssueMessages(issueKey),
-  });
   // Each version of each phase handoff, without its body; a card reads its body when expanded.
   const handoffs = useQuery({
     queryKey: ["handoffs", issueKey],
     queryFn: () => api.listHandoffs(issueKey),
   });
-  // The list is on the page once each of the four reads has answered its first time, the comments
+  // The list is on the page once each of the three reads has answered its first time, the comments
   // with their first page; until then `loading` hides it and withholds
   // `latestItemSeq`, so the two cannot drift apart. A read that failed hides nothing: the list
   // draws what the others returned and says which failed, so the first placement is spent on
@@ -204,7 +199,7 @@ export const ConversationTab = memo(function ConversationTab({
   // TanStack puts a failed read that holds no answer back to `pending` while it is fetched again
   // (a window focus, a Retry), and a list taken down for that would come back with the reader at
   // the top of the page and nothing to place them at the newest card (`e2e/phone-landing.e2e.ts`).
-  const loading = ![asks, comments, messages, handoffs].every((read) => read.isFetched);
+  const loading = ![asks, comments, handoffs].every((read) => read.isFetched);
   const issueState = stateForIssue(state, issueKey);
   const lastReadSeq = issueState.last_read_seq;
   // The watermark as a moment: the first event the reader has not read. One row - the list is
@@ -225,22 +220,18 @@ export const ConversationTab = memo(function ConversationTab({
       buildConversations({
         asks: asks.data ?? [],
         comments: commentRows,
-        messages: messages.data ?? [],
         handoffs: handoffs.data ?? [],
       }),
-    [asks.data, commentRows, handoffs.data, messages.data]
+    [asks.data, commentRows, handoffs.data]
   );
-  // The messages and comments the issue's reads hold, whatever the filter shows of them: a draft
-  // a composer keeps for one goes back by its Reply, and one kept for a reply the reads no longer
-  // hold is drawn itself (`ListedReplies`). Only once the messages and every page of the comments
-  // have answered: until then a reply the reads do not hold yet may be one they will, and a host
-  // that lists nothing lists every reply as standing (`MentionComposer`'s `listed`).
+  // The comments the issue's reads hold, whatever the filter shows of them: a draft a composer
+  // keeps for one goes back by its Reply, and one kept for a reply the reads no longer hold is
+  // drawn itself (`ListedReplies`). Only once every page of the comments has answered: until then
+  // a reply the reads do not hold yet may be one they will, and a host that lists nothing lists
+  // every reply as standing (`MentionComposer`'s `listed`).
   const listed = useMemo(
-    () =>
-      messages.data === undefined || comments.data === undefined || hasNextPage
-        ? undefined
-        : listedReplies(messages.data, commentRows),
-    [commentRows, comments.data, hasNextPage, messages.data]
+    () => (comments.data === undefined || hasNextPage ? undefined : listedReplies(commentRows)),
+    [commentRows, comments.data, hasNextPage]
   );
   const [filter, setFilter] = useState<ConversationFilter>("all");
   const isPhoneViewport = useMediaQuery(PHONE_VIEWPORT_QUERY);
@@ -281,10 +272,9 @@ export const ConversationTab = memo(function ConversationTab({
       focusConversation(focusItemId, {
         asks: asks.data ?? [],
         comments: commentRows,
-        messages: messages.data ?? [],
         handoffs: handoffs.data ?? [],
       }),
-    [asks.data, commentRows, focusItemId, handoffs.data, messages.data]
+    [asks.data, commentRows, focusItemId, handoffs.data]
   );
   // A refreshed comments page can narrow the frontier after older cards were already revealed.
   // Keep those cards eligible across every conversation kind; the reader's filter still applies.
@@ -368,23 +358,17 @@ export const ConversationTab = memo(function ConversationTab({
     },
   });
   const [ownSendCount, setOwnSendCount] = useState(0);
-  // The docked composer's reply. A message's Reply answers here at every width, and so does a
-  // comment's above the phone layout - the same shared composer and send name
-  // (`redirectedReplyTarget`'s doc comment explains why a Reply elsewhere while it holds a
-  // refusal redirects onto that comment or message instead of overwriting its draft). A reply a
-  // held send kept, drawn again as the Conversation mounts, takes no focus (`replyKept`).
+  // The docked composer's reply. A comment's Reply answers here above the phone layout - the same
+  // shared composer and send name (`redirectedReplyTarget`'s doc comment explains why a Reply
+  // elsewhere while it holds a refusal redirects onto that comment instead of overwriting its
+  // draft). A reply a held send kept, drawn again as the Conversation mounts, takes no focus
+  // (`replyKept`).
   const [replyTo, setReplyTo, replyKept] = useHeldReplyTo(sendKey);
   const beginReply = (target: ReplyTarget): boolean => {
     if (sendingNow()) return false;
     const reply = redirectedReplyTarget(store, sendKey, target);
     setReplyTo(reply);
     return reply.id === target.id;
-  };
-  // Quote reply on a message's words: the docked composer answers the message, and the words go
-  // at the end of what it holds (`threads/quote-reply.ts`). None while a send of the tab's is out:
-  // the cards offer it only while none is (`ConversationTurn`'s `composerSending`).
-  const quoteMessage: QuoteReply = (target, blocks) => {
-    if (beginReply(target)) quoteInto(sendKey, blocks);
   };
   // The thread composer shows in the thread its reply answers, unless the reader's Cancel reply
   // put it away there (`parked`).
@@ -431,7 +415,6 @@ export const ConversationTab = memo(function ConversationTab({
   const failures = [
     comments.isError && !isFetchNextPageError ? "Could not load the comments." : undefined,
     asks.isError ? "Could not load the questions." : undefined,
-    messages.isError ? "Could not load the messages." : undefined,
     handoffs.isError ? "Could not load the handoffs." : undefined,
   ].filter((failure) => failure !== undefined);
   const olderLeft = comments.data?.pages.at(-1)?.remaining ?? 0;
@@ -459,18 +442,17 @@ export const ConversationTab = memo(function ConversationTab({
     onFirstPlacement,
     ownSendCount,
   });
-  // The parties the cards' deliveries are aimed at - each message's target and each comment's
-  // mention deliveries - whose states the tab reads to judge each delivery's capabilities
-  // (`TabAgents`), and no other session.
+  // The parties the cards' deliveries are aimed at - each comment's mention deliveries - whose
+  // states the tab reads to judge each delivery's capabilities (`TabAgents`), and no other
+  // session.
   const deliveryTargets = useMemo(
     () =>
-      addressNames([
-        ...(messages.data ?? []).map((read) => read.message.target),
-        ...commentRows.flatMap((comment) =>
+      addressNames(
+        commentRows.flatMap((comment) =>
           (comment.deliveries ?? []).map((delivery) => delivery.target)
-        ),
-      ]),
-    [commentRows, messages.data]
+        )
+      ),
+    [commentRows]
   );
   // One store for the tab's life, which the context below hands down unchanged: a change of the
   // delivery targets' rows (`TabAgents`, which reads them) or the boundary tells the components
@@ -615,7 +597,6 @@ export const ConversationTab = memo(function ConversationTab({
     openPhoneThread: phone.open,
     phoneReply: phone.beginReply,
     pin: pinConversation,
-    quote: quoteMessage,
     reply: beginReply,
     retryCommentAction: commentActions.retryItem,
     setEditing,
@@ -631,7 +612,6 @@ export const ConversationTab = memo(function ConversationTab({
       openPhoneThread: (rootId) => actionsNow.current.openPhoneThread(rootId),
       phoneReply: (target) => actionsNow.current.phoneReply(target),
       pin: (id) => actionsNow.current.pin(id),
-      quote: (target, blocks) => actionsNow.current.quote(target, blocks),
       reply: (target) => actionsNow.current.reply(target),
       retryCommentAction: () => actionsNow.current.retryCommentAction(),
       setEditing: (rootId, id) => actionsNow.current.setEditing(rootId, id),
@@ -702,7 +682,7 @@ export const ConversationTab = memo(function ConversationTab({
         >
           {/* Mounted, and hidden, while a phone thread covers it: its draft, a send it has out, that
             send's refusal and its reply are all still there on Back. A closed issue takes comments
-            and message replies, so it shows and sends there as on an open one (`closed` hides only
+            and their replies, so it shows and sends there as on an open one (`closed` hides only
             the kinds a closed issue refuses). `contents`, so the composer's own box stays the one
             that sticks. The thread composer's Cancel reply puts its draft here (`intake`). */}
           <div className="contents" hidden={phoneThread !== undefined}>
@@ -722,7 +702,7 @@ export const ConversationTab = memo(function ConversationTab({
               }}
               owner={{ issueKey, kind: "issue" }}
               replyKept={replyKept}
-              replyParent={replyParentOf(replyTo, commentRows, messages.data ?? [])}
+              replyParent={replyParentOf(replyTo, commentRows)}
               replyTo={replyTo}
             />
           </div>
@@ -905,7 +885,7 @@ export const ConversationTab = memo(function ConversationTab({
                     }}
                     owner={{ issueKey, kind: "issue" }}
                     replyKept={phone.replyKept}
-                    replyParent={replyParentOf(phone.replyTo, commentRows, messages.data ?? [])}
+                    replyParent={replyParentOf(phone.replyTo, commentRows)}
                     replyTo={phone.replyTo}
                   />
                 </div>

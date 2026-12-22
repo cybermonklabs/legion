@@ -128,15 +128,22 @@ test("a block no node carries, named on the Decisions view's address, draws the 
   ).toBeNull();
 });
 
+/** Holds the results read, which no row of the Decisions view comes from, so it answers last: with
+ *  it every read is held. Returns what answers it with no check. */
+function heldResults(): () => void {
+  const out = Promise.withResolvers<Awaited<ReturnType<typeof api.getIssueResults>>>();
+  spyOn(api, "getIssueResults").mockReturnValue(out.promise);
+  return () => out.resolve({ checks: [], issue: KEY, verification_artifact_id: "" });
+}
+
 // A comment the tree holds, named beside the Decisions view, is the view's to land on: it draws the
 // comment as a row before its parts, with the focus on it, and the stage keeps the view once every
 // read is held.
 test("a comment the tree holds, named beside the Decisions view, keeps the view, with the focus on the comment's row", async () => {
   const comments = spyOn(api, "listComments").mockResolvedValue([...TWO_THREADS]);
-  // The messages read, which answers last: with it every read is held, and the view has told the
+  // The results read, which answers last: with it every read is held, and the view has told the
   // stage whether its tree draws the comment.
-  const messagesOut = Promise.withResolvers<[]>();
-  spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
+  const answerResults = heldResults();
   try {
     const view = drawStage("?comment=reply-b");
     await waitFor(() =>
@@ -144,7 +151,7 @@ test("a comment the tree holds, named beside the Decisions view, keeps the view,
         "reply-b"
       )
     );
-    await act(async () => messagesOut.resolve([]));
+    await act(async () => answerResults());
     expect(drawnSlot(view), "the stage drew the outline in place of the view").toBe("the view");
     expect(focusedRow(), "the focus left the comment's row").toBe("reply-b");
   } finally {
@@ -209,10 +216,9 @@ test("a person's write-up of an answered question, named on the Decisions view's
   specHoldsWriteUp();
   const asks = spyOn(api, "listIssueAsks").mockResolvedValue([...ASKED]);
   const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(WRITE_UP);
-  // The messages read, which answers last: with it every read is held, and the view has told the
+  // The results read, which answers last: with it every read is held, and the view has told the
   // stage whether its tree draws the write-up.
-  const messagesOut = Promise.withResolvers<[]>();
-  spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
+  const answerResults = heldResults();
   try {
     const view = drawStage("#b-writeup");
     await waitFor(() =>
@@ -221,7 +227,7 @@ test("a person's write-up of an answered question, named on the Decisions view's
         `the write-up's address left the focus elsewhere; the stage drew ${drawnSlot(view)}`
       ).toBe("ask-answered")
     );
-    await act(async () => messagesOut.resolve([]));
+    await act(async () => answerResults());
     expect(drawnSlot(view), "the stage drew the outline in place of the view").toBe("the view");
     expect(focusedRow(), "the focus left the question's row").toBe("ask-answered");
     expect(
@@ -585,10 +591,9 @@ test("under the Decisions view and words, a fragment the browser changes under o
     ...WRITE_UP,
     entries: [entryOf(decision("d1")), ...(WRITE_UP.entries ?? [])],
   });
-  // The decisions read the view's entries come from reads the comments, so the messages read is
+  // The decisions read the view's entries come from reads the comments, so the results read is
   // the one held: it answers last, and with it every read the tree is built from is held.
-  const messagesOut = Promise.withResolvers<[]>();
-  spyOn(api, "listIssueMessages").mockReturnValue(messagesOut.promise);
+  const answerResults = heldResults();
   const decisions = `${presetPath(KEY, "decisions")}?q=flag`;
   const view = drawAtBrowserEntry(`${decisions}#b-d1`, issueDetails());
   await rowTakesFocus(
@@ -596,7 +601,7 @@ test("under the Decisions view and words, a fragment the browser changes under o
     `[data-decisions-body] [data-node-row][data-node-id="${decisionNode("d1").id}"]`,
     "the decision's fragment"
   );
-  await act(async () => messagesOut.resolve([]));
+  await act(async () => answerResults());
   expect(drawnSlot(view), "the decision's fragment drew the outline in place of the view").toBe(
     "the view"
   );

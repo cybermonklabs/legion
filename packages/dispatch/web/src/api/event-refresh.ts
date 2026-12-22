@@ -10,7 +10,7 @@ import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
 import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
-  agentMessagesQuery,
+  agentCommentsQuery,
   architectureSourcesQuery,
   inboxQuery,
   inboxThreadsKey,
@@ -24,6 +24,7 @@ import {
 } from "./queries";
 import { answeredNotFound, type RefreshCheck, type RefreshTarget } from "./query-refresh";
 import type {
+  AgentCommentRow,
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeIssueRef,
@@ -41,7 +42,6 @@ import type {
   IssueReferenceSummary,
   IssueReferencesAnswer,
   IssueSummary,
-  MessageRead,
   MyRepliesResponse,
   MyReplyRow,
   ReferenceQuestions,
@@ -254,6 +254,12 @@ function payloadStrings(event: DispatchEvent, key: string): readonly string[] | 
   return Array.isArray(value)
     ? value.filter((item): item is string => typeof item === "string")
     : undefined;
+}
+
+/** The items of the payload's `key` list; none where it holds no list. */
+function payloadArray(event: DispatchEvent, key: string): readonly unknown[] {
+  const value = payloadValue(event, key);
+  return Array.isArray(value) ? value : [];
 }
 
 /** A list read's rows, as the reader that holds the query wrote them; none for a query with no
@@ -578,13 +584,17 @@ function appendAskReads(targets: RefreshTarget[], event: DispatchEvent): void {
   }
 }
 
-// A comment event names the comment (a delivery receipt as `comment_id`), the root it replies to,
-// whose read carries its replies, and the ask whose thread holds it. An edit rewrites the
-// comment's blocks, so every read of one of them; a reply that names a block moves that block's
-// read, which lists the reply.
+// A comment event names the comment (a delivery receipt, a take and a withdrawal as
+// `comment_id`), the root it replies to, whose read carries its replies, and the ask whose thread
+// holds it. An edit rewrites the comment's blocks, so every read of one of them; a reply that
+// names a block moves that block's read, which lists the reply.
 function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): void {
   const id =
-    event.type === "comment.delivery" ? event.payload.comment_id : payloadString(event, "id");
+    event.type === "comment.delivery" ||
+    event.type === "comment.accepted" ||
+    event.type === "comment.withdrawn"
+      ? event.payload.comment_id
+      : payloadString(event, "id");
   if (id !== undefined) {
     targets.push({ queryKey: ["comment", id] });
     if (event.type === "comment.edited" || event.type === "comment.deleted") {
@@ -600,6 +610,35 @@ function appendCommentReads(targets: RefreshTarget[], event: DispatchEvent): voi
     targets.push({ queryKey: ["ask", askID] }, { queryKey: ["ask-thread", askID] });
   }
   appendRepliedBlock(targets, event);
+}
+
+/**
+ * The Agents page's conversations a comment event moves: the Agents page lists under a session
+ * each post of its direct conversation (`direct_session_id`), each comment that mentions it, and
+ * each comment one of whose attempts reached it, so the event refreshes the conversation of each
+ * session it names in those: its direct session, each session it mentions, and the target and
+ * session of the attempt a receipt, a take or a withdrawal is about. A withdrawal also looks for
+ * the post in every other cached conversation (`appendWithdrawalConversations`).
+ */
+function appendCommentConversations(targets: RefreshTarget[], event: DispatchEvent): void {
+  const direct = payloadString(event, "direct_session_id");
+  if (direct !== undefined) appendAgentConversation(targets, `session:${direct}`);
+  if (event.type === "comment.withdrawn") {
+    appendWithdrawalConversations(targets, event.payload.session_id, event.payload.comment_id);
+  }
+  if (event.type === "comment.accepted") {
+    appendAgentConversation(targets, `session:${event.payload.session_id}`);
+  }
+  if (event.type === "comment.delivery") {
+    appendAgentConversation(targets, event.payload.target);
+    if (event.payload.session_id !== null) {
+      appendAgentConversation(targets, `session:${event.payload.session_id}`);
+    }
+  }
+  for (const mention of payloadArray(event, "mentions")) {
+    const target = field(mention, "target");
+    if (typeof target === "string") appendAgentConversation(targets, target);
+  }
 }
 
 /**
@@ -804,12 +843,15 @@ function movesOpenAsks(event: DispatchEvent): boolean {
   );
 }
 
-// The events that change a comment thread: creation, deliveries, lifecycle, suggestion
-// verdicts, and a cascaded anchor refresh (a document version orphaned or re-anchored it).
+// The events that change a comment thread: creation, deliveries, a session's take of an attempt
+// and a stop's withdrawal of one, lifecycle, suggestion verdicts, and a cascaded anchor refresh
+// (a document version orphaned or re-anchored it).
 function isCommentLikeEvent(event: DispatchEvent): boolean {
   return (
     event.type === "comment.created" ||
     event.type === "comment.delivery" ||
+    event.type === "comment.accepted" ||
+    event.type === "comment.withdrawn" ||
     event.type === "comment.answered" ||
     event.type === "comment.resolved" ||
     event.type === "comment.reopened" ||
@@ -843,7 +885,7 @@ function movesInboxRows(event: DispatchEvent): boolean {
 // resolved) belongs to no conversation on that page.
 function agentConversationKey(target: string | undefined): readonly unknown[] | undefined {
   if (target?.startsWith("session:") && target.length > "session:".length) {
-    return agentMessagesQuery(target.slice("session:".length)).queryKey;
+    return agentCommentsQuery(target.slice("session:".length)).queryKey;
   }
   return undefined;
 }
@@ -858,35 +900,35 @@ function appendAgentConversation(targets: RefreshTarget[], target: string | unde
 function appendWithdrawalConversations(
   targets: RefreshTarget[],
   sessionId: string,
-  messageId: string
+  postId: string
 ): void {
   targets.push(
-    { exact: true, queryKey: agentMessagesQuery(sessionId).queryKey },
+    { exact: true, queryKey: agentCommentsQuery(sessionId).queryKey },
     {
       queryKey: ["agents"],
-      // A reply may be shown under a root aimed at another session. The receipt names
-      // the message, not the root, so look for it in the other cached conversations.
+      // A reply may be shown under a root posted to another session. The receipt names the post,
+      // not the root, so look for it in the other cached conversations.
       when: (data, { queryKey }) => {
         const session = queryKey[1];
         if (
           queryKey.length !== 3 ||
-          queryKey[2] !== "messages" ||
+          queryKey[2] !== "comments" ||
           typeof session !== "string" ||
           session === sessionId ||
           !Array.isArray(data)
         ) {
           return false;
         }
-        const reads = data as readonly MessageRead[];
-        for (let index = 0; index < reads.length; index += 1) {
-          const read = reads[index];
-          if (read === undefined) continue;
-          if (read.message.id === messageId) return true;
-          const { replies } = read;
+        const rows = data as readonly AgentCommentRow[];
+        for (let index = 0; index < rows.length; index += 1) {
+          const row = rows[index];
+          if (row === undefined) continue;
+          if (row.id === postId) return true;
+          const { replies } = row;
           if (replies == null) continue;
           for (let replyIndex = 0; replyIndex < replies.length; replyIndex += 1) {
             const reply = replies[replyIndex];
-            if (reply !== undefined && reply.id === messageId) return true;
+            if (reply !== undefined && reply.id === postId) return true;
           }
         }
         return false;
@@ -905,6 +947,50 @@ function isMessageEvent(event: DispatchEvent): boolean {
     event.type === "message.edited" ||
     event.type === "message.deleted"
   );
+}
+
+/** The comment reads a stored or a base process's message event moves, since every message is a
+ *  comment with the same id: the read of the message's id (`message_id` on a receipt, a take and
+ *  a withdrawal), the read of the message it answers, which carries its replies, and, for an edit
+ *  or a delete, every read of its blocks under either kind's node. */
+function appendMovedPostReads(targets: RefreshTarget[], event: DispatchEvent): void {
+  const id = payloadString(event, "id") ?? payloadString(event, "message_id");
+  if (id !== undefined) {
+    targets.push({ queryKey: ["comment", id] });
+    if (event.type === "message.edited" || event.type === "message.deleted") {
+      targets.push(itemBlockReads("message", id), itemBlockReads("comment", id));
+    }
+  }
+  const answered = payloadString(event, "in_reply_to");
+  if (answered !== undefined) {
+    targets.push({ queryKey: ["comment", answered] });
+  }
+}
+
+/**
+ * What an event of a direct conversation moves beside the session's own conversation, whether a
+ * comment of this build or a message of the build before writes it: every recipient of a
+ * broadcast holds a post of its own direct conversation, so every event that moves a broadcast's
+ * recipient table arrives here. The open broadcast views are refreshed by key prefix rather than
+ * by threading a broadcast id through the post, delivery and reply payloads; nothing else is
+ * keyed under ["broadcast"], and the queries only exist while a broadcast page is mounted. A reply
+ * in a direct conversation can be unread for its asker, and the count lives in the viewer's
+ * per-agent state, which only an answer moves. The Inbox's Agent rows are the post that opens one
+ * and the reply that makes it unread, and `thread_logins` names the root's author, whose row it
+ * is.
+ */
+function directConversationTargets(
+  event: DispatchEvent,
+  viewer: string | undefined
+): RefreshTarget[] {
+  const targets: RefreshTarget[] = [{ queryKey: ["broadcast"] }];
+  if (event.type === "message.answered" || event.type === "comment.answered") {
+    targets.push({ queryKey: userAgentStateQuery().queryKey });
+  }
+  if (movesInboxThreads(event, viewer)) {
+    targets.push({ queryKey: myRepliesKey });
+  }
+  return targets;
 }
 
 // The writes that fire a `user_threads` trigger - a comment, a session's reply to a mention
@@ -1624,6 +1710,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   }
   if (isCommentLikeEvent(event)) {
     appendCommentReads(targets, event);
+    appendCommentConversations(targets, event);
   }
   if (movesInboxRows(event)) {
     targets.push(...INBOX_AND_ASK_COUNTS);
@@ -1812,23 +1899,22 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       }
       targets.push({ queryKey });
     }
-    // Every recipient of a broadcast holds an issue-less targeted message, so every event
-    // that moves a broadcast's recipient table arrives here. The open broadcast views are
-    // refreshed by key prefix rather than by threading a broadcast id through the message,
-    // delivery and reply payloads; nothing else is keyed under ["broadcast"], and the
-    // queries only exist while a broadcast page is mounted. A reply in a direct conversation can
-    // be unread for its asker, and the count lives in the viewer's per-agent state; every reply
-    // row is written with a message.answered event, so only that event can move the count.
-    //
-    // The Inbox's Agent rows are the same two writes: the message that opens one and the reply
-    // that makes it unread. `thread_logins` names the thread root's author, whose row it is.
-    targets.push({ queryKey: ["broadcast"] });
-    if (event.type === "message.answered") {
-      targets.push({ queryKey: userAgentStateQuery().queryKey });
-    }
-    if (movesInboxThreads(event, viewer)) {
-      targets.push({ queryKey: myRepliesKey });
-    }
+    appendMovedPostReads(targets, event);
+    targets.push(...directConversationTargets(event, viewer));
+    return targets;
+  }
+  // A direct post names no issue and no document: the session whose conversation it is owns it
+  // (`direct_session_id`). So does a carried post to a role that no session has taken yet, which
+  // names none of the three.
+  if (
+    event.issue_key === null &&
+    (event.artifact_id === null || event.artifact_id === undefined) &&
+    isCommentLikeEvent(event)
+  ) {
+    const targets: RefreshTarget[] = [];
+    appendCommentReads(targets, event);
+    appendCommentConversations(targets, event);
+    targets.push(...directConversationTargets(event, viewer));
     return targets;
   }
   if (event.issue_key === null) {
@@ -2098,6 +2184,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       targets.push({ queryKey: ["artifact", document] });
     }
     appendCommentReads(targets, event);
+    appendCommentConversations(targets, event);
     appendMyAnswers(targets, event);
     appendPersonPages(targets, event);
     appendDocumentPanel(targets, event);
@@ -2117,17 +2204,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
         appendAgentConversation(targets, threadTarget);
       }
     }
-    // Every message read of the issue (a reference to a message, which shows the thread under
-    // its root): a reply changes its root's read, and a payload need not name the root.
-    targets.push({ queryKey: ["issue-messages", key] }, { queryKey: ["issue-message", key] });
-    // An edit and a delete rewrite the message's blocks, so every read of one of them, as a
-    // comment's own edit does (`itemBlockReads`).
-    if (event.type === "message.edited" || event.type === "message.deleted") {
-      const id = payloadString(event, "id");
-      if (id !== undefined) {
-        targets.push(itemBlockReads("message", id));
-      }
-    }
+    // Every message is a comment with the same id, which the issue's comment list holds: a
+    // message a process of the build before appends moves the comment reads of its id.
+    targets.push({ queryKey: ["comments", key] });
+    appendMovedPostReads(targets, event);
     appendRepliedBlock(targets, event);
     return targets;
   }

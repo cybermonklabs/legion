@@ -2,12 +2,12 @@ import { type Mock, spyOn } from "bun:test";
 
 import { api } from "../../api/client";
 
-/** Pinned's reads of the issue's questions, comments and messages (`emptyDetailsReads`), which a
- *  case asserts on or answers with the items its pins name. */
+/** Pinned's reads of the issue's questions and comments (`emptyDetailsReads`), which a case
+ *  asserts on or answers with the items its pins name. Every message is a comment with the same
+ *  id, so the comments hold every pinned message. */
 export interface PinReads {
   readonly asks: Mock<typeof api.listIssueAsks>;
   readonly comments: Mock<typeof api.listComments>;
-  readonly messages: Mock<typeof api.listIssueMessages>;
 }
 
 /** Pinned's reads (`pinReads`), the reader's state read (`getMyState`), which answers the issue
@@ -44,7 +44,6 @@ export function emptyDetailsReads(): DetailsReads {
   const pinReads: PinReads = {
     asks: spyOn(api, "listIssueAsks").mockResolvedValue([]),
     comments: spyOn(api, "listComments").mockResolvedValue([]),
-    messages: spyOn(api, "listIssueMessages").mockResolvedValue([]),
   };
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({
     "CORE-1": { dismissed: [], last_read_seq: 0, pinned: false, seq: 0 },

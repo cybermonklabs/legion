@@ -53,7 +53,7 @@ import {
 } from "./page-words";
 import { TAB_STOP_ROW } from "./tree-focus";
 import { nodesInOrder } from "./tree-keys";
-import { issueCommentsQuery, issueMessagesQuery } from "./useIssueTree";
+import { issueCommentsQuery } from "./useIssueTree";
 
 /** The kinds the line writes, as its chips before Send, in this order: a comment, which is on at
  *  first, and a question, which is an ask of the issue with no options (R2). A later part adds a
@@ -421,12 +421,11 @@ function WriteLine({
   writer: OutlineWriter;
 }): ReactNode {
   const { reply, statement } = writer;
-  // The issue's comments and messages as the outline reads them, under its keys and kept fresh as
-  // it keeps them (`OutlineWriterProvider`), so they cost no request of their own: the post a reply
+  // The issue's comments as the outline reads them, under its key and kept fresh as it keeps
+  // them (`OutlineWriterProvider`), so they cost no request of their own: the post a reply
   // answers as it stands now, which tells the composer a post its author deleted while the line
   // was open (`MentionComposer`'s `replyParent`).
   const comments = useQuery({ ...issueCommentsQuery(issueKey), ...EVENT_FRESH });
-  const messages = useQuery({ ...issueMessagesQuery(issueKey), ...EVENT_FRESH });
   // A statement's comment carries the statement's document, its whole words and its row alone,
   // never the author a Reply aimed the line with, so a send held over a refusal or a reload
   // stores those three fields and nothing more.
@@ -542,7 +541,7 @@ function WriteLine({
       outline={look}
       owner={owner}
       replyKept={writer.replyKept}
-      replyParent={replyParentOf(reply, comments.data ?? [], messages.data ?? [])}
+      replyParent={replyParentOf(reply, comments.data ?? [])}
       replyTo={reply}
     />
   );

@@ -1,9 +1,4 @@
-import type {
-  AskThreadPage,
-  AskThreadRow,
-  CommentThreadPage,
-  MessageThreadPage,
-} from "@legion/contracts";
+import type { AskThreadPage, AskThreadRow, CommentThreadPage } from "@legion/contracts";
 import {
   type InfiniteData,
   type Mutation,
@@ -23,6 +18,7 @@ import type { ReferenceTargetsAnswer } from "./queries";
 import { replaceQueryData } from "./query-client";
 import type {
   Actor,
+  AgentCommentRow,
   Artifact,
   ArtifactVersionContent,
   AskThread,
@@ -37,8 +33,6 @@ import type {
   IssueDetails,
   IssueReferencesAnswer,
   MessageEventPayload,
-  MessageRead,
-  MessageWithTrees,
   MyAnswerRow,
   MyAnswersResponse,
   MyRepliesResponse,
@@ -94,17 +88,16 @@ type RefusalWrite = (refusal: ApiError, post: CorrectedPost) => ApiError | undef
 
 /** The writer of an ask's thread, by its own read (`["ask", id]`) or the Inbox's
  *  (`askThreadQuery`): its thread's replies. */
-const askThreadWrite = ofKind("comment", (answer, post) =>
-  markedAskThread(answer as AskThread, post)
-);
+const askThreadWrite: FamilyWrite = (answer, post) => markedAskThread(answer as AskThread, post);
 
 /**
- * Every query family whose answer holds a comment or an issue message, or a copy of one's body or
- * marks, with what a correction writes into it (`markCorrectedPost`). A family is named as census
- * query C-Q1 names it (class C of the surface census): the key's first
- * element, and its second where the key writes one as a string, joined by a space
- * (`["references", "to", …]` is `references to`). Every family the web app's source keys a query
- * under is here or in `NO_POST_FAMILIES`, and nothing else is in either
+ * Every query family whose answer holds a comment, or a copy of one's body or marks, with what a
+ * correction writes into it (`markCorrectedPost`). Every message is a comment with the same id, so
+ * a message's correction - a stored `message.*` event, or one a base process appends - writes
+ * into the comment copies too. A family is named as census query C-Q1 names it (class C of the
+ * surface census): the key's first element, and its second where the key writes one as a string,
+ * joined by a space (`["references", "to", …]` is `references to`). Every family the web app's
+ * source keys a query under is here or in `NO_POST_FAMILIES`, and nothing else is in either
  * (`corrected-post-families.test.ts`).
  */
 export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
@@ -113,18 +106,17 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   /** An Inbox thread's ask (`askThreadQuery`): its thread's replies. */
   "ask-thread": askThreadWrite,
   /** An issue's asks (`["asks", key, …]`), each with its thread where the read asked for it. */
-  asks: ofKind("comment", markedAskRows),
-  /** A session's conversation (`agentMessagesQuery`, `["agents", session, "messages"]`), which
-   *  lists each issue message sent to it; `["agents"]` itself lists the sessions. */
-  agents: ofKind("message", (answer, post, queryKey) =>
-    queryKey[2] === "messages" ? markedMessageReads(answer, post) : undefined
-  ),
+  asks: markedAskRows,
+  /** A session's conversations (`agentCommentsQuery`, `["agents", session, "comments"]`): each
+   *  root post with its replies; `["agents"]` itself lists the sessions. */
+  agents: (answer, post, queryKey) =>
+    queryKey[2] === "comments" ? markedAgentRows(answer, post) : undefined,
   /** A document's own read (`["artifact", id]`), the name of each of its versions among it, a
    *  read of one version (`["artifact", id, "version", n]`, and `["artifact", id, n]` where a
    *  reference pins version n) with that version's name, its comments
    *  (`["artifact", id, "comments"]`) and its asks with their threads (`["artifact", id, "asks"]`);
    *  the document's other reads hold no post. */
-  artifact: ofKind("comment", (answer, post, queryKey) => {
+  artifact: (answer, post, queryKey) => {
     if (queryKey.length === 2) {
       return withRenamedVersion(answer as Artifact, post);
     }
@@ -136,14 +128,14 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
       default:
         return renamedVersionRead(answer as ArtifactVersionContent, post, queryKey);
     }
-  }),
+  },
   /** A project document read by its project and slug (`["artifact-ref", "<project>/<slug>"]`):
    *  the name of each of its versions. */
-  "artifact-ref": ofKind("comment", (answer, post) => withRenamedVersion(answer as Artifact, post)),
+  "artifact-ref": (answer, post) => withRenamedVersion(answer as Artifact, post),
   /** A comment's read (`["comment", id]`): the comment and its replies. */
-  comment: ofKind("comment", (answer, post) => markedCommentRead(answer as CommentRead, post)),
+  comment: (answer, post) => markedCommentRead(answer as CommentRead, post),
   /** An issue's comments, or a document's on it (`["comments", key, …]`). */
-  comments: ofKind("comment", markedComments),
+  comments: markedComments,
   /** An issue's event log (`["events", key]`, pages), its unread line and head, and the margin's
    *  pinned events: each event of the post's own that carries its body. */
   events: (answer, post) => {
@@ -153,7 +145,7 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
       : markEach(rowsOf<DispatchEvent>(answer), marked);
   },
   /** The Inbox's ask rows (`inboxQuery`, `["inbox"]`), each with its thread. */
-  inbox: ofKind("comment", markedAskRows),
+  inbox: markedAskRows,
   /** An issue's details (`["issue", key]`): the name of each version of each of its documents.
    *  Its references read (`["issue", key, "references"]`, the Artifacts tab's): each row of
    *  `links` and `linked_from` whose node is the post or a block of it, which the row names by the
@@ -169,19 +161,11 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
       ? markedIssueReferences(answer as IssueReferencesAnswer, post)
       : undefined;
   },
-  /** A message's read (`["issue-message", key, id]`): the message and its replies. */
-  "issue-message": ofKind("message", (answer, post) =>
-    markedMessageRead(answer as MessageRead, post)
-  ),
-  /** An issue's messages (`["issue-messages", key]`) and the margin's pinned ones
-   *  (`["issue-messages", key, "margin-pinned", …]`). */
-  "issue-messages": ofKind("message", markedMessageReads),
   /** The reader's answers and ask replies (`["me", "answers"]`, pages): each reply's body. */
-  "me answers": ofKind("comment", (answer, post) =>
+  "me answers": (answer, post) =>
     isPages<MyAnswersResponse>(answer)
       ? markedPages(answer, (page) => markedAnswerPage(page, post))
-      : undefined
-  ),
+      : undefined,
   /** The reader's thread rows (`["me", "replies", …]`): the Inbox's, what they dismissed (pages),
    *  each owner's unread set and the count's one-row page. */
   "me replies": (answer, post) =>
@@ -220,23 +204,15 @@ export const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
  */
 const THREADS_PAGE_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
   /** Threads' ask pages (`askThreadsQuery`, `["asks", key, "threads", …]`). */
-  asks: ofKind("comment", (answer, post, queryKey) =>
+  asks: (answer, post, queryKey) =>
     isPages<AskThreadPage>(answer)
       ? markedPages(answer, (page) => markedAskThreadPage(page, post))
-      : CORRECTED_POST_FAMILIES.asks(answer, post, queryKey)
-  ),
+      : CORRECTED_POST_FAMILIES.asks(answer, post, queryKey),
   /** Threads' comment pages (`commentThreadsQuery`, `["comments", key, "threads", …]`). */
-  comments: ofKind("comment", (answer, post, queryKey) =>
+  comments: (answer, post, queryKey) =>
     isPages<CommentThreadPage>(answer)
       ? markedPages(answer, (page) => markedCommentThreadPage(page, post))
-      : CORRECTED_POST_FAMILIES.comments(answer, post, queryKey)
-  ),
-  /** Threads' message pages (`messageThreadsQuery`, `["issue-messages", key, "threads", …]`). */
-  "issue-messages": ofKind("message", (answer, post, queryKey) =>
-    isPages<MessageThreadPage>(answer)
-      ? markedPages(answer, (page) => markedMessageThreadPage(page, post))
-      : CORRECTED_POST_FAMILIES["issue-messages"](answer, post, queryKey)
-  ),
+      : CORRECTED_POST_FAMILIES.comments(answer, post, queryKey),
 };
 
 /**
@@ -882,13 +858,6 @@ function correctedPost(event: DispatchEvent): CorrectedPost | undefined {
   };
 }
 
-/** `write` for a family whose answers hold posts of `kind` alone: a post of the other kind has no
- *  copy there. */
-function ofKind(kind: CorrectedPost["kind"], write: FamilyWrite): FamilyWrite {
-  return (answer, post, queryKey) =>
-    post.kind === kind ? write(answer, post, queryKey) : undefined;
-}
-
 /** `items` with each item `mark` answers for in its place, or undefined where it answers for
  *  none of them (or there are none), so an answer holding no copy of the post is written
  *  nothing. */
@@ -1130,56 +1099,17 @@ function markedAnswerRow(row: MyAnswerRow, post: CorrectedPost): MyAnswerRow | u
   return { ...row, reply: { ...kept, ...deletionMarks(post.mark.deletion), body: "" } };
 }
 
-/** `message` as a read answers it once `post`, a message, is corrected: the post itself, or a
- *  reply quoting a block of it; undefined for any other message. */
-function markedMessage(
-  message: MessageWithTrees,
-  post: CorrectedPost
-): MessageWithTrees | undefined {
-  const block = markedReplyBlock(message.reply_block, post);
-  if (message.id !== post.id) {
-    return block === undefined ? undefined : { ...message, reply_block: block };
-  }
-  if (post.mark.kind === "edited") {
-    return { ...message, edited_at: editedAfter(message.edited_at, post.mark.at) };
-  }
-  const { body_tree: _tree, ...kept } = message;
-  return {
-    ...kept,
-    body: "",
-    deleted_at: post.mark.deletion.at,
-    deleted_by: post.mark.deletion.by,
-  };
-}
-
-/** A message's read, the message and its replies, once `post` is corrected; undefined where it
- *  holds no copy of the post. */
-function markedMessageRead(read: MessageRead, post: CorrectedPost): MessageRead | undefined {
-  const root = markedMessage(read.message, post);
-  const replies = markEach(read.replies, (reply) => markedMessage(reply, post));
-  return root === undefined && replies === undefined
-    ? undefined
-    : { ...read, message: root ?? read.message, replies: replies ?? read.replies };
-}
-
-/** A list of message reads - an issue's messages, or a session's conversation - once `post`, a
- *  message, is corrected; undefined where none holds a copy of the post. */
-function markedMessageReads(answer: unknown, post: CorrectedPost): MessageRead[] | undefined {
-  return markEach(rowsOf<MessageRead>(answer), (read) => markedMessageRead(read, post));
-}
-
-/** One page of Threads' message threads (`messageThreadsQuery`) once `post` is corrected: each
- *  thread's root and replies, as a message's read is written (`markedMessageRead`), with its
- *  `last_activity_at` as it was; undefined where no thread holds a copy of the post. */
-function markedMessageThreadPage(
-  page: MessageThreadPage,
-  post: CorrectedPost
-): MessageThreadPage | undefined {
-  const threads = markEach(page.threads, (thread) => {
-    const read = markedMessageRead(thread, post);
-    return read === undefined ? undefined : { ...thread, ...read };
+/** A session's conversations (`agentCommentsQuery`) once `post` is corrected: each root post and
+ *  its replies, as a comment's read is written (`markedCommentRead`); undefined where none holds a
+ *  copy of the post. */
+function markedAgentRows(answer: unknown, post: CorrectedPost): AgentCommentRow[] | undefined {
+  return markEach(rowsOf<AgentCommentRow>(answer), (row) => {
+    const root = markedComment(row, post);
+    const replies = markEach(row.replies, (reply) => markedComment(reply, post));
+    return root === undefined && replies === undefined
+      ? undefined
+      : { ...row, ...root, replies: replies ?? row.replies };
   });
-  return threads === undefined ? undefined : { ...page, threads };
 }
 
 /** The events whose payload is a post of each kind with its body, which the server's read of the

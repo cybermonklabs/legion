@@ -2,6 +2,7 @@ import { beforeAll, expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactElement, type ReactNode } from "react";
+import { movedThreads } from "../../__tests__/comment-fixture";
 import { countEngineParses } from "../../__tests__/display-trees";
 import type {
   Artifact,
@@ -2294,19 +2295,19 @@ test("the issue's own node carries who opened it", () => {
   expect(buildIssueTree({ issue: issueDetails([]) }).author).toEqual({ id: "alice", kind: "user" });
 });
 
-// R1: the conversation is one order. The comments and the messages are two reads, each
-// counting from zero, so a message sent today drawn among yesterday's comments would be the
-// reader reading the conversation out of order.
+// R1: the conversation is one order: a turn sent today drawn among yesterday's comments would be
+// the reader reading the conversation out of order. A message is the comment with its id, so it is
+// among the comments (`movedThreads`).
 test("the conversation's turns are drawn by the time each was made", () => {
   const root = buildIssueTree({
     comments: [
       comment("c0", "2026-11-04T09:00:00Z"),
       comment("c1", "2026-11-04T10:00:00Z"),
       comment("c2", "2026-11-04T11:00:00Z"),
+      // An id that sorts before every comment's, so a tie broken by id would draw it first.
+      ...movedThreads([thread("a-message", "2026-11-05T09:00:00Z")]),
     ],
     issue: issueDetails([]),
-    // An id that sorts before every comment's, so a tie broken by id would draw it first.
-    messages: [thread("a-message", "2026-11-05T09:00:00Z")],
   });
 
   expect(root.children.map((child) => child.id)).toEqual(["c0", "c1", "c2", "a-message"]);
@@ -2408,16 +2409,16 @@ test("a deleted comment keeps its place and holds the deleted line, and no word 
   expect(nodeOf(root, "c0")?.text).toBe("Comment c0.");
 });
 
-// R3 of dispatch://INFRA-1523: a message its author deleted is the same: its place, the deleted
-// line, no reading. A session's delete names the session as `AgentName` does before the agent
-// registry answers, by its short id, never by its raw id; a delete whose read names nobody says
-// so with no name.
+// R3 of dispatch://INFRA-1523: a post written as a message and deleted by its author is the same:
+// its place, the deleted line, no reading. A session's delete names the session as `AgentName`
+// does before the agent registry answers, by its short id, never by its raw id; a delete whose
+// read names nobody says so with no name.
 test("a deleted message keeps its place and holds the deleted line, and no word of its body", () => {
   const sent = thread("m1", "2026-11-04T10:00:00Z");
   const unnamed = thread("m2", "2026-11-04T11:00:00Z");
   const root = buildIssueTree({
     issue: issueDetails([]),
-    messages: [
+    comments: movedThreads([
       thread("m0", "2026-11-04T09:00:00Z"),
       {
         ...sent,
@@ -2433,7 +2434,7 @@ test("a deleted message keeps its place and holds the deleted line, and no word 
         ...unnamed,
         message: { ...unnamed.message, deleted_at: "2026-11-05T13:00:00Z", deleted_by: null },
       },
-    ],
+    ]),
   });
 
   expect(root.children.map((child) => child.id)).toEqual(["m0", "m1", "m2"]);
@@ -2482,12 +2483,12 @@ test("an edited comment keeps its words and its reading, and carries when it was
   expect(unedited !== undefined && "editedAt" in unedited).toBe(false);
 });
 
-// R2 of dispatch://INFRA-1523: a message its author edited is the same.
+// R2 of dispatch://INFRA-1523: a post written as a message and edited by its author is the same.
 test("an edited message keeps its words and its reading, and carries when it was edited", () => {
   const sent = thread("m1", "2026-11-04T10:00:00Z");
   const root = buildIssueTree({
     issue: issueDetails([]),
-    messages: [
+    comments: movedThreads([
       {
         ...sent,
         message: {
@@ -2497,7 +2498,7 @@ test("an edited message keeps its words and its reading, and carries when it was
         },
       },
       thread("m2", "2026-11-04T11:00:00Z"),
-    ],
+    ]),
   });
 
   expect(turnMarks(nodeOf(root, "m1"))).toEqual({
@@ -3246,14 +3247,21 @@ test("a thread no person wrote in is no node, and one a person replied in is dra
   const daemon = thread("daemon", "2026-11-04T15:00:00Z");
   const root = buildIssueTree({
     asks: [question("ask-1")],
-    comments: [status, among, answer, joined, person, underAsk],
-    issue: issueDetails([]),
-    messages: [
-      {
-        ...daemon,
-        message: { ...daemon.message, author: { id: "legion-daemon:CORE", kind: "session" } },
-      },
+    comments: [
+      status,
+      among,
+      answer,
+      joined,
+      person,
+      underAsk,
+      ...movedThreads([
+        {
+          ...daemon,
+          message: { ...daemon.message, author: { id: "legion-daemon:CORE", kind: "session" } },
+        },
+      ]),
     ],
+    issue: issueDetails([]),
   });
 
   for (const id of ["status", "among", "answer", "daemon"]) {
@@ -3264,11 +3272,12 @@ test("a thread no person wrote in is no node, and one a person replied in is dra
   expect(placementsOf(root, "under-ask").map((one) => one.parent)).toEqual(["ask-1"]);
 });
 
-// Root R37: a message thread only Threads draws (`agents-only.ts`'s `isThreadsOnly`) is no node of
-// the outline, neither its root nor any reply of it: an agent's note no person answered, and a
-// thread between agents, which no person wrote in. A thread a person wrote in is the
-// conversation's, an agent's turns in it included, whether a person answered an agent's note or
-// began the thread, and the thread the Legion daemon began stays the history's.
+// Root R37 under the comment rule (spec, "The web app"): a thread written as messages is placed as
+// every comment thread is. A thread only agents wrote in is no node of the outline, neither its
+// root nor any reply of it: an agent's note no person answered, and a thread between agents. A
+// thread a person wrote in is the conversation's, an agent's turns in it included, whether a
+// person answered an agent's note or began the thread, and the thread the Legion daemon began
+// stays the history's (`agents-only.ts`, `historyIds`).
 test("an agent's note no person answered and a thread between agents are no node, and a note a person answered and a thread a person began are drawn whole", () => {
   const planner = { id: "planner", kind: "session" as const };
   const reviewer = { id: "reviewer", kind: "session" as const };
@@ -3308,7 +3317,7 @@ test("an agent's note no person answered and a thread between agents are no node
       replies: [entry("daemon-reply", "2026-11-04T12:10:00Z", alice, { in_reply_to: "daemon" })],
     },
   ];
-  const root = buildIssueTree({ issue: issueDetails([]), messages });
+  const root = buildIssueTree({ comments: movedThreads(messages), issue: issueDetails([]) });
 
   for (const id of ["note", "note-agent", "between", "between-reply", "daemon", "daemon-reply"]) {
     expect(nodeOf(root, id), `${id} is drawn in the outline`).toBeUndefined();
@@ -3342,7 +3351,7 @@ test("an agent's reply under an approval request is no node until a person repli
   expect(nodeOf(root, "quiet"), "the agents' reply is drawn in the outline").toBeUndefined();
   expect(placementsOf(root, "asked").map((one) => one.parent)).toEqual([KEY]);
   expect(placementsOf(root, "answered").map((one) => one.parent)).toEqual([KEY]);
-  const landing = (id: string) => historyItem({ id, kind: "item" }, comments, undefined, asks);
+  const landing = (id: string) => historyItem({ id, kind: "item" }, comments, asks);
   expect(landing("quiet")).toBe("quiet");
   expect(landing("asked")).toBeUndefined();
 });
@@ -3984,11 +3993,15 @@ test("a node holds the server's reading of its text where its read sends one", (
   const message = thread("m1", "2026-11-05T10:00:00Z");
   const root = buildIssueTree({
     asks: [{ ...question, question_tree: readingOf("ask") }],
-    comments: [{ ...comment("c1", "2026-11-05T09:00:00Z"), body_tree: readingOf("comment") }],
+    comments: [
+      { ...comment("c1", "2026-11-05T09:00:00Z"), body_tree: readingOf("comment") },
+      ...movedThreads([
+        { ...message, message: { ...message.message, body_tree: readingOf("message") } },
+      ]),
+    ],
     coverage: coverage([requirement("r1", "The **first**.")]),
     decisions: decisions([decision("d1", "## Keep it", [], readingOf("decision"))]),
     issue: issueDetails([spec, checks]),
-    messages: [{ ...message, message: { ...message.message, body_tree: readingOf("message") } }],
     results: checkedResults([{ blockId: "c1", results: [recorded("res-1", "A control.")] }]),
   });
 
@@ -4009,7 +4022,7 @@ test("a node holds the server's reading of its text where its read sends one", (
     tree: readingOf("comment"),
   });
   expect(held("m1")).toEqual({
-    source: { id: "m1", issue: KEY, kind: "message" },
+    source: { id: "m1", issue: KEY, kind: "comment" },
     tree: readingOf("message"),
   });
   for (const id of [blockNodeId(SPEC, "r1"), blockNodeId(VERIFICATION, "c1"), "res-1"]) {

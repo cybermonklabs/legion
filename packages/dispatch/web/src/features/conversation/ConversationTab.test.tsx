@@ -18,7 +18,11 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
+import {
+  commentDeliveryFields,
+  commentThreadPage,
+  movedThreads,
+} from "../../__tests__/comment-fixture";
 import { correction, EDITED_AT, expectReadKept } from "../../__tests__/correction-feed";
 import { displayTree } from "../../__tests__/display-trees";
 import {
@@ -350,10 +354,10 @@ test("the read mark watches the newest conversation alone, and only while the ta
   const viewport = installIntersectionObserver();
   const stub = stubLists({
     head: [headEvent(7)],
-    messages: [
+    comments: movedThreads([
       thread(message("message-1", { created_at: "2026-09-09T00:00:00Z" })),
       thread(message("message-2", { created_at: "2026-09-09T00:05:00Z" })),
-    ],
+    ]),
   });
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, false, queryClient));
@@ -365,8 +369,8 @@ test("the read mark watches the newest conversation alone, and only while the ta
     );
 
     view.rerender(tab({ "CORE-1": issueState() }, true, queryClient));
-    const newest = view.container.querySelector('[data-turn="message:message-2"]');
-    const older = view.container.querySelector('[data-turn="message:message-1"]');
+    const newest = view.container.querySelector('[data-turn="comment:message-2"]');
+    const older = view.container.querySelector('[data-turn="comment:message-1"]');
     await waitFor(() => expect(viewport.observed()).toContain(newest as Element));
     expect(viewport.observed()).not.toContain(older as Element);
   } finally {
@@ -380,7 +384,7 @@ test("Conversation holds Reply while its composer sends", async () => {
   const user = userEvent.setup();
   const sent = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(sent.promise);
-  const stub = stubLists({ messages: [thread(message("message-1"))] });
+  const stub = stubLists({ comments: movedThreads([thread(message("message-1"))]) });
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
@@ -412,39 +416,43 @@ test("Conversation holds Reply while its composer sends", async () => {
   }
 });
 
+// A message is the comment with its id, and its replies are its thread's: once the thread is
+// expanded, a reply that names a passage quotes it, and says so once the passage is removed; one
+// that names none sits under the root it answers and quotes nothing.
 test("a message reply that names a passage quotes it, and says so once the passage is removed", async () => {
+  const user = userEvent.setup();
   const passage = {
     block_id: "b2",
-    node: "message/message-1#b2",
-    ref: "dispatch://CORE-1/message/message-1#b-b2",
+    node: "comment/message-1#b2",
+    ref: "dispatch://CORE-1/comment/message-1#b-b2",
     removed: false,
     text: "Beta.",
   };
   const reply = (id: string, overrides: Partial<Message>) =>
     message(id, { created_at: "2026-09-09T00:01:00Z", in_reply_to: "message-1", ...overrides });
   const stub = stubLists({
-    messages: [
+    comments: movedThreads([
       thread(message("message-1", { body: "Alpha.\n\nBeta." }), [
         reply("message-2", { body: "Agreed.", reply_block: passage }),
         reply("message-3", { body: "Still?", reply_block: { ...passage, removed: true } }),
         reply("message-4", { body: "All of it.", reply_block: null }),
       ]),
-    ],
+    ]),
   });
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
-  const turn = (id: string) => view.container.querySelector(`[data-turn="message:${id}"]`);
 
   try {
-    await screen.findByText("Agreed.");
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    const item = async (words: string) =>
+      (await screen.findByText(words)).closest("[data-reply]") as HTMLElement;
+    const agreed = await item("Agreed.");
     await waitFor(() =>
-      expect(turn("message-2")?.textContent).toContain("Replying to alice's passage — Beta.")
+      expect(agreed.textContent).toContain("Replying to alice's passage — Beta.")
     );
-    expect(turn("message-3")?.textContent).toContain(
-      "Replying to alice's passage — This passage was removed."
-    );
-    expect(turn("message-3")?.textContent).not.toContain("Beta.");
-    // A reply that names no block quotes the whole parent, as before.
-    expect(turn("message-4")?.textContent).toContain("Replying to alice — Alpha.");
+    const still = await item("Still?");
+    expect(still.textContent).toContain("Replying to alice's passage — This passage was removed.");
+    expect(still.textContent).not.toContain("Beta.");
+    expect((await item("All of it.")).textContent).not.toContain("Replying to");
   } finally {
     view.unmount();
     stub.restore();
@@ -459,10 +467,10 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
   const originalGetMyState = api.getMyState;
   const originalPutIssueState = api.putIssueState;
   const stub = stubLists({
-    messages: [
+    comments: movedThreads([
       thread(message("message-1", { created_at: "2026-09-09T00:00:00Z" })),
       thread(message("message-2", { created_at: "2026-09-09T00:05:00Z" })),
-    ],
+    ]),
   });
   const queryClient = newQueryClient();
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
@@ -500,10 +508,10 @@ test("each refused pin is retried on its own, over the state Dispatch holds", as
     ).toBe(true);
     for (const write of writes.rows()) act(() => writes.retry(write.id));
     await waitFor(() => expect(writes.rows()).toEqual([]));
-    // A card built from `/messages` has no event id at all: it pins under its own id.
+    // A card built from the comment list has no event id at all: it pins under its own id.
     expect([...saved].sort()).toEqual([
-      "pinned_items:message:message-1",
-      "pinned_items:message:message-2",
+      "pinned_items:comment:message-1",
+      "pinned_items:comment:message-2",
     ]);
   } finally {
     unmount?.();
@@ -527,11 +535,13 @@ const STACKED_CARD_HEIGHT = 100;
  */
 async function readsOfOneScroll(cards: number): Promise<{ focused: Element; read: unknown[] }> {
   const stub = stubLists({
-    messages: Array.from({ length: cards }, (_, index) =>
-      thread(
-        message(`message-${index}`, {
-          created_at: new Date(Date.UTC(2026, 8, 9) + index * 1000).toISOString(),
-        })
+    comments: movedThreads(
+      Array.from({ length: cards }, (_, index) =>
+        thread(
+          message(`message-${index}`, {
+            created_at: new Date(Date.UTC(2026, 8, 9) + index * 1000).toISOString(),
+          })
+        )
       )
     ),
   });
@@ -597,10 +607,22 @@ test(
   })
 );
 
+/** The author a comment card's byline names (`AgentName`): not the reply composer's quote of it,
+ *  nor a recipient its mention list names. */
+function bylineAuthor(turn: Element | null): HTMLElement {
+  const found = [...(turn?.querySelectorAll<HTMLElement>("[data-agent-name]") ?? [])].find(
+    (name) =>
+      name.closest("form") === null && name.closest('[aria-label="Mention deliveries"]') === null
+  );
+  if (found === undefined) throw new Error("the card's byline names no author");
+  return found;
+}
+
 test("agent authors render the registry title and fall back to a short id", async () => {
+  const user = userEvent.setup();
   const stub = stubLists({
     agents: [agent("0123456789abcdef", "Planner")],
-    messages: [
+    comments: movedThreads([
       thread(
         message("message-1", {
           author: { id: "0123456789abcdef", kind: "session" },
@@ -613,15 +635,24 @@ test("agent authors render the registry title and fall back to a short id", asyn
           created_at: "2026-09-09T00:05:00Z",
         })
       ),
-    ],
+    ]),
   });
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
     const turns = await screen.findByRole("list", { name: "Conversation turns" });
-    await within(turns).findByText("Planner");
-    expect(within(turns).getByText("session:fedcba98…")).toBeTruthy();
+    // A message is the comment with its id, whose thread names its authors once it is open.
+    for (const expand of await within(turns).findAllByRole("button", { name: "Expand thread" })) {
+      await user.click(expand);
+    }
+    const turn = (id: string) => view.container.querySelector(`[data-turn="comment:${id}"]`);
+    await waitFor(() => expect(bylineAuthor(turn("message-1")).textContent).toBe("Planner"));
+    expect(within(bylineAuthor(turn("message-1"))).getByRole("link")).toHaveAttribute(
+      "href",
+      "/agents/0123456789abcdef/live"
+    );
+    expect(bylineAuthor(turn("message-2")).textContent).toBe("session:fedcba98…");
   } finally {
     view.unmount();
     stub.restore();
@@ -658,23 +689,24 @@ test("a comment from Dispatch's system actor shows its author", async () => {
   }
 });
 
-// A closed issue takes a message's retry and replies, so its card offers them as an open one does.
-test("offers targeted-message retries and Reply on a closed issue", async () => {
+// A closed issue takes a message's retry and replies, so its card offers them as an open one does:
+// the message is the comment with its id, and its attempt a mention row's.
+test("offers a message's mention Retry and Reply on a closed issue", async () => {
   const stub = stubLists({
-    messages: [
+    comments: movedThreads([
       thread(
         message("message-1", {
           deliveries: [attempt({ error: `${NO_LIVE_SESSION} s1`, state: "failed" })],
           target: "session:s1",
         })
       ),
-    ],
+    ]),
   });
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient, true));
 
   try {
-    await screen.findByText(new RegExp(`Failed: ${NO_LIVE_SESSION} s1`));
+    await screen.findByText(new RegExp(`failed · ${NO_LIVE_SESSION} s1`));
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     const turns = screen.getByRole("list", { name: "Conversation turns" });
     expect(within(turns).getByRole("button", { name: "Reply" })).toBeTruthy();
@@ -686,10 +718,11 @@ test("offers targeted-message retries and Reply on a closed issue", async () => 
 
 // A failed attempt that carries an envelope id was failed by the session's own error reply
 // after Dispatch recorded the send (`rowAnsweredWithError`); that attempt gets a mode change,
-// not a same-mode Retry whose repeated key the stream has already stored.
-test("a targeted message its session answered with an error offers a mode change, not Retry", async () => {
+// not a same-mode Retry whose repeated key the stream has already stored. A message's attempt is
+// a mention row of the comment with its id.
+test("a message's attempt its session answered with an error offers a mode change, not Retry", async () => {
   const stub = stubLists({
-    messages: [
+    comments: movedThreads([
       thread(
         message("message-1", {
           deliveries: [
@@ -698,13 +731,15 @@ test("a targeted message its session answered with an error offers a mode change
           target: "session:s1",
         })
       ),
-    ],
+    ]),
   });
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    await screen.findByText(`Failed: side turn failed. ${answeredWithErrorGuidance("card")}`);
+    await screen.findByText(
+      wholeText(`session:s1… · failed · side turn failed. ${answeredWithErrorGuidance("mention")}`)
+    );
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Use Send instead" })).toBeTruthy();
   } finally {
@@ -785,8 +820,8 @@ test("a mention its session answered with an error is pointed at a new comment, 
 // A delete ends each send of its post still pending, with its own words, and Dispatch refuses
 // every new delivery of a deleted post (409 POST_DELETED). So the attempt a comment's delete
 // ended reads the delete's words alone, never that it failed, with no Retry, while a standing
-// comment's failed mention still reads as failed and keeps its Retry; and a deleted targeted
-// message's card says the delete ended it and offers neither Retry nor a mode change.
+// comment's failed mention still reads as failed and keeps its Retry; and a deleted message, the
+// comment with its id, reads its attempt the same way and offers neither Retry nor a mode change.
 test("an attempt a post's delete ended offers no Retry or mode change, and a standing post's still does", async () => {
   const deletion = { deleted_at: "2026-09-20T00:05:00Z", deleted_by: alice };
   const stub = stubLists({
@@ -816,16 +851,16 @@ test("an attempt a post's delete ended offers no Retry or mode change, and a sta
         ],
         mentions: [{ delivery: "btw", session_id: "reviewer", target: "session:reviewer" }],
       }),
-    ],
-    messages: [
-      thread(
-        message("message-1", {
-          ...deletion,
-          body: "",
-          deliveries: [attempt({ error: DELETED_POST_DELIVERY_ERROR, state: "failed" })],
-          target: "session:s1",
-        })
-      ),
+      ...movedThreads([
+        thread(
+          message("message-1", {
+            ...deletion,
+            body: "",
+            deliveries: [attempt({ error: DELETED_POST_DELIVERY_ERROR, state: "failed" })],
+            target: "session:s1",
+          })
+        ),
+      ]),
     ],
   });
   const queryClient = newQueryClient();
@@ -841,9 +876,9 @@ test("an attempt a post's delete ended offers no Retry or mode change, and a sta
         `session:reviewer… · failed · reviewer failed. ${safeRetryGuidance("mention", "reviewer failed")}`
       )
     );
-    const card = (await screen.findByText("Ended by the post's delete")).closest(
-      "[data-turn]"
-    ) as HTMLElement;
+    const card = (
+      await screen.findByText(wholeText("session:s1… · Ended by the post's delete"))
+    ).closest("[data-turn]") as HTMLElement;
     expect(within(card).queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(within(card).queryByRole("button", { name: /instead/ })).not.toBeInTheDocument();
     // The one Retry on the page is the standing comment's.
@@ -854,11 +889,14 @@ test("an attempt a post's delete ended offers no Retry or mode change, and a sta
   }
 });
 
+// A message is the comment with its id: its open thread names the session that asked it as its
+// author, and its mention row names the session its attempt reached.
 test("a targeted message asked by a session names that session as the asker", async () => {
+  const user = userEvent.setup();
   const asker = { id: "s2", kind: "session", origin: { session_title: "reviewer" } } as const;
   const stub = stubLists({
     agents: [agent("s1", "planner")],
-    messages: [
+    comments: movedThreads([
       thread(
         message("message-2", {
           author: asker,
@@ -867,18 +905,19 @@ test("a targeted message asked by a session names that session as the asker", as
           target: "session:s1",
         })
       ),
-    ],
+    ]),
   });
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
     // The recipient is the session the attempt reached, by its registry title, and links to it.
-    // The headline comes first; the retry row's sentences name the same session.
     const [recipient] = await screen.findAllByRole("link", { name: "planner" });
     expect(recipient?.getAttribute("href")).toBe("/agents/s1/live");
-    expect(recipient?.closest("p")?.textContent?.startsWith("Asking planner (BTW) ·")).toBe(true);
-    expect(screen.getByRole("link", { name: "reviewer" })).toHaveAttribute(
+    expect(recipient?.closest("li")?.textContent?.startsWith("planner · sent")).toBe(true);
+    const asked = bylineAuthor(view.container.querySelector('[data-turn="comment:message-2"]'));
+    expect(within(asked).getByRole("link", { name: "reviewer" })).toHaveAttribute(
       "href",
       "/agents/s2/live"
     );
@@ -891,7 +930,7 @@ test("a targeted message asked by a session names that session as the asker", as
 
 // A closed issue takes comments and message replies, so its Conversation keeps the composer.
 test("renders the message composer on an open issue and a closed one alike", async () => {
-  const stub = stubLists({ messages: [thread(message("message-1"))] });
+  const stub = stubLists({ comments: movedThreads([thread(message("message-1"))]) });
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
@@ -1819,18 +1858,18 @@ test("a refused reply the Conversation draws again as it mounts takes no focus, 
   // A message's Reply uses the docked field at every width. A comment also mounts an inline
   // composer under hidden={hideReplyComposer}; happy-dom would let that hidden field steal focus.
   const stub = stubLists({
-    messages: [
+    comments: movedThreads([
       thread(message("message-a", { body: "Message A", created_at: "2026-09-20T00:00:00Z" })),
       thread(message("message-b", { body: "Message B", created_at: "2026-09-20T00:01:00Z" })),
-    ],
+    ]),
   });
-  const createMessage = spyOn(api, "createMessage").mockRejectedValue(
+  const createComment = spyOn(api, "createComment").mockRejectedValue(
     new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
   );
   const queryClient = newQueryClient();
   let view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   const turn = (id: string) => {
-    const element = view.container.querySelector<HTMLElement>(`[data-turn="message:${id}"]`);
+    const element = view.container.querySelector<HTMLElement>(`[data-turn="comment:${id}"]`);
     if (element === null) throw new Error(`expected ${id}'s turn`);
     return element;
   };
@@ -1863,10 +1902,10 @@ test("a refused reply the Conversation draws again as it mounts takes no focus, 
     await user.click(within(composer()).getByRole("button", { name: "Cancel reply" }));
     await user.click(within(turn("message-b")).getByRole("button", { name: "Reply" }));
     expect(field(), "the reader's next Reply put no focus in the field").toHaveFocus();
-    expect(createMessage).toHaveBeenCalledTimes(1);
+    expect(createComment).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
-    createMessage.mockRestore();
+    createComment.mockRestore();
     stub.restore();
     restoreViewport();
   }
@@ -1928,55 +1967,6 @@ test("a comment's Reply names its session author's mention as the picker does", 
   }
 });
 
-// A message's Reply answers the same docked composer at every width, not gated on the phone
-// viewport the way a comment's is, so the hazard, and the redirect that closes it, hold here too.
-test("another message's Reply redirects onto the one whose refusal the docked composer holds", async () => {
-  const user = userEvent.setup();
-  const stub = stubLists({
-    messages: [
-      thread(message("message-1", { body: "Message A", created_at: "2026-09-09T00:00:00Z" })),
-      thread(message("message-2", { body: "Message B", created_at: "2026-09-09T00:05:00Z" })),
-    ],
-  });
-  const reply = Promise.withResolvers<Message>();
-  const createMessage = spyOn(api, "createMessage").mockImplementation(() => reply.promise);
-  const queryClient = newQueryClient();
-  const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
-  const turn = (id: string) => {
-    const element = view.container.querySelector<HTMLElement>(`[data-turn="message:${id}"]`);
-    if (element === null) throw new Error(`expected ${id}'s turn`);
-    return element;
-  };
-
-  try {
-    await screen.findByText("Message A");
-    await user.click(within(turn("message-1")).getByRole("button", { name: "Reply" }));
-    const composer = screen.getByRole("form", { name: "Comment composer" });
-    const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
-    await user.clear(field);
-    await user.click(field);
-    await user.paste("Reply meant for A");
-    await user.click(within(composer).getByRole("button", { name: "Send" }));
-    await waitFor(() => expect(createMessage).toHaveBeenCalledTimes(1));
-    await act(async () => {
-      reply.reject(new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" }));
-      await reply.promise.catch(() => {});
-    });
-    await within(composer).findByText(refusedText);
-
-    await user.click(within(turn("message-2")).getByRole("button", { name: "Reply" }));
-    expect(within(composer).getByText(/Message A/)).toBeTruthy();
-    expect(within(composer).queryByText(/Message B/)).not.toBeInTheDocument();
-    expect(within(composer).getByText(refusedText)).toBeTruthy();
-    expect(field.value).toBe("Reply meant for A");
-    expect(createMessage).toHaveBeenCalledTimes(1);
-  } finally {
-    view.unmount();
-    createMessage.mockRestore();
-    stub.restore();
-  }
-});
-
 // The docked composer is one box for the issue, whose reply its Reply and Cancel reply move. Cancel
 // reply is the reader's own move, so a reply Dispatch refused goes with it: the box shows the draft
 // as a new comment, with its Retry at once, and that Retry posts it as one, a new write under a
@@ -2020,6 +2010,46 @@ test("a reply the docked composer holds refused is posted as a new comment after
     ]);
     const [first, retried] = createComment.mock.calls.map(([, , bounds]) => bounds.key);
     expect(retried).not.toBe(first);
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+    stub.restore();
+  }
+});
+
+// A comment whose one mention names an agent heads an agent thread: a Reply on it names that
+// mention beside the words, with nothing written in front of them, so a typed `/btw` stays the
+// words' first and picks the mode.
+test("a reply into an agent thread that begins with /btw goes as BTW to the root's one mention", async () => {
+  const user = userEvent.setup();
+  const target = "session:planner-session";
+  const stub = stubLists({
+    comments: [
+      comment("comment-a", {
+        body: "Run the checks.",
+        created_at: "2026-09-20T00:00:00Z",
+        mentions: [{ delivery: "steer", session_id: "planner-session", target }],
+      }),
+    ],
+  });
+  const createComment = spyOn(api, "createComment").mockReturnValue(new Promise(() => {}));
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    await screen.findByText("Run the checks.");
+    const turn = view.container.querySelector<HTMLElement>('[data-turn="comment:comment-a"]');
+    if (turn === null) throw new Error("expected comment-a's turn");
+    await user.click(within(turn).getByRole("button", { name: "Reply" }));
+    const composer = screen.getByRole("form", { name: "Comment composer" });
+    const field = within(composer).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    expect(field.value, "the box wrote the root's mention in front of the words").toBe("");
+    await user.click(field);
+    await user.paste("/btw Ship it.");
+    await user.click(within(composer).getByRole("button", { name: "Send" }));
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(createComment.mock.calls[0]?.slice(0, 2)).toEqual([
+      "CORE-1",
+      { body: "Ship it.", delivery: "btw", mentions: [{ target }], reply_to: "comment-a" },
+    ]);
   } finally {
     view.unmount();
     createComment.mockRestore();
@@ -2314,7 +2344,9 @@ test(
   "shows Jump to latest until the reader returns to the top",
   withScrollY(async () => {
     const layout = installScrollLayoutMocks();
-    const stub = stubLists({ messages: [thread(message("message-1", { body: "A message" }))] });
+    const stub = stubLists({
+      comments: movedThreads([thread(message("message-1", { body: "A message" }))]),
+    });
     const queryClient = newQueryClient();
     const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
@@ -2447,7 +2479,7 @@ test(
   withScrollY(async () => {
     const layout = installScrollLayoutMocks();
     const stub = stubLists({
-      messages: [thread(message("message-1", { body: "A message" }))],
+      comments: movedThreads([thread(message("message-1", { body: "A message" }))]),
     });
     const queryClient = newQueryClient();
     const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
@@ -2458,14 +2490,14 @@ test(
       await waitFor(() => expect(window.scrollY).toBe(RESTING_SCROLL_Y));
       expect(screen.queryByTestId("jump-to-latest")).not.toBeInTheDocument();
 
-      stub.lists.messages = [
+      stub.lists.comments = movedThreads([
         thread(message("message-1", { body: "A message" })),
         thread(
           message("message-2", { body: "Incoming message", created_at: "2026-09-09T00:05:00Z" })
         ),
-      ];
+      ]);
       await act(async () => {
-        await queryClient.invalidateQueries({ queryKey: ["issue-messages", "CORE-1"] });
+        await queryClient.invalidateQueries({ queryKey: ["comments", "CORE-1"] });
       });
 
       await screen.findByText("Incoming message");
@@ -2473,7 +2505,7 @@ test(
         Array.from(view.container.querySelectorAll("[data-turn]")).map((turn) =>
           turn.getAttribute("data-turn")
         )
-      ).toEqual(["message:message-2", "message:message-1"]);
+      ).toEqual(["comment:message-2", "comment:message-1"]);
       expect(screen.queryByTestId("jump-to-latest")).not.toBeInTheDocument();
       expect(window.scrollY).toBe(RESTING_SCROLL_Y);
     } finally {
@@ -2558,6 +2590,75 @@ test("a mention's Retry write keeps the stored recipient title when no session i
   }
 });
 
+// A stop that removed the post from the session's queue is what became of that attempt: its row
+// says so, as the targeted-message card said it, and not the state the send left it in.
+test("a withdrawn mention attempt reads withdrawn", async () => {
+  const stub = stubLists({
+    agents: [agent("worker-session", "Worker")],
+    comments: [
+      comment("comment-1", {
+        body: "@Worker take a look",
+        deliveries: [
+          mentionAttempt({ error: null, state: "sent", withdrawn_at: "2026-09-09T00:01:00Z" }),
+        ],
+        mentions: [
+          { delivery: "steer", session_id: "worker-session", target: "session:worker-session" },
+        ],
+      }),
+    ],
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    await waitFor(() =>
+      expect(list).toHaveTextContent("Worker · A stop withdrew this message before it ran.")
+    );
+    expect(list).not.toHaveTextContent("sent");
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
+// Each mention keeps the retry in another mode the targeted-message card offered: a mention sent
+// as a Send can go again as a BTW, under a new key, to the attempt's own target.
+test("a mention row sends its post again in another mode to the attempt's target", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    agents: [agent("worker-session", "Worker", ["steer", "btw"])],
+    comments: [
+      comment("comment-1", {
+        body: "@Worker take a look",
+        deliveries: [mentionAttempt({ error: "no live session worker" })],
+        mentions: [
+          { delivery: "steer", session_id: "worker-session", target: "session:worker-session" },
+        ],
+      }),
+    ],
+  });
+  const answer = Promise.withResolvers<CommentDelivery>();
+  const createCommentDelivery = spyOn(api, "createCommentDelivery").mockReturnValue(answer.promise);
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    const list = await screen.findByRole("list", { name: "Mention deliveries" });
+    await user.click(await within(list).findByRole("button", { name: "Use BTW instead" }));
+    expect(createCommentDelivery).toHaveBeenCalledWith(
+      "comment-1",
+      "session:worker-session",
+      "btw",
+      keyedAttempt
+    );
+    expect(within(list).queryByRole("button", { name: "Use Send instead" })).toBeNull();
+  } finally {
+    await act(async () =>
+      answer.resolve(mentionAttempt({ attempt: 2, delivery: "btw", error: null, state: "sent" }))
+    );
+    view.unmount();
+    createCommentDelivery.mockRestore();
+    stub.restore();
+  }
+});
+
 test("a comment-delivery retry disables when the target no longer advertises the failed mode", async () => {
   const stub = stubLists({
     agents: [agent("worker-session", "Worker")],
@@ -2587,8 +2688,8 @@ test("a comment-delivery retry disables when the target no longer advertises the
 // The tab's store starts with the delivery targets' rows as the client holds them
 // (`cachedAgentStates`), and the tab's read of them (`TabAgents`) gives those same rows as it
 // mounts, in an array of its own. So on a return to a tab whose reads have all answered, each
-// part of a card that judges a delivery's capabilities against them (`useTabAgents`) is drawn
-// once in the commit that mounts the tab, and already judges by them.
+// part of a card that judges a delivery's capabilities against them (`useTabAgents`, a comment's
+// mention list) is drawn once in the commit that mounts the tab, and already judges by them.
 test("on a return to the tab, each part that judges a delivery's capabilities is drawn once", async () => {
   const stub = stubLists({
     agents: [agent("s1", "Planner", ["btw"]), agent("worker-session", "Worker")],
@@ -2600,14 +2701,14 @@ test("on a return to the tab, each part that judges a delivery's capabilities is
           { delivery: "steer", session_id: "worker-session", target: "session:worker-session" },
         ],
       }),
-    ],
-    messages: [
-      thread(message("message-1", { deliveries: [attempt()], target: "session:s1" }), [
-        message("reply-1", {
-          created_at: "2026-09-09T00:01:00Z",
-          deliveries: [attempt({ message_id: "reply-1" })],
-          in_reply_to: "message-1",
-        }),
+      // A message is the comment with its id; its attempt is a mention delivery of it.
+      ...movedThreads([
+        thread(
+          message("message-1", {
+            deliveries: [attempt({ delivery: "steer", error: "planner refused", state: "failed" })],
+            target: "session:s1",
+          })
+        ),
       ]),
     ],
   });
@@ -2617,21 +2718,14 @@ test("on a return to the tab, each part that judges a delivery's capabilities is
 
   try {
     await screen.findByText(wholeText("Worker no longer supports Send."));
+    await screen.findByText(wholeText("Planner no longer supports Send."));
     view.unmount();
     drawn.mockClear();
 
     view = render(tab({ "CORE-1": issueState() }, true, queryClient));
     expect(screen.getByText(wholeText("Worker no longer supports Send."))).toBeTruthy();
-    expect(screen.getAllByText(wholeText("Planner does not support Send — use BTW."))).toHaveLength(
-      2
-    );
-    expect(
-      within(screen.getByRole("list", { name: "Replies" })).getAllByRole("listitem")
-    ).toHaveLength(1);
-    expect(
-      drawn,
-      "the draws of the targeted message's retry row, its reply's and the comment's mention list"
-    ).toHaveBeenCalledTimes(3);
+    expect(screen.getByText(wholeText("Planner no longer supports Send."))).toBeTruthy();
+    expect(drawn, "the draws of the two comments' mention lists").toHaveBeenCalledTimes(2);
   } finally {
     view.unmount();
     drawn.mockRestore();
@@ -2639,31 +2733,35 @@ test("on a return to the tab, each part that judges a delivery's capabilities is
   }
 });
 
-// A targeted message's card holds its text and every reply's, hundreds of components on the
-// largest issue, and the tab's roster changes each time a newly drawn card brings a delivery
-// target whose row is not read yet: it goes unknown, then comes back. Each part that judges a
-// delivery's capabilities reads the roster itself, so a change of it draws those parts and no
-// text of the card or of its replies.
-test("a change of the delivery targets' rows draws no text of a targeted message or its replies", async () => {
+// A comment's card holds its text and every reply's, hundreds of components on the largest
+// issue, and the tab's roster changes each time a newly drawn card brings a delivery target whose
+// row is not read yet: it goes unknown, then comes back. Each part that judges a delivery's
+// capabilities (a mention list, the root's and each reply's) reads the roster itself, so a change
+// of it draws those parts and no text of the card or of its replies.
+test("a change of the delivery targets' rows draws no text of a comment or its replies", async () => {
+  const user = userEvent.setup();
+  const refused = { delivery: "steer", error: "planner refused", state: "failed" } as const;
   const stub = stubLists({
     agents: [agent("s1", "Planner", ["btw"])],
-    messages: [
-      thread(message("message-1", { deliveries: [attempt()], target: "session:s1" }), [
+    comments: movedThreads([
+      thread(message("message-1", { deliveries: [attempt(refused)], target: "session:s1" }), [
         message("reply-1", {
           created_at: "2026-09-09T00:01:00Z",
-          deliveries: [attempt({ message_id: "reply-1" })],
+          deliveries: [attempt({ ...refused, message_id: "reply-1" })],
           in_reply_to: "message-1",
         }),
       ]),
-    ],
+    ]),
   });
   const bodies = spyOn(postBody, "PostBody");
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    const unsupported = wholeText("Planner does not support Send — use BTW.");
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    const unsupported = wholeText("Planner no longer supports Send.");
     await waitFor(() => expect(screen.getAllByText(unsupported)).toHaveLength(2));
+    await screen.findByText("Body of reply-1");
     bodies.mockClear();
 
     stub.lists.agents = [agent("s1", "Planner", ["btw", "steer"])];
@@ -2671,7 +2769,7 @@ test("a change of the delivery targets' rows draws no text of a targeted message
     await waitFor(() => expect(screen.queryAllByText(unsupported)).toHaveLength(0));
     expect(
       screen
-        .getAllByRole("button", { name: "Use Send instead" })
+        .getAllByRole("button", { name: "Use BTW instead" })
         .map((b) => b.hasAttribute("disabled"))
     ).toEqual([false, false]);
     expect(bodies, "the message's text and its reply's are not drawn again").not.toHaveBeenCalled();
@@ -2799,7 +2897,7 @@ test("a root targeted-message retry checks the role's current holder after a han
   const stub = stubLists({
     // The role has since handed off; the live holder does not advertise steer.
     agents: [{ ...agent("new-reviewer-session", "New reviewer", ["btw"]), roles: ["reviewer"] }],
-    messages: [
+    comments: movedThreads([
       thread(
         message("message-1", {
           // The failed attempt was recorded against the role's OLD holder.
@@ -2814,16 +2912,17 @@ test("a root targeted-message retry checks the role's current holder after a han
           target: "role:reviewer",
         })
       ),
-    ],
+    ]),
   });
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    // The new holder dropped steer, so the same-mode Retry of a steer attempt is refused.
-    const sendNormally = await screen.findByRole("button", { name: "Retry" });
-    expect(sendNormally.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute("disabled");
+    // The new holder dropped steer, so the mention row offers no same-mode Retry of the steer
+    // attempt, and offers its retry as BTW, which the holder takes.
+    const useBtw = await screen.findByRole("button", { name: "Use BTW instead" });
+    expect(useBtw).not.toHaveAttribute("disabled");
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   } finally {
     view.unmount();
     stub.restore();
@@ -2833,7 +2932,7 @@ test("a root targeted-message retry checks the role's current holder after a han
 test("a reply's targeted-message retry checks the thread's current role holder after a handoff", async () => {
   const stub = stubLists({
     agents: [{ ...agent("new-reviewer-session", "New reviewer", ["btw"]), roles: ["reviewer"] }],
-    messages: [
+    comments: movedThreads([
       thread(
         message("message-1", {
           deliveries: [attempt({ delivery: "steer", session_id: "old-reviewer-session" })],
@@ -2865,17 +2964,22 @@ test("a reply's targeted-message retry checks the thread's current role holder a
           }),
         ]
       ),
-    ],
+    ]),
   });
   const queryClient = newQueryClient();
+  const user = userEvent.setup();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    await screen.findByText("Any update?");
-    // The new holder dropped steer, so the same-mode Retry of a steer attempt is refused.
-    const sendNormally = await screen.findByRole("button", { name: "Retry" });
-    expect(sendNormally.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute("disabled");
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    const reply = (await screen.findByText("Any update?")).closest("[data-reply]") as HTMLElement;
+    // The new holder dropped steer, so the reply's mention row offers no same-mode Retry of the
+    // steer attempt, says why, and offers its retry as BTW, which the holder takes.
+    await within(reply).findByText(/role:reviewer no longer supports Send\./);
+    expect(within(reply).queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(within(reply).getByRole("button", { name: "Use BTW instead" })).not.toHaveAttribute(
+      "disabled"
+    );
   } finally {
     view.unmount();
     stub.restore();
@@ -3104,19 +3208,26 @@ function sessionReply(id: string, parent: string, at: string): Message {
   });
 }
 
-// A link to a message (`/issues/K/messages/<root>`) shows its thread's replies, which a message
-// thread always renders, and they mark the thread read like any other view of them.
+/** A reply's item in its comment card's open thread, found by its words. */
+function replyItem(words: string): HTMLElement {
+  const item = screen.getByText(words).closest<HTMLElement>("[data-reply]");
+  if (item === null) throw new Error(`expected the reply item of ${words}`);
+  return item;
+}
+
+// A link to a message is a link to the comment with its id, so it opens the thread as every
+// comment link does, and its newest reply marks the thread read like any other view of it.
 test("landing on a message thread shows its replies and marks the thread read through the newest", async () => {
   const reply = sessionReply("message-2", "message-1", "2026-09-09T00:05:00.25Z");
   const page = renderThreads(
-    { messages: [thread(message("message-1", { body: "Status?" }), [reply])] },
+    { comments: movedThreads([thread(message("message-1", { body: "Status?" }), [reply])]) },
     ["message-1"],
     "message-1"
   );
   try {
     await screen.findByText("Session reply message-2");
-    const newest = page.turn("message:message-2");
-    expect(page.viewport.observed()).toContain(newest);
+    const newest = replyItem("Session reply message-2");
+    await waitFor(() => expect(page.viewport.observed()).toContain(newest));
     await dwellOnFakeClock(page.viewport, newest);
     expect(page.mark.mock.calls).toEqual([
       ["message-1", { read_through: "2026-09-09T00:05:00.25Z" }, keyedAttempt],
@@ -3132,18 +3243,23 @@ test("a message thread taller than the screen is marked read from its newest rep
   const first = sessionReply("message-2", "message-1", "2026-09-09T00:05:00Z");
   const second = sessionReply("message-3", "message-1", "2026-09-09T00:06:00Z");
   const page = renderThreads(
-    { messages: [thread(message("message-1", { body: "Status?" }), [first, second])] },
-    ["message-1"]
+    {
+      comments: movedThreads([thread(message("message-1", { body: "Status?" }), [first, second])]),
+    },
+    ["message-1"],
+    "message-1"
   );
   try {
     await screen.findByText("Session reply message-3");
-    act(() => page.viewport.show(page.turn("message:message-1"), { height: 3_000, visible: 300 }));
-    await dwellOnFakeClock(page.viewport, page.turn("message:message-3"));
+    const newest = replyItem("Session reply message-3");
+    act(() => page.viewport.show(page.turn("comment:message-1"), { height: 3_000, visible: 300 }));
+    await waitFor(() => expect(page.viewport.observed()).toContain(newest));
+    await dwellOnFakeClock(page.viewport, newest);
     expect(page.mark.mock.calls).toEqual([
       ["message-1", { read_through: "2026-09-09T00:06:00Z" }, keyedAttempt],
     ]);
     // The older reply is not what the mark watches.
-    expect(page.viewport.observed()).not.toContain(page.turn("message:message-2"));
+    expect(page.viewport.observed()).not.toContain(replyItem("Session reply message-2"));
   } finally {
     page.cleanup();
   }
@@ -3153,15 +3269,18 @@ test("a targeted message's thread is marked read once its newest reply is on scr
   const reply = sessionReply("message-2", "message-1", "2026-09-09T00:07:00Z");
   const page = renderThreads(
     {
-      messages: [
+      comments: movedThreads([
         thread(message("message-1", { body: "Please rebase", target: "session:s1" }), [reply]),
-      ],
+      ]),
     },
-    ["message-1"]
+    ["message-1"],
+    "message-1"
   );
   try {
     await screen.findByText("Session reply message-2");
-    await dwellOnFakeClock(page.viewport, page.turn("message:message-2"));
+    const newest = replyItem("Session reply message-2");
+    await waitFor(() => expect(page.viewport.observed()).toContain(newest));
+    await dwellOnFakeClock(page.viewport, newest);
     expect(page.mark.mock.calls).toEqual([
       ["message-1", { read_through: "2026-09-09T00:07:00Z" }, keyedAttempt],
     ]);
@@ -3173,12 +3292,13 @@ test("a targeted message's thread is marked read once its newest reply is on scr
 test("a message thread the viewer has read is never watched for the Replies mark", async () => {
   const reply = sessionReply("message-2", "message-1", "2026-09-09T00:05:00Z");
   const page = renderThreads(
-    { messages: [thread(message("message-1", { body: "Status?" }), [reply])] },
-    []
+    { comments: movedThreads([thread(message("message-1", { body: "Status?" }), [reply])]) },
+    [],
+    "message-1"
   );
   try {
     await screen.findByText("Session reply message-2");
-    expect(page.viewport.observed()).not.toContain(page.turn("message:message-2"));
+    expect(page.viewport.observed()).not.toContain(replyItem("Session reply message-2"));
   } finally {
     page.cleanup();
   }
@@ -3396,19 +3516,20 @@ test("a read asked before the read mark answered does not put back the mark it r
   }
 });
 
-// The Conversation folds nothing and carries no order control: every thread in it reads the way
-// the reader set the Inbox's View menu.
+// The Conversation carries no order control: every thread in it, a message's among them (the
+// comment with its id), reads the way the reader set the Inbox's View menu once it is expanded.
 for (const order of ["oldest", "newest"] as const) {
   test(`a thread's replies read ${order} first`, async () => {
+    const user = userEvent.setup();
     const key = userPreferenceStorageKey("alice", "inbox.thread-order");
     window.localStorage.setItem(key, order);
     const stub = stubLists({
-      messages: [
+      comments: movedThreads([
         thread(message("message-1"), [
           message("reply-1", { created_at: "2026-09-09T00:01:00Z", in_reply_to: "message-1" }),
           message("reply-2", { created_at: "2026-09-09T00:02:00Z", in_reply_to: "message-1" }),
         ]),
-      ],
+      ]),
     });
     const queryClient = newQueryClient();
     // The browser's order is the signed-in person's, so the card waits on who they are.
@@ -3416,15 +3537,14 @@ for (const order of ["oldest", "newest"] as const) {
     const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
     try {
+      await user.click(await screen.findByRole("button", { name: "Expand thread" }));
       const replies = await screen.findByRole("list", { name: "Replies" });
       await waitFor(() =>
         expect(
-          Array.from(replies.querySelectorAll("li"), (item) => item.getAttribute("data-turn"))
-        ).toEqual(
-          order === "oldest"
-            ? ["message:reply-1", "message:reply-2"]
-            : ["message:reply-2", "message:reply-1"]
-        )
+          Array.from(replies.querySelectorAll("[data-reply]"), (item) =>
+            item.getAttribute("data-issue-comment-result")
+          )
+        ).toEqual(order === "oldest" ? ["reply-1", "reply-2"] : ["reply-2", "reply-1"])
       );
     } finally {
       view.unmount();
@@ -3437,6 +3557,7 @@ for (const order of ["oldest", "newest"] as const) {
 // A message that is nothing but a reference shows the reference's card under it, as
 // the margin's comments do.
 test("a message that is nothing but a reference shows its card", async () => {
+  const user = userEvent.setup();
   const getIssueSummary = spyOn(api, "getIssueSummary").mockResolvedValue({
     documents: [],
     key: "CORE-2",
@@ -3445,16 +3566,17 @@ test("a message that is nothing but a reference shows its card", async () => {
     title: "The other issue",
   });
   const stub = stubLists({
-    messages: [thread(message("message-1", { body: "dispatch://CORE-2" }))],
+    comments: movedThreads([thread(message("message-1", { body: "dispatch://CORE-2" }))]),
   });
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
 
   try {
     const turn = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>('[data-turn="message:message-1"]');
+      const found = view.container.querySelector<HTMLElement>('[data-turn="comment:message-1"]');
       if (found === null) throw new Error("the turn has not rendered");
       return found;
     });
+    await user.click(within(turn).getByRole("button", { name: "Expand thread" }));
     const cards = await within(turn).findByRole("region", { name: "References" });
     expect(
       within(cards)
@@ -3498,13 +3620,13 @@ test("a Conversation turn links the `#q2` the question map of its message names"
     route_status_reason: null,
   });
   const stub = stubLists({
-    messages: [thread(message("message-1", { body: "See #q2 for the rollout." }))],
+    comments: movedThreads([thread(message("message-1", { body: "See #q2 for the rollout." }))]),
   });
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
 
   try {
     const turn = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>('[data-turn="message:message-1"]');
+      const found = view.container.querySelector<HTMLElement>('[data-turn="comment:message-1"]');
       if (found === null) throw new Error("the turn has not rendered");
       return found;
     });
@@ -3515,7 +3637,7 @@ test("a Conversation turn links the `#q2` the question map of its message names"
     });
     expect(link.getAttribute("data-dispatch-ref")).toBe("dispatch://CORE-1/ask/ask-2");
     expect(link.getAttribute("href")).toBe("/issues/CORE-1/asks/ask-2");
-    expect(getReferenceQuestions).toHaveBeenCalledWith("message", "message-1");
+    expect(getReferenceQuestions).toHaveBeenCalledWith("comment", "message-1");
   } finally {
     view.unmount();
     stub.restore();
@@ -3612,7 +3734,10 @@ test("landing on the card a link names is the page's own move, and the reader's 
   }
 });
 
+// A message is the comment with its id, so its card marks its edit on its byline and, once its
+// thread is expanded, reads its deleted reply as deleted.
 test("the Conversation marks an edited message and reads a deleted one as deleted", async () => {
+  const user = userEvent.setup();
   const root = message("message-1", { edited_at: "2026-09-09T01:00:00Z" });
   // The deleted reply keeps its body, "Body of message-2", beside the marks, so only the
   // Conversation's own reading of the marks keeps it off the page.
@@ -3622,7 +3747,7 @@ test("the Conversation marks an edited message and reads a deleted one as delete
     deleted_by: { id: "alice", kind: "user" },
     in_reply_to: "message-1",
   });
-  const stub = stubLists({ messages: [thread(root, [deletedReply])] });
+  const stub = stubLists({ comments: movedThreads([thread(root, [deletedReply])]) });
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
@@ -3630,6 +3755,7 @@ test("the Conversation marks an edited message and reads a deleted one as delete
     const turn = await screen.findByText("Body of message-1");
     const card = turn.closest("[data-turn]") as HTMLElement;
     expect(card.textContent).toContain("edited");
+    await user.click(within(card).getByRole("button", { name: "Expand thread" }));
     await waitFor(() => expect(card.textContent).toContain("Deleted by alice"));
     expect(card.textContent).not.toContain("Body of message-2");
   } finally {
@@ -3641,6 +3767,7 @@ test("the Conversation marks an edited message and reads a deleted one as delete
 // An author who edits a reply and then deletes it leaves both marks on the record, and the
 // reader meets only the deleted line: ` · edited` points at a body no read of the reply gives any more.
 test("a deleted reply its author had edited reads as deleted, with no edited mark", async () => {
+  const user = userEvent.setup();
   const root = message("message-1");
   const deletedReply = message("message-2", {
     body: "",
@@ -3650,11 +3777,12 @@ test("a deleted reply its author had edited reads as deleted, with no edited mar
     edited_at: "2026-09-09T03:00:00Z",
     in_reply_to: "message-1",
   });
-  const stub = stubLists({ messages: [thread(root, [deletedReply])] });
+  const stub = stubLists({ comments: movedThreads([thread(root, [deletedReply])]) });
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
     const deletedLine = await waitFor(() => {
       const found = view.container.querySelector<HTMLElement>("[data-post-deleted]");
       if (found === null) throw new Error("the deleted reply is not on the page yet");
@@ -3669,34 +3797,43 @@ test("a deleted reply its author had edited reads as deleted, with no edited mar
   }
 });
 
-// The quote under a reply prints its parent, so a parent its author edited carries ` · edited`
-// there too, as its own byline does; a parent nobody edited does not.
-test("a reply's quote of an edited parent marks the parent as edited, and of a standing one does not", async () => {
-  const reply = (id: string, parent: string) =>
-    message(id, { body: `Answer ${id}.`, created_at: "2026-09-09T02:00:00Z", in_reply_to: parent });
+// The composer's quote of the post a reply answers prints that post, so a message its author
+// edited carries ` · edited` there too, as its own byline does; a message nobody edited does not.
+// Every message is the comment with its id, and a reply in its thread quotes no parent of its own.
+test("the composer's quote of an edited message marks it as edited, and of a standing one does not", async () => {
+  const user = userEvent.setup();
   const stub = stubLists({
-    messages: [
-      thread(message("message-1", { body: "Alpha.", edited_at: "2026-09-09T01:00:00Z" }), [
-        reply("message-2", "message-1"),
-      ]),
-      thread(message("message-3", { body: "Gamma." }), [reply("message-4", "message-3")]),
-    ],
+    comments: movedThreads([
+      thread(message("message-1", { body: "Alpha.", edited_at: "2026-09-09T01:00:00Z" })),
+      thread(message("message-3", { body: "Gamma." })),
+    ]),
   });
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
-  const turn = (id: string) => view.container.querySelector(`[data-turn="message:${id}"]`);
 
   try {
-    await waitFor(() =>
-      expect(turn("message-2")?.textContent).toContain("Replying to alice · edited — Alpha.")
-    );
-    await waitFor(() =>
-      expect(turn("message-4")?.textContent).toContain("Replying to alice — Gamma.")
-    );
+    for (const [body, quote] of [
+      ["Alpha.", "Replying to alice · edited — Alpha."],
+      ["Gamma.", "Replying to alice — Gamma."],
+    ] as const) {
+      const turn = (await screen.findByText(body)).closest("[data-turn]") as HTMLElement;
+      await user.click(within(turn).getByRole("button", { name: "Reply" }));
+      await waitFor(() => expect(dockedComposer().textContent).toContain(quote));
+    }
   } finally {
     view.unmount();
     stub.restore();
   }
 });
+
+/** The docked composer: the one Comment composer outside every turn's card, since an expanded
+ *  comment card can draw a reply box of its own. */
+function dockedComposer(): HTMLElement {
+  const docked = screen
+    .getAllByRole("form", { name: "Comment composer" })
+    .filter((form) => form.closest("[data-turn]") === null);
+  if (docked.length !== 1) throw new Error(`expected one docked composer, found ${docked.length}`);
+  return docked[0] as HTMLElement;
+}
 
 // Reply takes the message as it stands when it is pressed, and a draft can be open when its
 // author deletes it. The composer's quote reads the message from the Conversation's own read, so
@@ -3704,7 +3841,9 @@ test("a reply's quote of an edited parent marks the parent as edited, and of a s
 // took; until then it quotes the standing message as ever.
 test("the composer's quote of a message deleted while the draft is open reads as deleted, with no part of its body", async () => {
   const user = userEvent.setup();
-  const stub = stubLists({ messages: [thread(message("message-1", { body: "Alpha." }))] });
+  const stub = stubLists({
+    comments: movedThreads([thread(message("message-1", { body: "Alpha." }))]),
+  });
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   const composer = () => screen.getByRole("form", { name: "Comment composer" });
@@ -3714,12 +3853,12 @@ test("the composer's quote of a message deleted while the draft is open reads as
     await user.click(within(turn).getByRole("button", { name: "Reply" }));
     await waitFor(() => expect(composer().textContent).toContain("Replying to alice — Alpha."));
 
-    stub.lists.messages = [
+    stub.lists.comments = movedThreads([
       thread(
         message("message-1", { body: "", deleted_at: "2026-09-09T03:00:00Z", deleted_by: alice })
       ),
-    ];
-    await act(() => queryClient.invalidateQueries({ queryKey: ["issue-messages", "CORE-1"] }));
+    ]);
+    await act(() => queryClient.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
 
     await waitFor(() => expect(composer().textContent).toContain("Deleted by alice"));
     expect(composer().textContent).toContain("Replying to alice");
@@ -3730,50 +3869,57 @@ test("the composer's quote of a message deleted while the draft is open reads as
   }
 });
 
-// A post its author deleted takes no reply (409 POST_DELETED), so the Conversation offers no
-// Reply on one - a message, a reply to one, a comment - as the margin's card draws no reply
-// composer under a deleted root; a standing post beside each keeps its Reply.
-test("the Conversation offers no Reply on a deleted message, reply or comment, and a standing one keeps it", async () => {
+// A deleted post takes no reply (409 POST_DELETED). A message is the comment with its id:
+// deleted roots offer no Reply or composer; standing roots still offer both. Replies live inside
+// the open thread, with no separate Reply control, and deleted replies keep their deleted line.
+test("the Conversation offers no Reply on a deleted message or comment, and open threads preserve their standing and deleted replies", async () => {
+  const user = userEvent.setup();
   const deleted = { deleted_at: "2026-09-21T00:00:00Z", deleted_by: alice };
   const stub = stubLists({
     comments: [
       comment("comment-1", deleted),
       comment("comment-2", { created_at: "2026-09-20T01:00:00Z" }),
-    ],
-    messages: [
-      thread(message("message-1", deleted), [
-        message("message-2", { created_at: "2026-09-09T01:00:00Z", in_reply_to: "message-1" }),
-      ]),
-      thread(message("message-3", { created_at: "2026-09-09T02:00:00Z" }), [
-        message("message-4", {
-          ...deleted,
-          created_at: "2026-09-09T03:00:00Z",
-          in_reply_to: "message-3",
-        }),
+      ...movedThreads([
+        thread(message("message-1", deleted), [
+          message("message-2", { created_at: "2026-09-09T01:00:00Z", in_reply_to: "message-1" }),
+        ]),
+        thread(message("message-3", { created_at: "2026-09-09T02:00:00Z" }), [
+          message("message-4", {
+            ...deleted,
+            created_at: "2026-09-09T03:00:00Z",
+            in_reply_to: "message-3",
+          }),
+        ]),
       ]),
     ],
   });
   const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
-  const turn = (id: string) => view.container.querySelector(`[data-turn="${id}"]`);
+  const turn = (id: string) => view.container.querySelector(`[data-turn="comment:${id}"]`);
 
   try {
-    await screen.findByText("Body of message-2");
     await screen.findByText("Body of comment-2");
+    for (const expand of await screen.findAllByRole("button", { name: "Expand thread" })) {
+      await user.click(expand);
+    }
+    await screen.findByText("Body of message-2");
+    const standingReply = turn("message-1")?.querySelector("[data-reply]");
+    const deletedReply = turn("message-3")?.querySelector("[data-reply]");
+    expect(standingReply).toHaveTextContent("Body of message-2");
+    expect(deletedReply).toHaveTextContent("Deleted by alice");
+    expect(deletedReply).not.toHaveTextContent("Body of message-4");
     expect({
-      deletedComment: ownReplies(turn("comment:comment-1")),
-      deletedMessage: ownReplies(turn("message:message-1")),
-      deletedReply: ownReplies(turn("message:message-4")),
-      standingComment: ownReplies(turn("comment:comment-2")),
-      standingMessage: ownReplies(turn("message:message-3")),
-      standingReply: ownReplies(turn("message:message-2")),
+      deletedComment: ownReplies(turn("comment-1")),
+      deletedMessage: ownReplies(turn("message-1")),
+      standingComment: ownReplies(turn("comment-2")),
+      standingMessage: ownReplies(turn("message-3")),
     }).toEqual({
       deletedComment: 0,
       deletedMessage: 0,
-      deletedReply: 0,
       standingComment: 1,
       standingMessage: 1,
-      standingReply: 1,
     });
+    expect(within(turn("message-1") as HTMLElement).queryByRole("form")).toBeNull();
+    expect(within(turn("message-3") as HTMLElement).getByRole("form")).toBeTruthy();
   } finally {
     view.unmount();
     stub.restore();
@@ -3785,7 +3931,9 @@ test("the Conversation offers no Reply on a deleted message, reply or comment, a
 // wrote to the issue's own address, where they go as a message that answers none.
 test("a reply open when its message is deleted sends nothing, and Cancel reply takes its words to the issue", async () => {
   const user = userEvent.setup();
-  const stub = stubLists({ messages: [thread(message("message-1", { body: "Alpha." }))] });
+  const stub = stubLists({
+    comments: movedThreads([thread(message("message-1", { body: "Alpha." }))]),
+  });
   const queryClient = newQueryClient();
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   const composer = () => screen.getByRole("form", { name: "Comment composer" });
@@ -3799,12 +3947,12 @@ test("a reply open when its message is deleted sends nothing, and Cancel reply t
     await user.click(field());
     await user.keyboard("{Control>}a{/Control}");
     await user.paste("Ship it.");
-    stub.lists.messages = [
+    stub.lists.comments = movedThreads([
       thread(
         message("message-1", { body: "", deleted_at: "2026-09-09T03:00:00Z", deleted_by: alice })
       ),
-    ];
-    await act(() => queryClient.invalidateQueries({ queryKey: ["issue-messages", "CORE-1"] }));
+    ]);
+    await act(() => queryClient.invalidateQueries({ queryKey: ["comments", "CORE-1"] }));
     await waitFor(() => expect(composer().textContent).toContain("Deleted by alice"));
     const deleted = { refusal: send().getAttribute("title"), text: field().value };
     await user.click(within(composer()).getByRole("button", { name: "Cancel reply" }));
@@ -3819,7 +3967,7 @@ test("a reply open when its message is deleted sends nothing, and Cancel reply t
       cancelled: { quoted: false, refusal: null, text: "Ship it." },
       deleted: {
         refusal:
-          "The message this reply answers was deleted, so it takes no reply. Press Cancel reply to send it as a message that answers none.",
+          "The comment this reply answers was deleted, so it takes no reply. Press Cancel reply to send it as a message that answers none.",
         text: "Ship it.",
       },
     });

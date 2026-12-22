@@ -57,7 +57,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[3] }
   ),
   ...answers(
-    'ThreadCard | ThreadCard <MentionComposer mutationKey={replyMutationKey}> | address prop | replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment" }}',
+    'ThreadCard | ThreadCard <MentionComposer mutationKey={replyMutationKey}> | address prop | replyTo={{ actor: root.author, excerpt: "", id: root.id, parentKind: "comment", thread: agentThreadOf(root), }}',
     cells(`${HOST} · Cancel reply`),
     cells(`${HOST} · Escape in the field`),
     { reason: REASONS[1] }
@@ -95,14 +95,6 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("DrawnTurns | ConversationTurn | key | <HeldUntilNear key={item.id}>", {
     reason: REASONS[4],
   }),
-  ...answers(
-    'ConversationTurn | CommentTurn | early return | if (item.kind === "targeted-message") return …',
-    { reason: REASONS[4] }
-  ),
-  ...answers(
-    'ConversationTurn | CommentTurn | early return | if (item.kind === "message") return …',
-    { reason: REASONS[4] }
-  ),
   ...answers(
     'ConversationTurn | CommentTurn | early return | if (item.kind === "handoff") return …',
     { reason: REASONS[4] }

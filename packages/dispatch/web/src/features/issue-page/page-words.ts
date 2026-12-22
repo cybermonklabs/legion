@@ -692,7 +692,6 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   results_unreadable: "Could not load the checks' results.",
   asks_unreadable: "Could not load the questions.",
   comments_unreadable: "Could not load the comments.",
-  messages_unreadable: "Could not load the messages.",
   spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
