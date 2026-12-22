@@ -73,3 +73,18 @@ harness_test(
         "//bazel/sh:deadline.sh",
     ],
 )
+
+harness_test(
+    name = "smlean_runtime_check",
+    size = "small",
+    src = "smlean-runtime-check.sh",
+    data = [
+        ":Cores.Workflow.Faults.AcceptanceReport",
+        ":Cores.Workflow.Faults.FirstStartRejoin",
+        ":Cores.Workflow.ProofsBase",
+        ":Cores.Workflow.ProofsReturn",
+        ":Cores.Workflow.PullRequestRules",
+        ":Cores.Workflow.Rows.Inputs",
+        ":Cores.Workflow.Rows.ReturnWhole",
+    ],
+)
