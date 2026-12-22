@@ -103,7 +103,7 @@ func TestApprovedCommandResumesAfterLeaseLossBeforeSavingTheStep(t *testing.T) {
 	t.Parallel()
 	w := newCommandWitness(t)
 	first := createTestIssue(t, w.alice, commandWitnessProject, "First chart")
-	second := createTestIssue(t, w.alice, commandWitnessProject, "Second chart")
+	second := w.newChild(t, "Second chart", first)
 	path, client := w.propose(t, "Publish both charts",
 		e4Rename(t, first, "First public chart"), e4Rename(t, second, "Second public chart"))
 	plan := w.readPlan(t, path)
