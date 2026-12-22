@@ -254,14 +254,33 @@ func (r *dequeueRig) removalWaitsForBsStart(t *testing.T, c twoMerges) {
 		HandoffRecord: "impl-b-" + c.key, HandoffVersion: 1}, r.engine); err != nil || result.Refusal != nil {
 		t.Fatalf("b's implementer's completion at %s = %+v, %v; want it taken", c.b.head, result.Refusal, err)
 	}
-	var wait string
-	r.await(t, "b's merger start to wait for the merger's agent, which a's merge holds", func() bool {
-		if err := r.pool.QueryRow(context.Background(), `select step_wait from plan_tasks where issue = $1 and generation = 1 and task = 'b' and running_kind = $2`,
-			c.key, record.PlaceMerge).Scan(&wait); err != nil {
-			return false
+	var state, kind, wait string
+	var openRuns []string
+	read := func() bool {
+		ctx := context.Background()
+		if err := r.pool.QueryRow(ctx, `select state, running_kind, step_wait from plan_tasks where issue = $1 and generation = 1 and task = 'b'`,
+			c.key).Scan(&state, &kind, &wait); err != nil {
+			t.Fatalf("read b's row: %v", err)
 		}
-		return wait == string(record.StepWaitAgent)
-	})
+		rows, err := r.pool.Query(ctx, `select task || '/' || kind || '/' || claim from step_starts where issue = $1 and generation = 1 and run = 'open' order by task, kind`, c.key)
+		if err != nil {
+			t.Fatalf("read the open runs of %s: %v", c.key, err)
+		}
+		defer rows.Close()
+		openRuns = openRuns[:0]
+		for rows.Next() {
+			var run string
+			if err := rows.Scan(&run); err != nil {
+				t.Fatal(err)
+			}
+			openRuns = append(openRuns, run)
+		}
+		return kind == string(record.PlaceMerge) && wait == string(record.StepWaitAgent)
+	}
+	if !testwait.Holds(testwait.Bounded(t, dequeueWait, time.Second), dequeuePoll, read) {
+		t.Fatalf("after b's implementer's completion b stands %s at %q waiting for %q, with the open runs %v; want b at its merge waiting for the merger's agent, which a's merge holds",
+			state, kind, wait, openRuns)
+	}
 	published := time.Now().UTC()
 	reads := r.publishBRemoval(t, c)
 	r.await(t, "the read of b's pull request to finish", func() bool {
