@@ -32,9 +32,8 @@ const PrivateNamesCheck = "private-names"
 // has none: a read that listed GitHub's check runs listed each of them once, and the gate's read
 // at a head lists none, so the bot's log line counts the listing the snapshot spared. A read that
 // fails after its read at the head answers them alone with its error. No readiness rule reads it.
-// DesignGateNotOpen is the stage- and land-mode design gate read before those results
-// (Bot.readIssue): set, it leaves the results unread. A gate read that fails does not set it:
-// readIssue answers the read's error instead.
+// DesignGateNotOpen means a required design gate did not read open. A failed read returns an
+// error instead (Bot.readIssue).
 // StaleHead and UnreadableCIRepo say why the gate fails a check no result could pass, so the bot's
 // log names what an operator fixes (Bot.readIssue); no readiness rule reads them, and the interim
 // waives none of the checks they fail. StaleHead is set where the bot asked at a head that is not
@@ -122,7 +121,7 @@ type Readiness struct {
 //     it no more. A newer run of its name by another App hides no run of that App: the CI record
 //     keeps the newest run of each check name per App (cistore.State.ChecksByApp), and the
 //     window's view of the head carries them (mergewindow.PullRequest.CheckRuns).
-//   - In stage and land mode, its issue's design gate reads open (LeftOutDesignGateNotOpen).
+//   - Where the bot reads a Legion pull request's design gate, it must read open (LeftOutDesignGateNotOpen).
 //   - Its issue's acceptance and before_merge results were read (LeftOutFactIssueResults).
 //     Its own acceptance passed and, for a Legion pull request, each planned owner acceptance
 //     step also passed (LeftOutIssueAcceptanceNotPassed otherwise). Each accepted commit is
