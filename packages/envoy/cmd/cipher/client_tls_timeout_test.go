@@ -23,8 +23,9 @@ import (
 // the call's error as it is, an unreachableError that a later call may cure: `the broker at <host>
 // did not answer in time: GET <URL without its query> (AGENT_SECRETS_URL names <base>): net/http:
 // TLS handshake timeout`.
+//
+//nolint:paralleltest // it sets the package variable tlsTimeouts.
 func TestABrokerThatNeverAnswersTLSIsRecordedAndRefusedAsBefore(t *testing.T) {
-	// Not parallel: it sets the package variable tlsTimeouts.
 	stderr := swapTLSTimeouts(t)
 	host := tlstimeouttest.Silent(t)
 	base := cipheraddr.New("https://" + host)
@@ -53,8 +54,9 @@ func TestABrokerThatNeverAnswersTLSIsRecordedAndRefusedAsBefore(t *testing.T) {
 // client made before the setup gives the same call, and the record under it (tlsTimeouts) writes
 // one line naming agent-secrets, the host and port alone and the handshake timeout as its event,
 // with neither the token the call carried nor its path or query.
+//
+//nolint:paralleltest // it sets the package variable tlsTimeouts, and the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
 func TestTheTradeAndSignInClientRecordsATLSHandshakeTimeout(t *testing.T) {
-	// Not parallel: it sets the package variable tlsTimeouts, and the transport of every client internal/cipherclient makes in the process (cipherclient.SetTransport).
 	stderr := swapTLSTimeouts(t)
 	host := tlstimeouttest.Silent(t)
 	bare := cipherclient.HTTPClient()
