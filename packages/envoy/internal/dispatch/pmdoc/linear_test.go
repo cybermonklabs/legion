@@ -36,7 +36,6 @@ func runLinearRow(t *testing.T) {
 			runCountedLeaf(t, row, leaf)
 		})
 	}
-	runTimedRow(t, row)
 }
 
 // linearReading records each leaf's own builder size and its measured bounds.
@@ -533,26 +532,24 @@ func readAndRenderShape(name, head, repeat, tail string) countedShape {
 }
 
 // A cut fragment of many `<!--` that no `-->` closes is balanced (balanceCutMarkdown), and its tags
-// read (headlineTags), in time linear in its length. A comment runs to the first `-->` past its
+// read (headlineTags), in work linear in its length. A comment runs to the first `-->` past its
 // `<!--`, and the reader searches for that `-->` once over any byte: where a search finds none, a
 // search from a later `<!--` reads nothing (headlineTagReader). Each `<!--` below opens no tag, and
 // each `*` pairs with the next, so the text holds no tag and the balancer keeps every byte of it.
-// The search is one call into the standard library, which no counter sees, so each reader is a
-// timed row (unclosedCommentCutRows), held by its CPU time in a process of its own (runTimedRow).
+// The search is one call into the standard library, and the bytes it reaches are counted in
+// ScanWork (commentCloser), so each reader is a counted leaf: were a failed search not remembered,
+// each `<!--` would search the rest of the text, and the larger size would reach about growthStep²
+// times the bytes.
 func TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments(t *testing.T) {
-	t.Parallel()
-	runTimedRow(t, t.Name())
+	runLinearRow(t)
 }
 
-// commentCloserScan is the call the rows of unclosedCommentCutRows would repeat from each `<!--`
-// were a failed search for a comment's end not remembered (headlineTagReader).
-const commentCloserScan = "headlineTagReader's strings.Index for the `-->` that ends a comment, over the rest of the text"
-
-// unclosedCommentCutRows are TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments's
-// timed rows, one for each reader, each up to timedCommentTarget bytes.
-func unclosedCommentCutRows() []timedRow {
-	const shape = "<!--*"
-	var rows []timedRow
+// unclosedCommentCutShapes are TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments's
+// leaves, one for each reader, each a run of pairs of `<!--*`, an even count of them, so that
+// every `*` has another to pair with.
+func unclosedCommentCutShapes() []countedShape {
+	const pair = "<!--*<!--*"
+	var shapes []countedShape
 	for _, reader := range []struct {
 		name string
 		read func(text string) bool
@@ -560,23 +557,26 @@ func unclosedCommentCutRows() []timedRow {
 		{"balanceCutMarkdown", func(text string) bool { balanced, _ := balanceCutMarkdown(text); return balanced == text }},
 		{"headlineTags", func(text string) bool { return len(headlineTags(text)) == 0 }},
 	} {
-		rows = append(rows, timedRow{
-			shape: shape, operation: reader.name, name: fmt.Sprintf("%s of %q", reader.name, shape),
-			full: timedCommentTarget, walk: commentCloserScan,
-			input: func(size int) func() (string, error) {
-				// An even count of them, so that every `*` has another to pair with.
-				text := strings.Repeat(shape, size/len(shape)/2*2)
-				return func() (string, error) {
-					if !reader.read(text) {
-						return "", fmt.Errorf("%s of %d bytes of %q read a tag or took a byte out", reader.name, size, shape)
-					}
-					return "no tag, every byte kept", nil
+		leaf := linearShape(pair, reader.name, "pair")
+		// 2,560 bytes and growthStep times that. At the larger size a search from each of its
+		// 4,096 `<!--` over the rest of the text would reach about 42 MB, the remembered one 20 KB.
+		leaf.sizes = [2]int{256, 256 * growthStep}
+		leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
+			text := strings.Repeat(pair, size)
+			return size, len(text), func() countedResult {
+				if !reader.read(text) {
+					t.Fatalf("%s of %d pairs of %q read a tag or took a byte out", reader.name, size, pair)
 				}
-			},
-		})
+				return countedResult{text: "no tag, every byte kept"}
+			}
+		}
+		shapes = append(shapes, leaf)
 	}
-	return rows
+	return withLinearReadings(shapes, unclosedCommentCutReadings)
 }
+
+// unclosedCommentCutReadings are the recorded readings of unclosedCommentCutShapes.
+var unclosedCommentCutReadings = map[string]linearReading{}
 
 // A search hit's snippet is answered in work linear in its source, up to the most characters a
 // source holds (searchSnippetWindow), on the shapes of searchSnippetCostRows: a source of many
