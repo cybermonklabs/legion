@@ -1,10 +1,10 @@
 kind: Changed
 body: |-
-  `internal/lint/testsleep` now reads the tests of the Go modules of go.work (`packages/daemon`,
-  `packages/envoy`, `packages/envoy/infra` and `tools`, and the root module once go.work names it),
-  not the Dispatch server's alone. It is no longer an analyzer of `cmd/code-rules`: it reads each
-  test file by its syntax, whatever its build tags, and each package that holds a Go file has its
-  own small Bazel test, `:go_sleep_test`, which judges that package's files against its lines of
+  `internal/lint/testsleep` now reads every Go test file of the repository, whatever module holds
+  it, not the Dispatch server's alone. It is no longer an analyzer of `cmd/code-rules`: it reads
+  each test file by its syntax, whatever its build tags, and each Bazel package that holds a Go
+  file, in its own directory or in a subdirectory with no BUILD file, has its own small Bazel test,
+  `:go_sleep_test`, which judges that package's files against its lines of
   `internal/lint/testsleep/sleeps.txt` and reruns only when they change.
   `//packages/envoy/internal/lint/testsleep:testsleep_test` judges the list and its seed against
   those at the change base (`LEGION_BASE_SHA`), which the repository `@testsleep_base` holds. A

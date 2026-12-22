@@ -1,6 +1,6 @@
-# The real-clock sleeps that stay in the tests of the four Go modules (packages/daemon,
-# packages/envoy, packages/envoy/infra, tools) and the Dispatch server's test helpers: one line for
-# each file and category, "<path> <count> <category> <reason>", sorted by path and then by category.
+# The real-clock sleeps that stay in the repository's Go tests, whatever module holds them, and the
+# Dispatch server's test helpers: one line for each file and category,
+# "<path> <count> <category> <reason>", sorted by path and then by category.
 # A file's allowance is the sum of its lines' counts. testsleep (internal/lint/testsleep) says the
 # form; each package's Bazel test :go_sleep_test refuses each sleep past a file's allowance and each
 # allowance above the file's sleeps, and :testsleep_test here any line or count the list at the
@@ -313,6 +313,7 @@ packages/envoy/infra/buckets/break_glass_test.go 1 pending
 packages/envoy/infra/buckets/create_test.go 3 pending
 packages/envoy/infra/core/nats_callout_live_test.go 1 pending
 packages/envoy/infra/core/nats_ping_live_test.go 2 pending
+packages/envoy/infra/frontdoor-tailscale/servetest/serve_test.go 2 outside-process-or-server startTailscaled and TestServeProxyKeepsEachRepresentation wait on processes outside the test binary that send it no event: one polls the LocalAPI of tailscaled, which the test starts as its own process, every 200 ms until it answers, and the other polls the read through Tailscale Serve's proxy every 500 ms until the two nodes reach each other over DERP, each within a minute; servetest is a module of its own, which cannot import envoy's internal/testwait.
 packages/envoy/infra/gcp/clusteredhub_live_test.go 3 pending
 packages/envoy/infra/gcp/clusteredhub_ping_live_test.go 2 pending
 packages/envoy/infra/gcp/clusteredhub_routecheck_fixture_live_test.go 2 pending

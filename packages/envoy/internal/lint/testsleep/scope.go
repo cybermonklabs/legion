@@ -7,7 +7,6 @@ import (
 	"go/token"
 	"io/fs"
 	"maps"
-	"os"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -17,21 +16,15 @@ import (
 	"sync/atomic"
 )
 
-// WorkPath is go.work and RegistryDir the directory of the structural moves' maps
-// (tools/moves/README.md), each relative to the repository root.
-const (
-	WorkPath    = "go.work"
-	RegistryDir = "tools/moves/registry"
-)
+// RegistryDir is the directory of the structural moves' maps (tools/moves/README.md), relative to
+// the repository root.
+const RegistryDir = "tools/moves/registry"
 
-// requiredModules are the module roots go.work must keep using: the four whose tests the rule was
-// widened to, so that a go.work that dropped one would leave its tests unread.
-var requiredModules = []string{"packages/daemon", "packages/envoy", "packages/envoy/infra", "tools"}
-
-// The rule's scope is go.work's modules (Scope), the Dispatch server tree below and the helper
-// packages below. A list line follows its file through the moves of RegistryDir since a change's
-// base (WithMoves, Groups), so a change that records a move renames the lines of each file it
-// moves, and the list's comparison with the base's joins the two names.
+// The rule's scope is every Go file of the repository that go would read from its directory
+// (Scope.eligible), the Dispatch server tree below and the helper packages below. A list line
+// follows its file through the moves of RegistryDir since a change's base (WithMoves, Groups), so
+// a change that records a move renames the lines of each file it moves, and the list's comparison
+// with the base's joins the two names.
 var (
 	// serverTree is the Dispatch server tree, relative to the repository root, where the rule
 	// reads test helper packages' non-test files too: the trees of packages/envoy, and dispatch,
@@ -55,16 +48,14 @@ var (
 // alone: a name no file holds, which no path rule but the directory's own reads.
 const member = "\x00.go"
 
-// Scope is one tree as the rule reads it: its .go and go.mod files, each by its path relative to
-// the tree's root with slashes; the Go modules its go.work uses, each by its directory ("." for
-// the root module, which counts once go.work names it) with its line; and the maps of RegistryDir
-// that a list line follows, in the order they apply (WithMoves).
+// Scope is one tree as the rule reads it: its .go files, each by its path relative to the tree's
+// root with slashes, and the maps of RegistryDir that a list line follows, in the order they apply
+// (WithMoves).
 type Scope struct {
-	root    string
-	files   map[string]bool
-	sorted  []string
-	modules map[string]int
-	maps    []move
+	root   string
+	files  map[string]bool
+	sorted []string
+	maps   []move
 }
 
 // move is one map of RegistryDir, as far as the rule follows it: its id, kind, sources and
@@ -77,9 +68,8 @@ type move struct {
 	manifest     string
 }
 
-// ReadScope reads the tree whose root is root: its .go and go.mod files (a walk that skips .git and
-// node_modules) and go.work's use directives. It follows no map (WithMoves). A go.work it cannot
-// read is an error.
+// ReadScope reads the tree whose root is root: its .go files (a walk that skips .git and
+// node_modules). It follows no map (WithMoves).
 func ReadScope(root string) (Scope, error) {
 	files := map[string]bool{}
 	err := filepath.WalkDir(root, func(name string, entry fs.DirEntry, err error) error {
@@ -94,7 +84,7 @@ func ReadScope(root string) (Scope, error) {
 		}
 		if relative, err := filepath.Rel(root, name); err != nil {
 			return err
-		} else if tracked(relative) {
+		} else if strings.HasSuffix(relative, ".go") {
 			files[filepath.ToSlash(relative)] = true
 		}
 		return nil
@@ -102,24 +92,7 @@ func ReadScope(root string) (Scope, error) {
 	if err != nil {
 		return Scope{}, err
 	}
-	return newScope(root, files)
-}
-
-// tracked is whether the rule keeps the path of file in a Scope: a .go file or a go.mod file.
-func tracked(file string) bool {
-	return strings.HasSuffix(file, ".go") || path.Base(filepath.ToSlash(file)) == "go.mod"
-}
-
-func newScope(root string, files map[string]bool) (Scope, error) {
-	work, err := os.ReadFile(filepath.Join(root, WorkPath))
-	if err != nil {
-		return Scope{}, err
-	}
-	modules, err := parseWork(string(work))
-	if err != nil {
-		return Scope{}, err
-	}
-	return Scope{root: root, files: files, sorted: slices.Sorted(maps.Keys(files)), modules: modules}, nil
+	return Scope{root: root, files: files, sorted: slices.Sorted(maps.Keys(files))}, nil
 }
 
 // WithMoves answers the scope following the maps of RegistryDir that moves holds, in the order they
@@ -146,32 +119,6 @@ func (s Scope) WithMoves(moves string) (Scope, error) {
 	return s, nil
 }
 
-// parseWork reads the module directories of go.work's use directives, a single one or a block,
-// each with its line.
-func parseWork(work string) (map[string]int, error) {
-	used := map[string]int{}
-	inUse := false
-	for index, raw := range strings.Split(work, "\n") {
-		line, _, _ := strings.Cut(raw, "//")
-		fields := strings.Fields(line)
-		switch {
-		case len(fields) == 0:
-		case inUse && fields[0] == ")":
-			inUse = false
-		case inUse:
-			used[path.Clean(fields[0])] = index + 1
-		case fields[0] == "use" && len(fields) == 2 && fields[1] == "(":
-			inUse = true
-		case fields[0] == "use" && len(fields) == 2:
-			used[path.Clean(fields[1])] = index + 1
-		}
-	}
-	if inUse || len(used) == 0 {
-		return nil, fmt.Errorf("%s holds no use directive this reader can read", WorkPath)
-	}
-	return used, nil
-}
-
 // Reads is whether the rule reads the file at file (relative to the repository root) in this tree:
 // a file it can read where it is (eligible), of the class the rule reads by its path (pathClass).
 // No map gives a class: a moved helper is one by its new path, or by a line of HelperPackages.
@@ -179,25 +126,17 @@ func (s Scope) Reads(file string) bool {
 	return s.eligible(file) && s.pathClass(file)
 }
 
-// eligible is whether a file at file is one the rule can read where it is: a .go file of a module
-// go.work uses, below no directory Census skips (testdata, node_modules, a name that starts with
-// . or _, or one that holds a module of its own).
+// eligible is whether a file at file is one the rule can read where it is: a .go file, wherever its
+// module is, whose name and directories go reads, below no testdata or node_modules directory and
+// no directory whose name starts with . or _.
 func (s Scope) eligible(file string) bool {
 	base := path.Base(file)
 	if !strings.HasSuffix(base, ".go") || strings.HasPrefix(base, ".") || strings.HasPrefix(base, "_") {
 		return false
 	}
-	module := s.moduleOf(file)
-	if module == "" {
-		return false
-	}
-	if within := s.within(path.Dir(file)); within != "." {
-		elements := strings.Split(within, "/")
-		for i, element := range elements {
+	if dir := path.Dir(file); dir != "." {
+		for _, element := range strings.Split(dir, "/") {
 			if element == "testdata" || element == "node_modules" || strings.HasPrefix(element, ".") || strings.HasPrefix(element, "_") {
-				return false
-			}
-			if s.files[path.Join(module, strings.Join(elements[:i+1], "/"), "go.mod")] {
 				return false
 			}
 		}
@@ -207,8 +146,7 @@ func (s Scope) eligible(file string) bool {
 
 // pathClass is whether the path of file alone makes it a file the rule reads, wherever that path
 // is: a _test.go file, or a non-test .go file of a package HelperPackages names, or of one of the
-// Dispatch server tree with an element, within its module, that ends in "test" (store/storetest,
-// horizontest).
+// Dispatch server tree with an element that ends in "test" (store/storetest, horizontest).
 func (s Scope) pathClass(file string) bool {
 	base := path.Base(file)
 	if !strings.HasSuffix(base, ".go") || strings.HasPrefix(base, ".") || strings.HasPrefix(base, "_") {
@@ -225,40 +163,9 @@ func (s Scope) pathClass(file string) bool {
 		_, ok := under(dir, root)
 		return ok
 	})
-	return inTree && slices.ContainsFunc(strings.Split(s.within(dir), "/"), func(element string) bool {
+	return inTree && slices.ContainsFunc(strings.Split(dir, "/"), func(element string) bool {
 		return strings.HasSuffix(element, "test")
 	})
-}
-
-// within answers the directory dir (relative to the repository root) relative to the directory of
-// its module, "." for the module's own; dir itself where no module holds it or the root one does.
-func (s Scope) within(dir string) string {
-	switch module := s.moduleOf(dir + "/"); module {
-	case "", ".":
-		return dir
-	case dir:
-		return "."
-	default:
-		return strings.TrimPrefix(dir, module+"/")
-	}
-}
-
-// moduleOf answers the directory of the module that holds the file at file (relative to the
-// repository root): the longest module directory that prefixes it, or "." for the root module,
-// or "" for none.
-func (s Scope) moduleOf(file string) string {
-	module := ""
-	for dir := range s.modules {
-		switch {
-		case dir == ".":
-			if module == "" {
-				module = "."
-			}
-		case strings.HasPrefix(file, dir+"/") && (module == "" || module == "." || len(dir) > len(module)):
-			module = dir
-		}
-	}
-	return module
 }
 
 // under answers the part of p past prefix ("" for prefix itself, "/<rest>" below it), and whether p
@@ -285,11 +192,10 @@ func (s Scope) ReadFiles() []string {
 }
 
 // Census parses each file of files, relative to the tree's root, and answers each one that holds a
-// real-clock sleep, with its sleeps in the order they are written, and each module's directory
-// with the count of the test files of files the rule reads there. It parses on every processor:
-// the four modules hold some ten thousand test files, and the Bazel test that reads them is small.
+// real-clock sleep, with its sleeps in the order they are written. It parses on every processor:
+// the repository holds some ten thousand test files, and the Bazel test that reads them is small.
 // A file it cannot parse is an error that names it.
-func (s Scope) Census(files []string) (map[string][]Sleep, map[string]int, error) {
+func (s Scope) Census(files []string) (map[string][]Sleep, error) {
 	found := make([][]Sleep, len(files))
 	failed := make([]error, len(files))
 	var next atomic.Int64
@@ -302,19 +208,16 @@ func (s Scope) Census(files []string) (map[string][]Sleep, map[string]int, error
 		})
 	}
 	workers.Wait()
-	census, tests := map[string][]Sleep{}, map[string]int{}
+	census := map[string][]Sleep{}
 	for i, file := range files {
 		if failed[i] != nil {
-			return nil, nil, failed[i]
-		}
-		if strings.HasSuffix(file, "_test.go") && s.Reads(file) {
-			tests[s.moduleOf(file)]++
+			return nil, failed[i]
 		}
 		if len(found[i]) > 0 {
 			census[file] = found[i]
 		}
 	}
-	return census, tests, nil
+	return census, nil
 }
 
 // sleepsOf parses the file at file (relative to the tree's root) and answers its real-clock sleeps.
@@ -342,30 +245,6 @@ func parseSleeps(name string, src any) ([]Sleep, error) {
 		out = append(out, each.Sleep)
 	}
 	return out, nil
-}
-
-// Required judges go.work: it uses each of requiredModules. The finding names go.work.
-func (s Scope) Required() []string {
-	var findings []string
-	for _, dir := range requiredModules {
-		if _, used := s.modules[dir]; !used {
-			findings = append(findings, fmt.Sprintf("%s:1: testsleep: go.work uses no module root %s, whose tests the rule must read", WorkPath, dir))
-		}
-	}
-	return findings
-}
-
-// Coverage judges a whole tree's reach: go.work uses each of requiredModules (Required), and each
-// module it uses gave the rule at least one test file, as tests (Census) counts them. Each finding
-// about a module names its root, at its line of go.work.
-func (s Scope) Coverage(tests map[string]int) []string {
-	findings := s.Required()
-	for _, dir := range slices.Sorted(maps.Keys(s.modules)) {
-		if tests[dir] == 0 {
-			findings = append(findings, fmt.Sprintf("%s:%d: testsleep: the module root %s gave the rule no test file to read: the run's tree lacks its directory or its tests", WorkPath, s.modules[dir], dir))
-		}
-	}
-	return findings
 }
 
 // Helper is whether the rule reads the non-test Go files of the directory dir by its path alone

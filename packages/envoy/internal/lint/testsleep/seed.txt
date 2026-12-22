@@ -1,5 +1,5 @@
-# The seed of sleeps.txt: each file that held a real-clock sleep when the list was widened to the
-# four Go modules, "<path> <count>", sorted by path. sleeplist census wrote it. A pending or
+# The seed of sleeps.txt: each file that held a real-clock sleep when the list was widened to every
+# Go test of the repository, "<path> <count>", sorted by path. sleeplist census wrote it. A pending or
 # convertible line of sleeps.txt is allowed only for a file named here, at most its count, and this
 # file only gets shorter.
 packages/daemon/cmd/legion/claude_bridge_test.go 1
@@ -291,6 +291,7 @@ packages/envoy/infra/buckets/break_glass_test.go 1
 packages/envoy/infra/buckets/create_test.go 3
 packages/envoy/infra/core/nats_callout_live_test.go 1
 packages/envoy/infra/core/nats_ping_live_test.go 2
+packages/envoy/infra/frontdoor-tailscale/servetest/serve_test.go 2
 packages/envoy/infra/gcp/clusteredhub_live_test.go 3
 packages/envoy/infra/gcp/clusteredhub_ping_live_test.go 2
 packages/envoy/infra/gcp/clusteredhub_routecheck_fixture_live_test.go 2

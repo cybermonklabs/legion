@@ -185,8 +185,9 @@ that linux builds under some tags. It starts from an empty `GOCACHE` under its o
 root).
 
 The sleep rule of the tests, `internal/lint/testsleep`, is no analyzer: it reads every test file
-of the repository's four Go modules by its syntax. Each package that holds a Go file has a Bazel
-test `:go_sleep_test` that judges the package's files against its lines of
+of the repository, whatever Go module holds it, by its syntax. Each Bazel package that holds a Go
+file, in its own directory or in a subdirectory with no BUILD file, has a Bazel test
+`:go_sleep_test` that judges the package's files against its lines of
 `internal/lint/testsleep/sleeps.txt`, and `//packages/envoy/internal/lint/testsleep:testsleep_test`
 judges the list itself. A sleep that stays is a line of the list with its reason; a change that
 removes one lowers or deletes its line. Run the list's test with

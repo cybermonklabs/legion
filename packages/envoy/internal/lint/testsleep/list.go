@@ -53,10 +53,10 @@ type Line struct {
 // ParseList reads a list in sleeps.txt's form: a line "<path> <count> <category> <reason>" for
 // each file and category, sorted by path and then by category, each pair once; a line that starts
 // with # is a comment, and an empty line is skipped. The path is a clean slash-separated path of a
-// .go file of one of the scope's modules, relative to the repository root, below no testdata
-// directory; the count is 1 or more, written in decimal; the category is OutsideProcess,
-// TimingSubject, Convertible or Pending. A Pending line ends at its category. Every other line has
-// a reason of at least 8 words. An OutsideProcess reason in packages/daemon is
+// .go file, relative to the repository root, below no testdata directory; the count is 1 or more,
+// written in decimal; the category is OutsideProcess, TimingSubject, Convertible or Pending. A
+// Pending line ends at its category. Every other line has a reason of at least 8 words. An
+// OutsideProcess reason in packages/daemon is
 // "<what it waits on>: <why>", at most 6 words before the colon and at least 8 after it; a
 // Convertible reason is "<carrier>: <what it waits on>: <what to wait for>", where the carrier is
 // the key of the issue that carries the conversion (INFRA-7828), and the rest is in the same form.
@@ -85,7 +85,7 @@ func (s Scope) ParseList(text string) ([]Line, error) {
 		if err := s.inScope(line.Path); err != nil {
 			return nil, fmt.Errorf("line %d: %w", number, err)
 		}
-		if err := line.reasonHolds(s.moduleOf(line.Path) == "packages/daemon"); err != nil {
+		if err := line.reasonHolds(strings.HasPrefix(line.Path, "packages/daemon/")); err != nil {
 			return nil, fmt.Errorf("line %d: %s: %w", number, line.Path, err)
 		}
 		if len(list) > 0 {
@@ -99,11 +99,10 @@ func (s Scope) ParseList(text string) ([]Line, error) {
 	return list, nil
 }
 
-// inScope is nil when file is a clean path of a .go file of one of the scope's modules, below no
-// testdata directory.
+// inScope is nil when file is a clean path of a .go file, below no testdata directory.
 func (s Scope) inScope(file string) error {
-	if path.Clean(file) != file || !strings.HasSuffix(file, ".go") || s.moduleOf(file) == "" || slices.Contains(strings.Split(file, "/"), "testdata") {
-		return fmt.Errorf("%s is no clean path of a .go file of %s, relative to the repository root, below no testdata directory", file, strings.Join(slices.Sorted(maps.Keys(s.modules)), ", "))
+	if path.Clean(file) != file || !strings.HasSuffix(file, ".go") || slices.Contains(strings.Split(file, "/"), "testdata") {
+		return fmt.Errorf("%s is no clean path of a .go file, relative to the repository root, below no testdata directory", file)
 	}
 	return nil
 }
@@ -228,6 +227,30 @@ func tallied(list []Line) tally {
 	return t
 }
 
+// Classes is a list's lines and sleeps in each category.
+type Classes map[string]struct{ Lines, Sleeps int }
+
+func classesOf(list []Line) Classes {
+	classes := Classes{}
+	for _, line := range list {
+		class := classes[line.Category]
+		class.Lines++
+		class.Sleeps += line.Count
+		classes[line.Category] = class
+	}
+	return classes
+}
+
+// String names each category, the two temporary ones first, with its lines and sleeps:
+// "pending 335 lines 655 sleeps, convertible …".
+func (classes Classes) String() string {
+	var each []string
+	for _, category := range []string{Pending, Convertible, TimingSubject, OutsideProcess} {
+		each = append(each, fmt.Sprintf("%s %d lines %d sleeps", category, classes[category].Lines, classes[category].Sleeps))
+	}
+	return strings.Join(each, ", ")
+}
+
 // remedy is what a refused sleep is asked to do instead.
 const remedy = "wait for the fact the test needs (testwait.Until, Receive), advance a fake clock (clocktest.Fake) or run the test in a synctest bubble; a sleep that stays needs a line of sleeps.txt with its reason, which only a file of the seed may get"
 
@@ -287,20 +310,27 @@ func SeedLines(list []Line, seed Seed) []string {
 	return findings
 }
 
-// Rows answers the lines of list, the text of sleeps.txt, whose file is directly in the directory
-// dir (relative to the repository root): the slice of the list that dir's sleep test judges its files
-// against, in the list's order and without the lines' numbers, so that an edit of another
-// directory's lines, or one that moves them up or down, leaves the slice as it was. Comments and
-// empty lines are left out.
-func Rows(list, dir string) string {
+// Rows answers the lines of list, the text of sleeps.txt, whose file is in the Bazel package whose
+// directory is dir and whose subpackages, the packages directly below it, are subpackages, each
+// relative to the repository root ("." for the root package): a file at or below dir and below no
+// subpackage. That is the slice of the list that the package's sleep test judges its files against,
+// in the list's order and without the lines' numbers, so that an edit of another package's lines,
+// or one that moves them up or down, leaves the slice as it was. Comments and empty lines are left
+// out.
+func Rows(list, dir string, subpackages []string) string {
 	var rows strings.Builder
 	for line := range strings.SplitSeq(list, "\n") {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if file, _, _ := strings.Cut(line, " "); path.Dir(file) == dir {
-			rows.WriteString(line + "\n")
+		file, _, _ := strings.Cut(line, " ")
+		if _, below := under(file, dir); !below && dir != "." {
+			continue
 		}
+		if slices.ContainsFunc(subpackages, func(sub string) bool { _, below := under(file, sub); return below }) {
+			continue
+		}
+		rows.WriteString(line + "\n")
 	}
 	return rows.String()
 }

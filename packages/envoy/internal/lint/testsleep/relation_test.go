@@ -68,26 +68,16 @@ func TestAFileSplitKeepsTheAllowanceOfTheSleepsItMoves(t *testing.T) {
 // splitReason is the reason of the split file's row, at the base and at the head.
 const splitReason = "This span tests a real elapsed interval in its subject."
 
-// splitTree writes a checkout after the split: go.work with the four modules the rule reads, each
-// with a test file; the shared file's skeleton; the piece with sleeps sleeps; and the list and the
-// seed, which name the piece with that count.
+// splitTree writes a checkout after the split: the shared file's skeleton, the piece with sleeps
+// sleeps, and the list and the seed, which name the piece with that count.
 func splitTree(t *testing.T, sleeps int) string {
 	t.Helper()
 	root := t.TempDir()
 	files := map[string]string{
-		testsleep.WorkPath:                       "go 1.27\n\nuse (\n\t./packages/daemon\n\t./packages/envoy\n\t./packages/envoy/infra\n\t./tools\n)\n",
 		"packages/daemon/split/original_test.go": "package split\n",
 		"packages/daemon/split/one_part_test.go": "package split\n\nimport \"time\"\n\nfunc one() {\n" + strings.Repeat("\ttime.Sleep(time.Second)\n", sleeps) + "}\n",
 		testsleep.ListPath:                       "packages/daemon/split/one_part_test.go " + strconv.Itoa(sleeps) + " timing-as-subject " + splitReason + "\n",
 		testsleep.SeedPath:                       "packages/daemon/split/one_part_test.go " + strconv.Itoa(sleeps) + "\n",
-		"packages/daemon/go.mod":                 "module example.com/daemon\n",
-		"packages/daemon/module_test.go":         "package daemon\n",
-		"packages/envoy/go.mod":                  "module example.com/envoy\n",
-		"packages/envoy/module_test.go":          "package envoy\n",
-		"packages/envoy/infra/go.mod":            "module example.com/infra\n",
-		"packages/envoy/infra/module_test.go":    "package infra\n",
-		"tools/go.mod":                           "module example.com/tools\n",
-		"tools/module_test.go":                   "package tools\n",
 	}
 	for name, content := range files {
 		file := filepath.Join(root, filepath.FromSlash(name))

@@ -1,5 +1,4 @@
 load("//bazel/go:defs.bzl", "go_analysis_test", "go_library")
-load(":defs.bzl", "go_work_file")
 
 # The list, which each package's go_sleep_test cuts its lines out of (defs.bzl).
 exports_files(
@@ -20,14 +19,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
 )
 
-# go.work alone, which tells the rule's tests the modules it reads.
-go_work_file(
-    name = "go_work",
-    srcs = ["//:go_work"],
-    visibility = ["//visibility:public"],
-)
-
-# The list's test: the list and the seed, beside go.work, against the list and the seed at the change
+# The list's test: the list and the seed against the list and the seed at the change
 # base, which @testsleep_base holds as bytes (bazel/change_base.bzl), keyed on LEGION_BASE_SHA: the
 # key holds the bytes it compares and not the base's commit id. It follows the maps since the base
 # in the order they apply, which @moves_since_base reads at fetch time (moves.bzl). list_test.go says
@@ -41,7 +33,6 @@ go_analysis_test(
         "relation_test.go",
     ],
     data = [
-        ":go_work",  # keep
         "@moves_since_base//:moves.json",  # keep
         "@testsleep_base//:base",  # keep
     ],
