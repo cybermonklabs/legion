@@ -1,6 +1,7 @@
 -- replaces: 20261206010101_priority_members_fields_trigger.up.sql sha256:d94c2f9e701db84ac90696cdf32c315f5eed7a89f33fe1b58a2fdb4e6b9012ef
 -- replaces: 20261206010101_priority_members_fields_trigger.up.sql sha256:66c90a6f6f57cccf3c7a8a5145f7c2b268f17b17307f71005667e634e9394cba
 -- replaces: 20261206010101_priority_members_fields_trigger.up.sql sha256:7884190f71afb0ac734d3b90594ecf29aef93f7dd719a1a71566904320f89127
+-- replaces: 20261206010101_priority_members_fields_trigger.up.sql sha256:c74185ccf9d930f1585203654a199cd61a75138f7777fa541ab35a9831bd386c
 -- 20261206010101_priority_members_fields_trigger.up.sql — the three deferred constraint triggers on
 -- `issues` that keep the values 20261206010100 stores on `priority_members` equal to its issue's,
 -- and keep no row of an issue that is gone, the immediate twins of the four deferred triggers
@@ -11,7 +12,7 @@
 --   - `issues_priority_members_fields`: after an update that changes `project_key`, `status`,
 --     `closed_at` or whether `claimed_by` is null, it writes the four onto that issue's rows.
 --   - `issues_priority_members_pair`: after an update that changes `last_seq`, `last_event_at` or
---     `last_event_at_seq`, which every event append makes whichever build appends
+--     `last_event_at_seq`, which every append of an issue's event makes whichever build appends
 --     (events/broker.go), it writes the three onto that issue's rows.
 --   - `issues_priority_members_delete`: after a delete of an issue, it deletes that issue's rows.
 --   - `issues_priority_members_insert_exclusive` and `issues_priority_members_parent_exclusive`:
@@ -59,9 +60,10 @@
 -- a source row, and holds it to the end of its transaction.
 -- `priority_members_recompute` and `issue_resolved_recompute`, whichever trigger calls them, and
 -- each batch of the four fills (the membership's, the fields', the order's and `issue_resolved`'s)
--- take it exclusive: two recomputes each read what the other may write, so they run one after the other,
--- and a recompute deletes and inserts the rows of every issue it reaches, which no other writer
--- may update beside it.
+-- take it exclusive: two recomputes each read what the other may write, so they run one after the
+-- other. `priority_members_recompute` deletes and inserts the rows of every issue it reaches, and
+-- `issue_resolved_recompute` upserts the rows of `issue_resolved` that changed and deletes none;
+-- no other writer may update those rows beside them.
 -- The three triggers of `20261206010101`, and the rank's that a later release added in
 -- `20261206095643`, take it shared
 -- (`priority_members_lock_shared`): each
@@ -71,9 +73,10 @@
 -- So appends that commit at once do not wait for each other, and each waits only for a recompute
 -- or a fill batch: a recompute that read the issue before the write committed has committed before
 -- the trigger updates the issue's rows, and one that runs after it reads the write.
--- Those four triggers and `priority_members_recompute` take it through `priority_members_trigger_lock`, which first refuses any isolation but
--- READ COMMITTED, whose fresh snapshot after the wait shows them the rows a writer committed while
--- they waited; every write of the server runs under it.
+-- Those four triggers and `priority_members_recompute` take it through
+-- `priority_members_trigger_lock`, which first refuses any isolation but READ COMMITTED, whose
+-- fresh snapshot after the wait shows them the rows a writer committed while they waited; a write
+-- under another isolation that reaches one of them fails with `object_not_in_prerequisite_state`.
 -- `events_session_title` takes the lock too, as `priority_members_lock_shared` takes it, before it
 -- upserts the session's row of `session_titles` (20261206010101_priority_members_fields_trigger.up.sql).
 -- Its trigger's `WHEN` (`20261117100015`) reads the actor alone, not the event's owner, so every
@@ -137,8 +140,8 @@
 -- only at its commit asks for the lock (`issues_priority_members_delete`), while a holder that
 -- recomputes that issue waits for that row, or for the issue's row under `FOR KEY SHARE`, until
 -- the delete ends, so one of the two fails with 40P01.
--- No server path deletes an issue: no statement of this module runs `delete from issues`
--- (`20261205103100_issue_resolved.up.sql`, issue_resolved_recompute).
+-- No server path deletes an issue: outside its tests, no statement of this module runs `delete from
+-- issues` (`20261205103100_issue_resolved.up.sql`, issue_resolved_recompute).
 -- `projects_made_private_reached` (`20261121173500`) inserts rows of `session_reached_projects` at
 -- the commit of a project's move to private, a write that queues no recompute, so its transaction
 -- never holds the lock exclusive: a shared request never waits for a shared hold, and one queued

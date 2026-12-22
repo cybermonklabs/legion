@@ -21,8 +21,9 @@
 -- is the newest row all the same: the readers leave such a row out where they want a value, and
 -- legion.ReadCurrent says which issues the rows report.
 --
--- - The primary key is the row's identity and the readers' one index: every read takes one
---   project's rows.
+-- - The primary key is the row's identity and the readers' one index: each read takes one
+--   project's rows, except legion.ListAdmissionBlocks, which takes the admission row of each
+--   configured project.
 -- - No row is deleted but by the project's cascade: a row is an issue's last word, which
 --   legion_observations keeps too.
 --
@@ -45,6 +46,7 @@
 -- identifier is the UTC moment this was written, as `migrationid` requires of every migration past
 -- the numbered series.
 -- replaces: 20261117022936_legion_current.up.sql sha256:3200ab27c6e18479c511c2b22b95e8c9572ee64eb7617a2243b304091b2eac7b
+-- replaces: 20261117022936_legion_current.up.sql sha256:ae553351841b0f149dd81d37cd7ef8bc5d06b2198524d79c01be98995ceb73ee
 create table legion_current (
   project text not null references projects(key) on delete cascade,
   issue_key text not null,

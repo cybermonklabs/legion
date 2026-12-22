@@ -6,12 +6,15 @@
 --
 -- Why it exists. A read at a cut reads the followers of an ask from, among others, its
 -- ask.follower_added and ask.follower_removed events at or before the cut, which name the ask as
--- ask_id in their payload (internal/dispatch/asof, askFollowersShadow). Without this index the
--- only index that narrows the read is the owner's, so it read every event of the ask's issue
--- from the table: on a copy of production's event log (843,238 events, 90 such events,
--- 2026-11-20), 3.1 ms for each ask, 0.6 s for the asks of one busy issue. The index holds only the
--- events of those two types, keyed by the ask's id in the payload, and includes created_at, which
--- the read compares with the cut. On the copy it was 16 kB.
+-- ask_id in their payload (internal/dispatch/asof, askFollowersShadow). Without this index no index
+-- narrows the read to the ask: no other index holds these events by the ask's id, and the read
+-- names no issue key, so no owner's index serves it. The planner can take events_created_at
+-- instead, which reads every event on one side of the cut for each ask
+-- (asof.TestAReadOfOneItemsEventsGoesThroughItsOwnIndex). On a copy of production's event log
+-- (843,238 events, 90 such events, 2026-11-20), the read without it took 3.1 ms for each ask, 0.6 s
+-- for the asks of one busy issue. The index holds only the events of those two types, keyed by the
+-- ask's id in the payload, and includes created_at, which the read compares with the cut. On the
+-- copy it was 16 kB.
 --
 -- The predicate must stay the shadow's word for word. The types are asof.AskFollowerTypes
 -- (internal/dispatch/asof/shadows_asks.go), in its order, and the shadow writes its type list
@@ -28,11 +31,12 @@
 -- a plain build of this index took 2.2 s on the pod.
 --
 -- replaces: 20261120140006_events_ask_follower.up.sql sha256:e0bd786a3f55582aeb217b45f02bdb1a6d508a42b0980023cae0a8c367ff042d
+-- replaces: 20261120140006_events_ask_follower.up.sql sha256:67181a06c78e9a640cdfe5d45e6a8237510068c01caa26f0712366b97bad8121
 -- This marked migration runs its single non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS
 -- outside the runner's transaction (pgmigrate/nontransactional.go). It takes SHARE UPDATE
--- EXCLUSIVE on events, which no
--- ordinary read or write of events waits on. It waits for each older snapshot between its two
--- reads of the table.
+-- EXCLUSIVE on events, which no ordinary read or write of events waits on. Before each of its two
+-- reads of events it waits for the transactions that write events, and after the second read it
+-- waits for each transaction whose snapshot is older than its own.
 --
 -- What a failed build leaves. A build that fails, or that is cancelled or killed, leaves an index
 -- of this name that is marked invalid. The planner does not use an invalid index, and PostgreSQL

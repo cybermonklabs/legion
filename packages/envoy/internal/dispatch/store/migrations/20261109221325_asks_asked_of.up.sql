@@ -2,9 +2,11 @@
 --
 -- 20261109221325_asks_asked_of.up.sql — the person an ask waits on, and who handed it to them.
 --
---   asked_of     the canonical login (model.CanonicalLogin: lower case, trimmed) of the person
---                this ask waits on, null until a person hands the ask on, which is every row
---                this migration leaves. Null means the ask waits on the assignee of its issue.
+--   asked_of     the canonical login (model.CanonicalLogin: trimmed, ASCII letters lowered) of the
+--                person this ask waits on, null until a person names a recipient as the ask is
+--                opened (api/asks.go) or hands the ask on; this migration leaves it null on every
+--                row. Null means the ask waits on the assignee of its issue, else on the default
+--                assignee of its project (api's askedOfPersonExpression).
 --   asked_of_by  the canonical login of the person who last handed the ask on, null until a
 --                person first does. A hand-on to the assignee of the ask's own issue writes it
 --                beside a null asked_of.
@@ -13,10 +15,12 @@
 -- INFRA-1576: a Dispatch ask reaches the assignee of its issue and nobody else, so a question
 -- meant for one person sat in another person's Inbox and the person it was meant for never saw
 -- it. The field is named asked_of and not `recipient` because `recipient` already means the
--- sessions an answer reaches (AskRecipients in the web app). One expression in the server,
--- coalesce(a.asked_of, i.assignee), gives the person an ask waits on, so an ask opened before
--- this migration, and an ask nobody hands on after it, reaches exactly the person it reaches
--- today and no backfill is owed. The pair beside it is what the ask card names: who moved the
+-- sessions an answer reaches (AskRecipients in the web app). When this migration shipped, one
+-- expression in the server, coalesce(a.asked_of, i.assignee), gave the person an ask waits on, so
+-- an ask opened before this migration, and an ask nobody hands on after it, reached exactly the
+-- person it reached before and no backfill was owed. The expression has since gained a third
+-- step, the project's default assignee: coalesce(a.asked_of, i.assignee, p.default_assignee)
+-- (api's askedOfPersonExpression). The pair beside it is what the ask card names: who moved the
 -- ask here, and when.
 --
 -- The three columns are nullable with no default, so the statement writes the catalog rows and
@@ -28,6 +32,7 @@
 --
 -- The new asked_of_at column is timestamptz.
 -- replaces: 20261109221325_asks_asked_of.up.sql sha256:d6cc8ea8942027134acff10dd7be14ad15d6ac9a29aa16d49dec4c042fe25f64
+-- replaces: 20261109221325_asks_asked_of.up.sql sha256:7771329c723d99cc16cecf18c34147a82404bcc56a00f1f9e14cb397260733d1
 --
 -- Its identifier is the UTC moment it was written, as `migrationid` requires of every migration
 -- past the numbered series, which closed at 0161.

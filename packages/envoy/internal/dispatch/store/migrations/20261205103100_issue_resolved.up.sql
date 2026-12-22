@@ -2,8 +2,8 @@
 -- 20261205103100_issue_resolved.up.sql — the stored projection of what each issue resolves by
 -- its parent chain (its repository, whether that walk ran out of depth, its priority and the
 -- priority's source, and the owner of its component attachment), the function that writes it, and
--- the deferred constraint triggers on `issues` that keep it equal to that source. The trigger on
--- its other source, `issue_components`, is migration 20261205103101's.
+-- the deferred constraint triggers on `issues` that keep it equal to that source. The triggers on
+-- its other source, `issue_components`, are migration 20261205103101's.
 --
 -- `issue_resolved` stores, for each issue, the answer of three walks up `issues.parent_key` that
 -- every listing otherwise climbs for each row it lists (api/issue_queries.go's subjects_chain,
@@ -52,16 +52,18 @@
 -- At this release `priority_members` declared no foreign key and kept a deleted issue's rows,
 -- which its readers skipped by joining each row to its issue.
 --
--- `issue_resolved_recompute` is the table's one writer, for the triggers and for the boot fill
--- (store.FillIssueResolved); no Go code writes a row and no script reconciles it. A row depends on
--- the issue's own row, on the rows of the issues up to 32 links above it, and on the
+-- `issue_resolved_recompute` is the table's one writer outside the tests, for the triggers and for
+-- the boot fill (store.FillIssueResolved); no Go code outside the tests writes a row, and no script
+-- reconciles it. A row depends on the issue's own row, on the rows of the issues up to 32 links
+-- above it, and on the
 -- `issue_components` rows of those issues, so a write recomputes the issues whose climb reads what
 -- it wrote: the written issue and every issue up to 32 links below it. The triggers:
 --   - `issues` (here): after insert, the new issue alone, since every issue a transaction inserts
 --     is recomputed at its commit by its own row's trigger and an issue moved under a new one fires
 --     the update trigger; after an update of `parent_key`, `project_key`, `priority` or `repo` that
 --     changes one of them, the issue and its subtree. An event append's update of `issues`
---     (events/broker.go) names none of the four, so the hot write path fires no trigger.
+--     (events/broker.go) names none of the four, so it fires neither of this migration's
+--     triggers; it does fire 20261206010101's `issues_priority_members_pair`.
 --   - `issue_components` (20261205103101): after insert, delete, and an update of `issue_key`, the
 --     issue the row is of and its subtree. A write of a row's mode or reason, or of its members,
 --     moves no owner and fires none; api's writeIssueComponents writes an edit between two modes it
@@ -75,8 +77,11 @@
 -- projections' triggers fire on the same writes in an order that differs between transactions (an
 -- issue's insert fires this table's trigger before priority_members', a tuple's insert fires only
 -- priority_members'): two locks taken in two orders by two transactions would deadlock, and one lock
--- held to the commit cannot. Under it each recompute sees every transaction committed before it,
--- and a recompute holds no lock a waiting writer holds, so it adds no deadlock.
+-- held to the commit cannot. Under it each recompute sees every transaction committed before it.
+-- A recompute holds the lock and waits for no row that a writer locked before that writer asked
+-- for the lock, so it adds no deadlock, but for one cycle with an issue's delete, which no server
+-- path makes: the lock commentary of 20261206010101_priority_members_fields_trigger.up.sql
+-- describes it.
 -- `issue_resolved_recompute` refuses to run outside READ COMMITTED because under REPEATABLE READ or
 -- SERIALIZABLE its reads would not see a commit made while it waited for the lock.
 --
@@ -96,6 +101,7 @@
 -- replaces: 20261205103100_issue_resolved.up.sql sha256:fa87d0966a5cfac4b78d8698d577eec84be93fd6e72b3ba789fcf1224e29c7b1
 -- replaces: 20261205103100_issue_resolved.up.sql sha256:cfa6eec443bec29711a1f133448de4224d03d95675f77d40315c9c4c06f4bc06
 -- replaces: 20261205103100_issue_resolved.up.sql sha256:1587a59782e6eac9d2bbb622eb63f223430c44709e0f6deb1b9ad95d93a2b5a8
+-- replaces: 20261205103100_issue_resolved.up.sql sha256:ed6932b927a4849ac97b34ffb129dbc5725e5b788c5673d086cb3f98462cf3fb
 -- TestTheIssueResolvedMigrationsTakeNoAccessExclusiveLockOnReadTables in internal/dispatch/store
 -- checks the split locks. The recompute writes only rows it changes.
 -- Fill operation and logging: 20261205103102_issue_resolved_fill.up.sql.

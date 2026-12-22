@@ -1,5 +1,6 @@
 -- 20261219115016_merge_window_code_owners.up.sql
 -- replaces: 20261219115016_merge_window_code_owners.up.sql sha256:d0ce0397595f156ff154f9ffc8510bc129f40ef494df7dfe1612f87bba839f84
+-- replaces: 20261219115016_merge_window_code_owners.up.sql sha256:7a8fd89307f2ca1f1d1d1fd68ab43a7a31d4be43b193f6aceae7b9a74e1b9e6b
 --
 -- What the merge window reads of the reviews a pull request's base requires.
 --
@@ -12,17 +13,20 @@
 --   required_reviewers                 whether any rule's required_reviewers entry asks at least
 --                                      one approval.
 --   reviews_read                       whether a complete read of this release wrote these
---                                      columns: false on each row an older release wrote, whose
---                                      review columns hold only their defaults, which the window
---                                      takes as not read (mergewindow.UnreadReviewRules). The
+--                                      columns: false on each row that existed before this
+--                                      migration, whose review columns hold only their defaults,
+--                                      which the window takes as not read
+--                                      (mergewindow.UnreadReviewRules). The
 --                                      column is added false for the rows that exist, and its
 --                                      default is then true, so a row written later by a write
 --                                      that does not name it, a test's or an older release's
 --                                      insert of a new repository, counts as read.
 -- The other defaults are no rule's: the one approval the window requires of every pull request.
 --
--- merge_window_code_owners is, for a repository whose rules require a code owner's review, the
--- reconcile's last read of its CODEOWNERS file (delivery.WindowReconcile.readCodeOwners):
+-- merge_window_code_owners is, for a repository whose rules require a code owner's review in
+-- review mode (approval is a standing approving review, not the approval check:
+-- mergewindow.ApprovalCheck.CheckMode), the reconcile's last read of its CODEOWNERS file
+-- (delivery.WindowReconcile.readCodeOwners), which check mode skips:
 --   repo       the repository, as DISPATCH_MERGE_WINDOW_REPOS names it.
 --   base_sha   the default branch's head the file was read at.
 --   path       the first of .github/CODEOWNERS, CODEOWNERS and docs/CODEOWNERS that held a file

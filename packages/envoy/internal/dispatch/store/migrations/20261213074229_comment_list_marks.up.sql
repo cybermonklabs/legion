@@ -1,23 +1,25 @@
 -- 20261213074229_comment_list_marks.up.sql
 -- replaces: 20261213074229_comment_list_marks.up.sql sha256:fb60de8785ce74bb87c05b0b24bf54233ab143c64ac2a89b23f231b58b8114f2
 -- replaces: 20261213074229_comment_list_marks.up.sql sha256:17dec6245a16056c8707b5f221b9258e70176a7068856eb7a375e3c687bc06b1
+-- replaces: 20261213074229_comment_list_marks.up.sql sha256:6f744682940eee0d341698ab5e26c234697955a195afe981a25f05502f74c8ac
 --
 -- A comment list's watermark (20261106020619) says that its list changed, not which comments did,
--- so every read after a change builds the whole list again: on an issue of three thousand
--- comments that reads every row, mention, delivery attempt and display tree from disk to change
--- one of them. This table says which: one row per comment per list, holding the watermark value
--- the comment's newest write raised the list to. A reader that kept the list as it stood at
--- watermark W reads the comments whose mark is past W, and nothing else (api's
+-- so before this table each read after a change built the whole list again: on an issue of three
+-- thousand comments that read every row, mention, delivery attempt and display tree from disk to
+-- change one of them. This table says which: one row per comment per list, holding the watermark
+-- value the comment's newest write raised the list to. A reader that kept the list as it stood at
+-- watermark W reads the comments whose mark is past W. It also reads again each block that a kept
+-- comment replies to, since a block is read from another item and no mark covers it (api's
 -- comment_list_rows.go).
 --
--- The mark is written by the same deferred triggers, in the same statement that raises the
--- watermark, so the two are one fact: the watermark row is locked by the upsert until the writing
--- transaction commits, the marks carry the values in the order their transactions commit, and a
--- reader sees a mark and the write it marks together or neither. A mark outlives its comment, so
--- a deleted comment reads as a mark with no row, which tells the reader to drop it; a comment
--- moved between lists marks both, so the list it left drops it too. No foreign key, for the
--- reason comment_watermarks has none: the triggers run at commit, after a delete of the comment or
--- its owner in the same transaction.
+-- The mark is written by the same deferred triggers, in the same call of comment_list_mark, by the
+-- statement right after the upsert that raises the watermark, so the two are one fact: the
+-- watermark row is locked by the upsert until the writing transaction commits, the marks carry the
+-- values in the order their transactions commit, and a reader sees a mark and the write it marks
+-- together or neither. A mark outlives its comment, so a deleted comment reads as a mark with no
+-- row, which tells the reader to drop it; a comment moved between lists marks both, so the list it
+-- left drops it too. No foreign key, for the reason comment_watermarks has none: the triggers run
+-- at commit, after a delete of the comment or its owner in the same transaction.
 --
 -- The migration takes SHARE ROW EXCLUSIVE on comments, comment_mentions and comment_deliveries
 -- (ENABLE ALWAYS below) and on comment_watermarks (the guard's create trigger), each held to its
@@ -25,10 +27,11 @@
 -- tables first and comment_watermarks after them, the order a write takes them in, since the
 -- deferred triggers write the watermark at the write's commit. A write that takes the comment
 -- tables in another order, such as a mention written before its comment is edited, can still
--- close a cycle with it. Under the runner's five-second bound either side can then lose: Postgres
--- checks a session for a deadlock once, deadlock_timeout (1 s by default) after it starts to
--- wait. Half a second makes this migration give up first instead, with 55P03, applying nothing;
--- the write commits, and the runner tries the migration again.
+-- close a cycle with it. Under the runner's lock bound (pgmigrate.LockTimeout), which is longer
+-- than deadlock_timeout's default of 1 s, either side can then lose: Postgres checks a session for
+-- a deadlock once, deadlock_timeout after it starts to wait. The file's own lock_timeout below,
+-- shorter than that default, makes this migration give up first instead, with 55P03, applying
+-- nothing; the write commits, and the runner tries the migration again.
 --
 -- PostgreSQL does not disable the five marking and guard triggers (ENABLE ALWAYS below) on a
 -- logical replication subscriber: its apply worker writes under session_replication_role =

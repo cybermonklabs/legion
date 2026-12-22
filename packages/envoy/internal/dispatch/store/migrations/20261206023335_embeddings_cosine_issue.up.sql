@@ -9,14 +9,20 @@
 -- (dispatch://INFRA-6601/artifact/infra6601-meaning-plans-out-txt): 254,653 shared buffers of the
 -- statement's 1,245,451 in production's split of 2026-11-26
 -- (dispatch://INFRA-4864/artifact/production-split-report-txt), the same for each word it measured. With this
--- index the arm's walk reads issues alone and stops at its limit; the arm of the statements an
--- unfiltered search runs takes its issues from the walk before it joins issues, since the planner
--- misprices that join inside the limit and sorts the issues even with this index present
--- (api/search.go, searchMeaningIssueArm). Its predicate is the arm's own conditions,
--- `kind = 'issue' and embedding is not null`, written as literals, so the planner proves it under
--- the generic plan too; its operator class and build parameters are embeddings_cosine's. The walk
--- is approximate where the sort was exact, as the document and comment arms already are. An
--- issue's vector goes into this index beside embeddings_cosine.
+-- index the arm's walk reads issues alone and stops at its limit. An unfiltered search of the
+-- present that names no project, or names projects once the label fill of embeddings.project_key
+-- (20261109120100) is done, runs a statement whose issue arm takes its issues from the walk before
+-- it joins issues, since the planner misprices that join inside the limit and sorts the issues
+-- even with this index present (api/search.go, searchMeaningIssueArm). A filtered search, and one
+-- that names projects before the label fill is done, runs the joined statement, whose issue arm
+-- joins issues inside its limit (meaningStatementFor, searchMeaningIssueArmJoined). This index's
+-- predicate is the arm's own conditions, `kind = 'issue' and embedding is not null`, written as
+-- literals, so the planner proves it under the generic plan too; its operator class and build
+-- parameters are embeddings_cosine's. A walk that fills its limit is approximate. A walk that
+-- comes back short is kept only when it read every qualifying issue; otherwise an exact sort
+-- replaces it (searchMeaningCandidates). An issue's vector goes into this index. A later release
+-- retired embeddings_cosine (store.RetiredIndexes): the vector goes into it too only until the
+-- server drops it in the background (store.RetireIndexes).
 --
 -- Boot cost and failed-build recovery are 20261206023337's:
 -- two passes over the table's heap under SHARE UPDATE EXCLUSIVE, the
@@ -24,6 +30,7 @@
 -- index that the next boot drops and builds again. While it is invalid the arm plans as it did
 -- before this index.
 -- replaces: 20261206023335_embeddings_cosine_issue.up.sql sha256:58878d2ccf940879a40c6bcd62baf266d2f860d4833f4b37bf5bb9056f736351
+-- replaces: 20261206023335_embeddings_cosine_issue.up.sql sha256:625043d133d4fbb7529800008048ff771af7a5234a1f2ede1ee7a1bd1fa89488
 create index concurrently if not exists embeddings_cosine_issue
     on embeddings using hnsw (embedding vector_cosine_ops)
     where kind = 'issue' and embedding is not null;

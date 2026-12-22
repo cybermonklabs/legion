@@ -16,8 +16,9 @@
 --                   ends, and these rows must outlive the process by a day, which a foreign key
 --                   -- on delete cascade or restrict -- would make impossible either way.
 --                   GET /api/v1/ci-reconcile/passes joins the two by this column to ask whether
---                   the process is still live, and reads a pass of a process that has gone as
---                   one that ended without completing.
+--                   the process is still live. It reads a pass with no end time whose process
+--                   has gone as one that ended without completing. A pass that recorded its end
+--                   reads as its outcome, whatever became of its process.
 --   started_at      when the pass started, written by the insert.
 --   ended_at        when it ended, null while it is running and for a pass whose process died
 --                   before it could write its end. The route tells those two apart by the
@@ -31,23 +32,29 @@
 --                   because it did not read what it set out to read, and a reader of the row
 --                   must not take it for a pass that finished. Null exactly while ended_at is
 --                   null, which ci_reconcile_passes_ended_with_an_outcome holds the pair to.
---   the counts      the eight numbers the pass's one log line carries: the GraphQL queries it
---                   asked and the points GitHub charged them, the REST requests beside them and
---                   how many of those GitHub answered 304, the heads it had to read over REST,
---                   the CI records it changed, the heads it read whole and the heads it knows
---                   there are. Null while the pass runs: a pass that has not ended has counted
---                   nothing yet, and a zero would read as a pass that found nothing to do.
---   the cursor      where the pass left the order for the pass after it, which is the address
---                   that pass takes the order up at: the mapped repository, the number that
---                   names the page of its open pull requests -- one more than the last head of
---                   the page before it -- and the first pull request of that page the pass did
---                   not finish, with cursor_rest saying the page is read from the repository's
---                   REST listing rather than from a query and cursor_counted that its heads are
---                   already among the heads the cycle knows the repository has. A pass that
---                   reached the end of the order leaves the zero cursor, which is the start of
---                   the order. GitHub's own opaque page token is not stored: it is valid only
---                   to the process that was handed it, and it says nothing to a person reading
---                   the row.
+--   the counts      as the release that created the table wrote them, the eight numbers the
+--                   pass's one log line carried: the GraphQL queries it asked and the points
+--                   GitHub charged them, the REST requests beside them and how many of those
+--                   GitHub answered 304, the heads it had to read over REST, the CI records it
+--                   changed, the heads it read whole and the heads it knew there were. The pass
+--                   now fills four of them, the ones cireconcile's updatePass names and
+--                   PassCounts describes, and leaves the other four null; no answer reads
+--                   those. Each is null while the pass runs: a pass that has not ended has
+--                   counted nothing yet, and a zero would read as a pass that found nothing to
+--                   do.
+--   the cursor      as the release that created the table wrote it, where the pass left the
+--                   order for the pass after it, which was the address that pass took the
+--                   order up at: the mapped repository, the number that named the page of its
+--                   open pull requests -- one more than the last head of the page before it --
+--                   and the first pull request of that page the pass did not finish, with
+--                   cursor_rest saying the page was read from the repository's REST listing
+--                   rather than from a query and cursor_counted that its heads were already
+--                   among the heads the cycle knew the repository had. A pass that reached the
+--                   end of the order left the zero cursor, which was the start of the order.
+--                   The pass now leaves the cursor null (updatePass), and no answer reads it.
+--                   GitHub's own opaque page token is not stored: it is valid only to the
+--                   process that was handed it, and it says nothing to a person reading the
+--                   row.
 --
 -- A new table nothing before this release names: the release before this one neither reads nor
 -- writes it, so the two roll side by side
@@ -56,6 +63,7 @@
 -- The identifier is the UTC moment this file was created, as every migration past the numbered
 -- series is named.
 -- replaces: 20261110030133_ci_reconcile_passes.up.sql sha256:0303809d91d65fedc22c59dfa7769b99968ffe2ab70150e3e5310bbd7b54ad90
+-- replaces: 20261110030133_ci_reconcile_passes.up.sql sha256:e09bf5e7bbda77fba6144566c25eedb3a85a90ab87459dc82c3aa50c3a0557e6
 create table ci_reconcile_passes (
     id bigint generated always as identity primary key,
     instance uuid not null,

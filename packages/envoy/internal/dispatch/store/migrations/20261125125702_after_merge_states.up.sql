@@ -46,31 +46,41 @@
 -- reconcile's rule arm offers each stored merged row once more (ListStalePullRequestHeads), and its
 -- refresh writes the merge commit and its time from GitHub's answer. Until the offer reaches a row,
 -- a read that must order it refreshes it first. A write that carries neither keeps both as stored.
--- No result recorded before this migration can name a subject or a program, since no build lets an
--- author write either yet, so no backfill is owed.
+-- No result recorded before this migration could name a subject or a program, since no build then
+-- let an author write either, so no backfill was owed; block schema version 7 and later let an
+-- author create both.
 --
 -- Adding a column with a constant default, or a nullable one, writes the catalog alone and
--- rewrites no row; each ALTER holds ACCESS EXCLUSIVE on its table for that write. Each create
--- index on an existing table holds SHARE on it while it reads it, inside the runner's one
--- transaction: pull_request_heads holds a row per pull request Dispatch has seen an event for,
--- and check_results a row per recorded result. commit_holds and deploys are new. The release
--- before this one neither reads nor writes any of it, and names its columns in each insert
--- (upsertHeadRow, insertCheckResult), so the defaults serve every row it writes while it still
--- serves (`internal/dispatch/store/README.md`).
+-- rewrites no row. Each ALTER takes ACCESS EXCLUSIVE on its table, and the runner's one
+-- transaction holds every lock until commit, so each read and write of pull_request_heads,
+-- delivery_runs and check_results waits from that table's first ALTER to the commit. The builds of
+-- pull_request_heads_merged_head_ref and check_results_live read their tables under that lock, not
+-- under the SHARE a create index takes alone: pull_request_heads holds a row per pull request
+-- Dispatch has learned of, from a `pull_request` event or from a read of GitHub, and check_results
+-- a row per recorded result. commit_holds and deploys are new. The release before this one neither
+-- reads nor writes any of it, and names its columns in each insert (upsertHeadRow,
+-- insertCheckResult), so the defaults serve every row it writes while it still serves
+-- (`internal/dispatch/store/README.md`).
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:05ca4a917f6fbe2495a40ee5c29a5a64dfa2f3ba88018430a3117d859f949d77
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:3f542440bbe212e7facf7aed5382ea1d24230fefa0f8b8b1bdba347947542a3c
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:6e78f523961a05c2fe511492b86b92ea3962b57cd0aa850fe61400e8475b1b98
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:7cf515106ed0e3cb453ea36567684e492b7fa7eb09c340f1917e792a3148809a
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:e9ed171d6b68900b0e0aef098749311f430f376d6096b4fee94938420123fb95
 -- replaces: 20261125125702_after_merge_states.up.sql sha256:df78c69a04ee06f164d892ad23bb4677ae62c3149d1495a31f878391acbc041d
+-- replaces: 20261125125702_after_merge_states.up.sql sha256:f17a7b004113475c1230946f08a8d189451a008013a6c0ead12839a9e50a7195
 --
--- The way back is an image rollback alone. By hand, with no process of this release serving,
+-- The way back is an image rollback alone. By hand, with no process of a release that carries this
+-- migration serving, and after the rollbacks of 20261203074731, 20261203074732 and 20261203080541
+-- where schema_migrations records them (the file refuses before that),
 -- 20261125125702_after_merge_states.down.sql also takes the schema back: it loses every stored
--- hold, deploy, merge commit, merge time and mark, and it deletes this migration's version row, so
--- the next boot of this release applies this migration again, which then reads each hold from
--- GitHub again, refreshes each merge it must order, and holds no deploy until the next one is
--- recorded. Run that file as it is: it is one statement, so its drops and its delete are one
--- transaction however it is run, and a failure of any part leaves the schema and the version row.
+-- hold, deploy, merge commit, merge time, run attempt and mark, and it deletes this migration's
+-- version row, so the next boot of a release that carries this migration applies it again, which
+-- then reads each hold from GitHub again and holds no deploy until the next one is recorded. A
+-- results read then refreshes a merged row with no merge time only where a rule older than
+-- delivery.AttributionRuleVersion last judged it, and a set of merges that still holds a row with
+-- no merge time stays unordered. Run that file as it is: it is one statement, so its drops and
+-- its delete are one transaction however it is run, and a failure of any part leaves the schema
+-- and the version row.
 --
 -- The first text of this version, which the first replaces line names, differs in its comment
 -- alone: it copied the down file's drops and delete as separate statements, which psql with

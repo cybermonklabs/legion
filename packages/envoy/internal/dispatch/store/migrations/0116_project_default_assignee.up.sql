@@ -8,17 +8,18 @@
 -- `issues.assignee` use, with the same check `people.email` carries (0068) so a stored default is
 -- always canonical.
 --
--- No foreign key to `people`, as `issues.assignee` has none: a value left stale by a restore or a
--- direct write must fall through to nobody rather than break a create or block a sign-out. The
--- chain checks that the stored default still names a person who has signed in, and ignores it
--- when it does not.
+-- No foreign key to `people`, as `issues.assignee` has none, so a restore or a direct write can
+-- leave a stored default that names nobody who has signed in. The chain does not check the stored
+-- default against `people`: it uses it as it stands rather than refusing the create.
 --
 -- replaces: 0116_project_default_assignee.up.sql sha256:1ec5798a41dff7c11180e1bfa88c827f80863851c5594a396cde004d9f315c7d
+-- replaces: 0116_project_default_assignee.up.sql sha256:358b68adc9d2f9620f0e0ec74e503824e8301e902a5268a5aead884835d6b9c3
 -- A plain nullable add: it rewrites no row and refuses nothing. The ALTER
 -- takes ACCESS EXCLUSIVE on `projects` only for the catalog write, so no lock block and no
--- refusal is needed and the rolling-deploy rule
--- (`internal/dispatch/store/README.md`) is satisfied by the column being
--- invisible to the release running now: an older server selects its own columns and writes rows
--- whose default_assignee is null, which the chain reads as no default.
+-- refusal is needed. The rolling-deploy rule
+-- (`internal/dispatch/store/README.md`) was satisfied by the column being
+-- invisible to the release then running: an older server selected its own columns and wrote rows
+-- whose default_assignee was null, which the chain read as no default, until 20261111210103
+-- filled every project's default and made the column not null.
 alter table projects add column default_assignee text
   check (default_assignee <> '' and default_assignee = lower(default_assignee));

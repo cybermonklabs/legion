@@ -1,6 +1,7 @@
 -- 20261113230000_graph_supertags_check_ci_check.up.sql
 -- replaces: 20261113230000_graph_supertags_check_ci_check.up.sql sha256:6671853856fd5aef73e593402824c31f14884add4b2ce82897b32511e4c346f8
 -- replaces: 20261113230000_graph_supertags_check_ci_check.up.sql sha256:0361e57efe296e4bb340adb9b25774e91d8f3539724d1fe0aeb2e468d306d69a
+-- replaces: 20261113230000_graph_supertags_check_ci_check.up.sql sha256:f3b0a09ffa3a35fb9a98d8119fb6330ae7fd6393f26ef7c1fe8db8341f4bbdb4
 --
 -- The block schema moves to version 4. `pmdoc/schema/blocks.json` on main gave the `check` type a
 -- sixth attribute, `ci_check`, a string declared after `negative_control`, and raised the file's
@@ -13,9 +14,10 @@
 --
 -- The change is stated here as rows rather than read from the file, for the reason the seed
 -- copies its text in: a migration states what the database held at one version and must not
--- change when the file does. What it leaves is what the seed would build from the file as it
--- stands at version 4, and TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the two
--- together field by field.
+-- change when the file does. What it left was what the seed would build from the file as it
+-- stood at version 4. TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the store that
+-- the whole migration set leaves, this migration included, to the file as it stands, field by
+-- field.
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes: a server reads the new attribute and the new version together, or neither. The

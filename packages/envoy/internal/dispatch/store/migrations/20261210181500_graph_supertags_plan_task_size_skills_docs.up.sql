@@ -1,18 +1,24 @@
 -- replaces: 20261210181500_graph_supertags_plan_task_size_skills_docs.up.sql sha256:3e7e7c2151e244b64be95c58f3f2f98280efb4dfd82b3c020df516f26fc1d7fd
 -- replaces: 20261210181500_graph_supertags_plan_task_size_skills_docs.up.sql sha256:616b669746f2a7397ec1c011378686590a67c381c1b02ef7cad1f7df6afeb93a
--- Block schema 16 reads and creates a task's optional duration, skills and
--- repository documents. While processes at 15 and 16 run together, fleet admission
+-- replaces: 20261210181500_graph_supertags_plan_task_size_skills_docs.up.sql sha256:c125ca3386513a93278957231fd30135cd52029c517900b11b90951714abf111
+-- Block schema 16 reads a task's optional duration, skills and repository documents, and
+-- this file made each creatable from 16; 20261212000635 later moved the duration's (size's)
+-- creation to 19. While processes at 15 and 16 run together, fleet admission
 -- makes every document editor read-only on every process; editing resumes once every
 -- process runs 16. After a rollback to 15, a page loaded at 16 stays read-only until
 -- reloaded, and a reload does not lift 15's refusal of newer content.
--- This release writes neither plan_role nor check/ci_repo; each is created from 17.
+-- This release writes neither plan_role nor check/ci_repo: this file moved the creation of each
+-- to 17, and later migrations moved it to 18 (20261211210457) and then to 19 (20261211221433).
 -- The server installs the schema from these nodes, not from blocks.json.
 --
 -- Only migrations write type nodes. The eight supertags keep every field left by
 -- 20261201193844_graph_supertags_version_15 and, on ask, waits_on_person from
--- 20261203111020_graph_supertags_ask_waits_on_person. All eight move to version 16.
+-- 20261203111020_graph_supertags_ask_waits_on_person, but for two fields: version, which moves
+-- to 16 on all eight, and plan_role's creatable_since, which moves from 16 to 17 as
+-- check/ci_repo's does.
 -- The new attribute nodes follow plan_task/merges at positions 6, 7 and 8: size of kind
--- minutes, and skills and docs of kind string[], each read and created from 16.
+-- minutes, and skills and docs of kind string[], each read and created from 16 as this file
+-- writes them; 20261212000635 later moved size's creation to 19.
 -- TestThePlanTaskBumpInstallsFromTheStore (cmd/dispatch/supertag_nodes_test.go) runs this file and
 -- the migrations after it over a backfilled store of the release before, and holds the schema
 -- they install to blocks.json.

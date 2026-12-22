@@ -10,7 +10,10 @@ body: |-
   retired index's drop, the retired-index list, what `dispatch-seed --no-migrate` skips, what a
   delegated token may write and how it is refused, the writers of a daemon's issue records, the
   merge window's file reads and a Rewrite's thinking effort. `DELEGATION_ONLY_TOKEN` has a doc
-  comment, and seventeen migration notes name the code that exists; no migration statement changes.
+  comment. Fifteen migration headers hold again the notes of the old migration log that they had
+  dropped, seventeen migration notes name the code that exists, and each migration header that
+  stated as current what the code does not do now says what it does; no migration statement
+  changes.
 time: 2026-12-20T14:09:00Z
 custom:
     Issue: INFRA-7393

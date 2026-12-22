@@ -2,16 +2,22 @@
 -- replaces: 20261117093000_check_results_commit_repo.up.sql sha256:cf4860d39b3b0e76399617ead5c2a2b21d331fb1cdbf9f0d00a2978865b1e6f4
 -- replaces: 20261117093000_check_results_commit_repo.up.sql sha256:3c82258c0eaeade2a4f856400762b0fedd47beb02073add464b73fadcfc5486d
 -- replaces: 20261117093000_check_results_commit_repo.up.sql sha256:0bd85f9d5a0f82937be26a240df58a197bf4dd155aa98d411f6bb02b1340192f
+-- replaces: 20261117093000_check_results_commit_repo.up.sql sha256:5d155d7b7866361487c302abd710322968c6a5da0385653866b439f1b9264f6c
 --
 -- #4426: the repository a result's commit is taken to be of, where that is not the repository
 -- the check's issue resolves to (api/results.go, recordCheckResult).
 --
---   commit_repo   the canonical `owner/repo` of a repository the check's issue links a pull
---                 request in and did not resolve to at the write, which the record route took
---                 the commit to be of (api/results_linked.go, refuseUnknownCommit): one with an
---                 open or merged linked pull request that GitHub said holds the commit, and no
---                 other: where a linked read did not answer and no repository is shown to hold
---                 the commit, no result is stored at all. Null for every other row. A result at
+--   commit_repo   the repository, other than the one the check's issue resolved to at the write,
+--                 that the record route took the commit to be of (api/results_linked.go,
+--                 refuseUnknownCommit). A stored open or merged pull request attributed to the
+--                 issue or linked from it, whose head is the commit, decides first with no GitHub
+--                 read: the repository its link names, or else its own. Otherwise the route takes
+--                 the first repository GitHub said holds the commit, asking the issue's own
+--                 repository, then the repository of each other pull request attributed to the
+--                 issue, then each linked repository with an open or merged linked pull request.
+--                 A head's repository is stored as GitHub spells it, and a link's lowercased.
+--                 Where a linked read did not answer and no repository is shown to hold the
+--                 commit, no result is stored at all. Null for every other row. A result at
 --                 the merge commit of a pull request the issue links in a second repository
 --                 names a commit of that repository, and the results read compares an
 --                 `after_merge` or a `default_branch` result with that repository's branches

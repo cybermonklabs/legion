@@ -12,12 +12,13 @@
 --                      comments.created_at is written on (0065), so the outbox can tell a leave
 --                      from a later comment of the same session in the thread: that comment
 --                      rejoins the thread, as a reply to an ask follows the ask
---                      (outbox.commentRecipientsQuery). A row goes with its root comment.
+--                      (threadreach.LeavesQuery). A row goes with its root comment.
 --
 -- The table is new: the release before this one neither reads nor writes it, so it serves beside
 -- this one while the release rolls, and its threads reach every session that wrote in them, as
 -- they always did.
 -- replaces: 20261128175523_comment_thread_follows.up.sql sha256:9eaf74ce2b6fbdf44160a72b58b7b61d2961b87360988372232ed7b07ac17cbd
+-- replaces: 20261128175523_comment_thread_follows.up.sql sha256:cdb800986d6675cb236af4536557f0d63bec9444432b557c215e78a9e429a315
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving, the
 -- block below also takes the schema back: it loses every session's choice, so every thread again

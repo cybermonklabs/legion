@@ -2,6 +2,7 @@
 -- replaces: 20261125125701_graph_supertags_check_subject.up.sql sha256:62571a5dda3b5be584c7ffc092a1403686b5d8a0cd047c34f1aa2dff80547c2d
 -- replaces: 20261125125701_graph_supertags_check_subject.up.sql sha256:631287242fe76770f4ed3794e10ecd6b970b04610ce42393dcf515f0f09fc7c0
 -- replaces: 20261125125701_graph_supertags_check_subject.up.sql sha256:6d6eaa92e4a0a45857f51519b4b162d568bc133dacf7030720449da1f96ab183
+-- replaces: 20261125125701_graph_supertags_check_subject.up.sql sha256:ed60c5d6ad3ed272182cc2a120468e9ee4afa4bd07442f70a6ff2874e9acf289
 --
 -- The block schema moves to version 6. `pmdoc/schema/blocks.json` gave the `check` type two
 -- attributes after `ci_check`: `subject`, an enum of `code`, `production` and `graph` that says
@@ -24,8 +25,11 @@
 --
 -- It runs once, as the runner applies every file: its inserts are not repeatable, so it joins no
 -- second run (typeMigrations in cmd/dispatch/supertag_nodes_test.go). A second run all the same
--- (the file applied by hand) stops at its first insert, on graph_nodes' primary key (kind, id),
--- and the runner's one transaction takes back everything it wrote.
+-- (the file applied by hand) fails at its first statement, the insert into graph_nodes, on that
+-- table's primary key (kind, id), before the file has written anything. A client that stops at
+-- the first error, as `psql -v ON_ERROR_STOP=1` does, leaves the store as it was; one that does
+-- not runs each later statement, so its updates and its graph_tuples inserts, which no unique key
+-- refuses at `source_event` 0, still write.
 --
 -- The way back is the image alone, and the store stays as it is. A build of the release before
 -- leaves a version schema_migrations records and it has no file of as it is (pgmigrate.Reconcile),
@@ -38,9 +42,10 @@
 --
 -- The change is stated here as rows rather than read from the file, for the reason the seed
 -- copies its text in: a migration states what the database held at one version and must not
--- change when the file does. What it leaves is what the seed would build from the file as it
--- stands at version 6, and TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the two
--- together field by field.
+-- change when the file does. What it left is what the seed would build from the file as it stood
+-- at version 6. TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds the store that every
+-- migration leaves to the file as it stands now, field by field, not this file's rows to the
+-- version-6 file.
 --
 -- The runner applies a migration in one transaction, so the commit is the one moment the schema
 -- changes: a server reads the new attributes and the new version together, or neither. The
@@ -49,6 +54,16 @@
 -- transaction's start, so every row below carries one time. The migration records no event, so
 -- every row it writes carries the `source_event` sentinel 0, and its rows carry a writer of their
 -- own, so a reader of the store can tell them from the seed's and from 20261123080000's.
+--
+-- The body's comment "(the census says why)", above the updates of graph_nodes, names the
+-- pre-deploy migration census, which was removed. No check reads what those updates rewrite in a
+-- deployed store before the deploy. pgmigrate.CheckEdits, which CI runs as edited_migrations,
+-- refuses a change to a statement of this file (pgmigrate/doc.go, "Checking edits before merge"),
+-- and the runner bounds each lock wait of its statements (pgmigrate.LockTimeout:
+-- https://cybermonklabs.github.io/legion/dispatch/reference/limits/) and retries a wait that times
+-- out within pgmigrate.LockTimeoutRetryBudget.
+-- TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds that nothing but a migration writes a
+-- type node.
 --
 -- Apply `20261123080000` first; the type nodes it leaves at version 5 are the ones this
 -- migration moves to version 6.
