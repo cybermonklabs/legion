@@ -920,7 +920,7 @@ type windowGraphQLError struct {
 // processing time, including an attempt with no usable answer. The database clock fences
 // the writes made from the returned attempt, not from an earlier failed attempt. A refused
 // installation token answers the clock read taken before it, so the caller's unread marks fence
-// on it too (markReviewsUnread).
+// on it too (markQueueUnread).
 func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query string, vars map[string]any, dest any, cost *windowPassCost) (time.Time, error) {
 	started, err := r.windowClock(ctx)
 	if err != nil {

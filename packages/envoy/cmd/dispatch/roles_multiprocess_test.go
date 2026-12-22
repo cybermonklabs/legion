@@ -721,12 +721,17 @@ func TestAWorkerRunsAtThePoolSizesItsSettingsGive(t *testing.T) {
 	})
 	t.Run("rooms at its lease floor of 0", func(t *testing.T) {
 		database := storetest.Open(t)
-		p := startTaggedRole(t, database, "role-rooms-no-leases", "rooms", dispatchOptions{
+		const tag = "role-rooms-no-leases"
+		p := startTaggedRole(t, database, tag, "rooms", dispatchOptions{
 			Env: map[string]string{"DISPATCH_POOL_SIZE_LEASES": "0"},
 		})
 		p.waitHealthy(t)
-		if fields := roleLogFields(t, p, roleBootLog); fields["leases"] != "0" || fields["lease_callers"] != "0" {
-			t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0 logged %v, want leases=0 lease_callers=0", fields)
+		demand := store.ConnectionsFor(roomsRole, store.DefaultPoolSizes(roomsRole))
+		if fields := roleLogFields(t, p, roleBootLog); fields["leases"] != "0" || fields["lease_callers"] != "0" || fields["connections"] != strconv.Itoa(demand) {
+			t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0 logged %v, want leases=0 lease_callers=0 connections=%d", fields, demand)
+		}
+		if count := roleConnectionCounts(t, database)[tag+"/dispatch-leases"]; count != 0 {
+			t.Errorf("rooms with DISPATCH_POOL_SIZE_LEASES=0 opened %d lease connections", count)
 		}
 	})
 	leaseFloor := store.LeaseCallersFor(workerRole)
@@ -950,8 +955,8 @@ func TestAProcessAtEveryFloorDoesItsWork(t *testing.T) {
 
 const outboxPublisherHold = "dispatch-outbox"
 
+//nolint:paralleltest // it holds each poll of A and B to its client's 2 s timeout, a wall-clock bound that the package's parallel tests could break by slowing each connection A or B opens on the shared Postgres.
 func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
-	t.Parallel()
 	dispatchSlots.reserve(t, 4)
 	database := storetest.Open(t)
 	_, natsURL := multiprocessNATS(t)
@@ -2820,13 +2825,13 @@ func (r *workerAloneRig) checkHeldCursors() {
 // open.
 func (r *workerAloneRig) factsPassedSince(since time.Time) bool {
 	for _, line := range r.p.logLines(" msg="+strconv.Quote("dispatch: Legion facts pass")+" ", " failed=false ") {
-		for _, field := range roleLogField.FindAllStringSubmatch(line, -1) {
-			if field[1] != "started" {
-				continue
-			}
-			if started, err := time.Parse(time.RFC3339Nano, field[2]); err == nil && started.After(since) {
-				return true
-			}
+		raw := logAttributes(line)["started"]
+		started, err := time.Parse(time.RFC3339Nano, raw)
+		if err != nil {
+			r.t.Fatalf("the Legion facts pass line %q has no started time (%q): %v", line, raw, err)
+		}
+		if started.After(since) {
+			return true
 		}
 	}
 	return false

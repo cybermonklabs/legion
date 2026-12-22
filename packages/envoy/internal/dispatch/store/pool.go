@@ -472,7 +472,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // long as its process fills the keyword table. Its own goroutine takes and releases the hold and
 // runs the fill's batches and reads on this pool, one statement or one batch's transaction at a
 // time, and the hold's renewal goroutine renews it beside them, so a renewal never waits behind a
-// batch: that is two more callers (textversions.ReserveLeases).
+// batch: that is two more callers (textversions.LeaseCallers).
 //
 // LeasePoolSize is exactly those callers: the headroom is zero. A renewal that waited
 // for a connection behind a compaction pass, which holds its lease for minutes, would see its hold
