@@ -943,7 +943,7 @@ func TestCorruptGzipDoesNotStartASecondaryHold(t *testing.T) {
 			now := time.Unix(measuredReset, 0).UTC().Add(-30 * time.Minute)
 			counter.now = func() time.Time { return now }
 			counter.Register("ghs_first", "101")
-			client := &http.Client{Transport: counter.Transport(nil)}
+			client := &http.Client{Transport: counter.Transport(url, nil)}
 			request, err := http.NewRequest(http.MethodGet, url+"/repos/acme/widgets", nil)
 			if err != nil {
 				t.Fatal(err)
