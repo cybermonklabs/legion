@@ -33,6 +33,12 @@ ALONE = [
     "TestTheFirstFreezePassNamesEveryHNSWTableAndItsAge",
 ]
 
+# keep
+HOLD_BOUNDS = [
+    "TestAHoldIsAppliedWithinTheBound",
+    "TestAHoldIsAppliedWithinTheBoundByThePass",
+]
+
 # The rows that run builds of envoy-dispatch no go_binary stands for, which :checkout_builds makes
 # (checkout_builds.bzl): one with a Go overlay of a block schema a version ahead
 # (older_build_test.go), and one stamped with the commit of the files it is built from, whose
@@ -397,12 +403,11 @@ go_test(
     # Every _test.go file of the directory: a test file added later is in dispatch_test with no edit
     # here. Gazelle keeps the glob (keep) and still writes deps.
     srcs = glob(["*_test.go"]),  # keep
-    # The skip takes the rows dispatch_alone_test, dispatch_checkout_builds_test,
-    # dispatch_merge_bot_runtime_test and event_store_containers_test run, all untagged, so a
-    # tagged run's --test_filter still selects its tag's rows.
+    # Separate targets run these untagged rows, so a tagged run's --test_filter still selects
+    # its tag's rows.
     args = [
         "-test.skip",
-        anchored(ALONE + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE),
+        anchored(ALONE + HOLD_BOUNDS + CHECKOUT_BUILDS + MERGE_BOT_RUNTIME + TEXTSEARCH_REFUSALS + MEASUREMENTS + EVENT_STORE),
     ],  # keep
     data = _DISPATCH_TEST_DATA,  # keep
     deadline = 3600,  # keep
@@ -606,6 +611,19 @@ go_test_part(
     deadline = 600,
     tags = ["exclusive"],
     tools = ["source_tree_git"],
+)
+
+# The hold checks sample real timers for several minutes, apart from other jobs on the runner.
+# keep
+go_test_part(
+    name = "dispatch_hold_bounds_test",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored(HOLD_BOUNDS),
+    ],
+    deadline = 600,
+    tags = ["exclusive"],
 )
 
 # TEXTSEARCH_REFUSALS, by hand only: tagged manual, so no CI selection names it.
