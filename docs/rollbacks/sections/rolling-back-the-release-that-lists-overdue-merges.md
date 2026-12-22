@@ -3,16 +3,14 @@
 A controller tick can include `stalledMerges`, the merge tasks that still look open and overdue in the daemon's record.
 An earlier daemon does not recognize this field in a queued controller notice and cannot send that notice.
 
-Stop the daemon of the project that rolls back.
-Replace `<PROJECT>` with that project's key from `legion.yaml`.
+Stop the daemons that use the database, as [The ways back a rollback runs](../../kubernetes/the-ways-back-a-rollback-runs.md#the-ways-back-a-rollback-runs) describes.
+Before starting the earlier release, run [the SQL procedure](../../../packages/daemon/internal/store/stalled_merge_way_back.sql) once for each project that rolls back.
+Replace `LEGION` below with the project's key from `legion.yaml`.
+Use the PostgreSQL URL and `PGPASSFILE` from [Reaching the daemon's database by hand](../../kubernetes/reaching-the-daemons-database-by-hand.md#reaching-the-daemons-database-by-hand).
 
-```sql
-update outbox
-set payload = payload - 'stalledMerges'
-where kind = 'controller_notice'
-  and payload->>'kind' = 'tick'
-  and payload ? 'stalledMerges'
-  and issue = '<PROJECT>';
+```sh
+sed 's/<PROJECT>/LEGION/g' packages/daemon/internal/store/stalled_merge_way_back.sql |
+  PGPASSFILE='<pgpass file>' psql '<postgres_url>' -X -v ON_ERROR_STOP=1
 ```
 
 This keeps the rest of each tick notice and does not change any task or pull request record.

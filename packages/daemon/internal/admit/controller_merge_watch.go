@@ -20,6 +20,8 @@ type mergeTask struct {
 
 // stalledMerges builds the existing tick's list from the daemon's record. The controller needs
 // this list precisely when GitHub moved without a delivery, so these are candidates, not evidence.
+// A task in merging waits on its own pull request, then, once that merge is recorded, on each open
+// pull request its issue links that still holds the close.
 func (a *Admission) stalledMerges(ctx context.Context, tx pgx.Tx, issues []record.Issue) ([]record.StalledMerge, error) {
 	var keys []string
 	active := make(map[mergeTask]*record.Issue)
@@ -47,25 +49,54 @@ func (a *Admission) stalledMerges(ctx context.Context, tx pgx.Tx, issues []recor
 		return nil, err
 	}
 	cutoff := a.now().Add(-stalledMergeAfter)
-	sameRepo := a.engine.RepositoryRenames().Same
-	var stalled []record.StalledMerge
+	var overdue []record.Run
 	for _, run := range runs {
 		if run.Role != claim.RoleMerger || run.PullRequest == nil || run.StartedAt.IsZero() || run.StartedAt.After(cutoff) {
 			continue
 		}
-		task := mergeTask{issue: run.Ref.Issue(), task: run.Ref.Task().String()}
-		issue := active[task]
+		issue := active[mergeTask{issue: run.Ref.Issue(), task: run.Ref.Task().String()}]
 		if issue == nil || run.Ref.Generation() != issue.Generation {
 			continue
 		}
-		pr, err := a.store.PullRequestRowOfRun(ctx, tx, run.Ref)
-		if err != nil {
-			return nil, err
-		}
-		if pr == nil || pr.State != record.PullRequestOpen || pr.HeadUpdatedAt.After(cutoff) || record.LeftBehind(issue, pr, sameRepo) {
+		overdue = append(overdue, run)
+	}
+	// The tick runs inside the fact's shared transaction, so every overdue run's row is one read.
+	own, err := record.RunPullRequestRows(ctx, tx, overdue)
+	if err != nil {
+		return nil, err
+	}
+	sameRepo := a.engine.RepositoryRenames().Same
+	var linkedByIssue map[string][]*record.PullRequest
+	var stalled []record.StalledMerge
+	for _, run := range overdue {
+		task := mergeTask{issue: run.Ref.Issue(), task: run.Ref.Task().String()}
+		pr := own[run.Ref]
+		if pr == nil || record.LeftBehind(active[task], pr, sameRepo) {
 			continue
 		}
-		stalled = append(stalled, record.StalledMerge{Issue: task.issue, Task: task.task, Repo: pr.Repo, Number: pr.Number})
+		waits := []*record.PullRequest{pr}
+		switch {
+		case pr.State == record.PullRequestMerged && !pr.MergedIntoIssueBase:
+			// More than one task can wait on the same issue's links after its own merge.
+			var known bool
+			waits, known = linkedByIssue[task.issue]
+			if !known {
+				if waits, err = a.engine.OpenLinkedHolds(ctx, tx, task.issue); err != nil {
+					return nil, err
+				}
+				if linkedByIssue == nil {
+					linkedByIssue = make(map[string][]*record.PullRequest)
+				}
+				linkedByIssue[task.issue] = waits
+			}
+		case pr.State != record.PullRequestOpen:
+			continue
+		}
+		for _, waited := range waits {
+			if !waited.HeadUpdatedAt.After(cutoff) {
+				stalled = append(stalled, record.StalledMerge{Issue: task.issue, Task: task.task, Repo: waited.Repo, Number: waited.Number})
+			}
+		}
 	}
 	return stalled, nil
 }

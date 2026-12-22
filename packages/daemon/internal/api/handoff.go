@@ -486,18 +486,27 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		}
 	}
 	if req.MergedPullRequest != nil {
-		if grant.Role != claim.RoleMerger || role != claim.RoleMerger || !works || position.lingers ||
+		// The merger's claim drops its merging task once its issue left merging (supervise's
+		// dropPhaseLeft), so its report sent again after the answer was lost serves no run. In
+		// verifying, such a report that names the merge the record holds goes on without GitHub
+		// (repeatsRecordedMerge), and the workflow core answers it from the merger's receipt.
+		repeat := serving == 0 && stands == phase.Verifying
+		if grant.Role != claim.RoleMerger || role != claim.RoleMerger || (!works && !repeat) || position.lingers ||
 			of != phase.Merging || (stands != phase.Merging && stands != phase.Verifying) ||
 			record.EntriesDiffer(entry, completing.Entry.Entry) {
-			s.writeFailure(w, r, http.StatusConflict, "MERGE_REPORT_NOT_CURRENT", "only the merger on its current merge run can report a merge")
+			s.writeFailure(w, r, http.StatusConflict, "MERGE_REPORT_NOT_CURRENT", mergeReportNotCurrent)
 			return
 		}
-		complete, recorded := s.takeReportedMerge(w, r, position, req.Commit, *req.MergedPullRequest)
-		if !recorded {
-			return
-		}
-		if !complete {
-			s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
+		if works {
+			complete, recorded := s.takeReportedMerge(w, r, position, req.Commit, *req.MergedPullRequest)
+			if !recorded {
+				return
+			}
+			if !complete {
+				s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
+				return
+			}
+		} else if !s.repeatsRecordedMerge(w, r, position, req.Commit, *req.MergedPullRequest) {
 			return
 		}
 	}

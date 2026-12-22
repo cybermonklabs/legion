@@ -83,9 +83,10 @@ func TestAMergeReportCannotAdvanceAnUnconfirmedMerge(t *testing.T) {
 	r.walkToMerging(doneByChecksPull, stepRecordsHead)
 	merger := r.worker(claim.RoleMerger)
 	r.taskOf(merger)
-	refused := func(number int, commit, wantCode string) {
+	refused := func(number int, head, commit, wantCode string) {
 		t.Helper()
-		status, body := postMergeReport(r, merger, number, commit)
+		status, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "merged the pull request", Commit: head,
+			MergedPullRequest: &api.MergedPullRequestReport{Repo: liveRepo, Number: number, MergeCommit: commit}})
 		if status != http.StatusConflict || !strings.Contains(body, wantCode) {
 			t.Fatalf("merge report for #%d at %s answered %d %s, want 409 %s", number, commit, status, body, wantCode)
 		}
@@ -93,11 +94,12 @@ func TestAMergeReportCannotAdvanceAnUnconfirmedMerge(t *testing.T) {
 			t.Fatalf("a refused report moved the issue: %s, pull request %+v", got.Phase, got.PullRequest)
 		}
 	}
-	refused(doneByChecksPull+1, doneByChecksMergeCommit, "MERGE_REPORT_PULL_REQUEST")
-	refused(doneByChecksPull, doneByChecksMergeCommit, "MERGE_REPORT_NOT_CONFIRMED")
+	refused(doneByChecksPull+1, stepRecordsHead, doneByChecksMergeCommit, "MERGE_REPORT_PULL_REQUEST")
+	refused(doneByChecksPull, stepRecordsHead, doneByChecksMergeCommit, "MERGE_REPORT_NOT_CONFIRMED")
 	mergeCommit := strings.Repeat("a", 64)
 	r.standIn.merge(doneByChecksPull, mergeCommit)
-	refused(doneByChecksPull, doneByChecksLaterCommit, "MERGE_REPORT_NOT_CONFIRMED")
+	refused(doneByChecksPull, stepRecordsHead, doneByChecksLaterCommit, "MERGE_REPORT_NOT_CONFIRMED")
+	refused(doneByChecksPull, doneByChecksSecondHead, mergeCommit, "MERGE_REPORT_NOT_CONFIRMED")
 	status, body := postMergeReport(r, merger, doneByChecksPull, mergeCommit)
 	if status != http.StatusOK || r.d.state().Issues[r.key].Phase == phase.Merging {
 		t.Fatalf("the confirmed report did not advance: %d %s", status, body)
@@ -131,6 +133,43 @@ func TestAnEarlierOpenReadDoesNotHideTheMergersLaterReport(t *testing.T) {
 	status, body := postMergeReport(r, merger, doneByChecksPull, doneByChecksMergeCommit)
 	if status != http.StatusOK || r.d.state().Issues[r.key].Phase == phase.Merging {
 		t.Fatalf("after an earlier handoff and open read, the verified report did not advance: %d %s", status, body)
+	}
+}
+
+func TestADeliveredMergeDoesNotLeaveTheMergersCompletionOwed(t *testing.T) {
+	t.Parallel()
+	for _, queued := range []bool{false, true} {
+		name := "merged by the merger"
+		if queued {
+			name = "submitted for a later merge"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newDoneByChecksRigWith(t, doneByChecksOptions{issues: []doneByChecksIssueSpec{
+				{title: doneByChecksTitle, verification: doneByChecksVerification, number: doneByChecksPull, head: stepRecordsHead},
+			}})
+			r.walkToMerging(doneByChecksPull, stepRecordsHead)
+			merger := r.worker(claim.RoleMerger)
+			r.taskOf(merger)
+			if queued {
+				status, body := r.complete(merger, api.HandoffCompleteRequest{Summary: "ready to submit for a merge", Commit: stepRecordsHead})
+				if status != http.StatusOK {
+					t.Fatalf("the handoff before submission answered %d %s, want 200", status, body)
+				}
+				merger.endTurn()
+			}
+			r.standIn.merge(doneByChecksPull, doneByChecksMergeCommit)
+			r.mergeFact(doneByChecksPull)
+			if got := r.issueRow(r.key); got.Phase != phase.Verifying || got.MergerCompletionOwed != !queued {
+				t.Fatalf("after the delivery: phase %s, completion owed %t; want verifying, owed %t", got.Phase, got.MergerCompletionOwed, !queued)
+			}
+			if !queued {
+				status, body := postMergeReport(r, merger, doneByChecksPull, doneByChecksMergeCommit)
+				if status != http.StatusOK || r.issueRow(r.key).MergerCompletionOwed {
+					t.Fatalf("the verified report after the delivery did not clear the wait: %d %s", status, body)
+				}
+			}
+		})
 	}
 }
 

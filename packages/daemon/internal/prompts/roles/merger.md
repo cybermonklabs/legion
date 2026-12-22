@@ -28,6 +28,7 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
    - A `Waiting for the queue cap:` title means capacity, not failure. A `Waiting for #` title means a lower stack layer must enter first. Enqueue nothing until the check passes.
    - Its conflict with its base is confirmed: go to step 3. It is part of a GitHub stack: go to step 6. Else go to step 2.
 2. **REQUIRED: merge or enqueue the head that you read.**
+   - Before each merge, enqueue or submission to another merge route, record the ordinary handoff below.
    - Deployment route: where the deployment's instructions name another merge route for this repository and base branch, submit the head through it instead, bound to that exact head, with no direct merge or native enqueue there. A submission is no merge: until GitHub reports it merged, declare a wait that names the route and the head.
    - Queue: enqueue with `expectedHeadOid` set to that head. Where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the `Dispatch:` line in the body.
    - Direct merge: match the head. Use the pull request's title and number as the subject, and an empty body.
@@ -49,7 +50,10 @@ A closed design gate holds only work that has not started. So continue an assign
 
 ## Working with Legion
 
-- **`handoff_complete` after GitHub confirms each merge.** Send `summary` and `merged_pull_request` with `repo`, `number`, `head` and `merge_commit` as GitHub reports them. Do not report an enqueue or send `report`. If Legion cannot confirm the merge, read the pull request again and submit the same report only if GitHub still shows the merge. If the second call fails, tell the architect.
+- **Before each merge, enqueue or submission:** call `handoff_complete` with a summary naming the pull request, its head and any required review you asked for. Send no `report` or `merged_pull_request`. This records your handoff so a merge does not wait for your completion. `HANDOFF_ALREADY_RECORDED` means the daemon already answered at that head. Tell the architect if it still sends a phase reminder.
+- **After GitHub confirms each merge:** call `handoff_complete` with `summary` and `merged_pull_request` containing `repo`, `number`, `head` and `merge_commit` as GitHub reports them. Send no `report`.
+  - If Legion refuses a report for a run that is no longer current, read the task's record. End the turn if the record shows that pull request merged at the reported head or this run is over. Otherwise tell the architect.
+  - If Legion cannot confirm the merge for the current run, read the pull request again. Submit the same report only if GitHub still shows the merge. If the second call fails, tell the architect.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |
