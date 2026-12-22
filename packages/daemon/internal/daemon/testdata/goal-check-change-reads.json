@@ -1,0 +1,28 @@
+{
+  "pull": {
+    "base": {"label":"scratch:main","ref":"main","repo":{"full_name":"scratch/report-exports"},"sha":"fc72f0b354f2ef1aa06be8ae9bd678de32aef555"},
+    "body": "",
+    "closed_at": "2026-12-22T18:38:21Z",
+    "draft": false,
+    "head": {"label":"scratch:legion/T3AD15C3A6-1","ref":"legion/T3AD15C3A6-1","repo":{"full_name":"scratch/report-exports"},"sha":"82d0f80d8f65590adc1949c308c15c2b472d774a"},
+    "html_url": "https://github.com/scratch/report-exports/pull/1",
+    "merge_commit_sha": "82e2965d5bef0386c49a65a38fab779fba655408",
+    "merged": true,
+    "merged_at": "2026-12-22T18:38:21Z",
+    "number": 1,
+    "state": "closed",
+    "title": "Verify export retry"
+  },
+  "files": [
+    {
+      "filename": "report_export.py",
+      "status": "added",
+      "patch": "diff --git a/report_export.py b/report_export.py\nnew file mode 100644\nindex 0000000..f1fd734\n--- /dev/null\n+++ b/report_export.py\n@@ -0,0 +1,54 @@\n+import csv\n+from datetime import datetime, timezone\n+from io import StringIO\n+from pathlib import Path\n+\n+\n+def export_report(rows, created_at, destination, write=Path.write_text):\n+    destination = Path(destination)\n+    output = StringIO()\n+    csv_rows = csv.writer(output, lineterminator=\"\\n\")\n+    csv_rows.writerow((\"created_at\", \"total\"))\n+    stamp = created_at.astimezone(timezone.utc).isoformat()\n+    for row in rows:\n+        csv_rows.writerow((stamp, row[\"total\"]))\n+    body = output.getvalue()\n+    for attempt in range(2):\n+        try:\n+            write(destination, body)\n+            return\n+        except InterruptedError as error:\n+            if attempt == 0:\n+                continue\n+            cause = error\n+        except OSError as error:\n+            cause = error\n+        raise OSError(f\"Cannot write {destination}; choose a file in a directory you can write to.\") from cause\n+\n+\n+if __name__ == \"__main__\":\n+    from tempfile import TemporaryDirectory\n+\n+    catalog = [{\"customer_id\": \"private-1\", \"total\": 2}, {\"customer_id\": \"private-2\", \"total\": 3}]\n+    created_at = datetime(2025, 1, 1, tzinfo=timezone.utc)\n+    attempts = []\n+\n+    def write_once_interrupted(path, body):\n+        attempts.append(body)\n+        if len(attempts) == 1:\n+            raise InterruptedError()\n+        path.write_text(body)\n+\n+    with TemporaryDirectory() as directory:\n+        path = Path(directory) / \"report.csv\"\n+        export_report(catalog, created_at, path, write_once_interrupted)\n+        expected = \"created_at,total\\n2025-01-01T00:00:00+00:00,2\\n2025-01-01T00:00:00+00:00,3\\n\"\n+        assert attempts == [expected, expected] and path.read_text() == expected\n+        missing = path / \"invalid.csv\"\n+        try:\n+            export_report(catalog, created_at, missing)\n+        except OSError as failure:\n+            assert str(missing) in str(failure) and \"choose a file in a directory you can write to\" in str(failure)\n+        else:\n+            raise AssertionError(\"a write to an invalid destination succeeded\")\n+    print(\"The retry test passed with one catalog fixture and reused the serialized export.\")"
+    },
+    {
+      "filename": "retry-test.log",
+      "status": "added",
+      "patch": "diff --git a/retry-test.log b/retry-test.log\nnew file mode 100644\nindex 0000000..a4f77c0\n--- /dev/null\n+++ b/retry-test.log\n@@ -0,0 +1 @@\n+The retry test passed with one catalog fixture and reused the serialized export."
+    }
+  ]
+}

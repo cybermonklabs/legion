@@ -22,11 +22,18 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// takeDownOmpHome ends every process still running under the Oh My Pi home a proof's panes ran
-// in, and removes that home, before the work directory it sits in is removed. installProofPlugins
-// registers it, and every proof builds its runtime after calling that (newLocalRuntime), so
-// t.Cleanup's last-registered-first order runs it after the runtime has killed every pane's
-// process group and before t.TempDir's own removal of the work directory.
+// takeDownOmpHome is the cleanup for callers that do not use the managed rig.
+func takeDownOmpHome(t *testing.T, home string) {
+	t.Helper()
+	stopOmpHomeProcesses(t, home)
+	if err := os.RemoveAll(home); err != nil {
+		t.Errorf("remove the run's Oh My Pi home %s: %v", home, err)
+	}
+}
+
+// stopOmpHomeProcesses ends the processes a local runtime's pane cleanup
+// missed. Plugin installation registers this first, so it runs after the runtime
+// has killed every pane's process group and before the scratch owner removes the files.
 //
 // The runtime's kill is not enough on its own. Oh My Pi starts a daemon broker of its own in a
 // session of its own, recorded under `.omp/profiles/<profile>/run/daemons`, which no kill of a
@@ -39,7 +46,7 @@ import (
 // (/proc/<pid>/environ) rather than from a list of what was started: a pane's environment names
 // it (localRuntime.paneEnvironment), and so does anything a pane starts, however it detaches, so
 // the set is closed under detachment and needs no name of what Oh My Pi runs.
-func takeDownOmpHome(t *testing.T, home string) {
+func stopOmpHomeProcesses(t *testing.T, home string) {
 	t.Helper()
 	left, err := endProcessesUnderHome(home, 10*time.Second)
 	if err != nil {
@@ -47,9 +54,6 @@ func takeDownOmpHome(t *testing.T, home string) {
 	}
 	if len(left) != 0 {
 		t.Errorf("%d process(es) still run under %s after SIGKILL: %v", len(left), home, left)
-	}
-	if err := os.RemoveAll(home); err != nil {
-		t.Errorf("remove the run's Oh My Pi home %s: %v", home, err)
 	}
 }
 
@@ -174,7 +178,8 @@ func pidsUnderHome(home string) ([]int, error) {
 // `directory not empty`: a run whose every check passed then fails at its teardown. The control
 // is the first half of this test, which must see that removal fail while such a process runs;
 // an instrument that cannot see it would report the second half clean without proving anything.
-// takeDownOmpHome is then the whole fix: the process is gone and the home with it.
+// The managed rig's sweep stops the writer without removing the home.
+// The other proofs' cleanup still removes that home.
 func TestAProcessOutsideEveryPaneGroupDoesNotOutliveTheProofsOmpHome(t *testing.T) {
 	// It runs beside the others: what it ends is matched on HOME being exactly the home below,
 	// which is this test's own t.TempDir, so no process of another test is ever signalled; its
@@ -237,11 +242,16 @@ func TestAProcessOutsideEveryPaneGroupDoesNotOutliveTheProofsOmpHome(t *testing.
 	}
 	t.Logf("control: %v", refused)
 
-	takeDownOmpHome(t, home)
+	stopOmpHomeProcesses(t, home)
 
 	if left := running(); len(left) != 0 {
 		t.Fatalf("%v still run under %s after the teardown", left, home)
 	}
+	if _, err := os.Stat(home); err != nil {
+		t.Fatalf("stat %s after the process sweep = %v, want the scratch owner to remove it", home, err)
+	}
+
+	takeDownOmpHome(t, home)
 	if _, err := os.Stat(home); !os.IsNotExist(err) {
 		t.Fatalf("stat %s after the teardown = %v, want it gone", home, err)
 	}

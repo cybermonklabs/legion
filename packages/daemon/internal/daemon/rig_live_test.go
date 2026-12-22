@@ -63,6 +63,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testport"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -99,6 +100,10 @@ const (
 // environment), and the listener and the nats-server carry it from this process, so the run's
 // teardown names every process the run left (marked_processes).
 const rigRunEnv = "LEGION_E2E_RUN"
+
+// Only the wrapper sets this, on the driver it starts. A process mark alone
+// does not transfer ownership of a directory.
+const rigWorkEnv = "LEGION_E2E_RIG_WORK"
 
 // rigListenerClient bounds each read the rig makes of the listener itself, so a read of one that
 // never answers, as the socket a run that leaves the listener out points at, ends as a read that
@@ -221,15 +226,30 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		listenerBinary, listenerRevision = testenvoy.PinnedBinary(t), testenvoy.PinnedRevision
 	}
 	r := &rig{opts: opts, built: &built{}, root: t}
-	r.evidence = t.TempDir()
+	work := newRigWork(t)
+	stateDir := filepath.Join(work, "state")
+	if len(filepath.Join(stateDir, streamSocket)) > testtmp.MaxSocketPath {
+		stateDir = newRigScratch(t, "/tmp", true)
+		t.Logf("rig state directory %s: %s leaves no room for %s", stateDir, work, streamSocket)
+	} else if err := os.Mkdir(stateDir, 0o700); err != nil {
+		t.Fatalf("create rig state directory: %v", err)
+	}
 	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
 		r.evidence = filepath.Dir(daemonLog)
+	} else {
+		r.evidence = filepath.Join(work, "evidence")
+		if err := os.Mkdir(r.evidence, 0o700); err != nil {
+			t.Fatalf("create rig evidence directory: %v", err)
+		}
 	}
 	model := r.modelInputs(t)
 	r.choice = model.choice
 
-	r.nats = startRigNATS(t, natsBinary, grants, r.evidence)
+	r.nats = startRigNATS(t, natsBinary, grants, filepath.Join(work, "nats"), r.evidence)
 	cfg := workflowConfig(t, r.nats.url)
+	// workflowConfig's own short directory stays empty. The daemon and panes
+	// populate this one instead, with the same Unix socket path budget.
+	cfg.StateDir = stateDir
 	r.liveAgentProof = liveAgentProof{liveProof: liveProof{
 		t: t, cfg: cfg, board: newLiveDispatch(t, cfg.Project), records: record.NewStore(), js: r.nats.js,
 	}, omp: omp}
@@ -291,11 +311,10 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, env: env})
 	}
 
-	work := t.TempDir()
 	r.legion = buildProofLegion(t, root, work)
 	r.home = filepath.Join(work, "omp-home")
 	r.profile = "legion-rig-" + strings.ToLower(r.cfg.Project)
-	installProofPlugins(t, root, work, r.home, r.profile, omp)
+	installProofPluginsWithTeardown(t, root, work, r.home, r.profile, omp, stopOmpHomeProcesses)
 	r.writeProfile(model)
 	// Every pane of the profile opens the profile's agent.db at its start, and two that make it at
 	// once race on its tables ("table settings already exists"), so one of the first launches died
@@ -356,6 +375,56 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		r.nats.url, r.nats.host, r.nats.monitorPort)
 	r.note("every pane's turns go to %s (%s)", r.model, r.choice)
 	return r
+}
+
+// The wrapper removes its own tree after the driver exits and the process
+// sweep runs. A directly invoked driver instead removes only the new directory
+// it made. Neither case registers it with testing.T.TempDir's recursive cleanup.
+func newRigWork(t *testing.T) string {
+	t.Helper()
+	parent := os.Getenv(rigWorkEnv)
+	if parent != "" && (!filepath.IsAbs(parent) || parent != os.Getenv(rigRunEnv)) {
+		t.Fatalf("%s=%q must be the absolute run directory named by %s", rigWorkEnv, parent, rigRunEnv)
+	}
+	return newRigScratch(t, parent, parent == "")
+}
+
+func newRigScratch(t *testing.T, parent string, driverOwns bool) string {
+	t.Helper()
+	dir, err := os.MkdirTemp(parent, "lr")
+	if err != nil {
+		t.Fatalf("allocate rig scratch under %q: %v", parent, err)
+	}
+	if driverOwns {
+		t.Cleanup(func() { removeRigScratch(t, dir, 5*time.Second) })
+	}
+	return dir
+}
+
+// Remove in a separate process so a blocked unlink cannot hold the test
+// process open. Do not wait for rm to exit after the budget; its stdio does not
+// hold the proof log open. A removal failure is logged but does not fail a proof.
+func removeRigScratch(t *testing.T, dir string, budget time.Duration) {
+	t.Helper()
+	if deadline, ok := t.Deadline(); ok {
+		budget = min(budget, time.Until(deadline)-time.Second)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	defer cancel()
+	for attempt := 1; attempt <= 3 && ctx.Err() == nil; attempt++ {
+		cmd := exec.CommandContext(ctx, "rm", "-rf", "--", dir)
+		done := make(chan error, 1)
+		go func() { done <- cmd.Run() }()
+		select {
+		case err := <-done:
+			if err == nil {
+				return
+			}
+			t.Logf("remove rig scratch %s, attempt %d: %v", dir, attempt, err)
+		case <-ctx.Done():
+		}
+	}
+	t.Logf("could not confirm removal of rig scratch %s; it may remain", dir)
 }
 
 // modelInputs reads the model the run takes (rigModelFor) and, for the gateway, where it is and its

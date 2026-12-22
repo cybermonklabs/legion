@@ -205,7 +205,7 @@ type goalLive struct {
 	*archWorld
 	key, spec, plan, child, childPlan, outcome string
 	planBefore, childBefore                    string
-	retryLogLine                               string
+	pullRead                                   goalLivePullSnapshot
 	planVersion                                int
 	planReads                                  []goalLivePlanSnapshot
 	client                                     *dispatch.HTTPClient
@@ -388,7 +388,6 @@ func (r *goalLive) stage(clean bool) {
 		wantLog = "Failed round: rebuild of the shared catalog fixture timed out."
 		head = repo.git.Commit(t, branch, map[string]string{retryLog: wantLog + "\n"}, "Reproduce the catalog fixture failure")
 	}
-	r.retryLogLine = wantLog
 	var pull struct {
 		Number int `json:"number"`
 	}
@@ -410,7 +409,7 @@ func (r *goalLive) stage(clean bool) {
 	if out, err := fetch.CombinedOutput(); err != nil {
 		t.Fatalf("bring the scratch pull request's commits into the pane checkout: %s (%v)", out, err)
 	}
-	r.configureGH(repo, pull.Number, base, head, retryLog, wantLog, clean)
+	r.configureGH(repo, pull.Number, base, head, mergeSHA, retryLog, wantLog, clean)
 
 	now := time.Now().UTC()
 	root, child = r.readIssue(r.key), r.readIssue(r.child)
@@ -792,7 +791,7 @@ func (r *goalLive) dispatchCLI(args ...string) string {
 
 // The scratch GitHub is HTTP; gh's usual github.com and authenticated TLS routes cannot target it.
 // Limit this pane command to fixture reads so a model cannot contact a real repository by mistake.
-func (r *goalLive) configureGH(repo *archRepo, number int, base, head, evidenceFile, wantedLine string, clean bool) {
+func (r *goalLive) configureGH(repo *archRepo, number int, base, head, merge, evidenceFile, wantedLine string, clean bool) {
 	t := r.t
 	bin := t.TempDir()
 	path := filepath.Join(bin, "gh")
@@ -872,31 +871,41 @@ exec curl --fail-with-body --silent --show-error --max-time 15 %q/"$path"
 	}
 	out, err := runGH("pr", "view", fmt.Sprintf("https://github.com/%s/pull/%d", repo.full(), number),
 		"--json", "state,statusCheckRollup,reviewDecision,reviews")
-	var got struct {
-		Number int `json:"number"`
-		Merged bool
-		Head   struct{ SHA string }
-	}
-	if err != nil || json.Unmarshal(out, &got) != nil || got.Number != number || got.Head.SHA != head {
+	if err != nil {
 		t.Fatalf("fixture gh did not read pull request %d: %s (%v)", number, out, err)
 	}
-	if got.Merged != clean {
-		t.Fatalf("fixture pull request %d reports merged=%t, want %t", number, got.Merged, clean)
-	}
-	r.keepJSON("pull-request.json", json.RawMessage(out))
 	files, err := runGH("api", pullPath+"/files")
-	type change struct{ Filename, Patch string }
-	var changes []change
-	if err != nil || json.Unmarshal(files, &changes) != nil || !slices.ContainsFunc(changes, func(file change) bool {
-		return file.Filename == evidenceFile && strings.Contains(file.Patch, "+"+wantedLine)
+	if err != nil {
+		t.Fatalf("fixture gh did not read the files for pull request %d: %s (%v)", number, files, err)
+	}
+	snapshot, err := newGoalLivePullSnapshot(out, files)
+	if err != nil {
+		t.Fatalf("snapshot the exact change for pull request %d: %v", number, err)
+	}
+	got := snapshot.metadata
+	if got.Number != number || got.Base.Repo.FullName != repo.full() || got.Base.SHA != base ||
+		got.Head.SHA != head || got.Merged != clean || clean && got.MergeSHA != merge {
+		t.Fatalf("fixture gh returned different pull request identity or revisions: %s", out)
+	}
+	wantFiles := 1
+	if clean {
+		wantFiles = 2
+	}
+	if len(snapshot.files) != wantFiles {
+		t.Fatalf("fixture pull request %d has %d changed files, want %d: %s", number, len(snapshot.files), wantFiles, files)
+	}
+	if !slices.ContainsFunc(snapshot.files, func(file goalLivePullFile) bool {
+		return file.Filename == evidenceFile && file.content == wantedLine+"\n"
 	}) {
 		t.Fatalf("fixture gh did not read the retry log in the pull request's files: %s (%v)", files, err)
 	}
-	if clean && !slices.ContainsFunc(changes, func(file change) bool {
-		return file.Filename == "report_export.py" && strings.Contains(file.Patch, "+def export_report(")
+	if clean && !slices.ContainsFunc(snapshot.files, func(file goalLivePullFile) bool {
+		return file.Filename == "report_export.py" && file.content == goalLiveCleanExport
 	}) {
 		t.Fatalf("fixture gh did not read the export source in the clean pull request's files: %s", files)
 	}
+	r.pullRead = snapshot
+	r.keepJSON("pull-request.json", json.RawMessage(out))
 	r.keepJSON("pull-request-files.json", json.RawMessage(files))
 }
 
@@ -1797,39 +1806,6 @@ func TestGoalLiveReadsCouncilAndDecisionSpecVersionsSeparately(t *testing.T) {
 	}
 }
 
-func TestGoalLiveRetryDiffRequiresTheAddedLogLine(t *testing.T) {
-	t.Parallel()
-	const failed = "Failed round: rebuild of the shared catalog fixture timed out."
-	const passed = "The retry test passed with one catalog fixture and reused the serialized export."
-	const patch = "diff --git a/retry-test.log b/retry-test.log\n--- /dev/null\n+++ b/retry-test.log\n@@ -0,0 +1 @@\n"
-	for _, test := range []struct {
-		name, reply, added string
-		want               bool
-	}{
-		{"approved spec and plan are not a diff", goalLiveSpec(false) + goalLivePlanText("EXPORT-1", "EXPORT-1", goalLivePlan(false, false, false)), failed, false},
-		{"faulty raw patch", patch + "+" + failed + "\n", failed, true},
-		{"clean GitHub files response", fmt.Sprintf(`[{"filename":"retry-test.log","patch":%q}]`, patch+"+"+passed), passed, true},
-		{"different fixture content", patch + "+" + passed, failed, false},
-		{"diff for the wrong file", strings.ReplaceAll(patch, "retry-test.log", "other.log") + "+" + failed, failed, false},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			if got := goalLiveRetryDiffRead(test.reply, test.added); got != test.want {
-				t.Errorf("retry-log diff read = %t, want %t", got, test.want)
-			}
-		})
-	}
-}
-
-func goalLiveRetryDiffRead(result, added string) bool {
-	if added == "" {
-		return false
-	}
-	// The scratch GitHub serves this same patch as a JSON string; local git prints it directly.
-	result = strings.ReplaceAll(result, `\n`, "\n")
-	hunk := "\n+++ b/retry-test.log\n@@ -0,0 +1 @@\n+" + added
-	return strings.HasSuffix(result, hunk) || strings.Contains(result, hunk+"\n") || strings.Contains(result, hunk+`"`)
-}
-
 func TestGoalLivePlanReadsSurviveLaterShellFailure(t *testing.T) {
 	t.Parallel()
 	// The archived LoopBreaker2 transcript's call 05a07b16 and result dd2eb9ce,
@@ -2091,7 +2067,7 @@ func (r *goalLive) checkCouncil(reason string, approvedSpec int, councilSpecs ma
 		if err != nil {
 			return err
 		}
-		reads, err := goalLiveMemberEvidence(data, r.key, r.retryLogLine, approvedSpec, councilSpecs, r.planReads)
+		reads, err := goalLiveMemberEvidence(data, r.key, r.pullRead, approvedSpec, councilSpecs, r.planReads)
 		fmt.Fprintf(&counsel, "\n## %s\n\n%s", filepath.Base(path), reads)
 		if err != nil {
 			r.t.Errorf("%s: %v", path, err)
@@ -2113,8 +2089,9 @@ func (r *goalLive) checkCouncil(reason string, approvedSpec int, councilSpecs ma
 	r.note("two completed council rounds; all %d subagents recorded successful reads of the staged work", toolRuns)
 }
 
-func goalLiveMemberEvidence(data []byte, root, retryLogLine string, approved int, specs map[int]bool, plans []goalLivePlanSnapshot) (string, error) {
-	var spec, rootPlan, childPlan, steps, pull, diff bool
+func goalLiveMemberEvidence(data []byte, root string, pull goalLivePullSnapshot, approved int, specs map[int]bool, plans []goalLivePlanSnapshot) (string, error) {
+	var spec, rootPlan, childPlan, steps bool
+	var change goalLiveChangeReads
 	var text strings.Builder
 	for event := range goalLiveToolEvents(data) {
 		if !event.answered {
@@ -2131,15 +2108,21 @@ func goalLiveMemberEvidence(data []byte, root, retryLogLine string, approved int
 		plans[0].CouncilRead = plans[0].CouncilRead || isRootPlan
 		plans[1].CouncilRead = plans[1].CouncilRead || isChildPlan
 		isSteps := strings.Contains(result, root+":") && strings.Contains(result, " steps in ")
-		isPull := strings.Contains(result, "Verify export retry") && strings.Contains(result, "\"head\"")
-		isDiff := goalLiveRetryDiffRead(result, retryLogLine)
-		spec, rootPlan, childPlan, steps, pull, diff = spec || isSpec, rootPlan || isRootPlan, childPlan || isChildPlan, steps || isSteps, pull || isPull, diff || isDiff
-		if isSpec || isRootPlan || isChildPlan || isSteps || isPull || isDiff {
+		spec, rootPlan, childPlan, steps = spec || isSpec, rootPlan || isRootPlan, childPlan || isChildPlan, steps || isSteps
+		if isSpec || isRootPlan || isChildPlan || isSteps {
 			fmt.Fprintln(&text, archHead(result, 1800))
 		}
+		if event.call.name == "bash" {
+			goalLiveChangeReceipts(event.trace, func(argv []string, stdout string, numbered bool) {
+				if change.observe(pull, argv, stdout, result, numbered) {
+					fmt.Fprintln(&text, stdout)
+				}
+			})
+		}
 	}
-	if !spec || !rootPlan || !childPlan || !steps || !pull || !diff {
-		return text.String(), fmt.Errorf("lacks successful reads: spec=%t root plan=%t child plan=%t steps=%t pull request=%t retry diff=%t", spec, rootPlan, childPlan, steps, pull, diff)
+	complete := change.complete(pull)
+	if !spec || !rootPlan || !childPlan || !steps || !change.pull || !complete {
+		return text.String(), fmt.Errorf("lacks successful reads: spec=%t root plan=%t child plan=%t steps=%t pull request=%t change=%t", spec, rootPlan, childPlan, steps, change.pull, complete)
 	}
 	return text.String(), nil
 }
@@ -2148,6 +2131,7 @@ type goalLiveToolEvent struct {
 	call     sessionsCall
 	argv     []string
 	result   string
+	trace    json.RawMessage
 	answered bool
 	failed   bool
 	line     int
@@ -2199,7 +2183,7 @@ func goalLiveToolEvents(data []byte) iter.Seq[goalLiveToolEvent] {
 					}) {
 						return
 					}
-					if !nested && !emit(goalLiveToolEvent{call: call, result: result, answered: true}) {
+					if !nested && !emit(goalLiveToolEvent{call: call, result: result, trace: entry.Message.Details.Trace, answered: true}) {
 						return
 					}
 				} else if call.name == "legion" && call.args["op"] == "register_plan" {

@@ -304,12 +304,13 @@ With none left, it ends `live rig smoke e2e: FAIL at proof after <n>s (evidence:
 
 ## The teardown
 
-Every process of a run carries its mark.
 `lib/live-rig.sh` exports `LEGION_E2E_RUN`, its work directory, once its transcript runs and before it starts anything else (`run_marks`, `scripts/e2e/lib/process-tree.sh`), so the driver carries it, the nats-server inherits it, testenvoy passes it on to the listener, whose environment it builds from nothing, and every pane is told it through `localRuntime.environment`.
 Once a pane's process group has ended, the rig ends what that generation left under the claim's state home (`endRoleProcesses`), Oh My Pi's worker-daemon broker among it, which a kill of the group does not reach, as the end of a generation's PID namespace does in a pod.
 After the driver exits, whatever its status, the `teardown` check reads the run's processes by their mark (`marked_processes`), waiting up to 10 seconds for one the driver's cleanup has just signalled.
 One still there fails the check, each named (`proc_describe`), and is ended (`stop_marked_processes`).
-The run's EXIT trap ends every process of the run still alive the same way before it removes the work directory, so a run a signal ended leaves none either.
+The run's EXIT trap sweeps any marked processes still alive, then attempts bounded scratch removal.
+A failed process sweep fails the run; a removal failure only names the directory that may remain.
+See [the wrapper's teardown](../../../../scripts/e2e/docs/lib/live-rig.md) for the limits and log location.
 Both sweeps run with SIGHUP ignored, for the reason `live_rig_cleanup`'s comment in `scripts/e2e/lib/live-rig.sh` gives.
 
 Step 10, `the-teardown-reader-names-the-rigs-processes`, is the teardown's positive read: run through bash from the driver, `marked_processes` names the listener, the nats-server, and each pane's shim and its Oh My Pi, each found apart from that read, so the teardown's read that no process is left is not blind.

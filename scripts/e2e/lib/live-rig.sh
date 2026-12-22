@@ -13,8 +13,8 @@
 # that failed is read for the processes it left too; the run then exits 1. A failed final process
 # sweep also makes an otherwise successful run fail, at process-sweep.
 #
-#   prerequisites   go, git, bun, awk and python3; LEGION_TEST_PG_DSN, the PostgreSQL the daemon
-#                   migrates and runs on, on a loopback host, which nothing here starts or prints
+#   prerequisites   go, git, bun, awk, python3 and GNU timeout; LEGION_TEST_PG_DSN, the PostgreSQL
+#                   the daemon migrates and runs on, on a loopback host, which nothing here starts or prints
 #                   (live-daemon-proof.sh's require_test_pg_dsn, which live_daemon_proof calls
 #                   too); this checkout's node_modules, which the driver packs the panes' two
 #                   plugins through; LEGION_OMP_PATH, an executable Oh My Pi, which every pane
@@ -71,19 +71,19 @@
 # Once the transcript runs the run exports LEGION_E2E_RUN, its work directory, so every program it
 # execs after carries the run's mark: the driver, and through it the listener, the nats-server and
 # every pane (run_marks, lib/process-tree.sh). teardown reads the processes by that mark, and the
-# EXIT trap ends every one still alive (stop_marked_processes) before it removes the work directory.
-# A failed final sweep is no clean teardown: it makes an otherwise successful run fail.
+# EXIT trap ends every one still alive (stop_marked_processes) before it tries to remove the work
+# directory. A failed final sweep makes an otherwise successful run fail; a removal failure does not.
 #
 # SLUG names the run's files: the work directory legion-e2e-SLUG.<pid>.* under TMPDIR (or /tmp),
-# which holds the run's own git repository and the two trees checked out of it, the listener
-# binary, the driver and the driver's own TMPDIR, and is removed on any exit; and the evidence
-# directory EVIDENCE, or a fresh legion-e2e-SLUG-evidence.* beside it, which is kept and printed:
+# which holds the pinned repository and source trees, binaries, and the driver's scratch (including
+# the packed plugins, pane state and JetStream store). On exit the wrapper tries to remove this
+# tree. The evidence directory EVIDENCE, or a fresh legion-e2e-SLUG-evidence.* beside it, is kept:
 # the transcript (transcript.log), the driver's output (proof.log), model.txt (the model the run
 # took, and on the gateway its base URL, its model id and whether its key came from a file or a
 # command, never the key), listener.txt (both pins, the image, where each commit was fetched from
 # and the binary's build information), listener-build.log (every fetch and build of this check),
-# grants.json, and what the driver writes beside daemon.log: the daemon's log, the nats-server's
-# and each pane's.
+# work-removal.log (the removal attempts), grants.json, and what the driver writes beside daemon.log:
+# the daemon's log, the nats-server's and each pane's.
 #
 # Nothing here writes to the checkout's git. A commit the checkout's git holds is fetched from it
 # by its path, a fetch that only reads the checkout; every other is fetched from the public
@@ -215,6 +215,7 @@ live_rig_pin() {
 # SIGCONT means such a process is killed running, not stopped.
 live_rig_cleanup() {
   local status=$?
+  local remove_wait=${live_rig_remove_wait:-20} removal_log removed attempt
   trap '' HUP
   if [ -n "$work" ] && [ "${LEGION_E2E_RUN:-}" = "$work" ]; then
     stop_marked_processes "$work" || {
@@ -223,7 +224,33 @@ live_rig_cleanup() {
     }
   fi
   if [ -n "$work" ]; then
-    rm -rf -- "$work" || echo "the run could not remove its work directory $work" >&2
+    removal_log=$evidence/work-removal.log
+    # An unlink stuck in the kernel may not exit even after SIGKILL. Wait on
+    # a result pipe with a deadline, not on the remover, and give it no copy
+    # of the transcript's stdout/stderr that could keep the transcript open.
+    if IFS= read -r -t "$remove_wait" removed < <(
+      trap - EXIT
+      unset LEGION_E2E_RUN
+      exec </dev/null 2>/dev/null
+      exec 2>"$removal_log"
+      for attempt in 1 2 3; do
+        printf 'remove %s: attempt %s\n' "$work" "$attempt" >&2
+        if timeout --signal=KILL 5s rm -rf -- "$work" >&2; then
+          printf 'removed\n'
+          exit 0
+        else
+          printf 'removal exited %s\n' "$?" >&2
+        fi
+      done
+      printf 'failed\n'
+    ); then
+      if [ "$removed" != removed ]; then
+        printf 'warning: could not remove work directory %s; see %s\n' "$work" "$removal_log" >&2
+      fi
+    else
+      printf 'warning: did not confirm removal of work directory %s within %ss; it may remain; see %s\n' \
+        "$work" "$remove_wait" "$removal_log" >&2
+    fi
   fi
   run_verdict "$status" \
     "$proof_label e2e: PASS in $((SECONDS - started))s (evidence: $evidence)" \
@@ -289,10 +316,12 @@ live_rig_proof() {
   local line waited release revision image grants_release grants_revision ldflags live_rig_status=0 live_rig_proof_failed=''
   local -A pins=()
   proof_label=$1
-  evidence=${4:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug-evidence.XXXXXXXX")}
+  local scratch_base
+  scratch_base=$(CDPATH='' cd -- "${TMPDIR:-/tmp}" && pwd -P)
+  evidence=${4:-$(mktemp -d "$scratch_base/legion-e2e-$slug-evidence.XXXXXXXX")}
   mkdir -p "$evidence"
   transcript_to "$evidence/transcript.log"
-  work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-$slug.$$.XXXXXXXX")
+  work=$(mktemp -d "$scratch_base/legion-e2e-$slug.$$.XXXXXXXX")
   # Every program the run execs from here on carries its mark, and teardown and the EXIT trap read
   # the run's processes by it (marked_processes). The transcript's tee, started above, carries
   # none, so it outlives the trap's sweep and writes the run's last line.
@@ -305,7 +334,7 @@ live_rig_proof() {
   test_name=${test_name%\$}
 
   begin prerequisites
-  require_test_pg_dsn go git bun awk python3
+  require_test_pg_dsn go git bun awk python3 timeout
   [ -d "$root/node_modules" ] ||
     fail "$root/node_modules is missing; run \`bun install --frozen-lockfile\` at the checkout's root first: the driver packs the panes' two plugins from this checkout, and their bundles import through it"
   [ -n "${LEGION_OMP_PATH:-}" ] && [ -x "$LEGION_OMP_PATH" ] ||
@@ -478,6 +507,7 @@ EOF
     LEGION_E2E_RIG_GRANTS="$evidence/grants.json" \
     LEGION_E2E_DAEMON_LOG="$evidence/daemon.log" \
     LEGION_E2E_RIG_MODEL="$choice" \
+    LEGION_E2E_RIG_WORK="$work" \
     LEGION_E2E_RIG_LEAVE_OUT="${LEGION_E2E_RIG_LEAVE_OUT:-}" \
     TMPDIR="$work" \
     "$driver" -test.count=1 -test.timeout="${LIVE_RIG_TEST_TIMEOUT:-90m}" -test.v -test.run "$pattern" 2>&1 |

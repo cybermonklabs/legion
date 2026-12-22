@@ -168,10 +168,10 @@ type rigNATS struct {
 }
 
 // startRigNATS writes the server's configuration and starts it, at a loopback address of its own,
-// with its log in logDir. The test's cleanup ends it.
-func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) *rigNATS {
+// with its JetStream store in dir and its log in logDir. The test's cleanup ends it.
+func startRigNATS(t *testing.T, binary string, grants rigGrants, dir, logDir string) *rigNATS {
 	t.Helper()
-	n := &rigNATS{t: t, binary: binary, dir: t.TempDir(), grants: grants, log: filepath.Join(logDir, "nats.log"),
+	n := &rigNATS{t: t, binary: binary, dir: dir, grants: grants, log: filepath.Join(logDir, "nats.log"),
 		host: testport.LoopbackIP().String()}
 	var listenerSeed, daemonSeed string
 	listenerSeed, n.listenerPublic = testnkeys.User(t)
@@ -182,11 +182,11 @@ func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) 
 	n.fixturePassword = strings.ToLower(randomSuffix(t)) + strings.ToLower(randomSuffix(t))
 	n.listenerSeedFile = filepath.Join(n.dir, "listener.seed")
 	n.daemonSeedFile = filepath.Join(n.dir, "daemon.seed")
-	writeProofFile(t, n.listenerSeedFile, listenerSeed+"\n")
-	writeProofFile(t, n.daemonSeedFile, daemonSeed+"\n")
-	if err := os.MkdirAll(filepath.Join(n.dir, "store"), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "store"), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	writeProofFile(t, n.listenerSeedFile, listenerSeed+"\n")
+	writeProofFile(t, n.daemonSeedFile, daemonSeed+"\n")
 	t.Cleanup(n.end)
 	n.start()
 	return n

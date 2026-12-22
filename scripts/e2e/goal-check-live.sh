@@ -44,6 +44,7 @@ else
 fi
 unset ANTHROPIC_API_KEY ANTHROPIC_AUTH_TOKEN
 export GOAL_CHECK_MODE=$mode GOAL_CHECK_PART=$part GOAL_CHECK_CONTROL=$control
+# The proof's evidence stays outside the wrapper-owned scratch tree.
 evidence_dir=''
 if [[ -n ${GOAL_CHECK_EVIDENCE_DIR:-} ]]; then
   mkdir -p -- "$GOAL_CHECK_EVIDENCE_DIR"

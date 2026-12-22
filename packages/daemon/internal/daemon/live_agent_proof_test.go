@@ -288,10 +288,17 @@ func buildProofLegion(t *testing.T, root, work string) string {
 // downloads a native module.
 func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 	t.Helper()
+	installProofPluginsWithTeardown(t, root, work, home, profile, omp, takeDownOmpHome)
+}
+
+// The managed rig stops the home's processes here but leaves its files to
+// the owner of the scratch tree.
+func installProofPluginsWithTeardown(t *testing.T, root, work, home, profile, omp string, teardown func(*testing.T, string)) {
+	t.Helper()
 	if err := os.MkdirAll(filepath.Join(home, ".omp"), 0o700); err != nil {
 		t.Fatalf("make the run's Oh My Pi home %s: %v", home, err)
 	}
-	t.Cleanup(func() { takeDownOmpHome(t, home) })
+	t.Cleanup(func() { teardown(t, home) })
 	testbin.OMPHome(t, omp, home)
 	for _, pkg := range []string{"pi-envoy", "pi-legion"} {
 		packed := filepath.Join(work, "pack-"+pkg)
