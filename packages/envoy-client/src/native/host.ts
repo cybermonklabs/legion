@@ -1,3 +1,4 @@
+import type { IssueReloadHint } from "@legion/contracts";
 import type {
   CATCHUP_GAP_KINDS,
   NativeOrigin,
@@ -67,12 +68,13 @@ export type RoleGapIdentity =
     };
 
 /**
- * What the host can read again from Dispatch for what a gap covers: a gap means history the bus
- * lost, and Dispatch holds the state that history carried, so the bus history is only a cache of
- * it. `session_mail`: the receiving session's direct mail and the topics its host follows;
- * `role_mail`: the role mailbox's mail.
+ * What the host can read again from Dispatch for what a gap covers: the issue state that the
+ * context's applied follows name, as the contracts' `issueReloadHints` classifies them, never a
+ * follow change still pending. The list is a hint and never a recovery: the gap still loses every
+ * copy it covers. Direct mail, role mail and a follow of any other family name nothing, so a role
+ * mailbox's gap names none.
  */
-export type NativeReloadState = NativeGapReport["reload"];
+export type NativeReloadState = readonly IssueReloadHint[];
 
 /** One gap for the host to show and record, never as a handled message. */
 export type NativeGapReport =
@@ -83,7 +85,7 @@ export type NativeGapReport =
       readonly mailboxStreamId: string;
       readonly kind: RoleGapKind;
       readonly identity: RoleGapIdentity;
-      readonly reload: "role_mail";
+      readonly reload: NativeReloadState;
     }
   | {
       readonly session: string;
@@ -94,7 +96,7 @@ export type NativeGapReport =
       /** The first mailbox sequence the gap covers: a catch-up answer's `first_seq`, or a stored
        *  gap marker's own sequence. */
       readonly firstSeq: bigint;
-      readonly reload: "session_mail";
+      readonly reload: NativeReloadState;
     }
   /** The mailbox stream was replaced under the context: a tail answer named a new identity. It
    *  names the new identity alone, since nothing gives the replacement a first sequence. */
@@ -105,7 +107,7 @@ export type NativeGapReport =
       readonly kind: "stream_replaced";
       /** The new mailbox stream identity. */
       readonly mailboxStreamId: string;
-      readonly reload: "session_mail";
+      readonly reload: NativeReloadState;
     }
   | {
       readonly session: string;
@@ -113,13 +115,13 @@ export type NativeGapReport =
       readonly kind: "context_retired";
       /** The sequence of the retirement record in force. */
       readonly retirementSeq: bigint;
-      readonly reload: "session_mail";
+      readonly reload: NativeReloadState;
     }
   | {
       readonly session: string;
       readonly mailbox: "context";
       readonly kind: "context_unknown";
-      readonly reload: "session_mail";
+      readonly reload: NativeReloadState;
     };
 
 /** A copy whose envelope names a format newer than this library reads. It waits for a newer
@@ -130,6 +132,8 @@ export interface NativeNewerFormatCopy {
   /** The envelope's `format`. */
   readonly format: number;
   readonly mailbox: NativeCopy["mailbox"];
+  /** A replay frame's copy, which moves no position, so nothing waits behind it. */
+  readonly replay: boolean;
 }
 
 /** The host's side of the native library. */
@@ -139,7 +143,8 @@ export interface NativeHost {
   /** Shows and records one gap, a role gap keyed by the session and its gap identity. */
   reportGap(gap: NativeGapReport): Promise<HandleOutcome>;
   /** Tells the host, once for each such copy, that the copy waits for a newer reader and that
-   *  nothing after it in the context's order reaches the host until one reads it. */
+   *  nothing after it in its own order, its role mailbox's for a role copy and else the context's,
+   *  reaches the host until one reads it; a replay holds up nothing. */
   waitsForNewerReader(copy: NativeNewerFormatCopy): void;
   /** The topics the host follows, which the context's first registration takes as the follow set
    *  the library holds from then on: `follow` and `unfollow` change it, and every later
@@ -147,21 +152,33 @@ export interface NativeHost {
   follows(): Promise<readonly string[]>;
 }
 
-/** The report of an accepted gap frame: a role gap under its gap identity, or a session mailbox's
- *  gap marker from its own sequence. */
-export function frameGapReport(accepted: AcceptedGap): NativeGapReport {
+/** The report of an accepted gap marker of a session mailbox, from its own sequence, naming
+ *  `reload`. */
+export function sessionFrameGapReport(
+  accepted: AcceptedGap,
+  reload: NativeReloadState
+): Extract<NativeGapReport, { readonly mailbox: "session" }> {
   const { session, frame } = accepted;
+  if (frame.mailbox !== "session") throw new TypeError("a session gap marker is a session frame");
+  return {
+    session,
+    mailbox: "session",
+    subject: frame.subject,
+    mailboxStreamId: frame.mailbox_stream_id,
+    kind: frame.item.gap.kind as SessionMailboxGapKind,
+    firstSeq: frame.sequence,
+    reload,
+  };
+}
+
+/** The report of an accepted role gap frame under its gap identity, which names nothing to
+ *  reload. */
+export function roleFrameGapReport(
+  accepted: AcceptedGap
+): Extract<NativeGapReport, { readonly mailbox: "role" }> {
+  const { session, frame } = accepted;
+  if (frame.mailbox !== "role") throw new TypeError("a role gap is a role frame's");
   const { gap } = frame.item;
-  const place = { session, subject: frame.subject, mailboxStreamId: frame.mailbox_stream_id };
-  if (frame.mailbox === "session") {
-    return {
-      ...place,
-      mailbox: "session",
-      kind: gap.kind as SessionMailboxGapKind,
-      firstSeq: frame.sequence,
-      reload: "session_mail",
-    };
-  }
   const { form, digest, covered_seq: coveredSeq, from, through } = gap;
   let identity: RoleGapIdentity;
   if (form === "range" && digest !== undefined && from !== undefined && through !== undefined) {
@@ -172,10 +189,12 @@ export function frameGapReport(accepted: AcceptedGap): NativeGapReport {
     throw new TypeError("a role gap names its form and gap digest");
   }
   return {
-    ...place,
+    session,
     mailbox: "role",
+    subject: frame.subject,
+    mailboxStreamId: frame.mailbox_stream_id,
     kind: gap.kind as RoleGapKind,
     identity,
-    reload: "role_mail",
+    reload: [],
   };
 }

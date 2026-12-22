@@ -17,7 +17,7 @@ import {
   type LiveBufferBound,
   liveBufferBound,
 } from "./frame-acceptance";
-import { frameGapReport, type NativeGapReport, type RoleGapKind } from "./host";
+import { type NativeGapReport, type RoleGapKind, roleFrameGapReport } from "./host";
 import { checkSequence } from "./sequence";
 import { wireText } from "./wire-text";
 
@@ -529,7 +529,7 @@ export class RoleMailboxes {
       subject,
       mailboxStreamId,
       kind: gap.kind as RoleGapKind,
-      reload: "role_mail" as const,
+      reload: [],
     };
     if (gap.form === "range") {
       const from = gap.from as bigint;
@@ -603,9 +603,7 @@ export class RoleMailboxes {
       let next = range ? maxOf(head, gap.through as bigint) : head;
       if (predecessor <= next) next = maxOf(next, frame.sequence);
       mailbox.head = next;
-      const report = frameGapReport(accepted);
-      if (report.mailbox !== "role") throw new TypeError("a role frame's gap is a role gap");
-      out.push({ type: "gap", report });
+      out.push({ type: "gap", report: roleFrameGapReport(accepted) });
       return true;
     }
     if (!isAcceptedCopy(accepted)) {

@@ -243,6 +243,7 @@ export function hostStandIn(options: HostStandInOptions): HostStandIn {
         key: copy.publicationDigest,
         step: "waits_for_newer_reader",
         format: copy.format,
+        replay: copy.replay,
       }),
     follows: async () => [...follows],
     events: () =>
