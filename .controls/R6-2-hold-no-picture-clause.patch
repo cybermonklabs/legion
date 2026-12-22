@@ -1,0 +1,18 @@
+diff --git a/packages/dispatch/web/src/features/inbox/opening-turn.ts b/packages/dispatch/web/src/features/inbox/opening-turn.ts
+index 03056e5..39a26e0 100644
+--- a/packages/dispatch/web/src/features/inbox/opening-turn.ts
++++ b/packages/dispatch/web/src/features/inbox/opening-turn.ts
+@@ -19,13 +19,6 @@ function drawsBefore(
+   for (const body of thread.querySelectorAll("[data-markdown-pending]")) {
+     if (before(body)) return true;
+   }
+-  const edge = scrollportTop(scroller);
+-  for (const picture of thread.querySelectorAll("img")) {
+-    if (picture.complete || !before(picture)) continue;
+-    if (picture.loading !== "lazy") return true;
+-    const { bottom, top } = picture.getBoundingClientRect();
+-    if (bottom > edge && top < edge + scrollportHeight(scroller)) return true;
+-  }
+   return false;
+ }
+ 

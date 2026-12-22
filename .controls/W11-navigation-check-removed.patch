@@ -1,0 +1,14 @@
+--- a/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
++++ b/packages/dispatch/e2e/acceptance/inbox-thread-parity-compare.ts
+@@ -1352,11 +1352,6 @@
+   }
+   if (pair.crashedAfterRead !== undefined)
+     out.push(`${at}: a step after the drawn turns were read failed: ${pair.crashedAfterRead}`);
+-  if (pair.navigations === undefined)
+-    out.push(`${at}: the pages' navigations from the open to the settle were not counted`);
+-  else
+-    for (const side of ["selected", "control"] as const)
+-      differences(0, pair.navigations[side], `${at}.navigations.${side}`, out);
+   if (!settledInTime(pair.beforeSettledMs))
+     out.push(
+       `${at}: the pages' reads before the change did not settle within ${SETTLE_BOUND_MS} ms of the wait's start`
