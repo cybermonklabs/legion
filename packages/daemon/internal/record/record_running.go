@@ -133,11 +133,10 @@ func standsAtStep(p phase.Phase) bool {
 // tester+reviewer runs at testing, as the reviewer, and its own place, the place of the plan step
 // its row carries (the row's At), so a later step of a join keeps the place the join's first step
 // stands at apart from its own. A retro and a merge keep the task's place as their own: their
-// phases rows stand at place 0, whichever plan step the row carries. A merge is the merger's own,
-// so the plan step its row carries, the one that runs the task's retro, names no agent of it. It is
-// the one reading of a row: the running steps (RunningOf), the step a stop ended
-// (Postgres.StoppedStep) and the steps that wait for their agent (Postgres.AgentWaiters) each read
-// it.
+// phases rows stand at place 0. A merge is the merger's own, so its row carries no plan step
+// (pods.RunningColumn) and the merger's own name works it. It is the one reading of a row: the
+// running steps (RunningOf), the step a stop ended (Postgres.StoppedStep) and the steps that wait
+// for their agent (Postgres.AgentWaiters) each read it.
 func stepOfRow(row pods.RunningRow) RunningStep {
 	place := TaskPlace{Kind: row.Kind, Position: row.Position}
 	step := RunningStep{Task: row.Task, Place: place, At: place, AgentWaitEffect: row.AgentWaitEffect}
@@ -155,7 +154,7 @@ func stepOfRow(row pods.RunningRow) RunningStep {
 		return step
 	}
 	step.Agent, step.RunsAsAgent = PlaceAgents(PlanStep{Task: row.Task, Position: row.At, Role: row.Role, AgentKey: row.Key, Agent: claim.Agent(row.Agent),
-		OfAnotherRole: row.OfAnotherRole}, row.Role != "" && row.Kind != PlaceMerge, step.Role)
+		OfAnotherRole: row.OfAnotherRole}, row.Role != "", step.Role)
 	return step
 }
 
