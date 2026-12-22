@@ -1,6 +1,7 @@
 # gazelle:exclude prepush_fixture.go
 
 load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 
 go_library(
     name = "legion_lib",
@@ -284,6 +285,10 @@ go_test(
         "workspace_init_watchman_test.go",
     ],
     data = glob(["testdata/**"]) + [
+        # The sources of legion and of every package of this repository it imports, which the
+        # tests that build legion with go (cli_test.go, main_test.go, git_test.go) compile in the
+        # tree of declared files (source_tree, testcheckout).
+        ":listed_go_srcs",  # keep
         "//:deploy/kubernetes/daemon/legion.yaml.example",  # keep
         "//packages/contracts:fixtures/daemon-api/state.json",  # keep
         "//packages/daemon:docker/gh",  # keep
@@ -294,17 +299,19 @@ go_test(
     ],
     deadline = 900,  # keep
     embed = [":legion_lib"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
-    # resources and cpu: what those builds hold, which Bazel would otherwise count as one test's
-    # 100 MB and one CPU: 2,680 MB resident at once in run 50601219288's test-x86_64 (12) (its
-    # leg's `ci-leg: machine` line, 08:32:21Z), with margin; cpu:2 counts it as two of the leg's
-    # four CPUs.
+    # Its tests build legion with the declared go and module proxy (bazel/tools/defs.bzl's go
+    # tool) in that tree, so it runs in the sandbox and reads no network. resources and cpu: what
+    # those builds hold, which Bazel would otherwise count as one test's 100 MB and one CPU: 2,680
+    # MB resident at once in run 50601219288's test-x86_64 (12) (its leg's `ci-leg: machine` line,
+    # 08:32:21Z), with margin; cpu:2 counts it as two of the leg's four CPUs.
     tags = [
         "cpu:2",
-        "no-sandbox",
-        "requires-network",
         "resources:memory:3000",
         "x86_64",
+    ],  # keep
+    tools = [
+        "go",
+        "source_tree",
     ],  # keep
     deps = [
         "//packages/daemon/internal/admit",
@@ -502,4 +509,12 @@ go_binary(
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/programbound",
     ],
+)
+
+# The sources of legion_lib and of every package of this repository it imports, which
+# legion_test's go builds of legion compile (bazel/go:srcs.bzl). It compiles nothing.
+# keep
+go_srcs(
+    name = "listed_go_srcs",
+    deps = [":legion_lib"],
 )
