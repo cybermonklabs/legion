@@ -249,7 +249,7 @@ func finishRetroWalkAncestry(t *testing.T, pool *pgxpool.Pool, engine *Engine, k
 				return err
 			}
 			if payload.ReadAttestations && payload.Generation == s.issue.Generation && payload.Task == task &&
-				payload.Attempt == at.JoinAttempt && at.ReadsRun(run, payload.AttestationPosition, payload.AttestationEntry) {
+				payload.Attempt == at.JoinAttempt && at.ReadsRun(run, s.plan.Steps[task], payload.AttestationPosition, payload.AttestationEntry) {
 				rowID = row.id
 				read = payload
 				break

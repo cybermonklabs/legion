@@ -433,7 +433,7 @@ func TestPlanTaskReadsRunRequiresItsStoredIdentityPlaceAndEntry(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if got := tc.task.ReadsRun(tc.run, tc.position, tc.entry); got != tc.want {
+			if got := tc.task.ReadsRun(tc.run, nil, tc.position, tc.entry); got != tc.want {
 				t.Fatalf("ReadsRun = %t, want %t for task %+v, run %+v, position %d and entry %d",
 					got, tc.want, tc.task, tc.run, tc.position, tc.entry)
 			}
