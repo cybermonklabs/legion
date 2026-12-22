@@ -1526,6 +1526,7 @@ type NearCopyChecksPage struct {
 // ActiveAt is the newest updated_at anywhere in the child's subtree. Needs and Claim are the
 // child's own, each left out when it has none: Needs the sorted keys of the issues it waits on,
 // the elements of Issue's blocked_by, and Claim the claim holding it, in Issue's shape.
+// Blockers describes those issues in key order, or [] when there are none.
 type IssueChild struct {
 	Key           string         `json:"key"`
 	Title         string         `json:"title"`
@@ -1535,7 +1536,15 @@ type IssueChild struct {
 	ActiveAt      time.Time      `json:"active_at"`
 	ExternalLinks []ExternalLink `json:"external_links"`
 	Needs         []string       `json:"needs,omitempty"`
+	Blockers      []IssueBlocker `json:"blockers" nullable:"false"`
 	Claim         *IssueClaim    `json:"claim,omitempty"`
+}
+
+// IssueBlocker is an issue that a child waits on, as it stood at the time of the read.
+type IssueBlocker struct {
+	Key    string `json:"key"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
 }
 
 // ArchitectureTree is GET /api/v1/projects/{key}/architecture and GET
