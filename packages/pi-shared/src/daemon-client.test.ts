@@ -900,7 +900,7 @@ test("the daemon client posts a takeover without a parent and keeps its kind", a
     operation: "f229c725-8f51-4293-815b-2174bda25122",
     state: "pending",
     kind: "takeover",
-  };
+  } as const;
   const { fetch, requests } = daemon(() => Response.json(answer));
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
@@ -926,7 +926,7 @@ test("the daemon client posts the exact terms of a takeover acknowledgement", as
     operation: body.operation,
     state: "acknowledged",
     message: "When the takeover settles, your architect claim ends and its session is forgotten.",
-  };
+  } as const;
   const { fetch, requests } = daemon(() => Response.json(answer));
   const client = createLegionDaemonClient("http://daemon.test", {
     pluginContract: CONTRACT,
@@ -1024,7 +1024,7 @@ test("register_plan keeps pending and settled staging receipts", async () => {
         message: "The child already started.",
       },
     },
-  ];
+  ] as const;
   for (const reply of replies) {
     const client = createLegionDaemonClient("http://daemon.test", {
       pluginContract: CONTRACT,

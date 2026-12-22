@@ -1124,18 +1124,17 @@ test("read_release_records reads the window with this session's claim, and repor
   });
 });
 
-// Every phase worker reads one description of the tool, whatever its role, and the daemon alone
-// decides whose verdict it takes (VERDICT_ROLE_FORBIDDEN, held by internal/api's handoff tests):
-// no phase worker is given a description of its own. That one description names the `verdict`
-// field and its two values, each once in it. The roles the verdict is taken from, the tester and a
-// role of the issue's plan, are not held: the description names them in other
-// sentences too, so a check of them could not fail. The case holds no word of it.
+// Every phase worker gets the same tool description and verdict field. The
+// daemon decides whose verdict it takes (VERDICT_ROLE_FORBIDDEN).
 test("every phase worker is given the same description of the legion tool", () => {
-  const described = (["planner", "implementer", "tester", "reviewer", "merger"] as const).map(
-    (role) => toolFor(claimSession(role)).description
+  const tools = (["planner", "implementer", "tester", "reviewer", "merger"] as const).map(
+    (role) => toolFor(claimSession(role))
   );
-  expect(new Set(described).size).toBe(1);
-  expect(namesMissing(described[0] ?? "", ["`verdict`", "pass|fail"])).toEqual([]);
+  expect(new Set(tools.map((tool) => tool.description)).size).toBe(1);
+  for (const tool of tools) {
+    const verdict = z.toJSONSchema(tool.parameters as z.ZodType).properties?.verdict;
+    expect(verdict).toMatchObject({ enum: ["pass", "pending", "fail"] });
+  }
 });
 
 test("a workflow refusal tells the agent both its code and message", async () => {
@@ -4178,6 +4177,7 @@ test("an architect's operation set is the tree's operations and none of the agen
     expect(available).toEqual([
       "register_gate",
       "register_plan",
+      "report_sub_workflow",
       "stop_task",
       "release_children",
       "take_in",

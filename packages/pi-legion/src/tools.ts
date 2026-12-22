@@ -1093,10 +1093,9 @@ export function createLegionTool(deps: {
     // the issue it returns from accepting) and report_defect, the architect's withdraw_defect, the
     // shared sentence on read_build, then the architect's register_gate
     // basis, its retry_or_escalate, its register_plan and stop_task, its sign_off and the
-    // controller's operations. tools.test.ts holds two things of this text and no other word of
-    // it: every phase worker is given this one description, which names the `verdict` field and
-    // pass|fail, and the description carries the rules for ending a child and the sentence after
-    // them. Those rules are the words of the daemon's record.EndChildRule, and that sentence is the
+    // controller's operations. All phase workers get this description and verdict schema.
+    // The description also carries the rules for ending a child and the sentence after them.
+    // Those rules are the words of the daemon's record.EndChildRule, and that sentence is the
     // daemon's record.StatusNotTakenYet (both in packages/daemon/internal/record/project.go). The
     // daemon's TestTheEndChildRuleGolden writes both texts to
     // packages/contracts/fixtures/daemon-api/end-child-rule.json, and tools.test.ts holds this
@@ -1159,16 +1158,16 @@ export function createLegionTool(deps: {
         "Shared keys do not reuse sessions across roles. Unkeyed steps have agents of their own. " +
         "Each `needs` names another task's block as dispatch://<KEY>/artifact/plan-md#b-<id>. A task starts after each need " +
         "passes its own steps, from their joined work. " +
-        "Testing and review in a task without implementation attest only the implementation tasks listed in `attests` that are also direct needs. " +
-        "Use the same references as `needs`. Without `attests`, those steps attest no task: a need supplies work and sets start order, but does not attest it. " +
-        "Legion ignores entries that name no task in this plan, no direct need, or a task with no implementation step. " +
-        "Testing and review in an implementing task attest only its own work and ignore its `attests` list. " +
+        "Testing and review attest other implementation tasks only where the plan lists them in `attests`. Use the same references as `needs`. " +
+        "A need supplies work and sets start order. A need alone does not attest that work. " +
+        "Legion ignores an `attests` entry that names no task in this plan or a task with no implementation step. " +
+        "Testing and review also attest the task's own work after its last implementation step. " +
         "The owner's acceptance attests nothing. A plan need not name any attesters. Runs started before task attestations do not use `attests`. " +
         "Several tasks can merge separately. A top-level task with work that no other task needs can merge on its own. " +
         "Set `merges=\"true\"` to select a merge for a task with work that another task needs or a part that would otherwise merge through its declaring task. " +
         "If a merging task has no implementation step, its owner performs the retro with handoff_complete. " +
-        "A task with no explicit steps runs the project's default steps. Give the plan before the issue's work starts: " +
-        "a root's before its design gate opens, a child's before release_children releases it. A later version that changes only " +
+        "An ordinary task with no explicit steps runs the project's default steps. Give the plan before the issue's architect reports that its design is complete. " +
+        "Reporting design completion selects the plan in force or the default steps if the architect gave none. A later version that changes only " +
         "the text of a running task is taken: the task goes on at its step, and every later start of it reads the new text. The answer is the " +
         "plan Legion took, each task with its steps, needs and any explicit `attests`, and the tasks the version added. A task that runs carries `running`, a list of one entry: the act it stands at " +
         "now, with its place and the role whose agent works it. That agent reads no new start, so send it a message for a decision " +

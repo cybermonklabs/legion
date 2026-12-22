@@ -1229,9 +1229,9 @@ const legionIssue = z.object({
     .record(
       nonEmptyString,
       z.object({
-        generation: z.number().int().positive(),
-        block_id: nonEmptyString,
-        work_ready: z.boolean(),
+        generation: z.number().int().positive().optional(),
+        block_id: nonEmptyString.optional(),
+        work_ready: z.boolean().optional(),
       })
     )
     .optional(),
@@ -3373,8 +3373,8 @@ export const LegionPlanRegisterResponse = z.object({
     .optional(),
   staged: z
     .object({
-      operation: z.uuid(),
-      state: z.enum(["pending", "taken", "refused"]),
+      operation: z.uuid().optional(),
+      state: z.enum(["pending", "taken", "refused"]).optional(),
       code: nonEmptyString.optional(),
       message: nonEmptyString.optional(),
     })
@@ -4154,7 +4154,7 @@ export const LegionSubWorkflowReportRequest = z.strictObject({
 });
 
 export const LegionSubWorkflowReportResponse = z.object({
-  taken: z.boolean(),
+  taken: z.boolean().optional(),
   unchanged: z.boolean().optional(),
 });
 
