@@ -70,7 +70,8 @@ interface ProvedTrade {
  * A broker that mints a random token good for ten minutes for every trade, kept with the trade,
  * except a trade proved with a key whose thumbprint `revoked` holds, which it refuses as it
  * refuses a sign-in its person revoked, and one proved with a key `away` holds, which it answers
- * 503, as a broker that is down for that one.
+ * 503, as a broker that is down for that one. It answers every enrollment check
+ * (`GET /v1/enrollments/self`) that the enrollment is live, and keeps no trade for it.
  */
 function signInBroker(): {
   url: string;
@@ -85,6 +86,9 @@ function signInBroker(): {
     port: 0,
     hostname: "127.0.0.1",
     fetch: async (request) => {
+      if (new URL(request.url).pathname === "/v1/enrollments/self") {
+        return Response.json({ enrollment_id: "enr-live" });
+      }
       const header = (request.headers.get("DPoP") ?? "").split(".")[0] ?? "";
       const { jwk } = JSON.parse(Buffer.from(header, "base64url").toString("utf8"));
       const thumbprint = await thumbprintOf(jwk);
@@ -313,7 +317,9 @@ test("a sign-in client the environment lacks is read from the machine's settings
   const broker = signInBroker();
   const dispatch = stubDispatch();
   const issuer = await issuerFor();
-  const record = await signedIn(PERSON, { client_id: CLIENT_ID });
+  // The sign-in names an enrollment the broker answers live, so the sign-in this machine cannot
+  // renew before the file is written is refused, not passed over for the machine's own identity.
+  const record = await signedIn(PERSON, { client_id: CLIENT_ID, enrollment_id: "enr-live" });
   const { env: configured } = await signedInPod(broker.url, dispatch.url, issuer.url, [record]);
   const {
     AGENT_SECRETS_SIGNIN_CLIENT_ID: clientId,
@@ -575,6 +581,8 @@ test("a process that turns the person trade off writes Dispatch as the machine w
   ]);
 });
 
+const PROXY_PASSWORD = fixtureSecret("airlock");
+
 /** A broker that answers or refuses proxy placeholder trades, and answers every other trade
  *  with an access token and the given scope. It keeps each trade and its proof's thumbprint. */
 function placeholderBroker({
@@ -608,7 +616,7 @@ function placeholderBroker({
           proxy: {
             proxy_url: "http://proxy.example:3128",
             ca_certificate: "-----BEGIN CERTIFICATE-----\nproxy\n-----END CERTIFICATE-----\n",
-            proxy_password: placeholder,
+            proxy_password: PROXY_PASSWORD,
             names: {
               [PROXY_APPROVE_NAME]: {
                 value: placeholder,
@@ -712,6 +720,7 @@ test("a sign-in whose token lacks approve trades the placeholder", async () => {
 
   const route = await resolution.credential.approveRoute?.();
   expect(route?.placeholder.startsWith(PLACEHOLDER_PREFIX)).toBe(true);
+  expect(route?.proxyPassword).toBe(PROXY_PASSWORD);
   expect(route?.proxyUrl).toBe("http://proxy.example:3128");
   expect(route?.hosts).toEqual(["dispatch.example"]);
   expect(

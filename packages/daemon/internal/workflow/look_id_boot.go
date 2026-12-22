@@ -39,7 +39,7 @@ import (
 // start row where a task of that look gives no look id or another one, as
 // lookTaskGivesAnotherID reads the tasks of the look. After a rollback the release before can
 // leave such a task: a delivery it writes, or a start row whose look id the way back took off
-// (docs/kubernetes.md, "Rolling back the release whose look report gives its look id", says
+// (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back the release whose look report gives its look id", says
 // how). The send drops such a task and the fence finishes such a row unrun, so the look would end
 // at its bound with no task of this release. An ordinary rerun's old look keeps its id: its
 // checking role can hold that id from the look's task and report with it while the run holds the
@@ -185,7 +185,7 @@ func (e *Engine) lookTaskGivesAnotherID(ctx context.Context, tx pgx.Tx, issue *r
 
 // bootGeneration is the generation the boot gives an open check that has none, read from its
 // issue as the record holds it (RepairOpenChecks). An older binary opened a check only at a done
-// and closed a child's check at its re-entry, and the way back (docs/kubernetes.md, "Rolling back
+// and closed a child's check at its re-entry, and the way back (docs/rollbacks/20261127171352_production_check_look_id.md, "Rolling back
 // the release whose look report gives its look id") closes the open checks of the children that
 // run again. Outside a bound reassessment (record.ProductionCheck.Reassesses), an issue whose work
 // runs again holds such a check as a root re-admitted after its merge: it gets generation less one,

@@ -864,13 +864,17 @@ func frozenDatabaseClock(t *testing.T, database *store.Store) (*store.Store, tim
 	`, frozen.UTC().Format(time.RFC3339Nano)), nil), frozen
 }
 
-// databaseMoment makes unqualified now() on the returned store follow the hold clock.
-// Move the database first so a renewal fired by the clock observes the new moment.
+// databaseMoment makes unqualified now() and clock_timestamp() on the returned store follow the
+// hold clock: a renewal stamps its expiry with now() and reads whether the row is still live with
+// clock_timestamp() (duty's renewHold). Move the database first so a renewal fired by the clock
+// observes the new moment.
 func databaseMoment(t *testing.T, database *store.Store, fake *clocktest.Fake) (*store.Store, func(time.Time)) {
 	t.Helper()
 	timed := storeWithClock(t, database, `
 		create table testclock.moment (stamp timestamptz not null);
 		create function testclock.now() returns timestamptz language sql stable
+			as $$ select stamp from testclock.moment $$;
+		create function testclock.clock_timestamp() returns timestamptz language sql stable
 			as $$ select stamp from testclock.moment $$;
 	`, func() {
 		if _, err := database.Pool.Exec(t.Context(), `insert into testclock.moment values ($1)`, fake.Now()); err != nil {
@@ -1166,7 +1170,7 @@ func TestABatchThatAsksEveryLookupKindRunsNineLookupStatements(t *testing.T) {
 	}
 	want := newWanted()
 	for _, read := range pending {
-		item, err := envelope(read.event, read.slug)
+		item, err := envelope(read.event, read.slug, read.record)
 		if err != nil {
 			t.Fatalf("build event %d's envelope: %v", read.event.ID, err)
 		}
@@ -1394,6 +1398,8 @@ type planNode struct {
 	Index            string     `json:"Index Name"`
 	RemovedByFilter  float64    `json:"Rows Removed by Filter"`
 	RemovedByRecheck float64    `json:"Rows Removed by Index Recheck"`
+	SharedHit        int64      `json:"Shared Hit Blocks"`
+	SharedRead       int64      `json:"Shared Read Blocks"`
 	Plans            []planNode `json:"Plans"`
 }
 
@@ -1404,6 +1410,19 @@ func (n planNode) walk(visit func(planNode)) {
 	}
 }
 
+// eventsBlocks sums the shared blocks, hit and read, of each node under n that scans events. A
+// node's count holds its children's, so the sum takes such a node and nothing below it.
+func (n planNode) eventsBlocks() int64 {
+	if n.Relation == "events" {
+		return n.SharedHit + n.SharedRead
+	}
+	var blocks int64
+	for _, child := range n.Plans {
+		blocks += child.eventsBlocks()
+	}
+	return blocks
+}
+
 // explainedPlan is one EXPLAIN of the claim: the plan's root node, and the JSON body the failure
 // messages print.
 type explainedPlan struct {
@@ -1412,139 +1431,158 @@ type explainedPlan struct {
 }
 
 // claimCost is what the claim costs at one backlog size: the rows Postgres read from events while
-// it ran, the blocks it fetched from the indexes of events, the ids it returned, and the plans it
-// was explained with.
+// it ran, the blocks its scans of events fetched from events and its indexes as it ran, the ids it
+// returned, and the plans it was explained with.
 type claimCost struct {
 	backlog     int
 	rowsRead    int64
 	seqRead     int64
-	indexBlocks int64
+	blocks      int64
 	kept        []int64
 	unpublished []int64
 	plans       []explainedPlan
 	fastest     float64
 }
 
-// claimReads runs the claim on conn, inside a transaction it rolls back, until two runs in a row
-// read the same, and reports what Postgres read while the later of those two ran: the rows it read
-// from events, all of them and the ones a sequential scan read, the blocks it fetched from the
-// indexes of events, and the event ids the claim returned. Both counters count for the whole
-// backend and a rollback keeps the count, so each figure is the difference across one run of the
-// claim rather than the counter itself, and every call must take the same pinned connection.
+// claimReads measures one run of the claim on conn, inside a transaction it rolls back: the rows
+// Postgres read from events, all of them and the ones a sequential scan read, the blocks the
+// claim's scans of events fetched from events and its indexes as it ran, and the ids it returned.
+// The counted statement is one EXPLAIN (ANALYZE, BUFFERS) of the claim, and the ids come from a run
+// of the claim after it, since EXPLAIN discards the rows. The rows are what
+// pg_stat_xact_user_tables counted across that statement: a counter counts for the whole backend
+// until the backend reports it, which it does only between transactions, so each figure is the
+// counter's difference across the statement rather than the counter itself. The blocks are the
+// shared hits and reads of each node of the statement's plan that scans events
+// (planNode.eventsBlocks), which EXPLAIN counts apart from the reads of planning
+// (explain.c:348-369): the figure is the claim's run and nothing of its planning, and it adds a hit
+// and a read alike, so whether a block was in the shared buffers does not move it.
 //
-// Two runs in a row, rather than one, because the figure counts the claim's planning, and the
-// planner reads a btree index's metapage whenever the backend's relcache holds no copy of it:
-// _bt_getrootheight (Postgres 18's nbtpage.c:675-704), which the planner calls for each index of
-// each table the claim names. Postgres drops the relcache and catalog caches of a backend that
-// falls too far behind the server's one queue of catalog changes, which holds 4,096 of them
-// (SICleanupQueue, sinvaladt.c:601-619; the reset, sinval.c:100-105 and relcache.c:2996-3033), and
-// the catalog changes of every database on the server go through that queue. So a transaction
-// changing enough of another database's catalog resets this backend, and the claim after the reset
-// reads the metapage of each index of events that has a root once more: one block in each of eight
-// of events' fourteen indexes, 57 blocks against 49 on 2026-11-26. envoy-go of run 45864503045
-// failed so, beside the module's other packages on one server; on a private Postgres, a
-// transaction in the postgres database that created and dropped 1,000 tables between the explains
-// and the measurement gave the same 57 and 49, and the server logged "cache state reset" for this
-// backend.
+// No reset of this backend's caches reaches the blocks. Postgres resets the caches of a backend that
+// falls too far behind the server's one queue of catalog changes, which holds 4,096 of them and
+// takes every database's (SICleanupQueue, sinvaladt.c:599-621), and the backend takes the reset
+// where it next accepts invalidation messages (sinval.c:100-105, inval.c:916-918 and 791). A reset
+// drops every index's copy of its btree metapage (relcache.c:3084-3087 and 3143-3149, then
+// 2585-2588), so the next descent into the index reads the metapage again (nbtpage.c:361-402).
+// Taken before the statement's planning, a reset costs planning alone: the planner reads the
+// metapage of each btree index of each table the claim names where the backend holds no copy, and
+// keeps one (plancat.c:491-494, nbtree.c:1788-1791, nbtpage.c:679-703), so the run's descents read
+// none. After its parse, the claim's planning and run accept invalidation messages only where they
+// take a lock on a relation (lmgr.c:107-305), which passes by a lock the transaction holds already
+// (lmgr.c:134, lock.c:939-945), and where they call a function whose calls are tracked
+// (pgstat_function.c:79-84 and 110-112), which no built-in function is (fmgr.c:174), the only kind
+// the claim calls. The transaction holds each such lock before the statement. An explain of the
+// claim takes its tables, at parse analysis, and every index of each, in planning
+// (plancat.c:240-256), which the run opens under the same locks (execUtils.c:851,
+// nodeIndexscan.c:977-978, nodeBitmapIndexscan.c:276-277); it plans the claim without running it,
+// and the counted statement's own planning leaves the caches and metapage copies as the explain
+// does, so the figure does not depend on it. claimLocksSQL takes each catalog and each of its
+// indexes, which a cache miss in planning or in the run opens and closes again
+// (catcache.c:1554-1598, genam.c:400 and 614), and the toast tables this role may read. A role that
+// is not a superuser may not read a catalog's toast table, which a miss opens only for a catalog
+// value stored out of line: after a reset taken just before it, the counted statement read no row
+// of a toast table, on this pod's PostgreSQL 18.7 on 2026-12-19. Before planning, parse analysis
+// accepts invalidation messages whatever locks the transaction holds (relation.c:181-182, from
+// parse_relation.c:1473), and so does a backend reading from the client (postgres.c:512-513), so a
+// reset is taken there or after the statement.
 //
-// A reset is taken wherever the backend reads from the client with a catch-up signal pending
-// (postgres.c:512-513) and wherever it calls AcceptInvalidationMessages, which parsing a statement
-// that names a relation does (RangeVarGetRelidExtended), so no run of the claim can be fenced off
-// from one. A reset costs the run it lands in and no later run, because the run after it finds the
-// caches loaded again: the figures of two runs in a row are equal only if no reset fell in the
-// later of them. So the two counted runs and the counters around each go in one statement,
-// claimReadsSQL's function, which runs the claim until two in a row agree and reports the later;
-// the figure it reports is then the claim's own reads, on a machine where another database's
-// catalog is busy as well as on a quiet one (claimReadRuns).
-func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRead, seqRead, indexBlocks int64, kept []int64) {
+// A reset moves neither row figure: what it makes the backend read again is catalogs and btree
+// metapages, and neither is a row of events.
+func claimReads(t *testing.T, conn *pgxpool.Conn, claim tracedStatement) (rowsRead, seqRead, blocks int64, kept []int64) {
 	t.Helper()
 	ctx := context.Background()
-	if len(claim.args) != 2 {
-		t.Fatalf("the scan ran the claim with %d arguments, want two, its batch size and the owners in flight: %v", len(claim.args), claim.args)
-	}
 	tx, err := conn.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin: %v", err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, claimReadsSQL); err != nil {
-		t.Fatalf("create the function that counts the claim's reads: %v", err)
+	if _, err := tx.Exec(ctx, "explain "+claim.sql, claim.args...); err != nil {
+		t.Fatalf("lock the tables the claim reads and their indexes: %v\n%s", err, claim.sql)
 	}
-	var fetched int64
-	var runs int
-	var agreed bool
-	var readings []int64
-	if err := tx.QueryRow(ctx, `select seq, fetched, blocks, ids, runs, agreed, readings from pg_temp.claim_reads($1, $2, $3, $4)`,
-		claim.sql, claim.args[0], claim.args[1], claimReadRuns).Scan(&seqRead, &fetched, &indexBlocks, &kept, &runs, &agreed, &readings); err != nil {
+	if _, err := tx.Exec(ctx, claimLocksSQL); err != nil {
+		t.Fatalf("lock the catalogs and the toast tables: %v", err)
+	}
+	before := readEventsRows(t, tx)
+	var explained []byte
+	if err := tx.QueryRow(ctx, "explain (analyze, buffers, format json) "+claim.sql, claim.args...).Scan(&explained); err != nil {
 		t.Fatalf("count what the claim read from events: %v\n%s", err, claim.sql)
 	}
-	if !agreed {
-		t.Fatalf("no two runs in a row of the claim read the same in %d runs, which fetched %v blocks from the indexes of events: a reset of this backend's caches costs the run it falls in, and with this many in a row the figure is nobody's measurement",
-			runs, readings)
+	after := readEventsRows(t, tx)
+	var plan []struct {
+		Plan planNode `json:"Plan"`
 	}
-	t.Logf("the claim's reads held still on run %d of at most %d, which fetched %v blocks from the indexes of events",
-		runs, claimReadRuns, readings)
-	return seqRead + fetched, seqRead, indexBlocks, kept
+	if err := json.Unmarshal(explained, &plan); err != nil || len(plan) != 1 {
+		t.Fatalf("decode the counted plan: %v\n%s", err, explained)
+	}
+	blocks = plan[0].Plan.eventsBlocks()
+
+	claimed, err := tx.Query(ctx, claim.sql, claim.args...)
+	if err != nil {
+		t.Fatalf("run the claim: %v\n%s", err, claim.sql)
+	}
+	columns := make([]any, len(claimed.FieldDescriptions()))
+	var id int64
+	columns[0] = &id
+	for claimed.Next() {
+		if err := claimed.Scan(columns...); err != nil {
+			t.Fatalf("read the claim's event id: %v", err)
+		}
+		kept = append(kept, id)
+	}
+	if err := claimed.Err(); err != nil {
+		t.Fatalf("run the claim: %v\n%s", err, claim.sql)
+	}
+	seqRead = after.seq - before.seq
+	return seqRead + after.fetched - before.fetched, seqRead, blocks, kept
 }
 
-// claimReadRuns bounds the runs claimReads takes to get two in a row that agree. Two is the usual
-// answer: a reset costs one run, and only a reset in the run after it costs a third. On 2026-11-26
-// every measurement held still on run 2 on a quiet server, and on run 2 or 3 under twelve floods
-// of 1,000 catalog changes each, 700 ms apart through the whole test.
-const claimReadRuns = 8
+// eventsRows is what pg_stat_xact_user_tables has counted of events in this backend so far: the
+// rows sequential scans read and the rows index scans fetched. It holds no row for events until
+// the transaction has read it, so each sum answers 0 rather than no row at all.
+type eventsRows struct {
+	seq, fetched int64
+}
 
-// claimReadsSQL creates claimReads' function in the session's own schema, inside claimReads'
-// transaction, whose rollback drops it. The function runs claim with size and lanes as its $1 and
-// $2, as the scan passes them, until two runs in a row read the same rows and blocks of events or
-// it has run it tries times, and answers what the last run read: seq_tup_read, idx_tup_fetch and
-// the blocks fetched from the indexes of events, each the difference across that run, and the ids
-// it returned, in order; with how many runs it took, whether two in a row agreed, and every run's
-// blocks, which the caller prints. pg_stat_xact_user_tables holds no row for events until the
-// transaction has read it, so each reading sums over the rows it does hold, which answers 0 rather
-// than no row at all. A dynamic EXECUTE is planned on each run with the values it is given, as the
-// scan's own statement is on each of its first five runs on a connection, and claim's first column
-// is the event's id.
-const claimReadsSQL = `
-	create function pg_temp.claim_reads(claim text, size bigint, lanes text[], tries int,
-		out seq bigint, out fetched bigint, out blocks bigint, out ids bigint[],
-		out runs int, out agreed boolean, out readings bigint[])
-	language plpgsql as $fn$
+func readEventsRows(t *testing.T, tx pgx.Tx) (counted eventsRows) {
+	t.Helper()
+	if err := tx.QueryRow(context.Background(), `
+		select coalesce(sum(seq_tup_read), 0), coalesce(sum(idx_tup_fetch), 0)
+		from pg_stat_xact_user_tables where relname = 'events'`,
+	).Scan(&counted.seq, &counted.fetched); err != nil {
+		t.Fatalf("read what Postgres counted of events: %v", err)
+	}
+	return counted
+}
+
+// claimLocksSQL takes an access share lock, for the rest of its transaction, on each catalog and
+// each of its indexes: an explain of a select from a table plans it, which takes the table and
+// every index of it (plancat.c:240-256). It explains a select from each catalog this role may read
+// and, for pg_statistic, pg_statistic_ext_data, pg_authid and pg_user_mapping, which only a
+// superuser may read, from the view every role may read it through; that leaves pg_largeobject,
+// which only the large-object functions read, to a superuser. Then it does the same for the toast
+// table of each relation the transaction holds a lock on, where this role may read it: the claim's
+// tables', and each catalog's, which only a superuser may read.
+const claimLocksSQL = `
+	do $$
 	declare
-		seq_before bigint;
-		fetched_before bigint;
-		blocks_before bigint;
-		last_rows bigint := -1;
-		last_blocks bigint := -1;
-		claimed record;
+		relation regclass;
 	begin
-		readings := '{}';
-		agreed := false;
-		for run in 1..tries loop
-			runs := run;
-			select coalesce(sum(seq_tup_read), 0), coalesce(sum(idx_tup_fetch), 0),
-			       (select coalesce(sum(pg_stat_get_xact_blocks_fetched(indexrelid)), 0)
-			          from pg_index where indrelid = 'events'::regclass)
-			  into seq_before, fetched_before, blocks_before
-			  from pg_stat_xact_user_tables where relname = 'events';
-			ids := '{}';
-			for claimed in execute claim using size, lanes loop
-				ids := ids || claimed.id;
-			end loop;
-			select coalesce(sum(seq_tup_read), 0) - seq_before, coalesce(sum(idx_tup_fetch), 0) - fetched_before,
-			       (select coalesce(sum(pg_stat_get_xact_blocks_fetched(indexrelid)), 0)
-			          from pg_index where indrelid = 'events'::regclass) - blocks_before
-			  into seq, fetched, blocks
-			  from pg_stat_xact_user_tables where relname = 'events';
-			readings := readings || blocks;
-			if seq + fetched = last_rows and blocks = last_blocks then
-				agreed := true;
-				return;
-			end if;
-			last_rows := seq + fetched;
-			last_blocks := blocks;
+		for relation in
+			select oid from pg_class
+			where relnamespace = 'pg_catalog'::regnamespace and relkind = 'r' and has_any_column_privilege(oid, 'select')
+			union all
+			select unnest(array['pg_stats', 'pg_stats_ext', 'pg_roles', 'pg_user_mappings']::regclass[])
+		loop
+			execute format('explain select from %s', relation);
+		end loop;
+		for relation in
+			select distinct c.reltoastrelid from pg_locks l join pg_class c on c.oid = l.relation
+			where l.pid = pg_backend_pid() and l.locktype = 'relation' and c.reltoastrelid <> 0
+			  and has_schema_privilege('pg_toast', 'usage') and has_table_privilege(c.reltoastrelid, 'select')
+		loop
+			execute format('explain select from %s', relation);
 		end loop;
 	end
-	$fn$`
+	$$`
 
 // measureClaim seeds a database of its own with backlog backed-off events and backlog pending
 // commands, ten events the publisher has sent and ten it has not, and reports what the statement
@@ -1608,9 +1646,9 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 	// snapshot can still see the row is judged from the oldest transaction on the whole server,
 	// not on this database alone. On a Postgres other packages' tests share, a transaction open
 	// in another database keeps the explains below from marking those entries, and the first
-	// measured run pays for the marking instead: 38 blocks and then 37, or 39 and 37 at the larger
-	// size. A vacuum removes the dead rows and their index entries outright, judging by this
-	// database's own transactions, so the runs below measure the claim and none of that cleanup.
+	// measured run pays for the marking instead. A vacuum removes the dead rows and their index
+	// entries outright, judging by this database's own transactions, so the runs below measure
+	// the claim and none of that cleanup.
 	if _, err := database.Pool.Exec(ctx, `vacuum (index_cleanup on) events`); err != nil {
 		t.Fatalf("vacuum events: %v", err)
 	}
@@ -1649,21 +1687,17 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		t.Fatalf("acquire the connection the counters are read on: %v", err)
 	}
 	defer conn.Release()
-	rowsRead, seqRead, indexBlocks, kept := claimReads(t, conn, claim)
-	secondRowsRead, _, secondIndexBlocks, _ := claimReads(t, conn, claim)
+	rowsRead, seqRead, blocks, kept := claimReads(t, conn, claim)
+	secondRowsRead, _, secondBlocks, _ := claimReads(t, conn, claim)
 	if rowsRead != secondRowsRead {
 		t.Errorf("the claim read %d rows from events on the first run and %d on the second, want one figure twice: a measurement that reads pg_stat_xact_user_tables' counter rather than its difference across the claim gives the second run as twice the first",
 			rowsRead, secondRowsRead)
 	}
-	// The blocks are as steady as the rows once the dead entries the scan's publish left are
-	// vacuumed away (above), and once each measurement is two runs of the claim in a row that
-	// read the same, which no reset of this backend's caches fell in (claimReads): 37 on both
-	// measurements of each size, in all 12 readings of 3 runs of the healthy claim on 2026-11-09,
-	// and 56 and 113 on both of the mutated one; 49 on both of each size on 2026-11-26, events
-	// having gained indexes since.
-	if indexBlocks != secondIndexBlocks {
-		t.Errorf("the claim fetched %d blocks from the indexes of events in the first measurement and %d in the second, want one figure twice: each figure is the difference across a run that read the same as the run before it, and no claim whose own reads are steady gives two such figures",
-			indexBlocks, secondIndexBlocks)
+	// The blocks are as steady as the rows once the vacuum above has removed the dead entries the
+	// scan's publish left, and no reset of this backend's caches reaches them (claimReads).
+	if blocks != secondBlocks {
+		t.Errorf("the claim fetched %d blocks from events and its indexes as it ran in the first measurement and %d in the second, want one figure twice: claimReads says why no reset of this backend's caches reaches the figure, so two figures differ only where the claim's own reads do",
+			blocks, secondBlocks)
 	}
 	if rowsRead == 0 && secondRowsRead == 0 {
 		t.Errorf("the claim read 0 rows from events on both runs: track_counts must be on for pg_stat_xact_user_tables to count a row")
@@ -1673,7 +1707,7 @@ func measureClaim(t *testing.T, backlog int) claimCost {
 		backlog:     backlog,
 		rowsRead:    rowsRead,
 		seqRead:     seqRead,
-		indexBlocks: indexBlocks,
+		blocks:      blocks,
 		kept:        kept,
 		unpublished: unpublished,
 		plans:       plans,
@@ -1701,8 +1735,8 @@ func someIDs(ids []int64) string {
 // in the table it reads three rows of events for each event it returns and nothing else, no node
 // of its plan that reads events removes a row by filter or recheck, none scans events in full,
 // and with 16,000 of each it reads the same number of rows and fetches about as many blocks from
-// the indexes of events. Three a row is what it reads today, and the row allows up to eight, so a
-// plan that reads one more of each event still passes.
+// events and its indexes as it runs. Three a row is what it reads today, and the row allows up to
+// eight, so a plan that reads one more of each event still passes.
 //
 // The row counts two things, because each is blind to work the other sees.
 //
@@ -1713,28 +1747,22 @@ func someIDs(ids []int64) string {
 // claim's predicate names gives: rebuild events_outbox_retry as (id, next_attempt_at) and the
 // claim's retry node becomes an index scan of it with next_attempt_at <= now() as its index
 // condition, which walks every entry of the index, returns none of them and touches no heap row.
-// On 2026-11-09 that claim read the same 30 rows at both sizes, removed no row by filter or
-// recheck and returned the right ten ids, so every other clause here passed it; of the figures
-// the row logged before it counted index blocks, only the time moved, 0.43 ms to 1.08 ms at
-// 20,000.
+// On 2026-12-19 in this pod that claim read the same 30 rows at both sizes, removed no row by
+// filter or recheck and returned the right ten ids, so every other clause here passed it.
 //
-// The blocks the claim fetched from the indexes of events, summed over pg_index with
-// pg_stat_get_xact_blocks_fetched in the same transaction and on the same connection, see that
-// walk: on 2026-11-09 the healthy claim fetched 37 blocks at 5,000 and 37 at 20,000, and the
-// claim over the rebuilt index 56 and 113; the row now measures 1,000 and 16,000 rows of each
-// population, and the bound below gives its counts at those sizes. blocks_fetched counts a hit
-// and a read alike, so cache pressure does not move it. The tuples an index returned do not
-// separate the two cases, which the review of INFRA-2065 measured: the access method skips the
-// entries without returning them.
+// The blocks the claim's scans of events fetched from events and its indexes as it ran
+// (claimReads) see that walk, and the bound below gives the counts at both sizes. The tuples an
+// index returned do not separate the two cases: the access method skips the entries without
+// returning them.
 //
-// A count is the same on a loaded machine as on an idle one, which no wall clock is. This row
-// asserted the claim ran in under 0.5 ms, and on 2026-11-08 the claim, unchanged and healthy,
-// ran in 0.434 to 0.448 ms on an idle pod and in 0.749 to 0.799 ms on the same pod under 48 busy
-// loops. No one wall-clock bound separates a healthy claim from a broken one on every machine
-// that runs this row, so the row asserts the counts and only logs the time.
+// A count is the same on a loaded machine as on an idle one, which no wall clock is: on
+// 2026-11-08 the claim, unchanged and healthy, ran in 0.434 to 0.448 ms on an idle pod and in
+// 0.749 to 0.799 ms on the same pod under 48 busy loops. No one wall-clock bound separates a
+// healthy claim from a broken one on every machine that runs this row, so the row asserts the
+// counts and only logs the time.
+//
+//nolint:paralleltest // building both backlogs occupies the same Postgres server as the other tests. Run this fixture before the parallel tests resume.
 func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
-	// Not parallel: building both backlogs occupies the same Postgres server
-	// as the other tests. Run this fixture before the parallel tests resume.
 	costs := make([]claimCost, 2)
 	// measured counts the sizes measureClaim returned from. A size whose database storetest.Open
 	// skips ends its subtest inside measureClaim, since a skip stops the subtest's goroutine, so
@@ -1762,8 +1790,8 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 	}
 	small, big := costs[0], costs[1]
 	for _, cost := range costs {
-		t.Logf("with %d backed-off events and %d pending commands the claim read %d rows from events, %d of them sequentially, fetched %d blocks from the indexes of events, and returned %d of the %d events waiting; it ran in %.3f ms at its fastest of %d:\n%s",
-			cost.backlog, cost.backlog, cost.rowsRead, cost.seqRead, cost.indexBlocks, len(cost.kept), len(cost.unpublished),
+		t.Logf("with %d backed-off events and %d pending commands the claim read %d rows from events, %d of them sequentially, fetched %d blocks from events and its indexes as it ran, and returned %d of the %d events waiting; it ran in %.3f ms at its fastest of %d:\n%s",
+			cost.backlog, cost.backlog, cost.rowsRead, cost.seqRead, cost.blocks, len(cost.kept), len(cost.unpublished),
 			cost.fastest, len(cost.plans), cost.plans[0].body)
 	}
 	for _, cost := range costs {
@@ -1784,16 +1812,17 @@ func TestTheClaimSkipsPendingCommandsAndBackedOffRows(t *testing.T) {
 		t.Errorf("the claim read %d rows of events to return %d events, want at most %d: it reads three of each event it returns, and the row allows eight",
 			small.rowsRead, len(small.kept), bound)
 	}
-	// The blocks the claim fetches in the indexes of events must not grow with the backlog: work
-	// that grows with the rows it skips is the regression this figure is here for. Measured on
-	// 2026-11-28 in a build Job (4 CPU, CI's Postgres): 85 blocks at both sizes, 1,000 and 16,000
-	// rows of each population, in the 10 readings of 5 runs of the healthy claim, against 88 and
-	// 146 for a claim whose retry index leads on id. The half is for a btree that gains a level as
-	// the table grows, which costs one more block for each descent the claim makes, around ten of
-	// them; half of 85 is 42, and the mutated claim is 14 blocks past its own bound of 132.
-	if bound := small.indexBlocks + small.indexBlocks/2; big.indexBlocks > bound {
-		t.Errorf("the claim fetched %d blocks from the indexes of events with a backlog of %d and %d with a backlog of %d, want at most %d at the larger size: what the claim does inside an index must not grow with the rows it skips",
-			big.indexBlocks, big.backlog, small.indexBlocks, small.backlog, bound)
+	// The blocks the claim's run fetches from events and its indexes must not grow with the
+	// backlog: work that grows with the rows it skips is the regression this figure is here for.
+	// Measured on 2026-12-19 in a Legion pod (PostgreSQL 18.7, CI's version), not a build Job: 39
+	// blocks at 1,000 rows of each population and 37 at 16,000, in the 6 readings of 3 runs of the
+	// healthy claim at each size, against 42 and 98 for a claim whose retry index leads on id. The
+	// half is for a btree that gains a level as the table grows, which costs one more block for each
+	// descent the claim makes, around a dozen of them; half of 39 is 19, and the mutated claim is 35
+	// blocks past its own bound of 63.
+	if bound := small.blocks + small.blocks/2; big.blocks > bound {
+		t.Errorf("the claim fetched %d blocks from events and its indexes as it ran with a backlog of %d and %d with a backlog of %d, want at most %d at the larger size: what the claim does inside an index must not grow with the rows it skips",
+			big.blocks, big.backlog, small.blocks, small.backlog, bound)
 	}
 	for _, cost := range costs {
 		for _, explained := range cost.plans {

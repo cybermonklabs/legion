@@ -27,6 +27,13 @@ var newMemoryGuard = memoryguard.New
 // directory and clock.
 var newGuest = memoryguard.NewGuest
 
+// newCensus builds an issue pod's process census from the classifier and the log the launcher
+// gives the pod's guard (serveMemoryGuard). It is memoryguard.NewCensus, held in a package variable
+// as newMemoryGuard is, so that a test can point the census the launcher built at a fake /proc and
+// clock, which memoryguard.CensusConfig takes, and keep the classifier and the log the launcher
+// gave it.
+var newCensus = memoryguard.NewCensus
+
 // guestSessionDrain is the guest watch's SessionDrain: how long after a role's session process
 // leaves /proc a SIGKILL the role's processes show can still be its role-init's. The guest watch
 // runs in a microVM pod, whose role-init is the child subreaper of the role's processes rather
@@ -39,7 +46,7 @@ var newGuest = memoryguard.NewGuest
 // second is a margin for role-init running late under the memory pressure that raises the counter.
 // A wider bound costs kills of that role left unnamed in a burst that starts within it after the
 // departure, and a wrong name only within the one limit of the guest watch's rule ("What the sign
-// does not show" in docs/kubernetes.md).
+// does not show" in docs/kubernetes/memory-in-a-microvm-pod.md).
 const guestSessionDrain = roleNamespaceDrain + time.Second
 
 // controllerSessionDrain is the guest watch's SessionDrain in the controller's pod, whose launcher
@@ -115,11 +122,30 @@ const maxWaitingMemoryKills = 32
 // generation itself.
 // A kill of a process in a role is reported to that role's manager, which sends it on that role's
 // connection (queueMemoryKill). The guard makes one exception: it sends no report for a process
-// of a CodeGraph warm-up set (memoryguard.Class.WarmUp), whatever rule ended it. The role did not
-// start that process; the ended line records its end. The guest watch ignores the mark. In the
+// of a CodeGraph warm-up set (memoryguard.Class.WarmUp: the shim's warm-up, a task's working
+// copy's detached build, and what each started), whatever rule ended it. The role's agent waits on
+// no build; the ended line records its end. The guest watch ignores the mark. In the
 // roles-dir form a kill of a process in no role has the watch's own line and nothing else. In the
 // single-role form every process is the controller's, whose classifier marks no warm-up set, so
 // every kill is reported to its one manager.
+//
+// Beside an issue pod's guard, under gVisor alone, it runs the process census
+// (memoryguard.Census, dispatch://INFRA-9324) on a goroutine of its own, with the guard's
+// classifier and lines: 2 seconds after each census ends the census lists the pod's processes
+// again with stat-level reads, and logs each role's new hourly highs of its process count and of
+// its largest command tree. It ends nothing, and it changes none of the guard's decisions. It
+// shares two things with the guard: the log writer, roleLog.linef, which holds its lock while it
+// writes, so a census line being written can make a guard line wait for that one write, as a
+// role's output already can; and the classifier, which copies each role's running generation
+// and the launcher's held processes under their locks at each census as at each of the guard's
+// scans. The census queues its lines for a writer of its own: its per-role rows never wait for
+// room in the queue, after a panic it waits up to a second to queue its off line, and at ctx's end
+// it waits up to a second more for its writer, leaving a writer still held in a write to end with
+// the process. That bounds the census's own join of its writer and nothing else: the channel this
+// answers closes only once every goroutine it started has returned, the guard's and each role's
+// sender of kill reports among them, and the guard and the launcher's other goroutines can still
+// wait on the shared log writer's lock. The controller's pod and a microVM pod run none: the
+// ceilings its lines are to size are an issue pod's roles'.
 func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids *pidGuard) <-chan struct{} {
 	done := make(chan struct{})
 	singleRole := cfg.RolesDir == ""
@@ -160,7 +186,7 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 			}
 		}
 	}
-	var watch func(context.Context)
+	var watch, census func(context.Context)
 	if cfg.runsGuest() {
 		logf("launcher: memory guard: off reason=the pod runs in a microVM, whose own kernel stops one process")
 		watch = newGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: drain}).Run
@@ -170,6 +196,9 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 			m.memoryGuard = guard
 		}
 		watch = guard.Run
+		if !controllerPod {
+			census = newCensus(memoryguard.CensusConfig{Classify: classify, Logf: logf}).Run
+		}
 	}
 	var running sync.WaitGroup
 	for _, m := range managers {
@@ -185,6 +214,13 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 		defer running.Done()
 		watch(ctx)
 	}()
+	if census != nil {
+		running.Add(1)
+		go func() {
+			defer running.Done()
+			census(ctx)
+		}()
+	}
 	go func() {
 		running.Wait()
 		close(done)
@@ -194,7 +230,8 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 
 // The arguments the classifier knows Legion's and the agents' own processes by. Each is matched
 // only at the place in the tree its process holds (podClassifier.classify,
-// controllerClassifier.classify), never on its own.
+// controllerClassifier.classify), never on its own, but in the words of a task's working copy's
+// detached CodeGraph build, which tell it wherever it runs (codegraphBuild).
 const (
 	// shimArgument is a role's shim, `legion worker-shim`.
 	shimArgument = "worker-shim"
@@ -226,27 +263,32 @@ const (
 // itself, not its descendants; the shim, the oldest direct child of the role-init that is this
 // binary run as `worker-shim` (an orphan the role leaves is adopted by the role-init too); every
 // direct child of the shim but the CodeGraph warm-up (codegraphWarmUp), which is the agent before
-// and after its start wrapper execs it, the secrets renewer and the working copy's adoption, and
-// never an orphan, since a shim under role-init adopts none (only the controller pod's single-role
-// shim reaps orphans, reapingShim, and its classifier tells them from the shim's own,
-// shimOwnChildren); Oh My Pi's helpers but its eval kernel, each reached from the agent through a
-// chain of helpers; and a Claude Code role's `claude` and its MCP server. The warm-up and all it
-// starts may be ended: the shim starts it during the agent's session load (warmCodegraph,
-// internal/shim), its end ends no session, and the next start runs it again or finds the index its
-// last build left.
+// and after its start wrapper execs it, the secrets renewer and the jj of a workspace read
+// (internal/shim's readWorkspaceWork), and never an orphan, since a shim under role-init adopts
+// none (only the controller pod's single-role shim reaps orphans, reapingShim, and its classifier
+// tells them from the shim's own, shimOwnChildren); Oh My Pi's helpers but its eval kernel, each
+// reached from the agent through a chain of helpers; and a Claude Code role's `claude` and its MCP
+// server. The CodeGraph builds and all they start may be ended, and the end of one ends no
+// session: the shim's warm-up of the issue's workspace, which the shim starts during the agent's
+// session load (warmCodegraph, internal/shim), and the build of each task's working copy, which a
+// role's `legion working-copy` starts detached (codegraphBuild). The shim's next start, or the
+// next `legion working-copy` of that copy, runs it again or finds the index its last build left.
 //
-// It marks each CodeGraph warm-up and every process under it as a set of its own
-// (memoryguard.Class.WarmUp, the warm-up's own pid), each pid once: two warm-ups can
-// run at once, the reviewer's shim warming the reviewer's own clone while the other roles' shims
-// warm the issue's workspace, and one shim starts one for each working copy it adopts besides. At
-// a reading at or above its mark the guard ends a set whose processes hold the floor before every
-// other process its order of ends ranks, the whole set in one batch, and it sends the role no
-// report of the end of any process of a set, whatever rule ended it, since the role did not start
-// the warm-up. A process under a warm-up that outlives it is the role-init's
-// child at the next scan and of no set there; the guard keeps the mark it read until the process
-// exits, so its end still sends no report. It marks nothing else: not the agent, the secrets
-// renewer or the working copy's adoption, not a `codegraph` command the agent runs, which is the
-// role's work as any command is, and no process it spares.
+// It marks each CodeGraph warm-up, the shim's and each detached build, and every process under it
+// as a set of its own (memoryguard.Class.WarmUp, the warm-up's own pid), each pid once: several
+// can run at once, the reviewer's shim warming the reviewer's own clone while the other roles'
+// shims warm the issue's workspace, and a build of each task's working copy a role's `legion
+// working-copy` made or brought up besides. A detached build is no child of the shim: it is the
+// child of the `legion working-copy` that started it until that command exits, and the role-init's
+// after, which adopts it, so its words tell it wherever it runs. At a reading at or above its mark
+// the guard ends a set whose processes hold the floor before every other process its order of
+// ends ranks, the whole set in one batch, and it sends the role no report of the end of any
+// process of a set, whatever rule ended it, since the role's agent waits on no build. A process
+// under a warm-up that outlives it is the role-init's child at the next scan and of no set there;
+// the guard keeps the mark it read until the process exits, so its end still sends no report. It
+// marks nothing else: not the agent, the secrets renewer or the jj of a workspace read, not the
+// `legion working-copy` that starts a build, not a `codegraph` command the agent runs, which is
+// the role's work as any command is, and no process it spares.
 //
 // A process is the role's whose role-init is its ancestor by the parent chain, else the role's
 // whose role-init shares its PID namespace where that namespace is not the launcher's own, else no
@@ -262,10 +304,11 @@ const (
 // It marks as a session process (memoryguard.Class.Session), whose end ends its role's session,
 // each role-init, its shim, and every direct child of the shim: the agent (a Claude Code role's
 // bridge), and the shim's other children, which no place in the tree tells from it (the secrets
-// renewer, the working copy's adoption, the CodeGraph warm-up). That superset of the agent costs
+// renewer, the jj of a workspace read, the CodeGraph warm-up). That superset of the agent costs
 // kills left unnamed, and a wrong name only within the one limit of the guest watch's rule ("What
-// the sign does not show" in docs/kubernetes.md). Nothing below the agent is one: an Oh My Pi
-// helper can end alone.
+// the sign does not show" in docs/kubernetes/memory-in-a-microvm-pod.md). Nothing below the agent
+// is one: an Oh My Pi helper can end alone. Nor is a task's working copy's detached build, no
+// child of the shim.
 //
 // It marks as the agent (memoryguard.Class.Agent) one process of each role at most, by the session
 // peer's rule (sessionPeer.findAgent, roleAgent): the oldest direct child of the role's shim that
@@ -273,7 +316,7 @@ const (
 // another executable and is no agent, and once it has the agent is that process. A Claude Code
 // start has no agent executable, and so no agent: its shim's child is `legion claude-bridge`, a
 // Legion process, and the `claude` the bridge runs is Claude Code's, not Oh My Pi's. Nothing else
-// is an agent: not the CodeGraph warm-up, the secrets renewer, the working copy's adoption, an Oh My
+// is an agent: not a CodeGraph warm-up, the secrets renewer, the jj of a workspace read, an Oh My
 // Pi helper, its eval kernel, a process the launcher holds, the test database, a role-init, a shim,
 // a command, nor a command or an orphan that runs the agent's executable, which is never the
 // shim's direct child; a process whose executable does not read is none either. The agent stays
@@ -354,7 +397,8 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 	}
 	byInit := make(map[int]string, len(inits))
 	byNamespace := make(map[string]string, len(inits))
-	// The CodeGraph warm-ups, each a direct child of a role's shim, each the first of its set.
+	// The CodeGraph warm-ups, each the first of its set: each a direct child of a role's shim, and
+	// each task's working copy's detached build, wherever it runs (codegraphBuild).
 	var warmUps []int
 	for _, ri := range inits {
 		init, ok := t.Get(ri.pid)
@@ -385,6 +429,12 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 			agents[agent.PID] = true
 		}
 	}
+	processes := t.Processes()
+	for _, p := range processes {
+		if codegraphBuild(p) {
+			warmUps = append(warmUps, p.PID)
+		}
+	}
 
 	// Mark each warm-up's subtree once per pid, as protectTrees does: pid reuse between reads can
 	// make the links a loop. A loop through a protected ancestor must not mark the agent or shim.
@@ -406,7 +456,6 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 			}
 		}
 	}
-	processes := t.Processes()
 	classes := make(map[int]memoryguard.Class, len(processes))
 	for _, p := range processes {
 		role, found := ancestorRole(t, p, byInit, len(processes))
@@ -649,6 +698,17 @@ func codegraphWarmUp(p *memoryguard.Process) bool {
 		}
 	}
 	return false
+}
+
+// codegraphBuild is whether p is the detached build of a task's working copy's CodeGraph index,
+// the first of a set of its own: `legion worker-shim host warm-codegraph-pod-run <working copy>`
+// (shimwire.OpWarmCodegraphPodRun), which a role's `legion working-copy` starts in a session of
+// its own and leaves running (cmd/legion's warmTaskCopy), so it is that command's child until the
+// command exits and the role-init's after, never the shim's. Its words after argument 0 tell it
+// wherever it runs, as an agent's command line, whose words a deployment writes, never starts
+// with them.
+func codegraphBuild(p *memoryguard.Process) bool {
+	return argument(p, 1) == shimArgument && argument(p, 2) == "host" && argument(p, 3) == shimwire.OpWarmCodegraphPodRun
 }
 
 // isTestPG is whether pid, a direct child of the launcher whose executable is a postgres, runs in

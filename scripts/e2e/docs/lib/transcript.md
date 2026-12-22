@@ -1,7 +1,7 @@
 # lib/transcript.sh
 
 The stage proof's transcript.
-`claude-backend-tmux.sh`, `shared-clone-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh` and `claude-plugin-layout-kind.sh` use it for their transcripts.
+`claude-backend-tmux.sh`, `shared-clone-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh` and `claude-plugin-layout-kind.sh` use it for their transcripts.
 
 ```sh
 . "$root/scripts/e2e/lib/transcript.sh"     # sourced, never run
@@ -41,6 +41,6 @@ This holds for a shell that exits on its own.
 In one that a signal (TERM, INT or HUP) ended, bash no longer counts the `tee` as its child when the `EXIT` trap runs, so the wait returns at once with status 127, and the shell's last lines can still reach the reader after its parent's next one.
 
 `lib/transcript.test.ts` (`bun test scripts/e2e/lib`) sources the helper under `set -euo pipefail` and runs two lines after it, one on standard output and one on standard error:
-a file it can open takes both, which still reach the reader, and a file whose directory does not exist, or a directory in its place, ends the run before its line on standard output, naming the file.
+a file it can open takes both lines, which still reach the reader.
 It also calls `transcript_to` in a subshell that prints one line, under a `tee` stand-in first on `PATH` that waits a second before it hands its input to the real `tee`, and then prints one line from the parent:
 without `transcript_close` the subshell's line reaches the reader after the parent's, so a read of the output's last line takes the subshell's, and with it the parent's line is the last.

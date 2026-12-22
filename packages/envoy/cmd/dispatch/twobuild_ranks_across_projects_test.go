@@ -39,6 +39,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -296,6 +297,10 @@ func requireNoEarlierRankLockOrder(t *testing.T, ctx context.Context, database *
 
 // ───── the lock waits ───────────────────────────────────────────────────────
 
+// answerBound is the lock_timeout of the test's own wait for a row (rankFirstInversion): the
+// wait fails the row past it rather than hanging it.
+const answerBound = 60 * time.Second
+
 // rankAcrossHolder begins a transaction of the test's, rolled back at the end of the test unless
 // the test ends it first (releaseRankAcrossHolder).
 func rankAcrossHolder(t *testing.T, ctx context.Context, database *store.Store) pgx.Tx {
@@ -483,9 +488,9 @@ func rankAcrossSeparateWait(t *testing.T, ctx context.Context, database *store.S
 }
 
 // failOnDeadlockLogged fails the test, as it ends, for each line of either build's log that names
-// SQLSTATE 40P01, a deadlock Postgres broke by ending one of its transactions. Registered before a
-// row starts its processes, it runs after their own cleanups have stopped them, so it reads each
-// log whole, and a row that failed on a deadlock's answer names the deadlock too.
+// a deadlock Postgres broke by ending one of its transactions (logLineNamesDeadlock). Registered
+// before a row starts its processes, it runs after their own cleanups have stopped them, so it
+// reads each log whole, and a row that failed on a deadlock's answer names the deadlock too.
 func failOnDeadlockLogged(t *testing.T, builds *twoBuilds) {
 	t.Helper()
 	t.Cleanup(func() {
@@ -495,12 +500,12 @@ func failOnDeadlockLogged(t *testing.T, builds *twoBuilds) {
 			}
 			var deadlocks []string
 			for line := range strings.Lines(p.Output.String()) {
-				if strings.Contains(line, "40P01") {
+				if logLineNamesDeadlock(line) {
 					deadlocks = append(deadlocks, strings.TrimSpace(line))
 				}
 			}
 			if len(deadlocks) > 0 {
-				t.Errorf("the %s logged a deadlock (SQLSTATE 40P01):\n%s", builds.buildName(p), strings.Join(deadlocks, "\n"))
+				t.Errorf("the %s logged a deadlock (SQLSTATE %s):\n%s", builds.buildName(p), pgerrcode.DeadlockDetected, strings.Join(deadlocks, "\n"))
 			}
 		}
 	})

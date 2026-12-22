@@ -48,8 +48,10 @@ const (
 	// outbox_core_point.go).
 	OutboxKindCorePoint OutboxKind = "core_point"
 	// OutboxKindTaskPullRequestsClose closes open pull requests of tasks of an issue: those of the
-	// other tasks once the pull request of the task that merges has merged, and that of a task a
-	// later version of the plan removed (TaskPullRequestsClose).
+	// other tasks once the pull request of the task that merges has merged into a branch that is
+	// not another issue's, or a later merge has carried its merge into another issue's branch on
+	// to such a branch, and that of a task a later version of the plan removed
+	// (TaskPullRequestsClose).
 	OutboxKindTaskPullRequestsClose OutboxKind = "task_pull_requests_close"
 	// OutboxKindTaskCopyRemove removes the working copy of a task that a later version of the
 	// plan removed (TaskCopyRemove).
@@ -115,6 +117,8 @@ const (
 	// OutboxKindPlanRecord writes the plan one run of the issue carries out onto Dispatch
 	// (PlanRecord).
 	OutboxKindPlanRecord OutboxKind = "plan_record"
+	// OutboxKindAttestationRecord carries a task verdict to Dispatch (AttestationRecord).
+	OutboxKindAttestationRecord OutboxKind = "attestation_record"
 	// OutboxKindCloseRead reads Dispatch's states of an issue's checks, and its children, for the
 	// judge of its close (CloseRead), and OutboxKindCloseWaitPublish writes the issue's stored wait
 	// onto its document close-wait.md (CloseWaitPublish).
@@ -136,6 +140,10 @@ const (
 	// task of the issue holds, before the close of the last open pull request of the issue's set
 	// that held its close is decided (PullRequestBranchRead).
 	OutboxKindPullRequestBranchRead OutboxKind = "pull_request_branch_read"
+	// OutboxKindStackedCarryRead reads from GitHub whether the merge of an issue's task that
+	// merges into its default branch holds the commit at which a done issue's production check
+	// waits on a branch of another task of that issue (StackedCarryRead).
+	OutboxKindStackedCarryRead OutboxKind = "stacked_carry_read"
 	// OutboxKindAgentMessage is for giving an agent of the issue whose claim the daemon released
 	// a message its answer loop does not answer for it, waking the claim for it (AgentMessage).
 	OutboxKindAgentMessage OutboxKind = "agent_message"
@@ -144,13 +152,16 @@ const (
 	// workflow core's late_review), which the outbox publishes with keep, as it publishes a hook
 	// prompt.
 	OutboxKindCapPrompt OutboxKind = "cap_prompt"
+	// OutboxKindGatewayClass writes or removes the gateway-class mark and its fencing counter on
+	// one Sandbox pod template (GatewayClass).
+	OutboxKindGatewayClass OutboxKind = "gateway_class"
 )
 
-// OutboxLane is which executor of an issue runs a kind. An issue's rows run on seven lanes side by
-// side. The lifecycle lane runs the rows that start, stop and tidy the issue's roles and their
-// resources, one at a time in the order they were queued: each assumes the state its predecessor
-// leaves (a start after the branch it waits for, a workspace removal after the suspend that
-// stopped the roles). It also carries the production check's rows
+// OutboxLane is which executor runs a kind. The outbox runs nine lanes side by side, eight per
+// issue and one per project (LaneState). The lifecycle lane runs the rows that start, stop and
+// tidy the issue's roles and their resources, one at a time in the order they were queued: each
+// assumes the state its predecessor leaves (a start after the branch it waits for, a workspace
+// removal after the suspend that stopped the roles). It also carries the production check's rows
 // (check_wake, check_look, check_bound), which start and end the checking role's looks in order
 // with the starts and suspends they queue, and the bound of a retro after a close (retro_bound),
 // which ends that retro in order with the start that delivered it. The board lane runs the
@@ -196,7 +207,9 @@ const (
 // write of the issue's Dispatch row, so it runs on the board lane among the issue's other writes,
 // ahead of the status write of its close.
 // It also runs forward_merge_read, a bounded Dispatch computation that records its answer and
-// starts no role or workflow move.
+// starts no role or workflow move, and the read of whether the merge of an issue's task that
+// merges holds the change a done issue's production check waits for (stacked_carry_read), which
+// reads GitHub and applies what it read as a fact, as the merge read does, and speaks to no role.
 // The record lane runs the writes of the records of the issue's work — each step's record and the
 // rating a retro gave the plan (step_record), and the plan of each run (plan_record) — on a lane of
 // their own, so a Dispatch that is slow to take a record, or one that backs a record off until it
@@ -220,17 +233,25 @@ const (
 // of its project until it is published, but for one the listener refuses the same way however
 // often it is sent: internal/daemon's settle finishes that row, logged (permanentRefusal,
 // finishRefused), and the rows after it run.
+//
+// The gateway-class lane (LaneGatewayClass) runs the writes of the gateway-class mark and its
+// fencing counter onto a Sandbox pod template (gateway_class). It is a lane of its own so a mark
+// update waits behind no launch, suspend or seed of the lifecycle lane and no Dispatch write of the
+// board lane; it starts no turn, so a project's pause never holds it. Rows targeting an issue of
+// this project are keyed by that issue, and rows targeting the controller, another project's issue
+// or a Sandbox by name are keyed by the bare project key (GatewayClassKey).
 type OutboxLane string
 
 const (
-	LaneLifecycle   OutboxLane = "lifecycle"
-	LaneBoard       OutboxLane = "board"
-	LaneRoleMessage OutboxLane = "role_message"
-	LaneClaim       OutboxLane = "claim"
-	LaneDocuments   OutboxLane = "documents"
-	LaneRecord      OutboxLane = "record"
-	LaneState       OutboxLane = "state"
-	LaneCorePoint   OutboxLane = "core_point"
+	LaneLifecycle    OutboxLane = "lifecycle"
+	LaneBoard        OutboxLane = "board"
+	LaneRoleMessage  OutboxLane = "role_message"
+	LaneClaim        OutboxLane = "claim"
+	LaneDocuments    OutboxLane = "documents"
+	LaneRecord       OutboxLane = "record"
+	LaneState        OutboxLane = "state"
+	LaneCorePoint    OutboxLane = "core_point"
+	LaneGatewayClass OutboxLane = "gateway_class"
 )
 
 // laneKinds is each lane's kinds in the order LaneKinds lists them. Every OutboxKind is in exactly
@@ -238,14 +259,15 @@ const (
 // basis's and a re-parented root's — each read Dispatch and apply what they read as a fact, and
 // run on the lifecycle lane together.
 var laneKinds = map[OutboxLane][]OutboxKind{
-	LaneLifecycle:   {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
-	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
-	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
-	LaneClaim:       {OutboxKindClaimRelease},
-	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
-	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord},
-	LaneState:       {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
-	LaneCorePoint:   {OutboxKindCorePoint},
+	LaneLifecycle:    {OutboxKindSupervise, OutboxKindIssueSuspend, OutboxKindIssueBundle, OutboxKindIssueRelease, OutboxKindLingerClose, OutboxKindWorkspaceRemove, OutboxKindGateSeed, OutboxKindPendingBasisSeed, OutboxKindReparentSeed, OutboxKindIssueBranch, OutboxKindTaskBranch, OutboxKindTaskPullRequestsClose, OutboxKindTaskCopyRemove, OutboxKindCheckWake, OutboxKindCheckLook, OutboxKindCheckBound, OutboxKindRetroBound, OutboxKindWaitDue},
+	LaneBoard:        {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish, OutboxKindCoreOutage},
+	LaneRoleMessage:  {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward, OutboxKindPullRequestLinkRead, OutboxKindPullRequestBranchRead, OutboxKindAgentMessage},
+	LaneClaim:        {OutboxKindClaimRelease},
+	LaneDocuments:    {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead, OutboxKindStackedCarryRead},
+	LaneRecord:       {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindAttestationRecord},
+	LaneState:        {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
+	LaneCorePoint:    {OutboxKindCorePoint},
+	LaneGatewayClass: {OutboxKindGatewayClass},
 }
 
 // LaneOf is the lane that runs kind.
@@ -484,11 +506,9 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // work to a claim behind it, or the phase's task again to a claim level with it (workflow's
 // repairSilence, workerSilentDid).
 //
-// `worker-background-stalled` tells the issue's architect about a prolonged activity hold.
-// Workflow's workerBackgroundStalled writes it when a worker waits on its own background
-// work. Daemon's adoptionBackgroundStalled writes it when a phase task waits to adopt. In
-// the adoption case Role names the waiting role and Reason names the holding claim. The
-// notice does not release either hold.
+// `worker-background-stalled` tells the issue's architect about a prolonged activity hold:
+// workflow's workerBackgroundStalled writes it when a worker waits on its own background work.
+// The notice does not release the hold.
 //
 // `provider-errors` is a claim whose turns have ended six times in a row in an error the model's
 // provider returned (supervise's tellOfProviderErrors). It is told to an architect and to the
@@ -541,20 +561,10 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // (workflow's StartHeldRetro). It is told once for each of the three holds and each run of the
 // retro (workflow's tellRetroHeld).
 //
-// `plan-not-taken` is a plan its issue's first step did not take, the first step telling the
-// issue's architect once, whatever number of versions it passed over, after it deleted their
-// rows; it carries one of two meanings. A plan an earlier owner gave (workflow's
-// passOverEarlierOwners, tellPassedOver): its giver is no architect of the issue's tree now
-// (ArchitectOfTree), as after an orphan is admitted again as a root of its own or an adoption
-// moves a member to another tree; the reason names each version once, its document and the
-// givers of its copies, the plan the first step runs (an owner's, of the issue's generation or
-// carried to it, or the default steps), and that the architect may give the plan again with
-// register_plan as its own.
-// Or a plan of an issue whose experiment's group runs the project's default steps (workflow's
-// passOverOwners, tellNotTaken): every plan its owner or an earlier owner gave is passed over, the
-// run takes the project's default steps, and the reason names each version and the group
-// (intake's GroupClause), and offers no register_plan, which that issue's owner is answered
-// PLAN_NOT_TAKEN for.
+// `plan-not-taken` tells the architect which plans the first step passed over and which plan it
+// chose (workflow's tellPassedOver and tellNotTaken). If passing over a plan would discard work,
+// the notice instead explains why Legion kept it (applyFirstPlan). For a default-step group,
+// the notice explains either why the default steps ran or why Legion kept the owner plan.
 //
 // `session-forgotten` is the worker whose claim forgot its recorded session while a store may still
 // hold it, for one of two causes (workflow's sessionLost): the pod's launcher, older than the
@@ -570,9 +580,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // the merged head holds, and does not hold the base, which the daemon left where it stands
 // (internal/daemon's startBranchAtBase, branchLeftNotice); a start of the change that knows no head
 // of the merge its branch starts from, which waits until that head is recorded or read
-// (internal/daemon's noStartMergedHead); and a task of the change, written before the generation's
-// start at the branch ran, whose start of the working copy at the branch the shim refused
-// (internal/daemon's startAtRefused, once for each claim and task), which waits. No earlier release
+// (internal/daemon's noStartMergedHead). No earlier release
 // decodes it, so block A of the done-by-checks migration deletes its unsent rows.
 //
 // `close-waits`, `check-failed`, `check-unknown`, `defect-reported`, `next-change`,
@@ -582,13 +590,22 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // done-by-checks migration deletes their unsent rows.
 //
 // `pr-merged-into-base` is written by workflow's merged when an issue's pull request merges
-// into a non-default branch recorded as the head of another issue's pull request
-// in the same project and repository. The merge of the issue's own pull request closes no issue
+// into a base that holds no merge of the issue (workflow's Engine.OtherIssueBase): another Legion
+// issue's branch, a non-default branch recorded as the head of another issue's pull request in the
+// same project and repository, or one whose name is another issue's Legion branch, whether or not
+// that issue has a pull request yet, or any join branch, the issue's own among them. The merge of
+// the issue's own pull request closes no issue
 // and moves no phase; the merge of a pull request the issue links holds its close no longer, so
 // the close is judged again. The notice tells the architect
 // above a child, or a root's own architect, what the merge means for the issue and its production
-// check. Earlier releases decode outbox payloads strictly and refuse this kind, so the way back
-// of migration 20261130100000 deletes its unsent rows before rollback.
+// check. Workflow's strandedNotice writes it too, at an issue's close or at a merge its production
+// check waited for, where the change of the issue's merge went on into a join branch and stays
+// there, so no production check opens or waits for it; and workflow's tellUnshownCarry, at the
+// merge of another issue's task that merges into its default branch, where that merge is not shown
+// to hold the change a done issue's production check waits for on a branch of another task of that
+// issue (StackedCarryRead), so no check opens on it and the wait stands. Earlier releases decode outbox
+// payloads strictly and refuse this kind, so the way back of migration 20261130100000 deletes its
+// unsent rows before rollback.
 //
 // `workspace-kept` (WorkspaceKeptNotice) is a pod no role runs in that the daemon keeps for its
 // disk, or a pod an update round kept for its disk; `workspace-taken` (WorkspaceTakenNotice) is a
@@ -611,7 +628,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // one notice an hour, as it makes one message. The reason names the role, the hook, why the
 // prompt was not delivered, and when the message that names every prompt of that hour posts,
 // with the words, which the architect can give to the role another way. No earlier release
-// decodes it, so a rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back the
+// decodes it, so a rollback deletes its unsent rows first (docs/rollbacks/sections/rolling-back-the-release-that-names-undelivered-hook-prompts-on-the-issue.md, "Rolling back the
 // release that names undelivered hook prompts on the issue").
 //
 // `branch-refused` (BranchRefusedNotice) is an issue_branch row that GitHub, or the deployment's
@@ -636,7 +653,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // tellOwner), with the run it tells (Notice.OwnerStep). The move into accepting tells it, and so
 // does a parent's return from awaiting_children to its acceptance; the daemon tells it again when
 // no turn of the owner heard it (workflow's tellOwedStep). No earlier release decodes it, so a
-// rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back below the release
+// rollback deletes its unsent rows first (docs/rollbacks/20261128211638_step_owner_told.md, "Rolling back below the release
 // whose owner does a step").
 //
 // `base-merged` tells the architect of an issue whose open pull request is based on another
@@ -651,7 +668,7 @@ var mergeReadRequesters = []claim.Role{RequesterPerson, claim.RoleController, cl
 // waits in accepting for that merge and nothing else tells it of that merge, and GitHub moves the
 // stacked pull request's base only when the merged branch is deleted. It moves no phase, slot or
 // hold. No earlier release decodes it, so a rollback deletes its unsent rows first
-// (docs/kubernetes.md, "Rolling back the release that tells an architect its base merged").
+// (docs/rollbacks/sections/rolling-back-the-release-that-tells-an-architect-its-base-merged.md, "Rolling back the release that tells an architect its base merged").
 //
 // `task-join-failed` (TaskJoinFailedNotice) is a task whose join of its needs cannot end, told to
 // its owner, the issue's architect, at its task_branch row's first try that GitHub answers 404 for
@@ -1095,6 +1112,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindAttestationRecord:
+		value := AttestationRecord{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindClaimRelease:
 		value := ClaimRelease{}
 		if err := decoder.Decode(&value); err != nil {
@@ -1131,6 +1154,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindGatewayClass:
+		value := GatewayClass{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindPullRequestLinkRead:
 		value := PullRequestLinkRead{}
 		if err := decoder.Decode(&value); err != nil {
@@ -1139,6 +1168,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 		payload = value
 	case OutboxKindPullRequestBranchRead:
 		value := PullRequestBranchRead{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
+	case OutboxKindStackedCarryRead:
+		value := StackedCarryRead{}
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}

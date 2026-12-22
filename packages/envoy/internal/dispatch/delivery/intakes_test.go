@@ -522,7 +522,7 @@ func TestIntakesWhoseSecondConnectFailsStartNeither(t *testing.T) {
 // once the take-over has armed it. Its stop's deadline is on its own clock (heldDurable.clock), a
 // fake the row never moves, so the row reads its Run's context ended once that deadline is armed,
 // and then moves the hold clock past the bound of the take-over the loop began again meanwhile,
-// which the stop waits for.
+// which the stop waits for. The moves pass the hold's renewals (dayLongHoldRows).
 func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 	t.Parallel()
 	logs := captureIntakeLogs(t)
@@ -553,7 +553,7 @@ func TestTwoIntakesOnOneClientRefuseTheSecondBind(t *testing.T) {
 	seedDeliverySettings(t, ctx, pool)
 	holdClock, stopClock := fakeIntakeClock(), fakeIntakeClock()
 	start := holdClock.Now()
-	intake := newIntake(tuningFor(t), shared, pool, leases, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+	intake := newIntake(tuningFor(t), shared, pool, dayLongHoldRows{leases}, github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.clock, intake.holdClock = stopClock, holdClock
 	stop := runIntake(t, intake)
 	// Registered after runIntake's, so it runs first: the take-over the loop began again after the

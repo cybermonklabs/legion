@@ -1,16 +1,53 @@
 # daemon-go-job.sh
 
-Run named Go tests in a build Job on a checkout of a commit.
+Run named Go tests in a Kubernetes build Job when the test needs private inputs, an unpushed commit, a local patch, or the worker image.
+For routine checks of a pushed public commit, [dispatch named Go tests on a GitHub-hosted runner](github-hosted-runner.md#named-go-tests).
+Do not send private bytes to that workflow.
+
 The Job starts PostgreSQL 18 and, unless `--no-nats` is set, a NATS server with JetStream.
-The PostgreSQL server has the extensions installed by `legion-testpg`.
-The test role is a superuser.
-The server allows at most 1,055 connections and 10 prepared transactions.
-The Job checks these values and records them in `run.json`.
-The Job exports its PostgreSQL URL as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, and `BROKER_TEST_DATABASE_URL`, as the daemon and Envoy tests expect.
+CI's Bazel targets with `services = ["postgres"]`, which hold these packages' tests, run on `//bazel/postgres:server`: `bazel/postgres/pg_server.sh` on the Bazel-pinned PostgreSQL 18.7.
+The Job runs `.github/workflows/ci.yaml`'s Postgres service image beside the tests instead, with that server's settings: the command line that `.github/scripts/postgres-service-settings.sh --command` prints, the `en_US.utf8` locale the image makes its database with, and the password verifier at one SCRAM iteration.
+It also has the service's password and a 1 GiB `/dev/shm`.
+Two differences remain:
+
+- The image is PostgreSQL 18.6, not 18.7.
+
+- The sidecars keep dynamic shared memory in `/dev/shm` (`posix`), where `pg_server.sh` sets `dynamic_shared_memory_type=mmap`.
+
+Before the first step, the Job reads each setting back and checks that the role is a superuser.
+A setting with another value stops the Job before any verdict.
+The Job records the settings and the database's locale in `run.json`.
+The Job exports the database URL that `ci.yaml` exports as `LEGION_TEST_PG_DSN`, `DISPATCH_TEST_DATABASE_URL`, `BROKER_TEST_DATABASE_URL`, and `LEGION_E2E_PG_DSN`.
+The Job also runs CI's pg_stat server, `//bazel/postgres:server_pg_stat`: the same settings plus the arguments that target adds in `bazel/postgres/BUILD.bazel`, on port 5433, exported as `DISPATCH_PG_STAT_DATABASE_URL`.
+A step runs on the server that CI runs its tests on.
+A test runs on the pg_stat server where a `go_test_part` target of its package's `BUILD.bazel` at the commit sets `DISPATCH_TEST_DATABASE_URL_FROM` to `DISPATCH_PG_STAT_DATABASE_URL` and names the test in its `-test.run` list, as `api_pg_stat_test` does.
+The client splits a step that names tests of both servers into two steps, the pg_stat tests second, and `config.json` marks such a step with `"database": "pg_stat"`.
+The client refuses a step when such a target names no list it can read.
 The Job runs the worker image, whose `/var/run/legion/private` is the root-owned, empty mount point an issue pod binds each role's own private directory over.
 The Job mounts an empty directory of its own there, which its user can write, as a pod does: the leak guard of `legion gh`, of the relay and of the push step copies its check into that directory whenever it is there, and refuses where it cannot write it.
+The runner sets `LEGION_PREPUSH_STRACE`, the strace recorder of the leak guard's push tests, to the build that `.github/actions/install-strace/install.sh` makes, as CI does.
+The worker image has no `make`, so the Job does not build it.
+The bucket keeps one build under `out/builds/prepush-strace/<inputs>/`, where `<inputs>` is the hash that `install.sh --identity` prints on its `inputs=` line; it changes when `install-strace`'s `source.json`, `install.sh` or a patch changes.
+The build depends on those inputs alone, so the path names no project, and the client of every project reads the same build.
+That directory holds the binary as `strace` and the `install-identity.json` that `install.sh` wrote beside it, which records the inputs hash and the binary's SHA-256.
+The client reads that file, refuses the run when no build of the current inputs is there, copies the binary into the run's input and records its object, generation, SHA-256 and inputs hash as `prepush_strace` in `config.json`.
+A versioned bucket keeps the version that a replace or a delete leaves, and gcloud lists it; the client counts only the live object.
+When gcloud cannot list or read that file, or cannot copy the binary, the client refuses with gcloud's error and says the read or copy failed, not that the build is missing, and prints no rebuild command.
+The client's checkout must hold the same `.github/actions/install-strace` as the tree the Job tests (`--ref` with `--patch`), because the inputs hash is the checkout's; otherwise the client refuses the run.
+The runner sets the variable only after the copy it fetched matches that SHA-256; on a mismatch it stops before any step.
+`--dry-run` copies no recorder, and its `config.json` has `"prepush_strace": null`.
+When the bucket holds no build of the current inputs, the client's refusal prints the command that builds a recorder and uploads it.
+When that file records other inputs, the refusal prints the same command and says the objects there must be removed first: the upload never replaces an object.
+Run it on a machine that has `make` and a glibc no newer than the worker image's, such as Ubuntu 24.04:
+
+```sh
+dir=$(mktemp -d)/prepush-strace && bash .github/actions/install-strace/install.sh "$dir" &&
+  gcloud storage cp --if-generation-match=0 "$dir/bin/strace" "$dir/install-identity.json" \
+    "gs://<bucket>/out/builds/prepush-strace/<inputs>/"
+```
 
 `LEGION_BUILD_JOB_SETTINGS` names an untracked JSON file with `bucket`, `labelDomain`, `managerKubeconfig`, `nodeSelector`, `owner` and `project`.
+The client needs `gcc`, `ldd`, `sha256sum` and `python3` for `install.sh --identity`, beside git, jq, kubectl and gcloud.
 The optional `namespace` defaults to `builds`.
 The bucket holds Job inputs and output, and the kubeconfig names the MultiKueue manager.
 
@@ -24,15 +61,32 @@ Repeat `--step` to run steps in order in one pod.
 Each step is `<module directory>:<comma-separated packages>:<comma-separated top-level test names>`.
 One step is one argument, which Linux caps at 128 KiB, so a package with more test names than fit splits across several steps.
 The directory is relative to the repository root.
-The Job's checkout (`lib/daemon-go-job-checkout.sh`) fetches the commit from GitHub at depth 1.
-A commit that `origin/main` does not hold arrives in a bundle, and the Job fetches the commits of main that the bundle starts from at depth 1.
-`origin/main` holds main's commits down to the checkout, without their files, so the checkout's merge base with it is the same as in a clone.
-When a test reads an object of another commit, git fetches it from GitHub.
-No other branch and no tag is fetched.
-The history is cut at the checkout's commit and at the bundle's starting commits, and some reads beneath the cut answer otherwise than in a clone.
-A short commit id, `HEAD~<n>`, `HEAD^` or `origin/main~<n>` names no commit beneath the cut, and `git merge-base --is-ancestor <commit> HEAD` answers no for a commit of main beneath it.
-Name such a commit by its full id, as the store test reads the one `LEGION_BASE_SHA` names: git fetches that commit when the test first reads it.
-A test that asks about the history beneath the checkout fetches that history first, as `packages/daemon/internal/daemon/delivery_rank_base_live_test.go` does.
+The Job reads its staged inputs from the build bucket.
+A test that reads a file of another commit can still fetch it from GitHub.
+A module not in the cache can come from the module proxy.
+A node that is not x86_64 fetches nats-server with `.github/scripts/fetch-ci-tool.sh`.
+Its checkout (`lib/daemon-go-job-checkout.sh`) is made from two packs the client puts in the bucket.
+The snapshot pack holds an anchor commit of main, its whole tree, and the commits and trees of its history without their files; the anchor is the newest first-parent ancestor of the checkout's merge base with `origin/main` committed before the start of the base's six-hour UTC window.
+The bucket keeps one snapshot per anchor under `out/builds/<project>/legion-snapshot/`, and the first client that needs it makes and uploads it.
+The run's own pack holds the commits and trees of the checkout's and `origin/main`'s history that the anchor's lacks, and every file the checkout's tree adds to the anchor's, so the two packs hold the whole history without its files, as a clone filtered by `blob:none` holds it.
+The client refuses a shallow checkout, whose history it could not send whole.
+`origin/main` is the client's, so the history, the merge base, a short commit id, `HEAD~<n>`, `git merge-base --is-ancestor` and a history walk limited to a path, such as `git rev-list --first-parent origin/main -- <path>`, answer as in such a clone and read nothing from GitHub.
+No other branch and no tag is there.
+When a test reads a file of another commit, git fetches it from GitHub, as a filtered clone does.
+The Go module cache comes from the bucket too: a tar of a module download cache that the client makes from the tested tree's `go.work` and `go.mod` files, with its own module cache and `GOPROXY`, and keeps under `out/builds/<project>/gomodcache/`, one per set of those files and step directories.
+It holds the `golang.org/toolchain` module of the Go release each step's workspace asks for, so a worker image with an older Go switches from it.
+The Job keeps the default `GOPROXY`, so tests can fetch modules the cache lacks, including when a test builds another revision.
+After the steps, `run.json` lists the module paths and versions with download files added to the cache in `go_module_cache_misses`, and counts them in `go_module_cache_miss_count`.
+If the Job cannot measure the cache misses, it warns and omits both fields.
+The client prints the count and list, or `Go module cache misses: not reported` if it cannot read them.
+Neither a cache miss nor missing cache data changes the verdict.
+The list shows downloads outside the staged cache, not a measurement of network traffic.
+The NATS server is the binary of the release tarball `.github/ci-tools.yaml` pins, which the client fetches with `.github/scripts/fetch-ci-tool.sh` and keeps under `out/builds/<project>/nats-server/<digest>/`.
+The client runs on x86_64 Linux, as the build nodes do, and needs `go`, and, unless `--no-nats` is set, PyYAML for `python3`, with which `.github/scripts/ci-tools.sh` reads the nats-server row.
+Each copy the bucket shares records its SHA-256, and the Job checks each copy it fetches against it.
+Many Jobs read the snapshot, the module cache and nats-server, so `lib/daemon-go-job-shared.sh` reads each from the bucket of the Job's own cluster's region, `gs://$BUILD_IO_BUCKET`, which the cluster sets in each build pod, at the object's name followed by `.sha256-<digest>`, so two contents of one name never compete for one copy.
+Where that copy is missing or holds other bytes, the Job reads the client's object and writes it there for the next Job.
+The run's own inputs (its pack, tools, configuration and patch) and its outputs stay in the settings' bucket.
 
 `--race` enables the Go race detector; it is off by default.
 The runner enables cgo for Go tests.
@@ -41,14 +95,27 @@ When NATS is enabled, the runner passes `-p 1` to each Go test step because pack
 `--env LEGION_NAME=value` exports a value to each step and records it in `run.json`.
 Do not pass credentials through `--env`.
 The values are stored in the Job specification, the bucket's input `config.json` and `run.json`, and the output directory's `job.yaml`, `config.json` and `run.json`.
-The runner owns `LEGION_TESTPG_DIR`, `LEGION_TEST_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL` and `LEGION_TEST_NATS_MONITOR_URL`; `--env` refuses those names.
+The runner owns `LEGION_TEST_PG_DSN`, `LEGION_E2E_PG_DSN`, `LEGION_GO_JOB_ARTIFACTS`, `LEGION_TEST_NATS_URL`, `LEGION_TEST_NATS_MONITOR_URL` and `LEGION_PREPUSH_STRACE`; `--env` refuses those names.
 Tests may write files to `LEGION_GO_JOB_ARTIFACTS` for collection.
 `--image` selects a worker image by digest.
 `--timeout` sets the Go test timeout for each package's test binary (default `60m`).
 `--deadline` sets the Job deadline in seconds (default `7200`).
 The client waits at most the Job deadline plus `LEGION_DAEMON_GO_JOB_WAIT_SLACK` seconds, including queue time.
 The slack defaults to 3600 seconds.
-`--cpu` and `--memory` set requests and limits (defaults `8` and `32Gi`).
+`--cpu`, `--memory` and `--disk` set the test container's requests and limits.
+The defaults are `8`, `32Gi` and `20Gi`.
+`--disk` is the container's ephemeral storage, in whole GiB from `3Gi` to `9999Gi`; the `/scratch` volume gets it less 2 GiB.
+The defaults come from the runs that took them, 2026-12-14 to 2026-12-20.
+Disk is their largest use, 17.6 GiB, plus a tenth, rounded up to a whole GiB.
+Memory is the pod's high-water mark: without `--race` it reached 28.6 GiB, which plus a tenth gives 32 GiB.
+Runs under `--race` reached the 32 GiB limit itself, so their unbounded peak is unmeasured, and they keep the 32 GiB they ran at.
+For a `--race` run of several hundred tests of `./internal/daemon` or `./cmd/legion`, pass `--memory 40Gi`: race runs of 669 to 693 of their tests reached up to 31.4 GiB on December 11–13.
+For large `./internal/store` runs such as the pause-hold test that used about 34 GiB, pass `--disk 48Gi`.
+A per-minute sample of memory can sit well below the peak: a run of all of `./internal/dispatch/api` at 14 GiB was killed for memory, though no sample showed more than 11.8 GiB.
+Some runs need more disk: from 2026-12-11 to 2026-12-13, a long store test wrote 33.9 GiB.
+When the test container runs out of memory, the kernel kills it, and the client prints the failed Job's reason, which names the container's exit code 137, and exits 3.
+A pod that writes more than its disk is evicted.
+Pass a larger `--memory` or `--disk` for such runs; `--disk 60Gi` asks for the disk this script used before 2026-12-21.
 `--session` and `--session-title` identify the session on the Job.
 The session defaults to `OMP_SESSION_ID`, and the title defaults to the session title reported by Envoy.
 When Envoy cannot report the title, the Job uses `Daemon Go test Job`.
@@ -72,4 +139,4 @@ A nonzero test-container exit that is not a disruption fails the Job without ret
 The client prints the failed Job's reason and message and exits 3.
 The client checks the artifact archive's stored size before download and its local size before extraction.
 It refuses an archive larger than 1 GiB.
-The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input, 3 when the Job cannot provide evidence, and 4 for a skip verdict.
+The client exits 0 for a passing verdict, 1 for a failed verdict, 2 for invalid input or a refusal before it uploads the run's inputs (the prepush strace recorder refusals above among them), 3 when the Job cannot provide evidence, and 4 for a skip verdict.

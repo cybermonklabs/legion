@@ -1,0 +1,5 @@
+kind: Added
+body: Dispatch's server has a client for Cohere Rerank on Azure AI Foundry. It sends a search's query and hits to `POST <endpoint>/models/v1/rerank`, signed in with Dispatch's federated Entra token, and returns the hits in the model's order. No setting selects it yet, so search does not change.
+time: 2026-12-19T15:27:16.97412074Z
+custom:
+    Issue: INFRA-5540

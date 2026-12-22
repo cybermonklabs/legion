@@ -347,7 +347,7 @@ func heldTasksOfOneRole(t *testing.T, aRuns bool) (*harness, *factRecorder, clai
 		if err != nil {
 			t.Fatalf("agent token for %s: %v", agent, err)
 		}
-		m, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
+		m, _, _, err := h.supervisor.Create(h.ctx, supervise.Claim{
 			Token: token, Project: testProject, Tree: root, Issue: key, Role: claim.RoleImplementer, State: supervise.StateQueued,
 		}, "role prompt")
 		if err != nil {

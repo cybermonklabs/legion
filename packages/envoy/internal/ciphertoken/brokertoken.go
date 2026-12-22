@@ -185,12 +185,10 @@ var proofAlgorithmNames = func() []string {
 	return names
 }()
 
-// Caller is who a verified token names, whether that token only reads, only writes results
-// (ResultsOnly), is an approve-only token (ApproveOnly) or a confirmed box sign-in's token that
-// holds approve (Approve), and whether it holds the scope legion-status (LegionStatus) or
-// issue-create (IssueCreate): what a writer is recorded under, and whether Dispatch holds its
-// person, and nothing else the broker's answer carries. It never carries the token. A Dispatch
-// sign-in's Caller also carries its non-nil Consented scope set.
+// Caller retains the authenticated subject and the token's operation limits, including read-only,
+// results-only, approve-only and delegated authority, so a service can enforce those limits.
+// It also carries the legion-status and issue-create scopes and a Dispatch sign-in's Consented
+// scope set. It never carries the token.
 type Caller struct {
 	// Session is the session the writes are recorded as, which a Caller always names: an answer
 	// naming none is ErrNotASession and never reaches one.
@@ -251,8 +249,9 @@ type Caller struct {
 	// commit, its repository and the check run of its job.
 	CI *oauthwire.Run
 	// Held is the broker's introspection answer's `held` (Introspection.Held): Dispatch holds
-	// Person until they sign in again, or until a refresh confirms them. The Verifier sets it from
-	// the answer and keeps it as long as it keeps any affirmative answer
+	// Person, or, for an agent box's token, which names no person, the person its session name
+	// belongs to (oauth.ClaimHeldFor), until they sign in again, or until a refresh confirms them.
+	// The Verifier sets it from the answer and keeps it as long as it keeps any affirmative answer
 	// (AffirmativeCacheTTL). The Envoy listener reads it after its own checks and refuses a held
 	// caller 401 MEMBERSHIP_HELD; Dispatch does not read it yet.
 	Held bool
@@ -267,6 +266,10 @@ type Caller struct {
 	// (shapeApproveOnly, Options.ServesApproveOnly). Dispatch holds the caller to the routes
 	// that settle what a person settles (the approve list) and the caller-introspection routes.
 	ApproveOnly bool
+	// Delegated requires the service's delegation policy, not ordinary session-write authority.
+	Delegated bool
+	// ActingSession is the checked daemon session, distinct from the subject in Session.
+	ActingSession string
 	// Approve is true only for an ordinary person approve token: one scope word person and
 	// one scope word approve under project scope person, with a person and no service, cut or run.
 	Approve bool
@@ -281,8 +284,8 @@ type Caller struct {
 	// brokerTokenActor). A reader that ignores it reads the token as it reads one without it.
 	LegionStatus bool
 	// IssueCreate is true when the broker's answer's Scope holds the word ScopeIssueCreate on an
-	// ordinary (non-consented) token. The broker grants that scope to a marked project
-	// controller's own account entry alone. This package reads the word and decides nothing with
+	// ordinary (non-consented) token. The broker grants it only to the configured pod proving
+	// the key on its live registration. This package reads the word and decides nothing with
 	// it: the reader decides what it allows (Dispatch, brokerTokenActor). A Dispatch sign-in's
 	// consented token carries its approved scopes in Consented instead.
 	IssueCreate bool
@@ -335,14 +338,9 @@ type Options struct {
 	// does an answer's 'exp', which the broker dated — so a test's clock starts from the real one
 	// and moves forward from there rather than naming an arbitrary instant.
 	Now func() time.Time
-	// The three switches below each admit one limited token by one rule: a verifier built with the
-	// switch accepts that token and marks its Caller (ReadOnly, ResultsOnly or ApproveOnly), and
-	// the service holds every route it does not choose closed to such a caller. Without the switch
-	// the token is ErrNotASession, for the read-only and the results token as on a build before the
-	// switch existed: a service that leaves it unset, the Envoy listener among them, reads no such
-	// mark, so admitting the token there would open every route that service serves to a token
-	// minted only to read or only to write results, and would read an approve-only token as its
-	// person's ordinary token on every route that service serves.
+	// Each limited-token switch requires the mounting service to enforce that token's route and
+	// write policy. Without the switch the complete token is refused as ErrNotASession, since
+	// admitting it as an ordinary session would discard the authority limit.
 	//
 	// ServesReadOnly admits a read-only token (Caller.ReadOnly), with its cut (Caller.Cut). Only
 	// Dispatch sets it, and Dispatch decides which of its routes such a caller may call
@@ -354,6 +352,8 @@ type Options struct {
 	// ServesApproveOnly admits an approve-only token (Caller.ApproveOnly). Only Dispatch sets it:
 	// it admits the token on the approve list's routes and caller-introspection routes.
 	ServesApproveOnly bool
+	// ServesDelegation requires the service to restrict delegated writes and retain both identities.
+	ServesDelegation bool
 }
 
 // Verifier decides callers presenting a broker-issued DPoP token. It is safe for concurrent use
@@ -374,12 +374,11 @@ type Verifier struct {
 	// arm is Options.WaitArm, nil when the client alone bounds each introspection.
 	arm WaitArm
 
-	// servesReadOnly is Options.ServesReadOnly: whether live lets a read-only answer through;
-	// servesResults is Options.ServesResults, whether it lets a results answer through; and
-	// servesApproveOnly is Options.ServesApproveOnly, whether it lets an approve-only one through.
+	// Each opt-in stays explicit so SessionCaller and existing services refuse new token shapes.
 	servesReadOnly    bool
 	servesResults     bool
 	servesApproveOnly bool
+	servesDelegation  bool
 }
 
 // proofOrigin is one origin of Options.Origins as the verifier keeps it.
@@ -463,6 +462,7 @@ func New(options Options) (*Verifier, error) {
 		servesReadOnly:    options.ServesReadOnly,
 		servesResults:     options.ServesResults,
 		servesApproveOnly: options.ServesApproveOnly,
+		servesDelegation:  options.ServesDelegation,
 	}, nil
 }
 
@@ -508,19 +508,6 @@ func (v *Verifier) Verify(ctx context.Context, r *http.Request) (Caller, error) 
 	return caller, nil
 }
 
-// Live is Verify without the proof check: the broker's answer alone, cached or fresh.
-//
-// It is for a connection that outlives the request that opened it and whose caller has to keep
-// resolving while it is open — a websocket Dispatch re-resolves on every heartbeat
-// (api.whileCallerResolves) — where the opening request's proof already authenticated the
-// caller. A proof is single use by its 'jti' and 'htu', so presenting that one again is a replay
-// and would close a sound connection; what is left to ask of an open connection is whether the
-// token is still live, which is this. Nothing admits a caller through it.
-func (v *Verifier) Live(ctx context.Context, r *http.Request) (Caller, error) {
-	_, _, caller, err := v.live(ctx, r, true)
-	return caller, err
-}
-
 // Lapsed reports whether caller, a Caller this verifier answered, is not held and its NotHeldUntil
 // is set and not after this verifier's clock: the deadline an IAP deployment's Dispatch put on its
 // answer that the person is not held has passed, so whether they may still act cannot be read,
@@ -531,18 +518,27 @@ func (v *Verifier) Lapsed(caller Caller) bool {
 	return !caller.Held && !caller.NotHeldUntil.IsZero() && !caller.NotHeldUntil.After(v.now())
 }
 
-// LiveUntil is Live and the instant the broker's answer says the token stops being live: its
-// 'exp', or the zero time when the broker named none. A connection that outlives its request reads
-// it to tell a token whose life ended from one the broker ended early, since both answer
-// ErrNotActive once they are over and only the first was due: the listener's relay socket closes
-// the one for a fresh trade at once and the other as a refusal (cmd/listener, relay_socket.go).
+// LiveUntil is Verify without the proof check: the broker's answer alone, cached or fresh, and the
+// instant that answer says the token stops being live, its 'exp', or the zero time when the broker
+// named none.
 //
-// Unlike Live it spends nothing of the source address's bucket: its caller is a connection whose
-// opening request Verify admitted with its proof, which spent the bucket then, and which asks
-// again at an interval its own process sets (the relay socket's 20 s check, of at most
-// relaySocketMaxPerListener sockets). Charging it would let a stranger who empties the bucket of
-// an address, which every client behind one load balancer shares, close every connection opened
-// from it.
+// It is for a connection that outlives the request that opened it and whose caller has to keep
+// resolving while it is open, where the opening request's proof already authenticated the caller:
+// Dispatch's document and live sockets, which ask it on every heartbeat (api.brokerTokenStillLive),
+// and the listener's relay socket (cmd/listener, relay_socket.go). A proof is single use by its
+// 'jti' and 'htu', so presenting that one again is a replay and would close a sound connection;
+// what is left to ask of an open connection is whether the token is still live, which is this.
+// Nothing admits a caller through it. A connection reads the instant to tell a token whose life
+// ended from one the broker ended early, since both answer ErrNotActive once they are over and
+// only the first was due: the relay socket closes the one for a fresh trade at once and the other
+// as a refusal.
+//
+// Unlike Verify, it spends nothing of the source address's bucket: its caller is a connection
+// whose opening request Verify admitted with its proof, which spent the bucket then, and which
+// asks again at an interval its own process sets (Dispatch's heartbeat, the relay socket's 20 s
+// check of at most relaySocketMaxPerListener sockets). Charging it would let a stranger who
+// empties the bucket of an address, which every client behind one load balancer shares, close
+// every connection opened from it.
 func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time.Time, error) {
 	_, answer, caller, err := v.live(ctx, r, false)
 	if err != nil {
@@ -553,9 +549,10 @@ func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time
 
 // live is the broker's half of both checks: the token r presents, the broker's answer about it,
 // and the caller sessionCaller reads that answer as, held to this verifier's read-only and results
-// switches. Verify and Live both read the answer through here, so an open connection's heartbeat
-// is held to the same rule as the request that opened it, both switches included. spend says
-// whether an introspection spends the source address's bucket (known).
+// switches. Verify and LiveUntil both read the answer through here, so an open connection's
+// heartbeat is held to the same rule as the request that opened it, both switches included. spend
+// says whether an introspection spends the source address's bucket (known): Verify's does, and
+// LiveUntil's does not.
 func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (string, Introspection, Caller, error) {
 	token, ok := Presented(r)
 	if !ok {
@@ -565,34 +562,22 @@ func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (strin
 	if err != nil {
 		return "", Introspection{}, Caller{}, err
 	}
-	caller, err := sessionCaller(answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly)
+	caller, err := sessionCaller(answer, v.servesReadOnly, v.servesResults, v.servesApproveOnly, v.servesDelegation)
 	if err != nil {
 		return "", Introspection{}, Caller{}, err
 	}
 	return token, answer, caller, nil
 }
 
-// SessionCaller is the NATS auth service's reading of the broker's answer about a token as a
-// session's caller (internal/cipher/natscallout): sessionCaller with every switch off, so it
-// serves no read-only, no results and no approve-only token, as a verifier built without
-// Options.ServesReadOnly, Options.ServesResults and Options.ServesApproveOnly serves none. It
-// holds no proof to the key; whoever calls it checks the proof its credential carries against
-// answer.Thumbprint.
+// SessionCaller keeps every limited-token switch off because the NATS auth service has no
+// route policy for those tokens. Whoever calls it checks the proof against answer.Thumbprint.
 func SessionCaller(answer Introspection) (Caller, error) {
-	return sessionCaller(answer, false, false, false)
+	return sessionCaller(answer, false, false, false, false)
 }
 
-// sessionCaller is the one reading of the broker's answer about a token as a session's caller:
-// Verify and Live make it through live with their verifier's Options.ServesReadOnly and
-// Options.ServesResults and Options.ServesApproveOnly, and the NATS auth service through
-// SessionCaller with all three off. The token is live (ErrNotActive), bound to a key
-// (ErrKeyMismatch: no proof can be the key it does not have), and issued for acting as a session
-// in a shape this package reads, a read-only one only when servesReadOnly is set, a results one
-// only when servesResults is and an approve-only one only when servesApproveOnly is
-// (ErrNotASession); the Caller it names is callerOf the answer. A job's token, which names a
-// service and no person, is read in its two shapes: named with exactly one project, and public
-// with 0 to oauthwire.MaxProjects private projects.
-func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly bool) (Caller, error) {
+// sessionCaller applies each opt-in before producing a Caller, so every verifier entry point
+// and the NATS auth service use the same fail-closed interpretation.
+func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesApproveOnly, servesDelegation bool) (Caller, error) {
 	if !answer.Active {
 		return Caller{}, ErrNotActive
 	}
@@ -606,11 +591,9 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 	// The rest is the shape and the list the Projects beside it are read under. The shape is the
 	// project scope read together with the OAuth scope: a project-scope word this package does
 	// not know, or a shape the broker mints no token in, is a token it cannot read, and is refused
-	// here rather than taken as a token that names no project at all (ErrNotASession). A
-	// read-only token passes only a verifier whose service serves one, a results token only a
-	// verifier whose service serves results tokens, an approve-only token only a verifier whose
-	// service serves approve-only tokens, and a public token only beside a service and no person
-	// (shapeOf). A named token is held to one project, an operator's entry's or a restricted
+	// here rather than taken as a token that names no project at all (ErrNotASession). Each
+	// limited shape requires its service's opt-in. A public token requires a service and no
+	// person (shapeOf). A named token is held to one project, an operator's entry's or a restricted
 	// member's machine login's, or names none for an account entry that names none: such an entry
 	// names a person, or names no person and acts as its account, which is the token's service and
 	// is always a whole Kubernetes account subject
@@ -642,9 +625,10 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 	if answer.Session == "" || (answer.Person == "" && answer.Service == "") || answer.ClientID != ExchangeClientID ||
 		shape == shapeNotASession || (shape == shapeReadOnly && !servesReadOnly) ||
 		(shape == shapeResults && !servesResults) || (shape == shapeApproveOnly && !servesApproveOnly) ||
+		(shape == shapeDelegated && !servesDelegation) ||
 		(named && len(answer.Projects) > 1) ||
 		(named && answer.Person == "" && len(answer.Projects) == 0 && !oauthwire.AccountSubject.MatchString(answer.Service)) ||
-		(answer.Person == "" && len(answer.Projects) > 0 && !jobScope) ||
+		(answer.Person == "" && len(answer.Projects) > 0 && !jobScope && shape != shapeDelegated) ||
 		oauthwire.ValidProjects(answer.Projects) != nil || cutErr != nil {
 		return Caller{}, ErrNotASession
 	}

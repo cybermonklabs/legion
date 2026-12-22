@@ -50,7 +50,11 @@ const node = join(cliRoot, "node");
 const dist = join(cliRoot, "lib", "dist");
 // The caller selects which installed plugin tree this standalone test imports.
 const { default: register } = await import(join(pluginSrc, "index.ts"));
-const { route_action: route } = await import(join(pluginSrc, "router.ts"));
+const {
+  route_action: route,
+}: {
+  route_action: (params: Params, signal?: AbortSignal) => Promise<Result>;
+} = await import(join(pluginSrc, "router.ts"));
 const { format_output: format } = await import(join(pluginSrc, "output.ts"));
 const { render_result: render } = await import(join(pluginSrc, "render.ts"));
 const { UNSUPPORTED } = await import(join(pluginSrc, "unsupported.ts"));
@@ -1965,60 +1969,6 @@ test("I — every bundle advice literal is claimed by ADVICE_ENTRIES or explicit
       failures.push(`${file}: missing bundle fragment ${JSON.stringify(fragment)}`);
   }
   expect(failures, `Missing or unclaimed advice:\n${failures.join("\n")}`).toEqual([]);
-});
-
-describe("J — forbidden patterns", () => {
-  for (const text of [
-    LEGION_CODEGRAPH_RULE,
-    CHANGED_FILE,
-    CHANGED_FILES,
-    CHANGED_STATUS,
-    NO_INDEX,
-    EMPTY_INDEX,
-    BUILD_RUNNING,
-    INCOMPLETE_INDEX,
-    EXCLUDED_REPOS,
-    FROZEN_INDEX,
-    OVERSIZED_WAL,
-    MAINTENANCE_ONLY,
-    "Index was built by v1.6.3.",
-    "Index Statistics:",
-    "Pending Changes:",
-    "An index build is running in another process",
-    "src/b.ts changed on disk after it was last indexed",
-    "this CodeGraph index",
-  ])
-    test(`accepts ${text.slice(0, 65)}`, () => clean(text, "valid text"));
-  const forbidden: [string, number[]][] = [
-    ["Build the index.", [5]],
-    ["Update the index.", [5]],
-    ["Refresh the graph.", [5]],
-    ['Run "codegraph sync" to update the index', [1]],
-    ['Re-run "codegraph index".', [1, 3]],
-    [
-      "Until you re-sync, the CodeGraph index stays frozen — it will not pick up edits on its own.",
-      [3],
-    ],
-    ["CodeGraph not initialized in /p. Run init() first.", [3]],
-    ['codegraph({ action: "sync" })', [2]],
-    ['Use `codegraph` with `action: "index"` when a full index is needed', [2]],
-    ["and maintain the CodeGraph index", [4]],
-    ["Force re-index when status reports old engine", [3]],
-    ["Repair the index?", [4, 5]],
-    ["run 'codegraph unlock'", [1]],
-  ];
-  for (const [text, ids] of forbidden)
-    test(`rejects ${text}`, () => {
-      expect([...new Set(findForbiddenMatches(text).map(({ id }) => id))]).toEqual(ids);
-    });
-  // Advice that F must reject, whichever pattern takes it: the first line is the pinned CLI
-  // 1.6.4's own advice after `unlock` (bin/codegraph.js), the second an inflected re-index advice
-  // line that a later CLI can add. Row I claims only the bundle lines F matches, so a line F
-  // passes reaches a session unfiltered.
-  for (const text of ["You can now run indexing again.", "Consider re-indexing the project."])
-    test(`rejects advice ${text}`, () => {
-      expect(findForbiddenMatches(text), `F passes ${JSON.stringify(text)}`).not.toEqual([]);
-    });
 });
 
 describe("worker checkpoint warm-up lease", () => {

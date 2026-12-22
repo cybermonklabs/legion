@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The daemon API's contract entry 20261220172023 (sha256-defect-heads), whose fixture
+  `fixtures/daemon-api/contracts/20261220172023_sha256-defect-heads.json` adds no row: from it on,
+  `POST /legion/v1/defects/report` takes a 64-digit head of a SHA-256 repository beside a 40-digit
+  one, and no other request, key or value moves.
+time: 2026-12-17T22:08:19Z
+custom:
+  Issue: INFRA-9171

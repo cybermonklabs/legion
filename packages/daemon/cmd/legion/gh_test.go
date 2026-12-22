@@ -229,9 +229,8 @@ func TestLegionGhExecsTheRealGhWithTheOwnersDirectory(t *testing.T) {
 		{[]string{"pr", "list"}, defaultDir},
 		{[]string{"pr", "view", "1", "-R", "acme/widgets", "--help=false"}, filepath.Join(root, "acme")},
 		{[]string{"api", "repos/sjawhar/legion-smoke", "--help=false", "-q", "."}, filepath.Join(root, "sjawhar")},
-		// A command naming one repository, by -R and by `gh api`'s endpoint, is its owner's
-		// directory's too: the bundle holds one directory per owner, whose lease names the
-		// claim's repositories of that owner, so it holds no other token to run such a command with.
+		// A command naming one repository runs in its owner's directory unless a rename routes
+		// it elsewhere. Each owner's lease reaches its installation's repositories.
 		{[]string{"pr", "view", "1", "-R", "sjawhar/legion"}, filepath.Join(root, "sjawhar")},
 		{[]string{"api", "repos/sjawhar/legion/pulls/1", "--jq", ".title"}, filepath.Join(root, "sjawhar")},
 		{[]string{"issue", "transfer", "3", "sjawhar/legion", "-R", "sjawhar/legion-smoke"}, filepath.Join(root, "sjawhar")},
@@ -347,10 +346,8 @@ func TestLegionGhExecsTheRealGhWithTheOwnersDirectory(t *testing.T) {
 // The git gh runs makes pushes of its own (`gh repo create --source=. --push`), and git runs the
 // pre-push hook for each, `legion leak-check pre-push`, under the environment gh was handed. So
 // gh keeps every variable of its caller's that the hook's guard reads, each with its value: the
-// shared check (PUBLIC_LEAK_CHECK), the deployment's rule file (LEGION_PRIVATE_NAME_RULES_FILE),
-// without which the hook would run the shared check alone and none of the role's private-name
-// rules, and the git wrapper's loop guard (WRAPPED_GIT_AT). The stand-in gh prints each as it
-// reads it, and "unset" for one it was not handed.
+// shared check, both private-name rule file paths, and the git wrapper's loop guard. Without
+// the paths, a git push started by gh cannot use the rules its deployment names.
 func TestLegionGhHandsGhThePrePushHooksVariables(t *testing.T) {
 	t.Parallel()
 	root, defaultDir := gitCredentialBundle(t)
@@ -359,21 +356,23 @@ func TestLegionGhHandsGhThePrePushHooksVariables(t *testing.T) {
 		t.Fatal(err)
 	}
 	stub := filepath.Join(t.TempDir(), "gh")
-	script := ghStandInPrefix(help) + "printf '%s|%s|%s\\n' " +
-		"\"${" + leakguard.CheckVar + "-unset}\" \"${" + leakguard.RulesFileVar + "-unset}\" \"${" + wrappedGitAt + "-unset}\"\n"
+	script := ghStandInPrefix(help) + "printf '%s|%s|%s|%s\\n' " +
+		"\"${" + leakguard.CheckVar + "-unset}\" \"${" + leakguard.RulesFileVar + "-unset}\" \"${PRIVATE_NAMES_GITLEAKS_CONFIG-unset}\" \"${" + wrappedGitAt + "-unset}\"\n"
 	if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	check := leakguardtest.Write(t, t.TempDir(), ghCheckPasses)
 	rules := leakguardtest.WriteRules(t, t.TempDir())
+	privateNames := filepath.Join(t.TempDir(), "private-names.toml")
 	const chain = "0:/usr/bin/git"
 	env := map[string]string{
 		"LEGION_GH_PATH": stub, "GH_CONFIG_DIR": defaultDir, "LEGION_GH_OWNERS_DIR": root, "XDG_STATE_HOME": t.TempDir(),
 		leakguard.CheckVar: check, leakguard.RulesFileVar: rules, wrappedGitAt: chain,
+		"PRIVATE_NAMES_GITLEAKS_CONFIG": privateNames,
 	}
 	args := []string{"pr", "create", "-R", "acme/widgets", "--title", "a clean title", "--body", "a clean body"}
 	code, stdout, stderr := legionGhIn(t, t.TempDir(), env, "", args...)
-	if want := check + "|" + rules + "|" + chain + "\n"; code != 0 || stdout != want {
+	if want := check + "|" + rules + "|" + privateNames + "|" + chain + "\n"; code != 0 || stdout != want {
 		t.Errorf("legion gh %q = exit %d, stdout %q, stderr %q; want exit 0 and gh handed %q", args, code, stdout, stderr, want)
 	}
 }
@@ -2344,9 +2343,9 @@ func TestLegionGhLeavesAnIgnoredHangupIgnoredForGh(t *testing.T) {
 	// A row that fails before it reads `legion gh`'s end ends both processes here, by the order of
 	// their events. gh is released. A `legion gh` whose gh never started has nothing that release
 	// reaches, so it is killed at once; one whose gh runs ends with gh, and is killed only if it
-	// has not ended 10 s before the binary's deadline. Then the cleanup waits for the stand-in
-	// itself to be gone, which a killed `legion gh` no longer waits for, so nothing writes into the
-	// row's directories while they are removed.
+	// has not ended when its testwait.Bounded wait gives up. Then the cleanup waits for the
+	// stand-in itself to be gone, which a killed `legion gh` no longer waits for, so nothing writes
+	// into the row's directories while they are removed.
 	ended := false
 	t.Cleanup(func() {
 		_ = os.WriteFile(release, nil, 0o600)
@@ -2356,7 +2355,7 @@ func TestLegionGhLeavesAnIgnoredHangupIgnoredForGh(t *testing.T) {
 			}
 			select {
 			case <-done:
-			case <-time.After(testwait.Bounded(t, 1<<60, 10*time.Second)):
+			case <-time.After(testwait.Bounded(t, testwait.DefaultSpan, 10*time.Second)):
 				_ = command.Process.Kill()
 				<-done
 			}
@@ -2391,15 +2390,14 @@ func TestLegionGhLeavesAnIgnoredHangupIgnoredForGh(t *testing.T) {
 	if err := os.WriteFile(release, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// gh ends within one tick of its release, and `legion gh` with it; the wait has no fixed span,
-	// and a `legion gh` that never ends fails the row 30 s before the binary's deadline, which the
-	// cleanup's kill then ends.
+	// gh ends within one tick of its release, and `legion gh` with it; one that never ends fails
+	// the row when its testwait.Remaining wait gives up, and the cleanup's kill then ends it.
 	var waited error
 	select {
 	case waited = <-done:
 		ended = true
-	case <-time.After(testwait.Bounded(t, 1<<60, 30*time.Second)):
-		t.Fatalf("legion gh did not end after gh was released, to 30 s before the test binary's deadline: %s", readRecord(t, printed.Name()))
+	case <-time.After(testwait.Remaining(t)):
+		t.Fatalf("legion gh did not end after gh was released, before its testwait bound expired: %s", readRecord(t, printed.Name()))
 	}
 	if waited != nil {
 		t.Fatalf("legion gh = %v, want gh's own 0: %s", waited, readRecord(t, printed.Name()))
@@ -2668,8 +2666,9 @@ func TestLegionGhEndsTheParentLookupOnASignal(t *testing.T) {
 // row can shorten visibilityAnswerBound: a run of the built binary keeps either the product's 15 s
 // (legionWithTheProductsBounds) or the test binary's deadline (boundByTheEnvironment), and a row
 // can shorten neither.
+//
+//nolint:paralleltest // it sets the package variable visibilityAnswerBound.
 func TestTheParentLookupIsStoppedAtItsBound(t *testing.T) {
-	// Not parallel: it sets the package variable visibilityAnswerBound.
 	if visibilityAnswerBound != 15*time.Second {
 		t.Fatalf("visibilityAnswerBound is %v, want 15s: the lookup's gh must stop well inside the 20 s the check gives each try", visibilityAnswerBound)
 	}

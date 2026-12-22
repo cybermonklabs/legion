@@ -8,7 +8,7 @@
 // workflow run or a dev box session presents the identity its platform already gave it and is
 // answered a short-lived Dispatch access token, bound to its own key, saying which session is
 // writing, which person it acts for and which project it names. Those tokens stay opaque, so
-// Dispatch reads one back through Introspect, the RFC 7662 answer.
+// Dispatch reads one back through IntrospectAs, the RFC 7662 answer.
 package oauth
 
 import (
@@ -344,9 +344,9 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		factories = append(factories, compose.DPoPDeviceAuthorizeFactory)
 	}
 	factories = append(factories, compose.DPoPTokenFactory,
-		compose.RFC8693TokenExchangeGrantFactory, compose.RFC8693AccessTokenTypeFactory,
+		compose.RFC8693TokenExchangeGrantFactory, exchangeAccessTokenTypeFactory,
 		compose.RFC8693RefreshTokenTypeFactory, c.Exchange.customJWTTypeFactory,
-		compose.RFC8693ActorTokenValidationFactory)
+		c.Exchange.registeredSessionTypeFactory, compose.RFC8693ActorTokenValidationFactory)
 	provider := compose.Compose(cfg, store, strategy, factories...)
 	reservations := map[string]string{}
 	for _, reservation := range c.Exchange.Registry.Policy().Reservations() {
@@ -647,9 +647,11 @@ func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWrit
 }
 
 // RegisterPodSession records that the registrar registrar, the login account of the caller,
-// lets the pod podUID of the service account account exchange under the session name session,
-// bound to the key whose thumbprint is jkt when jkt is set, as the registrar's write of the given
-// generation, and answers the registration as it stands after this write, with whether the write
+// lets the pod podUID of the service account verified.Account exchange under the session name
+// session, bound to the key whose thumbprint is jkt when jkt is set, as the registrar's write of
+// the given generation, and keeps verified, the pod token's account and issuer URL, as the
+// evidence a registered-session delegation reads (oauthstore.PodEvidence). It answers the
+// registration as it stands after this write, with whether the write
 // set it and the key it replaced (oauthstore.Store.RegisterPodSession): a write naming no key
 // keeps the one a live row of the registrar's names, a write of a lower generation than such a
 // row's changes nothing, and a name bound to another registrar, the one that first registered it
@@ -665,15 +667,15 @@ func (p *Provider) writeRevocationError(ctx context.Context, w http.ResponseWrit
 // pod provider refuses every registration as an account no entry lists. A caller maps those
 // sentinels and the store's refusal of a held name onto its own refusals; anything else is the
 // store's.
-func (p *Provider) RegisterPodSession(ctx context.Context, registrar, account, podUID, session, jkt string, generation int64) (oauthstore.PodSessionRegistration, error) {
+func (p *Provider) RegisterPodSession(ctx context.Context, registrar string, verified oauthstore.PodEvidence, podUID, session, jkt string, generation int64) (oauthstore.PodSessionRegistration, error) {
 	pods := p.exchange.Registry.Pods()
 	if pods == nil {
 		return oauthstore.PodSessionRegistration{}, fmt.Errorf("%w: this broker serves no pod provider, so it registers no pod", exchange.ErrNoEntry)
 	}
-	if err := pods.Registration(account, podUID, session); err != nil {
+	if err := pods.Registration(verified.Account, podUID, session); err != nil {
 		return oauthstore.PodSessionRegistration{}, err
 	}
-	return p.store.RegisterPodSession(ctx, registrar, podUID, session, jkt, generation)
+	return p.store.RegisterPodSession(ctx, registrar, verified, podUID, session, jkt, generation)
 }
 
 // ReleasePodSessions marks released every live registration of each of the session names
@@ -739,12 +741,19 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 // before a decision on the trade of one of the broker's own access tokens, that token's, which the
 // library read into the session from its row; else the one the trade's form names. The subject is
 // the session's subject: the principal the exchange decided on, or the refresh or device grant's
-// own. Each is "" where the request names none.
+// own. Each is "" where the request names none. The holder is the principal a refused claim of the
+// session name read as holding it (oauthstore.SessionHeldError), which the answer names by its kind
+// alone, and by its person only to that person (heldNameHint): it is the broker's own record, not a
+// value the caller chose, and it is the one thing an operator cannot read off the request.
 func noteGrantRefusal(ctx context.Context, request oauth2.AccessRequester, err error) {
 	note := answer.RefusalNote{Reason: libraryGrantRefusal}
 	var refused *grantRefusal
 	if errors.As(err, &refused) {
 		note.Reason = refused.cause
+	}
+	var held *oauthstore.SessionHeldError
+	if errors.As(err, &held) {
+		note.Holder = held.Holder
 	}
 	if request != nil {
 		if session := request.GetSession(); session != nil {

@@ -8,6 +8,7 @@ import { routeItem } from "../features/refs/block-reference";
 import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import { isArtifactDeleted } from "./client";
+import { pageReadRefreshTargets } from "./page-read-refresh";
 import {
   agentMessagesQuery,
   architectureSourcesQuery,
@@ -1348,6 +1349,7 @@ export const QUESTION_MAP_RULES: Record<
   "comment.resolved": "none",
   "decision.kept": "none",
   "deploy.recorded": "none",
+  "deploy.written": "none",
   "document.retired": "none",
   "github_repository.invalidated": "none",
   "handoff.recorded": "none",
@@ -1360,6 +1362,8 @@ export const QUESTION_MAP_RULES: Record<
   "issue.released": "none",
   "issue.role_holders_changed": "none",
   "issue.updated": "none",
+  "merge_bot.group_recorded": "none",
+  "merge_window.stack_lending_changed": "none",
   "message.accepted": "none",
   "message.answered": "none",
   "message.created": "none",
@@ -1367,6 +1371,7 @@ export const QUESTION_MAP_RULES: Record<
   "message.delivery": "none",
   "message.edited": "none",
   "message.withdrawn": "none",
+  "plan.recorded": "none",
   "priority.updated": "none",
   "project.access_changed": "access",
   "project.controller_changed": "none",
@@ -1380,6 +1385,7 @@ export const QUESTION_MAP_RULES: Record<
   "settings.project_default_assignee.updated": "none",
   "settings.repo_project.updated": "none",
   "settings.spec_source.updated": "none",
+  "step.recorded": "none",
   "subscription.remove_requested": "none",
   "subscription.removed": "none",
   "suggestion.accepted": "none",
@@ -1731,7 +1737,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (event.type === "user_state.updated") {
     // A pin, a read mark, a dismissal or a snooze in another tab or device of this viewer: the
     // state's own read always (its `seq` moved), the pinned list only for a pin. Of these the Inbox
-    // reads only a snooze, its row's `snoozed_until`, from which its Later band, its banner and the
+    // reads only a snooze, its row's `snoozed_until`, from which its Snoozed band, its banner and the
     // Needs-you badge are all counted: every Inbox read, since the event names no ask (every
     // signed-in feed carries it). An event without `changed` predates snooze events.
     if (!isViewer(payloadString(event, "login"), viewer)) {
@@ -1765,6 +1771,15 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // This positions cursor readers; it changes no page's content.
     return [];
   }
+  if (event.type === "step.recorded" || event.type === "plan.recorded") {
+    // A record of a run is a row of the event log no issue owns, published on its own family
+    // (`notifications.dispatch.record.<PROJECT>.<KEY>.<type>`): the events view carries it to
+    // every page with no issue key and no document, and no read of this page shows it. The Steps
+    // tab and the Legion block read the runs again on their own (`StepsTab`'s catch-up,
+    // `LegionBlock`'s `runs_revision`). Read as a document's event below, it would throw for its
+    // missing artifact id, and the page would offer a reload on every write of a step.
+    return [];
+  }
   if (event.type === "priority.updated") {
     // A create, a rename, a move, a description or a delete of a priority, by anybody.
     return priorityWriteTargets(event);
@@ -1783,6 +1798,19 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "project.controller_changed") {
     // No dashboard read includes the controller binding.
+    return [];
+  }
+  if (event.type === "deploy.written") {
+    // A deploy's write on a project that names its repository: no dashboard read lists deploys,
+    // and the open issues that check the program live refresh on their deploy.recorded.
+    return [];
+  }
+  if (
+    event.type === "merge_bot.group_recorded" ||
+    event.type === "merge_window.stack_lending_changed"
+  ) {
+    // A repository's merge bot group or stack lending, on a project that names it: no dashboard
+    // read lists either.
     return [];
   }
   if (event.type === "subscription.remove_requested") {
@@ -2492,19 +2520,41 @@ export function correctedPostAddresses(
  * `dispatch://` and its owner, which could name anything and so is refreshed for rather than
  * missed. An event on neither an issue nor a project document refreshes every names read.
  */
-function namesReadsNaming(event: DispatchEvent): RefreshTarget {
+function namesReadsNaming(event: DispatchEvent): RefreshTarget[] {
   const touched = eventAddresses(event);
   if (touched === undefined) {
-    return { queryKey: ["reference-targets"] };
+    return [{ queryKey: ["reference-targets"] }, prioritiesCiting(() => true)];
   }
   const post = correctedPostAddresses(event);
+  const names = (address: unknown) =>
+    typeof address === "string" &&
+    (!address.startsWith("dispatch://") || touched(address) || post?.(address) === true);
+  return [
+    {
+      queryKey: ["reference-targets"],
+      when: (_data, query) => rowsOf<unknown>(query.queryKey[1]).some(names),
+    },
+    prioritiesCiting(names),
+  ];
+}
+
+/**
+ * Every priorities read (`["priorities"]`) whose descriptions cite an address `names` holds, as
+ * the read answers each reference a description cites (`description_references`, the batched
+ * reference read's answer). The priority page and the priorities table draw each of those titles
+ * from that answer, and the description's editor reads none of them again (`referenceSeed`), so a
+ * change of the words under a cited address reads the priorities again, or the title keeps the
+ * words it had when the page loaded. A read whose descriptions cite nothing the event changes is
+ * not read again.
+ */
+function prioritiesCiting(names: (address: unknown) => boolean): RefreshTarget {
   return {
-    queryKey: ["reference-targets"],
-    when: (_data, query) =>
-      rowsOf<unknown>(query.queryKey[1]).some(
-        (address) =>
-          typeof address === "string" &&
-          (!address.startsWith("dispatch://") || touched(address) || post?.(address) === true)
+    queryKey: ["priorities"],
+    when: (data) =>
+      rowsOf<unknown>(field(data, "priorities")).some((row) =>
+        rowsOf<unknown>(field(row, "description_references")).some((member) =>
+          names(field(member, "ref"))
+        )
       ),
   };
 }
@@ -2599,14 +2649,14 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
     case "message.edited":
     case "message.deleted":
     case "issue.closed":
-      return [namesReadsNaming(event)];
+      return namesReadsNaming(event);
     case "issue.updated": {
       const changes = issueChanges(event);
       return changes === undefined ||
         changes.has("title") ||
         changes.has("status") ||
         changes.has("closed_at")
-        ? [namesReadsNaming(event)]
+        ? namesReadsNaming(event)
         : [];
     }
     default:
@@ -2621,6 +2671,7 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
  */
 export function eventRefreshTargets(event: DispatchEvent, signedInLogin?: string): RefreshTarget[] {
   const targets = [...ownerTargets(event, signedInLogin), ...changedReferenceTargets(event)];
+  targets.push(...pageReadRefreshTargets(event, signedInLogin));
   targets.push(...referenceNameTargets(event), ...questionMapTargets(event));
   const threadsIssue = askThreadsIssue(event);
   if (threadsIssue !== null) {
