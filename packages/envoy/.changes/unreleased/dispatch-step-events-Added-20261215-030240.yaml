@@ -26,7 +26,7 @@ body: |-
   `emits_fields`, the fields the build adds to events that existed before it, each
   `<event type>:<field>` (`[]` for this release, which adds none), and its row of
   `server_build_announcements` stores both lists in new `emits` and `emits_fields` columns
-  (migration 20261221130630), written in the statement that inserts the row. A row without the
+  (migration 20261222010311), written in the statement that inserts the row. A row without the
   lists is a build that publishes neither event and adds no field. While a release rolls, and after
   a rollback, a process of the release before that holds the outbox settles a record row
   unpublished, so a reader that needs every write reads from that table which announced builds
