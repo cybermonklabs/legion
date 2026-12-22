@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func (h *mergeBotRuntime) runJSON(run runtimeRun, attemptOne bool) map[string]any {
@@ -327,7 +328,7 @@ func (h *mergeBotRuntime) githubAnswer(w http.ResponseWriter, r *http.Request, b
 			}
 		}
 		return encode(map[string]any{"total_count": len(checks), "check_runs": checks})
-	case strings.HasPrefix(path, runtimeRepoPath+"/actions/workflows/.github/workflows/ci-results") && strings.HasSuffix(path, "/runs"):
+	case path == runtimeCIResultsListing("ci-results.yaml") || path == runtimeCIResultsListing("ci-results-push.yaml"):
 		// The delivery reconcile's CI-results repair lists the CI-results workflows' runs each pass,
 		// with or without delivery settings; the merge bot's runs are of ci.yaml, so it lists none.
 		return encode(map[string]any{"total_count": 0, "workflow_runs": []any{}})
@@ -1013,4 +1014,28 @@ func TestMergeBotRuntimeStandInMergesAStackInOneRequest(t *testing.T) {
 	if status, answer := r.call(http.MethodGet, "/pulls/2/merge-async/0b3d5f7e-0000-4000-8000-999999999999", nil); status != http.StatusNotFound {
 		t.Fatalf("an unknown stack merge request reads %d %s, want 404", status, answer)
 	}
+}
+
+// runtimeCIResultsListing is the path of the listing of workflow file's runs in the runtime
+// repository, as the delivery reconcile's CI-results repair asks it.
+func runtimeCIResultsListing(file string) string {
+	return runtimeRepoPath + "/actions/workflows/.github/workflows/" + file + "/runs"
+}
+
+// awaitCIResultsRepairListed waits until the fake has answered the CI-results repair's listing of
+// each CI-results workflow with 200: the repair, which W2-D runs in the delivery reconcile before
+// its settings gate, ran in this process and read the fake's answer.
+func (h *mergeBotRuntime) awaitCIResultsRepairListed(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the CI-results repair to list both CI-results workflows", func() (string, bool) {
+		answered := map[string]bool{}
+		for _, request := range h.recorder.all() {
+			path, _, _ := strings.Cut(request.URL, "?")
+			if request.Method == http.MethodGet && request.Status == http.StatusOK {
+				answered[path] = true
+			}
+		}
+		want := []string{runtimeCIResultsListing("ci-results.yaml"), runtimeCIResultsListing("ci-results-push.yaml")}
+		return fmt.Sprintf("answered %v", want), answered[want[0]] && answered[want[1]]
+	})
 }
