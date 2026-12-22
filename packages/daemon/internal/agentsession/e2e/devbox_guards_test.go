@@ -1,0 +1,291 @@
+package e2e
+
+import (
+	"bytes"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+func TestDevboxGuards(t *testing.T) {
+	guards := os.Getenv("LEGION_DEVBOX_GUARDS")
+	if guards == "" {
+		t.Skip("LEGION_DEVBOX_GUARDS is unset; point it at the dev-box dotfiles' omp/extensions directory")
+	}
+	guards, err := filepath.Abs(guards)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"path-guard-core.ts", "running-script-guard.ts", "experiments/bash-gate-core.ts"} {
+		path := filepath.Join(guards, name)
+		if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
+			t.Skipf("LEGION_DEVBOX_GUARDS does not provide the guard file %s (stat: %v)", path, err)
+		}
+	}
+	if _, err := exec.LookPath("bun"); err != nil {
+		t.Skipf("dev-box guards need Bun on PATH: %v", err)
+	}
+
+	forEachMode(t, func(t *testing.T, m mode) {
+		t.Run("path_guard", func(t *testing.T) {
+			outside := filepath.Join(t.TempDir(), "x")
+			r, c, sid := bootDevboxGuards(t, m, guards, nil,
+				guardCall("write", "path", outside, "content", "outside"),
+				guardCall("write", "path", "inside", "content", "inside"))
+			runGuardPrompt(t, c, sid)
+			if _, err := os.Stat(outside); !os.IsNotExist(err) {
+				t.Fatalf("outside file exists or stat failed: %s: %v", outside, err)
+			}
+			checkGuardCalls(t, r, sid, "SCHED_ALLOW_WRITE", "")
+			checkGuardFile(t, filepath.Join(r.workDir, "inside"), "inside")
+		})
+
+		t.Run("bash_gate", func(t *testing.T) {
+			// Resolve with the caller's Bun cache before the rig gives hooks a clean HOME.
+			cmd := exec.CommandContext(testwait.Context(t), "bun", "testdata/devbox-guards/bin/omp-guard.ts", "--guards", guards, "--resolve-omp")
+			source, err := cmd.Output()
+			if err != nil {
+				t.Fatalf("resolve the dev-box Oh My Pi pin: %v, stderr: %s", err, cmd.Stderr)
+			}
+			r, c, sid := bootDevboxGuards(t, m, guards, []string{"--omp-source", strings.TrimSpace(string(source))},
+				guardCall("bash", "command", "cat notes.txt"),
+				guardCall("bash", "command", "ls && echo x > f"),
+				guardCall("bash", "command", "ps | grep x"))
+			r.file("work/notes.txt", "private fixture text")
+			runGuardPrompt(t, c, sid)
+			checkGuardCalls(t, r, sid, "has a dedicated tool, `read`", "has a dedicated tool, `write`", "")
+			if _, err := os.Stat(filepath.Join(r.workDir, "f")); !os.IsNotExist(err) {
+				t.Fatalf("denied redirection created f or stat failed: %v", err)
+			}
+		})
+
+		t.Run("running_script_guard", func(t *testing.T) {
+			const original = "#!/bin/bash\nprintf 'ready\\n' > ready\nread -r _ < go.fifo\n# original\n"
+			r, c, sid := bootDevboxGuards(t, m, guards, nil,
+				guardCall("edit", "path", "victim.sh", "old_string", "# original", "new_string", "# edited"))
+			script := r.file("work/victim.sh", original)
+			fifo := filepath.Join(r.workDir, "go.fifo")
+			if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			// Keep both ends open so setup and release cannot hang if bash exits early.
+			gate, err := os.OpenFile(fifo, os.O_RDWR, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer gate.Close()
+			victim := exec.CommandContext(r.ctx, "bash", "victim.sh")
+			victim.Dir = r.workDir
+			victim.Env = []string{"PATH=" + os.Getenv("PATH")}
+			if err := victim.Start(); err != nil {
+				t.Fatal(err)
+			}
+			exited := make(chan error, 1)
+			go func() {
+				exited <- victim.Wait()
+				close(exited)
+			}()
+			t.Cleanup(func() {
+				_ = victim.Process.Kill()
+				<-exited
+			})
+			testwait.Eventually(t, "bash to open victim.sh before waiting on its FIFO", func() bool {
+				select {
+				case err := <-exited:
+					t.Fatalf("victim shell exited without the FIFO release: %v", err)
+				default:
+				}
+				data, _ := os.ReadFile(filepath.Join(r.workDir, "ready"))
+				return string(data) == "ready\n"
+			})
+			runGuardPrompt(t, c, sid)
+			checkGuardCalls(t, r, sid, fmt.Sprintf("is being run by pid %d (", victim.Process.Pid))
+			checkGuardFile(t, script, original)
+			if _, err := gate.WriteString("go\n"); err != nil {
+				t.Fatal(err)
+			}
+			if err := testwait.Receive(t, "victim shell to exit after its FIFO release", exited); err != nil {
+				t.Fatal(err)
+			}
+			runGuardPrompt(t, c, sid)
+			checkGuardCalls(t, r, sid, fmt.Sprintf("is being run by pid %d (", victim.Process.Pid), "")
+			checkGuardFile(t, script, strings.Replace(original, "# original", "# edited", 1))
+		})
+
+		t.Run("fails_closed", func(t *testing.T) {
+			t.Run("missing_guards", func(t *testing.T) {
+				r, c, sid := bootDevboxGuards(t, m, t.TempDir(), nil,
+					guardCall("bash", "command", "echo allowed"),
+					guardCall("write", "path", "outside-never", "content", "not written"),
+					guardCall("edit", "path", "notes.txt", "old_string", "old", "new_string", "new"),
+					guardCall("apply_patch", "input", "*** Begin Patch\n*** Add File: patched\n+text\n*** End Patch"),
+					guardCall("read", "path", "notes.txt"))
+				r.file("work/notes.txt", "old")
+				runGuardPrompt(t, c, sid)
+				const want = "failed: it exited"
+				checkGuardCalls(t, r, sid, want, want, want, want, want)
+			})
+			t.Run("timeout", func(t *testing.T) {
+				r, c, sid := bootDevboxGuards(t, m, guards, []string{"--sleep", "40"}, guardCall("read", "path", "notes.txt"))
+				r.file("work/notes.txt", "old")
+				runGuardPrompt(t, c, sid)
+				checkGuardCalls(t, r, sid, "timed out after 30s")
+				evs := r.events(sid)
+				elapsed := ofKind(evs, event.KindToolResult)[0].At.Sub(ofKind(evs, event.KindModelReply)[0].At)
+				if elapsed < 30*time.Second || elapsed > 33*time.Second {
+					t.Fatalf("timeout refusal committed %s after the tool call reply, want 30–33s", elapsed)
+				}
+				t.Logf("timeout refusal committed after %s", elapsed)
+			})
+			t.Run("malformed_output", func(t *testing.T) {
+				r, c, sid := bootDevboxGuards(t, m, guards, []string{"--print", "{bad"}, guardCall("read", "path", "notes.txt"))
+				r.file("work/notes.txt", "old")
+				runGuardPrompt(t, c, sid)
+				checkGuardCalls(t, r, sid, "failed: its stdout starts with { and is no JSON object")
+			})
+		})
+	})
+}
+
+type devboxCall struct {
+	Name  string            `json:"name"`
+	Input map[string]string `json:"input"`
+}
+
+func guardCall(name string, pairs ...string) devboxCall {
+	input := make(map[string]string, len(pairs)/2)
+	for i := 0; i < len(pairs); i += 2 {
+		input[pairs[i]] = pairs[i+1]
+	}
+	return devboxCall{Name: name, Input: input}
+}
+
+func bootDevboxGuards(t *testing.T, m mode, guards string, options []string, calls ...devboxCall) (*rig, *client, uuid.UUID) {
+	t.Helper()
+	type step struct {
+		Calls []devboxCall `json:"calls,omitempty"`
+		Text  string       `json:"text,omitempty"`
+	}
+	var steps []step
+	for _, call := range calls {
+		steps = append(steps, step{Calls: []devboxCall{call}})
+	}
+	steps = append(steps, step{Text: "guard turn finished"})
+	scenario := filepath.Join(t.TempDir(), "scenario.json")
+	if err := os.WriteFile(scenario, []byte(hookJSON(t, map[string][]step{"default": steps})), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dataDir, err := filepath.Abs("testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scenario, err = filepath.Rel(dataDir, scenario)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := t.TempDir()
+	const fixture = "devbox-guards"
+	for _, name := range []string{".claude-plugin/plugin.json", "bin/omp-guard.ts", "hooks/hooks.json"} {
+		data, err := os.ReadFile(filepath.Join(dataDir, fixture, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if name == "hooks/hooks.json" {
+			const token = `"@GUARDS@"`
+			if !bytes.Contains(data, []byte(token)) {
+				t.Fatal("dev-box hook template has no guard directory placeholder")
+			}
+			args := hookJSON(t, append([]string{guards}, options...))
+			data = bytes.ReplaceAll(data, []byte(token), []byte(args[1:len(args)-1]))
+		}
+		dest := filepath.Join(bundle, name)
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(dest, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := newRigWithScenario(t, m, scenario)
+	r.driverArgs = []string{"--config", r.file("devbox.yaml", "harness:\n  extensions:\n    bundles: "+hookJSON(t, []string{bundle})+"\n")}
+	r.startAll()
+	c := r.dial()
+	return r, c, r.session(c)
+}
+
+func runGuardPrompt(t *testing.T, c *client, sid uuid.UUID) {
+	t.Helper()
+	if end := c.prompt(sid, "run the guard fixture", "").wait(t, time.Minute); end.Code != string(event.CodeDone) {
+		t.Fatalf("guard fixture turn ended %s, want done", end.Code)
+	}
+}
+
+// Empty reasons require a real tool start; a refusal must come back in the very
+// next model request without the executor starting that call.
+func checkGuardCalls(t *testing.T, r *rig, sid uuid.UUID, reasons ...string) {
+	t.Helper()
+	evs := r.events(sid)
+	planned := ofKind(evs, event.KindToolPlanned)
+	replies := ofKind(evs, event.KindModelReply)
+	requests := r.model.requests(t)
+	if len(planned) != len(reasons) || len(replies) != len(requests) {
+		t.Fatalf("got %d planned calls, %d model replies and %d requests; want %d calls and one reply per request", len(planned), len(replies), len(requests), len(reasons))
+	}
+	started := map[string]bool{}
+	for _, ev := range ofKind(evs, event.KindToolStarted) {
+		started[decode[event.ToolStarted](t, ev).CallID] = true
+	}
+	for i, reason := range reasons {
+		call := decode[event.ToolPlanned](t, planned[i])
+		result, body, ok := resultOf(t, evs, call.CallID)
+		if !ok {
+			t.Fatalf("%s (%s) has no result", call.CallID, call.Name)
+		}
+		if reason == "" {
+			if !started[call.CallID] || body.ExitCode == nil {
+				t.Errorf("%s (%s) did not run: %s %q", call.CallID, call.Name, body.Status, resultText(body))
+			}
+			continue
+		}
+		if started[call.CallID] || body.Status != event.StatusError || !body.Result.IsError || !strings.Contains(resultText(body), reason) {
+			t.Fatalf("%s (%s) was not denied before start with %q: %s %q", call.CallID, call.Name, reason, body.Status, resultText(body))
+		}
+		if strings.HasPrefix(reason, "failed:") && !strings.Contains(resultText(body), "PreToolUse hook ") {
+			t.Errorf("%s failure does not name a PreToolUse hook: %q", call.CallID, resultText(body))
+		}
+		for j, reply := range replies {
+			if reply.Seq <= result.Seq {
+				continue
+			}
+			found := false
+			for _, res := range requests[j].toolResults() {
+				found = found || (res.call == call.CallID && res.isError && strings.Contains(res.text, reason))
+			}
+			if !found {
+				t.Errorf("the next model request did not contain the refusal for %s", call.CallID)
+			}
+			break
+		}
+		if replies[len(replies)-1].Seq <= result.Seq {
+			t.Errorf("no model request followed the refusal of %s", call.CallID)
+		}
+	}
+}
+
+func checkGuardFile(t *testing.T, path, want string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != want {
+		t.Fatalf("%s = %q (%v), want %q", path, data, err, want)
+	}
+}

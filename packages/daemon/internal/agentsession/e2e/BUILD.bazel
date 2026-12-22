@@ -21,6 +21,7 @@ go_test(
     srcs = [
         "acp_test.go",
         "actors_test.go",
+        "devbox_guards_test.go",
         "footprint_test.go",
         "hooks_test.go",
         "mcp_test.go",

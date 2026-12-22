@@ -1,0 +1,36 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Write|Edit|apply_patch|Read",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/bin/omp-guard.ts", "--guards", "@GUARDS@", "path-guard", "--allow-write", "${CLAUDE_PROJECT_DIR}"]
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|apply_patch",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/bin/omp-guard.ts", "--guards", "@GUARDS@", "running-script-guard"]
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/bin/omp-guard.ts", "--guards", "@GUARDS@", "bash-gate", "--tools", "bash,read,write,edit"]
+          }
+        ]
+      }
+    ]
+  }
+}
