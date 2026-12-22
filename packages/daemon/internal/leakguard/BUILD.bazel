@@ -2,8 +2,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
 
 # The push step's harness, every test of prepush_step_test.go and the files of its kits, rig,
 # census and GitHub rig beside it, which leakguard_prepush_step_test runs and leakguard_test skips:
-# it builds legion with the host go in the checkout. A test the harness adds later under either
-# prefix lands in the part.
+# a test the harness adds later under either prefix lands in the part.
 # keep
 PREPUSH_STEP_HARNESS = "^TestPush(Step|esOutsideTheWrappers)"
 
@@ -20,6 +19,11 @@ go_library(
         "fionread_linux.go",
         "gh.go",
         "gh_argv.go",
+        "gh_private_names.go",
+        "gh_private_names_base64.go",
+        "gh_private_names_graphql.go",
+        "gh_private_names_graphql_proof.go",
+        "gh_private_names_history.go",
         "graphql.go",
         "held.go",
         "install.go",
@@ -82,6 +86,7 @@ go_test(
         "curl_hook_test.go",
         "errors_test.go",
         "gh_fields_test.go",
+        "gh_private_names_graphql_test.go",
         "gh_test.go",
         "graphql_test.go",
         "held_test.go",
@@ -153,6 +158,7 @@ go_test(
         "//packages/daemon/internal/redact",
         "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
@@ -178,8 +184,7 @@ go_test(
     }),
 )
 
-# The push step's harness, with leakguard_test's data and the legion source it builds
-# (prepush_kit_test.go's buildKit), outside the sandbox with the host go.
+# The push step's harness uses the compiled Legion test binary, running its real entrypoint.
 # keep
 go_test_part(
     name = "leakguard_prepush_step_test",
@@ -190,13 +195,13 @@ go_test_part(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/daemon:files_docker_all",
-        "//packages/daemon:legion_go_srcs",
+        "//packages/daemon/cmd/legion:legion_prepush_fixture",
         "//packages/daemon/cmd/legion:testdata/gh-help/api.txt",
         "//packages/daemon/cmd/legion:testdata/gh-help/workflow_run.txt",
     ],
     deadline = 900,
+    env = {"LEGION_PREPUSH_FIXTURE": "$(rlocationpath //packages/daemon/cmd/legion:legion_prepush_fixture)"},
     env_inherit = ["LEGION_PREPUSH_STRACE"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",

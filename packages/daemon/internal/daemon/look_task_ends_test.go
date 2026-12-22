@@ -96,6 +96,10 @@ func newLookEndsRig(t *testing.T, base time.Time) *lookEndsRig {
 
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
 	conns := sup.deps.Conns.(*fake.Conns)
+	// The daemon's supervisor reads claims through the store its machines write (openSupervision
+	// gives newSupervisor the one store): the agent door's fresh session reads the role's claims
+	// through it (ambiguousRoleClaims).
+	sup.store = st
 	sup.deps.Store = st
 	sup.deps.StepStands = r.answers.stepStands
 	sup.deps.LookHolds = r.answers.lookHolds

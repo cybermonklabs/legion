@@ -90,7 +90,7 @@ func (r *idleRig) startsAt(t *testing.T, head string) {
 	t.Helper()
 	pending := supervise.Delivery{ID: "outbox:7", Task: "implement it", Phase: phase.Implementing, Generation: r.issue.Generation,
 		QueuedAt: time.Now().UTC().Add(-time.Hour),
-		StartAt:  supervise.StartAt{StartAt: runtime.StartAt{Bookmark: "legion/" + r.issue.Key, Base: "main", MergedHead: head}}}
+		StartAt:  supervise.StartAt{Bookmark: "legion/" + r.issue.Key, Base: "main", MergedHead: head}}
 	if err := r.st.PutDelivery(context.Background(), r.token, pending); err != nil {
 		t.Fatalf("give the implementer the task of a next change: %v", err)
 	}

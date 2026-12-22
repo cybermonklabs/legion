@@ -1,0 +1,12 @@
+--- a/packages/envoy/internal/dispatch/api/issue_create_scope.go
++++ b/packages/envoy/internal/dispatch/api/issue_create_scope.go
+@@ -29,9 +29,6 @@
+ 	case !writer.credential.Holds(model.ScopeIssueCreate):
+ 		message = "issue creation needs a credential that holds the " + model.ScopePerson +
+ 			" scope or the " + model.ScopeIssueCreate + " scope, and this request's holds neither"
+-	case writer.callerProject != "" && writer.callerProject != project:
+-		message = "this credential's " + model.ScopeIssueCreate + " scope is bound to project " +
+-			writer.callerProject + " and cannot create issues in another project"
+ 	default:
+ 		return nil
+ 	}
