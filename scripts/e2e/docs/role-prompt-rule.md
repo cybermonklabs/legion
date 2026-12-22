@@ -8,7 +8,7 @@
   `legion controller start` launches the operator's controller at a pseudo-terminal.
   The five sub-owner compositions have no production launch path, so the driver starts those processes directly and reports that limitation.
   Tasks sent through the daemon must reach each workflow role with its assigned address, and the child architect's address must name the root architect.
-  Needs Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later, loopback PostgreSQL and `/dev/ptmx`; no model route, cluster, Claude Code or tmux.
+  Needs Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.44 or later, loopback PostgreSQL and `/dev/ptmx`; no model route, cluster, Claude Code or tmux.
 
 ```sh
 LEGION_OMP_PATH=/opt/omp/bin/omp.real \
@@ -18,7 +18,7 @@ LEGION_OMP_PATH=/opt/omp/bin/omp.real \
 ```
 
 `LEGION_OMP_PATH` must name the native executable; an executable shell wrapper does not satisfy the driver's native-cache probe.
-The proof needs Linux, `/proc`, `/dev/ptmx`, `go`, `git`, `jj` 0.38 or later, `awk`, `tar`, `bun` and `python3`.
+The proof needs Linux, `/proc`, `/dev/ptmx`, `go`, `git`, `jj` 0.44 or later, `awk`, `tar`, `bun` and `python3`.
 Install the checkout's Bun dependencies first.
 The PostgreSQL host must be loopback; `LEGION_E2E_NATS_BIN` can name the native `nats-server`, otherwise the library builds its pin.
 Hosted runs use the executable installed by `.github/actions/install-omp` from `.omp-pin`.

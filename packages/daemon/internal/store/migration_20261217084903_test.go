@@ -7,8 +7,9 @@ import (
 )
 
 // coreRunnerVersion is the version of 20261217084903_core_runner, the oldest migration of the
-// release that runs the composed workflow core. The ways back above coreRunnerVersion-1 roll
-// a database back to the release before it, with the wider head checks left standing.
+// release that runs the composed workflow core: the ways back above coreRunnerVersion-1 roll a
+// database back to the release before it, but 20261222010532_commit_id_formats' leaves its wider
+// head checks standing.
 const coreRunnerVersion = 20261217084903
 
 // The release before the composed workflow core decodes each outbox row strictly, and it knows no

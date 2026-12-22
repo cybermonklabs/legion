@@ -27,7 +27,7 @@
 # counts its records that name an agent, less the merge. The merge counts as unknown, since its
 # agent never registers and no read of its calls is answered.
 #
-# Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
+# Run it from a checkout on a Linux host with go, git, jj 0.44 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/plan-ratings.sh
