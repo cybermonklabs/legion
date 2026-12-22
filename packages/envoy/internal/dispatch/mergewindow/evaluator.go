@@ -97,7 +97,7 @@ const (
 	// judged again once, so each repository stores what this build computes. A stamped build is a
 	// new identity at each release on its own (Evaluator.Build); an unstamped one, a test's or a
 	// build from a changed checkout, has only this and conflicts.MethodVersion to tell it apart.
-	verdictRules = 19
+	verdictRules = 21
 )
 
 // A settling read must start after the last moment a write is sent and GitHub's work on it ends,
@@ -723,6 +723,11 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 		}
 	}
 	w := newWindow(s)
+	carry, carryRead := e.readApprovalCarry(workerCtx, m.repo, fetch, w)
+	if len(carry) != 0 {
+		s.approvalCarry = carry
+		w = newWindow(s)
+	}
 	if takes := e.botTakes(workerCtx, s, w); takes != nil {
 		bot := *s.Bot
 		bot.Takes = takes
@@ -757,7 +762,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	}
 	verdicts := evaluation.Heads
 	m.cost.heads, m.cost.admissions = len(verdicts), admissionLog(evaluation.Admissions)
-	p := &publication{member: m, lease: lease, all: asked, lending: w.stackLending()}
+	p := &publication{member: m, lease: lease, all: asked && carryRead, lending: w.stackLending()}
 	if !e.plan(p, verdicts, queueStays(s), reads) {
 		return nil, settle(time.Time{})
 	}

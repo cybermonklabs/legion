@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    A pull request event moves an implementing task only on the completion of the step the task
+    stands at: the open pull request at that completion's commit, and the end of a held completion
+    when its pull request closes or merges at another head, read that step's row and end that
+    step's run. Before, every case read the implementer's row, so a task standing at another
+    role's implementing step could move on, or end its hold on, the implementer's completion and
+    then wait at its merge's gate with no completion of its own. Plans the daemon accepts give
+    implementing only to the implementer, so no accepted plan changes behavior.
+time: 2026-12-20T03:55:25Z
+custom:
+    Issue: INFRA-6532
