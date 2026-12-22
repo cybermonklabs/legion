@@ -52,7 +52,8 @@ func TestTheProvisioningDriverKeepsExistingStoresWithoutReservingThemAgain(t *te
 		change  func(*natsgo.ConsumerConfig)
 	}{
 		{"filter_subject", func(c *natsgo.ConsumerConfig) {
-			identity := intaketest.Identity(t, delivery.GitHub, "sender", strings.Repeat("a", 64))
+			d := delivery.Delivery{Route: delivery.GitHub, SenderID: "sender", Digest: strings.Repeat("a", 64)}
+			identity := intaketest.Identity(t, d)
 			c.FilterSubject = delivery.Subject(identity, "attempt")
 		}},
 		{"inactive_threshold", func(c *natsgo.ConsumerConfig) { c.InactiveThreshold = time.Hour }},
