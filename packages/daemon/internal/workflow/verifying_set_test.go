@@ -124,14 +124,13 @@ func TestAPullRequestLinkedInVerifyingHoldsTheClose(t *testing.T) {
 // in verifying, is the merge its checks read (dispatch://INFRA-5910 D6, the newest merge of the set
 // by GitHub's merge time): the issue's merge snapshot becomes that merge, and the read of its
 // checks counts only where it began after (record.CloseFacts.Entered), so no read made at the
-// earlier merge opens a check or closes the issue. LEGION-208's own #42 merges at 09:00 and the
-// issue waits in verifying. A person links acme/deploy#6990, whose read finds it merged at 10:00. A
-// read of the checks begun before that read is then applied and opens nothing; the next read opens
-// the production check of #6990's merge and the one of #42's, each merge of the run having its own.
+// earlier merge can close the issue or open the later check. LEGION-208's own #42 merges at 09:00
+// and opens its production check at the take. A person links acme/deploy#6990, whose read finds it
+// merged at 10:00. A checks read begun before the linked merge leaves #42's original check alone;
+// the next read opens the check of #6990 and keeps #42's.
 //
-// The fault it catches: a merge in verifying that leaves the snapshot where the move into verifying
-// wrote it (mergedNotOwn's judge returning for an issue that does not await its merge), under which
-// the read made at #42's merge counts and opens the check of #42 alone, made an hour before #6990.
+// The fault it catches: leaving the close basis at #42 after #6990 merges, so a read made for #42
+// still counts even though the issue's newest merge has changed.
 func TestAMergeOfTheSetInVerifyingIsTheMergeItsChecksRead(t *testing.T) {
 	t.Parallel()
 	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
@@ -147,6 +146,11 @@ func TestAMergeOfTheSetInVerifyingIsTheMergeItsChecksRead(t *testing.T) {
 	own.MergedAt = nine
 	mustSpend(t, "the merge of #42 at 09:00", apply("merged-42", own))
 	closedDone(t, pool, root.Key, "the merge of #42")
+	ownMerge := record.Merge{Repo: "sjawhar/legion", Number: 42, SHA: "merge-42"}
+	first := checkOfEachMerge(t, pool, root.Key, "taking #42", ownMerge)[0]
+	if !first.LookOpen || first.Looks != 1 {
+		t.Fatalf("the check at #42's take = %+v, want its first open look", first)
+	}
 	entered, err := storedWaitOf(storedIssue(t, pool, root.Key))
 	if err != nil || entered.Entered.IsZero() {
 		t.Fatalf("premise: the stored wait of %s = %+v, %v; want its entry into verifying", root.Key, entered, err)
@@ -167,8 +171,9 @@ func TestAMergeOfTheSetInVerifyingIsTheMergeItsChecksRead(t *testing.T) {
 
 	mustSpend(t, "a read of the checks begun at #42's merge", apply("read-at-42", intake.CloseChecksRead{Issue: root.Key, Generation: root.Generation,
 		ReadAt: entered.Entered.Add(time.Second), Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: root.Key}}}))
-	if check := productionCheck(t, pool, root.Key); check != nil {
-		t.Fatalf("after a read begun before the merge of %s the check of %s = %+v, want none: that read is of #42's merge", linkedPR, root.Key, check)
+	check := checkOfEachMerge(t, pool, root.Key, "the read begun before #6990 merged", ownMerge)[0]
+	if !check.OpenedAt.Equal(first.OpenedAt) || check.CurrentLookID() != first.CurrentLookID() {
+		t.Fatalf("the stale read changed #42's check: got %+v, want %+v", check, first)
 	}
 	closedDone(t, pool, root.Key, "a read begun before the merge of "+linkedPR)
 
@@ -623,10 +628,10 @@ func checkOf43(t *testing.T, r *retroRig, after string) {
 // snapshot names, where the record still holds its row merged (heldSnapshotMerge). Four rows:
 //
 //   - the entry into merging (releaseBeforeMergeInVerifying): LEGION-209 moves into verifying on
-//     #43's merge, made at 08:00 before its run's start at 09:00, and the read of its checks opens
-//     the check of #43 at merge-43;
+//     #43's merge, made at 08:00 before its run's start at 09:00, and opens its production check at
+//     the take; its first read keeps that check;
 //   - a person's done while LEGION-209 waits in verifying on that merge, before the first read of
-//     its checks: the leave opens the check of #43 at merge-43;
+//     its checks: the leave keeps the production check that opened at the take;
 //   - a done after a rerun whose clear deleted the merged row: LEGION-209's run starts with its own
 //     #43 open, a person sets it done, GitHub then merges #43 into main, and a person sets it back
 //     to todo, which starts its next change since its work merged; the
@@ -656,14 +661,13 @@ func TestAMergeAReleaseBeforeRecordedBeforeTheRunsStartMovesTheIssueAsOnMain(t *
 	}{
 		{name: "the entry into merging", run: func(t *testing.T, r *retroRig) {
 			releaseBeforeMergeInVerifying(t, r)
+			checkOf43(t, r, "taking #43 before the first read")
 			r.readChecks("read:"+child, child, issueRecord(t, r.pool, child).Generation)
 			checkOf43(t, r, "the read of "+child+"'s checks")
 		}},
 		{name: "a person's done in verifying before the first read of its checks", run: func(t *testing.T, r *retroRig) {
 			releaseBeforeMergeInVerifying(t, r)
-			if check := productionCheck(t, r.pool, child); check != nil {
-				t.Fatalf("premise: before any read of %s's checks its check = %+v, want none", child, check)
-			}
+			checkOf43(t, r, "taking #43 before the person's done")
 			r.at(3 * time.Hour)
 			r.person(t, child, "done")
 			if issue := issueRecord(t, r.pool, child); issue.Phase != phase.Done {

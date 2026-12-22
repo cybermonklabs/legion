@@ -294,11 +294,12 @@ control_edit() {
       edit_new=$'\t\t\t\ta.Verdict != "pass" || a.ReadHead == "" {'
       ;;
     joined-merge-never)
-      # the workflow core's mergeAttested, the gate of the move of the task that merges into its
-      # retro and merge, with which the daemon decides that move: it asks that task to be done too,
-      # which it is not before it merges, so the gate never opens.
-      edit_file=packages/daemon/internal/core/workflow/attest.go edit_function=mergeAttested
-      edit_old=$'\t\tif u.ID != t.ID && !inputDone(u) {'
+      # the workflow core's gateInputsReady, under mergeAttested, the gate of the move of the task
+      # that merges into its retro and merge, with which the daemon decides that move: it asks every
+      # task of the plan to be done, the task that merges too, which is not done before it merges,
+      # so the gate never opens.
+      edit_file=packages/daemon/internal/core/workflow/attest.go edit_function=gateInputsReady
+      edit_old=$'\t\tif u.ID != merger.ID && !gateInputReady(u) && reads(tasks, merger.ID, u.ID) {'
       edit_new=$'\t\tif !inputDone(u) {'
       ;;
     joined-merge-rejoin)

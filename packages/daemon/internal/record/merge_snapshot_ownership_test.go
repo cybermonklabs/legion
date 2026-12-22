@@ -71,9 +71,6 @@ func TestMergeSnapshotOwnershipOnReplacementAndClears(t *testing.T) {
 			}
 			return records.ClearChangeGeneration(ctx, tx, issue.Key, issue.Generation)
 		}},
-		{name: "DeleteBranchPullRequests", write: func(tx pgx.Tx, issue Issue, target PullRequest) error {
-			return records.DeleteBranchPullRequests(ctx, tx, issue.Key, target.Branch)
-		}},
 		{name: "PutPullRequest of another pull request on the branch", inserts: true, write: func(tx pgx.Tx, issue Issue, target PullRequest) error {
 			next := taskPullRequest(issue.Key, "not-the-stored-task", target.Branch, 10)
 			next.HeadUpdatedAt = at.Add(24 * time.Hour)

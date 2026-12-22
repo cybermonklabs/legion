@@ -195,8 +195,8 @@ func TestOutboxPayloadsRoundTripThroughPostgres(t *testing.T) {
 		ClaimRelease{},
 		ClaimRelease{Session: "ses-1"},
 		IssueBranch{Generation: 2},
-		// Decode both the old merge-triggered row and the current plan-removal row. The
-		// executor discards the old row without closing any request.
+		// Round-trip the rows earlier releases queued after a merge or a plan removed a task:
+		// both pull request closes and the removed task's working-copy removal.
 		TaskPullRequestsClose{Generation: 2, Numbers: []int{41, 43}, Comment: "Merged in #42."},
 		TaskPullRequestsClose{Generation: 3, Numbers: []int{44}, Comment: "Task c was removed from the plan."},
 		TaskCopyRemove{Task: "b", Branch: "legion/LEGION-208.b"},
