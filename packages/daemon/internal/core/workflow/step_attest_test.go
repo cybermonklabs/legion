@@ -255,6 +255,48 @@ func TestFallbackRestoreDecreasesMoveEligibleWaits(t *testing.T) {
 	}
 }
 
+// This probe targets the theorem over raw states with distinct IDs. Registration would refuse the
+// multiple merging tasks in this state, so the replay case cannot establish a production defect.
+func TestRawDistinctFallbackChainFitsSettleFuel(t *testing.T) {
+	t.Parallel()
+	for _, replay := range []bool{false, true} {
+		name := "ordinary"
+		if replay {
+			name = "replay"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := State{Attests: true}
+			for i, id := range []string{"a", "b", "c"} {
+				task := Task{
+					ID: id, At: 3, State: TaskRunning, Wait: WaitAttestation, PassedHead: id + "1",
+					Line: []LineStep{
+						{Phase: Testing, Role: Tester, Attests: true},
+						{Phase: Merging, Role: Architect},
+						{Phase: Implementing, Role: Implementer, Implements: true},
+					},
+				}
+				if i > 0 {
+					task.Needs = []string{s.Tasks[i-1].ID}
+				}
+				if replay {
+					task.At = 1
+					task.JoinedInputs = []Input{{Key: AttestationReplayKey(id), Head: "3"}}
+				}
+				s.Tasks = append(s.Tasks, task)
+				s.Rows = append(s.Rows, Row{Task: id, Place: 1, Role: Tester, Completed: 100},
+					Row{Task: id, Place: 3, Role: Implementer, Completed: 110})
+			}
+			st := stepping{s: s, at: 200}
+			st.settleAttestations()
+			before := len(st.effects)
+			st.settlePass()
+			if len(st.effects) != before {
+				t.Errorf("pass %d emitted %d more effects after the configured fuel", len(s.Tasks)+2, len(st.effects)-before)
+			}
+		})
+	}
+}
+
 func TestAnImplementingTestAttestsItsOwnAndListedWork(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
