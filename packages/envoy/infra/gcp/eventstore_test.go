@@ -35,7 +35,7 @@ const (
 
 // eventStoreResolvedSeedInputs are gcp:EventStore's string Inputs, which may come from another
 // resource and so are checked for a seed once they resolve, not by the resolver.
-var eventStoreResolvedSeedInputs = []string{"kubeconfig", "natsUrls"}
+var eventStoreResolvedSeedInputs = []string{"kubeconfig", "natsUrls", "backup.bucket"}
 
 // eventStoreKubernetesTypes are what the default store registers on its own Kubernetes provider:
 // its StorageClass, the config.d and scripts ConfigMaps and the users.d Secret, the headless
@@ -105,14 +105,18 @@ func podTemplateOf(t *testing.T, m *pulumitest.Mocks, typ, name string) map[stri
 // requireTemplateGolden pins a pod template whole, but for each annotation that digests a file
 // package eventstore renders, which the golden names by the file and this checks against it, so a
 // change to a file's text, which its own golden pins, leaves these goldens as they are.
-func requireTemplateGolden(t *testing.T, template map[string]any, golden string) {
+func requireTemplateGolden(t *testing.T, template map[string]any, golden string, files ...templateFile) {
 	t.Helper()
 	annotations := template["metadata"].(map[string]any)["annotations"].(map[string]any)
-	for annotation, file := range map[string]struct{ name, text string }{
+	digests := map[string]struct{ name, text string }{
 		"envoy-infra.sjawhar.dev/config":        {"eventstore.ConfigXML()", eventstore.ConfigXML()},
 		"envoy-infra.sjawhar.dev/scripts":       {"eventstore.AccessSync()", eventstore.AccessSync()},
 		"envoy-infra.sjawhar.dev/reader-config": {"eventstore.ReaderConfig()", eventstore.ReaderConfig()},
-	} {
+	}
+	for _, f := range files {
+		digests[f.annotation] = struct{ name, text string }{f.name, f.text}
+	}
+	for annotation, file := range digests {
 		if digest, ok := annotations[annotation]; ok {
 			sum := sha256.Sum256([]byte(file.text))
 			require.Equal(t, hex.EncodeToString(sum[:]), digest, annotation)
@@ -123,6 +127,10 @@ func requireTemplateGolden(t *testing.T, template map[string]any, golden string)
 	require.NoError(t, err)
 	require.Equal(t, readGolden(t, golden), string(got)+"\n")
 }
+
+// templateFile is a file package eventstore renders whose SHA-256 a pod annotation holds, for
+// requireTemplateGolden, beside the files every store renders.
+type templateFile struct{ annotation, name, text string }
 
 // This golden is the component's declaration: every resource the default inputs register, with
 // the name and the parent each is given.
@@ -400,6 +408,26 @@ func TestEventStoreResolverRefusesInvalidInputs(t *testing.T) {
 		{"an empty client namespace list", func(a *A) { a.ClientNamespaces = []string{} }, "clientNamespaces", []string{"at least one namespace"}},
 		{"a client namespace with an uppercase letter", func(a *A) { a.ClientNamespaces = []string{"Dispatch"} }, "clientNamespaces", []string{`clientNamespaces[0] "Dispatch" must be a DNS label`}},
 		{"a repeated client namespace", func(a *A) { a.ClientNamespaces = []string{"dispatch", "dispatch"} }, "clientNamespaces", []string{`clientNamespaces[1] "dispatch" repeats clientNamespaces[0]`}},
+
+		{"replicas 0", func(a *A) { a.Replicas = pulumi.IntRef(0) }, "replicas", []string{"replicas 0 must be 1, 2 or 3"}},
+		{"replicas 4", func(a *A) { a.Replicas = pulumi.IntRef(4) }, "replicas", []string{"replicas 4 must be 1, 2 or 3"}},
+
+		{"a backup with no schedule", func(a *A) { backupOf(a).Schedule = "" }, "backup.schedule", []string{`backup.schedule ""`, "five fields"}},
+		{"a backup schedule of four fields", func(a *A) { backupOf(a).Schedule = "25 3 * *" }, "backup.schedule", []string{`backup.schedule "25 3 * *"`}},
+		{"a backup schedule with two spaces", func(a *A) { backupOf(a).Schedule = "25  3 * * *" }, "backup.schedule", []string{"single spaces"}},
+		{"a backup schedule naming a time zone", func(a *A) { backupOf(a).Schedule = "CRON_TZ=UTC 25 3 * * *" }, "backup.schedule", []string{`backup.schedule "CRON_TZ=UTC 25 3 * * *"`}},
+		{"an unknown macro", func(a *A) { backupOf(a).Schedule = "@fortnightly" }, "backup.schedule", []string{`backup.schedule "@fortnightly"`}},
+		{"keep 0", func(a *A) { backupOf(a).Keep = pulumi.IntRef(0) }, "backup.keep", []string{"backup.keep 0 must be between 1 and 1000"}},
+		{"keep 1001", func(a *A) { backupOf(a).Keep = pulumi.IntRef(1001) }, "backup.keep", []string{"backup.keep 1001"}},
+		{"a bucket and a location", func(a *A) { backupOf(a).Bucket = pulumi.String("example-backups") }, "backup.location", []string{"give one of them"}},
+		{"neither a bucket nor a location", func(a *A) { backupOf(a).Location = nil }, "backup.bucket", []string{"backup needs backup.bucket"}},
+		{"a location with a space", func(a *A) { backupOf(a).Location = str("us central1") }, "backup.location", []string{`backup.location "us central1"`}},
+		{"a prefix without its slash", func(a *A) { backupOf(a).Prefix = str("events") }, "backup.prefix", []string{`backup.prefix "events"`}},
+		{"a prefix starting with a slash", func(a *A) { backupOf(a).Prefix = str("/events/") }, "backup.prefix", []string{`backup.prefix "/events/"`}},
+		{"a prefix of dots", func(a *A) { backupOf(a).Prefix = str("../") }, "backup.prefix", []string{`backup.prefix "../"`}},
+		{"a prefix with a quote", func(a *A) { backupOf(a).Prefix = str("ev'ents/") }, "backup.prefix", []string{"backup.prefix"}},
+		{"an account id of five characters", func(a *A) { backupOf(a).AccountId = str("store") }, "backup.accountId", []string{`backup.accountId "store"`}},
+		{"a name too long for the account id", func(a *A) { a.Name = str(strings.Repeat("a", 24)); backupOf(a) }, "backup.accountId", []string{`id "` + strings.Repeat("a", 24) + `-backup"`, "set backup.accountId"}},
 	}
 	t.Logf("%d input(s) tried", len(rows))
 	for _, row := range rows {
@@ -415,6 +443,19 @@ func TestEventStoreResolverRefusesInvalidInputs(t *testing.T) {
 		})
 	}
 	require.NoError(t, gcp.ResolveEventStore(eventStoreArgs()))
+	// The remedies the refusals give resolve.
+	for name, edit := range map[string]func(*A){
+		"replicas 2":                     func(a *A) { a.Replicas = pulumi.IntRef(2) },
+		"replicas 3":                     func(a *A) { a.Replicas = pulumi.IntRef(3) },
+		"a macro":                        func(a *A) { backupOf(a).Schedule = "@daily" },
+		"a bucket alone":                 func(a *A) { backupOf(a).Location, backupOf(a).Bucket = nil, pulumi.String("example-backups") },
+		"a long name with an account id": func(a *A) { a.Name = str(strings.Repeat("a", 24)); backupOf(a).AccountId = str("store-backup") },
+		"a prefix of two segments":       func(a *A) { backupOf(a).Prefix = str("stores/events/") },
+	} {
+		args := eventStoreArgs()
+		edit(args)
+		require.NoError(t, gcp.ResolveEventStore(args), name)
+	}
 }
 
 // The constructor refuses an invalid input naming the component, before it registers anything.
@@ -462,7 +503,19 @@ func eventStoreSeedRows() []struct {
 		{"natsSeedSecretName", func(a *A, s string) { a.NatsSeedSecretName = strings.ToLower(s) }},
 		{"natsSeedSecretKey", func(a *A, s string) { a.NatsSeedSecretKey = s }},
 		{"clientNamespaces[1]", func(a *A, s string) { a.ClientNamespaces = []string{"dispatch", strings.ToLower(s)} }},
+		{"backup.schedule", func(a *A, s string) { backupOf(a).Schedule = s }},
+		{"backup.location", func(a *A, s string) { backupOf(a).Location = &s }},
+		{"backup.prefix", func(a *A, s string) { backupOf(a).Prefix = &s }},
+		{"backup.accountId", func(a *A, s string) { backupOf(a).AccountId = &s }},
 	}
+}
+
+// backupOf is a's backup, made with a schedule and a location first if a has none.
+func backupOf(a *gcp.EventStoreArgs) *gcp.EventStoreBackupArgs {
+	if a.Backup == nil {
+		a.Backup = &gcp.EventStoreBackupArgs{Schedule: "25 3 * * *", Location: pulumi.StringRef("us-central1")}
+	}
+	return a.Backup
 }
 
 // A seed in any plain string input is refused naming the input by its path, never its value,
@@ -483,19 +536,25 @@ func TestEventStoreRefusesASeedInAnyPlainInput(t *testing.T) {
 }
 
 // Every string input has a seed row, or is an Input checked once it resolves, so a new input
-// cannot go unchecked.
+// cannot go unchecked; an object input's fields each by their path.
 func TestEventStoreHasASeedRowForEveryStringInput(t *testing.T) {
 	t.Parallel()
 	var want []string
-	typ := reflect.TypeFor[gcp.EventStoreArgs]()
-	for i := range typ.NumField() {
-		f := typ.Field(i)
-		if f.Type == reflect.TypeFor[*int]() {
-			continue
+	var fields func(typ reflect.Type, prefix string)
+	fields = func(typ reflect.Type, prefix string) {
+		for i := range typ.NumField() {
+			f := typ.Field(i)
+			name, _, _ := strings.Cut(f.Tag.Get("pulumi"), ",")
+			switch {
+			case f.Type == reflect.TypeFor[*int]():
+			case f.Type.Kind() == reflect.Pointer && f.Type.Elem().Kind() == reflect.Struct:
+				fields(f.Type.Elem(), prefix+name+".")
+			default:
+				want = append(want, prefix+name)
+			}
 		}
-		name, _, _ := strings.Cut(f.Tag.Get("pulumi"), ",")
-		want = append(want, name)
 	}
+	fields(reflect.TypeFor[gcp.EventStoreArgs](), "")
 	got := slices.Clone(eventStoreResolvedSeedInputs)
 	for _, row := range eventStoreSeedRows() {
 		input, _, _ := strings.Cut(row.path, "[")
