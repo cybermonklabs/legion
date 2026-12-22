@@ -254,7 +254,13 @@ func (e *Engine) EnterStep(ctx context.Context, tx pgx.Tx, issue record.Issue, i
 		obligationGeneration: m.obligationGeneration,
 		start: record.WaitedStart{StartReport: startReport(issue, handoff, priorReportsOf(s.walk)), StartReason: withCarried(reason, runs.carried[issue.Key+"/"+id]),
 			StepWaitFrom: from, StartMovedBack: movedBack, AgentWaitEffect: agentWaitEffectOf(owed), AgentWaitSince: agentWaitSince}}
-	return true, e.startMove(ctx, tx, s, pr, move)
+	if err := e.startMove(ctx, tx, s, pr, move); err != nil {
+		return true, err
+	}
+	if movedBack {
+		return true, e.subWorkflowChanged(ctx, tx, issue.Key)
+	}
+	return true, nil
 }
 
 // coreTrigger is the trigger of the engine's table a move the core chose names in the engine's
@@ -359,8 +365,10 @@ func (e *Engine) PutTaskStanding(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
-	_, err = e.putScope(ctx, tx, &s)
-	return err
+	if _, err = e.putScope(ctx, tx, &s); err != nil {
+		return err
+	}
+	return e.subWorkflowChanged(ctx, tx, issue.Key)
 }
 
 // StartReady starts each task of issue's plan that waits and whose needs are done (startReady),

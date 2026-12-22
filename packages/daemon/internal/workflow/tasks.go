@@ -11,15 +11,27 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// needsDone says whether each need finished its own steps. Runs admitted before attestation
-// retain the earlier rule, which requires final done.
-func needsDone(stored *record.StoredPlan, task record.PlanTask) bool {
+func needsDone(stored *record.StoredPlan, task record.PlanTask, bindings map[string]record.SubWorkflow) bool {
 	for _, need := range task.Needs {
-		if row, ok := stored.TaskOf(need); !ok || row.State != record.TaskDone && !(stored.TaskAttestations && row.State == record.TaskPassed) {
+		if !record.TaskWorkReady(stored, need, bindings) {
 			return false
 		}
 	}
 	return true
+}
+
+func readyToStart(stored *record.StoredPlan, row record.PlanTask, bindings map[string]record.SubWorkflow) bool {
+	if row.State != record.TaskWaiting || !needsDone(stored, row, bindings) {
+		return false
+	}
+	if binding := bindings[row.Task]; !binding.View && binding.Started && len(stored.Steps[row.Task]) == 0 {
+		return false
+	}
+	if row.PartOf == "" {
+		return true
+	}
+	group, ok := stored.TaskOf(row.PartOf)
+	return ok && group.Place.Started()
 }
 
 // tasksWaitingOn is each task of stored, the plan of a run, that needs task, directly or through
@@ -102,9 +114,16 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if stored == nil {
 		return nil
 	}
+	if binding, found, err := e.store.SubWorkflowOf(ctx, tx, issue.Key); err != nil || found && !binding.View && !binding.Started {
+		return err
+	}
+	bindings, err := record.TaskBindings(ctx, tx, e.store, stored)
+	if err != nil {
+		return err
+	}
 	var ready []string
 	for _, row := range stored.Tasks {
-		if row.State == record.TaskWaiting && needsDone(stored, row) {
+		if readyToStart(stored, row, bindings) {
 			ready = append(ready, row.Task)
 		}
 	}
@@ -147,7 +166,25 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		written = *now
 		return nil
 	}
-	for _, id := range ready {
+	queueParts := func(group string) {
+		for _, row := range stored.Tasks {
+			if row.PartOf == group && readyToStart(stored, row, bindings) && !slices.Contains(ready, row.Task) {
+				ready = append(ready, row.Task)
+			}
+		}
+	}
+	for i := 0; i < len(ready); i++ {
+		id := ready[i]
+		if binding, bound := bindings[id]; bound && !binding.View {
+			if !binding.Started {
+				if err := e.store.MarkSubWorkflowStarted(ctx, tx, binding.Child); err != nil {
+					return err
+				}
+			}
+			if len(stored.Steps[id]) == 0 {
+				continue
+			}
+		}
 		s, ok := scopeOn(written, stored, id)
 		if !ok {
 			return fmt.Errorf("start task %s of %s: its plan holds no such task", id, issue.Key)
@@ -190,6 +227,7 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 				if err := readAgain(); err != nil {
 					return err
 				}
+				queueParts(id)
 				continue
 			}
 		}
@@ -198,6 +236,9 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 		written, stored = moved, s.plan
+		if len(s.walk.Steps) > 0 && s.walk.Steps[0].Role == "sub-owner" {
+			queueParts(id)
+		}
 		// The role the start starts, read after arrive, on the walk moveTask moved to the task's
 		// first step: the role that step names (Walk.endingRole), at step a role the issue's plan
 		// defines, as transition reads the role it starts.

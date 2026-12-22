@@ -80,7 +80,8 @@ type specs struct {
 	// which resolveClaimRole reads once for a launch: a role the plan defines that is none of
 	// Legion's launches with the plan's prompt and model. Nil in a test whose specs literal leaves
 	// it out, and such a specs launches no role of a plan.
-	planRole planRoleReader
+	planRole     planRoleReader
+	subOwnerRole subOwnerRoleReader
 	// variants is every arm of a declared experiment the claim's unit was drawn into and that
 	// reaches the claim's role, in the order the project's file declares the experiments, and
 	// the daemon's own copies of the instructions those arms name (launchVariants, over the
@@ -321,7 +322,7 @@ func (s specs) resolveRole(ctx context.Context, c supervise.Claim) (claimRole, e
 // of its own plan keeps its owner's claim) changes this body; a release that changes which role
 // owns a plan changes claim.OwnsPlan, whose comment names everything that reads it.
 func OwnsPlan(c supervise.Claim) bool {
-	return claim.OwnsPlan(c.Role)
+	return claim.OwnsPlan(c.Role) || c.Role == claim.RoleSubOwner
 }
 
 // workerSpawnSpec is SpawnSpec's own build for every claim but the controller's. It resolves the
@@ -374,7 +375,18 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
-	promptPaths, err := s.rolePromptPaths(c, resolved, repositoryRole.Mode)
+	var subOwner subOwnerPrompt
+	if (c.Role == claim.RoleArchitect || c.Role == claim.RoleSubOwner) && s.subOwnerRole != nil {
+		if subOwner, err = s.subOwnerRole(ctx, c); err != nil {
+			return runtime.SpawnSpec{}, fmt.Errorf("read the sub-owner prompt for %s: %w", c.Token, err)
+		}
+	}
+	var promptPaths []string
+	if subOwner.role != "" {
+		promptPaths, err = s.subOwnerPromptPaths(c, subOwner)
+	} else {
+		promptPaths, err = s.rolePromptPaths(c, resolved, repositoryRole.Mode)
+	}
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
@@ -1018,6 +1030,29 @@ func (s specs) rolePromptPaths(c supervise.Claim, resolved claimRole, mode promp
 		})
 	}
 	return nil, fmt.Errorf("the role prompt of %s: the plan of %s does not define the role %s", c.Token, c.Issue, c.Role)
+}
+
+func (s specs) subOwnerPromptPaths(c supervise.Claim, owner subOwnerPrompt) ([]string, error) {
+	return s.overridden(c, func() ([]string, error) {
+		var file string
+		_, configured := s.rolePromptFiles[owner.role]
+		switch {
+		case owner.text != "":
+			var err error
+			file, err = writePlanRolePrompt(s.stateDir, c.Token, owner.text, s.paneModes)
+			if err != nil {
+				return nil, err
+			}
+		case configured:
+			file = config.RolePromptCopy(s.stateDir, owner.role)
+		}
+		if file != "" {
+			parts, err := s.prompts.ComposeSubOwnerWithPrompt(file)
+			return parts.RolePromptPaths, err
+		}
+		parts, err := s.prompts.ComposeSubOwner(owner.role)
+		return parts.RolePromptPaths, err
+	})
 }
 
 // overridden is the operator's prompt kept for c under the state directory (rolePromptPath),

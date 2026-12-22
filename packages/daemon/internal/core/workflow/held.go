@@ -124,7 +124,7 @@ func (st *stepping) tellPullRequestAtAnotherHead(t Task, stands Phase, row Row, 
 	} else {
 		why = stepPullRequestAtAnotherHeadWords(t.ID, row, pr)
 	}
-	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: st.s.Owner, Kind: NoticePullRequestMissing, Task: t.ID, Place: t.At, Why: why}})
+	st.emit(Effect{Kind: EffectNotice, Notice: Notice{To: ownerOfTask(st.s, t), Kind: NoticePullRequestMissing, Task: t.ID, Place: t.At, Why: why}})
 }
 
 // OwnsPullRequest says whether pr, a pull request event's, is the task's own pull request: the one

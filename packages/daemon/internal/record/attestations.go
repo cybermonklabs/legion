@@ -292,6 +292,25 @@ func (p *StoredPlan) ReadInputs(task string, evidence []Attestation) (map[string
 	if !ready {
 		return nil, false
 	}
+	if steps := p.Steps[task]; len(steps) > 0 && steps[0].Role == "sub-owner" {
+		for _, part := range p.Tasks {
+			if part.PartOf != task || slices.ContainsFunc(p.Tasks, func(other PlanTask) bool {
+				return other.PartOf == task && slices.Contains(other.Needs, part.Task)
+			}) {
+				continue
+			}
+			if heads, bound := p.SubWorkflowInputs[part.Task]; bound {
+				if len(heads) == 0 {
+					return nil, false
+				}
+				for repo, head := range heads {
+					inputs["sub-workflow:"+part.Task+":"+repo] = head
+				}
+			} else if part.PassedHead != "" {
+				inputs[part.Task] = part.PassedHead
+			}
+		}
+	}
 	maps.Copy(inputs, p.NeededAttestationHeads(task, evidence))
 	return inputs, true
 }

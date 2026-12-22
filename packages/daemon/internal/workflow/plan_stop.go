@@ -533,7 +533,11 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 			return err
 		}
 	}
-	if !needsDone(s.plan, row) {
+	bindings, err := record.TaskBindings(ctx, tx, e.store, s.plan)
+	if err != nil {
+		return err
+	}
+	if !needsDone(s.plan, row, bindings) {
 		if _, err := e.waitAtNoAct(ctx, tx, &s, reason); err != nil {
 			return err
 		}

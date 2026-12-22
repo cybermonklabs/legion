@@ -5,12 +5,20 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
 
 // The deployment's plan guidance reaches the composed prompt of each owner, a tree's root
@@ -38,12 +46,34 @@ func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 		t.Fatalf("WriteDeploymentInstructions: %v", err)
 	}
 	instructions := config.DeploymentInstructionsCopy(stateDir)
+	st := testpg.CloneStore(t, "legion_guidance_sub_owner")
+	records := record.NewStore()
+	if err := store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		const project, parent, child = "S1", "S1-2", "S1-3"
+		for _, key := range []string{"S1-1", parent, child} {
+			if err := recordtest.WriteIssue(ctx, tx, records, record.Issue{Key: key, Tree: "S1-1", Project: project, Generation: 1,
+				Title: key, Phase: phase.Step, Status: "in_progress", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}); err != nil {
+				return err
+			}
+		}
+		plan := record.PlanVersion{Issue: parent, Generation: 1, Version: 1, ArtifactID: "plan", Source: record.PlanSourceOwner, GivenAt: time.Now().UTC()}
+		if err := records.PutPlan(ctx, tx, plan, []record.PlanTask{
+			{Issue: parent, Generation: 1, PlanVersion: 1, Task: "bound", BlockID: "bound", Owner: "tester", State: record.TaskWaiting},
+			{Issue: parent, Generation: 1, PlanVersion: 1, Task: "inline", BlockID: "inline", Owner: "planner", State: record.TaskWaiting},
+		}, []record.PlanStep{{Issue: parent, Generation: 1, Task: "inline", Position: 1, Role: "sub-owner", Agent: "sub-owner-2"}}); err != nil {
+			return err
+		}
+		return records.PutSubWorkflows(ctx, tx, parent, 1, []record.SubWorkflow{{Issue: parent, Generation: 1, Task: "bound", Child: child, Owner: "tester"}})
+	}); err != nil {
+		t.Fatal(err)
+	}
+	readSubOwner := subOwnerRoleOf(st)
 	builds := []struct {
 		name string
 		s    specs
 	}{
-		{"with", specs{stateDir: stateDir, project: "s1", prompts: composer, instructions: instructions, planGuidance: guidance, appOwners: noAppOwners}},
-		{"without", specs{stateDir: stateDir, project: "s1", prompts: composer, instructions: instructions, appOwners: noAppOwners}},
+		{"with", specs{stateDir: stateDir, project: "s1", prompts: composer, instructions: instructions, planGuidance: guidance, appOwners: noAppOwners, subOwnerRole: readSubOwner}},
+		{"without", specs{stateDir: stateDir, project: "s1", prompts: composer, instructions: instructions, appOwners: noAppOwners, subOwnerRole: readSubOwner}},
 	}
 	launches := []struct {
 		name, issue string
@@ -52,6 +82,8 @@ func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 	}{
 		{"the root architect", "S1-1", claim.RoleArchitect, true},
 		{"a sub-architect", "S1-2", claim.RoleArchitect, true},
+		{"an inline sub-owner", "S1-2", claim.RoleSubOwner, true},
+		{"a bound child's architect", "S1-3", claim.RoleArchitect, true},
 		{"the planner", "S1-2", claim.RolePlanner, false},
 		{"the implementer", "S1-2", claim.RoleImplementer, false},
 		{"the tester", "S1-2", claim.RoleTester, false},
@@ -63,7 +95,13 @@ func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 		composed[build.name] = map[string]string{}
 		for _, launch := range launches {
 			t.Run(build.name+"/"+launch.name, func(t *testing.T) {
-				token, err := claim.NewToken("s1", launch.issue, launch.role)
+				makeToken := claim.NewToken
+				if launch.role == claim.RoleSubOwner {
+					makeToken = func(project, issue string, _ claim.Role) (claim.Token, error) {
+						return claim.AgentToken(project, issue, "sub-owner-2")
+					}
+				}
+				token, err := makeToken("s1", launch.issue, launch.role)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -76,6 +114,11 @@ func TestOnlyAnOwnersPromptHoldsThePlanGuidance(t *testing.T) {
 					t.Fatalf("ComposePrompt: %v", err)
 				}
 				composed[build.name][launch.name] = text
+				if launch.name == "an inline sub-owner" || launch.name == "a bound child's architect" {
+					if !strings.Contains(text, "# The sub-owner of a task") || strings.Contains(text, "# The architect of a child") {
+						t.Fatalf("the launch for %s did not compose the sub-owner's prompt", launch.name)
+					}
+				}
 				guided := build.name == "with" && launch.owner
 
 				if !launch.owner && !strings.Contains(text, deployment) {

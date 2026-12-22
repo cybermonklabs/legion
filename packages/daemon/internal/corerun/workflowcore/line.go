@@ -45,13 +45,14 @@ func linesOf(stored *record.StoredPlan) []line {
 	if stored == nil {
 		return []line{{steps: record.TodaysSteps, phases: phase.Order}}
 	}
-	merging, one := stored.MergingTask()
+	_, one := stored.MergingTask()
 	named := slices.ContainsFunc(stored.Tasks, func(task record.PlanTask) bool { return task.VerifyingOver })
 	lines := make([]line, len(stored.Tasks))
 	for i, task := range stored.Tasks {
 		steps := stored.Steps[task.Task]
-		merges := task.Task == merging || task.VerifyingOver ||
-			!one && (task.Place.Kind == record.PlaceMerge || task.Place.Kind == record.PlaceRetro)
+		_, bound := stored.SubWorkflowInputs[task.Task]
+		merges := !bound && len(steps) != 0 && (stored.TaskMerges(task.Task) || task.VerifyingOver ||
+			!one && (task.Place.Kind == record.PlaceMerge || task.Place.Kind == record.PlaceRetro))
 		phases := record.Line(steps, merges)
 		if merges && stored.RetroBesideMerge {
 			phases = append(record.Line(steps, false), phase.Merging)
