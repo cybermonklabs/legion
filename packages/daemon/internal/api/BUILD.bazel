@@ -119,6 +119,7 @@ go_library(
         "contract_20261220050804_blocked-cycle-and-merge-read.go",
         "contract_20261220062702_plan-sinks-hold.go",
         "contract_20261220074923_behind-attesting-read.go",
+        "contract_20261220091612_pause-stopped-pod-confirmation.go",
         "contract_20261220155657_claim-identities.go",
         "contract_20261220172023_sha256-defect-heads.go",
         "contract_20261220174136_installation-wide-github-credentials.go",

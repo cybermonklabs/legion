@@ -51,7 +51,7 @@ func TestThePausesCatchUpAsksOnlyTheStopsItHasNotAsked(t *testing.T) {
 	// The implementer stops; a role the boot finds live — its claim written live since the pause
 	// read the claims — has never been asked.
 	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := RecordPauseStoppedTx(ctx, tx, pause, implementer, pausedAt.Add(time.Minute), false)
+		_, err := RecordPauseStoppedTx(ctx, tx, pause, implementer, "", pausedAt.Add(time.Minute), false)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -188,7 +188,7 @@ func TestAPauseStopRecordedAgainKeepsItsOneRow(t *testing.T) {
 		var first bool
 		if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			first, err = RecordPauseStoppedTx(ctx, tx, pause, stop, pausedAt.Add(time.Minute), owed)
+			first, err = RecordPauseStoppedTx(ctx, tx, pause, stop, "", pausedAt.Add(time.Minute), owed)
 			return err
 		}); err != nil {
 			t.Fatalf("record the stop of %s: %v", stop.Claim, err)
