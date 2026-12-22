@@ -31,7 +31,8 @@ export function liveEditorSchema(): EditorSchema {
     'meta[name="dispatch-create-task-pull-request"]'
   )?.content;
   if (mode === "on") return compiledEditorSchema;
-  return (stagedEditorSchema ??= stageTaskPullRequest());
+  stagedEditorSchema ??= stageTaskPullRequest();
+  return stagedEditorSchema;
 }
 
 function stageTaskPullRequest(): EditorSchema {

@@ -25,7 +25,7 @@ import {
 import { installedSchema, shippedTaskPullRequest } from "./block-schema";
 import { connectedDot, documentEditor, paste, pickVersion, typeAtEnd } from "./editor";
 import { harnessListeners, harnessSigningKey } from "./harness-listeners";
-import { stackValue, stacksVariable } from "./harness-ports";
+import { stacksVariable, stackValue } from "./harness-ports";
 import { type Harness, startHarness } from "./harness-start";
 import { withDatabase } from "./pg-url";
 import { dropDatabase, sql, sqlAt } from "./psql";
@@ -659,7 +659,9 @@ test("a task pull request survives a prose edit, and a paste puts one into a new
     try {
       await paste(writer, {
         html: "",
-        text: markdown.replace("#imported", "#pasted").replace("acme/widgets#41", "acme/widgets#42"),
+        text: markdown
+          .replace("#imported", "#pasted")
+          .replace("acme/widgets#41", "acme/widgets#42"),
       });
       await expect
         .poll(() => taskPullRequests(writer))
