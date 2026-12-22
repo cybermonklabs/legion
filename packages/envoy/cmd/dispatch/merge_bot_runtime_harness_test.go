@@ -519,8 +519,9 @@ func startMergeBotRuntime(t *testing.T, mode string, scenario runtimeScenario) *
 		}
 		h.binary, declaredServer = runtimeDeclaredBinary(t, "DISPATCH_MERGE_BOT_RUNTIME_BUILDS", server)
 		if !declaredServer || *mergeBotRuntimeControl != "" {
-			flags = append([]string{"-ldflags", "-X main.buildCommit=" + h.origin.Git(t, h.root, "rev-parse", "HEAD")}, flags...)
-			h.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch-merge-bot-runtime", Flags: flags})
+			command := cmdtest.StampedCommand("envoy-dispatch-merge-bot-runtime", h.origin.Git(t, h.root, "rev-parse", "HEAD"), serverTag)
+			command.Flags = append(command.Flags, flags...)
+			h.binary = cmdtest.BuildCommand(t, command)
 		}
 	}
 	// The case's one Dispatch process slot (dispatchSlots), reserved before the server starts: the

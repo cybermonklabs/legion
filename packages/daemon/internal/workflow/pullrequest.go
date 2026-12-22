@@ -536,7 +536,7 @@ func (e *Engine) ownPullRequestReady(ctx context.Context, tx pgx.Tx, s TaskScope
 	if err != nil {
 		return err
 	}
-	return e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, own, tells, at)
+	return pastTheSinksHold(e.coreEvents.PullRequest(ctx, tx, s.issue.Key, pullRequestEventKey(kind, pr, at), s.taskID.String(), pr, own, tells, at))
 }
 
 // ownOfTask says whether pr is the pull request of s's applicable run, or the task's
@@ -1125,6 +1125,18 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	}
 	if !own {
 		if err := e.mergedNotOwn(ctx, tx, s, pr, prior); err != nil {
+			return intake.Result{}, err
+		}
+		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
+	}
+	// The task's own pull request merged while its issue is held for its plan's tasks that no task
+	// needs, the task at its merge (record.SinksHold): the merge is that task's alone, and the issue
+	// stays held for the version its architect registers (takeHeldTaskMerge). The merged branch
+	// still ends the stacked-check wait of another issue whose own pull request merged into it, as
+	// every other path of this handler ends with (openStackedChecks): that wait is no part of this
+	// issue's hold, and nothing else opens it.
+	if _, held := record.SinksHold(*issue, s.plan); held && s.walk.Place.Kind == record.PlaceMerge {
+		if err := e.takeHeldTaskMerge(ctx, tx, s, *pr); err != nil {
 			return intake.Result{}, err
 		}
 		return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
@@ -1810,13 +1822,7 @@ func (e *Engine) takeMerge(ctx context.Context, tx pgx.Tx, s TaskScope, pr, appl
 	if err != nil {
 		return nil, err
 	}
-	// Choose the row from the whole issue entering verifying with no hold, as storeEnteredWait
-	// reads it after the move's write. In merging it is still accepted (record.Accepted), which
-	// hides an admitted descendant (record.HeldUnderAccepted) that must count on entry into verifying.
-	// Read from this entry's time, so no read made before the merge counts (D4).
-	entering := s.issue
-	entering.Phase, entering.Hold = phase.Verifying, nil
-	chosen, err := e.closeWaitFrom(ctx, tx, entering, now)
+	chosen, err := e.closeWaitFrom(ctx, tx, s.issue, now)
 	if err != nil {
 		return nil, err
 	}
