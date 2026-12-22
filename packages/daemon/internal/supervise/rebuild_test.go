@@ -959,16 +959,16 @@ func TestNothingReadsARefusedDecisionBeforeTheRead(t *testing.T) {
 			name: "a refused provider-error turn that reaches the run's count", claim: queuedClaim(),
 			decide: func(_ *testing.T, h *harness, refuse func(func(string, Claim) bool)) error {
 				h.reach(StateIdle)
-				for turn := 1; turn < providerErrorRunTold; turn++ {
+				for turn := 1; turn < ProviderErrorRunTold; turn++ {
 					h.pluginTurn(uint64(turn), true, 529)
 				}
 				refuse(refuseMethod("PutClaim"))
-				return h.handle(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: providerErrorRunTold,
+				return h.handle(RequestTurnOutcome{Claim: h.token, Generation: h.generation(), Sequence: ProviderErrorRunTold,
 					Refused: true, HTTPStatus: 529, Unprompted: true, Message: "529 the provider refused the reminder's turn"})
 			},
 			then: func(t *testing.T, h *harness, told func() heard) {
 				h.advance(testProbe)
-				h.pluginTurn(providerErrorRunTold+1, true, 529)
+				h.pluginTurn(ProviderErrorRunTold+1, true, 529)
 				if got := told().providerErrors; got != 1 {
 					t.Errorf("after the window the next provider-error turn left the run handed on %d times, want once", got)
 				}

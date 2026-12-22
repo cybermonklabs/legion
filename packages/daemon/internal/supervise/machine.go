@@ -792,7 +792,7 @@ type Claim struct {
 	// window holds and is new to the window and of the generation the claim runs now
 	// (turnOutcome). A result of a prompt whose turn ran, with no error object, ends it unless the
 	// window's newest report is a refused report numbered after its turn (promptResulted,
-	// refusedTurnAfter). At providerErrorRunTold the run is handed once
+	// refusedTurnAfter). At ProviderErrorRunTold the run is handed once
 	// to Deps.ProviderErrorRunReached, and not again until the run is back at zero: a turn with no
 	// error, a compaction that compacted the session (compactEnded) or a forgotten session
 	// (forgetStored) puts it there. It bounds nothing: R2 of dispatch://INFRA-956 forbids an
@@ -1692,7 +1692,7 @@ type Deps struct {
 	// machine's decision, so it returns at once and writes its row elsewhere.
 	StallBackstopped func(c Claim, stop StallBackstopStop)
 	// ProviderErrorRunReached is told of a claim whose turns have ended in a provider error
-	// providerErrorRunTold times in a row, once per run, with the reason whoever it tells is
+	// ProviderErrorRunTold times in a row, once per run, with the reason whoever it tells is
 	// given: the model, and the HTTP status the provider answered where it answered one, in
 	// words built from structured fields alone. The claim carries the issue and the role. nil
 	// tells nobody, as it does for TaskConfirmed above. It is called inside the machine's

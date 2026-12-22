@@ -934,9 +934,12 @@ its session that ran (`legion claims compact`, or the controller's `compact`; on
 or skipped resets nothing, since the session is as it was), and when the claim's recorded session
 is left behind, by `legion claims retry --fresh-session` or the controller's `fresh_session`.
 Only after one of those can the same claim report another run. Each affected claim tells its
-architect separately. The controller's notice lists the agents whose runs reached six during the
-same reporting interval (one outbox sweep, normally 30 seconds). A report after that interval goes
-in another notice. If the daemon restarts before the notice goes out, the outbox keeps the list.
+architect separately. The controller is told once for each outage: its notice lists the agents
+whose runs reached six during the same reporting interval (one outbox sweep, normally 30 seconds).
+A run that reaches six later, while a run the notice named has not ended, tells the controller
+nothing more. Once every run the notice named has ended, the next run to reach six is a new outage
+and goes in a new notice. If the daemon restarts before the notice goes out, the outbox keeps the
+list.
 
 **When the store refuses a write of a claim**, the daemon tells once, as
 `claim-write-refused on <KEY>`, with the claim's role and generation, the store call, the state the

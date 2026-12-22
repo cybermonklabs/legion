@@ -304,7 +304,7 @@ func TestAnAgentWhoseResultsRunNoTurnAndNameNoTurnOfItsOwnIsStillRetired(t *test
 // again; the shim forgot the delivery at the error result, so that prompt reaches Oh My Pi. The
 // claim used to go idle holding nothing, and only an edit of the daemon's store gave the work
 // back. providererror_test.go holds the ladder, the decision and the notice at
-// providerErrorRunTold; this case holds the one line of promptResulted that stopped retiring.
+// ProviderErrorRunTold; this case holds the one line of promptResulted that stopped retiring.
 func TestATurnWhoseWorkEndedInAProviderErrorDoesNotRetireItsTask(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

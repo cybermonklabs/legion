@@ -22,10 +22,10 @@ const (
 	// from [step/2, step] and caps at 32 times its base, which this ladder's exactness forbids.
 	promptRetryFirst = 30 * time.Second
 	promptRetryMax   = 10 * time.Minute
-	// providerErrorRunTold is the run of provider-error turns at which the run is handed, once, to
+	// ProviderErrorRunTold is the run of provider-error turns at which the run is handed, once, to
 	// Deps.ProviderErrorRunReached. There is no hold and no attempt limit behind it: a chain's
 	// bottom refusing deterministically costs one request every promptRetryMax.
-	providerErrorRunTold = 6
+	ProviderErrorRunTold = 6
 )
 
 // This code can arrive in a failed prompt (StreamPromptResult.Code, shimwire.PromptError.Code)
@@ -45,7 +45,7 @@ const (
 	// pinned tag).
 	// So it goes on the ladder whatever its status (classifyProviderError), on the result of a
 	// prompt's turn and on the report of a turn that ran none alike, and the cause names it, so the
-	// notice at providerErrorRunTold says which refusal the run is made of.
+	// notice at ProviderErrorRunTold says which refusal the run is made of.
 	//
 	// A daemon before this one failed the claim under CauseCyberPolicy instead and held it for a
 	// decision. Migration 20261205174728_release_cyber_policy_holds released every claim so held:
@@ -97,7 +97,7 @@ func promptRetryDelay(attempt int) time.Duration {
 //
 // The cause is named once here and handed to whoever writes it down, since one failed turn has
 // one cause and the words are the same in the claim's failure, in the prompt the task goes
-// behind and in the notice at providerErrorRunTold.
+// behind and in the notice at ProviderErrorRunTold.
 func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) error {
 	beforeClean := r.TurnSequence != 0 && m.cleanTurnAfter(TurnOutcome{Generation: m.claim.Generation, Sequence: r.TurnSequence})
 	cause, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
@@ -124,7 +124,7 @@ func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) err
 // again, since whatever the claim owes, this turn did not carry it, and the reminder that started
 // it keeps its own pace (packages/pi-shared/src/phase-reminder.ts). So a refusal that can clear, or
 // whose report carries no status, is counted and written down and nothing more, and the notice at
-// providerErrorRunTold says that nothing is sent again. The cause is built from the status and the
+// ProviderErrorRunTold says that nothing is sent again. The cause is built from the status and the
 // class the report carries (Code, pi-legion's reading of the refusal with the host's own
 // classifier), so a cyber-policy refusal is named here and fails nothing, as its prompt's result
 // would, and the notice names no model, since a report carries none. Whether the report failed
@@ -135,7 +135,7 @@ func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) err
 // refusal (packages/pi-legion/src/turn-outcome.ts), so the next turn's clean report can arrive
 // first, and the run that refusal was part of ended at that clean turn. Such a refusal adds nothing
 // to ProviderErrorRun and tells nothing (beforeCleanTurn), so it starts no run again that the clean
-// report put back to zero, and a run already at providerErrorRunTold is not told twice. It is
+// report put back to zero, and a run already at ProviderErrorRunTold is not told twice. It is
 // classified, logged, charged and written as any other, and one that cannot clear still fails the
 // claim.
 func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome) error {
@@ -177,7 +177,7 @@ type providerErrorTurn struct {
 // providerErrorTurnEnded is what every turn that ended in a provider error does, whatever ran it
 // (providerErrored, unpromptedTurnEnded), so that both kinds make the claim's one run: the error
 // classified once from the status and the class alone (classifyProviderError), one more turn in
-// the run and the notice at providerErrorRunTold (tellOfProviderErrors), both skipped for a turn
+// the run and the notice at ProviderErrorRunTold (tellOfProviderErrors), both skipped for a turn
 // that ran before a clean turn whose report has arrived (t.beforeCleanTurn), the warning line,
 // then t.before, then the charge of runtime.OutcomeProviderError, which the one policy waives for
 // both kinds (chargePrompt, Charges), and, for an error that cannot clear, the claim's failure
@@ -292,7 +292,7 @@ func providerErrorTask(cause string) string {
 }
 
 // tellOfProviderErrors hands the claim's run of provider-error turns to
-// Deps.ProviderErrorRunReached, once, when it reaches providerErrorRunTold. The run goes on past
+// Deps.ProviderErrorRunReached, once, when it reaches ProviderErrorRunTold. The run goes on past
 // it, and another notice can go only after the run is back at zero (Claim.ProviderErrorRun says
 // what puts it there). Who is told is that callback's to decide (internal/daemon's
 // providerErrorRunReached). It is a notice rather than a hold, and it ends no run: R2 forbids an
@@ -307,7 +307,7 @@ func providerErrorTask(cause string) string {
 // over the row, whose run is one turn short of the count, so the next such turn reaches the count
 // again and tells the run once.
 func (m *Machine) tellOfProviderErrors(model, cause, next string) {
-	if m.claim.ProviderErrorRun != providerErrorRunTold || m.deps.ProviderErrorRunReached == nil {
+	if m.claim.ProviderErrorRun != ProviderErrorRunTold || m.deps.ProviderErrorRunReached == nil {
 		return
 	}
 	on := ""
@@ -319,7 +319,7 @@ func (m *Machine) tellOfProviderErrors(model, cause, next string) {
 }
 
 // providerErrorNotice is the notice of a run of provider-error turns that reached
-// providerErrorRunTold, held for the claim write that records the run's count (afterRecord.told):
+// ProviderErrorRunTold, held for the claim write that records the run's count (afterRecord.told):
 // the claim as the turn that reached the count left it, the model the failed request went to, and
 // the reason whoever is told is given (tellOfProviderErrors).
 type providerErrorNotice struct {

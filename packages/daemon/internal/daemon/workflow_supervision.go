@@ -347,8 +347,9 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 //     (record.NoticeStartsAtParent) and the controller.
 //
 // The machine decides when a claim has reached the threshold. Its architect gets one notice for
-// that claim. The controller receives one notice naming the claims reported within one outbox
-// sweep interval. The architect's notice and the controller's membership commit together.
+// that claim. The controller receives one notice for each outage, naming the claims reported
+// within one outbox sweep interval; a run reported while a run that notice named still stands
+// tells it nothing more. The architect's notice and the controller's membership commit together.
 // The callback runs inside the machine's decision, so the transaction runs in its own goroutine.
 func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason string) {
 	if c.Issue == "" || w.admission == nil || !claim.KeyOfProject(w.dispatchProject, c.Issue) {
@@ -384,10 +385,10 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 }
 
 // collectProviderErrors names c in the project's controller notice of provider errors, which
-// collects the claims reported within one outbox sweep interval (record.Store's
-// CollectProviderError, which holds the batch's lookup and its locked rewrite). It tells nothing
-// while no controller is registered. The fact serializer orders the callbacks, so two of them
-// never both find no notice and each open one.
+// collects the claims reported within one outbox sweep interval, once for each outage (record.Store's
+// CollectProviderError, which holds the batch's lookup, its locked rewrite and the outage's test). It
+// tells nothing while no controller is registered. The fact serializer orders the callbacks, so two
+// of them never both find no notice and each open one.
 func (w *workflowRuntime) collectProviderErrors(ctx context.Context, tx pgx.Tx, c supervise.Claim, notice record.Notice) error {
 	session, err := w.records.ControllerSession(ctx, tx, w.dispatchProject)
 	if err != nil || session == "" {

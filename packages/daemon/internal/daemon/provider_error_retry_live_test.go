@@ -106,7 +106,7 @@ const (
 )
 
 // ladderSends is how many times the daemon sends the ladder's task: the first send and five
-// re-sends, so the sixth turn's error is the one that reaches providerErrorRunTold and tells the
+// re-sends, so the sixth turn's error is the one that reaches ProviderErrorRunTold and tells the
 // issue's architect and the project's controller.
 const ladderSends = 6
 

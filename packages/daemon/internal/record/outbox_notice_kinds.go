@@ -96,7 +96,9 @@ func (n ControllerNotice) validateObligation() error {
 // two kinds of these that an architect is told as well, in a notice row of its own, with
 // claim-write-refused below (validNoticeKinds; the daemon's providerErrorRunReached says which
 // architect, and for which run none). The controller's row names every claim whose run reached
-// the count within one outbox sweep interval (ProviderErrors; the daemon's collectProviderErrors).
+// the count within one outbox sweep interval (ProviderErrors; the daemon's collectProviderErrors),
+// once for each outage: a run reported while a run a notice named still stands joins no new notice
+// (record.Postgres.CollectProviderError, outageTold).
 // A tree-stalled notice names a root of the daemon's own
 // whose tree has stopped: nothing of the tree has moved for longer than
 // `stalled_tree_notice_hours`, no claim of it is at work, and it does not wait by design (admit's

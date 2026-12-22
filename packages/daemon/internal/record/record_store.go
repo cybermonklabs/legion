@@ -1728,8 +1728,11 @@ type Store interface {
 	// payload would change what its outbox key published. Joining inserts the claim in claim
 	// order, names no claim and no role, and gives the notice the batch's reason, leaving when it
 	// is due as it is; a claim the batch names already adds nothing. With no notice to join it
-	// opens first on issue, due window after now. Two calls that both find no notice would each
-	// open one, so the caller orders its calls (internal/daemon's fact serializer).
+	// opens first on issue, due window after now, unless the controller has been told of the
+	// outage this run is part of already: another claim of the project stands in a run that reached
+	// the threshold (supervise.ProviderErrorRunTold), so one notice goes out for each outage and
+	// none for a later run of the same outage. Two calls that both find no notice would each open
+	// one, so the caller orders its calls (internal/daemon's fact serializer).
 	CollectProviderError(ctx context.Context, tx pgx.Tx, project, issue string, first ControllerNotice, now time.Time, window time.Duration) (opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 	RecordLiveStartFailure(ctx context.Context, tx pgx.Tx, token claim.Token, identity supervise.StartObligation, launchGeneration uint64, lastErr string) (bool, error)

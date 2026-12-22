@@ -141,7 +141,7 @@ func (c Claim) LastRefusal() string {
 // them, or whose report carries no status, fails nothing, and the reminders keep their pace;
 // it counts in the claim's one run of provider-error turns (ProviderErrorRun) beside refused
 // prompts, so the run is handed to Deps.ProviderErrorRunReached once when it reaches
-// providerErrorRunTold. Such a refusal whose report arrives after the clean report of a later
+// ProviderErrorRunTold. Such a refusal whose report arrives after the clean report of a later
 // turn is judged all the same, but counts in no run (cleanTurnAfter): that clean turn ended the
 // run the refused turn was part of.
 //
@@ -158,7 +158,7 @@ func (c Claim) LastRefusal() string {
 // prompt's error result, and before that prompt's own report, still ends the run that error began.
 // The reverse holds too: a clean prompt result that names no report ends the run with no such guard
 // (promptResulted), so one that arrives after a later plugin turn's refused report was counted ends
-// the run that refusal began. Either way the notice at providerErrorRunTold comes later, or not at
+// the run that refusal began. Either way the notice at ProviderErrorRunTold comes later, or not at
 // all for a run of exactly six, and no claim fails or is held for it. A result the Claude Code
 // bridge numbers with its turn's report (StreamPromptResult.TurnSequence) is compared with the
 // reports the window already holds: an errorless one does not end the run when the newest report
