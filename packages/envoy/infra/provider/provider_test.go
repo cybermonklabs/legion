@@ -90,7 +90,7 @@ func TestSchemaTypes(t *testing.T) {
 		"envoy-infra:gcp:DispatchCluster", "envoy-infra:gcp:DispatchLegionStateToken", "envoy-infra:gcp:DispatchEventStore",
 		"envoy-infra:aws:DispatchPeer", "envoy-infra:aws:DispatchDatabaseServer", "envoy-infra:aws:DispatchListener",
 		"envoy-infra:aws:DispatchTailnet", "envoy-infra:aws:DispatchPrivateDns", "envoy-infra:aws:DispatchSignIn",
-		"envoy-infra:aws:DispatchBroker",
+		"envoy-infra:aws:DispatchBroker", "envoy-infra:aws:DispatchEventStore",
 		"envoy-infra:aws:SecretsBrokerAccessTag", "envoy-infra:aws:SecretsBrokerDatabase", "envoy-infra:aws:SecretsBrokerTailnet",
 		"envoy-infra:aws:SecretsBrokerAccessLogs", "envoy-infra:aws:SecretsBrokerPrivateDns",
 	}, slices.Collect(maps.Keys(s.Types)))
@@ -627,6 +627,25 @@ func TestSchemaServesTheAWSSecretsBrokerComponent(t *testing.T) {
 	require.Equal(t, "boolean", broker.InputProperties["retainRolesOnDelete"].Type)
 	for _, output := range []string{"brokerUrl", "kmsKeyArn", "executionRoleArn", "taskRoleArn", "serviceName", "albListenerArn"} {
 		require.Equal(t, "string", broker.Properties[output].Type, output)
+	}
+}
+
+// aws:EventStore requires only its two images, the NATS servers and the reader's seed; it takes no
+// secret as an input, and outputs each password it makes as a secret beside the secret's ARN, which
+// an ECS task reads.
+func TestSchemaServesTheAWSEventStoreComponent(t *testing.T) {
+	store, ok := servedSchema(t).Resources["envoy-infra:aws:EventStore"]
+	require.True(t, ok, "the schema lists envoy-infra:aws:EventStore")
+	require.True(t, store.IsComponent)
+	require.ElementsMatch(t, []string{"image", "readerImage", "natsUrls", "natsSeedSecretArn"}, store.RequiredInputs)
+	for name, input := range store.InputProperties {
+		require.False(t, input.Secret, "%s is not a secret input", name)
+	}
+	require.Equal(t, "#/types/envoy-infra:aws:TaskClient", store.InputProperties["clients"].Items.Ref)
+	for _, login := range []string{"schema", "reader", "dispatchReader"} {
+		require.True(t, store.Properties[login+"Password"].Secret, "%sPassword is a secret output", login)
+		require.False(t, store.Properties[login+"PasswordSecretArn"].Secret, "%sPasswordSecretArn", login)
+		require.Equal(t, "string", store.Properties[login+"User"].Type, login+"User")
 	}
 }
 
