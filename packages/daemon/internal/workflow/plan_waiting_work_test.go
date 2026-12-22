@@ -187,3 +187,41 @@ func TestFirstStepKeepsAnEarlierOwnersPlanThatHasWork(t *testing.T) {
 		})
 	}
 }
+
+// The design report settles an issue's first plan (designCompleted), so the promotion that follows
+// settles nothing again: an earlier owner's plan kept for its unmerged work is told to the issue's
+// architect once, at the report, and the promotion walks the plan the report settled.
+func TestAKeptEarlierOwnersPlanIsToldOnceAcrossTheDesignReportAndThePromotion(t *testing.T) {
+	t.Parallel()
+	pool, engine := migratedPool(t), returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	child := stepChild(t, pool, "LEGION-209", phase.Admitted, nil)
+	const parked = "LEGION-210"
+	seedIssue(t, pool, record.Issue{Key: parked, Tree: parked, Project: root.Project,
+		Repo: root.Repo, DefaultBranch: root.DefaultBranch, GitHubRepo: root.GitHubRepo,
+		Generation: 1, OwnState: record.IssueDone, Phase: phase.Done, Status: "backlog"})
+	seedTasks(t, pool, child.Key, child.Generation,
+		planTask{id: "b", steps: []string{"implementer:b"}, agents: []claim.Agent{"impl-b"}, state: record.TaskWaiting})
+	branch := claim.IssueBranch(child.Key)
+	seedTaskBranch(t, pool, child.Key, "b", branch)
+	seedPR(t, pool, record.PullRequest{Issue: child.Key, Repo: child.Repo, Number: 43, Branch: branch, Base: "main", HeadSHA: "head-b", State: record.PullRequestOpen})
+	execSQL(t, pool, `update issue_plans set given_by = $2 where issue = $1`,
+		child.Key, string(treeRoleToken(t, parked, claim.RoleArchitect)))
+	next := child.Generation + 1
+	execSQL(t, pool, `update issues set generation = $2 where key = $1`, child.Key, int64(next))
+
+	giveDesign(t, applyFacts(t, pool, engine), child.Key, next)
+	if got := noticesOf(t, pool, child.Key, "plan-not-taken"); len(got) != 1 {
+		t.Fatalf("plan-not-taken notices after the design report = %d %+v, want one", len(got), got)
+	}
+	firstStep(t, pool, engine, child.Key)
+
+	if got := noticesOf(t, pool, child.Key, "plan-not-taken"); len(got) != 1 ||
+		!strings.Contains(got[0].Reason, "task b has implementation work") || !strings.Contains(got[0].Reason, "pull request #43") {
+		t.Fatalf("plan-not-taken notices after the design report and the promotion = %d %+v, want the one the report told", len(got), got)
+	}
+	current := planStandingOf(t, pool, engine, child.Key, next).plan
+	if task, present := current.TaskOf("b"); !present || current.Version.Version != 1 || task.State != record.TaskRunning {
+		t.Fatalf("the plan the promotion walks = %+v, want the kept version 1 with task b running", current)
+	}
+}

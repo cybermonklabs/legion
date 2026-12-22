@@ -98,8 +98,10 @@ func takesNoPlan(group record.Assignment) bool {
 	return config.PlanGroup(group.Plan) == config.PlanGroupDefault
 }
 
-// planFirstStep settles the chosen plan before the first worker starts: at design completion, or
-// at first-phase promotion (gateOpened) if the plan still needs settling.
+// planFirstStep settles the chosen plan before the first worker starts, once per generation: at
+// the architect's design report (designCompleted), or at first-phase promotion (gateOpened) for a
+// generation no design report settled, such as a next change or an issue an earlier release
+// started.
 func (e *Engine) planFirstStep(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	var work issueWork
 	choice, err := e.selectFirstPlan(ctx, tx, &issue, false, &work)

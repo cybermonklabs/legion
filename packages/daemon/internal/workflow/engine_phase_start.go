@@ -338,10 +338,12 @@ func (e *Engine) StartFirstPhase(ctx context.Context, tx pgx.Tx, issue record.Is
 }
 
 func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-	if err := e.planFirstStep(ctx, tx, issue); err != nil {
-		return err
-	}
 	reportedCurrentDesign := issue.WorkStart.ReportedByArchitect() && issue.WorkStart.Generation == issue.Generation
+	if !reportedCurrentDesign {
+		if err := e.planFirstStep(ctx, tx, issue); err != nil {
+			return err
+		}
+	}
 	switch {
 	case claim.IsTreeRoot(issue.Key, issue.Tree):
 		if err := e.enqueue(ctx, tx, issue.Key, record.IssueBranchOf(issue)); err != nil {
