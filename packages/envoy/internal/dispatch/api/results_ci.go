@@ -162,13 +162,25 @@ type ciApp struct {
 }
 
 // ciGate is a read of the merge bot gate (GateReader.ResultsAt), judging the pull request whose
-// repository and head commit judged names. A route's read has none. ciOKAbsent holds each check
-// the read answered absent at a head, true where each such answer stood for a ci-ok run that
-// proves no check (cichecks.Answer.CIOKProvesNothing): the owner's interim takes absent for that
-// cause alone (gateResultsOf).
+// repository and head commit judged names, and whose repository's open heads its reads take from
+// the explicit claims (heads). A route's read has none. ciOKAbsent holds each check the read
+// answered absent at a head, true where each such answer stood for a ci-ok run that proves no
+// check (cichecks.Answer.CIOKProvesNothing): the owner's interim takes absent for that cause alone
+// (gateResultsOf).
 type ciGate struct {
 	judged     ciHeadKey
+	heads      *gateOpenHeads
 	ciOKAbsent map[string]bool
+}
+
+// newCIGate is the gate's read of pull request number of repo at head.
+func newCIGate(repo, head string, number int) *ciGate {
+	return &ciGate{judged: ciHeadKeyOf(repo, head), heads: &gateOpenHeads{repo: repo, number: number}}
+}
+
+// again is another read of the same pull request, with no absent answer noted yet.
+func (g *ciGate) again() *ciGate {
+	return &ciGate{judged: g.judged, heads: g.heads}
 }
 
 // noteAbsent records an absent answer of check, whose cause was a ci-ok run that proves no check

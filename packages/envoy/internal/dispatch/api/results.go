@@ -773,7 +773,7 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees, nil)
+	body, _, _, err := s.readIssueChecks(r.Context(), issueKey, at, nil, trees)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -795,13 +795,14 @@ func (s *server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 // gate's read: each check CI proves is then answered from the listener's record with no check run
 // listed, the ordinary read's at the head of the pull request the gate judges alone, and a check
 // the record cannot decide reads record_undecided (deriveCIResults); every other read lists the
-// runs. The count it answers is the number of heads the read selected for its checks CI proves, 0
-// where it has none. trees is the request's own reader of the checks' trees, nil for a caller that
-// asked for none (checkBlocksIn); the caller resolves it. claims, the gate's alone, takes the
-// judged repository's open heads from the explicit claims (gateOpenHeads). At a cut it reads the
-// checks of the Verification document's version then (checkBlocksAtTheCut), reads nothing from
-// GitHub, derives nothing and compares nothing, and answers a nil reader (results_as_of.go).
-func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader, claims *gateOpenHeads) (issueCheckResults, *comparisonReader, int, error) {
+// runs. The gate's read also takes the judged repository's open heads from the explicit claims
+// (ciGate.heads, gateOpenHeads). The count it answers is the number of heads the read selected for
+// its checks CI proves, 0 where it has none. trees is the request's own reader of the checks'
+// trees, nil for a caller that asked for none (checkBlocksIn); the caller resolves it. At a cut it
+// reads the checks of the Verification document's version then (checkBlocksAtTheCut), reads
+// nothing from GitHub, derives nothing and compares nothing, and answers a nil reader
+// (results_as_of.go).
+func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate *ciGate, trees *displayTreeReader) (issueCheckResults, *comparisonReader, int, error) {
 	_, atCut := asof.CutFrom(ctx)
 	var artifact model.Artifact
 	var held bool
@@ -861,7 +862,9 @@ func (s *server) readIssueChecks(ctx context.Context, issueKey, at string, gate 
 			defer func() { <-s.resultsReads }()
 		}
 		reader = newComparisonReader(ctx, s, at, map[string]repositoryAnswer{issueKey: repo})
-		reader.gateHeads = claims
+		if gate != nil {
+			reader.gateHeads = gate.heads
+		}
 		reader.learn(ctx, checks)
 		headCI, heads, err := s.deriveCIResults(ctx, reader, issueKey, checks, gate)
 		if err != nil {

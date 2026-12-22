@@ -174,9 +174,9 @@ type runtimeScenario struct {
 	// SameFile names, by pull request number, the pull request whose file it edits too, with other
 	// content, so that the two conflict.
 	SameFile map[int]int
-	// Issues is the number of the issue each pull request names in its title, by pull request
-	// number: ACME-<number> where it names none. ACME-1 to ACME-3 and each issue it names are
-	// stored, ranked in their numbers' order.
+	// Issues is the number of the issue each pull request names in its title and claims in its
+	// body, by pull request number: ACME-<number> where it names none. ACME-1 to ACME-3 and each
+	// issue it names are stored, ranked in their numbers' order.
 	Issues map[int]int
 	// Verifications is each issue's Verification document, by issue number, which the real CLI
 	// writes once the server is healthy and before any pull request is published.
@@ -789,22 +789,28 @@ func (h *mergeBotRuntime) awaitStagingClaims(n int) {
 	}
 }
 
-// pullTitle is the title of pull request number, which mentions its issue: ACME-<number>, or the
-// issue the scenario names for it (runtimeScenario.Issues). The body claims it (pullBody).
+// issueOf is the issue pull request number names, ACME-<number> unless the scenario names another
+// for it (runtimeScenario.Issues), and whether the scenario names one.
+func (h *mergeBotRuntime) issueOf(number int) (issue int, named bool) {
+	if issue, named := h.scenario.Issues[number]; named {
+		return issue, true
+	}
+	return number, false
+}
+
+// pullTitle is the title of pull request number, which mentions its issue (issueOf). The body
+// claims it (pullBody).
 func (h *mergeBotRuntime) pullTitle(number int) string {
-	if issue, held := h.scenario.Issues[number]; held {
+	if issue, named := h.issueOf(number); named {
 		return fmt.Sprintf("ACME-%d: Runtime member %d", issue, number)
 	}
 	return fmt.Sprintf("ACME-%d: Runtime member", number)
 }
 
-// pullBody is the body of pull request number, whose Dispatch line claims the issue pullTitle
-// mentions.
+// pullBody is the body of pull request number, whose Dispatch line claims its issue (issueOf).
 func (h *mergeBotRuntime) pullBody(number int) string {
-	if issue, held := h.scenario.Issues[number]; held {
-		number = issue
-	}
-	return fmt.Sprintf("Dispatch: ACME-%d", number)
+	issue, _ := h.issueOf(number)
+	return fmt.Sprintf("Dispatch: ACME-%d", issue)
 }
 
 // listingsAt is how many times the GitHub stand-in was asked to list the check runs of one of

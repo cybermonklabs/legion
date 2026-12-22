@@ -117,8 +117,7 @@ func (r gateRig) logged() (gateRig, *logtest.Buffer) {
 // its ci and its pass_stands there.
 func (r gateRig) gateCheckAt(t *testing.T, head, blockID string) displaymodel.CheckBlock {
 	t.Helper()
-	claims := &gateOpenHeads{repo: r.repo, number: 70}
-	body, _, _, err := r.gate.s.readIssueChecks(t.Context(), r.issue, head, &ciGate{judged: ciHeadKeyOf(r.repo, head)}, nil, claims)
+	body, _, _, err := r.gate.s.readIssueChecks(t.Context(), r.issue, head, newCIGate(r.repo, head, 70), nil)
 	if err != nil {
 		t.Fatalf("the gate's read of %s at %s: %v", r.issue, head, err)
 	}

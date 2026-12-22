@@ -85,9 +85,8 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 		return mergebot.IssueResults{}, err
 	}
 	counted, reads := ciRecordReadsCounted(ctx)
-	gate := &ciGate{judged: ciHeadKeyOf(repo, head)}
-	claims := &gateOpenHeads{repo: repo, number: number}
-	body, _, ciHeads, err := g.s.readIssueChecks(counted, issueKey, head, gate, nil, claims)
+	gate := newCIGate(repo, head, number)
+	body, _, ciHeads, err := g.s.readIssueChecks(counted, issueKey, head, gate, nil)
 	if err != nil {
 		return mergebot.IssueResults{}, err
 	}
@@ -96,7 +95,7 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 		g.s.log().Info("dispatch: merge gate: read the listener's CI record at a head", "issue", issueKey, "repo", repo,
 			"number", number, "head", head, "ci_heads", ciHeads, "watches", watches, "gets", gets)
 	}
-	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, gate.ciOKAbsent, claims)
+	results, err := g.resultsOfChecks(ctx, issueKey, head, repo, base, number, body.Checks, gate)
 	if err != nil {
 		return mergebot.IssueResults{CIHeads: ciHeads}, err
 	}
@@ -105,14 +104,15 @@ func (g *GateReader) ResultsAt(ctx context.Context, issueKey, head, repo, base s
 }
 
 // resultsOfChecks is ResultsAt's answer from atHead, the checks its read at head answered, without
-// CIHeads; ciOKAbsent is that read's ciGate.ciOKAbsent. ResultsAt answers each error of it with
-// CIHeads alone, whatever the error return here answered beside it, so no return here has to carry
-// the heads or keep a fact out of a failed read.
-func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, ciOKAbsent map[string]bool, claims *gateOpenHeads) (mergebot.IssueResults, error) {
+// CIHeads; gate is that read's, whose absent answers (ciGate.ciOKAbsent) it reads and whose pull
+// request its ordinary read judges again. ResultsAt answers each error of it with CIHeads alone,
+// whatever the error return here answered beside it, so no return here has to carry the heads or
+// keep a fact out of a failed read.
+func (g *GateReader) resultsOfChecks(ctx context.Context, issueKey, head, repo, base string, number int, atHead []displaymodel.CheckBlock, gate *ciGate) (mergebot.IssueResults, error) {
 	var live []displaymodel.CheckBlock
-	at := gateHead{commit: head, repo: repo, number: number, ciOKAbsent: ciOKAbsent}
+	at := gateHead{commit: head, repo: repo, number: number, ciOKAbsent: gate.ciOKAbsent}
 	if slices.ContainsFunc(atHead, namesBranches) {
-		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", &ciGate{judged: ciHeadKeyOf(repo, head)}, nil, claims)
+		read, reader, _, err := g.s.readIssueChecks(ctx, issueKey, "", gate.again(), nil)
 		if err == nil {
 			err = g.faults["ordinary read"]
 		}
@@ -280,8 +280,8 @@ type gateHead struct {
 // check while the repository's switch is off, as Ready reads it
 // (dispatch://INFRA-7964/ask/391ff4e2-f5a7-436a-9c24-4e4908ffad5d). Failing still names it, as the
 // results route still answers it. A record that holds no run of the name that counts (no run,
-// another App's runs alone, runs the workflow or event rules drop) keeps the pull request out, as
-// the window snapshot's undecided answer did, so a CI job that has not started keeps it out too.
+// another App's runs alone, runs the workflow or event rules drop) keeps the pull request out, so a
+// CI job that has not started keeps it out too.
 // A fail, a pass and a fail at one commit, a read that failed, a record that cannot decide it
 // (record_undecided), an ambiguous answer, a run that has not finished (not_completed) and a head
 // the gate read no run at (not_derived_at, no_head) are no part of it either.
