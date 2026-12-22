@@ -415,7 +415,8 @@ theorem complete_lastEffect (s : State) (L : Core.EffectID) (t : Task) :
     simp only [inputsDone, qualifiedOf]
   have hp : passedHeadCurrent { s with lastEffect := L } t = passedHeadCurrent s t := by
     unfold passedHeadCurrent readStands readInputs
-    rw [hj]
+    have hn : neededAttestationHeads { s with lastEffect := L } t = neededAttestationHeads s t := rfl
+    rw [hj, hn]
   rw [h1, hc, hd, hp] <;> exact Iff.rfl
 
 theorem queue_state (st : Stepping) (s : State) (T : Task) :

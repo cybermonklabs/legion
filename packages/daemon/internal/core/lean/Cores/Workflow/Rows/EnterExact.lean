@@ -1,3 +1,4 @@
+import Cores.Workflow.AgentWaitRules
 import Cores.Workflow.Rows.Inputs
 import Cores.Workflow.Rows.OpenSpec
 
@@ -99,15 +100,10 @@ def WaitsAs (s : State) (except : String) (a : AgentIdentity) : Prop :=
     ∃ u ∈ s.tasks, u.id ≠ except ∧ (stepAt u u.«at»).2 = true ∧ u.state = TaskRunning ∧ u.wait = WaitAgent ∧
       OneAgent a (agentOn (stepAt u u.«at»).1 (claimOf s u u.«at»))
 
-/-- doc.go 602-604: the agent of the claim of `t`'s step is busy: the step, a step place (602, 90), is not the owner's
-(602) and not the merge (602), of a task of a plan (602; 91: its ID is not ""), and names a claim (no doc.go words);
-and another task runs under either the same logical agent or the same claim agent (602-603, `RunsAs`), or already
-waits for one (604, `WaitsAs`). -/
+/-- The busy rule of a task's entry, under the claim of the step it stands at. -/
 def Busy (s : State) (t : Task) : Prop :=
-  t.id ≠ "" ∧ (stepAt t t.«at»).1.claim ≠ "" ∧ (stepAt t t.«at»).1.phase ≠ Merging ∧
-    (stepAt t t.«at»).1.owner = false ∧
-    (RunsAs s t.id (agentOn (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim) ∨
-      WaitsAs s t.id (agentOn (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim))
+  let step := (stepAt t t.«at»).1
+  AgentBusy s t step step.claim
 
 /-- doc.go 605-606, 619-620: the move's phase-finished notice `ended` follows, where the move has one. -/
 def EndedTail (ended : Notice) (tail : List Effect) : Prop :=
@@ -415,62 +411,7 @@ theorem runsAs_iff (s : State) (except : String) (a : AgentIdentity) :
 /-- The busy rule is the copy's `agentBusy`, asked of `t`'s step under its own claim. -/
 theorem busy_iff (s : State) (t : Task) :
     Busy s t ↔ agentBusy s t (stepAt t t.«at»).1 (stepAt t t.«at»).1.claim = true := by
-  generalize hstep : (stepAt t t.«at»).1 = step
-  unfold Busy agentBusy agentBusyUnder
-  rw [hstep]
-  simp only [agentOn_eq]
-  generalize step.claim = claim
-  by_cases hg : (t.id == "" || claim == "" || step.phase == Merging || step.owner) = true
-  · simp only [hg, ↓reduceIte]
-    refine iff_of_false ?_ (by intro h; cases h)
-    rintro ⟨h1, h2, h3, h4, -⟩
-    simp [h1, h2, h3, h4] at hg
-  · have hg' := hg
-    simp only [Bool.or_eq_true, beq_iff_eq, not_or, Bool.not_eq_true] at hg'
-    obtain ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩ := hg'
-    simp only [hg, Bool.false_eq_true, ↓reduceIte]
-    by_cases hr : agentRunning s t.id (agentOfStep step claim) = true
-    · simp only [hr, ↓reduceIte]
-      exact iff_of_true ⟨h1, h2, h3, h4, Or.inl ((runsAs_iff _ _ _).2 hr)⟩ rfl
-    · have hnr : ¬ RunsAs s t.id (agentOfStep step claim) := fun h => hr ((runsAs_iff _ _ _).1 h)
-      simp only [hr, Bool.false_eq_true, ↓reduceIte, h1, h2, h3, h4, hnr, false_or, true_and, ne_eq,
-        not_false_eq_true]
-      unfold WaitsAs
-      simp only [agentOn_eq]
-      by_cases hk : s.runningAgentsKnown = true
-      · simp only [hk, ↓reduceIte, Id.run_bind]
-        rw [forIn_any]
-        by_cases hany : (s.agentWaiters.any fun w => w.task != t.id && w.generation == s.generation &&
-            s.childrenWait.owner != w.task && invalidAgentWait s w == "" &&
-            agentsMatch (agentOfStep step claim) { planned := w.agent, claim := w.claimAgent }) = true
-        · simp only [hany, ↓reduceIte]
-          obtain ⟨w, hw, hc⟩ := List.any_eq_true.1 hany
-          simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq] at hc
-          exact iff_of_true ⟨w, hw, hc.1.1.1.1, hc.1.1.1.2, hc.1.1.2,
-            by rw [waitValid_stale, waitStale_eq]; exact hc.1.2, (oneAgent_iff _ _).2 hc.2⟩ rfl
-        · simp only [hany, Bool.false_eq_true, ↓reduceIte]
-          refine iff_of_false ?_ (by intro h; cases h)
-          rintro ⟨w, hw, c1, c2, c3, c4, c5⟩
-          rw [waitValid_stale, waitStale_eq] at c4
-          exact hany (List.any_eq_true.2 ⟨w, hw, by simp [c1, c2, c3, c4, (oneAgent_iff _ _).1 c5]⟩)
-      · have hk' : s.runningAgentsKnown = false := by simpa using hk
-        simp only [hk', Bool.false_eq_true, ↓reduceIte, Id.run_bind]
-        let Q := fun u : Task => u.id ≠ t.id ∧ (stepAt u u.«at»).2 = true ∧ u.state = TaskRunning ∧
-          u.wait = WaitAgent ∧
-          OneAgent (agentOfStep step claim) (agentOfStep (stepAt u u.«at»).1 (claimOf s u u.«at»))
-        rw [forIn_congr _ _ (g := fun u _ => if decide (Q u) = true then pure (ForInStep.done (some true, ()))
-          else pure (ForInStep.yield (none, ()))) ?_, forIn_any]
-        · by_cases hany : (s.tasks.any fun u => decide (Q u)) = true
-          · simp only [hany, ↓reduceIte]
-            obtain ⟨u, hu, hp⟩ := List.any_eq_true.1 hany
-            exact iff_of_true ⟨u, hu, of_decide_eq_true hp⟩ rfl
-          · simp only [hany, Bool.false_eq_true, ↓reduceIte]
-            refine iff_of_false ?_ (by intro h; cases h)
-            rintro ⟨u, hu, hp⟩
-            exact hany (List.any_eq_true.2 ⟨u, hu, decide_eq_true hp⟩)
-        · intro u b
-          simp only [Q]
-          split <;> split <;> first | rfl | (exfalso; simp_all [oneAgent_iff, bne_iff_ne]; done)
+  exact agentBusy_iff _ _ _ _
 
 /-! ## What each function `enter` calls keeps -/
 

@@ -458,7 +458,7 @@ theorem enter_parts (st : Stepping) (t : Task) (mb : Bool) (c : Handoff) (reason
   have h : WriteShape st (holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason).2
       (taskIndex st.s.tasks t.id).1 t := by
     rw [hf]
-    exact holdsStart_shape _ t mb c ended
+    exact holdsStart_shape _ t mb c ended (reason := reason)
   unfold enter
   simp only [Id.run_bind, Id.run_pure]
   generalize holdsStart (clearSignOff (forgetRunningAgent st t.id) t) t mb c ended reason = r at h ⊢

@@ -83,9 +83,9 @@ private def qualifiedTold (s : State) (t : Task) (ref : TaskRef) : Told :=
   { kind := "qualified-need-held", key := s!"{s.issue}:{s.generation}:{t.id}:{ref.key}:{ref.block}" }
 
 private def qualifiedNotice (s : State) (t : Task) (ref : TaskRef) (why : String) : Notice :=
-  let prefix := s!"Task {t.id} of {s.issue} waits for task {ref.task} of {ref.issue}, which cannot arrive: {why}. "
+  let explanation := s!"Task {t.id} of {s.issue} waits for task {ref.task} of {ref.issue}, which cannot arrive: {why}. "
   let remedy := "Give a version of the plan that changes the need, or restore that task."
-  { to := s.owner, kind := NoticeQualifiedNeedHeld, task := t.id, why := prefix ++ remedy }
+  { to := s.owner, kind := NoticeQualifiedNeedHeld, task := t.id, why := explanation ++ remedy }
 
 private def qualifiedNotesFor (s : State) (t : Task) : List TaskRef → List Told → Core.EffectID →
     List Told × List Effect

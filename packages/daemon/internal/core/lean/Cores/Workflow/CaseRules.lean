@@ -1467,11 +1467,12 @@ example :
     let merge := { (default : LineStep) with phase := Merging, role := Merger, claim := "m" }
     let a := { (default : Task) with id := "a", «at» := 1, state := TaskDone, line := [merge] }
     let b := { a with id := "b" }
-    let run := { (default : Run) with task := "a", place := 1, role := Merger, claim := "m", entry := 1, given := true }
+    let entry := { (default : Run) with task := "a", place := 1, role := Merger, claim := "m", entry := 1 }
+    let mergerRun := { entry with given := true }
     let r := { (default : Report) with task := "a", claim := "m", role := Merger, entry := 1 }
-    let s := { (default : State) with tasks := [a, b], runs := [run], mergerOwed := [{ task := "a", entry := 1 }] }
-    leftItsPhase s a default run r = true ∧
-      leftItsPhase { s with mergerOwed := [{ task := "b", entry := 2 }] } a default run r = false := by
+    let s := { (default : State) with tasks := [a, b], runs := [mergerRun], mergerOwed := [{ task := "a", entry := 1 }] }
+    leftItsPhase s a default mergerRun r = true ∧
+      leftItsPhase { s with mergerOwed := [{ task := "b", entry := 2 }] } a default mergerRun r = false := by
   decide +kernel
 
 example : entryOf Demo.s Demo.x Tester = some Demo.r4 ∧ entryOf Demo.s Demo.x Merger = none ∧

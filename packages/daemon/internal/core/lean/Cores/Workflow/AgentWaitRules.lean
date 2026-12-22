@@ -373,9 +373,10 @@ theorem holdsForStep_iff (s : State) (except : String) (step : LineStep) (a : Ag
 
 private theorem staleWait_current {s : State} {w : AgentWaiter} (h : staleWait s w = "") :
     w.generation = s.generation := by
-  by_contra hn
-  simp only [staleWait, hn, ↓reduceIte] at h
-  exact (by decide : Core.RunEnd ≠ "") h
+  by_cases hg : w.generation = s.generation
+  · exact hg
+  · simp only [staleWait, hg, not_false_eq_true, ↓reduceIte] at h
+    exact ((by decide : Core.RunEnd ≠ "") h).elim
 
 /-- The busy rule under one agent is the copy's `agentBusyUnder`. -/
 theorem agentBusyUnder_iff (s : State) (t : Task) (step : LineStep) (claim : String) (a : AgentIdentity) :
@@ -500,8 +501,7 @@ theorem waitReady_iff (s : State) (j : Nat) : WaitReady s j ↔ agentWaitReady s
           rw [ite_eq_right]
           rintro hp
           obtain ⟨e2, -, -⟩ := of_decide_eq_true hp
-          have he : invalidAgentWait s e = "" := by rw [← staleWait_eq]; exact e2
-          simp [he] at hk
+          simp [e2] at hk
         · rename_i hk
           have hs : invalidAgentWait s e = "" := bne_eq_false_iff_eq.mp (Bool.eq_false_iff.mpr hk)
           simp only [hs, true_and, decide_eq_true_eq]
