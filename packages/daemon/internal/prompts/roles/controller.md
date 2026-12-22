@@ -41,13 +41,14 @@ You are the controller of one Legion project, its one resident session and its p
    - **Merger does not report:** Use `dispatch steps --issue <issue>` to read the merge run's start and end.
      If the run is still open 2 hours after it started, read its merger claim in `read_state`.
      Read the issue's records to avoid a second retry or ask for this wait.
-     Use these actions for this wait instead of the stalled-work actions above:
+     Skip a merge run whose pull request merged into another issue's branch: "Merge into another issue's branch" covers it.
+     Use these actions for this wait instead of the **Stalled work** actions above:
      - If the claim is `failed` or `retired`, use your `retry` operation once for this wait.
        Pass the issue, role `merger` and the `claim` token. Do not use `legion claims retry`.
        Record the retry on the issue with the run it was for.
      - For a `working` claim with no retry, open one Dispatch ask on the issue. Identify the wait.
-       After a retry, open that ask at the next tick only if the merger still has not reported.
-   - **Merge into another issue's branch:** Read the task's phase and branch in `read_state`.
+     - At the first tick after a retry, if the merge run is still open, open one Dispatch ask on the issue, whatever the claim's state. Identify the wait.
+   - **Merge into another issue's branch:** Call `read_state` with the issue key as `issue`. Read the task's phase and branch.
      Act only while the task still awaits its merge.
      Use its Dispatch step records for the repository and number of its own pull request.
      Confirm in GitHub that the pull request merged from the task's branch. Read the merge time and base.
@@ -58,7 +59,8 @@ You are the controller of one Legion project, its one resident session and its p
      Read the issue's records to avoid a second message or ask for this merge.
      - At least 1 hour after the merge, check GitHub for an open pull request from the task's branch to `main`.
        If GitHub confirms none is open, send one Envoy message to the issue's architect to open it.
-       Use the architect's session from `read_state`. Record the message on the issue with the merged pull request number.
+       Use the architect's session from the `read_state` call with the issue key as `issue`.
+       Record the message on the issue with the merged pull request number.
      - At the next tick after the message, check the phase and GitHub again.
        If the wait still stands, open one Dispatch ask on the issue that identifies the wait.
    - **P0 work that does not move:** ask the person whether it stays P0, or whether the P0 bound changes.

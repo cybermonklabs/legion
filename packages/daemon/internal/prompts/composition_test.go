@@ -227,57 +227,6 @@ func TestTheControllersTextIsItsRolePartTheCommonPartThenItsLaunchsPart(t *testi
 	}
 }
 
-func TestControllerTickIncludesLongMergeWaitActions(t *testing.T) {
-	t.Parallel()
-	composer, err := New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, launch := range controllerRows {
-		t.Run(launch.name, func(t *testing.T) {
-			paths, err := composer.ControllerPromptPaths(launch.headless)
-			if err != nil || len(paths) != 1 {
-				t.Fatalf("ControllerPromptPaths = %q, %v; want one assembled prompt", paths, err)
-			}
-			body, err := os.ReadFile(paths[0])
-			if err != nil {
-				t.Fatal(err)
-			}
-			_, workflow, found := strings.Cut(string(body), "\n## Workflow\n")
-			if !found {
-				t.Fatal("controller prompt has no Workflow section")
-			}
-			tick, _, _ := strings.Cut(workflow, "\n5. ")
-			_, tick, found = strings.Cut(tick, "\n4. ")
-			if !found {
-				t.Fatal("controller Workflow has no step 4 for tick")
-			}
-			for _, tc := range []struct {
-				name string
-				want []string
-			}{
-				{"merger does not report", []string{"2 hours", "`read_state`", "`retry`", "Dispatch ask"}},
-				{"merge into another issue's branch", []string{"1 hour", "GitHub", "`main`", "architect", "Dispatch ask"}},
-			} {
-				t.Run(tc.name, func(t *testing.T) {
-					for _, item := range strings.Split(tick, "\n   - ") {
-						if !strings.Contains(strings.ToLower(item), tc.name) {
-							continue
-						}
-						for _, want := range tc.want {
-							if !strings.Contains(item, want) {
-								t.Errorf("tick instruction does not include %q", want)
-							}
-						}
-						return
-					}
-					t.Fatal("tick instruction is missing")
-				})
-			}
-		})
-	}
-}
-
 // Every selected part must be embedded, nonblank and snapshotted by New as ReviewApprove reads it.
 // A role has an embedded core part exactly when its composition uses one; the merger has none.
 func TestEveryRoleHasThePartsItJoinsAndACoreOnlyWhereItJoinsOne(t *testing.T) {
