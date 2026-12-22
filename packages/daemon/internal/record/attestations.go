@@ -15,9 +15,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// AttestingStep excludes the owner's acceptance: sign-off must not depend on itself.
+// AttestingStep is plan.StepAttests at the step's stored type: sign-off must not depend on itself.
 func AttestingStep(step PlanStep) bool {
-	return step.Role != "acceptance" && !step.PlanAgent().Owner() && (step.Type == plan.TypeTesting || step.Type == plan.TypeReview)
+	return plan.StepAttests(plan.Step{Role: step.Role, Key: step.AgentKey}, step.Type)
 }
 
 // ImplementationInputs resolves needs through tasks that do not implement. Each implementation
