@@ -185,9 +185,9 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 	return err
 }
 
-// lockOwnersAt takes the advisory locks of owners at level in one statement. When read is not
-// nil, it runs as the next statement in the same batch, under the locks but without another
-// round trip.
+// lockOwnersAt takes the advisory locks of owners at level in one statement, and reports a take
+// that holds a lock to ctx's observer (WithOwnerLockTaken). When read is not nil, it runs as the
+// next statement in the same batch, under the locks but without another round trip.
 func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, error) {
 	keys := lockKeys(owners)
 	var (
@@ -214,10 +214,28 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 		}
 		return nil, level.failed(owners, err)
 	}
+	if len(held) > 0 {
+		if taken, observed := ctx.Value(ownerLockTakenKey{}).(func()); observed {
+			taken()
+		}
+	}
 	if read != nil {
 		err = read.scan(results)
 	}
 	return held, err
+}
+
+// ownerLockTakenKey is the context key WithOwnerLockTaken carries its observer under.
+type ownerLockTakenKey struct{}
+
+// WithOwnerLockTaken is ctx carrying taken, which each take of an owner lock made on ctx calls
+// once its statement has returned holding a lock: LockOwner, LockOwners, LockOwnerAndRead,
+// LockOwnersAndRead and LockOwnersShared once they took their owners, before a guarded read is
+// scanned, and TryLockOwners where it took one. A failed take, a try that took none and
+// QueueLockOwner, which takes again a lock its transaction already holds, call nothing. taken
+// runs on the goroutine of the take, which waits for it.
+func WithOwnerLockTaken(ctx context.Context, taken func()) context.Context {
+	return context.WithValue(ctx, ownerLockTakenKey{}, taken)
 }
 
 // LockOwnerAndRead takes owner's lock (LockOwner) and then runs read with args, the statement the

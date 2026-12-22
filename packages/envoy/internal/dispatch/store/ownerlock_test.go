@@ -184,3 +184,95 @@ func TestTryLockOwnersDoesNotSkipAnOwnerWhoseRowIsHeld(t *testing.T) {
 		}
 	}
 }
+
+// ownerLockHeldElsewhere reports whether a session other than the test's holds owner's lock: a
+// try of it on the pool, outside a transaction, which lets go of what it takes at its statement's end.
+func ownerLockHeldElsewhere(t *testing.T, s *Store, owner Owner) bool {
+	t.Helper()
+	taken, err := TryLockOwners(t.Context(), s.Pool, owner)
+	if err != nil {
+		t.Fatalf("try the lock of %s: %v", owner.LockKey(), err)
+	}
+	return len(taken) == 0
+}
+
+// Each take of an owner lock reports once to the observer its context carries, with the lock held
+// by then, and a try that takes no lock reports nothing.
+func TestAnOwnerLockTakeReportsToItsContextsObserverOnceTheLockIsHeld(t *testing.T) {
+	t.Parallel()
+	s, owners := openOwnerLockStore(t)
+	for _, take := range []struct {
+		name string
+		// held is an owner whose lock the take holds once it reports.
+		held Owner
+		lock func(ctx context.Context, tx pgx.Tx) error
+	}{
+		{"LockOwner", owners.issueA, func(ctx context.Context, tx pgx.Tx) error { return LockOwner(ctx, tx, owners.issueA) }},
+		{"LockOwners", owners.issueB, func(ctx context.Context, tx pgx.Tx) error {
+			return LockOwners(ctx, tx, owners.issueB, owners.project)
+		}},
+		{"LockOwnerAndRead", owners.issueA, func(ctx context.Context, tx pgx.Tx) error {
+			var title string
+			return LockOwnerAndRead(ctx, tx, owners.issueA, `select title from issues where key = $1`, []any{owners.issueA.Key}, &title)
+		}},
+		{"LockOwnersAndRead", owners.document, func(ctx context.Context, tx pgx.Tx) error {
+			var title string
+			return LockOwnersAndRead(ctx, tx, []Owner{owners.issueB, owners.document}, `select title from issues where key = $1`, []any{owners.issueB.Key}, &title)
+		}},
+		{"LockOwnersShared", owners.project, func(ctx context.Context, tx pgx.Tx) error {
+			return LockOwnersShared(ctx, tx, owners.project, owners.issueA)
+		}},
+		{"TryLockOwners", owners.document, func(ctx context.Context, tx pgx.Tx) error {
+			taken, err := TryLockOwners(ctx, tx, owners.document)
+			if err == nil && len(taken) != 1 {
+				err = fmt.Errorf("took %v, want %s", lockKeys(taken), owners.document.LockKey())
+			}
+			return err
+		}},
+	} {
+		t.Run(take.name, func(t *testing.T) {
+			tx, err := s.Pool.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			var reports, heldAtReport int
+			ctx := WithOwnerLockTaken(t.Context(), func() {
+				reports++
+				if ownerLockHeldElsewhere(t, s, take.held) {
+					heldAtReport++
+				}
+			})
+			if err := take.lock(ctx, tx); err != nil {
+				t.Fatal(err)
+			}
+			if reports != 1 || heldAtReport != 1 {
+				t.Errorf("%s reported %d takes, %d of them with the lock of %s held, want one with it held",
+					take.name, reports, heldAtReport, take.held.LockKey())
+			}
+		})
+	}
+	t.Run("TryLockOwners taking none", func(t *testing.T) {
+		holder, err := s.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = holder.Rollback(context.Background()) }()
+		if err := LockOwner(t.Context(), holder, owners.issueB); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := s.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = tx.Rollback(context.Background()) }()
+		var reports int
+		taken, err := TryLockOwners(WithOwnerLockTaken(t.Context(), func() { reports++ }), tx, owners.issueB)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(taken) != 0 || reports != 0 {
+			t.Errorf("a try of a lock another transaction holds took %v and reported %d takes, want none of either", lockKeys(taken), reports)
+		}
+	})
+}

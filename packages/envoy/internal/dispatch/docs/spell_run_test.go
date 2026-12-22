@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -799,6 +800,43 @@ func TestASettlementWhoseReadNeedsASpellingRepairTakesOneTryOneSpellingAndOneHol
 	back, err := pmdoc.ParseRendering(stored)
 	if err != nil || stored != "\\~~~\n\nafter\n" || !back.Equal(liveTree(t, service, artifactID)) {
 		t.Fatalf("the version stores %q (%v), want the HTML value written as its text and read back as the repaired room", stored, err)
+	}
+}
+
+// An owner lock that a try takes through store itself, as api's create of an issue takes its
+// project's, is held for the try's request: its run records one hold, from that take on.
+func TestAnOwnerLockATryTakesThroughStoreIsOneHoldOfItsRequest(t *testing.T) {
+	// Not parallel: it records every owner-lock hold the package makes (OwnerLockHoldsForTest).
+	service, artifactID, _ := roundTripService(t)
+	var mu sync.Mutex
+	var starts []time.Time
+	restore := OwnerLockHoldsForTest(func(start, _ time.Time) {
+		mu.Lock()
+		starts = append(starts, start)
+		mu.Unlock()
+	})
+	testcleanup.Add(t, restore)
+	var beforeTake time.Time
+	var tryErr error
+	err := service.SpellingTries(context.Background(), nil, func(ctx context.Context) {
+		tryErr = func() error {
+			tx, err := service.store.Pool.Begin(ctx)
+			if err != nil {
+				return err
+			}
+			defer func() { _ = tx.Rollback(ctx) }()
+			beforeTake = time.Now()
+			return store.LockOwner(ctx, tx, store.ArtifactOwner(artifactID))
+		}()
+	})
+	restore()
+	if err != nil || tryErr != nil {
+		t.Fatalf("the request ended with %v, its try with %v", err, tryErr)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(starts) != 1 || starts[0].Before(beforeTake) {
+		t.Fatalf("the request recorded holds starting at %v, want one starting at its take, after %v", starts, beforeTake)
 	}
 }
 

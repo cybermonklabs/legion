@@ -10,7 +10,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -197,15 +196,10 @@ func ownerInvalid() error {
 type ownerRead func(ctx context.Context, owner store.Owner, sql string, args []any, dest ...any) error
 
 // lockedOwnerRead reads under the owner's lock in tx: the lock first and the read in the next
-// statement, never in the same one, the two in one round trip (store.LockOwnerAndRead). The take
-// is noted on the request's spelling run (docs.NoteOwnerLock), whose holds a test sums.
+// statement, never in the same one, the two in one round trip (store.LockOwnerAndRead).
 func lockedOwnerRead(tx pgx.Tx) ownerRead {
 	return func(ctx context.Context, owner store.Owner, sql string, args []any, dest ...any) error {
-		if err := store.LockOwnerAndRead(ctx, tx, owner, sql, args, dest...); err != nil {
-			return err
-		}
-		docs.NoteOwnerLock(ctx)
-		return nil
+		return store.LockOwnerAndRead(ctx, tx, owner, sql, args, dest...)
 	}
 }
 

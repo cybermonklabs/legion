@@ -13,6 +13,7 @@ import (
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // maxSpellingTries is how many spellings a write makes before its issue's owner lock: a request
@@ -115,8 +116,10 @@ type refusedSpelling struct {
 
 type spellRunKey struct{}
 
+// withSpellRun is ctx carrying run, and run's observer of every owner lock a take on ctx makes
+// (store.WithOwnerLockTaken, spellRun.ownerLockTaken), whichever package takes it.
 func withSpellRun(ctx context.Context, run *spellRun) context.Context {
-	return context.WithValue(ctx, spellRunKey{}, run)
+	return store.WithOwnerLockTaken(context.WithValue(ctx, spellRunKey{}, run), run.ownerLockTaken)
 }
 
 func spellRunFrom(ctx context.Context) *spellRun {
@@ -541,25 +544,17 @@ func (r *spellRun) end() {
 	place.release()
 }
 
-// noteOwnerLock records that the write running in ctx took an owner lock: its run counts a lock
-// held from then on, and the hold is recorded from its first take to the end of its try
-// (noteOwnerLockHold).
-func noteOwnerLock(ctx context.Context) {
-	run := spellRunFrom(ctx)
-	if run == nil {
-		return
+// ownerLockTaken records that the write running on r took an owner lock (withSpellRun): a lock is
+// held for r from then on, and its try's hold is recorded from its first take to the end of its
+// try (noteOwnerLockHold).
+func (r *spellRun) ownerLockTaken() {
+	r.locked.Store(true)
+	r.mu.Lock()
+	if r.lockTaken.IsZero() {
+		r.lockTaken = time.Now()
 	}
-	run.locked.Store(true)
-	run.mu.Lock()
-	if run.lockTaken.IsZero() {
-		run.lockTaken = time.Now()
-	}
-	run.mu.Unlock()
+	r.mu.Unlock()
 }
-
-// NoteOwnerLock is noteOwnerLock for an owner lock a caller of the service takes itself (api's
-// requireOpenOwnerStatus and its other takes of store.LockOwner).
-func NoteOwnerLock(ctx context.Context) { noteOwnerLock(ctx) }
 
 // ownerLockHolds is the record a test installs over each owner-lock hold of a write run under a
 // spelling run (SpellingTries), from its first take to its try's end (OwnerLockHoldsForTest).

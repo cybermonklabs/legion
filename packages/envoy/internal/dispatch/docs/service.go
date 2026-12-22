@@ -878,7 +878,6 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 	`, []any{*owner.IssueKey, artifactID}, &open, &owner.Removed, &owner.Retired); err != nil {
 		return artifactOwner{}, false, fmt.Errorf("lock and read document issue: %w", err)
 	}
-	noteOwnerLock(ctx)
 	ledger.holdOwner(artifactID, owner, open)
 	return owner, open, nil
 }
