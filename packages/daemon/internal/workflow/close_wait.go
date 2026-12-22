@@ -537,9 +537,10 @@ func closeReadAgain(now time.Time, unreadSince time.Time) time.Time {
 // enterVerifying writes the workflow core's take of pr, the merge of s's task, the task that merges,
 // in a tree that does not linger (takeCarried), as the core's final chose it: the move itself
 // (arrive, on the merge, the task done at its merge, record.PlaceMerge). An early take (final false)
-// is one of several merges and not the issue's last (D2): the issue goes on where its other tasks
-// put it, with their status, and each task whose needs that merge made done starts (startReady), as
-// at a task's last step; its close is not read. The issue-final take stands the issue in verifying
+// is one of several merges and not the issue's last (D2): its move keeps the issue's own state, read
+// from no plan (arriveKeeping), so the issue goes on where its other tasks put it, with their status,
+// and each task whose needs that merge made done starts (startReady), as at a task's last step; its
+// close is not read. The issue-final take stands the issue in verifying
 // (D1) over this task with the status testing, and only then is its close read: the move writes the
 // stored wait with the moment of the entry, since when the issue waits (GitHub's merged_at of the
 // merge), read on the issue as the move wrote it (storeEnteredWait), the row that writes
@@ -563,7 +564,8 @@ func (e *Engine) enterVerifying(ctx context.Context, tx pgx.Tx, s TaskScope, pr 
 	if err != nil {
 		return err
 	}
-	_, written, err := e.arrive(ctx, tx, &s, TriggerPullRequestMerged, phase.Verifying, record.TaskPlace{Kind: record.PlaceMerge}, nil, record.PhaseRow{}, pr, "")
+	_, written, err := e.arriveKeeping(ctx, tx, &s, TriggerPullRequestMerged, phase.Verifying, record.TaskPlace{Kind: record.PlaceMerge}, nil, record.PhaseRow{}, pr, "",
+		!final)
 	if err != nil {
 		return err
 	}

@@ -357,9 +357,18 @@ func (e *Engine) transitionReporting(ctx context.Context, tx pgx.Tx, s TaskScope
 // its children over another task's held start writes no status: the issue stays in
 // awaiting_children. For a plan of one task that phase is to, or held where a hold is given. A
 // move to verifying puts the issue there over its done tasks (derivedStanding), with verifying's
-// status.
+// status, where its move writes the issue's own state verifying (moveTask).
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, record.Issue, error) {
+	return e.arriveKeeping(ctx, tx, s, trigger, to, place, hold, handoff, pr, reason, false)
+}
+
+// arriveKeeping is arrive, where keepOwn says the move keeps the issue's own state as the issue holds
+// it (moveTaskKeeping): the write of the workflow core's take before the issue's last
+// (enterVerifying), whose move to verifying ends its task alone and puts the issue where its tasks
+// put it.
+func (e *Engine) arriveKeeping(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger TriggerKind, to phase.Phase, place record.TaskPlace,
+	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string, keepOwn bool) (phase.Phase, record.Issue, error) {
 	issue, w := &s.issue, &s.walk
 	// A task whose merge was taken is done at its merge (enterVerifying), and a task that closes on
 	// its checks or ends at its last step is done there (to done).
@@ -375,7 +384,7 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	if err := e.nameMoveEnd(ctx, *s, trigger, placeNamed(place, to), handoff); err != nil {
 		return "", record.Issue{}, err
 	}
-	if err := e.moveTask(ctx, tx, s, to, place, state); err != nil {
+	if err := e.moveTaskKeeping(ctx, tx, s, to, place, state, keepOwn); err != nil {
 		return "", record.Issue{}, err
 	}
 	if hold != nil {

@@ -1611,9 +1611,11 @@ func (e *Engine) strandedNotice(ctx context.Context, tx pgx.Tx, issue record.Iss
 // to choose the move: enterVerifying in a tree that does not linger, and takeLingering in a
 // lingering tree, where no transition runs. Each writes the merge step's end, the task done at its
 // merge (record.PlaceMerge), the merger's completion the merge owes and the issue where its tasks put
-// it. An early take writes nothing more: no status, no stored wait and no read, since the issue's
-// close waits for no checks yet, and in a tree that runs each task whose needs that merge made done
-// starts. The issue-final take stands the issue in verifying with the status testing, its stored
+// it, its own state verifying only where final: an early take's move keeps the issue's own state,
+// read from no plan (moveTaskKeeping). An early take writes nothing more: no status, no stored wait
+// and no read, since the issue's close waits for no checks yet, and in a tree that runs each task
+// whose needs that merge made done starts. The issue-final take stands the issue in verifying with
+// the status testing, its stored
 // wait, close-wait.md's row, the first read of its checks and the close-waits notice, and only then
 // is the close read. The issues beneath it are a term of what the close waits for
 // (record.CloseFacts.Beneath, which reads record.OpenBeneath), so it waits for them in verifying and
@@ -1709,9 +1711,10 @@ func (e *Engine) tookAsChosen(ctx context.Context, tx pgx.Tx, s TaskScope, pr *r
 // approval ends, and the task is done at its merge (record.PlaceMerge). Where final, the issue's last
 // take, the member stands in verifying over that done with the status testing, and only then is its
 // wait read, stored (storeEnteredWait) and entered (waitEntered: its document's row and the first
-// read); it tells nobody child-closed, since the member has not closed. An earlier take writes the
-// issue where its tasks put it (putScope) and nothing more: no status, no wait and no read, since
-// its close waits for no checks yet, and no task starts while the tree lingers. It retires nobody
+// read); it tells nobody child-closed, since the member has not closed. An earlier take's move keeps
+// the member's own state (moveTaskKeeping), and it writes the issue where its tasks put it (putScope)
+// and nothing more: no status, no wait and no read, since its close waits for no checks yet, and no
+// task starts while the tree lingers. It retires nobody
 // and suspends nothing: the linger's own rows already did.
 func (e *Engine) takeLingering(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, final bool) error {
 	w := s.walk
@@ -1741,7 +1744,7 @@ func (e *Engine) takeLingering(ctx context.Context, tx pgx.Tx, s TaskScope, pr *
 	if err := e.nameMoveEnd(ctx, s, TriggerPullRequestMerged, placeNamed(merge, phase.Verifying), record.PhaseRow{}); err != nil {
 		return err
 	}
-	if err := e.moveTask(ctx, tx, &s, phase.Verifying, merge, record.TaskDone); err != nil {
+	if err := e.moveTaskKeeping(ctx, tx, &s, phase.Verifying, merge, record.TaskDone, !final); err != nil {
 		return err
 	}
 	if status != "" {
