@@ -632,8 +632,7 @@ func (st *stepping) keepLost(p *LostWorker) {
 	st.s.LostWorkers = append(st.s.LostWorkers, point)
 }
 
-// workerRunsFreeAt admits a worker loss at an active, untaken member, not just the lead
-// stored on Task.At. Both the ordinary step and the member respect the same valid wait.
+// A historical run alone does not reserve a later group member's place.
 func workerRunsFreeAt(s State, id string, place int64) bool {
 	i, ok := taskIndex(s.Tasks, id)
 	if !ok {
@@ -641,7 +640,11 @@ func workerRunsFreeAt(s State, id string, place int64) bool {
 	}
 	t := s.Tasks[i]
 	return t.State == TaskRunning && t.Wait == "" && (!tookReport(t, place) || !grouped(t)) &&
-		(t.At == place || memberStanding(t, place)) && !heldStartAt(s, id, place)
+		(t.At == place || memberStanding(t, place) && (slices.ContainsFunc(s.OpenRuns, func(r OpenRun) bool {
+			return r.Task == id && r.Place == place && r.Generation == s.Generation
+		}) || s.RunningAgentsKnown && slices.ContainsFunc(s.RunningAgents, func(o AgentOccupant) bool {
+			return o.Task == id && o.Place == place && !o.ChildrenHeld && o.ClaimAgent != ""
+		}))) && !heldStartAt(s, id, place)
 }
 
 // workerLostJudge is what the end of a step's worker's session with none running decides at at:

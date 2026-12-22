@@ -726,3 +726,23 @@ func TestStepWorkerLostReowesOnlyAnUnreportedRunningGroupMember(t *testing.T) {
 		})
 	}
 }
+
+func TestStepWorkerLostDoesNotReoweAHistoricalGroupMember(t *testing.T) {
+	t.Parallel()
+	historical := func() State {
+		return State{
+			Issue: "L-7", Generation: 3, LastEffect: 5, RunningAgentsKnown: true,
+			Tasks: []Task{{ID: "a", At: 1, State: TaskRunning, Line: []LineStep{
+				{Role: Tester, Phase: Testing, Claim: "t", Agent: "x"},
+				{Role: Reviewer, Phase: Reviewing, Claim: "r", Agent: "y", Together: true},
+			}}},
+			RunningAgents: []AgentOccupant{{Task: "a", Place: 1, Agent: "x", ClaimAgent: "t"}},
+			Runs:          []Run{{Task: "a", Place: 2, Role: Reviewer, Claim: "r", Entry: 3}},
+		}
+	}
+	next, effects := Step(historical(), NewWorkerLost(200, WorkerLost{Claim: "r", Role: Reviewer}))
+	if len(effects) != 0 || !reflect.DeepEqual(next, historical()) {
+		t.Fatalf("historical reviewer entry 3 emitted %v and kept %v lost workers; want no effects or state change",
+			kinds(effects), next.LostWorkers)
+	}
+}
