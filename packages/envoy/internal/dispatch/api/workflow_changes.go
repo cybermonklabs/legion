@@ -30,7 +30,8 @@ type workflowChangeV2 struct {
 // workflowChangesStatement reads the writes in [$1, $2) of the plans and the acceptance runs of
 // the issues whose project the viewer bound at $3 sees, oldest first. A write's tuples share the
 // one time its writer stamped (workflowstore.appendTuples), so each distinct time of a node is one
-// write.
+// write. It finds the day's tuples through store.WorkflowTuplesAtIndex, which the boot builds after
+// its migrations, and scans every tuple until that index is valid.
 var workflowChangesStatement = `
 	select distinct n.id, case n.kind when 'plan' then 'plan' else 'acceptance' end, i.key, t.at
 	from workflow_tuples t

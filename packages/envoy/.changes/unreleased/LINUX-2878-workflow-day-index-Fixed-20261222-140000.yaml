@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  `GET /api/v2/workflow-changes` reads its day's workflow tuples through a new index on their time,
+  `workflow_tuples_at`, rather than scan every tuple. At production's size, 1,644,324 tuples and
+  124,212 on the busiest day, the read took 0.99 to 1.09 s cold with no index and 0.42 to 0.45 s
+  through it. Dispatch builds the index concurrently after its migrations, with the search indexes
+  (`store.BuildSearchIndexes`), so no write waits for its build, which took 455 ms at that size;
+  until it is built the read scans as before.
+time: 2026-12-22T14:00:00Z
+custom:
+  Issue: LINUX-2878

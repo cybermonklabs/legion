@@ -12,7 +12,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 func init() {
@@ -276,4 +278,97 @@ func TestWorkflowChangesAnswersEachWriteOnce(t *testing.T) {
 	}) {
 		t.Fatalf("the read answered %+v; want each write once, oldest first, as the tuples hold it: %+v", answered, writes)
 	}
+}
+
+// The day read finds its day's tuples through store.WorkflowTuplesAtIndex, which the boot builds
+// after its migrations (store.BuildSearchIndexes), rather than scan every tuple: on an analyzed
+// month of one issue's workflow writes, 2,880 nodes of twelve tuples each written in time order, as
+// Dispatch writes them, the plan made for one day's values and the generic plan a prepared statement
+// settles on each read workflow_tuples through the index and scan none of it. With the index
+// dropped the boot's build reads the indexes not ready, builds that one alone, reads every index
+// ready, and at its next run builds none, and the plans read through the index again. Control: with
+// the index out of store's list, which the template's build then leaves out too, the plan for the
+// day's values reads workflow_tuples without it, and the first check fails.
+func TestTheWorkflowDayReadFindsItsDayThroughTheTimeIndex(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	seedPeople(t, database, "alice")
+	issue := createTestIssue(t, handler, "WFAT", "A planned issue of many writes")
+	first := time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)
+	seedExec(t, database, "a month of workflow nodes", `
+		insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		select case when g % 10 = 0 then 'plan' else 'step' end, 'wfat-' || g, case when g % 10 = 0 then 'plan' else 'step' end,
+		       'public', 'current', jsonb_strip_nulls(jsonb_build_object('issue', $1::text,
+		         'role', case when g % 10 in (1, 2) then 'acceptance' when g % 10 = 0 then null else 'implementer' end)),
+		       $2::timestamptz + make_interval(secs => g * 900), '{}', 0
+		from generate_series(1, 2880) g`, issue, first)
+	seedExec(t, database, "their tuples, in the order of their times", `
+		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		select n.kind, n.id, case when k = 1 then 'part_of' else 'attribute_' || k end, case when k = 1 then 'issue' else 'value' end,
+		       case when k = 1 then $1::text else md5(n.id || k) end, n.made_at + case when k > 6 then interval '7 minutes' else interval '0' end, '{}', 0
+		from workflow_nodes n cross join generate_series(1, 12) k
+		where n.id like 'wfat-%'
+		order by 6, n.id, k`, issue)
+	seedExec(t, database, "the planner's statistics", `analyze workflow_nodes, workflow_tuples`)
+	day := first.AddDate(0, 0, 14)
+	requireThroughTheIndex := func(when string) {
+		t.Helper()
+		var valued []byte
+		if err := database.Pool.QueryRow(t.Context(), "explain (format json) "+workflowChangesStatement,
+			day, day.AddDate(0, 0, 1), access.VisibilityArgument(everyProjectViewer)).Scan(&valued); err != nil {
+			t.Fatalf("explain the day read with one day's values: %v", err)
+		}
+		for _, read := range []struct {
+			name string
+			plan json.RawMessage
+		}{
+			{"the plan for one day's values", explaintest.OnePlan(t, valued)},
+			{"the generic plan", workflowDayReadGenericPlan(t, database)},
+		} {
+			indexed := slices.ContainsFunc(explaintest.IndexScans(t, read.plan), func(scan explaintest.IndexScan) bool {
+				return scan.Index == store.WorkflowTuplesAtIndex
+			})
+			if !indexed || explaintest.SeqScansRelation(t, read.plan, "workflow_tuples") {
+				t.Fatalf("%s, %s reads workflow_tuples other than through %s:\n%s", when, read.name, store.WorkflowTuplesAtIndex, explaintest.Outline(t, read.plan))
+			}
+		}
+	}
+	requireThroughTheIndex("with the template's indexes built")
+	requireReady := func(want bool, when string) {
+		t.Helper()
+		if ready, err := database.SearchIndexesReady(t.Context()); err != nil || ready != want {
+			t.Fatalf("%s, SearchIndexesReady answered %t, %v; want %t", when, ready, err, want)
+		}
+	}
+	seedExec(t, database, "the loss of the time index", "drop index "+store.WorkflowTuplesAtIndex)
+	requireReady(false, "with the time index dropped")
+	built, err := database.BuildSearchIndexes(t.Context())
+	if err != nil || !slices.Equal(built, []string{store.WorkflowTuplesAtIndex}) {
+		t.Fatalf("the boot's build with the time index dropped built %q, %v; want %s alone", built, err, store.WorkflowTuplesAtIndex)
+	}
+	requireReady(true, "once the boot's build built the time index")
+	requireThroughTheIndex("once the boot's build built the time index")
+	if again, err := database.BuildSearchIndexes(t.Context()); err != nil || len(again) != 0 {
+		t.Fatalf("the boot's next build built %q, %v; want none, since every index is valid", again, err)
+	}
+}
+
+// workflowDayReadGenericPlan is the generic plan of the day read, its parameters unbound
+// (EXPLAIN (GENERIC_PLAN)), the plan a prepared statement settles on once it stops planning for
+// each request's day. It is sent as a simple query, so no value is bound.
+func workflowDayReadGenericPlan(t *testing.T, database *store.Store) json.RawMessage {
+	t.Helper()
+	connection, err := database.Pool.Acquire(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer connection.Release()
+	results, err := connection.Conn().PgConn().Exec(t.Context(), "explain (generic_plan, format json) "+workflowChangesStatement).ReadAll()
+	if err != nil {
+		t.Fatalf("explain the day read's generic plan: %v", err)
+	}
+	if len(results) != 1 || len(results[0].Rows) != 1 || len(results[0].Rows[0]) != 1 {
+		t.Fatalf("explain the day read's generic plan answered %d results", len(results))
+	}
+	return explaintest.OnePlan(t, results[0].Rows[0][0])
 }
