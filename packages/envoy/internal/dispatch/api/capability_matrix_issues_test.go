@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -42,6 +43,14 @@ const (
 	matrixActorClaim
 	matrixActorRelease
 	matrixMoved
+	// matrixLegionRoot carries the legion label, so matrixLegionChild, its child, is a child Legion
+	// runs, whose status only a person or the project's controller moves (authorizeChildStatus).
+	matrixLegionRoot
+	matrixLegionChild
+	matrixLegionLabelled
+	// matrixClosedChild is a closed child of matrixOpenParent, which only a person or the
+	// project's controller reopens in a project the parent-status rule lists (decidePatchReopen).
+	matrixClosedChild
 	// matrixDeepRoot is the root of a chain of parentDepthCap+1 issues, each the parent of the next,
 	// down to matrixDeepBottom, under which a new child would stand past the depth cap.
 	matrixDeepRoot
@@ -77,7 +86,7 @@ var _ = registerCapabilityMatrixFamily(capabilityMatrixFamily{
 	private: matrixIssuesPrivate,
 	public:  matrixIssues,
 	options: func(*testing.T) testServerOptions {
-		return testServerOptions{parentStatusRule: true, issueCreateScope: true}
+		return testServerOptions{parentStatusRuleProjects: []string{matrixIssues}, issueCreateScope: true}
 	},
 	fill:  fillCapabilityMatrixIssues,
 	cases: capabilityMatrixIssuesCases,
@@ -90,7 +99,7 @@ func TestCapabilityMatrixIssues(t *testing.T) {
 
 // fillCapabilityMatrixIssues files the issues family's states: matrixIssues' issues in the order
 // of their constants, the chain under matrixDeepRoot, the open child of matrixPrivateChildParent in
-// matrixIssuesPrivate, the two closed issues, the four claims, the external links, and then
+// matrixIssuesPrivate, the three closed issues, the four claims, the external links, and then
 // matrixIssuesPrivate made private.
 func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 	for _, project := range []string{matrixIssues, matrixIssuesPrivate} {
@@ -123,6 +132,10 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 		matrixActorClaim:         {"title": "An issue a claim naming another session asks about"},
 		matrixActorRelease:       {"title": "An issue a release naming another session asks about"},
 		matrixMoved:              {"title": "An issue the matrix moves on the board"},
+		matrixLegionRoot:         {"title": "The root of a tree Legion runs", "labels": []string{legion.Label}},
+		matrixLegionChild:        {"title": "A child Legion runs", "parent": matrixIssue(matrixLegionRoot)},
+		matrixLegionLabelled:     {"title": "An issue that carries the legion label", "labels": []string{legion.Label}},
+		matrixClosedChild:        {"title": "A closed child the matrix reopens", "parent": matrixIssue(matrixOpenParent)},
 	} {
 		if number == 0 {
 			continue
@@ -144,7 +157,7 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 	createdIssue(t, "file the private child", fill.asPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
 		"project": matrixIssuesPrivate, "title": "An open child of a private project", "parent": matrixIssue(matrixPrivateChildParent), "force": true,
 	}))
-	for _, number := range []int{matrixDoneParent, matrixClosed} {
+	for _, number := range []int{matrixDoneParent, matrixClosed, matrixClosedChild} {
 		requireTaken(t, "close "+matrixIssue(number), fill.asPerson(t, http.MethodPatch, "/api/v1/issues/"+matrixIssue(number), map[string]any{"status": "done"}), http.StatusOK)
 	}
 	tx, err := fill.database.Pool.Begin(fill.ctx)
@@ -337,6 +350,18 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 	{tool: "dispatch_issue_update", state: "missing-issue",
 		targets: map[string]string{"issue": matrixIssue(999)}, policy: map[string]any{"title": "Renamed where no issue stands"},
 		want: matrixIssuesWant(wantTargetNotReadable(), matrixUnreadableTarget)},
+	{tool: "dispatch_issue_update", state: "legion-child-started",
+		targets: map[string]string{"issue": matrixIssue(matrixLegionChild)}, policy: map[string]any{"status": "in_progress"},
+		want: matrixIssuesWant(wantDenied("STATUS_WRITE_NOT_PERMITTED"), matrixPersonScoped),
+		pod:  new(wantDenied("STATUS_WRITE_NOT_PERMITTED"))},
+	{tool: "dispatch_issue_update", state: "legion-label-removed",
+		targets: map[string]string{"issue": matrixIssue(matrixLegionLabelled)}, policy: map[string]any{"labels": []any{"matrix-unlabelled"}},
+		want: matrixIssuesWant(wantDenied("LEGION_LABEL_NOT_PERMITTED"), matrixPersonScoped),
+		pod:  new(wantDenied("LEGION_LABEL_NOT_PERMITTED"))},
+	{tool: "dispatch_issue_update", state: "closed-child-reopened",
+		targets: map[string]string{"issue": matrixIssue(matrixClosedChild)}, policy: map[string]any{"status": "todo"},
+		want: matrixIssuesWant(wantDenied("STATUS_WRITE_NOT_PERMITTED"), matrixPersonScoped),
+		pod:  new(wantDenied("STATUS_WRITE_NOT_PERMITTED"))},
 
 	{tool: "dispatch_issue", state: "near-copy",
 		policy: map[string]any{"project": matrixIssues, "title": "Rotate the signing keys of the matrix deployment each week"},
@@ -453,9 +478,6 @@ var _ = capabilityMatrixStates{
 	"api.refuseBlockedByTargets":   {cases: []string{"dispatch_issue/blocked-by-a-missing-issue"}},
 	"PATCH /api/v2/issues/{key} api.refuseBlockedByTargets": {noInput: "dispatch_issue_update declares no blocked_by, needs, " +
 		"needs_add or needs_remove, so its binding of PATCH /api/v2/issues/{key} never names a target"},
-	"api.createParentStatusConflict": {noFixture: "it reads again, by its key, the parent readCreateParent found in the same " +
-		"transaction, which refuses a parent no row holds 400 PARENT_INPUT, and no statement of this server deletes an issue, " +
-		"so its read always finds the row"},
 	"api.refuseIssueCreateWithoutScope": {cases: []string{"dispatch_issue/forced"}},
 	"api.refuseNewChildP0WithoutScope":  {cases: []string{"dispatch_issue/under-a-p0-parent"}},
 	"api.refuseP0WithoutScope":          {cases: []string{"dispatch_issue/priority-0"}},
@@ -466,12 +488,12 @@ var _ = capabilityMatrixStates{
 	"api.claimTakeRefusal":              {cases: []string{"dispatch_claim/closed"}},
 	"api.fieldScopeRefusal": {noInput: "dispatch_claim declares no force, so its binding of PUT /api/v2/issues/{key}/claim " +
 		"never sends the force fieldScopeRefusal holds to the person scope"},
-	"api.mergeIssueLabels":     {cases: []string{"dispatch_issue_update/labels-past-the-cap"}},
-	"api.openChildrenOfAClose": {cases: []string{"dispatch_issue_update/close-with-a-private-open-child"}},
-	"api.decidePatchP0":        {cases: []string{"dispatch_issue_update/priority-2-to-0"}},
+	"api.mergeIssueLabels": {cases: []string{"dispatch_issue_update/labels-past-the-cap"}},
+	"api.decidePatchP0":    {cases: []string{"dispatch_issue_update/priority-2-to-0"}},
 	"api.refuseOpenForeignChildren": {noInput: "dispatch_issue_update declares no refuse_open_foreign_children, so its binding of " +
 		"PATCH /api/v2/issues/{key} never sends the member that runs the rule"},
-	"api.parentStatusConflictOf":  {cases: []string{"dispatch_issue_update/under-a-done-parent"}},
+	"api.parentStatusConflictOf": {cases: []string{"dispatch_issue_update/under-a-done-parent",
+		"dispatch_issue_update/close-with-a-private-open-child"}},
 	"api.closedIssueWriteRefusal": {cases: []string{"dispatch_issue_update/closed-issue-renamed"}},
 	"api.issueSequenceRefusal":    {cases: []string{"dispatch_issue_update/stale-sequence"}},
 	"api.normalizeLabels":         {cases: []string{"dispatch_issue_update/blank-label"}},
@@ -493,6 +515,18 @@ var _ = capabilityMatrixStates{
 		"between the call's steps makes it refuse"},
 	"api.recheckPatchP0": {noFixture: "it repeats decidePatchP0's controller read under the write's lock, so on one snapshot it " +
 		"holds whatever decidePatchP0 decided: only a binding another writer changed between the two reads makes it refuse"},
+	"api.recheckStatusController": {noFixture: "it repeats the status controller read of decidePatchReopen, authorizeChildStatus and " +
+		"checkLegionLabelRemoval under the write's lock, so on one snapshot it holds whatever they decided: only a binding another writer " +
+		"changed between the two reads makes it refuse"},
+	"api.server.authorizeChildStatus":  {cases: []string{"dispatch_issue_update/legion-child-started"}},
+	"api.checkLegionLabelRemoval":      {cases: []string{"dispatch_issue_update/legion-label-removed"}},
+	"api.requireChildReopenController": {cases: []string{"dispatch_issue_update/closed-child-reopened"}},
+	"api.issueWriteCall.canUndoAcceptanceClose": {noFixture: "its statement selects two values with no from, so it answers one row " +
+		"whatever the issue"},
+	"api.readChildStatusScope": {noFixture: "its statement selects from root, an aggregate with no group by, so it answers one row " +
+		"whatever the issue"},
+	"api.server.unauthorizedCloseRefusal": {noFixture: "it reads the path's issue, which the handler reads first (requireIssueV2, " +
+		"readStepTargets), and answers a missing one with no refusal of its own; no statement of this server deletes an issue"},
 	"PATCH /api/v2/issues/{key} api.requireIssueForAdvances": {noFixture: "the path's issue is read before the handler runs it " +
 		"(requireIssueV2, readStepTargets), so the issue it reads always exists"},
 	"api.scanIssueRow": {noFixture: "the issues it reads are the path's, which the handler reads first, on the pool before any " +
