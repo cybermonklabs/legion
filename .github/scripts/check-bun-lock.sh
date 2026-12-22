@@ -10,7 +10,9 @@
 # install's inputs (//:bun_install_inputs), which is no git repository. The copy also keeps the
 # rewrite out of the checkout, which the other checks of the tree read while this one runs.
 #
-# Exits 1 when the two differ, printing the difference, and with bun's status when bun fails.
+# Exits 1 when the two differ, printing the difference, and with bun's status when bun fails. Its
+# Bazel target runs with no network, so a dependency the lockfile does not hold makes bun fail to
+# resolve it rather than rewrite the lockfile; the error then says what to do, as for a difference.
 #
 # Run from a copy of the repository's root (it rewrites bun.lock where it runs):
 #   .github/scripts/check-bun-lock.sh
@@ -22,7 +24,12 @@ committed=$(mktemp)
 trap 'rm -f "$committed"' EXIT
 cp bun.lock "$committed"
 
-bun install --lockfile-only --ignore-scripts
+status=0
+bun install --lockfile-only --ignore-scripts || status=$?
+if [ "$status" != 0 ]; then
+  echo "::error file=bun.lock::bun install --lockfile-only failed (exit $status; its output is above). Its Bazel target has no registry, so there a dependency a workspace manifest names and bun.lock does not hold fails this way: run bun install and commit bun.lock"
+  exit "$status"
+fi
 if ! diff -u --label 'bun.lock (committed)' --label 'bun.lock (bun install --lockfile-only)' "$committed" bun.lock; then
   echo "::error file=bun.lock::bun.lock disagrees with the workspace manifests; run bun install and commit bun.lock, and after a forward merge of main take one side's bun.lock whole before installing"
   exit 1

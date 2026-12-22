@@ -1,4 +1,5 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":defs.bzl", "postgres_server")
 
 # The PostgreSQL 18 servers a Go test target's services start (rules_itest), each one its own
@@ -144,9 +145,5 @@ postgres_server(
     visibility = ["//visibility:public"],
 )
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files, and its aggregates (bazel/go/defs.bzl).
+all_files()

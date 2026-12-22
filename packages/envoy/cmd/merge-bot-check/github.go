@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const inputLimit = 64 << 20
@@ -28,50 +29,13 @@ func (e *statusError) Error() string {
 type apiClient struct {
 	http                                         *http.Client
 	github, githubToken, dispatch, dispatchToken string
-}
-
-func (c *apiClient) request(ctx context.Context, method, path string, body any) ([]byte, http.Header, error) {
-	var reader io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			return nil, nil, err
-		}
-		reader = bytes.NewReader(b)
-	}
-	u := path
-	if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
-		u = c.github + path
-	}
-	req, err := http.NewRequestWithContext(ctx, method, u, reader)
-	if err != nil {
-		return nil, nil, fmt.Errorf("GitHub request URL is invalid")
-	}
-	if c.githubToken != "" {
-		req.Header.Set("Authorization", "Bearer "+c.githubToken)
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return nil, nil, fmt.Errorf("GitHub %s %s: request failed", method, req.URL.Path)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var answer struct {
-			Message string `json:"message"`
-		}
-		_ = json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&answer)
-		return nil, nil, &statusError{method: method, path: req.URL.Path, status: resp.StatusCode, message: answer.Message}
-	}
-	b, err := io.ReadAll(io.LimitReader(resp.Body, inputLimit+1))
-	if err != nil || len(b) > inputLimit {
-		return nil, nil, fmt.Errorf("GitHub %s: response unreadable or exceeds %d bytes", req.URL.Path, inputLimit)
-	}
-	return b, resp.Header, nil
+	// budget, when set, holds each GitHub core read while the shared core budget is at its floor,
+	// and each search while the shared search budget is spent, until the budget's reset (goal).
+	budget *goalBudget
+	// tokenCommand, when set, is goal's --github-token-command: it gives githubToken, and gives it
+	// again at tokenRenewAt, after a hold for a rate-limit reset and on a 401 (renewToken).
+	tokenCommand string
+	tokenRenewAt time.Time
 }
 
 func (c *apiClient) get(ctx context.Context, path string, dst any) error {
@@ -178,25 +142,35 @@ func pageList[T any](ctx context.Context, c *apiClient, path, key string) ([]T, 
 	return list, err
 }
 
-// searchPRs checks GitHub's search cap, since a truncated population cannot pass.
+// searchPRs checks GitHub's search cap, since a truncated population cannot pass. Each page carries
+// total_count, so no separate count request spends GitHub's search budget, 30 calls a minute.
 func (c *apiClient) searchPRs(ctx context.Context, repo, qualifiers string) ([]pullRequest, error) {
 	query := "repo:" + repo + " is:pr " + qualifiers
-	var count struct {
-		Total      int  `json:"total_count"`
-		Incomplete bool `json:"incomplete_results"`
-	}
 	path := "/search/issues?q=" + url.QueryEscape(query)
-	if err := c.get(ctx, path+"&per_page=1", &count); err != nil {
-		return nil, err
+	var prs []pullRequest
+	for page := 1; ; page++ {
+		var result struct {
+			Total      int           `json:"total_count"`
+			Incomplete bool          `json:"incomplete_results"`
+			Items      []pullRequest `json:"items"`
+		}
+		if err := c.get(ctx, fmt.Sprintf("%s&per_page=100&page=%d", path, page), &result); err != nil {
+			return nil, err
+		}
+		if result.Incomplete || result.Total > 1000 {
+			return nil, fmt.Errorf("pull-request search is incomplete (%d results)", result.Total)
+		}
+		if result.Items == nil {
+			return nil, fmt.Errorf("pull-request search page %d has no items", page)
+		}
+		prs = append(prs, result.Items...)
+		if len(prs) >= result.Total || len(result.Items) == 0 {
+			if len(prs) != result.Total {
+				return nil, fmt.Errorf("pull-request search enumerated %d of %d", len(prs), result.Total)
+			}
+			return prs, nil
+		}
 	}
-	if count.Incomplete || count.Total > 1000 {
-		return nil, fmt.Errorf("pull-request search is incomplete (%d results)", count.Total)
-	}
-	prs, err := pageList[pullRequest](ctx, c, path, "items")
-	if err == nil && len(prs) != count.Total {
-		return nil, fmt.Errorf("pull-request search enumerated %d of %d", len(prs), count.Total)
-	}
-	return prs, err
 }
 
 func (c *apiClient) jobs(ctx context.Context, repo string, run int64) ([]job, error) {

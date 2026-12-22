@@ -403,7 +403,7 @@ func buildLegion(l kitLegion) ([]byte, error) {
 const prepushJJForce = `force="--config=git.executable-path=\"$wrapper\""`
 
 // writeExecutable writes body to path as a program under the fork lock (testexec.WriteFile), since
-// the harness's tests run beside each other (docs/testing.md, "A file a test runs").
+// the harness's tests run beside each other (docs/testing/a-file-a-test-runs.md, "A file a test runs").
 func writeExecutable(t *testing.T, path string, body []byte) {
 	t.Helper()
 	if err := testexec.WriteFile(path, body, 0o755); err != nil {

@@ -105,6 +105,10 @@ type Minted struct {
 	Expires  time.Time
 	Accounts []string
 	LeftOut  map[string][]string
+	// Scopes is, by account (lower-cased, as Accounts writes it), the installation each account's
+	// token is of (TokenScope), for a github-app, github-app-kms or github-installations release;
+	// nil for every other type and for an App's own JSON Web Token, which is of no installation.
+	Scopes map[string]TokenScope
 }
 
 // The classes of a minter's failure. Every error a minter returns wraps exactly one, so the

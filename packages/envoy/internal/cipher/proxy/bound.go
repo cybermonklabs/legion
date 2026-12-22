@@ -20,6 +20,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -472,22 +473,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeFederatedSwap, "refusing to swap "+chosen.name+"'s federated token into a request that is no token request: that token leaves the broker only in an exchange at the token authority")
 		return
 	}
-	// The placeholder the command sent for this slot, before accountSlot may change which
-	// account's token the swap puts in. The scan swaps this one out of the headers.
+	// Swap the placeholder the command sent, even when the requested account uses a different
+	// installation slot of the same bound App.
 	commandPlaceholder := info.grant.Names[chosen.name].Slots[chosen.slot]
-	if holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) {
-		// Which account's token a GitHub call gets: the account its path names, where the
-		// name holds an installation on it, whichever account's placeholder the command sent
-		// (accountSlot). The placeholder in the request stays the one swapped out, and the
-		// value swapped in for it is that account's token.
-		if slot, held := accountSlot(info.host, r.URL.Path, info.grant.Names[chosen.name].Slots); held {
-			chosen.slot = slot
-		}
-	}
-	// The secret this request is handled for and the placeholder of its slot: what the decision
-	// and the swap below are over, and what a minted capability's admission decides first. The
-	// placeholder is the command's: accountSlot may have chosen a different account's slot for
-	// the value, but the command's headers carry the placeholder it sent.
+	// The decision and swap both use the name and placeholder already bound to the request.
 	grant := proxyrules.Grant{Secret: chosen.name, Placeholder: commandPlaceholder}
 	if way == proxyrules.WayDPoP {
 		// A minted capability: its own admission, every rule of which is read before any value is
@@ -513,6 +502,58 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNoValue, "the broker released no value for "+chosen.name)
 		return
+	}
+	var account githubAccount
+	var graphql githubGraphQL
+	operationChecked := false
+	operationRefused := func() bool {
+		if operationChecked {
+			return false
+		}
+		operationChecked = true
+		operation := proxyrules.Operation(rules, grant, request)
+		if operation == "" {
+			return false
+		}
+		if !graphql.attempted {
+			if body, whole := readBoundedBody(r); whole {
+				graphql = parseGitHubGraphQL(body)
+			}
+		}
+		if why := graphQLOperationRefusal(graphql, operation); why != "" {
+			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, "not allowed by rule: its allow admits it by rows of the GraphQL operation "+operation+" alone, and "+why)
+			return true
+		}
+		return false
+	}
+	if holdsPlaceholder && strings.HasPrefix(chosen.slot, requests.SlotGitHubPrefix) &&
+		isGitHubHost(info.host, s.gitHubAPIHost) && request.HostHeader == info.host && request.SNI == info.host {
+		// The enclosing grant and its rules do not change when the App's slot changes.
+		// Reject forbidden GraphQL requests before any installation spends a lookup.
+		graphQLPath := info.host == s.gitHubAPIHost && request.Path == "/graphql"
+		if graphQLPath {
+			if _, why := proxyrules.Admit(rules, grant, request); why != "" {
+				s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeNotAllowed, why)
+				return
+			}
+		}
+		graphql = readGitHubGraphQL(r, s.gitHubAPIHost, info.host)
+		if graphQLPath && operationRefused() {
+			return
+		}
+		app := boundGitHubApp{name: chosen.name, slots: info.grant.Names[chosen.name].Slots, value: secret}
+		owners := githubOwnerLookup{s: s, line: func(asked ownerAsk) {
+			c := call{grant: info.grant, host: s.gitHubAPIHost, chosen: pair{name: chosen.name, slot: asked.slot, way: chosen.way}}
+			s.log.Info(callMessage, s.ownerLookupFields(answerOf(w).ID(), c, asked)...)
+		}}
+		picked, refusal := s.bindGitHubAccount(r, info.host, graphql, app, owners)
+		if refusal != nil {
+			s.refuse(w, r, info.callFor(chosen), refusal.status, refusal.code, refusal.why)
+			return
+		}
+		chosen.slot = requests.GitHubSlot(picked.Account)
+		picked.Installation = secret.GitHubScopes[chosen.slot].InstallationID
+		account = picked
 	}
 	if !slotReleased(secret, chosen.slot) {
 		// The grant holds a placeholder for a slot the broker's read of this name no longer
@@ -574,7 +615,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		return !allowed
 	}
 	if exchange {
-		if refused() {
+		if refused() || operationRefused() {
 			return
 		}
 		// The one request the proxy answers itself: the broker makes the exchange with the
@@ -591,7 +632,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// header never reaches the service and the signature never covers it.
 	header, rawQuery := http.Header(nil), r.URL.RawQuery
 	if way == proxyrules.WaySign {
-		if refused() {
+		if refused() || operationRefused() {
 			return
 		}
 		r.Header.Del(proxyrules.CipherRepositoryHeader)
@@ -624,6 +665,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// unreachable; refusing rather than forwarding is what keeps it unreachable and
 			// harmless if the two ever part.
 			s.refuse(w, r, info.callFor(chosen), http.StatusForbidden, codeSwapRefused, "the swap refused a request the decision allowed")
+			return
+		}
+		if operationRefused() {
 			return
 		}
 		header = headerOf(rewritten.Headers)
@@ -749,6 +793,12 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		result.cache = "none"
 		transport = &githubConditionalTransport{base: transport, cache: &s.githubCache, clock: s.clock, result: result, credential: value}
 	}
+	// A subscription ID stays bound to the App and installation that created it.
+	if recorder, records := s.grants.(eventSubscriptionRecorder); records && account.Account != "" && eventSubscriptionCreate(r, info.host, s.gitHubAPIHost) {
+		transport = &eventSubscriptionTransport{base: transport, recorder: recorder, log: s.log, record: requests.EventSubscription{
+			Secret: chosen.name, Slot: chosen.slot, Account: account.Account, Repository: account.Repository, Installation: account.Installation,
+		}}
+	}
 	proxy := &httputil.ReverseProxy{
 		Transport: transport,
 		// httputil's own lines - a body copy that failed, which quotes what the service sent -
@@ -838,7 +888,7 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// as the handler aborts, marked aborted, as the broker's edge request line marks a handler
 	// that panicked.
 	logCarried := func(aborted bool) {
-		fields := s.callFields(id, info.callFor(chosen), r, served.status, "")
+		fields := append(s.callFields(id, info.callFor(chosen), r, served.status, ""), account.callFields()...)
 		if result.upstreamStatus != 0 {
 			fields = append(fields, "upstream_status", result.upstreamStatus)
 		}
@@ -1398,6 +1448,22 @@ func (s *Server) callFields(id string, c call, r *http.Request, status int, reas
 		fields = append(fields, "reason", reason)
 	}
 	return answer.ClipFields(fields)
+}
+
+// ownerLookupFields records one repository ID lookup under the bound App's installation.
+func (s *Server) ownerLookupFields(id string, c call, asked ownerAsk) []any {
+	lookup := &http.Request{Method: http.MethodGet, URL: &url.URL{Path: "/repositories/" + strconv.FormatInt(asked.repositoryID, 10)}}
+	fields := append(s.callFields(id, c, lookup, asked.status, asked.reason), "owner_lookup", true)
+	if asked.status != 0 {
+		fields = append(fields, "upstream_status", asked.status)
+	}
+	if asked.account != "" {
+		fields = append(fields, "account", asked.account)
+	}
+	if asked.installation != 0 {
+		fields = append(fields, "installation", asked.installation)
+	}
+	return fields
 }
 
 // kindBinds is whether a kind binds host on port: port 443, a kind that exists and whose hosts
