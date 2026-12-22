@@ -33,15 +33,17 @@ func readyOps(effects []Effect) []string {
 
 // severalMergesState is the several-merges A/B/C/T/U case on a plan that attests: A merges by itself
 // and passed its last step, waiting at its merge, its own pull request open and its passed head not
-// on main; B, done, does not merge; T attests A (it implements nothing and reads A); C implements
-// and needs A without attesting it; U runs, unrelated. T and C wait at no act.
+// on main; B, done, does not merge; T attests A (it implements nothing, reads A and names A its
+// attestation target, which the core's attestedInputs reads); C implements and needs A without
+// attesting it; U runs, unrelated. T and C wait at no act.
 func severalMergesState() State {
 	a := Task{ID: "a", At: 2, State: TaskRunning, PassedHead: "ha", PullState: PullRequestOpen,
 		Line: readyLine(Implementing, Implementer, true, false, true)}
 	b := Task{ID: "b", At: 1, State: TaskDone, PassedHead: "hb", Line: readyLine(Implementing, Implementer, true, false, false)}
 	c := Task{ID: "c", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"a", "b"},
 		Line: readyLine(Implementing, Implementer, true, false, false)}
-	t := Task{ID: "t", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"a"}, Line: readyLine(Testing, Tester, false, true, false)}
+	t := Task{ID: "t", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"a"}, AttestationTargets: []string{"a"},
+		Line: readyLine(Testing, Tester, false, true, false)}
 	u := Task{ID: "u", At: 1, State: TaskRunning, Line: readyLine(Implementing, Implementer, true, false, false)}
 	return State{Issue: "L-7", Generation: 3, Attests: true, Tasks: []Task{a, b, c, t, u}, LastEffect: 20}
 }
@@ -147,10 +149,10 @@ func TestReadySelectionUsesStoredNeedsAndTrigger(t *testing.T) {
 // A task that needs a task that merges by itself starts after that merge, unless it attests that
 // task, which starts once the task's last step passed, also while the task waits at its merge's
 // gate for that attestation (NeedsDone; #11861's B8 rule, which the engine's needsDone held until
-// the core took the ready decision). A merges by itself; T, a tester alone, needs A and attests it;
-// B, an implementer, needs A. While A's last step is open, neither starts. At A's merge gate, and
-// with A past its last step and its work not on main, T starts and B does not. Once A's own pull
-// request merged to main, both start.
+// the core took the ready decision). A merges by itself; T, a tester alone, needs A and attests it
+// (A is its named attestation target); B, an implementer, needs A. While A's last step is open,
+// neither starts. At A's merge gate, and with A past its last step and its work not on main, T
+// starts and B does not. Once A's own pull request merged to main, both start.
 //
 // The fault it catches is B started on A's pass, before the merge it needs, or T held until a merge
 // that waits for it (its control: needLets reading a passed need as done whatever it merges, under
@@ -176,7 +178,8 @@ func TestATaskStartsAfterItsNeedsMergeUnlessItAttestsIt(t *testing.T) {
 			a.ID, a.Line, a.PassedHead = "a", line, "a1"
 			s := State{Issue: "L-9", Generation: 1, Attests: true, Tasks: []Task{a,
 				{ID: "b", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"a"}, Line: readyLine(Implementing, Implementer, true, false, false)},
-				{ID: "t", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"a"}, Line: readyLine(Testing, Tester, false, true, false)},
+				{ID: "t", State: TaskRunning, WaitingForNeeds: true, Needs: []string{"a"}, AttestationTargets: []string{"a"},
+					Line: readyLine(Testing, Tester, false, true, false)},
 			}}
 			for _, task := range []struct {
 				id    string
