@@ -95,7 +95,15 @@ func TestTheTwoReadsKeepTheRatedAndUnratedRetrosOfTwoMerges(t *testing.T) {
 		}
 		tester.endTurn()
 
-		owner, _ := take(phase.Accepting)
+		r.waitSteps("the start of owner acceptance for task "+task, func(read stepRecordsRead) error {
+			row := mergeTaskRecords(read, task).find("step", 3, 1)
+			if row.ID != "" && row.StartedAt != nil && row.EndedAt == nil {
+				return nil
+			}
+			return fmt.Errorf("task %s has no open acceptance record", task)
+		})
+		owner := r.worker(claim.RoleArchitect)
+		owner.ownTurn()
 		if status, body := r.d.request(http.MethodPost, "/legion/v1/signoff", api.SignOffRequest{
 			GrantID: owner.grant(), Issue: r.key, Task: task,
 		}, false); status != http.StatusOK {
@@ -136,12 +144,7 @@ func TestTheTwoReadsKeepTheRatedAndUnratedRetrosOfTwoMerges(t *testing.T) {
 		steps = read
 		return twoMergeStepsHold(read, generation, want)
 	})
-	var rated stepRecordRead
-	for _, row := range steps.records() {
-		if row.Task == "b" && row.Kind == "retro" {
-			rated = row
-		}
-	}
+	rated := mergeTaskRecords(steps, "b").find("retro", 0, 1)
 	r.waitPlansRead("the finished two-merge owner plan", func(read projectPlansRead) error {
 		if len(read.Issues) != 1 || read.Issues[0].Issue != r.key {
 			return fmt.Errorf("project lists %+v, want just the finished issue %s", read.Issues, r.key)
@@ -173,12 +176,7 @@ func TestTheTwoReadsKeepTheRatedAndUnratedRetrosOfTwoMerges(t *testing.T) {
 	})
 
 	t.Run("missing step record", func(t *testing.T) {
-		var deleted string
-		for _, row := range steps.records() {
-			if row.Task == "b" && row.Kind == "step" && row.Step == 2 && row.Attempt == 1 {
-				deleted = row.ID
-			}
-		}
+		deleted := mergeTaskRecords(steps, "b").find("step", 2, 1).ID
 		if deleted == "" {
 			t.Fatal("cannot delete task b's tester record: the issue read did not list it")
 		}
@@ -202,6 +200,15 @@ type twoMergeRecordWant struct {
 
 func recordsOwner(c *stepClaimant) *stepOwner {
 	return &stepOwner{agent: string(c.token), session: c.session, model: c.model}
+}
+
+func mergeTaskRecords(read stepRecordsRead, task string) stepRecordsRead {
+	for i, group := range read.Tasks {
+		if group.Task == task {
+			return stepRecordsRead{Issue: read.Issue, Tasks: read.Tasks[i : i+1]}
+		}
+	}
+	return stepRecordsRead{Issue: read.Issue}
 }
 
 func twoMergeStepsHold(read stepRecordsRead, generation uint64, want map[string]twoMergeRecordWant) error {
