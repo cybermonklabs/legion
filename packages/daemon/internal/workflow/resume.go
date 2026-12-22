@@ -619,7 +619,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		if issue == nil {
 			continue
 		}
-		outcome, err := e.takeRecordedMerge(ctx, tx, *issue, nil)
+		outcome, err := e.takeRecordedMergeWithLinks(ctx, tx, *issue, nil, true)
 		if err != nil {
 			return err
 		}

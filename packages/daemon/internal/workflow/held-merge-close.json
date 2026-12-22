@@ -10,6 +10,7 @@
     "TestFinishingTheOtherTaskStandsAStoppedChildInVerifyingAtItsMerge",
     "TestClosingTheLinkedPullRequestResumesAStoppedChildsVerification",
     "TestAStoppedChildsOwnMergeTakesItToVerifyingRegardlessOfBase",
+    "TestAStoppedChildDoesNotVerifyAtAnUnsavedMergeSnapshot",
     "TestAnArchitectsDoneIsSetBackAfterAStoppedChildEntersVerifying",
     "TestAStoppedChildsOwnMergeEndsItsNextChangeAndStartsVerification",
     "TestAnArchitectsDoneEndsAHeldControllerChangeThatMergedNothingOfItsOwn",

@@ -1274,11 +1274,11 @@ When merged work awaits verification, Legion sets back an agent session's `done`
 verification with `backlog` or `icebox`. The pause keeps the agreed checks, and `todo` resumes
 verification. A controller cannot mark merged work done. The owning architect's `done` on a merged
 child is also set back.
-A child held because its task stopped moves into `verifying` when its own pull request merges
-in the current generation, without a `done` from its architect. The move waits until no other
-task still owes work, no pull request in the issue's set holds the close, and the daemon has
-loaded the running issues' links. At startup, the daemon applies the same rule to already-recorded
-merges. The child's checks still decide whether Legion closes it. A child parked on the board
+A child held because its task stopped can enter `verifying` when its own pull request merges in
+the current generation, regardless of its base. The architect does not have to write `done`.
+The move waits until the other tasks are done or have left, no linked pull request holds the close,
+and the daemon has loaded the running issues' links. The daemon checks recorded merges again
+at startup. The child's checks still decide whether Legion closes it. A child parked on the board
 keeps its status when its pull request merges.
 `close_root` is refused for a root whose own pull request merged, which closes by its checks.
 Where its architect judges the rest moot, it withdraws each defect with its reason and asks a

@@ -806,15 +806,23 @@ func (e *Engine) snapshotRow(repo string, number int, own *record.PullRequest, s
 // keepMergeOfRun writes merge as issue's merge snapshot and answers whether that changed the snapshot.
 func (e *Engine) keepMergeOfRun(ctx context.Context, tx pgx.Tx, issue *record.Issue, merge record.PullRequest) (bool, error) {
 	before := issue.Merge
-	if _, err := e.store.PutMergeSnapshot(ctx, tx, issue.Key, e.mergeOf(*issue, merge)); err != nil {
+	if err := e.writeMergeSnapshot(ctx, tx, issue, merge); err != nil {
 		return false, err
+	}
+	return issue.Merge.Number != before.Number || issue.Merge.SHA != before.SHA || !e.sameRepository(issue.Merge.Repo, before.Repo), nil
+}
+
+// writeMergeSnapshot refreshes the issue from the stored result, even when the write keeps
+// the previous snapshot.
+func (e *Engine) writeMergeSnapshot(ctx context.Context, tx pgx.Tx, issue *record.Issue, merge record.PullRequest) error {
+	if _, err := e.store.PutMergeSnapshot(ctx, tx, issue.Key, e.mergeOf(*issue, merge)); err != nil {
+		return err
 	}
 	fresh, err := e.store.Issue(ctx, tx, issue.Key)
-	if err != nil || fresh == nil {
-		return false, err
+	if err == nil && fresh != nil {
+		issue.Merge = fresh.Merge
 	}
-	issue.Merge = fresh.Merge
-	return issue.Merge.Number != before.Number || issue.Merge.SHA != before.SHA || !e.sameRepository(issue.Merge.Repo, before.Repo), nil
+	return err
 }
 
 // madeInRun says whether GitHub made the merge of pr in issue's run.
@@ -985,7 +993,7 @@ func (e *Engine) judgeMergeWait(ctx context.Context, tx pgx.Tx, key string, appl
 	if issue.Phase == phase.Verifying {
 		return e.judgeVerifyingSet(ctx, tx, *issue, applied, why)
 	}
-	outcome, err := e.takeRecordedMerge(ctx, tx, *issue, applied)
+	outcome, err := e.takeRecordedMergeWithLinks(ctx, tx, *issue, applied, true)
 	if err == nil && outcome.moved {
 		e.logOnCommit(ctx, "workflow: a merge in hand moves its issue on where the wait of its merge is judged again",
 			"issue", issue.Key, "why", why)

@@ -442,11 +442,7 @@ func TestTheTakeOfALinkedMergeFillsNothingIntoTheSnapshotOfTheSameNumber(t *test
 			if pr == nil {
 				return fmt.Errorf("the record holds no row of %s", prName(repo, waitRootNumber))
 			}
-			s, err := firstScope(ctx, tx, rig.engine, *issue)
-			if err != nil {
-				return err
-			}
-			outcome, err := rig.engine.takeMerge(ctx, tx, s, pr, pr)
+			outcome, err := rig.engine.judgeMergeWait(ctx, tx, issue.Key, pr, "the recorded merge arrived")
 			if err == nil && (len(outcome.holds) == 0 || outcome.moved) {
 				err = fmt.Errorf("the take of %s's merge moved = %t, holds = %+v; want no move and the owed read of %s",
 					prName(repo, waitRootNumber), outcome.moved, outcome.holds, prName(deploy, waitRootNumber+1))

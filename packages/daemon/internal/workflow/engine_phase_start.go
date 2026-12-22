@@ -149,7 +149,10 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 			return err
 		}
 		pr = pull.row
-		if pr == nil {
+		if pr != nil && e.followedChangeMerge(issue, pr) {
+			// The earlier merge is history, not a pull request the new merger can take.
+			pr, pull = nil, decidedPull(nil)
+		} else if pr == nil {
 			// A carried decision can name no pull request even when an own row now exists.
 			ownAbsenceKnown := !wasDecided && pull.decided
 			linkedMerge, err = e.linkedMergeOfTask(ctx, tx, s, nil, ownAbsenceKnown)
@@ -218,11 +221,7 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 	if !closes {
 		return nil
 	}
-	if linkedMerge != nil {
-		_, err = e.takeMerge(ctx, tx, s, linkedMerge, nil)
-		return err
-	}
-	_, err = e.takeRecordedMerge(ctx, tx, s.issue, nil)
+	_, err = e.takeProvedMerge(ctx, tx, s, merge, nil)
 	return err
 }
 

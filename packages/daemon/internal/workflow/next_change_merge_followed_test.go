@@ -1,10 +1,13 @@
 package workflow
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -247,5 +250,36 @@ func TestAnOpenNextChangePullRequestKeepsTheCloseWaitingAfterItsPredecessorRepla
 	if after.Generation != changeGeneration || after.NextChange != changeGeneration || after.Phase != phase.Merging || !after.ObservedCloseWaits {
 		t.Errorf("after replay phase=%s generation=%d change=%d waits=%t, want the same waiting change still in merging",
 			after.Phase, after.Generation, after.NextChange, after.ObservedCloseWaits)
+	}
+}
+
+func TestEnteringMergingDoesNotTakeThePredecessorOfAnOpenChange(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	mergedRoot(t, rig)
+	rig.read(waitRoot, answerOf(waitRoot, nil, failing("c-after", waitRootMerge)))
+	rig.started(waitRoot, changeGeneration, 1)
+	rig.standIn(waitRoot, phase.Retro, "retro")
+	approvedGate(t, rig, waitRoot)
+
+	rig.fact(intake.PullRequestOpened{Repo: waitRepo, Number: waitRootNumber, Branch: claim.IssueBranch(waitRoot), Base: "main", HeadSHA: headOne})
+	rig.mergeRoot()
+	issue := rig.issue(waitRoot)
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		scope, err := rig.engine.mergingScope(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		pr, err := rig.engine.scopePullRequestRow(ctx, tx, scope)
+		if err != nil {
+			return err
+		}
+		if pr == nil || pr.State != record.PullRequestMerged || pr.Number != waitRootNumber {
+			t.Fatalf("the merge task's recorded pull request = %+v, want only the merged predecessor", pr)
+		}
+		return rig.engine.transition(ctx, tx, scope, TriggerRetroCompleted, record.TaskPlace{}, record.PhaseRow{}, pr, "")
+	})
+	if got := rig.issue(waitRoot); got.Phase != phase.Merging || got.NextChange != changeGeneration {
+		t.Fatalf("finishing retro left phase %s, change %d; want the current change still open at merging", got.Phase, got.NextChange)
 	}
 }

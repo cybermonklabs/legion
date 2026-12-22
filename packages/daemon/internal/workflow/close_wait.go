@@ -2028,7 +2028,8 @@ func (e *Engine) refreshCloseWaits(ctx context.Context, tx pgx.Tx, input record.
 // still-held row named by the merge snapshot counts.
 func (e *Engine) ownPullRequestMergedInRun(ctx context.Context, tx pgx.Tx, issue record.CloseWaitInput, reader string) (bool, error) {
 	row, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
-	if err != nil || row == nil || row.State != record.PullRequestMerged || issue.OnNextChange() && e.followedMerge(row, issue.NextChangeFollowsRepo, issue.NextChangeFollows) {
+	stopped := stoppedChildAt(issue.Key, issue.Tree, issue.Status, issue.Phase == phase.Held && issue.HoldReason == record.HoldTaskStopped)
+	if err != nil || !recordedOwnMerge(row, stopped) || issue.OnNextChange() && e.followedMerge(row, issue.NextChangeFollowsRepo, issue.NextChangeFollows) {
 		return false, err
 	}
 	run, err := e.store.RunRetro(ctx, tx, issue.Key, issue.Generation)

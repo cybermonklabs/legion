@@ -20,12 +20,12 @@ with open(path) as source:
     declarations = json.load(source)
 assert set(declarations) == {target}, declarations.keys()
 cases = declarations[target]
-assert len(cases) == len(set(cases)) == 161, "workflow proof must have 161 distinct cases"
+assert len(cases) == len(set(cases)) == 162, "workflow proof must have 162 distinct cases"
 # The first proof is followed by the regression proof in the declaration.
-assert cases.index(regression) == 28, "expected 28 held-merge-close and 133 regression cases"
-assert cases[27] == "TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge/a_stopped_at_its_merge"
+assert cases.index(regression) == 29, "expected 29 held-merge-close and 133 regression cases"
+assert cases[28] == "TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge/a_stopped_at_its_merge"
 assert cases[-1] == "TestASecondFailOfTheSameCheckJoinsTheOpenChange"
-assert len(cases[28:]) == 133
+assert len(cases[29:]) == 133
 
 def report(name, omitted=None, skipped=None):
     root = ET.Element("testsuites")
@@ -51,7 +51,7 @@ run_check() {
 }
 
 run_check passed > "$work/passed.out"
-grep -Fq -- "all 161 required cases passed" "$work/passed.out"
+grep -Fq -- "all 162 required cases passed" "$work/passed.out"
 
 status=0
 run_check missing > "$work/missing.out" 2> "$work/missing.err" || status=$?
@@ -68,4 +68,4 @@ run_check passed -test.run=TestANewFailedCheckJoinsTheOpenChangeInTheSameRead > 
 [[ $status == 1 ]]
 grep -Fq -- "a test-name filter" "$work/filter.err"
 
-echo "workflow proof requires 28 held-merge-close and 133 regression cases, and refuses missing, skipped or filtered results"
+echo "workflow proof requires 29 held-merge-close and 133 regression cases, and refuses missing, skipped or filtered results"

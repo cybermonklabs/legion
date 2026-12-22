@@ -1477,7 +1477,7 @@ func checkCloseLines(journal, issue string) []string {
 }
 
 // bootMoveLines is each line of journal that logs the boot's move of issue: the line of a merge in
-// hand that moves its issue on (closeAwaitingMerge), whose why is the daemon's boot.
+// hand that moves its issue on (sweepMerged), whose why is the daemon's boot.
 func bootMoveLines(journal, issue string) []string {
 	var moves []string
 	for _, line := range strings.Split(journal, "\n") {

@@ -254,6 +254,7 @@ func (s *Postgres) SetObservedCloseWaits(ctx context.Context, tx pgx.Tx, key str
 type CloseWaitInput struct {
 	Key, Tree, Project    string
 	Phase                 phase.Phase
+	HoldReason            HoldReason
 	Status                string
 	Generation            uint64
 	MergeNumber           int
@@ -265,8 +266,12 @@ type CloseWaitInput struct {
 }
 
 func CloseWaitInputOf(issue Issue) CloseWaitInput {
+	var reason HoldReason
+	if issue.Hold != nil {
+		reason = issue.Hold.Reason
+	}
 	return CloseWaitInput{
-		Key: issue.Key, Tree: issue.Tree, Project: issue.Project, Phase: issue.Phase, Status: issue.Status,
+		Key: issue.Key, Tree: issue.Tree, Project: issue.Project, Phase: issue.Phase, HoldReason: reason, Status: issue.Status,
 		Generation: issue.Generation, MergeNumber: issue.Merge.Number, MergeRepo: issue.Merge.Repo,
 		NextChange: issue.NextChange, NextChangeFollows: issue.NextChangeFollows,
 		NextChangeFollowsRepo: issue.NextChangeFollowsRepo, NextChangeRequestID: issue.NextChangeRequestID,
@@ -277,13 +282,13 @@ func (i CloseWaitInput) OnNextChange() bool {
 	return onNextChange(i.NextChange, i.Generation)
 }
 
-const closeWaitInputColumns = `key, tree, project, phase, generation, status, coalesce(merge_number, 0),
+const closeWaitInputColumns = `key, tree, project, phase, coalesce(hold_reason, ''), generation, status, coalesce(merge_number, 0),
 	coalesce(merge_repo, ''), coalesce(next_change, 0), coalesce(next_change_follows, 0),
 	coalesce(next_change_follows_repo, ''), coalesce(next_change_request_id, 0)`
 
 func scanCloseWaitInput(row pgx.Row) (CloseWaitInput, error) {
 	var input CloseWaitInput
-	err := row.Scan(&input.Key, &input.Tree, &input.Project, &input.Phase, &input.Generation, &input.Status,
+	err := row.Scan(&input.Key, &input.Tree, &input.Project, &input.Phase, &input.HoldReason, &input.Generation, &input.Status,
 		&input.MergeNumber, &input.MergeRepo, &input.NextChange, &input.NextChangeFollows,
 		&input.NextChangeFollowsRepo, &input.NextChangeRequestID)
 	return input, err

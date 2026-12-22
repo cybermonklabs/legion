@@ -620,8 +620,14 @@ func TestABootTakesAStoppedChildsRecordedOwnMergeWithALegacyBaseMark(t *testing.
 		if err == nil && (!waits || requester != "") {
 			t.Errorf("close decision = (%t, %q), want the own merge to hold the close without naming a requester", waits, requester)
 		}
-		return err
+		if err != nil {
+			return err
+		}
+		return rig.engine.RefreshCloseWaits(ctx, tx, waitChild)
 	})
+	if got := rig.issue(waitChild); !got.ObservedCloseWaits || got.ObservedCloseWaitRequester != "" {
+		t.Fatalf("published close decision = (%t, %q), want wait without a requester", got.ObservedCloseWaits, got.ObservedCloseWaitRequester)
+	}
 	rig.fact(intake.DaemonBooted{Boot: 1})
 	rig.stands(waitChild, phase.Verifying, "todo")
 }
@@ -667,9 +673,28 @@ func TestClosingTheLinkedPullRequestResumesAStoppedChildsVerification(t *testing
 
 func TestAStoppedChildsOwnMergeTakesItToVerifyingRegardlessOfBase(t *testing.T) {
 	t.Parallel()
-	rig := heldChild(t, stoppedBeforeItsFirstStep)
+	rig := heldChildIn(newWaitRig(t, claim.RoleTester), stoppedBeforeItsFirstStep)
+	childBranch, parentBranch := claim.IssueBranch(waitChild), claim.IssueBranch(waitRoot)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo,
+		Number: waitRootNumber, Branch: parentBranch, Base: childBranch, HeadSHA: headOne, Failing: []string{}})
+	const waiting = "LEGION-210"
+	after := waitMergedAt.Add(-time.Hour)
+	seedAt(t, rig.pool, record.Issue{Key: waiting, Tree: waiting, Project: "LEGION", Repo: waitRepo, GitHubRepo: waitRepo,
+		DefaultBranch: "main", Title: waiting, Phase: phase.Done, Status: record.DoneStatus, Generation: 1}, phase.Done)
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		records, branch := record.NewStore(), claim.IssueBranch(waiting)
+		if err := records.PutPullRequest(t.Context(), tx, record.PullRequest{State: record.PullRequestMerged,
+			Issue: waiting, Repo: waitRepo, Number: 77, Branch: branch, Base: childBranch, HeadSHA: "head-waiting",
+			MergeSHA: "merge-waiting", MergedAt: after, MergedIntoIssueBase: true, Failing: []string{}}); err != nil {
+			return err
+		}
+		return records.SetStackedCheckWait(t.Context(), tx, waiting, branch, childBranch, after)
+	})
+	assertStackedWait(t, rig.pool, waiting, childBranch, after)
+	reads := &stoppedMergeRecords{Store: rig.engine.store}
+	rig.engine.store = reads
 	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber, MergeSHA: waitChildMerge, HeadSHA: headTwo,
-		Base: claim.IssueBranch(waitRoot), MergedAt: waitMergedAt})
+		Base: parentBranch, MergedAt: waitMergedAt})
 	rig.stands(waitChild, phase.Verifying, "todo")
 	if got := rig.issue(waitChild).Merge.Number; got != waitChildNumber {
 		t.Fatalf("the merge that started verification was #%d, want the child's own #%d", got, waitChildNumber)
@@ -677,6 +702,58 @@ func TestAStoppedChildsOwnMergeTakesItToVerifyingRegardlessOfBase(t *testing.T) 
 	if got := rig.rows(waitChild, "close_read"); got != 1 {
 		t.Fatalf("close reads after the child's own merge = %d, want one", got)
 	}
+	if got := reads.ownReads; got != 1 {
+		t.Fatalf("the merge read its own pull request %d times, want one ownership selection", got)
+	}
+	if row := storedPullRequest(t, rig.pool, waitRepo, waitChildNumber); row == nil || !row.MergedIntoIssueBase {
+		t.Fatalf("the stopped child's merge = %+v, want the inherited base mark", row)
+	}
+	if told := noticesOf(t, rig.pool, waitRoot, record.BaseMergedNotice); len(told) != 1 || !strings.Contains(told[0].Reason, "still based on its branch "+childBranch) {
+		t.Fatalf("the parent's base-merged notices = %+v, want one naming its pull request's base", told)
+	}
+	assertStackedWait(t, rig.pool, waiting, parentBranch, waitMergedAt)
+}
+
+type stoppedMergeRecords struct {
+	record.Store
+	ownReads       int
+	refuseSnapshot bool
+}
+
+func (s *stoppedMergeRecords) MergeRunPullRequestRow(ctx context.Context, tx pgx.Tx, key string) (*record.PullRequest, error) {
+	if key == waitChild {
+		s.ownReads++
+	}
+	return s.Store.MergeRunPullRequestRow(ctx, tx, key)
+}
+
+func (s *stoppedMergeRecords) PutMergeSnapshot(ctx context.Context, tx pgx.Tx, key string, merge record.Merge) (bool, error) {
+	if s.refuseSnapshot {
+		return false, nil
+	}
+	return s.Store.PutMergeSnapshot(ctx, tx, key, merge)
+}
+
+func TestAStoppedChildDoesNotVerifyAtAnUnsavedMergeSnapshot(t *testing.T) {
+	t.Parallel()
+	rig := heldChild(t, stoppedBeforeItsFirstStep)
+	child := rig.issue(waitChild)
+	child.Merge = record.Merge{Number: waitChildNumber - 1, Repo: waitRepo, MergedAt: waitMergedAt.Add(-time.Hour)}
+	seedIssue(t, rig.pool, child)
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestMerged, Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
+		Branch: claim.IssueBranch(waitChild), Base: "main", HeadSHA: headTwo, MergeSHA: waitChildMerge, MergedAt: waitMergedAt})
+	rig.engine.store = &stoppedMergeRecords{Store: rig.engine.store, refuseSnapshot: true}
+	factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
+		outcome, err := rig.engine.takeRecordedMerge(ctx, tx, child, nil)
+		if err != nil {
+			return err
+		}
+		if outcome.moved {
+			t.Fatal("the stopped child entered verification even though its own merge snapshot was not stored")
+		}
+		return nil
+	})
+	staysHeld(rig, phase.Admitted, "todo", "the snapshot write that did not replace the earlier merge")
 }
 
 func linkOpenPullRequestToStoppedChild(rig *waitRig) intake.PullRequestLink {
