@@ -156,6 +156,7 @@ An already-applied migration takes no xid at that recheck.
 Recording the version already needs an xid, so this assigns it earlier rather than consuming another.
 The xid remains visible through the first-table locks and statements of each attempt, including lock-timeout retries, so the event horizon (`events.Horizon`) cannot use its fast path while that attempt runs.
 Older observers remain correct: the migration takes its xid before an event default can draw an id.
+A baseline does not run `select pg_current_xact_id()`: recorded on a table that records versions, it returns before it and runs none of its statements, and run where the version table records nothing (`executeBaselineWith`), it inserts no event.
 
 A release repairs existing rows with an idempotent pass at boot and again on a later path that reaches them, so an earlier build still serving during a roll cannot undo the repair.
 [`docs.Service.RestoreDecidedWordings`](../docs/decided_wording.go) is one such repair: it runs at boot, and each document's settlement, a write, runs it again on that document's asks (`restoreDocumentDecidedWordings`).

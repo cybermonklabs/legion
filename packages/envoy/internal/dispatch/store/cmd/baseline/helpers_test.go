@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // databaseURLEnv names the server the target's postgres service starts (bazel/go/services.bzl).
@@ -40,7 +41,7 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	embeddedSources.dir = dir
-	code := m.Run()
+	code := testwait.Run(m)
 	_ = os.RemoveAll(dir)
 	os.Exit(code)
 }

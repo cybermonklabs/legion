@@ -169,9 +169,10 @@
 // files it covers built, each of which that test reads, with the cut's UPDATE statements and a
 // covered file's guard statements. cmd/baseline's proof (baseline_prove_test, in every merge group)
 // holds a database the baseline builds equal to one its files build, sequence states included. The
-// store's test templates apply each file and only record the baseline, so
-// store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence reads what the files built. Go
-// statements must keep the same writer invariant and id-draw rule. The Go insert guard
+// store package's template ladder (openMigratedTestStore) applies each file and only records the
+// baseline, so store.TestOnlyTheEventsIDDefaultDrawsFromItsSequence reads what the files built;
+// storetest.Open's template runs the baseline. Go statements must keep the same writer invariant
+// and id-draw rule. The Go insert guard
 // (api.TestOnlyTheBrokerInsertsEvents) counts INSERT spelling, not COPY or UPDATE; Go review also
 // covers indirect writer forms outside the SQL guards' stated coverage. LatestEventID reads the
 // insert's currval through pg_catalog's own functions and draws nothing.
