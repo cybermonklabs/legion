@@ -614,6 +614,11 @@ func TestARelaySocketCarriesFramesAndReceiptsUnderTheEdgeGrant(t *testing.T) {
 func TestARelaySocketRefusesAnotherSessionsSubjects(t *testing.T) {
 	t.Parallel()
 	rig := newRelayLiveRig(t, relayLiveOptions{})
+	t.Cleanup(func() {
+		if strings.Contains(rig.b.Output.String(), "CONTROL wrongsub-subscribed") {
+			t.Log("FORCED wrongsub-plant")
+		}
+	})
 	s := rig.login(t, "ses_live_refused", relayLivePerson)
 	const other = "ses_live_someone_else"
 	client := rig.open(t, s, rig.mustTrade(t, s).token)
