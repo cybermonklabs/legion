@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/checknames"
 )
 
 // GithubEnvelopeInput is one GitHub delivery: its event (X-GitHub-Event), its delivery GUID, its
@@ -512,26 +514,13 @@ func NormalizeStatusObservation(obs StatusObservation) (StatusObservation, bool)
 	return obs, true
 }
 
-// LegionVerdictCheck is the check run the Legion daemon writes on a head from its verdict.
-const LegionVerdictCheck = "legion-verdict"
-
-// MergeWindowCheck is the check run Dispatch's merge window posts on a pull request's head with its
-// verdict (mergewindow.CheckRunName). The listener's CI store (cistore) names it too, to tell the
-// window's own run, posted by the window's App, from the CI runs of the head.
-const MergeWindowCheck = "merge-window"
-
-// MergeBotCheck is the check run Dispatch's merge bot posts on a head (mergewindow.BotCheckRunName).
-// The listener's CI store names it too, to tell the bot's own run, posted by the bot's App, from
-// the CI runs of the head.
-const MergeBotCheck = "merge-bot"
-
-// SelfDependentCheck reports whether name is the merge bot's run (MergeBotCheck) or the merge
-// window's (MergeWindowCheck), which Dispatch posts about a head's CI, never as a part of it. A
-// Verification check cannot take either as its CI proof (docs.CICheckRule): the bot's run passes
+// SelfDependentCheck reports whether name is `merge-bot` or `merge-window`. Dispatch posts these
+// runs about a head's CI, never as a part of it.
+// A Verification check cannot take either as its CI proof (docs.CICheckRule): the bot's run passes
 // only after the head's group passed, and a group takes only approved heads, so a reviewer who
 // waited for it would never approve. Names compare exactly, as GitHub's check runs are named.
 func SelfDependentCheck(name string) bool {
-	return name == MergeBotCheck || name == MergeWindowCheck
+	return name == checknames.MergeBotCheck || name == checknames.MergeWindowCheck
 }
 
 // ReviewerVerdict is what the shared rule says about one check run's name and the App that
@@ -566,7 +555,7 @@ const (
 // the rule.
 func ReviewerVerdictDecision(checkName, appID, verdictAppID string) ReviewerVerdict {
 	switch checkName {
-	case LegionVerdictCheck, "tester", "architect":
+	case checknames.LegionVerdictCheck, "tester", "architect":
 	default:
 		return VerdictNotAVerdict
 	}
@@ -576,7 +565,7 @@ func ReviewerVerdictDecision(checkName, appID, verdictAppID string) ReviewerVerd
 	if appID != verdictAppID {
 		return VerdictUntrusted
 	}
-	if checkName == LegionVerdictCheck {
+	if checkName == checknames.LegionVerdictCheck {
 		return VerdictAppsOwnRun
 	}
 	return VerdictTrusted
