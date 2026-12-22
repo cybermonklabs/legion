@@ -118,6 +118,14 @@ func TestAnApprovalAtTheMergedHeadOfItsOwnPullRequestMovesItsTaskToTheMergeItTak
 	if creates := github.creates(); len(creates) != 1 || creates[0]["pull"] != "42" || creates[0]["commit_id"] != headSHA || creates[0]["event"] != "APPROVE" {
 		t.Fatalf("GitHub was asked to create %+v, want one APPROVE of #42 at %s", creates, headSHA)
 	}
+	assertTookTheMerge(t, h)
+}
+
+// assertTookTheMerge holds task a of LEGION-208 done at its merge, the workflow core having taken
+// the person's merge of #42 there as a's own: the issue in verifying, no merger started, and #42
+// kept as a's taken merge.
+func assertTookTheMerge(t *testing.T, h *harness) {
+	t.Helper()
 	tasks := plannedTasks(t, h, "LEGION-208")
 	if a := tasks["a"]; a.State != record.TaskDone || a.Place.Kind != record.PlaceMerge {
 		t.Fatalf("task a is %s at %+v, want done at its merge, its merge taken", a.State, a.Place)
@@ -140,33 +148,101 @@ func TestAnApprovalAtTheMergedHeadOfItsOwnPullRequestMovesItsTaskToTheMergeItTak
 	}
 }
 
-// A request for changes at the merged head of the task's own pull request is refused as today:
-// 409 REVIEW_NO_PULL_REQUEST, nothing posted. Merged work never returns, so the task stays at its
-// reviewer's step, the issue in reviewing, and its pass is unchanged.
-func TestARequestForChangesAtTheMergedHeadOfItsOwnPullRequestIsRefusedAndReturnsNothing(t *testing.T) {
+// mainFailureTells is how many times the workflow told reviewer, the claim of LEGION-208's
+// reviewer, that the failure a review requested of its task's merged work is main's (the engine's
+// tellOwnWorkOnMain).
+func mainFailureTells(t *testing.T, h *harness, reviewer claim.Token) int {
+	t.Helper()
+	rows, err := h.store.Pool().Query(context.Background(), `select id, payload from outbox where issue = 'LEGION-208' and kind = $1 order by id`,
+		string(record.OutboxKindCapPrompt))
+	if err != nil {
+		t.Fatalf("read the role messages of LEGION-208: %v", err)
+	}
+	defer rows.Close()
+	told := 0
+	for rows.Next() {
+		var id int64
+		var payload []byte
+		if err := rows.Scan(&id, &payload); err != nil {
+			t.Fatalf("read a role message of LEGION-208: %v", err)
+		}
+		decoded, err := record.DecodeOutboxPayload(record.OutboxRow{ID: id, Kind: record.OutboxKindCapPrompt, Issue: "LEGION-208", Payload: payload})
+		if err != nil {
+			t.Fatalf("decode role message %d of LEGION-208: %v", id, err)
+		}
+		if message := decoded.(record.CapPrompt); message.Claim == reviewer && strings.Contains(message.Body, "failure is main's") {
+			told++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read the role messages of LEGION-208: %v", err)
+	}
+	return told
+}
+
+// A request for changes at the merged head of the task's own pull request reaches the workflow as
+// any review does: the daemon posts it as the review App at that head and records it. The
+// workflow then refuses it as it refuses every failure of work on main (LEGION 2026-12-17): merged
+// work never returns, so a's pass is unchanged and a stays at its reviewer's step, and the
+// reviewer is told once that the failure is main's, and to approve the pull request and pass the
+// step. The reviewer's approval at the merged head then decides the round: a moves to its merge,
+// where the workflow core takes the person's merge as a's own, with no merger.
+//
+// The fault it catches is the stall for a rejecting reviewer: submit_review refuses the request
+// 409 REVIEW_NO_PULL_REQUEST, so the workflow never refuses it and never tells the reviewer what
+// ends the round.
+func TestARequestForChangesAtTheMergedHeadOfItsOwnPullRequestIsMainsFailureAndTheApprovalAfterItTakesTheMerge(t *testing.T) {
 	h, engine, github, reviewer := ownPullUnderReview(t)
 	mergeOwnPull(t, h, engine)
 	pass := plannedTasks(t, h, "LEGION-208")["a"].Counts.Pass
 
-	refused(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "request_changes", "body": "The empty list is not covered.",
-		"head": headSHA}), http.StatusConflict, "REVIEW_NO_PULL_REQUEST")
-
-	if creates := github.creates(); len(creates) != 0 {
-		t.Fatalf("GitHub was asked to create %+v, want nothing posted", creates)
+	recorder := submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "request_changes", "body": "The empty list is not covered.",
+		"head": headSHA})
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("the reviewer's request for changes at %s, the merged head of its own pull request #42 = %d %s, want 200: the workflow refuses it, not the route",
+			headSHA, recorder.Code, recorder.Body)
+	}
+	answer := submitted(t, recorder)
+	if creates := github.creates(); len(creates) != 1 || creates[0]["pull"] != "42" || creates[0]["commit_id"] != headSHA || creates[0]["event"] != "REQUEST_CHANGES" {
+		t.Fatalf("GitHub was asked to create %+v, want one REQUEST_CHANGES of #42 at %s", creates, headSHA)
+	}
+	var recorded map[string][]record.SubmittedReview
+	if err := store.TransactWith(context.Background(), h.store.Pool(), pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		recorded, err = record.NewStore().SubmittedReviewsOf(ctx, tx, []string{"LEGION-208"})
+		return err
+	}); err != nil {
+		t.Fatalf("read the submitted reviews: %v", err)
+	}
+	if got := recorded["LEGION-208"]; len(got) != 1 || got[0].ReviewID != answer.ReviewID || got[0].Event != record.ReviewRequestChanges ||
+		got[0].Head != headSHA || got[0].Claim != reviewer.token {
+		t.Fatalf("the daemon recorded %+v, want review %d, the reviewer's request for changes at %s", got, answer.ReviewID, headSHA)
+	}
+	if told := mainFailureTells(t, h, reviewer.token); told != 1 {
+		t.Fatalf("the reviewer was told %d times that the failure is main's, want once", told)
 	}
 	assertIssuePhase(t, h, phase.Reviewing)
 	tasks := plannedTasks(t, h, "LEGION-208")
 	assertStands(t, tasks, "a", record.TaskRunning, 2)
 	if got := tasks["a"].Counts.Pass; got != pass {
-		t.Fatalf("task a's pass = %d after the refused request for changes, want %d", got, pass)
+		t.Fatalf("task a's pass = %d after the request for changes of its merged work, want %d: merged work never returns", got, pass)
 	}
+
+	submitted(t, submitReview(h, map[string]any{"grantId": reviewer.grant(t), "event": "approve", "body": "Main carries it.", "head": headSHA}))
+	if creates := github.creates(); len(creates) != 2 || creates[1]["event"] != "APPROVE" || creates[1]["commit_id"] != headSHA {
+		t.Fatalf("GitHub was asked to create %+v, want the APPROVE of #42 at %s after the request for changes", creates, headSHA)
+	}
+	if got := plannedTasks(t, h, "LEGION-208")["a"].Counts.Pass; got != pass {
+		t.Fatalf("task a's pass = %d after the approval, want %d", got, pass)
+	}
+	assertTookTheMerge(t, h)
 }
 
-// Only the reviewer's approval of its task's own pull request merged to main at the merged head
-// takes a review of a pull request that is not open. Each other review of the task's own pull
-// request is refused 409 REVIEW_NO_PULL_REQUEST as before, and nothing is posted: an approval of
-// #42 closed unmerged, an approval that names a head other than the merged one, and a comment on
-// the merged pull request.
+// Only the reviewer's approval or request for changes of its task's own pull request merged to
+// main, at the merged head, takes a review of a pull request that is not open. Each other review
+// of the task's own pull request is refused 409 REVIEW_NO_PULL_REQUEST as before, and nothing is
+// posted: an approval of #42 closed unmerged, an approval that names a head other than the merged
+// one, and a comment on the merged pull request.
 func TestTheOtherReviewsOfAnOwnPullRequestThatIsNotOpenAreStillRefused(t *testing.T) {
 	for _, tc := range []struct {
 		name string
