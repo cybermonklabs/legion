@@ -211,12 +211,16 @@ func ConsumerRepairs() []string {
 // Listener is the grant envoy-listener needs as machine machineID: the listener grant
 // (listenerGrant), then the merge-state bucket's purge, which retires a record's earlier
 // generations without leaving a tombstone in that unexpiring bucket (internal/mergestate), and which
-// no Host, Dispatch or session set holds, then the session consumers' calls (sessionConsumerCalls).
+// no Host, Dispatch or session set holds, then the session consumers' calls (sessionConsumerCalls)
+// and the read of the stream's consumer names (migrationNames), with which a start that owns the
+// stream lists its consumers before it moves the role lanes off a stream an older listener made
+// with them. Only a listener's start owns the stream, and the listener beside envoy-dispatch
+// connects as Dispatch's user, so Dispatch holds that read too.
 // Then come the session consumers' selection bucket's leader read and key writes (KVRecordStore of
 // consumernames.SessionBucket), which the fresh consumer naming mode keeps and the operator alone
 // creates, and last the repair claims' calls (ConsumerRepairs). ListenerHost, WebhookListener and
-// WebhookListenerHost hold these calls too. Edge narrows the selection writes (edgeSelectionWrites)
-// and holds no repair-bucket create.
+// WebhookListenerHost hold these calls too. Edge narrows the selection writes (edgeSelectionWrites),
+// holds no repair-bucket create and takes out the read of the names.
 // A hub that renders this set for its own listener gives that listener consumer delivery.
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
 // at all: every registration it cannot give a consumer is refused by name and writes nothing.
@@ -228,10 +232,15 @@ func Listener(machineID string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
 	grant.Publish = append(grant.Publish, sessionConsumerCalls()...)
+	grant.Publish = append(grant.Publish, migrationNames)
 	grant.Publish = append(grant.Publish, KVRecordStore(consumernames.SessionBucket)...)
 	grant.Publish = append(grant.Publish, ConsumerRepairs()...)
 	return grant
 }
+
+// migrationNames is added by Listener and Dispatch rather than by listenerGrant, which Host is built
+// on: a host's sessions share Host's user and list no consumer.
+const migrationNames = bus.StreamConsumerNamesSubject
 
 // ListenerHost is the grant of a listener's own NATS user, one no session shares, as machine
 // machineID. It takes Listener's set, which already includes the session consumers' calls, then
@@ -378,6 +387,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // Nor does it hold the merge-state bucket's purge: an edge listener mounts no GitHub webhook route,
 // so it retires no merge-state record.
 //
+// It holds no read of the stream's consumer names (migrationNames), which Listener adds after the
+// session consumers' calls: an edge listener owns no stream, so its start moves no role lane off
+// one and lists no consumer.
+//
 // Its publish deny is Listener's: Dispatch's lane, GitHub's lane and the CI lane (dispatchLane,
 // githubLane, ciLane). An edge listener publishes none of them, and only Dispatch's user and the
 // webhook listener's take a lane off. Its publish list names none of them, so the deny refuses
@@ -474,6 +487,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, ListenerState(machineID)...)
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
+	removed = append(removed, migrationNames)
 	publish := []string{contracts.AgentTopicPrefix + ">"}
 	for _, project := range projects {
 		publish = append(publish, contracts.RoleTopicPrefix+project+".>")
@@ -714,8 +728,12 @@ func DispatchDurables() []string {
 // payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
 // acknowledgements of each durable Dispatch binds, the KV calls for its webhook-redelivery bucket,
-// and every session's agent stream control subject. Subscribe: every session's agent stream
-// frames.
+// every session's agent stream control subject, the document-room subjects, and last the read of
+// the stream's consumer names (migrationNames), with which the start of the listener beside
+// envoy-dispatch, an owning one, lists the consumers of a stream that still carries the role lanes;
+// envoy-dispatch's own start owns no stream. This user reads no consumer but Dispatch's durables and
+// its listener's, so that start is refused the read of the first other consumer it lists, and
+// returns the refusal. Subscribe: every session's agent stream frames.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane) and the CI lane
 // (ciLane) taken off. It allows Dispatch's lane, since envoy-dispatch's outbox publishes every
@@ -770,7 +788,7 @@ func Dispatch(machineID string) Permissions {
 		)
 	}
 	publish = append(publish, KVWrite(bus.WebhookRedeliveryBucket)...)
-	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">")
+	publish = append(publish, contracts.AgentStreamControlSubject("*"), bus.RoomSubjectPrefix+">", migrationNames)
 	return Permissions{
 		Publish:     publish,
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">"),
@@ -1510,7 +1528,7 @@ func operatorReleased() []string {
 	}
 	return append(publish,
 		jsAPI+"STREAM.MSG.GET."+kvStream+consumernames.SessionBucket,
-		jsAPI+"CONSUMER.NAMES."+bus.Stream,
+		bus.StreamConsumerNamesSubject,
 		jsAPI+"CONSUMER.INFO."+bus.Stream+".*",
 		jsAPI+"STREAM.INFO."+measureStream,
 	)

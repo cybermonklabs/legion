@@ -37,7 +37,7 @@ const busTestParallelism = 8
 // nats-server answers write those answers under testdata/, where the tests that read them find
 // them, and without it they write nothing. Each fixture names the command that writes it
 // (TestEveryStartReportsTheStreamsLastSequenceAndTheConsumersPriorDelivery,
-// TestCaptureTheStreamInfoAnswerWithAHole).
+// TestCaptureTheStreamInfoAnswerWithAHole, TestCaptureConsumerNamesPages).
 var captureFixtures = flag.Bool("capture", false, "write the nats-server answers this package's fixtures hold under testdata/")
 
 // keepMachineResolver keeps the machine's resolver for the whole test binary. Only the natslive

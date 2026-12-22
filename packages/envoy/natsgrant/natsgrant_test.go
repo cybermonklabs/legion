@@ -145,6 +145,18 @@ func withRoomSubjects(dispatch set) set {
 	}
 }
 
+// migrationNamesRead is bus.StreamConsumerNamesSubject written out, as these rows write out every
+// subject they expect, so a change to the constant fails them rather than moves them along.
+const migrationNamesRead = "$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS"
+
+// withMigrationNames is s with the read of the stream's consumer names (migrationNamesRead)
+// appended to its publish list, as Listener appends it after the session consumers' calls and
+// Dispatch after the document-room subjects.
+func withMigrationNames(s set) set {
+	s.Publish = append(slices.Clone(s.Publish), migrationNamesRead)
+	return s
+}
+
 // The fixture pins the order rendered into each hub's authorization, since a change to that text
 // can replace a VM hub. Each intentional difference must be explicit in the expected set.
 func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
@@ -156,9 +168,9 @@ func TestEachGrantMatchesTheSetItReplaces(t *testing.T) {
 			want set
 			got  natsgrant.Permissions
 		}{
-			"Listener":     {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id)))), natsgrant.Listener(id)},
-			"ListenerHost": {withHandOver(t, withSelectionBucket(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id)))), natsgrant.ListenerHost(id)},
-			"Dispatch":     {withRoomSubjects(withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id)))), natsgrant.Dispatch(id)},
+			"Listener":     {withHandOver(t, withSelectionBucket(withMigrationNames(withMergeStatePurge(t, withStateBuckets(t, base.Listener[id], id))))), natsgrant.Listener(id)},
+			"ListenerHost": {withHandOver(t, withSelectionBucket(withMigrationNames(withMergeStatePurge(t, withStateBuckets(t, base.ListenerHost[id], id))))), natsgrant.ListenerHost(id)},
+			"Dispatch":     {withMigrationNames(withRoomSubjects(withUnfilteredDeliveryCreate(t, withLegionStateDurable(t, withStateBuckets(t, base.Dispatch[id], id))))), natsgrant.Dispatch(id)},
 			"Host":         {withoutStreamConfiguration(t, withStateBuckets(t, base.Host[id], id)), natsgrant.Host(id)},
 		} {
 			name := name + "(" + strconv.Quote(id) + ")"
@@ -1046,8 +1058,8 @@ func TestTheEdgeGrantIsTheGolden(t *testing.T) {
 // project's role subjects - and no
 // create or update of the stream or of any bucket's stream, no direct get of any bucket, none of
 // the calls of the listener state bucket (ListenerState) or of the last-seen bucket (LastSeen),
-// and no purge of the merge-state bucket, all of which Listener holds and the edge's grant never
-// does.
+// no purge of the merge-state bucket, and no read of the stream's consumer names
+// (migrationNamesRead), all of which Listener holds and the edge's grant never does.
 // In place of the write of every key of the selection bucket, it holds a
 // session's record (a key of one token) and its own durable's record. In subscribe: its own
 // machine's inbox prefix in place of every reply inbox, every session's relay subject and its own
@@ -1062,9 +1074,9 @@ func TestTheEdgeGrantIsTheListenersWithTheEdgesChanges(t *testing.T) {
 			state := slices.Concat(natsgrant.ListenerState(id), natsgrant.LastSeen())
 			require.Equal(t, "notifications.>", listener.Publish[0])
 			kept := slices.DeleteFunc(slices.Clone(listener.Publish[1:]), func(entry string) bool {
-				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry) || entry == mergeStatePurge
+				return strings.HasPrefix(entry, "$JS.API.STREAM.CREATE.") || strings.HasPrefix(entry, "$JS.API.STREAM.UPDATE.") || strings.HasPrefix(entry, "$JS.API.DIRECT.GET.") || slices.Contains(state, entry) || entry == mergeStatePurge || entry == migrationNamesRead
 			})
-			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state)-2, "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, the listener state and last-seen buckets' calls, the merge-state purge and the repairs bucket's create", id)
+			require.Len(t, kept, len(listener.Publish)-1-2*(1+len(bus.ListenerBuckets()))-len(bus.ListenerBuckets())-len(state)-3, "Listener(%q) holds every notification topic, the create and update of the stream and of each bucket's stream, each bucket's direct get, the listener state and last-seen buckets' calls, the merge-state purge, the repairs bucket's create and the read of the stream's consumer names", id)
 			selection := slices.Index(kept, "$KV.envoy_session_consumers.>")
 			require.NotEqual(t, -1, selection, "Listener(%q) writes every key of the selection bucket", id)
 			kept = slices.Replace(kept, selection, selection+1, "$KV.envoy_session_consumers.*", "$KV.envoy_session_consumers.durable.listener-"+id)

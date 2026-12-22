@@ -225,6 +225,20 @@ Each is granted to every one of these users, and
 A listener whose user's grant does not yet carry `envoy_known_sessions` runs without that bucket
 until the grant reaches it ([Permission sets](../README.md#permission-sets)).
 
+`ListenerPermissions`, `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which hold
+the session consumers' calls, and `DispatchPermissions` beside them, hold the read of a page of
+the stream's consumer names, `$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`
+(`bus.StreamConsumerNamesSubject`), the one stream's alone, with which a listener's start that
+moves the role lanes off a stream an older listener created with them lists the stream's consumers.
+`DispatchPermissions` holds it for the listener beside `envoy-dispatch`, which connects as
+Dispatch's user; `envoy-dispatch` itself owns no stream.
+A `machineId` or `sessionUser` user holds none of it, and an edge listener's grant takes it out.
+Render the hubs' users with that read first, and, where listeners connect through the auth
+callout, move the auth service to a release that grants it
+(`packages/envoy/internal/cipher/natscallout/decide.go`), and only then deploy a listener that
+lists the consumers this way: on a hub whose grant lacks the read, such a listener's start fails at
+its first page while the stream still carries the role lanes.
+
 The listener's send route asks whether a session's plugin still holds a NATS connection with one
 core request on the session's relay subject, `notifications.envoy.deliver.<session id>`, answered
 on a reply subject that names the session, `<reply inbox>.<session id>.<random token>`
@@ -971,6 +985,13 @@ upgrading such a hub to it replaces its VM once, with the outage below, and a hu
 keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)). Its host listener then starts only
 where the notification stream and the buckets it opens already exist.
+The release that adds the read of the stream's consumer names,
+`$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS`, adds it to `ListenerPermissions`, and so to
+`ListenerHostPermissions` and `WebhookListenerHostPermissions`, and to `DispatchPermissions`,
+while `HostPermissions`, `SessionPermissions` and `DaemonPermissions` gain nothing; it changes the
+rendered users of every hub with a `listener`, `listenerMachineId` or `dispatchMachineId` user
+and replaces such a hub's VM once, and a hub with none of them keeps its VM. A clustered hub
+reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no
