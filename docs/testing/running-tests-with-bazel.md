@@ -32,6 +32,8 @@ It keeps the analysis that native `go test` ran before each package's tests; rul
 
 Run `bazel run //:gazelle` whenever a Go change adds or removes a file or changes imports:
 the target `//:gazelle_test` fails on drift, and `.github/scripts/graph-checks.sh` runs `bazel/test-inventory.sh` once in each run that selects tests.
+Every package calls `all_files()` of `bazel/go/defs.bzl`, which declares its `all_files` and the tree aggregates over it (`tree`, `context_tree`, `go_tree`): Gazelle's Go rules call it, and a `BUILD.bazel` written by hand does so itself, with `load("//bazel/go:defs.bzl", "all_files")  # keep` and `all_files()` in place of an `all_files` filegroup.
+A package that does not fails the load of the aggregate above it with `no such target '//<package>:tree'`.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
 A Go test holds its package's `test_files` by default: every file of the package but its BUILD file and its top-level `*.md` documents (`TEST_EXCLUDED` in `bazel/go/defs.bzl`).
@@ -49,6 +51,22 @@ A Bazel at another version is not there and cannot be downloaded there:
 set `BAZELISK_HOME` to a directory of your own under `$TMPDIR` for it.
 In a Legion pod, pass `--output_user_root="$TMPDIR/bazel" --host_jvm_args=-Xmx1536m` and `--jobs=2 --local_test_jobs=1 --local_resources=cpu=2 --local_resources=memory=2048` on single targets and run `bazel shutdown` when done (`packages/daemon/internal/prompts/roles/pod.md`).
 
+## How many tests an edit reruns
+
+A change to a package's Go code reruns every non-manual test that depends on the package's library.
+Two commands count those tests and their measured seconds, with `L` the package's label pattern, such as `//packages/envoy/internal/dispatch/api:*`:
+
+```sh
+bazel query --keep_going --output=label 'let t = kind(".*_test rule", rdeps(//..., kind(go_library, L))) in $t except attr(tags, "\bmanual\b", $t)' > labels.txt
+(cd tools && go run ./bazelci/cmd/test-times reach --labels ../labels.txt --times ../.github/ci/test-times.json)
+```
+
+`reach` prints `targets=<n> measured=<m> seconds=<s>`, where `s` sums the `uncached_seconds` of `.github/ci/test-times.json` over the targets it holds a row for, then one `UNMEASURED <label>` line for each target it holds none for.
+A labels file with no label prints `UNKNOWN` and exits 2: a query that loaded too little reaches no target, and a count of 0 is no measurement.
+The query loads every package of the tree, the browser tests' Playwright repository among them.
+Where that repository cannot load, as on a host without Chrome's libraries, Bazel prints the errors, warns that the results may be inaccurate, and exits 3.
+So run the query where the repository loads, as in CI's browser image, and count its labels only after it exits 0.
+
 ## Optional servers for a target
 
 `go_test`, `harness_test`, `deadline_test` (and so `with_tools_test`, which passes it on) and `bun_test` accept `services = ["postgres"]`, `["postgres_bun"]`, `["postgres_pg_stat"]`, `["seaweedfs"]`, `["nats"]`, `["nats_jetstream"]` or `["nats_jetstream_pool"]`, including combinations.
@@ -61,10 +79,11 @@ A deadline makes the public target a timed wrapper around `<name>_service`, boun
 Tools and checks compose with services; `services` defaults to empty.
 A `go_test_part` inherits its base's services unless it selects its own.
 A `go_test_part` with `shared = True` runs its base's inner Go test, compiled and linked once, under a deadline wrapper of its own, and takes `tools` and `check` as every other part does: with tools, `with_tools_test` is that wrapper, so `bazel/tools/with-tools.sh` puts the declared tools first on `PATH` and in their variables before the binary runs, as the service wrapper's `<name>_run` where the part has services; with a check, `bazel/go/wrapper.sh` runs the binary and then the check over its log.
+That deadline is the part's own, else its base's: a shared part of a base whose wrapper has no deadline names one, and `shared_deadline_refusal` in `bazel/go/defs.bzl` gives the refusal, which `bazel/go/testdata/wrapped/contract.bzl` holds.
 For a Bun target, the service wrapper runs `<name>_inner`, the manual sh_test of `bazel/bun/runner.sh` (of `bazel/tools/with-tools.sh` around it when the target names tools); the wrapper carries the runner's args and env, as a `harness_test`'s does, and both are built by `bazel/sh/defs.bzl`'s `service_runner_test`.
 `bun_test` also takes `tools` (`bazel/tools/defs.bzl`): `with_tools_test` runs the runner under `bazel/tools/with-tools.sh`, so the declared tools are first on `PATH` and in their variables before the runner copies anything.
-Bun 1.4.4's SQL client refuses a SCRAM verifier of fewer than 4,096 iterations, and the postgres service's server stores one; a Bun target names `postgres_bun` instead (`//bazel/postgres:server_bun`, the same server with its verifier at 4,096 iterations, and the same three variables), `bun_test` refuses `postgres` and `postgres_pg_stat`, and `//bazel/bun:service_test` holds that.
-A file a Bun target names in a `BUN_RUNNER_RUNFILE_ONLY_` variable, as `$(rlocationpath <label>)`, stays out of the runner's copy and is read through `TEST_SRCDIR`; `bun_test` writes `<name>_runfile_kinds`, each such file's kind as Bazel's `File.is_source` gives it, and `bazel/bun/runner.sh` refuses one that is a source file, which the copy would then hide (`//bazel/bun:runner_test`).
+Bun 1.4.4's SQL client refuses a SCRAM verifier of fewer than 4,096 iterations, and the postgres service's server stores one; a Bun target names `postgres_bun` instead (`//bazel/postgres:server_bun`, the same server with its verifier at 4,096 iterations, and the same three variables), and `bun_test` refuses `postgres` and `postgres_pg_stat`.
+A file a Bun target names in a `BUN_RUNNER_RUNFILE_ONLY_` variable, as `$(rlocationpath <label>)`, stays out of the runner's copy and is read through `TEST_SRCDIR`; `bun_test` writes `<name>_runfile_kinds`, each such file's kind as Bazel's `File.is_source` gives it, and `bazel/bun/runner.sh` refuses one that is a source file, which the copy would then hide.
 
 The wrapper drops the target's `requires-network` and `local` and runs in the sandbox with `block-network`, so under linux-sandbox its tests reach only the servers it started, on a loopback of their own.
 One exception (`bazel/go/services.bzl`'s `service_test_tags`): an owner tagged `no-sandbox` keeps it and stays external, cacheable or not.

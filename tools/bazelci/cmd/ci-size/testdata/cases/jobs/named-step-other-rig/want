@@ -1,0 +1,3 @@
+exit 1
+jobs	merge_group	2
+FAIL	ci.yaml:test-rig/Run the first rig's tests	//packages/rig/one/...	runs Bazel on a target that is no suite test of this leg's rig: //<path>/${{ matrix.rig }}/..., or that package's :all or :<name>_test
