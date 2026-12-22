@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cistore"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -196,19 +196,19 @@ func windowCIRecordWay(hasRow bool, readErr error) windowUnreadWay {
 					t.Fatalf("the pass that reads #7's CI record: %v", err)
 				}
 			}
-			ci.set(cistore.State{}, false, readErr)
+			ci.set(cievents.Head{}, false, readErr)
 		},
 		facts: map[string]string{mergewindow.UnreadChecks: "no CI record of the head"},
 		again: func(_ *testing.T, _ *WindowReconcile, _ *windowTestGitHub, ci *windowTestCI, _ string) map[string]string {
-			ci.set(cistore.State{}, false, errors.New("the CI record store did not answer"))
+			ci.set(cievents.Head{}, false, errors.New("the CI record store did not answer"))
 			return map[string]string{mergewindow.UnreadChecks: "the read of its head's CI record failed: the CI record store did not answer"}
 		},
-		answer: func(_ *windowTestGitHub, ci *windowTestCI) { ci.set(cistore.State{}, true, nil) }}
+		answer: func(_ *windowTestGitHub, ci *windowTestCI) { ci.set(cievents.Head{}, true, nil) }}
 	if readErr != nil {
 		way.name = "a CI record read that fails " + rows[hasRow]
 		way.facts = map[string]string{mergewindow.UnreadChecks: "the read of its head's CI record failed: " + readErr.Error()}
 		way.again = func(_ *testing.T, _ *WindowReconcile, _ *windowTestGitHub, ci *windowTestCI, _ string) map[string]string {
-			ci.set(cistore.State{}, false, nil)
+			ci.set(cievents.Head{}, false, nil)
 			return map[string]string{mergewindow.UnreadChecks: "no CI record of the head"}
 		}
 	}
@@ -245,14 +245,15 @@ func windowRefreshStoppedWay() windowUnreadWay {
 		answer: func(fake *windowTestGitHub, _ *windowTestCI) { fake.direct[30] = windowTestPull(30, "main") }}
 }
 
-// windowAskedAgain has a settlement ask a read of #7's approval check again, for a run newer than
-// the last one asked, and the refresh's read of #7 meet GitHub's refusal of its mergeable field,
-// quoting id: its state, reviews and approval check are left unread for that answer.
+// windowAskedAgain has a view of #7's head with a run of its approval check newer than the last
+// one asked ask a read of that check again, as the CI intake asks one (recordApprovalView), and the
+// refresh's read of #7 meet GitHub's refusal of its mergeable field, quoting id: its state,
+// reviews and approval check are left unread for that answer.
 func windowAskedAgain() func(*testing.T, *WindowReconcile, *windowTestGitHub, *windowTestCI, string) map[string]string {
-	run := uint64(702)
+	run := int64(702)
 	return func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub, ci *windowTestCI, id string) map[string]string {
 		run++
-		recordApprovalSettlement(t, t.Context(), r.pool, 7, "head-7", run, "failure")
+		recordApprovalView(t, t.Context(), r.pool, 7, "head-7", run, "failure")
 		fake.directRefused = false
 		facts := windowNodeRefusedAgain(7, "mergeable")(t, r, fake, ci, id)
 		facts[mergewindow.UnreadApprovalCheck] = "the read of it failed: " + facts[mergewindow.UnreadReviews]
@@ -345,7 +346,7 @@ func windowUnreadWays() []windowUnreadWay {
 		fake.pulls = []map[string]any{windowTestPull(7, "main"), windowTestPull(20, "main")}
 	}
 	// checkRead is a read of #7's approval check after a pass that read run 701 of it, at the
-	// refresh a settlement of run 702 asks for.
+	// refresh that the CI intake's view of run 702 asks for (recordApprovalView).
 	checkRead := func(t *testing.T, r *WindowReconcile, fake *windowTestGitHub) {
 		fake.pulls = []map[string]any{windowApprovalCheckPull("head-7", 701, "success")}
 		fake.mu.Unlock()
@@ -353,7 +354,7 @@ func windowUnreadWays() []windowUnreadWay {
 		if err := r.Pass(t.Context()); err != nil {
 			t.Fatalf("the pass that reads run 701: %v", err)
 		}
-		recordApprovalSettlement(t, t.Context(), r.pool, 7, "head-7", 702, "failure")
+		recordApprovalView(t, t.Context(), r.pool, 7, "head-7", 702, "failure")
 	}
 	checkAnswered := func(fake *windowTestGitHub, _ *windowTestCI) {
 		fake.directRefused, fake.reviewsRefused, fake.nodeRefused = false, false, nil

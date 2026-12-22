@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -14,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
@@ -287,20 +285,6 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
-			// A head of the repository the toured issue's project defaults to, which the tour's CI
-			// reader stamps (stampedCIStamps).
-			Method: http.MethodGet, Pattern: "/ci-verification", Status: http.StatusOK,
-			Setup: func(t *testing.T, tour *routeTour) tourRequest {
-				issue := tour.issue(t)
-				project, _, _ := strings.Cut(issue.Key, "-")
-				setDefaultRepository(t, tour.handler, project, "acme/widgets")
-				return tourRequest{Query: url.Values{
-					"issue": {issue.Key}, "owner": {"acme"}, "repo": {"widgets"}, "number": {"17"},
-					"sha": {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
-				}, As: alice}
-			},
-		},
-		{
 			Method: http.MethodGet, Pattern: "/ci-reconcile-passes", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
 				endedCIPass(t, tour.database, uuid.NewString(), time.Minute, "complete")
@@ -540,13 +524,13 @@ func TestTheV2CIReconcilePassesReadTheirWindowAndTheTablesNewestPass(t *testing.
 	to := url.QueryEscape(time.Now().Add(-25 * time.Hour).UTC().Format(time.RFC3339))
 	earlier := read("/api/v2/ci-reconcile-passes?from=" + from + "&to=" + to)
 	if earlier.Total != 1 || len(earlier.Items) != 1 || earlier.Items[0].ID != overtaken ||
-		earlier.Items[0].State != string(cireconcile.PassStateAbandoned) {
-		t.Fatalf("the window 27 to 25 hours ago answered %+v, want pass %d alone, %s", earlier, overtaken, cireconcile.PassStateAbandoned)
+		earlier.Items[0].State != string(ciPassAbandoned) {
+		t.Fatalf("the window 27 to 25 hours ago answered %+v, want pass %d alone, %s", earlier, overtaken, ciPassAbandoned)
 	}
 	recent := read("/api/v2/ci-reconcile-passes")
 	if recent.Total != 1 || len(recent.Items) != 1 || recent.Items[0].ID != newest ||
-		recent.Items[0].State != string(cireconcile.PassStateRunning) {
-		t.Fatalf("the last 24 hours answered %+v, want pass %d alone, %s", recent, newest, cireconcile.PassStateRunning)
+		recent.Items[0].State != string(ciPassRunning) {
+		t.Fatalf("the last 24 hours answered %+v, want pass %d alone, %s", recent, newest, ciPassRunning)
 	}
 	response := dispatchRequest(t, handler, http.MethodGet, "/api/v2/ci-reconcile-passes?from="+to+"&to="+from, nil, "alice")
 	if code, _ := refusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_QUERY" {

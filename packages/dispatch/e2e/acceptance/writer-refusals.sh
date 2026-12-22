@@ -3319,7 +3319,7 @@ run_text() {
     docs/site/src/content/docs/dispatch/server/api-errors.md
     docs/site/src/content/docs/dispatch/server/background-loops.md
     docs/site/src/content/docs/dispatch/server/checking-a-deploy.md
-    docs/site/src/content/docs/dispatch/server/ci-reconcile.md
+    docs/site/src/content/docs/dispatch/server/ci-results-repair.md
     docs/site/src/content/docs/dispatch/server/closing-stale-pull-requests.md
     docs/site/src/content/docs/dispatch/server/credentials-and-scopes.md
     docs/site/src/content/docs/dispatch/server/document-edit-operations.md
@@ -3370,8 +3370,8 @@ run_text() {
     packages/envoy/internal/dispatch/api/suggestion_outcomes.go
     packages/envoy/internal/dispatch/architecture/ticker.go
     packages/envoy/internal/dispatch/asof/absent.go
-    packages/envoy/internal/dispatch/cireconcile/pass.go
     packages/envoy/internal/dispatch/delivery/changes.go
+    packages/envoy/internal/dispatch/delivery/ci_results_repair.go
     packages/envoy/internal/dispatch/delivery/deploy_attribution.go
     packages/envoy/internal/dispatch/delivery/deploy_fan_out.go
     packages/envoy/internal/dispatch/delivery/held_durable.go

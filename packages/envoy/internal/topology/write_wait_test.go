@@ -57,7 +57,7 @@ func (l *lateAnswers) RequestWithContext(ctx context.Context, subject string, da
 // naming the stream.
 func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 	t.Parallel()
-	row := revisionsRow(t)
+	row := eventsRow(t)
 	stores := []topology.Store{row}
 	for _, tc := range []struct {
 		name, prefix, contains string
@@ -70,7 +70,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 			h.updateStream(t, row.Name(), func(c *nats.StreamConfig) { c.MaxBytes = row.Config().MaxBytes / 2 })
 		}},
 		{name: "durable update", prefix: "$JS.API.CONSUMER.CREATE." + row.Name() + ".", contains: `"action":"update"`, prepare: func(t *testing.T, h *hub) {
-			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = time.Minute })
+			h.durableMade(t, func(c *nats.ConsumerConfig) { c.AckWait = 2 * time.Minute })
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -107,7 +107,7 @@ func TestApplyWaitsForAWriteAnsweredAfterTheReadBound(t *testing.T) {
 		ctx, cancel := context.WithTimeout(testwait.Context(t), deadline)
 		defer cancel()
 		began := time.Now()
-		changes, err := reconcile.Apply(ctx, late, stores, reconcile.FixedNames)
+		changes, err := reconcile.Apply(ctx, late, stores)
 		elapsed := time.Since(began)
 		if late.held.Load() != 1 || !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), row.Name()) || len(changes) > 0 {
 			t.Fatalf("Apply held %d answers and returned %v and changes %v, want the create's answer held and the context's deadline naming %s and no change", late.held.Load(), err, changes, row.Name())

@@ -167,7 +167,7 @@ func TestMergeWindowVerdictForEveryPullRequestDecidesWithin30Seconds(t *testing.
 	worker.head(pushed, 350)
 	pushedAt := time.Now().UTC()
 	r.h.Push(350, pushed)
-	if err := delivery.RecordWindowEvents(t.Context(), r.h.Store.Pool, nil, r.h.CI, []string{mergewindowtest.Repo}, map[string]string{
+	if err := delivery.RecordWindowEvents(t.Context(), r.h.Store.Pool, nil, []string{mergewindowtest.Repo}, map[string]string{
 		"kind": "pr", "action": "synchronize", "repo": mergewindowtest.Repo, "number": "350", "head_sha": pushed,
 		"updated_at": pushedAt.Format(time.RFC3339Nano),
 	}, nil, ""); err != nil {

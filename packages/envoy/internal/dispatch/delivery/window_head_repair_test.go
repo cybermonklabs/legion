@@ -43,8 +43,8 @@ func windowRESTPullAt(number int, title, base, head string) map[string]any {
 }
 
 // seedWindowSubject writes acme/widgets#number at head on base, with a read head row, window
-// facts at that head, alice's approval and a checks settlement there in which each check the
-// window's repository requires passed (recordGreenSettlement). With an issue it credits the pull
+// facts at that head, alice's approval and a view of its checks there in which each check the
+// window's repository requires passed (recordGreenChecks). With an issue it credits the pull
 // request to that issue by title. A test can then move GitHub past the row as a lost event would.
 func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, number int, issue, base, head string) {
 	t.Helper()
@@ -60,7 +60,7 @@ func seedWindowSubject(t *testing.T, ctx context.Context, pool *store.Pool, numb
 	recordWindowPayload(t, ctx, pool, map[string]any{"kind": "pr", "action": "opened", "number": strconv.Itoa(number),
 		"head_sha": head, "base_ref": base, "draft": "false"})
 	seedWriterApproval(t, ctx, pool, number, "alice", head)
-	recordGreenSettlement(t, ctx, pool, number, head)
+	recordGreenChecks(t, ctx, pool, number, head)
 }
 
 // seedRankedWindowPair seeds the window of two ready pull requests whose changes conflict: high,

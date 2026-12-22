@@ -516,9 +516,11 @@ func TestTheEvaluatorPostsTheVerdictOfAPushedHeadWithNoRunWhileItsMoveWaits(t *t
 		create(heads[2], "failure", capTitle(2, 1)), create(heads[1], "failure", capTitle(1, 1)))
 	pushed := h.Commit(heads[3], "ACME-3 edits its file again", map[string]string{"ACME-3.txt": "again\n"})
 	// The approval's refresh reads the queue, so it comes before the push, whose move then waits.
+	// The CI intake records the view of a head an open pull request holds, so the new head settles
+	// once the push has moved #3 there.
 	h.Approve(3, pushed)
-	h.Settle(3, pushed)
 	h.PushUnread(3, pushed)
+	h.Settle(3, pushed)
 	h.Pass()
 	w.require(t, "#3 pushed, approved and settled before a read of the queue", create(pushed, "failure", capTitle(3, 1)))
 }
