@@ -293,7 +293,7 @@ func newAdmissionServer(t *testing.T, future bool) (*Service, string, *httptest.
 // The shipped build creates the image's link and link title, read and created from its own
 // version, so its page presents that version as both numbers, and the process it runs against
 // creates up to them too. The release before them (pmdoctest.BeforeLinkedImages*) presents version
-// 19 and creates up to 18: its page is read-only on such a process, as is the shipped build's page
+// 21 and creates up to 18: its page is read-only on such a process, as is the shipped build's page
 // while a process of that release lives, and the shipped page is writable again once that process
 // lapses.
 //

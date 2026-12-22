@@ -279,18 +279,19 @@ func manifestWithImageAttributes(t *testing.T, change func(held map[string]Block
 }
 
 // The image's link and link title are node attributes of the manifest: each an element of its own,
-// read and created from version 20, the version that raised the manifest for them, while the
+// read and created from version 22, the version that raised the manifest for them, while the
 // image node keeps the versions it had, since every build reads a plain picture. This build
-// creates both, so its creatable version is 20: an editor built before them presents version 19,
+// creates both, so its creatable version is 22: an editor built before them presents version 21,
 // below it, and a process of this build admits that editor read-only (docs' schemaFleet). A
-// document needs version 20 only where an image holds a link: DocumentSince of a linked image is
-// 20, and of a plain picture, or of an image whose link and link title hold the editor's "" for
-// none, it is 1. The build at 19 declares neither attribute, so a linked image asks it for no
-// later version, and it creates up to the since of check's branches.
+// document needs version 22 only where an image holds a link: DocumentSince of a linked image is
+// 22, and of a plain picture, or of an image whose link and link title hold the editor's "" for
+// none, it is 1. The build at 21 declares neither attribute, so a linked image asks it for no
+// later version, and it creates up to the since of check's branches: plan_task's attests and
+// pull_request, read from 20, are created from 23.
 //
 //nolint:paralleltest // it installs the process-wide manifest as of the version before.
 func TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN(t *testing.T) {
-	const raises = 20
+	const raises = 22
 	for _, name := range []string{"link", "linkTitle"} {
 		attribute := Element{Kind: NodeAttributeElement, Block: "image", Name: name}
 		if versions, declared := attribute.Versions(); !declared || versions != (BlockElementVersions{Since: raises, CreatableSince: raises}) {

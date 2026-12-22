@@ -4,7 +4,7 @@ body: |-
   (`attribute_versions`, a map from an attribute's name to its `since` and `creatable_since`), as
   an enum attribute's choices carry `choice_versions`.
   A reader that knows no such field reads every other field as before.
-  Version 20 reads and creates the image's `link` and `linkTitle`.
+  Version 22 reads and creates the image's `link` and `linkTitle`.
   The image node stays at version 1.
   `plan_role`, `check`'s `ci_repo` and `branches`, and `plan_task`'s `issue` and `size` remain
   creatable from version 19.

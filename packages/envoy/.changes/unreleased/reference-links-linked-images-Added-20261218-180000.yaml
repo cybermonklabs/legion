@@ -12,12 +12,14 @@ body: |-
   wrote their text as it stands; a tree no markdown spells is stored in its nearest spelling, and
   the write is logged with its writer and shape. A write keeps each block the latest version holds
   unchanged in that version's spelling.
-  Block schema version 20 reads and creates the image's `link` and `linkTitle`, so an editor
+  Block schema version 22 reads and creates the image's `link` and `linkTitle`, so an editor
   built before them is admitted read-only.
   `plan_role`, `check`'s `ci_repo` and `branches`, and `plan_task`'s `issue` and `size` remain
   creatable from version 19.
-  Migration `20261220140000_graph_supertags_linked_images` raises the eight block type versions
-  from 19 to 20 without changing any `creatable_since`.
+  `plan_task`'s `attests` and `pull_request`, and a `needs` into the issue tree, are creatable
+  from version 23 instead of 22.
+  Migration `20261222150000_graph_supertags_linked_images` raises the eight block type versions
+  from 21 to 22 and moves the creation of those three from 22 to 23.
 time: 2026-12-18T18:00:00Z
 custom:
   Issue: reference-links-linked-images

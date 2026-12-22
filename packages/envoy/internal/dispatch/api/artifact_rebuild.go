@@ -76,6 +76,9 @@ func (s *server) rebuildDocumentInTry(w http.ResponseWriter, r *http.Request, ac
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
+	if input.Markdown != nil {
+		r = s.withDocumentWriter(r)
+	}
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)

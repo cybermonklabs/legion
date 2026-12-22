@@ -66,8 +66,18 @@ import {
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { liveSessionCompacting, subagentSessionCheck } from "@legion/pi-shared/subagent-session";
 import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
+import * as host from "@oh-my-pi/pi-coding-agent";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
+import {
+  hasPreparedTrialPolicy,
+  hasTrialJournalEntry,
+  type LaunchTrialPrompt,
+  readLaunchTrialPrompt,
+  systemPromptArmsVariable,
+  type TrialPromptLineage,
+  trialLineageFor,
+} from "../src/arm-prompt-exposure";
 import {
   type CapabilityBudgets,
   type CapabilityHost,
@@ -822,12 +832,30 @@ export default function legionExtension(pi: PiApi): void {
   // The recreated-workspace notice this process owes its first run: set at session_start below,
   // with the id its copies carry, and owed until that run starts (agent_start), whatever starts it.
   let recreatedNotice: WorkspaceRecreatedNotice | undefined;
+  let rootTrial: LaunchTrialPrompt | undefined;
+  let trialRootID: string | undefined;
+  let trialHost: { sessionID: string; lineage: TrialPromptLineage } | undefined;
+  let pendingChildTrial: { sessionID: string; records: readonly unknown[] } | undefined;
+  let priorPreparedChildSession: string | undefined;
+
+  const attachTrialHost = (context: SessionContext): void => {
+    const sessionID = context.sessionManager.getSessionId();
+    if (trialHost?.sessionID === sessionID) return;
+    trialHost?.lineage.forget(trialHost.sessionID);
+    trialHost = undefined;
+    const roster = host.AgentRegistry?.global();
+    if (!roster || !sessionID) return;
+    const lineage = trialLineageFor(roster);
+    lineage.attach(sessionID);
+    trialHost = { sessionID, lineage };
+  };
 
   pi.on("session_start", async (_event, context) => {
     // A `task`-spawned subagent session loads a fresh instance of this whole module: bail out
     // before classification, or the inherited LEGION_* environment would look like a fresh
     // root/worker boot and its failure would exit the parent process. See isSubagentSession.
     if (await checkSubagentSession(context)) return;
+    attachTrialHost(context);
     await titleSession(context);
     // The session this pane's claim is on: the reminder's timers, which fire outside every hook,
     // are armed on it, and the owed check they run reads its claim.
@@ -881,6 +909,21 @@ export default function legionExtension(pi: PiApi): void {
         });
       }
       await claimSession.bootstrap(context);
+      const armManifest = process.env[systemPromptArmsVariable];
+      const bootTokenPath = process.env.LEGION_BOOT_TOKEN_FILE;
+      const launch = claimSession.capability(context.sessionManager.getSessionId());
+      if (armManifest && bootTokenPath && launch) {
+        try {
+          const trial = readLaunchTrialPrompt(armManifest, bootTokenPath, launch);
+          if (trial) {
+            rootTrial = trial;
+            trialHost?.lineage.register(launch.sessionID, trial);
+            trialRootID = launch.sessionID;
+          }
+        } catch {
+          logger.warn("legion: could not read the system prompt arm manifest");
+        }
+      }
       // The claim is registered. A phase worker relaunched owing work gets its reminder from a
       // timer, since nothing else would wake it; the daemon's answer when the timer is due says
       // whether it is owed. The guard drops that timer when any turn started meanwhile, which is
@@ -953,6 +996,68 @@ export default function legionExtension(pi: PiApi): void {
     await activateLegionTool();
   });
 
+  pi.on("before_agent_start", async (event, context) => {
+    pendingChildTrial = undefined;
+    const sessionID = context.sessionManager.getSessionId();
+    const base = event.systemPrompt;
+    const marker = "Live instruction trial claim is active.";
+    const ordinary = () =>
+      base &&
+      (priorPreparedChildSession === sessionID ||
+        hasPreparedTrialPolicy(context.sessionManager.getBranch?.() ?? []))
+        ? { systemPrompt: base, replaceSystemPromptPrefix: true }
+        : undefined;
+    if (context.agent?.kind !== "sub") {
+      if (!base) return undefined;
+      if (!rootTrial) return ordinary();
+      if (trialRootID !== sessionID || !claimSession.capability(sessionID)) {
+        return { systemPrompt: base, replaceSystemPromptPrefix: true };
+      }
+      const entries = context.sessionManager.getBranch?.() ?? [];
+      for (const record of rootTrial.arms) {
+        if (!hasTrialJournalEntry(entries, record)) pi.appendEntry("experiments", record);
+      }
+      const passages = rootTrial.arms.map(({ live }) => live.intendedText).filter(Boolean);
+      return { systemPrompt: [...base, ...passages, marker], replaceSystemPromptPrefix: true };
+    }
+    const roster = host.AgentRegistry?.global();
+    if (!roster) return ordinary();
+    const lineage = trialLineageFor(roster);
+    const answer = await lineage.resolveChild(sessionID);
+    if (!answer || answer.kind === "no-trial") return ordinary();
+    if (answer.kind === "unverified") {
+      const rootSessionId = answer.rootSessionID ?? lineage.soleRootSessionID();
+      pendingChildTrial = {
+        sessionID,
+        records: [
+          {
+            v: 1,
+            live: {
+              issueKey: null,
+              ancestry: "unverified",
+              ...(rootSessionId ? { rootSessionId } : {}),
+            },
+          },
+        ],
+      };
+      return ordinary();
+    }
+    if (!base) return undefined;
+    const records = answer.arms;
+    const additions = records.map(({ live }) => live.intendedText).filter(Boolean);
+    const rootSessionId = answer.rootSessionID;
+    pendingChildTrial = {
+      sessionID,
+      records: records.map((record) => ({
+        ...record,
+        live: { ...record.live, rootSessionId, ancestry: "verified" },
+      })),
+    };
+    const systemPrompt = [...base, ...additions, marker];
+    priorPreparedChildSession = sessionID;
+    return { systemPrompt, replaceSystemPromptPrefix: true };
+  });
+
   // A prompt (the daemon's task as an RPC `prompt`, or a person's direct message pi-envoy
   // delivers as a user turn) first recovers a failed last turn, and Oh My Pi recovers an empty
   // `length` stop by moving the branch back to that turn's parent, which takes the copy saved
@@ -999,6 +1104,8 @@ export default function legionExtension(pi: PiApi): void {
     if (await modelFallbackSession(context)) modelFallback.runStarted();
   });
   pi.on("session_shutdown", async (_event, context) => {
+    trialHost?.lineage.forget(trialHost.sessionID);
+    trialHost = undefined;
     // The session's stop has begun: its claim boot claims nothing from here on, and a claim that
     // fails says nothing and exits nothing (R24 of dispatch://INFRA-3589). The controller's claim
     // does the same.
@@ -1091,6 +1198,10 @@ export default function legionExtension(pi: PiApi): void {
   // instance does neither, and the subagent check is asked once for both.
   const afterSessionChange = async (context: SessionContext): Promise<void> => {
     if (await checkSubagentSession(context)) return;
+    if (trialRootID !== undefined && trialRootID !== context.sessionManager.getSessionId()) {
+      trialRootID = undefined;
+    }
+    attachTrialHost(context);
     // Whatever session the pane is left on, every reminder timer armed on the old one is stale,
     // and the new one is where the next is armed; the calls the old session had open are closed
     // with it, so a later stuck call starts the ladder again at its first step.
@@ -1255,7 +1366,14 @@ export default function legionExtension(pi: PiApi): void {
   // is then no run that Oh My Pi ended before its first request, which reports as refused
   // (`src/turn-outcome.ts`). The handler changes nothing of the request.
   pi.on("before_provider_request", async (_event, context) => {
-    turnOutcomes.requestSent(context.sessionManager.getSessionId());
+    const sessionID = context.sessionManager.getSessionId();
+    turnOutcomes.requestSent(sessionID);
+    if (pendingChildTrial?.sessionID === sessionID) {
+      const entries = context.sessionManager.getBranch?.() ?? [];
+      for (const record of pendingChildTrial.records) {
+        if (!hasTrialJournalEntry(entries, record)) pi.appendEntry("experiments", record);
+      }
+    }
     return undefined;
   });
   pi.on("agent_end", async (event, context) => {
