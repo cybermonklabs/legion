@@ -326,13 +326,16 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     rendered: true,
     surface: "agents-row-message",
   },
-  // A session's live conversation, which Dispatch stores nothing of and indexes nothing from.
+  // A session's live conversation, or the command bar's short answer, which arrive as frames.
   {
     cannotCarry: NO_QUESTION_ID,
-    files: ["packages/dispatch/web/src/features/agent-view/parts/turn-parts.tsx"],
-    reach: "/agents/<SESSION>/live, a turn's text part",
+    files: [
+      "packages/dispatch/web/src/features/agent-view/parts/turn-parts.tsx",
+      "packages/dispatch/web/src/features/going/card/AnswerPanel.tsx",
+    ],
+    reach: "A live agent turn, or a model's short answer in the command bar",
     reason:
-      "A session's own turn is no record of the reference graph - it is the live transcript, which Dispatch stores nothing of and indexes nothing from - so a `#id` in it declares nothing and names nothing.",
+      "These model turns are not addressable records in the reference graph. The text arrives as a stream of frames, and a question id in it has no source document.",
     record: false,
     rendered: true,
     surface: "agent-turn-text",

@@ -136,3 +136,40 @@ test("refuses a head that origin does not have, with git's words and nothing on 
   expect(result.out).toBe("");
   expect(result.err).toContain("not our ref 0000000000000000000000000000000000000001");
 });
+
+/** Calls fetch_base_commit the way hnsw-freeze.sh's seed does. */
+function fetchBase(home: string, root: string, sha: string) {
+  const run = Bun.spawnSync(
+    [
+      "bash",
+      "-c",
+      'set -euo pipefail; . "$1"; fetch_base_commit "$2" "$3"',
+      "bash",
+      lib,
+      root,
+      sha,
+    ],
+    { env: { PATH: process.env.PATH ?? "", ...versionControlEnvironment(home) } }
+  );
+  return run.exitCode;
+}
+
+test("fetch_base_commit fetches a commit a shallow checkout lacks one commit deep", () => {
+  const { home, checkout, m4 } = fixture();
+  expect(fetchBase(home, checkout, m4)).toBe(0);
+  expect(git(home, ["-C", checkout, "rev-parse", "--is-shallow-repository"])).toBe("true");
+  expect(git(home, ["-C", checkout, "rev-list", "--count", m4])).toBe("1");
+});
+
+test("fetch_base_commit leaves a whole checkout whole, with the commit's history", () => {
+  // INFRA-2257: a depth makes a whole clone shallow, so every worktree of a shared clone reads cut
+  // history. The clone here takes topic alone, so it lacks main's m3 and m4.
+  const { home, checkout, m4 } = fixture();
+  const origin = git(home, ["-C", checkout, "remote", "get-url", "origin"]);
+  const whole = join(checkout, "..", "whole");
+  git(home, ["clone", "--quiet", "--single-branch", "--branch", "topic", origin, whole]);
+  expect(() => git(home, ["-C", whole, "cat-file", "-e", `${m4}^{commit}`])).toThrow();
+  expect(fetchBase(home, whole, m4)).toBe(0);
+  expect(git(home, ["-C", whole, "rev-parse", "--is-shallow-repository"])).toBe("false");
+  expect(git(home, ["-C", whole, "rev-list", "--count", m4])).toBe("4");
+});
