@@ -451,8 +451,19 @@ func (e *Engine) sessionStatusWrite(ctx context.Context, tx pgx.Tx, issue record
 		Reason: fmt.Sprintf("session %s set %s to %s, and the daemon set it back to %s", fact.ActorSession, issue.Key, fact.Status, issue.Status)})
 }
 
-// owningArchitectsMove does not let a status write replace sign-off or close_root on an
-// environment root, or substitute the architect's word for the checks that close merged work.
+// owningArchitectsMove says whether fact, the write of a session that holds a claim in issue's
+// environment or managing tree, is the owning architect's move of issue out of the workflow,
+// which sessionStatusWrite does not set back. Four conditions make it one:
+//   - The status is done, backlog, icebox or triage (record.OutOfWorkflow).
+//   - The issue is not the root of its environment tree, whose architect ends the workflow by
+//     sign-off or close_root, not by a status write.
+//   - A done is of a child whose current generation's work has not merged: a merged child closes
+//     by its checks or a person (closesByChecks), so its architect's done is set back, and it is
+//     told why.
+//   - The session holds the architect claim of an issue of the managing tree, in any state
+//     (record.Store.ArchitectIssueOfSession), whose architect owns the issue (architectOwns).
+//
+// A move that stands writes its own log line, which names the architect's issue.
 func (e *Engine) owningArchitectsMove(ctx context.Context, tx pgx.Tx, issue record.Issue, managing string, fact intake.DispatchIssue) (bool, error) {
 	if !record.OutOfWorkflow(fact.Status) || claim.IsTreeRoot(issue.Key, issue.Tree) {
 		return false, nil

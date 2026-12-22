@@ -119,14 +119,16 @@ func newsAgent(step RunningStep, run Run, open bool) claim.Agent {
 // token, read from its root's record as the daemon's notice routing reads it, "" where that
 // project names none. members is the tree's issues by key, none of them or every one: a caller
 // hands over the facts it read of the tree in its own transaction, whole (NewsFacts:
-// NewNewsClaims, Seed), and Member reads the tree whole on a miss. Every reader takes a
-// member's issue from the record, through Member or, at the daemon's send, through Store.Issue,
-// so a missing issue cannot be mistaken for one in no phase. The owner walks use the
-// managing trees, which may include members outside the environment's member set.
-// runs is the daemon's outbox's live view of whether an architect's claim holds its role,
-// which the outbox's start weighs the owner walk by (WithLiveView), nil for a reader that weighs
-// the claims the store records.
-// openRuns caches each member's open runs for this read.
+// NewNewsClaims, Seed), and Member reads the tree whole on a miss. The owner walk, which climbs
+// through a member's parents, reads its managing tree, which can include issues outside the
+// environment's member set (owningIssue). Every reader takes a member's issue from the record,
+// through Member or, at the daemon's send, through Store.Issue, which skips a key the record
+// holds no issue of. So none mistakes such a key for an issue in no phase. runs is the daemon's
+// outbox's live view of whether an architect's claim holds its role, which the outbox's start
+// weighs the owner walk by (WithLiveView), nil for a reader that weighs the claims the store
+// records. owners holds each managing tree's walk, built the first time an owner there is asked
+// for (owningIssue), and is nil until the first walk is built. openRuns caches each member's open
+// runs for this read.
 type NewsClaims struct {
 	project  string
 	root     Issue
@@ -325,8 +327,13 @@ func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, 
 	return NewsHolder{}, false, nil
 }
 
-// owningIssue uses the managing tree because the environment's members alone cannot
-// supply the parent chain after a takeover.
+// owningIssue is the key of the issue whose architect owns member now: the owner walk from the
+// member itself (OwningIssue), built once for each managing tree in the caller's transaction.
+// The walk climbs through the member's parents, so it reads that tree's records and the incoming
+// issues it manages (ReadManagement), which the environment's member set alone cannot supply.
+// A reader in a transaction weighs the architect claims the store records (ArchitectRuns); the
+// daemon's outbox's start weighs the machine's live view (runs, WithLiveView), as the outbox
+// routes a notice.
 func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, member Issue) (string, error) {
 	root, err := ReadManagingTree(ctx, records, tx, member)
 	if err != nil {
