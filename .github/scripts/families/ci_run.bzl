@@ -9,6 +9,19 @@ Each is a target of //.github/scripts: its BUILD.bazel calls ci_run_targets().""
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test")
 
+CI_LEG_TEST_DATA = [
+    "ci-leg.sh",
+    "dispatch-browser-runtime-inputs.sh",
+    "leg-evidence.sh",
+    "leg-failed-targets.sh",
+    "test-lib.sh",
+    "//packages/dispatch:browser_target_rows_reader",
+    "//tools:bazelci_testdata_leg",
+    "//tools/bazelci/cmd/bazel-cache",
+]
+
+CI_LEG_TEST_ENV = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"}
+
 def ci_run_targets():
     """Declares the targets."""
     # Job test-arm64: the steps of a test job's leg (ci-leg.sh): the validated empty part and each
@@ -26,19 +39,12 @@ def ci_run_targets():
     tool_harness_test(
         name = "ci_leg_test",
         src = "ci-leg.test.sh",
-        data = [
-            "ci-leg.sh",
-            "dispatch-browser-runtime-inputs.sh",
+        data = CI_LEG_TEST_DATA + [
             "fetch-main-history.sh",
-            "leg-evidence.sh",
-            "leg-failed-targets.sh",
-            "test-lib.sh",
-            "//tools:bazelci_testdata_leg",
-            "//tools/bazelci/cmd/bazel-cache",
             "//:.github/workflows/ci.yaml",
         ],
-        tools = ["pyyaml"],
-        env = {"CI_LEG_TEST_BAZEL_CACHE": "$(rootpath //tools/bazelci/cmd/bazel-cache)"},
+        tools = ["bun", "pyyaml"],
+        env = CI_LEG_TEST_ENV,
     )
 
     # Job test-arm64: ci-graph.sh, the build graph a leg makes for the tests that read it, over
