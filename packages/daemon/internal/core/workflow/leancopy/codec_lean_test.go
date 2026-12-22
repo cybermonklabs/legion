@@ -503,6 +503,28 @@ func TestCodecAgreesWithLean(t *testing.T) {
 			}
 		})
 	})
+	t.Run("AttestationTargets", func(t *testing.T) {
+		values := []workflow.Task{
+			{ID: "t", EndedUnmerged: true},
+			{ID: "t", EndedUnmerged: true, AttestationTargets: []string{}},
+			{ID: "t", EndedUnmerged: true, AttestationTargets: []string{"b", "c"}},
+		}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindTask, values,
+			leancopy.PutTask, leancopy.GetTask, leancopy.MarkTask); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("AuxiliaryHandoff", func(t *testing.T) {
+		values := []workflow.Handoff{
+			{Role: workflow.Tester},
+			{Role: workflow.Tester, Auxiliary: &workflow.AuxiliaryHandoff{}},
+			{Role: workflow.Tester, Auxiliary: &workflow.AuxiliaryHandoff{Phase: workflow.Testing, Record: "extra-report"}},
+		}
+		if err := leancodec.RoundTrip(leancopy.Copy, leancopy.KindHandoff, values,
+			leancopy.PutHandoff, leancopy.GetHandoff, leancopy.MarkHandoff); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("Load", func(t *testing.T) {
 		t.Parallel()
 		for i, s := range codecValues((*codecGen).state) {

@@ -272,6 +272,8 @@ structure Task where
   move into a merge decides from, and names, the moving task's own pull request, never the event's. -/
   pullRepo : String := ""
   pullNumber : Int64 := 0
+  /-- The other tasks the plan names for attestation, distinct from ordinary needs. -/
+  attestationTargets : Option (List String) := none
   deriving DecidableEq, Repr, Inhabited
 
 structure Run where
@@ -332,6 +334,13 @@ structure Owed where
   entry : Int64
   auxiliary : Bool := false
   deriving DecidableEq, Repr, Inhabited
+
+/-- Go's `workflow.AuxiliaryHandoff` (`workflow/types.go:714–721`). -/
+structure AuxiliaryHandoff where
+  phase : Phase
+  record : String
+  deriving DecidableEq, Repr, Inhabited
+
 structure Handoff where
   word : String
   version : Int64
@@ -341,6 +350,7 @@ structure Handoff where
   verdict : String
   summary : String
   body : String
+  auxiliary : Option AuxiliaryHandoff := none
   deriving DecidableEq, Repr, Inhabited
 
 /-- `workflow.FailedInput` (`attest.go`). -/

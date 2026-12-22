@@ -161,18 +161,24 @@ def implementationInputs (tasks : List Task) (t : Task) : List String := Id.run 
       inputs := inputs ++ [u.id]
   return inputs
 
-/-- Go's `attestedInputs` (`attest.go`): what an attesting step at `place` attests. An implementing task attests its own
-work from its last implementation on; any other task attests its implementation inputs, but a task carried from an ended
-change whose work did not merge (`endedUnmerged`): it attests what it joined, and its join reads no such task once its
-steps passed (`joinIds`), so a tester a version adds is covered without a pass on a head no evidence can give. -/
+/-- Only named attesters attest work (`workflow/attest.go`, `attestedInputs`).
+Ordinary needs order the join. A task's own attesting step runs on its implementation
+from the final implementation place onward. -/
 def attestedInputs (s : State) (t : Task) (place : Int64) : List String :=
-  if !s.attests then []
+  let (step, ok) := stepAt t place
+  let last := lastImplementation t
+  if !s.attests || !ok || !step.attests || step.role == "acceptance" || step.owner || place < last then []
   else
-    let (step, ok) := stepAt t place
-    if !ok || !step.attests then []
-    else if implements t then
-      if place < lastImplementation t then [] else [t.id]
-    else (implementationInputs s.tasks t).filter fun id => !(taskOf s.tasks id).1.endedUnmerged
+    (if last != 0 then [t.id] else []) ++ (t.attestationTargets.getD []).filter (fun id =>
+      let (input, found) := taskOf s.tasks id
+      id != t.id && t.needs.contains id && found && !input.endedUnmerged)
+
+def taskAttestsInput (s : State) (t : Task) (id : String) : Bool :=
+  (List.range t.line.length).any fun i => (attestedInputs s t (Int64.ofNat (i + 1))).contains id
+
+def attestationDeclared (s : State) (a : Attestation) : Bool :=
+  let (t, found) := taskOf s.tasks a.attester
+  found && isStepPlace t a.position && (attestedInputs s t a.position).contains a.task
 
 def putInput (inputs : List Input) («in» : Input) : List Input :=
   put inputs «in» fun x y => compare x.key y.key
@@ -199,7 +205,8 @@ def joinInputs (tasks : List Task) (t : Task) : List Input × Bool := Id.run do
   let mut inputs : List Input := []
   for id in joinIds tasks t do
     let (need, ok) := taskOf tasks id
-    if !ok || !stepsPassed need || need.passedHead == "" then
+    if !ok || need.passedHead == "" || !stepsPassed need &&
+        (!inputPassed need || !taskAttestsInput { (default : State) with attests := true, tasks } t id) then
       return ([], false)
     inputs := putInput inputs { key := id, head := need.passedHead }
     if t.needs.contains id && need.joinedHead != "" && need.joinedHead != need.passedHead then
@@ -225,7 +232,7 @@ def completionInputs (s : State) (t : Task) (place : Int64) : List Input × Bool
       return ([], false)
   for id in attestedInputs s t place do
     let (input, _) := taskOf s.tasks id
-    if input.passedHead == "" || id != t.id && !stepsPassed input then
+    if input.passedHead == "" || id != t.id && !inputPassed input then
       return ([], false)
     inputs := putInput inputs { key := id, head := input.passedHead }
   return (inputs, true)
@@ -764,13 +771,19 @@ def attesterCovered (s : State) (t : Task) : Bool := Id.run do
   for _ in t.line do
     if isStepPlace t p then
       for id in attestedInputs s t p do
-        let (input, _) := taskOf s.tasks id
-        let (a, ok) := evidenceOf s.evidence id t.id p
-        if !ok || input.passedHead == "" || id != t.id && !stepsPassed input ||
-            a.sourceHead != input.passedHead || a.verdict != VerdictPass || a.readHead == "" then
+        if !attestationCovered s t p id then
           return false
     p := p + 1
   return true
+
+def attestedTargets (s : State) (t : Task) : List String := Id.run do
+  let mut inputs := []
+  let mut place : Int64 := 1
+  for _ in t.line do
+    for id in attestedInputs s t place do
+      if !inputs.contains id then inputs := inputs ++ [id]
+    place := place + 1
+  return inputs
 
 /-- One pass of Go's `for grew` loop in `taskAttested`: `none` where an attester it reaches is not
 covered, else the ids required gains and whether it grew. -/
@@ -778,11 +791,7 @@ def attestedPass (s : State) (required : List String) : Option (List String × B
   let mut required := required
   let mut grew := false
   for attester in s.tasks do
-    if !attester.line.any (fun step => step.attests) then
-      continue
-    let mut inputs := [attester.id]
-    if !implements attester then
-      inputs := implementationInputs s.tasks attester
+    let inputs := attestedTargets s attester
     if !inputs.any (fun id => required.contains id) then
       continue
     if !attesterCovered s attester then
@@ -830,7 +839,7 @@ def gateAttestationsCovered (s : State) (merger : Task) : Bool :=
 def containsAttestationHeads (s : State) (t : Task) : Bool := Id.run do
   let inputs := implementationInputs s.tasks t
   for a in s.evidence do
-    if !inputs.contains a.task || a.verdict != VerdictPass || reads s.tasks a.attester t.id then
+    if !inputs.contains a.task || a.verdict != VerdictPass || reads s.tasks a.attester t.id || !attestationDeclared s a then
       continue
     let (input, ok) := taskOf s.tasks a.task
     if !ok || input.passedHead != a.sourceHead then
@@ -848,7 +857,7 @@ def neededAttestationHeads (s : State) (t : Task) : List Input := Id.run do
   let inputs := implementationInputs s.tasks t
   let mut heads : List Input := []
   for a in s.evidence do
-    if !inputs.contains a.task || a.verdict != VerdictPass || reads s.tasks a.attester t.id then
+    if !inputs.contains a.task || a.verdict != VerdictPass || reads s.tasks a.attester t.id || !attestationDeclared s a then
       continue
     let (input, ok) := taskOf s.tasks a.task
     if !ok || input.passedHead != a.sourceHead then
@@ -952,7 +961,7 @@ def finishPass (st : Stepping) : Stepping := Id.run do
     if !implements t || !stepsPassed t then
       continue
     for a in round.evidence do
-      if a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass then
+      if a.task == t.id && a.sourceHead == t.passedHead && a.verdict == VerdictPass && attestationDeclared round a then
         st := tellInputHead st t.id t.passedHead "passed" a.readHead
   let mut i := 0
   for t in round.tasks do
