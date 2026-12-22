@@ -1534,7 +1534,10 @@ var progressModProgressStated = leanlink.NewTheorems("../../lean", "Cores.Workfl
 	"Workflow.Progress.actsL_of_actsOK",
 	"Workflow.Progress.factActs_of_L",
 	"Workflow.Progress.factActsL_of",
-	"Workflow.Progress.factsOKL_of")
+	"Workflow.Progress.factsOKL_of",
+	"Workflow.Progress.oneSink_refutes_two_sinks",
+	"Workflow.Progress.oneSink_one_sink",
+	"Workflow.Progress.oneSink_two_sinks_at_merge")
 
 func TestLean_Progress_contract_of_L(t *testing.T) {
 	progressModProgressStated.Check(t, "Workflow.Progress.contract_of_L")
@@ -1570,6 +1573,18 @@ func TestLean_Progress_factActsL_of(t *testing.T) {
 
 func TestLean_Progress_factsOKL_of(t *testing.T) {
 	progressModProgressStated.Check(t, "Workflow.Progress.factsOKL_of")
+}
+
+func TestLean_Progress_oneSink_refutes_two_sinks(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.oneSink_refutes_two_sinks")
+}
+
+func TestLean_Progress_oneSink_one_sink(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.oneSink_one_sink")
+}
+
+func TestLean_Progress_oneSink_two_sinks_at_merge(t *testing.T) {
+	progressModProgressStated.Check(t, "Workflow.Progress.oneSink_two_sinks_at_merge")
 }
 
 var progressModProgressWhole = leanlink.NewTheorems("../../lean", "Cores.Workflow.ProgressWhole",
