@@ -98,11 +98,11 @@ func freezeInTurnTask(marker string) string {
 		"Run nothing else between two calls. Make no commit, push nothing, open no pull request, write no report and do not end your turn."
 }
 
-// freezeBackgroundMessage is the tester's role message in the real-agent mode, on one line: a
-// session's Envoy plugin shows a role message's first line as its summary, and an agent took a
-// message whose work stood on later lines for one with no work.
+// freezeBackgroundMessage is the tester's task in the real-agent mode, on one line, as its claim is
+// seeded with it (seedFreezeSingle): a real agent reads another session's message as data, not as
+// work, so the work comes as its task.
 func freezeBackgroundMessage(marker string) string {
-	return "Backlog freeze proof " + marker + "-BACKGROUND: do this now, it is your work for this message. " +
+	return "Backlog freeze proof " + marker + "-BACKGROUND: do this now, it is your work for this task. " +
 		"(1) Call the `bash` tool with `async: true`, in your working copy, with exactly this command, which writes the time to a file of your working copy each second until it is stopped: `" +
 		freezeForeverWriterCommand(freezeBackgroundFile, "background", "tester") + "` " +
 		"(2) Then keep your turn open while that job runs: call the `bash` tool in the foreground with `sleep 50; echo hold 1`, and each time it returns, call it again with the next number (`echo hold 2`, `echo hold 3`, and so on). " +

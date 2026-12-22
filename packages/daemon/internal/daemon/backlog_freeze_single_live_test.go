@@ -178,7 +178,11 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 		pointFreezeProfileAt(t, r, model.url)
 	}
 
-	seedFreezeSingle(t, r, issue, inTurnTask, repo)
+	testerTask := ""
+	if realAgents {
+		testerTask = backgroundMessage
+	}
+	seedFreezeSingle(t, r, issue, inTurnTask, testerTask, repo)
 	seedFirstMessagePlan(t, r, issue, implementer)
 	var (
 		queue   freezeQueue
@@ -234,9 +238,13 @@ func TestBacklogFreezeSingleNode(t *testing.T) {
 		backgroundRead = streamFreezeLocalFile(t, filepath.Join(copyDir, freezeBackgroundFile), filepath.Join(r.evidence, "background-stream.log"))
 	}
 
-	ctx := testwait.Context(t)
-	if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(tester), backgroundMessage, nil, "backlog-freeze-"+issue, rigLaunchSession); err != nil {
-		t.Fatalf("send the tester its message: %v", err)
+	if !realAgents {
+		// The scripted tester is started by its role message, as in the kind proof; a real tester is
+		// seeded with its task, which the boot launches beside the implementer's.
+		ctx := testwait.Context(t)
+		if err := rigPublishKept(ctx, r.front.url, r.listenerToken, "notifications.role."+string(tester), backgroundMessage, nil, "backlog-freeze-"+issue, rigLaunchSession); err != nil {
+			t.Fatalf("send the tester its message: %v", err)
+		}
 	}
 	if realAgents {
 		// A real agent writes in its own working copy (workspace.CopyName, <KEY>.agent.<agent>
@@ -484,8 +492,10 @@ func freezeLineV115(v freezeVerdict, run, model, queue string) string {
 
 // seedFreezeSingle seeds issue as seedFreezePod does, in the repository and on the branch the
 // run's git server holds: in implementing, admitted to a slot of its own, its lifecycle open, and
-// its implementer's claim mid-launch with task pending, which the boot launches.
-func seedFreezeSingle(t *testing.T, r *rig, issue, task string, repo firstMessageRepository) {
+// its implementer's claim mid-launch with task pending, which the boot launches. With testerTask,
+// its tester's claim is seeded the same way, with that task: a real agent takes work from its
+// task, and reads another session's message as data, not as work.
+func seedFreezeSingle(t *testing.T, r *rig, issue, task, testerTask string, repo firstMessageRepository) {
 	t.Helper()
 	ctx := context.Background()
 	r.board.show(issue, "in_progress")
@@ -502,12 +512,24 @@ func seedFreezeSingle(t *testing.T, r *rig, issue, task string, repo firstMessag
 	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, issue, treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
 	}
-	token := r.admitLaunching(issue, claim.RoleImplementer)
-	if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "freeze-proof-" + randomSuffix(t), Task: task, Generation: 1,
-		Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
-		t.Fatal(err)
+	seeded := []struct {
+		role claim.Role
+		task string
+	}{{claim.RoleImplementer, task}}
+	if testerTask != "" {
+		seeded = append(seeded, struct {
+			role claim.Role
+			task string
+		}{claim.RoleTester, testerTask})
 	}
-	writePrompt(t, r.cfg, token)
+	for _, s := range seeded {
+		token := r.admitLaunching(issue, s.role)
+		if err := r.st.PutDelivery(ctx, token, supervise.Delivery{ID: "freeze-proof-" + randomSuffix(t), Task: s.task, Generation: 1,
+			Phase: phase.Implementing, QueuedAt: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		writePrompt(t, r.cfg, token)
+	}
 }
 
 // pointFreezeProfileAt points the rig's profile, which every pane runs, at endpoint: the
