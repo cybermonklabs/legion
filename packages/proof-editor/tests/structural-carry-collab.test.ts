@@ -20193,6 +20193,110 @@ describe("an element above the alignment's size bound keeps the page's typed tex
     }
   }
 
+  test("Bob types y after an item V's first character, then k in a small item U, which Alice saw; Alice pastes his y after V's third a, drops V's first and last characters, writes 1,000 b's at its end and Tabs U, then V; Carol, who has not seen those edits, types y at the place of the paste, which every page gets after Alice's edits, and goes offline until the end; Bob types y after his first y, unseen; Alice's writes reach him in one merged frame through the sender relay: V takes the fallback, reported once; U's match shows she held his first y, and Carol's y, which nothing shows Alice had, counts as one her copy may hold and takes her pasted y from the spares, so his later y, which that paste stands for, is carried too and reads twice: on every page and the server V reads Carol's y, which her page carries back, his later and first y's, three a's and the paste; where Carol's y reached Alice before her edits (a control), her copy holds it, her pasted y stands for his later y, which is left out, and V reads his first y, three a's, the paste and Carol's y", async () => {
+    const text = `P${"a".repeat(999)}Q`;
+    const carols = { proofAuthored: { by: "human:carol", id: null } };
+    const rest = `${"a".repeat(996)}${"b".repeat(1_000)}`;
+    // `seen`: Carol's y reaches Alice before her edits, so her copy holds it.
+    const play = async (seen: boolean) => {
+      const spy = spyReporter();
+      let played:
+        | {
+            readonly content: Piece[][];
+            readonly observed: ReturnType<typeof observe>;
+            readonly reports: unknown[];
+            readonly spared: unknown[];
+            readonly typed: ReturnType<typeof liveCharacterIds>;
+          }
+        | undefined;
+      await withRoom(
+        `- A\n- ${text}\n- C\n- small\n`,
+        { bob: { reporter: spy.reporter }, carol: true, relay: "sender" },
+        async (room) => {
+          const { alice, bob, carol } = room;
+          if (carol === undefined) throw new Error("the room has no third page");
+          const v = textblockId(bob.view.state.doc, text);
+          const u = textblockId(bob.view.state.doc, "small");
+          types(bob.view, v, "y", 1);
+          types(bob.view, u, "k");
+          room.sync();
+          await room.settle();
+          const carolTypes = () => {
+            typesAs(carol.view, v, 5, "y", "human:carol");
+            room.send(carol);
+            room.disconnect(carol);
+          };
+          if (seen) carolTypes();
+          const { state } = alice.view;
+          const his = state.schema.marks.proofAuthored.create({ by: "human:bob" });
+          alice.view.dispatch(
+            state.tr
+              .insert(positionIn(state.doc, v, 5), state.schema.text("y", [his]))
+              .setMeta("uiEvent", "paste")
+          );
+          dropsTheEnds(alice.view, v, "b".repeat(1_000));
+          alicePresses("Tab")(room, u);
+          alicePresses("Tab")(room, v);
+          if (!seen) carolTypes();
+          const from = Y.getState(bob.doc.store, bob.doc.clientID);
+          types(bob.view, v, "y", 2);
+          const typed = liveCharacterIds(bob.doc, v, "y").filter(
+            ({ client, clock }) => client === bob.doc.clientID && clock >= from
+          );
+          const observed = observe(() => room.send(alice, true));
+          const reports = [...spy.report.mock.calls];
+          const spared = [...(carryWork.spared ?? [])];
+          await room.settle();
+          room.reconnect(carol);
+          await room.settle();
+          expectConverged(room);
+          const content = [...room.pages.map(({ doc }) => doc), room.server].map((doc) =>
+            contentOf(elementById(doc, v))
+          );
+          played = { content, observed, reports, spared, typed };
+        }
+      );
+      if (played === undefined) throw new Error("the room played nothing");
+      return played;
+    };
+    const unseen = await play(false);
+    expect(unseen.observed).toEqual({
+      band: [[1_004, 2_001]],
+      warnings: fallbackLines([1_004, 2_001]),
+      whole: [[6, 6]],
+    });
+    expect(unseen.reports).toEqual([["alignment-fallback", [1_004, 2_001]]]);
+    expect(unseen.spared).toEqual([]);
+    expect(unseen.content).toHaveLength(4);
+    for (const content of unseen.content) {
+      expect(content).toEqual([
+        { marks: carols, text: "y" },
+        { marks: AUTHORED, text: "yy" },
+        { marks: {}, text: "aaa" },
+        { marks: AUTHORED, text: "y" },
+        { marks: {}, text: rest },
+      ]);
+    }
+    const control = await play(true);
+    expect(control.observed).toEqual({
+      band: [[1_004, 2_002]],
+      warnings: fallbackLines([1_004, 2_002]),
+      whole: [[6, 6]],
+    });
+    expect(control.reports).toEqual([["alignment-fallback", [1_004, 2_002]]]);
+    expect(control.spared).toEqual(control.typed.map((id) => ({ ...id, pool: "spare" })));
+    expect(control.content).toHaveLength(4);
+    for (const content of control.content) {
+      expect(content).toEqual([
+        { marks: AUTHORED, text: "y" },
+        { marks: {}, text: "aaa" },
+        { marks: AUTHORED, text: "y" },
+        { marks: carols, text: "y" },
+        { marks: {}, text: rest },
+      ]);
+    }
+  });
+
   for (const kept of [true, false]) {
     for (const relay of ["sender", "room"] as const) {
       test(`Bob types "yes" after an item V's first character, and every page has it; while Alice is offline, Carol deletes it, and Bob's page, which ${kept ? "keeps deleted content" : "collects it"}, has the delete; Alice, who did not see it, drops V's first and last characters, writes 1,000 b's at its end and Tabs V; Bob types "yes" there again, unseen, and Alice's reconnect reaches him through the ${relay} relay: V takes the fallback, reported once, the "yes" Carol deleted, which his log does not hold, accounts for Alice's copy of it${kept ? "" : ", each collected letter for one of every look"}, and his new "yes" is carried whole`, async () => {
