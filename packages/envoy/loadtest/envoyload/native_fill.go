@@ -397,10 +397,17 @@ func (f *fullStore) burstSources(ctx context.Context) error {
 	return nil
 }
 
-// checkpoints reads each partition's committed checkpoint, and on the read-once arm the router's,
-// at envoy_fanout's leader: the last source each passed, 0 before any.
+// checkpoints reads each partition's committed checkpoint, and on the read-once arm the router's
+// (readCheckpoints).
 func (f *fullStore) checkpoints(ctx context.Context) (map[uint32]uint64, *uint64, error) {
-	client := &bus.Client{Conn: f.conn(fullStoreStateStream)}
+	return readCheckpoints(ctx, f.conn, f.partitions, f.router)
+}
+
+// readCheckpoints reads each of partitions' committed checkpoint, and with router the router's, at
+// envoy_fanout's leader through conn's connection of its account: the last source each passed, 0
+// before any.
+func readCheckpoints(ctx context.Context, conn func(stream string) *nats.Conn, partitions uint32, router bool) (map[uint32]uint64, *uint64, error) {
+	client := &bus.Client{Conn: conn(fullStoreStateStream)}
 	read := func(slot uint32) (uint64, error) {
 		msg, err := client.LastBySubject(ctx, fullStoreStateStream, "$KV."+topology.FanoutStateBucket+"."+store.CheckpointKey(slot))
 		if errors.Is(err, bus.ErrNoMessage) {
@@ -414,19 +421,19 @@ func (f *fullStore) checkpoints(ctx context.Context) (map[uint32]uint64, *uint64
 		}
 		checkpoint, err := listenerwire.DecodeFanout[listenerwire.FanoutCheckpoint](msg.Data)
 		if err != nil {
-			return 0, fmt.Errorf("full store: %s at %d: %w", store.CheckpointKey(slot), msg.Sequence, err)
+			return 0, fmt.Errorf("%s at %d: %w", store.CheckpointKey(slot), msg.Sequence, err)
 		}
 		return checkpoint.SourceSeq, nil
 	}
-	checkpoints := make(map[uint32]uint64, f.partitions)
-	for p := range f.partitions {
+	checkpoints := make(map[uint32]uint64, partitions)
+	for p := range partitions {
 		seq, err := read(p)
 		if err != nil {
 			return nil, nil, err
 		}
 		checkpoints[p] = seq
 	}
-	if !f.router {
+	if !router {
 		return checkpoints, nil, nil
 	}
 	seq, err := read(store.RouterSlot)
