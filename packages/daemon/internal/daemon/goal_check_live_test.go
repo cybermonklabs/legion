@@ -1432,7 +1432,9 @@ func (r *goalLive) freshReader(name, evidence, question string) map[string]bool 
 		" Reply with only a JSON object whose keys are the labels in the question and whose values are booleans."+
 		" Put a second object under `evidence` mapping every label to an object with `quote` and `reason` strings."+
 		" Copy one contiguous excerpt from the file into `quote`, with no markup, ellipses or commentary added."+
-		" Put your explanation in `reason`, not in `quote`. A false verdict based on absence may use an empty `quote`.", true)
+		" Every true verdict needs a nonempty `quote`, even when it relies on an absence."+
+		" To show that a field was removed, copy the complete task header that no longer has that field."+
+		" Put your explanation in `reason`, not in `quote`. Only a false verdict based on absence may use an empty `quote`.", true)
 	output := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(response, "```json"), "```"))
 	verdict, err := goalLiveReaderVerdict(output, evidence)
 	if err != nil {
