@@ -2,6 +2,19 @@
 
 In this file, "this package" is `packages/dispatch`, a path is from `packages/dispatch` where that directory holds it and from the repository root otherwise, and each command runs where its own text says.
 
+## Checking planted faults
+
+Run `bazel test --config=ci //packages/dispatch:e2e_planted_faults_apply` from
+the repository root. Every patch under `e2e/planted-faults/` gets its own test
+and cache result. The test applies the patch without fuzz, type-checks the app
+with `tsc -p`, and reverses the patch. It starts from the compiler's incremental
+record of the already-checked clean app, not another fault's tree.
+
+To check one patch, use its path under `e2e/planted-faults/` with the extension
+removed and `/` replaced by `_`. For example, `task_form/text-paste-pastes-nothing.patch`
+has the target `//packages/dispatch:e2e_planted_fault_task_form_text-paste-pastes-nothing`.
+This check does not run the browser row that the patch is meant to fail.
+
 ## End-to-end tests
 
 `bun run e2e` builds `@legion/contracts` and the SPA and drives Playwright
@@ -60,6 +73,7 @@ own variable because a shell's `NATS_URLS` is the Envoy listener's, and a server
 that took it would publish test notifications where real sessions receive them.
 Before starting Dispatch with a caller-supplied bus, start the Envoy listener on that bus and wait for `/readyz` to answer 200, or start the test `natsd` with `-envoy-stream` and wait for `natsd: provisioned ENVOY_NOTIFICATIONS`.
 `e2e/run-server.sh` serves this tree's web dist: `DISPATCH_E2E_WEB_DIST`, an absolute path or one from `packages/envoy`, which each Bazel browser target sets to its `//packages/dispatch:web_dist`, or `web/dist`, which `bun run e2e` builds, where that variable is unset or empty.
+Each of those builds is the test build, `bun run build:web:test` (`DISPATCH_TEST_HOOKS=1`, `web/vite.config.ts`), as is the acceptance image `e2e:deployed` runs against (`dispatch.acceptance.compose.yml`): its page reads out its query activity, which `expectQueriesSettled` and `expectNothingLater` (`e2e/traffic.ts`) wait on, and `e2e/load-settled.e2e.ts` fails on a build that reads none out. Build a dist by hand for a run with the same script.
 Every spec and the stubbed layer's file server read the same dist through `webDistOf("a")` in `e2e/harness-processes.ts`, and a `DISPATCH_E2E_SERVER_WEB_DIST` the harness hands one server takes its place for that server alone.
 
 `DATABASE_URL` is a one-stack run's input unless it names a Postgres of its own
@@ -305,8 +319,7 @@ of the stubbed layer alone needs no stack at all, since it addresses none:
 
 `bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
 menu and Quote reply specs in Chromium and the iPhone project against the real stack. CI runs
-these rows in the full lane's `chromium` and `iphone` projects (`e2e/__tests__/full-lane.test.ts`
-holds the full lane to every row this command selects).
+these rows in the full lane's `chromium` and `iphone` projects.
 `e2e/ask-card-badge.e2e.ts` checks each surface of `SURFACES` and `ISSUE_PAGE_SURFACES` (`e2e/ask-card.ts`) at 1440 px and on the iPhone project's own screen.
 It also runs the reading-pane sequence at exactly 32rem of ask body and the Dashboard sequence at that width with a long stamped asker name inside `NoTooltips`.
 On the iPhone project, three more rows run the reading-pane sequence at a 700 px viewport, one each with a 12 px, a 16 px and a 20 px default font.
@@ -336,6 +349,7 @@ The spec measures room before Rewrite and does not use displacement.
 It includes the state/copy group and its reserved float.
 When the failed badge is hidden, every box returns to its position before Rewrite.
 When the badge is shown again, every box returns to its failed-state position.
+The badge rows hold the stand-in model's reply until they finish reading the pending badge, then release it and check the result.
 `e2e/ask-card-badge-narrow-phone.e2e.ts` holds every part of the top row inside the card on 320 px, 360 px and 390 px phones, and `e2e/ask-card-badge-notooltips.e2e.ts` holds the `NoTooltips` rows.
 Run them with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-badge.e2e.ts e2e/ask-card-badge-narrow-phone.e2e.ts e2e/ask-card-badge-notooltips.e2e.ts`.
 `e2e:ask-card:run` does not name them; the full lane runs them.
@@ -357,7 +371,7 @@ Its rows are never retried: three controls, Rewrite with a live asking session t
 One control holds every read that can carry the words back by the bar and 5 s more, and passes only when its press shows its words and misses that bar; one draws words into a hidden element and shows them 400 ms later, and passes only when the measure counts them from the frame that shows them; one runs the live-session row with a first Rewrite whose stand-in answer stalls past its 2 s limit, and passes only when that press is recorded as timed out and the row measures the next one (it needs the stand-in, so it is skipped with a model group of the caller's own).
 Each row presses `MODEL_AID_PRESSES` times (3 unless set), prints each press's first-word and whole-answer milliseconds, its outcome, and the p50 and p90 of the presses that showed words, and fails on any failed press; a press that shows nothing within its 90 s limit is recorded as timed out, the row goes on to its other presses, and the press counts as failed.
 With the stand-in model the stand-in must get each press's call within 1,000 ms of the press, and the page draw its words within 1,000 ms of the stand-in's reply, so a run that waits before its model call fails as one that draws late does; with a model group of the caller's own (`DISPATCH_REWRITE_DEFINE_MODEL_*`, which `e2e/run-server.sh` passes to the server) each row must meet its aid's bars, a first-word p90 of at most 15 s for Rewrite and a whole-answer p90 of at most 20 s for both.
-Run it from this package with `bun run build:contracts && bun run build:web && bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/model-aid-latency.e2e.ts`, with the model group's variables and `MODEL_AID_PRESSES=10` for the real model.
+Run it from this package with `bun run build:contracts && bun run build:web:test && bunx playwright test --config e2e/playwright.config.ts --project=chromium e2e/model-aid-latency.e2e.ts`, with the model group's variables and `MODEL_AID_PRESSES=10` for the real model.
 `e2e/model-aid-latency-lib.ts` holds the parts another latency file of a model aid reuses: the page's stamps of one press (`armPress`, `pressEnded`), read at each animation frame from before the press, where text in a hidden element or one of no size is not shown; the p50 and p90 of the shown presses (`figuresOf`); the table it prints (`reportFigures`); the bars a row missed (`barsMissed`); and the control's hold (`delayWordReads`).
 
 The ask card's 25 pictures (check e9277b51) are one row of
@@ -521,6 +535,8 @@ Both servers sign cookies with one key the run generates, so a person stays sign
 It runs the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run leaves out; arguments after `--` reach Playwright (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`).
 Of those, `e2e/two-builds.multiprocess.e2e.ts` runs only in a run that names a B of its own, with `DISPATCH_E2E_WEB_DIST_B` or `DISPATCH_E2E_BINARY_B`, the way the sign-in spec runs only under `oidc`: without one, B serves A's dist, and there is no pair to test.
 `e2e/concurrent-witness.multiprocess.e2e.ts` runs only in a run that names it, with `DISPATCH_E2E_TWO_PROCESS_WITNESS=1`, or in witness mode (`DISPATCH_E2E_WITNESS=1`): CI runs its rows in a job of their own ("The Playwright configuration", the paragraph of `twoProcessWitnessSpecs`).
+The same-build dashboard shards run `e2e/newer-content.multiprocess.e2e.ts` and `e2e/rum.multiprocess.e2e.ts` against each process.
+The first checks that a page refuses to replace a document containing a newer element and leaves its stored tree and update head unchanged. The second checks that each server forwards the Inbox view to the loopback browser-monitoring intake and returns its receipt.
 A spec pins a request to one process with the `X-Dispatch-E2E-Process: a|b` header or a whole browser context with the `dispatch-e2e-process` cookie, or splits a context with the `dispatch-e2e-page` and `dispatch-e2e-api` cookies (its page from one process, its API, sockets and `/auth` from the other).
 It reads which process served what from the proxy's `/_proxy/requests` and `/_proxy/sockets`; `e2e/harness-processes.ts` and `e2e/round-robin-proxy.ts` hold the whole contract.
 Each relayed HTTP response also carries `X-Dispatch-E2E-Response`: JSON containing its `process`, upstream `origin` and unique request `id`.
@@ -660,7 +676,7 @@ From the repository root, build the prerequisites, then run that file:
 ```bash
 cd packages/dispatch
 bun run build:contracts
-bun run build:web
+bun run build:web:test
 bunx playwright test --config e2e/playwright.config.ts --project=stub e2e/issue-details.diagnostic.stub.e2e.ts
 ```
 
@@ -680,7 +696,7 @@ The relay connects upstream to the TCP host or unix socket directory and port th
 It is refused outside the OIDC two-process run, without that binary or the `fixturebuckets` beside it, and for any value but `1`; the harness builds no listener.
 
 ACCOUNT's signed-IAP rows start an isolated pair of their own (`e2e/iap-pair.ts`) with `DISPATCH_E2E_IDENTITY=iap` behind `e2e/iap-fixture-proxy.ts`, which signs a fresh ES256 assertion per request with a throwaway key and strips every incoming `X-Goog-*` header.
-The pair's server is the test-only entry `DISPATCH_E2E_IAP_SERVER_BIN` names, cmd/dispatch's test binary: the Bazel target below takes Bazel's build of `//packages/envoy/cmd/dispatch:dispatch_test_inner`, the Go test binary under `dispatch_test`'s deadline wrapper, and a run outside Bazel builds it with `go test -c -o <build>/dispatch-iap-e2e ./cmd/dispatch` in packages/envoy; production's issuer, audience, signature and expiry checks stay, and only the key set address is the fixture's.
+The pair's server is the test-only entry `DISPATCH_E2E_IAP_SERVER_BIN` names, cmd/dispatch's test binary: the Bazel target below takes Bazel's build of `//packages/envoy/cmd/dispatch:dispatch_test_inner`, the Go test binary under `dispatch_test`'s deadline wrapper, and a run outside Bazel builds it with `go test -c -tags testhooks -o <build>/dispatch-iap-e2e ./cmd/dispatch` in packages/envoy; production's issuer, audience, signature and expiry checks stay, and only the key set address is the fixture's.
 A pair started on the stack's database shares its signing key too, so one row can hold a link made under the OIDC issuer and read it under IAP's.
 An isolated pair changes only the URL's database name (including any query `dbname` override), leaving encoded credentials, socket or TCP routing and other options intact; only its own database is created and dropped, never the stack's.
 
@@ -700,6 +716,14 @@ CI runs the target in a `test-x86_64` leg of `.github/workflows/ci.yaml` whereve
 The sign-in spec stays in `//packages/dispatch:e2e_multiprocess`, whose sign-in run names it alone (`e2e/multiprocess-run.sh`).
 
 `e2e/github-snippet-places.e2e.ts` is not one of them: it draws a pinned snippet in every block-body place and Proof editor mount through the route map the table rows use (`visitBlockPlaces`, `e2e/markdown-table-places.ts`), in the ordinary Chromium profile.
+
+### The alone and embedder targets
+
+The Chromium alone, Chromium bus and counting embedder targets use Bazel's Chromium and PostgreSQL.
+The Firefox and WebKit alone targets also use Bazel's PostgreSQL. Their browsers still come from the browser image.
+For these five targets, `e2e/name-files.sh` binds declared files over `/etc/hosts` and `/etc/resolv.conf` inside the test. It fails before launching Playwright if the bind does not take effect.
+Bazel stores the Playwright report and traces in the target's `test.outputs`, not in the checkout or the workflow's temporary directory.
+The four alone and bus targets also write the blob report and row count the browser row reader reads (`blob-report/report-alone-<project>.zip`, `rows/alone-<project>.txt`, `e2e/sealed-browser-run.sh`).
 
 ### Served browser component records
 
@@ -1177,7 +1201,7 @@ The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root d
 
 `e2e/deep-layout.e2e.ts` draws the seven documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` opens every other corpus document as a stored version at each of 1280 by 720 and 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
-They and `e2e/margin-ask-layout.e2e.ts` run in `chromium-layout` alone, which the full lane's layout target, `//packages/dispatch:e2e_layout`, runs apart from the spec groups (.github/ci-notes/dispatch-browser.md#layout-job), each step or document under a deadline the row holds.
+They and `e2e/margin-ask-layout.e2e.ts` run only in `chromium-layout`. CI divides the rows across `//packages/dispatch:e2e_layout_shard_1` and `//packages/dispatch:e2e_layout_shard_2`, apart from the other spec groups ([layout job](../../../.github/ci-notes/dispatch-browser.md#layout-job)). Each step or document has its own deadline within the Playwright test.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
 The shape comparisons keep heading levels and container boundaries, so replacing a heading level or merging sibling items changes the verdict.
 Reading rectangles can force layout inside skipped content without making its text visible.
@@ -1399,8 +1423,12 @@ where the command names it (above, after the harness inputs).
 
 The tools under `e2e/tools/` that measure the browser suite for INFRA-8839 run from this package, and the header of each file holds the rest of its contract.
 `bash e2e/tools/browser-job.sh --commit <sha> --targets <labels> --out <dir>` runs `bazel test --config=ci` of the targets at a pushed commit in a build Job, in the image that ci.yaml's `&browser-image` names at that commit, and copies the records of each target back to `<dir>`.
-`bun e2e/tools/lane-cost.ts --population <json> --report <report.json>` prints what one browser run cost: row-seconds by target, spec, project and stack, counted as docs/testing/what-a-spec-costs-the-browser-lane.md counts them.
-Its `--requests` figures port two scripts of BrowserRows, kept as written in `e2e/tools/reference/` so that the port can be checked against them on the same run: `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).
+The launcher accepts a commit that contains `.github/scripts/dispatch-browser-runtime-inputs.sh`, and the Job runs that script.
+Without the script, the commit must define `func browser()` in `tools/bazelci/cmd/runtime-inputs/main.go`, which provides lane-free `runtime-inputs browser` (on main, `688f1614` or later).
+The Job runs the launcher's copy in that case; the launcher refuses any other commit before it starts a Job.
+`bun e2e/tools/lane-cost.ts --population <json> --records <dir>` counts fresh browser rows from the run's target outputs and Bazel `TestResult` events. A merged `--report` without records is diagnostic only; it cannot satisfy either row-seconds budget. See [What a spec costs the browser lane](../../../docs/testing/what-a-spec-costs-the-browser-lane.md).
+With `--requests`, the tool joins each fresh row to its worker's request log. The legacy seed figures use navigation start, not first page load. They are diagnostic and do not satisfy the first-hook-to-first-load seed check; a browser archive without a page-load receipt leaves that interval unknown.
+Those figures port two scripts of BrowserRows, kept as written in `e2e/tools/reference/` so that the port can be checked against them on the same run: `python3 e2e/tools/reference/prof.py <out prefix> <blobs dir> <artifacts dir>` (the requests a row's worker served while the row ran) and `python3 e2e/tools/reference/setup.py <blobs dir> <artifacts dir> <spec>...` (the seed phase, the seed calls and the duplicate seed groups).
 `bun e2e/tools/selection-replay.ts --base <sha> --changes e2e/tools/replay/changes.json` reports, for each recorded change, what CI's selection and Bazel's test cache would run of the browser lane.
 BrowserSelect's coverage Job is kept so that the baseline on INFRA-8839 can be measured again as it was measured.
 `bash e2e/tools/browser-cover/all.sh <sha> <real shards> <out dir>` runs the full lane at `<sha>` with the JavaScript and Go coverage of each row, one build Job for each shard, and `bash e2e/tools/browser-cover/run.sh <sha> <real|stub> <shard> <shards>` runs one shard.
@@ -2228,8 +2256,7 @@ another tab's sign-out on the lease that tab renews (`SIGN_OUT_RENEW_MS`,
 `nestingLayoutProject`:
 `chromium-layout`, the one project of `e2e/deep-layout.e2e.ts`, `e2e/margin-ask-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
 (`nestingLayoutSpecs`, e2e/configurations.ts), which `chromium`, `iphone`, `webkit` and `firefox` ignore.
-The full lane's layout target runs it with four workers apart from the spec groups, whose script
-names its projects and leaves this one out (.github/ci-notes/dispatch-browser.md#layout-job).
+Each layout target runs a separate Playwright shard with four workers. The other spec groups do not select this project ([layout job](../../../.github/ci-notes/dispatch-browser.md#layout-job)).
 It stays in the default selection, unlike the `-alone`, view-switch timing and bus projects: the duplicate-row guard
 (`e2e/__tests__/row-configurations.test.ts`) and the no-browser listing name no project, so a
 project out of the default selection would drop both files from them.
@@ -2505,7 +2532,16 @@ Bazel, where TEST_UNDECLARED_OUTPUTS_DIR is set, the list also holds Playwright'
 reporter, which writes playwright-report.json into the target's undeclared outputs, where
 tools/bazelci/cmd/bazel-cache and the stable-proof evaluator read it; a run given a
 `--reporter` of its own writes no such report, and a target that runs Playwright more than
-once in one action keeps the last run's report.
+once in one action keeps the last run's report. Where XML_OUTPUT_FILE is set, as Bazel sets it
+for a test action, the list also holds Playwright's `junit` reporter, writing the target's
+test.xml with each case's project in its name and each failed try before the last
+(`includeProjectInTestName`, `includeRetries`): the daily flaky-test reading
+(tools/bazelci/results) reads a browser target's cases from it. With PLAYWRIGHT_BLOB_OUTPUT_NAME
+set, as e2e/sealed-browser-run.sh sets it for the alone and bus targets, the list also holds
+Playwright's `blob` reporter. CI's browser targets run
+Playwright with a `--reporter` list of their own (.github/scripts/dispatch-browser-shard-suite.sh
+and dispatch-browser-alone-suite.sh), so each names `junit` there too, with the same file and
+options through Playwright's `PLAYWRIGHT_JUNIT_*` environment variables.
 
 `trace`:
 One value for both runs. `retain-on-first-failure` records the first attempt and keeps it

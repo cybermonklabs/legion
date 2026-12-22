@@ -463,23 +463,6 @@ func rigPaneGH(stateDir, runDir string) error {
 	return nil
 }
 
-// writeRigFile writes v as JSON to path, through a file beside it that it then renames, so a
-// reader never reads half of it.
-func writeRigFile(t *testing.T, path string, v any) {
-	t.Helper()
-	encoded, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	partial := path + ".partial"
-	if err := os.WriteFile(partial, append(encoded, '\n'), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Rename(partial, path); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // rigRuntime is the one runtime of TestRigDaemonLive's daemon, which routes each launch by its
 // claim's token. The moment's claim goes to second once its real launch is due (switchMoment), and
 // every other launch, the moment's before then among them, goes to first. Every call about a
@@ -591,14 +574,6 @@ func (r *rigRuntime) Observe(ctx context.Context) (<-chan runtime.Observation, e
 // ReconcileOrphans asks both runtimes, each of which ends only what it started itself.
 func (r *rigRuntime) ReconcileOrphans(ctx context.Context, known []runtime.Known, grace time.Duration) error {
 	return errors.Join(r.first.ReconcileOrphans(ctx, known, grace), r.second.ReconcileOrphans(ctx, known, grace))
-}
-
-func (r *rigRuntime) AdoptWorkingCopy(ctx context.Context, loc runtime.Locator, id runtime.GitIdentity, branch string) error {
-	return r.holder(loc.Claim).AdoptWorkingCopy(ctx, loc, id, branch)
-}
-
-func (r *rigRuntime) StartAtBranch(ctx context.Context, loc runtime.Locator, at runtime.StartAt) (runtime.StartedAt, error) {
-	return r.holder(loc.Claim).StartAtBranch(ctx, loc, at)
 }
 
 // ProvisionsWorkspaces is whether both runtimes make each claim's working directory themselves,

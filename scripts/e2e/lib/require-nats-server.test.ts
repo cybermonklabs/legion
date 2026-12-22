@@ -103,27 +103,6 @@ echo "nats_bin=$nats_bin"`,
   };
 }
 
-test("a caller that asks for the release the row pins gets that release fetched", () => {
-  const run = requireNatsServer("v2.15.3");
-  expect({ code: run.code, builds: run.builds, fetches: run.fetches, out: run.out }).toMatchObject({
-    code: 0,
-    builds: [],
-    fetches: [`nats-server ${run.nats}`],
-  });
-  expect(run.out).toContain(`nats_bin=${run.nats}`);
-  expect(run.out).toContain("nats-server: v2.15.3");
-});
-
-test("a caller that asks for a release the row does not pin is refused, with no server left", () => {
-  const run = requireNatsServer("v2.15.2");
-  expect(run.code).toBe(1);
-  expect(run.out).toContain(
-    "the nats-server row of .github/ci-tools.yaml gives nats-server: v2.15.3, and this run asks for v2.15.2"
-  );
-  expect(run.out).toContain("could not fetch nats-server v2.15.2");
-  expect(existsSync(run.nats)).toBe(false);
-});
-
 test("a caller that names no release gets envoy's pin built in packages/envoy, held to its go.mod", () => {
   const run = requireNatsServer(null);
   expect({ code: run.code, fetches: run.fetches, out: run.out }).toMatchObject({

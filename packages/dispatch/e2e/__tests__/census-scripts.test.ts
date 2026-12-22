@@ -257,11 +257,13 @@ test.skipIf(withoutGit)(
         "packages/dispatch/scripts/build.sh": "#!/usr/bin/env bash\nbun run check:sizes\n",
         "packages/dispatch/scripts/sizes.ts": "export const ok = true;\n",
         "packages/dispatch/scripts/manual.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "packages/dispatch/e2e/tools/check-planted-fault.sh": "#!/usr/bin/env bash\nexit 0\n",
         "packages/dispatch/BUILD.bazel": [
           'load("//bazel/bun:defs.bzl", "bun_script_test")',
           "",
           'bun_script_test(\n    name = "typecheck",\n    data = glob(["**"]),\n)',
           'bun_script_test(\n    name = "build",\n    command = ["bash", "scripts/build.sh"],\n)',
+          'planted_fault_tests(\n    name = "e2e_planted_faults_apply",\n    command = ["bash", "packages/dispatch/e2e/tools/check-planted-fault.sh"],\n    directory = ".",\n)',
           'bun_script_test(\n    name = "manual",\n    command = ["bash", "scripts/manual.sh"],\n    tags = ["manual"],\n)',
           "",
         ].join("\n"),
@@ -277,7 +279,7 @@ test.skipIf(withoutGit)(
           "has no place: no CI step or test target runs it, no item with a place runs it, no test names it, and no guide of its package names its command",
       },
     ]);
-    expect(result.counts).toEqual({ items: 5, placed: 4, unplaced: 1 });
+    expect(result.counts).toEqual({ items: 6, placed: 5, unplaced: 1 });
   },
   rowLimit("short", "short", "short")
 );
