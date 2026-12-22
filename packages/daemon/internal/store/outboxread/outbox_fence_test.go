@@ -141,8 +141,8 @@ func requireOutboxFenceB(ctx context.Context, tx pgx.Tx) error {
 	if err := tx.QueryRow(ctx, `select coalesce(current_setting('legion.fence', true), '')`).Scan(&fence); err != nil {
 		return err
 	}
-	if fence != "trees:"+fenceIssueB {
-		return fmt.Errorf("transaction fence = %q, want only B (no exclusive retry)", fence)
+	if want := "trees:" + fenceIssueB + ";issues:;project:" + testpg.Project; fence != want {
+		return fmt.Errorf("transaction fence = %q, want %q (only B, no exclusive retry)", fence, want)
 	}
 	return nil
 }
