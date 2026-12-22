@@ -20,6 +20,8 @@ const readSpellingPath = "read"
 // reading (pmdoc.ValidDocument.RenderUnsearchedReading), and serves that where every block reads
 // back. Where one does not, it serves what the transaction ctx carries already wrote of this very
 // tree, or else a spelling of tree (spellRead), which reads back as tree wherever it loses nothing.
+// What the transaction wrote is the release before's bytes where the hold path took them
+// (renderedTree.base), which need not read back as tree, so no room keeps them.
 // A tree outside the schema answers the document's refusal (documentSchemaError).
 func (s *Service) readRendering(ctx context.Context, artifactID string, tree *pmdoc.Node) (rendering *layoutRendering, kept bool, err error) {
 	valid, err := pmdoc.ValidateReadDocument(tree)
@@ -32,7 +34,7 @@ func (s *Service) readRendering(ctx context.Context, artifactID string, tree *pm
 // readValidRendering is readRendering of a tree its caller validated already.
 func (s *Service) readValidRendering(ctx context.Context, artifactID string, valid pmdoc.ValidDocument) (rendering *layoutRendering, kept bool, err error) {
 	if written := ledgerFrom(ctx).writtenRendering(artifactID); written.tree != nil && len(written.losses) == 0 && written.tree.EqualWithBlockIDs(valid.Node()) {
-		return layoutRenderingWith(written.markdown, written.offsets, written.layout), true, nil
+		return layoutRenderingWith(written.markdown, written.offsets, written.layout), !written.base, nil
 	}
 	if rendering, err = unsearchedValidRendering(valid); err != nil || rendering != nil {
 		return rendering, rendering != nil, err

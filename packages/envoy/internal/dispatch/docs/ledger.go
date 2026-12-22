@@ -1898,7 +1898,7 @@ func (l *Ledger) writtenRendering(artifactID string) renderedTree {
 		return renderedTree{}
 	}
 	if write := l.liveWriteFor(artifactID); write != nil && write.tree != nil {
-		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets, losses: write.losses}
+		return renderedTree{tree: write.tree, markdown: write.markdown, offsets: write.offsets, losses: write.losses, base: write.base}
 	}
 	return l.seeds[artifactID].rendered
 }

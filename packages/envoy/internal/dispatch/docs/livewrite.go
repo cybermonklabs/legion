@@ -116,16 +116,18 @@ type liveWrite struct {
 	// write (applyMargin) that found none kept - and offsets each identified block's byte range
 	// in markdown from that same render. losses are what markdown stores otherwise than the
 	// operation's write wrote the tree, where markdown is that write's spelling
-	// (renderedTree.losses), so a version that takes the rendering logs none of them again. A later
-	// margin write, which leaves the fragment they describe as it was, reuses them rather than
-	// rendering again. They go with the fork when an operation that changed it fails (applyLive),
-	// so while tree is set markdown is also the rendering of the fork as the transaction's next
-	// operation finds it: that operation takes it as its rendering before it applies, known without
-	// rendering the fork again (applyLive).
+	// (renderedTree.losses), so a version that takes the rendering logs none of them again, and
+	// base says markdown is the release before's bytes the hold path took (renderedTree.base). A
+	// later margin write, which leaves the fragment they describe as it was, reuses them rather
+	// than rendering again. They go with the fork when an operation that changed it fails
+	// (applyLive), so while tree is set markdown is also the rendering of the fork as the
+	// transaction's next operation finds it: that operation takes it as its rendering before it
+	// applies, known without rendering the fork again (applyLive).
 	tree     *pmdoc.Node
 	markdown string
 	offsets  []pmdoc.BlockOffset
 	losses   []pmdoc.Loss
+	base     bool
 	// forkMarkdown is the fork's rendering as the transaction's read of the document left it,
 	// known without rendering it: the room's rendering of the very state that read copied
 	// (warmFork says when that is exact), nil when nothing vouches for it - a cold fork's, and a
@@ -229,7 +231,7 @@ func (s *stagedSpelling) rendering() *renderedTree {
 	if s == nil || !s.spelling.Rendered {
 		return nil
 	}
-	return &renderedTree{tree: s.spelling.Tree, markdown: s.spelling.Markdown, offsets: s.spelling.Offsets, layout: s.spelling.Layout, losses: spelledLosses(s.spelling)}
+	return &renderedTree{tree: s.spelling.Tree, markdown: s.spelling.Markdown, offsets: s.spelling.Offsets, layout: s.spelling.Layout, losses: spelledLosses(s.spelling), base: heldAsBase(s.spelling)}
 }
 
 // spelledLosses is spelling's losses as a rendering of it carries them (renderedTree.losses):
@@ -938,7 +940,7 @@ func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
 	if w.tree == nil || w.fork != fork {
 		return renderedTree{}, false
 	}
-	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, losses: w.losses}, true
+	return renderedTree{tree: w.tree, markdown: w.markdown, offsets: w.offsets, losses: w.losses, base: w.base}, true
 }
 
 // releaseFork drops write's fork and the renderings taken from it - the operation's and the one
@@ -951,7 +953,7 @@ func (w *liveWrite) rendering(fork *crdt.Doc) (renderedTree, bool) {
 // after the edit that built them had answered, beside the document's room.
 func (w *liveWrite) releaseFork() {
 	w.fork = nil
-	w.tree, w.markdown, w.offsets, w.losses, w.anchorsTree, w.forkMarkdown = nil, "", nil, nil, nil, nil
+	w.tree, w.markdown, w.offsets, w.losses, w.base, w.anchorsTree, w.forkMarkdown = nil, "", nil, nil, false, nil, nil
 }
 
 // joinRead joins a read of artifactID to the calling transaction, as joinLiveWrite joins a write.

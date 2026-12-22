@@ -185,6 +185,15 @@ func ReadingsPastDeadlineForTest() uint64 { return readingsPastDeadline.Load() }
 
 var readingsPastDeadline atomic.Uint64
 
+// ReadingsForTest is how many readings the spellings and searches of this process made, within
+// their places or past their deadlines: each block's first reading, each search and each whole
+// reading. A test that reads it and ReadingsPastDeadlineForTest before and after one write whose
+// spelling took the hold path tells whether that write read anything beyond the hold path's. It is
+// a test switch: no server path calls it.
+func ReadingsForTest() uint64 { return readings.Load() }
+
+var readings atomic.Uint64
+
 // errHoldBound unwinds a spelling whose place reached its deadline, which then takes the hold path
 // (holdSpelling).
 var errHoldBound = errors.New("pmdoc: the spelling's place reached its deadline")
@@ -464,10 +473,11 @@ func (u *spellBudget) searching() error {
 	return nil
 }
 
-// read counts a reading, past the place's deadline among them once the hold path began
-// (ReadingsPastDeadlineForTest).
+// read counts a reading (ReadingsForTest), past the place's deadline among them once the hold path
+// began (ReadingsPastDeadlineForTest).
 func (u *spellBudget) read() {
 	u.readings++
+	readings.Add(1)
 	if u.hold {
 		readingsPastDeadline.Add(1)
 	}

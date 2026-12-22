@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -54,9 +56,10 @@ func TestAnInsertSpelledUnderItsLockPastTheHoldBoundIsStored(t *testing.T) {
 // A spelling slowed past H takes the hold path and is stored, never refused, logged once with
 // cause=hold-bound and counted once, and the document owes no settlement after it. An upload's
 // answer and its room hold the parse of the stored bytes; a settlement versions the held bytes
-// while its room keeps the tree written into it. Where no rendering of the hold path reads back
-// and the release before refuses the write, the write is refused as that release refuses it, and
-// its stop is logged and counted once all the same.
+// while its room keeps the tree written into it. Where no rendering of the hold path reads back,
+// the write takes the release before's outcome: where that release takes the write, its bytes are
+// stored, and where it refuses the write, the write is refused as that release refuses it, and its
+// stop is logged and counted once all the same.
 func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T) {
 	// Not parallel: it slows every spelling the package makes within a place
 	// (pmdoc.SlowSpellingsForTest), plants a refusal of the hold path's readings
@@ -191,6 +194,69 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 		}
 	})
 
+	// An upload as above whose title's second line is plain text, which the release before's
+	// bytes read back, on the room its seed left warm: it stores those bytes as that release
+	// stored them, its answer and its version alike, though no layout of this build's describes
+	// them, renders nothing of them again, and so logs its stop at the hold bound once and counts
+	// it once, retries nothing, and logs no loss.
+	t.Run("an upload whose hold path finds no readable rendering and whose base bytes read back", func(t *testing.T) {
+		service, artifactID, logs, registry := pastHold(t)
+		seedRoom(t, service, artifactID, "Start.\n", nil)
+		const planted = "Planted."
+		markdown := "See [x](https://u.test \"a&#10;b\").\n\n" + planted + "\n"
+		base, err := pmdoc.BaseOutcome(parsed(t, markdown))
+		if err != nil {
+			t.Fatalf("control: the release before refuses the upload's bytes: %v", err)
+		}
+		restorePlant := sync.OnceFunc(pmdoc.PlantHoldRefusalForTest(planted, -1, false))
+		testcleanup.Add(t, restorePlant)
+		restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(slowed))
+		testcleanup.Add(t, restore)
+
+		var written WrittenText
+		var tryErr error
+		err = service.SpellingTries(context.Background(), func(ctx context.Context) {
+			service.SpellUploadBeforeLock(ctx, artifactID, markdown, false)
+		}, func(ctx context.Context) {
+			tryErr = func() error {
+				tx, err := service.store.Pool.Begin(ctx)
+				if err != nil {
+					return err
+				}
+				defer func() { _ = tx.Rollback(ctx) }()
+				joined, ledger := service.Join(ctx, tx)
+				defer ledger.Discard()
+				if written, err = WriteDocumentText(joined, service, artifactID, markdown, spellRunAuthor, nil, false, nil); err != nil {
+					return err
+				}
+				return ledger.Commit(ctx)
+			}()
+		})
+		restore()
+		restorePlant()
+
+		if err != nil || tryErr != nil {
+			t.Fatalf("the upload request ended with %v, its last try with %v, want it stored", err, tryErr)
+		}
+		// The write's own rendering is the version's bytes too, so the version's index takes it
+		// rather than leaving the blocks to the reconciliation (IndexDocumentReferences).
+		otherwise := linesHolding(logs.String(), "does not render as the version's markdown")
+		if stored := latestVersionMarkdown(t, service, artifactID); written.Markdown != base || stored != base || otherwise != "" {
+			t.Errorf("the upload answered %q and stored %q, its write's rendering otherwise: %q, want the release before's bytes %q", written.Markdown, stored, otherwise, base)
+		}
+		want := map[string]int{spellingEventHoldBound: 1, spellingEventWorkBound: 0, spellingEventRetry: 0, spellingEventUnderLock: 0, spellingEventDeferral: 0}
+		if counts := spellingEventCounts(t, registry); !maps.Equal(counts, want) {
+			t.Errorf("the series counts %v, want %v", counts, want)
+		}
+		lines := linesHolding(logs.String(), holdBoundStopMessage)
+		if strings.Count(lines, "\n") != 1 || !strings.Contains(lines, " cause=hold-bound") || !strings.Contains(lines, " path=upload") {
+			t.Errorf("the hold-bound lines are %q, want one, naming the upload", lines)
+		}
+		if lost := linesHolding(logs.String(), roundTripLossLine) + linesHolding(logs.String(), "its writer did not spell"); lost != "" {
+			t.Errorf("the upload logged losses no stop counted:\n%s", lost)
+		}
+	})
+
 	// A room holding a block no rendering of the hold path lets the reader take, a plan task of
 	// size zero: the settlement versions what the release before versions for the room, its bytes
 	// with no read-back (pmdoc.BaseBytes), counts its stop at the hold bound once, retries and
@@ -244,6 +310,83 @@ func TestASpellingSlowedPastTheHoldBoundIsStoredAndOwesNoSettlement(t *testing.T
 				t.Fatal("the settlement changed the room's tree, want it kept as written")
 			}
 			requireOwesNothing(t, service, artifactID)
+		})
+	}
+}
+
+// An edit request past H whose hold path finds no rendering the reader takes (every reading
+// refused, pmdoc.PlantHoldRefusalForTest) takes the release before's outcome for the same edit of
+// the same document. Where that release's bytes read the title back, it stored them as the
+// version, and so does the request, its snapshot included. Where the title's second line opens a
+// heading in them, that release refused the replace as an invalid operation, at its own read-back
+// of the block, in words this build's read-back does not say; the request is refused in the same
+// kind by its judgement of those bytes (judgeStored), never with the schema's refusal
+// (ErrDocSchema), and stores no version. Either way it searches nothing past H, so it retries
+// nothing and logs no loss that no stop counted, and it logs its stop at the hold bound once and
+// counts it.
+func TestAnEditPastTheHoldBoundWithNoReadableRenderingTakesTheReleaseBeforesOutcome(t *testing.T) {
+	// Not parallel: it slows every spelling the package makes within a place and plants a
+	// refusal of the hold path's readings.
+	const hold, slowed = 50 * time.Millisecond, 200 * time.Millisecond
+	const planted = "Planted."
+	for _, row := range []struct {
+		name, title string
+		// stored is the version the release before stores for the edit, "" where it refuses it.
+		stored string
+	}{
+		{name: "a title the release before's bytes read back", title: "a&#10;b", stored: planted + "\n\nsee [x](https://u.test \"a\nb\")\n"},
+		{name: "a title whose second line opens a heading in the release before's bytes", title: "a&#10;# b"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			service, artifactID, logs := roundTripService(t)
+			registry := metrics.New()
+			service.RegisterSpellingEvents(registry)
+			service.SetSpellPlacesForTest(2, hold)
+			seedRoom(t, service, artifactID, planted+"\n\n"+titledLink("a"), nil)
+			number := latestVersionNumber(t, service, artifactID)
+			edit := []model.EditOp{{Op: "replace", Find: `[x](https://u.test "a")`, With: `[x](https://u.test "` + row.title + `")`}}
+			if _, err := pmdoc.BaseOutcome(parsed(t, planted+"\n\n"+titledLink(row.title))); (err == nil) != (row.stored != "") {
+				t.Fatalf("control: the release before's read-back of the edited tree answers %v, want a refusal: %t", err, row.stored == "")
+			}
+			restorePlant := sync.OnceFunc(pmdoc.PlantHoldRefusalForTest(planted, -1, false))
+			testcleanup.Add(t, restorePlant)
+			restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(slowed))
+			testcleanup.Add(t, restore)
+
+			var tryErr error
+			err := service.SpellingTries(context.Background(), func(ctx context.Context) {
+				service.SpellEditBeforeLock(ctx, artifactID, edit, nil)
+			}, func(ctx context.Context) {
+				tryErr = editInTry(ctx, service, artifactID, edit)
+			})
+			restore()
+			restorePlant()
+
+			if err != nil {
+				t.Fatalf("the edit request ended with %v, want its try's outcome", err)
+			}
+			if row.stored == "" {
+				var invalid *ErrInvalidOp
+				if !errors.As(tryErr, &invalid) || invalid.Field != "with" || !strings.HasPrefix(tryErr.Error(), "operation 0: ") || errors.Is(tryErr, ErrDocSchema) {
+					t.Errorf("the edit answered %v, want the release before's refusal of operation 0's with as an invalid operation", tryErr)
+				}
+				if after := latestVersionNumber(t, service, artifactID); after != number {
+					t.Errorf("the refused edit left version %d as the latest, want %d", after, number)
+				}
+			} else if stored := latestVersionMarkdown(t, service, artifactID); tryErr != nil || stored != row.stored {
+				t.Errorf("the edit answered %v and stored %q, want it stored as the release before's version %q", tryErr, stored, row.stored)
+			}
+			want := map[string]int{spellingEventHoldBound: 1, spellingEventWorkBound: 0, spellingEventRetry: 0, spellingEventUnderLock: 0, spellingEventDeferral: 0}
+			if counts := spellingEventCounts(t, registry); !maps.Equal(counts, want) {
+				t.Errorf("the series counts %v, want %v", counts, want)
+			}
+			lines := linesHolding(logs.String(), holdBoundStopMessage)
+			if strings.Count(lines, "\n") != 1 || !strings.Contains(lines, " cause=hold-bound") || !strings.Contains(lines, " path="+pathEdit) {
+				t.Errorf("the hold-bound lines are %q, want one, naming the edit", lines)
+			}
+			if lost := linesHolding(logs.String(), roundTripLossLine) + linesHolding(logs.String(), "its writer did not spell"); lost != "" {
+				t.Errorf("the request logged losses no stop counted:\n%s", lost)
+			}
 		})
 	}
 }

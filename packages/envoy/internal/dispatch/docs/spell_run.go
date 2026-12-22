@@ -93,13 +93,13 @@ type spellRun struct {
 // in a memo of its own (pmdoc.Spellings) that compares a tree with it node for node, block ids,
 // seeds and form included. Where the spelling is the release before's outcome, which the hold
 // path took where it found no rendering the reader takes (heldAsBase), the memo holds nothing of
-// it.
+// it. issue is the document's issue as the last try that took the spelling read it (use).
 type runSpelling struct {
-	artifactID, path string
-	form             pmdoc.Form
-	tree             *pmdoc.Node
-	memo             pmdoc.Spellings
-	spelling         pmdoc.DocumentSpelling
+	artifactID, path, issue string
+	form                    pmdoc.Form
+	tree                    *pmdoc.Node
+	memo                    pmdoc.Spellings
+	spelling                pmdoc.DocumentSpelling
 }
 
 // wantedSpelling is a tree a try found unspelled under its lock (spellRun.wanted).
@@ -150,8 +150,9 @@ func spellRunFrom(ctx context.Context) *spellRun {
 // Ledger.Commit refuses it too), and both are made before the next try; after maxSpellingTries
 // spellings the next try spells and searches under its lock, once, so no write is refused for its
 // tree changing under it. Its error is a wait for a place or a spelling that ctx ended; a
-// spelling's own refusal is the next try's to answer, and the release before's refusal that the
-// hold path took, which the last try answered, is logged once when that try ends (logAnswered).
+// spelling's own refusal is the next try's to answer, and the release before's outcome that the
+// hold path took, which the last try answered, is logged once when that try ends where no commit
+// logged it: that release's refusal, or its bytes the write was refused after (logAnswered).
 func (s *Service) SpellingTries(ctx context.Context, prelock func(ctx context.Context), try func(ctx context.Context)) error {
 	run := &spellRun{service: s}
 	defer run.end()
@@ -259,7 +260,7 @@ func (r *spellRun) spell(ctx context.Context, artifactID, path string, form pmdo
 	defer r.mu.Unlock()
 	r.document, r.path = artifactID, path
 	if spelling, index, ok := r.lookup(form, tree); ok {
-		r.used = append(r.used, index)
+		r.use(ctx, index)
 		return spelling, nil
 	}
 	if refused := r.refused; refused != nil && refused.form.In(nil) == form.In(nil) && refused.tree.EqualWithBlockIDs(tree) {
@@ -270,7 +271,7 @@ func (r *spellRun) spell(ctx context.Context, artifactID, path string, form pmdo
 	case !r.locked.Load():
 		spelling, index, err := r.spellBefore(ctx, wantedSpelling{artifactID: artifactID, path: path, form: form, tree: tree})
 		if err == nil {
-			r.used = append(r.used, index)
+			r.use(ctx, index)
 		}
 		return spelling, err
 	case r.underLock:
@@ -282,7 +283,7 @@ func (r *spellRun) spell(ctx context.Context, artifactID, path string, form pmdo
 		r.service.countSpellingEvent(spellingEventUnderLock)
 		logUnderLock(r.service.log(), artifactID, issueOf(ctx, artifactID), alertPath(path), time.Since(started))
 		if err == nil {
-			r.used = append(r.used, index)
+			r.use(ctx, index)
 		} else {
 			r.answer(ctx, artifactID, path, err)
 		}
@@ -290,6 +291,14 @@ func (r *spellRun) spell(ctx context.Context, artifactID, path string, form pmdo
 	}
 	r.wanted = &wantedSpelling{artifactID: artifactID, path: path, form: form, tree: tree}
 	return pmdoc.DocumentSpelling{}, errSpellBeforeLock
+}
+
+// use records that the try running now takes the spelling r keeps at index (used), with its
+// document's issue as the try read it under its owner lock, which the bound lines of a try that
+// commits nothing name (logAnswered). Its caller holds r.mu.
+func (r *spellRun) use(ctx context.Context, index int) {
+	r.used = append(r.used, index)
+	r.spelled[index].issue = issueOf(ctx, r.spelled[index].artifactID)
 }
 
 // lookup is the spelling r made of tree in form, and its index in r.spelled. A tree that differs
@@ -689,16 +698,22 @@ func (r *spellRun) logUsed(issue func(artifactID string) string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for _, index := range r.used {
-		if r.logged[index] {
-			continue
-		}
-		if r.logged == nil {
-			r.logged = make(map[int]bool)
-		}
-		r.logged[index] = true
-		spelled := r.spelled[index]
-		r.service.logBounds(issue(spelled.artifactID), spelled.artifactID, spelled.path, spelled.spelling)
+		r.logSpelling(index, issue(r.spelled[index].artifactID))
 	}
+}
+
+// logSpelling writes the bound lines of the spelling r keeps at index (logBounds), once, issue
+// naming its document's issue. Its caller holds r.mu.
+func (r *spellRun) logSpelling(index int, issue string) {
+	if r.logged[index] {
+		return
+	}
+	if r.logged == nil {
+		r.logged = make(map[int]bool)
+	}
+	r.logged[index] = true
+	spelled := r.spelled[index]
+	r.service.logBounds(issue, spelled.artifactID, spelled.path, spelled.spelling)
 }
 
 // logBounds writes what a spelling a write stored stopped at: at the work bound, a line for each
@@ -751,8 +766,11 @@ func (r *spellRun) answer(ctx context.Context, artifactID, path string, err erro
 	r.answered[artifactID] = answeredRefusal{issue: issueOf(ctx, artifactID), path: path, err: err}
 }
 
-// logAnswered logs each refusal the run's last try answered (answer), once: that try ended the
-// write, which runs no try after it, whether its transaction committed or rolled back.
+// logAnswered logs, once, each outcome of the release before that the hold path took and the run's
+// last try answered: each refusal of that release's (answer), and each spelling the try took that
+// is that release's outcome (heldAsBase) where no commit logged it (logUsed), the write refused
+// after it, its own judgement of those bytes among the refusals. That try ended the write, which
+// runs no try after it, whether its transaction committed or rolled back.
 func (r *spellRun) logAnswered() {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -760,6 +778,11 @@ func (r *spellRun) logAnswered() {
 		r.service.logHeldRefusal(answered.issue, artifactID, answered.path, answered.err)
 	}
 	r.answered = nil
+	for _, index := range r.used {
+		if spelled := r.spelled[index]; heldAsBase(spelled.spelling) {
+			r.logSpelling(index, spelled.issue)
+		}
+	}
 }
 
 // issueOf is the issue of the document artifactID as the transaction ctx joined read it under its

@@ -19,8 +19,9 @@ import (
 // whose hold path finds no rendering the reader takes - a plan task of size zero beside a link
 // whose title's second line opens a heading, which the release before's bytes read back
 // otherwise - versions what the release before versioned for the room: its bytes with no
-// read-back (pmdoc.BaseBytes), as a settlement does, and is refused nothing. It logs its stop at
-// the hold bound once, naming every top-level block, and counts it once.
+// read-back (pmdoc.BaseBytes), as a settlement does, and is refused nothing. It reads nothing
+// beyond the hold path's readings, not even the losses of those bytes, so it logs no loss, and it
+// logs its stop at the hold bound once, naming every top-level block, and counts it once.
 func TestAVersionOfARoomTheHoldPathCannotReadStoresTheReleaseBeforesBytes(t *testing.T) {
 	// Not parallel: it slows every spelling the package makes within a place
 	// (pmdoc.SlowSpellingsForTest).
@@ -68,8 +69,10 @@ func TestAVersionOfARoomTheHoldPathCannotReadStoresTheReleaseBeforesBytes(t *tes
 			number := latestVersionNumber(t, service, artifactID)
 			restore := sync.OnceFunc(pmdoc.SlowSpellingsForTest(slowed))
 			testcleanup.Add(t, restore)
+			readings, pastHold := pmdoc.ReadingsForTest(), pmdoc.ReadingsPastDeadlineForTest()
 
 			err = joinedWrite(service, func(ctx context.Context) error { return version.write(ctx, service, artifactID) })
+			readings, pastHold = pmdoc.ReadingsForTest()-readings, pmdoc.ReadingsPastDeadlineForTest()-pastHold
 			restore()
 
 			if err != nil {
@@ -90,6 +93,12 @@ func TestAVersionOfARoomTheHoldPathCannotReadStoresTheReleaseBeforesBytes(t *tes
 			}
 			if blocks := strings.Split(strings.Trim(lossField(line, "blocks"), `"`), ","); len(blocks) != len(written.Children) {
 				t.Fatalf("the hold-bound line names blocks %v, want every top-level block, %d", blocks, len(written.Children))
+			}
+			if readings != pastHold {
+				t.Errorf("the %s made %d readings, %d of them the hold path's, want the hold path's alone", version.path, readings, pastHold)
+			}
+			if lost := linesHolding(logs.String(), roundTripLossLine) + linesHolding(logs.String(), "its writer did not spell"); lost != "" {
+				t.Errorf("the %s logged losses no stop counted:\n%s", version.path, lost)
 			}
 		})
 	}

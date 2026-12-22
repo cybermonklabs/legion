@@ -320,7 +320,7 @@ func (s *Service) recordLiveOperation(ctx context.Context, op *liveOperation, ac
 	// snapshots this tree rather than walking and rendering the document again
 	// (captureLiveTextAndAuthors), and a later margin write records it again (applyMargin). Only
 	// the transaction's next operation moves the fork, and it records its own.
-	op.write.tree, op.write.markdown, op.write.offsets, op.write.losses = rendered.tree, rendered.markdown, rendered.offsets, rendered.losses
+	op.write.tree, op.write.markdown, op.write.offsets, op.write.losses, op.write.base = rendered.tree, rendered.markdown, rendered.offsets, rendered.losses, rendered.base
 	if _, err := s.writeVersionTx(ctx, op.tx, op.write.artifactID, rendered, actor, nil); err != nil {
 		return fmt.Errorf("refresh transactional document anchors: %w", err)
 	}
@@ -614,7 +614,7 @@ func (s *Service) applyLiveOperationIn(ctx context.Context, artifactID string, a
 	if op.read.warm() {
 		rendering = publishedRendering{forkReadMark: op.read, rendered: layoutRenderingWith(markdown, offsets, layout), forkVector: fork.StateVector()}
 	}
-	if err := s.recordLiveOperation(ctx, &op, actor, renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets, losses: losses}, contentChanged, rendering); err != nil {
+	if err := s.recordLiveOperation(ctx, &op, actor, renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets, losses: losses, base: took && written.base}, contentChanged, rendering); err != nil {
 		return err
 	}
 	// Only a write the record step took logs its excused blocks; one it refuses logs none.
@@ -983,9 +983,13 @@ func (s *Service) logExcusedBlocks(room string, excused []pmdoc.StoredMisread) {
 // that takes it splices later commits into the layout beside its markdown (roomRendering.note),
 // so a warm fork takes the write's rendering only with the layout that render recorded
 // (renderTreeWithLayout) and renders the fork for one otherwise. A cold fork needs none: no
-// room is offered its rendering. The fork's render is the write's, made through w.
+// room is offered its rendering. The release before's bytes, which the hold path took where it
+// found no rendering the reader takes (renderedTree.base), are taken without one too: the write
+// stores and judges those bytes as that release did, and a render of the fork would search past
+// H. The room's commit note takes no rendering without a layout (roomRendering.publishedOn), so
+// it reads that commit itself. The fork's render is the write's, made through w.
 func writtenRendering(w writeSearches, written *renderedTree, warm bool, tree pmdoc.ValidDocument) (markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout, took bool, err error) {
-	if written != nil && written.tree != nil && (written.layout != nil || !warm) &&
+	if written != nil && written.tree != nil && (written.layout != nil || written.base || !warm) &&
 		written.tree.EqualWithBlockIDs(tree.Node()) {
 		return written.markdown, written.offsets, written.layout, true, nil
 	}
@@ -1371,7 +1375,7 @@ func (s *Service) spelledSeed(ctx context.Context, artifactID, path string, form
 	}
 	if spelling.Rendered {
 		countDocumentRender(spelling.Markdown)
-		return renderedTree{tree: spelling.Tree, markdown: spelling.Markdown, offsets: spelling.Offsets}, spelling, nil
+		return renderedTree{tree: spelling.Tree, markdown: spelling.Markdown, offsets: spelling.Offsets, base: heldAsBase(spelling)}, spelling, nil
 	}
 	canonical, offsets, err := s.searchesOf(ctx).renderTreeWithOffsets(spelling.Tree)
 	if err != nil {
@@ -1615,7 +1619,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		} else if canonical, offsets, layout, err = s.searchesOf(ctx).renderTreeWithLayout(target); err != nil {
 			return &textRefusalError{err}
 		}
-		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout, losses: spelledLosses(spelling)}
+		written = renderedTree{tree: target, markdown: canonical, offsets: offsets, layout: layout, losses: spelledLosses(spelling), base: heldAsBase(spelling)}
 		if !repairing && currentMarkdown == canonical {
 			unchanged = true
 			return nil
@@ -3232,7 +3236,7 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, batch edit
 		}
 	}
 	outcome.Written = batch.readBack(written.Node(), markdown, offsets)
-	return outcome, written, renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout, losses: spelledLosses(spelling)}, nil
+	return outcome, written, renderedTree{tree: written.Node(), markdown: markdown, offsets: offsets, layout: layout, losses: spelledLosses(spelling), base: heldAsBase(spelling)}, nil
 }
 
 // applyOpsUnconditional preserves the precondition-free edit path's existing
@@ -3710,9 +3714,11 @@ func (s *Service) captureLiveTextAndAuthors(ctx context.Context, room string, ac
 // document byte bound, the one the write made before its lock (spellInRun): where the bound did
 // not bring it within (pmdoc.DocumentSpelling.Fitted), the rendering a render of tree writes;
 // where it did, the rendering the fit brings within the bound, the tree unchanged, as the base
-// versions the room in its own bytes, which fit, with the losses of that spelling. A tree holding
-// no candidate is rendered, and one whose spelling fails is answered by its rendering with no
-// search, or, where that rendering passes the bound, by the spelling's failure.
+// versions the room in its own bytes, which fit, with the losses of that spelling; and where the
+// spelling took the hold path (pmdoc.DocumentSpelling.Held), the rendering it stored, with its own
+// losses, since past H no reading of the tree runs again (renderedTree.versionLosses). A tree
+// holding no candidate is rendered, and one whose spelling fails is answered by its rendering with
+// no search, or, where that rendering passes the bound, by the spelling's failure.
 func (s *Service) versionRendering(ctx context.Context, room, path string, tree *pmdoc.Node) (renderedTree, error) {
 	spelling, err := s.spellInRun(ctx, room, path, settlementForm, tree)
 	switch {
@@ -3729,8 +3735,8 @@ func (s *Service) versionRendering(ctx context.Context, room, path string, tree 
 		return renderedTree{tree: tree, markdown: markdown, offsets: offsets}, renderErr
 	}
 	countDocumentRender(spelling.Markdown)
-	rendered := renderedTree{tree: tree, markdown: spelling.Markdown, offsets: spelling.Offsets}
-	if spelling.Fitted {
+	rendered := renderedTree{tree: tree, markdown: spelling.Markdown, offsets: spelling.Offsets, base: heldAsBase(spelling)}
+	if spelling.Fitted || spelling.Held != nil {
 		rendered.losses = spelledLosses(spelling)
 	}
 	return rendered, nil
@@ -4037,9 +4043,15 @@ type renderedTree struct {
 	// losses are what the rendering stores otherwise than written where it is a spelling's: a
 	// write's own (spellWrite), which the write's record stages (recordLiveOperation), so a version
 	// that takes the write's rendering logs none of them again (Ledger.stageVersionLosses), or the
-	// one a version's capture of the room brought within the document byte bound (versionRendering);
-	// nil for a render of tree as it stands.
+	// one a version's capture of the room brought within the document byte bound or stored at H
+	// (versionRendering); nil for a render of tree as it stands.
 	losses []pmdoc.Loss
+	// base says the rendering is the release before's bytes, which the hold path took where it
+	// found no rendering the reader takes (heldAsBase), which no reader renders or reads again:
+	// no layout of this build's describes them, so a warm operation takes them with none
+	// (writtenRendering), and a read serves them without offering them to its room as reading back
+	// as the tree (readValidRendering).
+	base bool
 }
 
 // versionLosses is what a version of r stores otherwise than written: the losses of the spelling r
