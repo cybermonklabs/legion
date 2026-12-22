@@ -124,7 +124,7 @@ func (f *timelineFixture) ask(issue, kind, when string, actor model.Actor, id, s
 func (f *timelineFixture) record(issue, when string, payload map[string]any) {
 	f.t.Helper()
 	f.event++
-	item, err := outbox.Envelope(model.Event{ID: f.event, IssueKey: &issue, Project: timelineProject, Type: "step.recorded",
+	item, _, err := outbox.Envelope(model.Event{ID: f.event, IssueKey: &issue, Project: timelineProject, Type: "step.recorded",
 		Actor: daemon, CreatedAt: f.at(when), Payload: payload}, "")
 	if err != nil {
 		f.t.Fatal(err)
@@ -388,7 +388,13 @@ func timelineRows(t *testing.T, store *telemetrytest.Store, query string) string
 // writes it.
 func changedView(t *testing.T, store *telemetrytest.Store, view string, replacements ...string) (restore func()) {
 	t.Helper()
-	original := timelineStatement(t, "CREATE OR REPLACE VIEW events."+view+"\n")
+	return changedViewOf(t, store, newestMigrationHolding(t, "CREATE OR REPLACE VIEW events."+view+"\n"), view, replacements...)
+}
+
+// changedViewOf is changedView for a view of the migration file names (under schema/).
+func changedViewOf(t *testing.T, store *telemetrytest.Store, file, view string, replacements ...string) (restore func()) {
+	t.Helper()
+	original := migrationStatement(t, file, "CREATE OR REPLACE VIEW events."+view+"\n")
 	changed := original
 	for i := 0; i+1 < len(replacements); i += 2 {
 		if !strings.Contains(changed, replacements[i]) {
@@ -473,6 +479,13 @@ func on(query, issue string) string { return strings.Replace(query, "'%s'", "'"+
 // timeline migration's, or a later migration's that makes the view again, as the store holds it.
 func timelineStatement(t *testing.T, start string) string {
 	t.Helper()
+	return migrationStatement(t, newestMigrationHolding(t, start), start)
+}
+
+// newestMigrationHolding is the newest migration file (under schema/) that holds a statement
+// holding start.
+func newestMigrationHolding(t *testing.T, start string) string {
+	t.Helper()
 	files, err := telemetry.SchemaFiles.ReadDir("schema")
 	if err != nil {
 		t.Fatal(err)
@@ -486,12 +499,30 @@ func timelineStatement(t *testing.T, start string) string {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if index := slices.IndexFunc(statements, func(s string) bool { return strings.Contains(s, start) }); index >= 0 {
-			return statements[index]
+		if slices.ContainsFunc(statements, func(s string) bool { return strings.Contains(s, start) }) {
+			return file.Name()
 		}
 	}
 	t.Fatalf("no migration holds a statement %q", start)
 	return ""
+}
+
+// migrationStatement is the statement of the migration file (under schema/) that holds start.
+func migrationStatement(t *testing.T, file, start string) string {
+	t.Helper()
+	text, err := telemetry.SchemaFiles.ReadFile("schema/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statements, err := telemetry.Statements(string(text))
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := slices.IndexFunc(statements, func(s string) bool { return strings.Contains(s, start) })
+	if index < 0 {
+		t.Fatalf("migration %s holds no statement %q", file, start)
+	}
+	return statements[index]
 }
 
 // changedFeed makes the timeline migration's materialized view feed (one of events.timeline_changes'

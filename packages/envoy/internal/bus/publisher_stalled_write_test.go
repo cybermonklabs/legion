@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+//nolint:paralleltest // the oversized-envelope diagnostic must return within 1 s on the wall clock.
 func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
-	// Not parallel: the oversized-envelope diagnostic must return within 1 s on the wall clock.
 	testnats.RequireSocketQueues(t)
 	client, hold := heldHandshakeClient(t, WithConnectInBackground())
 	conn := client.Connection()
@@ -40,14 +40,14 @@ func TestAMaxPayloadRefusalDoesNotWaitForAStalledWrite(t *testing.T) {
 		return client.refused(refusal, msg)
 	})[0]
 	testnats.RequireLockHeld(t, conn)
-	want := fmt.Sprintf("%v: an envelope of %d bytes against the server's max payload of %d bytes", ErrTooLarge, len(payload), limit)
+	want := fmt.Sprintf("%v: a message of %d bytes, its headers included, against the server's max payload of %d bytes", ErrTooLarge, len(payload), limit)
 	if !errors.Is(got, ErrTooLarge) || got.Error() != want {
 		t.Fatalf("diagnostic returned %v, want %q wrapping ErrTooLarge", got, want)
 	}
 }
 
+//nolint:paralleltest // each size diagnostic must answer within 1 s on the wall clock when its wait is over.
 func TestAKeyValueSizeDiagnosticDoesNotWaitForAStalledWrite(t *testing.T) {
-	// Not parallel: each size diagnostic must answer within 1 s on the wall clock when its wait is over.
 	testnats.RequireSocketQueues(t)
 	start := time.Now()
 	fake := clocktest.New(start)
@@ -154,9 +154,8 @@ func requestWaiting(trace, caller string) bool {
 	return strings.Contains(trace, caller) && strings.Contains(trace, "(*Conn).requestWithContext(")
 }
 
+//nolint:paralleltest // the connected flag must be set within 1 s on the wall clock while the payload read is held. Dial without the bus callbacks, so only the event below can set the flag.
 func TestAConnectedEventReportsStateWhileThePayloadReadIsHeld(t *testing.T) {
-	// Not parallel: the connected flag must be set within 1 s on the wall clock while the payload read is held.
-	// Dial without the bus callbacks, so only the event below can set the flag.
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
 	conn := testnats.Connect(t, hold.URL())
 	t.Cleanup(conn.Close)
@@ -214,8 +213,8 @@ func TestTheMaxPayloadDiagnosticFollowsTheInstalledConnection(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // the background install must return within 1 s on the wall clock during the held handshake.
 func TestABackgroundInstallDoesNotWaitForAHeldHandshake(t *testing.T) {
-	// Not parallel: the background install must return within 1 s on the wall clock during the held handshake.
 	hold := testnats.StartHandshakeHold(t, testnats.URL(t))
 	conn, err := nats.Connect(hold.URL(), nats.ReconnectWait(10*time.Millisecond))
 	if err != nil {
