@@ -733,12 +733,13 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 // again after the nak delay, when this replica may have the answer or the read, and re-marks the
 // session's gap itself (onReply); none is counted, since it is not yet withheld for good, and a
 // done would acknowledge a message the client never received or clear a gap mark on a frame that
-// never reached it. Every other is answered done, so the relay acknowledges its message
-// undelivered, and counted under reason. A frame no relay sent has a receipt no relay awaits, and
-// that answer reaches nobody. A frame withheld for want of an answer is logged only when it starts
-// a run of them (unknownNaks), and so is a held notice (noticeHolds), with cause, why it was held:
-// the relay delivers each again at each nak, 1 s rising to 30 s apart, for as long as it cannot be
-// judged.
+// never reached it. Every other is answered done with the Envoy-Relay-Withheld header
+// (relayHeaderWithheld), so the relay acknowledges its message undelivered and sends it no
+// receipt, and counted under reason. A relay of an earlier release reads the word done alone and
+// acknowledges it as before. A frame no relay sent has a receipt no relay awaits, and that answer
+// reaches nobody. A frame withheld for want of an answer is logged only when it starts a run of
+// them (unknownNaks), and so is a held notice (noticeHolds), with cause, why it was held: the relay
+// delivers each again at each nak, 1 s rising to 30 s apart, for as long as it cannot be judged.
 func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frameVerdict, cause error) {
 	answer := relayReplyDone
 	switch {
@@ -761,7 +762,12 @@ func (socket *relaySocket) withhold(msg *nats.Msg, subject string, verdict frame
 	}
 	// The sockets' connection keeps no reconnect buffer (bus.Connect), so nats.go refuses this
 	// publish at once while it reconnects; the line names the reconnect (bus.Reconnecting).
-	if err := socket.sockets.client.Connection().Publish(msg.Reply, []byte(answer)); err != nil {
+	reply := nats.NewMsg(msg.Reply)
+	reply.Data = []byte(answer)
+	if answer == relayReplyDone {
+		reply.Header.Set(relayHeaderWithheld, "true")
+	}
+	if err := socket.sockets.client.Connection().PublishMsg(reply); err != nil {
 		socket.sockets.logger.Warn("listener: the relay socket could not answer a frame it withheld; the relay sends it again",
 			slog.String("session_id", socket.session), slog.String("error", bus.Reconnecting(err).Error()))
 	}
