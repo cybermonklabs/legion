@@ -104,7 +104,6 @@ func storedRepositoryNames(t *testing.T, pool *store.Pool, key string) map[strin
 		{"issues.repo", "select repo from issues where key = $1"},
 		{"issues.github_repo", "select github_repo from issues where key = $1"},
 		{"pull_requests.repo", "select repo from pull_requests where issue = $1"},
-		{"pull_request_merges.repo", "select repo from pull_request_merges where issue = $1"},
 		{"production_checks.repo", "select repo from production_checks where issue = $1"},
 		{"repo_notes.resolved_repo", "select resolved_repo from repo_notes where issue = $1"},
 		{"cleared_pull_requests.repo", "select repo from cleared_pull_requests where issue = $1"},
@@ -262,32 +261,8 @@ func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 	if names := stored[p+"-2"]; names["pull_requests.repo"] != "" {
 		t.Errorf("%s's pull request = %v, want it deleted: %s-3's holds release/shared on %s", p+"-2", names, p, renameTo)
 	}
-	// LEGION-2 and LEGION-3 observed the same #7, and neither took it. Its one archive row
-	// follows the surviving live owner, LEGION-3.
-	rows, err := pool.Query(t.Context(), `select number, repo, issue from pull_request_merges
-		where issue = any($1) or (number in (7, 700) and lower(repo) in ($2, $3))
-		order by number, repo, issue`, []string{p + "-1", p + "-2", p + "-3"}, renameFrom, renameTo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	type keptMerge struct {
-		number      int
-		repo, issue string
-	}
-	got, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (keptMerge, error) {
-		var m keptMerge
-		err := row.Scan(&m.number, &m.repo, &m.issue)
-		return m, err
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	wantMerges := []keptMerge{{7, renameTo, p + "-3"}, {700, renameTo, p + "-1"}}
-	if !slices.Equal(got, wantMerges) {
-		t.Errorf("kept merges after the first boot = %+v, want %+v", got, wantMerges)
-	}
-	if names := storedRepositoryNames(t, pool, p+"-6"); len(names) != 7 || !namedAll(names, "acme/widgets") {
-		t.Errorf("%s's stored names = %v, want all seven left on acme/widgets", p+"-6", names)
+	if names := storedRepositoryNames(t, pool, p+"-6"); len(names) != 6 || !namedAll(names, "acme/widgets") {
+		t.Errorf("%s's stored names = %v, want all six left on acme/widgets", p+"-6", names)
 	}
 	deleted := renameLines(t, logged.String(), renameDeletedLine)
 	if len(deleted) != 1 || deleted[0].Issue != p+"-2" || deleted[0].Kept != p+"-3" || deleted[0].Branch != "release/shared" || deleted[0].Level != "WARN" {
@@ -298,7 +273,7 @@ func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 	}
 	// LEGION-2's deleted row was merged: the deletion keeps its clock and saves its merge, and the
 	// write moves both to the new name (record.RenameIssueRepository).
-	want := map[string]renameTableTally{"issues": {written: 3}, "pull_requests": {written: 1}, "pull_request_merges": {written: 2}, "cleared_pull_requests": {written: 2},
+	want := map[string]renameTableTally{"issues": {written: 3}, "pull_requests": {written: 1}, "cleared_pull_requests": {written: 2},
 		"production_checks": {written: 1}, "repo_notes": {written: 2}, "merge_snapshot": {written: 1}, "pull_request_links": {}, "outbox": {}, "review_assignments": {},
 		"close_comments": {}}
 	if got := renameTables(t, logged.String()); !reflect.DeepEqual(got, want) {
@@ -309,7 +284,7 @@ func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 	rebindHeldPorts(t, &cfg)
 	var again syncBuffer
 	renameBoot(t, cfg, &again)
-	want = map[string]renameTableTally{"issues": {}, "pull_requests": {}, "pull_request_merges": {}, "cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {},
+	want = map[string]renameTableTally{"issues": {}, "pull_requests": {}, "cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {},
 		"merge_snapshot": {}, "pull_request_links": {}, "outbox": {}, "review_assignments": {}, "close_comments": {}}
 	if got := renameTables(t, again.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("table lines of the second boot = %+v, want nothing written and nothing left", got)
@@ -359,7 +334,7 @@ func TestARenameWriteThatFailsIsLoggedAndTheNextBootWritesIt(t *testing.T) {
 	if len(failed) != 1 || failed[0].Issue != refused || failed[0].Level != "WARN" || !strings.Contains(failed[0].Error, "the test refuses the write of "+refused) {
 		t.Errorf("failure lines = %+v, want one WARN line naming %s and the database's refusal", failed, refused)
 	}
-	want := map[string]renameTableTally{"issues": {written: 1, failed: 1, left: 1}, "pull_requests": {failed: 1, left: 1}, "pull_request_merges": {failed: 1, left: 1},
+	want := map[string]renameTableTally{"issues": {written: 1, failed: 1, left: 1}, "pull_requests": {failed: 1, left: 1},
 		"cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {}, "merge_snapshot": {}, "pull_request_links": {}, "outbox": {}, "review_assignments": {},
 		"close_comments": {}}
 	if got := renameTables(t, logged.String()); !reflect.DeepEqual(got, want) {
@@ -376,7 +351,7 @@ func TestARenameWriteThatFailsIsLoggedAndTheNextBootWritesIt(t *testing.T) {
 	if names := storedRepositoryNames(t, pool, refused); !namedAll(names, renameTo) {
 		t.Errorf("%s's stored names after the next boot = %v, want each on %s", refused, names, renameTo)
 	}
-	want = map[string]renameTableTally{"issues": {written: 1}, "pull_requests": {written: 1}, "pull_request_merges": {written: 1}, "cleared_pull_requests": {}, "production_checks": {},
+	want = map[string]renameTableTally{"issues": {written: 1}, "pull_requests": {written: 1}, "cleared_pull_requests": {}, "production_checks": {},
 		"repo_notes": {}, "merge_snapshot": {}, "pull_request_links": {}, "outbox": {}, "review_assignments": {}, "close_comments": {}}
 	if got := renameTables(t, again.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("table lines of the next boot = %+v, want %+v", got, want)
@@ -800,16 +775,8 @@ func TestAnIssueCloseEndsItsPodOnlyWhenTheStoreAuthorizedIt(t *testing.T) {
 			if err := runner.execute(ctx, mustOutboxRow(t, key, record.IssueSuspend{Tree: key, Generation: 1, TreeGeneration: 1}, time.Now())); err != nil {
 				t.Fatalf("run the close: %v", err)
 			}
-			wantNames := map[string]string{
-				"issues.github_repo":       tc.want,
-				"issues.repo":              tc.want,
-				"production_checks.repo":   tc.want,
-				"pull_request_merges.repo": tc.want,
-				"pull_requests.repo":       tc.want,
-				"repo_notes.resolved_repo": tc.want,
-			}
-			if names := storedRepositoryNames(t, pool, key); !reflect.DeepEqual(names, wantNames) {
-				t.Fatalf("%s's stored names after the close = %v, want %v", key, names, wantNames)
+			if names := storedRepositoryNames(t, pool, key); len(names) != 5 || !namedAll(names, tc.want) {
+				t.Fatalf("%s's stored names after the close = %v, want all five on %s", key, names, tc.want)
 			}
 			if want := map[bool]int{true: 1, false: 0}[tc.authorized]; rt.stopped != want {
 				t.Fatalf("the close stopped the pod %d times, want %d: the runtime acts only on the store's authorization", rt.stopped, want)
@@ -1121,7 +1088,7 @@ func TestTheRenamePassSendsGitHubNoRequestForAPairNoRowNames(t *testing.T) {
 	if left := renameLines(t, boot.String(), renameLeftLine); len(left) != 0 {
 		t.Errorf("the boot's lines of a pair left = %+v, want none: no row names %s", left, renameFrom)
 	}
-	want := map[string]renameTableTally{"issues": {}, "pull_requests": {}, "pull_request_merges": {}, "cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {},
+	want := map[string]renameTableTally{"issues": {}, "pull_requests": {}, "cleared_pull_requests": {}, "production_checks": {}, "repo_notes": {},
 		"merge_snapshot": {}, "pull_request_links": {}, "outbox": {}, "review_assignments": {}, "close_comments": {}}
 	if got := renameTables(t, boot.String()); !reflect.DeepEqual(got, want) {
 		t.Errorf("the boot's table lines = %+v, want each table's, nothing written and nothing left", got)

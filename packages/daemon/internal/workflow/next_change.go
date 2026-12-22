@@ -502,7 +502,7 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 	if err != nil || pr == nil {
 		return true, err
 	}
-	return e.followedMerge(issue, pr), nil
+	return e.followedMerge(pr, issue.NextChangeFollowsRepo, issue.NextChangeFollows), nil
 }
 
 // followedMerge says whether pr, a pull request row of issue, is the merged pull request issue's
@@ -515,9 +515,8 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 // it back, so such a row is no pull request of the change. It is the one rule of an open
 // change's end with no pull request (changeOpenedNoPullRequest) and of a held child's take of its
 // merge where its task stands (takeStoppedMerge).
-func (e *Engine) followedMerge(issue record.Issue, pr *record.PullRequest) bool {
-	return pr.State == record.PullRequestMerged && pr.Number == issue.NextChangeFollows &&
-		e.sameRepository(pr.Repo, issue.NextChangeFollowsRepo)
+func (e *Engine) followedMerge(pr *record.PullRequest, repo string, number int) bool {
+	return pr != nil && pr.State == record.PullRequestMerged && pr.Number == number && e.sameRepository(pr.Repo, repo)
 }
 
 // changeCause is why an open next change stays open, as its stays-open log names it
@@ -685,7 +684,7 @@ func (e *Engine) endChange(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 	if checkHeldBack(after.wait) || e.checkRole() == "" {
 		return nil
 	}
-	return e.openChecksInVerifying(ctx, tx, ended, after)
+	return e.openChecksInVerifying(ctx, tx, ended, after.assessed)
 }
 
 // changeMerged ends the issue's open next change at its merge and records the receipt on the
@@ -719,16 +718,10 @@ func (e *Engine) changeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue
 // that merged is still owed (Issue.MergerCompletionOwed): the merger was started on its step, the
 // merge of s's task (an entry's task stands on its run, read on s's walk, entryRunOn), and its
 // completion has not landed, and with the check an earlier run of the issue left open closed,
-// replaced by this merge (closeEarlierCheck). It records the verifying entry's own take
-// (KeepOwnMerge) and returns the end of a next change (changeMerged), or nil if none ends.
-// Both enterVerifying and the lingering-tree path in takeMerge use it.
+// replaced by this merge (closeEarlierCheck). Both enterVerifying and takeMerge use it.
+// It returns the next change's end (changeMerged), or nil if none ends.
 func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, s *TaskScope, pr *record.PullRequest, now time.Time) (*record.WaitChangeEnd, error) {
 	issue := s.issue
-	if ownMergeTakes(issue, pr) {
-		if err := e.store.KeepOwnMerge(ctx, tx, issue.Key, pr.Repo, pr.Number, issue.Generation); err != nil {
-			return nil, err
-		}
-	}
 	at := issue.Merge.MergedAt
 	if at.IsZero() {
 		at = now

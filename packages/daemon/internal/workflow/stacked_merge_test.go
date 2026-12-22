@@ -197,19 +197,8 @@ func TestAMergeIntoAProjectBaseIsTheIssuesMerge(t *testing.T) {
 	}
 }
 
-// A child's merge into a branch whose name is another Legion issue's branch is the child's merge,
-// though the record holds no pull request of that issue on it: the branch of its parent ACME-0,
-// which has opened no pull request yet, of a task of ACME-0, or the join branch Legion makes for
-// ACME-0's task (claim.JoinBranchSuffix), and the branch of ACME-9, an issue the record does not
-// hold. It records the merge as one into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase), ends the child's task and stands the child in verifying
-// at that merge, its merge snapshot written, where its close waits for a merge that carries it on
-// (record.PullRequestHoldUncarried), and tells the architect once in pr-merged-into-base, in words
-// that ask nobody to write its status. The controls are the merges of
-// TestAMergeIntoAProjectBaseIsTheIssuesMerge, into branches of no Legion name, which hold no carrier.
-//
-// The fault it catches is a child's merge into another issue's branch that moves nothing, which
-// leaves its close to an actor's done (its control: ownMergeTakes reading such a merge as none).
+// The child's recorded own merge enters verifying even when the base names no live pull request.
+// This case varies the base, including names that legacy code classified as an issue or join branch.
 func TestAChildsMergeIntoAnotherIssuesBranchWithNoPullRequestIsItsMerge(t *testing.T) {
 	t.Parallel()
 	const child, repo = "ACME-1", "acme/widgets"
@@ -245,33 +234,19 @@ func TestAChildsMergeIntoAnotherIssuesBranchWithNoPullRequestIsItsMerge(t *testi
 			if err := json.Unmarshal(got.CloseWait, &stored); err != nil {
 				t.Fatalf("decode %s's stored wait: %v", child, err)
 			}
-			if len(stored.PullRequests) != 1 || stored.PullRequests[0].Number != 43 || stored.PullRequests[0].Hold != record.PullRequestHoldUncarried {
-				t.Errorf("%s's stored wait holds %+v, want #43 uncarried", child, stored.PullRequests)
+			if len(stored.PullRequests) != 0 {
+				t.Errorf("%s holds %+v, want no pull request hold", child, stored.PullRequests)
 			}
-			notices := noticesOf(t, pool, child, record.PRMergedIntoBaseNotice)
-			if len(notices) != 1 || !strings.Contains(notices[0].Reason, "#43 merged into `"+tc.base+"`. It is the merge of "+child) ||
-				strings.Contains(notices[0].Reason, record.EndChildRule) {
-				t.Errorf("%s merge notices = %+v, want one %s notice of #43 merged into %s as its merge, which asks for no status write", child, notices,
-					record.PRMergedIntoBaseNotice, tc.base)
+			if notices := noticesOf(t, pool, child, record.PRMergedIntoBaseNotice); len(notices) != 0 {
+				t.Errorf("%s received a branch-keyed notice for its own merge: %+v", child, notices)
 			}
 		})
 	}
 }
 
-// A child's merge into its parent's branch is its merge, wherever its task stood: in merging, its
-// merge takes it into verifying at once and a redelivered merge moves nothing more; before merging,
-// the move into merging takes it; and where a release before left it in merging on that merge, the
-// boot's sweep takes it. In each, the child waits in verifying with the status testing and its merge
-// snapshot of that merge, its close waits for a merge that carries it on
-// (record.PullRequestHoldUncarried), no production check opens before that, and nobody writes its
-// status. A later merge of the parent's branch proves no carrier by its time alone: the child still
-// waits.
-//
-// The fault it catches is a child's merge into another issue's branch that moves nothing (its
-// control: ownMergeTakes reading such a merge as none, under which the child stays in merging), and
-// a carrier taken from a merge time (its control: stackedCarryOf taking the earliest later merge of the
-// base, under which the base's merge opens the child's production check).
-func TestAChildsMergeIntoAStackedBaseWaitsForItsCarrier(t *testing.T) {
+// The engine takes a child's recorded own merge at its merge step, at entry to that step,
+// or during boot. A repeated merge or an event for its base does not close the child.
+func TestAChildsRecordedMergeEntersVerificationRegardlessOfBase(t *testing.T) {
 	t.Parallel()
 	const root, child = "ACME-0", "ACME-1"
 	const repo, base = "acme/widgets", "legion/ACME-0"
@@ -324,11 +299,8 @@ func TestAChildsMergeIntoAStackedBaseWaitsForItsCarrier(t *testing.T) {
 				if err := json.Unmarshal(got.CloseWait, &stored); err != nil {
 					t.Fatalf("decode %s's stored wait: %v", child, err)
 				}
-				if len(stored.PullRequests) != 1 || stored.PullRequests[0].Number != merge.Number || stored.PullRequests[0].Hold != record.PullRequestHoldUncarried {
-					t.Fatalf("%s's stored wait %s holds %+v, want #43 uncarried", child, when, stored.PullRequests)
-				}
-				if check := productionCheck(t, pool, child); check != nil {
-					t.Fatalf("production check of %s %s = %+v, want none before a read proves its carrier", child, when, check)
+				if len(stored.PullRequests) != 0 {
+					t.Fatalf("%s's stored wait %s holds %+v, want no pull request hold", child, when, stored.PullRequests)
 				}
 				for _, write := range statusWrites(t, pool, child) {
 					if write.Status == record.DoneStatus {
@@ -363,15 +335,14 @@ func TestAChildsMergeIntoAStackedBaseWaitsForItsCarrier(t *testing.T) {
 					Claim: stackedClaim(t, child, claim.RoleImplementer), Summary: "retro done", Commit: merge.HeadSHA})
 				waits("after its move into merging")
 			}
-			notice := assertStackedMergeNotice(t, pool, issue)
-			if !strings.Contains(notice.Reason, "It is the merge of "+child) || strings.Contains(notice.Reason, endChildWords) {
-				t.Fatalf("merge notice = %q, want it to name the merge as %s's own and ask for no status write", notice.Reason, child)
+			if got := noticesOf(t, pool, child, record.PRMergedIntoBaseNotice); len(got) != 0 {
+				t.Fatalf("the child's own merge sent a branch-keyed notice: %+v", got)
 			}
 			if name == "base_closed_unmerged" {
 				return
 			}
 			apply("github", "base-merged", carrier)
-			waits("after its base merged, which no read proved holds its merge")
+			waits("after its base merged without a check result")
 		})
 	}
 }
@@ -403,7 +374,7 @@ func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T
 			}{{"without_check", false}, {"with_check", true}} {
 				t.Run(mode.name, func(t *testing.T) {
 					t.Parallel()
-					notice := otherIssueBaseReason(issue, &pr, tc.path, mode.checks, false)
+					notice := otherIssueBaseReason(issue, &pr, tc.path, mode.checks)
 					base := stackedBaseMergeClause(issue.DefaultBranch, pr.Base)
 					if strings.Count(notice, base) != 1 {
 						t.Errorf("notice must give the starting base clause once: %q", notice)
@@ -437,15 +408,9 @@ func TestAStackedMergeNoticeSaysHowTheChangeReachesTheDefaultBranch(t *testing.T
 	}
 }
 
-// On the line of the retro beside the merge, a pull request merged into another Legion issue's
-// branch (record.PullRequest.MergedIntoIssueBase) closes nothing at the move into merging, as it
-// closes nothing at the merge itself, whichever move it is (startMove, mergeClosesAtMove): the
-// release of a parent held for its child before its merge and its retro, once the child leaves
-// (StartHeldRetro), and the pass of the last step of a parent with nothing beneath it
-// (transition). The parent stays in merging, not done, and the task of the retro beside the merge
-// that the move gives does not say the issue is closed, and says that only a person writes done on
-// the parent, a root (retroStackedMergeTask).
-func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testing.T) {
+// A root takes its recorded own merge on the way into merging, even when its pull request
+// targeted another issue's branch. The retro names the ordinary next-change route.
+func TestARootTakesItsRecordedMergeOnEntryToMerging(t *testing.T) {
 	t.Parallel()
 	const key, other = "LEGION-208", "LEGION-300"
 	// reviewing seeds key at admitted on `implementer reviewer`, with its pull request #42, and
@@ -486,23 +451,18 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 				key, merge.Base, pr.State, pr.MergedIntoIssueBase)
 		}
 	}
-	// staysInMerging fails unless key stands in merging after the named move, not done,
-	// and the rows since mark start its retro beside the merge once. The task sends
-	// findings to the root architect of key's tree rather than to report_defect.
-	staysInMerging := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, mark int64, moved string) {
+	// takesMerge checks both the verification entry and the retro alongside it.
+	takesMerge := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, mark int64, moved string) {
 		t.Helper()
-		if after := issueOf(t, pool, engine, key); after.Phase != phase.Merging || after.Status == record.DoneStatus {
-			t.Fatalf("%s after %s stands in %s, status %s; want it in merging, not done: its pull request merged into another issue's branch",
-				key, moved, after.Phase, after.Status)
+		if after := issueOf(t, pool, engine, key); after.Phase != phase.Verifying || after.Status == record.DoneStatus {
+			t.Fatalf("%s after %s stands in %s, status %s; want verifying, not done", key, moved, after.Phase, after.Status)
 		}
 		retros := retroStartsOf(supervisesSince(t, pool, key, mark))
 		if len(retros) != 1 {
 			t.Fatalf("starts of the retro at %s = %+v, want the retro beside the merge once", moved, retros)
 		}
-		root := architectTopic(t, key)
-		if !strings.Contains(retros[0].Task, findingsClause(root)) || strings.Contains(retros[0].Task, openMergedFindingsClause) {
-			t.Fatalf("the retro's task at %s = %q, want it to send its findings to %s, the root architect's topic of %s's tree, and not to report_defect",
-				moved, retros[0].Task, root, key)
+		if !strings.Contains(retros[0].Task, openMergedFindingsClause) {
+			t.Fatalf("the retro's task at %s = %q, want it to send its findings to report_defect", moved, retros[0].Task)
 		}
 	}
 
@@ -523,7 +483,7 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 
 		mark := lastOutboxID(t, pool)
 		childLeavesDone(t, pool, engine)
-		staysInMerging(t, pool, engine, mark, "the release of its hold")
+		takesMerge(t, pool, engine, mark, "the release of its hold")
 	})
 
 	t.Run("the pass of the last step", func(t *testing.T) {
@@ -534,7 +494,7 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 
 		mark := lastOutboxID(t, pool)
 		approveReview(t, pool, engine)
-		staysInMerging(t, pool, engine, mark, "the pass of its review")
+		takesMerge(t, pool, engine, mark, "the pass of its review")
 	})
 }
 
@@ -615,19 +575,15 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 			}
 			seedPull(child, "legion/ACME-1", childBase, 43)
 			childMerge := intake.PullRequestMerged{Repo: repo, Number: 43, HeadSHA: "head", MergeSHA: "merge-43", Base: childBase, MergedAt: childAt}
-			mergeChild := func() record.Notice {
+			mergeChild := func() {
 				t.Helper()
 				apply("child-merged", childMerge)
-				notice := assertStackedMergeNotice(t, pool, issue)
-				assertStackedNoticeNames(t, notice, childMerge)
-				if name != "done_before_child_merge" && (!strings.Contains(notice.Reason, "It is the merge of "+child) || strings.Contains(notice.Reason, endChildWords)) {
-					t.Fatalf("merge notice = %q, want it to name the merge as %s's own and ask for no status write", notice.Reason, child)
+				if got := noticesOf(t, pool, child, record.PRMergedIntoBaseNotice); len(got) != 0 {
+					t.Fatalf("the child's own merge sent a branch-keyed notice: %+v", got)
 				}
-				return notice
 			}
 			carrier := intake.PullRequestMerged{Repo: repo, Number: 42, HeadSHA: "head", MergeSHA: "merge-42", Base: "main", MergedAt: childAt.Add(2 * time.Minute)}
-			// A person closes the child, which its merge stood in verifying, before a read proves
-			// its carrier: the close reads the recorded merges' path (checkPathsAtClose).
+			// Exercise the inherited production check path after a person closes the child.
 			closeChild := func() {
 				t.Helper()
 				apply("child-done", intake.DispatchIssue{Key: child, ResolvedRepo: repo, Seq: 2, Type: "issue.closed",
@@ -665,12 +621,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 			switch name {
 			case "done_before_child_merge":
 				closeChild()
-				notice := mergeChild()
-				for _, want := range []string{"#43 merged into `" + base + "`", strings.TrimSpace(stackedBaseMergeClause("main", base))} {
-					if !strings.Contains(notice.Reason, want) {
-						t.Fatalf("merge notice = %q, want it to contain %q", notice.Reason, want)
-					}
-				}
+				mergeChild()
 				apply("base-merged", carrier)
 				if got := storedIssue(t, pool, child); got.Phase != phase.Done || got.Status != record.DoneStatus {
 					t.Fatalf("already closed child phase/status = %s/%s, want done/done", got.Phase, got.Status)
@@ -892,11 +843,8 @@ func TestAStackedChildsMergeIsItsMergeInItsHistory(t *testing.T) {
 	}
 }
 
-// A root whose pull request merged into another issue's branch has no merge of its own, so
-// close_root reads none (mergedThisGeneration): it never refuses the root CLOSE_AFTER_MERGE, whose
-// words send the root to the checks of a merge it does not have, and refuses it as any root past
-// its first phase.
-func TestCloseRootReadsAStackedMergeAsNoMerge(t *testing.T) {
+// A root's own merge keeps its close in the recorded verification path, whatever its base.
+func TestCloseRootReadsTheRecordedOwnMergeRegardlessOfBase(t *testing.T) {
 	t.Parallel()
 	const root, other, repo = "ACME-3", "ACME-5", "acme/widgets"
 	pool := migratedPool(t)
@@ -922,8 +870,8 @@ func TestCloseRootReadsAStackedMergeAsNoMerge(t *testing.T) {
 	if got := recordedPR(t, pool, root); got.State != record.PullRequestMerged || !got.MergedIntoIssueBase {
 		t.Fatalf("%s's pull request after its merge into legion/ACME-5 = %+v, want merged into another issue's branch", root, got)
 	}
-	if code := refusalCode(apply("close-root", intake.CloseRoot{Issue: root, Reason: "moot", Generation: 1})); code != "CLOSE_AFTER_PHASE_STARTED" {
-		t.Fatalf("close_root's answer = %q, want CLOSE_AFTER_PHASE_STARTED: the root has no merge, and its phase started", code)
+	if code := refusalCode(apply("close-root", intake.CloseRoot{Issue: root, Reason: "moot", Generation: 1})); code != "CLOSE_AFTER_MERGE" {
+		t.Fatalf("close_root's answer = %q, want CLOSE_AFTER_MERGE for the root's recorded own merge", code)
 	}
 }
 
@@ -945,12 +893,8 @@ func TestAPullRequestOpenedAfterAStackedMergeIsRecorded(t *testing.T) {
 	}
 }
 
-// A rerun child whose earlier run merged into main keeps that merge on its row (record.Issue.Merge)
-// and the earlier run's check open on it, and its new run's pull request merges into another
-// issue's branch (record.PullRequest.MergedIntoIssueBase). That merge is the new run's own
-// (ownMergeTakes): it writes the snapshot of merge-43 and stands the child in verifying, where no
-// check opens until a read proves its carrier. The earlier run's check, on merge-41, closes once as
-// not run, and never as the check of a run that left with no merge. A person then closes the child:
+// The child's new run's own merge enters verification. The earlier run's check, on merge-41,
+// closes once as not run, never as the check of a run that left with no merge. A person then closes the child:
 // where the base has not merged, no check opens; where the base merged into main before the close,
 // the close opens the check on that carrier by the recorded merges' path (checkPathsAtClose).
 func TestTheCheckOfARunThatLeftIsNotReadAsItsStackedMerge(t *testing.T) {

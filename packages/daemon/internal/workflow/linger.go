@@ -656,26 +656,13 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 
 // checkPathsAtClose finds, for each merge of merges, merged pull requests of the issue's run
 // (mergesOfRun), what its check will use or wait for before the close retires claims: a merge into
-// a base that is not another issue's branch carries itself, and a merge into another issue's
-// branch is carried by the proven carrier its issue's stored wait kept (record.StoredWait.Carried)
-// or the newest read of its issue's checks proves (stackedCarryOf), the one its close waited for.
-// Where no read proved one, it follows the later merges of that branch by their times
-// (stackedMergePath): this is the one fallback by merge time, the path of a person's close of a
-// stacked child before a proof, and of a root's merge into another issue's branch, which waits
-// for no carrier.
+// a base that is not another issue's branch carries itself; a merge into another issue's branch
+// follows that branch's later recorded merges (stackedMergePath).
 func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*record.PullRequest) ([]stackedCheckPath, error) {
 	paths := make([]stackedCheckPath, len(merges))
 	for at, pr := range merges {
 		if !pr.MergedIntoIssueBase {
 			paths[at].carrier = pr
-			continue
-		}
-		proven, err := e.stackedCarrierAtClose(ctx, tx, pr)
-		if err != nil {
-			return nil, err
-		}
-		if proven != nil {
-			paths[at].carrier = proven
 			continue
 		}
 		path, err := e.stackedMergePath(ctx, tx, pr)
@@ -685,28 +672,6 @@ func (e *Engine) checkPathsAtClose(ctx context.Context, tx pgx.Tx, merges []*rec
 		paths[at] = path
 	}
 	return paths, nil
-}
-
-// stackedCarrierAtClose returns the carrier that a kept or read proof shows carries pr's merge, nil for none.
-func (e *Engine) stackedCarrierAtClose(ctx context.Context, tx pgx.Tx, pr *record.PullRequest) (*record.PullRequest, error) {
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil {
-		return nil, err
-	}
-	stored, err := storedWaitOf(*issue)
-	if err != nil {
-		return nil, err
-	}
-	answer, err := e.newestAnswer(ctx, tx, pr.Issue)
-	if err != nil {
-		return nil, err
-	}
-	carry, err := stackedCarryOf(ctx, tx, e.store, *issue, stored, answer)
-	if err != nil || carry.proof == nil || !carry.proof.Carries(pr.MergeSHA) {
-		return nil, err
-	}
-	carrier := carry.proof.PullRequest()
-	return &carrier, nil
 }
 
 // mergesOfRun is each merge of issue's set that the record admits as a merge of its run, the
@@ -912,7 +877,7 @@ func (e *Engine) openChecksIfMerged(ctx context.Context, tx pgx.Tx, issue record
 			}
 		case path.carrier != nil:
 			if pr.MergedIntoIssueBase {
-				if err := e.closeOtherTasksOnCarrierPath(ctx, tx, issue, pr, path); err != nil {
+				if err := e.closeOtherTasksOnceCarried(ctx, tx, issue, pr.Branch, path); err != nil {
 					return err
 				}
 			}
@@ -1047,12 +1012,7 @@ func (e *Engine) judgeVerifyingSet(ctx context.Context, tx pgx.Tx, issue record.
 	if now == nil || now.Phase != phase.Verifying {
 		return judgedMerge{moved: true, holds: holds}, nil
 	}
-	linked := 0
-	for _, previous := range held.PullRequests {
-		if previous.Hold.IsLink() {
-			linked++
-		}
-	}
+	linked := len(held.PullRequests)
 	if len(holds) == 0 && linked > 0 {
 		e.logOnCommit(ctx, "workflow: the last pull request that held the close of an issue in verifying holds it no more; its checks are read again at once",
 			"issue", issue.Key, "held", linked, "why", why)
@@ -1102,7 +1062,7 @@ func (e *Engine) reenterVerifying(ctx context.Context, tx pgx.Tx, issue record.I
 // closeAwaitingMerge takes the merge of merged, which waited on a pull request of its set.
 func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue, applied *record.PullRequest, why string) (judgedMerge, error) {
 	pr, err := e.store.MergeRunPullRequestRow(ctx, tx, merged.Key)
-	if err != nil || !ownMergeTakes(merged, pr) {
+	if err != nil || !ownMergeTakes(pr) {
 		return judgedMerge{}, err
 	}
 	s, err := pullRequestScope(ctx, e.store, tx, merged, *pr)
@@ -1118,8 +1078,7 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 			"issue", merged.Key, "pullRequest", prName(pr.Repo, pr.Number), "why", why)
 		return judgedMerge{moved: true}, nil
 	}
-	waits, err := e.awaitsBoot(ctx, tx)
-	return judgedMerge{waits: waits}, err
+	return judgedMerge{waits: outcome.waitsForBoot}, nil
 }
 
 // awaitsMerge says whether issue awaits its merge: it stands in merging (record.StandsIn), held

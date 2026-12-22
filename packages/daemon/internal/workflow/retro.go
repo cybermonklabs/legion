@@ -331,20 +331,13 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 }
 
 // handRetroTask hands the agent of the retro plan names its task, on rs, the scope of the retro's
-// run (openRetroOn): the task of the retro after the close (retroAfterCloseTask), of the retro
-// beside the merge (retroBesideMergeTask), or of a pull request already merged into another
-// issue's branch, with its own pull request in the standing (readPull). The scope's walk stands at
-// the retro without changing the stored task or rewriting the issue's phase. The task says what the move
-// into merging does with a merge already made (mergeClosesAtMove): a pull request that merged
-// before that move, into no other issue's branch, leaves no merger to start, and the move takes
-// the merge at once (closeMerged), so the issue waits in verifying for its close while the retro
-// goes on (retroMergedTask), unless a link of the issue's set holds that close, or this process's
-// boot has not yet taken the running issues' links (AwaitBoot), and then the move starts the
-// merger (retroClosePlan.linkHolds, retroBesideMergeTask); one that merged into another issue's
-// branch starts no merger and takes nothing, and the issue stays in merging until a person for a
-// root, or a person or its architect for a child, writes done (retroStackedMergeTask). A start
-// names the run and no phase, at the issue's generation, as a production check's look names its
-// check, the claim of the retro's agent where it is not the role's own token
+// run (openRetroOn): the task of the retro after the close (retroAfterCloseTask), or beside the
+// merge (retroBesideMergeTask, retroMergedTask). The scope's walk stands at retro without changing
+// the stored task or the issue's phase. Where the task's own merge is already recorded and no
+// link or boot read holds the move, no merger starts. The issue enters verifying while the retro
+// goes on. Its tasks and passing checks, as Dispatch computes them, determine its automatic close.
+// A start names the run and no phase, at the issue's generation, as a production check's look
+// names its check, the claim of the retro's agent where it is not the role's own token
 // (record.SuperviseClaimNamed, record.SuperviseRequest.Claim), and the agent of the retro's place
 // on the run's walk with its task at the retro (retroWalk, retroAgentID;
 // record.SuperviseRequest.Agent), none where the owner does the retro: the retro, after the close
@@ -387,14 +380,8 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 		text = retroAfterCloseTask(stood, at, topic)
 	case plan.linkHolds:
 		text = retroBesideMergeTask(stood, at)
-	case mergeClosesAtMove(issue, pr, phase.Merging):
+	case record.MergedInMerging(pr, phase.Merging):
 		text = retroMergedTask(stood, at)
-	case record.MergedIntoIssueBranch(pr):
-		topic, err := rootArchitectTopic(issue)
-		if err != nil {
-			return err
-		}
-		text = retroStackedMergeTask(stood, at, topic)
 	default:
 		text = retroBesideMergeTask(stood, at)
 	}
@@ -567,25 +554,12 @@ func retroBesideMergeTask(stood record.Issue, at Standing) string {
 }
 
 // retroMergedTask is the task of the retro beside the merge of stood's issue (retroTask) where its
-// pull request already merged, where its merge takes (mergeClosesAtMove: to its base, or a child's
-// into another issue's branch), before the move into merging: no merger starts, the move takes the
-// merge (closeMerged), so the issue is not closed and waits in verifying until the terms of its
-// close are met (record.CloseWait), and the retro moves the issue nowhere and holds no close.
+// own pull request already merged before the move into merging: no merger starts, and the move takes the
+// merge (closeMerged), so the issue waits in verifying. The retro neither moves nor closes it.
 func retroMergedTask(stood record.Issue, at Standing) string {
 	return retroTask(stood, at, openMergedFindingsClause, " This issue is not closed: its pull request merged before the merge's start, so no merger runs, "+
-		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
-}
-
-// retroStackedMergeTask is the task of the retro beside the merge of stood's issue (retroTask)
-// where it is a tree's root whose pull request already merged into another Legion issue's branch
-// (record.MergedInMerging, record.PullRequest.MergedIntoIssueBase), which takes no merge of the
-// root (mergeClosesAtMove): no merger starts, the root is not closed and stays in merging until a
-// person writes done, whose close `close_root` refuses once its phase has started, as
-// otherIssueBaseReason tells its architect; and the retro moves it nowhere. The root never reaches
-// a next change, so the retro sends its findings to its architect on topic (findingsClause).
-func retroStackedMergeTask(stood record.Issue, at Standing, topic string) string {
-	return retroTask(stood, at, findingsClause(topic), " This issue is not closed: its pull request merged into another issue's branch, "+
-		"and it stays in merging until a person writes done: `close_root` refuses it once its phase has started. The retro moves the issue nowhere.")
+		"and the issue waits in verifying. It closes automatically only when its tasks are done or cancelled and its required checks pass as Dispatch computes them. "+
+		"The retro moves the issue nowhere and holds no close.")
 }
 
 // retroTask is the task of a retro of no phase, after the close of stood's issue or beside its
@@ -594,9 +568,8 @@ func retroStackedMergeTask(stood record.Issue, at Standing, topic string) string
 // run's retro (for a run with plan rows its task and its `Steps:` line), the pull requests of its
 // task where it has any (Standing.pull: its own and, for the task that works the issue's links,
 // each it links), then where the issue stands and that the retro moves it nowhere (stands), and
-// where a finding goes (findings, selected by its caller: the root architect's for a closed issue
-// or a pull request merged into another issue's branch, report_defect's otherwise), then how the
-// retro is reported. The start names no phase.
+// where a finding goes (findings, selected by its caller: the root architect's for a closed issue,
+// report_defect's otherwise), then how the retro is reported. The start names no phase.
 func retroTask(stood record.Issue, at Standing, findings, stands string) string {
 	text := taskOpening(stood, at) + at.lines + at.pull + stands + findings +
 		" Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."

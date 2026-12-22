@@ -160,12 +160,13 @@ func TestAMergeIntoAnotherIssuesJoinBranchIsStrandedThere(t *testing.T) {
 			}
 			assertWaitOf(t, pool, child, "", time.Time{})
 			notices := noticesOf(t, pool, child, record.PRMergedIntoBaseNotice)
-			stranded := slices.IndexFunc(notices, func(notice record.Notice) bool {
-				if tc.into == join {
-					return strings.Contains(notice.Reason, tc.stranded) &&
-						strings.Contains(notice.Reason, "`"+join+"`") && strings.Contains(notice.Reason, "`"+base+"`") &&
-						!strings.Contains(notice.Reason, "No production check opens or waits")
+			if tc.into == join {
+				if len(notices) != 0 {
+					t.Errorf("the child's own merge sent a branch notice: %+v", notices)
 				}
+				return
+			}
+			stranded := slices.IndexFunc(notices, func(notice record.Notice) bool {
 				return strings.Contains(notice.Reason, "is on `"+join+"`") && strings.Contains(notice.Reason, tc.stranded) &&
 					strings.Contains(notice.Reason, "No production check opens or waits")
 			})

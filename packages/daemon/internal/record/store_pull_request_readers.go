@@ -11,8 +11,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 )
 
 // pullRequestColumns are the columns of a pull request row, with, in place of a task the table
@@ -696,42 +694,26 @@ func (s *Postgres) OpenPullRequestsOnBase(ctx context.Context, tx pgx.Tx, repo, 
 	return collectPullRequests(rows, describe, "OpenPullRequestsOnBase")
 }
 
-// PullRequestRowsOnBranchUnder is each pull request row of repo's branch under both names of its
-// configured rename pair (Store.PullRequestRowsOnBranch), not the first name that answers
-// (ghrepo.Under): an issue that keeps the old name and one that took the new name can each hold a
-// pull request on one branch, and a walk of another issue's branch must see both. The rows of the
-// two names merge in the store's order: open ones first, then the newest merge first, then by
-// number.
-func PullRequestRowsOnBranchUnder(ctx context.Context, records Store, renames ghrepo.Renames, tx pgx.Tx, repo, branch string) ([]PullRequest, error) {
-	rows, err := records.PullRequestRowsOnBranch(ctx, tx, repo, branch)
+// stackedMergesOnBaseSQL is StackedMergesOnBase's query. It names the state as a literal, so the
+// generic plan of the prepared statement can use the partial index pull_requests_stacked_on_base
+// (migration 20261220204641), whose predicate a parameter could not imply.
+const stackedMergesOnBaseSQL = "select " + pullRequestColumns + ` from pull_requests where lower(repo) = lower($1) and base = $2
+	and state = 'merged' and merged_into_issue_base order by issue, branch, number`
+
+// StackedMergesOnBase is every merged pull request of repo whose recorded base branch is base and
+// whose merge went into another issue's branch (PullRequest.MergedIntoIssueBase), repo compared
+// without case, by issue key. It is one indexed lookup (pull_requests_stacked_on_base). It reads
+// none of what each pull request remembers of its settled heads (PullRequest.SettledHeads).
+func (s *Postgres) StackedMergesOnBase(ctx context.Context, tx pgx.Tx, repo, base string) ([]PullRequest, error) {
+	if base == "" {
+		return nil, nil
+	}
+	describe := fmt.Sprintf("list the merges into another issue's branch of %s on %s", repo, base)
+	rows, err := tx.Query(ctx, stackedMergesOnBaseSQL, repo, base)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", describe, err)
 	}
-	partner, paired := renames.Partner(repo)
-	if !paired {
-		return rows, nil
-	}
-	also, err := records.PullRequestRowsOnBranch(ctx, tx, partner.String(), branch)
-	if err != nil {
-		return nil, err
-	}
-	rows = append(rows, also...)
-	slices.SortStableFunc(rows, func(a, b PullRequest) int {
-		if aOpen, bOpen := a.State == PullRequestOpen, b.State == PullRequestOpen; aOpen != bOpen {
-			if aOpen {
-				return -1
-			}
-			return 1
-		}
-		if aNone, bNone := a.MergedAt.IsZero(), b.MergedAt.IsZero(); aNone != bNone {
-			if bNone {
-				return -1
-			}
-			return 1
-		}
-		return cmp.Or(b.MergedAt.Compare(a.MergedAt), cmp.Compare(a.Number, b.Number))
-	})
-	return rows, nil
+	return collectPullRequests(rows, describe, "StackedMergesOnBase")
 }
 
 func (s *Postgres) StackedCheckWaits(ctx context.Context, tx pgx.Tx, project, repo, branch string) ([]StackedCheckWait, error) {

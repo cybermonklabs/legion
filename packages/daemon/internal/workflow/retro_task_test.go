@@ -153,22 +153,11 @@ func TestTheRetroTaskOfAnOpenIssueWhosePullRequestMergedNamesReportDefect(t *tes
 	}
 }
 
-// A child's pull request that merged into another issue's branch (record.PullRequest.MergedIntoIssueBase)
-// is the child's merge (ownMergeTakes): the child waits in verifying for a merge that carries it on
-// and for its checks, and can reach a next change, so its retro reports an unmet requirement with
-// report_defect (openMergedFindingsClause) and names no root architect's topic, on both paths: the
-// retro phase of a run of today's line, which the sign-off starts (startReport, pullRequestNotes),
-// and the retro beside the merge, which the sign-off of a run on that line opens as it takes the
-// merge into verifying (retroMergedTask). The control is the same issue whose pull request merged
-// into main. Each merges in testing, after the implementer's move on, which no merge into another
-// issue's branch lets the issue make (record.LetsImplementationMove), and walks on from there to its
-// retro by the moves walkTo makes (retroRig.walkTo, which starts its walk at the issue's current
-// place). A root's merge into another issue's branch, which takes nothing, keeps the root topic
-// (TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging).
+// The retro after a recorded own merge reports unmet requirements as a next change.
+// It does so for a retro phase and for a retro beside the merge. Vary the base to
+// check that it does not change the direction of the report.
 //
-// The fault it catches: a retro of a child whose stacked merge was taken that still sends its
-// findings to the root architect (pullRequestNotes reading MergedIntoIssueBranch alone), which
-// gives the retro both clauses.
+// The retro that runs beside the merge also tells the implementer what closes the issue.
 func TestAChildsStackedRetroReportsItsFindingsAsItsNextChange(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -223,6 +212,9 @@ func TestAChildsStackedRetroReportsItsFindingsAsItsNextChange(t *testing.T) {
 			if !strings.Contains(task, openMergedFindingsClause) || strings.Contains(task, root) {
 				t.Fatalf("the retro task of an issue whose pull request merged into %s, want it to report an unmet requirement with report_defect and name no %s, the root architect's topic:\n%s",
 					tc.base, root, task)
+			}
+			if tc.beside && !strings.Contains(task, "its tasks are done or cancelled and its required checks pass as Dispatch computes them") {
+				t.Fatalf("the retro does not name what closes the issue:\n%s", task)
 			}
 		})
 	}

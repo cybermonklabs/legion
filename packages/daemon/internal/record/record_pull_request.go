@@ -258,7 +258,7 @@ type PullRequest struct {
 	// when a conflict is confirmed: a second CONFLICTING read of this head and the same base branch,
 	// made at least a minute after the first read (ConflictRead below), in workflow's
 	// mergeability. A read that finds the same head mergeable clears it, and so does the record of
-	// the pull request's merge (workflow's observeMerge), since a merged pull request merges nothing
+	// the pull request's merge (workflow's markMerged), since a merged pull request merges nothing
 	// more; a read of MergeabilityUnknown, GitHub's answer for a head sitting in the merge queue,
 	// neither writes nor clears it. "" means no head is held conflicting.
 	//
@@ -286,7 +286,7 @@ type PullRequest struct {
 	// holds (StateReadAt above) neither writes, confirms nor clears it: it is dropped whole with its
 	// time, as one about a head the record has moved past is, so a MERGEABLE answer read before the
 	// first read and applied after it leaves the first read standing. A merge also clears it
-	// (workflow's observeMerge), since a completed merge needs no confirmation.
+	// (workflow's markMerged), since a completed merge needs no confirmation.
 	//
 	// Who reads it: mergeability, to tell a confirming read from a first one; workflow's
 	// conflictConfirmDone, which releases it only while it is the row's own first read; the
@@ -368,7 +368,7 @@ type PullRequest struct {
 	//
 	// tellConfirmedConflict queues the first row and ConflictNoticeEnded records delivery.
 	// putPullRequest clears it when the final head moves. A MERGEABLE read clears it if undelivered.
-	// A merge clears it with the conflict it tells of (workflow's observeMerge), since a merged pull
+	// A merge clears it with the conflict it tells of (workflow's markMerged), since a merged pull
 	// request merges nothing more. Reopening the same head keeps only a delivered assignment.
 	// Who reads it: those two; the row's executor, whose fence delivers a row only to the owner it
 	// names (workflow's ConflictNoticeAt); and the ready of a launch of that owner's claim
@@ -387,17 +387,9 @@ type PullRequest struct {
 	// It is decided when the merge is recorded, not from the base's later state.
 	MergedIntoIssueBase bool
 	// MergedAsOwn records whether the merge was its task's own merge: the pull request was its
-	// task's own pull request when its merge was recorded (workflow's ownOfTask, read over the row
-	// written merged) and its merge takes (workflow's ownMergeTakes: to the issue's base, or a
-	// child's into another issue's branch), so for the task that merges it is the issue's merge.
-	// Like MergedIntoIssueBase it is decided when the merge is recorded, not from the rows recorded
-	// later: such a row stays its task's own pull request, whatever base a pull request of its
-	// branch that opens or reopens after it targets (pickOwnRow). It is false on every other row:
-	// one not merged, a root's merge into another issue's branch, and the merge of another pull
-	// request of the branch while the task's own stood open. The migration that adds it
-	// (20261204192929) sets it on each merge the release before recorded, but a merge into another
-	// issue's branch: that release kept one row of a branch, its task's pull request, and took each
-	// such merge as its task's own.
+	// task's own pull request when its merge was recorded. The mark keeps the merged pull request
+	// from being displaced by a later pull request. The migration backfills only the merges the
+	// earlier release already treated as own.
 	MergedAsOwn bool
 }
 
@@ -456,11 +448,9 @@ func LetsImplementationMove(pr *PullRequest) bool {
 }
 
 // IssueMerged reports whether pr records a merge to the issue's base: merged, and not into another
-// issue's branch (MergedIntoIssueBase). It is nil-safe: no pull request recorded is no merge. It
-// answers where the work is on that base, not whether a task's merge takes: a child's own merge
-// into another issue's branch takes too (workflow's ownMergeTakes), and the
-// readers of a take ask that rule. Three readers hold no PullRequest and spell this rule over
-// their own fields: the merge evidence over a MergeEvidencePullRequest's State and
+// issue's branch (MergedIntoIssueBase). This is the legacy test for reaching the base, not for
+// whether a task's own pull request merged. Three readers hold no PullRequest and spell this rule
+// over their own fields: the merge evidence over a MergeEvidencePullRequest's State and
 // MergedIntoIssueBase (mergeEvidenceOf), and the store over the state and merged_into_issue_base
 // columns it scans of a row (Postgres.PutPullRequest, clearPullRequests).
 func IssueMerged(pr *PullRequest) bool {
@@ -469,10 +459,7 @@ func IssueMerged(pr *PullRequest) bool {
 
 // MergedIntoIssueBranch reports whether pr records a merge into another Legion issue's branch
 // (MergedIntoIssueBase): merged, but not to the issue's base (IssueMerged). It is nil-safe: no pull
-// request recorded is no such merge. The workflow takes a child's own such merge as its merge
-// (workflow's ownMergeTakes), whose close then waits for a carrier (PullRequestHoldUncarried); a
-// root's is no merge of the root, and the retro of a root after one sends its findings to the
-// tree's root architect (workflow's handRetroTask and pullRequestNotes).
+// request recorded is no such merge.
 func MergedIntoIssueBranch(pr *PullRequest) bool {
 	return pr != nil && pr.State == PullRequestMerged && pr.MergedIntoIssueBase
 }
@@ -480,8 +467,7 @@ func MergedIntoIssueBranch(pr *PullRequest) bool {
 // MergedInMerging is whether the issue stands in merging (at) with pr, its pull request, merged:
 // the fact that finishes merging, by the rule workflow.PhaseFinished applies, since the merger
 // merges and the merge then moves the issue on to verifying (workflow's closeMerged), where its
-// close waits for its checks and for the issues beneath it; a root's merge into another issue's
-// branch (PullRequest.MergedIntoIssueBase) moves nothing, and still leaves the merger nothing to merge. A
+// close waits for its checks and for the issues beneath it.
 // merger in merging owes nothing once it holds (PhaseOwed), and owes the merge while the pull
 // request is not merged. A pull request the record does not hold (nil) is not merged.
 func MergedInMerging(pr *PullRequest, at phase.Phase) bool {

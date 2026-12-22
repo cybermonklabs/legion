@@ -565,12 +565,10 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // merging, waiting for the issues beneath it, and so does a merge this process applied before its
 // boot's fact (AwaitBoot); the boot moves it into verifying, whose close
 // waits for those issues as a term (closeMerged; D16, door 4). So it does for a child held with
-// its task stopped whose merge no move took (closeMerged, takeStoppedMerge), and for a child whose
-// merge into another issue's branch a release before left in merging. Each is re-read before its
-// move: a child's close may have moved the merged issues above it. An issue it moves is told
-// close-waits once, at that move. The sweep skips a root's merge into another issue's branch
-// (ownMergeTakes), and moves nothing of an issue whose
-// merge a pull request of its set still holds (closeMerged). Then it reads again, completes the
+// its task stopped whose merge no move took (closeMerged, takeStoppedMerge). Each is re-read
+// before its move: a child's close may have moved the merged issues above it. An issue it moves
+// is told close-waits once, at that move. The sweep moves nothing while a link still holds the
+// merge. After the moves it reads the issues again and completes the
 // merge snapshot of each issue in verifying whose snapshot is not complete (record.Merge.Complete)
 // from its merged row (completeSnapshotFromRow), since a release before could enter verifying with
 // none, and recovers eligible close and open-change judgments (judgeEachOnChecks). A read whose
@@ -599,9 +597,6 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			if err != nil {
 				return err
 			}
-			continue
-		}
-		if !ownMergeTakes(*issue, pr) {
 			continue
 		}
 		s, err := pullRequestScope(ctx, e.store, tx, *issue, *pr)

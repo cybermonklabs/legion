@@ -153,11 +153,6 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 	if err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
 	}
-	if pr.State == PullRequestMerged {
-		if err := keepPullRequestMerge(ctx, tx, issue, pr.Repo, pr.Number, nil); err != nil {
-			return err
-		}
-	}
 	noteIssueWrite(ctx, issue)
 	if err := putSettledHeads(ctx, tx, pr); err != nil {
 		return fmt.Errorf("%s: %w", describe, err)
@@ -237,9 +232,8 @@ func (s *Postgres) ClearStackedCheckWaits(ctx context.Context, tx pgx.Tx, issue 
 // a row matched (fact_writes.go): a pull request the record holds no row of writes nothing, and
 // keeps no mark.
 func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo string, number int, after string) error {
-	_, err := writePullRequestOf(ctx, tx, fmt.Sprintf("record that the base of pull request %s#%d moved to %s", repo, number, after),
+	return writePullRequestOf(ctx, tx, fmt.Sprintf("record that the base of pull request %s#%d moved to %s", repo, number, after),
 		`update pull_requests set base_moved = $3 where lower(repo) = lower($1) and number = $2 returning issue`, repo, number, after)
-	return err
 }
 
 // MovePullRequest writes to as the repository of the pull request number of repo, repo compared
@@ -248,42 +242,34 @@ func (s *Postgres) SetPullRequestBaseMoved(ctx context.Context, tx pgx.Tx, repo 
 // request's issue among the writes of ctx only where a row matched (fact_writes.go): a pull request
 // the record holds no row of moves nothing, and keeps no mark.
 func (s *Postgres) MovePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int, to string) error {
-	moved, err := writePullRequestOf(ctx, tx, fmt.Sprintf("move pull request %s#%d to %s", repo, number, to),
+	return writePullRequestOf(ctx, tx, fmt.Sprintf("move pull request %s#%d to %s", repo, number, to),
 		`with moved as (update pull_requests set repo = $3 where lower(repo) = lower($1) and number = $2 returning issue),
 		named as (update step_starts s set pr_repo = $3 from moved
 			where s.issue = moved.issue and lower(s.pr_repo) = lower($1) and s.pr_number = $2)
 		select issue from moved`, repo, number, to)
-	if err != nil || !moved {
-		return err
-	}
-	if _, err := rekeyPullRequestMerges(ctx, tx, "", repo, to, number); err != nil {
-		return fmt.Errorf("move the kept merge of %s#%d to %s: %w", repo, number, to, err)
-	}
-	return nil
 }
 
 // DeletePullRequest deletes the pull request number of repo, repo compared without case. It names
 // the pull request's issue among the writes of ctx only where it deleted a row (fact_writes.go): a
 // pull request the record holds no row of deletes nothing, and keeps no mark.
 func (s *Postgres) DeletePullRequest(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	_, err := writePullRequestOf(ctx, tx, fmt.Sprintf("delete pull request %s#%d", repo, number),
+	return writePullRequestOf(ctx, tx, fmt.Sprintf("delete pull request %s#%d", repo, number),
 		`delete from pull_requests where lower(repo) = lower($1) and number = $2 returning issue`, repo, number)
-	return err
 }
 
 // writePullRequestOf runs statement, a write of one pull request's row that returns its issue,
 // and names that issue among the writes of ctx where it matched a row (noteIssueWrite).
-func writePullRequestOf(ctx context.Context, tx pgx.Tx, describe, statement string, args ...any) (bool, error) {
+func writePullRequestOf(ctx context.Context, tx pgx.Tx, describe, statement string, args ...any) error {
 	var issue string
 	err := tx.QueryRow(ctx, statement, args...).Scan(&issue)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
-		return false, nil
+		return nil
 	case err != nil:
-		return false, fmt.Errorf("%s: %w", describe, err)
+		return fmt.Errorf("%s: %w", describe, err)
 	}
 	noteIssueWrite(ctx, issue)
-	return true, nil
+	return nil
 }
 
 // PutConflictNotice is Store.PutConflictNotice.

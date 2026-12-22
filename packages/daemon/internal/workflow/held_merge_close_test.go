@@ -306,6 +306,32 @@ func TestAStoppedChildItsMergeStoodInVerifyingClosesOnItsChecks(t *testing.T) {
 	closedOnChecks(t, rig, waitChild)
 }
 
+// The child needs its own merge and a passing Dispatch result. No later merge is supplied.
+func TestAChildClosesOnItsOwnChecksWithoutALaterMerge(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	rig.seedRoot(phase.Implementing, "in_progress")
+	rig.seedChild(waitChild, phase.Merging, "retro")
+	base := claim.IssueBranch(waitRoot)
+	seedPR(t, rig.pool, record.PullRequest{Issue: waitChild, Repo: waitRepo, Number: waitChildNumber,
+		Branch: claim.IssueBranch(waitChild), Base: base, HeadSHA: headTwo, State: record.PullRequestOpen})
+	rig.fact(intake.PullRequestMerged{Repo: waitRepo, Number: waitChildNumber,
+		Base: base, HeadSHA: headTwo, MergeSHA: waitChildMerge, MergedAt: waitMergedAt})
+	rig.stands(waitChild, phase.Verifying, "testing")
+
+	want := noResult("c-child", waitChildMerge)
+	want.ComparedWith[0].Branch = base
+	rig.read(waitChild, answerOf(waitChild, nil, want))
+	rig.stands(waitChild, phase.Verifying, "testing")
+	if got := rig.statusWrites(waitChild, "done"); got != 0 {
+		t.Fatalf("before the result the child has %d done writes, want none", got)
+	}
+
+	want.PassStands.Answer, want.PassStands.Reason = dispatch.PassStandsYes, ""
+	rig.read(waitChild, answerOf(waitChild, nil, want))
+	closedOnChecks(t, rig, waitChild)
+}
+
 // A child its merge stood in verifying from its task's stop stays there while a check of its goal
 // has no pass: the read that answers c-child with no result writes no done, and close-wait.md, which
 // the stored wait renders, names the check it waits for.
@@ -443,7 +469,7 @@ func TestAMergeLeavesAStoppedChildHeldWhileAnotherTaskIsOpen(t *testing.T) {
 		mustTake(t, "the owner's stop of b", rig.fact(ownersStop(t, rig.issue(waitChild), "b")))
 	})
 	mergeInRun(rig)
-	stoppedMergeNotice(t, rig, "its plan holds tasks that are not done: b")
+	stoppedMergeNotice(t, rig, `task "b" is not done`)
 	architectsDone(rig)
 	staysHeld(rig, phase.Admitted, PhaseStatus(phase.Implementing), "the done")
 	tasks := tasksOf(t, rig.pool, rig.engine, waitChild)
@@ -509,21 +535,15 @@ func TestTheChildsOwnArchitectsDoneOnAStoppedMergedChildThatStaysHeldMovesNothin
 	}
 }
 
-// The merge of a child held with its task stopped stands it in verifying though task b of its plan
-// is not done, where b stands as merged: the child stands as in the attestation case
-// (heldChildAwaitingAttestation), with b's own pull request, #45 on the child's own branch that b's
-// start gave it, which b's run names; #45 then merged, so no return can change b and it holds
-// neither a task that needs it nor the merge. #43 merges, and the merge stands the child in
-// verifying with b passed.
-//
-// The fault it catches is the stopped merge's read of the plan's other tasks counting b as open,
-// under which the child stays held for a task nothing can return.
-func TestAMergeStandsAStoppedChildInVerifyingBesideATaskThatStandsAsMerged(t *testing.T) {
+// Another task's recorded pull request merge is not its recorded completion. This stopped
+// child still waits until that task is done or left.
+func TestAMergeLeavesAStoppedChildHeldBesideAnUnfinishedTaskWithAMerge(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAwaitingAttestation(t, true)
 	seedPR(t, rig.pool, ownPullRequestOfB(record.PullRequestMerged))
 	rig.mergeChild()
-	rig.entryStands(waitChild, waitChildNumber, waitChildMerge, headTwo)
+	stoppedMergeNotice(t, rig, `task "b" is not done`)
+	staysHeld(rig, phase.Implementing, PhaseStatus(phase.Implementing), "the merge")
 	assertTask(t, tasksOf(t, rig.pool, rig.engine, waitChild), "b", record.TaskPassed, stepPlace(1))
 }
 
@@ -543,7 +563,7 @@ func TestAMergeLeavesAStoppedChildHeldWhileAnotherTaskIsHeld(t *testing.T) {
 		standAsRows(t, rig.pool, waitChild)
 	})
 	mergeInRun(rig)
-	stoppedMergeNotice(t, rig, "its plan holds tasks that are not done: b")
+	stoppedMergeNotice(t, rig, `task "b" is not done`)
 	staysHeld(rig, phase.Admitted, PhaseStatus(phase.Implementing), "the merge")
 	tasks := tasksOf(t, rig.pool, rig.engine, waitChild)
 	assertTask(t, tasks, "a", record.TaskStopped, record.TaskPlace{})
@@ -562,7 +582,7 @@ func TestAMergeLeavesAStoppedChildHeldWhileAnotherTaskAwaitsItsAttestation(t *te
 	t.Parallel()
 	rig := heldChildAwaitingAttestation(t, false)
 	rig.mergeChild()
-	stoppedMergeNotice(t, rig, "its plan holds tasks that are not done: b")
+	stoppedMergeNotice(t, rig, `task "b" is not done`)
 	staysHeld(rig, phase.Implementing, PhaseStatus(phase.Implementing), "the merge")
 	tasks := tasksOf(t, rig.pool, rig.engine, waitChild)
 	assertTask(t, tasks, "a", record.TaskStopped, stepPlace(1))
@@ -576,7 +596,7 @@ func TestALinkBatchDoesNotRepeatAStoppedMergeNotice(t *testing.T) {
 	t.Parallel()
 	rig := heldChildAwaitingAttestation(t, false)
 	rig.mergeChild()
-	stoppedMergeNotice(t, rig, "its plan holds tasks that are not done: b")
+	stoppedMergeNotice(t, rig, `task "b" is not done`)
 	rig.ranOut(waitChild, "notice")
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
 		ctx := t.Context()
@@ -614,7 +634,7 @@ func TestABootLinkReadTellsOfTheFirstStoppedMergeOnce(t *testing.T) {
 		Reads:  []intake.PullRequestLinkReadDone{read},
 	}})
 	staysHeld(rig, phase.Implementing, PhaseStatus(phase.Implementing), "its first merge read at boot")
-	stoppedMergeNotice(t, rig, "its plan holds tasks that are not done: b")
+	stoppedMergeNotice(t, rig, `task "b" is not done`)
 }
 
 // Both merge paths wait for boot's link read. Only the stopped child needs a notice

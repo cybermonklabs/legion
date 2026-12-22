@@ -4,6 +4,7 @@
     "TestAMergeStandsAStoppedChildOnItsNextChangeInVerifying",
     "TestAMergeLeavesAStoppedChildHeldOnANextChangeThatMergedNothingOfItsOwn",
     "TestAStoppedChildItsMergeStoodInVerifyingClosesOnItsChecks",
+    "TestAChildClosesOnItsOwnChecksWithoutALaterMerge",
     "TestAStoppedChildItsMergeStoodInVerifyingWaitsForACheckWithNoPass",
     "TestTheEchoOfTheDaemonsStatusWritesLeavesAStoppedChildItsMergeStoodInVerifyingThere",
     "TestAnArchitectsDoneOnAStoppedMergedChildIsOnlySetBack",

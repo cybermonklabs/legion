@@ -46,8 +46,7 @@ type CloseFacts struct {
 	OpenChildren []string
 	// PullRequests is each pull request of the issue's set that holds its close (workflow's
 	// setHolds, dispatch://INFRA-5910 D4): one the issue links that is open, one whose read is
-	// still owed, and one whose link is refused as unserved or unreadable; and a child's own merge
-	// into another issue's branch that no read proved carried on (PullRequestHoldUncarried).
+	// still owed, and one whose link is refused as unserved or unreadable.
 	PullRequests []HeldPullRequest
 	// Read is the issue's newest read of Dispatch's states, nil before its first read.
 	Read *CheckRead
@@ -76,12 +75,6 @@ type CloseFacts struct {
 	// Unmerged is each task of the plan in force whose passed head is an ancestor of no merged
 	// head of the issue's set, in plan order, as the loader reads it (workflow's closeWaitFrom).
 	Unmerged []UnmergedHead
-	// Carried is the merge out of other issues' branches that a read proved holds Merge, where
-	// Merge is a child's own merge into another issue's branch (workflow's stackedCarryOf):
-	// the merge that carried the change on, which the production term reads in
-	// Merge's place. Zero otherwise; while no read proved one, Merge's pull request holds the close
-	// (PullRequestHoldUncarried).
-	Carried Merge
 }
 
 // CloseCheckFacts reads the repository-specific merges used by close and look decisions.
@@ -207,9 +200,7 @@ type HeldPullRequest struct {
 // not read it from GitHub yet, or its link is refused as unserved or unreadable
 // (LinkRefusal.HoldsClose), whose words the last two are. The way out of each is the
 // `pr-holds-close` notice's: remove the link, have the pull request merged, or give Legion what it
-// lacks there. A child's own pull request that merged into another issue's branch holds it as
-// uncarried while no read proved a merge out of other issues' branches that contains its merge
-// commit; the way out is that branch's merge, which carries it on.
+// lacks there.
 type PullRequestHold string
 
 // The holds of a pull request of an issue's set.
@@ -218,13 +209,7 @@ const (
 	PullRequestHoldUnread     PullRequestHold = "unread"
 	PullRequestHoldUnserved   PullRequestHold = PullRequestHold(LinkRefusedUnserved)
 	PullRequestHoldUnreadable PullRequestHold = PullRequestHold(LinkRefusedUnreadable)
-	PullRequestHoldUncarried  PullRequestHold = "uncarried"
 )
-
-// IsLink says whether this hold comes from a link of the issue's set, not from its own merge.
-func (h PullRequestHold) IsLink() bool {
-	return h != PullRequestHoldUncarried
-}
 
 // The values of CloseWait.Production. ProductionAwaitingChange is an open next change with no
 // production check of its generation yet: no earlier generation's outcome shows as a current
@@ -283,8 +268,7 @@ type CheckWait struct {
 // selected after_merge basis. Unmerged is each passed or carried head that no merged head of
 // the issue's set holds, once per commit, by GitHub's compare (daemon's readUnmergedHeads).
 // HeldCarriedHeads is the carried heads the same read found in a merge. Only a read that counts
-// can make a missing head a reason for a change or retire a carried reason it proved. Carried is
-// the merge that GitHub's comparisons proved contains the issue's own stacked merge.
+// can make a missing head a reason for a change or retire a carried reason it proved.
 type CheckReadAnswer struct {
 	Results          dispatch.IssueResults  `json:"results"`
 	AtMergeHead      *dispatch.IssueResults `json:"at_merge_head,omitempty"`
@@ -293,7 +277,6 @@ type CheckReadAnswer struct {
 	MergeAncestry    []MergeAncestry        `json:"merge_ancestry,omitempty"`
 	Unmerged         []UnmergedHead         `json:"unmerged,omitempty"`
 	HeldCarriedHeads []string               `json:"held_carried_heads,omitempty"`
-	Carried          *WaitCarried           `json:"carried,omitempty"`
 }
 
 // MergeAncestry proves that BasisMerge contains RecordedMerge in Repo on the recorded Base.
@@ -765,23 +748,18 @@ func (f CloseFacts) subjectAtHead(check dispatch.CheckBlock, merge Merge) (dispa
 // otherwise. Once it opens, an open check, a not_run and a defect each still hold the close.
 // The check of the newest merge is the one ProductionCheck.CountsFor reads, which the workflow's
 // opening of a check in verifying reads too, so the term never waits for an opening that passes
-// over it. That merge is Carried where a read proved one, the merge that carried a child's own
-// merge into another issue's branch on, and Merge otherwise.
+// over it.
 func productionTerm(f CloseFacts) string {
 	if !f.ProductionOn {
 		return ""
 	}
-	merge := f.Merge
-	if f.Carried.Merged() {
-		merge = f.Carried
-	}
 	var holds string
 	var newest bool
 	for _, check := range f.Production {
-		if check.Generation == 0 || check.Generation != f.Generation || replacedAssessment(check, f.Generation, merge, f.NextChangeFollows, f.NextChangeFollowsRepo) {
+		if check.Generation == 0 || check.Generation != f.Generation || replacedAssessment(check, f.Generation, f.Merge, f.NextChangeFollows, f.NextChangeFollowsRepo) {
 			continue
 		}
-		newest = newest || check.CountsFor(f.Generation, merge)
+		newest = newest || check.CountsFor(f.Generation, f.Merge)
 		if holds == "" {
 			holds = ProductionCheckState(check)
 		}
