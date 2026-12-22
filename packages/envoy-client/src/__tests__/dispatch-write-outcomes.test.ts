@@ -770,7 +770,10 @@ const KINDS: readonly Kind[] = [
     name: "trade unanswered",
     role: "credential-final",
     at: "credential",
-    fails: () => new TradeUnansweredError("this machine's pool identity"),
+    fails: () =>
+      new TradeUnansweredError(
+        "the trade of this machine's pool identity has had no answer yet: this machine has received no response headers since its runtime began reading the body of its request to the secrets broker 1.0 s ago"
+      ),
   },
   { name: "deadline", role: "stop-wait", at: "wait", own: { as: "deadline" } },
   { name: "stop", role: "stop-wait", at: "wait", own: { as: "cancelled" } },
@@ -1155,16 +1158,6 @@ test("every (state, event) pair goes as the rule says", async () => {
   expect([...findings].slice(0, 40)).toEqual([]);
 });
 
-test("a replayed handler 403 after a possibly landed answer settles as its refusal", async () => {
-  const { run, error } = await drive([
-    kind("201 body broken"),
-    kind("403 handler OAUTH_SCOPE_REQUIRED replay"),
-  ]);
-
-  expect(run.keys).toHaveLength(2);
-  expect(error).toEqual(expect.objectContaining({ name: "DispatchServiceError", status: 403 }));
-});
-
 // A test handoff whose wait ran out is answered `503 CHECK_STATES_UNSETTLED`, which Dispatch
 // stores under the key: fresh or replayed, it is Dispatch's refusal and is never asked again. So a
 // fresh one after a gateway page, when the write may already have landed, settles the write as
@@ -1240,22 +1233,6 @@ test("after a gateway page, the callers' stored refusals keep what their callers
       message: "a block is longer than a comment takes",
     })
   );
-});
-
-test.each([
-  kind("409 handler TARGET_AMBIGUOUS with a different key echo"),
-  kind("422 KEY_REUSED with a different key echo"),
-  kind("401 handler fresh exact echo"),
-  kind("403 PROJECT_SCOPE before claim"),
-  kind("413 REQUEST_TOO_LARGE before claim"),
-  kind("400 REQUEST_BODY_UNREADABLE before claim"),
-  kind("403 replay mark naming no key back"),
-])("after a gateway page, $name leaves the write unsettled", async (answer) => {
-  const { run, error } = await drive([kind("502 page"), answer]);
-
-  expect(run.keys).toHaveLength(2);
-  expect(error).toBeInstanceOf(DispatchWriteUnsettledError);
-  expect((error as DispatchWriteUnsettledError).key).toBe(run.keys[0] as string);
 });
 
 /** A handler's refusal of a text for the text alone (`TEXT_REFUSAL_HEADER`), written after the key

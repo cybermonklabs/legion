@@ -308,22 +308,24 @@ func deploymentStepReport(place int, step, verdict, summary string) string {
 
 // taskOpening is how every task of a phase worker opens (task, resumeText): the working copy line
 // of at, where the work stands (Standing.workingCopy), then workingCopyEnd, which ends the line,
-// and the continue line, which names the phase at works (Standing.phase). Every standing holds that
-// line (WorkingCopy writes the branch alone where it names no directory). The working copy line
-// comes first, so the Dispatch title, the one part of the opening a person wrote, stands after it
-// and can neither move it nor be read in its place when a send writes it again (workingCopyLine).
+// the offer of the command that makes the working copy of a task on a branch of its own
+// (Standing.offer, a line of its own, "" for the issue's own branch), and the continue line, which
+// names the phase at works (Standing.phase). Every standing holds that line (WorkingCopy writes the
+// branch alone where it names no directory). The working copy line comes first, so the Dispatch
+// title, the one part of the opening a person wrote, stands after it and can neither move it nor be
+// read in its place when a send writes it again (workingCopyLine).
 func taskOpening(issue record.Issue, at Standing) string {
-	return at.workingCopy + workingCopyEnd + continueLine(issue, at.phase)
+	return at.workingCopy + workingCopyEnd + at.offer + continueLine(issue, at.phase)
 }
 
 // continueOpening is how the continue line begins (continueLine), and so how a task an earlier
 // release composed begins, which opened with that line (earlierWorkingCopy).
 const continueOpening = "Continue "
 
-// continueLine is the line of a phase worker's task that follows its working copy line
-// (taskOpening): the issue's Dispatch title, then its key and the phase the worker starts in, at
-// (continueEnding), and, for an issue whose spec is a view on an ancestor's requirements, the
-// sentence that says so (viewSentence).
+// continueLine is the line of a phase worker's task that follows its working copy line, and the
+// offer after it on a task's own branch (taskOpening): the issue's Dispatch title, then its key and
+// the phase the worker starts in, at (continueEnding), and, for an issue whose spec is a view on an
+// ancestor's requirements, the sentence that says so (viewSentence).
 func continueLine(issue record.Issue, at phase.Phase) string {
 	text := continueOpening + issue.Title + continueEnding(issue.Key) + string(at) + "."
 	if view := viewSentence(issue); view != "" {

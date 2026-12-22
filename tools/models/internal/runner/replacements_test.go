@@ -8,6 +8,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/testwait"
 	"github.com/sjawhar/legion/tools/internal/testcheckout"
 	"github.com/sjawhar/legion/tools/models/internal/checker"
 	"github.com/sjawhar/legion/tools/models/internal/manifest"
@@ -19,7 +20,7 @@ import (
 // The nested command test under Bazel reads its own tree of declared inputs.
 func TestMain(m *testing.M) {
 	if os.Getenv("LEGION_TEST_CHECKOUT") != "" {
-		os.Exit(m.Run())
+		os.Exit(testwait.Run(m))
 	}
 	testcheckout.Main(m, "replacements_test.go")
 }
