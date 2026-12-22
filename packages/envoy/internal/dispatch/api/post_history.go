@@ -334,9 +334,8 @@ func queueDeletedPostSettlement(b *store.WriteBatch, itemID string, read pending
 	})
 }
 
-// getCommentHistory answers GET /api/v1/comments/{id}/history to any authenticated caller. Unlike
-// GET /api/v1/comments/{id} (readsOwningDocument), it does not hold a comment of a project's
-// document to that document's project.
+// getCommentHistory answers GET /api/v1/comments/{id}/history, read by whoever GET
+// /api/v1/comments/{id} answers: the sight gate holds both to the comment's owner (sightPath).
 func (s *server) getCommentHistory(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return

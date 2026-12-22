@@ -347,33 +347,10 @@ type commentReadQuery struct {
 	DeliveryAttempt int    `query:"delivery_attempt"`
 }
 
-// readsOwningDocument holds a comment a read by id found to the rule its owner's lists are held to:
-// a comment of a document to the document's project, through readsDocumentProjectOf as the
-// document's own routes are held, and a comment of an issue to none. It takes the document from the
-// row the handler already read, so a comment of an issue costs no statement and one of a document
-// only the reads of its project and the caller's access. Where the caller does not read the
-// project, it hands the request to hidden, which answers it as an id no row holds (writeNoRow), the
-// same bytes as a missing row.
-func (s *server) readsOwningDocument(w http.ResponseWriter, r *http.Request, document *string, hidden http.HandlerFunc) (*http.Request, bool) {
-	if document == nil {
-		return r, true
-	}
-	return s.readsDocumentProjectOf(w, r, func(ctx context.Context, q queryer, _ *http.Request) (string, bool, error) {
-		return artifactProject(ctx, q, *document)
-	}, hidden)
-}
-
-// writeNoRow writes what a read by id answers an id no row holds, so a row of a document the
-// caller does not read answers exactly as a missing one.
-func (s *server) writeNoRow(w http.ResponseWriter, r *http.Request) {
-	s.writeHandlerError(w, r, pgx.ErrNoRows)
-}
-
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) || !requireUUIDPath(w, r, "comment", apicode.CommentIDInput) {
 		return
 	}
-	r = s.withResolvedCaller(r)
 	who, ok := s.actingReader(w, r)
 	if !ok {
 		return
@@ -381,9 +358,6 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 	comment, err := s.loadComment(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
-		return
-	}
-	if _, ok := s.readsOwningDocument(w, r, comment.ArtifactID, s.writeNoRow); !ok {
 		return
 	}
 	comment, replies, err := s.readCommentThreadAround(r.Context(), s.deps.Store.Pool, who, comment)
