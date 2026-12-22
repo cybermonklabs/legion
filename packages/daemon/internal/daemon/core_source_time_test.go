@@ -5,9 +5,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/core"
 	"github.com/sjawhar/legion/daemon/internal/corerun/workflowcore"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -38,6 +41,52 @@ func TestTheDaemonGivesTheWorkflowCoreEachEventsSourceTime(t *testing.T) {
 	if got, want := coreSourceTime(t, pool, issue, workflowcore.DeliveredKey(owed)), core.Time(delivered.UnixMilli()); got != want {
 		t.Fatalf("the delivery of %d to %s stored the source time %d; want the moment the outbox saw it delivered %d", owed, issue, got, want)
 	}
+}
+
+func TestOwedDeliveryReplaysADeferredCoreRead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	const issue = "LEGION-208"
+	putOutboxIssue(t, pool, records, record.Issue{Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+		Project: "LEGION", Tree: issue,
+		Title: "own", Phase: phase.Planning, Generation: 1, Status: "in_progress"})
+	probe := &owedDeliveryRead{Store: records}
+	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories,
+		Steps: config.DesignGateRootIssues.Steps()}, quietLogger(), workflowtest.Core)
+	w := &workflowRuntime{pool: pool, records: probe}
+	w.workflowCore(nil, engine)
+
+	delivered := time.UnixMilli(1811840460456).UTC()
+	const owed = core.EffectID(9)
+	if err := w.owedTaskDelivered(ctx, issue, owed, delivered); err != nil {
+		t.Fatalf("delivering an owed task with a deferred read: %v", err)
+	}
+	if probe.reads != 1 {
+		t.Fatalf("delivery performed %d external reads, want 1", probe.reads)
+	}
+	if at := coreSourceTime(t, pool, issue, workflowcore.DeliveredKey(owed)); at != core.Time(delivered.UnixMilli()) {
+		t.Fatalf("delivery source time = %d, want %d", at, delivered.UnixMilli())
+	}
+}
+
+// The current delivered event only closes an obligation. Request one deferred
+// read from its real state loader to exercise the boundary, then use the store.
+type owedDeliveryRead struct {
+	record.Store
+	reads int
+}
+
+func (p *owedDeliveryRead) Issue(ctx context.Context, tx pgx.Tx, issue string) (*record.Issue, error) {
+	site := intake.AttesterReadSite{Issue: issue, Task: "c", Generation: 1, Place: 1}
+	if _, err := intake.CompareBeforeFact(ctx, site, "acme/widgets", "main", "head", "session", "implementer", func(context.Context) (bool, error) {
+		p.reads++
+		return false, nil
+	}); err != nil {
+		return nil, err
+	}
+	return p.Store.Issue(ctx, tx, issue)
 }
 
 // coreSourceTime is the source time the workflow core's runner stored with key on issue

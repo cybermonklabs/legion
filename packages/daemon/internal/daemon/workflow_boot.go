@@ -358,8 +358,10 @@ func (w *workflowRuntime) bootFact(bootID int64) (source, eventID string) {
 // with the project barrier held exclusive, as the core-point lane's DeliverPoint does.
 func (w *workflowRuntime) owedTaskDelivered(ctx context.Context, issue string, id core.EffectID, at time.Time) error {
 	e := coreworkflow.NewDelivered(workflowcore.TimeOf(at), id)
-	_, err := w.runner.Apply(ctx, issue, workflowcore.DeliveredKey(id), coredaemon.WorkflowCoreEvent(issue, e))
-	return err
+	return intake.WithCommitComparisons(ctx, func(ctx context.Context) error {
+		_, err := w.runner.Apply(ctx, issue, workflowcore.DeliveredKey(id), coredaemon.WorkflowCoreEvent(issue, e))
+		return err
+	})
 }
 
 // deliverCorePoint applies, in the workflow core's runner, the point a core_point row of issue
