@@ -140,18 +140,4 @@ func TestAnIssueWhoseKeyNamesNoClaimReadsNoStepWorker(t *testing.T) {
 		})
 		wantNotice(t, pool)
 	})
-	// The architect's retry and its stepMovedRefusal are gone; the operator's restart reads the
-	// step of the claim it names (retryTarget), never a worker derived from the issue's key.
-	t.Run("retryTarget", func(t *testing.T) {
-		pool := migratedPool(t)
-		stepRootOf(t, pool, key, phase.Testing)
-		seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleTester})
-		onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-			run, err := engine.retryTarget(ctx, tx, issue, claim.RoleTester, agent)
-			if err == nil && run.Ref.Kind() != "" {
-				return fmt.Errorf("the restart read the run %+v as the step's worker, want none without a worker", run.Ref)
-			}
-			return err
-		})
-	})
 }

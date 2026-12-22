@@ -190,9 +190,6 @@ func TestAPendingBasisOpensOnThePersonsApprovalOfTheAncestorsVersion(t *testing.
 	if bodies := messageBodies(t, pool); len(bodies) != 1 || !strings.HasPrefix(bodies[0], basisOpenedLine+"\n") || !strings.Contains(bodies[0], "A person's approval of this document stands for its version 4.") {
 		t.Fatalf("Dispatch messages = %q, want the one that records the basis of version 4", bodies)
 	}
-	if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 0 {
-		t.Fatalf("obsolete resting-root notices = %#v, want none", got)
-	}
 	if got := outboxKindCount(t, pool, gatedRoot, record.OutboxKindGateSeed); got != 2 {
 		t.Fatalf("gate seeds = %d, want the registration's and the opening's", got)
 	}

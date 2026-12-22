@@ -138,9 +138,6 @@ func TestARegistrationOnABasisOfARootThatLeftTheWorkflowTakesNoBasis(t *testing.
 			t.Fatalf("the spec step after the registration on %s = %#v, want it registered at version 4 of the root's own document, closed, with no basis and resting on nothing",
 				registration.name, gate)
 		}
-		if got := noticesOfKind(t, pool, basisAncestor, "resting-root"); len(got) != 0 {
-			t.Fatalf("resting-root notices after the registration on %s = %#v, want none: the ancestor's architect is told nothing of a root out of the workflow", registration.name, got)
-		}
 		if got := messageBodies(t, pool); !slices.Equal(got, messages) {
 			t.Fatalf("Dispatch messages after the registration on %s = %q, want %q: nothing is posted on a root out of the workflow", registration.name, got, messages)
 		}

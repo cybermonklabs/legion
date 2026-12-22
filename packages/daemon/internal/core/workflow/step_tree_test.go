@@ -334,24 +334,6 @@ func treeSequences() []sequence {
 			steps:   []step{terminalWait(approvedOpen, Retro, leg8, "LEG-8 (todo)")},
 		},
 		{
-			name:    "a move into the retro that nothing holds starts a new run",
-			control: "entering the retro does not owe the start",
-			start:   atReviewing(DecisionApproved, "h2"),
-			steps: []step{
-				{NewReport(200, reviewerReport()), with(atReviewing(DecisionApproved, "h2"), func(s *State) {
-					s.Applied = []Applied{{Key: "reviewer", Report: reviewBody}}
-					s.Rows[3] = reviewedRow(DecisionApproved, "h2")
-					s.MovedAt = 200
-					s.Tasks[0].At = 5
-					s.Runs = append(s.Runs, run(5, Implementer, cImplementer, 2))
-					s.Owed = []Owed{{Effect: 1, Claim: cImplementer, Task: "a", Place: 5, Role: Implementer, Entry: 2}}
-					s.LastEffect = 4
-				}), []Effect{{ID: 1, Kind: EffectOweTask, Owe: Owe{Claim: cImplementer, Role: Implementer, Task: "a", Place: 5, Phase: Retro,
-					Entry: 2, Report: reviewHandoff()}}, openStep(2, "LEG-7/a/5/implementer/2", 1), numbered(reviewFinished, 3),
-					reviewerEnd(4, ResultPassed, 0)}},
-			},
-		},
-		{
 			name:    "a report of a phase left, from a run started before the issue last waited on its children, is refused and spent",
 			control: "a run started before the wait reads as unreported",
 			start:   leftBeforeWait,

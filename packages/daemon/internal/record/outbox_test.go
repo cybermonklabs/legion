@@ -1611,7 +1611,6 @@ func TestSpecDecisionNamesTheThreeKindsAPersonsSpecDecisionWrites(t *testing.T) 
 		ParkedDecisionNotice:       "",
 		"basis-ended":              "",
 		"basis-changes-requested":  "",
-		"resting-root":             "",
 	} {
 		got, ok := SpecDecision(kind)
 		if got != want || ok != (want != "") {

@@ -328,7 +328,7 @@ func TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing(t *testi
 				seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 				// Only the default task saves its retro for the issues beneath it (childwait.Inputs).
 				useDefaultPlanSource(t, pool, root.Key, root.Generation)
-				seedAt(t, pool, stepChild(t, pool, heldParentChild, phase.Implementing, nil), phase.Implementing)
+				stepChild(t, pool, heldParentChild, phase.Implementing, nil)
 				move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 				walksTodaysLine(t, pool, root.Key, root.Generation)
 				move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
