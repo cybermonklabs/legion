@@ -90,7 +90,7 @@ with_tools_test(
         "stall-notice-envoy",
         "deep",
     ],
-    data = _MANIFEST_READS + ["matrix-leg.sh"],
+    data = _MANIFEST_READS + ["matrix-leg.sh", "//:bazel_pins"],
     tags = ["block-network"],
     test = "//bazel/sh:checkout.sh",
     tools = [
