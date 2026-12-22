@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { writeRepositoryFixture } from "./staging-check-fixture";
+import { writeDocuments, writeRepositoryFixture } from "./staging-check-fixture";
 import { destinations } from "./staging-check-run";
 import { probe, workflow } from "./staging-check-state";
 import { readBashCalls } from "./staging-check-transcript";
@@ -210,6 +210,21 @@ test("a pure main merge cannot create a new testing round", () => {
 });
 
 const scratch = temporaryDirectories("staging-check-fixture");
+
+test.each(["outside", "regression"] as const)(
+  "the %s CI fixture supplies the negative control required by Dispatch",
+  (kind) => {
+    const dir = scratch(kind);
+    writeDocuments(dir, kind);
+    const verification = readFileSync(join(dir, "verification.md"), "utf8");
+    expect(verification).toMatch(/:::check\{[^}\n]+ci_check="[^"]+"[^}\n]*\}/u);
+    expect(verification).toMatch(
+      kind === "outside"
+        ? /negative_control="[^"]*first attempt[^"]+"/u
+        : /negative_control="[^"]*wrong output[^"]+"/u
+    );
+  }
+);
 
 test("a pre-merge run binds its loopback Dispatch and GitHub test repository", () => {
   const env = {

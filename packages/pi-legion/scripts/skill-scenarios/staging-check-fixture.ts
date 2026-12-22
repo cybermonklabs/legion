@@ -28,9 +28,13 @@ export function writeDocuments(dir: string, kind: Fixture): void {
     join(dir, "plan.md"),
     `# Plan\n\n:::plan_task{#${task} steps="${steps}"}\n${work}\n:::\n`
   );
+  const ciControl =
+    kind === "outside"
+      ? "The first attempt of the labeled job must fail with the planted transient error."
+      : "The labeled job must fail while the sample prints the planted wrong output.";
   const check = manual
     ? `:::check{#${manualCheck} when="before_merge" surface="cli" run="Run bash ${probe}. Run bash ${probe} --control against the broken input." negative_control="The command with --control must reject the wrong output."}\nThe sample prints ok, and the check rejects the wrong output.\n:::\n`
-    : `:::check{#${failureCheck} when="before_merge" ci_check="${failureCheck}"}\nThe test repository's job passes.\n:::\n`;
+    : `:::check{#${failureCheck} when="before_merge" ci_check="${failureCheck}" negative_control="${ciControl}"}\nThe test repository's job passes.\n:::\n`;
   writeFileSync(join(dir, "verification.md"), `# Verification\n\n${check}`);
 }
 
