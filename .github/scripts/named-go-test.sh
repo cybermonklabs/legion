@@ -51,7 +51,7 @@ prepare() {
 # Reuse the worker's per-test reduction; the Actions lane additionally requires an intact event
 # stream for this exact package before it may interpret a missing event as a missing test.
 report() {
-  local evidence=$1 package=$2 test_csv=$3 go_exit=$4 state rows verdict reason=''
+  local evidence=$1 package=$2 test_csv=$3 go_exit=$4 module_dir=$5 state rows verdict reason=''
   local log="$evidence/go.jsonl"
   if ! state=$(jq -Rn --arg package "$package" --arg names "$test_csv" '
     ($names / ",") as $selected |
@@ -90,7 +90,7 @@ report() {
       ! jq -e 'any(.[]; . == "FAIL")' <<< "$rows" >/dev/null; then
       if jq -e 'any(.[]; . == "MISSING")' <<< "$rows" >/dev/null; then verdict=MISSING
       else
-        if [[ $package == github.com/sjawhar/envoy || $package == github.com/sjawhar/envoy/* ]]; then
+        if [[ $module_dir == packages/envoy ]]; then
           local policy_report="$evidence/envoy-skip-check.json" policy_stderr="$evidence/envoy-skip-check.stderr.log"
           local projected
           if ! python3 "$here/../../scripts/e2e/lib/daemon-go-job-envoy.py" "$log" github.com/sjawhar/envoy named \
@@ -166,12 +166,12 @@ run() {
   mkdir "$LEGION_GO_JOB_ARTIFACTS"
   go -C "$GO_MODULE_DIR" test -json -count=1 -timeout 60m "${race[@]}" -run "^($pattern)\$" "$GO_PACKAGE_ARG" \
     > "$evidence/go.jsonl" 2> "$evidence/go.stderr.log" || status=$?
-  report "$evidence" "$package" "$GO_TEST_NAMES" "$status"
+  report "$evidence" "$package" "$GO_TEST_NAMES" "$status" "$GO_MODULE_DIR"
 }
 
 case ${1:-} in
   prepare) prepare ;;
   run) run ;;
-  report) report "$2" "$3" "$4" "$5" ;;
+  report) report "$2" "$3" "$4" "$5" "$6" ;;
   *) fail 'Usage: named-go-test.sh prepare|run|report' ;;
 esac

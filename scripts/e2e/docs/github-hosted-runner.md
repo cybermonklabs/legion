@@ -42,7 +42,8 @@ gh run download <run-id> --repo cybermonklabs/legion --name named-go-test-<run-i
 The artifact contains the checkout hashes, selection, tool and optional service versions, raw Go JSON events, standard error, and non-hidden files under `LEGION_GO_JOB_ARTIFACTS`.
 `results.json` records the Go exit code and the overall verdict; `verdict.tsv` gives one result per requested name.
 The results come from Go's terminal test events.
-For Envoy, the shared skip checker also judges skipped tests and subtests.
+For the `packages/envoy` Go module, the shared skip checker also judges skipped tests and subtests.
+It does not apply to the separate `packages/envoy/infra` module.
 The hosted route and the off-box Job both check that each reported skip has a decision and matches a Go event.
 An unexpected subtest skip makes the requested test `SKIP` even if Go reports the parent passed.
 An allowed skip does not change a passing verdict.
