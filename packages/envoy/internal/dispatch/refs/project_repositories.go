@@ -45,6 +45,13 @@ const PullRequestURLPattern = `^[hH][tT][tT][pP][sS]://[gG][iI][tT][hH][uU][bB]\
 // chain from issues, probing issues' index for each issue it walked and each row it joined,
 // touched 24,006 pages for the largest project. The project's row, whose default every issue of
 // the read falls back to, is read once (project_default).
+//
+// A link's URL is matched once, by `~`, which computes no submatch, and its owner and name are its
+// fourth and fifth `/`-separated parts, as its match to PullRequestURLPattern makes them.
+// regexp_match computes the pattern's submatches, some 65 µs a link, and the planner pulls a
+// lateral term up into each use of its answer, so a statement that takes the parts from a lateral
+// regexp_match evaluates it up to four times a link: on that corpus that took 1.1 to 1.7 s for the
+// largest project's 5,171 links, most of the read's time, and this form 0.13 s.
 func projectRepositoriesQueryOver(repo string) string {
 	return `
 	with recursive subjects as materialized (
@@ -67,10 +74,10 @@ func projectRepositoriesQueryOver(repo string) string {
 	from delivery_pull_requests d
 	where d.issue_key = any(` + projectIssueKeys + `) and d.issue_key is not null
 	union
-	select '', lower(link.part[1] || '/' || link.part[2]), false
+	select '', lower(split_part(l.url, '/', 4) || '/' || split_part(l.url, '/', 5)), false
 	from issue_external_links l
-		cross join lateral (select regexp_match(l.url, '` + PullRequestURLPattern + `') as part) link
-	where l.issue_key = any(` + projectIssueKeys + `) and link.part is not null and link.part[2] not in ('.', '..')`
+	where l.issue_key = any(` + projectIssueKeys + `) and l.url ~ '` + PullRequestURLPattern + `'
+		and split_part(l.url, '/', 5) not in ('.', '..')`
 }
 
 // projectIssueKeys is the keys of the project's issues as one array, empty for a project with
