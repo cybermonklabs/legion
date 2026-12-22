@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -63,10 +64,19 @@ func controlV87Overlap(t *testing.T, db earlyV87Databases) {
 	}
 	t.Logf("v87 overlap: v28.13.1 serves %s at %s; reading its rows", ready.Project, ready.Daemon)
 	before := snapshotV87(t, db.daemon, db.project)
-	cfg := workflowConfig(t, os.Getenv(liveNATSURLEnv))
-	cfg.Project, cfg.PostgresDSN, cfg.DispatchURL = db.project, db.daemon, ready.Dispatch
+	// The two daemons meet at the project's hold in PostgreSQL, which the candidate's boot takes
+	// after it settles its Dispatch credential. That credential is the broker's, which the earlier
+	// release's Dispatch does not hold, so the candidate settles it against a Dispatch of its own.
+	nats := os.Getenv(liveNATSURLEnv)
+	board := newScratchDispatch(t, liveCLICheckout(t), testbuild.EnvoyBinary(t, "./cmd/dispatch"),
+		testdb.PlainDatabase(t, "dispatch_v87_overlap"), t.TempDir())
+	board.natsURL, board.env = nats, sharedScratchBroker().dispatchEnv()
+	t.Cleanup(func() { board.stop() })
+	board.start()
+	cfg := workflowConfig(t, nats)
+	cfg.Project, cfg.PostgresDSN, cfg.DispatchURL = db.project, db.daemon, board.base
 	cfg.Projects = map[string]config.Project{db.project: {}}
-	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(scratchAgentToken+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	rt := fake.NewRuntime()
