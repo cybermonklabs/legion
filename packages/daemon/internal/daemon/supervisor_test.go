@@ -653,8 +653,9 @@ func (e *recordingEnroller) revocations() []string {
 }
 
 // issueRig is a supervisor holding the claims of one issue, with the daemon's own answer to which
-// of them is in a turn (claimInTurn) wired in and an App identity per role: what a phase task's
-// adoption of the working copy those roles share needs.
+// of them is in a turn (claimInTurn) and its one adoption at a time per issue (takeAdoption,
+// releaseAdoption) wired in, and an App identity per role: what a phase task's adoption of the
+// working copy those roles share needs.
 type issueRig struct {
 	t       *testing.T
 	ctx     context.Context
@@ -681,7 +682,8 @@ func newIssueRig(t *testing.T) *issueRig {
 		Identity: func(_ context.Context, role claim.Role, _ string) (runtime.GitIdentity, error) {
 			return runtime.GitIdentity{Name: "legion-" + string(role) + "[bot]", Email: string(role) + "@example.invalid"}, nil
 		},
-		IssueInTurn: sup.claimInTurn,
+		IssueInTurn: sup.claimInTurn, TakeAdoption: sup.takeAdoption, ReleaseAdoption: sup.releaseAdoption,
+		AdoptionCopyKnown: sup.wakeIssue,
 	}
 	t.Cleanup(sup.stop)
 	return &issueRig{t: t, ctx: ctx, sup: sup, rt: rt, conns: conns, project: project}
@@ -691,12 +693,19 @@ func newIssueRig(t *testing.T) *issueRig {
 // it to ready, which is where a task is sent from.
 func (r *issueRig) ready(role claim.Role, conn runtime.Conn) (claim.Token, *supervise.Machine) {
 	r.t.Helper()
-	token, err := claim.NewToken(r.project, "LEGION-209", role)
+	return r.readyOn("LEGION-209", role, conn)
+}
+
+// readyOn is ready for a claim of issue, under the same tree: a second issue's claims share the
+// rig's supervisor with the first's.
+func (r *issueRig) readyOn(issue string, role claim.Role, conn runtime.Conn) (claim.Token, *supervise.Machine) {
+	r.t.Helper()
+	token, err := claim.NewToken(r.project, issue, role)
 	if err != nil {
 		r.t.Fatalf("the token of %s: %v", role, err)
 	}
-	machine, _, err := r.sup.Create(r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-208",
-		Issue: "LEGION-209", Role: role, State: supervise.StateQueued}, "")
+	machine, _, err := createPinnedForTest(r.t, r.sup, r.ctx, supervise.Claim{Token: token, Project: r.project, Tree: "LEGION-208",
+		Issue: issue, Role: role, State: supervise.StateQueued}, "")
 	if err != nil {
 		r.t.Fatalf("create %s: %v", token, err)
 	}
@@ -789,6 +798,65 @@ func TestAPhaseTaskWaitsForTheTurnOfAnotherClaimOfItsIssue(t *testing.T) {
 	}
 }
 
+// While a turn starts before the prompt answer, the daemon does not yet know which copy the
+// agent works in. The answer narrows the hold to the copy named by the phase task. The other
+// copy can be adopted without waiting for that turn to end; the same copy still cannot.
+func TestAPhaseTaskInAnotherCopyGoesWhenTheTurnCopyBecomesKnown(t *testing.T) {
+	t.Parallel()
+	const writingCopy = "legion/LEGION-209.b"
+	for _, tc := range []struct {
+		name, branch string
+		wantPrompts  int
+	}{
+		{name: "different copy", branch: "legion/LEGION-209.c", wantPrompts: 1},
+		{name: "same copy", branch: writingCopy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newIssueRig(t)
+			gated := newGatedPrompt()
+			implementer, writing := rig.ready(claim.RoleImplementer, gated)
+			testerConn := fake.NewConn()
+			tester, waiting := rig.ready(claim.RoleTester, testerConn)
+
+			if err := writing.Handle(rig.ctx, supervise.RequestDeliver{Claim: implementer, Task: "work task b", ID: "outbox:1",
+				Phase: phase.Implementing, Generation: 1, Branch: writingCopy}); err != nil {
+				t.Fatal(err)
+			}
+			delivery := testwait.Receive(t, "task b's send to reach its prompt", gated.entered)
+			if err := writing.Handle(rig.ctx, supervise.StreamTurnStart{Claim: implementer, DeliveryID: delivery}); err != nil {
+				t.Fatal(err)
+			}
+			if view := writing.View(); view.State != supervise.StateWorking || !view.SendInFlight || view.AgentCopy != "" {
+				t.Fatalf("task b before the answer: state %s, sending %t, copy %q; want working, sending, unknown copy",
+					view.State, view.SendInFlight, view.AgentCopy)
+			}
+			if err := waiting.Handle(rig.ctx, supervise.RequestDeliver{Claim: tester, Task: "test the branch", ID: "outbox:2",
+				Phase: phase.Testing, Generation: 1, Branch: tc.branch}); err != nil {
+				t.Fatal(err)
+			}
+			waiting.Wait()
+			if got := len(testerConn.Prompts()); got != 0 || rig.adoptions() != 1 {
+				t.Fatalf("before task b's answer, got %d tester prompts and %d adoptions; want 0 and 1", got, rig.adoptions())
+			}
+
+			close(gated.release)
+			writing.Wait()
+			if view := writing.View(); view.State != supervise.StateWorking || view.SendInFlight || view.AgentCopy != writingCopy {
+				t.Fatalf("task b after the answer: state %s, sending %t, copy %q; want working in %q with no send in flight",
+					view.State, view.SendInFlight, view.AgentCopy, writingCopy)
+			}
+			decided := make(chan struct{})
+			rig.sup.drained(tester, decided)
+			testwait.Receive(t, "the tester to handle any wake from task b's answer", decided)
+			waiting.Wait()
+			if got := len(testerConn.Prompts()); got != tc.wantPrompts || rig.adoptions() != 1+tc.wantPrompts {
+				t.Fatalf("after task b's answer and before its turn ends, got %d tester prompts and %d adoptions; want %d and %d",
+					got, rig.adoptions(), tc.wantPrompts, 1+tc.wantPrompts)
+			}
+		})
+	}
+}
+
 // A claim whose prompt is in flight counts as being in a turn for the same working copy: its
 // adoption of the shared workspace has already run, and the turn that prompt asks for has not
 // started only because the agent has not answered yet. Counting StateWorking alone read such a
@@ -856,21 +924,16 @@ func TestAPhaseTaskWaitsForASendInFlightOnAnotherClaimOfItsIssue(t *testing.T) {
 // daemon's answer to which claim of an issue is in a turn (claimInTurn) names only a claim whose turn
 // or send may be in the working copy a phase task adopts (supervise.ClaimView.TurnIn). The tester's
 // task of task b adopts task b's copy and goes while the implementer works task a in the issue's own
-// copy, in a turn or with that task's prompt on its way; a task of the issue's own copy waits for
-// that turn's end, as every task of an issue of one task does. The daemon walk this guards is the
-// tasks rig's, where the second task's first prompt must not wait for the first task's turn.
+// copy, in a turn or with that task's prompt on its way.
 func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		branch  string
 		sending bool
-		held    bool
 	}{
 		{name: "task b's copy, beside task a's turn", branch: "legion/LEGION-209.b"},
 		{name: "task b's copy, beside task a's send", branch: "legion/LEGION-209.b", sending: true},
-		{name: "the issue's own copy, under task a's turn", held: true},
-		{name: "the issue's own copy, under task a's send", sending: true, held: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -904,32 +967,16 @@ func TestAPhaseTaskOfAnotherTasksWorkingCopyGoesWhileItsIssueWorks(t *testing.T)
 			}
 			waiting.Wait()
 
-			if !tc.held {
-				if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the task" {
-					t.Fatalf("the tester was prompted %+v while task a worked another working copy, want its task", prompts)
-				}
-				made := rig.rt.CallsOf("AdoptWorkingCopy")
-				if len(made) != adoptions+1 || made[adoptions].Branch != tc.branch || made[adoptions].Identity.Name != "legion-tester[bot]" {
-					t.Fatalf("adoptions = %+v, want one more, of %s for the tester's App", made, tc.branch)
-				}
-				if tc.sending {
-					startTurn()
-				}
-				return
+			if prompts := testerConn.Prompts(); len(prompts) != 1 || prompts[0].Message != "test the task" {
+				t.Fatalf("the tester was prompted %+v while task a worked another working copy, want its task", prompts)
 			}
-			if prompts := testerConn.Prompts(); len(prompts) != 0 {
-				t.Fatalf("the tester was prompted %+v while task a worked its working copy, want its task held", prompts)
-			}
-			if got := rig.adoptions(); got != adoptions {
-				t.Fatalf("adoptions = %d while task a worked the tester's working copy, want the %d made before", got, adoptions)
+			made := rig.rt.CallsOf("AdoptWorkingCopy")
+			if len(made) != adoptions+1 || made[adoptions].Branch != tc.branch || made[adoptions].Identity.Name != "legion-tester[bot]" {
+				t.Fatalf("adoptions = %+v, want one more, of %s for the tester's App", made, tc.branch)
 			}
 			if tc.sending {
 				startTurn()
 			}
-			rig.sup.post(implementer, supervise.StreamTurnEnd{Claim: implementer})
-			testwait.Eventually(t, "the tester's task to be sent once task a's turn ended", func() bool {
-				return len(testerConn.Prompts()) == 1
-			})
 		})
 	}
 }
@@ -1051,7 +1098,7 @@ func TestSupervisedMachineFindsEachClaimAddedBeforeOrAfterAnother(t *testing.T) 
 	created := map[claim.Token]*supervise.Machine{}
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RoleImplementer, claim.RoleTester} {
 		token := mustClaimToken(t, "LEGION-208", role)
-		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
+		machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: "LEGION-208",
 			Issue: "LEGION-208", Role: role, State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Fatalf("create %s: %v", token, err)
@@ -1083,7 +1130,7 @@ func TestSupervisedReadersRaceWithNoAdd(t *testing.T) {
 	create := func(i int) *supervise.Machine {
 		issue := fmt.Sprintf("LEGION-%d", 300+i)
 		token := mustClaimToken(t, issue, claim.RoleImplementer)
-		machine, _, err := sup.Create(context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
+		machine, _, err := createPinnedForTest(t, sup, context.Background(), supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue,
 			Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
 		if err != nil {
 			t.Errorf("create %s: %v", token, err)

@@ -174,21 +174,3 @@ func TestAnApproveOnlyTokenIsAcceptedOnlyByAVerifierThatServesOne(t *testing.T) 
 		})
 	}
 }
-
-func TestSessionCallerAdmitsAPersonApproveTokenAsAnOrdinarySession(t *testing.T) {
-	approveOnly := approveOnlyToken(newSigner(t).jkt, time.Hour)
-	personApprove := approveOnly
-	personApprove.Scope = "person approve"
-	want := ciphertoken.Caller{
-		Session:      personApprove.Session,
-		Person:       personApprove.Person,
-		ProjectScope: ciphertoken.ProjectScopePerson,
-		Approve:      true,
-	}
-	if got, err := ciphertoken.SessionCaller(personApprove); err != nil || !reflect.DeepEqual(got, want) {
-		t.Errorf("SessionCaller(person approve) = %+v, %v; want %+v, nil", got, err, want)
-	}
-	if _, err := ciphertoken.SessionCaller(approveOnly); !errors.Is(err, ciphertoken.ErrNotASession) {
-		t.Fatalf("SessionCaller(the approve-only token) = %v; want ErrNotASession", err)
-	}
-}

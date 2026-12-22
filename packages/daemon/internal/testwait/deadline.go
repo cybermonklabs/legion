@@ -33,7 +33,7 @@ import (
 // This is the one place it differs from a real deadline on purpose, whose Deadline never changes.
 //
 // A test clock that stands in for a production limit, budget or deadline, where the code under
-// test reads its end by context.Cause, its parent's end or Deadline, uses it (docs/testing.md).
+// test reads its end by context.Cause, its parent's end or Deadline, uses it (docs/testing/the-fixtures-a-test-takes-rather-than-copies.md).
 // PassedDeadline, beside it, is the smaller form a test uses to stop a child process where nothing
 // reads more than Done and Err. A clock built on context.WithCancelCause
 // keeps the cause but gives Err context.Canceled, which no real limit gives, so code that tells one

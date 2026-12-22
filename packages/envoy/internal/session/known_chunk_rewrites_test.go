@@ -52,7 +52,7 @@ func newRewriteRig(t *testing.T) rewriteRig {
 	bucketWarned = known.watch() == nil
 	requireKnownBucket(t, known, logs)
 	record := KnownSession{SessionID: "ses_known_rewritten", Topics: kvchunktest.Topics("rewritten", 400)}
-	if err := known.RecordWithin(testwait.Context(t), record); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), record, nil); err != nil {
 		t.Fatalf("record the session: %v", err)
 	}
 	row, ok := known.cached(record.SessionID)
@@ -71,7 +71,7 @@ func newRewriteRig(t *testing.T) rewriteRig {
 func (r rewriteRig) rewrite(t *testing.T, n, want int) {
 	t.Helper()
 	r.clock.set(r.clock.Now().Add(KnownSessionRefreshAge))
-	if err := r.known.RecordWithin(testwait.Context(t), r.record); err != nil {
+	if err := r.known.RecordWithin(testwait.Context(t), r.record, nil); err != nil {
 		t.Fatalf("rewrite %d: %v", n, err)
 	}
 	due := testwait.Until(t, fmt.Sprintf("the watcher to deliver the deletes of the %d chunks rewrite %d replaced", r.chunks, n), func() (int, bool) {
@@ -157,7 +157,7 @@ func TestAKnownSessionRecordOfAbout1Point2MBIsStoredInTwoChunksAndAnsweredWholeA
 		topics = append(topics, fmt.Sprintf("notifications.dispatch.issue.K-0.t%04d-%s", i, strings.Repeat("x", 3900)))
 	}
 	const sessionID = "ses_known_large"
-	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: topics}); err != nil {
+	if err := known.RecordWithin(testwait.Context(t), KnownSession{SessionID: sessionID, Topics: topics}, nil); err != nil {
 		t.Fatalf("record the session: %v", err)
 	}
 	row, ok := known.cached(sessionID)

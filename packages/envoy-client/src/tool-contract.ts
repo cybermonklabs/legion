@@ -113,7 +113,9 @@ const TOPIC_GUIDE =
   "one copy on your own inbox for each conflicting head, payload kind merge_state with repo, number, url, head_sha, base_ref, mergeable " +
   "and confirmed_at). Other GitHub: issue.<n>, issue.<n>.comment, " +
   "issue.<n>.mention, mention, push.branch.<name>, push.tag.<name>, workflow.<file>.<action> (only " +
-  "runs without an associated PR); slack.<team>.<channel>.message|mention and " +
+  "runs without an associated PR), ci.<event>.<action> (a CI delivery's body whole, where the listener " +
+  "publishes CI copies; only a topic that names ci receives one: github.<owner>.<repo>.> does not, " +
+  "github.<owner>.<repo>.ci.> does); slack.<team>.<channel>.message|mention and " +
   "slack.<team>.<channel>.thread.<ts>.message|mention; ghostwispr.<session>.<kind>; " +
   "whatsapp.<phone>.<jid>.<kind>; envoy.exceptions.<original-topic>.";
 
@@ -583,17 +585,24 @@ export function publishResultDetails(
 
 /**
  * The sessions an `envoy_sessions` call's `machine` argument names, which both hosts filter for
- * themselves: the listener's `/v1/sessions` takes no machine. A session answers for two machines:
- * `host`, where its process runs, and `machine_id`, the listener it registered through. A filter
- * naming either one is that machine's filter, so a hub's id (`envoy-hub`, `gke`) lists the
- * sessions registered through it. No filter — the argument absent or empty — lists them all.
+ * themselves: the listener's `/v1/sessions` takes no machine. A session answers for three
+ * machines: `host`, where its process runs, `machine_id`, the listener it registered through, and
+ * `machine_label`, the machine its launch named for people to find it under, where it named one.
+ * A filter naming any one of them is that machine's filter, so a hub's id (`envoy-hub`, `gke`)
+ * lists the sessions registered through it, and one owner's pod label lists that owner's pods. No
+ * filter — the argument absent or empty — lists them all.
  */
 export function sessionsOnMachine(
   sessions: readonly SessionInfo[],
   machine: string | undefined
 ): readonly SessionInfo[] {
   if (machine === undefined || machine === "") return sessions;
-  return sessions.filter((session) => session.host === machine || session.machine_id === machine);
+  return sessions.filter(
+    (session) =>
+      session.host === machine ||
+      session.machine_id === machine ||
+      session.machine_label === machine
+  );
 }
 
 // The specs are frozen module constants, so each operation's schema is built once and shared;

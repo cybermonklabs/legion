@@ -64,6 +64,8 @@ type stepRecordsRig struct {
 	github           *stepRecordsGitHub
 	issues           []walkIssue
 	claims           map[claim.Token]*stepClaimant
+	// sessions counts the session names newSession gave, which numbers each.
+	sessions atomic.Uint64
 	// reviews counts the reviews published, which numbers each.
 	reviews int
 	// waits names the claim of each agent's request that began its wait for the claim's machine
@@ -1480,7 +1482,7 @@ func (r *stepRecordsRig) workerOf(issue string, role claim.Role) *stepClaimant {
 	if model == "" {
 		model = stepRecordsModel
 	}
-	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: "ses_" + string(role) + "_" + randomSuffix(t)[:6], model: model,
+	c := &stepClaimant{r: r, token: token, issue: issue, tree: launch.Tree, role: role, session: r.newSession(string(role)), model: model,
 		setModel: model, bootToken: launch.BootToken, sh: dialCountingShim(t, address, launch.BootToken), prompts: make(chan shimwire.Prompt, 8)}
 	c.secret = c.register(launch.BootToken)
 	sh, d := c.sh, r.d
@@ -1519,7 +1521,7 @@ func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	t := c.r.t
 	t.Helper()
 	if launch.ResumeSessionFile != sessionFile(c.session) {
-		c.session = "ses_" + string(c.role) + "_" + randomSuffix(t)[:6]
+		c.session = c.r.newSession(string(c.role))
 	}
 	c.r.built.mu.Lock()
 	address := c.r.built.address
@@ -2072,6 +2074,14 @@ func (c *stepClaimant) register(bootToken string) string {
 
 // sessionFile is the file the agent registers for its Oh My Pi session.
 func sessionFile(session string) string { return "/sessions/" + session + ".jsonl" }
+
+// newSession is a session name for an agent named name that no other agent of the rig is given. The
+// daemon refuses a register whose session another of its claims recorded
+// (claim.SessionHeldRefusal), so the rig's count, not a random draw, keeps two claims of one role
+// apart; the random part keeps the names of two rigs apart.
+func (r *stepRecordsRig) newSession(name string) string {
+	return fmt.Sprintf("ses_%s_%d_%s", name, r.sessions.Add(1), randomSuffix(r.t)[:6])
+}
 
 // ready is the claimant's agent saying it is ready at generation, its launch's.
 func (c *stepClaimant) ready(generation uint64) {
