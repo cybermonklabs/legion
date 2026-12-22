@@ -543,7 +543,8 @@ func copyHandoffs(ctx context.Context, pool *store.Pool, history infraHistory) e
 // (legion_current), as the Legion state intake leaves the table: of the phase as each stretch
 // begins (and done at its close), the slot the issue holds from its implementer's stretch to its
 // close, so it waits for one while admitted, and each role's claim, working through its stretch and
-// idle once it ends, the value observed last, changed when it was observed.
+// idle once it ends, the value observed last. It leaves changed_at null, which every reader takes
+// as observed_at, so the load also writes a schema from before that column (main's schema).
 func copyCurrent(ctx context.Context, pool *store.Pool, history infraHistory) error {
 	type point struct{ issue, field string }
 	newest := map[point]int{}
@@ -554,11 +555,11 @@ func copyCurrent(ctx context.Context, pool *store.Pool, history infraHistory) er
 			if !at.After(rows[held][4].(time.Time)) {
 				return
 			}
-			rows[held] = []any{Project, issue, field, value, at, at}
+			rows[held] = []any{Project, issue, field, value, at}
 			return
 		}
 		newest[key] = len(rows)
-		rows = append(rows, []any{Project, issue, field, value, at, at})
+		rows = append(rows, []any{Project, issue, field, value, at})
 	}
 	for _, issue := range history.issues {
 		if !issue.observed {
@@ -579,5 +580,5 @@ func copyCurrent(ctx context.Context, pool *store.Pool, history infraHistory) er
 			observe(issue.key, legion.FieldSlot, "null", *issue.closed)
 		}
 	}
-	return copyRows(ctx, pool, "legion_current", []string{"project", "issue_key", "field", "value", "observed_at", "changed_at"}, pgx.CopyFromRows(rows))
+	return copyRows(ctx, pool, "legion_current", []string{"project", "issue_key", "field", "value", "observed_at"}, pgx.CopyFromRows(rows))
 }
