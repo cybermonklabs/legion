@@ -7,7 +7,7 @@ import (
 
 // The spec's R7 and R24: a task that merges and whose own pull request merged to main stands as merged
 // at its merge's gate, so its merge moves the issue to verifying also where the read of its own head
-// lacks an input; a merge into another issue's branch is no merge of the task's work. Each case is
+// lacks an input, regardless of the pull request's target branch. Each case is
 // field for field the Lean theorem of the same name in Cores/Workflow/Witnesses/MergedGate.lean, on
 // Step at a Settle; the cases of row 7b of Main9982.lean, no read is asked at a merged gate, are those
 // of Cores/Workflow/Witnesses/Main9982.lean.
@@ -78,10 +78,9 @@ func TestMergedGateTable(t *testing.T) {
 			start: mergedGateAt(mergedGateLacking, PullRequestOpen, false, mergedGatePull(PullRequestOpen, false)),
 			want:  Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
 			failed: &mergedGateFailed},
-		{name: "issue_base_lacking_returns", task: 1,
+		{name: "own_merge_to_another_branch_lacking_moves", task: 1,
 			start: mergedGateAt(mergedGateLacking, PullRequestMerged, true, mergedGatePull(PullRequestMerged, true)),
-			want:  Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
-			failed: &mergedGateFailed},
+			want:  Task{State: TaskVerifying, At: 2}, kinds: []EffectKind{EffectNotice, EffectTakeMerge, EffectEndStep}},
 		// Row 7b of Main9982.lean: m's own pull request merged, so its gate asks no read of its head; its
 		// merge takes the merge already made.
 		{name: "merged_unread_moves", start: mergedGateAt(nil, PullRequestMerged, false, merged), task: 1,
@@ -109,9 +108,8 @@ func TestMergedGateTable(t *testing.T) {
 					t.Errorf("take_merge names %v, task %s at %d; want o/r#7, m at 2", e.Merge, e.Step.Task, e.Step.Place)
 				}
 			}},
-		{name: "issue_base_passed_returns", start: cIssueBase, task: 1,
-			want: Task{State: TaskRunning, At: 1, Pass: 1}, kinds: []EffectKind{EffectOweTask, EffectOpen},
-			failed: &FailedInput{Task: "c", Place: 1, Input: "c", Head: "head-c", Lacking: ownHeadCarried}},
+		{name: "own_merge_to_another_branch_keeps_passed", start: cIssueBase, task: 1,
+			want: Task{State: TaskPassed, At: 1}, kinds: []EffectKind{}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()

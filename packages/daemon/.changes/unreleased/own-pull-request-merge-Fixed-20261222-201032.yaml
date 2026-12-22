@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A failed task's own merged pull request counts as merged work, regardless of its target branch. A late failure still records a defect without moving any step. The architect decides what a merge to a different branch means for the issue. Daemon contract entry `20261222201032` describes the change.
+time: 2026-12-22T20:10:32Z
+custom:
+  Issue: INFRA-3570

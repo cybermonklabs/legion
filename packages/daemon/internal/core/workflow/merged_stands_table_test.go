@@ -297,8 +297,7 @@ func TestMergedStandsTable(t *testing.T) {
 	linked := []PullRequest{msLinkedRejected}
 	b1 := msIntegration(PullRequestMerged, msDecision(DecisionApproved, "c1"), linked)
 	b1After, _ := Step(b1, NewReport(200, msReviewerReport("c", "c1", "rev-1")))
-	// m's own pull request merged into another issue's branch, which is no merge of its work (the
-	// spec's R24 at v105): the merged-gate port's onMainByOwnPullRequest.
+	// A merge reported for m's own pull request counts regardless of its target branch.
 	issueBase := msImplementing(PullRequestMerged, implTest, 2, Tester, "t", ReviewDecision{}, nil, true)
 	issueBase.PullRequest.MergedIntoIssueBase, issueBase.Tasks[0].PullMergedIntoIssueBase = true, true
 	for _, c := range []struct {
@@ -317,11 +316,9 @@ func TestMergedStandsTable(t *testing.T) {
 				"effect record_defect", "effect notice", "effect end_step task=m result=failed returnedTo=0"},
 			also: msDefects(Defect{Task: "m", Role: Tester, Head: "m1", Why: "Step 2 (tester) of task m of L-7 failed task m, " +
 				"whose work is already on main, so no return can take it back. Its report (record rec-test): tests fail"})},
-		// The control of row7_c1 the copy traced at s2 (row8-check.md: "m merged into another issue's
-		// branch (pullMergedIntoIssueBase): returned, which is correct (R24)"): m returns.
-		{name: "row7_c1_control_issue_base", start: issueBase, event: NewReport(200, msTesterReport("m", "m1", nil)),
-			want: []string{"task m: at=1 state=running wait= pass=1 pull=merged joinAttempt=0", "evidence m<-m fail",
-				"effect owe_task task=m place=1", "effect open", "effect notice", "effect end_step task=m result=failed returnedTo=1"}},
+		{name: "row7_c1_own_tester_merged_to_another_branch", start: issueBase, event: NewReport(200, msTesterReport("m", "m1", nil)),
+			want: []string{"task m: at=2 state=passed wait= pass=0 pull=merged joinAttempt=0", "evidence m<-m fail",
+				"effect record_defect", "effect notice", "effect end_step task=m result=failed returnedTo=0"}},
 		// Row 7 (c2), R7: m's own reviewer requests changes on m, whose own pull request merged. The
 		// request stands: m's defect is recorded, holding the review's report, and m goes past its review.
 		{name: "row7_c2_own_reviewer_merged",

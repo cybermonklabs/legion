@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
@@ -116,5 +117,31 @@ func TestALateReviewNamingMergedWorkKeepsItsAttestationWait(t *testing.T) {
 	settled, effects := Step(got, NewSettle(300))
 	if next := taskIn(t, settled, "c"); next.Pass != 0 || next.JoinAttempt != 1 || slices.Contains(effectKinds(effects), EffectJoin) {
 		t.Errorf("the next settle sent c back for its late failure: task %+v, effects %v", next, effectKinds(effects))
+	}
+}
+
+// Only the task's own merged pull request decides whether the late failure records a defect.
+func TestLateFailureUsesOwnMergeRatherThanBranchClassification(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, oldBranchFact string
+	}{
+		{name: "ordinary own merge", oldBranchFact: "{}"},
+		{name: "own merge classified as another issue's base", oldBranchFact: `{"PullMergedIntoIssueBase":true}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			start := lateReportState(false, true)
+			// Feed the old field as input so this case still runs when the field is removed.
+			if err := json.Unmarshal([]byte(tc.oldBranchFact), &start.Tasks[0]); err != nil {
+				t.Fatal(err)
+			}
+			report := msReviewerReport("c", "c1", "rec-late")
+			report.FailedTasks = []string{"a"}
+			_, effects := Step(start, NewReport(200, report))
+			if want := []EffectKind{EffectRecordDefect, EffectReportStep}; !slices.Equal(effectKinds(effects), want) {
+				t.Errorf("late review effects = %v, want %v", effectKinds(effects), want)
+			}
+		})
 	}
 }

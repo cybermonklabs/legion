@@ -464,12 +464,11 @@ func (e *Engine) mergeAttested(ctx context.Context, tx pgx.Tx, s *TaskScope) (bo
 	return e.passedHeadCurrent(ctx, tx, s.issue, stored, task, evidence)
 }
 
-// ownPullRequestMerged is whether task's own pull request merged as the issue's work, whoever merged
-// it (record.IssueMerged). A merge into another issue's branch is no such merge.
+// ownPullRequestMerged reports whether the task's own pull request merged, regardless of target branch.
 func (e *Engine) ownPullRequestMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task record.PlanTask) (bool, error) {
 	s, _ := scopeOn(issue, stored, task.Task)
 	pr, err := e.scopePullRequestRow(ctx, tx, s)
-	return err == nil && record.IssueMerged(pr), err
+	return err == nil && pr != nil && pr.State == record.PullRequestMerged, err
 }
 
 // onMain is whether task's work is already on main by either way R7 names: its own pull request
@@ -490,7 +489,7 @@ func (e *Engine) onMain(ctx context.Context, tx pgx.Tx, issue record.Issue, stor
 // task's branch holds its passed head (record.PassedHeadHeldOnBase). A run with no plan rows has no
 // passed head, so its own merge alone is read.
 func (e *Engine) ownWorkOnMain(ctx context.Context, tx pgx.Tx, s TaskScope, own *record.PullRequest) (bool, error) {
-	if record.IssueMerged(own) {
+	if own != nil && own.State == record.PullRequestMerged {
 		return true, nil
 	}
 	if s.plan == nil {

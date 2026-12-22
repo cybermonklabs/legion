@@ -122,6 +122,7 @@ go_library(
         "contract_20261220174136_installation-wide-github-credentials.go",
         "contract_20261221081853_child-start-after-signoff.go",
         "contract_20261221154702_working-copy-command.go",
+        "contract_20261222201032_own-pull-request-merge.go",
         "contracts.go",
         "controller.go",
         "controller_notice.go",

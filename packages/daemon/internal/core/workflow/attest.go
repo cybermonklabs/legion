@@ -200,13 +200,10 @@ func aTaskVerifies(tasks []Task) bool {
 	return slices.ContainsFunc(tasks, func(t Task) bool { return t.State == TaskVerifying })
 }
 
-// onMainByOwnPullRequest says whether t's work reached main by its own pull request having merged
-// to main, whoever merged it: merged (PullState), and not into another issue's branch
-// (PullMergedIntoIssueBase), which is no merge of the task's work (the spec's R24 at v105). It is
-// one of the two ways work reaches main (onMain), and the one the move into a merge reads
-// (takesMergeAtMove), since that move takes the task's own pull request's merge.
+// onMainByOwnPullRequest reads the merged state of the task's own pull request, regardless of its
+// target branch. The move into a merge also uses this fact (takesMergeAtMove).
 func onMainByOwnPullRequest(t Task) bool {
-	return t.PullState == PullRequestMerged && !t.PullMergedIntoIssueBase
+	return t.PullState == PullRequestMerged
 }
 
 // onMain says whether t's work is already on main, by either way R7 names ("it merged by itself, or

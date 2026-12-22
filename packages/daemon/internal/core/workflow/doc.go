@@ -80,16 +80,11 @@
 //     the issue's generation makes the join of JoinAttempt (record.Store.TaskBranchQueued), as a
 //     re-admission leaves the join wait it carries from a generation the issue left;
 //     PullState, PullHead and PullMergeForward, the pull request of its own branch and the record's
-//     merge-forward ask on it (as PullRequest.MergeForward); PullMergedIntoIssueBase, that the
-//     pull request merged into another issue's branch, which is no merge of the task's work
-//     (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge);
-//     and PassedHeadOnMain, that its last passed head is an ancestor of the head of its base, the
-//     branch its own pull request targets, the fact the loader reads with each task. Its work is
-//     on main (onMain) by either of two ways: its own pull request merged to main (PullState
-//     merged, not PullMergedIntoIssueBase), or a person merged that work outside Legion's merge
-//     (PassedHeadOnMain). Every rule of merged
-//     work below reads that one fact; the move that takes a merge (take_merge) reads the own pull
-//     request alone, since it takes that pull request's merge. PullRepo and PullNumber name that
+//     merge-forward ask on it (as PullRequest.MergeForward); and PassedHeadOnMain, that its last
+//     passed head is an ancestor of the head of its base, the branch its own pull request targets.
+//     Its work is on main (onMain) when its own pull request is merged, regardless of the target
+//     branch, or when the base holds its last passed head (PassedHeadOnMain). The move that takes
+//     a merge (take_merge) reads only the task's own pull request. PullRepo and PullNumber name that
 //     pull request (record.PullRequest.Repo and Number), which take_merge and tell_close_holds name.
 //     A LineStep is the phase it runs as, its Role, the Claim its start runs under, Implements,
 //     whether its plan step's recorded type is implementation, the type a return reads
@@ -729,7 +724,7 @@
 // accepting place is the owner's acceptance: it keeps a run of its role and claim with no entry,
 // not given, touches no row, raises no entry and owes no task; the phase-finished notice of the move
 // hands the architect the acceptance. A merging place takes a merge already made where T's own pull
-// request merged to main (PullState merged, not PullMergedIntoIssueBase), never the pull request
+// request is merged (PullState merged), never the pull request
 // PullRequest holds, and CloseHeld is false (the engine's
 // mergeClosesAtMove; where CloseHeld, the merger is owed as at any place, and after the move's
 // phase-finished notice tell_close_holds has the runner tell the owner what holds the close, as the
@@ -738,11 +733,7 @@
 // place and role is mooted as entry superseded; T stands verifying at its merge; MergerOwed is
 // whether a run of the merger given its task stands there, the highest entry (the engine's
 // mergedEntry); the move's phase-finished notice follows; and take_merge asks the runner to take the
-// merge. Where T's own pull request merged into another issue's branch (PullMergedIntoIssueBase), a
-// merging place starts no merger and takes nothing (the engine's startStandingStep): the row loses
-// its completion,
-// a task still owed there is mooted, T stands running at its merge with no entry raised and no task
-// owed, and the move's phase-finished notice follows.
+// merge.
 // A move holds the start of the place it reaches, entering nothing, in two cases, where from is the
 // phase T stood at:
 //   - The place is T's retro, or its merge on the line of the retro beside the merge, which holds

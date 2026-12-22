@@ -296,10 +296,8 @@ func reportTask(s workflow.State, r workflow.Report) string {
 // owner's retro and the holds of its retro already told, its needs, heads and joins, what its step
 // waits for, whether a running task's join wait has no task_branch row of the issue's generation and
 // the task's attempt to make it (JoinUnqueued, record.Store.TaskBranchQueued), the state and head
-// of its own pull request, whether it merged into another issue's branch
-// (record.PullRequest.MergedIntoIssueBase, which the engine decides when it records the merge), and
-// whether its base holds its passed head (PassedHeadOnMain): the base that pull request records,
-// else the one stored, the issue's plan, gives (record.StoredPlan.TaskBase, record.PlanTask.HeldOnBase).
+// of its own pull request, and whether its base holds its passed head (PassedHeadOnMain), using the
+// base that pull request records, else the plan's base (record.StoredPlan.TaskBase, record.PlanTask.HeldOnBase).
 func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, l line) (workflow.Task, error) {
 	steps, err := l.lineSteps(issue.Project, issue.Key)
 	if err != nil {
@@ -330,7 +328,7 @@ func (c Core) task(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *r
 	}
 	if pr != nil {
 		t.PullState, t.PullHead, t.PullMergeForward = string(pr.State), pr.HeadSHA, mergeForwardOf(pr.MergeForward)
-		t.PullMergedIntoIssueBase, t.PullRepo, t.PullNumber = pr.MergedIntoIssueBase, pr.Repo, int64(pr.Number)
+		t.PullRepo, t.PullNumber = pr.Repo, int64(pr.Number)
 	}
 	// The base holds the passed head while the answer of the read of the base is of the task's base
 	// now, the branch this pull request targets where the record holds its base, else the plan's

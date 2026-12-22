@@ -16,6 +16,7 @@ import (
 // The ways A's work is on main, and the control where it is not.
 const (
 	aMergedByItsPullRequest = "a's own pull request merged"
+	aMergedToAnotherBranch  = "a's own pull request merged to another issue's branch"
 	aPassedHeadOnTheBase    = "a's passed head on the base"
 	aNotOnMain              = "control: a not on main"
 )
@@ -83,9 +84,10 @@ func mergedFailCover(t *testing.T, onMain string, cMerged bool) (*attestationFix
 		return nil
 	})
 	switch onMain {
-	case aMergedByItsPullRequest:
+	case aMergedByItsPullRequest, aMergedToAnotherBranch:
 		pr := f.pulls["a"]
 		pr.State = record.PullRequestMerged
+		pr.MergedIntoIssueBase = onMain == aMergedToAnotherBranch
 		seedPR(t, f.pool, pr)
 	case aPassedHeadOnTheBase:
 		seedPassedHeadOnBase(t, f, "a", "head-a")
@@ -117,7 +119,7 @@ func signOffC(t *testing.T, f *attestationFixture, pr record.PullRequest) {
 // main holds B, and with it the gate, for ever, while the workflow core's cover lets them on.
 func TestAnAttestersFailOfWorkOnMainLetsTheInputItPassedFinish(t *testing.T) {
 	t.Parallel()
-	for _, onMain := range []string{aMergedByItsPullRequest, aPassedHeadOnTheBase, aNotOnMain} {
+	for _, onMain := range []string{aMergedByItsPullRequest, aMergedToAnotherBranch, aPassedHeadOnTheBase, aNotOnMain} {
 		t.Run(onMain, func(t *testing.T) {
 			t.Parallel()
 			f, pr := mergedFailCover(t, onMain, true)
@@ -151,7 +153,7 @@ func TestAnAttestersFailOfWorkOnMainLetsTheInputItPassedFinish(t *testing.T) {
 // that merges for ever on a fail of work on main.
 func TestAnAttestersFailOfWorkOnMainOpensItsOwnMergesGate(t *testing.T) {
 	t.Parallel()
-	for _, onMain := range []string{aMergedByItsPullRequest, aPassedHeadOnTheBase, aNotOnMain} {
+	for _, onMain := range []string{aMergedByItsPullRequest, aMergedToAnotherBranch, aPassedHeadOnTheBase, aNotOnMain} {
 		t.Run(onMain, func(t *testing.T) {
 			t.Parallel()
 			f, pr := mergedFailCover(t, onMain, false)
