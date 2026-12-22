@@ -807,9 +807,11 @@ func wtobWB24URINames(text string, _ int) bool {
 // :1770-1775 at W; noted by B's REST transport, githubapp/rest.go:140-144,163-167, and by W's
 // sendPartial, client.go:1722-1724, and requestVia's keepAnsweredLimit, :1410-1416,1424-1429), and
 // a transport, read or size failure as the request's own error (githubapp/rest.go:431-447 at B,
-// client.go:1700-1714 at W). B's result then hands a 5xx or 401 answer back with no error and a
-// limit as its RateLimitError where the call is not raw (rest.go:410-415), as the runs walk's
-// calls are not (listActionsPages, githubapp/pages.go:350). B builds a page's URI with
+// client.go:1700-1714 at W). B's transport notes an answer that is no limit where httpoutage.Is
+// names its status, a 408, a 429 or a 5xx, or it is a 401 (rest.go:163, httpoutage/httpoutage.go:25
+// at B); B's result then hands back every answer that is not a limit with no error (rest.go:415),
+// and a limit as its RateLimitError where the call is not raw (:412-413), as the runs walk's calls
+// are not (listActionsPages, githubapp/pages.go:350). B builds a page's URI with
 // url.Values.Encode (pageTarget and walkPages, githubapp/pages.go:59-80 at B) where W writes
 // created, per_page and page in that order (delivery/github_runs.go:265-266 at W). Where
 // B's text prints as many URIs as W's, each URI of B's whose path is W's at the same place takes W's
