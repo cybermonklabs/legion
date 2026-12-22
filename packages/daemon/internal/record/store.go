@@ -140,6 +140,14 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 	return marked, nil
 }
 
+func (s *Postgres) ProcessedOf(ctx context.Context, tx pgx.Tx, source string, eventIDs []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `select event_id from processed_events where source = $1 and event_id = any($2::text[])`, source, eventIDs)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
+}
+
 // issueColumns reads an empty ancestry as NULL, so a record with none scans as a nil Ancestry, as
 // it was written, and so an empty list of the children a wait was on, and a NULL view_of as "", an
 // issue that is a view on no ancestor; and it reads the priority column as it stands, Dispatch's
@@ -449,7 +457,7 @@ var handedOffSQL = builtSQL(("select issue.*, " + planTaskColumns +
 		" and f.handoff_commit <> '' and (f.completed_at = $2 or run.started_at is null or f.completed_at >= run.started_at)" +
 		" order by issue.key, plan_tasks.task"))
 
-func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
+func scanIssue(row scanner) (*Issue, error) {
 	var issue Issue
 	var phaseValue string
 	var generation int64
@@ -617,7 +625,7 @@ func scanIssue(ctx context.Context, row scanner) (*Issue, error) {
 	issue.ObservedStepRole = claim.Role(observedStepRole)
 	// Decode running steps only where the stored standing names a step.
 	if standsAtStep(PlacedAt(issue)) {
-		rows, planned, err := pods.DecodeRunning(ctx, running)
+		rows, planned, err := pods.DecodeRunning(running)
 		if err != nil {
 			return nil, fmt.Errorf("issue %s: %w", issue.Key, err)
 		}
@@ -658,7 +666,7 @@ func readStepRows(ctx context.Context, tx pgx.Tx, query builtSQL, what string, i
 	if err := tx.QueryRow(ctx, string(query), issue.Key, int64(issue.Generation)).Scan(&raw); err != nil {
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
-	rows, planned, err := pods.DecodeRunning(ctx, raw)
+	rows, planned, err := pods.DecodeRunning(raw)
 	if err != nil {
 		return nil, false, fmt.Errorf("read %s of %s at generation %d: %w", what, issue.Key, issue.Generation, err)
 	}
@@ -726,7 +734,7 @@ func (s *Postgres) TaskActsOf(ctx context.Context, tx pgx.Tx, project string) (m
 		if err := rows.Scan(&key, &raw); err != nil {
 			return nil, fmt.Errorf("read the task acts of %s: %w", project, err)
 		}
-		steps, _, err := pods.DecodeRunning(ctx, raw)
+		steps, _, err := pods.DecodeRunning(raw)
 		if err != nil {
 			return nil, fmt.Errorf("decode the task acts of %s: %w", key, err)
 		}

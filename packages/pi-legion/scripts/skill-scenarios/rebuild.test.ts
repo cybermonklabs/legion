@@ -2197,7 +2197,7 @@ test("rebuild requires world.pull and world.anchors at every moment but planning
   );
 });
 
-/** The deployment's one role beyond Legion's own, as a case of B3 gives it in `world.roles`. */
+/** A role this B3 case's repository defines through `world.roles`. */
 const securityReviewer = {
   name: "security-reviewer",
   type: "review",
@@ -2205,7 +2205,7 @@ const securityReviewer = {
 } as const;
 
 // Catches: a case of B3 whose world names its roles and not the fact that names them, so the
-// judge's input would not say what the case changed; a role the deployment could not define (a
+// judge's input would not say what the case changed; an invalid role (a
 // name of Legion's own or outside the step grammar, a type of no step, one named twice, a field a
 // role has not) taken; or roles taken at a moment whose owner plans nothing.
 test("rebuild takes world.roles at planning alone, each a role beyond Legion's own of a step's type, and only beside world.fact", () => {
@@ -2216,7 +2216,7 @@ test("rebuild takes world.roles at planning alone, each a role beyond Legion's o
   });
   const { fact: _fact, ...factless } = world;
   expect(() => RebuildCase.parse({ ...planningKase, world: factless })).toThrow(
-    "world.fact must name the one fact the case changed where world.roles gives the deployment's roles"
+    "world.fact must name the one fact the case changed where world.roles gives repository roles"
   );
   const accepted = (roles: unknown) =>
     RebuildCase.safeParse({ ...planningKase, world: { ...world, roles } }).success;

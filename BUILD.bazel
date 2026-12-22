@@ -35,6 +35,11 @@ load("//bazel/sh:defs.bzl", "step_test")
 # .github/scripts holds no Go source; its BUILD.bazel is written by hand, and Gazelle would rewrite
 # the order of that file's lists.
 # gazelle:exclude .github/scripts
+#
+# packages/envoy/infra/frontdoor-tailscale/servetest is a Go module of its own, outside go.work,
+# that requires tailscale.com, which no Bazel repository holds: only its image's build runs its
+# test (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile).
+# gazelle:exclude packages/envoy/infra/frontdoor-tailscale/servetest
 gazelle(name = "gazelle")
 
 # The Gazelle diff, which `bazel run --config=ci //:gazelle -- -mode=diff` gave before: gazelle

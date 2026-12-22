@@ -2808,11 +2808,6 @@
       "test": "TestLean_SettleDetermined_free_lastEffect"
     },
     {
-      "name": "Workflow.SettleDetermined.free_planRoles",
-      "module": "Cores.Workflow.SettleDetermined",
-      "test": "TestLean_SettleDetermined_free_planRoles"
-    },
-    {
       "name": "Workflow.SettleDetermined.free_ownArchitect",
       "module": "Cores.Workflow.SettleDetermined",
       "test": "TestLean_SettleDetermined_free_ownArchitect"
@@ -5176,11 +5171,6 @@
       "name": "Workflow.runsStep_iff",
       "module": "Cores.Workflow.SupersedingRules",
       "test": "TestLean_runsStep_iff"
-    },
-    {
-      "name": "Workflow.CaseRules.runsAt_rule",
-      "module": "Cores.Workflow.CaseRules",
-      "test": "TestLean_CaseRules_runsAt_rule"
     },
     {
       "name": "Workflow.CaseRules.runsAt_before",

@@ -561,9 +561,7 @@ func heldWorker(s State, pr PullRequest, at Phase) (string, bool) {
 	return worker, true
 }
 
-// holdReaches says whether a merge forward's hold goes to role (record.MergeForwardReaches): a role
-// of Legion's that works the head in the workspace every role shares, or one the deployment
-// defines.
+// holdReaches is whether a merge forward holds role while it uses the shared workspace head.
 func holdReaches(role string) bool {
 	switch role {
 	case Planner, Tester, Reviewer, Merger:

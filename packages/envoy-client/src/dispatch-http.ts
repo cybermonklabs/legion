@@ -874,7 +874,7 @@ function resultDryRunNoRouteRefusal(baseUrl: string, route: string): DispatchSer
     404,
     `Dispatch at ${urlForText(baseUrl, DISPATCH_URL_SETTING)} answered no route for ${route} each ` +
       "time the dry run was sent: this build is older than a result's dry run, so it cannot show " +
-      "the pull-request body line before the record. Nothing was recorded."
+      "the result line before the record. Nothing was recorded."
   );
 }
 
@@ -3067,7 +3067,7 @@ export class DispatchClient {
 
   /**
    * Records one result of one check of an issue's Verification document, and answers it beside
-   * the pull-request body line it implies. `issue` is the issue the result is recorded on; the
+   * the result line it implies. `issue` is the issue the result is recorded on; the
    * check may be one of an issue above it, and the result is recorded against that issue.
    */
   async recordResult(
@@ -3084,7 +3084,7 @@ export class DispatchClient {
 
   /**
    * The dry run of `recordResult`: Dispatch refuses the body as the record refuses it before it
-   * writes, and answers the pull-request body line the record would answer, recording nothing.
+   * writes, and answers the result line the record would answer, recording nothing.
    * An answer Dispatch kept no copy of is asked for again (`#writingNothing`).
    */
   async dryRunResult(issue: string, input: RecordCheckResultInput): Promise<CheckResultDryRun> {

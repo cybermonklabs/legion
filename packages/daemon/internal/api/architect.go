@@ -212,7 +212,7 @@ func (s *server) phaseWorkerGrant(w http.ResponseWriter, r *http.Request, id str
 }
 
 // isPhaseWorker says whether role works a phase of an issue: every role but the architect, Legion's
-// five workers and each role the deployment defines, which works the issue's step. It reads the
+// five workers and each role the issue's plan defines, which works the issue's step. It reads the
 // role, never the settings.
 func isPhaseWorker(role claim.Role) bool {
 	return claim.IsRole(role) && role != claim.RoleArchitect
@@ -2145,7 +2145,7 @@ func (s *server) acceptStatus(w http.ResponseWriter, r *http.Request, a acceptAc
 // whose set-back stands for the outbox to settle.
 var (
 	errQueueSetBack = errors.New("the request's set-back could not be queued")
-	errUnsettled    = errors.New("Dispatch did not settle the write under its key")
+	errUnsettled    = errors.New("Dispatch did not settle the write under its key") //nolint:staticcheck // ST1005: Dispatch is the service's proper name.
 )
 
 // keyedSendAttempts bounds how often one request is sent under its key within the act while
@@ -2915,8 +2915,7 @@ func validUUID(value string) bool {
 			}
 			continue
 		}
-		if !((character >= '0' && character <= '9') || (character >= 'a' && character <= 'f') ||
-			(character >= 'A' && character <= 'F')) {
+		if !strings.ContainsRune("0123456789abcdefABCDEF", character) {
 			return false
 		}
 	}

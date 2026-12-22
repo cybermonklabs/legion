@@ -217,9 +217,9 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	}
 	if req.Claim != "" || !op.controllerPassesHold {
 		view := m.View()
-		if req.Claim != "" && view.Claim.Role != role {
+		if req.Claim != "" && view.Role != role {
 			s.writeFailure(w, r, http.StatusConflict, "CLAIM_NOT_OF_ROLE", fmt.Sprintf(
-				"claim %s holds the role %s of %s, not %s: name the role it holds", token, view.Claim.Role, req.Issue, role))
+				"claim %s holds the role %s of %s, not %s: name the role it holds", token, view.Role, req.Issue, role))
 			release()
 			return claimTarget{}, false
 		}
@@ -239,13 +239,13 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 }
 
 // roleList is the roles a claim can be on as a refusal names them: Legion's six, in claim.Roles'
-// order, then ", or a role of this deployment", which stands for each role the deployment
-// defines, the role a claim of an issue's step is on. Those are the roles this door and the
-// operator's spawn route take (claim.IsRole); the list names none of the deployment's roles.
+// order, then ", or a role of the issue's plan", which stands for each role a plan defines, the
+// role a claim of a plan's step is on. Those are the roles this door takes (claim.IsRole); the list
+// names none of a plan's roles.
 func roleList() string {
 	names := make([]string, 0, len(claim.Roles))
 	for _, role := range claim.Roles {
 		names = append(names, string(role))
 	}
-	return strings.Join(names, ", ") + ", or a role of this deployment"
+	return strings.Join(names, ", ") + ", or a role of the issue's plan"
 }

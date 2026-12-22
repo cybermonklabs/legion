@@ -182,6 +182,7 @@ go_library(
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/agentstream",
@@ -712,9 +713,11 @@ go_test_part(
 # 0.1 s pause between readings (runs 20261221T060716Z-e429098076a0-f008 and
 # 20261221T060719Z-e429098076a0-eff0), and averaged 1.66 and 1.65 CPUs. So it reserves 2,900 MB,
 # that peak with a tenth more rounded up, and two CPUs.
+# Bound this target's service setup, tests, and cleanup without inheriting dispatch_test's hour.
 # keep
 go_test_part(
     name = "dispatch_merge_bot_runtime_test",
+    timeout = "long",
     of = "dispatch_test",
     args = [
         "-test.run",
@@ -732,6 +735,7 @@ go_test_part(
         "//packages/envoy/cmd/merge-window",
         "//packages/envoy/internal/dispatch/mergebot:testdata/main-record.json",
     ],
+    deadline = 600,
     env = {
         "DISPATCH_MERGE_BOT_RUNTIME_BUILDS": "$(rlocationpath :checkout_builds)",
         "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
@@ -995,7 +999,10 @@ dispatch_build_test(
     data = _CURRENT_DATA,
     deadline = 1800,
     declare = _CURRENT_DECLARE,
-    env = _CURRENT_ENV,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
     tag = "twobuild",
@@ -1022,6 +1029,7 @@ dispatch_build_test(
     },
     data = _TWO_BUILD_DATA,
     deadline = 1800,
+    env = {"DISPATCH_TEST_LAZY_TEMPLATES": "1"},
     env_inherit = ["GITHUB_SHA"],
     inner = ":dispatch_twobuild_inner",
     tag = "twobuild",
@@ -1064,6 +1072,7 @@ dispatch_build_test(
     data = [":dispatch_test_basebuild_head"],
     deadline = 1800,
     env = {
+        "DISPATCH_TEST_LAZY_TEMPLATES": "1",
         "ENVOY_TEST_BINARIES": json.encode({
             "binaries": [{
                 "flags": [
@@ -1101,7 +1110,10 @@ dispatch_build_test(
     data = _CURRENT_DATA,
     deadline = 1800,
     declare = _CURRENT_DECLARE,
-    env = _CURRENT_ENV,
+    env = dict(
+        _CURRENT_ENV,
+        DISPATCH_TEST_LAZY_TEMPLATES = "1",
+    ),
     inner = ":dispatch_twobuild_inner",
     services = ["postgres"],
     tag = "twobuild",
