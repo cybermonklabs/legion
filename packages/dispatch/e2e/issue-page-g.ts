@@ -1083,7 +1083,7 @@ const PROJECT = "ROW";
 /** The title the planner's session stamps on what it writes, which the registry does not list,
  *  so the page names it by this title alone. */
 export const PLANNER_TITLE = "Planner (issue layout)";
-export const plannerActor: Actor = {
+const plannerActor: Actor = {
   id: "issue-page-g-planner",
   kind: "session",
   origin: { session_title: PLANNER_TITLE },

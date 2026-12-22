@@ -1,6 +1,6 @@
 /**
- * The writing boxes the textarea list specs (`textarea-list-*.e2e.ts`,
- * `textarea-box-heights.e2e.ts`) drive: each box's name, how a row opens it, how a row sets and
+ * The writing boxes the textarea list specs (`textarea-list-*.e2e.ts`) drive: each box's name,
+ * how a row opens it, how a row sets and
  * reads its caret, and where its send goes and how a row reads what Dispatch stored or delivered
  * for it.
  */

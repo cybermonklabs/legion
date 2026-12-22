@@ -239,11 +239,11 @@ const parallelProjects = [
   {
     name: "webkit-iphone",
     testMatch: [
-      /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|decision-card-first-line|ask-header-at-width|inbox-phone|inbox|inbox-reading-pane)\.e2e\.ts$/,
+      /\/(?:agent-view|agent-view-settings|phone-conversation|delivery-live|live-socket|inbox-phone|inbox|inbox-reading-pane)\.e2e\.ts$/,
       /\/agent-attach-file\.e2e\.ts$/,
     ],
     grep: [
-      /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view|on a phone the decision card|the empty Request changes reason box/,
+      /on a phone the live view|a document-scrolling route|covers none of|a capped model name|the header shows the session's reported model|a tab holds one live socket for every live view/,
       webkitPhoneDeliveryRow,
       /on a phone the Inbox lists its first row/,
       /on a phone an opened item's card body starts/,

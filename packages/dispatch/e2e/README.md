@@ -319,12 +319,8 @@ of the stubbed layer alone needs no stack at all, since it addresses none:
 `bun run e2e:ask-card` builds the contracts and the web app, then runs the Rewrite, Define,
 menu and Quote reply specs in Chromium and the iPhone project against the real stack. CI runs
 these rows in the full lane's `chromium` and `iphone` projects.
-`e2e/ask-card-badge.e2e.ts` checks each surface of `SURFACES` and `ISSUE_PAGE_SURFACES` (`e2e/ask-card.ts`) at 1440 px and on the iPhone project's own screen.
-It also runs the reading-pane sequence at exactly 32rem of ask body and the Dashboard sequence at that width with a long stamped asker name inside `NoTooltips`.
-On the iPhone project, three more rows run the reading-pane sequence at a 700 px viewport, one each with a 12 px, a 16 px and a 20 px default font.
-Each sizes the ask body to exactly 32rem and asks through a session that acts for alice, with a token of its own.
-Each checks native touch queries, the 44 px control floors, the long timestamp, and the attribution.
-The rewrite badge follows who asked and when, on the timestamp's line, with the same header height and stable card content in every state.
+
+An ask card's header follows these rules, which `e2e/ask-header-sweep.e2e.ts` checks.
 Below 32rem of ask body, kind/state/copy occupy the first line and provenance starts below them, even without a badge.
 From 32rem, provenance starts below that first group too wherever one line cannot hold the kind, who asked and when at its least width, the widest state of the badge with its margin, and the label/copy group, each at the size the page draws it.
 The touch floor's 44 px boxes do not grow with the font, so they take more of a 32rem body at a small default font than at a large one.
@@ -344,14 +340,6 @@ A step that sizes a card header reads it once the first native rendering step af
 With `page.clock` installed, the reader uses Playwright's bound native `requestAnimationFrame` and `setTimeout`, not the clock's callbacks.
 Decision-block and record headers use CSS layout and need no frame wait.
 Outside `NoTooltips`, the asker/session group stays on one line and only time may add the next provenance line; an extra line cannot hide a reordered group.
-The spec measures room before Rewrite and does not use displacement.
-It includes the state/copy group and its reserved float.
-When the failed badge is hidden, every box returns to its position before Rewrite.
-When the badge is shown again, every box returns to its failed-state position.
-The badge rows hold the stand-in model's reply until they finish reading the pending badge, then release it and check the result.
-`e2e/ask-card-badge-narrow-phone.e2e.ts` holds every part of the top row inside the card on 320 px, 360 px and 390 px phones, and `e2e/ask-card-badge-notooltips.e2e.ts` holds the `NoTooltips` rows.
-Run them with `bun run e2e -- --project=chromium --project=iphone e2e/ask-card-badge.e2e.ts e2e/ask-card-badge-narrow-phone.e2e.ts e2e/ask-card-badge-notooltips.e2e.ts`.
-`e2e:ask-card:run` does not name them; the full lane runs them.
 
 `e2e/ask-card-define-ends.e2e.ts` checks Define under a model delayed by 40 seconds, model refusals of 429 and 500, a database insert delayed by 45 or 200 seconds, a refused insert, and a second press on the same word 35 seconds into the 200-second hold (check df2038f1, cases a–f and h).
 It also checks a model delayed by 20 seconds, past the page's 15-second try, while the database refuses every insert (case i).
@@ -1199,7 +1187,7 @@ The two rows in `e2e/conversation-page-boundary.e2e.ts` cover an arriving root d
 
 `e2e/deep-layout.e2e.ts` draws the seven documents named by `DEEP_DOCUMENTS` on an issue's spec, on version 1 of it and on a priority's description at 1280 by 720, and `e2e/shallow-layout.e2e.ts` opens every other corpus document as a stored version at each of 1280 by 720 and 390 by 844.
 Their head comments name each step, and `e2e/nesting-layout.ts` holds their readers.
-They and `e2e/margin-ask-layout.e2e.ts` run only in `chromium-layout`. CI divides the rows across `//packages/dispatch:e2e_layout_shard_1` and `//packages/dispatch:e2e_layout_shard_2`, apart from the other spec groups ([layout job](../../../.github/ci-notes/dispatch-browser.md#layout-job)). Each step or document has its own deadline within the Playwright test.
+They run only in `chromium-layout`. CI divides the rows across `//packages/dispatch:e2e_layout_shard_1` and `//packages/dispatch:e2e_layout_shard_2`, apart from the other spec groups ([layout job](../../../.github/ci-notes/dispatch-browser.md#layout-job)). Each step or document has its own deadline within the Playwright test.
 The deep rows attach a JSON record and screenshots under each row's output directory, and the shallow rows a JSON record.
 The shape comparisons keep heading levels and container boundaries, so replacing a heading level or merging sibling items changes the verdict.
 Reading rectangles can force layout inside skipped content without making its text visible.
@@ -1277,10 +1265,10 @@ as `_`, which that file's row of a name with spaces expects.
 `firefox-download-navigation` runs the one row of
 `e2e/shell.e2e.ts` that follows a Download link before a chunk fails. `webkit-iphone` runs the
 phone-layout rows of `e2e/agent-view.e2e.ts`, `e2e/agent-view-settings.e2e.ts`,
-`e2e/delivery-live.e2e.ts` and `e2e/decision-card-first-line.e2e.ts`, the rows of
+and `e2e/delivery-live.e2e.ts`, the rows of
 `e2e/phone-conversation.e2e.ts` that check what the Conversation's floating pills cover, the
 row of `e2e/live-socket.e2e.ts` that checks a tab holds one live socket for every live view,
-`e2e/ask-header-at-width.e2e.ts`'s row on the empty reason box and answer box, the phone
+the phone
 layout and interaction rows of `e2e/inbox-phone.e2e.ts`, `e2e/inbox-reading-pane.e2e.ts` and
 `e2e/inbox.e2e.ts`, and the touch chooser row of `e2e/agent-attach-file.e2e.ts`, selected by
 title, in WebKit with the iPhone 13 profile, since iOS Safari is the engine a phone opens those
@@ -2067,12 +2055,7 @@ parallel projects that name the ignore also leave these files out.
 The live view's phone layout (its keyboard cap, gutter and scroll locks), its model
 pill's ellipsis (the two engines lay out a flex child's min-width differently), the
 header's model and thinking pickers on a phone, what the Conversation's floating pills
-cover on a phone, the decision card's phone layout on Dashboard
-(`decision-card-first-line.e2e.ts`'s phone row), which WebKit lays out from its own flex and
-container-query engine, and the one-socket invariant also run in WebKit, the engine iOS
-Safari uses. So does an empty box that grows with its text, which WebKit sizes without its
-placeholder and the touch floor holds to one line: `ask-header-at-width`'s row on the empty
-reason box and answer box.
+cover on a phone, and the one-socket invariant also run in WebKit, the engine iOS Safari uses.
 `agent-view`'s empty-composer row checks that the actual textarea does not scroll with the phone keyboard up.
 The complete delivery-mode prefix stays visible while the footer and its picker are hidden.
 So do the nine phone Inbox rows (bar and chips, reading strip, keyboard and navigation),
@@ -2246,7 +2229,7 @@ another tab's sign-out on the lease that tab renews (`SIGN_OUT_RENEW_MS`,
 `SIGN_OUT_LEASE_MS`), which a secure context never reaches.
 
 `nestingLayoutProject`:
-`chromium-layout`, the one project of `e2e/deep-layout.e2e.ts`, `e2e/margin-ask-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
+`chromium-layout`, the one project of `e2e/deep-layout.e2e.ts` and `e2e/shallow-layout.e2e.ts`
 (`nestingLayoutSpecs`, e2e/configurations.ts), which `chromium`, `iphone`, `webkit` and `firefox` ignore.
 Each layout target runs a separate Playwright shard with four workers. The other spec groups do not select this project ([layout job](../../../.github/ci-notes/dispatch-browser.md#layout-job)).
 It stays in the default selection, unlike the `-alone`, view-switch timing and bus projects.
@@ -2299,7 +2282,7 @@ Each engine keeps the rows it ran. `heavy-bodies.e2e.ts` ran in `chromium`, `fir
 `nested-directive.e2e.ts` ran in `chromium` alone and runs in `chromium-alone` alone, as does
 `agent-workspace-timing.e2e.ts`, whose rows time the live view and the Agents page in the one
 engine the timed halves are claimed for (the untimed halves of those checks stay in `chromium`
-and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
+and `iphone`, in `agent-workspace-budget.e2e.ts` and `agents-window.e2e.ts`).
 `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
 conversation's wake after exercising the pane and subscription budget.
 `selection-in-view-cost.e2e.ts` runs only in `chromium-alone` too, the one engine whose task time

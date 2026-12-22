@@ -284,8 +284,7 @@ export const busSpecPattern = new RegExp(
  *  of `chromium`, `iphone`, `webkit` and `firefox`, so the files the one takes are the files the
  *  others drop. The tests that check that ownership read a listed row's file with this one value.
  *  The pattern matches a whole file name, after a `/` or at the start of the path. */
-export const nestingLayoutSpecs =
-  /(?:^|\/)(?:deep-layout|margin-ask-layout|shallow-layout)\.e2e\.ts$/;
+export const nestingLayoutSpecs = /(?:^|\/)(?:deep-layout|shallow-layout)\.e2e\.ts$/;
 
 /** The one project of `nestingLayoutSpecs`: the name `e2e/playwright.config.ts` gives it, the
  *  project the layout targets run, and one of the projects `e2e/harness-real-broker.ts` knows

@@ -419,8 +419,7 @@ export function readMarginCards(page: Page): Promise<Record<string, MarginCard>>
 
 /** Sets the page's `document.visibilityState`, as a tab put behind another and brought back,
  *  and tells the page as the browser does: `visibilitychange` on `document`, which bubbles to
- *  `window`, where TanStack's `focusManager` listens (`setHidden` of
- *  `e2e/question-map-load.e2e.ts`). */
+ *  `window`, where TanStack's `focusManager` listens. */
 export async function setHidden(page: Page, hidden: boolean): Promise<void> {
   await page.evaluate((hide) => {
     if (hide) {

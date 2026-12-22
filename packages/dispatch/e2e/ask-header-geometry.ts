@@ -56,7 +56,7 @@ export interface FieldReading {
 }
 
 /** What a header draws at one width: the reading every assertion of `ask-header-sweep.e2e.ts`
- *  and `ask-header-at-width.e2e.ts` is made on. */
+ *  is made on. */
 export interface Reading {
   /** Each failure of the checks `ask-header-sweep.e2e.ts`'s head names, and of `Drawn.alone`. */
   readonly failures: readonly string[];

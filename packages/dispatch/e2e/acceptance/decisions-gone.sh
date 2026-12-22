@@ -24,9 +24,8 @@
 #                                      packages/envoy/internal/dispatch/api/authorities_v2.go,
 #                                      packages/daemon/internal/pause/pause.go,
 #                                      packages/pi-shared/src/phase-reminder.ts,
-#                                      packages/pi-shared/src/session-activity.ts,
-#                                      packages/dispatch/README.md or
-#                                      packages/dispatch/e2e/issue-page-n-header.e2e.ts
+#                                      packages/pi-shared/src/session-activity.ts or
+#                                      packages/dispatch/README.md
 #     hit <path>:<n>: <line>           a production line that still spells one, which fails
 # Research records under docs/research/ are not production code: claim rows, recorded test
 # evidence and an inventory of an issue's documents as it stood, whose bytes are the evidence they
@@ -156,8 +155,7 @@ citing_path() {
   case "$1" in
     packages/envoy/cmd/listener/api.go | packages/envoy/internal/dispatch/api/authorities_v2.go | \
       packages/daemon/internal/pause/pause.go | packages/pi-shared/src/phase-reminder.ts | \
-      packages/pi-shared/src/session-activity.ts | packages/dispatch/README.md | \
-      packages/dispatch/e2e/issue-page-n-header.e2e.ts) return 0 ;;
+      packages/pi-shared/src/session-activity.ts | packages/dispatch/README.md) return 0 ;;
   esac
   return 1
 }
@@ -462,11 +460,6 @@ step_admission() {
     packages/dispatch/e2e/decision-change-key.e2e.ts)
       [[ "$bare" != "await openPreset(page, seeded.key, ${quoted_word});" ]] ||
         printf 'test material: the Decisions filter of the issue page' ;;
-    packages/dispatch/e2e/first-load-record.e2e.ts)
-      if [[ "$bare" == "${quoted_word}," && "$declaration" == TABS ]]; then
-        printf 'test material: the Decisions tab in the first-load measurements (TABS)'
-      fi
-      ;;
     # The issue page's views a switch from Plan is timed to: the Decisions view by its name.
     packages/dispatch/e2e/issue-page-view-ack.ts)
       if [[ "$bare" == "${quoted_word}," && "$declaration" == TIMED_VIEWS ]]; then
@@ -711,7 +704,6 @@ for admitted_text in "${admitted_texts[@]}"; do
 done
 # Appending a bare tab name outside its allowed declaration must leave a hit.
 plant_step packages/dispatch/e2e/issue-page-view-ack.ts "  $planted_word,"
-plant_step packages/dispatch/e2e/first-load-record.e2e.ts "  $planted_word,"
 # A valid view call or list must not hide a design-step list on the same line.
 plant_step packages/dispatch/e2e/decision-change-key.e2e.ts \
   "await openPreset(page, seeded.key, $planted_word); await registerGate(page, { steps: [$planted_word] });"

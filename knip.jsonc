@@ -116,8 +116,9 @@
         "web/src/__tests__/hold-read-answers.ts",
         // web/scripts/census/census.ts imports each group file it finds in web/scripts/census/groups.
         "web/scripts/census/groups/*.ts",
-        // README.md gives its command.
+        // README.md gives their commands.
         "scripts/expert-path/expert-path-timing.ts",
+        "scripts/search-speed.ts",
         // scripts/build-checks.sh.
         "web/scripts/today-chunks.ts",
         // web/scripts/page-weight.ts builds with it.

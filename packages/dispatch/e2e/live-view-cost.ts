@@ -1,12 +1,10 @@
-// The rig both halves of k11 run on (INFRA-812, R2; the Verification document's k11,
+// The rig k11's timed row runs on (INFRA-812, R2; the Verification document's k11,
 // dispatch://INFRA-812/artifact/verification-md): eight agents one person has pinned, each
 // seeded with a conversation at the stream's limit, which is the heaviest transcript a live
-// view can ever be handed. The untimed half of the check - how many agent subscriptions the
-// socket holds, how many conversations are drawn, the page's heap, and the negative control
-// with the sleep rule off - is `agent-view-cost.e2e.ts`, in `chromium`. The one timed claim -
-// a sleeping view at the stream's worst case comes back inside 1.2 seconds - is a row of
-// `agent-workspace-timing.e2e.ts`, in `chromium-alone` (D14), and both halves seed from here so
-// the figures each reads are of the same rig.
+// view can ever be handed. The untimed half of the check - how many conversations are drawn and
+// subscribed to - is `agent-workspace-budget.e2e.ts`'s; the one timed claim - a sleeping view at
+// the stream's worst case comes back inside 1.2 seconds - is a row of
+// `agent-workspace-timing.e2e.ts`, in `chromium-alone` (D14), which seeds from here.
 import { AGENT_STREAM_LIMITS } from "@legion/contracts";
 import { expect, type Locator, type Page } from "@playwright/test";
 
@@ -29,7 +27,7 @@ export const COST_RIG_IDS = [
 
 /** How many turns each rig's replay carries: the publisher's own cap, so a view that drew them
  *  all drew the most a session can ever answer with. */
-export const COST_RIG_TURNS = AGENT_STREAM_LIMITS.historyMessages;
+const COST_RIG_TURNS = AGENT_STREAM_LIMITS.historyMessages;
 
 /** A live session for the rail to pin. `last_seen` is taken when the row seeds, never at this
  *  module's scope, which a worker evaluates once and every later spec of that worker ages. */
