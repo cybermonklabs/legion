@@ -100,10 +100,12 @@ func TestCompiledDispatchAdmitsOnlyTheBrokerRosterReader(t *testing.T) {
 		t.Fatalf("%s is unset: the compiled server needs Postgres", storetest.DatabaseURLEnv)
 	}
 	const (
-		account = "system:serviceaccount:receipt:reader"
-		service = "receipt-worker"
-		member  = "roster-member@example.org"
-		path    = "/api/v2/projects/ACME/exclusion-roster"
+		account    = "system:serviceaccount:receipt:reader"
+		service    = "receipt-worker"
+		member     = "roster-member@example.org"
+		outsider   = "roster-outsider@example.org"
+		restricted = "roster-restricted@example.org"
+		path       = "/api/v2/projects/ACME/exclusion-roster"
 	)
 	broker := ciphertest.NewRig(t, ciphertest.WithExchangeReadAccounts(account+"="+service+"="+service))
 	proof := ciphertest.NewSigningKey(t)
@@ -130,8 +132,12 @@ func TestCompiledDispatchAdmitsOnlyTheBrokerRosterReader(t *testing.T) {
 	})
 	process.createProject(t, "ACME", "Acme")
 	if _, err := database.Pool.Exec(t.Context(), `
-		with owner as (insert into people (email, member_kind) values ($1, 'full') returning email)
-		update projects set visibility = 'private', owner = (select email from owner) where key = 'ACME'`, member); err != nil {
+		with people_seed as (
+			insert into people (email, member_kind)
+			values ($1, 'full'), ($2, 'full'), ($3, 'restricted') returning email
+		)
+		update projects set visibility = 'private', owner = (select email from people_seed where email = $1)
+		where key = 'ACME'`, member, outsider, restricted); err != nil {
 		t.Fatalf("prepare private roster: %v", err)
 	}
 	capture := &proofCapture{}
@@ -163,6 +169,8 @@ func TestCompiledDispatchAdmitsOnlyTheBrokerRosterReader(t *testing.T) {
 		status     int
 	}{
 		{"project owner", "SERVICE_CALLER_REQUIRED", asUser(member), http.StatusForbidden},
+		{"full member outside the project", "SERVICE_CALLER_REQUIRED", asUser(outsider), http.StatusForbidden},
+		{"restricted member outside the project", "SERVICE_CALLER_REQUIRED", asUser(restricted), http.StatusForbidden},
 		{"Kubernetes bearer listed for access answers", "UNAUTHORIZED",
 			http.Header{"Authorization": {"Bearer " + issuer.Mint(t, key, issuer.Claims(account, "dispatch"))}}, http.StatusUnauthorized},
 		{"unlisted Kubernetes bearer", "UNAUTHORIZED",
