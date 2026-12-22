@@ -176,6 +176,11 @@ func TestCommandApprovalRenewsLapsedMembership(t *testing.T) {
 				if !errors.As(err, &refusal) || refusal.Code != agentwire.CodeSignInUnavailable {
 					t.Fatalf("%s: got %v, want temporary sign-in refusal", stage, err)
 				}
+				if got := issuer.Refreshes(); got != refreshes {
+					t.Fatalf("%s: issuer got %d attempts before recovery, want %d", stage, got, refreshes)
+				}
+				// Refreshes counts the refused attempt as well as the later recovery.
+				refreshes++
 				requireMembership(stage, true)
 				w.unchanged(t, before)
 			}
