@@ -27,10 +27,12 @@ claude-envoy is the same design for Claude Code.
   a steer joins the queue a person's typed message waits in, which releases one per step, so cards would pile up ahead of the person.
   The exceptions are a startup-phase card (`src/card-wake.ts`) and an inert card, a steer handed only to a settled host (`src/unwritten-frames.ts`).
 
-- A `task` subagent's private address is an exact subject on its parent's consumer, so broker-bound pods do not need a new token to send or receive as a child.
-  The plugin advertises a child address only after the listener confirms support and accepts that subject.
-  A parked child can be revived on receipt as long as its parent still holds the address.
-  The parent registers the union of its own and its subagents' topics on its relay and uses each frame's stored subject to route it to the conversations that follow it.
+- A `task` subagent's private address is an exact subject on its parent's consumer, so broker-bound pods do not need a new token or connection.
+  The plugin advertises it only after the listener confirms support and accepts the subject.
+  The host's roster or transcript ancestry identifies the owning relay.
+  Worker-thread subagents use the main thread's relay through a process-local channel.
+  The parent can revive a parked child to deliver a reply.
+  The parent also routes ordinary topics to the main-thread conversations that follow them.
   Subagent interests are not restored as the parent's on resume.
 
 - A Legion controller is told every event delivered to its conversation; a person's Dispatch message is first checked against Dispatch's stored copy.
