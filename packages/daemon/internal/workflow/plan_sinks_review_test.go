@@ -16,14 +16,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// seedReviewOfB seeds LEGION-208 at reviewing on a plan of tasks a and b, each `implementer
-// reviewer` and each running at its reviewer's step, each with its own pull request (a's #44 at
-// head-a, b's #45 at head-b), and b's reviewer's run open at entry 1 under the claim of its agent,
-// reviewer-2. Where held, a and b are the plan's two tasks and no task needs either, so the plan
-// holds its issue for its unrecorded needs (record.SinksHold); else task c, `implementer`, needs a
-// and b and waits, so c alone is needed by no task and nothing holds the issue. The issue's copy is
-// written at reviewing with no hold, so the hold is the load's to write. It answers the engine,
-// logging to the answered log.
+// seedReviewOfB seeds LEGION-208 at reviewing on a plan of task a, `implementer tester`, running at
+// its tester's step, and task b, `implementer reviewer`, running at its reviewer's step, each with
+// its own pull request (a's #44 at head-a, b's #45 at head-b), and b's reviewer's run open at entry
+// 1 under the claim of its agent, reviewer-2. Each of a and b runs a step of its own role: two
+// tasks whose steps share a role share that role's phases row. Where held, a and b are the plan's
+// two tasks and no task needs either, so the plan holds its issue for its unrecorded needs
+// (record.SinksHold); else task c, `implementer`, needs a and b and waits, so c alone is needed by
+// no task and nothing holds the issue. The issue's copy is written at reviewing with no hold, so the
+// hold is the load's to write. It answers the engine, logging to the answered log.
 func seedReviewOfB(t *testing.T, held bool) (*pgxpool.Pool, *Engine, *lockedLog, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -31,10 +32,10 @@ func seedReviewOfB(t *testing.T, held bool) (*pgxpool.Pool, *Engine, *lockedLog,
 	logged := &lockedLog{}
 	engine.log = slog.New(slog.NewTextHandler(logged, nil))
 	root := stepRoot(t, pool, phase.Reviewing)
-	reviewing := func(id string, agents ...claim.Agent) planTask {
-		return planTask{id: id, steps: []string{"implementer", "reviewer"}, agents: agents, state: record.TaskRunning, place: stepPlace(2)}
+	tasks := []planTask{
+		{id: "a", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
+		{id: "b", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer-2", "reviewer-2"}, state: record.TaskRunning, place: stepPlace(2)},
 	}
-	tasks := []planTask{reviewing("a", "implementer", "reviewer"), reviewing("b", "implementer-2", "reviewer-2")}
 	if !held {
 		tasks = append(tasks, planTask{id: "c", steps: []string{"implementer"}, agents: []claim.Agent{"implementer-3"}, needs: []string{"a", "b"},
 			state: record.TaskWaiting})
@@ -84,13 +85,15 @@ func heldReviewsOf(t *testing.T, pool *pgxpool.Pool, key string) int {
 }
 
 // reviewTaken is what a request for changes on b's pull request leaves of b and its pull request:
-// b's state, place and counts, and what #45 has seen and decided.
+// b's state, place and counts, the review #45 has seen and the decision it holds, and the decision
+// b's reviewer's row holds.
 type reviewTaken struct {
 	state    record.TaskState
 	place    record.TaskPlace
 	counts   record.ReturnCounts
 	seen     record.ReviewOrder
 	decision *record.ReviewDecision
+	row      *record.ReviewDecision
 }
 
 // reviewTakenOf reads reviewTaken on key.
@@ -98,7 +101,8 @@ func reviewTakenOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string)
 	t.Helper()
 	b := tasksOf(t, pool, engine, key)["b"]
 	pr := pullRequestsOf(t, pool, key)[45]
-	return reviewTaken{state: b.State, place: b.Place, counts: b.Counts, seen: pr.ReviewSeen, decision: pr.ReviewDecision}
+	row, _ := record.StepRowOf(issuePhases(t, pool, key), claim.RoleReviewer, "b", 2)
+	return reviewTaken{state: b.State, place: b.Place, counts: b.Counts, seen: pr.ReviewSeen, decision: pr.ReviewDecision, row: row.Decision}
 }
 
 // A review of a pull request of an issue held for its plan's unrecorded needs is kept, and the
@@ -107,15 +111,16 @@ func reviewTakenOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string)
 // way it reaches the engine: GitHub's webhook of a person's review, and the review App's submission
 // by b's reviewer, which the review route applies with the daemon's record of it.
 //   - The control: on the plan whose c needs a and b, nothing holds the issue, and the review is
-//     taken at once: the core applies it, b goes back to its implementer's step, #45 has seen and
-//     decided it, and the hold keeps nothing.
+//     taken at once: the core applies it, b goes back to its implementer's step, #45 has seen it,
+//     and the hold keeps nothing.
 //   - Held: on the plan of a and b alone, the review is taken as a fact, and the core applies
 //     nothing of it: b stays at its reviewer's step, and the hold keeps the review, once, and logs
 //     one line. The same review delivered again while held is kept no second time. The version
 //     that keeps a and b and adds c, needing both, ends the hold and gives the review to the core:
-//     b stands where the control's review left it, with the control's counts, and #45 has seen and
-//     decided what the control's has, and the hold keeps nothing. The same review delivered once
-//     more after the hold is one event again for the core, and changes nothing.
+//     b stands where the control's review left it, with the control's counts, #45 has seen and
+//     holds what the control's does, b's reviewer's row holds the control's decision, and the hold
+//     keeps nothing. The same review delivered once more after the hold is one event again for the
+//     core, and changes nothing.
 //
 // The fault it catches is a review the core applied nothing of for the hold and that nothing kept:
 // it was lost, and the round it decides stood undecided after the version (its control: the
@@ -134,8 +139,8 @@ func TestAReviewOfAnIssueHeldForItsPlansNeedsIsTakenOnceByTheVersionThatEndsTheH
 			review := reviewOfB(t, controlRoot.Key, app)
 			mustTake(t, "the review on the plan whose needs are recorded", applyFacts(t, controlPool, controlEngine)("review", review))
 			want := reviewTakenOf(t, controlPool, controlEngine, controlRoot.Key)
-			if want.state != record.TaskRunning || want.place != stepPlace(1) || want.seen.ID != review.ID || want.decision == nil {
-				t.Fatalf("the control's review left b and #45 at %+v, want b running at its implementer's step and #45 having seen and decided review %d: the case's premise",
+			if want.state != record.TaskRunning || want.place != stepPlace(1) || want.seen.ID != review.ID {
+				t.Fatalf("the control's review left b and #45 at %+v, want b running at its implementer's step and #45 having seen review %d: the case's premise",
 					want, review.ID)
 			}
 			if n := heldReviewsOf(t, controlPool, controlRoot.Key); n != 0 || controlLog.lines(sinksHeldReviewLine) != 0 {
@@ -159,7 +164,7 @@ func TestAReviewOfAnIssueHeldForItsPlansNeedsIsTakenOnceByTheVersionThatEndsTheH
 			}
 
 			mustTake(t, "version 2, which ends the hold", apply("version-2", laterVersion(t, root.Key, root.Generation, 2,
-				keyed(t, "a", "", []string{"implementer", "reviewer"}), keyed(t, "b", "", []string{"implementer", "reviewer"}),
+				keyed(t, "a", "", []string{"implementer", "tester"}), keyed(t, "b", "", []string{"implementer", "reviewer"}),
 				keyed(t, "c", "", []string{"implementer"}, "a", "b"))))
 			if issue := issueOf(t, pool, engine, root.Key); issue.Hold != nil {
 				t.Fatalf("%s after version 2 stands %s, want no hold", root.Key, sinksSeen(t, pool, engine, root.Key))
