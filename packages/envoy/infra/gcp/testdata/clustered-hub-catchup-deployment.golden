@@ -84,6 +84,10 @@
               {
                 "name": "ENVOY_CATCHUP_LANDING_WAIT",
                 "value": "15s"
+              },
+              {
+                "name": "ENVOY_CATCHUP_DISPATCH_HEALTH_URL",
+                "value": "http://example-dispatch.dispatch.svc.cluster.local:8766/healthz"
               }
             ],
             "image": "example.invalid/envoy@sha256:00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
@@ -133,7 +137,7 @@
             "volumeMounts": [
               {
                 "mountPath": "/var/run/secrets/envoy",
-                "name": "catchup-seeds",
+                "name": "nats-token",
                 "readOnly": true
               }
             ]
@@ -141,7 +145,6 @@
         ],
         "enableServiceLinks": false,
         "securityContext": {
-          "fsGroup": 999,
           "runAsGroup": 999,
           "runAsNonRoot": true,
           "runAsUser": 999,
@@ -149,6 +152,7 @@
             "type": "RuntimeDefault"
           }
         },
+        "serviceAccountName": "envoy-nats-catchup",
         "terminationGracePeriodSeconds": 40,
         "topologySpreadConstraints": [
           {
@@ -179,30 +183,14 @@
         ],
         "volumes": [
           {
-            "name": "catchup-seeds",
+            "name": "nats-token",
             "projected": {
-              "defaultMode": 288,
               "sources": [
                 {
-                  "secret": {
-                    "items": [
-                      {
-                        "key": "seed",
-                        "path": "answer-seed"
-                      }
-                    ],
-                    "name": "envoy-catchup-answer-seed"
-                  }
-                },
-                {
-                  "secret": {
-                    "items": [
-                      {
-                        "key": "seed",
-                        "path": "store-seed"
-                      }
-                    ],
-                    "name": "envoy-catchup-store-seed"
+                  "serviceAccountToken": {
+                    "audience": "example-nats-audience",
+                    "expirationSeconds": 3600,
+                    "path": "nats-token"
                   }
                 }
               ]

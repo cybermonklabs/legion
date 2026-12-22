@@ -3,6 +3,7 @@ package gcp
 import (
 	"cmp"
 	"fmt"
+	"net/url"
 	"strconv"
 	"time"
 
@@ -38,6 +39,7 @@ const (
 	catchupPageBytesSetting         = "ENVOY_CATCHUP_PAGE_BYTES"
 	catchupDrainLimitSetting        = "ENVOY_CATCHUP_DRAIN_LIMIT"
 	catchupLandingWaitSetting       = "ENVOY_CATCHUP_LANDING_WAIT"
+	catchupDispatchHealthURLSetting = "ENVOY_CATCHUP_DISPATCH_HEALTH_URL"
 )
 
 const (
@@ -62,13 +64,6 @@ const (
 	clusteredHubCatchupCPU    = "500m"
 	clusteredHubCatchupMemory = "1Gi"
 
-	// The pod's one volume, which holds the two identities' seeds, each from its own Secret by
-	// reference, and the names of their files in it, which the two credential settings name at
-	// natsCredentialDir.
-	clusteredHubCatchupSeedVolume     = "catchup-seeds"
-	clusteredHubCatchupAnswerSeedFile = "answer-seed"
-	clusteredHubCatchupStoreSeedFile  = "store-seed"
-
 	// clusteredHubCatchupDrainLimitSeconds is the ENVOY_CATCHUP_DRAIN_LIMIT the component renders:
 	// the program's own default, the stored read's longest wait, which a drain ends at once, and
 	// the time to answer the requests in flight. The program's drain returns at this limit
@@ -90,22 +85,23 @@ const (
 )
 
 // ClusteredHubCatchupArgs are Envoy's catch-up service, envoy-catchup, which the hub runs as a
-// workload of its own: the image that carries it, its replicas, the two identities of the store
-// account it connects as, and the rows of its settings table the deployment chooses. The service
-// reaches NATS at the hub's client Service; the component renders that, the identities' seed
-// files, its health port and its drain limit itself.
+// workload of its own: the image that carries it, its replicas, the audience of the token its
+// ServiceAccount presents to NATS, and the rows of its settings table the deployment chooses. The
+// service reaches NATS at the hub's client Service; the component renders that, its
+// ServiceAccount and the token's file, its health port and its drain limit itself.
 type ClusteredHubCatchupArgs struct {
 	// A release's Envoy image, which carries envoy-catchup, pinned: <name>@sha256:<digest>.
 	Image string `pulumi:"image"`
 	// The number of replicas, at least 2. The queue's durable takes 32 times this count as its
 	// acknowledgement limit, so both read the one value the deployment gives.
 	Replicas int `pulumi:"replicas"`
-	// The answering identity, which takes the endpoints' requests and publishes only their answers,
-	// and the storage identity, which reads and writes the stores and publishes the frames: each
-	// the existing Secret in the hub's namespace, and the key in it, holding that user's nkey seed,
-	// which the component mounts by reference and never reads.
-	AnswerIdentity ClusteredHubCatchupIdentityArgs `pulumi:"answerIdentity"`
-	StoreIdentity  ClusteredHubCatchupIdentityArgs `pulumi:"storeIdentity"`
+	// The audience of the projected token of the service's own ServiceAccount, <name>-catchup,
+	// which each replica presents to the auth service as each kind's CONNECT user, from the file
+	// ENVOY_CATCHUP_NATS_TOKEN_FILE names: the broker's BROKER_NATS_K8S_AUDIENCE, whose
+	// BROKER_NATS_SERVICES lists that account as catch-up's two kinds. Required, and refused
+	// without authCallout, whose auth service alone admits a token, and holding whitespace or a
+	// control character anywhere, since the broker trims its own audience.
+	NatsAudience string `pulumi:"natsAudience"`
 	// The cap must be at least 2 and fit native.SessionContextsMaxIDs in the mailbox header.
 	ContextCap int `pulumi:"contextCap"`
 	// D, Q and R, each a Go duration such as 5m: ENVOY_CATCHUP_READ_BOUND,
@@ -131,6 +127,11 @@ type ClusteredHubCatchupArgs struct {
 	// landing_wait, ENVOY_CATCHUP_LANDING_WAIT, a Go duration of at least 1ms. Unset, the variable is
 	// unset and the program takes its default.
 	LandingWait *string `pulumi:"landingWait,optional"`
+	// The /healthz of the stack's Dispatch, ENVOY_CATCHUP_DISPATCH_HEALTH_URL, whose report of the
+	// native removal step the program reads before it serves: an absolute http or https URL with a
+	// host and no user, such as http://<hostname>.dispatch.svc.cluster.local:8766/healthz. Unset,
+	// the variable is unset and the program takes the step as off.
+	DispatchHealthUrl *string `pulumi:"dispatchHealthUrl,optional"`
 }
 
 // Annotate names the type gcp:ClusteredHubCatchup in the schema, for the reason NATSUserArgs's
@@ -139,28 +140,14 @@ func (c *ClusteredHubCatchupArgs) Annotate(a infer.Annotator) {
 	a.SetToken("gcp", "ClusteredHubCatchup")
 }
 
-// ClusteredHubCatchupIdentityArgs is one identity of the catch-up service: the existing Kubernetes
-// Secret in the hub's namespace, and the key in it, holding that NATS user's nkey seed. It is a
-// reference, so no input of the stack holds the seed, and a seed written in either field is
-// refused, naming the field.
-type ClusteredHubCatchupIdentityArgs struct {
-	SeedSecretName string `pulumi:"seedSecretName"`
-	SeedSecretKey  string `pulumi:"seedSecretKey"`
-}
-
-// Annotate names the type gcp:ClusteredHubCatchupIdentity in the schema, for the reason
-// NATSUserArgs's gives.
-func (i *ClusteredHubCatchupIdentityArgs) Annotate(a infer.Annotator) {
-	a.SetToken("gcp", "ClusteredHubCatchupIdentity")
-}
-
 // clusteredHubCatchup is the resolved catch-up service, nil without one: its image, its replicas,
-// its two identities' Secrets, and env, its environment as NAME=value in the table's order.
+// the audience of its projected token, and env, its environment as NAME=value in the table's
+// order.
 type clusteredHubCatchup struct {
-	image         string
-	replicas      int
-	answer, store ClusteredHubCatchupIdentityArgs
-	env           []string
+	image        string
+	replicas     int
+	natsAudience string
+	env          []string
 }
 
 // catchupSeedFields are the paths and values of the catch-up service's plain string inputs, none
@@ -170,11 +157,7 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 		return nil
 	}
 	fields := []struct{ path, value string }{
-		{"catchup.image", c.Image},
-		{"catchup.answerIdentity.seedSecretName", c.AnswerIdentity.SeedSecretName},
-		{"catchup.answerIdentity.seedSecretKey", c.AnswerIdentity.SeedSecretKey},
-		{"catchup.storeIdentity.seedSecretName", c.StoreIdentity.SeedSecretName},
-		{"catchup.storeIdentity.seedSecretKey", c.StoreIdentity.SeedSecretKey},
+		{"catchup.image", c.Image}, {"catchup.natsAudience", c.NatsAudience},
 	}
 	for _, d := range []struct {
 		path  string
@@ -182,7 +165,7 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 	}{
 		{"catchup.readBound", c.ReadBound},
 		{"catchup.maxQueueAge", c.MaxQueueAge}, {"catchup.responseThreshold", c.ResponseThreshold},
-		{"catchup.landingWait", c.LandingWait},
+		{"catchup.landingWait", c.LandingWait}, {"catchup.dispatchHealthUrl", c.DispatchHealthUrl},
 	} {
 		if d.value != nil {
 			fields = append(fields, struct{ path, value string }{d.path, *d.value})
@@ -192,14 +175,15 @@ func catchupSeedFields(c *ClusteredHubCatchupArgs) []struct{ path, value string 
 }
 
 // newClusteredHubCatchup resolves the catch-up service: nil without catchup. It refuses, each a
-// core.InputError naming the input, an image not pinned by digest, fewer than two replicas, an
-// identity's Secret name that is no DNS subdomain or key that is no Secret's key, a context cap
-// below two or above native.SessionContextsMaxIDs, a duration that is not a Go duration at or above
-// its row's minimum, a page bound below one byte, and the sender limit core.CheckSenderLimit
-// refuses. The rule across rows, Q + 2S + D + 1 minute below R, is the program's to hold when it
-// starts: it reads its defaults for the rows left unset, and R's is the export list's, which this
-// module does not import. A seed in any plain string input is clusteredHubSeededInput's to refuse,
-// before any of these.
+// core.InputError naming the input, an image not pinned by digest, fewer than two replicas, no
+// natsAudience, one without authCallout or one checkNatsAudience refuses, a context cap below two
+// or above native.SessionContextsMaxIDs, a duration that is not a Go duration at or above its row's
+// minimum, a page bound below one byte, the sender limit core.CheckSenderLimit refuses, and a
+// dispatchHealthUrl that is not an absolute http or https URL with a host and no user. The rule
+// across rows, Q + 2S + D + 1 minute below R, is the program's to hold when it starts: it reads its
+// defaults for the rows left unset, and R's is the export list's, which this module does not
+// import. A seed in any plain string input is clusteredHubSeededInput's to refuse, before any of
+// these.
 //
 // The environment holds the rows in the table's order: the hub's client Service as the store
 // account's servers, the token file at natsTokenFile, the health port, the context cap and the
@@ -216,16 +200,15 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 		return nil, core.InputErrorf("catchup.replicas", "catchup.replicas %d must be at least %d: the catch-up service runs as two or more replicas, so the requests of a replica that stops are taken by another at once",
 			c.Replicas, clusteredHubCatchupMinReplicas)
 	}
-	for _, id := range []struct {
-		path     string
-		identity ClusteredHubCatchupIdentityArgs
-	}{{"catchup.answerIdentity", c.AnswerIdentity}, {"catchup.storeIdentity", c.StoreIdentity}} {
-		if !dnsSubdomain(id.identity.SeedSecretName) {
-			return nil, core.InputErrorf(id.path+".seedSecretName", "%s.seedSecretName %q must be a DNS subdomain, the name of a Secret in namespace %s", id.path, id.identity.SeedSecretName, s.namespace)
-		}
-		if !isSecretKey(id.identity.SeedSecretKey) {
-			return nil, core.InputErrorf(id.path+".seedSecretKey", "%s.seedSecretKey %q must match %s", id.path, id.identity.SeedSecretKey, secretKeyRule)
-		}
+	if c.NatsAudience == "" {
+		return nil, core.InputErrorf("catchup.natsAudience", "catchup.natsAudience is required: each catch-up replica connects to NATS with a projected token of its ServiceAccount %s for that audience, the broker's BROKER_NATS_K8S_AUDIENCE, and holds no seed",
+			clusteredHubCatchupName(s.name))
+	}
+	if args.AuthCallout == nil {
+		return nil, core.InputErrorf("catchup.natsAudience", "catchup.natsAudience is set without authCallout: catch-up presents its projected ServiceAccount token for natsAudience to the auth service, which only a hub with authCallout asks about a connection")
+	}
+	if err := checkNatsAudience("catchup.natsAudience", c.NatsAudience); err != nil {
+		return nil, err
 	}
 	if c.ContextCap < clusteredHubCatchupMinContextCap {
 		return nil, core.InputErrorf("catchup.contextCap", "catchup.contextCap %d must be at least %d: %s, the most contexts one session holds at once, which envoy-catchup requires",
@@ -296,7 +279,18 @@ func newClusteredHubCatchup(args *ClusteredNatsHubArgs, s clusteredHubSettings) 
 		}
 		env = append(env, catchupLandingWaitSetting+"="+*c.LandingWait)
 	}
-	return &clusteredHubCatchup{image: c.Image, replicas: c.Replicas, answer: c.AnswerIdentity, store: c.StoreIdentity, env: env}, nil
+	// envoy-catchup refuses to start on any other address, so the component refuses it rather than
+	// render pods that exit at start. The refusal does not quote the value: a URL with a user can
+	// carry a password.
+	if c.DispatchHealthUrl != nil {
+		address, err := url.Parse(*c.DispatchHealthUrl)
+		if err != nil || (address.Scheme != "http" && address.Scheme != "https") || address.Host == "" || address.User != nil {
+			return nil, core.InputErrorf("catchup.dispatchHealthUrl", "catchup.dispatchHealthUrl must be an absolute http or https URL with a host and no user, such as http://<hostname>.dispatch.svc.cluster.local:8766/healthz: envoy-catchup reads it as %s and refuses to start on any other",
+				catchupDispatchHealthURLSetting)
+		}
+		env = append(env, catchupDispatchHealthURLSetting+"="+*c.DispatchHealthUrl)
+	}
+	return &clusteredHubCatchup{image: c.Image, replicas: c.Replicas, natsAudience: c.NatsAudience, env: env}, nil
 }
 
 // clusteredHubCatchupSelector is the selector labels of the catch-up pods: what their Deployment
@@ -312,19 +306,10 @@ func clusteredHubCatchupSelector(release string) map[string]string {
 	}
 }
 
-// clusteredHubCatchupName is the name of the catch-up service's Deployment, PodMonitoring and
-// PodDisruptionBudget.
+// clusteredHubCatchupName is the name of the catch-up service's ServiceAccount, Deployment,
+// PodMonitoring and PodDisruptionBudget.
 func clusteredHubCatchupName(release string) string {
 	return release + "-catchup"
-}
-
-// clusteredHubCatchupSeed is the projection of one identity's seed into the pod's seed volume:
-// key of the identity's Secret as file.
-func clusteredHubCatchupSeed(identity ClusteredHubCatchupIdentityArgs, file string) corev1.VolumeProjectionArgs {
-	return corev1.VolumeProjectionArgs{Secret: &corev1.SecretProjectionArgs{
-		Name:  pulumi.String(identity.SeedSecretName),
-		Items: corev1.KeyToPathArray{corev1.KeyToPathArgs{Key: pulumi.String(identity.SeedSecretKey), Path: pulumi.String(file)}},
-	}}
 }
 
 // clusteredHubCatchupProbe is an HTTP probe of the program's path on its health port, which
@@ -339,12 +324,15 @@ func clusteredHubCatchupProbe(path string, failures int) *corev1.ProbeArgs {
 }
 
 // clusteredHubCatchupPod is a catch-up pod: envoy-catchup, which the image's entrypoint is not,
-// as clusteredHubTailnetUID, the uid the Envoy image's own user has, under the pod's own fsGroup,
-// which the seed volume's files take as their group with mode clusteredHubListenerSeedMode, for
-// the reason that mode gives; the settings table as its environment; its health port named for
-// the scrape; liveness on /healthz after a minute of failures and readiness on /readyz after 30
-// s; and a grace of clusteredHubCatchupGraceSeconds. The pod mounts no ServiceAccount token: the
-// program calls no Kubernetes API. The replicas spread one per node and one per zone, held hard,
+// as clusteredHubTailnetUID, the uid the Envoy image's own user has, and as the service's own
+// ServiceAccount (clusteredHubCatchupName), of which the pod projects one token, for natsAudience,
+// read-only at natsCredentialDir (natsTokenCredential), which ENVOY_CATCHUP_NATS_TOKEN_FILE names
+// and which each replica presents to the auth service as each kind's CONNECT user. The pod
+// automounts no API token, since the program calls no Kubernetes API, and takes nothing from a
+// Secret, since while a project is private the hub refuses every static user. It takes the
+// settings table as its environment, names its health port for the scrape, fails liveness on
+// /healthz after a minute of failures and readiness on /readyz after 30 s, and has a grace of
+// clusteredHubCatchupGraceSeconds. The replicas spread one per node and one per zone, held hard,
 // with minDomains the lesser of the replicas and 3, so a node or zone outage takes one replica,
 // as the tailnet hosts spread.
 func clusteredHubCatchupPod(s clusteredHubSettings) corev1.PodSpecArgs {
@@ -358,13 +346,15 @@ func clusteredHubCatchupPod(s clusteredHubSettings) corev1.PodSpecArgs {
 	}
 	zone := spread("topology.kubernetes.io/zone")
 	zone.MinDomains = pulumi.Int(min(c.replicas, 3))
-	security := restrictedPodSecurity(clusteredHubTailnetUID)
-	security.FsGroup = pulumi.Int(clusteredHubTailnetUID)
+	// natsTokenCredential's variable is the listener's NATS_SERVICE_TOKEN_FILE; envoy-catchup reads
+	// the same file through ENVOY_CATCHUP_NATS_TOKEN_FILE, which c.env holds.
+	_, token := natsTokenCredential(c.natsAudience)
 	pod := corev1.PodSpecArgs{
+		ServiceAccountName:            pulumi.String(clusteredHubCatchupName(s.name)),
 		AutomountServiceAccountToken:  pulumi.Bool(false),
 		EnableServiceLinks:            pulumi.Bool(false),
 		TerminationGracePeriodSeconds: pulumi.Int(clusteredHubCatchupGraceSeconds),
-		SecurityContext:               security,
+		SecurityContext:               restrictedPodSecurity(clusteredHubTailnetUID),
 		TopologySpreadConstraints:     corev1.TopologySpreadConstraintArray{zone, spread("kubernetes.io/hostname")},
 		Containers: corev1.ContainerArray{corev1.ContainerArgs{
 			Name: pulumi.String("catchup"), Image: pulumi.String(c.image),
@@ -373,24 +363,13 @@ func clusteredHubCatchupPod(s clusteredHubSettings) corev1.PodSpecArgs {
 			Ports: corev1.ContainerPortArray{corev1.ContainerPortArgs{
 				Name: pulumi.String(clusteredHubCatchupMetricsPortName), ContainerPort: pulumi.Int(clusteredHubCatchupHealthPort),
 			}},
-			Resources: resources(clusteredHubCatchupCPU, clusteredHubCatchupMemory),
-			VolumeMounts: corev1.VolumeMountArray{corev1.VolumeMountArgs{
-				Name: pulumi.String(clusteredHubCatchupSeedVolume), MountPath: pulumi.String(natsCredentialDir), ReadOnly: pulumi.Bool(true),
-			}},
+			Resources:       resources(clusteredHubCatchupCPU, clusteredHubCatchupMemory),
+			VolumeMounts:    corev1.VolumeMountArray{natsCredentialMount(token)},
 			LivenessProbe:   clusteredHubCatchupProbe("/healthz", 6),
 			ReadinessProbe:  clusteredHubCatchupProbe("/readyz", 3),
 			SecurityContext: restrictedContainerSecurity(),
 		}},
-		Volumes: corev1.VolumeArray{corev1.VolumeArgs{
-			Name: pulumi.String(clusteredHubCatchupSeedVolume),
-			Projected: &corev1.ProjectedVolumeSourceArgs{
-				DefaultMode: pulumi.Int(clusteredHubListenerSeedMode),
-				Sources: corev1.VolumeProjectionArray{
-					clusteredHubCatchupSeed(c.answer, clusteredHubCatchupAnswerSeedFile),
-					clusteredHubCatchupSeed(c.store, clusteredHubCatchupStoreSeedFile),
-				},
-			},
-		}},
+		Volumes: corev1.VolumeArray{token},
 	}
 	if s.priorityClassName != "" {
 		pod.PriorityClassName = pulumi.String(s.priorityClassName)
@@ -400,13 +379,22 @@ func clusteredHubCatchupPod(s clusteredHubSettings) corev1.PodSpecArgs {
 
 // registerClusteredHubCatchup registers the catch-up service, each object the component's child
 // on its Kubernetes provider (opts), in the hub's namespace and all under one name
-// (clusteredHubCatchupName): the Deployment, rolled with maxUnavailable 0 and maxSurge 1, so a
-// rollout never runs fewer replicas than the input gives, waiting on classRead, the priority class
-// read, when there is one; the PodMonitoring through which Google Managed Prometheus scrapes each
-// pod's metrics port every 30 s; and the PodDisruptionBudget, which lets one replica go at a time.
-// The hub pods' NetworkPolicy admits the catch-up pods to NATS (clusteredHubIngress).
+// (clusteredHubCatchupName): the ServiceAccount the pods run as, which automounts no token and of
+// which each pod projects one, its NATS credential (clusteredHubCatchupPod); the Deployment,
+// rolled with maxUnavailable 0 and maxSurge 1, so a rollout never runs fewer replicas than the
+// input gives, waiting on the account and on classRead, the priority class read, when there is
+// one; the PodMonitoring through which Google Managed Prometheus scrapes each pod's metrics port
+// every 30 s; and the PodDisruptionBudget, which lets one replica go at a time. The hub pods'
+// NetworkPolicy admits the catch-up pods to NATS (clusteredHubIngress).
 func registerClusteredHubCatchup(ctx *pulumi.Context, s clusteredHubSettings, classRead []pulumi.Resource, opts ...pulumi.ResourceOption) error {
 	name := clusteredHubCatchupName(s.name)
+	account, err := corev1.NewServiceAccount(ctx, name, &corev1.ServiceAccountArgs{
+		Metadata:                     objectMeta(name, s.namespace),
+		AutomountServiceAccountToken: pulumi.Bool(false),
+	}, opts...)
+	if err != nil {
+		return err
+	}
 	pods := pulumi.ToStringMap(clusteredHubCatchupSelector(s.name))
 	if _, err := appsv1.NewDeployment(ctx, name, &appsv1.DeploymentArgs{
 		Metadata: objectMeta(name, s.namespace),
@@ -422,7 +410,7 @@ func registerClusteredHubCatchup(ctx *pulumi.Context, s clusteredHubSettings, cl
 				Spec:     clusteredHubCatchupPod(s),
 			},
 		},
-	}, append(opts, pulumi.DependsOn(classRead))...); err != nil {
+	}, append(opts, pulumi.DependsOn(append([]pulumi.Resource{account}, classRead...)))...); err != nil {
 		return err
 	}
 	if _, err := apiextensions.NewCustomResource(ctx, name, &apiextensions.CustomResourceArgs{
@@ -437,7 +425,7 @@ func registerClusteredHubCatchup(ctx *pulumi.Context, s clusteredHubSettings, cl
 	}, opts...); err != nil {
 		return err
 	}
-	_, err := policyv1.NewPodDisruptionBudget(ctx, name, &policyv1.PodDisruptionBudgetArgs{
+	_, err = policyv1.NewPodDisruptionBudget(ctx, name, &policyv1.PodDisruptionBudgetArgs{
 		Metadata: objectMeta(name, s.namespace),
 		Spec: &policyv1.PodDisruptionBudgetSpecArgs{
 			MaxUnavailable: pulumi.Int(1),

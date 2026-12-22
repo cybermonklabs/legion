@@ -535,9 +535,6 @@ func TestClusteredNatsHubHasASeedRowForEveryStringInput(t *testing.T) {
 				reflect.TypeFor[*gcp.ClusteredHubCatchupArgs]():
 				names = append(names, stringFields(f.Type.Elem(), prefix+name+".")...)
 				continue
-			case reflect.TypeFor[gcp.ClusteredHubCatchupIdentityArgs]():
-				names = append(names, stringFields(f.Type, prefix+name+".")...)
-				continue
 			}
 			names = append(names, prefix+name)
 		}

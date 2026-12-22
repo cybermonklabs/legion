@@ -276,9 +276,10 @@ to Envoy's session listener, which the hub runs as a workload of its own. It hol
 its users and their grants unchanged;
 [The clustered hub](docs/nats-hub.md#the-clustered-hub-gcpclusterednatshub) in `docs/nats-hub.md`
 says how running and updating it differ from the VM, and what its metrics are. The cluster, the
-namespace, the priority class, the Tailscale Service, and the listener's seed or, for a listener
-with `natsAudience`, its entry in the broker's `BROKER_NATS_SERVICES`, are the consumer's; the
-component creates none of them (see [Before the first deployment](#before-the-first-deployment)).
+namespace, the priority class, the Tailscale Service, the listener's seed or, for a listener
+with `natsAudience`, its entry in the broker's `BROKER_NATS_SERVICES`, and with `catchup` the
+entries there of catch-up's two kinds, are the consumer's; the component creates none of them (see
+[Before the first deployment](#before-the-first-deployment)).
 
 A hub whose `name` is `<n>` registers these resources in `namespace`, each a child of the hub and
 named after `<n>` rather than after the hub's own name:
@@ -300,7 +301,8 @@ named after `<n>` rather than after the hub's own name:
 | Service `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | Port 9020 to the listener pod's port 9020. Each tailnet host, with `tailnet`, forwards the Tailscale Service's port 9020 to it, and the pods of the listener's `clientNamespaces` dial it. |
 | NetworkPolicy `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | An Ingress policy on the listener's pods with one rule per source: TCP 9020 from the tailnet hosts' pods with `tailnet`, then TCP 9020 from every pod of each namespace the listener's `clientNamespaces` names, when it names one. A listener with neither is refused. Every other port of that pod is admitted to nobody. |
 | PodDisruptionBudget `<n>-listener` (only with a session listener: `listener` or `tailnet.listener`) | `maxUnavailable: 1` over the one listener pod, so a node drain or an Autopilot upgrade moves it rather than stalling on it. |
-| Deployment `<n>-catchup` (only with `catchup`) | `catchup.replicas` replicas of Envoy's catch-up service, `envoy-catchup` (see [The catch-up service](#the-catch-up-service)), spread one per node and one per zone, rolled with `maxUnavailable: 0` and `maxSurge: 1`. It waits on the priority class read. |
+| ServiceAccount `<n>-catchup` (only with `catchup`) | The catch-up pods' account, which automounts no token: the program calls no Kubernetes API. Each catch-up pod projects one token of it, for `catchup.natsAudience`, as its NATS credential ([The catch-up service](#the-catch-up-service)). |
+| Deployment `<n>-catchup` (only with `catchup`) | `catchup.replicas` replicas of Envoy's catch-up service, `envoy-catchup` (see [The catch-up service](#the-catch-up-service)), spread one per node and one per zone, rolled with `maxUnavailable: 0` and `maxSurge: 1`. It waits on the ServiceAccount and the priority class read. |
 | PodMonitoring `<n>-catchup` (only with `catchup`) | Google Managed Prometheus scrapes each catch-up pod's port `metrics`, 8080, every 30 seconds. |
 | PodDisruptionBudget `<n>-catchup` (only with `catchup`) | `maxUnavailable: 1` over the catch-up pods, so a node drain or an Autopilot upgrade never stops every replica at once. |
 
@@ -399,7 +401,7 @@ is replaced can fail to start because the old pod has not mounted the certificat
 | `listener` | unset | The session listener the hub runs as a workload of its own, declared beside the tailnet entry rather than inside it (see [The session listener](#the-session-listener)): the fields `tailnet.listener` takes, below. It always requires a credential of its callers: `oidcIssuer`, `oidcAudience` and `oidcAccounts` are required and `allowedHosts` is refused, and its `image` must be `legion-envoy-v30.32.0` or later, the first listener that reads `ENVOY_OIDC_ACCOUNTS`: an older one admits every subject the issuer signs for the audience. With `tailnet` the hosts forward the Service's port 9020 to it, and the hub renders what the same listener renders as `tailnet.listener` but for the listener container's token check; without `tailnet` it is reached inside the cluster alone, so `machineId` and at least one `clientNamespaces` entry are required. Refused beside `tailnet.listener`, since the hub runs one listener. Beside `authCallout` it connects by its seed and skips the callout, or, with `natsAudience`, by its projected token through the auth service, as `tailnet.listener` does. |
 | `tailnet` | unset | The tailnet entry: `serviceName`, the Tailscale Service's name without `svc:`, under `gcp:NatsHub`'s `hostname` rule (2 to 26 lowercase letters, digits and hyphens, starting with a letter and not ending with a hyphen); `tailnetDnsName`, the tailnet's DNS name, such as `example-tailnet.ts.net`; `tags`, at least one `tag:<name>`, which every host joins with; `replicas`, the number of hosts, 2 by default and at least 2, so a drained host leaves another serving; `tailscaleImage`, pinned by digest; and `listener`, the session listener the hosts forward the Service's port 9020 to, unless the hub's own `listener` declares it. |
 | `tailnet.listener` | required with `tailnet`, unless `listener` is set | The session listener the hub runs as a workload of its own, which the tailnet hosts forward the Service's port 9020 to (see [The session listener](#the-session-listener)): `image`, pinned by digest, and `legion-envoy-v30.32.0` or later wherever the listener requires a credential (with `clientNamespaces`), the first listener that reads `ENVOY_OIDC_ACCOUNTS`; `machineId`, `tailnet.serviceName` by default, which with a seed also names the listener's NATS user, so it must then be a valid NATS user name too: 1 to 48 lower-case letters, digits and hyphens, with no hyphen first or last, and so no dot or space, while with `natsAudience` it names no user, so a dotted one is taken and one holding a space, `*`, `>`, `/`, `=` or a control character, or the id `-`, which no `BROKER_NATS_SERVICES` entry can name, is refused; the listener's NATS credential, one of two: a seed, as `nkey`, the public key of the listener user's seed, and `seedSecretName` and `seedSecretKey`, an existing Kubernetes Secret in `namespace` and its key, which hold that seed and which the component mounts by reference and never reads, each required without `natsAudience`; or `natsAudience`, the audience of the projected token of the listener's own ServiceAccount, `<n>-listener`, that it presents to the auth service instead, which needs `authCallout`, is refused beside `nkey`, `seedSecretName` or `seedSecretKey`, and must equal the broker's `BROKER_NATS_K8S_AUDIENCE`, on a broker whose `BROKER_K8S_OIDC_ISSUER` is the issuer of the hub's cluster ([The session listener](#the-session-listener)); `clientNamespaces`, the namespaces whose pods reach the listener at its cluster Service, `<n>-listener.<namespace>.svc.cluster.local:9020`, beside the tailnet hosts, none by default, each a DNS label, none repeated; `oidcIssuer`, `oidcAudience` and `oidcAccounts`, the credential the listener requires of every caller, a projected ServiceAccount token `oidcIssuer` (an https URL with no user, query or fragment, an empty one included, such as the cluster's own `https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`) signed for `oidcAudience`, of a subject `oidcAccounts` lists as `system:serviceaccount:<namespace>:<name>`, none repeated, all three required with `clientNamespaces` or as the hub's own `listener` and refused otherwise; `allowedHosts`, any further address a client dials a listener with no credential by, beyond `<tailnet.serviceName>.<tailnetDnsName>`, which it always serves, refused where the listener requires a credential, since it then serves any `Host`; and `cpu` and `memory`, the listener container's size, each its request and its limit, `500m` and `1Gi` by default. Two more inputs are optional: `senderMessagesPerMinute`, from 1 to 60000, and `senderMessageBurst`, at least 1 and only with a rate, the listener's limit on the messages each agent session sends ([The listener's sender limit](#the-listeners-sender-limit)). Two more prepare a replacement under the writer hold: `consumerNames`, `fixed` or `fresh`, and `replaceUnderHold`, `false` by default ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). |
-| `catchup` | unset | Envoy's catch-up service, which the hub runs as a workload of its own (see [The catch-up service](#the-catch-up-service)): `image`, a release's Envoy image carrying `envoy-catchup`, pinned by digest; `replicas`, at least 2; `answerIdentity` and `storeIdentity`, each the `seedSecretName` and `seedSecretKey` of an existing Secret in `namespace`, mounted by reference; `contextCap`, from 2 to the shared `native.SessionContextsMaxIDs` mailbox-header limit; and the optional `readBound`, `maxQueueAge`, `responseThreshold` and `landingWait`, Go durations, `pageBytes`, `senderMessagesPerMinute` and `senderMessageBurst`. The effective burst, the rate when no burst is given, must be at most 2000. |
+| `catchup` | unset | Envoy's catch-up service, which the hub runs as a workload of its own (see [The catch-up service](#the-catch-up-service)): `image`, a release's Envoy image carrying `envoy-catchup`, pinned by digest; `replicas`, at least 2; `natsAudience`, the audience of the projected token of the ServiceAccount `<n>-catchup` that each replica presents to the auth service, the broker's `BROKER_NATS_K8S_AUDIENCE`, which needs `authCallout`; `contextCap`, from 2 to the shared `native.SessionContextsMaxIDs` mailbox-header limit; and the optional `readBound`, `maxQueueAge`, `responseThreshold` and `landingWait`, Go durations, `pageBytes`, `senderMessagesPerMinute` and `senderMessageBurst`, and `dispatchHealthUrl`, the `/healthz` of the stack's Dispatch, an absolute http or https URL with a host and no user. The effective burst, the rate when no burst is given, must be at most 2000. |
 | `tailnetAuthKey` | with `tailnet`, exactly one of `tailnetAuthKey` and `tailnetIdentity` | A secret: the Tailscale auth key the tailnet hosts join with, which [Before the first deployment](#before-the-first-deployment) says how to make. Refused without `tailnet`. May come from another resource or stack. |
 | `tailnetIdentity` | with `tailnet`, exactly one of `tailnetAuthKey` and `tailnetIdentity` | The federated identity the tailnet hosts join with: `clientId`, the bare Tailscale federated identity's client ID, `audience`, the audience that identity trusts, and `googleServiceAccount`, the Google IAM service account's email. Each field is a required plain string and none is secret. Refused without `tailnet`. |
 
@@ -420,8 +422,8 @@ input:
   and, of `listener` or `tailnet.listener`, `image`, `seedSecretName`, `seedSecretKey`, `natsAudience`, `machineId`,
   `cpu`, `memory`, `oidcIssuer`, `oidcAudience`, `consumerNames`, and `clientNamespaces`,
   `allowedHosts` and `oidcAccounts` entries, `authCallout`'s `issuer`, `xkey` and
-  `serviceUser`, and, of `catchup`, `image`, each identity's `seedSecretName` and `seedSecretKey`,
-  and the optional durations. The refusal's message names the input by its path and never its value;
+  `serviceUser`, and, of `catchup`, `image`, `natsAudience`, the optional durations and
+  `dispatchHealthUrl`. The refusal's message names the input by its path and never its value;
   its `core.InputError` names an entry of a list by the list's own name (`clientNamespaces` for
   `clientNamespaces[1]`), as `gcp:NatsHub` and `gcp:Dispatch` do. A seed in
   a user's name, a rule entry or an `nkey` is refused by the authorization, as for `gcp:NatsHub`;
@@ -492,10 +494,13 @@ input:
   or repeats an earlier one, and any `allowedHosts`; of a `tailnet.listener` with no
   `clientNamespaces`, any of `oidcIssuer`, `oidcAudience` and `oidcAccounts`;
 - of `catchup`, each naming its path, as `catchup.replicas`: an image not pinned by digest, fewer
-  than 2 `replicas`, an identity's `seedSecretName` that is not a DNS subdomain or `seedSecretKey`
-  that is no Secret's key, a `contextCap` below 2 or above `native.SessionContextsMaxIDs`, a
+  than 2 `replicas`, an empty `natsAudience`, a `natsAudience` without `authCallout`, whose auth
+  service alone admits a token, or holding whitespace or a control character anywhere, as the
+  listener's is refused, a `contextCap` below 2 or above `native.SessionContextsMaxIDs`, a
   `readBound`, `maxQueueAge` or `responseThreshold` that is not a Go duration of at least
-  `1s`, a `pageBytes` below 1, a `landingWait` below `1ms` or not a Go duration, and a sender limit refused as the listener's is;
+  `1s`, a `pageBytes` below 1, a `landingWait` below `1ms` or not a Go duration, a sender limit refused as the listener's is,
+  and a `dispatchHealthUrl` that is not an absolute http or https URL with a host and no user,
+  which the refusal does not quote;
 - no `users` without a session listener, and a user refused as
   [The hub's users](docs/nats-hub.md#the-hubs-users) lists, a user whose machine id gives the
   session listener's durable among them, with a seed or with `natsAudience`; a listener with a seed
@@ -800,15 +805,18 @@ catch-up pod names the class.
 
 Each pod runs `/usr/local/bin/envoy-catchup` from `catchup.image`, the Envoy image of a release
 that carries it, at `500m` and `1Gi`, as uid 999, the image's own user, with no privilege
-escalation, every Linux capability dropped and no ServiceAccount token. It connects to NATS at
-the hub's client Service, `nats://<serviceName>.<namespace>.svc.cluster.local:4222`, which the
-hub pods' NetworkPolicy admits it to, as two users of the store account: the answering identity,
-which takes the endpoints' requests and publishes only their answers, and the storage identity,
-which reads and writes the stores and publishes the frames. Their grants are not the hub's to
-render. Each identity's seed comes from its own Secret by reference, `seedSecretName` and
-`seedSecretKey`, projected into one read-only volume at `/var/run/secrets/envoy` as
-`answer-seed` and `store-seed`, with mode `0440` under the pod's `fsGroup` 999, the listener
-seed's mode. No input holds a seed, and a seed written into either field is refused, naming it.
+escalation and every Linux capability dropped, as the ServiceAccount `<n>-catchup`, which
+automounts no token, since the program calls no Kubernetes API. It connects to NATS at the hub's
+client Service, `nats://<serviceName>.<namespace>.svc.cluster.local:4222`, which the hub pods'
+NetworkPolicy admits it to, as two kinds: the answering kind, CONNECT user `catchup-answer`, which
+takes the endpoints' requests and publishes only their answers, and the storage kind, CONNECT user
+`catchup-store`, which reads and writes the stores and publishes the frames. Each connection
+presents the same projected token of `<n>-catchup` for `catchup.natsAudience`, which the kubelet
+mints into one read-only volume at `/var/run/secrets/envoy` as `nats-token`, living an hour and
+rewritten before it lapses, and the auth service admits each kind on it with that kind's grant.
+The users are the program's own, and neither their grants nor their entries in the broker's
+`BROKER_NATS_SERVICES` are the hub's to render: the hub renders no user for catch-up and the pod
+mounts no Secret, since while a project is private the hub refuses every static user.
 
 The container's environment is the program's settings table: `ENVOY_CATCHUP_NATS_URLS`,
 `ENVOY_CATCHUP_NATS_TOKEN_FILE` at `/var/run/secrets/envoy/nats-token`, `ENVOY_CATCHUP_HEALTH_PORT` 8080, `ENVOY_CATCHUP_CONTEXT_CAP` from `contextCap`,
@@ -818,6 +826,8 @@ and `ENVOY_CATCHUP_PAGE_BYTES` exactly when `readBound`, `maxQueueAge`, `respons
 `ENVOY_CATCHUP_DRAIN_LIMIT` 30s, and `ENVOY_SENDER_MESSAGES_PER_MINUTE` and
 `ENVOY_SENDER_MESSAGE_BURST` exactly when the sender limit is given.
 `landingWait` renders `ENVOY_CATCHUP_LANDING_WAIT` only when supplied; otherwise the program uses its 10-second default.
+`dispatchHealthUrl` renders `ENVOY_CATCHUP_DISPATCH_HEALTH_URL` only when supplied; unset, the program's start check takes Dispatch's native removal step as off and the replica serves nothing.
+Dispatch's app Service `<hostname>` listens on port 8766 in Dispatch's namespace, `dispatch` by default, so the address is `http://<hostname>.dispatch.svc.cluster.local:8766/healthz`, and Dispatch's NetworkPolicy admits that port only from the namespaces its `allowedNamespaces` lists, which must hold `namespace`.
 `responseThreshold` is the session export's response threshold, so it is the value the store account's export is rendered with.
 The program refuses to start, naming the setting, unless `maxQueueAge` + 2 × S + `readBound` + 1 minute is below `responseThreshold`, each at its default where it is unset, where S is the program's 5-minute clock-skew bound, a constant and no input, so a refused combination leaves the new pods unready and the old ones serving.
 
@@ -923,11 +933,15 @@ first `pulumi up`:
   PodMonitorings (`monitoring.googleapis.com`). With `priorityClassName`, it may also get that
   PriorityClass (`scheduling.k8s.io`, a cluster-scoped grant). The disk-growth steps above also
   take patching the hub's PersistentVolumeClaims and deleting its StatefulSet with `kubectl`.
-- With `catchup`, the two Secrets `catchup.answerIdentity.seedSecretName` and
-  `catchup.storeIdentity.seedSecretName` in `namespace` hold the two store-account users' seeds
-  under their `seedSecretKey`, and the stores and the queue's durable the service reads exist
-  ([The catch-up service](#the-catch-up-service)). The pods start only once both Secrets exist,
-  and are ready only once the stores do; the component never reads, creates or waits on them.
+- With `catchup`, the broker that runs the hub's auth service is running with entries in its
+  `BROKER_NATS_SERVICES` that list `system:serviceaccount:<namespace>:<n>-catchup` as catch-up's two
+  kinds, `catchup-store` and `catchup-answer`, `catchup.natsAudience` as its
+  `BROKER_NATS_K8S_AUDIENCE` and the issuer of the hub's cluster as its `BROKER_K8S_OIDC_ISSUER`;
+  the stores and the queue's durable the service reads exist; and, with `catchup.dispatchHealthUrl`,
+  the stack's Dispatch lists `namespace` in its `allowedNamespaces`
+  ([The catch-up service](#the-catch-up-service)). The pods connect only once the entries are live,
+  and are ready only once the stores exist; the component never reads, creates or waits on any of
+  them.
 
 With `tailnet`, also:
 
