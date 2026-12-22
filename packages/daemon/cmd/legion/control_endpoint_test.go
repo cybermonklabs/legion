@@ -26,17 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A child selected by name may not belong to its parent's Bazel shard.
-func controlTestChildEnv(cmd *exec.Cmd) []string {
-	return slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
-		switch name, _, _ := strings.Cut(entry, "="); name {
-		case "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE":
-			return true
-		}
-		return false
-	})
-}
-
 func TestAReusedProcessIDIsNeverSignalled(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
 	path := legiontest.LegionState(t)
@@ -56,7 +45,7 @@ func TestAReusedProcessIDIsNeverSignalled(t *testing.T) {
 		}
 	}
 	child := exec.Command(binary, "-test.run=^TestReusedPIDChild$")
-	child.Env = append(controlTestChildEnv(child), "CONTROL_PID_CHILD="+dir)
+	child.Env = append(unshardedTestChildEnv(child), "CONTROL_PID_CHILD="+dir)
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -235,7 +224,7 @@ func TestLegionStopAndRestartUseTheIdentityCheckedControlEndpoint(t *testing.T) 
 	path := legiontest.LegionState(t)
 	dir := testtmp.Dir(t, control.SocketName)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestControlEndpointChild$")
-	cmd.Env = append(controlTestChildEnv(cmd), "CONTROL_ENDPOINT_TEST_CHILD="+dir, "CONTROL_HOLD_STOP=1")
+	cmd.Env = append(unshardedTestChildEnv(cmd), "CONTROL_ENDPOINT_TEST_CHILD="+dir, "CONTROL_HOLD_STOP=1")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +322,7 @@ func TestRestartWithoutLegiondLeavesDaemonRunning(t *testing.T) {
 	// Built before the deadline below starts: under load the build alone can outlast it.
 	binary := legionForForwardTest(t)
 	child := exec.Command(os.Args[0], "-test.run=^TestControlEndpointChild$")
-	child.Env = append(controlTestChildEnv(child), "CONTROL_ENDPOINT_TEST_CHILD="+dir)
+	child.Env = append(unshardedTestChildEnv(child), "CONTROL_ENDPOINT_TEST_CHILD="+dir)
 	if err := child.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -392,7 +381,7 @@ func testRestartStartsTheConfigurationAfterControlStop(t *testing.T) {
 	path := legiontest.LegionState(t)
 	dir := testtmp.Dir(t, control.SocketName)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestControlEndpointChild$")
-	cmd.Env = append(controlTestChildEnv(cmd), "CONTROL_ENDPOINT_TEST_CHILD="+dir, "CONTROL_HOLD_STOP=1")
+	cmd.Env = append(unshardedTestChildEnv(cmd), "CONTROL_ENDPOINT_TEST_CHILD="+dir, "CONTROL_HOLD_STOP=1")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

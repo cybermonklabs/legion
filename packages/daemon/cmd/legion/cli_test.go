@@ -126,6 +126,17 @@ func runCommandBinary(t *testing.T, ctx context.Context, binary string, args []s
 	return 1
 }
 
+// A child selected by name may not belong to its parent's Bazel shard.
+func unshardedTestChildEnv(cmd *exec.Cmd) []string {
+	return slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+		switch name, _, _ := strings.Cut(entry, "="); name {
+		case "TEST_TOTAL_SHARDS", "TEST_SHARD_INDEX", "TEST_SHARD_STATUS_FILE":
+			return true
+		}
+		return false
+	})
+}
+
 // legionCommands lists the visible commands clitest exercises, including groups.
 var legionCommands = [][]string{
 	{"version"},
