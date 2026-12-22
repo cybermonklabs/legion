@@ -4,7 +4,7 @@ package workflow
 // read the pull request of the task they act for, never the pull request of the task that merges,
 // on plans whose tasks' steps are of two roles, so each fact of a role reaches the step of one
 // task: a merge forward is withdrawn, held, asked again, named and dropped on the pull request of
-// the task whose step the role's agent holds (mergeForwardOnEntry, holdSentWorker, askAgain,
+// the task whose step the role's agent holds (the core's entryApplied, holdSentWorker, askAgain,
 // owedAskClause); a conflict notice is told again at a launch, fenced and ended on the pull
 // request of its own task (conflictNoticesAtLaunch, ConflictNoticeAt, ConflictNoticeEnded); and
 // the retry of a held task starts its worker told its own task's pull request (scopePullRequest).
@@ -160,7 +160,7 @@ func conflictDeliveries(t *testing.T, pool *pgxpool.Pool) []record.ConflictDeliv
 // tester's (otherRoleIssue). Each row acts for b alone, through a fact of one of b's roles, and
 // leaves a's #42 as it was:
 //   - b's step enters testing at its head while the ask of implementing stands
-//     (mergeForwardOnEntry): the tester's round withdraws b's implementer's ask, naming #45, and
+//     (the core's entryApplied): the tester's round withdraws b's implementer's ask, naming #45, and
 //     holds nobody, and b's record keeps that ask, made in implementing,
 //     withdrawn;
 //   - the ready of the tester, b's held worker, holds it again for b's head (holdSentWorker);
@@ -169,7 +169,7 @@ func conflictDeliveries(t *testing.T, pool *pgxpool.Pool) []record.ConflictDeliv
 //   - the failure of the implementer's claim names the merge of b's head as owed to it, and the
 //     tester as held for it (owedAskClause);
 //   - b's tester's fail moves b back into implementing, which drops b's ask alone
-//     (mergeForwardOnEntry);
+//     (the core's entryApplied);
 //   - the ready of the implementer's launch 2, which owns the notice of each conflict delivered at
 //     launch 1 while b stands at its implementer's step, tells it b's conflict on #45 again at that
 //     launch (conflictNoticesAtLaunch);

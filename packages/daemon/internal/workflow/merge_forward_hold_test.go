@@ -6,7 +6,7 @@ package workflow
 // phase while another role's merge forward of the current head is still open is told the same:
 // whatever move started it, forward or back, and wherever its task's steps put its phase, save a
 // move into the tester's or the reviewer's round, which withdraws the implementer's ask instead
-// and holds nobody (mergeForwardOnEntry).
+// and holds nobody (the core's entryApplied).
 
 import (
 	"context"
@@ -195,7 +195,7 @@ func TestAWithdrawalEndsOnceItsRoleStandsAtTheImplementationStepThatDroppedTheAs
 
 // The plan `implementer planner tester`: the implementer completes at a conflicting head without
 // the merge it was asked for in implementing, and the move into the planning after it asks again,
-// for R0's reason with no rules read at the move (mergeForwardOnEntry, classify.ConflictNeedsMerge:
+// for R0's reason with no rules read at the move (the core's entryApplied, classify.ConflictNeedsMerge:
 // record.ConflictRulesUnread). The planner works in the workspace the implementer merges in, so it
 // is held, it is told the new head once the merge lands, and its completion at the head the merge
 // replaced is refused as a tester's would be; its completion at the new head moves the issue on.

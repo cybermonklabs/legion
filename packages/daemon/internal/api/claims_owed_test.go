@@ -591,7 +591,7 @@ func owedIssue(t *testing.T, h *harness) {
 
 // retroIntoMerging has the implementer's completion of LEGION-208's retro at headSHA taken, with
 // its rating of the plan, which moves the issue from retro into merging, the one move into it, and
-// so runs that move's step for a merge forward (workflow's mergeForwardOnEntry). The issue is put
+// so runs that move's step for a merge forward (the workflow core's entryApplied). The issue is put
 // in retro first, as the reviewer's approval and the architect's sign-off leave it: neither asks
 // anything of a merge forward, and nothing is asked in accepting or retro. It has the merger take
 // the start the move queued, and answers the merger.

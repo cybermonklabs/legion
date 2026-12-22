@@ -515,11 +515,11 @@ func recordedPRNumbered(t *testing.T, pool *pgxpool.Pool, key string, number int
 // One write-only path writes a core move: the engine's move writer makes no sign-off, retro or
 // merge-forward judgment of its own, so none of the decision functions survives in this package's
 // source (startMove, its moveStart, followsSignOff, withdrawStaleAsk, withdrawUnowed,
-// askMergerAtEntry), and the door a core move enters by (EnterStep) reaches no arrive, the writer
-// of the moves that carry no core move. A core move into the merge is written once and observed
-// once, and the retry of the merge held for its failed merger, which sends the entry again, raises
-// no observation. Its controls: the source walk finds arrive and EnterStep themselves, and the
-// writes it counts are there.
+// askMergerAtEntry, mergeForwardOnEntry), and the door a core move enters by (EnterStep) reaches
+// no arrive, the writer of the moves that carry no core move. A core move into the merge is
+// written once and observed once, and the retry of the merge held for its failed merger, which
+// sends the entry again, raises no observation. Its controls: the source walk finds arrive and
+// EnterStep themselves, and the writes it counts are there.
 func TestCoreMoveHasOneWriter(t *testing.T) {
 	t.Parallel()
 	t.Run("no decision function survives and the core move's door reaches no arrive", func(t *testing.T) {
@@ -572,7 +572,7 @@ func TestCoreMoveHasOneWriter(t *testing.T) {
 			t.Fatalf("UNKNOWN: the source walk read %d files, found arrive %t, EnterStep %t and %d calls in EnterStep; it cannot judge the writer",
 				seen, declared["arrive"], declared["EnterStep"], len(enterStepCalls))
 		}
-		for _, name := range []string{"startMove", "moveStart", "followsSignOff", "withdrawStaleAsk", "withdrawUnowed", "askMergerAtEntry"} {
+		for _, name := range []string{"startMove", "moveStart", "followsSignOff", "withdrawStaleAsk", "withdrawUnowed", "askMergerAtEntry", "mergeForwardOnEntry"} {
 			if declared[name] {
 				t.Errorf("the package still declares %s; want it deleted: the core decides what it decided", name)
 			}

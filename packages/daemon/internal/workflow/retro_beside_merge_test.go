@@ -921,7 +921,7 @@ func TestAConflictWhileAParentIsHeldFromMergingForItsChildrenAsksNobody(t *testi
 // A parent on `implementer reviewer` passes its review with nothing beneath it and moves into
 // merging, where two reads confirm a conflict at its head and its merger is asked to merge the
 // base forward. The merger sends the work back to reviewing, which keeps the ask on the record
-// (only a move into implementing drops it, mergeForwardOnEntry), and the ask's row ends there
+// (only a move into implementing drops it, the core's entryApplied), and the ask's row ends there
 // undelivered. The stored child hold from merging keeps the ask but stands at the retro, where
 // the merger owes no merge. The merger's next launch and the end of the ask's row cannot send
 // that ask again. This tests the legacy hold: a new child wait clears the ask at entry.

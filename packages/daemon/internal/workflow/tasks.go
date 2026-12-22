@@ -91,8 +91,9 @@ func (e *Engine) FirstStepLost(issue record.Issue, stored *record.StoredPlan, ta
 //     of its needs where the core names it (op.Join: the task works on a branch of its own or needs
 //     a task, joinFirst), the step's role is started (start, which queues that join first and
 //     starts no worker before it ends), the reconcile of the tree's news is queued
-//     (queueMovedNews), and the merge forward follows the start (mergeForwardOnEntry). No first
-//     start names a pull request.
+//     (queueMovedNews), and the workflow core's merge forward follows the start: the engine raises
+//     the entry's observation (raiseEntry, EntryApplied{first_start}). No first start names a pull
+//     request.
 //
 // At the gate's opening the run's plan node is written once, after the first task's status and
 // before its start (writePlanOn), holding each task of the plan as that start left it (walksOf),
@@ -174,7 +175,7 @@ func (e *Engine) WriteReadyStart(ctx context.Context, tx pgx.Tx, issue record.Is
 			return err
 		}
 	}
-	return e.mergeForwardOnEntry(ctx, tx, s)
+	return e.raiseEntry(ctx, tx, s, coreworkflow.EntryFirstStart)
 }
 
 // readyTrigger is the trigger of the engine's table a first start names in the engine's journal:

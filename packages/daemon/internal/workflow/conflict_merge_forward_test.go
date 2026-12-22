@@ -2229,7 +2229,7 @@ func TestAConflictKeepsPhaseSendsARetroCompletionAtAReplacedHeadToTheCurrentHead
 }
 
 // An ask made in implementing covers implementing alone and sends no hold, and testing, the
-// tester's round, asks nothing again (mergeForwardOnEntry).
+// tester's round, asks nothing again (the core's entryApplied).
 // When the head a first merge forward left conflicts in its turn and is asked of again in
 // implementing, a MERGEABLE read of that head releases the conflict, and the implementer completes
 // at it without the merge, the move into testing asks nothing: the ask of implementing no longer

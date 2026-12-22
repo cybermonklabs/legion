@@ -336,7 +336,7 @@ func TestATodoOnATaskStoppedAtAPlanRolesFirstStepStartsThatRole(t *testing.T) {
 
 // A restart takes the issue out of held into the phase of step 1, as a move takes an issue into a
 // phase (transition), so after its start it acts on the pull request's merge forward as a move
-// does there (startAtFirstStep, mergeForwardOnEntry): a move into implementing drops the record's ask,
+// does there (startAtFirstStep, the core's entryApplied): a move into implementing drops the record's ask,
 // since the implementer works the head there, so an ask made before the stop no longer holds back
 // a later ask of that head (mergeForward asks once for each head). The news a restart queues is
 // TestEachReleaseOutOfHeldQueuesTheReconcileOfNewsItsHoldOwedNothing's. The deployment gates the

@@ -292,8 +292,8 @@ func countsPullReads(engine *Engine, key string) *pullReads {
 // e, held for its children at its retro, reads e's row once, at its standing (StartHeldRetro, which
 // reads none of its own), and names e's #5, not a's #1 on the issue's own branch. Each start names
 // the row it read, once. The merge forward a move asks after its start reads the whole record of
-// that pull request again (mergeForwardOnEntry), which it writes; that read is the merge forward's,
-// after the start, and the count stops at the start.
+// that pull request again (EntryFacts, for the core's entryApplied), which it writes; that read is
+// the merge forward's, after the start, and the count stops at the start.
 //
 // The fault it catches is a start that reads the row again for its text after its handler read
 // it, two reads of one row up to one start (its control: standingPart reading the row whatever its

@@ -537,10 +537,11 @@ type restarting struct {
 // pull request this start chooses on its
 // task's branch (startPull). The step the task stood in ended when it stopped (stopTask), so none is
 // ended here. After the start, the restart does what a move does after its start: it queues the
-// reconcile of the tree's news (queueMovedNews), and it acts on the pull request's merge forward as
-// a move from the phase the hold is from into step 1's phase does (mergeForwardOnEntry), so a restart
-// into implementing drops an ask made before the hold, which would otherwise hold back every later
-// ask of its head (mergeForward asks once for each head). The act is task_restarted, which the log
+// reconcile of the tree's news (queueMovedNews), and it raises the entry's observation
+// (raiseEntry, EntryApplied{restart_from_stop}), whose merge forward the workflow core decides as
+// it does for a move from the phase the hold is from into step 1's phase, so a restart into
+// implementing drops an ask made before the hold, which would otherwise hold back every later ask
+// of its head (mergeForward asks once for each head). The act is task_restarted, which the log
 // line names: no row of the table moves a held issue.
 //
 // Where the core holds the start for the issue's open children (op.Act is ReadyHold, the rule of the
@@ -622,7 +623,7 @@ func (e *Engine) writeRestart(ctx context.Context, tx pgx.Tx, s TaskScope, op co
 	if err := e.queueMovedNews(ctx, tx, s.issue); err != nil {
 		return err
 	}
-	return e.mergeForwardOnEntry(ctx, tx, s)
+	return e.raiseEntry(ctx, tx, s, coreworkflow.EntryRestartFromStop)
 }
 
 // waitForFirstStep ends the stop of s's task, a task stopped before its first step went out, which

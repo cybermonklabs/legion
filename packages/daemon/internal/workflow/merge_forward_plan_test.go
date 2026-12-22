@@ -294,7 +294,7 @@ func TestAConflictInAcceptingAsksTheImplementerOnlyWhereAStepFollows(t *testing.
 // wherever it goes: into accepting that a tester step follows, where the tester works at that head
 // first, or into the retro of a task whose last step is the review. The conflict waits for
 // merging, and the move into merging asks the merger (cybermonklabs/legion#4979,
-// mergeForwardOnEntry). A move into accepting as the task's last step runs the same code as the
+// the core's entryApplied). A move into accepting as the task's last step runs the same code as the
 // first case, so it is no case of its own.
 func TestAnApprovalOfAConflictingHeadLeavesTheMergeToTheMerger(t *testing.T) {
 	t.Parallel()

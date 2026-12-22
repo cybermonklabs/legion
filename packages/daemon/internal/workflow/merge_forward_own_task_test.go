@@ -2,7 +2,7 @@ package workflow
 
 // A merge forward is asked, held, asked again, named and dropped on the pull request of the task
 // it acts for, never on the pull request of the task that merges: the move of a task's step reads
-// the task of the step that enters (mergeForwardOnEntry), and a move into implementing drops
+// the task of the step that enters (the core's entryApplied), and a move into implementing drops
 // that task's ask alone; the hold of a worker sent its work again, the ask again at a launch and
 // the clause of a failed claim's notice read the task whose running step the role's agent holds
 // (holdSentWorker, askAgain, owedAskClause); and a leave of the issue drops the ask of each task's
@@ -138,7 +138,7 @@ func assertMergingTaskAsSeeded(t *testing.T, pool *pgxpool.Pool, ask record.Merg
 // conflicts with main and whose record holds an ask of the merge forward of that head (ownTaskIssue).
 // Each row acts for b, and asks, holds, names or drops b's ask on b's #45 alone, leaving a's #42 as
 // it was:
-//   - b's step enters testing at its head while the ask of implementing stands (mergeForwardOnEntry):
+//   - b's step enters testing at its head while the ask of implementing stands (the core's entryApplied):
 //     by the core's test-round rule that ask is
 //     withdrawn on b's #45, the record keeping it marked withdrawn, and no worker is held;
 //   - the ready of test-c, b's held worker, holds it again for b's head (holdSentWorker);
@@ -147,7 +147,7 @@ func assertMergingTaskAsSeeded(t *testing.T, pool *pgxpool.Pool, ask record.Merg
 //   - the failure of implementer-2's claim names the merge of b's head as owed to it, and test-c as
 //     held for it (owedAskClause);
 //   - b's tester's fail moves b back into implementing, which drops b's ask alone
-//     (mergeForwardOnEntry).
+//     (the core's entryApplied).
 //
 // The fault it catches is a reader of the pull request of the task that merges (its control: each
 // of the readers reads a's #42, so each row asks, holds, names, withdraws or drops a's ask of a's

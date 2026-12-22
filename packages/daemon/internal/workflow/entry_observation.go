@@ -16,10 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func (e *Engine) mergeForwardOnEntry(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-	return e.raiseEntry(ctx, tx, s, coreworkflow.EntryFirstStart)
-}
-
 // raiseEntry captures the entered place before afterStarts hands the observation to the runner.
 // A later move in the same fact does not retarget the earlier observation.
 func (e *Engine) raiseEntry(ctx context.Context, tx pgx.Tx, s TaskScope, kind coreworkflow.EntryKind) error {

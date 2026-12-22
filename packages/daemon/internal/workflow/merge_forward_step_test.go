@@ -322,7 +322,7 @@ func TestAMergeForwardAtTheImplementationStepAsksItsAgentAlone(t *testing.T) {
 // completion of that step at the head the ask names, without the merge, moves the task on, and
 // the step it moves to asks again, with the hold of that step's worker and the architect's one
 // checks-red notice naming where the issue stays. The move reads no rules, so the ask again is for
-// rules unread (mergeForwardOnEntry, classify.ConflictNeedsMerge). In `coder checker` the coder's
+// rules unread (the core's entryApplied, classify.ConflictNeedsMerge). In `coder checker` the coder's
 // pass at its step moves the task to the checker's step. The control is Legion's implementer in
 // `implementer checker`, whose completion in implementing moves the task to the checker's step.
 // No conflict interrupts a tester's round (classify.ConflictDefersForRound), so the step moved to

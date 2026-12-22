@@ -2101,7 +2101,7 @@ func TestACarriedCatchUpIsPublishedWithCarriedTrue(t *testing.T) {
 // recorded; the fixtures record it so.
 //
 // In merging the merger is held exactly where the move into merging holds it rather than asking
-// it (workflow's mergeForwardOnEntry, holdStartedWorker; cybermonklabs/legion#4979), and while the
+// it (the workflow core's entryApplied, holdStartedWorker; cybermonklabs/legion#4979), and while the
 // ask has not landed: an ask of the head made of another role in a phase other than implementing,
 // or one that records no asked role. The merger the daemon asked in merging is not held, since the
 // merge is its own work; an ask of the implementer made in any phase after implementing and

@@ -128,7 +128,7 @@ func marksConflicting(t *testing.T, pool *pgxpool.Pool, engine *Engine, head str
 // base that requires ci, which has no result at head, so the implementer is asked to merge main
 // forward and the issue stays in reviewing (classify.ConflictNeedsMerge, mergeForward). The
 // request stays open until its merge lands; a move into testing or reviewing withdraws it, and a
-// move into implementing drops it (mergeForwardOnEntry). The completion is applied through engine
+// move into implementing drops it (the core's entryApplied). The completion is applied through engine
 // with a merge-state reader, as the daemon runs it, so it asks for the read the daemon would make.
 func asksMergeAfterTechnicalReview(t *testing.T, pool *pgxpool.Pool, engine *Engine, round, head string) {
 	t.Helper()

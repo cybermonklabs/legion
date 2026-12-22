@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	coreworkflow "github.com/sjawhar/legion/daemon/internal/core/workflow"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -98,7 +99,7 @@ func TestEntryMergeForwardUsesStoredRunsBeforeAskingAgain(t *testing.T) {
 				if plain, withRuns := issue.RunWorkerAt(nil, task, phase.Step), issue.RunWorkerAt(runs, task, phase.Step); plain != builder || withRuns != want {
 					t.Fatalf("the running steps name %s without runs and %s with runs, want %s and %s", plain, withRuns, builder, want)
 				}
-				return engine.mergeForwardOnEntry(ctx, tx, s)
+				return engine.raiseEntry(ctx, tx, s, coreworkflow.EntryMove)
 			})
 
 			want := toldOf(builder, record.MergeForwardAsk, phase.Step, record.ConflictRulesUnread)
@@ -205,7 +206,7 @@ func TestEntryReasksTheMergersClaimRunPullRequest(t *testing.T) {
 					selected.MergeForward == nil || selected.MergeForward.Head != forwardHead {
 					t.Fatalf("the merger claim's row = %+v, want %s at %s with the stored ask at %s", selected, tc.state, tc.head, forwardHead)
 				}
-				return engine.mergeForwardOnEntry(ctx, tx, s)
+				return engine.raiseEntry(ctx, tx, s, coreworkflow.EntryMove)
 			})
 
 			want := []record.MergeForwardMessage{}
@@ -290,7 +291,7 @@ func TestEntryDoesNotDropABranchAskWhenItsRunNamesNoPullRequest(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return engine.mergeForwardOnEntry(ctx, tx, s)
+				return engine.raiseEntry(ctx, tx, s, coreworkflow.EntryMove)
 			})
 			pr := recordedPR(t, pool, key)
 			if pr.Number != 42 || (pr.MergeForward != nil) != tc.wantKept {
