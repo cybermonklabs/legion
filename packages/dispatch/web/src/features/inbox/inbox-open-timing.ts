@@ -52,20 +52,22 @@ function select(
   if (previous !== next) previous?.endBound();
 }
 
-/** The open of the row the reader selected (`selectedId`). The Inbox can draw another row's pane
- *  (`drawnId`) for a moment after a key selects a row (`PaneSelection.paneId`): the open stays the
- *  selected row's until its pane draws, and a newer press or a selection that moves on ends it
- *  unmarked. */
+/** The open of the row the reader selected (`selectedId`). For a moment after a key selects a row
+ *  the Inbox can draw another row's pane, or none (`drawnId`, `PaneSelection.paneId`): the open
+ *  stays the selected row's until its pane draws, and a newer press or a selection that moves on
+ *  ends it unmarked. */
 export function useInboxOpenTiming(
   selectedId: string | undefined,
   paneRef: RefObject<HTMLElement | null>,
-  drawnId: string | undefined = selectedId
+  drawnId: string | undefined
 ) {
   const client = useQueryClient();
   const slot = useRef<InboxOpenSelection | undefined>(undefined);
   useLayoutEffect(() => {
-    // A filter can remove the pane while the selection still holds the row's ID.
-    if (slot.current?.id !== selectedId || paneRef.current === null) select(slot, undefined);
+    // A filter can remove the selected row's pane while the selection still holds the row's ID; a
+    // pane still behind the selection has not drawn yet.
+    const paneGone = paneRef.current === null && drawnId === selectedId;
+    if (slot.current?.id !== selectedId || paneGone) select(slot, undefined);
   });
   useLayoutEffect(() => {
     const onVisibilityChange = () => {

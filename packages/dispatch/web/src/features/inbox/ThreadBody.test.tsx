@@ -4345,7 +4345,7 @@ test("an issue message thread reads only its focused message", async () => {
   restores.push(focused, list);
   spy("getIssue", { closed_at: null });
   renderCard(commentRow({ kind: "message", thread_id: root.id }));
-  expect(focused).toHaveBeenCalledWith("CORE-1", "message-1", undefined);
+  expect(focused).toHaveBeenCalledWith("CORE-1", "message-1", undefined, expect.any(AbortSignal));
   await screen.findByText("Focused message");
   expect(list).not.toHaveBeenCalled();
 });

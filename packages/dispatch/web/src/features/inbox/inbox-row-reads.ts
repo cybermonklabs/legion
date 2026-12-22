@@ -114,8 +114,8 @@ export const inboxMessageQuery = (
 ) =>
   queryOptions({
     ...messageQuery(issueKey, threadId),
-    queryFn: ({ client }) =>
-      read((press) => api.getMessage(issueKey, threadId, press)).then((answer) =>
+    queryFn: ({ client, signal }) =>
+      read((press) => api.getMessage(issueKey, threadId, press, signal)).then((answer) =>
         namingSessions(client, answer, messageSessions(answer))
       ),
   });
@@ -127,8 +127,8 @@ const inboxAskQuery = (
 ) =>
   queryOptions({
     ...askThreadQuery(threadId),
-    queryFn: ({ client }) =>
-      read((press) => api.getAsk(threadId, press)).then((answer) => {
+    queryFn: ({ client, signal }) =>
+      read((press) => api.getAsk(threadId, press, signal)).then((answer) => {
         answered?.(answer);
         return namingSessions(client, answer, askSessions(answer));
       }),
@@ -137,8 +137,13 @@ const inboxAskQuery = (
 export const inboxAgentQuery = (sessionId: string, read: InboxOpenReader = untimedRead) =>
   queryOptions({
     ...agentMessagesQuery(sessionId),
-    queryFn: () => read((press) => api.listAgentMessages(sessionId, press)),
+    queryFn: ({ signal }) =>
+      read((press) => api.listAgentMessages(sessionId, press, undefined, signal)),
   });
+
+/** The fetch each press read started (`startPressRead`), by the cache's query, until that fetch
+ *  settles: the only fetches `cancelLeftRowRead` cancels. */
+const pressFetches = new WeakMap<object, Promise<unknown>>();
 
 /** Sends the read of `query` at the press that opens a row, unless the cache holds its answer or a
  *  read of it is out; `beforeFetch` runs just before it is sent. Whoever draws the read keeps the
@@ -154,11 +159,13 @@ export function startPressRead<T, TKey extends QueryKey>(
   beforeFetch?.();
   // fetchQuery/prefetchQuery disable an unspecified retry. Fetch the cache query as an
   // observer does, with the same client defaults.
-  void client
-    .getQueryCache()
-    .build(client, options)
-    .fetch(options)
-    .catch(() => {});
+  const cached = client.getQueryCache().build(client, options);
+  const sent = cached.fetch(options);
+  pressFetches.set(cached, sent);
+  const settled = () => {
+    if (pressFetches.get(cached) === sent) pressFetches.delete(cached);
+  };
+  void sent.then(settled, settled);
 }
 
 /** Sends the reads a decision block's column draws its early form from (`DocumentPane`) - its
@@ -172,7 +179,15 @@ function startDecisionDocumentReads(
   ask: Pick<Ask, "issue_key"> & AskDecisionBlock,
   open?: InboxOpenTiming
 ): void {
-  if (ask.issue_key !== null) startPressRead(client, issueQuery(ask.issue_key));
+  // A skipped decision's issue read is aborted (`cancelLeftRowRead`), so this read alone takes its
+  // query's signal; every other view of the issue keeps finishing its read into the cache.
+  const issueKey = ask.issue_key;
+  if (issueKey !== null) {
+    startPressRead(client, {
+      ...issueQuery(issueKey),
+      queryFn: ({ signal }) => api.getIssue(issueKey, signal),
+    });
+  }
   let queryHash: string;
   const options = client.defaultQueryOptions(
     decisionReadinessQuery(ask.block_artifact.id, ask.block_id, (request) =>
@@ -236,6 +251,41 @@ export function cancelGatheredRowRead(client: QueryClient, row: InboxListRow | u
   const queryKey = rowReadKey(row);
   if (queryKey === undefined) return;
   cancelGatheredFetch(client.getQueryCache().find({ exact: true, queryKey }));
+}
+
+/** The ask whose decision document reads `startInboxRowRead` sent for `row`: a question's own, and
+ *  the cached answer of a Reply row's ask or of a Done row's that carries its dismissed thread. */
+function documentAsk(client: QueryClient, row: InboxListRow | undefined): Ask | undefined {
+  if (row?.kind === "ask") return row.ask;
+  const opensDocument =
+    row?.kind === "answered"
+      ? row.answered.thread !== undefined
+      : row?.kind === "thread" && row.thread.kind === "ask";
+  const queryKey = rowReadKey(row);
+  if (!opensDocument || queryKey === undefined) return undefined;
+  return client.getQueryData<AskRead>(queryKey)?.ask;
+}
+
+/** Cancels each read `startInboxRowRead` sent for `row`, the row a press leaves, that no view
+ *  observes, and so aborts its request: the reads of a row a key stepped past, whose pane never
+ *  drew, end as a pane's reads end when its last view leaves them. They are the row's own read and
+ *  a decision's issue and readiness reads. A read another view sent is left to answer even where
+ *  the press joined it: that view sent it without the signal, so a cancel would drop its answer
+ *  while its request runs on. The registry's read of the sessions the row names is left out: one
+ *  batch of it serves every reader of the registry (`startAgentStatesRead`). */
+export function cancelLeftRowRead(client: QueryClient, row: InboxListRow | undefined): void {
+  const own = rowReadKey(row);
+  const keys: QueryKey[] = own === undefined ? [] : [own];
+  const ask = documentAsk(client, row);
+  if (ask !== undefined && isDecisionAsk(ask)) {
+    if (ask.issue_key !== null) keys.push(issueQuery(ask.issue_key).queryKey);
+    keys.push(decisionReadinessQuery(ask.block_artifact.id, ask.block_id).queryKey);
+  }
+  for (const queryKey of keys) {
+    const query = client.getQueryCache().find({ exact: true, queryKey });
+    if (query === undefined || !pressFetches.has(query) || query.getObserversCount() > 0) continue;
+    void query.cancel({ revert: true });
+  }
 }
 
 /** Starts the pressed row's own cold read, a thread's or a Done row's ask's, and then the

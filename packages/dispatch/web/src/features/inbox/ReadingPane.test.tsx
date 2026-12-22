@@ -3480,7 +3480,14 @@ test("an issue message conversation reads its focused message", async () => {
   try {
     expect(await paneBody()).toHaveAttribute("data-inbox-pane-body", "issue");
     expect(openPage()).toHaveAttribute("href", "/issues/CORE-1?comment=comment-1");
-    await waitFor(() => expect(getMessage).toHaveBeenCalledWith("CORE-1", "message-1", undefined));
+    await waitFor(() =>
+      expect(getMessage).toHaveBeenCalledWith(
+        "CORE-1",
+        "message-1",
+        undefined,
+        expect.any(AbortSignal)
+      )
+    );
   } finally {
     view.unmount();
     getMessage.mockRestore();
