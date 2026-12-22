@@ -522,12 +522,36 @@ var streamGenerations = map[int]struct {
 			"issue", "job", "mention", "merge_group", "pr", "push", "repository", "review", "sub_issue", "workflow",
 		},
 	},
-	// Generation 7 adds each program's GitHub API use (contracts.GithubRateTopicPrefix,
+	// Generation 7 keeps cipher's Event Streams without changing the carried subjects.
+	7: {
+		maxAge:     72 * time.Hour,
+		duplicates: 72 * time.Hour,
+		subjects: []string{
+			"notifications.agent.>",
+			"notifications.dispatch.>",
+			"notifications.github.>",
+			"notifications.slack.>",
+			"notifications.legion.>",
+			"notifications.ghostwispr.>",
+			"notifications.whatsapp.>",
+			"notifications.team.>",
+			"notifications.envoy.exceptions.notifications.agent.>",
+			"notifications.envoy.exceptions.notifications.team.>",
+			"notifications.envoy.kept.>",
+			"notifications.envoy.resume.>",
+			"notifications.envoy.takeover.>",
+		},
+		githubKinds: []string{
+			"comment", "default_branch", "github_app_authorization", "installation", "installation_repositories",
+			"issue", "job", "mention", "merge_group", "pr", "push", "repository", "review", "stream", "sub_issue", "workflow",
+		},
+	},
+	// Generation 8 adds each program's GitHub API use (contracts.GithubRateTopicPrefix,
 	// readerOwnStreamLanes), which ClickHouse's durable reads and no listener consumer takes. Its
 	// retention durable keeps that lane as well (retentionFilters), so every filter of generation
-	// 6's durable lies inside one of generation 7's and a start retires keep-to-max-age-g6
+	// 7's durable lies inside one of generation 8's and a start retires keep-to-max-age-g7
 	// (retireOlderRetentionDurables).
-	7: {
+	8: {
 		maxAge:     72 * time.Hour,
 		duplicates: 72 * time.Hour,
 		subjects: []string{
@@ -548,7 +572,7 @@ var streamGenerations = map[int]struct {
 		},
 		githubKinds: []string{
 			"comment", "default_branch", "github_app_authorization", "installation", "installation_repositories",
-			"issue", "job", "mention", "merge_group", "pr", "push", "repository", "review", "sub_issue", "workflow",
+			"issue", "job", "mention", "merge_group", "pr", "push", "repository", "review", "stream", "sub_issue", "workflow",
 		},
 	},
 }
