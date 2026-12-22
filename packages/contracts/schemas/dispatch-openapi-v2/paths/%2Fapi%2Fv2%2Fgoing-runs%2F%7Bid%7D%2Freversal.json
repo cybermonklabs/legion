@@ -69,7 +69,7 @@
         }
       }
     },
-    "x-auth": "any",
+    "x-auth": "sign-in",
     "x-oauth-scopes": [
       "person"
     ],
