@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -220,10 +221,17 @@ func TestAnEarlyTakeStartsEachTaskItMadeReadyOnce(t *testing.T) {
 func TestAFinalTakeOverAPassedSiblingEndsTheOpenChange(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, "")
-	rig.seedRoot(phase.Merging, "in_progress")
-	root := storedIssue(t, rig.pool, waitRoot)
-	root.NextChange = root.Generation
-	seedAt(t, rig.pool, root, phase.Merging)
+	// The root is recorded as seedRoot records it, but with no plan of its own (seedIssue, not
+	// seedAt): seedAt stands it at merging on the default plan, whose task default, at its merge on
+	// the issue's own branch, would stay beside a and b, an unfinished task that makes a's take early.
+	root := record.Issue{Key: waitRoot, Repo: waitRepo, DefaultBranch: "main", GitHubRepo: waitRepo, Tree: waitRoot, Project: "LEGION",
+		Title: "root", Phase: phase.Merging, Generation: waitGeneration, NextChange: waitGeneration, Status: "in_progress",
+		DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}
+	seedIssue(t, rig.pool, root)
+	seedTreeLifecycle(t, rig.pool, waitRoot)
+	seedPhase(t, rig.pool, record.PhaseRow{Issue: waitRoot, Role: claim.RoleMerger, Claim: "root-merger", HandoffCommit: headOne})
+	seedPR(t, rig.pool, record.PullRequest{State: record.PullRequestOpen, Issue: waitRoot, Repo: waitRepo, Number: waitRootNumber,
+		Branch: claim.IssueBranch(waitRoot), Base: "main", HeadSHA: headOne, Failing: []string{}})
 	branch := claim.IssueBranch(root.Key)
 	seedTasks(t, rig.pool, root.Key, root.Generation,
 		planTask{id: "a", steps: []string{"implementer"}, agents: []claim.Agent{"implementer"}, needs: []string{"b"}, state: record.TaskRunning, place: s5AtMergePlace},
@@ -232,8 +240,15 @@ func TestAFinalTakeOverAPassedSiblingEndsTheOpenChange(t *testing.T) {
 	seedTaskBranch(t, rig.pool, root.Key, "b", branch+".b")
 	id := rig.seedDefect(root.Key, "The earlier change left the widget enabled.")
 	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
-		return record.NewStore().CarryDefects(t.Context(), tx, root.Key, root.Generation, "a", []int64{id})
+		records := record.NewStore()
+		if err := records.CarryDefects(t.Context(), tx, root.Key, root.Generation, "a", []int64{id}); err != nil {
+			return err
+		}
+		return records.MarkRunStarted(t.Context(), tx, root.Key, root.Generation, root.Tree, stepClock, true)
 	})
+	if tasks := slices.Sorted(maps.Keys(tasksOf(t, rig.pool, rig.engine, root.Key))); !slices.Equal(tasks, []string{"a", "b"}) {
+		t.Fatalf("premise: %s's plan holds the tasks %v, want a and b alone", root.Key, tasks)
+	}
 	if got := storedIssue(t, rig.pool, root.Key); got.NextChange != root.Generation {
 		t.Fatalf("premise: %s works change %d, want its open change %d", root.Key, got.NextChange, root.Generation)
 	}
