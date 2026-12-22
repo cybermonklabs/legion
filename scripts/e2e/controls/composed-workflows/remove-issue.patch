@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
 +++ b/packages/envoy/internal/dispatch/pmdoc/schema/blocks.json
-@@ -168,11 +168,6 @@
+@@ -175,11 +175,6 @@
            "since": 16,
            "creatable_since": 16
          },
@@ -9,6 +9,6 @@
 -          "since": 17,
 -          "creatable_since": 19
 -        },
-         "workspace": {
-           "kind": "enum",
-           "choices": ["issue", "worktree", "pod"],
+         "pull_request": {
+           "kind": "string",
+           "since": 20,

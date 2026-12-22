@@ -453,6 +453,47 @@ test("the editor keeps a stored task workspace on a prose edit but cannot add on
   );
 });
 
+test("the editor preserves a stored task pull request on a prose edit but cannot add one", async () => {
+  const pullRequest = "acme/widgets#41";
+  const markdown =
+    `Original prose.\n\n:::plan_task{#imported pull_request="${pullRequest}"}\nReview it.\n:::\n\n` +
+    ":::plan_task{#other}\nBuild it.\n:::\n";
+  await withMarksEditor(
+    markdown,
+    ({ handle, view }) => {
+      expect(blockOfType(view.state.doc, "plan_task").attrs.pull_request).toBe(pullRequest);
+      view.dispatch(view.state.tr.insertText(" (edited)", "Original prose.".length + 1));
+      expect(handle.getMarkdown()).toContain("Original prose. (edited)");
+      expect(handle.getMarkdown()).toContain(`pull_request="${pullRequest}"`);
+      expect(() => handle.setBlockAttributes("other", { pull_request: pullRequest })).toThrow(
+        'this editor cannot write "acme/widgets#41" into typed block "plan_task" attribute "pull_request" yet'
+      );
+    },
+    { blockSchema: manifest }
+  );
+});
+
+test("a stored task keeps its attestation target but the reader cannot introduce it", async () => {
+  const target = "dispatch://ACME-1/artifact/plan-md#b-build";
+  const markdown =
+    ":::plan_task{#build}\nBuild it.\n:::\n\n" +
+    `:::plan_task{#review attests="${target}"}\nReview it.\n:::\n`;
+  await withMarksEditor(
+    markdown,
+    ({ handle, view }) => {
+      const review = view.state.doc.child(1);
+      expect(review.attrs.attests).toEqual([target]);
+      view.dispatch(view.state.tr.insertText(" after review", 2 + "Build it".length));
+      expect(handle.getMarkdown()).toContain("Build it after review.");
+      expect(handle.getMarkdown()).toContain(`attests="${target}"`);
+      expect(() => handle.setBlockAttributes("build", { attests: [target] })).toThrow(
+        /cannot write .* into typed block "plan_task" attribute "attests" yet/
+      );
+    },
+    { blockSchema: manifest }
+  );
+});
+
 test("a size a task holds as a build of 16 stored it is kept, which the editor of the version before this manifest cannot change and this manifest's editor changes", async () => {
   await withMarksEditor(
     ':::plan_task{#task size="90m"}\nBody.\n:::',

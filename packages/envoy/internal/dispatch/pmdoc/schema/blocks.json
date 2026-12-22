@@ -130,7 +130,15 @@
         "needs": {
           "kind": "block[]",
           "targets": ["plan_task"],
-          "scope": "document"
+          "scope": "document",
+          "issue_tree_creatable_since": 24
+        },
+        "attests": {
+          "kind": "block[]",
+          "targets": ["plan_task"],
+          "scope": "document",
+          "since": 20,
+          "creatable_since": 24
         },
         "steps": {
           "kind": "string",
@@ -173,11 +181,16 @@
           "since": 17,
           "creatable_since": 19
         },
+        "pull_request": {
+          "kind": "string",
+          "since": 20,
+          "creatable_since": 23
+        },
         "workspace": {
           "kind": "enum",
           "choices": ["issue", "worktree", "pod"],
           "since": 22,
-          "creatable_since": 23
+          "creatable_since": 24
         }
       },
       "since": 3,

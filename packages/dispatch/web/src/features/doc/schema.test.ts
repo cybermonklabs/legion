@@ -122,8 +122,9 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
   expect(versionsOf(planRole)).toEqual({ creatable: 19, since: 13 });
   expect(versionsOf(ciRepo)).toEqual({ creatable: 19, since: 14 });
   expect(versionsOf(branches)).toEqual({ creatable: 19, since: 18 });
-  // The manifest stages one element, the task's workspace: no other node, mark, type, attribute or
-  // choice is created only after this version.
+  // The manifest stages three elements, each created only after this version: the task's attests
+  // and workspace from 24 and its pull_request from 23, in the attributes' order. The issue-tree
+  // form of needs stages apart (issue_tree_creatable_since).
   const creatableVersions = [
     ...(compiledBlockSchema.nodes ?? []),
     ...(compiledBlockSchema.marks ?? []),
@@ -135,7 +136,7 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
       ]),
     ]),
   ].map((element) => versionsOf(element).creatable);
-  expect(creatableVersions.filter((creates) => creates > version)).toEqual([23]);
+  expect(creatableVersions.filter((creates) => creates > version)).toEqual([24, 23, 24]);
   const withoutBranches = (schema: BlockSchema): BlockSchema =>
     withoutAttributes(schema, "check", ["branches"]);
   const withoutCIRepo = (schema: BlockSchema): BlockSchema =>
@@ -239,8 +240,8 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
 
   // At 22, `branches` sets R to 18, with or without task metadata; without `branches`, the task's
   // issue sets R at 17; without both, task metadata sets R at 16. Removing those exposes ci_repo,
-  // then plan_role, then the decision group, in their reader order. The version above creates the
-  // task's workspace, which sets R to its since.
+  // then plan_role, then the decision group, in their reader order. Version 19 has that R too.
+  // The version above creates the task's pull_request, which sets R to its since.
   expect(schemaCreatable(compiledBlockSchema)).toBe(versionsOf(branches).since);
   expect(schemaCreatable(compiledBlockSchema)).toBe(18);
   expect(schemaCreatable(withoutTaskMetadata(compiledBlockSchema))).toBe(18);
@@ -255,23 +256,39 @@ test("the compiled manifest creates the task's size and issue, plan_role, ci_rep
     )
   ).toBe(13);
   expect(schemaCreatable(withoutTaskMetadata(withoutCreatedFrom19(compiledBlockSchema)))).toBe(12);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 19 })).toBe(
+    schemaCreatable(compiledBlockSchema)
+  );
   expect(schemaCreatable(raisedByOne(compiledBlockSchema))).toBe(
-    versionsOf(task.attributes.workspace ?? {}).since
+    versionsOf(task.attributes.pull_request ?? {}).since
   );
 });
 
-test("a task's workspace does not raise the page's creation version until schema 23", () => {
+test("the task's pull_request raises the page's creation version at 23, its attests and workspace at 24", () => {
   const task = compiledBlockSchema.types.find(({ name }) => name === "plan_task");
+  expect(task?.attributes.pull_request).toMatchObject({
+    kind: "string",
+    since: 20,
+    creatable_since: 23,
+  });
+  expect(task?.attributes.attests).toMatchObject({
+    kind: "block[]",
+    scope: "document",
+    targets: ["plan_task"],
+    since: 20,
+    creatable_since: 24,
+  });
   expect(task?.attributes.workspace).toEqual({
     kind: "enum",
     choices: ["issue", "worktree", "pod"],
     since: 22,
-    creatable_since: 23,
+    creatable_since: 24,
   });
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 20 })).toBe(18);
   expect(schemaCreatable(compiledBlockSchema)).toBe(18);
-  expect(schemaCreatable({ ...compiledBlockSchema, version: 23 })).toBe(22);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 23 })).toBe(20);
+  expect(schemaCreatable({ ...compiledBlockSchema, version: 24 })).toBe(22);
 });
-
 test("an element the page creates counts toward its creatable version, one it only reads does not", () => {
   expect(schemaCreatable(withFutureBlock(true))).toBe(compiledBlockSchema.version + 1);
   expect(schemaCreatable(withFutureBlock(false))).toBe(

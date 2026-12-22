@@ -778,14 +778,14 @@ func TestTheNATSSOCKS5ProxyCarriesTheConnect(t *testing.T) {
 // TestAProcessCreatesAStagedElementOnlyWhenTold checks that a real Dispatch process of this build
 // creates four of the five elements the raise to 19 writes, with DISPATCH_TEST_CREATE_STAGED=1 or
 // without it: check's ci_repo and branches and plan_task's size and issue, each in a document of
-// its own that holds none before. It creates each
-// element this build stages only with the setting: plan_task's workspace, which the shipped
-// manifest reads and does not create, and plan_role, which the test holds back in the store, so
-// that the setting's reader is shown on a staged element whatever the shipped manifest stages: the
-// test moves plan_role's creatable_since in the store to the version after this build's, as an
-// unrelated later raise would leave it, and the process installs its schema from the store's
-// nodes. Without the setting the process refuses a document that puts either into a document that
-// holds none, and with it the process stores the document and keeps the element. It is the half of
+// its own that holds none before. It creates each element this build stages only with the
+// setting: plan_task's pull_request and workspace, which the shipped manifest reads and does not
+// create, and plan_role, which the test holds back in the store, so that the setting's reader is
+// shown on a staged element whatever the shipped manifest stages: the test moves plan_role's
+// creatable_since in the store to the version after this build's, as an unrelated later raise
+// would leave it, and the process installs its schema from the store's nodes. Without the setting
+// the process refuses a document that puts any of them into a document that holds none, and with
+// it the process stores the document and keeps the element. It is the half of
 // TestEverySettingReachesItsReader's case for that setting that starts Dispatch processes, apart
 // so that it runs beside the other tests: it reads no process environment and no log. The hook on
 // a made-up element is pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold. The check
@@ -799,6 +799,7 @@ func TestAProcessCreatesAStagedElementOnlyWhenTold(t *testing.T) {
 	staged := []struct{ element, name, content, kept string }{
 		{`typed block "plan_role"`, "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n", ":::plan_role{#prober"},
 		{`attribute "workspace" of typed block "plan_task"`, "placed.md", ":::plan_task{#placed workspace=\"worktree\"}\nShip it.\n:::\n", `workspace="worktree"`},
+		{`attribute "pull_request" of typed block "plan_task"`, "imported.md", ":::plan_task{#imported pull_request=\"acme/widgets#41\"}\nShip it.\n:::\n", `pull_request="acme/widgets#41"`},
 	}
 	created := []struct{ element, name, content string }{
 		{"a decision block", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
