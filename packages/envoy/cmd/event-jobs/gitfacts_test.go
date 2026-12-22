@@ -983,20 +983,24 @@ func TestGitFactsCountsAFixWithALineLongerThanAnyBuffer(t *testing.T) {
 }
 
 // TestGitFactsCountsACommentBehindLongIndentationAsAComment has a fix add one comment line whose
-// indentation is longer than the 64 KiB chunk git's patch is read in, and one whose `//` is split
-// across the chunk's end: each counts as a comment, not production. The control: the same fix with
-// code after the indentation counts as production.
+// indentation is longer than the 64 KiB chunk git's patch is read in, one whose `//` is split
+// across the chunk's end, one indented with a no-break space (U+00A0, which strings.TrimSpace
+// removes), and one whose no-break space a chunk's end splits: each counts as a comment, not
+// production. The control: the same fix with code after the indentation counts as production.
 func TestGitFactsCountsACommentBehindLongIndentationAsAComment(t *testing.T) {
-	// The patch line is "+" and the file line; the reader's chunk is 64 KiB from the line's start.
-	split := strings.Repeat(" ", 64<<10-2) + "// split\n"
+	// The patch line is "+" and the file line; the reader's chunk is 64 KiB from the line's start,
+	// so 64 KiB - 2 spaces put the next byte last in the first chunk.
+	edge := strings.Repeat(" ", 64<<10-2)
 	for name, row := range map[string]struct {
 		text        string
 		want        lineCounts
 		description string
 	}{
-		"indentation over a chunk":    {strings.Repeat(" ", 70<<10) + "// comment\n", lineCounts{comments: 1}, "a comment"},
-		"opener split across chunks":  {split, lineCounts{comments: 1}, "a comment"},
-		"control: code behind spaces": {strings.Repeat(" ", 70<<10) + "x := 1\n", lineCounts{production: 1}, "production"},
+		"indentation over a chunk":          {strings.Repeat(" ", 70<<10) + "// comment\n", lineCounts{comments: 1}, "a comment"},
+		"opener split across chunks":        {edge + "// split\n", lineCounts{comments: 1}, "a comment"},
+		"a no-break space before //":        {"\u00a0// comment\n", lineCounts{comments: 1}, "a comment"},
+		"a no-break space split by a chunk": {edge + "\u00a0// split\n", lineCounts{comments: 1}, "a comment"},
+		"control: code behind spaces":       {strings.Repeat(" ", 70<<10) + "x := 1\n", lineCounts{production: 1}, "production"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			x := newFactsFixture(t)

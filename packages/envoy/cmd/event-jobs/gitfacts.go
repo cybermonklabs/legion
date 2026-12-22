@@ -19,6 +19,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/codesurvival"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -1105,10 +1107,57 @@ var commentOpeners = []string{"//", "/*", "*", "#", "--", "(*", `"""`}
 // first non-blank bytes decide its class.
 const commentOpenerMax = 3
 
-// isBlank reports whether c is indentation strings.TrimSpace removes in ASCII.
-func isBlank(c byte) bool {
-	return c == ' ' || c == '\t' || c == '\r' || c == '\v' || c == '\f'
+// lineOpening collects a changed line's first non-blank bytes, as strings.TrimSpace leaves them,
+// from the chunks git's patch is read in. It holds commentOpenerMax bytes of the opening, or one
+// multi-byte rune if the opening starts with one, and, while still in the indentation, the start
+// of one rune a chunk's end split: a few bytes, whatever the line's length.
+type lineOpening struct {
+	opening []byte
+	carry   []byte
 }
+
+func (o *lineOpening) reset() { o.opening, o.carry = o.opening[:0], o.carry[:0] }
+
+// known reports whether the opening holds as many bytes as decide the line's class.
+func (o *lineOpening) known() bool { return len(o.opening) >= commentOpenerMax }
+
+// add reads the line's next chunk: it skips each leading rune unicode.IsSpace names, a rune split
+// across chunks included, then keeps bytes up to commentOpenerMax.
+func (o *lineOpening) add(chunk []byte) {
+	i := 0
+	for len(o.opening) == 0 && i < len(chunk) {
+		if len(o.carry) > 0 {
+			for !utf8.FullRune(o.carry) && i < len(chunk) {
+				o.carry = append(o.carry, chunk[i])
+				i++
+			}
+			if !utf8.FullRune(o.carry) {
+				return
+			}
+			if r, _ := utf8.DecodeRune(o.carry); !unicode.IsSpace(r) {
+				o.opening = append(o.opening, o.carry...)
+			}
+			o.carry = o.carry[:0]
+			continue
+		}
+		if !utf8.FullRune(chunk[i:]) {
+			o.carry = append(o.carry, chunk[i:]...)
+			return
+		}
+		r, size := utf8.DecodeRune(chunk[i:])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		i += size
+	}
+	for ; i < len(chunk) && len(o.opening) < commentOpenerMax; i++ {
+		o.opening = append(o.opening, chunk[i])
+	}
+}
+
+// text answers the opening once the line has ended or the opening is known; a rune the line's
+// end left split counts as its bytes.
+func (o *lineOpening) text() string { return string(o.opening) + string(o.carry) }
 
 // classify adds one changed line of path to counts: documents by path, then comments by the
 // line's opening, then tests by path, then production.
@@ -1174,7 +1223,7 @@ func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to str
 	reader := bufio.NewReaderSize(stdout, 64<<10)
 	var path, oldPath string
 	inHunk, lineStart, changed := false, true, false
-	opening := make([]byte, 0, commentOpenerMax)
+	var opening lineOpening
 	for {
 		chunk, err := reader.ReadSlice('\n')
 		full := errors.Is(err, bufio.ErrBufferFull)
@@ -1197,20 +1246,14 @@ func (j *gitFactsJob) fixLines(ctx context.Context, read *repoRead, from, to str
 			case bytes.HasPrefix(body, []byte("@@")):
 				inHunk = true
 			case inHunk && (body[0] == '+' || body[0] == '-'):
-				changed, opening, body = true, opening[:0], body[1:]
+				changed, body = true, body[1:]
+				opening.reset()
 			}
 		}
 		if changed {
-			for _, c := range body {
-				if len(opening) == 0 && isBlank(c) {
-					continue
-				}
-				if opening = append(opening, c); len(opening) == commentOpenerMax {
-					break
-				}
-			}
-			if len(opening) == commentOpenerMax || !full {
-				counts.classify(path, string(opening))
+			opening.add(body)
+			if opening.known() || !full {
+				counts.classify(path, opening.text())
 				changed = false
 			}
 		}
