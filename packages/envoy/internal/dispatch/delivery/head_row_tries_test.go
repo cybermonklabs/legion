@@ -169,6 +169,35 @@ func TestTheHeadWriteWaitsForAHeldRowOutsideItsTransaction(t *testing.T) {
 	headTrue(t, database, "the head written stands", `select head_sha = 'head-8' from pull_request_heads where repo = 'acme/widgets' and number = 7`)
 }
 
+// A head write at a commit that a commit_pull_reads row holds ends that hold in its last batch
+// (endCommitPullReads), as a try: RecordCommitPullAnswered's upsert and its sweep in any process
+// hold such a row to their commit. Beside a transaction that holds the row for 6 s, the write's try
+// is refused, its transaction rolls back, and it waits for the row outside any transaction before
+// it writes again (headWriteBusy, site end-commit-holds): every transaction of it ends within 5 s,
+// none that waited is the one that wrote, and that one began after the holder let go, with the
+// head written and the commit's hold ended.
+func TestTheHeadWriteWaitsForAHeldHoldOfItsCommitOutsideItsTransaction(t *testing.T) {
+	// Not parallel: the witness's samplers judge gaps of 100 ms between their reads, which the
+	// package's tests beside it could stretch.
+	database := headTryCase(t, nil)
+	if _, err := database.Pool.Exec(t.Context(), `insert into commit_pull_reads (repo, sha, not_before, answered)
+		values ('acme/widgets', 'head-8', now() + interval '1 hour', true)`); err != nil {
+		t.Fatal(err)
+	}
+	storetest.RecordInvocationWrites(t, database, "pull_request_heads", "commit_pull_reads")
+	named := storetest.InvocationStore(t, database, headTryApplication)
+	held := storetest.InvocationRows(`select 1 from commit_pull_reads where repo = 'acme/widgets' and sha = 'head-8' for update`)
+	err, invocation := storetest.WitnessInvocation(t, database, headTryApplication, held, func(ctx context.Context) error {
+		return headWriteOf(ctx, named.Pool)
+	})
+	if err != nil {
+		t.Fatalf("the head write: %v", err)
+	}
+	invocation.RequireMovedWait(t)
+	headTrue(t, database, "the head written stands and its commit's hold is ended", `select head_sha = 'head-8'
+		and not exists (select 1 from commit_pull_reads where sha = 'head-8') from pull_request_heads where repo = 'acme/widgets' and number = 7`)
+}
+
 // A head write whose context ends while it waits for the held row answers the cancellation, leaves
 // no transaction open and no lock held, and writes the head once the holder let go.
 func TestTheHeadWriteCancelledInItsRowWaitLeavesNothing(t *testing.T) {
