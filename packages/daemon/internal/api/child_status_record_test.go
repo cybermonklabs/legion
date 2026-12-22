@@ -155,8 +155,9 @@ func TestTheRemovedChildRouteAnswersWithTheStatusWrite(t *testing.T) {
 	h, _, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	grant := architect.grant(t)
-	const reason = "This route is removed. Write backlog, icebox or done on the child in Dispatch (dispatch issue-update --issue <KEY> --status <status>). " +
-		"Add --reason when the status is done. The daemon takes the move from the Dispatch event of that write. " + record.EndChildRule
+	const reason = "This route is removed. A child's backlog or icebox is a person's or the project's controller's move: " +
+		"ask the controller with escalate, naming the child, the move and why. End a child yourself with done in Dispatch " +
+		"(dispatch issue-update --issue <KEY> --status done --reason '<why>'): the daemon takes the move from the Dispatch event of that write. " + record.EndChildRule
 	count := func(table string) int {
 		t.Helper()
 		var rows int

@@ -945,6 +945,58 @@ async function documentIdOf(
   );
 }
 
+/** release_children: the managing architect sets each named child from triage to todo in Dispatch,
+ * through the pane's own Dispatch client, so Dispatch judges the write as the architect's under its
+ * own proven session; the daemon's credential may not move a child out of triage. No daemon route is
+ * called: the daemon records each child from the Dispatch event of its todo and starts it when its
+ * tree's gate, its blockers and a slot allow. Every child is read first, and a child in any status
+ * but triage or todo refuses the whole call before any write: backlog and icebox are a person's or
+ * the controller's stop, and a person's backlog child stays put; any other status is a child that
+ * has started or ended, whose restart is the controller's. A child already todo is left as it
+ * is. Each todo is written at the sequence of its own reading, a parent the call names before its
+ * child, so the daemon records the parent first; a write Dispatch refuses ends the call, and the
+ * writes before it stand. */
+async function releaseChildren(board: DispatchClient, named: readonly string[]) {
+  const read = [];
+  for (const key of [...new Set(named)]) read.push({ key, issue: await board.getIssue(key) });
+  const refused = read.filter(({ issue }) => issue.status !== "triage" && issue.status !== "todo");
+  if (refused.length > 0) {
+    const why = refused.map(({ key, issue }) =>
+      issue.status === "backlog" || issue.status === "icebox"
+        ? `${key} is in ${issue.status}, a person's or the project's controller's stop: leave it out.`
+        : `${key} is ${issue.status}, and release_children starts only a child in triage. To restart a child that has started, ask the controller with escalate, naming the child and why it must run again.`
+    );
+    throw new Error(
+      `release_children wrote nothing. ${why.join(" ")} Release the rest without it.`
+    );
+  }
+  const waiting = read.filter(({ issue }) => issue.status === "triage");
+  const ordered: typeof waiting = [];
+  while (waiting.length > 0) {
+    const next = waiting.findIndex(
+      ({ issue }) => !waiting.some((other) => other.key === issue.parent)
+    );
+    ordered.push(...waiting.splice(next < 0 ? 0 : next, 1));
+  }
+  const released: string[] = [];
+  for (const { key, issue } of ordered) {
+    try {
+      await board.updateIssue(key, { status: "todo", expected_sequence: issue.last_seq });
+    } catch (error) {
+      const before = released.length > 0 ? released.join(", ") : "no child";
+      throw new Error(
+        `release_children wrote ${before} todo before Dispatch refused the todo of ${key}: ${error instanceof Error ? error.message : String(error)}. ` +
+          `Those writes stand. Read ${key} again (dispatch read --issue ${key}), decide again, and call release_children again.`
+      );
+    }
+    released.push(key);
+  }
+  return {
+    released,
+    alreadyTodo: read.filter(({ issue }) => issue.status === "todo").map(({ key }) => key),
+  };
+}
+
 /** register_gate's words around the open ask blocks of the root's own document, which it refuses
  * a basis over as `dispatch request-approval` refuses an approval request
  * (`refuseOpenDecisionBlocks`). */
@@ -1126,7 +1178,7 @@ export function createLegionTool(deps: {
         "For issues beneath it still in the workflow, follow these steps. " +
         "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
-        "The daemon takes the owning architect's done, backlog, icebox or triage on a child as it takes a person's move. " +
+        "The daemon takes the owning architect's done or triage on a child as it takes a person's move. " +
         "End a child with your own status write in Dispatch. " +
         "Write done with a reason when the child's work is done, folded into another issue or no longer needed: " +
         "dispatch issue-update --issue <KEY> --status done --reason '<why>'. " +
@@ -1145,8 +1197,8 @@ export function createLegionTool(deps: {
         "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
         "When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
         "Do this before done, or at once after a done that you wrote first. " +
-        "Write icebox only when a person asked for that move, or as the first step of a restart. " +
-        "A restart is icebox, then rerun_child. " +
+        "Backlog and icebox are a person's or the project's controller's stop: Dispatch refuses both from you, and only a person or the controller moves a child out of either. " +
+        "To restart a child that has started, ask the controller with escalate, naming the child and why it must run again: the controller moves the child to icebox, and its todo then runs the child again. " +
         "Say why in a dispatch comment. " +
         "Write no status on a child that is already done, because a move out of done ends an open production check. " +
         "After each move, read the child back (dispatch read --issue <KEY>). " +
@@ -1168,13 +1220,18 @@ export function createLegionTool(deps: {
         "and records nothing where that write is refused or not made: 409 SIGNOFF_CHILD_OPEN, 409 ISSUE_CHANGED, " +
         "500 RECORD_UNAVAILABLE, or a 502 that carries DISPATCH_FAILED or Dispatch's own code. " +
         "Do what the refusal's own message says. " +
-        "A release_children that names a child of another Dispatch project is refused whole and writes nothing " +
-        "(ISSUE_OF_ANOTHER_PROJECT, naming both projects): release the rest without it. " +
-        "The daemon writes each child's status at its own reading of that child, and a release whose child moved in Dispatch " +
-        "after that reading is refused at that child (ISSUE_CHANGED, naming it and the children written before it): the " +
-        "children written before it stand; read the child again and call the same wave again. " +
-        "An answer to a release can also say that the write of a child may have landed: a 409 ISSUE_CHANGED or a 502. " +
-        "Then read that child again before you decide again. " +
+        "File each child you do not start yet in triage, under your issue: Dispatch files a new issue there. " +
+        "release_children (issues) starts children: it sets each named child from triage to todo in Dispatch under your own " +
+        "session, which Dispatch takes from the managing architect while the child has not started and nobody paused it. " +
+        "It calls no daemon route: the daemon records each child from the Dispatch event of its todo, and starts it when its " +
+        "tree's gate, its blockers and a slot allow; read_record shows why a todo child waits. " +
+        "It reads every named child first and writes nothing when one is in any status but triage or todo: a child in backlog " +
+        "or icebox is a person's or the project's controller's stop, so leave it out; a child that has started or ended runs " +
+        "again only by the controller, so ask it with escalate. A child already todo is left as it is. " +
+        "Each todo is written at the sequence of the call's own reading of that child, a parent named in the call before its child. " +
+        "When Dispatch refuses a child's todo (a 409 ISSUE_CHANGED when the child moved after the reading, or a 403 when it " +
+        "is not yours to start), the call stops at that child, and the children written before it stand: read the child " +
+        "again, decide again, and call release_children again. " +
         "A rerun_child of a child of another Dispatch project is refused and writes nothing (ISSUE_OF_ANOTHER_PROJECT): that " +
         "child is another project's. A rerun_child is refused with ISSUE_CHANGED, writing nothing, in three cases. When the child " +
         "moved in Dispatch after the daemon read it: read the child again and call rerun_child again. When another status write " +
@@ -1676,8 +1733,13 @@ export function createLegionTool(deps: {
             if (!Array.isArray(issues) || !issues.every((issue) => typeof issue === "string")) {
               throw new Error("release_children requires issues");
             }
-            const grantId = await mintClaimGrant(client, active);
-            return jsonSuccess(await client.waveRelease({ grantId, issues }));
+            const board = await dispatch();
+            if (board === undefined) {
+              throw new Error(
+                "release_children cannot write a child's todo: this pane has no Dispatch configured"
+              );
+            }
+            return jsonSuccess(await releaseChildren(board, issues));
           }
           case "retry_or_escalate": {
             const decision = parameters.decision;

@@ -2722,18 +2722,20 @@ func (s *server) openStep(w http.ResponseWriter, r *http.Request, issue string, 
 }
 
 // removedChildRoute answers an older plugin's call of a child route that this daemon no longer
-// serves. The owning architect now takes a child out of the workflow by its own status write in
-// Dispatch, and the daemon takes that write from its event (workflow's sessionStatusWrite). So the
-// route reads no body, applies no fact and writes nothing to Dispatch. It answers 410
-// ROUTE_REMOVED with a reason that says which status to write, followed by the rules of that
-// write (record.EndChildRule). An older plugin's tool gives its agent the code and the reason of
+// serves. A park is no move of the architect's: Dispatch takes a child's backlog or icebox only
+// from a person or the project's controller, so the architect asks the controller with escalate,
+// and it ends a child by its own done in Dispatch, which the daemon takes from its event
+// (workflow's sessionStatusWrite). So the route reads no body, applies no fact and writes nothing
+// to Dispatch. It answers 410 ROUTE_REMOVED with a reason that says what to do instead, followed
+// by the rules of the architect's own write (record.EndChildRule). An older plugin's tool gives
+// its agent the code and the reason of
 // any 4xx as the result of the call. A 502 or a 503 would be retried, and STALE_PLUGIN_CONTRACT
 // would end the plugin. The reason names the child by a placeholder, because the route reads no
 // body.
 func (s *server) removedChildRoute(w http.ResponseWriter, r *http.Request) {
-	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. Write backlog, icebox or done on the child in Dispatch "+
-		"(dispatch issue-update --issue <KEY> --status <status>). Add --reason when the status is done. "+
-		"The daemon takes the move from the Dispatch event of that write. "+record.EndChildRule)
+	s.writeFailure(w, r, http.StatusGone, "ROUTE_REMOVED", "This route is removed. A child's backlog or icebox is a person's or the project's controller's move: "+
+		"ask the controller with escalate, naming the child, the move and why. End a child yourself with done in Dispatch "+
+		"(dispatch issue-update --issue <KEY> --status done --reason '<why>'): the daemon takes the move from the Dispatch event of that write. "+record.EndChildRule)
 }
 
 // rerunChild runs a child the architect owns (childOfTree: for a sub-architect, an issue under its
@@ -2815,21 +2817,22 @@ func rerunUntaken(child record.Issue, reading dispatch.Issue) string {
 }
 
 // childRunning is why rerun_child refuses child, which the record holds in the workflow
-// (CHILD_RUNNING), told as what the architect does next. The restart of a running child is the
-// owning architect's icebox, then rerun_child (an architect cannot write backlog: Dispatch takes a
-// move to backlog only from a person or the project's controller), and the daemon takes that icebox from its
-// Dispatch event (workflow's sessionStatusWrite), which the event consumer can deliver late
-// (dispatch://INFRA-3178/spec R1). So the refusal reads the child from Dispatch once. Where
-// Dispatch already shows a status that takes the child out of the workflow (record.OutOfWorkflow),
-// the architect wrote its move and the daemon has not taken it yet, so the architect calls again
-// once read_record shows the child at phase done. That move can also be one the daemon sets back,
-// and then Dispatch stops showing it, so the reason also says which writes the daemon sets back
-// and that the architect then writes icebox first. Anywhere else the architect writes icebox
-// first. A read that fails gives that second reason: the refusal stands without the read, so it
-// never fails 502. A child that Dispatch stops in backlog, as the record or that one read shows it,
-// is refused with childStoppedInBacklog's words instead: no move of the architect's brings it to
-// phase done. A rerun the record takes reads the child too, once its judgements pass, for the
-// reading it writes at (rerunChild).
+// (CHILD_RUNNING), told as what the architect does next. A child that has started is no
+// architect's to stop: Dispatch takes a child's backlog or icebox only from a person or the
+// project's controller, so the restart of a started child is the controller's (restartByController):
+// the architect asks it with escalate, the controller moves the child to icebox, and its todo then
+// runs the child again. The daemon takes a move from its Dispatch event (workflow's
+// sessionStatusWrite), which the event consumer can deliver late (dispatch://INFRA-3178/spec R1), so
+// the refusal reads the child from Dispatch once. Where Dispatch already shows done, the move is
+// written and the daemon has not taken it yet, so the architect calls again once read_record shows
+// the child at phase done. Where Dispatch shows icebox or triage, a call again would write the
+// daemon's todo, which Dispatch refuses there, so the refusal says that the todo of a person or the
+// controller runs the child again. Anywhere else, and where the read fails (the refusal stands
+// without the read, so it never fails 502), the refusal is the controller's restart. A child that
+// Dispatch stops in backlog, as the record or that one read shows it, is refused with
+// childStoppedInBacklog's words instead: no move of the architect's brings it to phase done. A
+// rerun the record takes reads the child too, once its judgements pass, for the reading it writes at
+// (rerunChild).
 func (s *server) childRunning(ctx context.Context, child record.Issue) string {
 	stopped := child.WantsBacklogStop()
 	if s.dispatch != nil {
@@ -2840,25 +2843,34 @@ func (s *server) childRunning(ctx context.Context, child record.Issue) string {
 		if stopped {
 			return childStoppedInBacklog(child.Key)
 		}
+		if err == nil && shown.Status == record.DoneStatus {
+			return fmt.Sprintf("Dispatch shows done for %s, but the daemon has not taken that move yet. The record still shows %s in phase %s. "+
+				"Call rerun_child again when read_record shows %s at phase done. Nothing was written.",
+				child.Key, child.Key, child.Phase, child.Key)
+		}
 		if err == nil && record.OutOfWorkflow(shown.Status) {
-			return fmt.Sprintf("Dispatch shows %s for %s, but the daemon has not taken that move yet. The record still shows %s in phase %s. "+
-				"Call rerun_child again when read_record shows %s at phase done. "+
-				"If dispatch read --issue %s no longer shows %s, the daemon set the move back. "+
-				"In that case, write icebox on %s first (dispatch issue-update --issue %s --status icebox). "+
-				"The daemon sets back a phase worker's write and a write by an architect that does not own %s. "+
-				"It also sets back a write of the status that Dispatch already showed.",
-				shown.Status, child.Key, child.Key, child.Phase, child.Key, child.Key, shown.Status, child.Key, child.Key, child.Key)
+			return fmt.Sprintf("Dispatch shows %[1]s for %[2]s, but the daemon has not taken that move yet. The record still shows %[2]s in phase %[3]s. "+
+				"rerun_child does not run a child out of %[1]s: Dispatch refuses the daemon's todo there. The todo of a person or the project's controller runs %[2]s again: "+
+				"ask the controller with escalate, naming %[2]s and why it must run again. Nothing was written.",
+				shown.Status, child.Key, child.Phase)
 		}
 		if err != nil {
-			s.log.Warn("api: rerun_child could not read the running child from Dispatch, so its refusal says to write icebox first", "issue", child.Key, "error", err)
+			s.log.Warn("api: rerun_child could not read the running child from Dispatch, so its refusal names the controller's restart", "issue", child.Key, "error", err)
 		}
 	}
 	if stopped {
 		return childStoppedInBacklog(child.Key)
 	}
-	return fmt.Sprintf("%s is in phase %s, so rerun_child cannot run it again now. The restart of a running child is icebox, then rerun_child. "+
-		"Write icebox on %s first (dispatch issue-update --issue %s --status icebox). Then call rerun_child again when read_record shows %s at phase done.",
-		child.Key, child.Phase, child.Key, child.Key, child.Key)
+	return fmt.Sprintf("%s is in phase %s, so rerun_child cannot run it again now. Nothing was written. %s", child.Key, child.Phase, restartByController(child.Key))
+}
+
+// restartByController is how the architect restarts key, a child that has started: Dispatch takes
+// a child's backlog or icebox only from a person or the project's controller, so the architect asks
+// the controller, whose icebox stops the child and whose todo runs it again
+// (record.EndChildRule's restart sentences).
+func restartByController(key string) string {
+	return fmt.Sprintf("To restart %[1]s, ask the controller with escalate, naming %[1]s and why it must run again: "+
+		"the controller moves %[1]s to icebox, and its todo then runs %[1]s again.", key)
 }
 
 // childStoppedInBacklog is why rerun_child refuses a child that Dispatch stops in backlog, itself or

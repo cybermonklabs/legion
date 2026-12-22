@@ -97,6 +97,21 @@ func (e *Engine) EndBacklogEpisode(ctx context.Context, tx pgx.Tx, key string) e
 	return err
 }
 
+// HandOverFromClosedTree hands member to Legion as a tree of its own: member is a member of root's
+// closed tree (done, its linger ended) that Dispatch stopped in backlog, which the linger's end left
+// in that tree (unfinishedHandOvers), and a person's move out of backlog has ended that stop
+// (record.Issue.ReturnsFromBacklog). The move asks for the member's work, and its closed tree runs
+// nothing (R14 of dispatch://INFRA-3570/spec), so the member's backlog episode ends and it takes the
+// linger end's own hand-over (handOver): the fenced todo and label, whose consumption admits it as a
+// root of its own at a new generation, carrying its run where it had one. The closed root is not
+// touched. Admission's pass calls it (admit's handOverClosedTreesReturns).
+func (e *Engine) HandOverFromClosedTree(ctx context.Context, tx pgx.Tx, root, member record.Issue) error {
+	if err := e.EndBacklogEpisode(ctx, tx, member.Key); err != nil {
+		return err
+	}
+	return e.handOver(ctx, tx, root, member)
+}
+
 // ReturnFromBacklog is reached only from admission, after the previous processes have ended. It
 // ends the backlog episode and sends Dispatch what the stop left unsaid: the stop dropped the
 // issue's queued status writes (stopForBacklog), so where Dispatch shows another status of the

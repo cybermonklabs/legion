@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `release_children` sets each named child from triage to todo in Dispatch through the pane's own
+  Dispatch client, under the managing architect's session, and calls no daemon route: the daemon
+  records each child from the todo's Dispatch event. It reads every child first and writes nothing
+  when one is in backlog, icebox or any status but triage or todo. Its answer is `released` and
+  `alreadyTodo`.
+time: 2026-12-22T14:15:28Z
+custom:
+    Issue: INFRA-3570

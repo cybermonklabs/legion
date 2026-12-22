@@ -130,3 +130,20 @@ func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
 		})
 	}
 }
+
+// The architect files a child it does not start yet in triage, and starts it with release_children,
+// which writes the child's todo in Dispatch under the architect's own session: Dispatch takes a
+// child's todo out of triage from its managing architect, and never from the daemon. Backlog and
+// icebox are a person's or the project's controller's stop (dispatch://INFRA-3570/spec R35, R36).
+func TestTheArchitectFilesAChildInTriageAndReleasesItUnderItsOwnSession(t *testing.T) {
+	text := rolePart(t, "architect.md")
+	for _, want := range []string{
+		"File a child that you do not start yet in `triage` under your issue",
+		"release it with `release_children`, which sets it to `todo` in Dispatch under your own session",
+		"`backlog` and `icebox` are a person's or the project's controller's stop: leave such a child out",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("architect.md does not say %q", want)
+		}
+	}
+}

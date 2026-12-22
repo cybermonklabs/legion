@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  A member that a person stopped in backlog stays in its tree when that tree's linger ends. When a
+  person then moves it out of backlog, the daemon admits it as a tree of its own at a new
+  generation, carrying its run where it had one, and the closed root stays closed. Before, that
+  move started nothing. The architect files a child that it does not start yet in triage, and
+  `release_children` sets it to todo under the architect's own Dispatch session. A refusal of
+  `rerun_child` on a started child says that the project's controller restarts it.
+time: 2026-12-22T14:15:28Z
+custom:
+  Issue: INFRA-3570

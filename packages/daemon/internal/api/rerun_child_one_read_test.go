@@ -81,33 +81,35 @@ func TestRerunChildJudgesTheTreeFromOneRead(t *testing.T) {
 }
 
 // rerun_child on a child the record still holds in the workflow is refused CHILD_RUNNING, and the
-// refusal says what the architect does next (dispatch://INFRA-3178/spec R1). The restart of a
-// running child is the owning architect's icebox, then rerun_child (Dispatch refuses an architect's
-// backlog), and the daemon takes that icebox from its Dispatch event, which the event consumer can deliver late. So the refusal reads
-// the child from Dispatch once. Where Dispatch already shows a status that takes the child out of
-// the workflow, the architect wrote its move and the daemon has not taken it yet, so the architect
-// calls again once read_record shows the child at phase done. That reason also says which writes
-// the daemon sets back, and that the architect writes icebox first when dispatch read no longer
-// shows its move. Where Dispatch shows the child running, the architect writes icebox first. A
-// failed read gives that second reason, and the refusal stands rather than failing 502. A child
-// Dispatch stops in backlog, as Dispatch shows it or as a person's backlog the record took left it,
-// is refused with words that say it is stopped and that only a person or the project's controller
-// moves it out, with no call to make again: it never reaches phase done. A rerun the record takes
-// writes todo at the sequence of its own reading of the child. No reason names an operation the
-// daemon no longer serves.
+// refusal says what the architect does next (dispatch://INFRA-3178/spec R1). A started child is no
+// architect's to stop: Dispatch takes a child's backlog or icebox only from a person or the
+// project's controller, so the restart of a running child is the controller's, which the architect
+// asks for with escalate: the controller's icebox stops the child and its todo runs it again. The
+// daemon takes a move from its Dispatch event, which the event consumer can deliver late, so the
+// refusal reads the child from Dispatch once. Where Dispatch already shows done, the move is written
+// and the daemon has not taken it yet, so the architect calls again once read_record shows the child
+// at phase done. Where Dispatch shows icebox or triage, a call again would write the daemon's todo,
+// which Dispatch refuses there, so the refusal names the todo of a person or the controller and asks
+// for no later call. Where Dispatch shows the child running, and where the read fails (the refusal
+// stands rather than failing 502), the refusal is the controller's restart. A child Dispatch stops
+// in backlog, as Dispatch shows it or as a person's backlog the record took left it, is refused with
+// words that say it is stopped and that only a person or the project's controller moves it out,
+// with no call to make again: it never reaches phase done. A rerun the record takes writes todo at
+// the sequence of its own reading of the child. No reason names an operation the daemon no longer
+// serves, nor an icebox the architect writes.
 func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
-	wait := func(status string) string {
+	const done = "Dispatch shows done for LEGION-209, but the daemon has not taken that move yet. The record still shows LEGION-209 in phase planning. " +
+		"Call rerun_child again when read_record shows LEGION-209 at phase done. Nothing was written."
+	parked := func(status string) string {
 		return "Dispatch shows " + status + " for LEGION-209, but the daemon has not taken that move yet. The record still shows LEGION-209 in phase planning. " +
-			"Call rerun_child again when read_record shows LEGION-209 at phase done. " +
-			"If dispatch read --issue LEGION-209 no longer shows " + status + ", the daemon set the move back. " +
-			"In that case, write icebox on LEGION-209 first (dispatch issue-update --issue LEGION-209 --status icebox). " +
-			"The daemon sets back a phase worker's write and a write by an architect that does not own LEGION-209. " +
-			"It also sets back a write of the status that Dispatch already showed."
+			"rerun_child does not run a child out of " + status + ": Dispatch refuses the daemon's todo there. The todo of a person or the project's controller runs LEGION-209 again: " +
+			"ask the controller with escalate, naming LEGION-209 and why it must run again. Nothing was written."
 	}
 	const stopped = "LEGION-209 is stopped in Dispatch backlog, itself or under an issue above it. " +
 		"Only a person or the project's controller can move it out of backlog, and rerun_child runs no child that Dispatch stops. Nothing was written."
-	const restart = "LEGION-209 is in phase planning, so rerun_child cannot run it again now. The restart of a running child is icebox, then rerun_child. " +
-		"Write icebox on LEGION-209 first (dispatch issue-update --issue LEGION-209 --status icebox). Then call rerun_child again when read_record shows LEGION-209 at phase done."
+	const restart = "LEGION-209 is in phase planning, so rerun_child cannot run it again now. Nothing was written. " +
+		"To restart LEGION-209, ask the controller with escalate, naming LEGION-209 and why it must run again: " +
+		"the controller moves LEGION-209 to icebox, and its todo then runs LEGION-209 again."
 	for _, tc := range []struct {
 		name string
 		// shows is the status Dispatch shows for the child, "" for a read that fails.
@@ -115,9 +117,9 @@ func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
 		want  string
 	}{
 		{name: "Dispatch shows backlog", shows: "backlog", want: stopped},
-		{name: "Dispatch shows icebox", shows: "icebox", want: wait("icebox")},
-		{name: "Dispatch shows triage", shows: "triage", want: wait("triage")},
-		{name: "Dispatch shows done", shows: "done", want: wait("done")},
+		{name: "Dispatch shows icebox", shows: "icebox", want: parked("icebox")},
+		{name: "Dispatch shows triage", shows: "triage", want: parked("triage")},
+		{name: "Dispatch shows done", shows: "done", want: done},
 		{name: "Dispatch shows the child running", shows: "in_progress", want: restart},
 		{name: "the Dispatch read fails", want: restart},
 	} {
