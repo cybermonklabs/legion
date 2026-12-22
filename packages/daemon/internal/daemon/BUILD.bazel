@@ -506,9 +506,14 @@ go_test_part(
 # The part starts its own Postgres, which gives its tests LEGION_TEST_PG_DSN. A requires-docker
 # service owner runs in the runner's network namespace, where Docker answers, rather than under
 # block-network (bazel/go/services.bzl's service_test_tags). The part takes no NATS service.
+# It keeps the size and timeout it had from daemon_test before daemon_test was sized (medium,
+# eternal): a requires-docker part carries requires-network, and a change to such a rule's size
+# is refused (INFRA-7799's R4). Its own deadline still bounds it.
 # keep
 go_test_part(
     name = "daemon_nats_grant_servers_test",
+    size = "medium",  # keep
+    timeout = "eternal",  # keep
     of = "daemon_test",
     args = [
         "-test.run",
