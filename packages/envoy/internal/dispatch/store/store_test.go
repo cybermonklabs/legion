@@ -1820,6 +1820,52 @@ func TestMigrate0009DropsMalformedArtifactReferences(t *testing.T) {
 	}
 }
 
+// The first deployment cannot know which saved file lists preceded a base move.
+func TestMigrateInvalidatesPreviouslySavedWindowFileLists(t *testing.T) {
+	t.Parallel()
+	const version = 20261222114700
+	ctx := t.Context()
+	store := openMigratedTestStore(t, version-1)
+	if _, err := store.Pool.Exec(ctx, `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ('acme/widgets', 'main', 'replacement-tip', '{}', clock_timestamp());
+		insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at) values
+			('acme/widgets', 7, 'head-7', 'stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/widgets', 8, 'head-8', 'stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/widgets', 9, 'head-9', 'Stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/other', 7, 'head-7', 'stack/base', array['README.md'], '', clock_timestamp()),
+			('acme/widgets', 10, 'head-10', 'main', array['README.md'], '', clock_timestamp() - interval '1 second');
+		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+		values ('acme/widgets', 0, 'replacement-tip', 'main_push', 'github', 'replacement-tip', clock_timestamp(), clock_timestamp())`); err != nil {
+		t.Fatalf("seed saved file lists: %v", err)
+	}
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate saved file lists: %v", err)
+	}
+	var marked, saved, current int
+	if err := store.Pool.QueryRow(ctx, `
+		select
+			(select count(*) from merge_window_base_force_pushes),
+			(select count(*) from pull_request_window_files),
+			(select count(*) from merge_window_current_file_lists)`).Scan(&marked, &saved, &current); err != nil {
+		t.Fatal(err)
+	}
+	if marked != 4 || saved != 5 || current != 0 {
+		t.Fatalf("after migrating a repository with a recorded default-branch push: %d marked bases, %d saved lists, %d current; want 4, 5, 0", marked, saved, current)
+	}
+	if _, err := store.Pool.Exec(ctx, `
+		update pull_request_window_files set read_at = clock_timestamp()
+		where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Pool.QueryRow(ctx, `select count(*) from merge_window_current_file_lists`).Scan(&current); err != nil {
+		t.Fatal(err)
+	}
+	if current != 1 {
+		t.Fatalf("after one fresh listing: %d current lists, want 1", current)
+	}
+}
+
 func TestMigrateMarksLegacyNonNotifyingEventsPublished(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
