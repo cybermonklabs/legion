@@ -13,8 +13,8 @@ import (
 
 // mergerCompletionSource is the processed-event source the receipt of a merger's completion of
 // issue, sent by claim token at commit, is kept under (MarkMergerCompletion), and read back by
-// (ReadMergerCompletion). The completion is the source, and each event under it is one generation
-// and entry it was taken at (mergerCompletionEvent), so a read of one completion looks up the
+// (ReadMergerCompletion). The completion is the source, and each event under it is one generation,
+// entry and task it was taken at (mergerCompletionEvent), so a read of one completion looks up the
 // table's primary key, whose first column is the source, and reads no other completion's rows.
 // An issue key and a claim token hold no colon (claim's issueKey and AgentToken), so the commit,
 // last, is read whole whatever it holds. The source is the text as the store keeps it

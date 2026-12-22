@@ -12,9 +12,10 @@ type WaitStep struct {
 	Type Type
 }
 
-// Attests excludes the owner's acceptance: sign-off must not depend on itself.
+// Attests is StepAttests of the step and its type: the owner's acceptance attests nothing, so a
+// sign-off never depends on itself.
 func (s WaitStep) Attests() bool {
-	return s.Role != "acceptance" && s.Key != "owner" && (s.Type == TypeTesting || s.Type == TypeReview)
+	return StepAttests(s.Step, s.Type)
 }
 
 // SelectedWaitRefusals judges the waits of a plan already checked for ordinary needs cycles,
